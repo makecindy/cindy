@@ -3453,6 +3453,9 @@ function installHostClientMode(): boolean {
       sendToAllWindows('local-db:project-aliases:changed', {});
       if (event.catalogChanged) sendToAllWindows('local-db:recent-workdirs:changed', {});
     },
+    onTaskTagsChanged: (payload, ownerStamp) => {
+      sendStampedSessionEvent('local-db:task-tags:changed', payload, ownerStamp);
+    },
     onError: (error) => {
       console.warn(
         '[bootstrap-electron] host event bridge disconnected:',

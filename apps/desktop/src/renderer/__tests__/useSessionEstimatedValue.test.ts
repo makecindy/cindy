@@ -119,6 +119,35 @@ describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
   });
 });
 
+describe('enterprise BYOK media in the task value', () => {
+  const media = (amount: number): RegionalMoney =>
+    ({ amount, currency: 'CNY', approximate: true, kind: 'value-estimate', estimateReasons: ['reference-price'] });
+  const cnyTurn = (clientId: string, amount: number): ChatMessage => ({
+    clientId, role: 'assistant', content: 'ok', createdAt: new Date(0).toISOString(), turnMoney: media(amount), turnCostIsEstimate: true,
+  } as ChatMessage);
+
+  it('counts a user message\'s media estimates next to the agent turns', () => {
+    const user = { clientId: 'user-1', role: 'user', content: '画一只猫', createdAt: new Date(0).toISOString(),
+      mediaValueEstimates: [media(0.45)] } as ChatMessage;
+    const result = syncEstimatedValueCostsFromStoreSnapshot(new Map(), [], {
+      messages: [user, cnyTurn('assistant-1', 1.52), { ...user, clientId: 'user-2', mediaValueEstimates: undefined }],
+      historyLoaded: true,
+      hasMoreMessages: false,
+    });
+    expect(result?.costs.get('user-1')).toEqual([media(0.45)]);
+    expect(result?.costs.get('assistant-1')).toEqual([expect.objectContaining({ amount: 1.52, currency: 'CNY', kind: 'value-estimate' })]);
+    expect(result?.costs.has('user-2')).toBe(false);
+    const total = [...result!.costs.values()].flat().reduce((sum, money) => sum + money.amount, 0);
+    expect(total).toBeCloseTo(1.97, 9);
+  });
+
+  it('takes live media pushes for the user message and ignores invalid amounts', () => {
+    expect(resolveEstimatedValueTurnCostEntry({ clientId: 'user-1', mediaValueEstimates: [media(3.18), { amount: -1 }] }))
+      .toEqual({ clientId: 'user-1', money: media(3.18) });
+    expect(resolveEstimatedValueTurnCostEntry({ clientId: 'user-1', mediaValueEstimates: [] })).toBeNull();
+  });
+});
+
 describe('resolveEstimatedValueTurnCostEntry', () => {
   it('preserves the other native estimate without counting the primary model twice', () => {
     const dollars = usdEstimate(2);

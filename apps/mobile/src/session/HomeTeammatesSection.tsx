@@ -1,5 +1,6 @@
 import { HomeReadingRow } from './HomeReadingRow';
 import { HiddenChatGroupsSheet } from './HiddenChatGroups';
+import { useHomePopupState } from './homePopupState';
 import {
   TEAMMATE_AVATAR,
   hasUnacknowledgedPartnerTaskDone,
@@ -513,9 +514,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     if (groups.error) void groups.refresh();
     if (cloud.error) void refreshCloud();
   }, [cloud.error, groups, refreshCloud, roster]);
-  const [optionsPresentation, setOptionsPresentation] = useState<symbol | null>(null);
+  const [optionsPresentation, setOptionsPresentation] = useHomePopupState<symbol | null>(null);
   const optionsOpen = optionsPresentation !== null;
-  const [hiddenGroupsOwner, setHiddenGroupsOwner] = useState<string | null>(null);
+  const [hiddenGroupsOwner, setHiddenGroupsOwner] = useHomePopupState<string | null>(null);
   const hiddenGroupsOpen = canRecoverGroups && hiddenGroupsOwner === owner;
   const openHiddenGroups = useCallback(() => {
     setHiddenGroupsOwner(owner);
