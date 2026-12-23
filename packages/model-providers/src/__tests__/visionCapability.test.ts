@@ -30,6 +30,9 @@ describe('classifyVisionCapability', () => {
     'deepseek-v4.1-flash',
     'deepseek/deepseek-v4.1-flash',
     'codex/DeepSeek-V4.1-Flash[1m]',
+    'deepseek-v4.1-flash-1214',
+    'deepseek-v4-1-flash-261214',
+    'openai-codex/DeepSeek-V4-1-Flash-261214[1m]',
   ])('recognizes image input for %s', (id) => {
     expect(classifyVisionCapability(id)).toBe('vision');
   });
@@ -40,6 +43,9 @@ describe('classifyVisionCapability', () => {
     expect(classifyVisionCapability('deepseek-v4-pro')).toBe('no-vision');
     expect(classifyVisionCapability('deepseek/deepseek-v4-flash-text')).toBe('no-vision');
     expect(classifyVisionCapability('deepseek-v4.1-flash-text')).toBe('no-vision');
+    expect(classifyVisionCapability('deepseek-v4-1-flash-261214-text')).toBe('no-vision');
+    expect(classifyVisionCapability('deepseek-v4-flash-260425')).toBe('no-vision');
+    expect(classifyVisionCapability('deepseek-v4-1-flash-270101')).toBe('no-vision');
   });
 
   it.each([
