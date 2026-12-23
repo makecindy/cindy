@@ -45,7 +45,7 @@ import type {
   BotGroupMessageView,
   BotGroupPlanView,
 } from '../../../../shared/botGroupChat';
-import { BOT_GROUP_MESSAGE_MAX_CHARS } from '../../../../shared/botGroupChat';
+import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes } from '../../../../shared/botGroupChat';
 import { GHOST_MEDIA_HANDOVER_MIME } from '../../../../shared/ghost';
 
 vi.mock('@/components/chat/FileLightbox', () => ({
@@ -473,6 +473,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
+      onSelectionContextMenuAddToChat: () => () => {},
       onAuthStateChange: (cb: (state: { isAuthenticated: boolean; dataOwnerId?: string | null; ownerGeneration?: number }) => void) => {
         mocks.authListeners.push(cb);
         return () => {
@@ -4202,6 +4203,172 @@ describe('BotGroupChatView', () => {
       expect(block.tagName).toBe('DIV');
       expect(block.textContent).toContain('bots.groupChat.quote.deleted');
       expect(document.body.textContent).not.toContain('私密的原文');
+    });
+
+    describe('adding selected text', () => {
+      const rootId = 'topic-root';
+      const chips = (scope: HTMLElement) => within(scope).queryAllByTestId('bot-group-selection-quote-chip');
+      const selectText = async (from: string, to = from) => {
+        const start = screen.getByText(from).firstChild!;
+        const end = screen.getByText(to).firstChild!;
+        const range = document.createRange();
+        range.setStart(start, 0);
+        range.setEnd(end, end.textContent!.length);
+        const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([new DOMRect(20, 200, 80, 20)] as unknown as DOMRectList);
+        document.getSelection()!.removeAllRanges();
+        document.getSelection()!.addRange(range);
+        fireEvent.mouseUp(document);
+        await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
+        rects.mockRestore();
+      };
+      const addSelected = async (from: string, to = from) => {
+        await selectText(from, to);
+        fireEvent.click(screen.getByRole('button', { name: 'chat.quote.addToChat' }));
+      };
+      beforeEach(() => {
+        mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [
+          msg({ id: 'b1', sequence: 1, authorKind: 'bot', authorBotId: 'xiaoman', authorName: '小满', content: '周六 8:10 有票' }),
+          msg({ id: 'b2', sequence: 2, authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '@小满 帮忙订一下' }),
+        ] }) });
+      });
+      afterEach(() => { document.getSelection()?.removeAllRanges(); clearDraft(botGroupAttachmentScope('g1')); });
+
+      it('keeps the typed draft, names each speaker, and sends only the fragments that were kept', async () => {
+        const view = renderView();
+        await screen.findByText('周六 8:10 有票');
+        const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: '就这班' } });
+        await addSelected('周六 8:10 有票', '@小满 帮忙订一下');
+        await addSelected('周六 8:10 有票');
+        expect(chips(view.container).map(chip => chip.textContent)).toEqual([
+          expect.stringMatching(/小满.*周六 8:10 有票/), expect.stringMatching(/咪咪.*@小满 帮忙订一下/), expect.stringMatching(/小满.*周六 8:10 有票/)]);
+        expect(input.value).toBe('就这班');
+        expect(document.activeElement).toBe(input);
+        fireEvent.click(within(chips(view.container)[0]!).getByRole('button', { name: 'chat.quote.remove' }));
+        expect(chips(view.container)).toHaveLength(2);
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledOnce());
+        expect(lastSend()).toMatchObject({ mentions: { all: false, botIds: [] }, text: formatBotGroupSelectionQuotes([
+          { authorName: '咪咪', text: '@小满 帮忙订一下' }, { authorName: '小满', text: '周六 8:10 有票' }], '就这班') });
+        expect(chips(view.container)).toHaveLength(0);
+        expect(input.value).toBe('');
+      });
+
+      it('sends a fragment on its own', async () => {
+        renderView();
+        await screen.findByText('周六 8:10 有票');
+        await addSelected('周六 8:10 有票');
+        fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+        await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledOnce());
+        expect(lastSend().text).toBe(formatBotGroupSelectionQuotes([{ authorName: '小满', text: '周六 8:10 有票' }], ''));
+      });
+
+      it('counts fragments toward the length limit and frees the room when one is removed', async () => {
+        const view = renderView();
+        await screen.findByText('周六 8:10 有票');
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'x'.repeat(BOT_GROUP_MESSAGE_MAX_CHARS) } });
+        await addSelected('周六 8:10 有票');
+        expect(screen.getByRole('button', { name: 'bots.send' })).toHaveProperty('disabled', true);
+        fireEvent.click(within(chips(view.container)[0]!).getByRole('button', { name: 'chat.quote.remove' }));
+        expect(screen.getByRole('button', { name: 'bots.send' })).toHaveProperty('disabled', false);
+      });
+
+      it('keeps fragments after a failed send and across leaving the group', async () => {
+        const { release } = gateEnqueue('reject');
+        release();
+        const view = renderView();
+        await screen.findByText('周六 8:10 有票');
+        await addSelected('周六 8:10 有票');
+        fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+        await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('bots.groupChat.composer.sendFailed'));
+        expect(chips(view.container)).toHaveLength(1);
+        view.unmount();
+        const next = renderView();
+        await screen.findByRole('textbox');
+        expect(chips(next.container)).toHaveLength(1);
+      });
+
+      it('takes a failed message back with its fragments and sends the same thing again without naming anyone', async () => {
+        const sent: Extract<BotGroupOutboxCommandRequest, { action: 'enqueue' }>[] = [];
+        let stored: BotGroupOutboxStoredEntry[] = [];
+        let revision = 0;
+        window.electronAPI.maker.botGroupOutbox = async () => [];
+        window.electronAPI.maker.botGroupOutboxCommand = async request => {
+          if (request.action === 'enqueue') {
+            sent.push(request);
+            stored = [{ ...JSON.parse(JSON.stringify(request.entry)), entryRevision: ++revision, queueOrdinal: revision, status: 'failed', retryable: false }];
+            return { ...localResult(request, stored), revision, accepted: true };
+          }
+          if (request.action === 'edit') stored = [{ ...stored[0]!, entryRevision: ++revision, editHold: { operationId: request.operationId, revision } }];
+          return { ...localResult(request, stored), revision };
+        };
+        const view = renderView();
+        await screen.findByText('@小满 帮忙订一下');
+        await addSelected('@小满 帮忙订一下');
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: '小满 在吗' } });
+        fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'bots.groupChat.outbox.edit' }));
+        await waitFor(() => expect(chips(view.container)).toHaveLength(1));
+        expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('小满 在吗');
+        fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+        await waitFor(() => expect(sent).toHaveLength(2));
+        expect(sent[1]!.entry.input.text).toBe(sent[0]!.entry.input.text);
+        expect(sent[1]!.entry.input.mentions).toEqual({ all: false, botIds: [] });
+      });
+
+      it('shows a sent fragment word for word above the reply', async () => {
+        mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [msg({ id: 'mine', isSelf: true,
+          content: formatBotGroupSelectionQuotes([{ authorName: '小满', text: '<div>**原样**</div>\n@咪咪' }], '收到') })] }) });
+        renderView();
+        const quote = await screen.findByTestId('bot-group-selection-quote');
+        expect(quote.textContent).toBe('小满: <div>**原样**</div>\n@咪咪');
+        expect(quote.parentElement!.querySelector('[data-selection-quote-body]')!.textContent).toBe('收到');
+      });
+
+      it('keeps topic fragments in the topic composer', async () => {
+        const group = detail({ serverBacked: true });
+        mocks.thread.mockResolvedValue({ ok: true, root: msg({ id: rootId, authorName: 'Ann', content: '话题开头' }), hasMore: false,
+          replies: [msg({ id: 'r1', sequence: 2, authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', threadRootId: rootId, content: '话题里的话' })] });
+        render(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}>
+          <section aria-label="main"><BotGroupChatView /></section>
+          <section aria-label="topic"><ChatThreadPanel group={group} rootId={rootId} onClose={vi.fn()} /></section>
+        </FeatureSidebarSlotProvider></Tooltip.Provider>);
+        await screen.findByText('话题里的话');
+        await screen.findByText('周六 8:10 有票');
+        const main = screen.getByRole('region', { name: 'main' });
+        const topic = screen.getByRole('region', { name: 'topic' });
+        await addSelected('话题里的话');
+        expect(chips(topic)).toHaveLength(1);
+        expect(chips(main)).toHaveLength(0);
+        await addSelected('周六 8:10 有票');
+        expect(chips(topic).map(chip => chip.textContent)).toEqual([expect.stringContaining('话题里的话')]);
+        expect(chips(main).map(chip => chip.textContent)).toEqual([expect.stringContaining('周六 8:10 有票')]);
+        await selectText('周六 8:10 有票', '话题里的话');
+        expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+      });
+
+      it('adds the last message when the browser ends its selection at the composer', async () => {
+        const view = renderView();
+        const last = (await screen.findByText('@小满 帮忙订一下')).firstChild!;
+        const range = document.createRange();
+        range.setStart(last, 0);
+        range.setEnd(view.container.querySelector('[data-chat-composer-stack]')!, 0);
+        const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([new DOMRect(20, 200, 80, 20)] as unknown as DOMRectList);
+        document.getSelection()!.removeAllRanges();
+        document.getSelection()!.addRange(range);
+        fireEvent.mouseUp(document);
+        fireEvent.click(await screen.findByRole('button', { name: 'chat.quote.addToChat' }));
+        rects.mockRestore();
+        expect(chips(view.container).map(chip => chip.textContent)).toEqual([expect.stringMatching(/咪咪.*@小满 帮忙订一下/)]);
+      });
+
+      it('offers nothing in an archived group', async () => {
+        mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, archived: true }) });
+        renderView();
+        await screen.findByText('周六 8:10 有票');
+        await selectText('周六 8:10 有票');
+        expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+      });
     });
 
     it('pastes only the selected part of a quote into the group composer', async () => {
