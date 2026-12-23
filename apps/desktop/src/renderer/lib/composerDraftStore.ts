@@ -127,8 +127,8 @@ function areSyncedAttachedFilesEqual(left: AttachedFile, right: AttachedFile): b
   return (
     areAttachedFileSnapshotsEqual(left, right) &&
     SYNCED_ATTACHED_FILE_REMOTE_KEYS.every((key) => left[key] === right[key]) &&
-    JSON.stringify(left.annotationRegions ?? null) ===
-      JSON.stringify(right.annotationRegions ?? null)
+    JSON.stringify([left.annotationRegions ?? null, left.annotationCrop ?? null]) ===
+      JSON.stringify([right.annotationRegions ?? null, right.annotationCrop ?? null])
   );
 }
 
@@ -388,6 +388,7 @@ export function mergeIncomingAttachments(
         annotationStrokes: prev.annotationStrokes,
         ...(prev.annotationSourceUrl ? { annotationSourceUrl: prev.annotationSourceUrl } : {}),
         ...(prev.annotationRegions ? { annotationRegions: prev.annotationRegions } : {}),
+        ...(prev.annotationCrop ? { annotationCrop: prev.annotationCrop } : {}),
         ...(prev.baseAnnotated ? { baseAnnotated: prev.baseAnnotated } : {}),
       };
     }

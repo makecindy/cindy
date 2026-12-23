@@ -8,6 +8,7 @@ import {
   setProviderModelMemoryOwner,
 } from '../state/providerModelMemory';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
+import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
 import { buildUnionRows, UnifiedModelList } from '../components/settings/UnifiedModelList';
 import {
   __resetForTest,
@@ -454,4 +455,15 @@ it.each([false, true])('groups a locked plugin model and keeps its switch disabl
   expect(row.queryByText('settings.providers.models.paymentRequired')).toBeNull();
   expect(row.queryByText('settings.providers.models.paymentUnlock')).toBeNull();
   expect((row.getByRole('switch') as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('marks enterprise TokenHub media rows with the Tencent Cloud logo instead of the alias namespace initial', () => {
+  const { container } = render(<UnifiedModelList provider={{
+    ...provider, id: 'byok-factory', name: 'Factory', source: 'organization', agents: [], models: {},
+    byokMediaModels: [{ id: 'byok-factory/custom-model-gn-v4', name: 'Google 生图 v4', mode: 'image_generation',
+      nativeApi: 'tokenhub-gn-image', modalities: { input: ['text'], output: ['image'] } }],
+  }} />);
+  const paths = [...container.querySelectorAll('svg path')].map(path => path.getAttribute('d'));
+  expect(paths).toContain(PROVIDER_LOGO_PATHS.tencentcloud);
+  expect(screen.queryByText('b')).toBeNull();
 });
