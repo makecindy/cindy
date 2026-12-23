@@ -536,6 +536,9 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
 
   /** Group-originated deliveries may outlive the first read of the DM timeline. */
   const runtimeAuthorizedQueuedDeliveries = new Set<string>();
+  // A reservation exists before dispatch can acquire the recipient's send lock.
+  // Recovery must leave it alone until dispatch has either queued or settled it.
+  const inFlightLocalDeliveries = new Set<string>();
 
   /** Reconcile receipts after restart without replaying uncertain model/tool work. */
   let restoreFlight: Promise<void> | null = null;
@@ -549,7 +552,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
     }
   };
 
-  const reconcilePendingDeliveries = async (): Promise<void> => {
+  const reconcilePendingDeliveries = async (threadId?: string): Promise<void> => {
     const owner = deps.captureOwnerScope?.();
     const assertOwner = () => {
       if (owner !== undefined && deps.isOwnerScopeCurrent && !deps.isOwnerScopeCurrent(owner)) {
@@ -558,7 +561,8 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
     };
     const db = getDbClient().drizzle;
     const pending = await db.select().from(botDirectMessages)
-      .where(eq(botDirectMessages.deliveryStatus, 'pending'));
+      .where(and(eq(botDirectMessages.deliveryStatus, 'pending'),
+        threadId ? eq(botDirectMessages.threadId, threadId) : undefined));
     for (const candidate of pending) {
       assertOwner();
       const pairKey = pairLockKey(candidate.senderBotId, candidate.recipientBotId);
@@ -567,7 +571,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
         const [row] = await db.select().from(botDirectMessages)
           .where(and(eq(botDirectMessages.id, candidate.id), eq(botDirectMessages.deliveryStatus, 'pending')))
           .limit(1);
-        if (!row) return;
+        if (!row || inFlightLocalDeliveries.has(row.id)) return;
         // An outbound remote timeout is uncertain. Never refund its budget or replay
         // it based on the absence of a receipt in this device's local database.
         if (parseBotPeerAddress(row.recipientBotId)) return;
@@ -724,8 +728,14 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
     threadId: string,
     viewerBotId: string,
   ): Promise<BotDirectMessageThreadResult> => {
-    if (deps.hasQueuedDelivery) await restore();
     const db = getDbClient().drizzle;
+    const [initialThread] = await db.select().from(botDirectMessageThreads)
+      .where(eq(botDirectMessageThreads.id, threadId)).limit(1);
+    if (!initialThread || (initialThread.botAId !== viewerBotId && initialThread.botBId !== viewerBotId)) {
+      return { ok: false, errorCode: 'NOT_FOUND', message: '找不到这条伙伴对话' };
+    }
+    // Reading one thread must not depend on writes for unrelated pending messages.
+    if (deps.hasQueuedDelivery) await reconcilePendingDeliveries(threadId);
     const [thread] = await db
       .select()
       .from(botDirectMessageThreads)
@@ -870,7 +880,8 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
 
     const [botAId, botBId] = pairOf(caller.botId, input.targetBotId);
     const pairKey = pairLockKey(botAId, botBId);
-    const outcome = await withPairLock(pairKey, () => withBotProfileLocks([botAId, botBId], async (): Promise<BotDirectMessageResult | (() => Promise<BotDirectMessageResult>)> => {
+    const outcome = await withBotProfileLocks([botAId, botBId], async () => {
+      const reserved = await withPairLock(pairKey, async (): Promise<BotDirectMessageResult | (() => Promise<BotDirectMessageResult>)> => {
       if (!ownerIsCurrent()) return failed('OWNER_CHANGED', '账号已经切换，本次伙伴消息未发送');
       // Admission above may precede a queued delete/pause. Re-read after obtaining
       // both lifecycle locks, before creating any shared thread or message row.
@@ -1207,66 +1218,80 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
           return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Remote acceptance is unconfirmed. Do not resend automatically.', messageId: deliveryId };
         }
       };
-      let dispatched: DispatchResult;
-      {
-        if (groupAuthority) runtimeAuthorizedQueuedDeliveries.add(deliveryId);
-        try {
-          dispatched = await deps.dispatch({
-            targetSessionId: targetSessionId!, message: envelope, autoReviewUserText: captured.autoReviewUserText,
-            ...(groupAuthority ? { dispatcherSessionId: input.callerSessionId } : {}),
-            // Group routing details belong only to the agent wire. Shared
-            // history and queue projections can expose the persisted body.
-            persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${groupAuthority ? message : envelope}`,
-            clientId: `bot-dm:${thread.id}:${deliveryId}`,
-            durableDelivery: true,
-            onAccepted, onAcceptedRollback: rollbackReservation,
-          });
-        } catch (error) {
-          await rollbackReservation().catch(() => undefined);
-          const [settled] = await db.select({ deliveryStatus: botDirectMessages.deliveryStatus })
-            .from(botDirectMessages).where(eq(botDirectMessages.id, deliveryId)).limit(1);
-          if (settled?.deliveryStatus === 'delivered') {
-            // The receiver's durable user row is authoritative even if repairing
-            // its timeline projection initially failed. Do not report a rejection
-            // after rollback repaired the accepted delivery.
-            return {
-              ok: true,
-              targetBotId: input.targetBotId,
-              targetBotName: targetProfile.name,
-              targetSessionId: targetSessionId!,
-              wakeKind: 'unknown' as const,
-              threadId: thread.id,
-              messageCount: nextCount,
-              remainingMessages: Math.max(0, thread.maxMessages - nextCount),
-              conversationEnded: ended,
-              messageId: deliveryId,
-              accepted: true as const,
-              delivered: true,
-            };
-          }
-          return failed('DELIVERY_NOT_ACCEPTED', error instanceof Error ? error.message : String(error), true, groupAuthority?.refresh);
-        }
-        if (!dispatched.ok) {
-          await rollbackReservation().catch(() => undefined);
-          return failed(dispatched.errorCode, dispatched.message, true, groupAuthority?.refresh);
-        }
-        if (dispatched.wakeKind !== 'queued') runtimeAuthorizedQueuedDeliveries.delete(deliveryId);
-      }
+      // Release the pair and profile locks before waiting for the recipient's
+      // send lock. Restored acceptance takes those locks in the opposite order.
+      inFlightLocalDeliveries.add(deliveryId);
+      return async (): Promise<BotDirectMessageResult> => {
+      try {
+              let dispatched: DispatchResult;
+              {
+                if (groupAuthority) runtimeAuthorizedQueuedDeliveries.add(deliveryId);
+                try {
+                  dispatched = await deps.dispatch({
+                    targetSessionId: targetSessionId!, message: envelope, autoReviewUserText: captured.autoReviewUserText,
+                    ...(groupAuthority ? { dispatcherSessionId: input.callerSessionId } : {}),
+                    // Group routing details belong only to the agent wire. Shared
+                    // history and queue projections can expose the persisted body.
+                    persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${groupAuthority ? message : envelope}`,
+                    clientId: `bot-dm:${thread.id}:${deliveryId}`,
+                    durableDelivery: true,
+                    onAccepted: () => withPairLock(pairKey, onAccepted),
+                    onAcceptedRollback: () => withPairLock(pairKey, () => rollbackReservation()),
+                  });
+                } catch (error) {
+                  await withPairLock(pairKey, () => rollbackReservation()).catch(() => undefined);
+                  const [settled] = await db.select({ deliveryStatus: botDirectMessages.deliveryStatus })
+                    .from(botDirectMessages).where(eq(botDirectMessages.id, deliveryId)).limit(1);
+                  if (settled?.deliveryStatus === 'delivered') {
+                    // The receiver's durable user row is authoritative even if repairing
+                    // its timeline projection initially failed. Do not report a rejection
+                    // after rollback repaired the accepted delivery.
+                    return {
+                      ok: true,
+                      targetBotId: input.targetBotId,
+                      targetBotName: targetProfile.name,
+                      targetSessionId: targetSessionId!,
+                      wakeKind: 'unknown' as const,
+                      threadId: thread.id,
+                      messageCount: nextCount,
+                      remainingMessages: Math.max(0, thread.maxMessages - nextCount),
+                      conversationEnded: ended,
+                      messageId: deliveryId,
+                      accepted: true as const,
+                      delivered: true,
+                    };
+                  }
+                  return failed('DELIVERY_NOT_ACCEPTED', error instanceof Error ? error.message : String(error), true, groupAuthority?.refresh);
+                }
+                if (!dispatched.ok) {
+                  await withPairLock(pairKey, () => rollbackReservation()).catch(() => undefined);
+                  return failed(dispatched.errorCode, dispatched.message, true, groupAuthority?.refresh);
+                }
+                if (dispatched.wakeKind !== 'queued') runtimeAuthorizedQueuedDeliveries.delete(deliveryId);
+              }
 
-      return {
-        ok: true,
-        targetBotId: input.targetBotId,
-        targetBotName: targetProfile.name,
-        targetSessionId: dispatched.targetSessionId,
-        wakeKind: dispatched.wakeKind,
-        threadId: thread.id,
-        messageCount: nextCount,
-        remainingMessages: Math.max(0, thread.maxMessages - nextCount),
-        conversationEnded: ended,
-        messageId: deliveryId, accepted: true,
-        delivered: dispatched.wakeKind !== 'queued',
+              return {
+                ok: true,
+                targetBotId: input.targetBotId,
+                targetBotName: targetProfile.name,
+                targetSessionId: dispatched.targetSessionId,
+                wakeKind: dispatched.wakeKind,
+                threadId: thread.id,
+                messageCount: nextCount,
+                remainingMessages: Math.max(0, thread.maxMessages - nextCount),
+                conversationEnded: ended,
+                messageId: deliveryId, accepted: true,
+                delivered: dispatched.wakeKind !== 'queued',
+              };
+      } finally {
+        inFlightLocalDeliveries.delete(deliveryId);
+      }
       };
-    }));
+      });
+      // Keep profile lifecycle locks through local dispatch, while allowing
+      // restored callbacks to acquire the pair lock. Remote I/O stays outside.
+      return typeof reserved === 'function' && !remoteTarget ? reserved() : reserved;
+    });
     return typeof outcome === 'function' ? outcome() : outcome;
   };
 
