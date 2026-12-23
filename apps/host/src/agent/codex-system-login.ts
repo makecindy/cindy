@@ -223,7 +223,6 @@ export function createHostCodexSystemLogin(options: {
   return {
     systemAuthPath: options.systemAuthPath,
     sharedAuthLinkUnavailable(): boolean { return sharedAuthLinkUnavailable; },
-    hasSharedCodexAuthLinkBackoff(): boolean { return linkBackoff !== undefined; },
     reconcile,
     retrySharedCodexAuthLink,
     async reconcileAfterLogin(): Promise<void> {

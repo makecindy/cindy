@@ -619,10 +619,6 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     return this.reconcileWithSystemCodex().catch(() => undefined);
   }
 
-  hasSharedCodexAuthLinkBackoff(): boolean {
-    return this.linkBackoff !== undefined;
-  }
-
   async retrySharedCodexAuthLink(): Promise<void> {
     if (!this.linkBackoff && !this.pendingReconcile) return;
     while (this.pendingReconcile) {

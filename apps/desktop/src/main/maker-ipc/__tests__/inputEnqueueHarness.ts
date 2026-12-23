@@ -18,6 +18,7 @@ import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/plugin
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
+import { codexSharedAuthLinkProbeErrorCode, isCodexSharedAuthLinkUnavailableError } from '../../../shared/codexAuthReason.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -129,9 +130,9 @@ export function createSavedQuotaRestoreHarness(coordinator: AgentInputCoordinato
 export function createInputRetryHarness(
   coordinator: AgentInputCoordinator,
   desktopCodexAuthAdapter = {
-    hasSharedCodexAuthLinkBackoff: () => false,
     retrySharedCodexAuthLink: async () => {},
   },
+  options?: { log?: { warn(...args: unknown[]): void } },
 ) {
   const channel = source.indexOf('    MAKER_INVOKE.INPUT_RETRY_LAST_ERROR,');
   const start = source.lastIndexOf('  ipcMain.handle(', channel);
@@ -148,6 +149,8 @@ export function createInputRetryHarness(
     isDeviceLinkInvoke: () => false, assertRemoteInputControlBoundary: async () => {},
     readExpectedTailRecoveryId, throwIpcError,
     desktopCodexAuthAdapter,
+    log: options?.log ?? { warn: () => {} },
+    isCodexSharedAuthLinkUnavailableError, codexSharedAuthLinkProbeErrorCode,
   };
   new Function(...Object.keys(bindings), program)(...Object.values(bindings));
   return (sessionId: string, options: unknown) => handler({}, sessionId, options);
