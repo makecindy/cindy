@@ -225,6 +225,35 @@ describe('projectHistoryWorkLines', () => {
     expect(lines.at(-1)?.key).toBe(rows.at(-1)?.clientId);
   });
 
+  it('keeps consecutive waits for different explicit receivers separate despite matching display names', () => {
+    const poll = (ids: string[]) => tool('collab:wait', {
+      targets: ['review'], targetCount: ids.length, receiverThreadIds: ids,
+    });
+    for (const [left, right] of [
+      [['a'], ['b']],
+      [['a', 'unnamed-b'], ['a', 'unnamed-c']],
+      [['a'], ['a', 'unnamed-b']],
+    ]) {
+      const first = poll(left);
+      const next = poll(right);
+      const lines = projectHistoryWorkLines([first, result(first, ''), next], true);
+      expect(lines).toMatchObject([
+        { key: first.clientId, status: 'done' }, { key: next.clientId, status: 'running' },
+      ]);
+      expect(lines.every(line => !('repeatCount' in line))).toBe(true);
+    }
+
+    for (const [left, right] of [
+      [['a', 'b'], ['b', 'a']],
+      [[], []],
+    ]) {
+      const first = poll(left);
+      const next = poll(right);
+      expect(projectHistoryWorkLines([first, result(first, ''), next], true))
+        .toMatchObject([{ key: next.clientId, status: 'running', repeatCount: 2 }]);
+    }
+  });
+
   it('collapses contiguous non-error collab:wait polls with repeatCount without hiding errors or other steps', () => {
     const read = tool('Read', { file_path: '/repo/a.ts' });
     const wait1 = tool('collab:wait', { targets: ['scout'], targetCount: 1 });
