@@ -14,6 +14,7 @@ import { describeScheduleDeletePreview } from '@cindy/maker-shared/schedule-dele
 import type { RemoteScheduleRun, RemoteScheduleWriteInput } from '@cindy/maker-shared/schedule-types';
 import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
+import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStatus';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { startForegroundInterval } from '@/platform/startForegroundInterval';
@@ -91,6 +92,7 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const wide = width >= 768;
+  const deviceLink = useDeviceLink();
 
   const data = useAutomationsData(focused);
   const {
@@ -726,6 +728,7 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
         initialSchedule={formState?.item?.schedule ?? null}
         initialDeviceId={formState?.item?.deviceId ?? (deviceFilter || onlineTargets[0]?.deviceId)}
         targets={data.targets}
+        availableAgentsLink={deviceLink}
         onSubmit={handleFormSubmit}
         onClose={() => setFormState(null)}
       />

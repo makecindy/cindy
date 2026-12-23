@@ -80,6 +80,7 @@ import { useMobileModelPreferences } from "./mobileModelPreferences";
 import {
   addModelFavorite,
   matchesEntry,
+  limitProviderEngines,
   mobileUnifiedEntries,
   listedMobileEntries,
   modelKey,
@@ -236,6 +237,7 @@ export interface UnifiedMobileRemoteOptions {
   selectedDeviceId: string | null;
   hostDeviceId?: string;
   hostDeviceName?: string | null;
+  agents?: readonly AgentKind[];
   providerGroup?: {
     bound: MobileProviderGroupEntry | null;
     running: { deviceId: string | null; providerId: string | null };
@@ -1027,11 +1029,29 @@ function UnifiedModelPickerSheetBody(
     for (const catalog of remoteCatalogs) map.set(catalog.deviceId, catalog.modelVisibilityOverrides);
     return map;
   }, [remoteCatalogs]);
+  const remoteAgents = p.unified.remote?.agents;
+  const listedAgents = remoteAgents ?? p.unified.agents;
+  const hostEngineProviders = useMemo(
+    () => remoteAgents
+      ? p.providers.map((provider) => limitProviderEngines(provider, p.unified.agents))
+      : p.providers,
+    [p.providers, p.unified.agents, remoteAgents],
+  );
+  const entryProviders = useMemo(
+    () => remoteAgents
+      ? displayProviders.map((provider) =>
+          limitProviderEngines(provider, p.unified.agents, (providerId, modelId, agent) =>
+            sourceRoutes.hit(providerId, modelId, agent)?.route.candidates.some((candidate) =>
+              !candidate.off && !!candidate.agentDeviceId
+              && (candidate.agentKind === 'cc' ? 'claude-code' : candidate.agentKind) === agent) === true))
+      : displayProviders,
+    [displayProviders, p.unified.agents, remoteAgents, sourceRoutes],
+  );
   const entries = useMemo(
     () =>
       mobileUnifiedEntries(
-        displayProviders,
-        p.unified.agents,
+        entryProviders,
+        listedAgents,
         p.modelVisibilityOverrides,
         !!p.existingSessionRoute,
         boundGroup?.deviceId === null
@@ -1049,8 +1069,8 @@ function UnifiedModelPickerSheetBody(
           }),
       ),
     [
-      displayProviders,
-      p.unified.agents,
+      entryProviders,
+      listedAgents,
       p.modelVisibilityOverrides,
       p.existingSessionRoute,
       keepModel,
@@ -1101,7 +1121,7 @@ function UnifiedModelPickerSheetBody(
               : { ...catalog, providers },
             entries: mobileUnifiedEntries(
               providers,
-              p.unified.agents,
+              listedAgents,
               catalog.modelVisibilityOverrides,
               !!p.existingSessionRoute,
               boundHere ? boundKeepModel : selectedHere ? keepModel : undefined,
@@ -1118,14 +1138,14 @@ function UnifiedModelPickerSheetBody(
       boundGroup,
       keepModel,
       boundKeepModel,
-      p.unified.agents,
+      listedAgents,
       p.existingSessionRoute,
       sourceRoutes,
     ],
   );
   const { hiddenSources, unavailableBaseByRemoteSource } = useMemo(() => {
     const folds = listedSourceFolds({
-      base: p.providers,
+      base: hostEngineProviders,
       baseExempt: (providerId) => providerGroups.sizes.has(providerGroupEntryKey(null, providerId)),
       others: remoteCatalogs
         .filter(catalog => !isProviderShareAgentDeviceId(catalog.deviceId) && !catalog.offline)
@@ -1141,7 +1161,7 @@ function UnifiedModelPickerSheetBody(
     const hidden = new Set(folds.hiddenBase);
     for (const [deviceId, ids] of folds.hiddenOther) for (const id of ids) hidden.add(remoteFilterId(deviceId, id));
     return { hiddenSources: hidden, unavailableBaseByRemoteSource: folds.askBeforeUse };
-  }, [p.providers, p.selectedProviderId, providerGroups, remoteCatalogs, selectedDeviceId]);
+  }, [hostEngineProviders, p.selectedProviderId, providerGroups, remoteCatalogs, selectedDeviceId]);
   const sourceId =
     shownMergedSourceId
       ?? (boundGroup?.deviceId === null
@@ -1408,8 +1428,8 @@ function UnifiedModelPickerSheetBody(
       }
     }
     return mobileUnifiedEntries(
-      displayProviders,
-      p.unified.agents,
+      entryProviders,
+      listedAgents,
       undefined,
       !!p.existingSessionRoute,
       undefined,
@@ -1421,7 +1441,7 @@ function UnifiedModelPickerSheetBody(
       ];
       return !ids.some((id) => listedKeys.has(`${entry.providerId}\n${id}`));
     });
-  }, [displayProviders, entries, hiddenSources, p.existingSessionRoute, p.modelVisibilityOverrides, p.unified.agents]);
+  }, [entries, entryProviders, hiddenSources, listedAgents, p.existingSessionRoute, p.modelVisibilityOverrides]);
   const resolvableEntries = useMemo(
     () => (hiddenIndividuallyEntries.length ? [...entries, ...hiddenIndividuallyEntries] : entries),
     [entries, hiddenIndividuallyEntries],

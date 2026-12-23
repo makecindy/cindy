@@ -48,6 +48,10 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from '@/theme';
+import {
+  useAutomationFormInstalledAgent,
+  type AvailableAgentsLink,
+} from '@/session/availableAgentKinds';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import {
   ALL_INTERVAL_OPTION_MINUTES,
@@ -97,6 +101,7 @@ export interface AutomationFormSheetProps {
   initialSchedule?: RemoteSchedule | null;
   initialDeviceId?: string;
   targets: readonly AutomationHostTarget[];
+  availableAgentsLink?: AvailableAgentsLink | null;
   onSubmit(deviceId: string, payload: RemoteScheduleWriteInput): Promise<void>;
   onClose(): void;
 }
@@ -266,6 +271,7 @@ export function AutomationFormSheet({
   initialSchedule,
   initialDeviceId,
   targets,
+  availableAgentsLink,
   onSubmit,
   onClose,
 }: AutomationFormSheetProps) {
@@ -291,6 +297,8 @@ export function AutomationFormSheet({
   const [errorText, setErrorText] = useState<string | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelDisplay, setModelDisplay] = useState<AutomationModelDisplayOverride | null>(null);
+  const [modelTouched, setModelTouched] = useState(false);
+  const [loadedSessionKey, setLoadedSessionKey] = useState<string | null>(null);
 
   const onlineTargetsRef = useRef(onlineTargets);
   onlineTargetsRef.current = onlineTargets;
@@ -308,6 +316,7 @@ export function AutomationFormSheet({
     : null;
 
   useEffect(() => {
+    setLoadedSessionKey(formSessionKey);
     if (!formSessionKey) {
       setModelPickerOpen(false);
       return;
@@ -326,6 +335,7 @@ export function AutomationFormSheet({
     setSaving(false);
     setModelPickerOpen(false);
     setModelDisplay(null);
+    setModelTouched(false);
 
     if (mode === 'edit' && currentInitialDeviceId) {
       setSelectedDeviceId(currentInitialDeviceId);
@@ -424,14 +434,36 @@ export function AutomationFormSheet({
     () => automationDraftModelLabel(draft, t, modelDisplay),
     [draft, modelDisplay, t],
   );
+  const modelUnavailable = useAutomationFormInstalledAgent(
+    visible && loadedSessionKey === formSessionKey && !selectedMissing,
+    mode,
+    selectedDeviceId,
+    draft,
+    setDraft,
+    availableAgentsLink,
+    modelTouched,
+    (kind) => {
+      if (
+        initialFormRef.current &&
+        deviceBeforeSelectionRef.current === null &&
+        initialFormRef.current.draft.agentKind !== kind
+      ) {
+        initialFormRef.current = {
+          ...initialFormRef.current,
+          draft: { ...initialFormRef.current.draft, agentKind: kind },
+        };
+      }
+    },
+  );
   const handleSelectDevice = (nextDeviceId: string) => {
     setSelectedDeviceId(nextDeviceId);
     if (nextDeviceId !== selectedDeviceId) {
       deviceBeforeSelectionRef.current ??= selectedDeviceId;
       setModelDisplay(null);
+      setModelTouched(false);
       setDraft((prev) => ({
         ...prev,
-        ...(prev.agentKind === 'acp' ? { agentKind: 'claude-code' as const } : {}),
+        agentKind: 'claude-code',
         model: '',
         providerId: '',
         effort: '',
@@ -821,6 +853,14 @@ export function AutomationFormSheet({
                   <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
                 </Pressable>
               </View>
+              {modelUnavailable ? (
+                <Text
+                  style={[styles.sectionFooter, { color: colors.errorText }]}
+                  testID="automations.form.modelUnavailable"
+                >
+                  {t('models.unified.draftModelUnavailable')}
+                </Text>
+              ) : null}
             </View>
           ) : null}
 
@@ -883,6 +923,7 @@ export function AutomationFormSheet({
         deviceName={targetName}
         draft={draft}
         onChange={(patch, display) => {
+          setModelTouched(true);
           setDraft((prev) => ({ ...prev, ...patch }));
           if (display !== undefined) setModelDisplay(display);
         }}

@@ -33,6 +33,11 @@ import {
   usePluginEngines,
 } from '@/session/pluginEngines';
 import { useRemoteAgentCatalogs } from '@/session/useRemoteAgentCatalogs';
+import {
+  availableBuiltinAgentKinds,
+  isAutomationDraftEngineUnavailable,
+  useDeviceAvailableAgentKinds,
+} from '@/session/availableAgentKinds';
 
 export interface AutomationModelDisplayOverride {
   modelName?: string | null;
@@ -267,6 +272,23 @@ export function AutomationModelPickerSheet({
     : null;
 
   const activeAgentKind = draft.agentKind === 'acp' ? 'claude-code' : draft.agentKind;
+  const availableAgentKinds = useDeviceAvailableAgentKinds(
+    deviceId,
+    visible,
+    link,
+    maker.listAvailableAgents ? () => maker.listAvailableAgents() : undefined,
+  );
+  const pickerAgents = useMemo(
+    () => availableBuiltinAgentKinds(availableAgentKinds),
+    [availableAgentKinds],
+  );
+  const remoteAgents = useMemo(
+    () => (pickerAgents.includes('codex')
+      ? ALL_AUTOMATION_AGENTS
+      : ALL_AUTOMATION_AGENTS.filter((agent) => agent !== 'codex')),
+    [pickerAgents],
+  );
+  const modelUnavailable = isAutomationDraftEngineUnavailable(draft, availableAgentKinds);
 
   return (
     <ModelPickerSheet
@@ -301,10 +323,12 @@ export function AutomationModelPickerSheet({
               catalogs: remoteCatalogs,
               selectedDeviceId: draft.modelAgentDeviceId || null,
               hostDeviceId: deviceId,
+              agents: remoteAgents,
               ...(deviceName ? { hostDeviceName: deviceName } : {}),
             }
           : undefined,
         catalogDeviceLabel: deviceName || null,
+        warningNotice: modelUnavailable ? t('models.unified.draftModelUnavailable') : null,
         fallbackOption: {
           title: draft.targetSessionId ? t('models.unified.followTask') : t('models.unified.followDefault'),
           selected: !draft.model && !draft.modelGroup,
@@ -316,7 +340,7 @@ export function AutomationModelPickerSheet({
                       agentKind:
                         draft.boundAgent?.agentKind && draft.boundAgent.agentKind !== 'acp'
                           ? draft.boundAgent.agentKind
-                          : 'claude-code',
+                          : (pickerAgents[0] ?? 'claude-code'),
                     }
                   : {}),
                 model: '',
@@ -333,7 +357,7 @@ export function AutomationModelPickerSheet({
           },
         },
         scope: JSON.stringify([auth.user?.id, deviceId, 'automation']),
-        agents: ALL_AUTOMATION_AGENTS,
+        agents: pickerAgents,
         ...(modelGroups ? { modelGroups } : {}),
         loadCapabilities: (kind, isOpen) => loadMobileAgentCapabilities({
           deviceId,

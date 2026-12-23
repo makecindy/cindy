@@ -12,6 +12,7 @@ import {
   defersFollowupModalUntilDetailClosed,
 } from '@/scheduler/AutomationDetailSheet.ios';
 import { AutomationFormSheet } from '@/scheduler/AutomationFormSheet.ios';
+import type { AutomationFormSheetProps } from '@/scheduler/AutomationFormSheet';
 import type { HostedAutomationItem } from '@/scheduler/automationsModel';
 import { MAX_RUNS_LIMIT } from '@/scheduler/useAutomationsData';
 
@@ -767,6 +768,45 @@ describe('iOS native automations views', () => {
       await renderForm(false, undefined, []);
       await renderForm(true, 'pc-2', [mac, { ...pc, online: false }], 'edit');
       expect(await submitTargets(false)).toEqual(['pc-2']);
+    });
+
+    const engines: Record<string, string[]> = { 'codex-only': ['codex'], 'full-computer': ['claude-code', 'codex', 'pi'] };
+    const listEngines = vi.fn(async (deviceId: string): Promise<any> => engines[deviceId]);
+    const renderEngineForm = (props: Partial<AutomationFormSheetProps>) =>
+      act(async () => root.render(
+        <AutomationFormSheet
+          visible
+          mode="create"
+          targets={Object.keys(engines).map((deviceId) => ({ deviceId, deviceName: deviceId, online: true }))}
+          availableAgentsLink={{ invoke: listEngines }}
+          onSubmit={onSubmit}
+          onClose={vi.fn()}
+          {...props}
+        />,
+      ));
+
+    it('does not query or carry the previous computer engine after editing there', async () => {
+      await renderEngineForm({
+        mode: 'edit',
+        initialSchedule: { ...sampleItem.schedule, targetSessionId: undefined },
+        initialDeviceId: 'codex-only',
+      });
+      await renderEngineForm({ visible: false, initialDeviceId: 'full-computer' });
+      listEngines.mockClear();
+      await renderEngineForm({ initialDeviceId: 'full-computer' });
+      expect(listEngines.mock.calls.map(([deviceId]) => deviceId)).toEqual(['full-computer']);
+      expect(await submitTargets()).toEqual(['full-computer']);
+      expect(onSubmit.mock.calls[0]![1]).toMatchObject({ agentKind: 'claude-code' });
+    });
+
+    it('does not carry the previous computer engine when switching computers', async () => {
+      await renderEngineForm({ initialDeviceId: 'codex-only' });
+      expect(await submitTargets()).toEqual(['codex-only']);
+      expect(onSubmit.mock.calls[0]![1]).toMatchObject({ agentKind: 'codex' });
+
+      await act(async () => h.props.get('automations.form.deviceDropdown').onSelectionChange('full-computer'));
+      expect(await submitTargets()).toEqual(['full-computer']);
+      expect(onSubmit.mock.calls[0]![1]).toMatchObject({ agentKind: 'claude-code' });
     });
 
     describe('selected computer removed while creating', () => {

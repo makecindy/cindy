@@ -40,19 +40,7 @@ import type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } fr
 export type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSessionTypes';
 export type NewSessionWorkspaceKind = 'project' | 'dialogue';
 
-export const NEW_SESSION_AGENT_OPTIONS: readonly { kind: NewSessionAgentKind; label: string }[] = [
-  { kind: 'claude-code', label: 'Claude' },
-  { kind: 'codex', label: 'Codex' },
-  { kind: 'pi', label: 'Pi' },
-];
-
-export function availableNewSessionAgentOptions(
-  available: ReadonlySet<NewSessionAgentKind> | null,
-): readonly { kind: NewSessionAgentKind; label: string }[] {
-  if (!available) return NEW_SESSION_AGENT_OPTIONS;
-  const filtered = NEW_SESSION_AGENT_OPTIONS.filter((option) => available.has(option.kind));
-  return filtered.length > 0 ? filtered : NEW_SESSION_AGENT_OPTIONS.filter((o) => o.kind === 'claude-code');
-}
+export { NEW_SESSION_AGENT_OPTIONS, availableNewSessionAgentOptions } from './availableAgentKinds';
 
 export interface NewSessionDraft {
   agentKind: NewSessionAgentKind;

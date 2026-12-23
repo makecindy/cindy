@@ -599,6 +599,11 @@ import {
 } from '@/session/remoteRecentWorkdirs';
 import { mobileAgentLabel, mobileAgentVendor } from '@/session/sessionAgentSwitch';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
+import {
+  availableAgentsCacheKey,
+  cachedAvailableAgentKindsByDevice,
+  useDeviceAvailableAgentKinds,
+} from '@/session/availableAgentKinds';
 import { draftModelMemoryFor, hydrateDraftModelMemory, useDraftModelMemoryVersion } from '@/session/draftModelMemory';
 import { mergedModelMemory, rememberModelChoice, routeContainsModel, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
@@ -612,17 +617,6 @@ const COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD = 34;
 const COMPOSER_RESIZE_CHROME_HEIGHT = 34;
 const COMPOSER_CARD_CHROME_HEIGHT = 78;
 const NEW_SESSION_SCREEN_TOP_PADDING = Platform.OS === 'android' ? 0 : spacing.xl;
-const cachedAvailableAgentKindsByDevice = new Map<string, ReadonlySet<NewSessionAgentKind>>();
-subscribeMobileAuthOwner(() => {
-  cachedAvailableAgentKindsByDevice.clear();
-});
-subscribeSelfHostedRelayRoute(() => {
-  cachedAvailableAgentKindsByDevice.clear();
-});
-
-function availableAgentsCacheKey(deviceId: string): string {
-  return `${getMobileAuthOwner().accountKey}\u0000${getSelfHostedRelayRouteGeneration()}\u0000${deviceId}`;
-}
 
 function targetAgentHasFast(deviceId: string, agentKind: NewSessionAgentKind): boolean {
   return (
@@ -1219,12 +1213,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [workspacePickerOpen, measureWorkspacePicker]);
   const [permissionSheetOpen, setPermissionSheetOpen] = useState(false);
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
-  const [availableAgentKinds, setAvailableAgentKinds] =
-    useState<ReadonlySet<NewSessionAgentKind> | null>(() => (
-      selectedDeviceId ? (cachedAvailableAgentKindsByDevice.get(availableAgentsCacheKey(selectedDeviceId)) ?? null) : null
-    ));
   const [availableAgentRefreshNonce, setAvailableAgentRefreshNonce] = useState(0);
   const [availableAgentRosterRefreshNonce, setAvailableAgentRosterRefreshNonce] = useState(0);
+  const availableAgentKinds = useDeviceAvailableAgentKinds(
+    selectedDeviceId,
+    true,
+    { openLink },
+    () => maker.listAvailableAgents(),
+    availableAgentRosterRefreshNonce,
+  );
   const rosterRecoveryIdentityRef = useRef<{
     deviceId: string;
     connectionEpoch: number;
@@ -2796,42 +2793,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft.agentKind, draft.model, draft.providerId, draft.effort, selectedDeviceId, draftMemory, draftMemoryVersion, modelRows, deviceProviders.ready, rememberedDraftEffortFor, capabilities?.availableModels]);
-
-  useEffect(() => {
-    if (!selectedDeviceId) {
-      setAvailableAgentKinds(null);
-      return;
-    }
-    const cacheKey = availableAgentsCacheKey(selectedDeviceId);
-    const cached = cachedAvailableAgentKindsByDevice.get(cacheKey);
-    setAvailableAgentKinds(cached ?? null);
-    const owner = outboxOwner;
-    const relayGeneration = selfHostedRelayRouteGeneration;
-    let cancelled = false;
-    void withTransientRemoteRetry(async () => {
-      await openLink(selectedDeviceId);
-      return maker.listAvailableAgents();
-    })
-      .then((agents) => {
-        if (
-          cancelled
-          || !isMobileAuthOwnerCurrent(owner)
-          || getSelfHostedRelayRouteGeneration() !== relayGeneration
-        ) return;
-        const parsed = new Set(
-          (Array.isArray(agents) ? agents : []).filter(
-            (a): a is NewSessionAgentKind => a === 'claude-code' || a === 'codex' || a === 'pi',
-          ),
-        );
-        cachedAvailableAgentKindsByDevice.set(cacheKey, parsed);
-        setAvailableAgentKinds(parsed);
-      })
-      .catch(() => {
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedDeviceId, maker, openLink, availableAgentRosterRefreshNonce, outboxOwner, selfHostedRelayRouteGeneration]);
 
   useEffect(() => {
     if (!selectedDeviceId) {
