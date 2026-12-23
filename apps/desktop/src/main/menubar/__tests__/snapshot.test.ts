@@ -1337,6 +1337,35 @@ describe('buildMenubarView routing tree', () => {
     expect(cell.unusedAtReset).toBe(unused ? true : undefined);
   });
 
+  it.each([
+    { providerId: 'anthropic', localId: 'anthropic', family: 'claude', capacityPlan: 'max_20x' },
+    { providerId: 'openai-0b90b56c', localId: 'openai', family: 'codex', capacityPlan: 'Pro' },
+  ] as const)('weighs shared $providerId seats like local accounts of that provider, not like a small Antigravity pool', ({ providerId, localId, family, capacityPlan }) => {
+    const week = (usedPercent: number) => [{ kind: 'week' as const, usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 }];
+    const antigravity = [1, 2, 3, 4].map(index => {
+      const id = `acp-plugin:antigravity:agy${index}`;
+      return codex(id, 0, { providerId: id, family: 'plugin', brand: 'Antigravity', plan: 'Pro', windows: [
+        { kind: 'week', label: 'Gemini models · weekly', models: ['gemini-4-neon'], usedPercent: 0, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+        { kind: 'week', label: 'Claude and GPT models · weekly', models: ['claude-opus-5-6'], usedPercent: 90, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ] });
+    });
+    const shared = sharedSubscription({
+      shareId: 'seats', memberId: 'member', providerId, providerLabel: 'Seats', deviceName: 'device', hostDeviceId: 'remote',
+      owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: true, partial: false, accounts: Array.from({ length: 10 }, () => ({ state: 'ready', updatedAt: NOW, balance: null,
+        windows: [{ kind: 'week', remainingPercent: 95, resetsAt: NOW + 3 * DAY, windowMinutes: 10_080, label: null }] })) },
+    }, NOW)!;
+    const cell = routed([codex(localId, 0, { providerId: localId, family, plan: null, capacityPlan, windows: week(80) }), ...antigravity, shared], [{
+      kind: 'merged', id: 'auto:merged', name: 'Merged', members: [member(localId),
+        ...antigravity.map(source => member(source.providerId, undefined, { models: [{ id: 'claude-opus-5-6', name: 'Opus 5.6' }] })),
+        member(providerId, undefined, { agentDeviceId: shared.id })],
+    }]).routing?.nodes['m:auto:merged']?.cell;
+    expect(cell?.accountCount).toBe(15);
+    expect(Number(cell?.value)).toBeGreaterThan(80);
+  });
+
   it('counts all authorized OpenAI accounts once in a merged provider and shows the readable pool on the standalone share', () => {
     const local = [10, 20, 30, 40].map((remaining, index) =>
       pooled(index ? `openai:account:${index}` : 'openai', 'openai', 100 - remaining));

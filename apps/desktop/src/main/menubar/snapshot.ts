@@ -124,6 +124,7 @@ export interface MenubarSubscriptionInput {
   account: string | null;
   plan: string | null;
   capacityPlan?: string | null;
+  capacityFamily?: 'claude' | 'codex';
   windows: MenubarWindowInput[];
   codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
   limitResetAtMs?: number | null;
@@ -1104,7 +1105,7 @@ class Builder {
   }
 
   private capacityFamily(source: MenubarSubscriptionInput): string {
-    return source.family === 'plugin' ? source.providerId || source.family : source.family;
+    return source.capacityFamily ?? (source.family === 'plugin' ? source.providerId || source.family : source.family);
   }
 
   private poolMemberOf(

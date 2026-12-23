@@ -48,8 +48,9 @@ function sharedQuotaProjection(share: ProviderShareReceived, view: ProviderShare
     !best || candidate.remaining > best.remaining ? candidate : best, null);
   if (!best) return null;
   const { account } = best;
-  const nativePool = candidates.length > 1 && (isOpenAiQuotaShare(share.providerId)
-    || share.providerId === 'anthropic' || /^anthropic-(?:sub-)?[0-9a-f]{8}$/.test(share.providerId));
+  const capacityFamily = isOpenAiQuotaShare(share.providerId) ? 'codex' as const
+    : share.providerId === 'anthropic' || /^anthropic-(?:sub-)?[0-9a-f]{8}$/.test(share.providerId) ? 'claude' as const : undefined;
+  const nativePool = candidates.length > 1 && capacityFamily !== undefined;
   const sharedAccounts = nativePool ? candidates.map(({ account: entry }, index) => ({
     id: `shared-${index}`, paused: false, status: 'ready' as const,
     windows: sharedAccountWindows(entry, nowMs, false),
@@ -60,6 +61,7 @@ function sharedQuotaProjection(share: ProviderShareReceived, view: ProviderShare
     kind: 'subscription', id: `share:${share.shareId}`, providerId: share.providerId,
     family: 'shared', brand: share.providerLabel, logoSvg: providerLogo(share.providerId, share.providerLabel),
     account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null,
+    ...(capacityFamily ? { capacityFamily } : {}),
     windows: sharedAccountWindows(account, nowMs, isAntigravity),
     updatedAtMs: account.updatedAt,
     ...(sharedAccounts ? {
