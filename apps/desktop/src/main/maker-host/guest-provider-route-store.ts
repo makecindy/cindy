@@ -111,22 +111,31 @@ function bareModelId(model: string): string {
 }
 
 export async function guestProviderOffersModel(providerId: string, agent: AgentKind, wireModel: string, sessionId?: string): Promise<boolean> {
+  return await checkGuestProviderOffersModel(providerId, agent, wireModel, sessionId) === 'allowed';
+}
+
+export async function checkGuestProviderOffersModel(providerId: string, agent: AgentKind, wireModel: string, sessionId?: string): Promise<GuestProviderModelCheck | 'not-offered'> {
   const route = readPoolExecutionRoute(sessionId);
   if (route?.logicalModel && providerId === route.providerId) {
     try {
       const model = route.logicalModel(wireModel);
-      return agent === 'pi' && providerOffersModel(route.connectionId, agent, wireModel)
+      return (agent === 'pi' && providerOffersModel(route.connectionId, agent, wireModel)
         && poolAuthorizationProvider(sessionId, route.connectionId, wireModel) === providerId
         && await guestProviderModelAllowed(providerId, model, sessionId)
-        && poolAuthorizationProvider(sessionId, route.connectionId, wireModel) === providerId;
-    } catch { return false; }
+        && poolAuthorizationProvider(sessionId, route.connectionId, wireModel) === providerId)
+        ? 'allowed' : 'denied';
+    } catch { return 'denied'; }
   }
   const models: string[] = [];
   providerOffersModel(providerId, agent, wireModel, model => { models.push(model); return false; });
+  let refusal: GuestProviderModelCheck | 'not-offered' = 'not-offered';
   for (const model of models) {
-    if (!sessionId || await guestProviderModelAllowed(providerId, model, sessionId)) return true;
+    if (!sessionId) return 'allowed';
+    const check = await checkGuestProviderModel(providerId, model, sessionId);
+    if (check === 'allowed') return check;
+    if (refusal !== 'check-failed') refusal = check;
   }
-  return false;
+  return refusal;
 }
 
 export function hostedPiChildOffersModel(sessionId: string, providerId: string, wireModel: string,
@@ -173,17 +182,28 @@ function providerOffersModel(providerId: string, agent: AgentKind, wireModel: st
 }
 
 export async function guestProviderModelAllowed(providerId: string, model: string, sessionId: string | null | undefined): Promise<boolean> {
+  return await checkGuestProviderModel(providerId, model, sessionId) === 'allowed';
+}
+
+export type GuestProviderModelCheck = 'allowed' | 'denied' | 'binding-mismatch' | 'check-failed';
+
+export async function checkGuestProviderModel(providerId: string, model: string, sessionId: string | null | undefined): Promise<GuestProviderModelCheck> {
   if (sessionId) {
     const binding = bySession.get(sessionId);
     const authorized = binding?.providerId === providerId ? providerId : poolAuthorizationProvider(sessionId, providerId, model);
-    if (!authorized || binding?.providerId !== authorized) return false;
+    if (!authorized || binding?.providerId !== authorized) return 'binding-mismatch';
+    const current = (): boolean => bySession.get(sessionId) === binding && getSessionProvider(sessionId) === authorized
+      && (authorized === providerId || poolAuthorizationProvider(sessionId, providerId, model) === authorized);
     try {
-      const allowed = !binding.allowsModel || await binding.allowsModel(model);
-      return allowed && bySession.get(sessionId) === binding && getSessionProvider(sessionId) === authorized
-        && (authorized === providerId || poolAuthorizationProvider(sessionId, providerId, model) === authorized);
-    } catch { return false; }
+      if (binding.allowsModel && !await binding.allowsModel(model)) return 'denied';
+      return current() ? 'allowed' : 'binding-mismatch';
+    } catch {
+      try { return current() ? 'check-failed' : 'binding-mismatch'; }
+      catch { return 'binding-mismatch'; }
+    }
   }
-  return ![...bySession.values()].some((binding) => binding.providerId === providerId && binding.modelAccessRestricted?.());
+  return [...bySession.values()].some((binding) => binding.providerId === providerId && binding.modelAccessRestricted?.())
+    ? 'denied' : 'allowed';
 }
 
 export function restrictCodexRoutesToGuestProvider<T extends { providerId: string }>(

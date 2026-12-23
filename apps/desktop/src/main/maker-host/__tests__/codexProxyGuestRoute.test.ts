@@ -183,6 +183,35 @@ describe('Codex proxy guard for shared-provider guests', () => {
     expect(await statusOf(await request())).toBe(403);
   });
 
+  it.each([
+    ['a failed check', (): Promise<boolean> => Promise.reject(new Error('timeout')), 503, 'shared_provider_check_failed'],
+    ['an explicit refusal', (): boolean => false, 403, 'shared_provider_only'],
+  ] as const)('answers %s with its own status and lets a later allowed request through', async (_label, first, status, code) => {
+    let calls = 0;
+    registerGuestProviderRoute('flaky-guest', 'shared-a', (): boolean | Promise<boolean> => (calls++ === 0 ? first() : true));
+    registerComposed('flaky-guest', 'flaky-thread', 'prompt');
+    const guard = createCodexGuestRoutingGuard('shared-a', 'env-key', 'flaky-guest');
+    const request = () => guard({ model: 'shared-model' }, ctx('/responses', { 'thread-id': 'flaky-thread' }));
+    let seen = 0;
+    let body = '';
+    await (await request())!.localHandler!({ res: {
+      writeHead: (value: number) => { seen = value; },
+      end: (value: string) => { body = value; },
+    } } as never);
+    expect(seen).toBe(status);
+    expect(JSON.parse(body).error.code).toBe(code);
+    expect(await statusOf(request())).toBeUndefined();
+  });
+
+  it('keeps refusing when the grant is released while its check fails', async () => {
+    const guest = registerGuestProviderRoute('released-guest', 'shared-a', async () => {
+      guest.release();
+      throw new Error('timeout');
+    });
+    const guard = createCodexGuestRoutingGuard('shared-a', 'env-key', 'released-guest');
+    expect(await statusOf(guard({ model: 'shared-model' }, ctx('/responses')))).toBe(403);
+  });
+
   it('lets a guest request for a shared model continue to the session route', async () => {
     const guard = createCodexGuestRoutingGuard('shared-a', 'env-key');
     expect(await guard({ model: 'shared-model' }, ctx('/responses', { 'thread-id': 'guest-thread' }))).toBeUndefined();
