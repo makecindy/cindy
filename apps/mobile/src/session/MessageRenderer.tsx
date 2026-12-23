@@ -8136,6 +8136,7 @@ function MarkdownBodyBase({
     ...(Platform.OS === 'android' ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
     ...(boundTextRuns || hasNestedLists && !allowIosUITextView ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
     includeBlockquotes: Platform.OS === 'android' && selectable === true && blocks.length > 1,
+    keepCompactQuotedTextTogether: Platform.OS === 'android' && selectable === true,
     imageRendersPreview,
   }), [allowIosUITextView, blocks.length, boundTextRuns, hasNestedLists, imageRendersPreview, selectable]);
   const groups = useMemo(
