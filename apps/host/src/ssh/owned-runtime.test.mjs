@@ -13,6 +13,13 @@ import { createOwnedSshRuntime } from './owned-runtime.ts';
 async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, writeMarker = () => 0, beforeStop = () => {}, stopGate } = {}) {
   const profileDir = await mkdtemp(path.join(os.tmpdir(), 'owned-ssh-proxy-'));
   t.after(() => rm(profileDir, { recursive: true, force: true }));
+  const cliHome = path.join(profileDir, 'cli-home');
+  const previousHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = cliHome;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousHome;
+  });
   const identity = { account: 'account-a', fingerprint: 'fixture', version: 'a'.repeat(64), available: true };
   const config = { id: 'fixture', hostname: 'fixture.invalid' };
   const agentProxy = { enabled: true, mode: 'tunnel', localHost: '127.0.0.1', localPort: 7890, remotePort: 17893 };
@@ -24,6 +31,7 @@ async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, 
   const admissions = [];
   const statuses = [];
   const markerWrites = [];
+  const versionCommands = [];
   let status = 'disconnected';
   let epoch = 0;
   let onStatus;
@@ -38,10 +46,13 @@ async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, 
         if (epoch !== captured || status !== 'ready') throw new Error('SSH connection changed');
       } };
     },
-    async exec(_command, options) {
+    async exec(command, options) {
       if (options.label === 'kill-codex-daemon') { beforeStop(); await stopGate?.(); }
       options.beforeDispatch?.();
-      if (options.label === 'codex-login-version') return { stdout: identity.version, exitCode: 0 };
+      if (options.label === 'codex-login-version') {
+        versionCommands.push(command);
+        return { stdout: identity.version, exitCode: 0 };
+      }
       let exitCode = 0;
       if (options.label === 'write-agent-proxy-marker') {
         markerWrites.push(options.input.trim());
@@ -81,7 +92,7 @@ async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, 
   t.after(() => runtime.close());
   return {
     agentProxy, trace, admissions, statuses, markerWrites, writePrefs,
-    identity, config, profileDir,
+    identity, config, profileDir, cliHome, versionCommands,
     reload: () => runtime.reload(),
     afterTurnSettled: () => runtime.afterTurnSettled(),
     restartCodex: () => runtime.restartCodex(host, identity.version),
@@ -461,6 +472,52 @@ test('only the latest login survives and no login or identity is stored in the r
   assert.equal(stops, 1);
   assert.deepEqual(await readdir(dir), []);
 });
+
+test('immediate and deferred Codex version checks use Bash regardless of the login shell', async t => {
+  let live = false;
+  let stops = 0;
+  const f = await ownedProxyFixture(t, { live: () => live, stopDaemon() { stops++; } });
+  await f.connect();
+  await f.restartCodex();
+  assert.equal(stops, 1);
+  assert.ok(f.versionCommands.length);
+  const immediate = f.versionCommands.length;
+  live = true;
+  assert.deepEqual(await f.restartCodex(), { ok: true, deferred: true });
+  await f.interrupt('failed');
+  live = false;
+  await f.connect();
+  await f.afterTurnSettled();
+  assert.equal(stops, 2);
+  assert.ok(f.versionCommands.length > immediate);
+  for (const command of f.versionCommands) assert.match(command, /^bash -c '[\s\S]+'$/);
+});
+
+for (const change of ['unchanged', 'replaced', 'deleted', 'superseded by managed login']) {
+  test('with an empty managed login a deferred restart tracks the CLI login when ' + change, async t => {
+    let live = true;
+    let stops = 0;
+    const f = await ownedProxyFixture(t, { live: () => live, stopDaemon() { stops++; } });
+    const managed = path.join(f.profileDir, 'codex-home', 'auth.json');
+    const cli = path.join(f.cliHome, 'auth.json');
+    await mkdir(path.dirname(managed));
+    await mkdir(f.cliHome);
+    await writeFile(managed, '');
+    await writeFile(cli, 'initial fixture');
+    await f.connect();
+    assert.deepEqual(await f.restartCodex(), { ok: true, deferred: true });
+    await f.interrupt('disconnected');
+    if (change === 'replaced') await writeFile(cli, 'replacement fixture');
+    if (change === 'deleted') await rm(cli);
+    if (change === 'superseded by managed login') await writeFile(managed, 'managed fixture');
+    await f.restartHost();
+    live = false;
+    await f.connect();
+    await f.afterTurnSettled();
+    assert.equal(stops, change === 'unchanged' ? 1 : 0);
+    assert.ok(!f.statuses.at(-1).codexRestartPending);
+  });
+}
 
 test('replacing the local login invalidates the pending remote restart', async t => {
   let live = true;

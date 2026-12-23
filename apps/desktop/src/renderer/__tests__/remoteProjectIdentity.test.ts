@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { __testing as dataOwner, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   collectProjectDevices,
   projectDisplayLabelWithMachine,
   resolveRemoteProjectMachineIdentity,
 } from '@/features/cc-agent/lib/remoteProjectIdentity';
-import { remoteSshHostsStore } from '@/lib/remoteSshHostsStore';
 
 function sshHost(
   id: string,
@@ -162,8 +162,22 @@ describe('projectDisplayLabelWithMachine', () => {
 });
 
 describe('remoteSshHostsStore', () => {
+  let remoteSshHostsStore: typeof import('@/lib/remoteSshHostsStore').remoteSshHostsStore;
+  let push: (value: RemoteHostSnapshot) => void;
+
+  beforeAll(async () => {
+    const remoteSsh = { onStatusChanged(fn: typeof push) { push = fn; } };
+    vi.stubGlobal('window', { electronAPI: { remoteSsh } });
+    try {
+      ({ remoteSshHostsStore } = await import('@/lib/remoteSshHostsStore'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   afterEach(() => {
     remoteSshHostsStore.reset();
+    dataOwner.reset();
     vi.unstubAllGlobals();
   });
 
@@ -199,13 +213,8 @@ describe('remoteSshHostsStore', () => {
     expect(remoteSshHostsStore.get()).toEqual([freshHost]);
   });
 
-  it('keeps a pending restart across list refresh only for the same connection and account', async () => {
-    let push!: (value: RemoteHostSnapshot) => void;
-    const remoteSsh = { onStatusChanged(fn: typeof push) { push = fn; } };
-    vi.stubGlobal('window', { electronAPI: { remoteSsh } });
-    vi.resetModules();
-    const { remoteSshHostsStore: store } = await import('@/lib/remoteSshHostsStore');
-    const { setDataOwnerGeneration } = await import('@/contexts/dataOwnerGeneration');
+  it('keeps a pending restart across list refresh only for the same connection and account', () => {
+    const store = remoteSshHostsStore;
     const host = { ...sshHost('remote'), statusChangedAt: 42 };
     push({ ...host, codexRestartPending: true });
     expect(store.replace([host])[0]?.codexRestartPending).toBe(true);
