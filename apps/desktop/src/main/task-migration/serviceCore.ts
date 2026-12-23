@@ -20,12 +20,13 @@ import {
   FILE_PEER_MAX_BYTES,
   FILE_PEER_CHANNEL,
   createAdaptiveWindow,
-  classifyTransferFailure,
+  classifyTransferError,
   isSnapshotRetentionExpired,
   probePeerChunks,
   resumableChunkBytes,
   snapshotRetainedUntil,
   type ChunkProbePart,
+  type ChunkProbeInvokeOptions,
   type ChunkTransferCaps,
   type MigrationFile,
   type MigrationResources,
@@ -102,6 +103,8 @@ const log = createLogger('task-migration');
 const EXTERNAL_TRANSCRIPT_MIN_BYTES = 32 * 1024 * 1024;
 const MAX_REPORTED_SKIPPED = 100;
 const DESKTOP_STAGED_PARTS = 2;
+const SNAPSHOT_EXPIRE_RETRY_MS = 15 * 60_000;
+const SNAPSHOT_EXPIRE_MAX_ATTEMPTS = 8;
 
 export { migrationErrorCode };
 
@@ -754,20 +757,46 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
 
   interface ChunkResume {
     caps: ChunkTransferCaps;
-    probe?: (parts: ChunkProbePart[]) => Promise<Set<string>>;
+    probe?: (parts: ChunkProbePart[], signal?: AbortSignal) => Promise<Set<string>>;
   }
   async function chunkResume(scope: Scope, device: string, signal?: AbortSignal): Promise<ChunkResume | undefined> {
-    const invokeFilePeer = (deviceId: string, channel: string, args: unknown[]) =>
-      remoteInvoke(deviceId, channel, args, { preSend: scope.assertCurrent });
-    const caps = await ports.taskCopyPeerChunkCaps?.(device, invokeFilePeer, signal).catch(() => null);
+    const invokeFilePeer = (
+      deviceId: string,
+      channel: string,
+      args: unknown[],
+      options?: ChunkProbeInvokeOptions,
+    ) =>
+      remoteInvoke(
+        deviceId,
+        channel,
+        args,
+        options?.close
+          ? undefined
+          : {
+              preSend: () => {
+                scope.assertCurrent();
+                options?.signal?.throwIfAborted();
+              },
+              ...(options?.signal ? { cancelWait: options.signal } : {}),
+            },
+      );
+    const caps = await ports.taskCopyPeerChunkCaps?.(
+      device,
+      (deviceId, channel, args) => invokeFilePeer(deviceId, channel, args),
+      signal,
+    ).catch(() => null);
     scope.assertCurrent();
     if (!caps) return undefined;
     return {
       caps,
       ...(caps.partProbe
         ? {
-            probe: (parts: ChunkProbePart[]) =>
-              probePeerChunks((request) => invokeFilePeer(device, FILE_PEER_CHANNEL, [request]), parts),
+            probe: (parts: ChunkProbePart[], probeSignal?: AbortSignal) =>
+              probePeerChunks(
+                (request, options) => invokeFilePeer(device, FILE_PEER_CHANNEL, [request], options),
+                parts,
+                probeSignal ?? signal,
+              ),
           }
         : {}),
     };
@@ -1051,27 +1080,111 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     if (revisionOf(members) !== record.sourceRevision) throw new Error('MIGRATION_SOURCE_CHANGED');
   }
 
+  type ExpireReconcile =
+    | { state: 'complete'; restoredBindings?: MigrationHandoff['restoredBindings'] }
+    | { state: 'cancelled' }
+    | { state: 'deferred' };
+
+  async function reconcileExpiringMove(scope: Scope, record: MigrationHandoff): Promise<ExpireReconcile> {
+    const receipt = await invoke(
+      record.targetDeviceId,
+      { action: 'receipt', id: record.id, sourceSessionId: record.sessionId },
+      scope,
+    ).catch(() => null);
+    if (!receipt) return { state: 'deferred' };
+    if (receipt.stage === 'active')
+      return { state: 'complete', restoredBindings: receipt.restoredBindings };
+    if (receipt.stage === 'cancelled') return { state: 'cancelled' };
+    if (receipt.stage) return { state: 'deferred' };
+    const cancelled = await invoke(
+      record.targetDeviceId,
+      { action: 'cancel-receive', id: record.id, sourceSessionId: record.sessionId },
+      scope,
+    ).catch(() => null);
+    if (!cancelled) return { state: 'deferred' };
+    if (cancelled.stage === 'active')
+      return { state: 'complete', restoredBindings: cancelled.restoredBindings };
+    if (cancelled.stage === 'cancelled') return { state: 'cancelled' };
+    return { state: 'deferred' };
+  }
+
+  function deferSnapshotExpiry(scope: Scope, record: MigrationHandoff & { kind: 'outgoing' }) {
+    const attempts = (record.expireAttempts ?? 0) + 1;
+    const retry = attempts < SNAPSHOT_EXPIRE_MAX_ATTEMPTS;
+    saveOutgoing(scope, {
+      ...record,
+      retainedUntil: retry ? Date.now() + SNAPSHOT_EXPIRE_RETRY_MS : undefined,
+      expireAttempts: retry ? attempts : undefined,
+    });
+  }
+
   async function expireRetainedSnapshot(scope: Scope, sessionId: string) {
-    const record = scope.read(sessionId);
+    const observed = scope.read(sessionId);
     if (
-      record?.kind !== 'outgoing' ||
-      record.stage !== 'transferring' ||
+      observed?.kind !== 'outgoing' ||
+      observed.stage !== 'transferring' ||
       running.has(`${scope.root}:${sessionId}`) ||
-      !isSnapshotRetentionExpired(record.retainedUntil, Date.now())
+      !isSnapshotRetentionExpired(observed.retainedUntil, Date.now())
     )
       return;
-    await cleanupOutgoing(scope, record);
-    scope.assertCurrent();
-    const latest = scope.read(sessionId);
-    if (latest?.kind !== 'outgoing' || latest.id !== record.id || running.has(`${scope.root}:${sessionId}`)) return;
-    saveOutgoing(scope, {
-      ...latest,
-      stage: 'cancelled',
-      error: latest.error ?? 'MIGRATION_SNAPSHOT_EXPIRED',
-      retainedUntil: undefined,
-      confirming: undefined,
-      waitingForTurn: undefined,
-    });
+    const completed = await withCrossProcessLock(
+      path.join(scope.root, `source-${sessionId}.lock`),
+      { label: 'task-migration', waitMs: 0, beforeAttempt: scope.assertCurrent },
+      async (lock): Promise<boolean> => {
+        if (!lock.held) return false;
+        scope.assertCurrent();
+        const record = scope.read(sessionId);
+        if (
+          record?.kind !== 'outgoing' ||
+          record.id !== observed.id ||
+          record.stage !== 'transferring' ||
+          running.has(`${scope.root}:${sessionId}`) ||
+          !isSnapshotRetentionExpired(record.retainedUntil, Date.now())
+        )
+          return false;
+        let outcome: ExpireReconcile = { state: 'cancelled' };
+        if (record.move && record.confirming) {
+          outcome = await reconcileExpiringMove(scope, record);
+          if (outcome.state === 'deferred') {
+            deferSnapshotExpiry(scope, record);
+            return false;
+          }
+        }
+        await cleanupOutgoing(scope, record);
+        scope.assertCurrent();
+        const latest = scope.read(sessionId);
+        if (latest?.kind !== 'outgoing' || latest.id !== record.id || running.has(`${scope.root}:${sessionId}`))
+          return false;
+        if (outcome.state === 'complete') {
+          saveOutgoing(scope, {
+            ...latest,
+            stage: 'complete',
+            error: undefined,
+            errorPath: undefined,
+            errorSize: undefined,
+            confirming: undefined,
+            retainedUntil: undefined,
+            expireAttempts: undefined,
+            ...(outcome.restoredBindings ? { restoredBindings: outcome.restoredBindings } : {}),
+          });
+          return true;
+        }
+        saveOutgoing(scope, {
+          ...latest,
+          stage: 'cancelled',
+          error: latest.error ?? 'MIGRATION_SNAPSHOT_EXPIRED',
+          retainedUntil: undefined,
+          confirming: undefined,
+          expireAttempts: undefined,
+          waitingForTurn: undefined,
+        });
+        return false;
+      },
+    );
+    if (completed) {
+      scope.assertCurrent();
+      await finalizeMove(scope, observed.id, sessionId);
+    }
   }
 
   async function cleanupOutgoing(scope: Scope, record: MigrationHandoff) {
@@ -1122,7 +1235,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                 live.committing = false;
                 live.progress = undefined;
                 await cleanupOutgoing(copyScope, r);
-                Object.assign(r, { stage: 'preparing', retainedUntil: undefined, ...extra });
+                Object.assign(r, { stage: 'preparing', retainedUntil: undefined, expireAttempts: undefined, ...extra });
                 saveOutgoing(scope, { ...r, kind: 'outgoing' });
                 await prepare(copyScope, r);
                 Object.assign(r, { stage: 'transferring' });
@@ -1162,6 +1275,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             errorSize: undefined,
             waitingForTurn: undefined,
             confirming: undefined,
+            expireAttempts: undefined,
           });
         }
       },
@@ -1179,14 +1293,15 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
           scope.assertCurrent();
           const latest = scope.read(record.sessionId);
           if (latest?.kind !== 'outgoing' || latest.id !== record.id) return;
+          const errorCode = migrationErrorCode(error);
           const retainedUntil =
             latest.stage === 'transferring'
-              ? snapshotRetainedUntil(classifyTransferFailure(migrationErrorCode(error)), Date.now())
+              ? snapshotRetainedUntil(classifyTransferError(error), Date.now())
               : undefined;
           const failed = {
             ...latest,
             retainedUntil,
-            error: migrationErrorCode(error),
+            error: errorCode,
             errorPath:
               error instanceof MigrationPathError ? error.relPath.slice(0, 1024) : undefined,
             errorSize:
@@ -2277,6 +2392,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                     errorPath: undefined,
                     errorSize: undefined,
                     confirming: undefined,
+                    expireAttempts: undefined,
                     restoredBindings: receipt.restoredBindings,
                   };
                   saveOutgoing(scope, done);
@@ -2290,6 +2406,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                 stage: 'cancelled' as const,
                 waitingForTurn: undefined,
                 confirming: undefined,
+                expireAttempts: undefined,
               };
               await cleanupOutgoing(scope, record);
               scope.assertCurrent();
