@@ -68,7 +68,7 @@ import {
 } from '../maker-host/managed-skills.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, maySwitchOrphanedCodexAccount, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
-import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
+import { hasConflictingSessionSubscriptionAccounts, readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
 import { accountIdValid, readAccountBinding } from '../subscription-accounts/store.js';
 import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { migratedLocalAccountGroup } from '../subscription-accounts/apiKeyMembers.js';
@@ -14758,7 +14758,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (cleared) await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
       return cleared;
     },
-    bindingMatchesBaseline: (sessionId, baseline, profile) => {
+    bindingMatchesBaseline: (sessionId, baseline, profile, sdkSessionId) => {
+      if (profile.providerId && hasConflictingSessionSubscriptionAccounts(sessionId, profile.providerId, sdkSessionId)) return false;
       const binding = peekModelGroupSessionBinding(sessionId);
       return !binding || targetMatchesPickedKey(binding.pickedKey, {
         agentKind: profile.agentKind,

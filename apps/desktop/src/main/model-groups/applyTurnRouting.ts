@@ -428,10 +428,24 @@ export async function runModelGroupBeforeSend(
             model: row.model ?? '',
             agentDeviceId: row.agentDeviceId ?? null,
           };
-          const retired = ports.assertRouteCurrent
-            ? await ports.retireScheduledBaseline(sessionId, row.scheduledModelBaseline, retireTarget, ports.assertRouteCurrent)
-            : await ports.retireScheduledBaseline(sessionId, row.scheduledModelBaseline, retireTarget);
-          if (!retired) return { switched: false };
+          let retired = false;
+          try {
+            retired = ports.assertRouteCurrent
+              ? await ports.retireScheduledBaseline(sessionId, row.scheduledModelBaseline, retireTarget, ports.assertRouteCurrent)
+              : await ports.retireScheduledBaseline(sessionId, row.scheduledModelBaseline, retireTarget);
+          } catch (error) {
+            ports.assertRouteCurrent?.();
+            log.warn('model group failed to retire scheduled baseline after switch', {
+              sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            unsavedRetirement = true;
+            throwIpcError('HARNESS_SWITCH_NOT_READY', 'The scheduled model has not been retired; retry the send');
+          }
+          if (!retired) {
+            unsavedRetirement = true;
+            throwIpcError('HARNESS_SWITCH_NOT_READY', 'The scheduled model has not been retired; retry the send');
+          }
         }
         if (options.signal?.aborted) return { switched: false };
         ports.assertRouteCurrent?.();

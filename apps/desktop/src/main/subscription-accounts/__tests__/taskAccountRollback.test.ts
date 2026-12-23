@@ -24,7 +24,9 @@ vi.mock('../placement.js', () => ({
   resolveSubscriptionPoolProvider: vi.fn(),
 }));
 
-import { resetTaskSubscriptionBinding } from '../taskAccount.js';
+import { hasConflictingSessionSubscriptionAccounts, resetTaskSubscriptionBinding } from '../taskAccount.js';
+import { readAccountBinding } from '../store.js';
+import { resolveSubscriptionPoolProvider } from '../placement.js';
 
 describe('resetTaskSubscriptionBinding', () => {
   beforeEach(() => {
@@ -43,5 +45,33 @@ describe('resetTaskSubscriptionBinding', () => {
       onRollbackError,
     )).rejects.toThrow('cleanup failed');
     expect(onRollbackError).toHaveBeenCalledWith(rollbackError);
+  });
+});
+
+
+describe('hasConflictingSessionSubscriptionAccounts', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('reports task and native session pins that disagree after a restarted account switch', () => {
+    vi.mocked(resolveSubscriptionPoolProvider).mockReturnValue({
+      kind: 'openai', providerId: 'openai', apiKey: false, created: false, ownAccount: undefined,
+    } as never);
+    vi.mocked(readAccountBinding).mockImplementation((key: string) => {
+      if (key === 'task:session') return { accountId: 'acct-b', providerId: 'openai' } as never;
+      if (key === 'native:sdk-a') return { accountId: 'acct-a', providerId: 'openai' } as never;
+      return undefined;
+    });
+    expect(hasConflictingSessionSubscriptionAccounts('session', 'openai', 'sdk-a')).toBe(true);
+    expect(hasConflictingSessionSubscriptionAccounts('session', 'openai', null)).toBe(false);
+  });
+
+  it('accepts aligned task and native session pins', () => {
+    vi.mocked(resolveSubscriptionPoolProvider).mockReturnValue({
+      kind: 'openai', providerId: 'openai', apiKey: false, created: false, ownAccount: undefined,
+    } as never);
+    vi.mocked(readAccountBinding).mockReturnValue({ accountId: 'acct-a', providerId: 'openai' } as never);
+    expect(hasConflictingSessionSubscriptionAccounts('session', 'openai', 'sdk-a')).toBe(false);
   });
 });

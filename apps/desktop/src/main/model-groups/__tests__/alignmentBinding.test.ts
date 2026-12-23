@@ -2018,6 +2018,37 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding(sessionId)?.recoveryTargetKey).toBeUndefined();
   });
 
+  it('blocks a marker-only send when scheduled baseline retirement fails', async () => {
+    const sessionId = 'recover-marker-baseline-retire-fail';
+    prepare(sessionId);
+    expect(markModelGroupRecoveryTarget(sessionId, targetKey)).toBe(true);
+    expect(clearModelGroupAlignments(selection.id, alignment.id, sessionId)).toBe(1);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retireScheduledBaseline = vi.fn().mockRejectedValueOnce(
+      Object.assign(new Error('locked'), { code: 'SQLITE_BUSY' }),
+    );
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    await expect(runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      retireScheduledBaseline,
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true })).rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
+    expect(retireScheduledBaseline).toHaveBeenCalledTimes(1);
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(fromKey);
+    expect(readModelGroupSessionBinding(sessionId)?.recoveryTargetKey).toBe(targetKey);
+  });
+
   it('discards a prepared recovery marker when the switch fails before mutation', async () => {
     const sessionId = 'recover-marker-switch-failed';
     prepare(sessionId);

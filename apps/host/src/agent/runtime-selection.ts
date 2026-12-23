@@ -153,6 +153,7 @@ import { readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/p
 import {
   bindSessionSubscriptionAccount,
   clearSessionSubscriptionAccount,
+  hasConflictingSessionSubscriptionAccounts,
   readSessionBoundSubscriptionAccount,
   resetTaskSubscriptionBinding,
 } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
@@ -1498,7 +1499,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           agentDeviceId: baseline?.agentDeviceId ?? row?.agentDeviceId ?? null,
           ...(baseline?.accountId ? { accountId: baseline.accountId } : {}),
         }) && (baseline?.accountId !== null || modelGroupCandidateAccountId(binding.pickedKey) === undefined));
-        if (row?.status === 'active' && raw && baseline && bindingMatchesBaseline
+        const conflictingAccounts = !!row?.providerId && hasConflictingSessionSubscriptionAccounts(
+          sessionId, row.providerId, row.sdkSessionId,
+        );
+        if (row?.status === 'active' && raw && baseline && bindingMatchesBaseline && !conflictingAccounts
           && isNoopScheduledModelBaseline(baseline, {
             ...row, agentKind: dbToMakerEngineKind(row.agentKind),
           })) {

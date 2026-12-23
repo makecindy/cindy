@@ -107,6 +107,7 @@ export function createScheduledModelScope(deps: {
     sessionId: string,
     baseline: ScheduledModelBaseline,
     profile: { agentKind: string; providerId: string | null; model: string; agentDeviceId?: string | null },
+    sdkSessionId?: string | null,
   ) => boolean;
   reconcileBinding?: (
     sessionId: string,
@@ -218,7 +219,7 @@ export function createScheduledModelScope(deps: {
         }
       }
       if (row && deps.clearNoop && isNoopScheduledModelBaseline(baseline, row.profile)) {
-        if (deps.bindingMatchesBaseline?.(sessionId, baseline, row.profile) === false) return;
+        if (deps.bindingMatchesBaseline?.(sessionId, baseline, row.profile, row.sdkSessionId) === false) return;
         const cleared = await deps.clearNoop(sessionId, row.baseline!, baseline);
         assertOwner(owner);
         if (!cleared) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');

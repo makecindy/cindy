@@ -18,6 +18,18 @@ export function readSessionBoundSubscriptionAccount(
   return readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId;
 }
 
+export function hasConflictingSessionSubscriptionAccounts(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): boolean {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref || !nativeSessionId) return false;
+  const task = readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId;
+  const native = readAccountBinding(`native:${nativeSessionId}`, ref.kind)?.accountId;
+  return !!task && !!native && task !== native;
+}
+
 export async function bindSessionSubscriptionAccount(
   sessionId: string,
   providerId: string,
