@@ -1303,9 +1303,11 @@ var cindyMail = (function () {
         }
       }
       let attachmentQueued = false;
+      let queuedSnapshot;
       if (['attach', 'image'].includes(match[1]) && adapter.richText && edit && !edit.sent && !edit.sending && message.mailAttachment) {
         cancelMailSend(key);
         if (edit.error?.execution === 'not_executed' && !edit.error.stale) edit.error = undefined;
+        queuedSnapshot = { additions: edit.additions, bodyHtml: edit.fields.bodyHtml, revision: edit.revision };
         edit.additions = [...(edit.additions || []), message.mailAttachment];
         if (message.mailAttachment.contentId) {
           const alt = message.mailAttachment.filename.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -1409,13 +1411,23 @@ var cindyMail = (function () {
       if (["change", "attach", "image", "quote"].includes(match[1])) {
         if (match[1] === "change" && !formChanged && (edit.syncing || edit.savedRevision === edit.revision)) return;
         const canPublishEdit = () => isLiveDraft(key, edit) && edit.revision === actionRevision;
-        const superseded = () => ['attach', 'image'].includes(match[1]) && attachmentQueued
-          ? { ok: true, accepted: true } : undefined;
+        const superseded = () => {
+          if (!['attach', 'image'].includes(match[1]) || !attachmentQueued) return;
+          return isLiveDraft(key, edit)
+            ? { ok: true, accepted: true }
+            : { ok: false, execution: 'not_executed', message: copy.failed };
+        };
         if (!canPublishEdit()) return superseded();
         clearTimeout(edit.timer);
         var selected = await adapter.selectAccount(record.account);
         if (!canPublishEdit()) return superseded();
         if (!selected.ok && ['attach', 'image'].includes(match[1])) {
+          if (queuedSnapshot) {
+            edit.additions = queuedSnapshot.additions;
+            edit.fields.bodyHtml = queuedSnapshot.bodyHtml;
+            edit.revision = queuedSnapshot.revision;
+            attachmentQueued = false;
+          }
           if (isLiveDraft(key, edit) && !edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
             scheduleMailSave(key, record.callId, copy.failed);
           return { ok: false, execution: 'not_executed', message: selected.message || copy.failed };

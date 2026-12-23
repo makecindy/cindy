@@ -2046,6 +2046,55 @@ test('a rejected attachment keeps an earlier unsaved edit scheduled for autosave
   await f.advance(2000);
   assert.equal(f.writes.filter(w => !w.send).length, 1);
   assert.equal(f.current().headers.subject, '保存中的主题');
+  assert.equal(f.current().attachments.length, 0);
+  const retryId = 'attach-select-retry';
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: retryId,
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'notes.txt', bytes: 12 },
+  });
+  assert.deepEqual(f.receipts.at(-1), { type: 'card-action-ack', clickId: retryId, status: 'accepted' });
+  await f.advance(2000);
+  assert.equal(f.current().attachments.filter(a => a.filename === 'notes.txt').length, 1);
+});
+
+test('an attachment discarded by a fresh draft present is reported rejected', async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let gate = true;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (gate) {
+        gate = false;
+        started.resolve();
+        await release.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-replaced',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'gone.txt', bytes: 6 },
+  });
+  await started.promise;
+  await f.present();
+  release.resolve();
+  await pending;
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-replaced')?.status, 'rejected');
+  await f.advance(2000);
+  assert.equal(f.current().attachments.some(a => a.filename === 'gone.txt'), false);
 });
 
 test('a queued attachment stays accepted when another edit advances the revision', async () => {
