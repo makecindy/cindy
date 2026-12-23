@@ -140,6 +140,7 @@ import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
 import { TaskArchiveUndoHost } from '@/session/TaskArchiveUndoNotice';
+import { AndroidFileExportProvider } from '@/session/AndroidFileExportHost';
 import { MobileVoiceCallHost } from '@/voice-call/MobileVoiceCallHost';
 
 const holdSplash = () => undefined;
@@ -357,6 +358,24 @@ function NavigationGate() {
   if (auth.recoveringSession) return <CenteredScreen title={loginText('restoringSession')} />;
   if (!auth.initialized) return null;
 
+  const navigation = (
+    <RemoteDesktopHost>
+      <McpAppViewsProvider>
+      <RecentMessageHistoriesProvider key={auth.accountGeneration}>
+      <ResidentHomeListProvider>
+      <HomeRosterStoreProvider>
+      <PluginPromptReadsProvider>
+      <OwnedSharedTasksProvider>
+        <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
+      </OwnedSharedTasksProvider>
+      </PluginPromptReadsProvider>
+      </HomeRosterStoreProvider>
+      </ResidentHomeListProvider>
+      </RecentMessageHistoriesProvider>
+      </McpAppViewsProvider>
+    </RemoteDesktopHost>
+  );
+
   return (
     <NavigationThemeProvider value={navigationTheme}>
       <IncomingShareBridge />
@@ -366,21 +385,9 @@ function NavigationGate() {
       {Platform.OS === 'android' ? (
         <StatusBar style={statusBarStyle} />
       ) : null}
-      <RemoteDesktopHost>
-        <McpAppViewsProvider>
-        <RecentMessageHistoriesProvider key={auth.accountGeneration}>
-        <ResidentHomeListProvider>
-        <HomeRosterStoreProvider>
-        <PluginPromptReadsProvider>
-        <OwnedSharedTasksProvider>
-          <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
-        </OwnedSharedTasksProvider>
-        </PluginPromptReadsProvider>
-        </HomeRosterStoreProvider>
-        </ResidentHomeListProvider>
-        </RecentMessageHistoriesProvider>
-        </McpAppViewsProvider>
-      </RemoteDesktopHost>
+      {Platform.OS === 'android' && auth.isAuthenticated ? (
+        <AndroidFileExportProvider>{navigation}</AndroidFileExportProvider>
+      ) : navigation}
       <TaskArchiveUndoHost />
       <MobileVoiceCallHost />
       <ChatInviteHost ready={auth.initialized && auth.isAuthenticated

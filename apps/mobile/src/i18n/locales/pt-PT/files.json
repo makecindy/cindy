@@ -1,4 +1,19 @@
 {
+  "background": {
+    "preparing": "A ler ficheiro do computador",
+    "downloading": "A descarregar ficheiro",
+    "ready": "Pronto para partilhar",
+    "sharing": "A abrir a partilha…",
+    "interrupted": "Descarga interrompida",
+    "failed": "Falha ao descarregar",
+    "foregroundHint": "Pode sair desta página. Mantenha o Cindy em primeiro plano até terminar a descarga.",
+    "interruptedHint": "O Cindy passou para segundo plano. Volte a descarregar a partir da lista de ficheiros ou da pré-visualização.",
+    "finishCurrent": "Partilhe ou remova a exportação atual antes de iniciar outra.",
+    "collapse": "Minimizar",
+    "expand": "Mostrar controlos de exportação",
+    "share": "Partilhar ficheiro",
+    "discard": "Remover"
+  },
   "browser": {
     "shareAll": "Partilhar / Guardar tudo",
     "showAll": "Ver todos os ficheiros",

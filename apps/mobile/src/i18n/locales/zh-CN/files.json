@@ -1,4 +1,19 @@
 {
+  "background": {
+    "preparing": "正在从电脑读取文件",
+    "downloading": "正在下载文件",
+    "ready": "文件已可分享",
+    "sharing": "正在打开分享…",
+    "interrupted": "下载已中断",
+    "failed": "下载失败",
+    "foregroundHint": "可以离开此页面。下载完成前，请让 Cindy 保持在前台。",
+    "interruptedHint": "Cindy 切到了后台。请从文件列表或预览页重新下载。",
+    "finishCurrent": "请先分享或移除当前导出，再下载其他文件。",
+    "collapse": "收起",
+    "expand": "展开文件导出控件",
+    "share": "分享文件",
+    "discard": "移除"
+  },
   "browser": {
     "shareAll": "全部分享 / 保存",
     "showAll": "查看全部文件",

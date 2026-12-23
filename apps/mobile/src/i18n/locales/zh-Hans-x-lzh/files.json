@@ -1,4 +1,19 @@
 {
+  "background": {
+    "preparing": "方自电脑读取",
+    "downloading": "方下载",
+    "ready": "可分享",
+    "sharing": "方启分享…",
+    "interrupted": "下载已断",
+    "failed": "下载未成",
+    "foregroundHint": "可离此页。下载未毕，Cindy 须留在前台。",
+    "interruptedHint": "Cindy 已入后台。由文件列表或预览页重试。",
+    "finishCurrent": "先分享或移除此文件，再下载他件。",
+    "collapse": "收起",
+    "expand": "展开导出控件",
+    "share": "分享文件",
+    "discard": "移除"
+  },
   "browser": {
     "shareAll": "尽享或存",
     "showAll": "观诸文卷",

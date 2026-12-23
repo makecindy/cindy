@@ -1,4 +1,19 @@
 {
+  "background": {
+    "preparing": "正在從電腦讀取檔案",
+    "downloading": "正在下載檔案",
+    "ready": "檔案已可分享",
+    "sharing": "正在開啟分享…",
+    "interrupted": "下載已中斷",
+    "failed": "下載失敗",
+    "foregroundHint": "可以離開此頁面。下載完成前，請讓 Cindy 保持在前景。",
+    "interruptedHint": "Cindy 已切到背景。請從檔案清單或預覽頁重新下載。",
+    "finishCurrent": "請先分享或移除目前的匯出檔案，再下載其他檔案。",
+    "collapse": "收合",
+    "expand": "展開檔案匯出控制項",
+    "share": "分享檔案",
+    "discard": "移除"
+  },
   "browser": {
     "shareAll": "全部分享 / 儲存",
     "showAll": "查看所有檔案",

@@ -1,4 +1,19 @@
 {
+  "background": {
+    "preparing": "Membaca file dari komputer",
+    "downloading": "Mengunduh file",
+    "ready": "Siap dibagikan",
+    "sharing": "Membuka opsi berbagi…",
+    "interrupted": "Unduhan terhenti",
+    "failed": "Unduhan gagal",
+    "foregroundHint": "Anda dapat meninggalkan halaman ini. Biarkan Cindy tetap di latar depan sampai unduhan selesai.",
+    "interruptedHint": "Cindy beralih ke latar belakang. Mulai unduhan lagi dari daftar file atau pratinjau.",
+    "finishCurrent": "Bagikan atau hapus ekspor saat ini sebelum memulai yang lain.",
+    "collapse": "Minimalkan",
+    "expand": "Tampilkan kontrol ekspor file",
+    "share": "Bagikan file",
+    "discard": "Hapus"
+  },
   "browser": {
     "shareAll": "Bagikan / Simpan semua",
     "showAll": "Lihat semua file",

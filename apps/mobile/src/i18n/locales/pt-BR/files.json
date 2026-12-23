@@ -1,4 +1,19 @@
 {
+  "background": {
+    "preparing": "Lendo arquivo do computador",
+    "downloading": "Baixando arquivo",
+    "ready": "Pronto para compartilhar",
+    "sharing": "Abrindo o compartilhamento…",
+    "interrupted": "Download interrompido",
+    "failed": "Falha no download",
+    "foregroundHint": "Você pode sair desta página. Mantenha o Cindy em primeiro plano até o download terminar.",
+    "interruptedHint": "O Cindy foi para segundo plano. Inicie o download novamente pela lista de arquivos ou pela prévia.",
+    "finishCurrent": "Compartilhe ou remova a exportação atual antes de iniciar outra.",
+    "collapse": "Minimizar",
+    "expand": "Mostrar controles de exportação",
+    "share": "Compartilhar arquivo",
+    "discard": "Remover"
+  },
   "browser": {
     "shareAll": "Compartilhar / Salvar tudo",
     "showAll": "Ver todos os arquivos",
