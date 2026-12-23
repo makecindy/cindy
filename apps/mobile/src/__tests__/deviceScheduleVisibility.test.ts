@@ -217,7 +217,7 @@ it.each(['current', 'scope changed', 'mutation reseed'] as const)('consumes pull
     reseed = () => { void loadSessions(); };
     const refreshed = refreshSessions();
     await Promise.resolve();
-    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls.map(([, , args]) => args[1])).toEqual(['active', 'archived']);
     if (mode === 'current') void loadSessions();
     noteScheduleEventInIndexCache(deviceId, { invalidate: true, sessionId: 'task', scheduleListChanged: false });
     queued = loadSharedSessionScheduleIndex(deviceId, maker, undefined, { includeHistory: true });

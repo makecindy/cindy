@@ -7,6 +7,7 @@ import { codexScopedQuotaGroupKey, matchCodexBucketForModel } from '@cindy/maker
 import { earliestExpiringPerAccount, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import {
   parsePluginQuotaWindowLabel,
+  pluginQuotaWindowKind,
   selectPluginWindowsForModel,
   type PluginQuotaModelRef,
   type PluginQuotaWindow,
@@ -581,6 +582,52 @@ function periodSortRank(periodRaw: string, window: MenubarWindowInput): number {
   if (window.windowMinutes >= 7 * 24 * 60) return 0;
   if (window.windowMinutes > 0 && window.windowMinutes < 24 * 60) return 1;
   return 2;
+}
+
+function isAntigravityDetailSource(source: Pick<MenubarSubscriptionInput, 'family' | 'providerId' | 'brand'>): boolean {
+  return (source.family === 'plugin' || source.family === 'shared')
+    && isAntigravityProviderId(source.providerId, source.brand);
+}
+
+function antigravityDisplayPeriodKind(periodRaw: string, window: MenubarWindowInput): 'short' | 'week' | null {
+  if (window.kind === 'session') return 'short';
+  if (window.kind === 'week') return 'week';
+  if (window.kind !== 'custom') return null;
+  const kind = pluginQuotaWindowKind({ label: periodRaw, windowMinutes: window.windowMinutes });
+  return kind === 'session' ? 'short' : kind === 'week' ? 'week' : null;
+}
+
+function detailWindowPeriodRaw(window: MenubarWindowInput): string {
+  const raw = window.displayLabel ?? window.label ?? '';
+  return splitCustomWindowLabel(raw)?.periodRaw ?? raw;
+}
+
+function orderAntigravityShortFirst<T>(
+  source: Pick<MenubarSubscriptionInput, 'family' | 'providerId' | 'brand'>,
+  items: readonly T[],
+  periodKindOf: (item: T) => 'short' | 'week' | null,
+): readonly T[] {
+  if (items.length < 2 || !isAntigravityDetailSource(source)) return items;
+  const slots: number[] = [];
+  const shortItems: T[] = [];
+  const weekItems: T[] = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const kind = periodKindOf(items[index]!);
+    if (kind === 'short') {
+      slots.push(index);
+      shortItems.push(items[index]!);
+    } else if (kind === 'week') {
+      slots.push(index);
+      weekItems.push(items[index]!);
+    }
+  }
+  if (shortItems.length === 0 || weekItems.length === 0) return items;
+  const reordered = [...items];
+  const sorted = [...shortItems, ...weekItems];
+  for (let index = 0; index < slots.length; index += 1) {
+    reordered[slots[index]!] = sorted[index]!;
+  }
+  return reordered;
 }
 
 function quotaWindowScope(window: MenubarWindowInput) {
@@ -1782,11 +1829,11 @@ class Builder {
 
   private subscriptionDetail(source: MenubarSubscriptionInput): MenubarDetail {
     const state = this.state(source);
-    const ownerName = this.sharedIdentity(source)?.ownerName;
+    const sharedLabel = this.sharedIdentity(source)?.label;
     const custom = this.customLabel(source);
     const providerName = this.customProviderName(source);
-    const title = ownerName
-      ? `${ownerName} · ${source.brand}`
+    const title = sharedLabel && sharedLabel !== source.brand
+      ? `${sharedLabel} · ${source.brand}`
       : source.device && !source.shared
         ? this.who(source)
         : (custom ?? providerName ?? source.brand);
@@ -1858,18 +1905,24 @@ class Builder {
     if (poolGroups) {
       return this.groupedSubscriptionDetail(source, title, poolGroups, colors, resets, actionLabel, action);
     }
+    const detailWindows = orderAntigravityShortFirst(
+      source,
+      state.windows,
+      (entry) => antigravityDisplayPeriodKind(detailWindowPeriodRaw(entry.window), entry.window),
+    );
     const remaining = limit.remaining;
     const level = levelOf(remaining);
-    const multi = state.windows.length > 1;
+    const multi = detailWindows.length > 1;
     const ringColor = levelColor(level) ?? colors[0]!;
     const rings = multi
-      ? state.windows.map((window, index) => ({
+      ? detailWindows.map((window, index) => ({
           fraction: clamp(window.remaining / 100, 0, 1),
           color: colors[index % colors.length]!,
         }))
       : [{ fraction: clamp(remaining / 100, 0, 1), color: ringColor }];
     const limits = state.windows.filter((window) => window.window.kind !== 'scoped');
-    const refreshList = limits
+    const displayLimits = detailWindows.filter((window) => window.window.kind !== 'scoped');
+    const refreshList = displayLimits
       .filter((window) => window.window.resetsAtMs !== null)
       .map((window) => this.t('say.windowRefresh', { window: this.windowLabel(window.window), at: this.at(window.window.resetsAtMs!) }))
       .join(this.t('headline.joiner'));
@@ -1884,7 +1937,7 @@ class Builder {
       action = { kind: 'open-settings' };
     }
     const facts: MenubarFact[] = [];
-    for (const window of limits) {
+    for (const window of displayLimits) {
       if (window.window.resetsAtMs === null && window.window.expiresAtMs !== undefined) {
         facts.push({
           label: this.windowLabel(window.window),
@@ -1899,7 +1952,7 @@ class Builder {
         sub: this.t('fact.timeLeft', { duration: this.duration(window.leftMs) }),
       });
     }
-    for (const window of state.windows.filter((entry) => entry.window.kind === 'scoped')) {
+    for (const window of detailWindows.filter((entry) => entry.window.kind === 'scoped')) {
       facts.push({
         label: this.windowLabel(window.window),
         value: this.t('fact.remainingPercent', { n: Math.round(window.remaining) }),
@@ -1951,7 +2004,7 @@ class Builder {
       bigCompact: multi,
       bigCaption: allowanceCaption ?? this.t('detail.windowLeft', { window: this.windowLabel(limit.window) }),
       legend: multi
-        ? state.windows.map((window, index) => ({
+        ? detailWindows.map((window, index) => ({
             label: `${this.windowLabel(window.window)} ${Math.round(window.remaining)}%`,
             color: rings[index]?.color ?? colors[index % colors.length]!,
           }))
@@ -2087,18 +2140,23 @@ class Builder {
     const extraFacts = this.subscriptionExtraFacts(source, resets);
     const builtGroups = poolGroups.map((group) => {
       const entries = group.entries;
+      const displayEntries = orderAntigravityShortFirst(
+        source,
+        entries,
+        (entry) => antigravityDisplayPeriodKind(entry.periodRaw, entry.state.window),
+      );
       const resolved = resolveWindowGroupLimits(entries.map((entry) => entry.state));
       const groupCycle = entries.find((entry) => entry.state === resolved.cycleLimit) ?? entries[0]!;
       const groupLimit = entries.find((entry) => entry.state === resolved.limit) ?? groupCycle;
       const remaining = groupLimit.state.remaining;
       const level = levelOf(remaining);
-      const multi = entries.length > 1;
-      const rings = entries.map((entry, index) => ({
+      const multi = displayEntries.length > 1;
+      const rings = displayEntries.map((entry, index) => ({
         fraction: clamp(entry.state.remaining / 100, 0, 1),
         color: levelColor(levelOf(entry.state.remaining)) ?? colors[index % colors.length]!,
       }));
       const limitPeriod = this.periodLabel(groupLimit.periodRaw);
-      const refreshList = entries
+      const refreshList = displayEntries
         .filter((entry) => entry.state.window.resetsAtMs !== null)
         .map((entry) => this.t('say.windowRefresh', {
           window: this.periodLabel(entry.periodRaw),
@@ -2110,7 +2168,7 @@ class Builder {
         this.detailSpare(source, groupCycle.state, this.periodLabel(groupCycle.periodRaw)),
       );
       const facts: MenubarFact[] = [];
-      for (const entry of entries) {
+      for (const entry of displayEntries) {
         const shortPeriod = this.periodLabel(entry.periodRaw);
         if (entry.state.window.resetsAtMs !== null) {
           facts.push({
@@ -2145,7 +2203,7 @@ class Builder {
         bigCompact: multi,
         bigCaption: this.t('detail.windowLeft', { window: limitPeriod }),
         legend: multi
-          ? entries.map((entry, index) => ({
+          ? displayEntries.map((entry, index) => ({
               label: `${this.periodLabel(entry.periodRaw)} ${Math.round(entry.state.remaining)}%`,
               color: rings[index]!.color,
             }))

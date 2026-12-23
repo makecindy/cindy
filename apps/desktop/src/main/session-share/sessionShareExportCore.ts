@@ -47,6 +47,7 @@ export interface SessionShareExportPorts {
   resolveImageUrl(url: string): { absPath: string };
   resolveVideoUrl(url: string): { absPath: string };
   resolveModelUrl(url: string): { absPath: string };
+  readMigrationImage?(url: string): Promise<Buffer>;
   resolveCindyMediaUrl(url: string): { absPath: string };
   cindyMediaBlobsRoot(): string;
   legacyMediaRoot(): string;
@@ -764,7 +765,9 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     const mediaFiles: Array<{ zipPath: string; buffer: Buffer }> = [];
     let mediaIndex = 0;
     for (const candidate of mediaCandidates) {
-      const buffer = await fsp.readFile(candidate.absPath).catch(() => null);
+      const buffer = ports.readMigrationImage && opts.migration
+        ? await ports.readMigrationImage(candidate.entry.url)
+        : await fsp.readFile(candidate.absPath).catch(() => null);
       if (!buffer || buffer.length === 0) {
         mediaDropped += 1;
         mediaMap.push({ ...candidate.entry, zipPath: null });

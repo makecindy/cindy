@@ -13,7 +13,8 @@ export type SetupWriter = {
   publishLocked: LockedPublication;
   recordWritten(names: readonly string[]): void;
 };
-export type SetupRecordedWrites = { has(name: string): boolean };
+export type SetupRecordedWrites = { settled: boolean; has(name: string): boolean };
+export type SetupReadBack = (recorded: SetupRecordedWrites | null) => boolean | Promise<boolean | 'resume'>;
 
 export type SetupStep = 'ssh-key' | 'transfer';
 const steps: readonly SetupStep[] = ['ssh-key', 'transfer'];
@@ -22,8 +23,7 @@ export type SetupExecution = {
   check(): Promise<void>;
   pending(key: string): boolean;
   importedAwaitingDisable(key: string): boolean;
-  reconcile(key: string, target: string,
-    readBack: (recorded: SetupRecordedWrites | null) => Promise<boolean> | boolean): Promise<boolean>;
+  reconcile(key: string, target: string, readBack: SetupReadBack): Promise<boolean>;
   resume(key: string, absent: () => Promise<boolean>): Promise<boolean>;
   effect<T>(key: string, work: (writer: SetupWriter) => T | Promise<T>, target?: string): Promise<T>;
   step<T>(name: SetupStep, items: readonly string[], work: (writer: SetupWriter) => T | Promise<T>): Promise<T>;
@@ -255,16 +255,25 @@ export async function captureSetupExecution(root: () => string, current: () => v
       publish();
       let open = true;
       let finished = false;
-      const reserve = async (keys: readonly string[], previous: (key: string) => unknown[], target?: string) => {
+      type Effect = Receipt['effects'][number];
+      const replacements = new Map<string, { target: string; entries: Set<Effect> }>();
+      const reserve = async (keys: readonly string[], previous: (key: string) => Effect[], target?: string) => {
         await execution.check();
         const ids = keys.map(digest);
-        if (!ids.length || new Set(ids).size !== ids.length || keys.some(key => previous(key).length) ||
+        const replacement = keys.length === 1 ? replacements.get(keys[0]) : undefined;
+        if (replacement && replacement.target !== target) blocked();
+        if (!ids.length || new Set(ids).size !== ids.length ||
+            keys.some(key => previous(key).some(entry => !replacement?.entries.has(entry))) ||
             run.effects.some(entry => ids.includes(entry.key))) blocked();
         const entries = ids.map(id => {
           const entry: Receipt['effects'][number] = { key: id, result: 'pending' };
           if (target !== undefined) entry.target = digest(target);
           return entry;
         });
+        if (replacement) {
+          for (const old of history) old.effects = old.effects.filter(entry => !replacement.entries.has(entry));
+          replacements.delete(keys[0]);
+        }
         run.effects.push(...entries);
         publish();
         return entries;
@@ -365,8 +374,18 @@ export async function captureSetupExecution(root: () => string, current: () => v
           await execution.check();
           const recorded = [...pending].every(entry => entry.written)
             ? new Set([...pending].flatMap(entry => entry.written!)) : null;
-          const confirmed = await readBack(recorded && { has: name => recorded.has(digest(name)) });
+          const confirmed = await readBack(recorded && {
+            settled: history.every(old => old.effects.every(entry =>
+              !pending.has(entry) || (old.settled && entry.result === 'returned' && entry.target === expected))),
+            has: name => recorded.has(digest(name)),
+          });
           await execution.check();
+          if (confirmed === 'resume') {
+            if (!recorded || !key.startsWith('settings:') ||
+                [...pending].some(entry => entry.key !== digest(key) || entry.target !== expected)) blocked();
+            replacements.set(key, { target, entries: pending });
+            return true;
+          }
           if (confirmed !== true) blocked();
           for (const old of history) old.effects = old.effects.filter(entry => !pending.has(entry));
           publish();

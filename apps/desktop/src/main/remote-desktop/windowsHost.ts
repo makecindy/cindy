@@ -93,6 +93,7 @@ async function resolveArtifacts(
         'Cargo.lock',
         'src/clipboard.rs',
         'src/desktop.rs',
+        'src/display_modes.rs',
         'src/editable.rs',
         'src/main.rs',
         'src/mute.rs',
@@ -100,6 +101,7 @@ async function resolveArtifacts(
         'src/standby.rs',
         'src/scroll.rs',
         'src/selection.rs',
+        'src/shortcuts.rs',
         'src/verify.rs',
       ].map((file) => path.join('windows-input', file)),
     );

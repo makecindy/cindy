@@ -30,7 +30,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { checkReservation } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
 import { prepareProjectCheckout } from '../projectCheckoutCore';
-import { createWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
+import { createWorktree, discardPrecreatedWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
 import { getForRead, set as registerWorktree } from '../worktreeStore';
 import { readRecycleRecord } from '../recycleJournal';
@@ -632,10 +632,133 @@ it('preserves a registered checkout and moved branch when recovery runs after th
   expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
 }, 30_000);
 
+it('keeps a failed creation recoverable when its branch is checked out in another worktree', async () => {
+  const { repo, head, options } = await reserve();
+  const sessionId = randomUUID();
+  const other = path.join(root, 'other-' + sessionId);
+  const branch = 'cindy/held-elsewhere';
+  const onRollbackConfirmed = vi.fn();
+  await fs.writeFile(path.join(repo, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\nexit 17\n', { mode: 0o755 });
+  failure.onRemove = () => { git(repo, 'worktree', 'add', '--force', '--no-checkout', other, branch); };
+  try {
+    const result = await createWorktree({
+      sessionId, baseRepo: repo, sourceBranch: 'main', name: 'held-elsewhere', recoveryKey: randomUUID(),
+    }, { ...options, onRollbackConfirmed });
+    expect(git(other, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${branch}`);
+    expect(git(other, 'rev-parse', 'HEAD')).toBe(head);
+    expect(result).toMatchObject({ ok: false, recoverable: true });
+    expect(onRollbackConfirmed).not.toHaveBeenCalled();
+  } finally {
+    failure.onRemove = null;
+  }
+}, 30_000);
+
+it('keeps a branch redirected to the same commit before rollback checks ownership', async () => {
+  const { repo, head, options } = await reserve();
+  const branchRef = 'refs/heads/cindy/alias-rollback';
+  const onRollbackConfirmed = vi.fn();
+  await fs.writeFile(path.join(repo, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\nexit 17\n', { mode: 0o755 });
+  const redirect = vi.fn(() => { git(repo, 'symbolic-ref', branchRef, 'refs/heads/main'); });
+  failure.onRemove = redirect;
+  try {
+    const result = await createWorktree({
+      sessionId: randomUUID(), baseRepo: repo, sourceBranch: 'main', name: 'alias-rollback', recoveryKey: randomUUID(),
+    }, { ...options, onRollbackConfirmed });
+    expect(redirect).toHaveBeenCalled();
+    expect(git(repo, 'rev-parse', 'refs/heads/main')).toBe(head);
+    expect(git(repo, 'symbolic-ref', branchRef)).toBe('refs/heads/main');
+    expect(result).toMatchObject({ ok: false, recoverable: true });
+    expect(onRollbackConfirmed).not.toHaveBeenCalled();
+  } finally {
+    failure.onRemove = null;
+  }
+}, 30_000);
+
+it('does not delete the destination of a branch redirected during rollback', async () => {
+  const { repo, head, options } = await reserve();
+  const sessionId = randomUUID();
+  const branchRef = 'refs/heads/cindy/redirected';
+  await fs.writeFile(path.join(repo, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\nexit 17\n', { mode: 0o755 });
+  const redirect = vi.fn(() => { git(repo, 'symbolic-ref', branchRef, 'refs/heads/main'); });
+  failure.onWithdrawBranch = redirect;
+  try {
+    const result = await createWorktree({
+      sessionId, baseRepo: repo, sourceBranch: 'main', name: 'redirected', recoveryKey: randomUUID(),
+    }, options);
+    expect(result.ok).toBe(false);
+    expect(redirect).toHaveBeenCalled();
+    expect(git(repo, 'rev-parse', 'refs/heads/main')).toBe(head);
+  } finally {
+    failure.onWithdrawBranch = null;
+  }
+}, 30_000);
+
+it('keeps a precreated branch redirected before cleanup even if its tip is unchanged', async () => {
+  const { repo, head, options } = await reserve();
+  const sessionId = randomUUID();
+  const result = await createWorktree({
+    sessionId, baseRepo: repo, sourceBranch: 'main', name: 'precreated-alias', recoveryKey: randomUUID(),
+  }, options);
+  if (!result.ok) throw new Error(result.error.message);
+  const branchRef = 'refs/heads/' + result.meta.branch;
+  const redirect = vi.fn(() => { git(repo, 'symbolic-ref', branchRef, 'refs/heads/main'); });
+  failure.onRemove = redirect;
+  try {
+    const discarded = await discardPrecreatedWorktree(sessionId, result.meta.path, { canRemove: async () => true });
+    expect(redirect).toHaveBeenCalled();
+    expect(git(repo, 'rev-parse', 'refs/heads/main')).toBe(head);
+    expect(git(repo, 'symbolic-ref', branchRef)).toBe('refs/heads/main');
+    expect(discarded).toEqual({ status: 'discarded', branchDeleted: false });
+  } finally {
+    failure.onRemove = null;
+  }
+}, 30_000);
+
+it('preserves a precreated branch checked out in another worktree when discarding its directory', async () => {
+  const { repo, head, options } = await reserve();
+  const sessionId = randomUUID();
+  const other = path.join(root, 'other-' + sessionId);
+  const result = await createWorktree({
+    sessionId, baseRepo: repo, sourceBranch: 'main', name: 'precreated-held', recoveryKey: randomUUID(),
+  }, options);
+  if (!result.ok) throw new Error(result.error.message);
+  const { branch, path: worktreePath } = result.meta;
+  git(repo, 'worktree', 'add', '--force', '--no-checkout', other, branch);
+
+  const discarded = await discardPrecreatedWorktree(sessionId, worktreePath, { canRemove: async () => true });
+  expect(discarded).toEqual({ status: 'discarded', branchDeleted: false });
+  expect(fsSync.existsSync(worktreePath)).toBe(false);
+  expect(git(other, 'rev-parse', 'HEAD')).toBe(head);
+}, 30_000);
+
+it('preserves a reservation branch claimed by another worktree during activation rollback', async () => {
+  const { id, repo, meta, head } = await reserve();
+  const other = path.join(root, 'activation-other');
+  failure.onAdd = (_args, repoDir) => {
+    git(repoDir, 'worktree', 'add', '--no-checkout', '-b', meta.branch, meta.path, head);
+    fsSync.writeFileSync(path.join(meta.path, 'project.txt'), 'original');
+    throw new Error('simulated mid-checkout failure');
+  };
+  failure.onRemove = () => { git(repo, 'worktree', 'add', '--force', '--no-checkout', other, meta.branch); };
+  try {
+    const result = await createWorktree({
+      sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+      recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+    }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+    expect(result).toMatchObject({ ok: false, recoverable: true });
+    expect(git(other, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${meta.branch}`);
+    expect(git(other, 'rev-parse', 'HEAD')).toBe(head);
+  } finally {
+    failure.onAdd = null;
+    failure.onRemove = null;
+  }
+}, 30_000);
+
 async function withOwnedWorkerReceiver<T>(
   run: (receiver: ReturnType<typeof createOwnedWorkerReceiverHandler>, db: Database.Database, isRunning: () => boolean,
     setRuntime: (id: string, running: boolean) => void) => Promise<T>,
   beforeStart?: () => void,
+  archive?: { publishArchive: Parameters<typeof createOwnedWorkerReceiverHandler>[0]['publishArchive']; deferRecycle: boolean },
 ): Promise<T> {
   const sqlite = new Database(':memory:');
   for (const table of [schema.sessions, schema.orcaTeams, schema.orcaWorkers]) {
@@ -654,7 +777,10 @@ async function withOwnedWorkerReceiver<T>(
       caller: () => ({ controllerDeviceId: controllerId, assertAccess: guard, assertProject: async () => {} }),
       admitWrite: () => guard,
       readPreference: async () => null,
-      recycle: (meta, options, check) => createScopedDesktopRecycler(check).recycleManagedWorktree(meta, options),
+      recycle: async (meta, options, check) => {
+        if (archive?.deferRecycle) return false;
+        return createScopedDesktopRecycler(check).recycleManagedWorktree(meta, options);
+      },
       async start(request, checkout, check, insert) {
         check();
         beforeStart?.();
@@ -671,7 +797,7 @@ async function withOwnedWorkerReceiver<T>(
       async stop(id, check) { check(); running.delete(id); },
       runtimeIdentity: id => running.get(id),
       isRuntimeAlive: id => running.has(id),
-      publishArchive: () => {},
+      publishArchive: archive?.publishArchive ?? (() => {}),
     });
     return await run(receiver, sqlite, () => running.size > 0, (id, alive) => {
       if (alive) running.set(id, {});
@@ -1263,10 +1389,12 @@ it('protects a prepared Worker checkout when its ledger cannot be read', async (
   });
 }, 30_000);
 
-it('archives the real execution task, restores dirty data, and detaches it from its Lead', async () => {
+it.each(['direct', 'retry'])('archives the real execution task, restores dirty data, and detaches it from its Lead (%s)', async mode => {
   const source = await reserve();
+  const publishArchive = vi.fn();
+  const archive = { publishArchive, deferRecycle: mode === 'retry' };
   await withOwnedWorkerReceiver(async (receiver, sqlite, isRunning, setRuntime) => {
-    const identity = { sessionId: 'end-to-end-owned', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const identity = { sessionId: `end-to-end-owned-${mode}`, workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
     const reply = await receiver({
       ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
       title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
@@ -1280,7 +1408,18 @@ it('archives the real execution task, restores dirty data, and detaches it from 
     setRuntime(identity.sessionId, false);
     expect(isRunning()).toBe(false);
 
+    if (archive.deferRecycle) {
+      expect(await receiver({ ...identity, action: 'archive' })).toMatchObject({ ...identity, state: 'pending' });
+      expect(publishArchive.mock.calls).toEqual([[identity.sessionId, { status: 'archived' }]]);
+      expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead FROM sessions WHERE id=?').get(identity.sessionId))
+        .toEqual({ status: 'archived', lead: expect.any(String) });
+      archive.deferRecycle = false;
+    }
     expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
+    expect(publishArchive.mock.calls).toEqual([
+      [identity.sessionId, { status: 'archived' }],
+      [identity.sessionId, { status: 'archived', orcaRemoteLead: null }],
+    ]);
     expect(isRunning()).toBe(false);
     expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead FROM sessions WHERE id=?').get(identity.sessionId))
       .toEqual({ status: 'archived', lead: null });
@@ -1299,5 +1438,5 @@ it('archives the real execution task, restores dirty data, and detaches it from 
     expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
     expect(sqlite.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(identity.sessionId)).toBeNull();
     expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
-  });
+  }, undefined, archive);
 }, 30_000);

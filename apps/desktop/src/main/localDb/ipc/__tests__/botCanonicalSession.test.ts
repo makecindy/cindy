@@ -88,7 +88,11 @@ vi.mock('electron-store', () => ({ default: class {
 const pluginEngineViews = vi.hoisted(() => ({ list: null as null | (() => unknown[]) }));
 vi.mock('../../../maker-ipc/pluginEnginesIpc.js', async importOriginal => {
   const real = await importOriginal<typeof import('../../../maker-ipc/pluginEnginesIpc.js')>();
-  return { ...real, listPluginEngineViews: () => (pluginEngineViews.list ? pluginEngineViews.list() : real.listPluginEngineViews()) };
+  return {
+    ...real,
+    listPluginEngineViewsForAdmission: async (...args: Parameters<typeof real.listPluginEngineViewsForAdmission>) =>
+      pluginEngineViews.list?.() ?? real.listPluginEngineViewsForAdmission(...args),
+  };
 });
 vi.mock('../../../maker-ipc/appDefaultModelControl.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../../maker-ipc/appDefaultModelControl.js')>(),
@@ -2985,6 +2989,34 @@ describe('Bot canonical Session lifecycle', () => {
 
       const settled = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
       expect(settled).toMatchObject({ ok: true, sessionId: moved.sessionId, created: false });
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
+  it('starts a source-routed group lane on the saved effort without replacing an existing lane', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({
+      harness: 'codex', model: 'gpt', providerId: 'openai',
+      modelChain: [{ harness: 'codex', model: 'gpt', providerId: 'openai', effort: 'max', fastMode: false, modelGroup: 'src:openai' }],
+    }));
+    modelSettings.setBotModelGroupPreview(async (_groupId, pick) => (
+      { harness: 'codex', model: 'gpt', providerId: 'openai', effort: pick?.savedEffort ?? '', fastMode: false }));
+    const effort = (id: string) => (h.sqlite!.prepare('SELECT effort FROM sessions WHERE id = ?').get(id) as { effort: string | null }).effort;
+    const ensure = () => ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null });
+    try {
+      const lane = await ensure();
+      if (!lane.ok) throw new Error(lane.message);
+      expect(effort(lane.sessionId)).toBe('max');
+      h.sqlite!.prepare("UPDATE sessions SET effort = 'low' WHERE id = ?").run(lane.sessionId);
+      expect(await ensure()).toMatchObject({ ok: true, sessionId: lane.sessionId, created: false });
+      expect(effort(lane.sessionId)).toBe('low');
+      h.sqlite!.prepare("UPDATE sessions SET model = 'old-model' WHERE id = ?").run(lane.sessionId);
+      const moved = await ensure();
+      if (!moved.ok) throw new Error(moved.message);
+      expect(moved.sessionId).not.toBe(lane.sessionId);
+      expect(effort(moved.sessionId)).toBe('max');
     } finally {
       modelSettings.setBotModelGroupPreview(null);
     }
@@ -6654,6 +6686,25 @@ describe('Teammate model selection shares profile persistence and route reconcil
       configureTaskModelGroupPreview(null);
       writeModelGroupsConfig(previous);
     }
+  });
+
+  it('saves a plugin model for an existing companion Lead', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const sessionId = created.session.id;
+    h.sqlite!.prepare("UPDATE sessions SET orca_role = 'lead' WHERE id = ?").run(sessionId);
+    const plugin: BotModelRoute = {
+      harness: 'acp', providerId: 'acp-plugin:fixture:echo', model: 'default', effort: '', fastMode: false,
+    };
+
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { modelChainOverride: [plugin] } });
+
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({
+      canonicalSessionId: sessionId,
+      capabilities: { modelChain: [plugin], modelChainOverride: [plugin] },
+    });
+    expect(h.requestRuntimeRefresh).toHaveBeenCalledWith(sessionId, 'model');
   });
 
   it('reaccepts the same model through the teammate tool without treating a rename as recovery', async () => {

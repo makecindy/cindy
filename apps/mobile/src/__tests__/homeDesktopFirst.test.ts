@@ -367,7 +367,8 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain("if (status === 'connecting') return t('devices.list.connection.connecting');");
     expect(source).toContain("if (status === 'stopped') return t('devices.list.connection.disconnected');");
     expect(source).toContain('styles.connectionIconButton');
-    expect(source).toContain('const [deviceMenuOpen, setDeviceMenuOpen]');
+    expect(source).toContain('const [deviceMenuOpen, setDeviceMenuOpen] = useHomePopupState(false);');
+    expect(source).toContain('const [chromeMenuOpen, setChromeMenuOpen] = useHomePopupState(false);');
     expect(source).toContain('const [groupByProject, setGroupByProject]');
     expect(source).toContain('testID="home.deviceMenu"');
     expect(source).toContain('testID="home.chromeMenu"');
@@ -473,7 +474,8 @@ describe('mobile home desktop-first surface', () => {
 
     expect(searchBar).toContain('<NativePullDownMenu');
     expect(source).toContain('<HomeSearchBar');
-    expect(source).toContain('onOpenFilter={() => setSearchFilterOpen(true)}');
+    expect(source).toContain('const openSearchFilter = useStableCallback(() => setSearchFilterOpen(true));');
+    expect(source).toContain('onOpenFilter={openSearchFilter}');
     expect(source).not.toContain('onOpenFilter={openDisplaySettings}');
     expect(source).toContain('<ConversationSearchFilterSheet');
     expect(searchBar).toMatch(/testID=\{testIDs\?\.filter \?\? ['"]home\.searchFilterButton['"]\}/);
@@ -794,10 +796,10 @@ describe('mobile home desktop-first surface', () => {
     const source = readSource('src/session/HomeSurface.tsx');
 
     expect(source).toContain('void loadHome({ visible: false });');
-    expect(source).toMatch(/startBoundedStartupRead\(\s*getCachedHomeListState\(homeCacheUserId\)/);
+    expect(source).toMatch(/startBoundedStartupRead\(\s*getCachedHomeListState\(homeCacheUserId,\s*homeDeviceDirectoryScopeKey\)/);
     expect(source).toContain('await syncInFlightRef.current;');
     expect(source).toMatch(/startBoundedStartupRead\(\s*loadDeviceIdentityCache\(\)/);
-    expect(source).toMatch(/startBoundedStartupRead<HomeViewPreferences \| null>\(\s*readHomeViewPreferences\(preferenceOwnerRef\.current\)/);
+    expect(source).toMatch(/startBoundedStartupRead<HomeViewPreferences \| null>\(\s*readHomeViewPreferences\(preferenceOwnerRef\.current, homeAuthOwner\.accountKey\)/);
     const preferenceHydrationStart = source.indexOf(
       'const expectedAccountGeneration = homeAccountGenerationRef.current;\n    let cancelled = false;\n    const read = startBoundedStartupRead<HomeViewPreferences | null>(',
     );
@@ -1181,7 +1183,7 @@ describe('Home list sync wiring', () => {
     expect(bindings.invoke).not.toHaveBeenCalled();
   });
 
-  it.each(['direct', 'timer', 'trailing', 'external', 'scope', 'account', 'roster', 'failure', 'exhausted'] as const)(
+  it.each(['direct', 'timer', 'trailing', 'external', 'scope', 'account', 'route', 'roster', 'failure', 'exhausted'] as const)(
     'handles a pending explicit Home refresh after a mutation (%s)', async (mode) => {
       vi.useFakeTimers();
       try {
@@ -1199,12 +1201,14 @@ describe('Home list sync wiring', () => {
           .mockResolvedValue(mode === 'exhausted' ? again : success);
         const homeSyncGenerationByDeviceRef = { current: new Map([['mac', 1]]) };
         const rosterVersionRef = { current: 4 };
+        let route = 1;
         const homeAccountGenerationRef = { current: 9 };
         const refreshDeviceScheduleIndex = vi.fn();
         const scheduleIndexDeferRegistryRef = { current: { schedule: vi.fn() } };
         const bindings = {
           useCallback: (fn: unknown) => fn, accountGeneration: 9,
           homeAccountGenerationRef, rosterVersionRef,
+          homeRelayRouteGeneration: route, getSelfHostedRelayRouteGeneration: () => route,
           homeListFilterRef: { current: 'active' }, requestedListFilter: 'active',
           homeSyncGenerationByDeviceRef,
           isCurrentHomeSyncTarget: (id: string, generation: number) => homeSyncGenerationByDeviceRef.current.get(id) === generation,
@@ -1226,9 +1230,10 @@ describe('Home list sync wiring', () => {
         if (mode === 'external') void hydrate(device);
         if (mode === 'scope') homeSyncGenerationByDeviceRef.current.set('mac', 2);
         if (mode === 'account') homeAccountGenerationRef.current = 10;
+        if (mode === 'route') route++;
         if (mode === 'roster') rosterVersionRef.current = 5;
         await vi.advanceTimersByTimeAsync(2200);
-        if (mode === 'scope' || mode === 'account' || mode === 'exhausted' || mode === 'failure') {
+        if (mode === 'scope' || mode === 'account' || mode === 'route' || mode === 'exhausted' || mode === 'failure') {
           expect(refreshDeviceScheduleIndex).not.toHaveBeenCalled();
           expect(hydrateDeviceSessionsOnce).toHaveBeenCalledTimes(mode === 'exhausted' ? 3 : mode === 'failure' ? 2 : 1);
           if (mode === 'failure') {

@@ -51,7 +51,9 @@ export function useRetainedHomeState<T>(
   const latest = useRef(value);
   latest.current = value;
   const update = useCallback<Dispatch<SetStateAction<T>>>((action) => {
-    const next = typeof action === 'function' ? (action as (previous: T) => T)(latest.current) : action;
+    const next = typeof action === 'function'
+      ? (action as (previous: T) => T)(session ? session.read(key, latest.current) : latest.current)
+      : action;
     latest.current = next;
     session?.write(key, next);
     setValue(next);

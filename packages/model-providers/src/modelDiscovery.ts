@@ -1,3 +1,4 @@
+import { categorize } from './classification.js';
 import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { discoveredMagpieSource } from './modelSource.js';
 import { MODEL_ACCESS_EFFORTS, type ModelEffort } from './modelAccessBean.js';
@@ -128,6 +129,16 @@ export function isOpenHubsModelsUrl(value: string): boolean {
   } catch { return false; }
 }
 
+const openCodeModelGroups = new Map([
+  ['decision', 'decision'],
+  ['embedding', 'embedding'],
+  ['image', 'image'],
+  ['realtime', 'realtime'],
+  ['speech', 'tts'],
+  ['transcription', 'stt'],
+  ['video', 'video'],
+]);
+
 function openCodeModelsChannel(value: string | undefined): "zen" | "go" | undefined {
   if (!value) return;
   try {
@@ -209,6 +220,8 @@ export function parseModelsListResponse(
   })();
   if (!list) return null;
   const glmModels = /^https:\/\/open\.bigmodel\.cn\/api\/paas\/v4\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
+  const anthropicModels = /^https:\/\/api\.anthropic\.com\/v1\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
+  const tokenHub = /^https:\/\/tokenhub\.tencentmaas\.(?:com|cn)\/v1\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
   const isOpenRouter = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl);
   const imageCatalog = isOpenRouter && new URL(sourceUrl).searchParams.get('output_modalities') === 'image';
   const copilot = sourceUrl && copilotModelsUrl(sourceUrl);
@@ -251,6 +264,11 @@ export function parseModelsListResponse(
                     : google ? google.name.slice('models/'.length) : null
           : null;
     if (!id || seen.has(id)) continue;
+    if (tokenHub) {
+      const row = item as { status?: unknown; max_output_tokens?: unknown };
+      if ((row.status !== undefined && row.status !== 'online') || typeof row.max_output_tokens !== 'number' ||
+          !Number.isFinite(row.max_output_tokens) || row.max_output_tokens <= 0) continue;
+    }
     onCatalogId?.(id);
     if (isOpenRouter && item && typeof item === 'object') {
       const endpoints = (item as { endpoints?: unknown }).endpoints;
@@ -296,6 +314,12 @@ export function parseModelsListResponse(
       ? record.model_info as Record<string, unknown> : {};
     const capabilities = record.capabilities && typeof record.capabilities === 'object'
       ? record.capabilities as Record<string, unknown> : {};
+    const toolsSupported = openCode
+      ? (capabilities.tools as { supported?: unknown } | undefined)?.supported
+      : undefined;
+    const anthropicImageInput = anthropicModels
+      ? (capabilities.image_input as { supported?: unknown } | undefined)?.supported
+      : undefined;
     const goReasoning = openCode === "go"
       ? capabilities.reasoning as { supported?: unknown; effort?: unknown } | undefined
       : undefined;
@@ -328,15 +352,19 @@ export function parseModelsListResponse(
     const rawModalities = record.modalities ??
       (Array.isArray(architecture?.input_modalities) && Array.isArray(architecture?.output_modalities)
         ? { input: architecture.input_modalities, output: architecture.output_modalities } : undefined);
-    const declaredImageInput = record.supports_image_input ?? info.supports_vision ?? capabilities.vision;
+    const declaredImageInput = record.supports_image_input ?? info.supports_vision ?? capabilities.vision ??
+      (typeof anthropicImageInput === 'boolean' ? anthropicImageInput : undefined);
     const modalities = openCode ? openCodeModalities(rawModalities, declaredImageInput) : rawModalities;
     const inputModalities = (modalities as { input?: unknown } | undefined)?.input ?? record.input_modalities;
-    const contextWindowMax = contextTokens(record.max_context_window ?? record.contextWindowMax);
-    const serviceTiers = record.service_tiers;
-    const additionalSpeedTiers = record.additional_speed_tiers;
+    const contextWindowMax = contextTokens(record.max_context_window ?? record.contextWindowMax) ??
+      (openCode ? nestedLimits.contextWindow : anthropicModels ? contextTokens(rec?.max_input_tokens) : undefined);
+    const serviceTiers = Array.isArray(record.service_tiers) && record.service_tiers.every(tier =>
+      tier && typeof tier === 'object' && typeof tier.id === 'string') ? record.service_tiers : undefined;
+    const additionalSpeedTiers = Array.isArray(record.additional_speed_tiers) &&
+      record.additional_speed_tiers.every(tier => typeof tier === 'string') ? record.additional_speed_tiers : undefined;
     const declaredSpeedTiers = [
-      ...(Array.isArray(serviceTiers) ? serviceTiers.map(tier => tier?.id) : []),
-      ...(Array.isArray(additionalSpeedTiers) ? additionalSpeedTiers : []),
+      ...(serviceTiers?.map(tier => tier.id) ?? []),
+      ...(additionalSpeedTiers ?? []),
     ];
     const isVercel = sourceUrl !== undefined && (() => {
       try { const url = new URL(sourceUrl); return url.origin === 'https://ai-gateway.vercel.sh'
@@ -353,6 +381,9 @@ export function parseModelsListResponse(
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const liveRealtime = glmRealtime || googleLive;
+    const openCodeGroup = openCode && typeof record.type === 'string'
+      ? record.type === 'chat' ? categorize(id) : openCodeModelGroups.get(record.type)
+      : undefined;
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
@@ -367,14 +398,14 @@ export function parseModelsListResponse(
         ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),
       officialDocs: record.officialDocs,
       description: record.description,
-      group: record.group,
+      group: record.group ?? openCodeGroup,
       contextWindow:
         rawWindow ?? contextTokens(info.max_input_tokens) ?? contextTokens(record.contextWindow),
       contextWindowMax,
       maxOutputTokens:
         record.max_output_tokens ?? info.max_output_tokens ?? google?.outputTokenLimit ??
         record.maxOutputTokens ??
-        (isVercel ? record.max_tokens : undefined) ??
+        (isVercel || anthropicModels ? record.max_tokens : undefined) ??
         (record.top_provider as Record<string, unknown> | undefined)
           ?.max_completion_tokens,
       supportsReasoning: goReasoning?.supported,
@@ -398,14 +429,14 @@ export function parseModelsListResponse(
           ? [] : undefined),
       supportsToolCalls: Array.isArray(record.supported_parameters)
         ? record.supported_parameters.includes("tools")
-        : info.supports_function_calling ?? capabilities.trained_for_tool_use ?? (googleLive ? true : undefined),
+        : info.supports_function_calling ?? capabilities.trained_for_tool_use ??
+          (typeof toolsSupported === 'boolean' ? toolsSupported : undefined) ?? (googleLive ? true : undefined),
       reasoningRequired: reasoning?.required ?? reasoning?.mandatory,
       defaultEffort: rawDefault === "none" ? null : rawDefault,
       supportsFastMode: record.supports_fast_mode ?? record.supportsServiceTier ??
-        (Array.isArray(serviceTiers) && serviceTiers.every(tier =>
-          tier && typeof tier === 'object' && typeof tier.id === 'string')
+        (serviceTiers
           ? declaredSpeedTiers.some(tier => tier === 'priority' || tier === 'fast')
-          : Array.isArray(additionalSpeedTiers)
+          : additionalSpeedTiers
             ? additionalSpeedTiers.includes('fast') : undefined),
       supportsImageInput:
         declaredImageInput ??
@@ -465,7 +496,7 @@ export function parseModelsListResponse(
         ? { openRouterTextOnly: true as const } : {}),
       ...(discoveredSource ? { discoveredSource } : {}),
       ...(magpieCatalog ? { opaqueModelId: true as const } : {}),
-      ...(Array.isArray(serviceTiers) || Array.isArray(additionalSpeedTiers)
+      ...(serviceTiers || additionalSpeedTiers
         ? { supportsUltrafastMode: declaredSpeedTiers.includes('ultrafast') } : {}),
       discoveredMetadata,
       ...(Object.keys(discoveredCost).length ? { discoveredCost } : {}),

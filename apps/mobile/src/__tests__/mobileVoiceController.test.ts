@@ -1379,6 +1379,48 @@ describe('mobileVoiceController', () => {
     expect(asr.flushCalls).toBe(1);
   });
 
+  it('leaves an existing draft untouched and skips all refinement work on silence', async () => {
+    const asr = new EmptyTranscriptAsrProvider();
+    const flush = vi.spyOn(asr, 'flushAudio');
+    const warmRefiner = vi.fn(async () => undefined);
+    const refinerTargetProvider = vi.fn(async () => { throw new Error('Unexpected refinement'); });
+    const onDraftChanged = vi.fn();
+    const onError = vi.fn();
+    const recordHistory = vi.fn();
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), initialDraft: '已有草稿', asr, warmRefiner, refinerTargetProvider,
+      onDraftChanged, onError, recordHistory,
+      startAudio: async ({ onChunk }) => {
+        onChunk({
+          pcm16: new Int16Array(320).buffer,
+          trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 0, sampleRate: 16_000, durationMs: 20 },
+        });
+        return async () => undefined;
+      },
+    });
+    await session.start();
+    await expect(session.stop()).resolves.toBe('已有草稿');
+    for (const call of [flush, warmRefiner, refinerTargetProvider, onDraftChanged, onError, recordHistory]) {
+      expect(call).not.toHaveBeenCalled();
+    }
+  });
+
+  it('warms the refiner just once when the first words arrive', async () => {
+    const asr = new FinalOnlyAsrProvider();
+    const warmRefiner = vi.fn(async () => undefined);
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), initialDraft: '', asr, warmRefiner,
+      refinerTargetProvider: vi.fn(), onDraftChanged: vi.fn(), startAudio: startAudibleAudio,
+    });
+    await session.start();
+    expect(warmRefiner).not.toHaveBeenCalled();
+    asr.emit({ type: 'partial', text: '你好', at: Date.now() });
+    expect(warmRefiner).toHaveBeenCalledOnce();
+    asr.emit({ type: 'partial', text: '你好世界', at: Date.now() });
+    expect(warmRefiner).toHaveBeenCalledOnce();
+    await session.cancel();
+  });
+
   it('ends a silent recording at stop without waiting for the pending ASR handshake', async () => {
     const asr = new GatedStartAsrProvider();
     const onError = vi.fn();
