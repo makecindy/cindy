@@ -776,7 +776,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   listen(image, "load", () => scheduleBackgroundDraw());
   listen(video, "timeupdate", () => {
     if (recoveryTime !== null && video.currentTime > recoveryTime) {
-      cancelVideoHandoff();
+      recoveryTime = null;
       waitForVideoFrame(generation);
     }
     if (videoPresented && typeof video.requestVideoFrameCallback !== "function")
@@ -3193,7 +3193,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         render();
         if (typeof scheduleBackgroundDraw === "function")
           scheduleBackgroundDraw();
-        if (recoveringVideo) recoveryTime = video.currentTime;
         if (typeof video.requestVideoFrameCallback === "function") {
           const callback = video.requestVideoFrameCallback(() => {
             if (g !== generation || callback !== videoFrameCallback) return;
@@ -3220,7 +3219,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             }, 350);
           };
           scheduleStaticVideoFallback();
-        } else if (!recoveringVideo) waitForVideoFrame(g);
+        } else if (recoveringVideo) recoveryTime = video.currentTime;
+        else waitForVideoFrame(g);
       };
       video.onplaying = watchFirstFrame;
       rtc.onconnectionstatechange = () => {

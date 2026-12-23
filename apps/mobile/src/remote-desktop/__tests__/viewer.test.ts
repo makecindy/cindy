@@ -2830,6 +2830,31 @@ describe("remote desktop network status layer", () => {
 });
 
 describe("remote desktop input recovery", () => {
+  it.each([false, true])("uses static video fallback only on initial playback (reconnect: %s)", (reconnect) => {
+    vi.useFakeTimers();
+    const client = viewer(true);
+    try {
+      client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });
+      client.playVideo();
+      if (reconnect) {
+        client.connection("disconnected");
+        client.connection("connected");
+        client.timeupdate();
+      }
+      vi.advanceTimersByTime(350);
+      client.frame();
+      client.frame();
+      const streams = () => client.messages.filter(message => message.type === "streaming");
+      expect(streams()).toHaveLength(reconnect ? 0 : 1);
+      client.videoFrame();
+      client.frame();
+      client.frame();
+      expect(streams()).toHaveLength(1);
+    } finally {
+      client.send({ type: "stop" });
+      vi.useRealTimers();
+    }
+  });
   it.each([undefined, 1])("resumes input on a fresh screenshot before first video (revision %s)", (displayRevision) => {
     const client = viewer(true);
     client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });

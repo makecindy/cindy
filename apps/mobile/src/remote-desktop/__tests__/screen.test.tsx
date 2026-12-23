@@ -6290,10 +6290,13 @@ describe("remote desktop controls", () => {
     await media("iceConfig");
     await media("offer");
     await media("streaming");
-    await tap(1);
-    expect(requests()).toContainEqual(expect.objectContaining({ op: "editableClick", sequence: 1 }));
-    await media("reconnecting");
-    await act(async () => finish({ editable: true }));
+    try {
+      await tap(1);
+      expect(requests()).toContainEqual(expect.objectContaining({ op: "editableClick", sequence: 1 }));
+      await media("reconnecting");
+    } finally {
+      await act(async () => finish({ editable: true }));
+    }
     expect.soft(panel()).toBeNull();
     expect.soft(sent()).toContainEqual(expect.objectContaining({ type: "control", enabled: false, release: true }));
     await media("streaming", "stale");
