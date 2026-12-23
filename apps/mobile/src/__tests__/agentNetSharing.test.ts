@@ -102,6 +102,8 @@ it('lists a paired desktop’s sharing as owned and rejects its own invitation',
   const legacy = vi.fn();
   await expect(requestMobileAgentNetSharedTask('/api/device-link/shared-tasks/' + task.sharedTaskId, { method: 'GET' }, context, legacy))
     .resolves.toMatchObject({ sharedTaskId: task.sharedTaskId, hostDeviceId: task.hostDeviceId, ownerAccountId: 'guest', status: 'active' });
+  await expect(requestMobileAgentNetSharedTask('/api/device-link/shared-tasks/' + task.sharedTaskId + '/close', { method: 'POST', body: {} }, context, legacy))
+    .rejects.toThrow('AGENT_NET_SHARING_HOST_REQUIRED');
   expect(legacy).not.toHaveBeenCalled();
   await expect(joinMobileAgentNetSharedTask(link(), 'Guest', context)).rejects.toMatchObject({ code: 'SHARED_TASK_SELF_JOIN' });
   expect(fake.http.mock.calls.some(([url]) => String(url).endsWith('/join'))).toBe(false);
@@ -129,13 +131,15 @@ it('uses the latest ordinary owner list source for the same shared-task detail G
   detail = { ...detail, sessionId: 'different-session' };
   await expect(requestMobileAgentNetSharedTask(detailPath, get, context, legacy)).rejects.toThrow('AGENT_NET_SHARING_ROUTE_CONFLICT');
   await expect(requestMobileAgentNetSharedTask(detailPath + '/invites', get, context, legacy)).resolves.toBeNull();
-  await expect(requestMobileAgentNetSharedTask(detailPath + '/close', { method: 'POST' }, context, legacy)).resolves.toBeNull();
+  await expect(requestMobileAgentNetSharedTask(detailPath + '/invites', { method: 'POST', body: {} }, context, legacy)).resolves.toBeNull();
+  await expect(requestMobileAgentNetSharedTask(detailPath + '/close', get, context, legacy)).resolves.toBeNull();
   expect(legacy).toHaveBeenCalledTimes(1);
 
   agentNetRows = []; legacyRows = [task];
   await expect(requestMobileAgentNetSharedTask(listPath, get, context, legacy)).resolves.toMatchObject({ sharedTasks: [task] });
   const calls = fake.http.mock.calls.length;
   await expect(requestMobileAgentNetSharedTask(detailPath, get, context, legacy)).resolves.toBeNull();
+  await expect(requestMobileAgentNetSharedTask(detailPath + '/close', { method: 'POST', body: {} }, context, legacy)).resolves.toBeNull();
   expect(fake.http).toHaveBeenCalledTimes(calls);
   expect([...fake.storage.entries()]).toEqual(persisted);
 });

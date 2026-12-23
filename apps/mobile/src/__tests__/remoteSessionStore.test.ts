@@ -6,7 +6,7 @@ import { clampLiveRowCreatedAt, listMessagesWithPayloadRetry } from '@/session/m
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
-import { remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { countRemoteSessionStoreSubscribers, remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSessionLinkDeviceId } from '@/session/sessionLinks';
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
@@ -8918,4 +8918,21 @@ it('keeps the raw remote Worker and invalidates list membership when the binding
   } finally {
     remoteSessionStore.clear();
   }
+});
+
+it('counts every kind of store subscriber and forgets the ones that left', () => {
+  const before = countRemoteSessionStoreSubscribers();
+  const listener = () => undefined;
+  const releases = [
+    remoteSessionStore.subscribe(listener),
+    remoteSessionStore.subscribeHomeStatus(listener),
+    remoteSessionStore.subscribeSessionCatalog(listener),
+    remoteSessionStore.subscribeSessionMessages('held', listener),
+    remoteSessionStore.subscribeSessionRunning('held', listener),
+    remoteSessionStore.subscribeSessionUsage('held', listener),
+    remoteSessionStore.subscribeSessionMessagePreview('held', listener),
+  ];
+  expect(countRemoteSessionStoreSubscribers()).toBe(before + releases.length);
+  releases.forEach(release => release());
+  expect(countRemoteSessionStoreSubscribers()).toBe(before);
 });

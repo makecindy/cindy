@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Download, MoreHorizontal, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -190,23 +190,32 @@ export function PreviewButton({
   disabled,
   children,
   keepPointerFocus,
+  pressed,
+  shortcut,
 }: {
   label: string;
   onClick: () => void;
   disabled?: boolean;
   children: ReactNode;
   keepPointerFocus?: boolean;
+  pressed?: boolean;
+  shortcut?: string;
 }) {
   return (
-    <Tip text={label}>
+    <Tip text={label} shortcut={shortcut}>
       <button
         type="button"
         aria-label={label}
+        aria-pressed={pressed}
         aria-disabled={disabled || undefined}
         disabled={disabled}
         onClick={onClick}
         onMouseDown={keepPointerFocus ? (event) => event.preventDefault() : undefined}
-        className={PREVIEW_BUTTON_CLASS}
+        className={cn(
+          PREVIEW_BUTTON_CLASS,
+          pressed === true && 'bg-[var(--surface-chip)]',
+          pressed === false && 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+        )}
       >
         {children}
       </button>
@@ -218,18 +227,24 @@ export function PreviewFooter({
   children,
   className,
   collectionOnly = false,
+  hideCollection = false,
+  ref,
 }: {
   children?: ReactNode;
   className?: string;
   collectionOnly?: boolean;
+  hideCollection?: boolean;
+  ref?: Ref<HTMLElement>;
 }) {
-  const collection = useContext(ActivePreviewCollection);
+  const activeCollection = useContext(ActivePreviewCollection);
+  const collection = hideCollection ? null : activeCollection;
   const { t } = useTranslation();
   if (collectionOnly && !collection) return null;
   return (
     <footer
+      ref={ref}
       className={cn(
-        'absolute inset-x-0 bottom-0 z-raised flex min-h-16 flex-wrap items-center justify-center gap-1 border-t border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3 text-[var(--text-primary)]',
+        'absolute inset-x-0 bottom-0 z-raised flex min-h-16 flex-wrap rounded-b-[inherit] items-center justify-center gap-1 border-t border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3 text-[var(--text-primary)]',
         className,
       )}
       onClick={(event) => event.stopPropagation()}

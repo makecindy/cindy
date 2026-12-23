@@ -971,6 +971,23 @@ async function readRecoverableCreatedBranchTip(
   return { safe: tip === origin.sourceCommit, tip };
 }
 
+async function deleteUnclaimedBranch(baseRepo: string, branch: string, expectedTip: string): Promise<boolean> {
+  const ref = `refs/heads/${branch}`;
+  const { stdout } = await gitExec([
+    'for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', ref,
+  ], baseRepo);
+  if (stdout.trimEnd() !== `${ref}\0${expectedTip}\0\0`) return false;
+  await gitExec(['update-ref', '-d', ref, expectedTip, '--no-deref'], baseRepo);
+  return true;
+}
+
+async function withdrawUnclaimedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
+  const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
+  if (!tip || origin.preexisted) return true;
+  if (!safe || !(await deleteUnclaimedBranch(origin.baseRepo, origin.branch, tip))) return false;
+  return (await readLocalBranchTip(origin.baseRepo, origin.branch)) === null;
+}
+
 async function assertActivationBranchRecoverable(current: WorktreeMeta): Promise<void> {
   const { safe, tip } = await readRecoverableCreatedBranchTip(activationBranchOrigin(current));
   if (!tip) return;
@@ -1012,6 +1029,7 @@ interface CreatedBranchOrigin {
 }
 
 async function withdrawCreatedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
+  if (!origin.sourceRef) return withdrawUnclaimedBranch(origin);
   const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
   if (!tip || origin.preexisted) return true;
   if (!safe) return false;
@@ -1831,7 +1849,7 @@ async function createWorktreeInner(
           ? {
               baseRepo,
               branch,
-              preexisted: (await readLocalBranchTip(baseRepo, branch).catch(() => null)) !== null,
+              preexisted: (await readLocalBranchTip(baseRepo, branch)) !== null,
               sourceCommit: await revParseCommit(baseRepo, checkoutSource),
             }
           : undefined);
@@ -2971,11 +2989,7 @@ export async function discardPrecreatedWorktree(
   let branchDeleted = false;
   if (branchTipToDelete) {
     try {
-      await gitExec(
-        ['update-ref', '-d', `refs/heads/${meta.branch}`, branchTipToDelete],
-        meta.baseRepo,
-      );
-      branchDeleted = true;
+      branchDeleted = await deleteUnclaimedBranch(meta.baseRepo, meta.branch, branchTipToDelete);
     } catch (err) {
       log.warn(
         `[worktree] discarded pre-created directory but preserved branch ${meta.branch}:`,
