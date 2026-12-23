@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 import { gatewayPricingCatalog } from '../../../shared/modelPriceQuote.js';
+import { buildClaudeTurnUsageDetails, resolveClaudeTurnCostSinks } from '../../usage/turnCostCalculator.js';
 import { assertPluginTaskResult } from '../pluginTaskService.js';
 import {
   resolvePluginSessionCostUsage,
@@ -376,6 +377,32 @@ describe('collaboration results across the plugin task pipe', () => {
       }),
     }], { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7, gatewayPricing });
     expect(resolvePluginSessionCostUsage(null, mixed, 7).costUSD).toBeNull();
+  });
+
+  it('supplements an unobserved flat-rate subagent alongside a main SDK charge', () => {
+    const model = 'claude-opus-5-5';
+    const cache = { cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0 };
+    const deltas = [
+      { model, ...cache, inputTokensDelta: 1_000_000, outputTokensDelta: 0, costUsdDelta: 4 },
+      { model: 'claude-haiku-5-5', ...cache, inputTokensDelta: 10_000, outputTokensDelta: 20_000, costUsdDelta: 0 },
+    ];
+    const { perModel, turnMoney } = resolveClaudeTurnCostSinks(deltas, null, {
+      providerId: 'custom-provider', billingRoute: 'provider-api', region: 'global', accessKind: 'api', selectedModel: model,
+    }, [{
+      id: 'claude:1:__main__', model, inputTokens: 1_000_000, outputTokens: 0,
+      cacheReadTokens: 0, cacheCreateTokens: 0, complete: true,
+    }], true);
+    const turnUsageDetails = buildClaudeTurnUsageDetails(
+      undefined, deltas, model, perModel, undefined, undefined, undefined, undefined,
+      perModel.some(item => item.unpriced && !item.money),
+    );
+    const summary = summarizePluginSessionMessages([{
+      sessionId: 'unobserved-subagent',
+      role: 'assistant',
+      createdAt: Date.parse('2026-12-10T00:00:00Z'),
+      agentMeta: JSON.stringify({ turnCost: turnMoney, turnUsageDetails }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, summary)).toMatchObject({ costUSD: 4.011, costBasis: 'mixed' });
   });
 
   it('keeps explicitly unpriced Auto tokens unknown even with a catalog model and no cost rows', () => {
