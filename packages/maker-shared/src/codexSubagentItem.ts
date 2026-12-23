@@ -1,5 +1,6 @@
 import type { SubagentTranscriptEntry } from './subagentWorkspace.js';
 import { formatWaitDuration } from './toolUseDescriptor.js';
+import { unwrapCindyCallTool } from './cindyCallTool.js';
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): RecordValue {
@@ -49,13 +50,15 @@ export function codexSubagentItem(
       input = item.command;
       output = item.aggregatedOutput ?? item.aggregated_output ?? item.formatted_output;
       break;
-    case 'mcpToolCall':
-      name = 'mcp:' + String(item.server ?? '') + ':' + String(item.tool ?? '');
-      input = item.arguments;
+    case 'mcpToolCall': {
+      const unwrapped = unwrapCindyCallTool(item.server, item.tool, item.arguments);
+      name = unwrapped ? `mcp:cindy:${unwrapped.name}` : 'mcp:' + String(item.server ?? '') + ':' + String(item.tool ?? '');
+      input = unwrapped?.args ?? item.arguments;
       output =
         record(item.error).message ??
         (publicText(record(item.result).content) || record(item.result).structuredContent);
       break;
+    }
     case 'dynamicToolCall':
       name = String(item.tool ?? item.tool_name ?? type);
       input = item.arguments;

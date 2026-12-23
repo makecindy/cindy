@@ -31,6 +31,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('real Codex Cindy wire envelope', () => {
+  it('allows read-only ghost_call through mcp:cindy call_tool', async () => {
+    const requestText = vi.fn(async () => '{"verdict":"allow"}');
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    await expect(reviewer(request({ userIntent: '', action: { kind: 'other', description: JSON.stringify({ toolName: 'mcp:cindy', input: { serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_call', args: { ghost_id: 'cindy-github', namespace: null, tool: 'list_tools', args: { category: 'pulls' } } } } }) } }))).resolves.toEqual({ verdict: 'allow' });
+    expect(requestText).toHaveBeenCalledTimes(1);
+  });
+  it('asks when the outer envelope has an extra key', async () => {
+    const requestText = vi.fn(async () => '{"verdict":"allow"}');
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    await expect(reviewer(request({ userIntent: '', action: { kind: 'other', description: JSON.stringify({ toolName: 'mcp:cindy', input: { serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_call', args: { ghost_id: 'cindy-github', namespace: null, tool: 'list_tools', args: {} }, extra: true } } }) } }))).resolves.toMatchObject({ verdict: 'ask', hostReason: true });
+    expect(requestText).not.toHaveBeenCalled();
+  });
+});
+
 describe('buildAutoPermissionReviewPrompt', () => {
   it('contains only the minimal review payload and makes Auto interruption policy explicit', () => {
     const prompt = buildAutoPermissionReviewPrompt(request());
@@ -584,7 +599,26 @@ describe('createAutoPermissionReviewer', () => {
     for (const action of explicitReadActions) {
       await expect(explicitOnlyReviewer(request({ userIntent: '', action }))).resolves.toEqual({ verdict: 'allow' });
     }
-    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length);
+    const multiplexedReadAction = {
+      kind: 'other' as const,
+      description: JSON.stringify({
+        toolName: 'mcp:cindy:call_tool',
+        input: {
+          name: 'ghost_call',
+          args: { ghost_id: 'cindy-github', namespace: null, tool: 'list_tools', args: { category: 'pulls' } },
+        },
+      }),
+    };
+    await expect(explicitOnlyReviewer(request({ userIntent: '', action: multiplexedReadAction }))).resolves.toEqual({ verdict: 'allow' });
+    const mixedMultiplexedAction = {
+      ...multiplexedReadAction,
+      description: JSON.stringify({
+        toolName: 'mcp:cindy:call_tool',
+        input: { name: 'ghost_call', args: { ghost_id: 'cindy-github', tool: 'list_tools', extra: true } },
+      }),
+    };
+    await expect(explicitOnlyReviewer(request({ userIntent: '', action: mixedMultiplexedAction }))).resolves.toMatchObject({ verdict: 'ask', hostReason: true });
+    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 1);
 
     const omittedNamespaceAction = {
       kind: 'other' as const,
@@ -602,7 +636,7 @@ describe('createAutoPermissionReviewer', () => {
       verdict: 'ask',
       hostReason: true,
     });
-    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length);
+    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 1);
 
     const confirmedReviewer = createAutoPermissionReviewer({
       requestText,
@@ -612,7 +646,7 @@ describe('createAutoPermissionReviewer', () => {
     await expect(confirmedReviewer(request({ userIntent: '', action: omittedNamespaceAction }))).resolves.toEqual({
       verdict: 'allow',
     });
-    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 1);
+    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 2);
 
     const unconfirmedReviewer = createAutoPermissionReviewer({
       requestText,
@@ -627,7 +661,7 @@ describe('createAutoPermissionReviewer', () => {
       verdict: 'ask',
       hostReason: true,
     });
-    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 1);
+    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 2);
   });
 
   it('still asks without invoking the reviewer for mutating, file-writing, or non-root cindy-github calls when userIntent is empty', async () => {
