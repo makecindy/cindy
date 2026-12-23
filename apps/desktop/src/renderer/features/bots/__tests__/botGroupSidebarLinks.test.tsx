@@ -161,6 +161,7 @@ describe('bot group message links in right sidebar', () => {
       configurable: true,
       value: {
         openExternal: mocks.openExternal,
+        onSelectionContextMenuAddToChat: () => () => undefined,
         maker: {
           chatServer: {
             thread: mocks.thread,
