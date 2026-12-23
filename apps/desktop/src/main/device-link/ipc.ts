@@ -211,6 +211,7 @@ import {
   recordSubscribe,
   recordUnsubscribe,
   recordWindowGone,
+  settleRetiredCleanup,
   snapshotSubscriptions,
   topicsStillUnsubscribable,
   type WindowGoneSubscriptionBatch,
@@ -1479,11 +1480,28 @@ export async function handleSubscribe(
     result = await deps.subscribe(normalizedDeviceId, topicList);
   } catch (err) {
     recordUnsubscribe(windowId, normalizedDeviceId, topicList, registration);
+    for (const batch of settleRetiredCleanup(windowId, normalizedDeviceId, topicList, registration, false)) {
+      void retryUnsubscribeAfterWindowGone(
+        deps.unsubscribe,
+        batch.deviceId,
+        batch.topics,
+        { batch },
+      );
+    }
     rethrowDeviceLinkError(err);
   }
   if (!result.ok) {
     recordUnsubscribe(windowId, normalizedDeviceId, topicList, registration);
+    for (const batch of settleRetiredCleanup(windowId, normalizedDeviceId, topicList, registration, false)) {
+      void retryUnsubscribeAfterWindowGone(
+        deps.unsubscribe,
+        batch.deviceId,
+        batch.topics,
+        { batch },
+      );
+    }
   } else {
+    settleRetiredCleanup(windowId, normalizedDeviceId, topicList, registration, true);
     const staleTopics = isWindowRegistrationCurrent(
       windowId, normalizedDeviceId, topicList, generation, registration,
     ) ? [] : topicList.filter((topic) => !snapshotSubscriptions(normalizedDeviceId)

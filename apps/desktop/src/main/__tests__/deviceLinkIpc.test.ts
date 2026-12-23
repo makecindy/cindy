@@ -2094,6 +2094,22 @@ describe('[New-D] retryUnsubscribeAfterWindowGone — 窗口销毁后退订有�
     expect(unsub).not.toHaveBeenCalled();
   });
 
+  it('退役退订遇 pending 替换订阅失败回滚后仍触发远端退订', async () => {
+    const registration = Symbol();
+    refcountTesting.reset();
+    const { recordSubscribe, recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    recordSubscribe(1, 'dev-2', ['session:s1'], registration);
+    recordWindowGone(1);
+    const deps = makeDeps({
+      subscribe: vi.fn().mockResolvedValue({ ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'replacement failed' } }),
+      unsubscribe: vi.fn().mockResolvedValue({ ok: true, result: null }),
+    });
+
+    await expect(handleSubscribe(deps, 'dev-2', ['session:s1'], 1)).rejects.toThrowError(/DEVICE_LINK_INVOKE_TIMEOUT/);
+    await Promise.resolve();
+    expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['session:s1']);
+  });
+
   it('返回 !ok 也算失败继续重试', async () => {
     const unsub = vi
       .fn()

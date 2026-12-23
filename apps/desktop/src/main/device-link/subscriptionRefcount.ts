@@ -12,7 +12,13 @@ export interface WindowGoneSubscriptionBatch {
 
 const registry = new Map<string, Map<string, Map<number, Registration>>>();
 const windowGenerations = new Map<number, number>();
-const retiredBatches = new Set<symbol>();
+interface RetiredBatchState {
+  batch: WindowGoneSubscriptionBatch;
+  remaining: Set<string>;
+  handoffs: Map<string, Set<symbol>>;
+}
+
+const retiredBatches = new Map<symbol, RetiredBatchState>();
 
 function currentGeneration(windowId: number): number {
   return windowGenerations.get(windowId) ?? 0;
@@ -42,6 +48,15 @@ export function recordSubscribe(
       byTopic.set(t, owners);
     }
     owners.set(windowId, entry);
+    for (const state of retiredBatches.values()) {
+      if (state.batch.deviceId !== deviceId || !state.remaining.has(t)) continue;
+      let handoffs = state.handoffs.get(t);
+      if (!handoffs) {
+        handoffs = new Set();
+        state.handoffs.set(t, handoffs);
+      }
+      handoffs.add(registration);
+    }
     forwarded.add(t);
   }
   return [...forwarded];
@@ -86,8 +101,13 @@ export function recordWindowGone(windowId: number): WindowGoneSubscriptionBatch[
     }
     if (zeroed.length > 0) {
       const token = Symbol();
-      retiredBatches.add(token);
-      out.push({ deviceId, topics: zeroed, generation, token });
+      const batch = { deviceId, topics: zeroed, generation, token };
+      retiredBatches.set(token, {
+        batch,
+        remaining: new Set(zeroed),
+        handoffs: new Map(),
+      });
+      out.push(batch);
     }
     if (byTopic.size === 0) registry.delete(deviceId);
   }
@@ -110,9 +130,40 @@ export function isWindowRegistrationCurrent(
 }
 
 export function topicsStillUnsubscribable(batch: WindowGoneSubscriptionBatch): string[] {
-  if (!retiredBatches.has(batch.token)) return [];
+  const state = retiredBatches.get(batch.token);
+  if (!state) return [];
   const byTopic = registry.get(batch.deviceId);
-  return batch.topics.filter((topic) => (byTopic?.get(topic)?.size ?? 0) === 0);
+  return [...state.remaining].filter((topic) =>
+    (byTopic?.get(topic)?.size ?? 0) === 0 && (state.handoffs.get(topic)?.size ?? 0) === 0,
+  );
+}
+
+export function settleRetiredCleanup(
+  windowId: number,
+  deviceId: string,
+  topics: readonly string[],
+  registration: symbol,
+  succeeded: boolean,
+): WindowGoneSubscriptionBatch[] {
+  const touched = new Set<symbol>();
+  for (const [token, state] of retiredBatches) {
+    if (state.batch.deviceId !== deviceId) continue;
+    for (const topic of topics) {
+      const handoffs = state.handoffs.get(topic);
+      if (!handoffs?.delete(registration)) continue;
+      if (handoffs.size === 0) state.handoffs.delete(topic);
+      if (succeeded && registry.get(deviceId)?.get(topic)?.get(windowId)?.token === registration) {
+        state.remaining.delete(topic);
+      }
+      touched.add(token);
+    }
+    if (state.remaining.size === 0) retiredBatches.delete(token);
+  }
+  if (succeeded) return [];
+  return [...touched]
+    .map((token) => retiredBatches.get(token)?.batch)
+    .filter((batch): batch is WindowGoneSubscriptionBatch => batch !== undefined)
+    .filter((batch) => topicsStillUnsubscribable(batch).length > 0);
 }
 
 export function resetAll(): void {
