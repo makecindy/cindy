@@ -24,7 +24,7 @@ import {
   buildRawSubTokenOrMessagesFtsMatch,
   buildRawSubTokenOrMessagesFtsMatchForTokens,
   classifyVisibleFtsMatchTier,
-  partitionMessagesFtsUnderscoreTokens,
+  partitionMessagesFtsCompoundTokens,
   queryHasNonHanToken,
   visibleTextMatchesMessagesFtsQuery,
 } from './chatHistorySearch.pure';
@@ -344,11 +344,11 @@ async function runFtsArm(
 ): Promise<FtsArmResult> {
   const {
     queryTokens,
-    underscoreLiteralRawTokens,
-    underscoreLiterals,
+    compoundLiteralRawTokens,
+    compoundLiterals,
     otherTokens,
-    allUnderscoreTokens,
-  } = partitionMessagesFtsUnderscoreTokens(args.query);
+    allCompoundTokens,
+  } = partitionMessagesFtsCompoundTokens(args.query);
   const orMatch = buildMessagesFtsMatch(args.query, 'OR');
   if (!orMatch) return { rows: [], truncated: false, failed: false };
   const phraseMatch = buildMessagesFtsPhrase(args.query);
@@ -360,7 +360,7 @@ async function runFtsArm(
   if (phraseMatch && phraseMatch !== orMatch) {
     stages.push({
       match: phraseMatch,
-      allRequiredLiterals: underscoreLiterals,
+      allRequiredLiterals: compoundLiterals,
       anyRequiredLiterals: [],
       stageTier: 3,
     });
@@ -368,14 +368,14 @@ async function runFtsArm(
   if (andMatch && andMatch !== orMatch && andMatch !== phraseMatch) {
     stages.push({
       match: andMatch,
-      allRequiredLiterals: underscoreLiterals,
+      allRequiredLiterals: compoundLiterals,
       anyRequiredLiterals: [],
       stageTier: 2,
     });
   }
 
-  let hasUnderscoreSubToken = false;
-  if (underscoreLiterals.length === 0) {
+  let hasCompoundSubToken = false;
+  if (compoundLiterals.length === 0) {
     const subTokenOrMatch = buildRawSubTokenOrMessagesFtsMatch(args.query);
     const includeSubTokenFallback =
       subTokenOrMatch !== null && subTokenOrMatch !== orMatch && filterVisible;
@@ -394,26 +394,26 @@ async function runFtsArm(
       });
     }
   } else {
-    const underscoreOrMatch = buildMessagesFtsMatchForTokens(underscoreLiteralRawTokens, 'OR');
-    const underscoreSubTokenOrMatch =
-      buildRawSubTokenOrMessagesFtsMatchForTokens(underscoreLiteralRawTokens);
-    hasUnderscoreSubToken =
-      underscoreSubTokenOrMatch !== null && underscoreSubTokenOrMatch !== underscoreOrMatch;
-    const isSingleUnderscoreQuery = queryTokens.length === 1;
-    if (underscoreOrMatch) {
+    const compoundOrMatch = buildMessagesFtsMatchForTokens(compoundLiteralRawTokens, 'OR');
+    const compoundSubTokenOrMatch =
+      buildRawSubTokenOrMessagesFtsMatchForTokens(compoundLiteralRawTokens);
+    hasCompoundSubToken =
+      compoundSubTokenOrMatch !== null && compoundSubTokenOrMatch !== compoundOrMatch;
+    const isSingleCompoundQuery = queryTokens.length === 1;
+    if (compoundOrMatch) {
       stages.push({
-        match: underscoreOrMatch,
+        match: compoundOrMatch,
         allRequiredLiterals: [],
-        anyRequiredLiterals: underscoreLiterals,
-        stageTier: isSingleUnderscoreQuery && hasUnderscoreSubToken ? 3 : 1,
+        anyRequiredLiterals: compoundLiterals,
+        stageTier: isSingleCompoundQuery && hasCompoundSubToken ? 3 : 1,
       });
     }
-    if (hasUnderscoreSubToken) {
+    if (hasCompoundSubToken) {
       stages.push({
-        match: underscoreSubTokenOrMatch!,
+        match: compoundSubTokenOrMatch!,
         allRequiredLiterals: [],
-        anyRequiredLiterals: underscoreLiterals,
-        stageTier: isSingleUnderscoreQuery ? 2 : 1,
+        anyRequiredLiterals: compoundLiterals,
+        stageTier: isSingleCompoundQuery ? 2 : 1,
       });
     }
     if (otherTokens.length > 0) {
@@ -443,16 +443,16 @@ async function runFtsArm(
   }
 
   const cloudStageMaxTier: 1 | 2 | 3 =
-    queryTokens.length === 1 ? (underscoreLiterals.length > 0 && hasUnderscoreSubToken ? 2 : 1) : 3;
+    queryTokens.length === 1 ? (compoundLiterals.length > 0 && hasCompoundSubToken ? 2 : 1) : 3;
 
   if (allowsAssistant) {
-    const cloudUnderscoreMatch =
-      allUnderscoreTokens.length > 0
-        ? buildRawSubTokenOrMessagesFtsMatchForTokens(allUnderscoreTokens)
+    const cloudCompoundMatch =
+      allCompoundTokens.length > 0
+        ? buildRawSubTokenOrMessagesFtsMatchForTokens(allCompoundTokens)
         : null;
-    if (cloudUnderscoreMatch) {
+    if (cloudCompoundMatch) {
       stages.push({
-        match: cloudUnderscoreMatch,
+        match: cloudCompoundMatch,
         allRequiredLiterals: [],
         anyRequiredLiterals: [],
         stageTier: cloudStageMaxTier,
@@ -460,7 +460,7 @@ async function runFtsArm(
       });
     }
     const cloudCjkMatch = buildCloudHistorySegmentedCjkFtsMatch(queryTokens);
-    if (cloudCjkMatch && cloudCjkMatch !== cloudUnderscoreMatch) {
+    if (cloudCjkMatch && cloudCjkMatch !== cloudCompoundMatch) {
       stages.push({
         match: cloudCjkMatch,
         allRequiredLiterals: [],

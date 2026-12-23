@@ -59,10 +59,40 @@ describe('keywordRanges', () => {
     ]);
   });
 
-  it('含标点的整串查询优先整段高亮', () => {
-    const text = 'edit Directory.Build.targets now';
-    const ranges = keywordRanges(text, 'Directory.Build.targets');
-    expect(ranges.map((r) => text.slice(r.start, r.end))).toEqual(['Directory.Build.targets']);
+  it('点号、冒号、连字符与下划线标识符不拆分高亮，句尾标点照常拆词', () => {
+    const dotText = 'Build step then Directory.Build.targets and targets';
+    expect(
+      keywordRanges(dotText, 'Directory.Build.targets').map((r) => dotText.slice(r.start, r.end)),
+    ).toEqual(['Directory.Build.targets']);
+
+    const colonText = 'maker calls maker:get-session for session';
+    expect(
+      keywordRanges(colonText, 'maker:get-session').map((r) => colonText.slice(r.start, r.end)),
+    ).toEqual(['maker:get-session']);
+
+    const hyphenText = 'cindy uses cindy-github on github';
+    expect(
+      keywordRanges(hyphenText, 'cindy-github').map((r) => hyphenText.slice(r.start, r.end)),
+    ).toEqual(['cindy-github']);
+
+    const leadingText = 'env uses .env and lock uses --lock on port :3000 not 3000';
+    expect(
+      keywordRanges(leadingText, '.env').map((r) => leadingText.slice(r.start, r.end)),
+    ).toEqual(['.env']);
+    expect(
+      keywordRanges(leadingText, '--lock').map((r) => leadingText.slice(r.start, r.end)),
+    ).toEqual(['--lock']);
+    expect(
+      keywordRanges(leadingText, ':3000').map((r) => leadingText.slice(r.start, r.end)),
+    ).toEqual([':3000']);
+
+    const proseText = 'request error caused timeout and is done now';
+    expect(
+      keywordRanges(proseText, 'error: timeout').map((r) => proseText.slice(r.start, r.end)),
+    ).toEqual(['error', 'timeout']);
+    expect(
+      keywordRanges(proseText, 'done.').map((r) => proseText.slice(r.start, r.end)),
+    ).toEqual(['done']);
   });
 
   it('combining mark 下划线、希腊词尾 sigma 与菜单全部匹配查询高亮一致', () => {
@@ -94,5 +124,8 @@ describe('keywordRanges', () => {
     expect(keywordRanges('🔥 error', '+ 🔥')).toEqual([{ start: 0, end: 2 }]);
     expect(keywordRanges('check ALİ profile', 'ali')).toEqual([{ start: 6, end: 9 }]);
     expect(keywordRanges('hello world', '_'.repeat(40_000))).toEqual([]);
+    expect(keywordRanges('hello world', '-'.repeat(40_000))).toEqual([]);
+    expect(keywordRanges('hello world', '.'.repeat(40_000))).toEqual([]);
+    expect(keywordRanges('hello world', ':'.repeat(40_000))).toEqual([]);
   });
 });

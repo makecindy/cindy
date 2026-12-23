@@ -1,4 +1,8 @@
 import { foldConversationSearchCase } from '@cindy/maker-shared/conversation-search';
+import {
+  extractCompoundSearchTokens,
+  hasCompoundSearchConnector,
+} from '../../shared/conversationSearch.js';
 import { cjkSeg } from './cjkSeg';
 
 export const RRF_K = 60;
@@ -37,12 +41,24 @@ const FTS_TOKEN_CAP = 32;
 const FTS_TOKEN_CHAR_CAP = 256;
 const FTS_MATCH_CHAR_CAP = 2_048;
 const FTS_TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*/gu;
-const COMPOUND_FTS_RUN_RE = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}_]*/gu;
 const HAS_LETTER_OR_NUMBER_RE = /[\p{L}\p{N}]/u;
 const HAN_CHAR_RE = /\p{Script=Han}/u;
 const ATTACH_TO_PREV_RE = /[\p{M}\u{E0100}-\u{E01EF}]/u;
 const TRAILING_PREFIX_CHAR_RE = /[\p{L}\p{N}]$/u;
 const TRAILING_HAN_CHAR_RE = /\p{Script=Han}$/u;
+
+function isCompoundConnectorChar(ch: string): boolean {
+  return ch === '_' || ch === '.' || ch === ':' || ch === '-';
+}
+
+function lastCompoundConnectorIndex(text: string): number {
+  return Math.max(
+    text.lastIndexOf('_'),
+    text.lastIndexOf('.'),
+    text.lastIndexOf(':'),
+    text.lastIndexOf('-'),
+  );
+}
 
 function capSingleTokenChars(token: string): string {
   const chars = [...token];
@@ -58,10 +74,14 @@ function capCompoundTokenChars(token: string): string {
     return token;
   }
   const sliced = chars.slice(0, FTS_TOKEN_CHAR_CAP).join('');
-  if (token.includes('_')) {
-    const lastUnderscore = sliced.lastIndexOf('_');
-    if (lastUnderscore > 0) {
-      const prefix = sliced.slice(0, lastUnderscore).replace(/_+$/u, '');
+  if (hasCompoundSearchConnector(token)) {
+    const lastConnector = lastCompoundConnectorIndex(sliced);
+    if (lastConnector > 0) {
+      let end = lastConnector;
+      while (end > 0 && isCompoundConnectorChar(sliced[end - 1]!)) {
+        end -= 1;
+      }
+      const prefix = sliced.slice(0, end);
       if (prefix.length > 0 && prefix.match(FTS_TOKEN_RE)) {
         return prefix;
       }
@@ -98,10 +118,9 @@ function extractDistinctRawFtsSubTokens(text: string): string[] {
 }
 
 export function extractMessagesFtsTokens(query: string): string[] {
-  const tokens = query.match(COMPOUND_FTS_RUN_RE);
-  if (!tokens || tokens.length === 0) return [];
+  const tokens = extractCompoundSearchTokens(query);
+  if (tokens.length === 0) return [];
   const capped = tokens
-    .filter((token) => HAS_LETTER_OR_NUMBER_RE.test(token))
     .map(capCompoundTokenChars)
     .filter((token) => token.length > 0 && HAS_LETTER_OR_NUMBER_RE.test(token));
   return [...new Set(capped)].slice(0, FTS_TOKEN_CAP);
@@ -115,26 +134,26 @@ function isSqlLowerSafeLiteral(token: string): boolean {
   return true;
 }
 
-export interface MessagesFtsUnderscorePartition {
+export interface MessagesFtsCompoundPartition {
   queryTokens: string[];
-  underscoreLiteralRawTokens: string[];
-  underscoreLiterals: string[];
+  compoundLiteralRawTokens: string[];
+  compoundLiterals: string[];
   otherTokens: string[];
-  allUnderscoreTokens: string[];
+  allCompoundTokens: string[];
 }
 
-export function partitionMessagesFtsUnderscoreTokens(query: string): MessagesFtsUnderscorePartition {
+export function partitionMessagesFtsCompoundTokens(query: string): MessagesFtsCompoundPartition {
   const queryTokens = extractMessagesFtsTokens(query);
-  const underscoreLiteralRawTokens: string[] = [];
-  const underscoreLiterals: string[] = [];
+  const compoundLiteralRawTokens: string[] = [];
+  const compoundLiterals: string[] = [];
   const otherTokens: string[] = [];
-  const allUnderscoreTokens: string[] = [];
+  const allCompoundTokens: string[] = [];
   for (const token of queryTokens) {
-    if (token.includes('_')) {
-      allUnderscoreTokens.push(token);
+    if (hasCompoundSearchConnector(token)) {
+      allCompoundTokens.push(token);
       if (isSqlLowerSafeLiteral(token)) {
-        underscoreLiteralRawTokens.push(token);
-        underscoreLiterals.push(token.toLowerCase());
+        compoundLiteralRawTokens.push(token);
+        compoundLiterals.push(token.toLowerCase());
         continue;
       }
     }
@@ -142,10 +161,10 @@ export function partitionMessagesFtsUnderscoreTokens(query: string): MessagesFts
   }
   return {
     queryTokens,
-    underscoreLiteralRawTokens,
-    underscoreLiterals,
+    compoundLiteralRawTokens,
+    compoundLiterals,
     otherTokens,
-    allUnderscoreTokens,
+    allCompoundTokens,
   };
 }
 
@@ -160,15 +179,15 @@ export function queryHasNonHanToken(tokens: readonly string[]): boolean {
   return false;
 }
 
-export function extractSqlLowerLiteralUnderscoreTokens(query: string): string[] {
+export function extractSqlLowerLiteralCompoundTokens(query: string): string[] {
   return extractMessagesFtsTokens(query)
-    .filter((token) => token.includes('_') && isSqlLowerSafeLiteral(token))
+    .filter((token) => hasCompoundSearchConnector(token) && isSqlLowerSafeLiteral(token))
     .map((token) => token.toLowerCase());
 }
 
-export function isSingleUnderscoreIdentifier(query: string): boolean {
+export function isSingleCompoundIdentifier(query: string): boolean {
   const trimmed = query.trim();
-  if (!trimmed || !trimmed.includes('_') || /\s/.test(trimmed)) return false;
+  if (!trimmed || !hasCompoundSearchConnector(trimmed) || /\s/.test(trimmed)) return false;
   const tokens = extractMessagesFtsTokens(trimmed);
   return tokens.length === 1 && tokens[0] === trimmed;
 }
@@ -196,7 +215,7 @@ function visibleTextMatchesToken(
   haystack: readonly string[],
   token: string,
 ): boolean {
-  if (token.includes('_')) {
+  if (hasCompoundSearchConnector(token)) {
     return lowerVisibleText.includes(foldConversationSearchCase(token));
   }
   const needle = tokenizeVisibleMessagesFtsText(token);
@@ -280,7 +299,7 @@ export function buildMessagesFtsPhrase(
 }
 
 export function buildFtsMatch(query: string): string | null {
-  const uniq = extractMessagesFtsTokens(query);
+  const uniq = extractDistinctRawFtsSubTokens(query);
   if (uniq.length === 0) return null;
   return joinQuotedTokens(uniq.map(quoteFtsToken), 'OR');
 }

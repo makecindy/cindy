@@ -6,6 +6,8 @@ import {
   createActiveStripTransform,
   createDuplicateToolUseIdRecoveryRule,
   createEmptyAssistantMessageRecoveryRule,
+  createEmptyResponsesAssistantMessageRecoveryRule,
+  createEmptyResponsesAssistantOpaque500RecoveryRule,
   createEmptyTextRecoveryRule,
   createEmptyThinkingRecoveryRule,
   createAnthropicContextManagementRecoveryRule,
@@ -25,6 +27,7 @@ import {
   repairToolExchangeAdjacencyFromBody,
   repairToolExchangeStructureFromBody,
   stripEmptyAssistantMessagesFromBody,
+  stripEmptyResponsesAssistantMessagesFromBody,
   stripEmptyTextFromBody,
   stripEmptyThinkingFromBody,
   stripEncryptedContentFromBody,
@@ -561,6 +564,36 @@ describe('stripNonCanonicalResponsesItemIdsFromBody (issue #4738)', () => {
       { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'tool', arguments: '{}' },
       { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
     ]);
+  });
+
+  it('strips unknown tool item IDs from mixed history in one pass', () => {
+    const kept = [
+      { type: 'custom_tool_call', id: 'fc_convertible', call_id: 'call_a', input: '{}' },
+      { type: 'custom_tool_call_output', id: 'ctco_native', call_id: 'call_a', output: 'ok' },
+      { type: 'function_call', id: 'call_legacy', call_id: 'call_b', arguments: '{}' },
+      { type: 'function_call_output', id: 'msg_legacy', call_id: 'call_b', output: 'ok' },
+      { type: 'item_reference', id: 'provider_fc_0' },
+      { type: 'compaction', id: 'provider_compaction' },
+    ];
+    const stripped = [
+      { type: 'message', role: 'assistant', content: [] },
+      { type: 'reasoning', summary: [] },
+      { type: 'custom_tool_call', call_id: 'call_c', input: 'raw' },
+      { type: 'custom_tool_call_output', call_id: 'call_c', output: '{"id":"provider_fc_0"}' },
+      { type: 'function_call', call_id: 'call_d', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_d', output: 'ok' },
+    ];
+    const body = {
+      input: [
+        ...stripped.map((item, index) => ({ ...item, id: `provider_${index}_fc_0` })),
+        ...kept,
+      ],
+      metadata: { id: 'provider_fc_0' },
+      tools: [{ id: 'provider_fc_0' }],
+    };
+    expect(stripNonCanonicalResponsesItemIdsFromBody(buf(body))).toEqual(
+      buf({ ...body, input: [...stripped, ...kept] }),
+    );
   });
 
   it('returns null when every history id is already canonical or absent, and for non-JSON', () => {
@@ -1302,7 +1335,7 @@ describe('recovery rule factories', () => {
     expect(rule.strip(buf({ input: [{ encrypted_content: 'x' }] }))).not.toBeNull();
   });
 
-  it('responses item id prefix rule matches the OpenAI msg/rs prefix error only and strips non-canonical ids (issue #4738)', () => {
+  it('responses item id prefix rule matches OpenAI msg/rs prefix errors and strips non-canonical ids (issue #4738)', () => {
     const rule = createResponsesItemIdPrefixRecoveryRule();
     expect(rule.id).toBe('responses_item_id_prefix');
     expect(rule.enabled()).toBe(true);
@@ -1313,6 +1346,17 @@ describe('recovery rule factories', () => {
     expect(rule.matches('invalid_encrypted_content')).toBe(false);
     expect(rule.strip(buf({ input: [{ type: 'message', id: 'chatcmpl-x_msg_0', role: 'assistant', content: [] }] }))).not.toBeNull();
     expect(rule.strip(buf({ input: [{ type: 'message', id: 'msg_x', role: 'assistant', content: [] }] }))).toBeNull();
+  });
+
+  it.each(['ctc', 'ctco', 'fc', 'fco'])('matches unknown Responses tool IDs when %s is expected', (prefix) => {
+    const rule = createResponsesItemIdPrefixRecoveryRule();
+    expect(rule.matches(`Invalid 'input[6].id': 'provider_fc_0'. Expected an ID that begins with '${prefix}'.`)).toBe(true);
+    expect(rule.matches(JSON.stringify({ error: { message:
+      `Invalid "input[6].id": "provider_fc_0". Expected an ID that begins with "${prefix}_".`,
+    } }))).toBe(true);
+    for (const existing of ['fc_', 'fco_', 'ctc_', 'ctco_', 'call_', 'msg_']) {
+      expect(rule.matches(`Invalid 'input[6].id': '${existing}old'. Expected an ID that begins with '${prefix}'.`)).toBe(false);
+    }
   });
 
   it('responses item id length rule matches the OpenAI 64-char id error and shortens oversized ids (issue #4227)', () => {
@@ -1383,6 +1427,134 @@ describe('recovery rule factories', () => {
         buf({ messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking: '', signature: '' }] }] }),
       ),
     ).not.toBeNull();
+  });
+
+  it('stripEmptyResponsesAssistantMessagesFromBody strips blank assistant turns and orphaned reasoning while keeping tool calls and fail-closed items', () => {
+    const poisoned = buf({
+      model: 'gpt-6.2-sol',
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+        { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'waiting' }] },
+        { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '\n' }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+      ],
+    });
+    const cleaned = stripEmptyResponsesAssistantMessagesFromBody(poisoned);
+    expect(cleaned).not.toBeNull();
+    expect(JSON.parse(cleaned!.toString('utf8')).input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+    ]);
+
+    const withToolCall = buf({
+      model: 'gpt-6.2-sol',
+      input: [
+        { type: 'message', role: 'user', content: 'run tool' },
+        { type: 'reasoning', id: 'rs_2', summary: [{ type: 'summary_text', text: 'plan' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '   ' }] },
+        { type: 'function_call', call_id: 'call_1', name: 'read', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+      ],
+    });
+    const cleanedTool = stripEmptyResponsesAssistantMessagesFromBody(withToolCall);
+    expect(cleanedTool).not.toBeNull();
+    expect(JSON.parse(cleanedTool!.toString('utf8')).input).toEqual([
+      { type: 'message', role: 'user', content: 'run tool' },
+      { type: 'reasoning', id: 'rs_2', summary: [{ type: 'summary_text', text: 'plan' }] },
+      { type: 'function_call', call_id: 'call_1', name: 'read', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+    ]);
+
+    const withMixedParts = buf({
+      model: 'gpt-6.2-sol',
+      input: [
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [
+            { type: 'output_text', text: '\n' },
+            { type: 'output_text', text: 'kept' },
+          ],
+        },
+      ],
+    });
+    const cleanedMixed = stripEmptyResponsesAssistantMessagesFromBody(withMixedParts);
+    expect(cleanedMixed).not.toBeNull();
+    expect(JSON.parse(cleanedMixed!.toString('utf8')).input).toEqual([
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'kept' }],
+      },
+    ]);
+
+    const unknownField = buf({
+      model: 'gpt-6.2-sol',
+      input: [
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '\n' }], tool_calls: [{ id: 'c1' }] },
+      ],
+    });
+    expect(stripEmptyResponsesAssistantMessagesFromBody(unknownField)).toBeNull();
+
+    const withMcpCall = buf({
+      model: 'gpt-6.2-sol',
+      input: [
+        { type: 'message', role: 'user', content: 'call mcp' },
+        { type: 'reasoning', id: 'rs_mcp', summary: [{ type: 'summary_text', text: 'plan mcp' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '\n' }] },
+        { type: 'mcp_call', id: 'mcp_1', server_label: 'docs', name: 'search', arguments: '{}' },
+      ],
+    });
+    const cleanedMcp = stripEmptyResponsesAssistantMessagesFromBody(withMcpCall);
+    expect(cleanedMcp).not.toBeNull();
+    expect(JSON.parse(cleanedMcp!.toString('utf8')).input).toEqual([
+      { type: 'message', role: 'user', content: 'call mcp' },
+      { type: 'reasoning', id: 'rs_mcp', summary: [{ type: 'summary_text', text: 'plan mcp' }] },
+      { type: 'mcp_call', id: 'mcp_1', server_label: 'docs', name: 'search', arguments: '{}' },
+    ]);
+
+    const clean = buf({
+      model: 'gpt-6.2-sol',
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'hello' }] },
+      ],
+    });
+    expect(stripEmptyResponsesAssistantMessagesFromBody(clean)).toBeNull();
+    expect(stripEmptyResponsesAssistantMessagesFromBody(buf({ messages: [{ role: 'assistant', content: '\n' }] }))).toBeNull();
+  });
+
+  it('empty-responses-assistant recovery rules enforce status, bounded buffering, and opaque 500 exclusions', () => {
+    const explicitRule = createEmptyResponsesAssistantMessageRecoveryRule();
+    expect(explicitRule.id).toBe('empty_responses_assistant_message');
+    expect(explicitRule.statusCodes).toEqual([400, 422, 500]);
+    expect(explicitRule.boundedErrorBody).toBe(true);
+    expect(explicitRule.applyOnUnmatchedRetry).toBe(false);
+    expect(explicitRule.allowExtraRules).toBe(false);
+    expect(explicitRule.matches('messages.3.content.0: text content blocks must contain non-whitespace text')).toBe(true);
+    expect(explicitRule.matches("Invalid request: the message at position 2 with role 'assistant' must not be empty")).toBe(true);
+    expect(explicitRule.matches('input[3].content[0].text cannot be empty')).toBe(true);
+    expect(explicitRule.matches('Internal server error')).toBe(false);
+
+    const opaque500Rule = createEmptyResponsesAssistantOpaque500RecoveryRule();
+    expect(opaque500Rule.id).toBe('empty_responses_assistant_opaque_500');
+    expect(opaque500Rule.statusCodes).toEqual([500]);
+    expect(opaque500Rule.boundedErrorBody).toBe(true);
+    expect(opaque500Rule.applyOnUnmatchedRetry).toBe(false);
+    expect(opaque500Rule.allowExtraRules).toBe(false);
+    expect(opaque500Rule.matches('Internal server error')).toBe(true);
+    expect(opaque500Rule.matches('rate limit exceeded')).toBe(false);
+    expect(opaque500Rule.matches('server overloaded')).toBe(false);
+    expect(opaque500Rule.matches('invalid_api_key')).toBe(false);
+    expect(opaque500Rule.matches('maximum context length exceeded')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"type":"overloaded_error"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"type":"authentication_error"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"code":"insufficient_quota"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"code":"context_length_exceeded"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"code":"usage_limit_exceeded"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"code":"billing_error"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"code":"budget_exceeded"}}')).toBe(false);
   });
 
   it('image-generation-id rule matches only its error text, is always-on by default, and strips malformed items', () => {

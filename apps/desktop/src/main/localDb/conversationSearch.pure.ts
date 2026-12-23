@@ -3,11 +3,12 @@ import {
   foldConversationSearchCase,
   parseConversationSearchQuery,
 } from '@cindy/maker-shared/conversation-search';
-import type {
-  ConversationSearchContentHit,
-  ConversationSearchResultItem,
-  ConversationSearchSessionSummary,
-  ConversationSearchSortBy,
+import {
+  extractCompoundSearchTokens,
+  type ConversationSearchContentHit,
+  type ConversationSearchResultItem,
+  type ConversationSearchSessionSummary,
+  type ConversationSearchSortBy,
 } from '../../shared/conversationSearch.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { fuzzyMatch, type FuzzyMatchResult } from '../../shared/fuzzyMatch.js';
@@ -320,9 +321,6 @@ function preferredObjectText(obj: Record<string, unknown>): string {
     .join(' ');
 }
 
-const KEYWORD_TOKEN_RUN_RE = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}_]*/gu;
-const HAS_LETTER_OR_NUMBER_RE = /[\p{L}\p{N}]/u;
-
 function origEndLen(text: string, pos: number): number {
   const ch = text.codePointAt(pos) ?? 0;
   return ch > 0xffff ? 2 : 1;
@@ -376,9 +374,7 @@ function primaryKeywordRange(text: string, query: string): { start: number; end:
     ].sort((a, b) => b.length - a.length);
     return findRangesForTokens(text, explicitTokens)[0] ?? null;
   }
-  const tokens = [...new Set(query.match(KEYWORD_TOKEN_RUN_RE) ?? [])]
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0 && HAS_LETTER_OR_NUMBER_RE.test(token))
+  const tokens = extractCompoundSearchTokens(query)
     .sort((a, b) => b.length - a.length);
   if (tokens.length === 0) return null;
   const trimmed = query.trim();
