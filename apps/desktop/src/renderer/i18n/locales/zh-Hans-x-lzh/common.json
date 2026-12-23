@@ -14958,8 +14958,8 @@
         "replyingTo": "答「{{name}}」：{{text}}",
         "filesUnavailable": "部分链接指向目录、空文件或已不存在的文件，这些项目未附上。",
         "filesOutsideWorkingDir": "部分文件不在工作目录内，未附上。",
-        "modelFallback": "所择之模不在此机，今以 {{model}} 应之。",
-        "modelFallbackUnnamed": "所择之模不在此机，今以本机可用之模应之。",
+        "modelFallback": "预设模型未定或不可用，已改用执行之机上之 {{model}}。",
+        "modelFallbackUnnamed": "预设模型未定或不可用，已改用执行之机上可用之模型。",
         "earlierOmitted": "（更早之言略之）",
         "checkout": {
           "preparing": "（Cindy）此群之项目 {{repo}} 方载入此机今之目录，数分即成。未成之前，目录或空：但为言谈，即答之；需用其码者，待目录有其文再为之。",

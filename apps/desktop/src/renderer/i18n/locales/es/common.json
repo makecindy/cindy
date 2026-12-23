@@ -15157,8 +15157,8 @@
         "replyingTo": "En respuesta a “{{name}}”: {{text}}",
         "filesUnavailable": "Algunos enlaces apuntan a carpetas o a archivos vacíos o que ya no existen. Esos elementos no se adjuntaron.",
         "filesOutsideWorkingDir": "No se adjuntaron los archivos fuera del directorio de trabajo.",
-        "modelFallback": "El modelo seleccionado no está en este equipo, así que esta respuesta usa {{model}}.",
-        "modelFallbackUnnamed": "El modelo seleccionado no está en este equipo, así que esta respuesta usa un modelo disponible aquí.",
+        "modelFallback": "El modelo predeterminado no está definido o no se puede usar, así que se cambió a {{model}} en el equipo de ejecución.",
+        "modelFallbackUnnamed": "El modelo predeterminado no está definido o no se puede usar, así que se cambió a un modelo disponible en el equipo de ejecución.",
         "earlierOmitted": "(Mensajes anteriores omitidos)",
         "checkout": {
           "preparing": "(Cindy) El proyecto {{repo}} de este grupo se está descargando en esta carpeta de este ordenador y estará listo en unos minutos. Hasta entonces la carpeta puede estar vacía: responde enseguida si solo es una conversación; para trabajo que necesite el código, espera a que estén los archivos del proyecto.",

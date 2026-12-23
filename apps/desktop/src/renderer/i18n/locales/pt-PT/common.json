@@ -15157,8 +15157,8 @@
         "replyingTo": "Em resposta a «{{name}}»: {{text}}",
         "filesUnavailable": "Algumas ligações apontam para pastas ou ficheiros vazios ou que já não existem. Esses itens não foram anexados.",
         "filesOutsideWorkingDir": "Os ficheiros fora do diretório de trabalho não foram anexados.",
-        "modelFallback": "O modelo selecionado não está neste computador, por isso esta resposta usa {{model}}.",
-        "modelFallbackUnnamed": "O modelo selecionado não está neste computador, por isso esta resposta usa um modelo disponível aqui.",
+        "modelFallback": "O modelo predefinido não está definido ou não pode ser utilizado, por isso foi substituído por {{model}} no computador de execução.",
+        "modelFallbackUnnamed": "O modelo predefinido não está definido ou não pode ser utilizado, por isso foi substituído por um modelo disponível no computador de execução.",
         "earlierOmitted": "(Mensagens anteriores omitidas)",
         "checkout": {
           "preparing": "(Cindy) O projeto {{repo}} deste grupo está a ser transferido para esta pasta neste computador e deve ficar pronto dentro de alguns minutos. Até lá a pasta pode estar vazia: responde logo se for só conversa; para trabalho que precise do código, espera que os ficheiros do projeto apareçam.",

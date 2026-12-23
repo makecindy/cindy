@@ -15027,8 +15027,8 @@
         "replyingTo": "Replying to “{{name}}”: {{text}}",
         "filesUnavailable": "Some links point to folders, empty files, or files that are no longer there. These items were left out of the attachments.",
         "filesOutsideWorkingDir": "Files outside the working directory were not attached.",
-        "modelFallback": "The selected model isn't on this computer, so this reply uses {{model}}.",
-        "modelFallbackUnnamed": "The selected model isn't on this computer, so this reply uses a model available here.",
+        "modelFallback": "The default model isn't set or can't be used, so Cindy switched to {{model}} on the execution computer.",
+        "modelFallbackUnnamed": "The default model isn't set or can't be used, so Cindy switched to a model available on the execution computer.",
         "earlierOmitted": "(Earlier messages omitted)",
         "checkout": {
           "preparing": "(Cindy) The group's project {{repo}} is being downloaded into this folder on this computer and should be ready within a few minutes. Until then the folder may be empty: answer right away when it is just a conversation; when the work needs the code, wait until the project's files are here.",

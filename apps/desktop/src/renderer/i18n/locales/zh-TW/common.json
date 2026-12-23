@@ -14958,8 +14958,8 @@
         "replyingTo": "回覆「{{name}}」：{{text}}",
         "filesUnavailable": "部分連結指向資料夾、空檔案或已不存在的檔案，這些項目未附上。",
         "filesOutsideWorkingDir": "部分檔案不在工作目錄內，未附上。",
-        "modelFallback": "這台電腦上沒有選定的模型，這次改用 {{model}} 回覆。",
-        "modelFallbackUnnamed": "這台電腦上沒有選定的模型，這次改用本機可用的模型回覆。",
+        "modelFallback": "預設模型未確定或無法使用，已改用執行電腦上的 {{model}}。",
+        "modelFallbackUnnamed": "預設模型未確定或無法使用，已改用執行電腦上可用的模型。",
         "earlierOmitted": "（更早的訊息略去）",
         "checkout": {
           "preparing": "（Cindy）這個群組的專案 {{repo}} 正在下載到這台電腦的目前目錄，幾分鐘內會好。下載完成前目錄可能是空的：只是閒談、提問就直接回答；要用到程式碼時，等目錄裡出現專案檔案再做。",

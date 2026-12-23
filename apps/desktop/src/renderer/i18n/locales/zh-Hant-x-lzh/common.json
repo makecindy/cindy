@@ -14958,8 +14958,8 @@
         "replyingTo": "答「{{name}}」：{{text}}",
         "filesUnavailable": "部分連結指向目錄、空檔案或已不存在的檔案，這些項目未附上。",
         "filesOutsideWorkingDir": "部分檔案不在工作目錄內，未附上。",
-        "modelFallback": "所擇之模不在此機，今以 {{model}} 應之。",
-        "modelFallbackUnnamed": "所擇之模不在此機，今以本機可用之模應之。",
+        "modelFallback": "預設模型未定或不可用，已改用執行之機上之 {{model}}。",
+        "modelFallbackUnnamed": "預設模型未定或不可用，已改用執行之機上可用之模型。",
         "earlierOmitted": "（更早之言略之）",
         "checkout": {
           "preparing": "（Cindy）此群之項目 {{repo}} 方載入此機今之目錄，數分即成。未成之前，目錄或空：但為言談，即答之；需用其碼者，待目錄有其文再為之。",

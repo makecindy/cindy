@@ -15011,8 +15011,8 @@
         "replyingTo": "Membalas “{{name}}”: {{text}}",
         "filesUnavailable": "Beberapa tautan mengarah ke folder, berkas kosong, atau berkas yang sudah tidak ada. Item tersebut tidak dilampirkan.",
         "filesOutsideWorkingDir": "Berkas di luar direktori kerja tidak dilampirkan.",
-        "modelFallback": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai {{model}}.",
-        "modelFallbackUnnamed": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai model yang tersedia di sini.",
+        "modelFallback": "Model default belum ditentukan atau tidak dapat digunakan, jadi diganti dengan {{model}} di komputer pelaksana.",
+        "modelFallbackUnnamed": "Model default belum ditentukan atau tidak dapat digunakan, jadi diganti dengan model yang tersedia di komputer pelaksana.",
         "earlierOmitted": "(Pesan sebelumnya tidak ditampilkan)",
         "checkout": {
           "preparing": "(Cindy) Proyek grup {{repo}} sedang diunduh ke folder ini di komputer ini dan biasanya selesai dalam beberapa menit. Sebelum selesai, folder bisa kosong: jawab langsung jika hanya obrolan atau pertanyaan; kalau butuh kodenya, tunggu sampai berkas proyek muncul di folder ini.",
