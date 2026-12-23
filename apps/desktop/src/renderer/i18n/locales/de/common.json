@@ -171,6 +171,14 @@
       "throttled": "Das Guthaben wurde gerade aktualisiert. Versuche es etwas später erneut.",
       "unknown": "Cindy kann das Guthaben beim Anbieter nicht laden. Versuche es später erneut."
     },
+    "vercel": {
+      "balance": "API-Guthaben des Teams {{amount}}",
+      "passRemaining": "Token Pass: {{amount}} übrig",
+      "passUnreadable": "Token-Pass-Guthaben derzeit nicht lesbar",
+      "passResetsAt": "Token Pass: Zurücksetzung {{at}}",
+      "windowUsed": "5-Stunden-Fenster: {{used}} / {{limit}} verbraucht",
+      "windowResetsAt": "5-Stunden-Fenster: Zurücksetzung {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} Credits übrig"
     },
@@ -12736,6 +12744,7 @@
     "monthlyLimitLabel": "Abrechnungszeitraum {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Aufgabe {{cost}}",
+    "sessionEstimateLabel": "Geschätzte Aufgabenkosten {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12823,6 +12832,7 @@
     "extraUsageEnabled": "Zusatznutzung aktiviert",
     "costLine": "Kosten dieser Nachricht: {{cost}}",
     "valueLine": "Token-Wert dieser Nachricht: {{cost}}",
+    "estimateLine": "Geschätzte Kosten dieser Nachricht: {{cost}}",
     "noBilledCost": "Kosten für diese Nachricht nicht verfügbar; nur Nutzung wird angezeigt",
     "latestMessageTitle": "Letzte Nachricht",
     "turnCostUnavailable": "Kosten für diese Nachricht nicht verfügbar",
@@ -28211,6 +28221,7 @@
     "additional": "Zusätzliche Gebühren",
     "unknownModel": "Modell nicht erfasst",
     "estimate": "Geschätzter Wert",
+    "estimatedCost": "Geschätzte Kosten",
     "charged": "Nutzungsgebühr",
     "loading": "Details werden geladen…",
     "unavailable": "Für diesen Eintrag sind keine Details verfügbar.",

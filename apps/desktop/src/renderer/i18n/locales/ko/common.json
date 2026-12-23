@@ -171,6 +171,14 @@
       "throttled": "잔액을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
       "unknown": "제공자 잔액을 불러올 수 없습니다. 나중에 다시 시도하세요."
     },
+    "vercel": {
+      "balance": "팀 API 잔액 {{amount}}",
+      "passRemaining": "Token Pass 남은 금액 {{amount}}",
+      "passUnreadable": "지금은 Token Pass 잔액을 읽을 수 없습니다",
+      "passResetsAt": "Token Pass 초기화 시각 {{at}}",
+      "windowUsed": "5시간 구간 사용 {{used}} / {{limit}}",
+      "windowResetsAt": "5시간 구간 초기화 시각 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "남은 credits {{remaining}} / {{total}}"
     },
@@ -12672,6 +12680,7 @@
     "monthlyLimitLabel": "주기 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "작업 {{cost}}",
+    "sessionEstimateLabel": "작업 예상 비용 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12759,6 +12768,7 @@
     "extraUsageEnabled": "추가 사용량 활성화됨",
     "costLine": "이번 메시지 비용: {{cost}}",
     "valueLine": "이번 메시지 토큰 가치: {{cost}}",
+    "estimateLine": "이 메시지의 예상 비용: {{cost}}",
     "noBilledCost": "이번 메시지의 비용을 현재 확인할 수 없어 사용량만 표시합니다",
     "latestMessageTitle": "최근 메시지",
     "turnCostUnavailable": "이 메시지의 비용을 현재 추정할 수 없습니다",
@@ -28047,6 +28057,7 @@
     "additional": "추가 비용",
     "unknownModel": "모델 미기록",
     "estimate": "추정 가치",
+    "estimatedCost": "예상 비용",
     "charged": "사용량 요금",
     "loading": "내역 불러오는 중…",
     "unavailable": "이 기록의 내역을 확인할 수 없습니다.",

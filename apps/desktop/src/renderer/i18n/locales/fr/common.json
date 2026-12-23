@@ -171,6 +171,14 @@
       "throttled": "Le solde vient d'être actualisé. Réessayez un peu plus tard.",
       "unknown": "Cindy ne parvient pas à charger le solde du fournisseur. Réessayez plus tard."
     },
+    "vercel": {
+      "balance": "Solde API de l’équipe {{amount}}",
+      "passRemaining": "Token Pass restant {{amount}}",
+      "passUnreadable": "Le solde Token Pass est illisible pour le moment",
+      "passResetsAt": "Token Pass réinitialisé le {{at}}",
+      "windowUsed": "Fenêtre de 5 heures : {{used}} / {{limit}} utilisés",
+      "windowResetsAt": "Fenêtre de 5 heures réinitialisée le {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} crédits restants"
     },
@@ -12839,6 +12847,7 @@
     "monthlyLimitLabel": "Cycle {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tâche {{cost}}",
+    "sessionEstimateLabel": "Coût estimé de la tâche {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12926,6 +12935,7 @@
     "extraUsageEnabled": "Consommation supplémentaire activée",
     "costLine": "Coût de ce message : {{cost}}",
     "valueLine": "Valeur en jetons de ce message : {{cost}}",
+    "estimateLine": "Coût estimé de ce message : {{cost}}",
     "noBilledCost": "Coût indisponible pour ce message ; seule la consommation est affichée",
     "latestMessageTitle": "Dernier message",
     "turnCostUnavailable": "Coût indisponible pour ce message",
@@ -28541,6 +28551,7 @@
     "additional": "Frais supplémentaires",
     "unknownModel": "Modèle non enregistré",
     "estimate": "Valeur estimée",
+    "estimatedCost": "Coût estimé",
     "charged": "Frais de consommation",
     "loading": "Chargement des détails…",
     "unavailable": "Les détails de cet enregistrement ne sont pas disponibles.",

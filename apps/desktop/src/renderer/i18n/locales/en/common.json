@@ -171,6 +171,14 @@
       "throttled": "The balance was just refreshed. Retry a bit later.",
       "unknown": "Cindy cannot load the provider balance. Retry later."
     },
+    "vercel": {
+      "balance": "Team API balance {{amount}}",
+      "passRemaining": "Token Pass remaining {{amount}}",
+      "passUnreadable": "Token Pass balance is currently unreadable",
+      "passResetsAt": "Token Pass resets {{at}}",
+      "windowUsed": "5-hour window used {{used}} / {{limit}}",
+      "windowResetsAt": "5-hour window resets {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} credits remaining"
     },
@@ -12735,6 +12743,7 @@
     "monthlyLimitLabel": "Cycle {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Session {{cost}}",
+    "sessionEstimateLabel": "Estimated session cost {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12822,6 +12831,7 @@
     "extraUsageEnabled": "Extra usage enabled",
     "costLine": "Cost this message: {{cost}}",
     "valueLine": "Token value this message: {{cost}}",
+    "estimateLine": "Estimated cost this message: {{cost}}",
     "noBilledCost": "Cost unavailable for this message; showing usage only",
     "latestMessageTitle": "Latest message",
     "turnCostUnavailable": "Cost unavailable for this message",
@@ -28209,6 +28219,7 @@
     "additional": "Additional fees",
     "unknownModel": "Model not recorded",
     "estimate": "Estimated value",
+    "estimatedCost": "Estimated cost",
     "charged": "Usage charge",
     "loading": "Loading details…",
     "unavailable": "Details are unavailable for this record.",

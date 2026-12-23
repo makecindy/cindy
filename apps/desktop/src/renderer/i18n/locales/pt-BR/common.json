@@ -171,6 +171,14 @@
       "throttled": "O saldo acabou de ser atualizado. Tente novamente daqui a pouco.",
       "unknown": "O Cindy não consegue carregar o saldo do provedor. Tente novamente mais tarde."
     },
+    "vercel": {
+      "balance": "Saldo de API da equipe {{amount}}",
+      "passRemaining": "Token Pass restante {{amount}}",
+      "passUnreadable": "Não é possível ler o saldo do Token Pass no momento",
+      "passResetsAt": "Token Pass renova em {{at}}",
+      "windowUsed": "Janela de 5 horas: {{used}} / {{limit}} usados",
+      "windowResetsAt": "A janela de 5 horas renova em {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} créditos restantes"
     },
@@ -12839,6 +12847,7 @@
     "monthlyLimitLabel": "Ciclo {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarefa {{cost}}",
+    "sessionEstimateLabel": "Custo estimado da tarefa {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12926,6 +12935,7 @@
     "extraUsageEnabled": "Uso extra ativado",
     "costLine": "Custo desta mensagem: {{cost}}",
     "valueLine": "Valor dos tokens desta mensagem: {{cost}}",
+    "estimateLine": "Custo estimado desta mensagem: {{cost}}",
     "noBilledCost": "Custo indisponível para esta mensagem; exibindo apenas o uso",
     "latestMessageTitle": "Última mensagem",
     "turnCostUnavailable": "Custo indisponível para esta mensagem",
@@ -28542,6 +28552,7 @@
     "additional": "Custos adicionais",
     "unknownModel": "Modelo não registrado",
     "estimate": "Valor estimado",
+    "estimatedCost": "Custo estimado",
     "charged": "Custo de uso",
     "loading": "Carregando detalhes…",
     "unavailable": "Os detalhes deste registro não estão disponíveis.",
