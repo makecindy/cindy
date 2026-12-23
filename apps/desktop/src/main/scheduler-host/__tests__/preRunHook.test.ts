@@ -70,6 +70,33 @@ describe('executePreRunHook', () => {
     expect(result.checkSucceeded).toBe(exitCode === 1 ? undefined : true);
   });
 
+  it.each([
+    ['exact line', 'report\nCINDY_RECHECK_PENDING=r1\ndetail\n', 0, true, false],
+    ['different run', 'CINDY_RECHECK_PENDING=old\n', 0, false, false],
+    ['extra characters', 'CINDY_RECHECK_PENDING=r1 \n', 0, false, false],
+    ['duplicate', 'CINDY_RECHECK_PENDING=r1\nCINDY_RECHECK_PENDING=r1\n', 0, false, false],
+    ['marker before the cap', 'CINDY_RECHECK_PENDING=r1\r\n' + 'x'.repeat(8200), 0, true, true],
+    ['marker past the cap', '界'.repeat(2800) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['marker cut in half', 'x'.repeat(8190) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['line ending past the cap', 'x'.repeat(8167) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['duplicate past the cap', 'CINDY_RECHECK_PENDING=r1\n' + 'x'.repeat(8200) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['skip', 'CINDY_RECHECK_PENDING=r1\n', 2, false, false],
+    ['failure', 'CINDY_RECHECK_PENDING=r1\n', 1, false, false],
+  ] as const)('reads recheck declarations from stdout: %s', async (scenario, stdout, exitCode, pending, truncated) => {
+    const outputExpression = stdout.split(/(x{100,}|界{100,})/u).map((part, index) => index % 2
+      ? `String.fromCodePoint(${part.codePointAt(0)}).repeat(${part.length})`
+      : `Buffer.from('${Buffer.from(part).toString('base64')}','base64').toString()`).join('+');
+    const result = await executePreRunHook({
+      command: `node -e "const input=JSON.parse(require('fs').readFileSync(0,'utf8')); if(input.recheckPendingSupported!==true) process.exit(8); process.stdout.write(${outputExpression},()=>process.exit(${exitCode}));"`,
+      stdinPayload: payload,
+    });
+    expect(result.exitCode).toBe(exitCode);
+    expect(result.recheckPending).toBe(pending ? true : undefined);
+    expect(result.stdoutTruncated).toBe(truncated);
+    if (scenario === 'exact line') expect(result.stdout).toBe('report\ndetail\n');
+    if (pending) expect(result.stdout).not.toContain('CINDY_RECHECK_PENDING');
+  });
+
   it.runIf(process.platform !== 'win32')('exposes a user-installed gh only to the PR gate with Node already on PATH', async () => {
     const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
     const home = mkdtempSync(path.join(os.tmpdir(), 'pr gate home-'));
