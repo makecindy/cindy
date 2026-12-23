@@ -620,7 +620,7 @@ export function invalidateRunningSessionScheduleEntries(
     const info = current.get(sessionId);
     if (!info?.running) continue;
     next ??= new Map(current);
-    next.set(sessionId, { ...info, running: false });
+    next.set(sessionId, { ...info, running: false, runningBeforeOffline: true });
   }
   return next ?? current;
 }
@@ -644,6 +644,14 @@ export function replaceSessionScheduleIndexEntries(
     if (ids.has(sessionId)) merged.set(sessionId, info);
   }
   return scheduleInfoMapsEqual(current, merged) ? current : merged;
+}
+
+export function restoreSessionScheduleIndexEntries(
+  current: Map<string, RemoteSessionScheduleInfo>,
+  restored: Readonly<Record<string, RemoteSessionScheduleInfo>> = {},
+): Map<string, RemoteSessionScheduleInfo> {
+  const missing = Object.entries(restored).filter(([sessionId]) => !current.has(sessionId));
+  return missing.length > 0 ? new Map([...current, ...missing]) : current;
 }
 
 export function clearConfirmedScheduleRunReads(
@@ -704,6 +712,7 @@ function scheduleInfoEqual(a: RemoteSessionScheduleInfo, b: RemoteSessionSchedul
     && a.latestFailedRun?.nextFireAt === b.latestFailedRun?.nextFireAt
     && a.latestFailedRun?.errorMsg === b.latestFailedRun?.errorMsg
     && a.running === b.running
+    && !!a.runningBeforeOffline === !!b.runningBeforeOffline
     && a.latestRunAt === b.latestRunAt
     && a.scheduleStatus === b.scheduleStatus
     && a.nextFireAt === b.nextFireAt

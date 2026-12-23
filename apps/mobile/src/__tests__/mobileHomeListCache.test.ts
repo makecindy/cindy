@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { listBackgroundCacheFlushers } from '@/session/backgroundCacheFlushRegistry';
 import {
   cacheHomeListSnapshot,
   getHomeDeviceDirectoryScopeKey,
   getCachedHomeListSnapshot,
   getHomeDeviceDeletions,
+  MAX_CACHED_UNREAD_RUN_IDS,
   reconcileHomeDeviceDeletions,
   removeDeletedHomeDevice,
 } from '@/session/mobileHomeListCache';
@@ -256,6 +258,67 @@ describe('mobileHomeListCache', () => {
     expect(byId.get('corrupt')).not.toHaveProperty('lastTurnInboxPolicy');
   });
 
+  it('retains which task created a task and drops creators it cannot identify', async () => {
+    const { MAX_CACHED_HOME_TEXT_CHARS } = await import('@/session/mobileHomeListCache');
+    const creator = {
+      kind: 'session' as const, sessionId: 'parent', messageClientId: 'message', title: 'Parent',
+      deviceId: 'mac', deviceName: 'Mac', botId: 'bot', botName: 'Bot', groupId: 'group', groupName: 'Group',
+    };
+    await cacheHomeListSnapshot(USER_ID, [
+      makeSession('child', 'mac', { createdBySession: creator }),
+      makeSession('long-title', 'mac', { createdBySession: { ...creator, title: 'T'.repeat(10_000) } }),
+      makeSession('missing-id', 'mac', { createdBySession: { ...creator, sessionId: '' } }),
+      makeSession('oversized-id', 'mac', { createdBySession: { ...creator, sessionId: 'x'.repeat(10_000) } }),
+      makeSession('unknown-kind', 'mac', { createdBySession: { ...creator, kind: 'other' } as never }),
+    ]);
+    const [{ sessions }] = await getCachedHomeListSnapshot(USER_ID);
+    const creators = new Map(sessions.map(row => [row.id, row.createdBySession]));
+    expect(creators.get('child')).toEqual(creator);
+    expect(creators.get('long-title')).toEqual({ ...creator, title: 'T'.repeat(MAX_CACHED_HOME_TEXT_CHARS) });
+    for (const id of ['missing-id', 'oversized-id', 'unknown-kind']) expect(creators.get(id)).toBeUndefined();
+  });
+
+  it('retains follow-up state only for saved tasks and never claims an automation is still running', async () => {
+    const info = {
+      scheduleId: 'schedule', scheduleName: 'Nightly', scheduleStatus: 'active' as const, hasActiveFollowUp: true,
+      unreadRunIds: ['run-1'], unreadCount: 1, running: true, latestRunAt: 5,
+    };
+    const manyUnread = Array.from({ length: MAX_CACHED_UNREAD_RUN_IDS + 1 }, (_, index) => `run-${index}`);
+    await cacheHomeListSnapshot(USER_ID, [makeSession('task', 'mac'), makeSession('busy', 'mac')], USER_ID, {
+      scheduleIndex: new Map([
+        ['task', info],
+        ['busy', { ...info, running: false, unreadRunIds: manyUnread, unreadCount: manyUnread.length }],
+        ['gone', info],
+      ]),
+      inboxSignals: new Map([['task', { running: true }], ['gone', { waiting: true }]]),
+    });
+    const [device] = await getCachedHomeListSnapshot(USER_ID);
+    expect(device.scheduleIndex).toEqual({
+      task: { ...info, running: false, runningBeforeOffline: true },
+      busy: { ...info, running: false, unreadRunIds: [], unreadCount: manyUnread.length },
+    });
+    expect(device.inboxSignals).toEqual({ task: { running: true } });
+  });
+
+  it('loads tasks saved by an older version and ignores malformed task state', async () => {
+    const { __testing } = await import('@/session/mobileHomeListCache');
+    store.set(__testing.storageKeyForUser(USER_ID), JSON.stringify({ version: 2, devices: [
+      { deviceId: 'old', deviceName: 'Old', sessions: [makeSession('old-task', 'old', { updatedAt: isoAt(2) })] },
+      {
+        deviceId: 'bad', deviceName: 'Bad', sessions: [makeSession('bad-task', 'bad', { createdBySession: 'parent' as never })],
+        scheduleIndex: { 'bad-task': { running: true } },
+        inboxSignals: { 'bad-task': { running: 'yes', turnInboxPolicy: 'loud' } },
+      },
+    ] }));
+    const devices = await getCachedHomeListSnapshot(USER_ID);
+    expect(devices.map(({ sessions }) => sessions.map(({ id }) => id)).sort()).toEqual([['bad-task'], ['old-task']]);
+    for (const device of devices) {
+      expect(device.scheduleIndex).toBeUndefined();
+      expect(device.inboxSignals).toBeUndefined();
+      expect(device.sessions[0].createdBySession).toBeUndefined();
+    }
+  });
+
   it('retains linked follow-up history metadata in cached task rows', async () => {
     await cacheHomeListSnapshot(USER_ID, [
       makeSession('follow-up', 'mac', { source: 'desktop', sideChatPromoted: true }),
@@ -266,30 +329,6 @@ describe('mobileHomeListCache', () => {
       source: 'desktop', sideChatPromoted: true, createdAt: isoAt(1),
     });
     expect(sessions.find(row => row.id === 'ordinary')).not.toHaveProperty('sideChatPromoted');
-  });
-
-  it('restores only which tasks are followed, never unread or running, and keeps accounts apart', async () => {
-    const { rememberHomeFollowUps, restoreHomeFollowUps, clearCachedHomeListSnapshot, __testing } = await import('@/session/mobileHomeListCache');
-    const live = { scheduleId: 'check', scheduleName: 'n'.repeat(500), unreadRunIds: ['run'], unreadCount: 1, running: true, latestRunAt: 5 };
-    const index = new Map([
-      ['followed', { ...live, hasActiveFollowUp: true }],
-      ['finished', { ...live, hasActiveFollowUp: false }],
-    ]);
-    const rows = [makeSession('followed', 'mac'), makeSession('finished', 'mac')];
-    expect(rememberHomeFollowUps(USER_ID, 'mac', index).changed).toBe(true);
-    expect(rememberHomeFollowUps(USER_ID, 'mac', index).changed).toBe(false);
-    await cacheHomeListSnapshot(USER_ID, rows);
-    expect(store.get(__testing.storageKeyForUser(USER_ID))).not.toContain('run');
-    await cacheHomeListSnapshot('user-2', rows);
-    expect((await getCachedHomeListSnapshot('user-2'))[0]).not.toHaveProperty('followUps');
-
-    const saved = store.get(__testing.storageKeyForUser(USER_ID))!;
-    await clearCachedHomeListSnapshot();
-    store.set(__testing.storageKeyForUser(USER_ID), saved);
-    const [device] = await getCachedHomeListSnapshot(USER_ID);
-    expect([...restoreHomeFollowUps(USER_ID, device)]).toEqual([['followed', expect.objectContaining({
-      hasActiveFollowUp: true, scheduleName: 'n'.repeat(240), running: false, unreadCount: 0, unreadRunIds: [],
-    })]]);
   });
 
   it('round-trips a grouped device snapshot from a flat stamped session list', async () => {
@@ -542,8 +581,8 @@ describe('mobileHomeListCache', () => {
     const { __testing, scheduleHomeListSnapshotPersist } = await import('@/session/mobileHomeListCache');
 
     vi.useFakeTimers();
-    const firstCollect = vi.fn(() => [makeSession('s-old', 'dev-a')]);
-    const secondCollect = vi.fn(() => [makeSession('s-new', 'dev-a')]);
+    const firstCollect = vi.fn(() => ({ sessions: [makeSession('s-old', 'dev-a')] }));
+    const secondCollect = vi.fn(() => ({ sessions: [makeSession('s-new', 'dev-a')] }));
     scheduleHomeListSnapshotPersist(USER_ID, firstCollect, 50);
     scheduleHomeListSnapshotPersist(USER_ID, secondCollect, 50);
 
@@ -569,7 +608,7 @@ describe('mobileHomeListCache', () => {
     expect(store.has(__testing.storageKeyForUser(USER_ID))).toBe(true);
 
     vi.useFakeTimers();
-    scheduleHomeListSnapshotPersist(USER_ID, () => [makeSession('s-leak', 'dev-a')], 50);
+    scheduleHomeListSnapshotPersist(USER_ID, () => ({ sessions: [makeSession('s-leak', 'dev-a')] }), 50);
     await clearCachedHomeListSnapshot();
     await vi.advanceTimersByTimeAsync(120);
     vi.useRealTimers();
@@ -1049,11 +1088,30 @@ describe('cached Home display order', () => {
       scheduleHomeListSnapshotPersist,
     } = await import('@/session/mobileHomeListCache');
     await clearCachedHomeListSnapshot();
-    scheduleHomeListSnapshotPersist(USER_ID, () => [makeSession('s-flush', 'dev-a', { title: 'Flushed' })], 60_000);
+    scheduleHomeListSnapshotPersist(USER_ID, () => ({ sessions: [makeSession('s-flush', 'dev-a', { title: 'Flushed' })] }), 60_000);
     expect(await getCachedHomeListSnapshot(USER_ID)).toEqual([]);
     await flushHomeListSnapshotPersist();
     const restored = await getCachedHomeListSnapshot(USER_ID);
     expect(restored[0]?.sessions[0]?.title).toBe('Flushed');
+  });
+
+  it('saves the current list again whenever the app leaves the foreground, until logout', async () => {
+    const { clearCachedHomeListSnapshot, flushHomeListSnapshotPersist, scheduleHomeListSnapshotPersist } =
+      await import('@/session/mobileHomeListCache');
+    const leaveForeground = () => Promise.all(listBackgroundCacheFlushers().map(flush => flush()));
+    const savedTitle = async () => (await getCachedHomeListSnapshot(USER_ID))[0]?.sessions[0].title;
+    let title = 'Loaded';
+    scheduleHomeListSnapshotPersist(USER_ID, () => ({ sessions: [makeSession('task', 'dev-a', { title })] }));
+    await flushHomeListSnapshotPersist();
+    expect(await savedTitle()).toBe('Loaded');
+
+    title = 'Changed later';
+    await leaveForeground();
+    expect(await savedTitle()).toBe('Changed later');
+
+    await clearCachedHomeListSnapshot();
+    await leaveForeground();
+    expect(await savedTitle()).toBeUndefined();
   });
 
   it('finds a cached session without consuming the splash-prefetched snapshot for Home', async () => {

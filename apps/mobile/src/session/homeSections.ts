@@ -705,24 +705,21 @@ export function buildInboxHomeSections(
   const ctx = collectInboxHomePriorityContext(items, priorityContext.runningSessionIds, {
     heldPriorityRanks: new Map(priorityContext.heldPriorityRanks),
     recentlyViewedAtMs: new Map(priorityContext.recentlyViewedAtMs),
-  });
+  }, priorityContext.offlineSignals);
   for (const section of original) {
     if (section.key === 'pinned') continue;
     for (const row of section.data) {
       if (row.kind !== 'session') continue;
       for (const item of row.item.automationGroup?.items ?? [row.item]) {
         const task = item.session;
-        const lastKnownWork = item.liveActivity ? undefined : (task as RemoteSession).lastKnownWork;
-        const signals = taskInboxSignalsFromRank(sessionPriorityRank(task.id, ctx), naturalPriorityRankForId(task.id, ctx));
         const group = taskInboxSection(task, {
-          ...signals,
-          running: signals.running || lastKnownWork === 'running',
-          ...mobileTaskInboxContextSignals(task as RemoteSession,
-            item.scheduleInfo?.hasActiveFollowUp || lastKnownWork === 'following', {
-              projectAliases, orcaLeadFollowingKeys: extraFollowingSessionKeys,
-            }),
+          ...taskInboxSignalsFromRank(sessionPriorityRank(task.id, ctx), naturalPriorityRankForId(task.id, ctx)),
+          ...mobileTaskInboxContextSignals(task as RemoteSession, item.scheduleInfo?.hasActiveFollowUp, {
+            projectAliases, orcaLeadFollowingKeys: extraFollowingSessionKeys,
+          }),
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
-          turnInboxPolicy: item.liveActivity?.turnInboxPolicy,
+          turnInboxPolicy: item.liveActivity?.turnInboxPolicy
+            ?? priorityContext.offlineSignals?.get(task.id)?.turnInboxPolicy,
         }, nowMs);
         if (!group) continue;
         if (group === 'inbox' && inboxCompletePreviewIds?.has(task.id)) continue;
