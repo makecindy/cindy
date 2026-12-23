@@ -4,9 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { clampLiveRowCreatedAt, listMessagesWithPayloadRetry } from '@/session/messagePaging';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
-import { MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
+import { buildMobileToolInputDetail, MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
-import { remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { countRemoteSessionStoreSubscribers, remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSessionLinkDeviceId } from '@/session/sessionLinks';
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
@@ -452,6 +452,26 @@ describe('remoteSessionStore', () => {
       },
     });
   });
+
+  it.each(['setMessages', 'setLatestMessageWindow', 'mergeMessages'] as const)(
+    'keeps large completed inputs compact when %s receives the same source rows again', (write) => {
+      const full = { payload: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) };
+      const rows: RemoteMessage[] = [
+        { ...message('use', 's1'), role: 'tool_use', toolUseId: 'tool-1',
+          content: { toolName: 'WebFetch', toolUseId: 'tool-1', input: full } },
+        { ...message('result', 's1'), role: 'tool_result', toolUseId: 'tool-1', content: 'finished',
+          createdAt: '2026-01-01T00:00:01.000Z' },
+      ];
+      for (let i = 0; i < 2; i += 1) {
+        remoteSessionStore[write]('s1', rows);
+        const stored = remoteSessionStore.getMessages('s1')[0];
+        expect(stored.mobileToolInputProjection?.toolUseMessageId).toBe('use');
+        expect(stored.content).toMatchObject({ input: null, mobilePayloadProjected: true });
+        expect(buildMobileToolInputDetail(rows, stored.mobileToolInputProjection!)?.body)
+          .toBe(JSON.stringify(full, null, 2));
+      }
+    },
+  );
 
   it('normalizes same-timestamp messages by host rowid', () => {
     const createdAt = '2026-01-01T00:00:00.000Z';
@@ -4145,6 +4165,62 @@ describe('remoteSessionStore', () => {
     remoteSessionStore.markDevicesOffline(deviceIds);
     expect(notify).toHaveBeenCalledTimes(1);
     unsubscribe();
+  });
+
+  describe('state remembered for grouping while a computer is offline', () => {
+    const remembered = () => [...remoteSessionStore.getOfflineInboxSignals().keys()].sort();
+
+    beforeEach(() => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1'), session('s2')]);
+      remoteSessionStore.setDeviceSessions('dev-2', 'Mac mini', [session('s3')]);
+      for (const [id, deviceId] of [['s1', 'dev-1'], ['s2', 'dev-1'], ['s3', 'dev-2']]) {
+        pushMakerStatus(id, { isRunning: true }, deviceId);
+      }
+      remoteSessionStore.markDevicesOffline(['dev-1', 'dev-2']);
+      expect(remembered()).toEqual(['s1', 's2', 's3']);
+    });
+
+    it.each([
+      ['a complete list of active tasks', { format: 'active-sessions-v2', sessions: [] }],
+      ['the older partial list', [{ sessionId: 's1', isTurnRunning: true }]],
+      ['an older list with nothing active', []],
+    ])('is dropped for that computer only once it answers with %s', (_answer, response) => {
+      const notify = vi.fn();
+      const unsubscribe = remoteSessionStore.subscribeHomeStatus(notify);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', response);
+      expect(remembered()).toEqual(['s3']);
+      expect(notify).toHaveBeenCalled();
+      unsubscribe();
+    });
+
+    it('is kept when the computer is reachable but its active tasks could not be read', () => {
+      const notify = vi.fn();
+      const unsubscribe = remoteSessionStore.subscribeHomeStatus(notify);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', null);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', { format: 'unreadable' });
+      expect(remembered()).toEqual(['s1', 's2', 's3']);
+      expect(notify).not.toHaveBeenCalled();
+      unsubscribe();
+    });
+
+    it.each([
+      ['a run status', () => pushMakerStatus('s1', { isRunning: false })],
+      ['an activity push', () => remoteSessionStore.applySessionActivity('dev-1', {
+        sessionId: 's1', phase: 'completed', attention: true,
+      })],
+      ['a message sent from this phone', () => remoteSessionStore.setSessionRunning('s1', true)],
+      ['its removal', () => remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s2')])],
+    ])('is dropped for one task by %s', (_event, apply) => {
+      apply();
+      expect(remembered()).toEqual(['s2', 's3']);
+    });
+
+    it('is dropped with the computer and with the account', () => {
+      remoteSessionStore.removeDevice('dev-1');
+      expect(remembered()).toEqual(['s3']);
+      remoteSessionStore.clear();
+      expect(remembered()).toEqual([]);
+    });
   });
 
   it('still zeros leftover live metrics when a new turn starts without them', () => {
@@ -8769,4 +8845,21 @@ it('keeps the raw remote Worker and invalidates list membership when the binding
   } finally {
     remoteSessionStore.clear();
   }
+});
+
+it('counts every kind of store subscriber and forgets the ones that left', () => {
+  const before = countRemoteSessionStoreSubscribers();
+  const listener = () => undefined;
+  const releases = [
+    remoteSessionStore.subscribe(listener),
+    remoteSessionStore.subscribeHomeStatus(listener),
+    remoteSessionStore.subscribeSessionCatalog(listener),
+    remoteSessionStore.subscribeSessionMessages('held', listener),
+    remoteSessionStore.subscribeSessionRunning('held', listener),
+    remoteSessionStore.subscribeSessionUsage('held', listener),
+    remoteSessionStore.subscribeSessionMessagePreview('held', listener),
+  ];
+  expect(countRemoteSessionStoreSubscribers()).toBe(before + releases.length);
+  releases.forEach(release => release());
+  expect(countRemoteSessionStoreSubscribers()).toBe(before);
 });
