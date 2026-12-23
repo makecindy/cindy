@@ -248,7 +248,6 @@ import {
   remoteResourceDiscoveryTargets,
   type RemoteHomeCollection,
 } from '@/device-link/remoteResources';
-import { REMOTE_DISPLAY_REUSE_MS } from '@/device-link/remoteResourceAvailability';
 import {
   createEmptyDeviceIdentityCache,
   loadDeviceIdentityCache,
@@ -2621,7 +2620,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         previous,
         validatedHomeCollectionsRef.current.at,
         Date.now(),
-        REMOTE_DISPLAY_REUSE_MS,
       );
       if (targets === null) return;
       const current = new AbortController();
