@@ -16450,6 +16450,8 @@
       "nestedCount_other": "{{count}} 个任务",
       "viewAllTasks_other": "查看全部 {{count}} 个",
       "collapseNested": "收起伙伴任务",
+      "needsResponse_other": "{{count}} 项需回应",
+      "expandNested": "展开伙伴任务",
       "separateWindowNotice": "请在主窗口中查看实时任务进展。",
       "addAutomation": "新建",
       "noAutomations": "暂无关联自动化任务",

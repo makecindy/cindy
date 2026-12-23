@@ -578,6 +578,30 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     expect(group('outputs').parentElement?.lastElementChild).toBe(group('outputs'));
   });
 
+  it('shows only awaiting tasks in the overview badge and clears it after approval', () => {
+    h.sessions = [
+      makeSession({ id: 'reported-a', title: 'Reported A', userSendAt: '2026-12-06T09:00:00Z', lastTurnEndedAt: 1000 }),
+      makeSession({ id: 'reported-b', title: 'Reported B', userSendAt: '2026-12-06T09:10:00Z', lastTurnEndedAt: 2000 }),
+      makeSession({ id: 'approval', title: 'Approve deploy', userSendAt: '2026-12-06T09:20:00Z' }),
+      makeSession({ id: 'running', title: 'Running analysis', userSendAt: '2026-12-06T09:30:00Z' }),
+    ];
+    h.runningIds = new Set(['running']);
+    h.attention = new Map([['approval', 'awaiting']]);
+    const overview = () => (
+      <UnavailableWorktreeProvider>
+        <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: null }} ctx={ctx} active shellVisible />
+      </UnavailableWorktreeProvider>
+    );
+    const tab = () => screen.getByTestId('bot-glance-subtab-overview');
+    const view = render(overview());
+    expect(tab().textContent).toBe('bots.glance.tabTitle1');
+
+    h.attention = new Map();
+    h.runningIds = new Set(['running', 'approval']);
+    view.rerender(overview());
+    expect(tab().textContent).toBe('bots.glance.tabTitle');
+  });
+
   it('collapses all companion sidebar sections by default and remembers manual toggles across reopens and accounts', () => {
     setDataOwnerGeneration('collapse-fixture-owner');
     h.sessions = [

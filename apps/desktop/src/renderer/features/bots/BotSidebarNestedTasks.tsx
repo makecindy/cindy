@@ -341,14 +341,20 @@ export function BotNestedExpandToggle({
   expanded,
   count,
   onToggle,
+  hasNestedTasks = false,
 }: {
   expanded: boolean;
   count: number;
   onToggle: () => void;
+  hasNestedTasks?: boolean;
 }) {
   const { t } = useTranslation();
-  if (count <= 0) return null;
-  const label = expanded ? t('bots.workspace.collapseNested') : t('bots.workspace.nestedCount', { count });
+  if (!hasNestedTasks && count <= 0) return null;
+  const label = expanded
+    ? t('bots.workspace.collapseNested')
+    : count > 0
+      ? t('bots.workspace.needsResponse', { count })
+      : t('bots.workspace.expandNested');
   return (
     <Tip text={label} side="right">
       <button
@@ -589,16 +595,17 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
 
   const uniquePartnerCount = new Set(entries.map((entry) => entry.partnerKey)).size;
   const workingCount = entries.filter((entry) => entry.item.status === 'running').length;
+  const awaitingCount = entries.filter((entry) => entry.item.status === 'awaiting').length;
   const hasError = entries.some((e) => e.item.status === 'error');
-  const hasAwaiting = entries.some((e) => e.item.status === 'awaiting');
+  const hasAwaiting = awaitingCount > 0;
   const hasUnreadDone = entries.some((e) => e.item.unreadDone);
 
-  const summaryLabel =
-    workingCount > 0 && workingCount < entries.length
-      ? `${t('bots.workspace.nestedCount', { count: entries.length })} · ${t('bots.workspace.summaryInProgress', { count: workingCount })}`
-      : workingCount > 0
-        ? t('bots.workspace.summaryInProgress', { count: workingCount })
-        : t('bots.workspace.nestedCount', { count: entries.length });
+  const summaryLabel = awaitingCount > 0
+    ? t('bots.workspace.needsResponse', { count: awaitingCount })
+    : '';
+  const toggleLabel = summaryLabel || (expanded
+    ? t('bots.workspace.collapseNested')
+    : t('bots.workspace.expandNested'));
 
   const visibleEntries = showAllInline ? entries : entries.slice(0, MAX_NESTED_VISIBLE);
   const hasMoreEntries = entries.length > MAX_NESTED_VISIBLE;
@@ -655,7 +662,7 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
   ];
   const collapsedStatusTip = summaryStatusLabels.length > 0
     ? summaryStatusLabels.join(' · ')
-    : summaryLabel;
+    : toggleLabel;
 
   return (
     <div data-testid="bot-icons-active-tasks" className="pr-0 pl-3 pb-1">
@@ -668,6 +675,7 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
         <button
           type="button"
           data-testid="bot-icons-active-toggle"
+          aria-label={toggleLabel}
           aria-expanded={expanded}
           onClick={onToggleExpand}
           className="flex h-7 w-full items-center gap-1.5 rounded-lg px-2.5 text-left text-11 leading-[1.333] text-[var(--sidebar-list-muted)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"

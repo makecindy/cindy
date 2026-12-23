@@ -16450,6 +16450,8 @@
       "nestedCount_other": "{{count}} 事",
       "viewAllTasks_other": "览全数 {{count}} 事",
       "collapseNested": "敛同伴之务",
+      "needsResponse_other": "候覆 {{count}} 事",
+      "expandNested": "展同伴之务",
       "separateWindowNotice": "请于主堂观实时进退。",
       "addAutomation": "新设",
       "noAutomations": "尚无所系之常行",

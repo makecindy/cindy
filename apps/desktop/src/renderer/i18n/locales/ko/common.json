@@ -16450,6 +16450,8 @@
       "nestedCount_other": "작업 {{count}}개",
       "viewAllTasks_other": "전체 {{count}}개 보기",
       "collapseNested": "작업 접기",
+      "needsResponse_other": "{{count}}건 응답 필요",
+      "expandNested": "작업 펼치기",
       "separateWindowNotice": "실시간 진행 상황은 메인 창에서 확인해 주세요.",
       "addAutomation": "새로 만들기",
       "noAutomations": "연결된 자동화가 없습니다",
