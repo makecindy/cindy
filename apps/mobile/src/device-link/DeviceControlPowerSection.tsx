@@ -63,7 +63,7 @@ export function DeviceRemoteControlBanner({
     return (
       <View style={styles.section}>
         <View
-          style={[styles.feedbackCard, embeddedInNativeSection && styles.nativeEmbeddedCard]}
+          style={[styles.feedbackCard, !embeddedInNativeSection && styles.standaloneCardChrome]}
           testID="deviceInformation.control.feedback"
         >
           {feedbackTone === 'error' ? (
@@ -89,7 +89,7 @@ export function DeviceRemoteControlBanner({
 
   return (
     <View style={styles.section}>
-      <View style={[styles.controlCard, embeddedInNativeSection && styles.nativeEmbeddedCard]}>
+      <View style={[styles.controlCard, !embeddedInNativeSection && styles.standaloneCardChrome]}>
         <View style={styles.controlIdentity} testID="deviceInformation.control.summary">
           <StatusDot tone="busy" />
           <Text numberOfLines={2} style={styles.controlSummaryText}>
@@ -211,7 +211,10 @@ export function DevicePowerActionsCard({
       {wake ? (
         wake.waiting || wake.waking ? (
           <View
-            style={[styles.singleActionCard, embeddedInNativeSection && styles.nativeEmbeddedCard]}
+            style={[
+              styles.singleActionCard,
+              !embeddedInNativeSection && styles.standaloneCardChrome,
+            ]}
             testID="deviceInformation.wol.waiting"
           >
             <View style={styles.singleActionIcon}>
@@ -232,7 +235,7 @@ export function DevicePowerActionsCard({
             onPress={wake.onTrigger}
             style={({ pressed }) => [
               styles.singleActionCard,
-              embeddedInNativeSection && styles.nativeEmbeddedCard,
+              !embeddedInNativeSection && styles.standaloneCardChrome,
               pressed && mobileInteractionStyles.pressed,
               isDisabled && styles.disabledItem,
             ]}
@@ -265,7 +268,7 @@ export function DevicePowerActionsCard({
               onPress={only.onPress}
               style={({ pressed }) => [
                 styles.singleActionCard,
-                embeddedInNativeSection && styles.nativeEmbeddedCard,
+                !embeddedInNativeSection && styles.standaloneCardChrome,
                 pressed && mobileInteractionStyles.pressed,
                 isDisabled && styles.disabledItem,
               ]}
@@ -285,7 +288,9 @@ export function DevicePowerActionsCard({
           );
         })()
       ) : actions.length > 1 ? (
-        <View style={[styles.segmentedCard, embeddedInNativeSection && styles.nativeEmbeddedCard]}>
+        <View
+          style={[styles.segmentedCard, !embeddedInNativeSection && styles.standaloneCardChrome]}
+        >
           {actions.map(({ key, shortLabel, fullLabel, Icon, onPress, testID }, index) => (
             <View key={key} style={styles.segmentSlot}>
               {index > 0 ? <View style={styles.segmentDivider} accessible={false} /> : null}
@@ -357,9 +362,6 @@ const makeStyles = (colors: ThemeColors) =>
     controlCard: {
       alignItems: 'center',
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
       flexDirection: 'row',
       gap: spacing.md,
       justifyContent: 'space-between',
@@ -384,9 +386,6 @@ const makeStyles = (colors: ThemeColors) =>
     feedbackCard: {
       alignItems: 'center',
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
       flexDirection: 'row',
       gap: spacing.sm,
       minHeight: 48,
@@ -402,9 +401,6 @@ const makeStyles = (colors: ThemeColors) =>
     singleActionCard: {
       alignItems: 'center',
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
       flexDirection: 'row',
       gap: spacing.md,
       minHeight: 52,
@@ -429,9 +425,6 @@ const makeStyles = (colors: ThemeColors) =>
     segmentedCard: {
       alignItems: 'stretch',
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
       flexDirection: 'row',
       overflow: 'hidden',
     },
@@ -478,8 +471,9 @@ const makeStyles = (colors: ThemeColors) =>
     disabledItem: {
       opacity: 0.5,
     },
-    nativeEmbeddedCard: {
-      borderRadius: 0,
-      borderWidth: 0,
+    standaloneCardChrome: {
+      borderColor: colors.border,
+      borderRadius: radius.container,
+      borderWidth: StyleSheet.hairlineWidth,
     },
   });
