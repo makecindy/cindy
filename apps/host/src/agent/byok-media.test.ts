@@ -33,6 +33,7 @@ const ownerId = 'fixture-enterprise-owner';
 const organizationId = 'org-acme';
 const providerId = 'byok-acme';
 const enterpriseModel = `${providerId}/seedream`;
+const videoModel = `${providerId}/clip`;
 const gatewayModel = 'fixture-image';
 const accessToken = 'fixture-access-token';
 const gatewayKey = 'fixture-gateway-key';
@@ -61,14 +62,19 @@ const gatewayGuide = {
   },
 };
 
-function snapshot(endpoint: string, apiKey: string, savedAt = Date.now()) {
+interface SnapshotOptions { video?: boolean; paused?: readonly string[] }
+
+function snapshot(endpoint: string, apiKey: string, options: SnapshotOptions = {}, savedAt = Date.now()) {
   const capabilities = ['byok_media_passthrough'];
+  const paused = (id: string) => options.paused?.includes(id) ? { paused: true } : {};
   return JSON.stringify({
     scope: JSON.stringify([ownerId, 'cn', organizationId]), organizationId, savedAt, capabilities,
     catalog: { schemaVersion: 3, revision: '1', organizationId, capabilities, providers: [{
       id: providerId, name: 'Acme TokenHub', connectionRevision: 1, models: [],
       mediaModels: [{ id: enterpriseModel, name: 'Seedream', nativeApi: 'tokenhub-si-image', mode: 'image_generation',
-        modalities: { input: ['text'], output: ['image'] } }],
+        modalities: { input: ['text'], output: ['image'] }, ...paused(enterpriseModel) },
+      ...(options.video ? [{ id: videoModel, name: 'Clip', nativeApi: 'tokenhub-minimax-video-v2', mode: 'video_generation',
+        modalities: { input: ['text'], output: ['video'] }, ...paused(videoModel) }] : [])],
     }] },
     credentials: { schemaVersion: 1, organizationId, credentials: [{
       providerId, connectionRevision: 1, status: 'ready', endpoint, apiKey,
@@ -76,7 +82,7 @@ function snapshot(endpoint: string, apiKey: string, savedAt = Date.now()) {
   });
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: SnapshotOptions = {}) {
   const cleanup = lifoCleanup(t);
   const profileDir = tempDir(t, 'cindy-host-enterprise-media-');
   configureUserDataDir(profileDir);
@@ -96,9 +102,12 @@ async function fixture(t: TestContext) {
 
   const png = await getSharp()({ create: { width: 8, height: 8, channels: 3, background: '#33aa66' } }).png().toBuffer();
   const siGuide = readFixture('guides/tokenhub-si-image-v1.json');
+  const videoGuide = readFixture('guides/tokenhub-minimax-video-v2-v1.json');
   const upstream = readFixture('upstream/si-image/generation.b64.200.json');
+  const videoSubmit = readFixture('upstream/minimax-video-v2/submit.200.json');
+  const videoRunning = readFixture('upstream/minimax-video-v2/query.200.succeeded.json');
   const state = { key: 'member-key-1', enterprisePosts: [] as Array<{ path: string; authorization?: string; body: Record<string, unknown> }>,
-    gatewayPosts: 0, guideReads: [] as string[], rejectNext: false };
+    gatewayPosts: 0, guideReads: [] as string[], rejectNext: false, taskPolls: [] as Array<{ path: string; authorization?: string }> };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://fixture');
     const json = (status: number, body: unknown) => {
@@ -116,6 +125,7 @@ async function fixture(t: TestContext) {
       const protocol = url.searchParams.get('protocol');
       state.guideReads.push(`${modelId}|${protocol}`);
       if (modelId === enterpriseModel && protocol === 'tokenhub-si-image') return json(200, { modelId, guide: siGuide });
+      if (modelId === videoModel && protocol === 'tokenhub-minimax-video-v2') return json(200, { modelId, guide: videoGuide });
       if (modelId === gatewayModel) return json(200, gatewayGuide);
       return json(404, { code: 'MEDIA_INVOCATION_GUIDE_NOT_FOUND' });
     }
@@ -133,9 +143,14 @@ async function fixture(t: TestContext) {
           state.rejectNext = false;
           return json(401, { error: { message: 'invalid key' } });
         }
-        return json(200, upstream);
+        return json(200, url.pathname === '/v1/wand/minimax-video-v2/generation' ? videoSubmit : upstream);
       });
       return;
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/v1/wand/minimax-video-v2/tasks/')) {
+      state.taskPolls.push({ path: url.pathname, authorization: req.headers.authorization });
+      const task = videoRunning.task as Record<string, unknown>;
+      return json(200, { ...videoRunning, task: { ...task, status: 'running' } });
     }
     json(404, { code: 'NOT_FOUND' });
   });
@@ -153,21 +168,27 @@ async function fixture(t: TestContext) {
     assertProfileWritable: () => {},
     holdGeneration: () => 0,
   });
-  let stored: string | null = snapshot(`${base}/v1`, state.key);
+  let snapshotOptions = options;
+  let stored: string | null = snapshot(`${base}/v1`, state.key, snapshotOptions);
   let reads = 0;
-  const projection = createByokProjection(ownerId, {
-    readSnapshot: async () => { reads += 1; return stored; },
-    observeSnapshot: () => () => {},
-  });
-  projection.setOwner(ownerId, 'cn', organizationId, 1);
-  cleanup.after(() => projection.setOwner(null, null, null, 0));
-  await projection.getStatus();
   const disabled = new Set<string>();
-  installHostByokMediaRuntime({
-    directory: () => projection.readMedia(),
-    refresh: () => projection.refreshMedia(),
-    disableOverrides: () => ({ disabledModels: Object.fromEntries([...disabled].map(id => [`${providerId}:${id}`, true])) }),
-  });
+  let projection: ReturnType<typeof createByokProjection>;
+  const start = async () => {
+    projection?.setOwner(null, null, null, 0);
+    projection = createByokProjection(ownerId, {
+      readSnapshot: async () => { reads += 1; return stored; },
+      observeSnapshot: () => () => {},
+    });
+    projection.setOwner(ownerId, 'cn', organizationId, 1);
+    await projection.getStatus();
+    installHostByokMediaRuntime({
+      directory: () => projection.readMedia(),
+      refresh: () => projection.refreshMedia(),
+      disableOverrides: () => ({ disabledModels: Object.fromEntries([...disabled].map(id => [`${providerId}:${id}`, true])) }),
+    });
+  };
+  await start();
+  cleanup.after(() => projection.setOwner(null, null, null, 0));
   const call = createHostEnterpriseMediaGate({
     invoke: (request, context, sessionId) => callCindyMedia(request, context, sessionId),
     readBinding: (id, context) => readMediaInvocationBinding(id, context),
@@ -175,9 +196,15 @@ async function fixture(t: TestContext) {
     captureWriter: () => captureHostMediaWriter(() => 0),
     assertWritable: () => {},
   });
-  const rotate = (key: string) => { state.key = key; stored = snapshot(`${base}/v1`, key); };
+  const rotate = (key: string) => { state.key = key; stored = snapshot(`${base}/v1`, key, snapshotOptions); };
+  const pause = async (ids: readonly string[]) => {
+    snapshotOptions = { ...snapshotOptions, paused: ids };
+    stored = snapshot(`${base}/v1`, state.key, snapshotOptions);
+    await projection.refreshMedia();
+  };
   const removeSnapshot = () => { stored = null; };
-  return { call, avatar, state, projection, disabled, rotate, removeSnapshot, reads: () => reads, opened };
+  return { call, avatar, state, get projection() { return projection; }, disabled, rotate, pause, restart: start, removeSnapshot,
+    reads: () => reads, opened };
 }
 
 const validBody = { prompt: '一只红苹果放在白色桌面上', size: '1024x1024', response_format: 'b64_json' };
@@ -262,4 +289,41 @@ test('disabled models and a missing snapshot remove enterprise media, and a reje
   await f.projection.refreshMedia();
   assert.equal(f.projection.readMedia(), null);
   assert.equal((await f.call({ action: 'list_models' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
+});
+
+test('a paused enterprise model takes no new tasks after a refresh or a restart, and its earlier video stays queryable', async t => {
+  const f = await fixture(t, { video: true });
+  const videoBody = { content: [{ type: 'text', text: '灯塔' }], resolution: '480P', duration: 5, ratio: '16:9' };
+  const submitted = await f.call({ action: 'prepare', capability: 'video.generate', providerId, modelId: videoModel });
+  assert.equal(submitted.ok, true, JSON.stringify(submitted));
+  const pending = await f.call({ action: 'request', invocationId: String(submitted.invocation_id), body: videoBody });
+  assert.equal(pending.status, 'pending', JSON.stringify(pending));
+  const preparedBeforePause = await f.call({ action: 'prepare', capability: 'video.generate', providerId, modelId: videoModel });
+  assert.equal(preparedBeforePause.ok, true, JSON.stringify(preparedBeforePause));
+
+  await f.pause([videoModel]);
+  for (const phase of ['refresh', 'restart'] as const) {
+    if (phase === 'restart') await f.restart();
+    assert.equal(f.projection.readMedia()?.connections[0]?.provider.mediaModels?.find(model => model.id === videoModel)?.paused, true, phase);
+    assert.equal((await f.call({ action: 'list_models', capability: 'video.generate' })).errorCode, 'CAPABILITY_NOT_SUPPORTED', phase);
+    const listed = await f.call({ action: 'list_models' });
+    assert.deepEqual((listed.models as Array<{ id: string }>).map(model => model.id), [enterpriseModel], phase);
+    for (const request of [
+      { action: 'prepare', capability: 'video.generate', providerId, modelId: videoModel },
+      { action: 'prepare', capability: 'video.generate', modelId: videoModel },
+    ] as const) {
+      const refused = await f.call(request);
+      assert.equal(refused.errorCode, 'MODEL_PAUSED', `${phase}: ${JSON.stringify(refused)}`);
+    }
+    const refusedRequest = await f.call({ action: 'request', invocationId: String(preparedBeforePause.invocation_id), body: videoBody });
+    assert.equal(refusedRequest.errorCode, 'MODEL_PAUSED', `${phase}: ${JSON.stringify(refusedRequest)}`);
+    assert.equal(f.state.enterprisePosts.length, 1, phase);
+
+    const polls = f.state.taskPolls.length;
+    const polled = await f.call({ action: 'poll', invocationId: String(submitted.invocation_id) });
+    assert.equal(polled.ok, true, `${phase}: ${JSON.stringify(polled)}`);
+    assert.equal(polled.status, 'pending', phase);
+    assert.equal(f.state.taskPolls.length, polls + 1, phase);
+    assert.equal(f.state.taskPolls.at(-1)?.authorization, 'Bearer member-key-1', phase);
+  }
 });

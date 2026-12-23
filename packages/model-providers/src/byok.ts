@@ -71,6 +71,7 @@ export interface ByokMediaModel extends DirectoryMediaModel {
   inputCostPerToken?: number;
   currency?: 'CNY' | 'USD';
   costDiscount?: number;
+  paused?: true;
 }
 
 function readByokMediaModel(value: unknown, cached: boolean): ByokMediaModel | undefined {
@@ -87,7 +88,8 @@ function readByokMediaModel(value: unknown, cached: boolean): ByokMediaModel | u
     ...model, nativeApi: value.nativeApi,
     ...(typeof price === 'number' && Number.isFinite(price) && price > 0 ? { inputCostPerToken: price } : {}),
     ...(currency === 'CNY' || currency === 'USD' ? { currency } : {}),
-    ...(typeof costDiscount === 'number' && costDiscount >= 0 && costDiscount < 1 ? { costDiscount } : {}),
+    ...(typeof costDiscount === 'number' && costDiscount >= 0 && costDiscount <= 1 ? { costDiscount } : {}),
+    ...(value.paused === true ? { paused: true as const } : {}),
   };
 }
 

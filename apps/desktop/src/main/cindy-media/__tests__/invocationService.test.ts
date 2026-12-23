@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   remoteInvoke: vi.fn(),
   videoConnection: vi.fn(),
   httpConnection: vi.fn(),
+  pausedModel: vi.fn(),
   resolvedGuide: vi.fn(),
   guide: vi.fn(),
   outboundFetch: vi.fn(),
@@ -145,6 +146,7 @@ vi.mock('../providerMediaRuntime.js', async (importOriginal) => ({
   invokeProviderMedia: mocks.providerInvoke,
   resolveProviderVideoConnection: mocks.videoConnection,
   resolveProviderHttpConnection: mocks.httpConnection,
+  isProviderMediaModelPaused: mocks.pausedModel,
 }));
 vi.mock('../ingest.js', () => ({ ingestMedia: mocks.ingestMedia }));
 vi.mock('../sharedImageCatalog.js', () => ({
@@ -356,6 +358,7 @@ describe('Cindy Core media invocation state and security boundary', () => {
   beforeEach(() => {
     mocks.recordValue.mockReset().mockResolvedValue(undefined);
     mocks.captureValueTurn.mockReset().mockResolvedValue({ clientId: 'user-1' });
+    mocks.pausedModel.mockReset().mockReturnValue(false);
     mocks.warn.mockReset();
     mocks.activeCatalog.mockReset().mockReturnValue({ providers: [] });
     mocks.recordBilling.mockReset().mockResolvedValue(undefined);
@@ -4010,6 +4013,38 @@ describe('Cindy Core media invocation state and security boundary', () => {
         providerId: 'byok-acme-tokenhub', tokens: succeeded.tokenhub_usage.total_tokens,
       }));
       expect(succeeded.tokenhub_usage.total_tokens).not.toBe(succeeded.task.usage.total_tokens);
+    });
+
+    it('企业型号暂停后不能新建或提交，暂停前提交的视频仍可轮询取回', async () => {
+      const submitted = await setupTokenhub('tokenhub-minimax-video-v2-v1', 'video_generation');
+      const prepared = await callCindyMedia({ action: 'prepare', providerId: submitted.model.providerId, modelId: submitted.model.id,
+        capability: submitted.capability });
+      const submit = await tokenhubFixture('upstream/minimax-video-v2/submit.200.json');
+      const succeeded = await tokenhubFixture('upstream/minimax-video-v2/query.200.succeeded.json');
+      const body = { content: [{ type: 'text', text: '灯塔' }], resolution: '480P', duration: 5, ratio: '16:9' };
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json(submit));
+      expect(await callCindyMedia({ action: 'request', invocationId: submitted.invocationId, body })).toMatchObject({ ok: true, status: 'pending' });
+
+      mocks.models.mockResolvedValue([]);
+      mocks.providerModel.mockReturnValue(null);
+      mocks.pausedModel.mockImplementation((providerId: string | undefined, modelId: string) =>
+        (providerId === undefined || providerId === submitted.model.providerId) && modelId === submitted.model.id);
+      for (const request of [
+        { action: 'prepare', providerId: submitted.model.providerId, modelId: submitted.model.id, capability: submitted.capability },
+        { action: 'prepare', modelId: submitted.model.id, capability: submitted.capability },
+        { action: 'request', invocationId: String(prepared.invocation_id), body },
+      ] as const) {
+        expect(await callCindyMedia(request)).toMatchObject({ ok: false, errorCode: 'MODEL_PAUSED', outcomeKnown: true,
+          allowedActions: ['choose_another_model', 'use_another_tool'] });
+      }
+      expect(mocks.outboundFetch).toHaveBeenCalledTimes(1);
+      expect(mocks.rows.get(String(prepared.invocation_id))?.state).toBe('prepared');
+
+      mocks.ingestMedia.mockResolvedValueOnce({ url: `cindy-media://blobs/${'e'.repeat(64)}.mp4` });
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json(succeeded))
+        .mockResolvedValueOnce(new Response(MP4, { headers: { 'content-type': 'video/mp4' } }));
+      expect(await callCindyMedia({ action: 'poll', invocationId: submitted.invocationId })).toMatchObject({ ok: true, status: 'complete',
+        xdt_video_urls: [`cindy-media://blobs/${'e'.repeat(64)}.mp4`] });
     });
 
     it('MiniMax 视频成功后按 Guide 的完整主机名下载结果', async () => {

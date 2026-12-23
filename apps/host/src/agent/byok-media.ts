@@ -7,6 +7,7 @@ import { normalizeByokInferenceBase } from '../../../desktop/src/main/model-acce
 import {
   byokMediaGuideScope,
   byokMediaRuntimeModels,
+  isByokMediaModelPaused,
   resolveByokMediaConnection,
   type ByokMediaSource,
 } from '../../../desktop/src/main/model-access/byokMedia.js';
@@ -22,6 +23,7 @@ export interface HostByokMediaPorts {
 export interface HostEnterpriseMedia {
   models(capabilities?: readonly MediaCapability[]): ProviderMediaRuntimeModel[];
   findModel(providerId: string | undefined, modelId: string): ProviderMediaRuntimeModel | undefined;
+  paused(providerId: string | undefined, modelId: string): boolean;
 }
 
 let installed: HostEnterpriseMedia | null = null;
@@ -62,10 +64,13 @@ export function installHostByokMediaRuntime(ports: HostByokMediaPorts): HostEnte
     models().find(model => (providerId === undefined || model.providerId === providerId) && model.id === modelId);
   const publishedModel = (providerId: string, modelId: string) =>
     connection(providerId)?.provider.mediaModels?.find(model => model.id === modelId);
+  const paused = (providerId: string | undefined, modelId: string) => ports.directory()?.connections.some(({ provider }) =>
+    (providerId === undefined || provider.id === providerId) && isByokMediaModelPaused(provider.mediaModels, modelId)) === true;
   configureProviderMediaRuntime({
     guideScope: target => publishedModel(target.providerId, target.modelId) ? byokMediaGuideScope(target.providerId, target.modelId) : null,
     guideProtocol: target => publishedModel(target.providerId, target.modelId)?.nativeApi,
     guideOfficialOnly: target => publishedModel(target.providerId, target.modelId) !== undefined,
+    pausedModel: paused,
     resolveHttpConnection: (providerId, modelId, capability, agent) => publishedModel(providerId, modelId)
       ? resolveByokMediaConnection(providerId, modelId, capability, agent, ownerScope, source) : null,
     listModels: () => [],
@@ -74,6 +79,6 @@ export function installHostByokMediaRuntime(ports: HostByokMediaPorts): HostEnte
     listExecutableGuideModels: () => models(),
     invoke: async () => { throw new Error('Host provider media only runs enterprise models through their official Guide'); },
   });
-  installed = { models, findModel };
+  installed = { models, findModel, paused };
   return installed;
 }

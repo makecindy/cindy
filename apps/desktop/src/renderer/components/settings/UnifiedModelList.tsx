@@ -221,7 +221,7 @@ export function buildUnionRows(provider: ProviderView,
     defaultEnabled?: boolean;
   }> = [
     ...(provider.evaluationModels ?? []).map(m => ({ ...m, group: m.mode === 'rerank' ? 'rerank' as const : 'decision' as const })),
-    ...(provider.byokMediaModels ?? []).map(({ id, name, mode, modalities }) => ({
+    ...(provider.byokMediaModels ?? []).filter(model => !model.paused).map(({ id, name, mode, modalities }) => ({
       id, name, mode, modalities, defaultEnabled: true,
       group: mode === 'image_generation' ? 'image' as const : mode === 'audio_speech' ? 'tts' as const : 'video' as const,
     })),
@@ -493,7 +493,7 @@ export function UnifiedModelList({
   modelPanel?: boolean;
 }) {
   const { t, i18n } = useTranslation();
-  const managedMediaOnly = Boolean(provider.byokMediaModels?.length && !provider.agents.length && !provider.byokPluginEngine);
+  const managedMediaOnly = Boolean(provider.byokMediaModels?.some(model => !model.paused) && !provider.agents.length && !provider.byokPluginEngine);
   const visibilityControls = offersVisibilityControls && !readOnly && !managedMediaOnly;
   const modelPanel = offersModelPanel && !readOnly;
   const source = useModelSettingsSource();

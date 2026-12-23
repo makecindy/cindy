@@ -27,6 +27,7 @@ function gate(overrides: Partial<HostEnterpriseMediaGatePorts> = {}) {
     enterprise: () => ({
       models: capabilities => capabilities?.every(capability => capability === 'audio.generate') ? [enterprise] : [],
       findModel: (providerId, modelId) => (providerId === undefined || providerId === enterprise.providerId) && modelId === enterprise.id ? enterprise : undefined,
+      paused: (providerId, modelId) => (providerId === undefined || providerId === enterprise.providerId) && modelId === 'byok-acme/paused-video',
     }),
     captureWriter: () => () => { if (!writerCurrent) throw Object.assign(new Error('账号已切换'), { code: 'ACCOUNT_CHANGED' }); },
     assertWritable: () => { if (!writable) throw Object.assign(new Error('资料已交给桌面端'), { code: 'PROFILE_HELD' }); },
@@ -98,4 +99,17 @@ test('an incoming session context keeps its approvals and the profile hold stops
   assert.equal(held.errorCode, 'PROFILE_HELD');
   assert.equal(g.calls.length, 1);
   assert.equal((await gate({ enterprise: () => null }).call({ action: 'list_models' })).errorCode, 'UNSUPPORTED_CAPABILITY');
+});
+
+test('prepare names a paused enterprise model and never reaches the executor, while its earlier invocation still polls', async () => {
+  const g = gate();
+  for (const providerId of [undefined, 'byok-acme']) {
+    const refused = await g.call({ action: 'prepare', capability: 'video.generate', providerId, modelId: 'byok-acme/paused-video' });
+    assert.equal(refused.errorCode, 'MODEL_PAUSED');
+    assert.deepEqual(refused.allowedActions, ['choose_another_model', 'use_another_tool']);
+  }
+  assert.equal((await g.call({ action: 'prepare', capability: 'video.generate', modelId: 'byok-acme/unknown' })).errorCode, 'MODEL_NOT_AVAILABLE');
+  assert.equal(g.calls.length, 0);
+  assert.equal((await g.call({ action: 'poll', invocationId: 'enterprise' })).ok, true);
+  assert.equal(g.calls.length, 1);
 });

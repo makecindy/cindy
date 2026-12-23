@@ -4,7 +4,8 @@ import {
   parseByokProvidersResponse, type ByokCredential,
 } from '@cindy/model-providers';
 import {
-  byokMediaGuideScope, byokMediaModels, byokMediaRuntimeModels, resolveByokMediaConnection, setByokMediaRefresh, type ByokMediaSource,
+  byokMediaGuideScope, byokMediaModels, byokMediaRuntimeModels, isByokMediaModelPaused, resolveByokMediaConnection, setByokMediaRefresh,
+  type ByokMediaSource,
 } from '../byokMedia.js';
 import { createByokCache } from '../byokCache.js';
 import { buildByokProvider } from '../byokProvider.js';
@@ -49,6 +50,35 @@ describe('BYOK media connections', () => {
     expect(next.getStatus().providers).toEqual([{ providerId: credential.providerId, state: 'ready' }]);
     expect(fetch).toHaveBeenCalledTimes(4);
     expect(buildByokPricing(cached.catalog.providers)['byok-team']?.[media.id]).toMatchObject({ inputPerMtok: 10, outputPerMtok: 10, currency: 'CNY', costDiscount: 0.2 });
+  });
+
+  it('hides a paused model from new tasks after a refresh and after a restart, while its tasks stay queryable', async () => {
+    const pausedDirectory = { ...directory, providers: [{ ...directory.providers[0]!, models: [{ ...media, paused: true }] }] };
+    let data: string | null = null;
+    const cache = createByokCache({ read: () => data, write: (_, value) => { data = value; return true; } });
+    const owner = { scope: 'local', cacheScope: 'user-cn', organizationId: 'team' };
+    const fetch = vi.fn().mockResolvedValueOnce(pausedDirectory).mockResolvedValueOnce({ schemaVersion: 1, organizationId: 'team', credentials: [credential] });
+    const refreshed = vi.fn();
+    const sync = createByokSync({ cache, capabilities, fetch, replace: refreshed });
+    sync.setOwner(owner);
+    await sync.sync();
+    const restarted = vi.fn();
+    createByokSync({ cache, capabilities, fetch, replace: restarted }).setOwner(owner);
+    const sources = [refreshed.mock.lastCall?.[1], restarted.mock.lastCall?.[1]] as { provider: Parameters<typeof buildByokProvider>[0]['provider'] }[][];
+    setByokCredentialReader((id, agent) => id === credential.providerId && agent === 'media' ? credential.apiKey : null);
+    setByokEndpointReader(() => credential.endpoint);
+    setReadyByokOrganizationReader(() => 'team');
+    for (const connections of sources) {
+      const provider = connections[0]!.provider;
+      expect(provider.mediaModels).toEqual([expect.objectContaining({ id: media.id, paused: true })]);
+      setByokPluginDirectoryReader(() => ({ organizationId: 'team', revision: 'r1', providers: [provider], live: true, authoritative: true }));
+      const built = buildByokProvider({ provider, credential });
+      expect(byokMediaModels(built)).toEqual([]);
+      expect(byokMediaRuntimeModels(provider.id, provider.mediaModels!)).toEqual([]);
+      expect(isByokMediaModelPaused(built.byokMediaModels, media.id)).toBe(true);
+      expect(resolveByokMediaConnection(provider.id, media.id, 'video.generate', 'pi', () => 'member-cn')?.baseUrl)
+        .toBe('https://gateway.example.invalid');
+    }
   });
 
   it('keeps managed media out of chat and image adapters, refreshes on 401 once and fences account changes', async () => {

@@ -48,6 +48,7 @@ interface ProviderMediaRuntime {
   guideScope?(target: { providerId: string; agent: AgentKind; modelId: string }): string | null;
   guideProtocol?(target: { providerId: string; agent: AgentKind; modelId: string }): string | undefined;
   guideOfficialOnly?(target: { providerId: string; agent: AgentKind; modelId: string }): boolean;
+  pausedModel?(providerId: string | undefined, modelId: string): boolean;
   resolveHttpConnection?(providerId: string, modelId: string, capability: MediaCapability, agent: AgentKind): ProviderVideoConnection | null | Promise<ProviderVideoConnection | null>;
   listModels(capabilities?: readonly MediaCapability[]): ProviderMediaRuntimeModel[];
   listVideoModels?(capabilities?: readonly MediaCapability[]): ProviderMediaRuntimeModel[];
@@ -75,6 +76,10 @@ export function providerMediaGuideProtocol(target: { providerId: string; agent: 
 
 export function providerMediaGuideOfficialOnly(target: { providerId: string; agent: AgentKind; modelId: string }): boolean {
   return runtime?.guideOfficialOnly?.(target) === true;
+}
+
+export function isProviderMediaModelPaused(providerId: string | undefined, modelId: string): boolean {
+  return runtime?.pausedModel?.(providerId, modelId) === true;
 }
 
 export function isMediaUrlWithinBase(url: string, baseUrl: string): boolean {

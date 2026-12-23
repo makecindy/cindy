@@ -204,7 +204,7 @@ function providerHasModels(provider: ProviderView): boolean {
   return (
     provider.agents.some((a) => (provider.models[a]?.length ?? 0) > 0) ||
     (provider.source === 'organization' && !!provider.byokPluginEngine && Boolean(provider.byokPluginModels?.length)) ||
-    (provider.byokMediaModels?.length ?? 0) > 0 ||
+    (provider.byokMediaModels?.some(model => !model.paused) ?? false) ||
     (provider.imageModels?.length ?? 0) > 0 ||
     (provider.videoModels?.length ?? 0) > 0 ||
     (provider.audioModels?.length ?? 0) > 0 ||

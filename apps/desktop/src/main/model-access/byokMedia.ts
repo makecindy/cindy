@@ -29,10 +29,14 @@ const installedSource: ByokMediaSource = {
 };
 
 export function byokMediaRuntimeModels(providerId: string, models: readonly ByokMediaModel[]): ProviderMediaRuntimeModel[] {
-  return models.map(({ id, name, mode, modalities, nativeApi }) => ({
+  return models.filter(model => !model.paused).map(({ id, name, mode, modalities, nativeApi }) => ({
     id, name, mode, modalities, providerId, sourceAgent: 'pi', sourceAgents: ['pi'],
     guideProtocol: nativeApi, guideDriven: true,
   }));
+}
+
+export function isByokMediaModelPaused(models: readonly ByokMediaModel[] | undefined, modelId: string): boolean {
+  return models?.some(model => model.id === modelId && model.paused === true) === true;
 }
 
 export function byokMediaGuideScope(providerId: string, modelId: string): string {

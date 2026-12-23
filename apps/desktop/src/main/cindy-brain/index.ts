@@ -1136,7 +1136,7 @@ import {
   registerByokImageChannels,
 } from './byokImageChannel.js';
 import { createCustomImageChannel, registerCustomImageChannels } from './customImageChannel.js';
-import { byokMediaModels, resolveByokMediaConnection } from '../model-access/byokMedia.js';
+import { byokMediaModels, isByokMediaModelPaused, resolveByokMediaConnection } from '../model-access/byokMedia.js';
 import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, boundByokModelsForRecord, hasUnidentifiedByokPluginBinding, matchesByokBindingId, setByokPluginInstallState } from '../model-access/byokCredentials.js';
 import type { AgentKind } from '@cindy/model-providers';
 import { resolveCustomMediaConnection, isCustomVideoProvider, customMediaAgents as declaredCustomMediaAgents, customMediaGuideProtocol, mediaGuideScope, mediaGuideTarget, isCustomMediaGuideProvider } from './customMediaConnection.js';
@@ -6517,6 +6517,8 @@ configureProviderMediaRuntime({
   guideTarget: target => mediaGuideTarget(getActiveCatalog().providers.find(provider => provider.id === target.providerId), target),
   guideOfficialOnly: target => getActiveCatalog().providers.some(provider => provider.source === 'organization' &&
     provider.id === target.providerId && provider.byokMediaModels?.some(model => model.id === target.modelId)),
+  pausedModel: (providerId, modelId) => getActiveCatalog().providers.some(provider => provider.source === 'organization' &&
+    (providerId === undefined || provider.id === providerId) && isByokMediaModelPaused(provider.byokMediaModels, modelId)),
   guideProtocol: target => {
     const provider = getActiveCatalog().providers.find(provider => provider.id === target.providerId);
     if (provider?.source === 'organization') {

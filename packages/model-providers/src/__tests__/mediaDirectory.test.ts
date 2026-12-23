@@ -81,6 +81,23 @@ describe('negotiated BYOK media', () => {
     expect(parseByokProvidersResponse(JSON.parse(JSON.stringify(response.value)), capabilities, true)).toEqual(response);
   });
 
+  it('keeps the paused marker and a full discount through parsing and cache restore', () => {
+    const paused = { ...model, id: 'byok-team/clip', name: 'Clip', mode: 'video_generation', nativeApi: 'tokenhub-vega-videos',
+      modalities: { input: ['text'], output: ['video'] }, paused: true, costDiscount: 1 };
+    const response = parseByokProvidersResponse({ ...directory, providers: [{ ...directory.providers[0], models: [model, paused] }] }, capabilities);
+    if (!response.ok) throw new Error(response.error);
+    expect(response.value.providers[0]?.mediaModels).toEqual([
+      expect.not.objectContaining({ paused: expect.anything() }),
+      expect.objectContaining({ id: paused.id, paused: true, costDiscount: 1 }),
+    ]);
+    const restored = parseByokProvidersResponse(JSON.parse(JSON.stringify(response.value)), capabilities, true);
+    expect(restored).toEqual(response);
+    const notPaused = parseByokProvidersResponse({ ...directory, providers: [{ ...directory.providers[0],
+      models: [{ ...paused, paused: 'yes', costDiscount: 1.5 }] }] }, capabilities);
+    expect(notPaused.ok && notPaused.value.providers[0]?.mediaModels?.[0]).toEqual(expect.not.objectContaining({ paused: expect.anything() }));
+    expect(notPaused.ok && notPaused.value.providers[0]?.mediaModels?.[0]).not.toHaveProperty('costDiscount');
+  });
+
   it('accepts a deployment slug different from the credential provider ID', () => {
     const result = parseByokProvidersResponse({
       ...directory, providers: [{ ...directory.providers[0], id: 'byok-c54f239b-1625-4c7e-b5fb-c31fb65067ef' }],

@@ -98,6 +98,11 @@ export function createHostEnterpriseMediaGate(ports: HostEnterpriseMediaGatePort
         }
         case 'prepare': {
           if (!media.findModel(request.providerId, request.modelId)) {
+            if (media.paused(request.providerId, request.modelId)) {
+              return refuse('MODEL_PAUSED', '企业管理员已暂停这个型号接收新任务；暂停前提交的任务仍可按原调用查询和取回结果。请换用其他型号', {
+                allowedActions: ['choose_another_model', 'use_another_tool'],
+              });
+            }
             return refuse('MODEL_NOT_AVAILABLE', `${HOST_SCOPE}，这个模型不在当前账号可用的企业媒体模型中`, {
               allowedActions: ['choose_another_model', 'use_another_tool'],
             });

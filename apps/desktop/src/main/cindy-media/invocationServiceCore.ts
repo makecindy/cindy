@@ -52,6 +52,7 @@ import {
   resolveProviderVideoConnection,
   resolveProviderHttpConnection,
   isMediaUrlWithinBase,
+  isProviderMediaModelPaused,
   type ProviderMediaRuntimeModel,
   type ProviderVideoConnection,
 } from './providerMediaRuntime.js';
@@ -295,6 +296,15 @@ function failure(
   return { ok: false, errorCode: code, message, retryable, ...details };
 }
 
+const MODEL_PAUSED_MESSAGE = '企业管理员已暂停这个型号接收新任务，本次生成未发出；暂停前提交的任务仍可按原调用查询和取回结果。请换用其他型号';
+
+function pausedModelFailure(): Record<string, unknown> {
+  return failure('MODEL_PAUSED', MODEL_PAUSED_MESSAGE, false, {
+    outcomeKnown: true,
+    allowedActions: ['choose_another_model', 'use_another_tool'],
+  });
+}
+
 const GUIDE_FALLBACK_ACTIONS = [
   'get_or_complete_media_guide',
   'prepare_with_official_guide_if_outcome_known',
@@ -350,7 +360,8 @@ async function resolveInvocationConnection(invocation: StoredMediaInvocation): P
       if (!current || (binding.sourceAgent &&
           !(current.sourceAgents ?? (current.sourceAgent ? [current.sourceAgent] : [])).includes(binding.sourceAgent)) ||
           ('guideProtocol' in binding && binding.guideProtocol !== undefined && current.guideProtocol !== binding.guideProtocol)) {
-        throw new MediaInvocationError('MODEL_NOT_AVAILABLE', '该模型或来源已停用或不再支持本次能力，本次生成未发出');
+        throw new MediaInvocationError('MODEL_NOT_AVAILABLE', isProviderMediaModelPaused(binding.providerId, invocation.modelId)
+          ? MODEL_PAUSED_MESSAGE : '该模型或来源已停用或不再支持本次能力，本次生成未发出');
       }
     },
   };
@@ -1633,6 +1644,7 @@ async function prepareInvocation(
         guidance: '先用 cindy_helper.list_model_providers 核对供应商和型号是否启用，以及型号是否属于所选 runtime 的连接。确认目标连接支持文生图且声明缺失时，用 configure_model_connection 为该型号补齐 mode=image_generation、modalities.input 包含 text、modalities.output 包含 image，再查模型和 Guide。',
       });
     }
+    if (isProviderMediaModelPaused(providerId, modelId)) return pausedModelFailure();
     return failure('MODEL_NOT_AVAILABLE', '该模型或指定 Provider 当前不可见，或不是请求的媒体类型');
   }
   const resolvedModelId = model.id;
@@ -1963,6 +1975,7 @@ async function submitInvocation(
   assertAuthScope(scope, invocation.owner);
   const availableModel = models.find((model) => model.providerId === invocation.guide.binding.providerId && model.id === invocation.modelId);
   if (!availableModel) {
+    if (isProviderMediaModelPaused(invocation.guide.binding.providerId, invocation.modelId)) return pausedModelFailure();
     return failure('MODEL_NOT_AVAILABLE', '该模型已下架或被停用，本次生成未发出');
   }
   let validatedBody = body;

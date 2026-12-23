@@ -513,6 +513,16 @@ it('groups a managed media-only directory without adding chat models', () => {
   expect(rows.every(row => isCapabilityRow(row, false))).toBe(true);
 });
 
+it('leaves a paused managed media model out of the model list', () => {
+  const rows = buildUnionRows({ ...provider, source: 'organization', agents: [], models: {},
+    byokMediaModels: [
+      { id: 'byok-team/img', name: 'Image', mode: 'image_generation', nativeApi: 'tokenhub-si-image', modalities: { input: ['text'], output: ['image'] } },
+      { id: 'byok-team/clip', name: 'Video', mode: 'video_generation', nativeApi: 'tokenhub-vega-videos', modalities: { input: ['text'], output: ['video'] }, paused: true },
+    ],
+  });
+  expect(rows.map(row => row.id)).toEqual(['byok-team/img']);
+});
+
 it('keeps the two text engines and twelve independent media switches when editing TokenHub', () => {
   const presets = BUNDLED_CATALOG.presets!;
   const preset = presets.find(item => item.id === 'tencent-tokenhub')!;
