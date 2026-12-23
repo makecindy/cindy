@@ -31,6 +31,7 @@ import {
   type HostPluginWorkspaceExecution,
 } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import { pluginTaskDefaultsOf } from './pluginTaskDefaultRouteCore.js';
 
 const MAX_ASSOCIATED_SESSIONS = 128;
 const ERRAND_START_TIMEOUT_MS = 60_000;
@@ -373,9 +374,8 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
     const ctx = agentCalls.get(request.ghostId);
     if (!ctx) return { ok: false, errorCode: 'HOST_NOT_READY', message: NOT_READY };
     const sessions = ports.taskSessions;
-    if (request.mode === 'fork' || (request.mode === 'new' && !sessions?.ready())) {
-      return { ok: false, errorCode: 'HOST_NOT_READY', message: request.mode === 'fork' ? UNSUPPORTED_FORK : NOT_READY };
-    }
+    if (request.mode === 'fork') return { ok: false, errorCode: 'FORK_FAILED', message: UNSUPPORTED_FORK };
+    if (request.mode === 'new' && !sessions?.ready()) return { ok: false, errorCode: 'HOST_NOT_READY', message: NOT_READY };
     try {
       return request.mode === 'new' ? await runNew(ctx, sessions!, request) : await runContinue(ctx, request);
     } catch (error) {
@@ -438,7 +438,7 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
   function errandDeps(ctx: Context, turn: { recorded?: ReturnType<typeof recordTurn>; done: boolean }): GhostErrandRunnerDeps {
     const onSilentStopSettled = ctx.tasks.onSilentStopSettled;
     return {
-      readConfig: id => store.readConfig(id),
+      readConfig: id => pluginTaskDefaultsOf(ports.getGhost(id), store.readConfig(id)) ?? {},
       readSessionId: (id, key) => store.readSessionId(id, key),
       writeSessionId(id, sessionId, key) {
         writable(ctx);
@@ -530,9 +530,9 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
   return {
     async handleAgentRequest(id, payload, call) {
       const ghost = ports.getGhost(id);
-      if (ghost?.enabled && ghost.manifest.agent && isRecord(payload) && payload.type === 'agent-request'
-        && (payload.mode === 'fork' || (payload.mode === 'new' && !ports.taskSessions?.ready()))) {
-        return { ok: false, errorCode: 'HOST_NOT_READY', message: payload.mode === 'fork' ? UNSUPPORTED_FORK : NOT_READY };
+      if (ghost?.enabled && ghost.manifest.agent && isRecord(payload) && payload.type === 'agent-request') {
+        if (payload.mode === 'fork') return { ok: false, errorCode: 'FORK_FAILED', message: UNSUPPORTED_FORK };
+        if (payload.mode === 'new' && !ports.taskSessions?.ready()) return { ok: false, errorCode: 'HOST_NOT_READY', message: NOT_READY };
       }
       if (agentCalls.has(id)) {
         return { ok: false, errorCode: 'RATE_LIMITED', message: 'This plugin already has an agent request in progress.' };

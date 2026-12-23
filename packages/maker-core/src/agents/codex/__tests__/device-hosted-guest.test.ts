@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentDeps, DeviceHostedSession, StartSessionOptions } from '../../base-agent.js';
+import { MAIN_OWNED_SEND_CONTEXT } from '../../base-agent.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../../interfaces/auth-adapter.js';
 import type { Logger } from '../../../interfaces/logger.js';
 import { AppServerClient, AppServerRequestTimeoutError, type RequestProgressDeadline } from '../app-server/client.js';
@@ -116,6 +117,9 @@ interface Fixture {
   providerId?: string;
   guestProvider?: DeviceHostedSession['guestProvider'];
   subscriptionAccount?: NativeSubscriptionAccount;
+  contextWindowBudget?: number;
+  contextResolvers?: Pick<AgentDeps, 'resolveCodexThreadContextWindow' | 'resolveModelContextLimit'
+    | 'resolveModelCompactionPct' | 'resolveCodexContextWindowInfo'>;
   createCodexAuthTokenReader?: AgentDeps['createCodexAuthTokenReader'];
   prepareCodexExtraSpawnConfig?: AgentDeps['prepareCodexExtraSpawnConfig'];
   noFeatureList?: boolean;
@@ -190,6 +194,7 @@ async function startHosted(fixture: Fixture) {
       taskShellEnv: () => ({ CINDY_INPUT_HANDOFF_ROUTE: 'host-route' }),
     },
     binaryPath: process.execPath,
+    ...fixture.contextResolvers,
     prepareCodexExtraSpawnConfig: fixture.prepareCodexExtraSpawnConfig,
     createCodexAuthTokenReader: fixture.createCodexAuthTokenReader,
     logger: noopLogger(),
@@ -347,6 +352,7 @@ async function startHosted(fixture: Fixture) {
     extraDirs: fixture.extraDirs,
     writableDirs: fixture.writableDirs,
     deviceHosted,
+    contextWindowBudget: fixture.contextWindowBudget,
     ...(fixture.subscriptionAccount ? { [NATIVE_SUBSCRIPTION_ACCOUNT]: fixture.subscriptionAccount } : {}),
     ...(fixture.ghostRosterSnapshot !== undefined ? { ghostRosterSnapshot: fixture.ghostRosterSnapshot } : {}),
     ...(fixture.resume ? { resumeSessionId: '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000' } : {}),
@@ -375,6 +381,45 @@ afterEach(async () => {
 });
 
 describe('Codex device-hosted guest sessions', () => {
+  it.each([
+    { resume: false, budget: undefined, expected: 536_000 },
+    { resume: true, budget: 268_000, expected: 268_000 },
+  ])('uses the shared subscription window and compaction settings (resume: $resume, expected: $expected)', async ({ resume, budget, expected }) => {
+    const sharedProviderId = 'openai-sub-test';
+    const windowFor = (providerId?: string | null) => providerId === sharedProviderId ? 536_000 : 272_000;
+    const resolveInfo = vi.fn<NonNullable<AgentDeps['resolveCodexContextWindowInfo']>>(async () => null);
+    const fixture = await startHosted({
+      guest: true, resume, providerId: 'openai', guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
+      subscriptionAccount: {
+        id: 'leased-account', configDir: await makeTempDir('maker-core-split-account-'),
+        sharedProviderId, assertCurrent() {}, readState: async () => ({ authenticated: true }),
+      },
+      contextWindowBudget: budget,
+      contextResolvers: {
+        resolveCodexThreadContextWindow: windowFor,
+        resolveModelContextLimit: windowFor,
+        resolveModelCompactionPct: providerId => providerId === sharedProviderId ? 80 : 90,
+        resolveCodexContextWindowInfo: resolveInfo,
+      },
+    });
+    const handle = await fixture.started;
+    try {
+      expect(fixture.getHost.mock.calls[0]?.[2]).toMatchObject({
+        customContextProviderId: sharedProviderId, customContextWindow: expected,
+        deviceHostedGuestProviderId: 'openai',
+      });
+      await handle.getCodexContextWindowInfo?.();
+      expect(resolveInfo.mock.calls[0]?.[1]).toMatchObject({
+        model_context_window: expected, model_auto_compact_token_limit: expected * 0.8,
+      });
+      expect(await handle.requiresModelSwitchRebuild?.('gpt-5.5', {
+        providerId: 'openai', contextWindowBudget: null,
+      })).toBe(budget !== undefined);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps the split subscription grant on guest startup and history-only fork', async () => {
     const account: NativeSubscriptionAccount = {
       id: 'leased-account', configDir: await makeTempDir('maker-core-split-account-'),
@@ -387,11 +432,15 @@ describe('Codex device-hosted guest sessions', () => {
     const fixture = await startHosted({
       guest: true, providerId: 'openai', guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
       subscriptionAccount: account, prepareCodexExtraSpawnConfig: prepare,
+      contextResolvers: {
+        resolveCodexThreadContextWindow: provider => provider === account.sharedProviderId ? 536_000 : 272_000,
+      },
     });
     await expect(fixture.started).rejects.toThrow('captured guest proxy configuration');
     const hostOptions = { deviceHostedGuestProviderId: account.sharedProviderId, credentialMode: 'oauth-bearer' };
     expect(prepare).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       ...hostOptions, deviceHostedGuestSessionId: 'hosted-session', deviceHostedGuestModelIds: ['gpt-5.5'],
+      customContextProviderId: account.sharedProviderId, customContextWindow: 536_000,
     }));
     prepare.mockClear();
     await expect(fixture.agent.forkSdkSession({
@@ -1037,6 +1086,21 @@ describe('Codex device-hosted guest sessions', () => {
       expect(fixture.getHost).not.toHaveBeenCalledWith(undefined, 'provider-oauth', expect.objectContaining({ hostPurpose: 'control-plane' }));
     }
     await handle.close();
+  });
+
+  it('does not restore a decorated Skill command in a hosted guest session', async () => {
+    const fixture = await startHosted({ guest: true, guestHome: true });
+    const handle = await fixture.started;
+    const raw = '/guest go';
+    const wire = `[UI language] English\n\n${raw}`;
+    try {
+      await handle.send({ type: 'user', content: wire }, {
+        [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'desktop' }, rawChannelText: raw },
+      });
+      expect(threadParams(fixture.request, Method.TurnStart).input).toEqual([{ type: 'text', text: wire }]);
+    } finally {
+      await handle.close();
+    }
   });
 
   it('drops the spawn model-override switch from a shared user\'s app-server configuration', () => {

@@ -76,7 +76,7 @@ import { filterHealthyDraftProviders, resolveDraftProviderForModel } from '../..
 import type { GhostStartTaskRouteResult } from '../../../../shared/ghost';
 import { pluginEngineHostRoutedProviderId } from '../../../../shared/pluginEngines';
 import { sshModel, sshNativeCodexProvider, sshProvider } from './sshModelFixtures';
-import { isBelowReserveUnavailable, type ModelGroupResolveResult, type ModelGroupsConfig } from '../../../../shared/modelGroups';
+import { findModelGroupRoute, isBelowReserveUnavailable, type ModelGroupResolveResult, type ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import {
   buildTaskCreationPreview,
@@ -88,6 +88,7 @@ import {
   pluginEnginePermissionMode,
   pluginEngineSessionCreateFields,
   resolveActivePluginEngine,
+  restrictedPluginEngine,
   type ActivePluginEngine,
   type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
@@ -1682,6 +1683,19 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.clearDraft).not.toHaveBeenCalled();
     if (entry === 'send') expect(result.toastWarning).toHaveBeenCalledWith('newChat.pluginEngines.unavailable');
     else expect(result.errors[0]).toMatchObject({ message: 'newChat.pluginEngines.unavailable' });
+  });
+  it.each([
+    { state: 'before the model list arrives', models: [] },
+    { state: 'after the model list arrives', models: syntheticPluginEngine.engine.models },
+  ])('dispatches the saved remote ACP model to its own computer $state', async ({ models }) => {
+    const local = syntheticPluginEngine.engine;
+    const remote = { ...local, models, deviceId: 'engine-computer' };
+    const selection = { providerId: local.providerId, deviceId: remote.deviceId, modelId: syntheticPluginEngine.modelId };
+    const activePluginEngine = resolveActivePluginEngine([local, remote], selection, 'default') ?? undefined;
+    const result = await submit({ activePluginEngine, rememberedPluginEngineDeviceId: remote.deviceId });
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'acp', providerId: local.providerId, agentDeviceId: remote.deviceId, model: selection.modelId,
+    }));
   });
   it.each(['send', 'goal'] as const)('allows %s after switching the task computer with a remembered plugin engine', async (entry) => {
     const result = await submit({ entry, deviceId: 'task-computer', rememberedPluginEngineDeviceId: 'engine-computer' });
@@ -7039,5 +7053,113 @@ describe('local ordinary task optimistic navigation and recovery', () => {
       modelId: 'gemini-4-neon',
       permissionMode: 'bypassPermissions',
     });
+  });
+});
+
+describe('a merged source route attached to a local plugin engine', () => {
+  const names = ['restrictedDraftPluginEngine', 'sourcePinnedForRouting', 'sourceRoutesImplicit', 'unresolvedDraftPluginEngine',
+    'activeModelGroup', 'implicitDraftSourceRoute', 'effectiveDisplayModelGroup', 'pluginEngineModelIssue', 'localModelIssue'];
+  const found = new Map<string, string>();
+  const collect = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && names.includes(node.name.text) && node.initializer) {
+      const memo = ts.isCallExpression(node.initializer) && node.initializer.expression.getText(source) === 'useMemo';
+      found.set(node.name.text, memo
+        ? `(${(node.initializer as ts.CallExpression).arguments[0]!.getText(source)})()` : node.initializer.getText(source));
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(source);
+  const declared = names.filter((name) => found.has(name));
+  const pageCode = ts.transpileModule(`${declared.map((name) => `const ${name} = ${found.get(name)};`).join('\n')}
+    ({ activeModelGroup, effectiveDisplayModelGroup, localModelIssue });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+
+  const local = syntheticPluginEngine.engine;
+  const saved = { providerId: local.providerId, modelId: syntheticPluginEngine.modelId };
+  const others = [{ id: 'other', displayName: 'Other' }];
+  const merged = { type: 'route' as const, id: 'src:merged' };
+  const config: ModelGroupsConfig = { routes: [
+    { id: merged.id, name: 'Merged', strategy: 'order', parent: { id: 'merged', name: 'Merged' }, candidates: [
+      { agentKind: 'acp', providerId: saved.providerId, model: saved.modelId }, { agentKind: 'pi', providerId: 'custom:other', model: 'other' }] },
+    { id: 'src:builtin', name: 'Built-in', strategy: 'order', parent: { id: 'builtin', name: 'Built-in' }, candidates: [
+      { agentKind: 'pi', providerId, model: modelId }] },
+  ] };
+  const routed: ModelGroupResolveResult = {
+    outcome: 'routed', groupName: 'Merged', modelName: modelId, sourceName: 'Other', why: 'order', quota: null, trace: [],
+    route: { agentKind: 'pi', providerId, model: modelId },
+  };
+  const unavailable: ModelGroupResolveResult = { outcome: 'unavailable', groupName: 'Merged', trace: [] };
+  const open = async (options: {
+    engine?: Partial<ActivePluginEngine['engine']>; selection?: typeof saved | null; modelGroup?: typeof merged | null;
+    entry?: 'send' | 'goal'; route?: ModelGroupResolveResult;
+  }) => {
+    const engine = { ...local, ...options.engine };
+    const selection = options.selection === undefined ? saved : options.selection;
+    const modelGroup = options.modelGroup === undefined ? merged : options.modelGroup;
+    const activePluginEngine = resolveActivePluginEngine([engine], selection, 'default');
+    const draft = { deviceLinkDeviceId: null, remoteHostId: null, remoteModelChoice: undefined, modelGroup,
+      pluginEngine: selection, pluginEngineSourcePinned: false, sourcePinned: false };
+    const page = runInNewContext(pageCode, {
+      draft, activePluginEngine, restrictedPluginEngine, pluginEngineChoices: [engine],
+      controlledPluginEnginesAllowed: false, pluginEnginesAllowed: true, dlPluginEngine: null, rememberedPluginEngineDeviceId: undefined,
+      activeDraftModelGroupSelection: modelGroup, isDraftSourcePinned: draftStore.isDraftSourcePinned,
+      modelGroupsAllowed: true, modelGroupsConfig: config, devicesModelGroups: new Map(), isDeviceLinkDraft: false,
+      effectiveRemoteHostId: null, effectiveAgentDeviceId: null, activePluginModel: null, usesDeviceCatalog: false,
+      attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, findModelGroupRoute,
+      chatInitialProviderId: providerId, draftInitialModel: modelId, localPluginEnginePending: false,
+      savedPluginEngineIssue: draftEffort.savedPluginEngineIssue, savedDraft: { defaultTupleSelectionCustomized: false },
+      localAlternate: null, activeRestoredWorkdir: null,
+    }) as { activeModelGroup: typeof merged | null; effectiveDisplayModelGroup: typeof merged | null; localModelIssue: string | null };
+    const result = await submit({
+      entry: options.entry, activePluginEngine, activeModelGroup: page.activeModelGroup, sourceRoutes: config,
+      sourcePinnedDraft: draft, modelGroupRoute: options.route ?? routed, localModelIssueText: page.localModelIssue ?? undefined,
+    });
+    return { page, result };
+  };
+
+  it.each((['send', 'goal'] as const).flatMap((entry) => [
+    { entry, list: 'an empty list', models: [], modelGroup: merged, route: routed },
+    { entry, list: 'an empty list and no route source', models: [], modelGroup: merged, route: unavailable },
+    { entry, list: 'other models only', models: others, modelGroup: merged, route: routed },
+    { entry, list: 'other models only and no route source', models: others, modelGroup: merged, route: unavailable },
+    { entry, list: 'an implicit built-in route', models: [], modelGroup: null, route: unavailable },
+  ]))('does not create a $entry with another provider when the engine is restricted with $list', async ({ entry, models, modelGroup, route }) => {
+    const { page, result } = await open({ entry, engine: { models, defaultModelAllowed: false }, modelGroup, route });
+    expect(page).toEqual({ activeModelGroup: null, effectiveDisplayModelGroup: null, localModelIssue: 'source' });
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    if (entry === 'send') expect(result.toastWarning).toHaveBeenCalledWith('source');
+    else expect(result.errors[0]).toMatchObject({ message: 'source' });
+  });
+
+  it.each([
+    { state: 'the restricted list offers the model again', engine: { defaultModelAllowed: false } },
+    { state: 'an unrestricted list has not arrived', engine: { models: [] } },
+  ])('routes through the attached sources when $state', async ({ engine }) => {
+    const { page, result } = await open({ engine });
+    expect(page).toEqual({ activeModelGroup: merged, effectiveDisplayModelGroup: merged, localModelIssue: null });
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentKind: 'pi', providerId, model: modelId }));
+  });
+
+  it('keeps the saved engine model when a listed route has no available source', async () => {
+    const { result } = await open({ engine: { defaultModelAllowed: false }, route: unavailable });
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'acp', providerId: saved.providerId, model: saved.modelId,
+    }));
+  });
+
+  it.each([
+    { choice: 'a listed engine model', selection: { ...saved, modelId: 'other' }, modelGroup: null, created: { agentKind: 'acp', providerId: saved.providerId, model: 'other' } },
+    { choice: 'the merged route itself', selection: null, modelGroup: merged, created: { agentKind: 'pi', providerId, model: modelId } },
+    { choice: 'a built-in model', selection: null, modelGroup: null, created: { agentKind: 'pi', providerId, model: modelId } },
+  ])('accepts a manual change to $choice while the engine is restricted', async ({ selection, modelGroup, created }) => {
+    const { page, result } = await open({ engine: { models: others, defaultModelAllowed: false }, selection, modelGroup });
+    expect(page.localModelIssue).toBeNull();
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(created));
+  });
+
+  it('leaves the existing routing of an uninstalled or suspended engine unchanged', async () => {
+    const { page } = await open({ engine: { models: [], defaultModelAllowed: false, availability: { state: 'unavailable' } } });
+    expect(page).toEqual({ activeModelGroup: merged, effectiveDisplayModelGroup: merged, localModelIssue: null });
   });
 });

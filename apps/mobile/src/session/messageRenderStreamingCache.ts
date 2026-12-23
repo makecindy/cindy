@@ -18,7 +18,11 @@ import { collectMobileMarkdownImages } from '@/session/messageMarkdown';
 import { countMobileRenderItemDiffs } from '@/session/messagePresentation';
 import type { RemoteMessage } from '@/session/types';
 import { contentToPreview } from '@/utils/contentPreview';
-import { remoteMessageCompletesTurn, remoteUserMessageIsSynthetic } from '@/session/messageNormalize';
+import {
+  assistantInlineImageUrls,
+  remoteMessageCompletesTurn,
+  remoteUserMessageIsSynthetic,
+} from '@/session/messageNormalize';
 import { readOrcaPersistedSource } from '@/session/orcaCollab';
 
 interface PrefixAsyncQuestionMetadata {
@@ -709,8 +713,8 @@ function collectAssistantMarkdownImageUrls(
   for (let index = 0; index < end; index += 1) {
     const message = messages[index];
     if (message.role !== 'assistant') continue;
-    for (const image of collectMobileMarkdownImages(contentToPreview(message.content))) {
-      urls.add(image.url);
+    for (const url of assistantInlineImageUrls(message, contentToPreview(message.content))) {
+      urls.add(url);
     }
   }
   return urls;
