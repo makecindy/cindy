@@ -30,6 +30,7 @@ export interface CompanionRequestTooLargeRecoveryDeps {
     beforeDelivery?: () => Promise<void>,
   ): Promise<{ tokensBefore?: number; estimatedTokensAfter?: number; noop?: boolean } | null | undefined>;
   rebuildSession(): Promise<boolean>;
+  persistCompactRecovery(): Promise<void>;
   onCompactRecovered(sessionId: string): void;
   beforeMutation?: () => Promise<void>;
   beforeDelivery?: () => Promise<void>;
@@ -98,30 +99,13 @@ export async function compactOversizedCompanionSession(
   await wrappedBeforeMutation?.();
 
   if (deps.hasLiveSession()) {
+    let result: Awaited<ReturnType<CompanionRequestTooLargeRecoveryDeps['tryCompactLive']>>;
     try {
-      const result = await deps.tryCompactLive(
+      result = await deps.tryCompactLive(
         deps.instructions,
         wrappedBeforeMutation,
         wrappedBeforeDelivery,
       );
-      const ineffective =
-        !result ||
-        result.noop === true ||
-        (typeof result.tokensBefore === 'number' &&
-          typeof result.estimatedTokensAfter === 'number' &&
-          result.tokensBefore > 0 &&
-          result.estimatedTokensAfter >= result.tokensBefore);
-      if (!ineffective) {
-        deps.onCompactRecovered(deps.sessionId);
-        deps.log.info('companion 413 recovered via native compaction', {
-          sessionId: deps.sessionId,
-        });
-        return result;
-      }
-      deps.log.info('companion 413 native compaction had no effect; falling back to text handoff rebuild', {
-        sessionId: deps.sessionId,
-        noop: result?.noop === true,
-      });
     } catch (err) {
       if (guardFailed) throw err;
       const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
@@ -132,6 +116,27 @@ export async function compactOversizedCompanionSession(
       deps.log.warn('companion 413 native compaction failed; falling back to text handoff rebuild', {
         sessionId: deps.sessionId,
         error: errorTextOf(err),
+      });
+    }
+
+    if (result) {
+      const ineffective = result.noop === true ||
+        (typeof result.tokensBefore === 'number' &&
+          typeof result.estimatedTokensAfter === 'number' &&
+          result.tokensBefore > 0 &&
+          result.estimatedTokensAfter >= result.tokensBefore);
+      if (!ineffective) {
+        await wrappedBeforeMutation?.();
+        await deps.persistCompactRecovery();
+        deps.onCompactRecovered(deps.sessionId);
+        deps.log.info('companion 413 recovered via native compaction', {
+          sessionId: deps.sessionId,
+        });
+        return result;
+      }
+      deps.log.info('companion 413 native compaction had no effect; falling back to text handoff rebuild', {
+        sessionId: deps.sessionId,
+        noop: result.noop === true,
       });
     }
   }

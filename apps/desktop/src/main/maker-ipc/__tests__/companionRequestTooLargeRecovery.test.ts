@@ -43,6 +43,7 @@ function makeHarness(overrides: Partial<CompanionRequestTooLargeRecoveryDeps> = 
       drainQueueOnce();
       return true;
     }),
+    persistCompactRecovery: vi.fn(async () => undefined),
     onCompactRecovered: vi.fn(() => {
       clearedError = true;
       drainQueueOnce();
@@ -63,6 +64,36 @@ describe('compactOversizedCompanionSession', () => {
     expect(h.deps.onCompactRecovered).toHaveBeenCalledExactlyOnceWith('companion-session-1');
     expect(h.isErrorCleared()).toBe(true);
     expect(h.sent).toEqual(['Continue after compaction']);
+  });
+
+  it('waits for persisted error recovery before dispatching queued work', async () => {
+    let resolvePersistence!: () => void;
+    const persistence = new Promise<void>(resolve => { resolvePersistence = resolve; });
+    let startPersistence!: () => void;
+    const persistenceStarted = new Promise<void>(resolve => { startPersistence = resolve; });
+    const h = makeHarness({
+      persistCompactRecovery: vi.fn(() => {
+        startPersistence();
+        return persistence;
+      }),
+    });
+    const recovery = compactOversizedCompanionSession(h.deps);
+    await persistenceStarted;
+    expect(h.sent).toEqual([]);
+    resolvePersistence();
+    await recovery;
+    expect(h.deps.persistCompactRecovery).toHaveBeenCalledOnce();
+    expect(h.sent).toEqual(['Continue after compaction']);
+  });
+
+  it('leaves queued work untouched when recording successful compaction fails', async () => {
+    const h = makeHarness({
+      persistCompactRecovery: vi.fn(async () => { throw new Error('write failed'); }),
+    });
+    await expect(compactOversizedCompanionSession(h.deps)).rejects.toThrow('write failed');
+    expect(h.deps.rebuildSession).not.toHaveBeenCalled();
+    expect(h.sent).toEqual([]);
+    expect(h.queue).toHaveLength(1);
   });
 
   it.each([

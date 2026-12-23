@@ -24,6 +24,7 @@ import {
   isOversizedHistoryErrorData,
   isPiPromptRpcTimeoutError,
   persistedUserContentToWireMessage,
+  readPiRequestBodyRejectionError,
   planContextOverflowRollover,
   shouldRebuildForContextPressure,
   shouldRebuildForModelWindowSwitch,
@@ -2648,6 +2649,22 @@ describe('createContextOverflowRollover', () => {
       expect(deps.onRebuilt).toHaveBeenCalledExactlyOnceWith('s1');
     },
   );
+
+  it.each([
+    { sdkError: '413 {"error":{"type":"proxy_error","reason":"request_body_too_large","message":"request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes"}}' },
+    { message: 'PI_REQUEST_BODY_RECOVERY_EXHAUSTED: Error: Pi cannot compact the request rejected with a body size limit' },
+  ])('recognizes a companion byte-limit error at the compact entry and ignores it after recovery', async content => {
+    const user = msg('user', 'Continue', 'u1');
+    const error = msg('error', content, 'e1');
+    expect(readPiRequestBodyRejectionError([user, error], undefined, 'xd', true)).not.toBeNull();
+    const recovered = { ...error, content: { ...content, diagnosticOnly: true } };
+    const next = msg('user', 'Next', 'u2');
+    const deps = makeDeps([user, recovered, next]);
+    const row = await deps.getSessionRow();
+    deps.getSessionRow.mockResolvedValue({ ...row, source: 'bot', botRole: 'canonical', providerId: 'xd' });
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'u2')).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+  });
 
   it('excludes a newly queued companion message from handoff when preparing a Pi 413 recovery', async () => {
     const source = [
