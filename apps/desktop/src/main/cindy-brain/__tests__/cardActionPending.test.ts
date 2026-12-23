@@ -220,4 +220,65 @@ describe('card click lifecycle', () => {
     expect(tracker.view('call')).toBeNull();
     expect(changes.at(-1)).toEqual({ callId: 'call', sessionId: 's', pending: null });
   });
+
+  it('cancels every pending click of one stopped plugin and leaves other plugins and timers alone', () => {
+    const { tracker, changes } = setup();
+    tracker.begin({ callId: 'first', spawnCallId: 'first', ghostId: 'github', sessionId: 's1', actionId: 'pr:publish', label: 'Publishing…' });
+    tracker.begin({ callId: 'second', spawnCallId: 'second', ghostId: 'github', sessionId: 's2', actionId: 'pr:publish', label: 'Publishing…' });
+    tracker.begin({ callId: 'other', spawnCallId: 'other', ghostId: 'linear', sessionId: 's3', actionId: 'issue:create', label: 'Creating…' });
+    changes.length = 0;
+    expect(tracker.isLocked('first')).toBe(true);
+    expect(tracker.isLocked('second')).toBe(true);
+    expect(vi.getTimerCount()).toBe(3);
+
+    tracker.cancelGhost('github');
+
+    expect(tracker.view('first')).toBeNull();
+    expect(tracker.view('second')).toBeNull();
+    expect(tracker.isLocked('first')).toBe(false);
+    expect(tracker.isLocked('second')).toBe(false);
+    expect(tracker.view('other')).toMatchObject({ actionId: 'issue:create', phase: 'pending' });
+    expect(tracker.isLocked('other')).toBe(true);
+    expect(changes).toEqual([
+      { callId: 'first', sessionId: 's1', pending: null },
+      { callId: 'second', sessionId: 's2', pending: null },
+    ]);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(4_000);
+    expect(changes.map(change => change.callId)).toEqual(['first', 'second', 'other']);
+    expect(changes.at(-1)).toMatchObject({ callId: 'other', pending: { phase: 'slow' } });
+  });
+
+  it('cancels a stopped plugin only while the pending tracker belongs to the current owner', () => {
+    const load = createGhostProductionCallbacks<{
+      cancelCardActionPendingForGhost: (ghostId: string) => void;
+    }>({ functions: ['cancelCardActionPendingForGhost'] });
+    const changes: CardActionPendingChange[] = [];
+    let ids = 0;
+    const tracker = new CardActionPendingTracker({
+      now: () => Date.now(),
+      newClickId: () => `click${String(++ids).padStart(6, '0')}`,
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      onChange: change => changes.push(change),
+    });
+    tracker.begin({ callId: 'call', spawnCallId: 'call', ghostId: 'github', sessionId: 's', actionId: 'pr:publish', label: 'Publishing…' });
+    changes.length = 0;
+    const first = { dataOwnerId: 'first', generation: 1 };
+    let current = first;
+    const api = load({
+      cardActionPendingSingleton: { owner: first, tracker },
+      isSameGhostMutationOwner: (expected: typeof first) => expected === current,
+    });
+
+    current = { dataOwnerId: 'second', generation: 2 };
+    api.cancelCardActionPendingForGhost('github');
+    expect(tracker.view('call')).toMatchObject({ phase: 'pending' });
+    expect(changes).toEqual([]);
+
+    current = first;
+    api.cancelCardActionPendingForGhost('github');
+    expect(tracker.view('call')).toBeNull();
+    expect(changes).toEqual([{ callId: 'call', sessionId: 's', pending: null }]);
+  });
 });
