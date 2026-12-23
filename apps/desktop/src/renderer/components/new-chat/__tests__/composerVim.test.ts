@@ -713,6 +713,28 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     expect(data['text/plain']).not.toContain('3. beta');
   });
 
+  it('replaces the Visual range through the native paste pipeline', () => {
+    const editor = track(createTestEditor('<p>alpha beta</p>', true));
+    setCursor(editor, 1);
+    pressKey(editor, 'Escape');
+    pressKey(editor, 'v');
+    pressKey(editor, 'e');
+    expect(getComposerVimVisualRange(editor.state)).toEqual({ from: 1, to: 6 });
+
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    const data: Record<string, string> = { 'text/plain': 'X' };
+    Object.defineProperty(event, 'clipboardData', {
+      value: {
+        getData: (mime: string) => data[mime] ?? '',
+        items: [],
+      },
+    });
+    editor.view.dom.dispatchEvent(event);
+
+    expect(docPlainText(editor)).toBe('X beta');
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
+  });
+
   it('maps the Visual anchor through document-changing transactions', () => {
     const editor = track(createTestEditor('<p>abc</p>', true));
     setCursor(editor, 4);

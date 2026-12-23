@@ -1686,6 +1686,27 @@ function handleVisualClipboard(view: EditorView, event: ClipboardEvent, cut: boo
   return true;
 }
 
+function applyVisualRangeForPaste(view: EditorView, event: ClipboardEvent): boolean {
+  if (event.defaultPrevented || view.composing || !view.editable) return false;
+  const pluginState = composerVimPluginKey.getState(view.state);
+  if (!pluginState?.enabled || pluginState.mode !== 'visual') return false;
+  const clipboardData = event.clipboardData;
+  if (!clipboardData) return false;
+  if (!clipboardData.getData('text/html') && !clipboardData.getData('text/plain')) return false;
+  const range = getComposerVimVisualRange(view.state);
+  if (!range) return false;
+
+  view.dispatch(
+    view.state.tr
+      .setSelection(TextSelection.create(view.state.doc, range.from, range.to))
+      .setMeta(composerVimPluginKey, {
+        type: 'set-state',
+        next: { mode: 'normal', visualAnchor: null, ...CLEARED_PENDING },
+      } satisfies ComposerVimMeta),
+  );
+  return false;
+}
+
 export interface ComposerVimExtensionOptions {
   enabled: boolean;
   onStateChange?: (snapshot: ComposerVimSnapshot) => void;
@@ -1777,6 +1798,9 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
             },
             cut(view, event) {
               return handleVisualClipboard(view, event, true);
+            },
+            paste(view, event) {
+              return applyVisualRangeForPaste(view, event);
             },
           },
         },
