@@ -4893,6 +4893,17 @@ describe('mobile group threads', () => {
       expect(h.scrollToEnd).not.toHaveBeenCalled();
     });
 
+    it('opens at the first unread capability notice when the unread replies are only notices', async () => {
+      h.chat.server = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      const current = data();
+      await render({ ...current, messages: current.messages.map(item => Number(item.serverSequence) > 6
+        ? { ...item, kind: 'notice', authorKind: 'bot', capabilityNoticeCode: 'ATTACHMENTS_UNAVAILABLE' } : item) } as typeof current, 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 6 });
+      expect(h.scroll.initialScrollAtEnd).toBe(false);
+      expect(byId('botGroup.row.reply-7')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).not.toBeNull();
+    });
+
     it('leaves a little context above the first unread reply beyond the header inset', async () => {
       h.chat.server = true;
       h.chat.threadMeta = { shares: {}, readSeq: '6' };

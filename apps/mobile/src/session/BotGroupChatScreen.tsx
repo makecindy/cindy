@@ -835,8 +835,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     setSeen(previous => previous?.owner === viewportOwner && previous.sequence === latestSequence
       ? previous : { owner: viewportOwner, sequence: latestSequence });
     const incoming = group.messages.filter(message => (!threadRootId || message.threadRootId === threadRootId)
-      && (message.kind === 'message' || (message.kind === 'notice' && message.authorKind === 'bot' && !message.deleted
-        && (message.threadRootId ?? undefined) === threadRootId && isBotGroupCapabilityNoticeCode(message.capabilityNoticeCode)))
+      && (message.kind === 'message' || ((message.threadRootId ?? undefined) === threadRootId && isReadableCapabilityNotice(message)))
       && message.isSelf !== true
       && (message.authorKind === 'bot' || (message.authorKind === 'user' && message.isSelf === false))
     );
@@ -2219,9 +2218,15 @@ async function logNativeMentionAfterFlash(list: LegendListRef, node: NativeMessa
   });
 }
 
+function isReadableCapabilityNotice(message: BotGroupMessageView) {
+  return message.kind === 'notice' && message.authorKind === 'bot' && !message.deleted
+    && isBotGroupCapabilityNoticeCode(message.capabilityNoticeCode);
+}
+
 function firstUnreadThreadReplyIndex(messages: readonly BotGroupMessageView[], threadRootId: string, readBefore: string) {
   return messages.findIndex(message => message.threadRootId === threadRootId && message.isSelf === false
-    && message.kind === 'message' && BigInt(message.serverSequence ?? String(message.sequence)) > BigInt(readBefore));
+    && (message.kind === 'message' || isReadableCapabilityNotice(message))
+    && BigInt(message.serverSequence ?? String(message.sequence)) > BigInt(readBefore));
 }
 
 const FrozenPane = memo(
