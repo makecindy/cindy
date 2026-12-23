@@ -2,7 +2,7 @@ import { parentPort } from 'node:worker_threads';
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
-import type { Delegation } from '@cindy/agent-net-protocol';
+import { seedAgentNetClockOffset, type Delegation } from '@cindy/agent-net-protocol';
 import { AgentNetSocket, type AgentNetSocketOptions } from './socket.js';
 import { serveWorkerSessions } from './session/workerSessions.js';
 import { createAgentNetRtcBridge } from './webrtcBridge.js';
@@ -55,6 +55,9 @@ class NetworkSocket extends EventEmitter {
   }
 }
 function client(value: any): AgentNetClient {
+  if (typeof value.clockOffsetMs === 'number' && Number.isFinite(value.clockOffsetMs)) {
+    seedAgentNetClockOffset(value.base, value.clockOffsetMs);
+  }
   const grant = value.delegation ? { id: value.delegation.id, expiresAt: value.delegation.expiresAt } : undefined;
   return new AgentNetClient(value.base, value.identity, value.certificate, value.rootPublicKey, value.delegation, {
     ownerPinnedHttp: value.ownerPinnedHttp,
@@ -94,16 +97,25 @@ port.on('message', (message) => {
   if (message.type === 'http-result') {
     const pending = http.get(message.id); if (!pending) return;
     if (message.error) pending.reject(new Error('AGENT_NET_CONTROL_NETWORK_ERROR'));
-    else pending.resolve(new Response(message.status === 204 ? null : message.body,
-      { status: message.status, headers: { 'content-type': 'application/json' } }));
+    else {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (typeof message.date === 'string') headers.date = message.date;
+      pending.resolve(new Response(message.status === 204 ? null : message.body,
+        { status: message.status, headers }));
+    }
     return;
   }
   if (message.type === 'ws-event') {
     const ws = network.get(message.id); if (!ws) return;
+    if (message.event === 'upgrade') ws.emit('upgrade', { headers: typeof message.date === 'string' ? { date: message.date } : {} });
     if (message.event === 'open') { ws.readyState = WebSocket.OPEN; ws.emit('open'); }
     if (message.event === 'message') ws.emit('message', Buffer.from(message.value), message.binary);
     if (message.event === 'error') ws.emit('error', new Error('AGENT_NET_NETWORK_ERROR'));
-    if (message.event === 'unexpected-response') ws.emit('unexpected-response', {}, { statusCode: message.value, resume() {} });
+    if (message.event === 'unexpected-response') ws.emit('unexpected-response', {}, {
+      statusCode: message.value,
+      headers: typeof message.date === 'string' ? { date: message.date } : {},
+      resume() {},
+    });
     if (message.event === 'close') { ws.readyState = WebSocket.CLOSED; network.delete(ws.id); ws.emit('close', message.value); }
     return;
   }

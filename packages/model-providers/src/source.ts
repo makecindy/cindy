@@ -65,6 +65,7 @@ const ALL_XD_MEDIA_KINDS: readonly CatalogXdMediaKind[] = [
 export interface CatalogLoadResult {
   catalog: Catalog;
   authorityCatalog: Catalog | null;
+  publishedPresets?: Catalog['presets'];
   source: CatalogLoadSource;
   capabilityEvidence: CatalogCapabilityEvidence;
   unverifiedXdMediaKinds: readonly CatalogXdMediaKind[];
@@ -838,6 +839,7 @@ export async function loadCatalogWithSource(
           return {
             catalog: mergeWithBundled(parsed),
             authorityCatalog: allowLegacyModelMeta ? null : parsed,
+            ...(allowLegacyModelMeta ? { publishedPresets: parsed.presets } : {}),
             source: "remote",
             capabilityEvidence,
             unverifiedXdMediaKinds:
@@ -894,6 +896,7 @@ export async function loadCatalogWithSource(
           return {
             catalog: mergeWithBundled(best),
             authorityCatalog: allowLegacyModelMeta ? null : best,
+            ...(allowLegacyModelMeta ? { publishedPresets: best.presets } : {}),
             source: "cache",
             capabilityEvidence: "fallback",
             unverifiedXdMediaKinds: ALL_XD_MEDIA_KINDS,
