@@ -631,3 +631,26 @@ test('a slow received list does not retire guest routes admitted or re-admitted 
   assert.deepEqual(v.fake.writes.filter(write => write.startsWith('retire ')), ['retire old']);
 });
 
+test('a commit port that does not check the owner itself still writes nothing for the next owner', async () => {
+  let s!: ReturnType<typeof setup>;
+  s = setup({ legacy: false, services: [origin('https://relay-a.test')] }, { agentNet: () => {
+    const net = fakeNet(s.fake);
+    return { ...net, commit: async change => { s.setOwner('owner-2'); change(net); } };
+  } });
+  s.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  await assert.rejects(s.list(true), /AGENT_NET_OWNER_CHANGED/);
+  assert.deepEqual(s.fake.writes, []);
+});
+
+test('an invalidation that lands during the short transaction leaves the source unconfirmed instead of reporting the old read fresh', async () => {
+  const v = vaultSetup({ legacy: false, services: [origin('https://relay-a.test')] });
+  v.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  const rounds: string[][] = [];
+  await v.list(true, sources => { rounds.push([...sources]); });
+  v.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a'), received('b')] }));
+  v.hooks.after = () => v.merge.invalidate(true);
+  const result = await v.list(true, sources => { rounds.push([...sources]); });
+  assert.deepEqual([result.shares.map(share => share.shareId), result.authorityIncomplete, result.unavailableShareIds, result.retryAfterMs],
+    [['a'], true, ['a'], 5_000]);
+  assert.equal(rounds.length, 1, 'the superseded read is not reported fresh');
+});
