@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedCompactBarrier, nextSessionClearBoundary, toggleQueueLock, updateInteractionLock } from './sessionControlCore.js';
 import { bindRemoteRunResume, type RemoteRunResumePin } from '../remote-agent/controller/readRecovery';
@@ -829,6 +830,7 @@ interface SessionInputState {
   recovery: AgentInputRecovery;
   drainScheduled: boolean;
   drainWakeupGeneration: number;
+  steerBlockedDrainContext: ReturnType<typeof AsyncLocalStorage.snapshot> | null;
   pendingExternalTerminalDone: boolean;
   pendingExternalTerminalDoneTimer: ReturnType<typeof setTimeout> | null;
   abortBoundaryToken: symbol | null;
@@ -923,6 +925,7 @@ function createInitialInputState(
     recovery: null,
     drainScheduled: false,
     drainWakeupGeneration: 0,
+    steerBlockedDrainContext: null,
     pendingExternalTerminalDone: false,
     pendingExternalTerminalDoneTimer: null,
     abortBoundaryToken: null,
@@ -2771,6 +2774,14 @@ export class AgentInputCoordinator {
     target: { item: AgentInputQueuedMessage } | { queuedClientId: string },
     expectedTurn: { session: object; turnGeneration: number; beforeMutation?: () => Promise<void> },
   ): Promise<ControlSteerOutcome> {
+    return this.resumeDrainAfterSteer(sessionId, () => this.steerControlInputWithinBoundary(sessionId, target, expectedTurn));
+  }
+
+  private async steerControlInputWithinBoundary(
+    sessionId: string,
+    target: { item: AgentInputQueuedMessage } | { queuedClientId: string },
+    expectedTurn: { session: object; turnGeneration: number; beforeMutation?: () => Promise<void> },
+  ): Promise<ControlSteerOutcome> {
     await this.ensureQueueRestored(sessionId).catch(() => undefined);
     const state = this.getState(sessionId);
     const fromQueue = 'queuedClientId' in target;
@@ -2835,7 +2846,31 @@ export class AgentInputCoordinator {
     item: AgentInputQueuedMessage,
     opts?: SteerOptions,
   ): Promise<boolean> {
-    return (await this.steerObserved(sessionId, item, opts)).accepted;
+    return this.resumeDrainAfterSteer(sessionId, async () =>
+      (await this.steerObserved(sessionId, item, opts)).accepted);
+  }
+
+  private async resumeDrainAfterSteer<T>(sessionId: string, steer: () => Promise<T>): Promise<T> {
+    const recovery = this.states.get(sessionId)?.recovery ?? null;
+    const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
+    try {
+      return await steer();
+    } finally {
+      const state = this.states.get(sessionId);
+      if (state?.steerBlockedDrainContext && state.steeringQueueClientIds.length === 0) {
+        if (recovery !== null) state.steerBlockedDrainContext = null;
+        else setTimeout(() => this.resumeSteerBlockedDrain(sessionId, state, runtime), 0);
+      }
+    }
+  }
+
+  private resumeSteerBlockedDrain(sessionId: string, state: SessionInputState, runtime: object | null | undefined): void {
+    const runInContext = state.steerBlockedDrainContext;
+    if (this.states.get(sessionId) !== state || !runInContext || state.steeringQueueClientIds.length > 0) return;
+    state.steerBlockedDrainContext = null;
+    if (state.activeTurn !== null || state.recovery !== null
+      || this.deps.getTurnSessionIdentity?.(sessionId) !== runtime) return;
+    runInContext(() => this.scheduleDrain(sessionId, 'steer-not-delivered'));
   }
 
   private async steerObserved(
@@ -3330,7 +3365,7 @@ export class AgentInputCoordinator {
           sessionId,
           clientId: item.clientId,
         });
-        if (opts?.fallbackToTurn === false) {
+        if (opts?.fallbackToTurn === false || (steersStoredQueueItem && latest.recovery?.kind === 'active-turn')) {
           this.clearDirectSteeringItem(latest, item.clientId);
           this.emit(sessionId);
           return finishSteerRequest(false);
@@ -3349,15 +3384,20 @@ export class AgentInputCoordinator {
       });
       if (markerStillPresent) {
         const imagePromptRejected = err instanceof TurnDispatchRejectedError && err.diagnostic === 'acp-image-prompt-too-large';
-        latest.error = imagePromptRejected ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : errorMessage(err);
-        clearErrorProjectionSignals(latest);
-        latest.recovery = null;
-        if (imagePromptRejected || isImageInputUnsupportedError(err)) {
+        const imageRejected = imagePromptRejected || isImageInputUnsupportedError(err);
+        const uncertain = !imageRejected && isSteerDeliveryUncertainError(err);
+        const keepTurnFailure = steersStoredQueueItem && latest.recovery?.kind === 'active-turn'
+          && !imageRejected && !uncertain;
+        if (!keepTurnFailure) {
+          latest.error = imagePromptRejected ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : errorMessage(err);
+          clearErrorProjectionSignals(latest);
+          latest.recovery = null;
+        }
+        if (imageRejected) {
           this.movePreparedItemToQueueFront(latest, item);
           this.movePendingCompactWaitClientIdToFront(latest, item.clientId);
           latest.recovery = { kind: 'queue-head', clientId: item.clientId };
-        }
-        else if (isSteerDeliveryUncertainError(err)) {
+        } else if (uncertain) {
           this.retainUnconfirmedSteer(latest, item);
         }
       } else if (
@@ -5930,6 +5970,7 @@ export class AgentInputCoordinator {
     state.steeringQueueClientIds = [];
     state.steeringRequestTokens.clear();
     state.directSteeringItems = [];
+    state.steerBlockedDrainContext = null;
   }
 
   private getState(sessionId: string): SessionInputState {
@@ -6857,6 +6898,7 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     this.watchRemoteAutoBridgeWake(sessionId, state);
     if (state.activeTurn?.liveQuotaSendPending) return;
+    state.steerBlockedDrainContext = state.steeringQueueClientIds.length > 0 ? AsyncLocalStorage.snapshot() : null;
     const compact = this.getDrainableCompact(sessionId, state);
     if (compact) {
       state.staleLiveIdleSinceMs = null;

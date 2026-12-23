@@ -90,6 +90,7 @@ import {
 	docsOnlyCiChanges,
 	fullCiChanges,
 	hostMatrix,
+	hostTargetedMatrix,
 } from "../ci-changes.mjs";
 
 test("Host CI selects shared runtime and infrastructure but skips unrelated changes", () => {
@@ -342,12 +343,53 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.deepEqual(classifyCiChanges(["scripts/test-workspaces.mjs"]), {
 		...fullCiChanges(),
 		host_matrix: hostMatrix({ macos: false }),
+		host_targeted_matrix: hostTargetedMatrix({ macos: false }),
 	});
 
 	assert.deepEqual(
 		classifyCiChanges(["apps/mobile/app/settings.tsx"], { workspaces: manifest.workspaces, packageJsonByCwd: {} }),
 		fullCiChanges(),
 	);
+});
+
+test("Pure Host regression test changes select targeted Host mode and fall back to full on unsafe edits", () => {
+	const single = classifyCiChanges(["apps/host/src/agent/m10/gitReviewWriteSource.test.ts"]);
+	assert.equal(single.host, true);
+	assert.equal(single.host_mode, "targeted");
+	assert.equal(single.host_files_json, JSON.stringify(["apps/host/src/agent/m10/gitReviewWriteSource.test.ts"]));
+	assert.deepEqual(JSON.parse(single.host_targeted_matrix).os, ["ubuntu-latest", "windows-latest"]);
+	assert.equal(single.desktop_unit_mode, "none");
+
+	const macTest = classifyCiChanges(["apps/host/src/darwin-local-filesystem.test.ts"]);
+	assert.equal(macTest.host_mode, "targeted");
+	assert.deepEqual(JSON.parse(macTest.host_targeted_matrix).os, ["ubuntu-latest", "windows-latest", "macos-latest"]);
+
+	const storageLock = classifyCiChanges(["apps/host/src/plugins/plugin-storage-lock.test.ts"]);
+	assert.equal(storageLock.host_mode, "targeted");
+	assert.equal(storageLock.verify_guards, true);
+	assert.equal(storageLock.guard_workspaces, "apps/desktop");
+
+	const deletedTest = classifyCiChanges(["apps/host/src/agent/m10/gitReviewWriteSource.test.ts"], {
+		deletedOrRenamedFiles: ["apps/host/src/agent/m10/gitReviewWriteSource.test.ts"],
+	});
+	assert.equal(deletedTest.host_mode, "full");
+	assert.equal(deletedTest.host_files_json, "[]");
+
+	const mixed = classifyCiChanges([
+		"apps/host/src/agent/m10/gitReviewWriteSource.test.ts",
+		"apps/host/src/agent/m10/gitReviewWriteSource.ts",
+	]);
+	assert.equal(mixed.host_mode, "full");
+	assert.equal(mixed.host_files_json, "[]");
+
+	const testSupport = classifyCiChanges(["apps/host/src/test-support/helper.test.ts"]);
+	assert.equal(testSupport.host_mode, "full");
+
+	const hostE2e = classifyCiChanges(["apps/host/scripts/scheduler-runtime.e2e.mjs"]);
+	assert.equal(hostE2e.host_mode, "full");
+
+	const manyTests = Array.from({ length: 26 }, (_, i) => `apps/host/src/agent/t${i}.test.ts`);
+	assert.equal(classifyCiChanges(manyTests).host_mode, "full");
 });
 
 test("Host skips independent client tooling but keeps shared inputs in mixed PRs", () => {
@@ -359,7 +401,14 @@ test("Host skips independent client tooling but keeps shared inputs in mixed PRs
 	assert.equal(ui.windows_runner_checks, true);
 
 	for (const file of ["apps/harmony/entry/src/main/ets/pages/Index.ets", "scripts/__tests__/check-dco.test.mjs"]) {
-		assert.deepEqual(classifyCiChanges([file]), { ...fullCiChanges(), host: false, host_matrix: hostMatrix({ macos: false }) });
+		assert.deepEqual(classifyCiChanges([file]), {
+			...fullCiChanges(),
+			host: false,
+			host_mode: "none",
+			host_files_json: "[]",
+			host_matrix: hostMatrix({ macos: false }),
+			host_targeted_matrix: hostTargetedMatrix({ macos: false }),
+		});
 	}
 	const shared = [
 		"apps/desktop/scripts/mcp-apps-mock.mjs", "apps/desktop/scripts/mcp-apps-raw-fixture.mjs",

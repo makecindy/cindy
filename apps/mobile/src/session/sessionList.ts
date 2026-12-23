@@ -133,12 +133,16 @@ export function deviceSessionEmptyState(
 
 export function buildRemoteSessionCardPreview(
   item: RemoteSessionListItem,
-  options: { running?: boolean; pinnedCard?: boolean } = {},
+  { runningStep, ...options }: { running?: boolean; pinnedCard?: boolean; runningStep?: string } = {},
 ): string | null {
   if (options.pinnedCard) {
     return item.session.summary?.trim() || item.messagePreview?.trim() || null;
   }
-  return buildRemoteSessionCardPreviewShared(item, {
+  const live = item.liveActivity;
+  const current = runningStep !== undefined && live?.phase === 'running'
+    ? { ...item, liveActivity: { ...live, compactDetail: runningStep } }
+    : item;
+  return buildRemoteSessionCardPreviewShared(current, {
     ...options,
     localizer: mobilePresentationLocalizer,
   });
