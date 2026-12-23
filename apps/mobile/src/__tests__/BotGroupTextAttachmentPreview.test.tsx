@@ -87,7 +87,12 @@ vi.mock('react-native', async () => {
   return {
     Alert: { alert: vi.fn() },
     Platform: { OS: 'android' },
-    ScrollView: render('div'),
+    ScrollView: ({ children, testID, horizontal, contentContainerStyle }: any) => React.createElement('div', {
+      'data-testid': testID,
+      'data-scroll-axis': horizontal ? 'horizontal' : 'vertical',
+      'data-content-flex-grow': contentContainerStyle?.flexGrow,
+      'data-content-flex': contentContainerStyle?.flex,
+    }, children),
     TextInput: render('input'),
     ActivityIndicator: render('span'),
     FlatList: React.forwardRef((props: any, ref) => {
@@ -316,6 +321,21 @@ describe('BotGroupTextAttachmentPreview', () => {
     const { container } = await renderPreview('json', 'empty.json', '');
     expect(container.querySelector('[data-testid="groupChat.server.attachmentPreview.empty"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="groupChat.server.attachmentPreview.failed"]')).toBeNull();
+  });
+
+  it('keeps the retry and browser fallback reachable together in a scrollable error view', async () => {
+    downloadState.tooLargeCount = 1;
+    const { container } = await renderPreview('markdown', 'notes.md', 'body');
+    const retry = container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewRetry"]')!;
+    const outside = container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewOpenOutside"]')!;
+    const scroller = retry.closest('[data-scroll-axis="vertical"]');
+    expect(scroller).not.toBeNull();
+    expect(scroller?.contains(outside)).toBe(true);
+    expect(scroller?.textContent).toContain('groupChat.server.attachmentPreviewTooLarge');
+    expect(scroller?.getAttribute('data-content-flex-grow')).toBe('1');
+    expect(scroller?.hasAttribute('data-content-flex')).toBe(false);
+    await act(async () => retry.click());
+    expect(container.querySelector('[data-testid="groupChat.server.attachmentMarkdownPreview"]')).not.toBeNull();
   });
 
   it('renews the attachment URL before opening the browser fallback', async () => {
