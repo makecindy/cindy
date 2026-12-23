@@ -84,6 +84,8 @@ import {
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { CompanionThreadRoot } from '@/session/CompanionThreads';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
+import { companionEntryUsesReadMark, useCompanionEntry } from '@/session/companionEntryPosition';
+import { peekRemoteResourceReadAt } from '@/device-link/remoteResourceCache';
 import { MakerMemoryEntrySheet, type MobileMemoryEntryTarget } from '@/session/MakerMemoryEntrySheet';
 import { CompanionHeader } from '@/session/CompanionHeader';
 import { usePartnerConversationVisit } from '@/session/partnerConversationVisits';
@@ -144,7 +146,6 @@ import {
   Mic,
   Pencil,
   Plus,
-  RefreshCw,
   Settings,
   Square,
   Target,
@@ -162,7 +163,7 @@ import { renderConversationShareHtmlToPng } from 'xdt-screenshot-monitor';
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useTaskLiveScreens } from '@/remote-desktop/useTaskLiveScreens';
 import { liveScreenParam } from '@/remote-desktop/liveScreen';
-import { memo, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject, type SetStateAction } from 'react';
+import { memo, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject, type SetStateAction } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -258,7 +259,7 @@ import {
   runSessionPendingInteractionsSnapshotSingleFlight,
   runSessionProjectionSnapshotSingleFlight,
 } from '@/device-link/sessionSnapshotSingleFlight';
-import { isSessionReadingTailFresh, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
+import { isSessionReadingTailFresh, readReplacementCoveringSends, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import {
   isExplicitRemoteNotFoundError,
   isWorktreeChannelNotAllowedError,
@@ -958,6 +959,7 @@ import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents
 import { buildSessionNativeShellLayout } from '@/session/mobileNativeShellLayout';
 import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
 import { SessionFloatingDrawer } from '@/session/SessionTaskDrawer';
+import { SessionSyncPanel } from '@/session/SessionSyncPanel';
 import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import {
@@ -2648,6 +2650,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     false,
   );
   const lastAckKeyRef = useRef<string | null>(null);
+  const companionReadable = companionResource?.ref.kind === 'bot' && companionEntryUsesReadMark({
+    companionChat,
+    readOnly: !!companionEntry.readOnly,
+    thread: !!(companionEntry.threadRootSessionId || companionEntry.threadRootClientId),
+  });
+  const companionHistoryEntry = useCompanionEntry(
+    JSON.stringify([auth.accountGeneration, deviceId, sessionId]),
+    companionChat,
+    companionReadable ? companionResource.display.lastReadAt : undefined,
+    companionReadable ? peekRemoteResourceReadAt(auth.user?.id ?? '', deviceId, companionResource.ref.id) : undefined,
+    companionEntry.ready,
+  );
   const permanentReadFailureRef = useRef<{ owner: ReturnType<typeof getMobileAuthOwner>; key: string; epoch: number } | null>(null);
   const sessionResourceCards = useSessionResourceCards(
     deviceId, deviceName, sessionId, currentSession?.source, remoteSessionRunning,
@@ -4674,7 +4688,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const activityEpochAtFetchStart = remoteSessionStore.captureActiveSessionSnapshotEpoch();
       const activeSessions = await maker.listActiveSessions().catch((error) => {
         if (isTransientRemoteError(error)) throw error;
-        return [];
+        return null;
       });
       return { activeSessions, activityEpochAtFetchStart };
     };
@@ -4721,6 +4735,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           subscriptionIdentity: ackAtReadStart,
         });
       let usedHistoryView = false;
+      const replacement = options.replaceMessages ? remoteSessionStore.trackMessageReplacement(deviceId, sessionId) : null;
       if (!earlyPage || ackAtReadStart !== null) finishTaskSync?.sending();
       const messageRead = syncSessionMessageWindow({
         historyConfirmation: {
@@ -4751,16 +4766,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             return { messages: [], limit: 20, reducedByPayloadTooLarge: false };
           }
           if (viewState.error && !isHistoryViewUnavailable(viewState.error)) throw viewState.error;
-          const latest = await retryRead(() => listMessagesWithPayloadRetry(
-          (limit) => runSessionMessagesSnapshotSingleFlight(
-            snapshotScope,
-            limit,
-            { kind: 'detail', generation: messageAuthority.generation },
-            () => maker.listMessages(sessionId, { limit }),
-          ),
-          isReopen ? REOPEN_MESSAGE_WINDOW_LIMITS : undefined,
-        ));
-          if (options.replaceMessages) return latest;
+          const readPage = () => retryRead(() => listMessagesWithPayloadRetry(
+            (limit) => {
+              replacement?.begin();
+              return runSessionMessagesSnapshotSingleFlight(
+                snapshotScope,
+                limit,
+                { kind: 'detail', generation: messageAuthority.generation },
+                () => maker.listMessages(sessionId, { limit }),
+              );
+            },
+            isReopen ? REOPEN_MESSAGE_WINDOW_LIMITS : undefined,
+          ));
+          if (replacement) {
+            return readReplacementCoveringSends({
+              baseline: storedMessagesAtStart,
+              storedRows: () => remoteSessionStore.getMessages(sessionId),
+              read: readPage,
+              isCurrent,
+            });
+          }
+          const latest = await readPage();
           return bridgeLatestMessagePage(latest, {
             needsBridge: (rows, more) =>
               remoteSessionStore.latestMessageWindowNeedsBridge(sessionId, rows, more),
@@ -4776,10 +4802,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             messageWindowReconciledRef.current = true;
             return;
           }
-          const historyPage: RemoteMessage[] = Array.isArray(history.messages) ? history.messages : [];
+          const rows: RemoteMessage[] = Array.isArray(history.messages) ? history.messages : [];
+          const historyPage = replacement ? replacement.reconcile(rows) : rows;
           const moreBeyondWindow = shouldKeepOlderMessagesAffordance(history);
-          if (options.replaceMessages) {
+          if (replacement) {
             remoteSessionStore.setMessages(sessionId, historyPage, { authority: messageAuthority });
+            replacement.release();
           } else {
             remoteSessionStore.setLatestMessageWindow(sessionId, historyPage, {
               authority: messageAuthority,
@@ -4801,7 +4829,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ));
           }
         },
-      });
+      }).finally(() => replacement?.release());
       const commitRead = <T,>(phase: string, read: () => Promise<T>, commit: (value: T) => void | boolean) => {
         const startedAt = Date.now();
         return runConnectionScopedSessionMetadataRead(() => retryRead(read), isCurrent, (value) => {
@@ -14614,6 +14642,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ) : sessionOperationLayout.composerSlot === 'missing-session' && remoteUnavailableReason ? (
             <SessionSyncPlaceholder
               loading={loading}
+              topInset={messageListTopOverlayHeight}
               onSync={composerRemoteUnavailableReason
                 ? () => void requestSync({ reason: 'manual', replaceMessages: false })
                 : undefined}
@@ -14656,7 +14685,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     companionThreadOptions={companionThreadOptions} conversationHeader={companionThreadRoot}
                     onOpenCompanionSettings={openCompanionSettings}
                     onOpenMemoryEntry={deviceId && !isSharedTaskPeer(deviceId) ? openMemoryEntry : undefined}
-                    onCompanionReadThrough={companionChat ? companionEntry.markReadThrough : undefined} companionWorkingLabel={companionWorkGroupLabel}
+                    onCompanionReadThrough={companionChat ? companionEntry.markReadThrough : undefined}
+                    companionEntry={companionHistoryEntry} companionWorkingLabel={companionWorkGroupLabel}
                     companionAttentionLabel={activePendingKind ? (companionWorkGroupLabel ?? undefined)
                               : undefined}
                     companionAvatar={companionReplyAvatar}
@@ -17101,39 +17131,8 @@ function SessionSearchSheet({
   );
 }
 
-function SessionSyncPlaceholder({
-  loading,
-  onSync,
-}: {
-  loading: boolean;
-  onSync?: () => void;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  const { colors } = useTheme();
-  const { t } = useTranslation();
-  return (
-      <View style={styles.sessionSyncPlaceholder} testID="session.unsyncedState">
-      <View style={styles.sessionSyncRow}>
-        <Text style={styles.sessionSyncTitle}>{loading ? t('session.screen.syncingSession') : t('session.screen.awaitingSync')}</Text>
-        {onSync ? (
-          <RouteActionButton
-            accessibilityLabel={t('session.screen.resync')}
-            disabled={loading}
-            hitSlop={7}
-            onPress={onSync}
-            style={styles.sessionSyncButton}
-            testID="session.unsyncedSyncButton"
-          >
-            {loading ? (
-              <ActivityIndicator color={colors.textSecondary} size="small" />
-            ) : (
-              <RefreshCw color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-            )}
-          </RouteActionButton>
-        ) : null}
-      </View>
-    </View>
-  );
+function SessionSyncPlaceholder(props: Omit<ComponentProps<typeof SessionSyncPanel>, 'ActionButton'>) {
+  return <SessionSyncPanel {...props} ActionButton={RouteActionButton} />;
 }
 
 function MessageHistoryToggle({
@@ -17947,34 +17946,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     fontWeight: fontWeight.medium,
-  },
-  sessionSyncPlaceholder: {
-    flex: 1,
-    justifyContent: 'flex-start',
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.lg,
-  },
-  sessionSyncRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: spacing.sm,
-  },
-  sessionSyncTitle: {
-    alignSelf: 'center',
-    color: colors.textPrimary,
-    flex: 1,
-    fontSize: typeScale.caption,
-    lineHeight: lineHeight.caption,
-    fontWeight: fontWeight.regular,
-  },
-  sessionSyncButton: {
-    alignItems: 'center',
-    borderColor: colors.borderStrong,
-    borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    justifyContent: 'center',
-    height: 30,
-    width: 30,
   },
   historyToggle: {
     alignItems: 'center',

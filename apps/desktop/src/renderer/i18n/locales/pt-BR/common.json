@@ -171,6 +171,14 @@
       "throttled": "O saldo acabou de ser atualizado. Tente novamente daqui a pouco.",
       "unknown": "O Cindy não consegue carregar o saldo do provedor. Tente novamente mais tarde."
     },
+    "vercel": {
+      "balance": "Saldo de API da equipe {{amount}}",
+      "passRemaining": "Token Pass restante {{amount}}",
+      "passUnreadable": "Não é possível ler o saldo do Token Pass no momento",
+      "passResetsAt": "Token Pass renova em {{at}}",
+      "windowUsed": "Janela de 5 horas: {{used}} / {{limit}} usados",
+      "windowResetsAt": "A janela de 5 horas renova em {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} créditos restantes"
     },
@@ -12839,6 +12847,7 @@
     "monthlyLimitLabel": "Ciclo {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarefa {{cost}}",
+    "sessionEstimateLabel": "Custo estimado da tarefa {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12926,6 +12935,7 @@
     "extraUsageEnabled": "Uso extra ativado",
     "costLine": "Custo desta mensagem: {{cost}}",
     "valueLine": "Valor dos tokens desta mensagem: {{cost}}",
+    "estimateLine": "Custo estimado desta mensagem: {{cost}}",
     "noBilledCost": "Custo indisponível para esta mensagem; exibindo apenas o uso",
     "latestMessageTitle": "Última mensagem",
     "turnCostUnavailable": "Custo indisponível para esta mensagem",
@@ -16217,7 +16227,7 @@
         "reactions": "Reações com emoji",
         "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
         "progressCard": "Cartão de progresso",
-        "progressCardHint": "Desative para ocultar o progresso e receber o resultado em uma nova mensagem quando a tarefa terminar.",
+        "progressCardHint": "Desative para ocultar o progresso. A resposta geralmente chega em uma nova mensagem quando a tarefa termina. Antes de fazer uma pergunta ou pedir confirmação, parte do texto da resposta ainda pode ser enviada.",
         "saveFailed": "Não foi possível salvar. Tente novamente."
       },
       "externalNote": "Após a vinculação, Telegram e Feishu/Lark só aceitam mensagens privadas do proprietário. Os grupos seguem as configurações de participação de cada plataforma e as permissões de ferramentas de {{name}}. Tarefas separadas compartilham arquivos e memória.",
@@ -19554,6 +19564,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "{{count}} uso de ferramenta",
       "toolUses_other": "{{count}} usos de ferramentas",
+      "requestedCount": "Solicitadas: {{count}}",
       "lastTool": "Última ferramenta: {{tool}}",
       "outputFile": "Saída: {{path}}",
       "runningFor": "Em execução há {{duration}}",
@@ -21744,6 +21755,7 @@
       "confirmDelete": {
         "title": "Excluir tarefa",
         "description": "Excluir esta tarefa? Esta ação não pode ser desfeita.",
+        "collaborationHint": "Excluir uma tarefa de colaboração não interrompe automaticamente a colaboração. Se a colaboração ainda estiver em andamento, verifique primeiro se é necessário interrompê-la.",
         "dirtyWorktreeWarning": "O worktree desta tarefa tem alterações sem commit; elas serão salvas como um snapshot do git antes da exclusão (a branch será mantida e poderá ser recuperada pelo git).",
         "gitOperationWorktreeWarning": "O Worktree desta tarefa tem uma operação do Git em andamento ou conflitos não resolvidos; esse estado será salvo como snapshot do git antes da exclusão (o branch é mantido e pode ser recuperado via git).",
         "unknownWorktreeWarning": "Não foi possível verificar o status do Worktree desta tarefa; quaisquer alterações não confirmadas serão protegidas antes da exclusão.",
@@ -23299,7 +23311,7 @@
         "manually": "Manualmente",
         "session": "Tarefa",
         "silentRun": "Execução silenciosa",
-        "silentRunTooltip": "Quando ativada, execuções bem-sucedidas não notificam por padrão. Se o prompt da tarefa pedir aviso em condições específicas, a IA avisará quando elas forem atendidas. Falhas e erros continuam sendo notificados.",
+        "silentRunTooltip": "Em execuções silenciosas, por padrão os resultados bem-sucedidos não geram notificação nem são enviados automaticamente ao Feishu, WeCom ou grupos. Se o prompt da tarefa pedir aviso em condições específicas, a IA pode solicitar uma notificação. Falhas continuam sendo notificadas conforme as configurações de notificação; o mesmo erro pode não ser notificado novamente até ser resolvido.",
         "finishSendToFeishu": "Enviar ao FeishuBot ao concluir",
         "finishSendToWecomGroup": "Enviar resultado ao grupo do WeCom",
         "configWecomGroup": "Configurar notificações do grupo do WeCom",
@@ -28541,6 +28553,7 @@
     "additional": "Custos adicionais",
     "unknownModel": "Modelo não registrado",
     "estimate": "Valor estimado",
+    "estimatedCost": "Custo estimado",
     "charged": "Custo de uso",
     "loading": "Carregando detalhes…",
     "unavailable": "Os detalhes deste registro não estão disponíveis.",

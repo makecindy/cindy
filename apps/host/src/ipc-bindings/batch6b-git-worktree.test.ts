@@ -1576,3 +1576,29 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
     for (const wt of [repo, ...allOwned]) stopDaemonQuietly(wt);
   }
 });
+
+for (const protection of ['none', 'locked', 'keep'] as const) {
+  test(`Host reports a managed worktree with a symlinked .git as unchecked (${protection})`, { timeout: 30_000 }, async t => {
+    const { root, repo, idle, git, read } = await fixture(t);
+    const target = path.join(repo, '.cindy-worktrees', 'symlinked');
+    const metadata = path.join(repo, '.git', 'worktrees', 'symlinked');
+    for (const dir of [target, metadata]) fs.mkdirSync(dir);
+    git('branch', 'cindy/symlinked', 'main');
+    fs.writeFileSync(path.join(metadata, 'HEAD'), 'ref: refs/heads/cindy/symlinked\n');
+    fs.writeFileSync(path.join(metadata, 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(metadata, 'gitdir'), path.join(target, '.git').split(path.sep).join('/') + '\n');
+    fs.symlinkSync(path.join(repo, '.git'), path.join(target, '.git'), 'junction');
+    if (protection === 'locked') fs.writeFileSync(path.join(metadata, 'locked'), '');
+    if (protection === 'keep') fs.writeFileSync(path.join(target, '.worktree-keep'), '');
+    const before = fingerprint(root);
+    const { items } = await read('cleanup-candidates', { baseRepo: repo });
+    const find = (dir: string) => items.find((item: { path: string }) => item.path === dir);
+    assert.equal(find(idle)?.category, 'safe');
+    assert.deepEqual([find(target)?.category, find(target)?.protectedReason, find(target)?.unchecked],
+      ['protected', 'check-unavailable', true]);
+    const overview = await read('storage-overview');
+    assert.deepEqual(overview.repos.flatMap((item: { safePaths: string[] }) => item.safePaths), [idle]);
+    assert.equal(overview.unavailableCount, 1);
+    assert.deepEqual(fingerprint(root), before);
+  });
+}

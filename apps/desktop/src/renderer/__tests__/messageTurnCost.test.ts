@@ -124,6 +124,7 @@ function serverMessage(over: Partial<Message>): Message {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const legacyMoney = (amountUsd: number) => legacyUsdMoney(amountUsd);
+const legacyEstimate = (amount: number) => ({ ...legacyMoney(amount), approximate: true, kind: 'value-estimate' as const });
 const DETAILS = buildTurnUsageDetails({
   inputTokens: 1200,
   outputTokens: 300,
@@ -228,17 +229,17 @@ describe('makerChatStore per-turn 费用', () => {
     const livePricingPreserved = snap.messages.find((m) => m.clientId === 'a-live-pricing-preserved');
     const noCost = snap.messages.find((m) => m.clientId === 'a-no-cost');
     const usageOnly = snap.messages.find((m) => m.clientId === 'a-usage-only');
-    expect(withCost?.turnMoney).toEqual(legacyMoney(0.05));
+    expect(withCost?.turnMoney).toEqual(legacyEstimate(0.05));
     expect(withCost?.turnCostIsEstimate).toBe(true);
     expect(withCost?.userTurnMoney).toEqual(legacyMoney(12.34));
     expect(withCost?.userTurnCostUsd).toBe(12.34);
     expect(withCost?.userTurnCostIsEstimate).toBe(true);
     expect(withCost?.turnUsageDetails).toEqual(DETAILS);
-    expect(staleEstimate?.turnMoney).toEqual(legacyMoney(2.011));
+    expect(staleEstimate?.turnMoney).toEqual(legacyEstimate(2.011));
     expect(staleEstimate?.turnCostIsEstimate).toBe(true);
     expect(staleEstimate?.turnUsageDetails).toEqual(GPT_DETAILS);
-    expect(staleEstimateMetaModel?.turnMoney).toEqual(legacyMoney(2.011));
-    expect(livePricingPreserved?.turnMoney).toEqual(legacyMoney(3.14));
+    expect(staleEstimateMetaModel?.turnMoney).toEqual(legacyEstimate(2.011));
+    expect(livePricingPreserved?.turnMoney).toEqual(legacyEstimate(3.14));
     expect(noCost?.turnMoney).toBeUndefined();
     expect(usageOnly?.turnMoney).toBeUndefined();
     expect(usageOnly?.turnUsageDetails).toEqual(GPT_DETAILS);
@@ -439,7 +440,7 @@ describe('makerChatStore per-turn 费用', () => {
     });
 
     const msg = makerChatStore.getSnapshot(SID).messages.find((m) => m.clientId === 'a-live-estimate');
-    expect(msg?.turnMoney).toEqual(legacyMoney(2.011));
+    expect(msg?.turnMoney).toEqual(legacyEstimate(2.011));
     expect(msg?.turnCostIsEstimate).toBe(true);
   });
 
@@ -480,7 +481,7 @@ describe('makerChatStore per-turn 费用', () => {
     });
 
     const msg = makerChatStore.getSnapshot(SID).messages.find((m) => m.clientId === 'a-live-pricing-preserved');
-    expect(msg?.turnMoney).toEqual(legacyMoney(3.14));
+    expect(msg?.turnMoney).toEqual(legacyEstimate(3.14));
     expect(msg?.turnCostIsEstimate).toBe(true);
   });
 
@@ -508,7 +509,7 @@ describe('makerChatStore per-turn 费用', () => {
     });
 
     const msg = makerChatStore.getSnapshot(SID).messages.find((m) => m.clientId === 'a-remote');
-    expect(msg?.turnMoney).toEqual(legacyMoney(0.08));
+    expect(msg?.turnMoney).toEqual(legacyEstimate(0.08));
     expect(msg?.turnCostIsEstimate).toBe(true);
     expect(msg?.userTurnMoney).toEqual(legacyMoney(2.08));
     expect(msg?.userTurnCostUsd).toBe(2.08);
