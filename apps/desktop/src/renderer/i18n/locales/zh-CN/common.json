@@ -22944,7 +22944,8 @@
         "finishSendToGroup": "发到群聊",
         "groupPickerPlaceholder": "选择群聊",
         "groupSenderAssistant": "@Cindy",
-        "device": "运行设备"
+        "device": "运行设备",
+        "timezone": "时区"
       },
       "runSession": {
         "label": "运行任务",
@@ -23263,7 +23264,13 @@
       },
       "runSettings": "运行设置",
       "deviceOfflineWarning": "{{device}} 当前离线，草稿已保留，设备上线后可保存。",
-      "remoteWorkingDirPlaceholder": "输入或粘贴目标设备上的目录路径"
+      "remoteWorkingDirPlaceholder": "输入或粘贴目标设备上的目录路径",
+      "timezone": {
+        "common": "常用时区",
+        "all": "全部时区",
+        "searchPlaceholder": "搜索城市或时区…",
+        "noResults": "没有匹配的时区"
+      }
     },
     "chips": {
       "selectProject": "选择项目",

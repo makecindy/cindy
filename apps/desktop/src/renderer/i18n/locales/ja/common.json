@@ -22944,7 +22944,8 @@
         "finishSendToGroup": "グループに送信",
         "groupPickerPlaceholder": "グループを選択",
         "groupSenderAssistant": "@Cindy",
-        "device": "実行デバイス"
+        "device": "実行デバイス",
+        "timezone": "タイムゾーン"
       },
       "runSession": {
         "label": "実行タスク",
@@ -23263,7 +23264,13 @@
       },
       "runSettings": "実行設定",
       "deviceOfflineWarning": "{{device}} はオフラインです。下書きは保持されており、再接続後に保存できます。",
-      "remoteWorkingDirPlaceholder": "対象コンピューターのフォルダーパスを入力"
+      "remoteWorkingDirPlaceholder": "対象コンピューターのフォルダーパスを入力",
+      "timezone": {
+        "common": "よく使うタイムゾーン",
+        "all": "すべてのタイムゾーン",
+        "searchPlaceholder": "タイムゾーンを検索…",
+        "noResults": "一致するタイムゾーンがありません"
+      }
     },
     "chips": {
       "selectProject": "プロジェクトを選択",
