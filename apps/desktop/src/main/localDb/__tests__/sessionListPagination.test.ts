@@ -233,3 +233,35 @@ it('refills both history directions in batches across many hidden finals', async
     sqlite.close();
   }
 });
+
+it('evaluates the ordinary task bot visibility filter only once inside the picked CTE', async () => {
+  const sqlite = new Database(':memory:');
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const db = drizzle(sqlite, {
+    logger: { logQuery: (query, params) => queries.push({ sql: query, params }) },
+  }) as unknown as DbClient['drizzle'];
+  try {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map((column) => `"${column.name}" ${column.getSQLType()}`)
+        .join(',')})`);
+    }
+    sqlite.exec('CREATE INDEX idx_sessions_updated_at ON sessions (updated_at)');
+    sqlite.exec('CREATE UNIQUE INDEX uniq_bot_session_links_session ON bot_session_links (session_id)');
+    sqlite.exec("INSERT INTO bot_profiles(id,status) VALUES ('bot-1','active')");
+    sqlite.exec("INSERT INTO sessions(id,source,status,updated_at,created_at,list_preview,list_message_count) VALUES ('s1','desktop','active',2,1,'hi',1),('b1','bot','active',1,1,'hi',1)");
+    sqlite.exec("INSERT INTO bot_session_links(bot_id,session_id,role) VALUES ('bot-1','b1','routine')");
+
+    const rows = await selectOrdinarySessionListRows(db, { cap: 20, statusFilter: 'active' });
+    expect(rows.map((row) => row.session.id)).toEqual(['s1', 'b1']);
+    const listSql = queries.find((entry) => /with\s+["`]?picked["`]?\s+as/i.test(entry.sql));
+    expect(listSql).toBeDefined();
+    const plan = sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${listSql!.sql}`)
+      .all(...listSql!.params) as Array<{ detail: string }>;
+    const botProfileScans = plan.filter((step) => /\btask_bot\b|\bbot_profiles\b/.test(step.detail));
+    expect(botProfileScans).toHaveLength(1);
+  } finally {
+    sqlite.close();
+  }
+});
