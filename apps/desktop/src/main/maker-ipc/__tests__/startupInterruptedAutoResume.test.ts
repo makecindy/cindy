@@ -554,6 +554,34 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     expect(settled).toHaveBeenCalledOnce();
   });
 
+  it.each([true, false])('rechecks the provider after an on-time recovery and a staggered dispatch (still reachable: %s)', async stillReachable => {
+    let providerReady = false;
+    const settled = vi.fn();
+    const h = createHarness({
+      listCandidates: async () => [
+        { sessionId: 'first', interruptedAt: 2 },
+        { sessionId: 'staggered', interruptedAt: 1 },
+      ],
+      isEligible: async () => 'worker',
+      isStillEligible: async () => providerReady ? true : 'provider-unreachable',
+      onDispatchSettled: settled,
+    });
+    expect(await h.runner.run()).toEqual({ mode: 'waiting-network', count: 2 });
+    await h.advanceBy(119_000);
+    providerReady = true;
+    h.runner.notifyNetworkChanged();
+    await h.advanceBy(0);
+    expect(h.runner.isWaitingForNetwork('staggered')).toBe(false);
+    expect(h.deps.resumeSessionNow).toHaveBeenCalledExactlyOnceWith('first', expect.any(Function));
+    providerReady = stillReachable;
+    await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
+    expect(settled.mock.calls).toEqual([['first', true], ['staggered', stillReachable]]);
+    expect(h.runner.isCovering('staggered')).toBe(stillReachable);
+    expect(h.runner.isWaitingForNetwork('staggered')).toBe(false);
+    expect(vi.mocked(h.deps.resumeSessionNow).mock.calls.map(([id]) => id)).toEqual(stillReachable
+      ? ['first', 'staggered'] : ['first']);
+  });
+
   it('skips an interrupted turn whose previous startup wait already expired', async () => {
     const h = createHarness({
       listCandidates: vi.fn(async () => [

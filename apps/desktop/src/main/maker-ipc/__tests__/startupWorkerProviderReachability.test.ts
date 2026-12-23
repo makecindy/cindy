@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PROVIDER_SHARE_UNAVAILABLE_MESSAGE } from '../../device-link/providerShareGuestCore.js';
 import {
   STARTUP_WORKER_PROVIDER_PROBE_REUSE_MS,
   STARTUP_WORKER_PROVIDER_PROBE_TIMEOUT_MS,
@@ -47,6 +48,23 @@ function createHarness(overrides: Partial<StartupWorkerProviderReachabilityDeps>
 }
 
 describe('createStartupWorkerProviderReachability', () => {
+  it.each([
+    ['untyped', new Error(PROVIDER_SHARE_UNAVAILABLE_MESSAGE), false],
+    ['empty code', { code: '', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE }, false],
+    ['IPC error', { code: 'IPC_ERROR', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE }, false],
+    ['share-unavailable code', { code: 'REMOTE_AGENT_SHARE_UNAVAILABLE', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE }, false],
+    ['revoked access with identical message', { code: 'ACCESS_REVOKED', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE }, 'ineligible'],
+    ['wrapped provider refusal', { code: 'IPC_ERROR', message: `${PROVIDER_SHARE_UNAVAILABLE_MESSAGE}\n[REMOTE_AGENT_PROVIDER_NOT_ALLOWED]` }, 'ineligible'],
+    ['paused share', new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share'), 'ineligible'],
+    ['removed share', { code: 'REMOTE_AGENT_SHARE_REMOVED', message: 'This shared provider is no longer available' }, 'ineligible'],
+    ['disabled legacy share', new Error('[REMOTE_AGENT_SHARE_LEGACY_DISABLED] encrypted-only connections block this older share'), 'ineligible'],
+    ['unavailable directory connection', new Error('[DEVICE_LINK_NOT_CONNECTED] shared provider service is unavailable'), false],
+    ['different share-unavailable message', { code: 'REMOTE_AGENT_SHARE_UNAVAILABLE', message: `${PROVIDER_SHARE_UNAVAILABLE_MESSAGE}\nNOT_CONNECTED` }, 'ineligible'],
+    ['unapproved code', { code: 'NOT_CONNECTED', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE }, 'ineligible'],
+  ] as const)('classifies the shared-provider probe result: %s', (_label, error, expected) => {
+    expect(classifyStartupWorkerProviderProbeFailure(error)).toBe(expected);
+  });
+
   it.each([
     [new Error('[DEVICE_LINK_STANDBY] device-link ownership is not ready'), false],
     [{ code: 'IPC_ERROR', message: '[REMOTE_AGENT_UNAVAILABLE] CINDY_APP_UPGRADING' }, false],

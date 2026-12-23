@@ -3498,6 +3498,7 @@ async function resumeStartupInterruptedSessionNow(
   sessionId: string,
   isWorkerProviderReachable: StartupWorkerRouteReachability,
   isAttemptCurrent: () => boolean = () => true,
+  assertWaitingLeadCurrent?: () => Promise<void>,
 ): Promise<boolean> {
   const coordinator = agentInputCoordinatorHolder;
   if (!coordinator) return false;
@@ -3527,6 +3528,7 @@ async function resumeStartupInterruptedSessionNow(
     const continueWorker = startupOrcaWorkerContinuationHolder;
     if (!continueWorker || !isCurrent()) return false;
     return continueWorker(sessionId, async () => {
+      if (assertWaitingLeadCurrent) await assertWaitingLeadCurrent();
       if (!isAttemptCurrent() || !isOwnerCurrent() || isAppSessionBoundaryPending()
         || coordinator.getLastUserActionAt(sessionId) !== null) {
         throw new Error('Startup continuation was superseded');
@@ -3641,6 +3643,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     resumeSessionNow: (sessionId, isAttemptCurrent) => checkWithWorkerProvider(sessionId, isReachable =>
       resumeStartupInterruptedSessionNow(
         sessionId, isReachable, () => runner.isCovering(sessionId) && (isAttemptCurrent?.() ?? true),
+        waitingLeadAuthorities.get(sessionId)?.assertCurrent,
       )),
     onNetworkWaiting: (sessionId) => {
       void listInterruptedPendingRows({ sessionId }).then(([row]) => {

@@ -3,7 +3,8 @@ import { parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, 
 import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity } from '../../remote-agent/controller/readRecovery.js';
 import { EventEmitter } from 'node:events';
 import { StartupInterruptedAutoResumeRunner } from '../startupInterruptedAutoResume.js';
-import { createStartupWorkerProviderReachability } from '../startupWorkerProviderReachability.js';
+import { StartupAutoContinuePending } from '../startupAutoContinuePending.js';
+import { classifyStartupWorkerProviderProbeFailure, createStartupWorkerProviderReachability } from '../startupWorkerProviderReachability.js';
 import { loadStartupInterruptedEntry } from './startupInterruptedEntry.fixture.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,7 +29,7 @@ import {
   createNetworkRecoveryStore,
   type SavedNetworkRecoveryWait,
 } from '../networkRecoveryStore.js';
-import { parseProviderShareAgentDeviceId } from '../../device-link/providerShareGuestCore.js';
+import { PROVIDER_SHARE_UNAVAILABLE_MESSAGE, parseProviderShareAgentDeviceId } from '../../device-link/providerShareGuestCore.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.js';
 import { isStartupResumableBotSession } from '../automaticContinueEligibility.js';
 import { readHostAutoContinueInterruption } from '../../localDb/sessionInterruptionBoot.js';
@@ -1940,6 +1941,10 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'local remote-provider offline',
     'offline start with remote provider recovering',
     'offline start with remote provider recovering after 16 seconds',
+    'offline start with remote provider and Lead permission changed at Orca dispatch',
+    'offline start with remote provider and Lead Plan changed at Orca dispatch',
+    'offline start with remote provider and share directory confirmed active',
+    'offline start with remote provider and share directory confirmed paused',
     'offline start with remote provider still unreachable',
     'offline start with remote provider and revoked Lead permissions',
     'offline start with remote provider and unavailable Lead authority',
@@ -1990,11 +1995,15 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       id: sessionId, source: 'desktop', status: 'active', workingDir: '/tmp/project', model: 'gpt-5',
       activeTurnStartedAt: 5_000, orcaRole: 'worker',
     };
+    const sharePaused = placement === 'offline start with remote provider and share directory confirmed paused';
+    const shareActive = placement === 'offline start with remote provider and share directory confirmed active';
+    const shareDirectoryRecovers = sharePaused || shareActive;
     const worker = {
       sessionId,
       executionDevice: placement === 'other computer' ? { deviceId: 'mac-mini' } : null,
       session: {
-        agentDeviceId: placement === 'local remote-provider online' || placement === 'local remote-provider offline'
+        agentDeviceId: shareDirectoryRecovers ? 'share:shared-openai'
+          : placement === 'local remote-provider online' || placement === 'local remote-provider offline'
           || placement.startsWith('offline start with remote provider')
           ? 'provider-mac'
           : placement === 'local shared-provider reachable' || placement === 'local shared-provider unreachable'
@@ -2005,11 +2014,27 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const noteDispatchStarting = vi.fn();
     const disabledBeforeEnqueue = placement === 'offline start with remote provider disabled before enqueue';
     const updateMarkerOnly = placement === 'offline start with remote provider and update marker only';
+    const changesLeadPermission = placement === 'offline start with remote provider and Lead permission changed at Orca dispatch';
+    const changesLeadPlan = placement === 'offline start with remote provider and Lead Plan changed at Orca dispatch';
+    const leadChangesInOrca = changesLeadPermission || changesLeadPlan;
+    let leadPermission = 'default';
+    let leadPlan = false;
     let autoResumeEnabled = !updateMarkerOnly;
     let assertWorkerCurrent: (() => Promise<void>) | undefined;
     const dispatchWorkerTask = vi.fn(async (params: { hostContinuation: (item: AgentInputQueuedMessage) => boolean }, assertCurrent: () => Promise<void>) => {
       assertWorkerCurrent = assertCurrent;
-      await assertCurrent();
+      if (changesLeadPermission) leadPermission = 'bypassPermissions';
+      if (changesLeadPlan) leadPlan = true;
+      const assertDeliveryCurrent = leadChangesInOrca ? await readLeadAuthority() : undefined;
+      try {
+        await assertCurrent();
+        await assertDeliveryCurrent?.();
+      } catch (error) {
+        if (leadChangesInOrca && error instanceof Error && error.message === 'Task permissions changed before delivery') {
+          return { dispatched: false };
+        }
+        throw error;
+      }
       if (placement === 'rejected') return { dispatched: false };
       if (placement === 'user took over') {
         const generation = coordinator.getGeneration(sessionId);
@@ -2026,7 +2051,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     });
     const saved = new Map<string, SavedNetworkRecoveryWait>();
     let online = false;
-    const delayedProvider = placement === 'offline start with remote provider recovering after 16 seconds';
+    const delayedProvider = leadChangesInOrca || shareDirectoryRecovers
+      || placement === 'offline start with remote provider recovering after 16 seconds';
     const lostLeadPermission = placement === 'offline start with remote provider and revoked Lead permissions';
     const leadUnavailable = placement === 'offline start with remote provider and unavailable Lead authority';
     const providerStaysDown = placement === 'offline start with remote provider still unreachable';
@@ -2034,13 +2060,32 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     let peerRestored = !delayedProvider && !lostLeadPermission && !leadUnavailable && !providerStaysDown && !providerRejected;
     let allowLead = !leadUnavailable;
     let testNow = Date.now();
-    const readLeadAuthority = vi.fn(async () => async () => {
-      if (!allowLead) throw new Error('Task permissions changed before delivery');
+    const readLeadAuthority = vi.fn(async () => {
+      const permissionAtCapture = leadPermission;
+      const planAtCapture = leadPlan;
+      return async () => {
+        if (!allowLead || permissionAtCapture !== leadPermission || planAtCapture !== leadPlan) {
+          throw new Error('Task permissions changed before delivery');
+        }
+      };
     });
-    const probeProvider = vi.fn(async () => providerRejected ? 'ineligible' as const : online && peerRestored);
+    const probeProvider = vi.fn(async () => {
+      if (shareDirectoryRecovers) {
+        if (!peerRestored) return classifyStartupWorkerProviderProbeFailure(new Error(PROVIDER_SHARE_UNAVAILABLE_MESSAGE));
+        if (sharePaused) return classifyStartupWorkerProviderProbeFailure(new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share'));
+      }
+      return providerRejected ? 'ineligible' as const : online && peerRestored;
+    });
     const timers = new Map<object, () => void>();
     const settled = Promise.withResolvers<boolean>();
     const candidates = [{ sessionId, interruptedAt: row.activeTurnStartedAt }];
+    const broadcastPatch = vi.fn();
+    const pending = new StartupAutoContinuePending({
+      currentScope: () => owner, isEnabled: () => true,
+      readBootInterruption: async () => row.activeTurnStartedAt, broadcastPatch,
+      setTimer: () => undefined, clearTimer: () => {}, log: () => {},
+    });
+    if (leadChangesInOrca || sharePaused) expect(pending.isPending(sessionId, row.activeTurnStartedAt)).toBe(true);
     const entry = loadStartupInterruptedEntry({
       agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => owner, networkRecoverySuspended: false,
       isAppSessionBoundaryPending: () => false,
@@ -2049,8 +2094,10 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       getSessionRowSnapshot: async () => row, parseOrcaRemoteLead: () => null,
       readHostAutoContinueInterruption,
       startupAutoContinuePending: {
-        noteDispatchStarting, decide: () => {},
-        noteDispatched: () => settled.resolve(true), release: () => settled.resolve(false),
+        noteDispatchStarting,
+        decide: (scope: string, ids: string[]) => pending.decide(scope, ids),
+        noteDispatched: () => settled.resolve(true),
+        release: (id: string) => { pending.release(id); settled.resolve(false); },
       },
       isSessionSharedTaskActive: () => false, goalOwnsUsageLimitProbe: undefined,
       isStartupResumableBotSession,
@@ -2129,13 +2176,13 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           if (delayedProvider) {
             await vi.waitFor(() => expect(runner.isWaitingForNetwork(sessionId)).toBe(false));
             expect(probeProvider).toHaveBeenCalledTimes(2);
-            tick();
+            if (!sharePaused) tick();
           } else {
             expect(probeProvider).toHaveBeenCalledOnce();
           }
         }
       }
-      const continued = peerRestored && !disabledBeforeEnqueue && !lostLeadPermission;
+      const continued = peerRestored && !disabledBeforeEnqueue && !lostLeadPermission && !leadChangesInOrca && !sharePaused;
       expect(await settled.promise).toBe(continued);
       expect(runner.isCovering(sessionId)).toBe(continued);
       if (providerRejected) expect(readLeadAuthority).not.toHaveBeenCalled();
@@ -2145,9 +2192,15 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         expect(dispatchWorkerTask).toHaveBeenCalledOnce();
       } else {
         expect(dispatched).not.toHaveBeenCalled();
-        expect(dispatchWorkerTask).toHaveBeenCalledTimes(disabledBeforeEnqueue ? 1 : 0);
+        expect(dispatchWorkerTask).toHaveBeenCalledTimes(disabledBeforeEnqueue || leadChangesInOrca ? 1 : 0);
         expect(noteDispatchStarting).not.toHaveBeenCalled();
         expect(coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
+        if (leadChangesInOrca) expect(readLeadAuthority).toHaveBeenCalledTimes(2);
+        if (leadChangesInOrca || sharePaused) {
+          expect(broadcastPatch).toHaveBeenCalledExactlyOnceWith(sessionId, {
+            interruptedTurnStartedAt: row.activeTurnStartedAt, autoContinuePending: false,
+          });
+        }
       }
       runner.cancel();
       return;
