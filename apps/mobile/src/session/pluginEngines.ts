@@ -1208,6 +1208,10 @@ function isControlledCatalogWindowOpen(deadline: ControlledCatalogDeadline | und
   return deadline !== undefined && Date.now() < deadline.wallUntil && performance.now() < deadline.monoUntil;
 }
 
+function controlledCatalogRemainingMs(deadline: ControlledCatalogDeadline): number {
+  return Math.min(deadline.wallUntil - Date.now(), deadline.monoUntil - performance.now());
+}
+
 function addControlledRetryDeviceIds(keys: Iterable<string>, into: Set<string>): void {
   for (const retryKey of keys) {
     if (retryKey.startsWith('locations:')) {
@@ -1692,7 +1696,7 @@ export function loadControlledPluginEngines(
       scheduleControlledRetryAfterBackoff(
         `catalog:${key}`,
         controlledReadGen(controlledDeviceId, agentDeviceId),
-        backoff.retryDeadline.wallUntil - Date.now(),
+        controlledCatalogRemainingMs(backoff.retryDeadline),
         async () => {
           if (!isMobileAuthOwnerCurrent(owner)) return;
           if (!checkActive()) return;
@@ -1755,11 +1759,11 @@ export function loadControlledPluginEngines(
           const checkActive = options?.isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
           if (answersInvalidation || controlledRereadAfterInFlight.has(key)
             || (checkActive() && !hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId))) {
-            const retryDeadline = controlledFailureBackoff.get(key)?.retryDeadline.wallUntil ?? 0;
+            const retryDeadline = controlledFailureBackoff.get(key)?.retryDeadline;
             scheduleControlledRetryAfterBackoff(
               `catalog:${key}`,
               startGen,
-              retryDeadline - Date.now(),
+              retryDeadline ? controlledCatalogRemainingMs(retryDeadline) : 0,
               async () => {
                 if (!isMobileAuthOwnerCurrent(owner)) return;
                 if (!checkActive()) return;
@@ -1901,11 +1905,11 @@ export function loadControlledPluginEngineLocations(
       ) {
         recordTransientFailureBackoff(controlledLocationsFailureBackoff, controlledDeviceId);
         if (isControlledLocationsCacheStale(controlledDeviceId)) {
-          const retryDeadline = controlledLocationsFailureBackoff.get(controlledDeviceId)?.retryDeadline.wallUntil ?? 0;
+          const retryDeadline = controlledLocationsFailureBackoff.get(controlledDeviceId)?.retryDeadline;
           scheduleControlledRetryAfterBackoff(
             `locations:${controlledDeviceId}`,
             startGen,
-            retryDeadline - Date.now(),
+            retryDeadline ? controlledCatalogRemainingMs(retryDeadline) : 0,
             async () => {
               if (!isMobileAuthOwnerCurrent(owner)) return;
               const checkActive = isActive ?? (() => hasActiveControlledReader(controlledDeviceId));

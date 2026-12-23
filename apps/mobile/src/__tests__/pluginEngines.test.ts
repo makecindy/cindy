@@ -1462,6 +1462,34 @@ it('schedules a controlled catalogue retry when a reader becomes active during b
   }
 });
 
+it('re-arms the catalog retry with the monotonic remainder after the wall clock moves backwards', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+  setMobileAuthOwner('acct-rearm-clock-backoff');
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const invoke = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'DEVICE_LINK_TIMEOUT' }))
+      .mockResolvedValueOnce(offered) as unknown as RemoteInvoke;
+    let active = false;
+    const options = { isActive: () => active };
+    await loadControlledPluginEngines('clock-rearm-host', 'studio', invoke, options);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() - 300_000);
+    active = true;
+    await loadControlledPluginEngines('clock-rearm-host', 'studio', invoke, options);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0] - 1);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(hasSettledControlledPluginEngineCatalogue('clock-rearm-host', 'studio')).toBe(true);
+  } finally {
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
 it('continues bounded retry after a forced-first joined read fails twice', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('acct-forced-first');
