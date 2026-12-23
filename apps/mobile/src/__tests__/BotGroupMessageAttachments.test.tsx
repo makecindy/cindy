@@ -44,6 +44,7 @@ const nativeTextRoots = vi.hoisted(() => new Map<string, {
   onMenuAction?: (event: { nativeEvent: { target: number; start: number; end: number } }) => void;
   onSideChatMenuAction?: (event: { nativeEvent: { target: number; start: number; end: number } }) => void;
 }>());
+const horizontalScroll = vi.hoisted(() => ({ current: undefined as any }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn(async () => ({})) }));
 vi.mock('react-native', async () => {
   const React = await import('react');
@@ -66,7 +67,10 @@ vi.mock('react-native', async () => {
   });
   class Value { constructor(public value: number) {} interpolate() { return 0; } setValue() {} stopAnimation() {} }
   return {
-    View: view, Text: view, Pressable: pressable, ScrollView: view, Modal: () => null,
+    View: view, Text: view, Pressable: pressable, ScrollView: (props: any) => {
+      if (props.horizontal) horizontalScroll.current = props;
+      return view(props);
+    }, Modal: () => null,
     Image: Object.assign(view, { getSize() {} }), ActivityIndicator: view,
     Animated: { Value, View: view, Text: view, createAnimatedComponent: (c: any) => c,
       timing: () => ({ start() {}, stop() {} }), loop: () => ({ start() {}, stop() {} }), sequence: () => ({ start() {}, stop() {} }) },
@@ -187,11 +191,13 @@ import { ChatFilePathContext } from '@/session/chatFilePathContext';
 import { MessageLoadingImage } from '@/session/MessageLoadingImage';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { MessageContentLongPressContext } from '@/session/messageContentLongPress';
+import { HorizontalSwipeClaimContext } from '@/session/horizontalSwipeClaim';
 import { SelectionQuoteContext } from '@/session/selectionQuote';
 import { __testing as mediaCacheTesting } from '@/chat/chatServerMediaCache';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { getActiveNativeModalCount, hasActiveNativeModal } from '@/session/nativeModalPresentation';
 import { presentNativeInformationalAlert } from '@/session/nativeInformationalAlert';
+import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -815,4 +821,100 @@ it.each([
   const orphanedSpans = [...host.querySelectorAll('[data-uitextview="span"]')]
     .filter(span => !span.closest('[data-uitextview="root"]'));
   expect(orphanedSpans).toHaveLength(0);
+});
+
+it('lets earlier renders of a message go while the page around it keeps changing', async () => {
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  const pages: WeakRef<object>[] = [];
+  const layouts: WeakRef<object>[] = [];
+  const props = { layout: buildMessageContentLayout({ screenWidth: 390 }), selectable: true, markdownImageCacheKey: '',
+    text: 'Look: ![shot](https://example.com/shot.png)\n\n```js\nconst answer = 1;\n```' } as Parameters<typeof MarkdownBody>[0];
+  const refreshOneInput = [
+    (turn: number) => { props.markdownImageCacheKey = `files-${turn}`; },
+    (turn: number) => {
+      const page = { turn };
+      pages.push(new WeakRef(page));
+      props.onOpenPayload = () => { page.turn = -1; };
+    },
+    () => { props.layout = { ...props.layout }; layouts.push(new WeakRef(props.layout)); },
+  ];
+  for (let turn = 0; turn < 36; turn += 1) {
+    refreshOneInput[turn % refreshOneInput.length]!(turn);
+    await act(async () => root!.render(createElement(MarkdownBody, { ...props })));
+  }
+  await collectGarbage();
+  expect(countAlive(pages)).toBeLessThanOrEqual(4);
+  expect(countAlive(layouts)).toBeLessThanOrEqual(4);
+});
+
+describe('rich answer tables inside a swipeable group message', () => {
+  const GROUP_ROW_INSET = 70;
+  const TABLE_BORDERS = 2;
+  const shortTable = '| A | B |\n| --- | --- |\n| 1 | 2 |';
+  const wideTable = `| ${'long heading '.repeat(3)} | ${'long heading '.repeat(3)} |\n| --- | --- |\n| 1 | 2 |`;
+  const ClaimProbe = ({ claims, children }: any) => createElement('div', { 'data-claims': String(claims) }, children);
+  const claims = () => host!.querySelector('[data-claims]')!.getAttribute('data-claims');
+  const tableWidth = () => {
+    const header = host!.querySelector('[data-testid="message.markdownTable"]')!.firstElementChild!.firstElementChild!;
+    return [...header.children].reduce((total, cell) => {
+      const sized = [cell, ...cell.querySelectorAll('*')].find((element) => (element as HTMLElement).style?.width) as HTMLElement;
+      return total + parseFloat(sized.style.width);
+    }, 0);
+  };
+  const renderTable = async (screenWidth: number, table: string, swipeable = true) => {
+    if (!root) { host = document.createElement('div'); root = createRoot(host); }
+    const content = '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'table', kind: 'markdown', props: { text: table } }) + '\n```';
+    await act(async () => root!.render(createElement(HorizontalSwipeClaimContext.Provider, { value: swipeable ? ClaimProbe : null },
+      createElement(MarkdownBody, { renderRichAnswers: true, text: content, layout: buildMessageContentLayout({ screenWidth }), selectable: false }))));
+  };
+  const settle = async (available: number, hugsContent = false) => {
+    const widths: number[] = [];
+    for (let pass = 0; pass < 6; pass++) {
+      const content = tableWidth() + TABLE_BORDERS;
+      const viewport = hugsContent ? Math.min(available, content) : available;
+      await act(async () => {
+        horizontalScroll.current.onLayout?.({ nativeEvent: { layout: { width: viewport, height: 80 } } });
+        horizontalScroll.current.onContentSizeChange?.(content, 80);
+      });
+      widths.push(tableWidth());
+    }
+    expect(widths.at(-1)).toBe(widths.at(-2));
+    return widths.at(-1)!;
+  };
+
+  it.each([320, 360, 361, 393, 411])('leaves the left swipe to quoting when a short table fits a %idp screen', async (screenWidth) => {
+    await renderTable(screenWidth, shortTable);
+    const width = await settle(screenWidth - GROUP_ROW_INSET);
+    expect(claims()).toBe('false');
+    expect(width + TABLE_BORDERS).toBe(screenWidth - GROUP_ROW_INSET);
+  });
+
+  it('keeps a genuinely wide table at its natural width and scrollable', async () => {
+    await renderTable(411, wideTable);
+    const natural = tableWidth();
+    expect(natural).toBeGreaterThan(411);
+    expect(await settle(411 - GROUP_ROW_INSET)).toBe(natural);
+    expect(claims()).toBe('true');
+  });
+
+  it('refits a short table across rotation in both directions', async () => {
+    for (const screenWidth of [411, 891, 411]) {
+      await renderTable(screenWidth, shortTable);
+      const width = await settle(screenWidth - GROUP_ROW_INSET);
+      expect(claims()).toBe('false');
+      expect(width + TABLE_BORDERS).toBe(screenWidth - GROUP_ROW_INSET);
+    }
+  });
+
+  it('settles instead of shrinking repeatedly when its container hugs the table', async () => {
+    await renderTable(411, shortTable);
+    expect(await settle(341.4, true)).toBe(339);
+    expect(claims()).toBe('false');
+  });
+
+  it('keeps the estimated table width outside swipeable messages', async () => {
+    await renderTable(411, shortTable, false);
+    expect(tableWidth()).toBe(347);
+    expect(horizontalScroll.current.onLayout).toBeUndefined();
+  });
 });

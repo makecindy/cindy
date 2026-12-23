@@ -560,8 +560,8 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   }, []);
 
   const handleOpenConnectComputer = useCallback(() => {
-    router.push('/devices/manage');
-  }, [router]);
+    guardedPush('/devices/manage');
+  }, [guardedPush]);
 
   const handleOpenComputerPicker = useCallback(() => {
     setDevicePickerSnap('half');

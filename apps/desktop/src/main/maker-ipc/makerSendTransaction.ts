@@ -129,8 +129,12 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createPeerInboxTurnPermissionPolicy, observePeerInboxReply } from '../peer-inbox/peerInboxTurn.js';
-import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
-import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
+import { resolveSharedTaskGuestTurnPermissionPolicy } from '../policy/executionPolicyBridgeCore.js';
+import {
+  canAttachSharedGuestMemoryPolicy,
+  withBlockedSharedGuestMemory,
+  withConfirmedSharedGuestMemory,
+} from '../maker-host/sharedGuestMemoryGuard.js';
 import { withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
 import {
   SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
@@ -2469,13 +2473,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           }
           if (persistUserMessage?.sharedTaskAuthor) {
             const guestDispatch = withSharedGuestTurn(sess, dispatch);
-            const tpCap = sess.capabilities?.turnPermissionPolicy;
-            const currentMode = sess.stablePermissionModeState?.mode;
-            if (
-              tpCap?.supported?.supported === true
-              && (!currentMode || !tpCap.unsupportedPermissionModes?.includes(currentMode))
-            ) {
-              return guestDispatch({ turnPermissionPolicy: createSharedTaskGuestMemoryTurnPolicy() });
+            if (canAttachSharedGuestMemoryPolicy(sess)) {
+              return withConfirmedSharedGuestMemory(sess, guestDispatch)({
+                turnPermissionPolicy: resolveSharedTaskGuestTurnPermissionPolicy(),
+              });
             }
             return withBlockedSharedGuestMemory(sess, guestDispatch);
           }

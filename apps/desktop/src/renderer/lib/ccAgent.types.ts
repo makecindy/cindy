@@ -112,6 +112,7 @@ export interface CcMeta {
   fastModeState?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
   observedThinking?: string | null;
+  piToolResultUnconfirmed?: true;
 
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;
@@ -146,6 +147,7 @@ export interface CcMeta {
   userTurnCostUsd?: number;
   userTurnCost?: RegionalMoney;
   userTurnCostIsEstimate?: boolean;
+  mediaCosts?: unknown;
   turnUsageDetails?: TurnUsageDetails;
 
   modelMismatch?: { selected: string; actual: string; providerName?: string };

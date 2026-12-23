@@ -129,6 +129,9 @@ describe('buildHelpPrompt', () => {
       for (const command of ['/help', '/clear', '/cmd', '/issue', '/goal', '/workflows', '/jump-session']) {
         expect(prompt).toContain(command);
       }
+      const clear = prompt.split('\n').find((line) => line.includes('`/clear`'));
+      expect(clear).toContain('does not delete saved messages');
+      expect(clear).toContain('Queued messages that have not been sent may be discarded');
     },
   );
 });

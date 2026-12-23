@@ -1,4 +1,8 @@
 import type { MessageSourceGroup } from '@cindy/maker-shared/message-source';
+import {
+  adaptCloudGroupToExecutionSubject,
+  evaluateCapabilityPolicy,
+} from '@cindy/maker-shared/execution-policy';
 
 export type GroupToolOperation = 'read-self' | 'owner-action';
 export interface GroupToolAuthority {
@@ -84,8 +88,16 @@ export function createGroupToolAuthorityRegistry(deny: (temporary?: boolean) => 
     };
     const assertCurrent = () => {
       if (!entry || !authority || !hasEntry(sessionId, entry) || authority.botId !== botId
-        || !authority.isCurrent() || authority.mode === 'chat'
-        || (operation === 'owner-action' && authority.mode !== 'owner')) throw deny();
+        || !authority.isCurrent()) throw deny();
+      const subject = adaptCloudGroupToExecutionSubject({
+        mode: authority.mode,
+        sessionId,
+        botId: authority.botId,
+      });
+      if (authority.mode === 'chat') throw deny();
+      if (operation === 'owner-action' && !evaluateCapabilityPolicy(subject, 'taskActions').allowed) {
+        throw deny();
+      }
     };
     const refresh = async () => {
       assertCurrent();
