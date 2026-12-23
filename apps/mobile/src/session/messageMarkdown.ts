@@ -718,6 +718,7 @@ export type MobileMarkdownBlockGroup =
 
 export interface MobileMarkdownTextRunGroupingOptions {
   includeBlockquotes?: boolean;
+  keepCompactQuotedTextTogether?: boolean;
   imageRendersPreview?: (image: MobileMarkdownImageInline) => boolean;
   maxTextRunBlocks?: number;
   maxTextRunUtf16Length?: number;
@@ -725,6 +726,35 @@ export interface MobileMarkdownTextRunGroupingOptions {
 }
 
 const MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH = 2;
+const COMPACT_QUOTED_RUN_MAX_BLOCKS = 16;
+const COMPACT_QUOTED_RUN_MAX_FRAGMENTS = 32;
+const COMPACT_QUOTED_RUN_MAX_UTF16_LENGTH = 256;
+
+function compactQuotedTextRun(
+  blocks: readonly MobileMarkdownBlock[],
+  maxUtf16Length: number,
+): MobileMarkdownBlockGroup | undefined {
+  if (blocks.length < 2 || blocks.length > COMPACT_QUOTED_RUN_MAX_BLOCKS
+    || !blocks.some(block => block.type === 'blockquote')) return;
+  const run: MobileMarkdownTextRunBlock[] = [];
+  const maxLength = Math.min(maxUtf16Length, COMPACT_QUOTED_RUN_MAX_UTF16_LENGTH);
+  let length = (blocks.length - 1) * MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH;
+  let fragments = 0;
+  for (const block of blocks) {
+    if (block.type !== 'paragraph' && block.type !== 'blockquote') return;
+    fragments += block.inlines.length;
+    if (fragments > COMPACT_QUOTED_RUN_MAX_FRAGMENTS) return;
+    length += mobileMarkdownTextRunMarker(block).length;
+    for (const inline of block.inlines) {
+      if (inline.type === 'image' || inline.type === 'link' || inline.type === 'math') return;
+      length += inline.text.length;
+      if (length > maxLength || /[\r\n\u2028\u2029]/.test(inline.text)) return;
+    }
+    run.push(block);
+  }
+  return { type: 'text_run', key: `run:${run[0].key}`, blocks: run };
+}
+
 export const MOBILE_MARKDOWN_IMAGE_ALT_CHIP_MAX_UTF16_LENGTH = 256;
 
 export function groupMobileMarkdownSelectableBlocks(
@@ -738,6 +768,10 @@ export function groupMobileMarkdownSelectableBlocks(
   const maxTextRunBlocks = normalizePositiveLimit(options?.maxTextRunBlocks);
   const maxTextRunUtf16Length = normalizePositiveLimit(options?.maxTextRunUtf16Length);
   const maxTextRunInlineFragments = normalizePositiveLimit(options?.maxTextRunInlineFragments);
+  if (options?.keepCompactQuotedTextTogether && options.includeBlockquotes) {
+    const compact = compactQuotedTextRun(blocks, maxTextRunUtf16Length);
+    if (compact) return [compact];
+  }
   const flushRun = () => {
     if (run.length === 0) return;
     groups.push({
@@ -1840,9 +1874,13 @@ function parseLooseTableBlock(
   };
 }
 
+const TABLE_BLOCK_INTERRUPT_RE = /^(?:#{1,6}\s+\S|[ \t]*(?:>|(?:[-*]|1[.)])\s+\S))/;
+
 function isTableDataRow(line: string): boolean {
   const trimmed = line.trim();
-  return trimmed.includes('|') && !isTableSeparator(trimmed);
+  return trimmed.includes('|')
+    && !TABLE_BLOCK_INTERRUPT_RE.test(line)
+    && !isTableSeparator(trimmed);
 }
 
 function isLooseTableDataRow(line: string): boolean {

@@ -116,7 +116,10 @@ test('the share command composition stays dormant: no production importer and no
   const cores = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /providerShare(?:CommandRoutes|WriteAuthority|AvailabilityGate)Core/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(cores, [path.join('assembly', 'provider-share-command.ts')]);
+  assert.deepEqual(cores.sort(), [
+    path.join('assembly', 'provider-share-command.ts'),
+    path.join('assembly', 'provider-share-executor-proof.ts'),
+  ]);
 });
 
 test('one owner generation feeds the access port, the group view and every local port through one write authority', async t => {
