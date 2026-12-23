@@ -1584,6 +1584,7 @@ function CCAgentSessionContent({
     resumeTimeline,
     exitReadingLocation,
     locateNavRailTarget,
+    navigateHistoryHit,
     jumpToSearchHit,
   } =
     useSessionMessageNavigation(sessionId, session?.clearedAt, searchBoundary, isBotSearch, {
@@ -7209,6 +7210,7 @@ function CCAgentSessionContent({
       getContentWidth={getMessageWidth}
       focusMessageClientId={focusedMessageTarget?.clientId ?? null}
       focusMessageRequestId={focusedMessageTarget?.requestId ?? 0}
+      focusMessagePlacement={focusedMessageTarget?.placement}
       onJumpToMessage={requestFocusMessage}
       reopenAskClientId={interruptedAwaitingAskClientId}
       pendingQueueClientIds={pendingQueueClientIds}
@@ -8208,6 +8210,7 @@ function CCAgentSessionContent({
         <SessionHistorySearch key={sessionId} sessionId={sessionId}
           fromMsInclusive={sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined}
           historyRevision={isStreaming ? undefined : timelineMessages}
+          navigateHistoryHit={navigateHistoryHit}
           botConversation={Boolean(botChatIdentity)} />
       )}
       <SessionNavigationModeProvider
