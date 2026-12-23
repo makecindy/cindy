@@ -5,7 +5,7 @@ import { stampTrustedDesktopQueuedOrigin } from '../../../maker-ipc/queuedInputO
 import { mergeManualQueueContent } from '../../../maker-ipc/manualQueueMergeCore';
 import { messageCreateToRow } from '../../mapper';
 import { formatQuotesForSend } from '@cindy/maker-shared/chat-quotes';
-import { currentAutoReviewResourceIntent } from '../../../maker-ipc/autoReviewUserIntent';
+import { currentAutoReviewResourceIntent, restoreAutoReviewUserIntent } from '../../../maker-ipc/autoReviewUserIntent';
 import { buildNativeContextReset } from '../../../maker-orchestration/rewind';
 import { withSharedSessionResumeRecovery } from '../../../maker-ipc/sharedSessionResumeRecovery';
 import Database from 'better-sqlite3';
@@ -4817,6 +4817,54 @@ describe('attachment-only replay receipt', () => {
   const quotedPicture = (clientId: string) => queuedQuote(clientId, '', [{ originalName: clientId + '.png', url: 'cindy-media://blobs/' + clientId + '.png' }]);
   const newest = 'Review the new report only.';
 
+  it('keeps a typed Markdown blockquote as authored text outside the replay page', async () => {
+    const sqlite = createDb();
+    try {
+      const text = '> Keep this literal line.';
+      const content = { text, images: [], files: [] };
+      const receipt = currentAutoReviewResourceIntent(content, text);
+      expect(receipt).toBe(text);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      sqlite.transaction(() => {
+        add.run('literal', 'literal', 1, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt }));
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 2, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['literal']);
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe(text);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([
+    { toolCount: 1999, clearedAt: null },
+    { toolCount: 2000, clearedAt: null },
+    { toolCount: 2001, clearedAt: 1 },
+    { toolCount: 2001, clearedAt: 2 },
+  ])('replays a standalone composer quote as context before $toolCount tool rows with clear at $clearedAt', async ({ toolCount, clearedAt }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id, cleared_at) VALUES ('s1', ?)").run(clearedAt);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const item = queuedQuote('latest', '');
+      expect(item.autoReviewUserText).toBe('');
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('latest', 'latest', 2, 'user', item.persistedContent, JSON.stringify({ delivery: 'turn', autoReviewUserText: item.autoReviewUserText }));
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(clearedAt === 2 ? [] : ['latest']);
+      expect(handoff).not.toContain(old);
+      expect(handoff).not.toContain('cindy-composer-quote');
+      if (clearedAt === 2) expect(handoff).not.toContain('Quoted latest');
+      else expect(handoff).toContain('[User]\n> Quoted latest');
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe('');
+    } finally { sqlite.close(); }
+  });
+
   it.each([1998, 2100].flatMap(toolCount => [
     { kind: 'image then text', toolCount, refs: ['pic'], words: [newest], items: () => [quotedPicture('pic'), queuedQuote('note', newest)] },
     { kind: 'text then image', toolCount, refs: ['pic'], words: [newest], items: () => [queuedQuote('note', newest), quotedPicture('pic')] },
@@ -4946,6 +4994,10 @@ describe('attachment-only replay receipt', () => {
 
   it.each([
     { label: 'no attachment', content: { text: '\n\n', images: [], files: [] }, receipt: '\n\n' },
+    { label: 'a literal Markdown line', content: { text: '> Quoted latest' }, receipt: '' },
+    { label: 'a literal composer marker', content: { text: formatQuotesForSend([{ text: 'Quoted latest' }], '') }, receipt: '' },
+    { label: 'an empty quote', content: { text: formatQuotesForSend([{ text: '' }], ''), quotesEncoded: true }, receipt: '' },
+    { label: 'a quote with unreceipted words', content: { text: formatQuotesForSend([{ text: 'Quoted latest' }], newest), quotesEncoded: true }, receipt: '' },
     { label: 'an unusable attachment', content: { text: '\n\n', images: [{ url: '' }], files: [] }, receipt: '\n\n' },
     { label: 'a mismatched blank receipt', content: { ...image, text: '\n\n' }, receipt: ' ' },
     { label: 'unreadable references', content: { ...image, text: 'Unverified words.', agentReferences: [{}] }, receipt: '' },

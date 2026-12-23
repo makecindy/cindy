@@ -4,7 +4,7 @@ import { readAgentInputReferences } from '@cindy/maker-shared/agent-input-projec
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, answeredAsyncQuestionRequestId, isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
-import { currentAutoReviewResourceIntent } from '../maker-ipc/autoReviewUserIntent.js';
+import { currentAutoReviewResourceIntent, extractAutoReviewComposerQuotes } from '../maker-ipc/autoReviewUserIntent.js';
 import { isHandoffSafetyRefusal, userAttachmentMarker } from '../maker-ipc/agentHandoff.js';
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient, type CurrentDbClientSnapshot } from './client/current.js';
@@ -72,8 +72,12 @@ function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMe
       return intent === receipt || (envelope.quotesEncoded === true && !(Array.isArray(references) && references.length)
         && sameTextAcrossMergedQuotes(intent, receipt));
     }
-    if (!userAttachmentMarker(envelope) || (Array.isArray(references)
-      && readAgentInputReferences(references, envelope.text).length !== references.length)) return false;
+    if (!userAttachmentMarker(envelope)) {
+      return receipt === '' && intent === ''
+        && [envelope.images, envelope.files, references].every(value => value === undefined || (Array.isArray(value) && value.length === 0))
+        && extractAutoReviewComposerQuotes(envelope).length > 0;
+    }
+    if (Array.isArray(references) && readAgentInputReferences(references, envelope.text).length !== references.length) return false;
     return intent === receipt || (envelope.quotesEncoded === true && !intent.trim());
   } catch {
     return false;
