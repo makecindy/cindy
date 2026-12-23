@@ -932,4 +932,60 @@ describe('cold-start anonymous incoming share across multi-step first sign-in (#
       stop2();
     }
   });
+
+  it('cancels pending native file imports before discarding slot on account switch and logout', () => {
+    setMobileAuthOwner('account-a');
+    const order: string[] = [];
+    const cancelPendingSharedPayloads = vi.fn(() => { order.push('cancel'); });
+    const getSharedPayloads = vi.fn(() => {
+      order.push('read');
+      return [];
+    });
+    const clearSharedPayloads = vi.fn(() => { order.push('clear'); });
+    const stop = watchIncomingShareAccount({
+      cancelPendingSharedPayloads,
+      getSharedPayloads,
+      clearSharedPayloads,
+    });
+    try {
+      invalidateMobileAuthOwnerForSwitch();
+      setMobileAuthOwner('account-a');
+      expect(cancelPendingSharedPayloads).not.toHaveBeenCalled();
+
+      invalidateMobileAuthOwnerForSwitch();
+      setMobileAuthOwner('account-b');
+      expect(cancelPendingSharedPayloads).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(['cancel', 'read', 'clear']);
+
+      order.length = 0;
+      setMobileAuthOwner(null);
+      expect(cancelPendingSharedPayloads).toHaveBeenCalledTimes(2);
+      expect(order).toEqual(['cancel', 'read', 'clear']);
+    } finally {
+      stop();
+    }
+  });
+
+  it('does not cancel pending native imports on cold-start first login and still clears slot if cancel throws', () => {
+    const cancelPendingSharedPayloads = vi.fn(() => { throw new Error('bridge error'); });
+    const clearSharedPayloads = vi.fn();
+    const stop = watchIncomingShareAccount({
+      cancelPendingSharedPayloads,
+      getSharedPayloads: () => [],
+      clearSharedPayloads,
+    });
+    try {
+      invalidateMobileAuthOwnerForSwitch();
+      setMobileAuthOwner('account-a', 'cn');
+      expect(cancelPendingSharedPayloads).not.toHaveBeenCalled();
+      expect(clearSharedPayloads).not.toHaveBeenCalled();
+
+      invalidateMobileAuthOwnerForSwitch();
+      setMobileAuthOwner('account-b', 'cn');
+      expect(cancelPendingSharedPayloads).toHaveBeenCalledOnce();
+      expect(clearSharedPayloads).toHaveBeenCalledOnce();
+    } finally {
+      stop();
+    }
+  });
 });

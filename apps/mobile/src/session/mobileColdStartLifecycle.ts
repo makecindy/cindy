@@ -58,6 +58,7 @@ import {
   installMessageReadingPositionStorage,
 } from './messageReadingPosition';
 import { cancelColdStartRestore } from './mobileSessionResume';
+import { installIncomingShareStartupAccountGuard } from './incomingShareStartupGuard';
 
 installColdStartStorage(AsyncStorage);
 installModelQuotaStorage(AsyncStorage);
@@ -66,6 +67,7 @@ installRegisteredProjectsStorage(AsyncStorage);
 installAutomationsCacheStorage(AsyncStorage);
 installUsageWidgetFallbackStorage(AsyncStorage);
 installMessageReadingPositionStorage(AsyncStorage);
+installIncomingShareStartupAccountGuard();
 let previousAccount = '';
 let generation = 0;
 function sync() {
