@@ -63,6 +63,14 @@ const EDGES: readonly string[] = ["bottom", "top", "left", "right"];
 export const LIVE_SCREEN_MAX_TOUCHES = 10;
 export const LIVE_SCREEN_BUTTON_ID = /^[a-z0-9-]{1,32}$/;
 
+export const DESKTOP_EXTENDED_KEY_CODES = [
+  "CapsLock",
+  "ShiftRight",
+  "ControlRight",
+  "AltRight",
+  "MetaRight",
+] as const;
+
 export const DESKTOP_KEY_CODES = [
   ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((key) => `Key${key}`),
   ..."0123456789".split("").map((key) => `Digit${key}`),
@@ -97,6 +105,7 @@ export const DESKTOP_KEY_CODES = [
   "Comma",
   "Period",
   "Slash",
+  ...DESKTOP_EXTENDED_KEY_CODES,
 ] as const;
 const codes = new Set<string>(DESKTOP_KEY_CODES);
 const unit = (v: unknown): v is number =>
@@ -252,6 +261,7 @@ export interface RemoteDesktopCapabilities {
   channelRequests?: boolean;
   signalingContinuity?: boolean;
   liveDisplaySwitch?: boolean;
+  multiDisplay?: boolean;
   autoControl?: boolean;
   backgroundViewing?: boolean;
   cursorOverlay?: boolean;
@@ -273,6 +283,8 @@ export interface RemoteDesktopCapabilities {
   omarchyMenu?: boolean;
   handoffWindow?: boolean;
   liveScreens?: boolean;
+  extendedKeys?: boolean;
+  switchInputSource?: boolean;
 }
 export type LiveScreenPlatform =
   "ios" | "ipados" | "tvos" | "visionos" | "android";
@@ -413,6 +425,7 @@ export type RemoteDesktopRequest =
   | { op: "clipboardVersion"; lease: string }
   | { op: "editableClick"; lease: string; sequence: number }
   | { op: "moveWindowHere"; lease: string }
+  | { op: "switchInputSource"; lease: string }
   | { op: "switchDisplay"; lease: string; displayId: string; serial?: number }
   | RemoteDesktopIceRequest
   | ClipboardContentRequest
@@ -425,6 +438,7 @@ export type RemoteDesktopRequest =
       displayId: string;
       resume?: boolean;
       takeover?: boolean;
+      multiDisplay?: boolean;
       control?: boolean;
       privacyScreenOnStart?: true;
       lockOnExit?: boolean;
@@ -519,7 +533,14 @@ export function parseRemoteDesktopRequest(
       throw new Error("INVALID_REQUEST");
     if (v.takeover !== undefined && typeof v.takeover !== "boolean")
       throw new Error("INVALID_REQUEST");
+    if (v.multiDisplay !== undefined && typeof v.multiDisplay !== "boolean")
+      throw new Error("INVALID_REQUEST");
     if (v.takeover === true && v.resume === true)
+      throw new Error("INVALID_REQUEST");
+    if (
+      v.multiDisplay === true &&
+      (v.handoff !== undefined || v.screen !== undefined)
+    )
       throw new Error("INVALID_REQUEST");
     if (
       v.privacyScreenOnStart !== undefined &&
@@ -566,6 +587,7 @@ export function parseRemoteDesktopRequest(
           }
         : {}),
       ...(v.takeover === true ? { takeover: true } : {}),
+      ...(v.multiDisplay === true ? { multiDisplay: true } : {}),
       ...(v.privacyScreenOnStart === true ? { privacyScreenOnStart: true } : {}),
       ...(typeof v.resume === "boolean" ? { resume: v.resume } : {}),
       ...control(),
@@ -615,6 +637,7 @@ export function parseRemoteDesktopRequest(
   if (v.op === "editableClick" && Number.isSafeInteger(v.sequence) && (v.sequence as number) >= 0)
     return { op: v.op, lease, sequence: v.sequence as number };
   if (v.op === "moveWindowHere") return { op: v.op, lease };
+  if (v.op === "switchInputSource") return { op: v.op, lease };
   if (
     v.op === "switchDisplay" &&
     typeof v.displayId === "string" &&
@@ -818,7 +841,9 @@ export const REMOTE_DESKTOP_CHANNEL_OPS: ReadonlySet<string> = new Set([
   "clipboardVersion",
   "editableClick",
   "moveWindowHere",
+  "switchInputSource",
   "screenShape",
+  "switchDisplay",
 ]);
 export const REMOTE_DESKTOP_CHANNEL_MAX_ID_CHARS = 64;
 export const REMOTE_DESKTOP_CHANNEL_MAX_BYTES = 32_768;

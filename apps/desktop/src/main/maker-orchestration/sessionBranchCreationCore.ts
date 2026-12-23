@@ -28,6 +28,23 @@ export function isForkError(err: unknown): err is Error & { code: ForkErrorCode 
   return err instanceof Error && (err as { [FORK_ERROR_BRAND]?: unknown })[FORK_ERROR_BRAND] === true;
 }
 
+export function canRecoverLocalAcpSideChat(
+  source: { agentKind: string; agentDeviceId?: string | null },
+  marker: { content: string; created_at: number; rewind_at: number | null },
+): boolean {
+  if (source.agentKind !== 'acp' || source.agentDeviceId || marker.rewind_at !== marker.created_at) return false;
+  try {
+    const value: unknown = JSON.parse(marker.content);
+    return typeof value === 'object' && value !== null &&
+      'reason' in value && value.reason === 'message-rewind' &&
+      'sourceAgentKind' in value && value.sourceAgentKind === 'acp' &&
+      'handoff' in value && typeof value.handoff === 'string' &&
+      'consumed' in value && typeof value.consumed === 'boolean';
+  } catch {
+    return false;
+  }
+}
+
 export async function createSideChatWithWriter<Session extends { id: string }>(sourceSessionId: string, childId: string | undefined, ports: {
   activeDataOwnerId(): string | null;
   ownerGeneration(): number;

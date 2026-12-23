@@ -237,6 +237,23 @@ describe('remote plugin preview relay', () => {
     expect((await get(`${origin}/_m/x.png`, { cookie, 'sec-fetch-dest': 'image' })).body).toBe('');
   });
 
+  it('relays one resource past the former file limit', async () => {
+    const bytes = new Uint8Array(9 * 1024 * 1024).fill(7);
+    const preview = new MobilePluginPreview(target.url, async () => ({ status: 200, mime: 'model/gltf-binary', bytes }));
+    const ghost = { manifest: { preview: { hosts: ['127.0.0.1'] } } } as InstalledGhost;
+    const { deps } = makeDeps({}, {
+      invoke: async (_device, _channel, [raw]) => {
+        const call = raw as Call;
+        const result = call.actionId === 'preview:fetch' ? await preview.fetch(ghost, call.input, () => {}) : undefined;
+        return { ok: true, result: { result } };
+      },
+    });
+    const { origin, cookie } = await openWithCookie(deps);
+    const model = await get(`${origin}/_m/scene.glb`, { cookie });
+    expect(model.status).toBe(200);
+    expect(model.bytes.equals(bytes)).toBe(true);
+  });
+
   it('retries transient remote failures', async () => {
     let failures = 2;
     const base = makeDeps({ [`${REMOTE}/_m/a.js`]: { mime: 'text/javascript', body: 'ok' } });

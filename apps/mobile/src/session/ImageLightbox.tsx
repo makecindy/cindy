@@ -26,6 +26,7 @@ import { Download, Maximize, MessageSquarePlus, Pen, Share as ShareIcon, Undo2,
 } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { Gesture, GestureDetector, GestureHandlerRootView } from '@/platform/gestureHandler';
 import Animated, {
   cancelAnimation,
@@ -64,6 +65,7 @@ import {
   type MobileResolvedRemoteMedia,
   type ResolveRemoteMediaFn,
 } from '@/session/remoteMedia';
+import { retainProtectedRemoteMediaFile } from '@/session/remoteMediaDiskCache';
 import {
   bakeLightboxOrigin,
   canShareLightboxImage,
@@ -625,6 +627,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     const mimeType = (state?.status === 'ready' ? state.media.mimeType : undefined)
       ?? activeImage.payload.media.mimeType;
     const sizeBytes = state?.status === 'ready' ? state.media.size : undefined;
+    const releaseFile = retainProtectedRemoteMediaFile(activeUri);
     sharingRef.current = true;
     setSharing(true);
     void Promise.resolve()
@@ -634,6 +637,7 @@ export const ImageLightbox = memo(function ImageLightbox({
       .catch(() => {
       })
       .finally(() => {
+        releaseFile?.();
         sharingRef.current = false;
         setSharing(false);
       });
@@ -647,6 +651,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     && activeActionsReady && !sharing && !annotationSubmitting;
   const handleSave = async () => {
     if (!activeUri || !saveEnabled || sharingRef.current || submittingRef.current) return;
+    const releaseFile = retainProtectedRemoteMediaFile(activeUri);
     sharingRef.current = true;
     setSharing(true);
     try {
@@ -657,6 +662,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     } catch {
       Alert.alert(t('message.lightbox.saveFailed'));
     } finally {
+      releaseFile?.();
       sharingRef.current = false;
       setSharing(false);
     }
@@ -690,6 +696,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   const handleSubmitAnnotation = useCallback(() => {
     if (!annotation || !activeImage || !activeUri || !activeActionsReady || submittingRef.current || sharingRef.current) return;
     if (imagesRef.current[activeIndex]?.key !== activeImage.key) return;
+    const releaseFile = retainProtectedRemoteMediaFile(activeUri);
     submittingRef.current = true;
     setAnnotationSubmitting(true);
     const visibleStrokes = draftStrokeRef.current ? [...strokes, draftStrokeRef.current] : strokes;
@@ -708,6 +715,7 @@ export const ImageLightbox = memo(function ImageLightbox({
       .catch(() => {
       })
       .finally(() => {
+        releaseFile?.();
         submittingRef.current = false;
         setAnnotationSubmitting(false);
       });
@@ -812,7 +820,7 @@ export const ImageLightbox = memo(function ImageLightbox({
           pageIndex={activeIndex}
           pageWidth={width}
           isVideo={item => item.payload ? item.payload.media.kind === 'video' : !!item.video}
-          style={{ height, flexGrow: 0 }}
+          style={{ width, height, flexGrow: 0 }}
           data={images}
           decelerationRate="fast"
           getItemLayout={(_, index) => ({ length: width, offset: width * index, index })}
@@ -1244,9 +1252,7 @@ const LightboxPage = memo(function LightboxPage({
     }
   };
 
-  const reportZoomed = useCallback((value: boolean) => {
-    onZoomChange(value);
-  }, [onZoomChange]);
+  const reportZoomed = useStableCallback(onZoomChange);
 
   const springToTransform = useCallback((target: { scale: number; x: number; y: number }) => {
     'worklet';
@@ -1937,6 +1943,13 @@ const LightboxPage = memo(function LightboxPage({
   );
 });
 
+function videoFailureKey(state: PageResolveState | null) {
+  if (state?.status !== 'error') return 'files.presentation.preview.failure.default';
+  const key = mediaLoadFailureKey(state.error);
+  if (key === 'message.lightbox.sourceMissing') return 'files.presentation.preview.failure.notFound';
+  return key === 'message.lightbox.loadFailed' ? 'deviceLink.remoteError.mediaFetchFailed' : key;
+}
+
 const LightboxVideoPage = memo(function LightboxVideoPage({
   active,
   timing,
@@ -2020,7 +2033,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
     body = (
       <Pressable accessible={false} onPress={onToggleChrome} style={[styles.pageFill, styles.pageCenter]}>
         <Text style={styles.stateText}>
-          {t(mediaLoadFailureKey(resolveState?.status === 'error' ? resolveState.error : undefined))}
+          {t(videoFailureKey(resolveState))}
         </Text>
         {retryable || playbackFailed ? (
           <Pressable
