@@ -7,6 +7,15 @@ import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTyp
 
 import { buildSelectableMarkdownHtml } from '@/session/selectableMarkdownHtml';
 import {
+  isAndroidLargeHtmlAllowedUrl,
+  isAndroidLargeHtmlDocumentUrl,
+  isAndroidLargeHtmlOriginUrl,
+} from '@/session/htmlNavigationPolicy';
+import {
+  isAndroidLargeHtmlErrorEvent,
+  useAndroidLargeHtmlSource,
+} from '@/session/androidLargeHtmlSource';
+import {
   MARKDOWN_FILE_PAGER_SCRIPT,
   parseMarkdownImageOpen,
   parseMarkdownPageSwipe,
@@ -17,6 +26,8 @@ import { useHtmlBrowserViewport } from '@/session/useHtmlBrowserViewport';
 import type { BrowserInsets } from '@/session/htmlBrowserViewport';
 import { lineHeight, useTheme } from '@/theme';
 import { spacing, typeScale } from '@/theme/tokens';
+
+const MARKDOWN_READER_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https: http:; font-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'";
 
 function buildImageHydrateJs(rawUrl: string, resolution: MarkdownImageResolution): string {
   const uri = resolution.status === 'ready' ? resolution.uri : '';
@@ -84,6 +95,24 @@ export function MarkdownFileReader({
     ...(targetLine ? { targetLine } : {}),
   }), [colors, imageSources, interactiveImages, markdown, targetLine]);
 
+  const largeHtml = useAndroidLargeHtmlSource(html, { csp: MARKDOWN_READER_CSP });
+  const bootstrapUrlRef = useRef<string | undefined>(largeHtml.bootstrapUrl);
+  const lastSourceKeyRef = useRef<{ html: string; bootstrapUrl: string | undefined }>({
+    html,
+    bootstrapUrl: largeHtml.bootstrapUrl,
+  });
+  if (
+    lastSourceKeyRef.current.html !== html
+    || lastSourceKeyRef.current.bootstrapUrl !== largeHtml.bootstrapUrl
+  ) {
+    lastSourceKeyRef.current = { html, bootstrapUrl: largeHtml.bootstrapUrl };
+    loadedRef.current = false;
+  }
+  bootstrapUrlRef.current = largeHtml.bootstrapUrl;
+  const originWhitelist = useMemo(
+    () => (largeHtml.origin ? ['about:blank', largeHtml.origin] : ['about:blank']),
+    [largeHtml.origin],
+  );
   const renderer = useWebViewLifetime(html);
   const flushResolvedImages = useCallback((forceAll: boolean) => {
     const map = resolvedImagesRef.current;
@@ -107,18 +136,24 @@ export function MarkdownFileReader({
   useEffect(() => {
     loadedRef.current = false;
     appliedRef.current.clear();
-  }, [html]);
+  }, [html, largeHtml.bootstrapUrl]);
 
   useEffect(() => {
     flushResolvedImages(false);
   }, [flushResolvedImages, resolvedImages]);
 
-  const handleLoadEnd = useCallback(() => {
-    if (!renderer.isCurrent()) return;
+  const handleLoadEnd = useCallback((event?: { nativeEvent?: { url?: string; code?: unknown } }) => {
+    if (!renderer.isCurrent() || isAndroidLargeHtmlErrorEvent(event)) return;
+    const loadedUrl = event?.nativeEvent?.url;
+    const bootstrapUrl = bootstrapUrlRef.current;
+    if (bootstrapUrl && loadedUrl && !isAndroidLargeHtmlDocumentUrl(loadedUrl, bootstrapUrl)) return;
     loadedRef.current = true;
-    appliedRef.current.clear();
-    flushResolvedImages(true);
-  }, [flushResolvedImages, renderer]);
+    largeHtml.markLoaded(loadedUrl);
+    if (interactiveImages) {
+      appliedRef.current.clear();
+      flushResolvedImages(true);
+    }
+  }, [flushResolvedImages, interactiveImages, largeHtml.markLoaded, renderer]);
 
   const onQuoteSelectionRef = useRef(onQuoteSelection);
   onQuoteSelectionRef.current = onQuoteSelection;
@@ -148,31 +183,58 @@ export function MarkdownFileReader({
 
   return (
     <View ref={viewRef} onLayout={measure} collapsable={false} style={[styles.fill, viewportStyle]} testID={testID}>
-      <WebView
-        ref={webViewRef}
-        automaticallyAdjustContentInsets={false}
-        contentInsetAdjustmentBehavior="never"
-        obscuredContentInsets={obscuredContentInsets}
-        contentInset={obscuredContentInsets}
-        injectedJavaScript={onPageSwipe ? MARKDOWN_FILE_PAGER_SCRIPT : undefined}
-        onRenderProcessGone={() => { if (renderer.finish()) onFailure(); }}
-        onLoadEnd={interactiveImages ? handleLoadEnd : undefined}
-        onMessage={onPageSwipe || onImagePress ? handleMessage : undefined}
-        menuItems={quoteEnabled ? quoteMenuItems : undefined}
-        onCustomMenuSelection={quoteEnabled ? handleCustomMenuSelection : undefined}
-        onShouldStartLoadWithRequest={request => renderer.isCurrent() && interceptNavigation(request)}
-        originWhitelist={['about:blank']}
-        scrollEnabled
-        source={{ html }}
-        style={[styles.fill, { backgroundColor: 'transparent' }]}
-      />
+      {largeHtml.source ? (
+        <WebView
+          ref={webViewRef}
+          automaticallyAdjustContentInsets={false}
+          contentInsetAdjustmentBehavior="never"
+          obscuredContentInsets={obscuredContentInsets}
+          contentInset={obscuredContentInsets}
+          injectedJavaScript={onPageSwipe ? MARKDOWN_FILE_PAGER_SCRIPT : undefined}
+          onRenderProcessGone={() => { if (renderer.finish()) onFailure(); }}
+          onLoadEnd={interactiveImages || largeHtml.bootstrapUrl ? handleLoadEnd : undefined}
+          onError={largeHtml.bootstrapUrl ? (event) => {
+            if (!renderer.isCurrent()) return;
+            largeHtml.markLoadError({
+              url: event?.nativeEvent?.url,
+              code: event?.nativeEvent?.code,
+              description: event?.nativeEvent?.description,
+            });
+          } : undefined}
+          onHttpError={largeHtml.bootstrapUrl ? (event) => {
+            if (!renderer.isCurrent()) return;
+            largeHtml.markLoadError({
+              url: event?.nativeEvent?.url,
+              statusCode: event?.nativeEvent?.statusCode,
+              description: event?.nativeEvent?.description,
+            });
+          } : undefined}
+          onMessage={onPageSwipe || onImagePress ? handleMessage : undefined}
+          menuItems={quoteEnabled ? quoteMenuItems : undefined}
+          onCustomMenuSelection={quoteEnabled ? handleCustomMenuSelection : undefined}
+          onShouldStartLoadWithRequest={request =>
+            renderer.isCurrent() && interceptNavigation(request, bootstrapUrlRef.current, loadedRef.current)
+          }
+          originWhitelist={originWhitelist}
+          allowFileAccess={false}
+          scrollEnabled
+          source={largeHtml.source}
+          style={[styles.fill, { backgroundColor: 'transparent' }]}
+        />
+      ) : null}
     </View>
   );
 }
 
-function interceptNavigation(request: ShouldStartLoadRequest): boolean {
+function interceptNavigation(
+  request: ShouldStartLoadRequest,
+  bootstrapUrl: string | undefined,
+  documentSettled: boolean,
+): boolean {
   const url = request.url ?? '';
   if (url === 'about:blank' || url.startsWith('about:')) return true;
+  if (bootstrapUrl && isAndroidLargeHtmlAllowedUrl(url, bootstrapUrl, documentSettled)) return true;
+  if (bootstrapUrl && isAndroidLargeHtmlOriginUrl(url, bootstrapUrl)) return false;
   if (/^https?:\/\//i.test(url)) {
     void Linking.openURL(url).catch(() => undefined);
   }

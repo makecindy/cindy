@@ -1,12 +1,53 @@
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
 
+export function isAndroidLargeHtmlOriginUrl(url: string, bootstrapUrl: string): boolean {
+  try {
+    return new URL(url).origin === new URL(bootstrapUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+export function isAndroidLargeHtmlDocumentUrl(url: string, bootstrapUrl: string): boolean {
+  try {
+    const target = new URL(url);
+    const initial = new URL(bootstrapUrl);
+    if (target.origin !== initial.origin || target.username || target.password) return false;
+    return target.pathname === '/index.html' && target.search === '';
+  } catch {
+    return false;
+  }
+}
+
+export function isAndroidLargeHtmlAllowedUrl(
+  url: string,
+  bootstrapUrl: string,
+  documentSettled: boolean,
+): boolean {
+  try {
+    const target = new URL(url);
+    const initial = new URL(bootstrapUrl);
+    if (target.origin !== initial.origin || target.username || target.password || target.search !== '') {
+      return false;
+    }
+    if (documentSettled) {
+      return target.pathname === '/index.html' && target.hash.length > 0;
+    }
+    return target.pathname === initial.pathname || target.pathname === '/index.html';
+  } catch {
+    return false;
+  }
+}
+
 export function interceptHtmlNavigation(
   request: ShouldStartLoadRequest,
   documentSettled: boolean,
+  bootstrapUrl?: string,
 ): boolean {
   const url = request.url ?? '';
   if (/^about:blank#/i.test(url)) return true;
   if (!documentSettled && (url === '' || url === 'about:blank')) return true;
+  if (bootstrapUrl && isAndroidLargeHtmlAllowedUrl(url, bootstrapUrl, documentSettled)) return true;
   return false;
 }
 
