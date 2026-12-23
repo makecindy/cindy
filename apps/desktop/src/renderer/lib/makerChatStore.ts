@@ -6665,10 +6665,11 @@ export function handleStreamEvent(
       const clear = currentLocalHistoryClear(event.sessionId);
       const clearBoundary = appliedClearBoundary(event.sessionId);
       const reportedRunStart = update.runStartedAt;
-      if (existing?.status === 'running' && existing.provider === 'pi' &&
-          existing.taskType === 'pi_subagent' && !existing.runStartedAt &&
-          update.status !== 'running' && reportedRunStart && clearBoundary !== undefined &&
-          [...keys].some((key) => clear?.finishedPiRuns?.has(piRunKey(key, reportedRunStart)))) {
+      const finishedPiRun = reportedRunStart && clearBoundary !== undefined &&
+        [...keys].some((key) => clear?.finishedPiRuns?.has(piRunKey(key, reportedRunStart)));
+      if (finishedPiRun && (update.status === 'running' ||
+          (existing?.status === 'running' && existing.provider === 'pi' &&
+            existing.taskType === 'pi_subagent' && !existing.runStartedAt))) {
         return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
       }
       if (!existing && update.status !== 'running' && (update.createdAt
@@ -6676,9 +6677,7 @@ export function handleStreamEvent(
         : [...keys].some((key) => clear?.finishedTaskKeys?.has(key)))) {
         if (clear && update.createdAt) {
           const finished = clear.finishedTaskKeys ??= new Map();
-          const newPiCompletion = reportedRunStart && ![...keys].some(
-            (key) => clear.finishedPiRuns?.has(piRunKey(key, reportedRunStart)),
-          );
+          const newPiCompletion = reportedRunStart && !finishedPiRun;
           const previousSequence = Math.max(0, ...[...keys].map(key => finished.get(key) ?? 0));
           const sequence = newPiCompletion || !previousSequence
             ? ++clearedTaskFinishSequence

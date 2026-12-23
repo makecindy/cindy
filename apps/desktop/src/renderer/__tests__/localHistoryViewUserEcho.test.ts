@@ -625,6 +625,31 @@ describe('local history during clear', () => {
         expect(state(s)).toEqual(quiet);
       }));
 
+      it.each(['completed', 'stopped'])('ignores late running reports after an old Pi run was %s and cleared', status => inSession(s => {
+        const aliases = { parentToolUseId: 'pi-tool' };
+        const reportOldRunning = () => run(s, 'running', -500, { taskId: 'pi-tool', parentToolUseId: undefined });
+        run(s, 'running', -500, aliases);
+        run(s, status, -500, aliases);
+        clearAt(s, 0);
+        reportOldRunning();
+        expect(state(s)).toEqual(quiet);
+
+        const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(s);
+        makerChatStore.seedBackgroundTaskSnapshots(s, [
+          { taskId: 'pi-task', toolUseId: 'pi-tool', taskType: 'pi_subagent', provider: 'pi' },
+        ], { staleRunningCandidates });
+        const restored = row(s);
+        expect(restored).toMatchObject({ status: 'running' });
+        expect(restored?.runStartedAt).toBeUndefined();
+        reportOldRunning();
+        expect(row(s)).toBe(restored);
+
+        run(s, 'running', 300, aliases);
+        reportOldRunning();
+        expect(row(s)).toMatchObject({ status: 'running', runStartedAt: at(300) });
+        expect(makerChatStore.getSnapshot(s).taskUpdates?.get('pi-tool')).toBe(row(s));
+      }));
+
       it.each(['completed', 'stopped'])('restores a same-id Pi run only from a list requested after the clear (%s)', status => inSession(s => {
         run(s, 'running', -500);
         const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(s);
