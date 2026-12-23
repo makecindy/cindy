@@ -22,10 +22,9 @@ export type MobilePreviewReader = (
 export class MobilePluginPreview {
   private readonly responses = new Map<
     string,
-    PreviewResponse & { id: string; size: number; sha256?: string; encoding?: 'gzip' }
+    PreviewResponse & { id: string; sha256?: string; encoding?: 'gzip' }
   >();
   private readonly pending = new Map<string, Promise<void>>();
-  private totalBytes = 0;
   constructor(
     private readonly entry: string,
     private readonly read: MobilePreviewReader,
@@ -59,13 +58,10 @@ export class MobilePluginPreview {
         (!previous || input.revalidate === true || (previous.encoding && input.acceptGzip !== true))) {
       let work = this.pending.get(url.href);
       if (!work) {
-        if (this.pending.size >= 4 || (!previous && this.responses.size + this.pending.size >= 128))
-          throw new Error('PREVIEW_BUSY');
         work = (async () => {
           const response = await this.read(url.href, assertCurrent);
           assertCurrent();
           const size = response.bytes.byteLength;
-          if (size > 8 * 1024 * 1024) throw new Error('PREVIEW_TOO_LARGE');
           const sha256 = response.cacheable && response.status === 200 && input.revalidate === true
             ? createHash('sha256').update(response.bytes).digest('hex') : undefined;
           let bytes = response.bytes;
@@ -80,10 +76,7 @@ export class MobilePluginPreview {
               bytes = compressed;
             }
           }
-          const total = this.totalBytes - (previous?.size ?? 0) + size;
-          if (total > 64 * 1024 * 1024) throw new Error('PREVIEW_TOO_LARGE');
-          this.responses.set(url.href, { ...response, bytes, encoding, size, sha256, id: randomUUID() });
-          this.totalBytes = total;
+          this.responses.set(url.href, { ...response, bytes, encoding, sha256, id: randomUUID() });
         })();
         this.pending.set(url.href, work);
       }
@@ -160,7 +153,6 @@ export async function readMobilePreview(
         assertCurrent();
         if (part.done) break;
         size += part.value.byteLength;
-        if (size > 8 * 1024 * 1024) throw new Error('PREVIEW_TOO_LARGE');
         parts.push(part.value);
       }
     } finally {

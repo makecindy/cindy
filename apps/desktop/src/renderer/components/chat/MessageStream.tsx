@@ -3043,6 +3043,7 @@ function sameGalleryImage(
     a.scope === b.scope &&
     a.target === b.target &&
     a.name === b.name &&
+    a.caption === b.caption &&
     a.occurrence?.section === b.occurrence?.section &&
     a.occurrence?.index === b.occurrence?.index &&
     (a.workspace === b.workspace ||

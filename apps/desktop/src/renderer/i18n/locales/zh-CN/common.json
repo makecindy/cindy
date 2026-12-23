@@ -3544,13 +3544,13 @@
         "remoteMediaClearTitle": "清理远程图片缓存？",
         "remoteMediaClearDescription": "释放本机 {{size}}。再次查看时会重新下载，原始文件和已保存的附件会保留。",
         "legacyImagesLabel": "图片缓存目录",
-        "legacyImagesDescription": "Cindy 不会自动扫描或清理此目录。删除文件后，历史消息中的图片可能无法显示，请自行确认后操作。",
+        "legacyImagesDescription": "只有点击清理并确认后，才会清空整个目录。删除任务或移除附件时，仍可能删除个别附件。清空会影响此电脑上共用同一数据目录的所有账号。目录中可能含图片、文件和文件夹附件。清空不可撤销。相关内容可能无法再打开。请先备份需要的文件。",
         "legacyImagesOpenButton": "打开目录",
         "legacyImagesClearButton": "清理图片缓存",
         "legacyImagesDirectoryMissing": "没有找到图片缓存目录",
         "legacyImagesOpenFailed": "无法打开图片缓存目录，请重试",
         "legacyImagesClearConfirmTitle": "清理图片缓存？",
-        "legacyImagesClearConfirmDescription": "只会删除图片缓存目录中的文件，不会读取消息数据库。清理后，历史消息中的图片可能无法显示，且无法恢复。",
+        "legacyImagesClearConfirmDescription": "将清空整个图片缓存目录。清空会影响此电脑上共用同一数据目录的所有账号。目录中可能含图片、文件和文件夹附件。清空不可撤销。相关内容可能无法再打开。请先备份需要的文件。不会读取消息数据库。",
         "legacyImagesClearConfirmButton": "清理图片缓存",
         "legacyImagesCleared": "图片缓存已清理",
         "legacyImagesClearFailed": "无法清理图片缓存，请重试",
@@ -3757,7 +3757,7 @@
           "failure": {
             "credentialsMissing": "缺少所需凭证，请先完成配置。",
             "authenticationFailed": "鉴权失败，请检查当前服务的凭证。",
-            "routeUnavailable": "AI 网关不支持或未启用所选实时 ASR 路由。",
+            "routeUnavailable": "语音服务不支持或未启用所选实时 ASR 路由。",
             "timeout": "连接超时，请检查网络和服务状态后重试。",
             "network": "无法连接服务，请检查网络、地址和证书配置。",
             "serviceError": "服务握手失败，请稍后重试或检查服务配置。",
@@ -3788,7 +3788,7 @@
             "label": "WebSocket 地址",
             "hint": "填写完整的 wss:// 地址；本机回环服务可以使用 ws://。",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "请输入不包含凭证的有效 wss:// 地址；只有本机回环服务可以使用 ws://。"
+            "invalid": "请输入有效的 wss:// 地址（仅本机回环服务可用 ws://），且不含凭证、#片段或不支持的查询参数。"
           },
           "model": {
             "label": "ASR 模型",
@@ -4855,6 +4855,7 @@
           "inconclusive": "暂时无法确认连接。请检查地址或网络后重试；上一条请求可能已执行。",
           "exhausted": "已尝试所有候选接口，暂未找到可用连接。",
           "model": "测试模型：{{model}}",
+          "responsesNotFound": "连接测试收到 HTTP 404",
           "costHint": "测试会发送简短生成请求，可能产生少量费用。",
           "details": "查看尝试结果",
           "stop": "停止测试"
@@ -5036,7 +5037,12 @@
           "saved": "API 估价已保存",
           "invalid": "请输入有效且不小于 0 的输入、输出价格",
           "loadFailed": "API 估价加载失败，请重试",
-          "saveFailed": "API 估价保存失败，请重试"
+          "saveFailed": "API 估价保存失败，请重试",
+          "timeOfUse": "分时计价（峰谷单价）",
+          "peakRates": "高峰时段单价",
+          "offPeakRates": "低谷时段单价",
+          "deepseekScheduleNote": "按北京时间（UTC+8），周一至周五 09:00–12:00、14:00–18:00 为高峰（中国法定节假日除外），其余时间为低谷。仅用于客户端估算，实际扣款以供应商账单为准。",
+          "invalidTimeOfUse": "请输入有效且不小于 0 的高峰与低谷输入、输出价格"
         },
         "advanced": {
           "open": "高级设置",
@@ -5078,6 +5084,7 @@
           "pricing": "报价",
           "pricingLabel": "报价",
           "noPricing": "该路由没有报价数据",
+          "mediaPrice": "每百万 tokens {{price}}，按实际用量计费",
           "perMtok": "/ 百万 tokens",
           "discount": "折扣",
           "reasoningToggle": "自动 · 思考开关",
@@ -8411,7 +8418,7 @@
           "clearFilter": "清除筛选",
           "expand": "展开",
           "collapse": "收起",
-          "groupTitle": "{{provider}} 供应商组",
+          "groupTitle": "{{provider}} 电脑组",
           "groupCount": "共 {{count}} 台",
           "groupIdleSummary": "其余 {{count}} 台组内成员：{{online}} 在线 · {{offline}} 离线",
           "filter": {
@@ -8499,10 +8506,22 @@
           "interopNote": "仅影响这台电脑；当两台设备协议不一致时，会自动协商使用双方共同支持的协议。"
         },
         "refused": "这台设备的 Agent-Net 身份被拒绝，当前已退回 Device Link，其他开启了 Agent-Net 的设备将无法连上本机。",
-        "refusedNeedsApproval": "这台设备的 Agent-Net 身份与云端记录不一致，当前已退回 Device Link，其他开启了 Agent-Net 的设备将无法连上本机。请点下方按钮重新加入；若提示需要先移除，请在其他设备的「我的设备」中先移除本机，再回来点「重新加入 Agent-Net」。",
+        "refusedNeedsApproval": "本机的 Agent-Net 身份与云端不符，已退回 Device Link。",
         "refusedRejoin": "重新加入 Agent-Net",
         "refusedRejoining": "正在重新加入…",
-        "refusedRejoinRequiresRemoval": "云端仍保留着本机旧的 Agent-Net 身份。请先在其他设备的「我的设备」中移除本机，再回来点「重新加入 Agent-Net」。",
+        "refusedRejoinRequiresRemoval": "无法核实当前设备名单。请在同账号、同组织且 Agent-Net 正常的另一台电脑打开「我的设备」。等本机离线，仅在能确认本机旧记录且有权限时删除，再回本机点「重新加入 Agent-Net」。无法确认请勿删除。",
+        "rejoinGuide": {
+          "reason": "云端仍保留着本机旧的 Agent-Net 身份",
+          "denied": "没有权限读取设备名单，请先核对账号和权限。",
+          "ambiguous": "本机旧记录缺失、同名或名称无法核实。请刷新名单，无法区分时不要删除。",
+          "phone": "手机 {{names}} 可从侧栏打开「设备管理」，左滑旧记录。",
+          "computer": "电脑 {{names}} 可打开「设置 → 远程连接 → 我的设备」，等本机显示离线。",
+          "unknown": "无法确认其他在线设备的名称或状态。",
+          "offline": "未找到合适的在线设备。",
+          "target": "任选一台同账号、同组织且 Agent-Net 正常的设备。只删除本机旧记录「{{name}}」，再回本机点「重新加入 Agent-Net」。同名、找不到或无权限时请勿删除。",
+          "connect": "请让另一台电脑上线，打开「我的设备」，等本机显示离线。",
+          "steps": "请在同账号、同组织且 Agent-Net 正常的另一台电脑打开「我的设备」。等本机离线，仅在能确认本机旧记录且有权限时删除，再回本机点「重新加入 Agent-Net」。无法确认请勿删除。"
+        },
         "unreadableCredentials": {
           "bannerMessage": "本机加密保存的 Agent-Net 凭据无法解密。常规共享供应商仍可通过 Device Link 使用，加密通道与私密共享暂不可用。",
           "bannerMessageOnlyEncrypted": "本机加密保存的 Agent-Net 凭据无法解密。当前已开启仅加密连接，重置本地凭据前连接与共享将保持暂停。",
@@ -8649,7 +8668,7 @@
       "title": "设备互联",
       "description": "同一飞书账号登录的设备可以互相发现；开启「允许控制」后，你的其他设备可以远程控制本机的 {{appName}}。",
       "allowControl": "允许同账号设备控制本机",
-      "allowControlHint": "开启后，使用同一账号登录的其它设备无需逐次确认即可控制本机；本机会显示远程控制提示，可随时断开。",
+      "allowControlHint": "此设置保存在本机，切换账号后保持不变。开启时，当前账号的其他设备无需逐次确认即可控制本机。本机会显示远程控制提示，可随时断开。",
       "keepAwake": "保持电脑唤醒",
       "linkStatus": {
         "stopped": "未连接",
@@ -10631,7 +10650,7 @@
         "hostTools_handoff": "任务投递",
         "hostTools_handoffDetail": "通过 Cindy 的任务工具给已有任务发送消息。需要当前任务上下文的操作必须显式指定任务。",
         "hostTools_usage": "读取用量与电脑组状态",
-        "hostTools_usageDetail": "读取当前 Cindy 账号在本机已连接的 Claude/Codex 账号标识、套餐、配额窗口和更新时间，以及本机或同账号已授权其他电脑上已记录的每日/型号用量、估算费用、电脑组配置与状态、可见的成员和设备标识、名称及头像。不能读取订阅登录邮箱、账号目录、内部指纹、凭证或文件，也不能修改账号或设置。还可读取有权访问的任务的配额，包括同账号已授权电脑及允许查看配额的分享供应商。",
+        "hostTools_usageDetail": "读取当前 Cindy 账号在本机或同账号已授权其他电脑上连接的 Claude/Codex 账号标识、套餐、配额窗口和更新时间，以及这些电脑上已记录的每日/型号用量、估算费用、电脑组配置与状态、可见的成员和设备标识、名称及头像。不能读取订阅登录邮箱、账号目录、内部指纹、凭证或文件，也不能修改账号或设置。还可读取有权访问的任务的配额，包括同账号已授权电脑及允许查看配额的分享供应商。",
         "hostTools_github": "GitHub PR 与任务关联",
         "hostTools_githubDetail": "在本机或同一 Cindy 账号下已连接的其他电脑上，读取 GitHub PR 的状态、变化和详情，并查找或管理任务的 PR 关联。",
         "hostTools_settings": "应用设置",
@@ -12530,7 +12549,7 @@
     "confirm": "继续",
     "migrating": "正在迁移数据，请稍候…",
     "failedTitle": "迁移未完成",
-    "failedDescription": "本次数据迁移未能完成。你可以继续使用 {{appName}}，下次登录时会自动重试。",
+    "failedDescription": "本次数据迁移未能完成。你可以继续使用 {{appName}}。",
     "continueUsing": "继续使用",
     "stage": {
       "db": "正在迁移数据库…",
@@ -13930,6 +13949,7 @@
     "backToSessions": "返回任务",
     "taskAttentionCount": "{{count}} 个任务待关注",
     "teammateUnreadCount": "{{count}} 段对话未读",
+    "teammateUnreadMessageCount_other": "{{count}} 条未读消息",
     "vendorReadiness": {
       "loading": "正在检查可用状态",
       "ready": "已就绪",
@@ -14747,7 +14767,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "请发起请求的成员在群设置中确认自己的执行电脑，在那台电脑的「新建任务」中选择可用模型或智能路由，然后到新话题重试。",
-          "buddy": "请在伙伴设置中选择已连接的可用模型后重新发送。",
+          "buddy": "请伙伴所属成员检查模型设置。若在「本群运行设置」中单独选过模型，请在那里调整。否则请到「模型供应商 → 智能路由 → 伙伴的模型」选择可用模型，再重新发送。",
           "unknown": "请确认是哪位成员在回复，检查该成员的模型可用后再发送。"
         },
         "runtimeFailure": {
@@ -14940,8 +14960,8 @@
         "replyingTo": "回复「{{name}}」：{{text}}",
         "filesUnavailable": "部分链接指向目录、空文件或已不存在的文件，这些项目未附上。",
         "filesOutsideWorkingDir": "部分文件不在工作目录内，未附上。",
-        "modelFallback": "这台电脑上没有选定的模型，这次改用 {{model}} 回答。",
-        "modelFallbackUnnamed": "这台电脑上没有选定的模型，这次改用本机可用的模型回答。",
+        "modelFallback": "默认模型未确定或无法使用，已改用执行电脑上的 {{model}}。",
+        "modelFallbackUnnamed": "默认模型未确定或无法使用，已改用执行电脑上可用的模型。",
         "earlierOmitted": "（更早的消息略去）",
         "checkout": {
           "preparing": "（Cindy）这个群的项目 {{repo}} 正在下载到这台电脑的当前目录，几分钟内会好。下载完成前目录可能是空的：只是闲谈、提问就直接回答；要用到代码时，等目录里出现项目文件再做。",
@@ -15604,6 +15624,7 @@
       },
       "learned": {
         "group": "学会的技能",
+        "loadFailed": "无法加载学会的技能。",
         "empty": "还没有学会的技能。夜间学习会把反复用到的做法整理成技能，你也可以在对话里让它记下来。",
         "meta": "自己学会的 · 更新于 {{date}}",
         "metaUndated": "自己学会的",
@@ -18559,6 +18580,7 @@
       "titleFileWrite": "允许修改文件？",
       "titleBrowser": "允许浏览器执行这一步？",
       "titlePlugin": "允许使用插件「{{plugin}}」？",
+      "titlePluginRemote": "允许在「{{device}}」上使用插件「{{plugin}}」？",
       "ruleSeparator": "、",
       "submitting": "正在提交确认…",
       "submissionFailed": "未收到确认结果。请检查连接，若确认框仍在，可重新点击。",
@@ -19243,6 +19265,7 @@
       "subagentStarted": "Subagent {{name}} 已启动",
       "showDetails": "展开 Subagent 详情",
       "hideDetails": "收起 Subagent 详情",
+      "noDetailsAvailable": "暂无可展示的详情，可查看对话中的回复",
       "showFullResult": "展开完整结果",
       "hideFullResult": "收起结果",
       "provider": {
@@ -19372,6 +19395,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "为此对话选择一个可用模型，或到主力电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」配置后重试原消息。",
+      "companionDefaultModelHint": "{{message}}。如果刚改过伙伴的默认模型，可在「模型供应商 → 智能路由」里改回原模型。",
       "codexHelperUnavailable": "此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。",
       "codexHelperUnverified": "未能核实此任务的 cindy_helper 是否可用，任务结果可能无法回传。",
       "requestFormatError": "应用发送的请求格式有误，本次回复未能完成。",
@@ -19497,6 +19521,9 @@
       "inputItemLimit": "这次请求的输入条目过多。可以新建任务，只带上继续所需的信息。",
       "contextOverflow": "本次请求超过了模型的上下文上限。可以新建任务，写明目标和继续所需的信息。如果输入或附件较大，可以分段发送。",
       "attachmentAccessDeniedTitle": "Cindy 无法读取源附件，消息未发送。",
+      "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
+      "attachmentSourceUnavailable": "有附件已不可用",
+      "attachmentSourceUnavailableRecovery": "请移除或重新添加该附件后发送。",
       "attachmentAccessDeniedRecovery": "请将文件另存到「下载」或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
       "overloadRetryingWithProvider": "{{provider}} 暂时繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
@@ -19656,11 +19683,26 @@
       "sentToChat": "已添加到输入框",
       "sendToChatFailed": "发送到对话失败",
       "annotate": "标注",
-      "annotateUndo": "撤销上一笔",
+      "annotateUndo": "撤销",
       "annotateDiscard": "放弃标注",
       "annotateSave": "保存标注",
       "annotateSaveFailed": "保存标注失败",
       "annotateRedo": "重做",
+      "annotateTools": "标注工具",
+      "annotateSelect": "选择",
+      "annotatePolygon": "多边形",
+      "annotateFill": "半透明填充",
+      "annotateHide": "隐藏标注",
+      "annotateShow": "显示标注",
+      "annotateClear": "清空标注",
+      "annotateDelete": "删除这处标注",
+      "annotateCrop": "只发标注区域",
+      "annotateCropHint": "发送时只保留框内的部分，细节更清楚",
+      "annotateCropEmpty": "先画出标注，再选择只发这部分",
+      "annotateCropFull": "标注已占满整张图，直接发送即可",
+      "annotatePolygonHint": "点击起点或按回车完成",
+      "annotateSelectHint": "点选标注后，可移动、改色或删除",
+      "annotateTextPlaceholder": "输入文字",
       "annotateDiscardConfirmTitle": "放弃本次标注？",
       "annotateDiscardConfirmDescription": "将恢复到打开时的标注。",
       "annotateDiscardConfirmAction": "放弃",
@@ -19918,6 +19960,7 @@
         "ghApiCall": "调用 GitHub API"
       },
       "status": {
+        "resultUnknown": "结果未知",
         "running": "运行中",
         "done": "已完成",
         "failed": "失败"
@@ -20830,8 +20873,8 @@
       "breakdownCategoryTools": "工具",
       "breakdownCategoryMedia": "媒体",
       "breakdownCategoryUnattributed": "未归因",
-      "breakdownTruncatedBadge": "已截断",
-      "breakdownTruncatedNote": "部分工具输出在落库时已截断，仅按已保存片段估算；未计入部分归入「未归因」。",
+      "breakdownTruncatedBadge": "部分内容",
+      "breakdownTruncatedNote": "部分工具结果不完整，相关用量为估算值。",
       "breakdownJumpHint": "定位到对话中的对应消息"
     },
     "contextWindowBudget": {
@@ -22821,7 +22864,7 @@
           "sessions_dispatch": "创建或唤醒 {{appName}} 任务并投递消息",
           "feishu_read": "列出最近活跃的对话；拉取指定对话（群聊或单聊）的最近消息",
           "settings_read": "读取自己分享的成员及模型范围，含同账号已授权电脑；不修改",
-          "usage_read": "读取当前 Cindy 账号在本机已连接的 Claude/Codex 账号标识、套餐、配额窗口和更新时间，以及本机或同账号已授权其他电脑上已记录的每日/型号用量、估算费用、电脑组配置与状态、可见的成员和设备标识、名称及头像。不能读取订阅登录邮箱、账号目录、内部指纹、凭证或文件，也不能修改账号或设置"
+          "usage_read": "读取当前 Cindy 账号在本机或同账号已授权其他电脑上连接的 Claude/Codex 账号标识、套餐、配额窗口和更新时间，以及这些电脑上已记录的每日/型号用量、估算费用、电脑组配置与状态、可见的成员和设备标识、名称及头像。不能读取订阅登录邮箱、账号目录、内部指纹、凭证或文件，也不能修改账号或设置"
         },
         "capabilityWarn": {
           "ghostMissing": "依赖「{{name}}」插件，但该插件未安装——运行时此能力会失败",
@@ -24776,6 +24819,7 @@
       "qrExpired": "二维码已过期，请重新开始",
       "registrationFailed": "创建失败，请稍后重试",
       "silentStopExhausted": "检测到空响应，自动续跑已暂停。",
+      "piToolResultUnknown": "Pi 在工具返回结果前退出，执行结果未知。",
       "executionResultUnavailable": "未能取回执行结果，已停止自动续接。可以让助手检查已有的执行结果。",
       "worktreeReservationConflict": "额外文件或文件夹阻止了检出，内容已全部保留。仅当本任务的预留工作区仍未检出时，请在执行电脑上检查隐藏项目，保留 .git，只移出确认多余的项目后重试。",
       "unexecutedToolMarkup": "模型把工具调用写成了文本，无法确认执行结果，本轮未完成。",
@@ -28162,6 +28206,7 @@
     "boundUnavailable": "账号已不可用",
     "codexLoginUnconfirmed": "未能确认 ChatGPT 登录状态。请检查 Codex 是否使用 ChatGPT 账号登录，然后重试。",
     "providerManagedAuth": "当前 Codex 供应商未提供 ChatGPT 账号信息。请在添加供应商时选择「$t(subscriptionAccounts.signIn.anotherAccount)」，以使用独立目录。",
+    "providerManagedAuthRow": "当前 Codex 供应商未提供 ChatGPT 账号信息。恢复使用 ChatGPT 登录的配置后，可重新登录。",
     "signIn": {
       "checking": "正在检测本机账号…",
       "useAccount": "使用这台电脑上的 {{cli}} 账号",
@@ -28352,7 +28397,7 @@
     "strategy": {
       "expiring": {
         "title": "自动",
-        "hint": "剩得多又快重置的订阅配额先用，不浪费；读不到配额的来源排在后面。"
+        "hint": "优先使用剩余配额较多、离重置较近的订阅，也会考虑当前负载。部分分组也会选择配额未知的来源。"
       },
       "order": {
         "title": "按顺序用",
@@ -29296,5 +29341,54 @@
       "OFFLINE": "网络连不上，稍后再试",
       "FAILED": "没成功，稍后再试"
     }
+  },
+  "remotePluginCall": {
+    "peerOffline": "目标电脑当前不在线，请确认该电脑已开机并登录同一账号后再试。",
+    "peerControlDisabled": "目标电脑未开启远程控制，请先在该电脑的 Cindy 设置中开启「允许远程控制」。",
+    "peerRevoked": "目标电脑已撤销当前设备的远程访问权限。",
+    "peerUnsupportedPlatform": "目标设备暂不支持作为跨设备插件运行端（仅支持桌面端）。",
+    "peerSyncing": "正在与目标电脑建立跨设备插件连接，请稍后重试。",
+    "peerVersionUnsupported": "目标电脑的 Cindy 版本暂不支持跨设备插件调用，请先更新目标电脑上的 Cindy。",
+    "peerUnsupportedOrOffline": "目标电脑离线、未开启远程控制，或版本暂不支持跨设备插件调用。",
+    "transportTimeout": "连接目标电脑超时，请求尚未确认送达，请检查网络后重试。",
+    "transportBackpressure": "发送队列繁忙，请求尚未发出，请稍后重试。",
+    "transportUnavailable": "暂时无法连接到目标电脑，请确认双方网络及 Cindy 连接正常后重试。",
+    "transportFailed": "与目标电脑通信失败，请稍后重试。",
+    "invalidParams": "目标电脑拒绝了本次远程插件请求参数。",
+    "inboundDenied": "目标电脑未开启远程控制或已撤销当前设备访问权限。",
+    "pluginNotFound": "目标电脑上未找到该已就绪插件。",
+    "ambiguousPlugin": "目标电脑上存在多个同名插件，请传 namespace 消歧。",
+    "infoUnavailable": "无法获取目标电脑上的插件详情。",
+    "stateChanged": "目标电脑连接或账号状态已变化，请重试。",
+    "manualInvalidResponse": "目标电脑未返回有效的插件手册结果。",
+    "approvalChanged": "目标电脑上的插件版本、实例或审批策略已变化，请重新查询插件信息并确认后再调用。",
+    "payloadTooLarge": "远程插件返回的数据超过跨设备传输上限（2 MiB），请缩小查询范围或在插件所在电脑本地处理。",
+    "busyGlobal": "目标电脑当前远程插件并发调用已满，请稍后再试。",
+    "busyPerCaller": "当前设备对目标电脑的并发远程插件调用已达上限，请等待前序调用完成。",
+    "cancelled": "远程插件调用已取消。",
+    "cancelledBeforeSend": "远程插件调用在发送前已取消。",
+    "cancelledAfterSend": "请求已获准发送或已发出后取消，无法确认是否已执行完成；如涉及写入请先核对实际状态。",
+    "sendTimeoutUnwritten": "发送远程插件调用超时，请求尚未发出。",
+    "submitRejected": "目标电脑拒绝受理本次远程插件调用。",
+    "settledBeforeSend": "调用等待已失效，已阻止旧请求继续发送。",
+    "resultUnknownPeerDisconnected": "目标电脑已断开连接或关闭远程控制，无法确认本次远程插件调用结果；如涉及写入请先核对实际状态。",
+    "resultUnknownBoundaryChanged": "当前账号或任务边界已变更，无法确认本次远程插件调用结果；如涉及写入请先核对实际状态。",
+    "resultUnknownTransportDisconnected": "本机与设备互联中转已断开，无法确认在途远程插件调用结果；如涉及写入请先核对实际状态。",
+    "resultUnknownAckLost": "请求已发出但未收到目标电脑受理回执，无法确认本次远程插件调用结果；如涉及写入请先核对实际状态，勿自动重试。",
+    "resultUnknownTimeout": "等待目标电脑回执超时，无法确认本次远程插件调用结果；如涉及写入操作请勿自动重试，先核对实际状态。",
+    "hopLimitExceeded": "已达到跨设备插件调用最大跳数限制，禁止嵌套跨设备调用插件。",
+    "setupUnsupported": "跨设备暂不支持远程登录或配置插件，请到插件安装设备完成配置后再试。",
+    "localResourceUnsupported": "跨设备插件调用暂不支持传递本地附件或工作目录参数。",
+    "sessionAccessDenied": "当前任务不允许访问同账号其他电脑上的插件。",
+    "sessionManualDenied": "当前任务不允许读取同账号其他电脑上的插件手册。",
+    "sessionCallDenied": "当前任务不允许调用同账号其他电脑上的插件。",
+    "serviceNotEnabled": "当前环境暂未启用跨设备插件调用。",
+    "manualGhostIdRequired": "读取远端电脑上的插件手册必须指定 ghost_id。",
+    "setupRequired": "插件「{{plugin}}」在安装设备上未就绪或登录已过期，请到安装设备完成配置/登录后再试。",
+    "confirmUiUnsupported": "远程插件调用暂不支持在本机弹出确认框，请到插件安装设备操作",
+    "formUiUnsupported": "远程插件调用暂不支持在本机弹出表单，请到插件安装设备操作",
+    "pickUiUnsupported": "远程插件调用暂不支持在本机选择文件或目录，请到插件安装设备操作",
+    "localControlDisabled": "本机已关闭对目标电脑的远程控制，请在当前设备的 Cindy 设置中重新开启。",
+    "localRevoked": "本机已撤销与目标电脑的远程访问授权，请在当前设备的 Cindy 设置中重新授权。"
   }
 }

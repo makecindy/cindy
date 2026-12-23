@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "setup-migration:apply",
+  "row": "| `setup-migration:apply` | invoke | C-两段式（窗口半段）（原窗确认插件安装、接收进度并把迁移交给 Host（setup-migration:host-execute）；技能、插件、SSH、密钥和 Host 读取的设置由 Host 写，本窗只留本机设备设置、界面自有项和旧版 Host 的回退） | 窗口本地照常处理 | 0 | `setup-migration/register.ts` |",
+  "retiredDebt": true
+}
