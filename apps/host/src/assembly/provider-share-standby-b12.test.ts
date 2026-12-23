@@ -151,3 +151,28 @@ test('dormant: no production module loads the standby members, file io or reconn
     'assembly/provider-share-standby-reconnect.ts',
   ].map(file => path.normalize(file)).sort());
 });
+
+test('a permission change is noticed even when size and modification time stay the same, and restoring it reads again', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const p = profile();
+  try {
+    const file = p.file('provider-share-standby-members.json');
+    fs.writeFileSync(file, JSON.stringify({ members: { [peer]: { joinedAt: 4 } } }));
+    fs.utimesSync(file, 1_700_000_000, 1_700_000_000);
+    const io = createNodeStandbyFileIo(() => file);
+    const { members } = createHostStandbyMembers(io);
+    assert.equal(members.read(peer).member?.joinedAt, 4);
+    const before = io.stamp();
+    const { mtimeNs, size } = fs.statSync(file, { bigint: true });
+    fs.chmodSync(file, 0o000);
+    fs.utimesSync(file, 1_700_000_000, 1_700_000_000);
+    const after = fs.statSync(file, { bigint: true });
+    assert.deepEqual([after.mtimeNs, after.size], [mtimeNs, size]);
+    assert.notEqual(io.stamp(), before);
+    assert.equal(members.fence(peer), 'unreadable');
+    fs.chmodSync(file, 0o600);
+    assert.equal(members.read(peer).member?.joinedAt, 4);
+  } finally {
+    try { fs.chmodSync(p.file('provider-share-standby-members.json'), 0o600); } catch {}
+    p.done();
+  }
+});

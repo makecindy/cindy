@@ -25,7 +25,7 @@ function fixture() {
   const time = clock();
   const gates: ReturnType<typeof deferred>[] = [];
   const state = {
-    membersError: null as unknown, usageError: null as unknown, hold: false, holdUsage: false, warnings: [] as string[],
+    membersError: null as unknown, usageError: null as unknown, hold: false, holdUsage: false, warnings: [] as string[], details: [] as Record<string, unknown>[],
     membersResult: undefined as unknown, usageResult: undefined as unknown, halted: false,
   };
   const core = createStandbyReconnectCore({
@@ -44,7 +44,7 @@ function fixture() {
     availability: () => { events.push('availability'); },
     halted: () => state.halted,
     timers: time.timers,
-    warn: message => { state.warnings.push(message); },
+    warn: (message, details) => { state.warnings.push(message); state.details.push(details); },
   });
   return { core, events, gates, state, time };
 }
@@ -173,7 +173,7 @@ test('a failed or incomplete refresh keeps it not ready, and any later qualifyin
   state.usageError = Error('offline');
   assert.equal(await core.connected(), false);
   assert.equal(core.ready(), false);
-  assert.match(core.state().failure!, /offline/);
+  assert.equal(core.state().failure, 'usage_failed');
   assert.deepEqual(state.warnings, ['standby reconnect refresh incomplete']);
   assert.ok(!events.includes('availability'));
   state.usageError = null;
@@ -502,4 +502,70 @@ test('a timer port that throws neither rejects the refresh nor leaves a half-sto
   assert.doesNotThrow(() => core.disconnected());
   assert.doesNotThrow(() => core.close());
   assert.equal(core.state().online, false);
+});
+
+const SECRET_ERROR = 'GET https://owner.test/v1/usage?token=SECRET-TOKEN-123\nInternal stack line';
+
+function assertNoRawError(value: unknown) {
+  const text = JSON.stringify(value);
+  for (const leaked of ['SECRET-TOKEN-123', 'https://', 'token=', 'Internal stack', '\\n']) assert.equal(text.includes(leaked), false, `${leaked} in ${text}`);
+}
+
+test('warnings and the failure state name the failing step with a fixed code and never carry the raw error text', async () => {
+  const members = fixture();
+  members.state.membersError = Object.assign(Error(SECRET_ERROR), { code: 'HTTP_404' });
+  await members.core.connected();
+  assert.deepEqual([members.core.state().failure, members.core.state().failureKind], ['members_failed', 'not_found']);
+  assert.deepEqual(members.state.details, [{ code: 'members_failed', kind: 'not_found' }]);
+  assertNoRawError([members.state.details, members.core.state()]);
+
+  const usage = fixture();
+  usage.state.usageError = Error(SECRET_ERROR);
+  await usage.core.connected();
+  assert.deepEqual([usage.core.state().failure, usage.core.state().failureKind], ['usage_failed', null]);
+  assert.deepEqual(usage.state.details, [{ code: 'usage_failed' }]);
+  assertNoRawError([usage.state.details, usage.core.state()]);
+  usage.state.usageError = null;
+  await usage.core.refresh();
+  assert.deepEqual([usage.core.state().failure, usage.core.state().failureKind], [null, null]);
+
+  const details: Record<string, unknown>[] = [];
+  const messages: string[] = [];
+  const broken = createStandbyReconnectCore({
+    members: async () => false, usage: async () => {},
+    availability() { throw Error(SECRET_ERROR); },
+    timers: { set() { throw Error(SECRET_ERROR); }, clear() { throw Error(SECRET_ERROR); } },
+    warn: (message, detail) => { messages.push(message); details.push(detail); },
+  });
+  await broken.connected();
+  assert.deepEqual([...details], [{ code: 'members_incomplete' }, { code: 'timer_set_failed' }]);
+  const cleared = createStandbyReconnectCore({
+    members: async () => false, usage: async () => {},
+    availability() { throw Error(SECRET_ERROR); },
+    timers: { set: () => 1, clear() { throw Error(SECRET_ERROR); } },
+    warn: (message, detail) => { messages.push(message); details.push(detail); },
+  });
+  await cleared.connected();
+  cleared.disconnected();
+  const kicked = createStandbyReconnectCore({
+    members: async () => {}, usage: async () => {}, availability() { throw Error(SECRET_ERROR); },
+    warn: (message, detail) => { messages.push(message); details.push(detail); },
+  });
+  await kicked.connected();
+  assert.deepEqual(details.slice(2), [{ code: 'members_incomplete' }, { code: 'timer_clear_failed' }, { code: 'availability_failed' }]);
+  assertNoRawError([details, broken.state(), cleared.state(), kicked.state()]);
+});
+
+test('a round whose usage is complete but whose members are not backs off normally even when usage reports rows sent', async () => {
+  const { core, state, time } = fixture();
+  state.membersResult = false;
+  state.usageResult = { complete: true, sent: 5 };
+  await core.connected();
+  for (let i = 0; i < 9; i++) { time.fire(); await tick(); }
+  assert.deepEqual(time.delays, [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, STANDBY_RECONNECT_RETRY.slowMs, STANDBY_RECONNECT_RETRY.slowMs]);
+  assert.deepEqual([core.state().retry.failures, core.state().retry.slow], [10, true]);
+  state.usageResult = { complete: false, sent: 5 };
+  time.fire();
+  await tick();
+  assert.deepEqual([time.delays.at(-1), core.state().retry.failures], [STANDBY_RECONNECT_RETRY.stepMs, 0]);
 });

@@ -153,3 +153,33 @@ test('reads follow the disk when it changes underneath', () => {
   disk.outside(null);
   assert.equal(members.read('a').member, null);
 });
+
+test('a disk read that failed once is not remembered, so the next read recovers while the file stays the same', () => {
+  let failing = true;
+  const io: StandbyFileIo = {
+    stamp: () => 'same',
+    read() {
+      if (failing) throw Object.assign(Error('EIO'), { code: 'EIO' });
+      return new Uint8Array(Buffer.from('{"members":{"a":{"joinedAt":1}}}'));
+    },
+    async write() { throw Error('unexpected'); },
+  };
+  const members = createStandbyMembers(io);
+  assert.equal(members.fence('a'), 'unreadable');
+  failing = false;
+  assert.equal(members.fence('a'), 'clean');
+  assert.equal(members.read('a').member?.joinedAt, 1);
+});
+
+test('content-decided unreadable results stay remembered while the file is unchanged', () => {
+  let reads = 0;
+  const io: StandbyFileIo = {
+    stamp: () => 'same',
+    read() { reads += 1; return new Uint8Array(Buffer.from('{not json')); },
+    async write() { throw Error('unexpected'); },
+  };
+  const members = createStandbyMembers(io);
+  assert.equal(members.fence('a'), 'unreadable');
+  assert.equal(members.fence('a'), 'unreadable');
+  assert.equal(reads, 1);
+});

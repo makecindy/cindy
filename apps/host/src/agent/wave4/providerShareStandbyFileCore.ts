@@ -89,7 +89,7 @@ export function createStandbyFileStore<Row>(options: StandbyFileOptions<Row>): S
     try { stamp = io.stamp(); } catch { cache = null; return { status: 'unreadable', reason: 'io' }; }
     if (cache && cache.stamp === stamp) return cache.view;
     const loaded = load();
-    cache = { stamp, view: loaded.view };
+    cache = loaded.view.status === 'unreadable' && loaded.view.reason === 'io' ? null : { stamp, view: loaded.view };
     return loaded.view;
   }
 

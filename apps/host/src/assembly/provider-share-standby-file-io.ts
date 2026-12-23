@@ -16,7 +16,7 @@ export function createNodeStandbyFileIo(file: () => string): StandbyFileIo {
     stamp() {
       const main = statOrNull(file());
       const stat = main ?? statOrNull(`${file()}.bak`);
-      return stat ? `${main ? 'main' : 'bak'}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}` : null;
+      return stat ? `${main ? 'main' : 'bak'}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.mode}` : null;
     },
     read(maxBytes) {
       for (const candidate of [file(), `${file()}.bak`]) {
