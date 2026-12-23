@@ -72,3 +72,25 @@ it('coalesces the original document probe and preserves a newer dismissal during
   expect(await f.actions.guide(f.scope(), { recheck: true })).toMatchObject({ migration: false });
   expect(f.transfers()).toBe(0);
 });
+
+it('migrates the bot pending task open target preference through the portable renderer whitelist', async () => {
+  const f = fixture();
+  f.deps.invokeRemote = async (_id, request) =>
+    request.action === 'caps' ? { setupSnapshot: 1 } : snapshot({
+      rendererPrefs: {
+        'bots.sidebar.pendingTaskOpenTarget': 'main',
+        'bots.chat.showReplyTarget': 'false',
+        'notifications.agentIslandDisplayTarget': 'display-1234',
+      },
+    });
+  const plan = await f.actions.preview(f.scope(), 'old');
+  expect(plan.rendererPrefs).toEqual({
+    key: 'renderer-prefs',
+    state: 'ready',
+    values: {
+      'bots.sidebar.pendingTaskOpenTarget': 'main',
+      'bots.chat.showReplyTarget': 'false',
+    },
+  });
+  expect(f.transfers()).toBe(0);
+});
