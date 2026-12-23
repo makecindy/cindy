@@ -38,7 +38,7 @@ function listen(overrides: Partial<GhEventListenerDeps> = {}) {
     children, spawned, refresh, onFailed, stop,
     say: async (line: string) => { children.at(-1)!.stderr.write(`${line}\n`); await flushPipes(); },
     send: async (...types: string[]) => {
-      for (const type of types) children.at(-1)!.stdout.write(`${JSON.stringify({ type: `com.github.pull_request.${type}.v1` })}\n`);
+      for (const type of types) children.at(-1)!.stdout.write(`com.github.pull_request.${type}.v1\n`);
       await flushPipes();
     },
   };
@@ -48,11 +48,10 @@ beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'se
 afterEach(() => { vi.useRealTimers(); });
 
 it('turns the attach line and each known event into its refresh', async () => {
-  const { children, spawned, refresh, say, send } = listen();
+  const { spawned, refresh, say, send } = listen();
   await tick();
   expect(spawned.mock.calls[0]!.slice(0, 2)).toEqual(['/managed/gh', expect.arrayContaining(['listen', '--follow', '--resource', url])]);
   await say('Listening for events.');
-  children[0]!.stdout.write('not json\nnull\n');
   await send('unknown', 'comment.created', 'check_suite.status.changed', 'review.submitted', 'state.changed');
   expect(refresh.mock.calls.map(([, request]) => request)).toEqual([
     { reason: 'reconnect', notify: [url] },
@@ -101,15 +100,16 @@ it('renews a finished run at once and retries every kind of failure later', asyn
   expect(onFailed).toHaveBeenCalledTimes(4);
 });
 
-it('repeats the stop signal until gh exits, then stays quiet', async () => {
-  const { children, spawned, refresh, send, stop } = listen();
+it('stops gh, repeating the signal if gh ignored it while renewing the login, then stays quiet', async () => {
+  const { children, spawned, refresh, say, send, stop } = listen();
   await tick();
   stop();
-  await tick(1_000);
+  expect(children[0]!.kill).toHaveBeenCalledOnce();
+  await say('Listening for events.');
+  expect(children[0]!.kill.mock.calls).toEqual([[], []]);
   await send('comment.created');
   children[0]!.finish(null);
   await tick(HOUR);
-  expect(children[0]!.kill.mock.calls).toEqual([['SIGTERM'], ['SIGTERM']]);
   expect(spawned).toHaveBeenCalledOnce();
   expect(refresh).not.toHaveBeenCalled();
 });

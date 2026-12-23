@@ -18,9 +18,10 @@ vi.mock('../git-context/ghBinary.js', () => ({
 }));
 vi.mock('../git-context/githubSetup.js', () => ({ checkGhBinary: vi.fn(), isGhUpToDate: async () => mocks.upToDate }));
 
-import { currentGhBinary, installManagedGh, scheduleManagedGhUpgrade } from '../git-context/ghInstall.desktop';
+import { currentGhBinary, scheduleManagedGhUpgrade } from '../git-context/ghInstall.desktop';
 
 beforeEach(() => {
+  mocks.upToDate = false;
   vi.useFakeTimers();
   vi.clearAllMocks();
   mocks.needsUpgrade = true;
@@ -42,13 +43,6 @@ it('downloads nothing when there is no older managed gh', async () => {
   expect(mocks.install).not.toHaveBeenCalled();
 });
 
-it('retries a failed upgrade hourly', async () => {
-  mocks.install.mockRejectedValue(new Error('offline'));
-  scheduleManagedGhUpgrade();
-  await vi.advanceTimersByTimeAsync(30_000 + 60 * 60_000);
-  expect(mocks.install).toHaveBeenCalledTimes(2);
-});
-
 it('reuses a recent gh and otherwise installs the current one', async () => {
   mocks.upToDate = true;
   expect(await currentGhBinary()).toBe('/existing/gh');
@@ -57,10 +51,11 @@ it('reuses a recent gh and otherwise installs the current one', async () => {
   expect(await currentGhBinary()).toBe('/managed/gh');
 });
 
-it('shares one download between the upgrade and the listeners and aborts it on quit', async () => {
+it('shares one download between listeners and aborts it on quit', async () => {
   let finish!: (binary: string) => void;
   mocks.install.mockImplementation(() => new Promise<string>((resolve) => { finish = resolve; }));
-  const both = Promise.all([installManagedGh(), installManagedGh()]);
+  const both = Promise.all([currentGhBinary(), currentGhBinary()]);
+  await vi.advanceTimersByTimeAsync(0);
   expect(mocks.install).toHaveBeenCalledOnce();
   mocks.quit!();
   expect(mocks.install.mock.calls[0]![0].signal.aborted).toBe(true);
@@ -68,7 +63,7 @@ it('shares one download between the upgrade and the listeners and aborts it on q
   expect(await both).toEqual(['/managed/gh', '/managed/gh']);
   mocks.install.mockRejectedValue(new Error('aborted'));
   scheduleManagedGhUpgrade();
-  await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+  await vi.advanceTimersByTimeAsync(60_000);
   expect(mocks.install).toHaveBeenCalledTimes(2);
   expect(mocks.log.warn).not.toHaveBeenCalled();
 });

@@ -5,6 +5,7 @@ import {
   type GithubSetupStartOptions,
   type GithubSetupState,
 } from '../../shared/githubSetup.js';
+import { isBinaryVersionNotOlder, normalizeBinaryVersion, readBinaryVersionOutput } from '../agent-binaries/binary-version-probe.js';
 import { GH_VERSION } from './ghArtifact.js';
 import { resolveGhBinary } from './ghBinary.js';
 import { checkGhAccount, ghAccountEnv } from './ghCliTokenSource.js';
@@ -204,29 +205,23 @@ export class GithubSetup {
   }
 }
 
-function readGhVersion(binary: string, signal?: AbortSignal): Promise<string | undefined> {
+export function checkGhBinary(binary: string, expected?: string, signal?: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     execFile(
       binary,
       ['--version'],
       { timeout: 15_000, windowsHide: true, env: ghAccountEnv(), ...(signal ? { signal } : {}) },
       (err, stdout) => {
-        resolve(err ? undefined : (/^gh version (\S+) /.exec(stdout)?.[1] ?? ''));
+        resolve(!err && (!expected || stdout.startsWith(`gh version ${expected} `)));
       },
     );
   });
 }
 
-export async function checkGhBinary(binary: string, expected?: string, signal?: AbortSignal): Promise<boolean> {
-  const version = await readGhVersion(binary, signal);
-  return version !== undefined && (!expected || version === expected);
-}
-
 export async function isGhUpToDate(binary: string, signal?: AbortSignal): Promise<boolean> {
-  const parse = (version = '') => /^(\d+)\.(\d+)\./.exec(version)?.slice(1).map(Number);
-  const actual = parse(await readGhVersion(binary, signal));
-  const [major, minor] = parse(GH_VERSION)!;
-  return !!actual && (actual[0]! > major! || (actual[0] === major && actual[1]! >= minor!));
+  const output = await readBinaryVersionOutput(binary, signal).catch(() => '');
+  const version = normalizeBinaryVersion(/^gh version (\S+)/.exec(output)?.[1] ?? '');
+  return !!version && isBinaryVersionNotOlder(version, GH_VERSION);
 }
 
 export function deviceCodeFromOutput(output: string): string | undefined {

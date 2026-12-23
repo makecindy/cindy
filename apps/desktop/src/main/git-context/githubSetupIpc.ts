@@ -1,4 +1,3 @@
-import '../downloader/transport.desktop.js';
 import { readGithubAppToken, onGithubAppAuthorizationChanged } from './githubAppAuthorization.desktop.js';
 import { githubInstallationAccess } from './githubInstallationAccess.js';
 import path from 'node:path';
@@ -6,11 +5,9 @@ import { createGithubStar } from './githubStar.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { configureManagedGhRoot, exposeInstalledManagedGh, exposeManagedGhOnPath } from './ghBinary.js';
-import { scheduleManagedGhUpgrade } from './ghInstall.desktop.js';
-import { checkGhBinary, createGithubSetup, type GithubDeviceFlowResult, type GithubSetup } from './githubSetup.js';
-import { ghArtifact, GH_VERSION } from './ghArtifact.js';
-import { installTool } from '../managed-tools/installer.js';
+import { configureManagedGhRoot, exposeInstalledManagedGh } from './ghBinary.js';
+import { installManagedGh, scheduleManagedGhUpgrade } from './ghInstall.desktop.js';
+import { createGithubSetup, type GithubDeviceFlowResult, type GithubSetup } from './githubSetup.js';
 import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
 import { githubConnection } from './githubConnection.js';
 import { readGhostSecret } from '../secrets/providerSecretStore.js';
@@ -131,19 +128,8 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
   };
   let accessGeneration = 0;
   const stopAppChanges = onGithubAppAuthorizationChanged(() => { accessGeneration++; changed(); });
-  const setup = createGithubSetup(changed, async (signal, update) => {
-    const artifact = ghArtifact(process.platform, process.arch);
-    if (!artifact) throw new Error('unsupported');
-    const binary = await installTool({
-      root,
-      artifact,
-      signal,
-      onProgress: ({ status, download }) => update({ phase: status, percent: download.percent ?? undefined, download }),
-      validate: (binary) => checkGhBinary(binary, GH_VERSION),
-    });
-    exposeManagedGhOnPath(root, binary);
-    return binary;
-  });
+  const setup = createGithubSetup(changed, (signal, update) => installManagedGh(signal,
+    ({ status, download }) => update({ phase: status, percent: download.percent ?? undefined, download })));
   activeSetup = setup;
   const stopOwnerChanges = onAppSessionInvalidated(() => { void setup.cancel(); });
   const star = createGithubStar({

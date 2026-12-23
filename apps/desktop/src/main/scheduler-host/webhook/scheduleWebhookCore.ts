@@ -94,6 +94,7 @@ export interface ScheduleWebhookHostOptions {
   local?: boolean;
   remote?: Omit<ScheduleWebhookRemoteDeps, 'onBatch' | 'onChanged'> & { isSignedIn(): boolean };
   onStatusChanged?(): void;
+  onUncoveredGithubPrs?(urls: readonly string[]): void;
   onQuotaExhausted?(quota: RemoteWebhookQuota): void;
 }
 
@@ -582,6 +583,7 @@ export class ScheduleWebhookCore {
       else if (checkUnverified || this.healthyGithubPrUrls.has(url)) degraded.push(url);
     }
     this.healthyGithubPrUrls = nextHealthy;
+    if (checkUnverified) this.options.onUncoveredGithubPrs?.(degraded);
     if (degraded.length > 0 && this.canRearm()) {
       runDetached(() => {
         void this.scheduler.rearmDeferredPrSchedules(degraded).catch((error) => {
