@@ -1175,7 +1175,7 @@
       "confirm": "纳入机组",
       "cancel": "罢",
       "linkDescription": "贴他人所分享之 {{provider}} 链接，彼许之后，归「已可用者」勾选纳之。",
-      "remoteLinkDescription": "请于供方组所在机上之「模型供方」设置中入分享链接。彼许之后，再归「已可用者」勾选纳之。",
+      "remoteLinkDescription": "请于机组所在机上之「模型供方」设置中入分享链接。彼许之后，再归「已可用者」勾选纳之。",
       "pasteLink": "贴分享链接"
     },
     "toast": {
@@ -8417,7 +8417,7 @@
           "clearFilter": "清筛",
           "expand": "展",
           "collapse": "敛",
-          "groupTitle": "{{provider}} 供群",
+          "groupTitle": "{{provider}} 机组",
           "groupCount": "凡 {{count}} 机",
           "groupIdleSummary": "余 {{count}} 机：在席 {{online}} · 离席 {{offline}}",
           "filter": {
@@ -14753,7 +14753,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "请发此讯者于群设中察己所择之机，于其「新建任务」择可用模型或智能路由，另启话题再试。",
-          "buddy": "请于同伴之设中择已连接之可用模型，再遣之。",
+          "buddy": "请带入该同伴之成员察其模型之设。若曾于「本群运行设置」另择模型，请于彼处改之。否则请至「模型供方 → 智能路由 → 同伴之模型」择可用模型，再遣之。",
           "unknown": "请察应答者为何人，俟其模型可用，再遣此讯。"
         },
         "runtimeFailure": {
@@ -15610,6 +15610,7 @@
       },
       "learned": {
         "group": "所习技艺",
+        "loadFailed": "所习技艺未能载入。",
         "empty": "尚无所习之技艺。夜习将屡用之法辑为技艺，君亦可于言谈中令其记之。",
         "meta": "自习而得 · 更于 {{date}}",
         "metaUndated": "自习而得",
