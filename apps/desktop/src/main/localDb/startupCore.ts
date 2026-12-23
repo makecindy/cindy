@@ -138,11 +138,13 @@ export async function openOwnerDatabase(
     if (vec.loaded) installDeletedTaskVectorCleanup(db);
     ensureCjkFtsTempTriggersInstalled(db);
     installHistorySessionWriteCounters(db);
-    const isWriter = lease.kind === 'writer';
+    if (writerLease) {
+      assertAdmission?.();
+      reconcileStaleAsyncAskUserRowsAtStartup(db);
+    }
     writerLease?.release();
     writerLease = null;
     repairImportedSessionTitlesAtStartup(db);
-    if (isWriter) reconcileStaleAsyncAskUserRowsAtStartup(db);
 
     return {
       db,

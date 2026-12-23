@@ -496,6 +496,10 @@ async function openOwnerDatabase(
         }),
       );
     }
+    if (startupWriterLease) {
+      assertRuntimeDbAvailable(filePath);
+      reconcileStaleAsyncAskUserRowsAtStartup(db);
+    }
   } catch (err) {
     clearWorkerMigrationSnapshot();
     if (runtimeCorruptFiles.has(filePath)) {
@@ -565,7 +569,6 @@ async function openOwnerDatabase(
   if (vecResult.loaded) installDeletedTaskVectorCleanup(db);
 
   reconcileStrandedOrcaLeads(db);
-  if (startupLease.kind === 'writer') reconcileStaleAsyncAskUserRowsAtStartup(db);
 
   ensureCjkFtsTempTriggersInstalled(db);
 

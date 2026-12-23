@@ -43,7 +43,8 @@ export function reconcileStaleAsyncAskUserRows(db: Database.Database, acceptedAt
         '$.autoReviewUserText',
         json_object('acceptedAt', ?, 'text', '')
       )
-    WHERE role = 'ask_user'
+    WHERE role IN ('user', 'ask_user', 'plan_review')
+      AND role = 'ask_user'
       AND rewind_at IS NULL
       AND json_valid(content)
       AND json_extract(content, '$.status') = 'pending'
@@ -86,6 +87,7 @@ export async function cancelPendingAsyncAskUserByRequestId(
     })
     .where(and(
       eq(messages.sessionId, sessionId),
+      sql`${messages.role} IN ('user', 'ask_user', 'plan_review')`,
       eq(messages.role, 'ask_user'),
       isNull(messages.rewindAt),
       sql`json_valid(${messages.content})`,
