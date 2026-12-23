@@ -3,7 +3,7 @@ import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import type { PluginRetirement } from './pluginRetirement.js';
 
 interface UpdateRuntime {
-  retirement: Pick<PluginRetirement, 'retire' | 'retireForLocalUpdate'>;
+  retirement: Pick<PluginRetirement, 'retire' | 'retireForLocalUpdate' | 'assertRestartNotRequired'>;
   broker: {
     stopAndWait(id: string, reason?: 'plugin-update'): Promise<void>;
     whenProcessesExited(id: string, callback: () => void): void;
@@ -28,6 +28,7 @@ export async function stopRuntimeForUpdate(
   runtime: UpdateRuntime,
 ): Promise<void> {
   const { broker, retirement, spawnIfResident } = runtime;
+  retirement.assertRestartNotRequired(instanceId);
   let localRetirement: Promise<void> | undefined;
   if (localUpdateReleased) {
     const installed = () => {
@@ -42,12 +43,20 @@ export async function stopRuntimeForUpdate(
         current.manifest.version === previousGhost.manifest.version &&
         ghostInstallApprovalToken(current.approval) === ghostInstallApprovalToken(previousGhost.approval)) spawnIfResident(current);
     });
-    if (localRetirement) await localRetirement;
+  }
+  if (localRetirement) {
+    try {
+      await localRetirement;
+    } catch (error) {
+      retirement.assertRestartNotRequired(instanceId, error);
+      throw error;
+    }
   }
   try {
     if (!localRetirement) await retirement.retire(instanceId, reason);
     await broker.stopAndWait(instanceId, reason);
   } catch (error) {
+    retirement.assertRestartNotRequired(instanceId, error);
     broker.whenProcessesExited(instanceId, () => {
       if (!runtime.ownerIsCurrent()) return;
       const current = runtime.findInstalled(instanceId);

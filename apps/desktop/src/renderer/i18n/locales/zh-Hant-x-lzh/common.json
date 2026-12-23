@@ -10939,6 +10939,7 @@
       "errors": {
         "fileInvalid": "非合法之 .cindy 法器卷",
         "hostUnsupported": "當前 Cindy 不能識此法器之清單格式。",
+        "restartRequired": "法器已啟，今不可用。請重啟 Cindy 後再用。",
         "reinstallCleanupPending": "此法器尚未卸畢，請稍後再納",
         "reinstallStartupCleanupPending": "此法器尚未卸畢。Cindy 下次啟動時續理，清畢可復納",
         "alreadyInstalled": "此法器已納",

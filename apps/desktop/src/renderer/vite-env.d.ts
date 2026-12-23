@@ -1552,7 +1552,7 @@ interface ElectronAPI {
     answerRemoteSettingsDirectory: (answer: import('../shared/remotePluginSettings').RemotePluginSettingsDirectoryAnswer) => Promise<void>;
     recommendationsSync: () => import('../shared/homePluginRecommendations').HomePluginRecommendationsSnapshot;
     /** 首帧同步拉取已装清单(规则 7:意识面板与内置面板同帧注册,无跳变)。 */
-    listSync: () => { ghosts: import('../shared/ghost').InstalledGhost[] };
+    listSync: () => { ghosts: import('../shared/ghost').DesktopInstalledGhost[] };
     onForgeOidcInstallConfirmRequest: (
       callback: (payload: {
         requestId: string;
@@ -1691,7 +1691,7 @@ interface ElectronAPI {
     peekPendingInstall: () => Promise<import('../shared/cindyFile').PendingCindyFileInstall | null>;
     onChanged: (
       callback: (payload: {
-        ghosts: import('../shared/ghost').InstalledGhost[];
+        ghosts: import('../shared/ghost').DesktopInstalledGhost[];
         rosterChanged?: boolean;
       }) => void,
     ) => () => void;

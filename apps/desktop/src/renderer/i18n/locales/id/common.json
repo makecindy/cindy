@@ -11000,6 +11000,7 @@
       "errors": {
         "fileInvalid": "Bukan berkas Plugin .cindy yang valid",
         "hostUnsupported": "Versi Cindy ini tidak dapat membaca format manifes Plugin ini.",
+        "restartRequired": "Plugin diaktifkan, tetapi saat ini tidak tersedia. Mulai ulang Cindy untuk menggunakannya kembali.",
         "reinstallCleanupPending": "Uninstal sebelumnya belum selesai. Coba pasang plugin lagi nanti.",
         "reinstallStartupCleanupPending": "Uninstal sebelumnya belum selesai. Cindy akan melanjutkan pembersihan saat berikutnya dijalankan. Kamu bisa memasang ulang plugin setelah pembersihan selesai.",
         "alreadyInstalled": "Plugin ini sudah terpasang",

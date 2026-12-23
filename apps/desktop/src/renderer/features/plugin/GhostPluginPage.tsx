@@ -1004,7 +1004,7 @@ function LocalPluginCatalogSource({
   }, [catalogTab, query, pluginCatalogVisible, installedLimit, displayInstalledItems.length, pluginCatalogListRef]);
 
   const updatableInstalledItems = useMemo(
-    () => installedItems.filter((item) => item.marketUpdate !== null || item.githubUpdate !== null),
+    () => installedItems.filter((item) => !item.restartRequired && (item.marketUpdate !== null || item.githubUpdate !== null)),
     [installedItems],
   );
   const githubBannerUpdates = useMemo<NamedGithubReleaseUpdate[]>(
@@ -2164,12 +2164,13 @@ function LocalPluginCatalogSource({
     const enabled = approved ? effectiveEnabled(boundDetail.id, boundGhost.enabled) : false;
     const action = boundDetail ? ghostPrimaryAction(boundDetail) : 'manage';
     const installedControls = approved ? {
+      restartRequired: boundGhost.restartRequired,
       enable: <PluginDetailEnableControl name={boundDetail.name} enabled={enabled}
-        disabled={scopeDir !== null && !boundGhost.enabled}
+        disabled={boundGhost.restartRequired || (scopeDir !== null && !boundGhost.enabled)}
         onToggle={next => void handleToggle(boundDetail.id, next, boundDetail.name)} />,
       use: action !== 'manage' ? <Button type="button"
         variant={marketDetail.installState === 'update-available' || boundDetail.oauthAuthorizationExpired || boundGhost.oauthScopeStale ? 'secondary' : 'cta'}
-        size="lg" disabled={!enabled} onClick={() => handlePrimaryAction(boundDetail)}>
+        size="lg" disabled={!enabled || boundGhost.restartRequired} onClick={() => handlePrimaryAction(boundDetail)}>
         {action === 'command' ? <MessageCircle size={14} aria-hidden="true" /> : null}
         {t(action === 'panel' ? 'settings.ghosts.detail.useAction' : 'settings.ghosts.detail.chatAction')}
       </Button> : undefined,
@@ -3045,9 +3046,10 @@ export const GhostPluginCard = memo(function GhostPluginCard({
   const enabled = effectiveEnabled ?? item.enabled;
   const needsReapproval = onReapprove !== undefined &&
     item.approvalState !== undefined && item.approvalState !== 'approved';
-  const showDisabledStatus = !readOnly && enabled === false && !item.retirement && !needsReapproval;
+  const showDisabledStatus = !readOnly && !item.restartRequired && enabled === false && !item.retirement && !needsReapproval;
   const muted = enabled === false && !item.retirement && !needsReapproval;
   const warningKeys = ([
+    item.restartRequired ? 'settings.ghosts.errors.restartRequired' : null,
     needsReapproval ? 'settings.ghosts.reapproval.badge' : null,
     item.oauthAuthorizationExpired ? 'settings.ghosts.page.oauthAuthorizationExpired' : null,
   ] as const).filter(key => key !== null);
@@ -3060,9 +3062,9 @@ export const GhostPluginCard = memo(function GhostPluginCard({
     ? t('settings.ghosts.retirement.cardNotice')
     : unreadSummary || item.description || item.id;
   const updateProgress = usePluginInstallProgress(
-    readOnly || needsReapproval ? null : updateProgressKey ?? marketItem?.pluginId,
+    readOnly || needsReapproval || item.restartRequired ? null : updateProgressKey ?? marketItem?.pluginId,
   );
-  const onUpdate = needsReapproval ? undefined : onPluginUpdate;
+  const onUpdate = needsReapproval || item.restartRequired ? undefined : onPluginUpdate;
   const updateFailed = updateProgress?.download.phase === 'failed';
   const updateOffered = Boolean(updateVersion && onUpdate);
   const updateRing = updateProgress && (!updateFailed || updateOffered) ? updateProgress : null;
@@ -3111,7 +3113,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
     primaryControl = (
       <CardPillButton onClick={onManage} label={t('newChat.pluginSetup.account.reconnect')} />
     );
-  } else if (enabled && primary === 'panel') {
+  } else if (enabled && !item.restartRequired && primary === 'panel') {
     primaryControl = (
       <CardPillButton
         onClick={onPrimary}
@@ -3119,7 +3121,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
         ariaLabel={t('settings.ghosts.page.useAria', { name: item.name })}
       />
     );
-  } else if (enabled && primary === 'command') {
+  } else if (enabled && !item.restartRequired && primary === 'command') {
     conversationControl = (
       <CardPillButton
         onClick={onPrimary}
