@@ -7,7 +7,7 @@ import {
 import { forbid, mountPage, type UiPageContext } from '../../ui-page/harness';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../src/shared/worktreeBranchSync';
 import type { LinkedWorktreeInfo } from '../../../src/shared/worktreeCheckout';
-import type { WorkspaceClutterSummary } from '../../../src/shared/worktreeWorkspaceClutter';
+import type { WorkspaceClutterRequest, WorkspaceClutterSummary } from '../../../src/shared/worktreeWorkspaceClutter';
 
 if (!crypto.randomUUID) {
   let sequence = 0;
@@ -255,6 +255,24 @@ mountPage({
           baseRepo: '/projects/cindy', items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: true,
         }),
         worktreeCleanupIdle: forbid('worktreeCleanupIdle'),
+      }),
+      ...(ctx.case.startsWith('cleanup-') && {
+        worktreeWorkspaceClutterSummaryV3: async ({ baseRepo }: WorkspaceClutterRequest): Promise<WorkspaceClutterSummary> => {
+          if (baseRepo !== '/projects/cindy') throw new Error('Unexpected cleanup repository');
+          if (ctx.case !== 'cleanup-partial' && ctx.case !== 'cleanup-unmeasured') return clutterSummary;
+          return {
+            localBranchCount: 0,
+            cindyBranchCount: 0,
+            worktreeCount: 4,
+            idleWorktreeCount: 4,
+            activeWorktreeCount: 0,
+            failedCleanupCount: 0,
+            protectedWorktreePaths: [],
+            tier: 'suggest',
+            countsPartial: true,
+            ...(ctx.case === 'cleanup-partial' && { measuredCount: 3, estimatedIdleBytes: 36 * 1024 }),
+          };
+        },
       }),
     };
   },
