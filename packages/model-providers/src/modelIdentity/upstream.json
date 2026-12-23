@@ -1,6 +1,6 @@
 {
   "path": "packages/model-identity",
-  "commit": "daab672707613517a8b5c8dd17631277902520ba",
+  "commit": "36f811017ba9297146e96a76be632836d3964ec3",
   "files": [
     {
       "source": "src/types.ts",
@@ -30,7 +30,7 @@
     {
       "source": "src/allowlist.ts",
       "target": "src/modelIdentity/allowlist.ts",
-      "sha256": "e3e238e2bdad24d88eee7999b9d4d72da5609f4ce92597b7fac9217d5654fdfe"
+      "sha256": "c4134b8e8171cc5e03304035e290d0b5fd240ca0cac6af9a37906f7e147c7b85"
     },
     {
       "source": "src/index.ts",

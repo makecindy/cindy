@@ -18,6 +18,19 @@ describe('matchAllowedModelId', () => {
   it('does not match a different version', () => {
     expect(matchAllowedModelId('claude-sonnet-4-5', new Set(['claude-sonnet-4.6']))).toBeUndefined();
   });
+
+  it('matches suffixed spellings to the listed vendor-prefixed model', () => {
+    const editions = new Set(['qwen/qwen3.7-max', 'qwen3.7']);
+    expect(matchAllowedModelId('qwen3.7-max', editions)).toBe('qwen/qwen3.7-max');
+    expect(matchAllowedModelId('qwen3.7-max-high', editions)).toBe('qwen/qwen3.7-max');
+    expect(matchAllowedModelId('qwen3.7-high', editions)).toBe('qwen3.7');
+  });
+
+  it('prefers an exactly listed spelling among spellings of one model', () => {
+    const both = new Set(['claude-opus-5-5', 'anthropic/claude-opus-5.5']);
+    expect(matchAllowedModelId('claude-opus-5.5', both)).toBe('claude-opus-5-5');
+    expect(matchAllowedModelId('claude-opus-5-5', both)).toBe('claude-opus-5-5');
+  });
 });
 
 describe('isGeminiModel', () => {
