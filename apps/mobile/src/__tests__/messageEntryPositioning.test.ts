@@ -359,7 +359,7 @@ describe('leaving a task after its older reading place was superseded', () => {
     commit();
     const openedAtOlder = h.bindings.listRef.current.scrollToIndex.mock.calls
       .some(([target]: [{ index: number }]) => h.bindings.listData[target.index].key === 'older');
-    if (options.tapBeforeSync) callback('entryBookmarkRef.current = null;\n    reopeningAnchorRef.current = null;', h.bindings)();
+    if (options.tapBeforeSync) callback('entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK && !readingPosition?.isHydrating()', h.bindings)();
     fresh = true;
     commit();
     leave();
@@ -386,7 +386,7 @@ describe('leaving a task after its older reading place was superseded', () => {
     const entryBookmarkRef = ref<unknown>(undefined);
     const WAITING_FOR_ENTRY_BOOKMARK = Symbol('waiting');
     entryBookmarkRef.current = WAITING_FOR_ENTRY_BOOKMARK;
-    const take = callback('entryBookmarkRef.current = null;\n    reopeningAnchorRef.current = null;', {
+    const take = callback('entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK && !readingPosition?.isHydrating()', {
       entryBookmarkRef, reopeningAnchorRef: ref(null), WAITING_FOR_ENTRY_BOOKMARK,
       readingPosition: { isHydrating: () => true, write },
     });
