@@ -3949,17 +3949,6 @@ export class ClaudeCodeAgent extends BaseAgent {
         return remoteQuery;
       }
 
-      const additionalDirectories = [...new Set([...mutableExtraDirs, ...mutableWritableDirs])];
-      activeQueryHasDirectoryGrants = additionalDirectories.length > 0;
-      const sdkAdditionalDirectories = hosted
-        ? additionalDirectories.map((dir) => path.resolve(dir)).filter((dir) =>
-          hosted.mirrorRoot && isInsideDeviceHostedRoot(dir, hosted.mirrorRoot))
-        : additionalDirectories;
-      activeQueryDirectoryGeneration = autoReviewDirectoryGeneration;
-      activeQueryReadonlyDirs = [...mutableExtraDirs];
-      extraDirsRebuildAttempted = false;
-      const sdkStartPermissionMode = extra?.permissionMode ?? effectiveSdkPermissionMode();
-      sdkInPlanMode = sdkStartPermissionMode === 'plan';
       companionEnvironment?.assertCurrent?.();
       const consumeInitialManagedSkills = prefetchedInitialManagedSkills;
       prefetchedInitialManagedSkills = undefined;
@@ -4155,6 +4144,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           : hosted ? ['project', 'local'] : ['user', 'project', 'local'];
       const localQueryTokenRef: { version: string | null } = { version: null };
       const exitDiagnostics = new ClaudeProcessExitDiagnostics();
+      let sdkAdditionalDirectories: string[] = [];
+      let sdkStartPermissionMode: SdkPermissionMode = 'default';
       const createLocalQueryArgs = (): Parameters<typeof sdkQuery>[0] => ({
         prompt: (requestedHostSkips.length ? selectedInput() : inputQueue) as unknown as Parameters<typeof sdkQuery>[0]['prompt'],
         options: {
@@ -4322,6 +4313,17 @@ export class ClaudeCodeAgent extends BaseAgent {
         activeQueryModelEnvGeneration = applyModelOutputEnv();
         await prepareFlagSettings();
         companionEnvironment?.assertCurrent?.();
+        sdkStartPermissionMode = extra?.permissionMode ?? effectiveSdkPermissionMode();
+        sdkInPlanMode = sdkStartPermissionMode === 'plan';
+        const additionalDirectories = [...new Set([...mutableExtraDirs, ...mutableWritableDirs])];
+        activeQueryHasDirectoryGrants = additionalDirectories.length > 0;
+        sdkAdditionalDirectories = hosted
+          ? additionalDirectories.map((dir) => path.resolve(dir)).filter((dir) =>
+            hosted.mirrorRoot && isInsideDeviceHostedRoot(dir, hosted.mirrorRoot))
+          : additionalDirectories;
+        activeQueryDirectoryGeneration = autoReviewDirectoryGeneration;
+        activeQueryReadonlyDirs = [...mutableExtraDirs];
+        extraDirsRebuildAttempted = false;
         const queryArgs = createLocalQueryArgs();
         if (newSdkSessionId) sdkSessionId = newSdkSessionId;
         onRuntimeStartAttempted();

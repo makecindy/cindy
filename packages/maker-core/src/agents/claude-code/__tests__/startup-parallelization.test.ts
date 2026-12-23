@@ -156,6 +156,36 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent parallel startup across user scenarios', () => {
+  it('uses the latest writable directory grants when transcript preflight overlaps a query rebuild', async () => {
+    const workingDir = await makeTempDir();
+    const grantedDir = await makeTempDir();
+    const preflightEntered = createDeferred();
+    const releasePreflight = createDeferred();
+    preflightHook.onEnsureTranscript = async () => {
+      preflightEntered.resolve();
+      await releasePreflight.promise;
+    };
+
+    sdkMock.query.mockImplementation(() => createFakeQuery());
+    const agent = new ClaudeCodeAgent(createBaseDeps().deps);
+    const handle = await agent.startSession({
+      sessionId: 'directory-grant-rebuild-race',
+      workingDir,
+      model: 'claude-sonnet-4-6',
+    });
+    liveHandles.push(handle);
+
+    await handle.setWritableDirs?.([grantedDir]);
+    const sendPromise = handle.send({ type: 'user', content: 'start the rebuilt query' });
+    await preflightEntered.promise;
+    await handle.setWritableDirs?.([]);
+    releasePreflight.resolve();
+    await sendPromise;
+
+    expect(sdkMock.query).toHaveBeenCalledTimes(2);
+    expect(sdkMock.query.mock.calls[1]?.[0].options.additionalDirectories).toBeUndefined();
+  });
+
   it('runs Wave 1 (env + memory) and Wave 2 (disabled skills + managed skills) concurrently after auth while keeping Wave 1 before Wave 2', async () => {
     const workingDir = await makeTempDir();
     const configDir = await makeTempDir();
