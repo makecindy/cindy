@@ -992,7 +992,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     target.signal?.throwIfAborted();
     await deps.drainPersistQueue();
     const sessionRow = await deps.getSessionRow(sessionId);
-    if (!sessionRow || sessionRow.status === 'deleted' || (!sessionRow.sdkSessionId && !target.rebuildFreshSwitchHandoff)) {
+    if (!sessionRow || sessionRow.status === 'deleted' ||
+        (!sessionRow.sdkSessionId && (!target.rebuildFreshSwitchHandoff || target.replacementRoute))) {
       return 'not-needed';
     }
     if (sessionRow.agentKind === 'codex' && !target.rebuildFreshSwitchHandoff) return 'not-needed';
@@ -1148,7 +1149,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       sourceProviderId: sessionRow.providerId ?? null,
       expectedClearedAt: sessionRow.clearedAt,
       ...(target.rebuildFreshSwitchHandoff && sessionRow.sdkSessionId ? { expectedSdkSessionId: sessionRow.sdkSessionId } : {}),
-      ...(target.replacementRoute ? {
+      ...(target.replacementRoute && sessionRow.sdkSessionId ? {
         replacementRoute: { ...target.replacementRoute, expectedSdkSessionId: sessionRow.sdkSessionId },
       } : {}),
     }, ...(target.signal ? [target.signal] : []));
