@@ -30,6 +30,18 @@ const ctx = (over: Partial<PluginCompanionContext> = {}): PluginCompanionContext
   ({ ghostId: 'p', assertAuthorized: () => {}, ...over });
 const hub = () => createCompanionWatchHub({ send: () => true, approved: () => true });
 
+it('guards a scoped member model change and rejects unrelated fields', async () => {
+  const a = adapter();
+  a.setMemberModel = vi.fn(async () => ({status: 'cancelled' as const}));
+  const route = { agentKind: 'codex', model: 'demo', providerId: 'demo' };
+  const change = { kind: 'setMemberModel', companionId: 'b1', workerSessionId: 'w', route };
+  await expect(handlePluginCompanionRequest(a, hub(), {...change,route:{...route,extra:true}}, ctx()))
+    .resolves.toMatchObject({ok:false,error:{code:'INVALID_PARAMS'}});
+  await expect(handlePluginCompanionRequest(a, hub(), change, ctx()))
+    .resolves.toEqual({ok:true,data:{status:'cancelled'}});
+  expect(a.setMemberModel).toHaveBeenCalledTimes(1);
+});
+
 it('validates the companion id and checks authorization again before returning projects', async () => {
   const a = adapter();
   const read = { kind: 'projects', companionId: 'b1' };

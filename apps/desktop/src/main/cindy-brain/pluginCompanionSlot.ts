@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { parseMemberModel, type changeMemberModel } from '../maker-ipc/pluginMemberModel.js';
 import type { GhostPipeCompanionsChanged } from '../../shared/ghost.js';
 import type {
   PluginCompanion, PluginCompanionAnswer, PluginCompanionAvatar, PluginCompanionHistory, PluginCompanionInteractionDetail, PluginCompanionProject, PluginCompanionReply,
 } from '../../shared/pluginCompanions.js';
 
 export interface PluginCompanionAdapter {
+  setMemberModel?(request: Parameters<typeof changeMemberModel>[0], ctx: PluginCompanionContext): ReturnType<typeof changeMemberModel>;
   projects(companionId: string, guard: () => void): Promise<PluginCompanionProject[]>;
   list(guard: () => void): Promise<PluginCompanion[]>;
   avatar(companionId: string, guard: () => void): Promise<PluginCompanionAvatar>;
@@ -69,6 +71,15 @@ export async function handlePluginCompanionRequest(
         const companions = await adapter.list(ctx.assertAuthorized);
         ctx.assertAuthorized();
         return { ok: true as const, data: { companions, observedAt: Date.now() } };
+      }
+      case 'setMemberModel': {
+        const change = parseMemberModel(request);
+        if (!change) return fail('INVALID_PARAMS');
+        if (!adapter.setMemberModel) return fail('HOST_NOT_READY');
+        ctx.assertAuthorized();
+        const data = await adapter.setMemberModel(change, ctx);
+        ctx.assertAuthorized();
+        return { ok: true as const, data };
       }
       case 'projects': {
         const companionId = idParam(request.companionId);

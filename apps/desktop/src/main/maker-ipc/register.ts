@@ -220,6 +220,7 @@ import { assertPluginObservableTask, listPluginObserveTasks, listPluginSessionSt
 import { openPluginSession, readPluginSessionStatuses } from './pluginSessionNavigation.js';
 import { selectSessionWithCount } from '../localDb/sessionQueries.js';
 import { createPluginCompanionHost } from './pluginCompanionHost.js';
+import { changeMemberModel } from './pluginMemberModel.js';
 import { createPluginTargetStore } from './pluginTargetStore.js';
 import { collectPluginAttachmentPayloadTexts, withPluginMessageAttachments } from '../cindy-media/pluginMessageAttachments.js';
 import { isPluginTaskPermissionMode, type PluginTaskRoute, type PluginTaskRequest, type PluginTaskView } from '../../shared/pluginTasks.js';
@@ -19994,6 +19995,33 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   if (liveReader) makerSessionRegistry.handle(COMPANION_LIVE_CHANNEL, liveReader);
   const companionHub = setPluginCompanionAdapter({
     ...companionHost,
+    setMemberModel: (request, ctx) => changeMemberModel(request, {
+      guard: ctx.assertAuthorized,
+      companion: id => companionHost.localIdentity(id, ctx.assertAuthorized),
+      projects: id => companionHost.projects(id, ctx.assertAuthorized),
+      tasks: listPluginObserveTasks,
+      worker: async (callerLeadSessionId, workerId) => {
+        const found = await orcaTeamService.resolveWorkerSession({ callerLeadSessionId, workerId });
+        if (!found.ok || await orcaRemoteWorkers.isRemoteWorker(found.sessionId)) return null;
+        return found.sessionId;
+      },
+      read: async targetSessionId => {
+        const current = await sessionControlService.getSessionRuntime({ targetSessionId });
+        if (!current.ok) throw Error('TARGET_UNAVAILABLE');
+        if (current.runtime.pendingMutation) throw Error('TASK_BUSY');
+        return { generation: current.runtime.runtimeGeneration, profile: current.runtime.effectiveProfile };
+      },
+      confirm: (target, from, to) => confirmInWindow(getDeepLinkMainWindow(), {
+        title: t('bots.invitation.changeModel'),
+        message: t('quotaCard.switchModelDetail').replace(/{{(from|to)}}/g, (_, key) => key === 'from' ? from : to),
+        detail: [getInstalledGhostName(ctx.ghostId) ?? ctx.ghostId, ctx.ghostId, target].join('\n'),
+        confirmText: t('bots.invitation.changeModel'),
+        cancelText: t('pluginCompanionAnswer.cancel'),
+        bringToFront: true,
+      }),
+      write: (targetSessionId, expectedGeneration, patch, beforeMutation) =>
+        sessionControlService.setSessionRuntime({ targetSessionId, expectedGeneration, patch, beforeMutation, builtinSourceOnly: true }),
+    }),
     list: guard => {
       settleCompanionOwner();
       subscribeCompanionChanges();

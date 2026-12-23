@@ -74,6 +74,8 @@ vi.mock('../botLinkedProjects.js', () => ({
 
 it('only exposes linked local projects of a visible local companion', async () => {
   const host = createPluginCompanionHost(deps());
+  expect(await host.localIdentity('ada', answering.guard)).toEqual({ id: 'ada-main', name: 'ADA' });
+  await expect(host.localIdentity('far', answering.guard)).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
   expect(await host.projects('ada', answering.guard)).toEqual([{ name: 'ada', path: '/local', available: true }]);
   await expect(host.projects('far', answering.guard)).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
   await expect(host.projects('gone', answering.guard)).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });

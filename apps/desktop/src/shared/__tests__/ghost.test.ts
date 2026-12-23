@@ -4752,6 +4752,10 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
     });
     expect(await bridge.api.companions.projects({ companionId: 'a' })).toEqual({ projects: [] });
     expect(sent).toEqual([{ type: 'companions-request', kind: 'projects', companionId: 'a' }]);
+    await bridge.api.companions.setMemberModel({ companionId: 'a', workerSessionId: 'w', route: { model: 'm' } });
+    expect(sent.at(-1)).toEqual({
+      type: 'companions-request', kind: 'setMemberModel', companionId: 'a', workerSessionId: 'w', route: { model: 'm' },
+    });
   });
 });
 

@@ -662,6 +662,10 @@ instanceId、generation、outcome（completed/failed/cancelled/interrupted）及
   - `lastReplyAt` 是最新一条完成回复的持久化时间。一轮工作结束（`phase` 由 `running` 变为 `completed` 或 `lastReplyAt` 变化）时读一次 `reply`，即可拿到这一轮的最后一条消息。
   - 可选的 `unread` 是当前桌面侧栏的伙伴未读标记。读取快照只返回布尔值。旧客户端或状态不可用时该字段缺省。状态灯可优先显示运行状态，闲时用 `unread === true` 点亮绿灯。
 - `projects({companionId})`：桌面插件可用 `await cindy.companions.projects({ companionId })` 只读获取 `{ projects: Array<{ name: string; path: string; available: boolean }> }`。需同时声明并获准 `agent.companions`、`agent.tasks` 和 `agent.targets`。仅返回当前可见本机伙伴已关联的本机项目，路径可能包含私人信息，按需读取。该调用不发送对话消息，也不授予文件访问权限。旧客户端先检测方法是否存在，遇到 `UNSUPPORTED_CAPABILITY` 隐藏入口，遇到 `PERMISSION_DENIED` 停止读取。
+- `setMemberModel({ companionId, taskId?, project?, workerSessionId?, route })`：仅桌面本机，调用前检测方法是否存在，需同时声明并获准伙伴、任务和目标权限。仅在用户明确选择更换模型时调用。宿主展示插件、目标和新旧模型，用户取消后停止，不自动重试。
+  - 更改已关联项目里的可见未归档任务时，同时传入任务 ID 和 `projects` 返回的可用项目路径。更改该任务的 Worker 时再传其精确会话 ID。只传 Worker 会话 ID 时，必须属于该伙伴的主会话。不可直接修改伙伴主会话。
+  - `route` 必填 `agentKind`（cc、codex 或 pi）、`providerId`、`model`，可选 `effort` 和 `fastMode`。不支持远程 Worker、远程引擎或插件引擎。
+  - 返回状态 `applied`、`deferred`、`cancelled`、`unsupported` 或 `failed`。延后生效时不要提示已经切换。权限失效、任务忙或目标不再可见时请求可能被拒绝。此调用不会发送对话消息。
 - `avatar({companionId})`：返回 `{src, fallback}`。`src` 为 `data:image/jpeg` 头像或 null（伙伴用表情做头像时）；`fallback` 是可直接画的单个字形。
 - `reply({companionId})`：返回 `{reply:null | {text, createdAt, truncated}}`：伙伴主对话里最新一条可见回复的文字（其他电脑上的伙伴从它的主力电脑读取），最多 8000 字，超出时 `truncated=true`；不含更早的消息、附件、私密内容或子 Agent 输出。回复可能含个人或工作信息，插件不得外传或长期保存。
 - `history({companionId, limit?})`：返回 `{history:null | {messages, more}}`：伙伴主对话里最近的 `limit` 条消息（默认 20，最多 50），从旧到新，每条 `{role:'user'|'assistant', text, createdAt, truncated}`，单条最多 2000 字。
