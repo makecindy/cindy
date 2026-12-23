@@ -2462,6 +2462,34 @@ describe('Bot canonical Session lifecycle', () => {
     expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
   });
 
+  it('prepares and saves an animated GIF buddy avatar with its original bytes', async () => {
+    h.ownerScopeKey = 'local:fixture:1';
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const filePath = join(h.userDataDir, 'companion-avatar.gif');
+    writeFileSync(filePath, gif);
+    try {
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const source = await invoke('local-db:bots:choose-avatar-source', undefined);
+      expect(h.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({
+        filters: [expect.objectContaining({ extensions: expect.arrayContaining(['png', 'jpg', 'jpeg', 'webp', 'gif']) })],
+      }));
+      expect(source).toEqual({ canceled: false, previewDataUrl: `data:image/gif;base64,${gif.toString('base64')}` });
+
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const saved = await invoke('local-db:bots:choose-avatar', { botId: 'bot-1' });
+      expect(h.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({
+        filters: [expect.objectContaining({ extensions: expect.arrayContaining(['png', 'jpg', 'jpeg', 'webp', 'gif']) })],
+      }));
+      expect(saved.canceled).toBe(false);
+      expect(saved.profile.avatar).toMatch(/\.gif$/);
+      expect(readFileSync(resolveSafe(saved.profile.avatar).absPath)).toEqual(gif);
+    } finally {
+      rmSync(filePath, { force: true });
+    }
+  });
+
   it('rejects an untrusted source chooser before opening a file dialog', async () => {
     h.showOpenDialog.mockClear();
     vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
