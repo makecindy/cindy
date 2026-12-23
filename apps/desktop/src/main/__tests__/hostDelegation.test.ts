@@ -26,6 +26,8 @@ import {
   resolveHostDelegation,
   startHostEventBridge,
 } from '../host-delegation';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { deliverHostPreferencePush } from '../hostPluginPushDelivery';
 import { createIpcChannelUsage } from '../ipcChannelUsage';
 import { GhostInstallConsentWindowBridge } from '../cindy-brain/ghostInstallConsentWindowBridge.js';
@@ -671,6 +673,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     const historyChanges: unknown[] = [];
     const sidebarChanges: unknown[] = [];
     let projectAliasesNotified = false;
+    const taskTagsChanges: Array<{ payload: unknown; ownerStamp: unknown }> = [];
     const errors: unknown[] = [];
     const pluginPushes: unknown[] = [];
     const scheduleEvents: Array<{ event: unknown; ownerStamp: unknown }> = [];
@@ -700,6 +703,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
           res.write('data: {"seq":14,"type":"group_resource_changed","groupId":"group-fixture","ownerStamp":{"dataOwnerId":"list-owner","ownerGeneration":7}}\n\n');
           res.write('data: {"seq":15,"type":"plugin_push","channel":"companion-wallpapers:changed","payload":{"buddy":{"wallpaperId":"cindy-studio"}},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
           res.write('data: {"seq":16,"type":"plugin_push","channel":"session-import:progress","payload":{"requestId":"job","status":"done","startedAt":1,"finishedAt":2,"items":[]},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
+          res.write('data: {"seq":17,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-1","name":"Review","color":"blue"}]},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
         } else {
           res.writeHead(404);
           res.end();
@@ -732,6 +736,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
       onProjectAliasesChanged: event => {
         projectAliasesNotified = event.catalogChanged === true;
       },
+      onTaskTagsChanged: (payload, ownerStamp) => taskTagsChanges.push({ payload, ownerStamp }),
       onError: (err) => {
         console.error('SSE bridge error:', err);
         errors.push(err);
@@ -739,7 +744,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     });
 
     for (let i = 0; i < 20; i++) {
-      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 4 && scheduleEvents.length) break;
+      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 4 && scheduleEvents.length && taskTagsChanges.length) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
@@ -782,6 +787,69 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     ]);
     expect(sidebarChanges).toEqual([{ sessionId: 's1' }]);
     expect(projectAliasesNotified).toBe(true);
+    expect(taskTagsChanges).toEqual([{
+      payload: { tags: [{ id: 'tag-1', name: 'Review', color: 'blue' }] },
+      ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },
+    }]);
+  });
+
+  it('forwards only validly stamped task_tags_changed SSE events and drops missing or malformed stamps', async () => {
+    const activeOwner = { dataOwnerId: 'o1', ownerGeneration: 3 };
+    const sent: unknown[][] = [];
+    const broadcasts: unknown[] = [];
+    const receivedStamps: unknown[] = [];
+
+    const server = http.createServer((req, res) => {
+      if (req.url?.startsWith('/events')) {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+        });
+        res.flushHeaders();
+        res.write('data: {"seq":1,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-1","name":"Review","color":"blue"}]},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
+        res.write('data: {"seq":2,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-2","name":"Unstamped","color":"red"}]}}\n\n');
+        res.write('data: {"seq":3,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-3","name":"EmptyOwner","color":"green"}]},"ownerStamp":{"dataOwnerId":"","ownerGeneration":3}}\n\n');
+        res.write('data: {"seq":4,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-4","name":"Malformed","color":"yellow"}]},"ownerStamp":{"dataOwnerId":"o1"}}\n\n');
+        res.write('data: {"seq":5,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-5","name":"WrongOwner","color":"purple"}]},"ownerStamp":{"dataOwnerId":"o2","ownerGeneration":3}}\n\n');
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const stop = startHostEventBridge({
+      baseUrl: `http://127.0.0.1:${port}`,
+      token: 'test-token',
+      broadcast: (payload) => broadcasts.push(payload),
+      onTaskTagsChanged: (payload, ownerStamp) => {
+        receivedStamps.push(ownerStamp);
+        if (isDataOwnerPushStamp(ownerStamp) && ownerStamp.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, activeOwner)) {
+          sent.push(['local-db:task-tags:changed', payload, ownerStamp]);
+        }
+      },
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(receivedStamps).toHaveLength(5);
+      }, { timeout: 2000 });
+    } finally {
+      stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    expect(broadcasts).toEqual([]);
+    expect(receivedStamps).toHaveLength(5);
+    expect(sent).toEqual([
+      [
+        'local-db:task-tags:changed',
+        { tags: [{ id: 'tag-1', name: 'Review', color: 'blue' }] },
+        activeOwner,
+      ],
+    ]);
   });
 });
 

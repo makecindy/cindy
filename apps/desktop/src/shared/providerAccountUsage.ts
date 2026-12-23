@@ -1,4 +1,5 @@
 import type { MiniMaxPlanUsageSnapshot } from './minimaxPlanUsage';
+import type { VercelGatewayCreditsSnapshot } from './vercelGatewayUsage';
 import { copilotUsageDashboard, type CopilotUsageSnapshot } from './copilotUsage';
 import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
 import type { QianfanPersonalUsageSnapshot } from './qianfanPersonalUsage';
@@ -62,6 +63,7 @@ export type ProviderAccountUsageSnapshot =
   | BailianCodingUsageSnapshot
   | MimoTokenPlanUsageSnapshot
   | MiniMaxPlanUsageSnapshot
+  | VercelGatewayCreditsSnapshot
   | CopilotUsageSnapshot;
 
 export interface ZhipuCodingPlanWindow {

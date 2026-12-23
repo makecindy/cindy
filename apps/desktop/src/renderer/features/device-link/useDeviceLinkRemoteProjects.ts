@@ -1035,7 +1035,7 @@ export function useDeviceLinkRemoteProjects(
       if (name !== undefined) {
         if (!peerReadable(deviceId) || unresponsiveDevicesStore.has(deviceId)) return;
         log.debug(`sessions refresh trigger=recover-${trigger} window=${windowRole} peer=${deviceId.slice(0, 8)}`);
-        void subscribeAndBootstrap(deviceId, name);
+        void subscribeAndBootstrap(deviceId, name, trigger === 'link-reopened');
         return;
       }
       if (

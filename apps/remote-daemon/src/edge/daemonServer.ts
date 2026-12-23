@@ -930,6 +930,9 @@ export class RemoteDaemonServer {
           ws.close(4002, 'unsupported-protocol-version');
           return;
         }
+        const hadLiveUpstream = this.upstream !== null && this.upstream.ws !== ws;
+        const resetNonDesktopInboundLinks =
+          this.upstreamUpgrading || (!hadLiveUpstream && this.upstreamDetachedAt !== null);
         if (this.upstream && this.upstream.ws !== ws) {
           this.rejectPendingUpstreamInvokes('CINDY_UPSTREAM_SUPERSEDED');
           this.upstream.ws.close(4001, REMOTE_DAEMON_UPSTREAM_SUPERSEDED);
@@ -952,7 +955,10 @@ export class RemoteDaemonServer {
         this.clearUpstreamUpgrading();
         this.upstreamDetachedAt = null;
         attached = true;
-        this.edgeManager?.reconcileUpstreamCapabilities(capabilities);
+        this.edgeManager?.reconcileUpstreamCapabilities(
+          capabilities,
+          resetNonDesktopInboundLinks ? { resetNonDesktopInboundLinks: true } : undefined,
+        );
         const edge = this.edgeManager?.edge;
         this.sendToUpstream({
           type: 'welcome',

@@ -822,6 +822,72 @@ describe('Provider device roster reads', () => {
     }
   });
 
+  it('prevents freshKey coalescing when local-db:messages:created arrives during a cold-start in-flight read', async () => {
+    const client = transport.clients[0];
+    const device = 'cold-start-device';
+    const sessionId = 'cold-start-session';
+    const firstMsg: RemoteMessage = {
+      id: 'cs-1',
+      clientId: 'cs-1',
+      sessionId,
+      role: 'assistant',
+      content: 'first',
+      toolUseId: null,
+      agentMeta: null,
+      createdAt: '2026-12-22T00:00:01.000Z',
+    };
+    const secondMsg: RemoteMessage = {
+      id: 'cs-2',
+      clientId: 'cs-2',
+      sessionId,
+      role: 'assistant',
+      content: 'second',
+      toolUseId: null,
+      agentMeta: null,
+      createdAt: '2026-12-22T00:00:02.000Z',
+    };
+    const makePage = (rows: RemoteMessage[]): HistoryViewPage<RemoteMessage> => ({
+      version: HISTORY_VIEW_VERSION,
+      nextCursor: null,
+      hasMore: false,
+      items: [{ type: 'messages', key: rows[0]!.id, messages: rows }],
+    });
+    let resolveFirst!: (value: HistoryViewPage<RemoteMessage>) => void;
+    let resolveSecond!: (value: HistoryViewPage<RemoteMessage>) => void;
+    const reader = {
+      readHistoryView: vi.fn()
+        .mockImplementationOnce(() => new Promise<HistoryViewPage<RemoteMessage>>((resolve) => { resolveFirst = resolve; }))
+        .mockImplementationOnce(() => new Promise<HistoryViewPage<RemoteMessage>>((resolve) => { resolveSecond = resolve; })),
+      readWorkDetails: vi.fn(),
+      setHistoryExpanded: vi.fn(),
+    };
+    const entry = getRemoteHistoryView(device, sessionId, reader);
+    const unmount = mountRemoteHistoryView(entry, reader, true);
+    try {
+      expect(entry.view.getSnapshot().ready).toBe(false);
+      const freshKey = JSON.stringify(['global:u1', 1, device, sessionId, 1, 10]);
+      const readOne = entry.view.refresh(false, freshKey);
+      client.frame({
+        v: 1,
+        kind: 'push',
+        src: device,
+        dst: 'mobile',
+        payload: { channel: 'local-db:messages:created', payload: { sessionId, message: secondMsg } },
+      } as Parameters<typeof client.frame>[0]);
+      const readTwo = entry.view.refreshLatest(freshKey);
+      expect(reader.readHistoryView).toHaveBeenCalledTimes(1);
+      resolveFirst(makePage([firstMsg]));
+      await readOne;
+      expect(reader.readHistoryView).toHaveBeenCalledTimes(2);
+      resolveSecond(makePage([firstMsg, secondMsg]));
+      const receipt = await readTwo;
+      expect(receipt).toBe(entry.view.getSnapshot().readReceipt);
+      expect(entry.view.getSnapshot().items).toEqual(makePage([firstMsg, secondMsg]).items);
+    } finally {
+      unmount();
+    }
+  });
+
   it('uses the pure direct-path query for render/read readiness', async () => {
     const client = transport.clients[0];
     client.retainedPeers.add('M');

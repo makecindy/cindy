@@ -1061,4 +1061,43 @@ describe('steady peer upstream disconnect single-probe short-circuit', () => {
     expect(recovered[RECENT_WORKDIRS]).toBeGreaterThan(duringProlonged[RECENT_WORKDIRS]);
     expect(recovered[SCHEDULE_INDEX]).toBeGreaterThan(duringProlonged[SCHEDULE_INDEX]);
   });
+
+  it('immediately clears CINDY_APP_UPGRADING single-probe state on onPeerLinkReopened for both connected and unconnected peers, and recovers within 20s even without reopen', async () => {
+    rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await advance(1_000);
+    expect(connected()).toEqual(['healthy']);
+    expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(true);
+
+    await advance(8_000);
+    rejections.clear();
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'old' }));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+    expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(false);
+
+    rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+    await advance(80_000);
+    const beforeReopen = fullTraffic('old');
+
+    await advance(5_000);
+    rejections.clear();
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'old' }));
+    await settle();
+    const afterImmediateReopen = fullTraffic('old');
+    expect(afterImmediateReopen[SUBSCRIBE]).toBeGreaterThan(beforeReopen[SUBSCRIBE]);
+    expect(afterImmediateReopen[PROJECT_ALIASES]).toBeGreaterThan(beforeReopen[PROJECT_ALIASES]);
+    expect(afterImmediateReopen[SESSIONS_LIST]).toBeGreaterThan(beforeReopen[SESSIONS_LIST]);
+    expect(afterImmediateReopen[RECENT_WORKDIRS]).toBeGreaterThan(beforeReopen[RECENT_WORKDIRS]);
+
+    rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+    await advance(65_000);
+    const beforeFallbackRecovery = fullTraffic('old');
+    await advance(12_000);
+    rejections.clear();
+    await advance(25_000);
+    const afterFallbackRecovery = fullTraffic('old');
+    expect(afterFallbackRecovery[PROJECT_ALIASES]).toBeGreaterThan(beforeFallbackRecovery[PROJECT_ALIASES]);
+    expect(afterFallbackRecovery[SESSIONS_LIST]).toBeGreaterThan(beforeFallbackRecovery[SESSIONS_LIST]);
+  });
 });

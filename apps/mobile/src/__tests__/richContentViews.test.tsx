@@ -98,6 +98,30 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
 
+it('reports a terminated inline audio renderer once without replaying it or failing its replacement', () => {
+  const onStatusChange = vi.fn();
+  const show = (name: string) => act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio', url: `https://fixture.invalid/${name}.mp3`, onStatusChange,
+  })));
+  show('first');
+  const first = state.props;
+  expect(first.source.html).toContain('<audio controls');
+  act(() => {
+    first.onContentProcessDidTerminate();
+    first.onContentProcessDidTerminate();
+  });
+  expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
+  expect(state.mounts).toBe(1);
+
+  show('second');
+  const second = state.props;
+  onStatusChange.mockClear();
+  act(() => first.onContentProcessDidTerminate());
+  expect(onStatusChange).not.toHaveBeenCalled();
+  act(() => second.onContentProcessDidTerminate());
+  expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
+});
+
 it('preserves one video renderer retry after resuming an interrupted load and reports a second termination', () => {
   const onStatusChange = vi.fn();
   const show = (name: string) => act(() => root.render(createElement(RemoteMediaPlayerWebView, {
