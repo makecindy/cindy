@@ -1,10 +1,13 @@
 import { createSign, generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import http2 from 'node:http2';
 import { connect as netConnect } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import tls from 'node:tls';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
 import { createH2KeepaliveWorkerController } from '@cindy/anthropic-compat-proxy/h2-keepalive-worker';
 
 const capturedProxyOptions = vi.hoisted(() => [] as Array<Record<string, unknown>>);
@@ -48,6 +51,7 @@ import {
   resetGuestProviderRoutesForTest,
 } from '../guest-provider-route-store.js';
 import { clearSessionProvider, setSessionProvider } from '../session-provider-store.js';
+import { configureSessionModelInterfaceStorage } from '../session-model-interface.js';
 import { registerPiProxySession, resetPiProxySessionsForTest } from '../pi-proxy-session-auth.js';
 import { bindPoolExecutionRoute } from '../../subscription-accounts/session.js';
 
@@ -1365,6 +1369,164 @@ describe('Copilot Business H2 keepalive routing scope and desktop worker env', (
       else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls;
       await new Promise<void>((resolve) => connectProxy.close(() => resolve()));
       await new Promise<void>((resolve) => h2Origin.close(() => resolve()));
+    }
+  });
+
+  it('probes early redaction candidates read-only without pinning session model interface snapshots or overriding auth/routing errors', async () => {
+    const snapDir = mkdtempSync(path.join(tmpdir(), 'cindy-h2-snap-'));
+    const countJsonSnapshots = (dir: string): number => {
+      let total = 0;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) total += countJsonSnapshots(full);
+        else if (entry.name.endsWith('.json')) total += 1;
+      }
+      return total;
+    };
+    const registry = structuredClone(BUNDLED_CATALOG.modelRegistry);
+    const kimiProvider = buildUserProvider(
+      {
+        id: 'kimi-non-target-snap',
+        name: 'Kimi Non-Target Snapshot',
+        auth: { method: 'apiKey' },
+        runtimes: {
+          pi: {
+            baseUrl: 'https://api.kimi.com/coding/v1',
+            catalogPresetId: 'moonshot-kimi-code',
+            wireProtocol: 'openai-chat',
+            models: [{ id: 'k3.1-pro', name: 'Kimi K3.1 Pro' }],
+          },
+        },
+      },
+      { modelRegistry: registry },
+    );
+    expect(kimiProvider.models.pi?.[0]?.selectedInterface).toBeDefined();
+    const unavailableProvider = {
+      ...kimiProvider,
+      id: 'kimi-unavailable-interface',
+      models: {
+        ...kimiProvider.models,
+        pi: (kimiProvider.models.pi ?? []).map((m) => ({ ...m, interfaceUnavailable: true })),
+      },
+    };
+    setCustomProviders([kimiProvider, unavailableProvider]);
+    setCustomProviderKeyReader(() => 'fake-kimi-key');
+    configureSessionModelInterfaceStorage(() => snapDir);
+
+    const invokeLocalStatus = async (decision: Awaited<ReturnType<ReturnType<ReturnType<typeof createAnthropicCompatProxyHost>['createModelRoutingTransform']>>>) => {
+      let status = 0;
+      let body = '';
+      if (decision?.localHandler) {
+        await decision.localHandler({
+          rawBody: Buffer.alloc(0),
+          parsedBody: undefined,
+          ctx: { reqId: 1, method: 'POST', url: '/chat/completions', headers: {} },
+          res: {
+            headersSent: false,
+            writeHead: (code: number) => { status = code; },
+            end: (chunk?: string) => { body = String(chunk ?? ''); },
+          } as never,
+        });
+      }
+      return { status, body };
+    };
+
+    try {
+      for (const enabled of [false, true] as const) {
+        const host = createAnthropicCompatProxyHost(createHostPorts(enabled));
+        const route = host.createModelRoutingTransform();
+        const before = countJsonSnapshots(snapDir);
+
+        const unregSid = `snap-unreg-${enabled}`;
+        const unregDecision = await route(
+          { model: 'k3.1-pro', stream: true },
+          {
+            reqId: 1,
+            method: 'POST',
+            url: '/chat/completions',
+            headers: {
+              'x-cindy-pi-session-id': unregSid,
+              'x-cindy-pi-session-token': 'invalid-tok',
+              'x-cindy-pi-provider-id': 'kimi-non-target-snap',
+            },
+          },
+        );
+        expect((await invokeLocalStatus(unregDecision)).status, `unreg enabled=${enabled}`).toBe(401);
+        expect(countJsonSnapshots(snapDir), `unreg snapshots enabled=${enabled}`).toBe(before);
+
+        const guestSid = `snap-guest-deny-${enabled}`;
+        const guestTok = `tok-${guestSid}`;
+        const guest = registerGuestProviderRoute(guestSid, 'kimi-non-target-snap', () => false);
+        const unregGuest = registerPiProxySession(guestSid, guestTok, () => 'kimi-non-target-snap');
+        try {
+          const guestDecision = await route(
+            { model: 'k3.1-pro', stream: true },
+            {
+              reqId: 2,
+              method: 'POST',
+              url: '/chat/completions',
+              headers: {
+                'x-cindy-pi-session-id': guestSid,
+                'x-cindy-pi-session-token': guestTok,
+                'x-cindy-pi-provider-id': 'kimi-non-target-snap',
+              },
+            },
+          );
+          expect((await invokeLocalStatus(guestDecision)).status, `guest deny enabled=${enabled}`).toBe(403);
+          expect(countJsonSnapshots(snapDir), `guest deny snapshots enabled=${enabled}`).toBe(before);
+        } finally {
+          guest.release();
+          unregGuest();
+          clearSessionProvider(guestSid);
+        }
+
+        const validSid = `snap-valid-noselected-${enabled}`;
+        const validTok = `tok-${validSid}`;
+        const unregValid = registerPiProxySession(validSid, validTok, () => 'kimi-non-target-snap');
+        try {
+          const validDecision = await route(
+            { model: 'k3.1-pro', stream: true },
+            {
+              reqId: 3,
+              method: 'POST',
+              url: '/chat/completions',
+              headers: {
+                'x-cindy-pi-session-id': validSid,
+                'x-cindy-pi-session-token': validTok,
+                'x-cindy-pi-provider-id': 'kimi-non-target-snap',
+              },
+            },
+          );
+          expect(validDecision?.localHandler, `valid non-H2 enabled=${enabled}`).toBeUndefined();
+          expect(validDecision?.upstreamH2Keepalive, `valid non-H2 flag enabled=${enabled}`).toBeUndefined();
+          expect(validDecision?.suppressSensitiveLogs, `valid non-H2 redact enabled=${enabled}`).toBeUndefined();
+          expect(countJsonSnapshots(snapDir), `valid non-H2 snapshots enabled=${enabled}`).toBe(before);
+        } finally {
+          unregValid();
+        }
+
+        const throwSid = `snap-throw-probe-${enabled}`;
+        const throwDecision = await route(
+          { model: 'k3.1-pro', stream: true },
+          {
+            reqId: 4,
+            method: 'POST',
+            url: '/chat/completions',
+            headers: {
+              'x-cindy-pi-session-id': throwSid,
+              'x-cindy-pi-session-token': 'invalid-tok',
+              'x-cindy-pi-provider-id': 'kimi-unavailable-interface',
+            },
+          },
+        );
+        const throwRes = await invokeLocalStatus(throwDecision);
+        expect(throwRes.status, `probe throw auth status enabled=${enabled}`).toBe(401);
+        expect(throwRes.body, `probe throw auth code enabled=${enabled}`).toContain('invalid_pi_session_token');
+        expect(countJsonSnapshots(snapDir), `probe throw snapshots enabled=${enabled}`).toBe(before);
+      }
+    } finally {
+      configureSessionModelInterfaceStorage(() => null);
+      rmSync(snapDir, { recursive: true, force: true });
     }
   });
 });

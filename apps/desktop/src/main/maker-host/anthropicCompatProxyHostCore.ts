@@ -197,9 +197,14 @@ function isCopilotBusinessEarlyRedactionCandidate(
   if (!providerId || providerId === 'xd') return false;
   const provider = getActiveCatalog().providers.find((candidate) => candidate.id === providerId);
   if (!provider) return false;
-  const routing = sessionId
-    ? sessionProviderRoutingForModel(sessionId, provider, 'pi', wireModel)
-    : providerRoutingForModel(provider, 'pi', wireModel);
+  let routing: ReturnType<typeof providerRoutingForModel>;
+  try {
+    routing = sessionId
+      ? sessionProviderRoutingForModel(sessionId, provider, 'pi', wireModel, { readOnly: true })
+      : providerRoutingForModel(provider, 'pi', wireModel);
+  } catch {
+    return false;
+  }
   if (!routing) return false;
   let parsed: URL;
   try {
