@@ -26,7 +26,10 @@ function systemToInstructions(system: AnthropicMessagesRequest['system']): strin
   return undefined;
 }
 
-function toolResultToOutput(content: unknown): string | ResponsesInputContentPart[] {
+function toolResultToOutput(content: unknown, isError: boolean | undefined): string | ResponsesInputContentPart[] {
+  if (isError === true && (content === undefined || content === '' || (Array.isArray(content) && content.length === 0))) {
+    return '[Tool reported an error without details.]';
+  }
   if (content == null) return '';
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -128,7 +131,7 @@ function messageToInputItems(msg: AnthropicMessage, reasoning: ReasoningReplayOp
         items.push({
           type: 'function_call_output',
           call_id: tr.tool_use_id,
-          output: toolResultToOutput(tr.content),
+          output: toolResultToOutput(tr.content, tr.is_error),
         });
         break;
       }

@@ -237,6 +237,37 @@ describe('translateRequest', () => {
     expect(out.input).toEqual([{ type: 'function_call_output', call_id: 'c1', output: 'r1\nr2' }]);
   });
 
+  it('keeps explicit failures distinguishable from empty tool successes', () => {
+    for (const content of [undefined, '', []]) {
+      const base = { type: 'tool_result', ...(content === undefined ? {} : { content }) } as const;
+      const out = translateRequest({ model: 'example', messages: [{ role: 'user', content: [
+        { ...base, tool_use_id: 'a', is_error: true },
+        { ...base, tool_use_id: 'b', is_error: false },
+        { ...base, tool_use_id: 'c' },
+      ] }] }, { model: 'example' });
+      expect(out.input).toEqual([
+        { type: 'function_call_output', call_id: 'a', output: '[Tool reported an error without details.]' },
+        { type: 'function_call_output', call_id: 'b', output: '' },
+        { type: 'function_call_output', call_id: 'c', output: '' },
+      ]);
+    }
+  });
+
+  it('does not overwrite supplied failure output, even whitespace or a media-only result', () => {
+    const out = translateRequest({ model: 'example', messages: [{ role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'space', is_error: true, content: ' ' },
+      { type: 'tool_result', tool_use_id: 'text', is_error: true, content: [{ type: 'text', text: 'details' }] },
+      { type: 'tool_result', tool_use_id: 'image', is_error: true, content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } },
+      ] },
+    ] }] }, { model: 'example' });
+    expect(out.input).toEqual([
+      { type: 'function_call_output', call_id: 'space', output: ' ' },
+      { type: 'function_call_output', call_id: 'text', output: 'details' },
+      { type: 'function_call_output', call_id: 'image', output: [{ type: 'input_image', image_url: 'data:image/png;base64,AA==' }] },
+    ]);
+  });
+
   it('preserves base64 and URL images inside the original tool result', () => {
     const req: AnthropicMessagesRequest = {
       model: 'gpt-5.5',
