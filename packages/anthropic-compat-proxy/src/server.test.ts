@@ -4676,6 +4676,33 @@ describe('per-thread 已见 id 缓存(codex-connector P1:请求体缺席历史 i
     expect(r2).toMatch(/Bash_210_dup\d+/);
   });
 
+  it('非 Kimi 请求历史仅含 call_42 时不入线程缓存, 回退后上游重铸 call_42 原样透传', async () => {
+    const callSse =
+      'event: content_block_start\n' +
+      'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_42","name":"Bash","input":{}}}\n\n';
+    const upstream = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(callSse);
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({ upstream: upstream.url, transformRequest: [] });
+
+    const r1 = await postAs('sess-call', {
+      model: 'claude-sonnet-4',
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'call_42', name: 'Bash', input: {} }] },
+      ],
+    });
+    expect(r1).toBe(callSse);
+
+    const r2 = await postAs('sess-call', {
+      model: 'claude-sonnet-4',
+      messages: [{ role: 'user', content: '继续分析' }],
+    });
+    expect(r2).toBe(callSse);
+    expect(r2).not.toContain('call_42_dup2');
+  });
+
   it('不同 session 的缓存互不串扰', async () => {
     await setupSingleProxy();
     await postAs('sess-A', {

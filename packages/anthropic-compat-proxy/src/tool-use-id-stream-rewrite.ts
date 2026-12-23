@@ -1,6 +1,6 @@
 import { Transform, type TransformCallback } from 'node:stream';
 
-const MINTED_TOOL_USE_ID_RE = /^[A-Za-z][A-Za-z0-9_-]*_\d+$/;
+const MINTED_TOOL_USE_ID_RE = /^[A-Za-z][A-Za-z0-9_-]*_(\d+)$/;
 
 const SSE_DATA_PREFIX = 'data: ';
 const CONTENT_BLOCK_START_SCAN_WINDOW = 512;
@@ -8,6 +8,13 @@ const MAX_PENDING_LINE_BYTES = 4 * 1024 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isMintedToolUseId(id: string): boolean {
+  const match = MINTED_TOOL_USE_ID_RE.exec(id);
+  if (!match) return false;
+  const name = id.slice(0, id.length - match[1].length - 1);
+  return name !== 'call';
 }
 
 export function collectToolUseIdsForResponseRewrite(body: unknown): Set<string> | null {
@@ -20,7 +27,7 @@ export function collectToolUseIdsForResponseRewrite(body: unknown): Set<string> 
       if (!isRecord(block) || block.type !== 'tool_use') continue;
       if (typeof block.id !== 'string' || block.id.length === 0) continue;
       (ids ??= new Set()).add(block.id);
-      if (MINTED_TOOL_USE_ID_RE.test(block.id)) hasMintedShape = true;
+      if (isMintedToolUseId(block.id)) hasMintedShape = true;
     }
   }
   return hasMintedShape ? ids : null;
