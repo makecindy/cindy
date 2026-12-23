@@ -156,6 +156,7 @@ export interface SessionSteerTurnIdentity {
 export interface SessionControlRemotePluginCaller {
   source: NonNullable<AgentInputQueuedMessage['sourcePlugin']>;
   assertCurrent(): void;
+  assertDeliveryCurrent?(): void;
 }
 
 export type SessionControlRemoteSteerSender =
@@ -174,7 +175,11 @@ export type SessionControlRemoteSteerSender =
     };
 
 export interface SessionControlServiceDeps {
-  getPluginCaller?(): { source: NonNullable<AgentInputQueuedMessage['sourcePlugin']>; assertCurrent(): void } | undefined;
+  getPluginCaller?(): {
+    source: NonNullable<AgentInputQueuedMessage['sourcePlugin']>;
+    assertCurrent(): void;
+    assertDeliveryCurrent?(): void;
+  } | undefined;
   runSessionAction?(params: {
     targetSessionId: string;
     action: 'pause' | 'resume' | 'retry' | 'compact';
@@ -331,7 +336,9 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
                 const wrapped: TaskActionDeliveryGuard = async () => {
                   await params.beforeMutation?.();
                   await deliveryGuard();
-                  plugin?.assertCurrent();
+                  if (plugin) {
+                    (plugin.assertDeliveryCurrent ?? plugin.assertCurrent)();
+                  }
                 };
                 if (params.preserveLocalTaskActionBaseline && !plugin) {
                   preserveLocalTaskActionDeliveryGuard(wrapped, deliveryGuard);

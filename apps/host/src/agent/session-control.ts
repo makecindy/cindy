@@ -93,7 +93,11 @@ export function createHostSessionControl(ports: {
   const deps: SessionControlServiceDeps = {
     getPluginCaller: () => {
       const plugin = getPluginHostToolCaller();
-      return plugin ? { source: { pluginId: plugin.caller.pluginId }, assertCurrent: plugin.assertCurrent } : undefined;
+      return plugin ? {
+        source: { pluginId: plugin.caller.pluginId },
+        assertCurrent: plugin.assertCurrent,
+        assertDeliveryCurrent: plugin.assertDeliveryCurrent ?? plugin.assertCurrent,
+      } : undefined;
     },
     holdQueuedMessage: (sessionId, clientId, gate) => ports.input.setHold(sessionId, clientId, gate),
     releaseQueueHold: (sessionId, gate, clientId) =>
