@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Maker, openAcpSession, type AcpLineTransport, type BaseAgent, type Session, type SessionMeta, type SessionStorage } from '@cindy/maker-core';
-import { closeAcpSessionForRebuild, rebuildIdleAcpSession } from '../acpNativeCompaction';
+import { closeAcpSessionForRebuild, compactAcpSessionBeforeRebuild, rebuildIdleAcpSession } from '../acpNativeCompaction';
 
 function runtime() {
   const state = { running: false, background: false, generation: 1 };
@@ -209,7 +209,8 @@ async function acpTask(closeFailures = 0) {
   const callbacks = { beforeDelivery: vi.fn(async () => {}), commit: vi.fn(async (summary: string) => ({ summary })) };
   return {
     maker, session, refresh, methods, prompts, callbacks, closing, isClosed: () => closed,
-    run: (opts?: { retryFailedClose?: boolean }) => rebuildIdleAcpSession({
+    run: (opts?: { retryFailedClose?: boolean }, failedRefresh?: Session) => rebuildIdleAcpSession({
+      failedRefresh,
       getLive: () => maker.getSession('task'),
       prepare: async () => 'summary',
       close: (live) => closeAcpSessionForRebuild(maker, live, opts),
@@ -254,6 +255,53 @@ describe('plugin engine summary rebuild with a real runtime', () => {
 });
 
 describe('plugin engine summary rebuild after a failed close', () => {
+  async function request(task: Awaited<ReturnType<typeof acpTask>>, retryFailedClose: boolean) {
+    const { maker } = task;
+    const { native, failedRefresh } = await compactAcpSessionBeforeRebuild('task', undefined, {}, {
+      readRow: async () => ({
+        status: 'active', remoteHostId: null, agentDeviceId: null, sdkSessionId: 'native', contextTokens: null,
+      }),
+      maker, retryFailedClose,
+      hasPendingHandoff: async () => false,
+      restore: async (id) => maker.getSession(id) ?? null,
+      release: async () => {},
+      log: silent,
+    });
+    if (native) return native.result;
+    return task.run({ retryFailedClose }, failedRefresh);
+  }
+
+  it('lets a manual retry reach the failed close even without a pending handoff', async () => {
+    const task = await acpTask(1);
+    try {
+      await expect(request(task, true)).rejects.toThrow('endpoint did not exit');
+      expect(task.session.getStatus()).toBe('error');
+      await expect(request(task, false)).rejects.toMatchObject({ code: 'SESSION_ERROR' });
+      expect(task.closing.calls).toBe(1);
+      expect(task.callbacks.commit).not.toHaveBeenCalled();
+      await expect(request(task, true)).resolves.toEqual({ summary: 'summary' });
+      expect(task.closing.calls).toBe(2);
+      expect(task.callbacks.commit).toHaveBeenCalledExactlyOnceWith('summary');
+    } finally { await task.maker.shutdown(); }
+  });
+
+  it('refuses to close a replacement when the task changes during the retry', async () => {
+    const h = harness();
+    await expect(rebuildIdleAcpSession({ ...h.ports, failedRefresh: runtime() })).rejects.toMatchObject(changed);
+    expect(h.order).toEqual([]);
+    expect(h.ports.close).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a failed close for an unrelated reason', async () => {
+    const task = await acpTask(1);
+    try {
+      await expect(task.maker.closeSessionIfCurrent(task.session, 'requested')).rejects.toThrow('endpoint did not exit');
+      await expect(request(task, true)).rejects.toMatchObject({ code: 'SESSION_ERROR' });
+      expect(task.closing.calls).toBe(1);
+      expect(task.callbacks.commit).not.toHaveBeenCalled();
+    } finally { await task.maker.shutdown(); }
+  });
+
   it('closes the failed runtime again only when the user retries, then rebuilds', async () => {
     const task = await acpTask(1);
     try {

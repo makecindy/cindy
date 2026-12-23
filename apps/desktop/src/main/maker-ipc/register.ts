@@ -1663,7 +1663,7 @@ import { cancelPiGoogleAiUltraLogin, hasLocalPiGoogleAiUltraLogin, loginPiGoogle
 import { readCodexThreadStorageReadOnly } from '../maker-host/codex-thread-storage.js';
 import { hydrateQueuedAgentReferences } from './agentInputReferences.js';
 import { agentHandoffPending } from './agentHandoffPendingSingleton.js';
-import { closeAcpSessionForRebuild, compactAcpSessionNatively, rebuildIdleAcpSession } from './acpNativeCompaction.js';
+import { closeAcpSessionForRebuild, compactAcpSessionBeforeRebuild, rebuildIdleAcpSession } from './acpNativeCompaction.js';
 import {
   rememberSessionLastLiveUsage,
 } from './sessionLastLiveUsage.js';
@@ -29027,10 +29027,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     beforeDelivery?: () => Promise<void>,
     closeOptions?: { retryFailedClose: boolean },
   ) {
-    const native = await compactAcpSessionNatively(sessionId, instructions, { beforeMutation, beforeDelivery }, {
+    const { native, failedRefresh } = await compactAcpSessionBeforeRebuild(sessionId, instructions, { beforeMutation, beforeDelivery }, {
       readRow: async (id) => (await getDbClient().drizzle.select().from(sessions)
         .where(eq(sessions.id, id)).limit(1))[0],
-      getLive: (id) => maker.getSession(id),
+      maker,
+      retryFailedClose: closeOptions?.retryFailedClose,
       hasPendingHandoff: async (id) => (await agentHandoffPending.peek(id)) !== null,
       restore: (id) => getOrResumeSessionForHistory(id, 'compact'),
       release: (id) => getOrResumeSessionForHistory.release(id),
@@ -29045,6 +29046,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Manual compaction is only supported for local plugin engine tasks');
     }
     return rebuildIdleAcpSession({
+      failedRefresh,
       getLive: () => maker.getSession(sessionId),
       beforeMutation,
       prepare: async (live) => {

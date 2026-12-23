@@ -1,9 +1,28 @@
 import type { Maker, Session } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { closeBotRuntimeIfIdle } from './botCompactRuntimeRefresh.js';
+import { closeBotRuntimeIfIdle, isFailedRuntimeRefresh } from './botCompactRuntimeRefresh.js';
+import { compactAcpSessionNatively, type AcpNativeCompactionDeps } from './manualSessionCompactionCore.js';
 
 export { compactAcpSessionNatively, NativeSessionUnrecoverableError } from './manualSessionCompactionCore.js';
 export type { AcpCompactableSession, AcpCompactionRow, AcpNativeCompactionDeps } from './manualSessionCompactionCore.js';
+
+export async function compactAcpSessionBeforeRebuild(
+  sessionId: string,
+  instructions: string | undefined,
+  hooks: Parameters<typeof compactAcpSessionNatively>[2],
+  deps: Omit<AcpNativeCompactionDeps, 'getLive'> & { maker: Maker; retryFailedClose?: boolean },
+) {
+  const { maker, retryFailedClose, ...nativeDeps } = deps;
+  const live = retryFailedClose ? maker.getSession(sessionId) : undefined;
+  if (live?.agentKind === 'acp' && isFailedRuntimeRefresh(maker, live)) {
+    return { native: null, failedRefresh: live };
+  }
+  const native = await compactAcpSessionNatively(sessionId, instructions, hooks, {
+    ...nativeDeps,
+    getLive: (id) => maker.getSession(id),
+  });
+  return { native, failedRefresh: undefined };
+}
 
 export interface AcpRebuildSession {
   isTurnRunning(): boolean;
@@ -13,6 +32,7 @@ export interface AcpRebuildSession {
 
 export interface AcpRebuildPorts<Live extends AcpRebuildSession, Prepared, Result> {
   getLive(): Live | undefined;
+  failedRefresh?: Live;
   beforeMutation?: () => Promise<void>;
   prepare(live: Live | undefined): Promise<Prepared | null>;
   close(live: Live): Promise<'closed' | 'deferred' | void>;
@@ -31,6 +51,7 @@ export async function rebuildIdleAcpSession<Live extends AcpRebuildSession, Prep
   ports: AcpRebuildPorts<Live, Prepared, Result>,
 ): Promise<Result | { noop: true }> {
   const live = ports.getLive();
+  if (ports.failedRefresh && ports.failedRefresh !== live) throwIpcError('PRECONDITION_FAILED', 'The active task changed');
   if (live?.isTurnRunning()) throwIpcError('PRECONDITION_FAILED', 'Cannot compact while a turn is running');
   const generation = live?.getTurnGeneration();
   const assertCurrent = () => {
