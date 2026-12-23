@@ -212,11 +212,10 @@ export function parseMobileMarkdownDocument(
   const lineNumber = (index: number) => lineOffset + index;
   const blockNumber = () => blockIndexOffset + blocks.length;
   const lineEndOffsets: number[] = [];
-  let lastTildeCloser = -1;
+  let tildeCloserWidths: Uint32Array | undefined;
   let recoveredUnclosedTilde = false;
   let sourceOffset = charOffset;
   for (let index = 0; index < lines.length; index += 1) {
-    if (lines[index].includes('~~') && /^\s*~{2,}\s*$/.test(lines[index])) lastTildeCloser = index;
     sourceOffset += lines[index].length;
     if (index < lines.length - 1) sourceOffset += 1;
     lineEndOffsets[index] = sourceOffset;
@@ -313,13 +312,7 @@ export function parseMobileMarkdownDocument(
 
     if (math) {
       const mathClosingTrimmed = line.trimEnd();
-      const closesMathFence = mathClosingTrimmed.trim() === '$$'
-        || (
-          mathClosingTrimmed.endsWith('$$')
-          && !mathClosingTrimmed.endsWith('\\$$')
-          && !mathClosingTrimmed.slice(0, -2).includes('$$')
-        );
-      if (closesMathFence) {
+      if (closesDisplayMath(line)) {
         const trailingContent = mathClosingTrimmed.trim() === '$$'
           ? ''
           : mathClosingTrimmed.slice(0, -2);
@@ -353,9 +346,9 @@ export function parseMobileMarkdownDocument(
     }
 
     const fence = parseOpeningCodeFence(line);
-    if (fence?.marker === '~' && fence.markerLength === 2 && index > lastTildeCloser && startsWithInlineStrike(line)) {
-      recoveredUnclosedTilde = true;
-    } else if (fence) {
+    const leadingStrike = fence?.marker === '~' && fence.markerLength === 2 && startsWithInlineStrike(line);
+    if (leadingStrike) recoveredUnclosedTilde = true;
+    if (fence && (!leadingStrike || hasLegacyTildeCloser(lines, index, tildeCloserWidths ??= remainingTildeCloserWidths(lines)))) {
       flushParagraph(index);
       code = {
         language: fence.language,
@@ -379,7 +372,7 @@ export function parseMobileMarkdownDocument(
       );
       continue;
     }
-    if (mathTrimmed === '$$' || (mathTrimmed.startsWith('$$') && !mathTrimmed.slice(2).includes('$$'))) {
+    if (opensDisplayMath(mathTrimmed)) {
       flushParagraph(index);
       const firstBody = mathTrimmed.slice(2).trimStart();
       math = {
@@ -586,7 +579,7 @@ export function parseMobileMarkdownIncremental(
     return parseMobileMarkdownDocument(input);
   }
 
-  if (previous.recoveredUnclosedTilde && /(?:^|\n)[^\S\n]*~{2,}[^\S\n]*(?:\n|$)/.test(
+  if (previous.recoveredUnclosedTilde && /(?:^|\n)[^\S\n]*(?:~{2,}|`{2,}|\$\$)/.test(
     normalizedInput.slice(previous.source.lastIndexOf('\n') + 1),
   )) return parseMobileMarkdownDocument(input);
 
@@ -1101,6 +1094,52 @@ function isMermaidLanguage(language: string | undefined): boolean {
   return normalized === 'mermaid' || normalized === 'mmd';
 }
 
+function remainingTildeCloserWidths(lines: readonly string[]): Uint32Array {
+  const widths = new Uint32Array(lines.length + 1);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    widths[i] = Math.max(widths[i + 1], line.includes('~~') && /^\s*~{2,}\s*$/.test(line) ? line.trim().length : 0);
+  }
+  return widths;
+}
+
+function hasLegacyTildeCloser(lines: readonly string[], start: number, widths: Uint32Array): boolean {
+  if (!widths[start + 1]) return false;
+  const info = lines[start].trim().slice(2);
+  const opaque = info.indexOf('~~') === info.length - 2;
+  let backticks = 0;
+  let math = false;
+  for (let i = start + 1; widths[i] > 0; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    const bare = /^~{2,}$/.test(trimmed);
+    if (backticks || math) {
+      if (bare && opaque) return true;
+      if (backticks && isClosingCodeFence(line, { marker: '`', markerLength: backticks })) backticks = 0;
+      else if (math && closesDisplayMath(line)) math = false;
+      continue;
+    }
+    if (bare) {
+      const siblingBareFence = !opaque || isLikelyFenceLanguage(lines[i + 1]?.trim() ?? '');
+      return !siblingBareFence || widths[i + 1] < trimmed.length;
+    }
+    const following = parseOpeningCodeFence(line);
+    if (following?.marker === '~') return false;
+    if (following?.marker === '`') backticks = following.markerLength;
+    else if (opensDisplayMath(trimmed)) math = true;
+  }
+  return false;
+}
+
+function opensDisplayMath(trimmed: string): boolean {
+  return trimmed === '$$' || (trimmed.startsWith('$$') && !trimmed.slice(2).includes('$$'));
+}
+
+function closesDisplayMath(line: string): boolean {
+  const end = line.trimEnd();
+  return end.trim() === '$$' || (end.endsWith('$$') && !end.endsWith('\\$$') && !end.slice(0, -2).includes('$$'));
+}
+
 function startsWithInlineStrike(line: string): boolean {
   const info = line.trimStart().slice(2);
   if (!/^[^\s~][^~]*~~/.test(info)) return false;
@@ -1123,7 +1162,7 @@ function parseOpeningCodeFence(line: string): ParsedOpeningCodeFence | null {
   };
 }
 
-function isClosingCodeFence(line: string, code: CodeFenceState): boolean {
+function isClosingCodeFence(line: string, code: Pick<CodeFenceState, 'marker' | 'markerLength'>): boolean {
   const trimmed = line.trim();
   if (trimmed.length < code.markerLength) return false;
   for (let index = 0; index < trimmed.length; index += 1) {
