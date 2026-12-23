@@ -241,6 +241,24 @@ describe('窗口可见性广播（装饰动画闸门的兜底信号）', () => {
       expect(powerMonitor.listenerCount('unlock-screen')).toBe(0);
       expect(powerMonitor.listenerCount('suspend')).toBe(0);
       expect(powerMonitor.listenerCount('resume')).toBe(0);
+
+      const secondEmitter = new EventEmitter();
+      const secondSend = vi.fn();
+      const secondWin = Object.assign(secondEmitter, {
+        isDestroyed: () => false,
+        isVisible: () => true,
+        isMinimized: () => false,
+        webContents: Object.assign(new EventEmitter(), {
+          isDestroyed: () => false,
+          send: secondSend,
+        }),
+      }) as unknown as Parameters<typeof installWindowHiddenBroadcast>[0];
+      installWindowHiddenBroadcast(secondWin, { powerMonitorSource: powerMonitor });
+      powerMonitor.emit('lock-screen');
+      secondEmitter.emit('closed');
+      secondSend.mockClear();
+      broadcastWindowHiddenState(secondWin);
+      expect(secondSend.mock.calls).toEqual([['window-hidden-change', false]]);
     } finally {
       resetSystemDisplayInactiveForTests();
     }

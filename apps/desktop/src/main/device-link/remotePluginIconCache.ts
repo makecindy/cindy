@@ -154,6 +154,7 @@ export function createRemotePluginIconCache(store: RemotePluginIconCacheStore, n
         }
         const sameDeviceRefs =
           !iconsChanged &&
+          Object.keys(pruned).length === Object.keys(current.icons).length &&
           Object.keys(nextDeviceRefs).length === Object.keys(current.deviceRefs).length &&
           heldRefs.length === prevRefs.length &&
           heldRefs.every((ref, idx) => ref === prevRefs[idx]);

@@ -6,6 +6,7 @@ export const WINDOW_HIDDEN_CHANGE_CHANNEL = 'window-hidden-change';
 
 let systemScreenLocked = false;
 let systemSuspended = false;
+let installedWindowCount = 0;
 
 export function isSystemDisplayInactive(): boolean {
   return systemScreenLocked || systemSuspended;
@@ -14,6 +15,7 @@ export function isSystemDisplayInactive(): boolean {
 export function resetSystemDisplayInactiveForTests(): void {
   systemScreenLocked = false;
   systemSuspended = false;
+  installedWindowCount = 0;
 }
 
 export function broadcastWindowHiddenState(win: BrowserWindow): void {
@@ -59,8 +61,17 @@ export function installWindowHiddenBroadcast(
     }, powerOpts),
   ];
 
+  installedWindowCount += 1;
+  let disposed = false;
   win.on('closed', () => {
+    if (disposed) return;
+    disposed = true;
     for (const dispose of disposers.splice(0)) dispose();
+    installedWindowCount = Math.max(0, installedWindowCount - 1);
+    if (installedWindowCount === 0) {
+      systemScreenLocked = false;
+      systemSuspended = false;
+    }
   });
   win.on('hide', emit);
   win.on('show', emit);
