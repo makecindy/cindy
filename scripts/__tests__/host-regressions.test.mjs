@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -28,6 +29,7 @@ const shardArgs = count => Array.from({ length: count }, (_, index) => `${index 
 const tableColumn = { linux: 1, darwin: 2, win32: 3 };
 const runner = fileURLToPath(new URL('../../apps/host/scripts/test-regressions.ts', import.meta.url));
 const shardPlan = fileURLToPath(new URL('../../apps/host/scripts/host-shard-plan.ts', import.meta.url));
+const hostScript = name => fileURLToPath(new URL(`../../apps/host/scripts/${name}`, import.meta.url));
 const durationsScript = fileURLToPath(new URL('../../apps/host/scripts/regression-durations.ts', import.meta.url));
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'host-regressions-'));
@@ -394,4 +396,116 @@ test('Host targeted mode runs only requested files, keeps Windows serial isolati
     });
     assert.notEqual(failed.status, 0, bad);
   }
+});
+
+test('bundled Host shards share one bundle in a private temp dir that is removed on every exit, keep listed and targeted files on source, fall back to source and print per-file counts', t => {
+  const cwd = fixture(t);
+  const entry = join(cwd, 'test-regressions.mts');
+  copyFileSync(runner, entry);
+  copyFileSync(shardPlan, join(cwd, 'host-shard-plan.ts'));
+  for (const name of ['host-test-bundle.ts', 'host-test-counts-reporter.ts']) copyFileSync(hostScript(name), join(cwd, name));
+  const esbuildPackage = dirname(createRequire(hostScript('host-test-bundle.ts')).resolve('esbuild/package.json'));
+  symlinkSync(esbuildPackage, join(cwd, 'node_modules/esbuild'), process.platform === 'win32' ? 'junction' : 'dir');
+  for (const name of ['raw-hook.mjs', 'hook-mode.mjs', 'register-raw.mjs']) copyFileSync(fileURLToPath(new URL(`../../apps/host/src/loaders/${name}`, import.meta.url)), join(cwd, 'src/loaders', name));
+  mkdirSync(join(cwd, 'apps/desktop'), { recursive: true });
+  writeFileSync(join(cwd, 'apps/desktop/region.ts'), 'export const region: string | undefined = import.meta.env.VITE_CINDY_AUTH_REGION;\n');
+  const temp = join(cwd, 'temp');
+  mkdirSync(temp);
+  writeFileSync(join(cwd, 'host-regression-durations.tsv'), '');
+  writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), '');
+  writeFileSync(join(cwd, 'host-bundle-plain-tests.txt'), '# kept on source\nsrc/plain.test.mjs\n');
+  writeFileSync(join(cwd, 'src/data.txt'), 'fixture data');
+  writeFileSync(join(cwd, 'src/shared.ts'), 'export const label: string = "shared";\n');
+  writeFileSync(join(cwd, 'src/script-entry.ts'), "console.log('MAIN script ' + import.meta.main);\nif (import.meta.main) { console.log('SCRIPT ENTRY RAN'); process.exitCode = 9; }\nexport const scriptEntry = true;\n");
+  writeFileSync(join(cwd, 'src/cases.ts'), "import test from 'node:test';\nexport const registerCase = (name: string) => test(`case from ${name}`, () => {});\n");
+  const report = name => `console.log('RAN ${name}', process.argv[1].endsWith('.bundle.mjs') ? 'bundled' : 'source', new URL('./data.txt', import.meta.url).pathname === new URL('./src/data.txt', 'file://' + process.cwd().replaceAll('\\\\', '/') + '/').pathname ? 'meta-ok' : 'meta-moved:' + import.meta.url);\nconsole.log('ENTRY ${name} ' + process.argv[1]);\nconsole.log('RESOLVE ${name} ' + import.meta.resolve('tsx'));\nconsole.log('LITERAL ${name} ' + 'import.meta.url' + ' ' + typeof require);\nimport { registerCase } from './cases.ts';\nregisterCase('${name}');`;
+  writeFileSync(join(cwd, 'src/a.test.mjs'), `import test from 'node:test';\nimport { readFileSync } from 'node:fs';\nimport { label } from './shared.ts';\nimport { region } from '../apps/desktop/region.ts';\nimport { scriptEntry } from './script-entry.ts';\nconsole.log('REGION a ' + region + ' MAIN a ' + import.meta.main + ' ' + scriptEntry);\n${report('a')}\ntest('reads its fixture', () => { if (readFileSync(new URL('./data.txt', import.meta.url), 'utf8') !== 'fixture data' || label !== 'shared') throw new Error('moved'); });\ntest('skipped', { skip: true }, () => {});\n`);
+  writeFileSync(join(cwd, 'src/b.test.ts'), `import test from 'node:test';\nimport { label } from './shared.ts';\n${report('b')}\ntest('typed', () => { const value: string = label; if (value !== 'shared') throw new Error(value); });\n`);
+  writeFileSync(join(cwd, 'src/plain.test.mjs'), `import test from 'node:test';\n${report('plain')}\ntest('plain', () => {});\n`);
+  const run = (mode, extra = {}, args = ['--test-shard', '1/1']) => spawnSync(process.execPath, ['--experimental-strip-types', entry, ...args], {
+    cwd, encoding: 'utf8',
+    env: { ...env, TMPDIR: temp, TEMP: temp, TMP: temp, CINDY_HOST_REGION: 'fixture-region', ...(mode === undefined ? {} : { XDT_CI_HOST_TEST_BUNDLE: mode }), ...extra },
+  });
+  const counts = output => [...output.matchAll(/^Host file counts: (.+)$/gm)].map(match => match[1].split('\t').join(' '));
+  const bundleDir = (output, name) => {
+    const path = new RegExp(`ENTRY ${name} (.+)$`, 'm').exec(output)?.[1] ?? '';
+    return relative(realpathSync(temp), path).split(/[\\/]/);
+  };
+  const leftovers = () => readdirSync(temp);
+  const line = (output, key) => new RegExp(`${key} (.+)$`, 'm').exec(output)?.[1];
+
+  const bundled = run('1');
+  assert.equal(bundled.status, 0, bundled.stdout + bundled.stderr);
+  assert.match(bundled.stdout, /Bundled 2 Host test files in \d+ ms; 1 run from source\./);
+  assert.match(bundled.stdout, /RAN a bundled meta-ok/);
+  assert.match(bundled.stdout, /RAN b bundled meta-ok/);
+  assert.match(bundled.stdout, /RAN plain source meta-ok/);
+  assert.equal(line(bundled.stdout, 'REGION a'), 'fixture-region MAIN a true true');
+  assert.equal(line(bundled.stdout, 'MAIN script'), 'false');
+  assert.doesNotMatch(bundled.stdout, /SCRIPT ENTRY RAN/);
+  assert.deepEqual(counts(bundled.stdout), [
+    'src/a.test.mjs bundled 2 1 0 1 0',
+    'src/b.test.ts bundled 1 1 0 0 0',
+    'src/plain.test.mjs source 1 1 0 0 0',
+    '(other) - 3 3 0 0 0',
+  ]);
+  for (const name of ['a', 'b', 'plain']) assert.equal(line(bundled.stdout, `LITERAL ${name}`), 'import.meta.url undefined');
+  const [first, ...rest] = bundleDir(bundled.stdout, 'a');
+  assert.match(first, /^cindy-host-tests-.+/);
+  assert.deepEqual(rest, ['bundle', 'src', 'a.test.mjs.bundle.mjs']);
+  assert.deepEqual(leftovers(), []);
+
+  const again = run('1');
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.notEqual(bundleDir(again.stdout, 'a')[0], first);
+  assert.deepEqual(leftovers(), []);
+
+  const source = run('0');
+  assert.equal(source.status, 0, source.stdout + source.stderr);
+  assert.equal(line(source.stdout, 'REGION a'), 'fixture-region MAIN a true true');
+  assert.equal(line(source.stdout, 'MAIN script'), 'false');
+  assert.doesNotMatch(source.stdout, /SCRIPT ENTRY RAN/);
+  assert.match(line(source.stdout, 'RESOLVE a'), /^file:.*\/node_modules\/tsx\/index\.mjs$/);
+  assert.equal(line(bundled.stdout, 'RESOLVE a'), line(source.stdout, 'RESOLVE a'));
+  assert.doesNotMatch(source.stdout, /Bundled/);
+  assert.deepEqual(counts(source.stdout), [
+    'src/a.test.mjs source 2 1 0 1 0',
+    'src/b.test.ts source 1 1 0 0 0',
+    'src/plain.test.mjs source 1 1 0 0 0',
+    '(other) - 3 3 0 0 0',
+  ]);
+  assert.equal(line(source.stdout, 'LITERAL a'), 'import.meta.url undefined');
+
+  const unset = run(undefined);
+  assert.equal(unset.status, 0, unset.stdout + unset.stderr);
+  assert.match(unset.stdout, /RAN a source meta-ok/);
+  assert.deepEqual(counts(unset.stdout), []);
+
+  const targeted = run('1', { XDT_CI_HOST_FILES_JSON: JSON.stringify(['src/a.test.mjs', 'src/b.test.ts']) }, ['--test-files-env', 'XDT_CI_HOST_FILES_JSON']);
+  assert.equal(targeted.status, 0, targeted.stdout + targeted.stderr);
+  assert.match(targeted.stdout, /Targeted Host runs skip bundling; 2 files run from source\./);
+  assert.doesNotMatch(targeted.stdout, /Bundled/);
+  assert.deepEqual(counts(targeted.stdout), ['src/a.test.mjs source 2 1 0 1 0', 'src/b.test.ts source 1 1 0 0 0', '(other) - 2 2 0 0 0']);
+  assert.deepEqual(leftovers(), []);
+
+  writeFileSync(join(cwd, 'src/b.test.ts'), `import test from 'node:test';\n${report('b')}\ntest('typed', () => { throw new Error('broken'); });\n`);
+  const failing = run('1');
+  assert.equal(failing.status, 1, failing.stdout + failing.stderr);
+  assert.deepEqual(counts(failing.stdout).slice(1, 2), ['src/b.test.ts bundled 1 0 1 0 0']);
+  assert.deepEqual(leftovers(), []);
+
+  writeFileSync(join(cwd, 'host-test-bundle.ts'), "export async function bundleHostTests() { throw new Error('bundler unavailable'); }\n");
+  const summary = join(cwd, 'summary.md');
+  const fallback = run('1', { GITHUB_STEP_SUMMARY: summary });
+  assert.equal(fallback.status, 1, fallback.stdout + fallback.stderr);
+  assert.match(fallback.stderr, /::warning::Bundling Host tests failed, so all 3 files run from source/);
+  assert.match(readFileSync(summary, 'utf8'), /Bundling Host tests failed/);
+  assert.match(fallback.stdout, /RAN a source meta-ok/);
+  assert.deepEqual(counts(fallback.stdout), [
+    'src/a.test.mjs source 2 1 0 1 0',
+    'src/b.test.ts source 1 0 1 0 0',
+    'src/plain.test.mjs source 1 1 0 0 0',
+    '(other) - 3 3 0 0 0',
+  ]);
+  assert.deepEqual(leftovers(), []);
 });

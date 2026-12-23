@@ -836,7 +836,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
           key: ${{ steps.pnpm-verification.outputs.cache-primary-key }}
+      # Bundle the shard's test files once before running them, one process per file as before
+      # (apps/host/scripts/host-test-bundle.ts). The runner also prints each file's test, pass and
+      # skip counts; files whose counts differ when bundled stay listed in host-bundle-plain-tests.txt.
       - name: Run Host regressions
+        env:
+          XDT_CI_HOST_TEST_BUNDLE: '1'
         run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/${{ matrix.count }}
       # Split acceptance work between shards. Each step still runs once on every
       # OS for which it was enabled before sharding.

@@ -1,0 +1,3 @@
+# Host test files that keep running from source when the Host regression job bundles its tests (XDT_CI_HOST_TEST_BUNDLE=1, see host-test-bundle.ts).
+# A file belongs here when its per-file test, pass or skip count differs between running from source and running bundled.
+# Remove a file once its counts match again.
