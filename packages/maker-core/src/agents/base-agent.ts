@@ -1643,6 +1643,8 @@ export interface AgentSessionHandle {
 
   countPendingWakeContinuations?(): number;
 
+  isAwaitingBackgroundTasks?(): boolean;
+
   hasPendingHostOperation?(): boolean;
 
   hasLiveBackgroundWork?(): Promise<boolean>;
