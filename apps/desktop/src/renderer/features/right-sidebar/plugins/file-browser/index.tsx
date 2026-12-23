@@ -5,6 +5,7 @@ import type { TFunction } from 'i18next';
 
 import { registerTabKind } from '../../registry';
 import type { TabKindPlugin } from '../../types';
+import { fileDirectoryLabel, filePathBasename } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 
 const FileBrowserBody = lazy(() =>
   import('./FileBrowserBody').then((module) => ({ default: module.FileBrowserBody })),
@@ -28,17 +29,24 @@ const DEFAULT_STATE: FileBrowserState = {
 
 function FileBrowserTabPillTitle({
   state,
+  peerStates,
   t,
 }: {
   state: FileBrowserState;
+  peerStates?: readonly FileBrowserState[];
   t: TFunction;
 }) {
   if (!state.selectedFilePath) {
     return <>{t('rightSidebar.tabs.kinds.fileBrowser')}</>;
   }
-  const slash = state.selectedFilePath.lastIndexOf('/');
-  const basename = slash < 0 ? state.selectedFilePath : state.selectedFilePath.slice(slash + 1);
-  return <>{basename}</>;
+  const path = state.selectedFilePath;
+  const peers = peerStates?.flatMap(peer => peer.selectedFilePath ? [peer.selectedFilePath] : []);
+  return (
+    <span className="inline-flex max-w-full items-baseline gap-1.5 align-bottom" title={path}>
+      <span className="max-w-[120px] shrink-0 truncate">{filePathBasename(path)}</span>
+      <span className="min-w-0 truncate text-[var(--text-secondary)]" data-file-tab-directory>{fileDirectoryLabel(path, peers)}</span>
+    </span>
+  );
 }
 
 function FileBrowserTabPillIcon({ state }: { state: FileBrowserState }) {

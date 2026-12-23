@@ -4,7 +4,7 @@ import { useFileContent } from '../../../src/renderer/features/cc-agent/workdir-
 
 function RemotePreview() {
   const { content } = useFileContent('/fixture', 'alias/note.txt', 'fixture-host');
-  return <FileBodyView workdir="/fixture" relPath="alias/note.txt" remoteHostId="fixture-host" content={content} />;
+  return <FileBodyView workdir="/fixture" relPath="alias/note.txt" remoteHostId="fixture-host" content={content} fileIdentity="project" />;
 }
 
 mountPage({
@@ -32,6 +32,7 @@ mountPage({
       {ctx.case === 'target-changed' ? <RemotePreview /> : <FileBodyView
         workdir="/fixture"
         relPath="missing.txt"
+        fileIdentity="project"
         content={{ kind: 'error', message: String(ctx.data.message) }}
       />}
     </div>

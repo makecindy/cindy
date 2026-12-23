@@ -56,6 +56,7 @@ import { loadFileScroll, saveFileScroll } from './lib/fileScrollStore';
 import { isVideoPath } from './lib/videoExt';
 import { basename, formatBytes, formatMtime, toOsAbsolutePath } from './lib/fileMeta';
 import { OpenInSystemActions } from './OpenInSystemActions';
+import { FilePathHeader } from './FilePathHeader';
 import { isDrawioPath } from './lib/drawioExt';
 import { isImagePath } from './lib/imageExt';
 import { isPdfPath } from './lib/pdfExt';
@@ -135,6 +136,7 @@ export interface FileBodyViewProps {
   jumpQuery?: string | null;
   jumpLine?: number | null;
   onSearchJumpConsumed?: () => void;
+  fileIdentity?: 'project' | 'path';
 }
 
 export interface FileBodyHandle {
@@ -143,6 +145,29 @@ export interface FileBodyHandle {
 }
 
 export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(function FileBodyView(
+  { fileIdentity, ...props },
+  ref,
+) {
+  if (!fileIdentity) return <FileBodyContent {...props} ref={ref} />;
+  return (
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
+      {props.relPath && (
+        <FilePathHeader
+          workdir={props.workdir}
+          relPath={props.relPath}
+          remoteHostId={props.remoteHostId}
+          deviceId={props.deviceId}
+          showTemplateProvenance={fileIdentity === 'project' && props.visible !== false}
+        />
+      )}
+      <div className="min-h-0 min-w-0 flex-1" data-file-body-content>
+        <FileBodyContent {...props} ref={ref} />
+      </div>
+    </div>
+  );
+});
+
+const FileBodyContent = forwardRef<FileBodyHandle, FileBodyViewProps>(function FileBodyContent(
   {
     workdir,
     remoteHostId = null,

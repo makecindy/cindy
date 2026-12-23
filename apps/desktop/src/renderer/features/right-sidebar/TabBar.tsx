@@ -284,6 +284,17 @@ export function TabStrip({
   const closeDropdown = useCallback(() => setDropdownOpen(false), []);
   const tabsScrollRef = useRef<HTMLDivElement | null>(null);
   const addButtonWrapperRef = useRef<HTMLDivElement | null>(null);
+  const peerStatesByKind = useMemo(() => {
+    const groups = new Map<TabKindId, unknown[]>();
+    for (const collection of [pinnedTabs, tabs]) {
+      for (const tab of collection) {
+        let peers = groups.get(tab.kind);
+        if (!peers) groups.set(tab.kind, peers = []);
+        peers.push(hydrateTabState(getTabKind(tab.kind), tab.state));
+      }
+    }
+    return groups;
+  }, [pinnedTabs, tabs]);
   const existingKinds = useMemo(() => new Set<TabKindId>(tabs.map((t) => t.kind)), [tabs]);
   const [contextMenu, setContextMenu] = useState<{
     pos: { x: number; y: number };
@@ -367,6 +378,7 @@ export function TabStrip({
               <TabPill
                 key={tab.id}
                 tab={tab}
+                peerStates={peerStatesByKind.get(tab.kind)}
                 active={tab.id === activeTabId}
                 pinned
                 pillVariant={pillVariant}
@@ -399,6 +411,7 @@ export function TabStrip({
           renderItem={(tab) => (
             <TabPill
               tab={tab}
+              peerStates={peerStatesByKind.get(tab.kind)}
               active={tab.id === activeTabId}
               pillVariant={pillVariant}
               sessionId={sessionId}
@@ -594,6 +607,7 @@ export function TabTitleLabel({ tab, sessionId }: { tab: TabState; sessionId: st
 
 function TabPill({
   tab,
+  peerStates,
   active,
   pinned = false,
   pillVariant,
@@ -608,6 +622,7 @@ function TabPill({
   closeShortcut,
 }: {
   tab: TabState;
+  peerStates?: readonly unknown[];
   active: boolean;
   pinned?: boolean;
   pillVariant: 'flush' | 'chip';
@@ -660,7 +675,7 @@ function TabPill({
       <button
         type="button"
         onClick={onActivate}
-        className="flex items-center gap-1.5 max-w-[160px]"
+        className={cn('flex items-center gap-1.5', tab.kind === 'file-browser' ? 'min-w-0 max-w-[240px]' : 'max-w-[160px]')}
       >
         {pinned && (
           <Pin
@@ -683,7 +698,7 @@ function TabPill({
         </span>
         <span className="truncate">
           {TitleNode ? (
-            <TitleNode state={hydratedState} sessionId={sessionId} active={active} t={t} />
+            <TitleNode state={hydratedState} peerStates={peerStates} sessionId={sessionId} active={active} t={t} />
           ) : (
             fallbackLabel
           )}
