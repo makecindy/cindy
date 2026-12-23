@@ -415,6 +415,16 @@ describe('ProvidersSection — 深链定位', () => {
     else expect(toastError).not.toHaveBeenCalled();
   });
 
+  it('explains a provider-managed account row on this computer', async () => {
+    providersState.providers = [makeProvider('openai', { name: 'OpenAI', connected: true, agents: ['codex'] })];
+    vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
+      providerId: 'openai', configured: true, strategy: 'expiring',
+      accounts: [{ id: 'cindy-owner-member', identity: 'member@example.test', status: 'signed-out',
+        authIssue: 'codex-provider-managed-auth', paused: false, limit: 4, weight: 1, running: 0, directory: '/fixture/account' }] });
+    renderAt('?tab=providers&connect=openai');
+    expect(await screen.findByText('subscriptionAccounts.providerManagedAuthRow')).toBeTruthy();
+  });
+
   it('offers a re-read, not sign-in, when the pool accounts cannot be read', async () => {
     providersState.providers = [makeProvider('openai', { name: 'OpenAI', connected: true, agents: ['codex'] })];
     const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);

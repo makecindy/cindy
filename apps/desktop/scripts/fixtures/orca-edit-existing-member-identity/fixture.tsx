@@ -59,7 +59,8 @@ const worker: WorkerInfo = {
   agent: 'codex', model: 'nova-3-pro', effort: 'high', focused: false, idleSince: null,
 };
 
-function PendingRoute({ effort }: { effort?: string | null }) {
+function PendingRoute({ effort, toggleSource }: { effort?: string | null; toggleSource?: boolean }) {
+  const [enabled, setEnabled] = useState(true);
   const selection = { type: 'route' as const, id: 'writing' };
   const session = { id: worker.sessionId, agentKind: 'codex', model: 'gpt-4o', effort: 'high', permissionMode: 'auto' } as Session;
   const effective = workerRuntimeSelection(session);
@@ -67,8 +68,8 @@ function PendingRoute({ effort }: { effort?: string | null }) {
   const pending = { ...effective, group: selection, effort: binding.deferredEffort, routeTaskEffort: binding.deferredEffort };
   const runtime = effort === undefined ? pending : changeWorkerRouteTaskEffort(pending, effort);
   const groups: ModelGroupsConfig = { routes: [{
-    id: selection.id, name: 'Writing', strategy: 'order', parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
-    candidates: [{ agentKind: 'codex', providerId: 'demo', model: 'gpt-5.4' }],
+    id: selection.id, name: 'GPT-5.4', strategy: 'order', parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
+    candidates: [{ agentKind: 'codex', providerId: 'demo', model: 'gpt-5.4', off: !enabled }],
   }] };
   const editor = {
     ...useExistingWorkerRuntime(undefined, member.id), runtime, permission: session.permissionMode,
@@ -79,6 +80,10 @@ function PendingRoute({ effort }: { effort?: string | null }) {
   };
   const controls = useWorkerRuntimeFields(member, editor);
   return <main className="min-h-screen bg-content-area p-6 text-foreground">
+    {toggleSource && <label className="mb-3 flex items-center gap-2 text-13">
+      <input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />
+      Writing · Demo
+    </label>}
     <ExistingWorkerRuntimeFields member={member} editor={editor} blocked={false}
       controls={{ ...controls, groups, modelLoading: false, modelEditable: true, permissionEditable: true }} />
   </main>;
@@ -121,6 +126,7 @@ void mountPage({
     },
   },
   render: ({ case: scene }) => scene === 'pending-route' ? <PendingRoute />
+    : scene === 'pending-source-toggle' ? <PendingRoute toggleSource />
     : scene === 'pending-effort' ? <PendingRoute effort="high" />
     : scene === 'pending-reset' ? <PendingRoute effort={null} />
     : scene === 'pencil' ? <Toolbar /> : <Canvas readOnly={scene === 'read-only'} pending={scene === 'pending-model'} />,

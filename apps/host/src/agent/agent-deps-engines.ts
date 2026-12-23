@@ -7,7 +7,7 @@ export const PORTS_ONLY_CODEX_READS = {
   closeCodexMcpSessionInstance: undefined,
   armCodexHttpRecovery: undefined,
   getObservedCodexUpstreamCapacity: undefined,
-  getCodexBudgetRequestId: undefined,
+  getCodexBudgetResponse: undefined,
   hasCodexUpstreamServerError: undefined,
   getRejectedCodexDownshiftModel: undefined,
   subscribeCodexUpstreamCapacity: undefined,
@@ -80,10 +80,12 @@ export const PORTS_ONLY_PI_READS = {
   resolvePiRuntimeModels: undefined,
   resolveRemotePiBinaryPath: undefined,
   spawnPiSubagentRunner: undefined,
+  getGhostRosterSnapshot: undefined,
 } as const satisfies UnreadPorts;
 
 export const PORTS_ONLY_CLAUDE_READS = {
   claudeAllowedTools: undefined,
+  claudeCommandGate: undefined,
   claudeHooks: undefined,
   getClaudeSubagentTaskUsage: undefined,
   registerClaudeSubagentTask: undefined,

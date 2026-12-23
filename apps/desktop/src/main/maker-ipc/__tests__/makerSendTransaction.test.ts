@@ -49,6 +49,7 @@ import { startupContinueQueuedItem } from '../startupResumeRules.js';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
 import {
   AcpAgent,
+  CodexAgent,
   createConsoleLogger,
   type AcpLineTransport,
   AcpActionRequiredError,
@@ -119,6 +120,8 @@ import {
 } from '../makerSendTransaction';
 import type { MakerSessionCreateOpts } from '../sessionRequest';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
+import { isSharedGuestMemoryBlocked } from '../../maker-host/sharedGuestMemoryGuard.js';
+import { isSharedGuestTurnActive } from '../../maker-host/sharedGuestTurnRegistry.js';
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -4627,7 +4630,7 @@ describe('maker SEND transaction', () => {
       await expect(transaction.sendToAgentAccepted(session.id, { type: 'user', content: [
         { type: 'text', text: 'read this' }, { type: 'image', base64: 'aGk=', mimeType: 'image/png' },
       ] }, undefined, { persistUserMessage: { clientId: 'attachment-input', content: 'read this' } }))
-        .rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed' });
+        .rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (local_storage_failed)' });
       expect(partial).not.toBe('');
       await expect(attachmentFs.stat(partial)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
@@ -7156,7 +7159,7 @@ describe('message source notes', () => {
   const phoneNote =
     '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
     + '本轮用户在手机「iPhone」(device_id: phone-1) 上远程操作本机「Mac」(device_id: mac-1)。'
-    + '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
+    + '可用 deliver_files 在当前 Cindy 对话交付文件，手机可预览支持的格式、保存或分享。给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
   const pcNote =
     '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
     + '本轮用户在另一台电脑「Office PC」(device_id: pc-1) 上远程操作本机「Mac」(device_id: mac-1)。';
@@ -7489,6 +7492,59 @@ describe('message source notes', () => {
     );
     expect(persistedMeta(deps).sourcePlugin).toEqual({ pluginId: 'gh-1', name: 'Reviewer' });
     expect(persistedMeta(deps)).not.toHaveProperty('origin');
+  });
+
+  it.each(['bypassPermissions', 'auto', 'ask'] as const)('keeps the host mode %s throughout a shared member turn', async mode => {
+    const { forgetNotedChannelSessionsForTest } = await import('../../im/shared/channelSessionLanes.js');
+    const id = `shared-member-${mode}`;
+    const stopped = Promise.withResolvers<void>();
+    const logger = createConsoleLogger('shared-member');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    const setPermissionMode = vi.fn();
+    const send = vi.fn(async (_message: UserMessage, options: SessionSendOptions = {}) => {
+      expect(isSharedGuestTurnActive(id)).toBe(true);
+      expect(setPermissionMode).not.toHaveBeenCalled();
+      expect(options[AUTO_REVIEW_USER_INTENT]).toBe('');
+      if (mode === 'bypassPermissions') {
+        expect(options.turnPermissionPolicy).toBeUndefined();
+        expect(isSharedGuestMemoryBlocked(id)).toBe(true);
+      } else {
+        expect(isSharedGuestMemoryBlocked(id)).toBe(false);
+        const policy = options.turnPermissionPolicy;
+        expect(policy?.autoReviewContext?.requesterAuthority).toBe('guest');
+        expect(policy?.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read' })).toBe(true);
+        expect(policy?.forceConfirmToolCall('powershell', { command: 'rg actor' })).toBe(false);
+      }
+    });
+    const session = new Session({
+      id, agentKind: 'codex', workDir: process.cwd(), permissionMode: mode, turnStallMs: 0,
+      logger, capabilities: agent.capabilities,
+      handle: {
+        id, agentKind: 'codex', model: 'test-model', send, setPermissionMode,
+        steer: vi.fn(), abort: vi.fn(), getUsageSnapshot: vi.fn(), setInteractionResolver: vi.fn(), isTurnRunning: () => false,
+        events: async function* () { await stopped.promise; }, close: async () => stopped.resolve(),
+      },
+    });
+    const { deps } = createDeps({ getSession: () => session });
+    try {
+      const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'guest-input', content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: id },
+        },
+      });
+      expect(result.accepted).toBe(true);
+      expect(send).toHaveBeenCalledOnce();
+      expect(session.stablePermissionModeState).toEqual({ mode, generation: 0 });
+    } finally {
+      await session.close();
+      forgetNotedChannelSessionsForTest();
+    }
+    expect(isSharedGuestTurnActive(id)).toBe(false);
+    expect(isSharedGuestMemoryBlocked(id)).toBe(false);
   });
 
   it('states shared-task member authorship and marks shared before prepareUnhealthySession runs', async () => {
