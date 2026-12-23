@@ -47,6 +47,7 @@ import type {
 } from '../../../../shared/botGroupChat';
 import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes } from '../../../../shared/botGroupChat';
 import { GHOST_MEDIA_HANDOVER_MIME } from '../../../../shared/ghost';
+import { formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
 import { createIpcError, type IpcErrorCode } from '../../../../shared/ipc-errors';
 
 vi.mock('@/components/chat/FileLightbox', () => ({
@@ -6661,6 +6662,163 @@ describe('thread previews and posting to the main chat', () => {
     expect(mocks.thread).toHaveBeenCalledWith(expect.objectContaining({ rootId: 'u1' }));
     await user.keyboard('{Escape}');
     expect(document.activeElement).toBe(card);
+  });
+
+  describe('topic card reply preview', () => {
+    const topicGroup = (messages: BotGroupMessageView[]) => detail({ serverBacked: true, supportsTopicMode: true, chatMode: 'topic', messages });
+    const topic = (overrides: Partial<BotGroupMessageView>) => msg({ id: 'u1', title: '周末去哪', content: '去哪玩', ...overrides });
+    const replyBar = () => screen.getByTestId('bot-group-topic-reply-bar');
+    const stamp = formatBotMessageGroupTime(1_700_000_000_000, 'en-US');
+    const lineTexts = () => [...document.querySelectorAll<HTMLElement>('[data-topic-reply-preview]')].map(line => line.textContent);
+    const push = () => act(async () => { mocks.pushes.forEach(listener => listener({ groupId: 'g1', change: 'messages' })); });
+
+    it('shows the reply count once and the newest two replies oldest first in a gray block that opens the topic', async () => {
+      const longName = '一位名字非常非常非常非常非常非常长的群成员'.repeat(3);
+      const longText = `${'这条回复写得很长很长，'.repeat(40)}\n第二行不该另起一行`;
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: topicGroup([
+        topic({ replyCount: 5, threadUnread: { count: 2, mentioned: true }, threadPreview: { replies: [
+          preview('r1', '小满', '最早的回复'),
+          preview('r2', '咪咪', '', { authorBotId: 'mimi', attachments: [{ name: 'map.png', category: 'image' }] }),
+          preview('r3', longName, longText, { authorKind: 'user', authorBotId: null }),
+        ] } }),
+      ]) });
+      const user = userEvent.setup();
+      renderView();
+      await screen.findByText('周末去哪');
+      const card = screen.getByTestId('bot-group-topic-card');
+      const bar = replyBar();
+      expect(card.contains(bar)).toBe(true);
+      expect(bar.className).toContain('rounded-lg');
+      expect(bar.className).toContain('bg-[var(--surface)]');
+      expect(bar.className).not.toContain('border-t');
+      expect(within(card).getAllByText('bots.groupChat.server.replyCount')).toHaveLength(1);
+      expect(within(bar).getByTestId('bot-group-topic-unread-count')).toBeTruthy();
+      expect(within(bar).getByTestId('bot-group-topic-unread-mention')).toBeTruthy();
+      expect(within(bar).queryByText('bots.groupChat.topicCard.replyTopic')).toBeNull();
+      expect(within(bar).queryByText('bots.groupChat.topicCard.viewTopic')).toBeNull();
+
+      const lines = [...bar.querySelectorAll<HTMLElement>('[data-topic-reply-preview]')];
+      expect(lines.map(line => line.dataset.topicReplyPreview)).toEqual(['r2', 'r3']);
+      expect(screen.queryByText('最早的回复')).toBeNull();
+      expect(lines[0]!.textContent).toBe(`咪咪: ${t('image')} · map.png, ${stamp}. `);
+      expect(lines[1]!.textContent).toBe(`${longName}: ${longText}, ${stamp}. `);
+      expect([...bar.querySelectorAll('[data-avatar]')].map(avatar => avatar.getAttribute('data-avatar'))).toEqual(['咪咪', longName]);
+      expect([...bar.querySelectorAll('time')].map(time => time.closest<HTMLElement>('[data-topic-reply-preview]')?.dataset.topicReplyPreview)).toEqual(['r2', 'r3']);
+      expect(bar.querySelector('time')!.getAttribute('dateTime')).toBe(new Date(1_700_000_000_000).toISOString());
+
+      const [avatar, author, , summary, , time] = [...lines[1]!.children] as HTMLElement[];
+      expect(avatar!.getAttribute('aria-hidden')).toBe('true');
+      expect(author!.className).toContain('font-semibold');
+      expect(author!.className).toContain('truncate');
+      expect(author!.className).toContain('max-w-[40%]');
+      expect(summary!.className).toContain('truncate');
+      expect(summary!.className).toContain('min-w-0');
+      expect(summary!.className).toContain('flex-1');
+      expect(time!.tagName).toBe('TIME');
+      expect(time!.className).toContain('ml-auto');
+      expect(time!.className).toContain('truncate');
+      expect(lines[1]!.className).toContain('min-w-0');
+
+      expect(bar.getAttribute('aria-label')).toBe(t('open'));
+      const description = document.getElementById(bar.getAttribute('aria-describedby')!)!;
+      expect(description).toBe(bar.querySelector('[data-testid="bot-group-topic-reply-preview"]'));
+      expect(description.textContent).toBe(`咪咪: ${t('image')} · map.png, ${stamp}. ${longName}: ${longText}, ${stamp}. `);
+      expect([...bar.querySelectorAll('.sr-only')].map(node => node.textContent)).toEqual([': ', ', ', '. ', ': ', ', ', '. ']);
+      expect(document.body.textContent!.split('第二行不该另起一行')).toHaveLength(2);
+
+      const exported = prepareShareMessageClone(card.closest('article')!)!;
+      expect(exported.textContent).toContain('去哪玩');
+      expect(exported.textContent).not.toContain('map.png');
+      expect(exported.querySelector('[data-topic-reply-preview]')).toBeNull();
+      expect(exported.querySelector('[data-testid="bot-group-topic-reply-bar"]')).toBeNull();
+
+      await user.click(lines[1]!);
+      expect(await screen.findByRole('complementary')).toBeTruthy();
+      expect(mocks.thread).toHaveBeenCalledWith(expect.objectContaining({ rootId: 'u1' }));
+      await waitFor(() => expect(replyBar().getAttribute('aria-expanded')).toBe('true'));
+    });
+
+    it('keeps a gray block with the total and the lock state when reply details are unavailable', async () => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: topicGroup([
+        topic({ replyCount: 2, locked: true, threadPreview: { replies: [] } }),
+        topic({ id: 'u2', sequence: 2, title: '晚饭吃啥', content: '吃什么', replyCount: 3 }),
+      ]) });
+      const user = userEvent.setup();
+      renderView();
+      await screen.findByText('晚饭吃啥');
+      const [locked, plain] = screen.getAllByTestId('bot-group-topic-reply-bar');
+      for (const bar of [locked!, plain!]) {
+        expect(bar.className).toContain('rounded-lg');
+        expect(bar.getAttribute('aria-label')).toBe(t('open'));
+        expect(bar.getAttribute('aria-describedby')).toBeNull();
+        expect(bar.querySelector('[data-topic-reply-preview]')).toBeNull();
+        expect(bar.querySelector('[data-avatar]')).toBeNull();
+        expect(bar.querySelector('time')).toBeNull();
+        expect(within(bar).getAllByText('bots.groupChat.server.replyCount')).toHaveLength(1);
+      }
+      expect(within(locked!).getByTestId('bot-group-topic-locked').textContent).toBe('bots.groupChat.topicCard.lockedBadge');
+      expect(within(plain!).queryByTestId('bot-group-topic-locked')).toBeNull();
+      await user.click(plain!);
+      await waitFor(() => expect(mocks.thread).toHaveBeenCalledWith(expect.objectContaining({ rootId: 'u2' })));
+    });
+
+    it('leaves the original reply entry of a topic without replies unchanged', async () => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: topicGroup([
+        topic({}),
+        topic({ id: 'u2', sequence: 2, title: '晚饭吃啥', content: '吃什么', locked: true, replyCount: 0 }),
+      ]) });
+      const user = userEvent.setup();
+      renderView();
+      await screen.findByText('晚饭吃啥');
+      const [open, locked] = screen.getAllByTestId('bot-group-topic-reply-bar');
+      for (const bar of [open!, locked!]) {
+        expect(bar.className).toContain('border-t');
+        expect(bar.className).not.toContain('rounded-lg');
+        expect(bar.getAttribute('data-thread-preview')).toBeNull();
+        expect(bar.getAttribute('aria-describedby')).toBeNull();
+        expect(bar.getAttribute('aria-label')).toBe('bots.groupChat.topicCard.replyTopic');
+        expect(within(bar).queryByText('bots.groupChat.server.replyCount')).toBeNull();
+      }
+      expect(open!.textContent).toBe('bots.groupChat.topicCard.replyTopic');
+      expect(locked!.textContent).toBe('bots.groupChat.topicCard.lockedBadge');
+      await user.click(open!);
+      await waitFor(() => expect(mocks.thread).toHaveBeenCalledWith(expect.objectContaining({ rootId: 'u1' })));
+    });
+
+    it('follows refreshed replies and never keeps showing a deleted one', async () => {
+      const r1 = preview('r1', '小满', '旧一');
+      const r2 = preview('r2', '咪咪', '旧二', { authorBotId: 'mimi' });
+      const r3 = preview('r3', '小满', '旧三');
+      const r4 = preview('r4', '咪咪', '新回复', { authorBotId: 'mimi' });
+      const serve = (replyCount: number, replies: ReturnType<typeof preview>[]) =>
+        mocks.getBotGroup.mockResolvedValue({ ok: true, group: topicGroup([topic({ replyCount, threadPreview: { replies } })]) });
+      const line = (author: string, text: string) => `${author}: ${text}, ${stamp}. `;
+      serve(3, [r1, r2, r3]);
+      renderView();
+      await waitFor(() => expect(lineTexts()).toEqual([line('咪咪', '旧二'), line('小满', '旧三')]));
+
+      serve(4, [r2, r3, r4]);
+      await push();
+      await waitFor(() => expect(lineTexts()).toEqual([line('小满', '旧三'), line('咪咪', '新回复')]));
+
+      serve(3, [r1, r2, r3]);
+      await push();
+      await waitFor(() => expect(lineTexts()).toEqual([line('咪咪', '旧二'), line('小满', '旧三')]));
+      expect(screen.queryByText('新回复')).toBeNull();
+
+      serve(1, [r2, r3]);
+      await push();
+      await waitFor(() => expect(lineTexts()).toEqual([line('小满', '旧三')]));
+      expect(screen.queryByText('旧二')).toBeNull();
+
+      serve(0, [r3]);
+      await push();
+      await waitFor(() => expect(lineTexts()).toEqual([]));
+      expect(replyBar().className).toContain('border-t');
+      expect(replyBar().getAttribute('aria-describedby')).toBeNull();
+      expect(replyBar().getAttribute('aria-label')).toBe('bots.groupChat.topicCard.replyTopic');
+      expect(document.body.textContent).not.toContain('旧三');
+    });
   });
 
   it('keeps the original author and the sharer apart, and jumps from a share to its reply', async () => {
