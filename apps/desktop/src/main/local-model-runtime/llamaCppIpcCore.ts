@@ -6,8 +6,6 @@ import { customProviderExists } from '../maker-host/custom-provider-store.js';
 import { ensureManagedLlamaCppProvider } from './managedLlamaCppProvider.js';
 import type { LlamaCppService } from './llamaCppService.js';
 import type { LocalGpuMemory } from '../../shared/localModelRuntime.js';
-import { localGpuMemory } from './localHostGpu.js';
-import { localRuntimeArch } from './runtimeArch.js';
 
 export function createLlamaCppActions(deps: {
   service: Pick<LlamaCppService, 'start' | 'snapshot' | 'stop' | 'pause' | 'resume' | 'cancel'>;
@@ -17,11 +15,11 @@ export function createLlamaCppActions(deps: {
   getLocalCatalog?: () => unknown;
   canReconcile?: () => boolean;
   ensureProvider?: typeof ensureManagedLlamaCppProvider;
-  gpuMemory?: () => Promise<LocalGpuMemory | undefined>;
-  arch?: () => string;
+  gpuMemory: () => Promise<LocalGpuMemory | undefined>;
+  arch: () => string;
 }) {
   const { service, active, refreshCatalog, broadcastChanged, getLocalCatalog = getActiveLocalModelCatalog,
-    ensureProvider = ensureManagedLlamaCppProvider, gpuMemory = localGpuMemory, arch = localRuntimeArch } = deps;
+    ensureProvider = ensureManagedLlamaCppProvider, gpuMemory, arch } = deps;
   function check() { if (!active()) throw new Error('OWNER_CHANGED'); }
   async function publishModels() {
     await ensureProvider((await service.snapshot()).models, active, resolveLlamaCppCatalog(getLocalCatalog()));

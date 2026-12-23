@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => log }));
 import { detectLocalGpuMemory } from '../localHostGpu.js';
 import {
   NVIDIA_SMI_MEMORY_QUERY,
@@ -64,21 +66,38 @@ describe('nvidia-smi memory query', () => {
     ]);
   });
 
-  it('returns nothing off Windows, without nvidia-smi or when it fails', async () => {
+  it('returns nothing off Windows, without nvidia-smi, when cancelled or when it disappears', async () => {
     const exec = vi.fn(async () => ({ stdout: `${N1X_NAME}, 64000` }));
     await expect(probeNvidiaGpuMemory(undefined, { ...deps(exec), platform: 'darwin' })).resolves.toBeNull();
     await expect(
       probeNvidiaGpuMemory(undefined, { ...deps(exec), fileExists: async () => false }),
     ).resolves.toBeNull();
     expect(exec).not.toHaveBeenCalled();
+    const controller = new AbortController();
     await expect(
-      probeNvidiaGpuMemory(undefined, deps(async () => { throw new Error('timeout'); })),
+      probeNvidiaGpuMemory(controller.signal, deps(async () => {
+        controller.abort();
+        throw Object.assign(new Error('aborted'), { name: 'AbortError', code: 'ABORT_ERR' });
+      })),
     ).resolves.toBeNull();
+    await expect(
+      probeNvidiaGpuMemory(undefined, deps(async () => {
+        throw Object.assign(new Error('spawn nvidia-smi ENOENT'), { code: 'ENOENT' });
+      })),
+    ).resolves.toBeNull();
+  });
+
+  it('surfaces unexpected nvidia-smi failures to the caller', async () => {
+    const failure = Object.assign(new Error('Command failed'), { code: 'ETIMEDOUT', killed: true, signal: 'SIGTERM' });
+    await expect(probeNvidiaGpuMemory(undefined, deps(async () => { throw failure; }))).rejects.toBe(failure);
   });
 });
 
 describe('local host GPU detection', () => {
   const gpu = { name: N1X_NAME, dedicatedBytes: 64000 * MIB };
+  beforeEach(() => {
+    log.warn.mockClear();
+  });
 
   it('reports NVIDIA unified memory on ARM64 Windows', async () => {
     const probe = vi.fn(async () => gpu);
@@ -99,16 +118,25 @@ describe('local host GPU detection', () => {
     expect(probe).not.toHaveBeenCalled();
   });
 
-  it('falls back when no GPU is found or the probe throws', async () => {
+  it('falls back quietly when no GPU is found', async () => {
     await expect(
       detectLocalGpuMemory({ platform: 'win32', arch: () => 'arm64', probe: async () => null }),
     ).resolves.toBeUndefined();
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, unknown, Record<string, unknown>]>([
+    ['a timeout', Object.assign(new Error('C:\\Users\\someone\\nvidia-smi.exe timed out'), {
+      code: 'ETIMEDOUT', killed: true, signal: 'SIGTERM',
+    }), { code: 'ETIMEDOUT', killed: true, signal: 'SIGTERM' }],
+    ['a non-zero exit', Object.assign(new Error('NVIDIA-SMI has failed'), { code: 9 }), { code: 'EXIT_9' }],
+    ['an unknown error', new Error('stdout maxBuffer length exceeded at C:\\Users\\someone'), { code: 'UNKNOWN' }],
+  ])('falls back and logs one sanitized summary for %s', async (_label, failure, summary) => {
     await expect(
-      detectLocalGpuMemory({
-        platform: 'win32',
-        arch: () => 'arm64',
-        probe: async () => { throw Object.assign(new Error('spawn'), { code: 'ENOENT' }); },
-      }),
+      detectLocalGpuMemory({ platform: 'win32', arch: () => 'arm64', probe: async () => { throw failure; } }),
     ).resolves.toBeUndefined();
+    expect(log.warn).toHaveBeenCalledOnce();
+    expect(log.warn).toHaveBeenCalledWith('gpu memory probe failed', summary);
+    expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/someone|Users|nvidia-smi\.exe/);
   });
 });

@@ -48,6 +48,8 @@ function harness() {
     refreshCatalog: vi.fn(),
     broadcastChanged: vi.fn(),
     currentOwnerSession: () => owner,
+    gpuMemory: async () => undefined,
+    arch: () => process.arch,
   };
   registerLlamaCppHandlers(
     {

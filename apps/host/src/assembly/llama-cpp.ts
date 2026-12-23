@@ -8,6 +8,8 @@ import type { LlamaCppDownloadInput } from '../../../desktop/src/shared/llamaCpp
 import type { LlamaCppDownloadPorts } from '../../../desktop/src/main/local-model-runtime/llamaCppDownloads.js';
 import { createLlamaCppService } from '../../../desktop/src/main/local-model-runtime/llamaCppService.js';
 import { createLlamaCppActions } from '../../../desktop/src/main/local-model-runtime/llamaCppIpcCore.js';
+import { localGpuMemory } from '../../../desktop/src/main/local-model-runtime/localHostGpu.js';
+import { localRuntimeArch } from '../../../desktop/src/main/local-model-runtime/runtimeArch.js';
 import { assertManagedLlamaCppProvider, ensureManagedLlamaCppProvider } from '../../../desktop/src/main/local-model-runtime/managedLlamaCppProvider.js';
 import { readModelContextLimits } from '../../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -131,6 +133,8 @@ export function createHostLlamaCppRuntime(ports: RuntimePorts) {
       refreshCatalog: () => { check(); return ports.refreshCatalog(check); },
       broadcastChanged: () => { check(); ports.broadcastChanged(caller.owner); },
       ensureProvider: (models, stillActive, catalog) => ensureManagedLlamaCppProvider(models, stillActive, catalog, write),
+      gpuMemory: () => localGpuMemory(),
+      arch: () => localRuntimeArch(),
     });
     async function transfer(downloads: LlamaCppDownloadPorts, input?: LlamaCppDownloadInput) {
       await write(async verify => {

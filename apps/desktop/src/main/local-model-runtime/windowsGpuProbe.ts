@@ -223,8 +223,10 @@ export async function probeNvidiaGpuMemory(
     try {
       const { stdout } = await exec(binary, NVIDIA_SMI_MEMORY_QUERY, execOptions);
       return parseNvidiaGpuMemoryCsv(stdout);
-    } catch {
-      return null;
+    } catch (error) {
+      if (signal?.aborted || (error as Error | undefined)?.name === 'AbortError') return null;
+      if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return null;
+      throw error;
     }
   }
   return null;

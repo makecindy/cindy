@@ -11,6 +11,17 @@ export interface LocalHostGpuDeps {
   probe: () => Promise<NvidiaGpuMemory | null>;
 }
 
+function probeFailure(error: unknown): { code: string; signal?: string; killed?: true } {
+  const failure = error as { code?: unknown; signal?: unknown; killed?: unknown } | undefined;
+  const code = typeof failure?.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(failure.code)
+    ? failure.code
+    : typeof failure?.code === 'number' && Number.isInteger(failure.code) ? `EXIT_${failure.code}` : 'UNKNOWN';
+  const signal = typeof failure?.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(failure.signal)
+    ? failure.signal
+    : undefined;
+  return { code, ...(signal ? { signal } : {}), ...(failure?.killed === true ? { killed: true as const } : {}) };
+}
+
 export async function detectLocalGpuMemory(
   deps: LocalHostGpuDeps,
 ): Promise<LocalGpuMemory | undefined> {
@@ -20,9 +31,7 @@ export async function detectLocalGpuMemory(
     if (!gpu) return undefined;
     return { kind: 'nvidia-unified', ...(gpu.name ? { name: gpu.name } : {}), dedicatedBytes: gpu.dedicatedBytes };
   } catch (error) {
-    log.warn('gpu memory probe failed', {
-      code: (error as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN',
-    });
+    log.warn('gpu memory probe failed', probeFailure(error));
     return undefined;
   }
 }
