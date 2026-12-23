@@ -216,8 +216,8 @@ export function PermissionPrompt({ permission, onRespond, companion }: Permissio
           {promptDescription}
         </p>
       )}
-      {/* Reviewer decisions can explain why they asked. For unavailable handoffs, only quota reasons are user-facing. */}
-      {autoReviewReason && (!autoReviewUnavailable || autoReviewQuotaExhausted) && (
+      {/* Unavailable handoffs already show localized guidance above. */}
+      {autoReviewReason && !autoReviewUnavailable && (
         <p className="mt-1.5 whitespace-pre-wrap break-words text-13 font-normal leading-snug text-[var(--chat-input-text)]">
           {t('newChat.permissionPrompt.autoReviewReason', { reason: autoReviewReason })}
         </p>
