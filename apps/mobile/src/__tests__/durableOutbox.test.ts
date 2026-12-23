@@ -2043,6 +2043,43 @@ describe("app-owned delivery and reconciliation", () => {
     }).run();
     expect(downgraded.store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', historyConfirmed: true });
   });
+  it('retires a pruned host-owned send when v1 receipts are unknown and history explicitly returns NOT_FOUND', async () => {
+    const { store, deps, runner } = await setup();
+    await store.add({ ...message('pruned'), state: 'host-owned', retrySafe: true, historyConfirmed: true });
+    deps.projection.mockResolvedValue(projection('pruned', 'unknown'));
+    deps.history.mockRejectedValue(Object.assign(new Error('Message 不存在'), { code: 'NOT_FOUND' }));
+    await createDurableOutboxDelivery({ ...deps, cacheHistory: async () => false }).run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledOnce();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+
+    await store.add({ ...message('still-pending'), state: 'host-owned', retrySafe: true });
+    deps.projection.mockResolvedValue(projection('still-pending', 'pending'));
+    deps.history.mockRejectedValue(Object.assign(new Error('Message 不存在'), { code: 'NOT_FOUND' }));
+    await runner.run();
+    expect(store.getSnapshot()[0]?.item.clientId).toBe('still-pending');
+  });
+  it('backfills historyAnchor for legacy retrySafe=false historyConfirmed rows from observedHistory without extra remote reads', async () => {
+    const anchor = { createdAt: '2026-12-05T07:44:36.000Z', rowid: 3929971 };
+    const { store, deps } = await setup();
+    await store.add({ ...message('legacy-aged'), state: 'host-owned', retrySafe: false, historyConfirmed: true });
+    let observed: boolean | typeof anchor = false;
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: () => observed,
+      cacheHistory: async (record, passedAnchor) => (passedAnchor ?? record.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(store.getSnapshot()[0]?.item.clientId).toBe('legacy-aged');
+    expect(deps.history).not.toHaveBeenCalled();
+
+    observed = anchor;
+    runner.wake();
+    await runner.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.cleanup).toHaveBeenCalledOnce();
+  });
   it('skips a ledger row with a corrupt persisted historyAnchor', async () => {
     const first = await setup();
     await first.store.add({
