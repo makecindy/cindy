@@ -8657,10 +8657,22 @@
           "interopNote": "S’applique uniquement à cet ordinateur. Si deux appareils utilisent des protocoles différents, ils basculent automatiquement sur un protocole commun."
         },
         "refused": "L'identité Agent-Net de cet appareil a été refusée et il est repassé sur Device Link. Les autres appareils utilisant Agent-Net ne pourront pas s'y connecter.",
-        "refusedNeedsApproval": "L'identité Agent-Net de cet appareil ne correspond pas à l'enregistrement cloud et il est repassé sur Device Link. Essayez de rejoindre à nouveau ci-dessous, ou supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil.",
+        "refusedNeedsApproval": "L’identité Agent-Net de cet ordinateur diffère de celle du cloud. Device Link a pris le relais.",
         "refusedRejoin": "Rejoindre Agent-Net",
         "refusedRejoining": "Reconnexion en cours…",
-        "refusedRejoinRequiresRemoval": "Une ancienne identité Agent-Net de cet appareil est encore active. Supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil, puis sélectionnez Rejoindre Agent-Net ici.",
+        "refusedRejoinRequiresRemoval": "Impossible de vérifier la liste des appareils. Ouvrez « Mes appareils » sur un autre ordinateur du même compte et de la même organisation avec Agent-Net opérationnel. Attendez que cet ordinateur soit hors ligne. Ne supprimez son ancienne entrée que si vous êtes sûr et autorisé, puis choisissez « Rejoindre Agent-Net » ici.",
+        "rejoinGuide": {
+          "reason": "Le cloud conserve l’ancienne identité Agent-Net de cet ordinateur",
+          "denied": "Accès à la liste refusé. Vérifiez le compte et les droits.",
+          "ambiguous": "L’ancienne entrée est absente ou ambiguë. Actualisez la liste. En cas de doute, ne supprimez rien.",
+          "phone": "Sur un téléphone comme {{names}}, ouvrez « Gestion des appareils » et balayez l’entrée vers la gauche.",
+          "computer": "Sur un ordinateur comme {{names}}, ouvrez « Mes appareils ». Attendez que cet ordinateur soit hors ligne avant de supprimer.",
+          "unknown": "Le nom ou l’état de connexion des autres appareils est incertain.",
+          "offline": "Aucun appareil adapté trouvé en ligne.",
+          "target": "Utilisez le même compte et la même organisation avec Agent-Net opérationnel. Supprimez uniquement l’ancienne entrée « {{name}} » de cet ordinateur si elle est unique et si vous y êtes autorisé. Choisissez ensuite « Rejoindre Agent-Net » ici.",
+          "connect": "Connectez un autre ordinateur, ouvrez « Mes appareils » et attendez que celui-ci apparaisse hors ligne.",
+          "steps": "Ouvrez « Mes appareils » sur un autre ordinateur du même compte et de la même organisation avec Agent-Net opérationnel. Attendez que cet ordinateur soit hors ligne. Ne supprimez son ancienne entrée que si vous êtes sûr et autorisé, puis choisissez « Rejoindre Agent-Net » ici."
+        },
         "unreadableCredentials": {
           "bannerMessage": "Les identifiants Agent-Net chiffrés locaux de cet ordinateur ne peuvent pas être déchiffrés. Les fournisseurs partagés classiques continuent via Device Link tandis que les fonctions chiffrées Agent-Net sont en pause.",
           "bannerMessageOnlyEncrypted": "Les identifiants Agent-Net chiffrés locaux de cet ordinateur ne peuvent pas être déchiffrés. Les connexions et partages uniquement chiffrés restent en pause jusqu’à la réinitialisation des identifiants locaux.",
@@ -10801,7 +10813,7 @@
         "hostTools_handoff": "Messages aux tâches",
         "hostTools_handoffDetail": "Utiliser les outils de Cindy pour envoyer des messages aux tâches existantes. Une opération nécessitant le contexte de la tâche actuelle exige une cible explicite.",
         "hostTools_usage": "Lire l’utilisation et l’état des groupes d'ordinateurs",
-        "hostTools_usageDetail": "Lire les identifiants, offres, périodes de quota et dates de mise à jour des comptes Claude/Codex locaux connectés à votre compte Cindy. Lire l’utilisation enregistrée par jour et par modèle, les coûts estimés, la configuration et l’état des groupes d'ordinateurs, ainsi que les identifiants, noms et avatars visibles des membres et appareils sur cet ordinateur ou d’autres ordinateurs autorisés du même compte. Ne permet pas de lire les adresses e-mail de connexion aux abonnements, les dossiers de comptes, les empreintes d’identité internes, les identifiants de connexion ou les fichiers, ni de modifier les comptes ou réglages. Lire aussi le quota des tâches accessibles, y compris sur un ordinateur autorisé du même compte ou via un fournisseur partagé qui autorise l’affichage du quota.",
+        "hostTools_usageDetail": "Lire les identifiants, offres, périodes de quota et dates de mise à jour des comptes Claude/Codex connectés à votre compte Cindy sur cet ordinateur ou d’autres ordinateurs autorisés du même compte. Lire l’utilisation enregistrée par jour et par modèle, les coûts estimés, la configuration et l’état des groupes d'ordinateurs, ainsi que les identifiants, noms et avatars visibles des membres et appareils sur ces ordinateurs. Ne permet pas de lire les adresses e-mail de connexion aux abonnements, les dossiers de comptes, les empreintes d’identité internes, les identifiants de connexion ou les fichiers, ni de modifier les comptes ou réglages. Lire aussi le quota des tâches accessibles, y compris sur un ordinateur autorisé du même compte ou via un fournisseur partagé qui autorise l’affichage du quota.",
         "hostTools_github": "PR GitHub et associations aux tâches",
         "hostTools_githubDetail": "Sur cet ordinateur ou sur d’autres ordinateurs connectés au même compte Cindy, lire l’état, les changements et les détails des pull requests GitHub, et rechercher ou gérer leurs associations aux tâches.",
         "hostTools_settings": "Paramètres de l’application",
@@ -12703,7 +12715,7 @@
     "confirm": "Continuer",
     "migrating": "Migration des données, veuillez patienter…",
     "failedTitle": "Migration incomplète",
-    "failedDescription": "La migration des données n'a pas pu aboutir cette fois-ci. Vous pouvez continuer à utiliser {{appName}} ; la migration sera relancée automatiquement à votre prochaine connexion.",
+    "failedDescription": "La migration des données n'a pas pu aboutir cette fois-ci. Vous pouvez continuer à utiliser {{appName}}.",
     "continueUsing": "Continuer à utiliser",
     "stage": {
       "db": "Migration de la base de données…",
@@ -23235,7 +23247,7 @@
           "sessions_dispatch": "Créer ou réveiller des tâches {{appName}} et leur transmettre des messages",
           "feishu_read": "Lister les conversations récemment actives ; récupérer les messages récents d'une conversation (groupe ou message privé)",
           "settings_read": "Lire les membres de vos partages et leurs modèles autorisés sur cet ordinateur ou d’autres ordinateurs autorisés du même compte ; aucune modification",
-          "usage_read": "Lire les identifiants, offres, périodes de quota et dates de mise à jour des comptes Claude/Codex locaux connectés à votre compte Cindy. Lire l’utilisation enregistrée par jour et par modèle, les coûts estimés, la configuration et l’état des groupes d'ordinateurs, ainsi que les identifiants, noms et avatars visibles des membres et appareils sur cet ordinateur ou d’autres ordinateurs autorisés du même compte. Ne permet pas de lire les adresses e-mail de connexion aux abonnements, les dossiers de comptes, les empreintes d’identité internes, les identifiants de connexion ou les fichiers, ni de modifier les comptes ou réglages."
+          "usage_read": "Lire les identifiants, offres, périodes de quota et dates de mise à jour des comptes Claude/Codex connectés à votre compte Cindy sur cet ordinateur ou d’autres ordinateurs autorisés du même compte. Lire l’utilisation enregistrée par jour et par modèle, les coûts estimés, la configuration et l’état des groupes d'ordinateurs, ainsi que les identifiants, noms et avatars visibles des membres et appareils sur ces ordinateurs. Ne permet pas de lire les adresses e-mail de connexion aux abonnements, les dossiers de comptes, les empreintes d’identité internes, les identifiants de connexion ou les fichiers, ni de modifier les comptes ou réglages."
         },
         "capabilityWarn": {
           "ghostMissing": "Nécessite le plugin « {{name}} », qui n'est pas installé : cette capacité échouera à l'exécution",
@@ -28664,6 +28676,7 @@
     "boundUnavailable": "Compte indisponible",
     "codexLoginUnconfirmed": "Impossible de confirmer la connexion à ChatGPT dans Codex. Vérifiez que vous utilisez un compte ChatGPT pour vous connecter à Codex, puis réessayez.",
     "providerManagedAuth": "Le fournisseur actuel de Codex ne permet pas de consulter le compte ChatGPT. Lors de l’ajout du fournisseur, choisissez « $t(subscriptionAccounts.signIn.anotherAccount) » pour utiliser un dossier séparé.",
+    "providerManagedAuthRow": "Le fournisseur actuel de Codex ne permet pas de consulter le compte ChatGPT. Une fois revenu à une configuration qui se connecte avec ChatGPT, vous pourrez vous reconnecter.",
     "signIn": {
       "checking": "Vérification du compte local…",
       "useAccount": "Utiliser le compte {{cli}} de cet ordinateur",

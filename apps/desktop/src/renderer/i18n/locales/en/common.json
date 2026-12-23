@@ -8567,10 +8567,22 @@
           "interopNote": "Applies only to this computer. When two devices use different protocols, they automatically fall back to a shared protocol."
         },
         "refused": "This device's Agent-Net identity was refused, so it fell back to Device Link. Other devices using Agent-Net won't be able to connect to it.",
-        "refusedNeedsApproval": "This device's Agent-Net identity doesn't match the cloud record, so it fell back to Device Link and other Agent-Net devices can't connect to it. Try rejoining below, or remove this device from My Devices on another device first, then rejoin here.",
+        "refusedNeedsApproval": "This computer’s Agent-Net identity differs from the cloud record. It has fallen back to Device Link.",
         "refusedRejoin": "Rejoin Agent-Net",
         "refusedRejoining": "Rejoining…",
-        "refusedRejoinRequiresRemoval": "An older Agent-Net identity for this device is still active. Remove this device from My Devices on another device first, then select Rejoin Agent-Net here.",
+        "refusedRejoinRequiresRemoval": "The current device list could not be verified. Open My devices on another computer in the same account and organization with Agent-Net working. Wait until this computer is offline. Delete its old entry only if certain and authorized, then select “Rejoin Agent-Net” here.",
+        "rejoinGuide": {
+          "reason": "The cloud still has this computer’s old Agent-Net identity",
+          "denied": "No permission to read the device list. Check your account and access.",
+          "ambiguous": "This computer’s old entry is missing, unnamed or ambiguous. Refresh the list. Don’t delete anything if unsure.",
+          "phone": "On a phone such as {{names}}, open Device Management and swipe left on the entry.",
+          "computer": "On a computer such as {{names}}, open My devices. Wait for this computer to go offline before deleting.",
+          "unknown": "Other devices’ names or online status could not be verified.",
+          "offline": "No suitable online device was found.",
+          "target": "Use the same account and organization with Agent-Net working. Remove only this computer’s old entry “{{name}}” if unique and permitted. Then select “Rejoin Agent-Net” here.",
+          "connect": "Connect another computer, open My devices and wait until this computer appears offline.",
+          "steps": "Open My devices on another computer in the same account and organization with Agent-Net working. Wait until this computer is offline. Delete its old entry only if certain and authorized, then select “Rejoin Agent-Net” here."
+        },
         "unreadableCredentials": {
           "bannerMessage": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Regular shared providers continue over Device Link, while encrypted Agent-Net features are paused.",
           "bannerMessageOnlyEncrypted": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Encrypted-only connections and sharing are paused until local credentials are reset.",
@@ -10699,7 +10711,7 @@
         "hostTools_handoff": "Session Messaging",
         "hostTools_handoffDetail": "Use Cindy’s session tools to send messages to existing sessions. Operations needing a current session require an explicit session target.",
         "hostTools_usage": "Read usage and computer group status",
-        "hostTools_usageDetail": "Read IDs, plans, quota windows and update times for local Claude/Codex accounts connected to your Cindy account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on this computer or other authorized computers on the same account. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings. Read quota for a session you can access, including on an authorized computer on your account or through a share that allows quota viewing.",
+        "hostTools_usageDetail": "Read IDs, plans, quota windows and update times for Claude/Codex accounts connected to your Cindy account on this computer or other authorized computers on the same account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on those computers. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings. Read quota for a session you can access, including on an authorized computer on your account or through a share that allows quota viewing.",
         "hostTools_github": "GitHub PRs and session associations",
         "hostTools_githubDetail": "On this computer or other connected computers on the same Cindy account, read GitHub pull request status, changes and details, and find or manage links between pull requests and sessions.",
         "hostTools_settings": "App Settings",
@@ -12599,7 +12611,7 @@
     "confirm": "Continue",
     "migrating": "Migrating data…",
     "failedTitle": "Migration incomplete",
-    "failedDescription": "The data migration could not be completed this time. You can keep using {{appName}} — it will retry automatically the next time you sign in.",
+    "failedDescription": "The data migration could not be completed this time. You can keep using {{appName}}.",
     "continueUsing": "Continue Using",
     "stage": {
       "db": "Migrating database…",
@@ -22972,7 +22984,7 @@
           "sessions_dispatch": "Create or wake {{appName}} sessions and deliver messages",
           "feishu_read": "List recently-active chats; fetch recent messages from a chat (group or DM)",
           "settings_read": "Read your share members and allowed models on this computer or other authorized computers on the same account; no changes",
-          "usage_read": "Read IDs, plans, quota windows and update times for local Claude/Codex accounts connected to your Cindy account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on this computer or other authorized computers on the same account. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings."
+          "usage_read": "Read IDs, plans, quota windows and update times for Claude/Codex accounts connected to your Cindy account on this computer or other authorized computers on the same account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on those computers. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings."
         },
         "capabilityWarn": {
           "ghostMissing": "Requires the “{{name}}” plugin, which is not installed — this capability will fail at run time",
@@ -28333,6 +28345,7 @@
     "boundUnavailable": "Account unavailable",
     "codexLoginUnconfirmed": "Couldn’t verify your ChatGPT sign-in. Check that you signed in to Codex with a ChatGPT account, then try again.",
     "providerManagedAuth": "The current Codex provider does not expose a ChatGPT account. When adding the provider, choose “$t(subscriptionAccounts.signIn.anotherAccount)” to use a separate folder.",
+    "providerManagedAuthRow": "The current Codex provider does not expose a ChatGPT account. After you switch back to a setup that signs in with ChatGPT, you can sign in again.",
     "signIn": {
       "checking": "Checking local account…",
       "useAccount": "Use the {{cli}} account on this computer",

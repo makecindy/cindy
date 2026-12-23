@@ -8657,10 +8657,22 @@
           "interopNote": "Solo aplica a esta computadora. Si dos dispositivos usan protocolos distintos, negocian automáticamente uno compatible."
         },
         "refused": "Se rechazó la identidad de Agent-Net de este dispositivo y volvió a Device Link. Otros dispositivos que usan Agent-Net no podrán conectarse a él.",
-        "refusedNeedsApproval": "La identidad de Agent-Net de este dispositivo no coincide con el registro en la nube y volvió a Device Link. Intenta volver a unirte abajo, o elimina primero este dispositivo en Mis dispositivos desde otro dispositivo.",
+        "refusedNeedsApproval": "La identidad de Agent-Net de este equipo difiere del registro en la nube. Se ha cambiado a Device Link.",
         "refusedRejoin": "Volver a unir a Agent-Net",
         "refusedRejoining": "Volviendo a unir…",
-        "refusedRejoinRequiresRemoval": "Aún hay una identidad anterior de Agent-Net activa para este dispositivo. Elimínalo primero en Mis dispositivos desde otro dispositivo y luego selecciona Volver a unir a Agent-Net aquí.",
+        "refusedRejoinRequiresRemoval": "No se pudo verificar la lista de dispositivos. Abre «Mis dispositivos» en otro ordenador de la misma cuenta y organización con Agent-Net operativo. Espera a que este equipo esté sin conexión. Elimina su registro anterior solo si estás seguro y tienes permiso. Luego selecciona «Volver a unir a Agent-Net» aquí.",
+        "rejoinGuide": {
+          "reason": "La identidad anterior de Agent-Net de este equipo sigue en la nube",
+          "denied": "Sin acceso a la lista. Comprueba la cuenta y los permisos.",
+          "ambiguous": "Falta el registro anterior o no se distingue por su nombre. Actualiza la lista. Si tienes dudas, no borres nada.",
+          "phone": "En un teléfono como {{names}}, abre «Gestión de dispositivos» y desliza el registro a la izquierda.",
+          "computer": "En un ordenador como {{names}}, abre «Mis dispositivos». Espera a que este equipo esté sin conexión antes de borrar.",
+          "unknown": "No se puede verificar el nombre o la conexión de otros dispositivos.",
+          "offline": "No se encontró ningún dispositivo adecuado en línea.",
+          "target": "Usa la misma cuenta y organización con Agent-Net operativo. Elimina solo el registro anterior «{{name}}» de este equipo si es único y tienes permiso. Luego selecciona «Volver a unir a Agent-Net» aquí.",
+          "connect": "Conecta otro ordenador, abre «Mis dispositivos» y espera a que este equipo figure sin conexión.",
+          "steps": "Abre «Mis dispositivos» en otro ordenador de la misma cuenta y organización con Agent-Net operativo. Espera a que este equipo esté sin conexión. Elimina su registro anterior solo si estás seguro y tienes permiso. Luego selecciona «Volver a unir a Agent-Net» aquí."
+        },
         "unreadableCredentials": {
           "bannerMessage": "No se pueden descifrar las credenciales locales de Agent-Net de este equipo. Los proveedores compartidos habituales siguen funcionando por Device Link y las funciones cifradas de Agent-Net quedan en pausa.",
           "bannerMessageOnlyEncrypted": "No se pueden descifrar las credenciales locales de Agent-Net de este equipo. Las conexiones y usos compartidos solo cifrados permanecen en pausa hasta restablecer las credenciales locales.",
@@ -10801,7 +10813,7 @@
         "hostTools_handoff": "Mensajes a tareas",
         "hostTools_handoffDetail": "Usar las herramientas de Cindy para enviar mensajes a tareas existentes. Las operaciones que necesitan una tarea actual requieren un destino explícito.",
         "hostTools_usage": "Leer el uso y el estado de los grupos de equipos",
-        "hostTools_usageDetail": "Lee los ID, planes, períodos de cuota y horas de actualización de las cuentas locales de Claude/Codex conectadas a tu cuenta de Cindy. Lee el uso diario y por modelo registrado, los costes estimados, la configuración y el estado de los grupos de equipos y los ID, nombres y avatares visibles de miembros y dispositivos, tanto en este equipo como en otros equipos autorizados de la misma cuenta. No permite leer correos de inicio de sesión de las suscripciones, directorios de cuentas, huellas de identidad internas, credenciales ni archivos, ni modificar cuentas o ajustes. También lee la cuota de las tareas accesibles, incluso en otro ordenador autorizado de la misma cuenta o mediante un proveedor compartido que permite ver la cuota.",
+        "hostTools_usageDetail": "Lee los ID, planes, períodos de cuota y horas de actualización de las cuentas de Claude/Codex conectadas a tu cuenta de Cindy, tanto en este equipo como en otros equipos autorizados de la misma cuenta. Lee el uso diario y por modelo registrado, los costes estimados, la configuración y el estado de los grupos de equipos y los ID, nombres y avatares visibles de miembros y dispositivos en esos equipos. No permite leer correos de inicio de sesión de las suscripciones, directorios de cuentas, huellas de identidad internas, credenciales ni archivos, ni modificar cuentas o ajustes. También lee la cuota de las tareas accesibles, incluso en otro ordenador autorizado de la misma cuenta o mediante un proveedor compartido que permite ver la cuota.",
         "hostTools_github": "PR de GitHub y vínculos con tareas",
         "hostTools_githubDetail": "En este equipo o en otros equipos conectados a la misma cuenta de Cindy, consulta el estado, los cambios y los detalles de los pull requests de GitHub y busca o administra sus vínculos con tareas.",
         "hostTools_settings": "Ajustes de la aplicación",
@@ -12703,7 +12715,7 @@
     "confirm": "Continuar",
     "migrating": "Migrando datos, espera…",
     "failedTitle": "Migración incompleta",
-    "failedDescription": "No se pudo completar la migración de datos esta vez. Puedes seguir usando {{appName}}; se volverá a intentar automáticamente la próxima vez que inicies sesión.",
+    "failedDescription": "No se pudo completar la migración de datos esta vez. Puedes seguir usando {{appName}}.",
     "continueUsing": "Seguir usando",
     "stage": {
       "db": "Migrando la base de datos…",
@@ -23235,7 +23247,7 @@
           "sessions_dispatch": "Crear o reactivar tareas de {{appName}} y entregar mensajes",
           "feishu_read": "Listar chats con actividad reciente; obtener mensajes recientes de un chat (grupal o directo)",
           "settings_read": "Lee los miembros con los que compartes y sus modelos permitidos en este equipo u otros equipos autorizados de la misma cuenta; no realiza cambios",
-          "usage_read": "Lee los ID, planes, períodos de cuota y horas de actualización de las cuentas locales de Claude/Codex conectadas a tu cuenta de Cindy. Lee el uso diario y por modelo registrado, los costes estimados, la configuración y el estado de los grupos de equipos y los ID, nombres y avatares visibles de miembros y dispositivos, tanto en este equipo como en otros equipos autorizados de la misma cuenta. No permite leer correos de inicio de sesión de las suscripciones, directorios de cuentas, huellas de identidad internas, credenciales ni archivos, ni modificar cuentas o ajustes."
+          "usage_read": "Lee los ID, planes, períodos de cuota y horas de actualización de las cuentas de Claude/Codex conectadas a tu cuenta de Cindy, tanto en este equipo como en otros equipos autorizados de la misma cuenta. Lee el uso diario y por modelo registrado, los costes estimados, la configuración y el estado de los grupos de equipos y los ID, nombres y avatares visibles de miembros y dispositivos en esos equipos. No permite leer correos de inicio de sesión de las suscripciones, directorios de cuentas, huellas de identidad internas, credenciales ni archivos, ni modificar cuentas o ajustes."
         },
         "capabilityWarn": {
           "ghostMissing": "Requiere el complemento “{{name}}”, que no está instalado; esta capacidad fallará al ejecutarse",
@@ -28664,6 +28676,7 @@
     "boundUnavailable": "Cuenta no disponible",
     "codexLoginUnconfirmed": "No se pudo confirmar el inicio de sesión de ChatGPT en Codex. Comprueba que hayas iniciado sesión en Codex con una cuenta de ChatGPT y vuelve a intentarlo.",
     "providerManagedAuth": "El proveedor actual de Codex no permite consultar la cuenta de ChatGPT. Al añadir el proveedor, elige «$t(subscriptionAccounts.signIn.anotherAccount)» para usar una carpeta independiente.",
+    "providerManagedAuthRow": "El proveedor actual de Codex no permite consultar la cuenta de ChatGPT. Cuando vuelvas a una configuración que inicie sesión con ChatGPT, podrás iniciar sesión nuevamente.",
     "signIn": {
       "checking": "Comprobando la cuenta local…",
       "useAccount": "Usar la cuenta de {{cli}} de esta computadora",

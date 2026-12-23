@@ -8505,10 +8505,22 @@
           "interopNote": "僅影響這台電腦；當兩台裝置協定不一致時，會自動協商使用雙方共同支援的協定。"
         },
         "refused": "本器之 Agent-Net 身分見拒，今暫退 Device Link，餘啟 Agent-Net 者皆不得連。",
-        "refusedNeedsApproval": "本器之 Agent-Net 身分與雲籍不符，今暫退 Device Link，餘啟 Agent-Net 者皆不得連。可試下方重入；若須先除籍，請於他器「我的裝置」中除之，再歸此重入。",
+        "refusedNeedsApproval": "本機 Agent-Net 之憑與雲端異，已退用 Device Link。",
         "refusedRejoin": "重入 Agent-Net",
         "refusedRejoining": "方重入…",
-        "refusedRejoinRequiresRemoval": "雲端尚存本器舊籍。請先於他器「我的裝置」中移除本器，再歸此點「重入 Agent-Net」。",
+        "refusedRejoinRequiresRemoval": "器目未可核。於同帳號、同組織且 Agent-Net 可用之他機啟「我之裝置」。俟本機離線，辨明舊錄且有權方刪，還此點「重入 Agent-Net」。有疑勿刪。",
+        "rejoinGuide": {
+          "reason": "雲端尚存本機 Agent-Net 舊憑",
+          "denied": "無權閱器目，宜先核帳號與權限。",
+          "ambiguous": "舊錄或闕，或同名，或名未明。宜更新器目，未辨勿刪。",
+          "phone": "可於手機 {{names}} 啟「器物總管」，左劃其錄。",
+          "computer": "可於電腦 {{names}} 啟「我之裝置」，俟本機離線乃刪。",
+          "unknown": "他器名或在線與否未明。",
+          "offline": "未見合用之在線器。",
+          "target": "須同帳號、同組織且 Agent-Net 可用。名無重且有權，方可刪本機舊錄「{{name}}」。還此點「重入 Agent-Net」。",
+          "connect": "請使他機上線，啟「我之裝置」，俟本機離線。",
+          "steps": "於同帳號、同組織且 Agent-Net 可用之他機啟「我之裝置」。俟本機離線，辨明舊錄且有權方刪，還此點「重入 Agent-Net」。有疑勿刪。"
+        },
         "unreadableCredentials": {
           "bannerMessage": "此機密存之 Agent-Net 憑證不能解。常例共享供應商仍可經 Device Link 供用，密道與私享暫止。",
           "bannerMessageOnlyEncrypted": "此機密存之 Agent-Net 憑證不能解。既啟唯密之禁，未重設本機憑證前，連線與共享皆暫止。",
@@ -10623,7 +10635,7 @@
         "hostTools_handoff": "任務傳言",
         "hostTools_handoffDetail": "得循 Cindy 之器傳訊息於既有任務。需當前任務之境者，須明指任務。",
         "hostTools_usage": "查用量及機組狀態",
-        "hostTools_usageDetail": "可查現用 Cindy 帳號於此機所接 Claude/Codex 之帳號標識、方案、配額時段及更新時間，亦可查此機及同帳號已授權他機所記每日、型號用量、估算費用、機組配置與狀態，及可見成員、設備之標識、名稱與頭像。不得取訂閱登入郵址、帳號目錄、內部指紋、憑證或檔案，亦不得改帳號或設定。亦可查有權存取之任務額度，含同帳號已授權他機及准予閱額度之分享供應商。",
+        "hostTools_usageDetail": "可查現用 Cindy 帳號於此機及同帳號已授權他機所接 Claude/Codex 之帳號標識、方案、配額時段及更新時間，亦可查諸機所記每日、型號用量、估算費用、機組配置與狀態，及可見成員、設備之標識、名稱與頭像。不得取訂閱登入郵址、帳號目錄、內部指紋、憑證或檔案，亦不得改帳號或設定。亦可查有權存取之任務額度，含同帳號已授權他機及准予閱額度之分享供應商。",
         "hostTools_github": "GitHub PR 與差事關聯",
         "hostTools_githubDetail": "可於本機及同一 Cindy 帳號下已連線之他機，讀取 GitHub PR 的狀態、變更及詳情，並查找或管理差事的 PR 關聯。",
         "hostTools_settings": "應用設定",
@@ -12536,7 +12548,7 @@
     "confirm": "續",
     "migrating": "方遷資料，請稍候…",
     "failedTitle": "遷移未畢",
-    "failedDescription": "此番資料遷移未能完成。君仍可續用 {{appName}}，下次登入時將自動再試。",
+    "failedDescription": "此番資料遷移未能完成。君仍可續用 {{appName}}。",
     "continueUsing": "續用",
     "stage": {
       "db": "方遷資料庫…",
@@ -22834,7 +22846,7 @@
           "sessions_dispatch": "立或喚 {{appName}} 差事，並遞訊",
           "feishu_read": "列近日活躍之言談；取指定言談（群/單聊）之近訊",
           "settings_read": "讀己所分享成員及其可用模型，含同帳號已授權他機；不改設定",
-          "usage_read": "可查現用 Cindy 帳號於此機所接 Claude/Codex 之帳號標識、方案、配額時段及更新時間，亦可查此機及同帳號已授權他機所記每日、型號用量、估算費用、機組配置與狀態，及可見成員、設備之標識、名稱與頭像。不得取訂閱登入郵址、帳號目錄、內部指紋、憑證或檔案，亦不得改帳號或設定"
+          "usage_read": "可查現用 Cindy 帳號於此機及同帳號已授權他機所接 Claude/Codex 之帳號標識、方案、配額時段及更新時間，亦可查諸機所記每日、型號用量、估算費用、機組配置與狀態，及可見成員、設備之標識、名稱與頭像。不得取訂閱登入郵址、帳號目錄、內部指紋、憑證或檔案，亦不得改帳號或設定"
         },
         "capabilityWarn": {
           "ghostMissing": "依「{{name}}」法器，今未納——差事行時此能必敗",
@@ -28172,6 +28184,7 @@
     "boundUnavailable": "帳號已不可用",
     "codexLoginUnconfirmed": "未能核實 Codex 之 ChatGPT 登入。請查 Codex 是否以 ChatGPT 帳號登入，再試。",
     "providerManagedAuth": "Codex 目前供方未提供 ChatGPT 帳號資訊。請於新增供方時選「$t(subscriptionAccounts.signIn.anotherAccount)」，另用獨立目錄",
+    "providerManagedAuthRow": "Codex 目前供方未提供 ChatGPT 帳號資訊。復用 ChatGPT 登入之配置，即可重登。",
     "signIn": {
       "checking": "正察本機帳號…",
       "useAccount": "用此機 {{cli}} 之帳號",

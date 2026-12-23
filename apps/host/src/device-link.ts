@@ -3674,6 +3674,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
   });
   const runtime = {
+    relay: {
+      online: () => client.getStatus() === 'online',
+      onChanged: (listener: () => void) => client.onStatusChange(() => listener()),
+    },
     captureLocalSshAccess: localSshAccess(deps.profileDir, sshAccess, () =>
       hostOwnsSettings() && current() && deps.canRegister()),
     captureSharedTaskTransport,
