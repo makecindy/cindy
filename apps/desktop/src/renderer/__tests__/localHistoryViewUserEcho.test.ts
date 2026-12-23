@@ -428,8 +428,8 @@ describe('local history during clear', () => {
             data: { isRunning: true, status: 'Working', startedAt: Date.parse(at(200)) } } }, OWNER_STAMP);
           expect(state(s).rows).toEqual(['new:completed']);
           const { taskUpdates } = makerChatStore.getSnapshot(s);
-          expect(taskUpdates.has('old')).toBe(false);
-          expect(taskUpdates.has('tool-old')).toBe(false);
+          expect(taskUpdates?.has('old')).toBe(false);
+          expect(taskUpdates?.has('tool-old')).toBe(false);
         } finally {
           makerChatStore.purgeSession(s);
         }

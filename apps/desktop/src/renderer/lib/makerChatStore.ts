@@ -3202,7 +3202,6 @@ function applyLocalHistoryClearPatch(sessionId: string, clearedAt: string): void
   setState(sessionId, state => ({
     ...state,
     messages: state.messages.filter(afterClear),
-    // Reapply task retention when the boundary changes without a task update.
     taskUpdates: new Map(state.taskUpdates),
     historyWindowIslands: EMPTY_WINDOW_ISLANDS,
     isLoadingMore: false,
