@@ -2035,6 +2035,7 @@ async function createWorktreeInner(
                 await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, {
                   ...gitOptions,
                   enableLongPaths: true,
+                  ...(batchPartialCheckout ? { allowLazyFetch: true } : {}),
                 });
                 snap.checkoutIncomplete = false;
                 await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);

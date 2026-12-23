@@ -12,6 +12,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { withProjectCheckout } from '../../../../../../packages/maker-core/src/agents/shared/project-checkout';
@@ -28,6 +29,7 @@ import { createScopedDesktopRecycler } from '../managedRecycle';
 import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { checkReservation } from '../checkoutReservationCore';
+import { gitExec, withWorktreeGitAdmission } from '../gitExec';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
 import { prepareProjectCheckout } from '../projectCheckoutCore';
 import { createWorktree, discardPrecreatedWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
@@ -49,6 +51,7 @@ vi.mock('../../logger', () => ({
 
 const failure = vi.hoisted(() => ({
   onAdd: null as ((args: readonly string[], cwd: string) => void) | null,
+  onReadTree: null as ((args: readonly string[], cwd: string) => void) | null,
   onRemove: null as ((args: readonly string[], cwd: string) => void) | null,
   onWithdrawBranch: null as ((args: readonly string[], cwd: string) => void) | null,
   hideHookCommand: false,
@@ -60,6 +63,7 @@ vi.mock('../gitExec', async (load) => {
       return Promise.resolve({ stdout: 'checkout\n', stderr: '' });
     }
     if (args[0].includes('worktree') && args[0].includes('add')) failure.onAdd?.(args[0], args[1] ?? '');
+    if (args[0][0] === 'read-tree' && args[0].includes('-u')) failure.onReadTree?.(args[0], args[1] ?? '');
     if (args[0].includes('worktree') && args[0].includes('remove')) failure.onRemove?.(args[0], args[1] ?? '');
     if (args[0][0] === 'update-ref' && args[0][1] === '-d' && args[0][2]?.startsWith('refs/heads/')) {
       failure.onWithdrawBranch?.(args[0], args[1] ?? '');
@@ -1439,4 +1443,107 @@ it.each(['direct', 'retry'])('archives the real execution task, restores dirty d
     expect(sqlite.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(identity.sessionId)).toBeNull();
     expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
   }, undefined, archive);
+}, 30_000);
+
+it('fetches partial-clone objects during bounded checkout under assertWriteAllowed while keeping probes offline and rolling back on failure or cancellation', async () => {
+  const dir = await fs.mkdtemp(path.join(root, 'partial-clone-'));
+  const remote = path.join(dir, 'remote');
+  const local = path.join(dir, 'local');
+  const localCancel = path.join(dir, 'local-cancel');
+  await fs.mkdir(remote, { recursive: true });
+  git(remote, 'init', '-b', 'main');
+  git(remote, 'config', 'uploadpack.allowFilter', 'true');
+  git(remote, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  await fs.writeFile(path.join(remote, 'a.txt'), 'alpha-content');
+  await fs.writeFile(path.join(remote, 'b.txt'), 'beta-content');
+  git(remote, 'add', '.');
+  git(remote, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'init');
+  const remoteUrl = pathToFileURL(remote).href;
+  execFileSync('git', ['clone', '--filter=blob:none', '--no-checkout', remoteUrl, local], { encoding: 'utf8' });
+
+  const listPacks = (repoDir: string) => fsSync.readdirSync(path.join(repoDir, '.git', 'objects', 'pack')).sort();
+  const packsBefore = listPacks(local);
+  const probe = await withWorktreeGitAdmission(guard, () =>
+    gitExec(['rev-list', '--objects', '--quiet', '--no-walk', '--missing=print', 'HEAD'], local));
+  expect(probe.stdout.match(/^[?]/gm)).toHaveLength(2);
+  expect(listPacks(local)).toEqual(packsBefore);
+
+  const offlineUrl = pathToFileURL(path.join(dir, 'missing-remote')).href;
+  git(local, 'remote', 'set-url', 'origin', offlineUrl);
+  const offlineId = 'partial-offline-' + randomUUID();
+  const offlineResp = await createWorktree({
+    sessionId: offlineId, baseRepo: local, name: 'partial-offline', sourceBranch: 'main',
+  }, { awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed: guard });
+  expect(offlineResp.ok).toBe(false);
+  expect(getForRead(offlineId)).toBeFalsy();
+  expect(git(local, 'branch', '--list', 'cindy/partial-offline')).toBe('');
+  await expect(fs.access(path.join(local, '.cindy-worktrees', 'partial-offline'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+  git(local, 'remote', 'set-url', 'origin', remoteUrl);
+  const onlineId = 'partial-online-' + randomUUID();
+  const onlineResp = await createWorktree({
+    sessionId: onlineId, baseRepo: local, name: 'partial-online', sourceBranch: 'main',
+  }, { awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed: guard });
+  expect(onlineResp).toMatchObject({ ok: true, meta: { branch: 'cindy/partial-online' } });
+  if (!onlineResp.ok) throw new Error('Expected partial-clone worktree creation to succeed');
+  expect(await fs.readFile(path.join(onlineResp.meta.path, 'a.txt'), 'utf8')).toBe('alpha-content');
+  expect(await fs.readFile(path.join(onlineResp.meta.path, 'b.txt'), 'utf8')).toBe('beta-content');
+  expect(git(onlineResp.meta.path, 'status', '--porcelain')).toBe('');
+
+  execFileSync('git', ['clone', '--filter=blob:none', '--no-checkout', remoteUrl, localCancel], { encoding: 'utf8' });
+  const cancelPacksBefore = listPacks(localCancel);
+  const cancelController = new AbortController();
+  const cancelId = 'partial-cancel-' + randomUUID();
+  let readTreeIntercepted = false;
+  failure.onReadTree = () => {
+    readTreeIntercepted = true;
+    cancelController.abort();
+  };
+  try {
+    const cancelledResp = await createWorktree({
+      sessionId: cancelId, baseRepo: localCancel, name: 'partial-cancel', sourceBranch: 'main',
+    }, { awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed: guard, signal: cancelController.signal });
+    expect(cancelledResp.ok).toBe(false);
+  } finally {
+    failure.onReadTree = null;
+  }
+  expect(readTreeIntercepted).toBe(true);
+  expect(listPacks(localCancel)).toEqual(cancelPacksBefore);
+  expect(getForRead(cancelId)).toBeFalsy();
+  expect(git(localCancel, 'branch', '--list', 'cindy/partial-cancel')).toBe('');
+  await expect(fs.access(path.join(localCancel, '.cindy-worktrees', 'partial-cancel'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+  const localRevoked = path.join(dir, 'local-revoked');
+  execFileSync('git', ['clone', '--filter=blob:none', '--no-checkout', remoteUrl, localRevoked], { encoding: 'utf8' });
+  const revokedPacksBefore = listPacks(localRevoked);
+  let writeAllowed = true;
+  const revokedGuard = () => {
+    if (!writeAllowed) throw new Error('Account switched');
+  };
+  const revokedId = 'partial-revoked-' + randomUUID();
+  let revokedIntercepted = false;
+  failure.onReadTree = () => {
+    revokedIntercepted = true;
+    writeAllowed = false;
+  };
+  try {
+    const revokedResp = await createWorktree({
+      sessionId: revokedId, baseRepo: localRevoked, name: 'partial-revoked', sourceBranch: 'main',
+    }, { awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed: revokedGuard });
+    expect(revokedResp.ok).toBe(false);
+  } finally {
+    failure.onReadTree = null;
+  }
+  expect(revokedIntercepted).toBe(true);
+  expect(listPacks(localRevoked)).toEqual(revokedPacksBefore);
+  expect(getForRead(revokedId)).toMatchObject({ backgroundCheckoutPending: true, branch: 'cindy/partial-revoked' });
+  await expect(ensureBackgroundCheckoutReady(revokedId)).rejects.toThrow(/incomplete tree/);
+  await expect(fs.access(path.join(localRevoked, '.cindy-worktrees', 'partial-revoked', 'a.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await discardPrecreatedWorktree(revokedId, path.join(localRevoked, '.cindy-worktrees', 'partial-revoked'), {
+    ownerId: owner,
+    assertWriteAllowed: guard,
+  });
+  expect(getForRead(revokedId)).toBeFalsy();
+  expect(git(localRevoked, 'branch', '--list', 'cindy/partial-revoked')).toBe('');
+  await expect(fs.access(path.join(localRevoked, '.cindy-worktrees', 'partial-revoked'))).rejects.toMatchObject({ code: 'ENOENT' });
 }, 30_000);
