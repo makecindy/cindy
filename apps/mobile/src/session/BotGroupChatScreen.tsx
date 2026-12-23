@@ -696,6 +696,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     visit.entrySettled = visit.boundary !== undefined && (!separate || page.loaded);
   }
   let earlierThreadPage: number | undefined;
+  const verifyingThreadEntry = !!threadRootId && !messageId && chat.verified === false;
   if (group && threadRootId && !direct && !messageId && !visit.entrySettled) {
     const index = readBefore === undefined ? -1 : firstUnreadThreadReplyIndex(group.messages, threadRootId, readBefore);
     const id = index < 0 ? null : group.messages[index]!.id;
@@ -713,7 +714,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const earlier = readBefore !== undefined && chat.loadOlder && tailFloor != null && BigInt(tailFloor) > BigInt(readBefore) + BigInt(1)
       && (visit.threadPagePending || visit.threadPageCursors?.has(tailFloor) || (visit.threadPageCursors?.size ?? 0) < CHAT_LOAD_MAX_BACKFILL_PAGES)
       ? tailFloor : undefined;
-    visit.threadReadDeferred = chat.verified === false
+    visit.threadReadDeferred = verifyingThreadEntry
       || earlier !== undefined && (visit.threadPagePending || !visit.threadPageCursors?.has(earlier));
     if (readBefore !== undefined && chat.verified !== false) {
       earlierThreadPage = earlier;
@@ -860,7 +861,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       else pauseMentionReading();
     });
     return () => { cancelAnimationFrame(frame); subscription.remove(); };
-  }, [acknowledge, pauseMentionReading]);
+  }, [acknowledge, pauseMentionReading, verifyingThreadEntry]);
   const cachedRow = group ? null : readRemoteCollectionCache(`${user?.id ?? ''}:${accountGeneration}`, BOT_GROUP_REMOTE_COLLECTION_ID)
     .find((row) => row.host.deviceId === deviceId && row.item.ref.id === groupId) ?? null;
 

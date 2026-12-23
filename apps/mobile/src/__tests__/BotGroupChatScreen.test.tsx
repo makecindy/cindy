@@ -5484,6 +5484,21 @@ describe('mobile group threads', () => {
       expect(calls).toHaveLength(0);
     });
 
+    it('acknowledges a measured cached tail when verification reuses the same page without another layout', async () => {
+      startReceipts('3');
+      Object.assign(h.chat, { verified: false, state: { kind: 'ready', group: data(6) } });
+      const show = () => act(async () => root.render(el(BotGroupChatScreen, {
+        groupId: 'g1', deviceId: '', deviceName: '', threadRootId: rootId,
+      })));
+      await show();
+      await clampAtTail();
+      expect(h.chat.markRead).not.toHaveBeenCalled();
+      h.chat.verified = true;
+      await show();
+      await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
+      expect(h.chat.markRead).toHaveBeenCalledWith(replies(6).map(reply => reply.id));
+    });
+
     it('skips stale backfill when the verified first unread is already in the cached page', async () => {
       const calls = startReceipts('3');
       h.chat.verified = false;
