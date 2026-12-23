@@ -377,6 +377,10 @@ function fallbackReferenceMoneyForTurnDetails(
   at: Date,
   sessionMaxRequestInputTokens?: number,
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
+  const model = trimmedNonEmpty(details.model);
+  if (details.hasUnpricedUsage === true && (model === 'auto' || model?.startsWith('auto/'))) {
+    return { rows: [], unpriced: true };
+  }
   const { entries, complete } = extractTurnTokenEntries(details);
   const resolved = referenceMoneyForTurnTokenEntries(
     entries,

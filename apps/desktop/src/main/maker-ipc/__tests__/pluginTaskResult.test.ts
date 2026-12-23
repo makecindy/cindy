@@ -378,6 +378,26 @@ describe('collaboration results across the plugin task pipe', () => {
     expect(resolvePluginSessionCostUsage(null, mixed, 7).costUSD).toBeNull();
   });
 
+  it('keeps explicitly unpriced Auto tokens unknown even with a catalog model and no cost rows', () => {
+    const summary = summarizePluginSessionMessages([{
+      sessionId: 'auto-fast',
+      role: 'assistant',
+      createdAt: Date.parse('2026-12-10T00:00:00Z'),
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          model: 'auto',
+          providerId: 'xd',
+          hasUnpricedUsage: true,
+          totalTokens: 100_000,
+          inputTokens: 100_000,
+          perModelTokens: [{ model: 'gpt-6.2-sol', inputTokens: 100_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 }],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(summary.tokens).toBe(100_000);
+    expect(resolvePluginSessionCostUsage(null, summary).costUSD).toBeNull();
+  });
+
   it('prices prefixed historical turns and leaves banded or uncovered subagent usage unpriced', () => {
     const at = Date.parse('2026-12-10T00:00:00Z');
     const prefixedCodex = summarizePluginSessionMessages([{

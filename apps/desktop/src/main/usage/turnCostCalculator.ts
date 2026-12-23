@@ -227,14 +227,14 @@ function autoUsageModelAlias(
   if (usageTokenDeltasEqual(observedTokens, addUsageTokenDeltas(selectedTokens, concreteTokens))) {
     return { from: observedModel, to: selectedModel, mode: 'aggregate' };
   }
-  if (usageTokenDeltasEqual(observedTokens, selectedTokens)) {
-    return { from: observedModel, to: selectedModel, mode: 'duplicate' };
-  }
   if (
     usageTokenDeltasEqual(selectedTokens, concreteTokens) &&
     usageTokenDeltasAtLeast(selectedTokens, observedTokens)
   ) {
     return { from: observedModel, to: selectedModel, mode: 'duplicate' };
+  }
+  if (usageTokenDeltasEqual(observedTokens, selectedTokens)) {
+    return { from: observedModel, to: selectedModel, mode: 'aggregate' };
   }
   return undefined;
 }
@@ -793,12 +793,7 @@ export function resolveClaudeTurnCostSinks(
                 const selectedTokens = usageDeltaTokens(selectedDelta);
                 const mergedTokens = autoModelAlias.mode === 'aggregate'
                   ? addUsageTokenDeltas(selectedTokens, observedTokens)
-                  : {
-                      inputTokens: Math.max(selectedTokens.inputTokens, observedTokens.inputTokens),
-                      outputTokens: Math.max(selectedTokens.outputTokens, observedTokens.outputTokens),
-                      cacheReadTokens: Math.max(selectedTokens.cacheReadTokens, observedTokens.cacheReadTokens),
-                      cacheCreateTokens: Math.max(selectedTokens.cacheCreateTokens, observedTokens.cacheCreateTokens),
-                    };
+                  : selectedTokens;
                 return [
                   ...modelDeltas.filter(delta => {
                     const model = normalizeModelIdForPricing(delta.model);

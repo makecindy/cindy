@@ -347,11 +347,11 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
       source: 'sdk',
     });
   });
-  it('preserves cost-only concrete settlements when Auto tokens have the same total', () => {
+  it.each([0, 100_000])('adds concrete settlements with %i backfilled output tokens to the Auto request', outputTokensDelta => {
     const result = resolveClaudeTurnCostSinks(
       [
         delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000, costUsdDelta: 1 }),
-        delta({ model: 'group/auto-deepseek-v4-1-flash', costUsdDelta: 2 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', outputTokensDelta, costUsdDelta: 2 }),
       ],
       null,
       {
@@ -373,10 +373,13 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
       true,
     );
 
-    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel).toHaveLength(outputTokensDelta ? 2 : 1);
+    if (outputTokensDelta) {
+      expect(result.perModel[1]).toMatchObject({ deltas: { inputTokens: 0, outputTokens: outputTokensDelta } });
+    }
     expect(result.perModel[0]).toMatchObject({
       model: 'auto/deepseek-v4.1-flash',
-      deltas: { inputTokens: 1_000_000 },
+      deltas: { inputTokens: 1_000_000, outputTokens: 0 },
       money: { amount: 3, kind: 'actual-cost' },
       source: 'sdk',
     });
