@@ -61,6 +61,7 @@ function isDirectConversationSearch(search: string): boolean {
 const TRANSIENT_STARTUP_PATHS = new Set(['/', '/cc-agent', '/cc-agent/boot']);
 
 const TRANSIENT_STARTUP_PATTERNS = [
+  /^\/bots$/,
   /^\/cc-agent\/orca\/[^/]+$/,
   /^\/bots\/(?:[^/]+|remote\/[^/]+\/[^/]+)\/history\/[^/]+$/,
 ];

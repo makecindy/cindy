@@ -315,6 +315,7 @@ it('reads the startup route from the URL, not from the sidebar declaration', () 
   expect(isTasklessPageRoute('/bots/bot-a/history/session-a')).toBe(false);
   expect(isTasklessPageRoute('/bots/remote/dev-a/bot-a/history/session-a')).toBe(false);
   expect(isTasklessPageRoute('/cc-agent/session-a')).toBe(false);
+  expect(isTasklessPageRoute('/bots')).toBe(false);
   for (const pathname of ['/settings', '/bots/roster', '/plugins', '/cc-agent/new']) {
     expect(isTasklessPageRoute(pathname)).toBe(true);
   }
@@ -335,7 +336,9 @@ it('treats the bot home as a handoff gateway unless it stays on the page', () =>
   expect(isTaskSessionHandoffRoute('/bots/bot-a/')).toBe(true);
   expect(isTaskSessionHandoffRoute('/bots/bot-a', '?settings=1')).toBe(false);
   expect(isTaskSessionHandoffRoute('/bots/bot-a', '?add=1')).toBe(false);
-  for (const pathname of ['/bots', '/bots/list', '/bots/roster', '/bots/market',
+  expect(isTaskSessionHandoffRoute('/bots')).toBe(true);
+  expect(isTaskSessionHandoffRoute('/bots/')).toBe(true);
+  for (const pathname of ['/bots/list', '/bots/roster', '/bots/market',
     '/bots/groups', '/bots/remote', '/bots/groups/group-a', '/bots/remote/dev-a/bot-a']) {
     expect(isTaskSessionHandoffRoute(pathname)).toBe(false);
   }

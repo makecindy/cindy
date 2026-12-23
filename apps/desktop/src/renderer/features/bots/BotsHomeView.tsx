@@ -1052,6 +1052,8 @@ export function BotsHomeView() {
       }
     } else if (botId) {
       navigate('/bots', { replace: true });
+    } else {
+      navigate('/bots/roster', { replace: true });
     }
   }, [addRequested, botId, entryTarget, profilesLoaded, navigate, searchParams, selectedBot]);
 
