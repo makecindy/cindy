@@ -1,5 +1,5 @@
-import { lstatSync, realpathSync, type BigIntStats } from 'node:fs';
-import { lstat, realpath } from 'node:fs/promises';
+import { lstatSync, readdirSync, realpathSync, type BigIntStats, type Dirent } from 'node:fs';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 export interface ProjectRootIdentity {
@@ -76,6 +76,80 @@ function ancestorsMatch(
   return true;
 }
 
+function isWindowsShortName(segment: string): boolean {
+  if (segment.includes(':')) return false;
+  const [stem, ext, extra] = segment.split('.');
+  return extra === undefined && stem!.length <= 8 && (ext === undefined || (ext.length > 0 && ext.length <= 3))
+    && /^[^\\/*?"<>|\s]+~\d+$/.test(stem!);
+}
+
+function windowsCanonicalPlan(physical: string, canonical: string, expected: readonly string[]) {
+  if (process.platform !== 'win32') return null;
+  const physRoot = path.parse(physical).root, canonRoot = path.parse(canonical).root;
+  if (physRoot.toLowerCase() !== canonRoot.toLowerCase()) return null;
+  const physParts = physical.slice(physRoot.length).split(path.sep).filter(Boolean);
+  const canonParts = canonical.slice(canonRoot.length).split(path.sep).filter(Boolean);
+  if (physParts.length !== canonParts.length || expected.length !== canonParts.length + 1) return null;
+  const steps: Array<{ parent: string; current: string; rawSegment: string; expectedId: string; alias: boolean }> = [];
+  let parent = canonRoot;
+  for (let i = 0; i < canonParts.length; i += 1) {
+    const rawSegment = physParts[i]!, canonSegment = canonParts[i]!, current = path.join(parent, canonSegment);
+    const alias = rawSegment.toLowerCase() !== canonSegment.toLowerCase();
+    if (alias && !isWindowsShortName(rawSegment)) return null;
+    steps.push({ parent, current, rawSegment, expectedId: expected[i + 1]!, alias });
+    parent = current;
+  }
+  return { canonRoot, steps };
+}
+
+function collectParentLinks(entries: readonly Dirent[], rawSegment: string): Dirent[] | null {
+  const lower = rawSegment.toLowerCase();
+  const links: Dirent[] = [];
+  for (const entry of entries) {
+    if (entry.name.toLowerCase() === lower) return null;
+    if (entry.isSymbolicLink()) links.push(entry);
+  }
+  return links;
+}
+
+async function sameWindowsAncestors(physical: string, canonical: string, expected: readonly string[]): Promise<boolean> {
+  const plan = windowsCanonicalPlan(physical, canonical, expected);
+  if (!plan || directoryIdentity(await lstat(plan.canonRoot, { bigint: true })) !== expected[0]) return false;
+  for (const { parent, current, rawSegment, expectedId, alias } of plan.steps) {
+    if (directoryIdentity(await lstat(current, { bigint: true })) !== expectedId) return false;
+    if (!alias) continue;
+    let links: Dirent[] | null;
+    try { links = collectParentLinks(await readdir(parent, { withFileTypes: true }), rawSegment); } catch { return false; }
+    if (!links) return false;
+    for (const entry of links) {
+      try {
+        const link = await lstat(path.join(parent, entry.name), { bigint: true });
+        if (!link.isSymbolicLink() && (link.ino === 0n || link.dev + ':' + link.ino === expectedId)) return false;
+      } catch { return false; }
+    }
+  }
+  return true;
+}
+
+function sameWindowsAncestorsSync(physical: string, canonical: string, expected: readonly string[]): boolean {
+  const plan = windowsCanonicalPlan(physical, canonical, expected);
+  if (!plan || directoryIdentity(lstatSync(plan.canonRoot, { bigint: true })) !== expected[0]) return false;
+  for (const { parent, current, rawSegment, expectedId, alias } of plan.steps) {
+    if (directoryIdentity(lstatSync(current, { bigint: true })) !== expectedId) return false;
+    if (!alias) continue;
+    let links: Dirent[] | null;
+    try { links = collectParentLinks(readdirSync(parent, { withFileTypes: true }), rawSegment); } catch { return false; }
+    if (!links) return false;
+    for (const entry of links) {
+      try {
+        const link = lstatSync(path.join(parent, entry.name), { bigint: true });
+        if (!link.isSymbolicLink() && (link.ino === 0n || link.dev + ':' + link.ino === expectedId)) return false;
+      } catch { return false; }
+    }
+  }
+  return true;
+}
+
 async function captureProjectRootWithMeta(
   root: string,
   allowSystemAlias = true,
@@ -98,7 +172,9 @@ async function captureProjectRootWithMeta(
     ancestors.push(directoryIdentity(await lstat(directory, { bigint: true })));
   }
   const canonical = await realpath(absolute);
-  if (path.relative(physical, canonical)) throw registrationError();
+  if (path.relative(physical, canonical) && !(await sameWindowsAncestors(physical, canonical, ancestors))) {
+    throw registrationError();
+  }
   return { identity: { path: root, canonical, ancestors }, hasSystemAlias };
 }
 
@@ -124,7 +200,9 @@ function captureProjectRootSyncWithMeta(
     ancestors.push(directoryIdentity(lstatSync(directory, { bigint: true })));
   }
   const canonical = realpathSync.native(absolute);
-  if (path.relative(physical, canonical)) throw registrationError();
+  if (path.relative(physical, canonical) && !sameWindowsAncestorsSync(physical, canonical, ancestors)) {
+    throw registrationError();
+  }
   return { identity: { path: root, canonical, ancestors }, hasSystemAlias };
 }
 
