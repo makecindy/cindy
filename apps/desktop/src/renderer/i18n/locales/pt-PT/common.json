@@ -7164,6 +7164,7 @@
           "noAuthDb": "Não foram encontrados dados de início de sessão do navegador para copiar. Inicie sessão primeiro no seu navegador habitual ou desative «Usar os meus inícios de sessão do navegador» e inicie sessão no navegador do Agent.",
           "copyFailed": "Não foi possível copiar os seus inícios de sessão do navegador. Feche completamente o seu navegador habitual e tente novamente ou desative «Usar os meus inícios de sessão do navegador».",
           "headlessForbidden": "Os seus inícios de sessão do navegador não podem ser usados enquanto o navegador do Agent estiver a funcionar em modo headless.",
+          "statusUnavailable": "O serviço do navegador está indisponível. Tente novamente.",
           "stopFailed": "Feche completamente o navegador do Agent e tente novamente.",
           "appBoundEncryptionUnsupported": "O Windows protege estes inícios de sessão do navegador com App-Bound Encryption, pelo que a Cindy não os pode copiar. Desative «Usar os meus inícios de sessão do navegador», abra o navegador do Agent e inicie sessão aí uma vez."
         },

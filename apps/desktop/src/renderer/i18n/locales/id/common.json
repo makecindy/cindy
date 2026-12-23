@@ -7070,6 +7070,7 @@
           "noAuthDb": "Tidak ada data login browser yang bisa disalin. Masuk dulu di browser harianmu, atau nonaktifkan “Gunakan login browser-mu” lalu masuk di browser khusus Agent.",
           "copyFailed": "Login browser tidak dapat disalin. Keluar sepenuhnya dari browser harianmu lalu coba lagi, atau nonaktifkan “Gunakan login browser-mu”.",
           "headlessForbidden": "Login browser tidak dapat dipakai ketika browser khusus Agent berjalan dalam mode tanpa antarmuka.",
+          "statusUnavailable": "Layanan browser tidak tersedia. Coba lagi.",
           "stopFailed": "Tutup sepenuhnya browser khusus Agent, lalu coba lagi.",
           "appBoundEncryptionUnsupported": "Windows melindungi login browser ini dengan App-Bound Encryption, sehingga Cindy tidak dapat menyalinnya. Nonaktifkan “Gunakan login browser-mu”, buka browser khusus Agent, lalu masuk sekali di sana."
         },

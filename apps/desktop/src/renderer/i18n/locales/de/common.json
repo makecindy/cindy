@@ -7085,6 +7085,7 @@
           "noAuthDb": "Keine Browser-Anmeldedaten zum Kopieren gefunden. Melde dich zuerst in deinem normalen Browser an oder deaktiviere „Meine Browser-Anmeldedaten verwenden“ und melde dich im Agent-Browser an.",
           "copyFailed": "Deine Browser-Anmeldedaten konnten nicht kopiert werden. Beende deinen normalen Browser vollständig und versuche es erneut oder deaktiviere „Meine Browser-Anmeldedaten verwenden“.",
           "headlessForbidden": "Deine Browser-Anmeldedaten können nicht verwendet werden, solange der Agent-Browser im Headless-Modus läuft.",
+          "statusUnavailable": "Der Browserdienst ist nicht verfügbar. Versuche es erneut.",
           "stopFailed": "Schließe den Agent-Browser vollständig und versuche es erneut.",
           "appBoundEncryptionUnsupported": "Windows schützt diese Browser-Anmeldedaten mit App-Bound Encryption, daher kann Cindy sie nicht kopieren. Deaktiviere „Meine Browser-Anmeldedaten verwenden“, öffne den Agent-Browser und melde dich dort einmal an."
         },
