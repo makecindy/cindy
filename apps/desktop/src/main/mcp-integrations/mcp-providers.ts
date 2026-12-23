@@ -178,7 +178,7 @@ import { getSlackToolBridge } from '../hook-control/slackToolBridge.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createAgentAppUpdateCallbacks } from '../agent-app-update/index.js';
-import { getScheduler } from '../scheduler-host/index.desktop.js';
+import { getProjectAutomationLoader, getScheduler } from '../scheduler-host/index.desktop.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
 import { installHookScript, stabilizeHookCommand } from '../scheduler-host/hook-script-generator.js';
 import { assertPreRunHookCommandSyntax } from '../scheduler-host/pre-run-hook.js';
@@ -1073,6 +1073,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
+      syncProjectAutomationModelOverride: async (saved, modelFields) => {
+        const workingDir = saved.workingDir?.trim();
+        if (!workingDir || !saved.projectConfigId) return;
+        await getProjectAutomationLoader().syncScheduleModelOverride(workingDir, saved.projectConfigId, modelFields);
+      },
       getLocalDeviceId: deps.getLocalDeviceId,
       getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
       getPluginPendingCallSessionIds: (pluginId) =>

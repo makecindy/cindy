@@ -12000,7 +12000,7 @@ async function initializeReadyDesktop(): Promise<void> {
   }, () => tryGetBotGroupChatService()?.agentTools, async () => {
     const result = await tryGetBotGroupChatService()?.listGroups();
     return result?.ok ? result.groups : [];
-  });
+  }, { getProjectAutomationLoader });
   registerRemoteResourcesIpc();
   const disableDesktop = () => writeDeviceLinkSetting('remoteDesktopEnabled', false);
   const desktopServiceProfile = () => resolveAttachedServiceProfile(app.getPath('userData'));

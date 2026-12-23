@@ -260,6 +260,11 @@ export interface SchedulerMcpDeps {
   captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<'authorized' | 'confirm' | undefined>) | undefined;
   resolveCallerCompanionBotId?(sessionId: string): Promise<string | undefined>;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
+  syncProjectAutomationModelOverride?(
+    saved: import('@cindy/maker-scheduler').Schedule,
+    modelFields: Partial<Pick<import('@cindy/maker-scheduler').Schedule,
+      'agentKind' | 'model' | 'providerId' | 'modelAgentKind' | 'modelAgentDeviceId' | 'effort' | 'modelGroup' | 'fastMode'>>,
+  ): Promise<void>;
   getLocalDeviceId?: () => string | null;
   supportsScheduleDesktopNotification?: boolean;
   describeUnsupportedReason?: (reason: ScheduleUnsupportedReason) => string;
