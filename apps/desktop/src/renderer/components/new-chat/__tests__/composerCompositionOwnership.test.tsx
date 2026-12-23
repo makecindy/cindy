@@ -809,6 +809,8 @@ describe('prosemirror-view composition ownership, MarkViewDesc.slice, DOMObserve
 
     expect(view.dom.querySelectorAll('var[data-w="0"]')).toHaveLength(1);
     expect(view.dom.querySelectorAll('var[data-w="6"]')).toHaveLength(1);
+    expect(orphanText.isConnected).toBe(true);
+    expect(orphanText.nodeValue).toBe('cd');
 
     const freshHost = document.createElement('div');
     document.body.appendChild(freshHost);
@@ -842,6 +844,45 @@ describe('prosemirror-view composition ownership, MarkViewDesc.slice, DOMObserve
     };
     collectEq([leftEq, rightEq]);
     freshHost.remove();
+    host.remove();
+  });
+
+  it.each([
+    { name: 'after the marked text', insertPos: 3, orphanBefore: false, expected: 'abあzz' },
+    { name: 'before the marked text', insertPos: 1, orphanBefore: true, expected: 'あabzz' },
+  ])('keeps an orphan composition text node attached inside a retained mark wrapper $name', ({ insertPos, orphanBefore, expected }) => {
+    const schema = createPmSchema();
+    const doc = schema.node('doc', null, [
+      schema.node('paragraph', null, [schema.text('ab', [schema.mark('em')]), schema.text('zz')]),
+    ]);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const view = new EditorView(host, { state: EditorState.create({ schema, doc }) });
+    activeViews.push(view);
+
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, insertPos)));
+    view.dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+
+    const emEl = view.dom.querySelector('em')!;
+    const orphanText = document.createTextNode('あ');
+    if (orphanBefore) emEl.insertBefore(orphanText, emEl.firstChild);
+    else emEl.appendChild(orphanText);
+    setDomSelection(orphanText, 1);
+
+    expect(() => {
+      view.dispatch(view.state.tr.insertText('あ', insertPos).setMeta('composition', 1));
+    }).not.toThrow();
+
+    expect(view.state.doc.textContent).toBe(expected);
+    expect(orphanText.isConnected).toBe(true);
+    expect(orphanText.nodeValue).toBe('あ');
+    expect(view.dom.textContent).toBe(expected);
+
+    mutateTextAndFlush(view, orphanText, 'あい');
+    expect(orphanText.isConnected).toBe(true);
+    endComposition(view);
+    expect(view.dom.textContent).toBe(expected.replace('あ', 'あい'));
+    expect(view.state.doc.textContent).toBe(expected.replace('あ', 'あい'));
     host.remove();
   });
 
