@@ -1,6 +1,6 @@
 import { Facet, RangeSetBuilder, StateField, type ChangeSpec } from '@codemirror/state';
 import { redo, undo } from '@codemirror/commands';
-import { Decoration, EditorView, WidgetType } from '@codemirror/view';
+import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 
 import {
   docSearchRangesField,
@@ -25,6 +25,17 @@ export const tableMenuLabelsFacet = Facet.define<TableMenuLabels, TableMenuLabel
 });
 
 const tableMenuCleanup = new WeakMap<HTMLElement, () => void>();
+const tableFocusOutCleanup = new WeakMap<HTMLElement, () => void>();
+const closingTableViews = new WeakSet<EditorView>();
+
+const tableViewLifecycle = ViewPlugin.define((view) => {
+  closingTableViews.delete(view);
+  return {
+    destroy() {
+      closingTableViews.add(view);
+    },
+  };
+});
 
 export interface MarkdownTableCell {
   text: string;
@@ -69,7 +80,7 @@ export const markdownTableDecorationField = StateField.define({
     if (!transaction.docChanged && nextRanges === prevRanges) return value;
     return buildMarkdownTableDecorations(transaction.state.doc, nextRanges);
   },
-  provide: (field) => EditorView.decorations.from(field),
+  provide: (field) => [EditorView.decorations.from(field), tableViewLifecycle],
 });
 
 function readDocSearchRanges(state: EditorView['state']): DocSearchRange[] {
@@ -161,7 +172,7 @@ function isMarkdownTableSeparator(text: unknown): boolean {
   if (typeof text !== 'string') return false;
   const cells = splitMarkdownTableRow(text).map((cell) => cell.trim());
   if (cells.length < 2) return false;
-  return cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+  return cells.every((cell) => /^:?-+:?$/.test(cell));
 }
 
 export function collectMarkdownTableHiddenRanges(
@@ -205,8 +216,8 @@ function complementOfCellTextRanges(
   const firstLine = doc.lineAt(block.from).number;
   const lastLine = doc.lineAt(block.to).number;
   for (let number = firstLine; number <= lastLine; number++) {
+    if (number === firstLine + 1) continue;
     const line = doc.line(number);
-    if (isMarkdownTableSeparator(line.text)) continue;
     const cells = splitMarkdownTableRowWithRanges(line.text, line.from);
     for (let index = 0; index < cells.length; index++) {
       const cell = cells[index];
@@ -566,11 +577,25 @@ class MarkdownTableWidget extends WidgetType {
       renderTableCells(rootOrSelf(cell), cell);
       openTableContextMenu(wrapper, cell, event.clientX, event.clientY);
     });
-    wrapper.addEventListener('focusout', (event) => {
+    const onFocusOut = (event: FocusEvent) => {
       const nextTarget = event.relatedTarget;
       if (nextTarget instanceof Node && wrapper.contains(nextTarget)) return;
       this.commitTable(view, wrapper);
       renderTableCells(wrapper, null);
+    };
+    wrapper.addEventListener('focusout', onFocusOut);
+    tableFocusOutCleanup.set(wrapper, () => {
+      wrapper.removeEventListener('focusout', onFocusOut);
+      if (
+        closingTableViews.has(view) &&
+        view.state.field(markdownTableDecorationField, false) &&
+        wrapper.contains(view.root.activeElement)
+      ) {
+        const doc = view.state.doc;
+        wrapper.addEventListener('focusout', () => {
+          if (wrapper.isConnected && view.state.doc === doc) this.commitTable(view, wrapper);
+        }, { once: true });
+      }
     });
 
     const table = document.createElement('table');
@@ -612,6 +637,8 @@ class MarkdownTableWidget extends WidgetType {
   }
 
   destroy(dom: HTMLElement): void {
+    tableFocusOutCleanup.get(dom)?.();
+    tableFocusOutCleanup.delete(dom);
     closeTableMenus(dom);
   }
 
@@ -1055,8 +1082,7 @@ function mutateTableModel(
   };
 
   if (action === 'add-row-above' || action === 'add-row-below') {
-    const base = rowIndex <= 0 ? 0 : Math.min(rowIndex - 1, next.rows.length);
-    const insertAt = action === 'add-row-above' ? base : base + 1;
+    const insertAt = Math.max(0, action === 'add-row-above' ? rowIndex - 1 : rowIndex);
     next.rows.splice(insertAt, 0, createEmptyTableRow(columnCount));
     return next;
   }

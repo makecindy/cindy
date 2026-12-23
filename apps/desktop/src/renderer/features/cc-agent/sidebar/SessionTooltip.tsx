@@ -55,6 +55,7 @@ export interface SessionTooltipProps {
   isAutomationSession?: boolean;
   meta?: SessionTooltipMeta;
   controlledOpen?: boolean;
+  suppressContent?: boolean;
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }
@@ -66,13 +67,15 @@ export function SessionTooltip({
   hoverText,
   isAutomationSession,
   meta,
-  controlledOpen,
+  controlledOpen: requestedOpen,
+  suppressContent = false,
   onOpenChange,
   children,
 }: SessionTooltipProps) {
+  const controlledOpen = suppressContent ? false : requestedOpen;
   if (hoverText) {
     return (
-      <SourceTooltip sourceLabel={hoverText} controlledOpen={controlledOpen} onOpenChange={onOpenChange}>
+      <SourceTooltip sourceLabel={hoverText} controlledOpen={controlledOpen} suppressContent={suppressContent} onOpenChange={onOpenChange}>
         {children}
       </SourceTooltip>
     );
@@ -104,9 +107,10 @@ export function SessionTooltip({
   }
   if (sourceLabel) {
     return (
-      <SourceTooltip
+        <SourceTooltip
         sourceLabel={sourceLabel}
         controlledOpen={controlledOpen}
+          suppressContent={suppressContent}
         onOpenChange={onOpenChange}
       >
         {children}
@@ -115,7 +119,7 @@ export function SessionTooltip({
   }
   if (meta) {
     return (
-      <MetaTooltip meta={meta} controlledOpen={controlledOpen} onOpenChange={onOpenChange}>
+      <MetaTooltip meta={meta} controlledOpen={controlledOpen} suppressContent={suppressContent} onOpenChange={onOpenChange}>
         {children}
       </MetaTooltip>
     );
@@ -264,11 +268,13 @@ function AutomationTooltip({
 function MetaTooltip({
   meta,
   controlledOpen,
+  suppressContent,
   onOpenChange,
   children,
 }: {
   meta: SessionTooltipMeta;
   controlledOpen?: boolean;
+  suppressContent: boolean;
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
@@ -284,7 +290,7 @@ function MetaTooltip({
     return () => clearTimeout(timer);
   }, [controlledOpen]);
 
-  const open = controlledOpen === undefined ? undefined : delayedOpen;
+  const open = controlledOpen === undefined ? undefined : controlledOpen && delayedOpen;
 
   return (
     <Tooltip.Provider delayDuration={META_TOOLTIP_DELAY_MS} skipDelayDuration={150}>
@@ -304,9 +310,11 @@ function MetaTooltip({
         >
           {children}
         </Tooltip.Trigger>
-        <Tooltip.Content side="right" sideOffset={8} className={CONTENT_SURFACE_CLASS}>
-          <SessionMetaTooltipBody meta={meta} />
-        </Tooltip.Content>
+        {!suppressContent && (
+          <Tooltip.Content side="right" sideOffset={8} className={CONTENT_SURFACE_CLASS}>
+            <SessionMetaTooltipBody meta={meta} />
+          </Tooltip.Content>
+        )}
       </Tooltip.Root>
     </Tooltip.Provider>
   );
@@ -452,11 +460,13 @@ function SessionMetaTooltipBody({
 function SourceTooltip({
   sourceLabel,
   controlledOpen,
+  suppressContent,
   onOpenChange,
   children,
 }: {
   sourceLabel: string;
   controlledOpen?: boolean;
+  suppressContent: boolean;
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
@@ -486,7 +496,7 @@ function SourceTooltip({
         >
           {children}
         </Tooltip.Trigger>
-        {contentMounted || isOpen ? (
+        {!suppressContent && (contentMounted || isOpen) ? (
           <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>
             {sourceLabel}
           </Tooltip.Content>

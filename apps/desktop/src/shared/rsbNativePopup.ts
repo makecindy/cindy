@@ -1,3 +1,4 @@
+export const RSB_NOOPENER_HINT_CHANNEL = 'rsb-native-popup:noopener-hint';
 export const RSB_NATIVE_POPUP_CLAIM_CHANNEL = 'rsb-native-popup:claim';
 export const RSB_NATIVE_POPUP_SET_BOUNDS_CHANNEL = 'rsb-native-popup:set-bounds';
 export const RSB_NATIVE_POPUP_COMMAND_CHANNEL = 'rsb-native-popup:command';

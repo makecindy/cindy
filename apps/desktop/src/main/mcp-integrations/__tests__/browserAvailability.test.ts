@@ -2,8 +2,13 @@ import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createBrowserBackendSettingsStore } from '../../browser-backend-settings-store.js';
+import { createUserRecipeLoader } from '../../browser-recipes/loader.js';
+import { createUserRecipeWriter } from '../../browser-recipes/writer.js';
+import { createBrowserRuntime } from '../browser.js';
+import { ExternalChromeBackend } from '../browser-backend/external-chrome-backend.js';
 import {
   detectSnapBrowserExecutable,
   extractBrowserAvailability,
@@ -17,6 +22,32 @@ afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('rejects failed runtime status but reports a successful probe with no executable as missing', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-browser-status-'));
+  tempDirs.push(dir);
+  const loader = createUserRecipeLoader(() => dir);
+  const runtime = createBrowserRuntime({
+    tempDir: () => dir,
+    deviceName: () => 'Test',
+    settings: createBrowserBackendSettingsStore(() => dir),
+    recipes: { ...loader, ...createUserRecipeWriter({ userRecipesDir: loader.userRecipesDir, openPath: vi.fn() }) },
+    secretIo: { readStrict: () => null, write: () => true },
+    createEmbeddedBackend: () => { throw new Error('unexpected embedded backend'); },
+  });
+  const call = vi.spyOn(ExternalChromeBackend.prototype, 'call')
+    .mockResolvedValueOnce({ action: 'status', ok: false, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE', message: 'private detail' })
+    .mockResolvedValueOnce({ action: 'status', ok: true, data: { running: false, detectedExecutablePath: null } });
+  try {
+    await expect(runtime.getBrowserAvailability()).rejects.toThrow(/^BROWSER_STATUS_FAILED$/);
+    await expect(runtime.getBrowserAvailability()).resolves.toEqual({
+      detected: false, browserKind: null, executablePath: null,
+    });
+  } finally {
+    call.mockRestore();
+    await runtime.disposeBrowserRuntime();
   }
 });
 

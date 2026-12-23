@@ -164,6 +164,35 @@ function credential(): StoredMobileVoiceCredential {
 }
 
 describe('mobileVoiceController', () => {
+  it.each([
+    ['raw final', ['raw final']],
+    ['before drain', ['before drain', 'raw final']],
+  ] as const)('overlaps stable draft %s with native shutdown and only applies the final match', async (stable, expected) => {
+    const asr = new FinalOnlyAsrProvider();
+    const requests: string[] = [];
+    const order: string[] = [];
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), asr, initialDraft: '', onDraftChanged: vi.fn(),
+      startAudio: async () => async () => { order.push('drain'); },
+      refiner: {
+        async refine(input) {
+          order.push('refine');
+          requests.push(input.text);
+          return {
+            accepted: true, basedOnText: input.text, sourceSegmentIds: input.segmentIds,
+            refinedText: 'refined ' + input.text, elapsedMs: 1,
+          };
+        },
+      },
+    });
+    await session.start();
+    asr.emit({ type: 'stable', text: stable, at: Date.now() });
+    const result = await session.stop({ refinementDeadlineMs: 750 });
+    expect(order.slice(0, 2)).toEqual(['refine', 'drain']);
+    expect(requests).toEqual(expected);
+    expect(result).toBe('refined raw final');
+  });
+
   it('cleans the speaker filter and ASR when cancelling after native drain fails', async () => {
     const asr = new FinalOnlyAsrProvider();
     const abort = vi.fn();
@@ -410,28 +439,83 @@ describe('mobileVoiceController', () => {
     expect(states).not.toContain('done');
   });
 
-  it('plays optional start feedback after native capture starts', async () => {
-    const order: string[] = [];
+  it.each([true, false])('plays only on the first frame when feedback is enabled (%s), even before ASR', async enabled => {
+    const synced = credential();
+    synced.settings!.playInteractionSound = enabled;
+    const asr = new GatedStartAsrProvider();
+    const playStartCue = vi.fn(async () => true);
+    const onStateChanged = vi.fn();
+    type StartAudio = NonNullable<Parameters<typeof createMobileVoiceControllerSession>[0]['startAudio']>;
+    let deliver!: Parameters<StartAudio>[0]['onChunk'];
+    let captureOpened!: () => void;
+    const opened = new Promise<void>(resolve => { captureOpened = resolve; });
     const session = createMobileVoiceControllerSession({
-      credential: credential(),
-      initialDraft: '',
-      asr: new OrderedStartAsrProvider(() => order.push('asr-start')),
-      refiner: null,
-      startAudio: async () => {
-        order.push('audio-start');
-        return async () => {
-          order.push('audio-stopped');
-        };
+      credential: synced, initialDraft: '', asr, refiner: null,
+      startAudio: async ({ onChunk }) => {
+        deliver = onChunk;
+        captureOpened();
+        return async () => undefined;
       },
-      onDraftChanged: vi.fn(),
-      onReadyForStartCue: () => order.push('start-cue'),
+      onDraftChanged: vi.fn(), onStateChanged,
     });
-
-    await session.start();
-    expect(order).toEqual(['asr-start', 'audio-start', 'start-cue']);
-
+    const starting = session.start();
+    await opened;
+    expect(playStartCue).not.toHaveBeenCalled();
+    const pcm = new Int16Array(160).fill(1000).buffer;
+    for (const chunkIndex of [0, 1]) {
+      deliver({
+        pcm16: pcm, playStartCue,
+        trace: { capturedAt: Date.now(), convertedAt: Date.now(), chunkIndex, sampleRate: 16_000, durationMs: 10 },
+      });
+    }
+    expect(playStartCue).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    expect(asr.appended).toHaveLength(0);
+    asr.resolveStart();
+    await starting;
+    expect(asr.appended).toHaveLength(2);
+    expect(onStateChanged.mock.calls.filter(([state]) => state === 'listening')).toHaveLength(1);
+    expect(asr.appended[0]).toBe(pcm);
+    expect(asr.appended[1]).toBe(pcm);
     await session.cancel();
-    expect(order).toEqual(['asr-start', 'audio-start', 'start-cue', 'audio-stopped']);
+  });
+
+  it.each([true, false])('keeps raw PCM and applies sound hold only inside the cue window (%s)', async inWindow => {
+    const asr = new FakeAsrProvider();
+    const append = vi.spyOn(asr as AsrProvider, 'appendAudio').mockImplementation(() => undefined);
+    const flush = vi.spyOn(asr, 'flushAudio');
+    type StartAudio = NonNullable<Parameters<typeof createMobileVoiceControllerSession>[0]['startAudio']>;
+    let deliver!: Parameters<StartAudio>[0]['onChunk'];
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr, refiner: null,
+        startAudio: async ({ onChunk }) => {
+          deliver = onChunk;
+          return async () => undefined;
+        },
+        onDraftChanged: vi.fn(),
+      });
+      await session.start();
+      deliver({
+        pcm16: new Int16Array(160).buffer, playStartCue: async onRequested => { onRequested?.(); return true; },
+        trace: { capturedAt: now - 10, convertedAt: now, chunkIndex: 0, sampleRate: 16_000, durationMs: 10 },
+      });
+      const capturedAt = now + (inWindow ? 200 : 390);
+      const samples = Int16Array.from({ length: 160 }, (_, index) => index % 2 ? 1200 : -900);
+      const expected = [...samples];
+      deliver({
+        pcm16: samples.buffer,
+        trace: { capturedAt, convertedAt: capturedAt, chunkIndex: 1, sampleRate: 16_000, durationMs: 10 },
+      });
+      const [received, trace] = append.mock.calls[1];
+      expect([...new Int16Array(received)]).toEqual(expected);
+      expect(trace?.startCueEchoWindow).toBe(inWindow ? true : undefined);
+      await expect(session.stop()).resolves.toBe(inWindow ? '' : 'raw final');
+      expect(flush).toHaveBeenCalledTimes(inWindow ? 0 : 1);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('uses the synced desktop ASR sample rate and exposes realtime ASR draft while recording', async () => {
@@ -1293,6 +1377,48 @@ describe('mobileVoiceController', () => {
 
     expect(asr.appended).toEqual([pre]);
     expect(asr.flushCalls).toBe(1);
+  });
+
+  it('leaves an existing draft untouched and skips all refinement work on silence', async () => {
+    const asr = new EmptyTranscriptAsrProvider();
+    const flush = vi.spyOn(asr, 'flushAudio');
+    const warmRefiner = vi.fn(async () => undefined);
+    const refinerTargetProvider = vi.fn(async () => { throw new Error('Unexpected refinement'); });
+    const onDraftChanged = vi.fn();
+    const onError = vi.fn();
+    const recordHistory = vi.fn();
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), initialDraft: '已有草稿', asr, warmRefiner, refinerTargetProvider,
+      onDraftChanged, onError, recordHistory,
+      startAudio: async ({ onChunk }) => {
+        onChunk({
+          pcm16: new Int16Array(320).buffer,
+          trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 0, sampleRate: 16_000, durationMs: 20 },
+        });
+        return async () => undefined;
+      },
+    });
+    await session.start();
+    await expect(session.stop()).resolves.toBe('已有草稿');
+    for (const call of [flush, warmRefiner, refinerTargetProvider, onDraftChanged, onError, recordHistory]) {
+      expect(call).not.toHaveBeenCalled();
+    }
+  });
+
+  it('warms the refiner just once when the first words arrive', async () => {
+    const asr = new FinalOnlyAsrProvider();
+    const warmRefiner = vi.fn(async () => undefined);
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), initialDraft: '', asr, warmRefiner,
+      refinerTargetProvider: vi.fn(), onDraftChanged: vi.fn(), startAudio: startAudibleAudio,
+    });
+    await session.start();
+    expect(warmRefiner).not.toHaveBeenCalled();
+    asr.emit({ type: 'partial', text: '你好', at: Date.now() });
+    expect(warmRefiner).toHaveBeenCalledOnce();
+    asr.emit({ type: 'partial', text: '你好世界', at: Date.now() });
+    expect(warmRefiner).toHaveBeenCalledOnce();
+    await session.cancel();
   });
 
   it('ends a silent recording at stop without waiting for the pending ASR handshake', async () => {

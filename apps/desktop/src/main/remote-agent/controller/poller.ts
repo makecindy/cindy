@@ -10,12 +10,13 @@ import {
 } from '@cindy/device-link';
 import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
-export type RemoteAgentInvoke = (args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
+export type RemoteAgentInvoke = (args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
 
 export const REMOTE_AGENT_READ_GIVE_UP_MS = 2 * 60_000;
 export const REMOTE_AGENT_CONGESTED_GIVE_UP_MS = 5 * 60_000;
 const RETRY_BASE_MS = 500;
 const RETRY_MAX_MS = 5_000;
+const WAKE_RECONNECT_GRACE_MS = 15_000;
 const MAX_INFLIGHT_POLLS = 2;
 const FRESH_RUN_EXTRA_POLLS = 1;
 const FRESH_RUN_WAIT_MS = 1_000;
@@ -32,6 +33,7 @@ function isTimeoutError(error: unknown): boolean {
 
 export interface PolledRun {
   readonly runId: string;
+  readonly awaitingStart?: boolean;
   onData(data: Buffer, done: boolean): void;
   onLost(reason: string, error: RemoteAgentErrorInfo): void;
   holdsRemote?(): boolean;
@@ -44,17 +46,23 @@ export interface PolledRun {
 
 interface RemoteReadSleepGate {
   now(): number;
+  shareRefusalNow?(): number;
   hold(): boolean;
   subscribeAwake(listener: () => void): () => void;
 }
 
-interface RemoteReadSleepGate {
-  now(): number;
-  hold(): boolean;
-  subscribeAwake(listener: () => void): () => void;
+interface OutageTime {
+  transport: number;
+  shareRefusal: number;
+}
+
+interface PollAdmission {
+  current(): void;
+  admit(): void;
 }
 
 interface Entry {
+  admission?: PollAdmission;
   run: PolledRun;
   cursor: number;
   interruptedAt?: number;
@@ -119,8 +127,9 @@ export class RemoteAgentPoller {
   private readonly entries = new Map<string, Entry>();
   private inflight = 0;
   private needFresh = false;
-  private unreachableSince: number | null = null;
-  private congestedSince: number | null = null;
+  private unreachableSince: OutageTime | null = null;
+  private upgradeOnlyOutage = false;
+  private congestedSince: OutageTime | null = null;
   private attempt = 0;
   private readonly recoveringAuthorization = new WeakSet<PolledRun>();
   private readonly completedForcedReauth = new WeakMap<PolledRun, number>();
@@ -130,6 +139,7 @@ export class RemoteAgentPoller {
   private pollBytes = REMOTE_AGENT_POLL_MAX_BYTES;
   private readonly inflightCoverage = new Set<ReadonlySet<string>>();
   private unsubscribeRecovery: (() => void) | null = null;
+  private wakeReconnectUntil = 0;
   private unsubscribeAwake: (() => void) | null = null;
 
   constructor(
@@ -144,15 +154,18 @@ export class RemoteAgentPoller {
     private readonly sleepGate?: RemoteReadSleepGate,
   ) {}
 
-  register(run: PolledRun): void {
+  register(run: PolledRun, admission?: PollAdmission): void {
     if (this.entries.has(run.runId)) return;
     const wasEmpty = this.entries.size === 0;
-    this.entries.set(run.runId, { run, cursor: 0 });
+    this.entries.set(run.runId, { run, cursor: 0, admission });
     if (wasEmpty && this.onPeerRecovered && !this.unsubscribeRecovery) {
       this.unsubscribeRecovery = this.onPeerRecovered(() => this.wake());
     }
     if (wasEmpty && this.sleepGate) {
-      this.unsubscribeAwake = this.sleepGate.subscribeAwake(() => this.wake());
+      this.unsubscribeAwake = this.sleepGate.subscribeAwake(() => {
+        this.wakeReconnectUntil = this.now() + WAKE_RECONNECT_GRACE_MS;
+        this.wake();
+      });
     }
     this.needFresh = true;
     this.ensure();
@@ -168,12 +181,14 @@ export class RemoteAgentPoller {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.unreachableSince = null;
+    this.upgradeOnlyOutage = false;
     this.congestedSince = null;
     this.attempt = 0;
     this.unsubscribeRecovery?.();
     this.unsubscribeRecovery = null;
     this.unsubscribeAwake?.();
     this.unsubscribeAwake = null;
+    this.wakeReconnectUntil = 0;
   }
 
   wake(): void {
@@ -197,8 +212,33 @@ export class RemoteAgentPoller {
     void runTaskActionRequest(() => this.pollOnce());
   }
 
-  private snapshot() {
-    const all = [...this.entries.values()].map((entry) => {
+  private current(entry: Entry): boolean {
+    if (this.entries.get(entry.run.runId) !== entry) return false;
+    if (!entry.admission) return true;
+    try {
+      entry.admission.current();
+      return this.entries.get(entry.run.runId) === entry;
+    } catch {
+      this.lose(entry, 'expired', {
+        code: 'REMOTE_AGENT_EXPIRED',
+        message: '[REMOTE_AGENT_EXPIRED] The task is no longer available.',
+      });
+      return false;
+    }
+  }
+
+  private admitted(entry: Entry): boolean {
+    try {
+      entry.admission?.admit();
+      return this.entries.get(entry.run.runId) === entry;
+    } catch {
+      return false;
+    }
+  }
+
+  private snapshot(selected: Map<string, Entry>) {
+    const all = [...this.entries.values()].filter(entry => this.current(entry) && this.admitted(entry)).map((entry) => {
+      selected.set(entry.run.runId, entry);
       let hold = false;
       let walkApproval: RemoteAgentWalkApproval | undefined;
       try {
@@ -230,22 +270,53 @@ export class RemoteAgentPoller {
   }
 
   private async pollOnce(): Promise<void> {
-    const wanted = this.snapshot();
+    const selected = new Map<string, Entry>();
+    const requested = this.snapshot(selected);
+    if (!requested.length) {
+      if (this.entries.size) this.retryLater(RETRY_BASE_MS);
+      return;
+    }
+    const guarded = requested.some(({ runId }) => selected.get(runId)?.admission);
+    let paused = false;
+    const check = () => {
+      for (const { runId } of requested) {
+        const entry = selected.get(runId)!;
+        if (entry.admission && !this.admitted(entry)) {
+          paused = true;
+          throw new Error('Remote poll admission changed');
+        }
+      }
+    };
     const startedAt = this.now();
-    const coverage: ReadonlySet<string> = new Set(wanted.map((item) => item.runId));
+    const coverage: ReadonlySet<string> = new Set(requested.map((item) => item.runId));
     const waitMs = this.inflight >= MAX_INFLIGHT_POLLS ? FRESH_RUN_WAIT_MS : REMOTE_AGENT_READ_WAIT_MS;
     this.inflight += 1;
     this.inflightCoverage.add(coverage);
     let raw: unknown;
     let failure: unknown = null;
     try {
-      raw = await this.invoke([{ op: 'poll', runs: wanted, waitMs, maxBytes: this.pollBytes }]);
+      const args = [{ op: 'poll', runs: requested, waitMs, maxBytes: this.pollBytes }];
+      if (guarded) {
+        check();
+        raw = await this.invoke(args, { beforeDispatch: check, preSend: check });
+      } else {
+        raw = await this.invoke(args);
+      }
     } catch (error) {
       failure = error;
       if (isTimeoutError(error)) this.pollBytes = Math.max(REMOTE_AGENT_POLL_MIN_BYTES, Math.floor(this.pollBytes / 2));
     } finally {
       this.inflight -= 1;
       this.inflightCoverage.delete(coverage);
+    }
+    const wanted = requested.filter(({ runId }) => this.current(selected.get(runId)!));
+    if (paused) {
+      if (this.entries.size) this.retryLater(RETRY_BASE_MS);
+      return;
+    }
+    if (!wanted.length) {
+      this.ensureAfterReturn();
+      return;
     }
     let result: RemoteAgentPollResult | null = null;
     if (!failure) {
@@ -264,6 +335,7 @@ export class RemoteAgentPoller {
         this.retryTimer = null;
       }
       this.unreachableSince = null;
+      this.upgradeOnlyOutage = false;
       this.congestedSince = null;
       this.attempt = 0;
       for (const { runId } of wanted) {
@@ -271,10 +343,10 @@ export class RemoteAgentPoller {
         if (entry) this.completedForcedReauth.delete(entry.run);
       }
       this.onPollSucceeded?.();
-      const delivered = this.apply(wanted, result);
+      const delivered = this.apply(wanted, result, selected);
       for (const { runId } of wanted) {
         const entry = this.entries.get(runId);
-        if (entry?.interruptedAt !== undefined) {
+        if (entry?.interruptedAt !== undefined && selected.get(runId) === entry && this.current(entry)) {
           delete entry.interruptedAt;
           entry.run.onReadRestored?.();
         }
@@ -289,7 +361,7 @@ export class RemoteAgentPoller {
       this.ensureAfterReturn();
       return;
     }
-    this.handleFailure(wanted, failure);
+    this.handleFailure(wanted.map(({ runId }) => selected.get(runId)!), failure);
   }
 
   private measureDelivery(result: RemoteAgentPollResult, elapsedMs: number): void {
@@ -306,8 +378,8 @@ export class RemoteAgentPoller {
   }
 
   private hasUncoveredRun(): boolean {
-    for (const runId of this.entries.keys()) {
-      if (!this.isCovered(runId)) return true;
+    for (const [runId, entry] of this.entries) {
+      if (!this.isCovered(runId) && this.admitted(entry)) return true;
     }
     return false;
   }
@@ -319,13 +391,14 @@ export class RemoteAgentPoller {
     return false;
   }
 
-  private apply(wanted: ReadonlyArray<{ runId: string; cursor: number }>, result: RemoteAgentPollResult): boolean {
+  private apply(wanted: ReadonlyArray<{ runId: string; cursor: number }>, result: RemoteAgentPollResult,
+    selected: ReadonlyMap<string, Entry>): boolean {
     const requested = new Map(wanted.map((item) => [item.runId, item.cursor]));
     let delivered = false;
     for (const item of result.runs) {
       const entry = this.entries.get(item.runId);
       const requestedCursor = requested.get(item.runId);
-      if (!entry || requestedCursor === undefined) continue;
+      if (!entry || requestedCursor === undefined || selected.get(item.runId) !== entry || !this.current(entry)) continue;
       if (item.missing) {
         delivered = true;
         this.lose(entry, 'missing', {
@@ -361,63 +434,75 @@ export class RemoteAgentPoller {
     return delivered;
   }
 
-  private handleFailure(wanted: ReadonlyArray<{ runId: string; cursor: number }>, error: unknown): void {
-    if (!wanted.some(({ runId }) => this.entries.has(runId))) {
+  private handleFailure(wanted: readonly Entry[], error: unknown): void {
+    const affected = wanted.filter(entry => this.current(entry));
+    if (!affected.length) {
       this.ensureAfterReturn();
       return;
     }
     const shareRefusal = (code: unknown) => code === 'ACCESS_REVOKED' || code === 'REMOTE_AGENT_SHARE_UNAVAILABLE';
     const code = (error as { code?: unknown })?.code;
-    const reportedCode = remoteAgentErrorFrom(error).code;
+    const { code: reportedCode, message } = remoteAgentErrorFrom(error);
     const ownerRefused = code === 'REMOTE_DISABLED'
       || /\[REMOTE_AGENT_PROVIDER_NOT_ALLOWED\]/.test(error instanceof Error ? error.message : String(error));
     const shareRefused = shareRefusal(reportedCode) || shareRefusal(code);
     const temporaryShareUnavailable = (reportedCode === 'REMOTE_AGENT_SHARE_UNAVAILABLE' || code === 'REMOTE_AGENT_SHARE_UNAVAILABLE')
       && (code === undefined || code === 'IPC_ERROR' || code === 'REMOTE_AGENT_SHARE_UNAVAILABLE');
-    const affected = wanted.filter(({ runId }) => this.entries.has(runId));
-    const hasRecoverableShareRun = affected.some(({ runId }) => {
-      const run = this.entries.get(runId)?.run;
+    const hasRecoverableShareRun = affected.some(({ run }) => {
       if (!run?.recoverAuthorization) return false;
       return run.canRecoverAuthorization ? run.canRecoverAuthorization() : true;
     });
     const peerRestarting = this.isPeerRestarting?.() === true;
     const accessRevoked = (reportedCode === 'ACCESS_REVOKED' || code === 'ACCESS_REVOKED') && !temporaryShareUnavailable;
+    const hadLinkOutage = this.unreachableSince !== null && !this.upgradeOnlyOutage;
     const nonRetryableShareRefusal = accessRevoked
-      ? (!hasRecoverableShareRun || (this.unreachableSince === null && !peerRestarting))
-      : (this.unreachableSince === null && !temporaryShareUnavailable && !peerRestarting);
-    if (ownerRefused || (shareRefused ? nonRetryableShareRefusal : !isRetryableLinkError(error))) {
-      const info = remoteAgentErrorFrom(error);
+      ? (!hasRecoverableShareRun || (!hadLinkOutage && !peerRestarting))
+      : (!hadLinkOutage && !temporaryShareUnavailable && !peerRestarting);
+    const upstreamUpgrading = (code === undefined || code === 'IPC_ERROR' || code === 'CINDY_APP_UPGRADING')
+      && /^(?:\[REMOTE_AGENT_UNAVAILABLE\] )?CINDY_APP_UPGRADING(?:$|\nrequestedTarget=)/.test(message);
+    const retryableRead = upstreamUpgrading || isRetryableLinkError(error);
+    const terminating = ownerRefused || (shareRefused ? nonRetryableShareRefusal : !retryableRead)
+      ? affected
+      : upstreamUpgrading ? affected.filter(({ run }) => run.awaitingStart) : [];
+    if (terminating.length) {
+      const info = { code: reportedCode, message };
       this.log?.warn('remote agent poller terminating runs after non-retryable poll failure', {
         reason: 'read-failed',
         code: info.code,
-        runCount: affected.length,
+        runCount: terminating.length,
       });
-      for (const { runId } of affected) {
-        const entry = this.entries.get(runId);
-        if (entry) this.lose(entry, 'read-failed', info);
+      for (const entry of terminating) {
+        if (this.current(entry)) this.lose(entry, 'read-failed', info);
       }
-      this.ensureAfterReturn();
-      return;
+      if (terminating.length === affected.length) {
+        this.ensureAfterReturn();
+        return;
+      }
     }
-    const now = this.sleepGate?.now() ?? this.now();
+    const wallNow = this.now();
+    const transport = this.sleepGate?.now() ?? wallNow;
+    const now: OutageTime = { transport, shareRefusal: this.sleepGate?.shareRefusalNow?.() ?? transport };
     this.congestedSince ??= now;
-    if (!shareRefused && this.isPeerDelivering?.() === true) {
+    this.upgradeOnlyOutage = upstreamUpgrading && (this.unreachableSince === null || this.upgradeOnlyOutage);
+    if (!upstreamUpgrading && !shareRefused && this.isPeerDelivering?.() === true) {
       this.unreachableSince = now;
     } else {
       this.unreachableSince ??= now;
     }
+    const clock = shareRefused ? 'shareRefusal' : 'transport';
+    const unreachableMs = now[clock] - this.unreachableSince[clock];
+    const congestedMs = now[clock] - this.congestedSince[clock];
     if (
-      (now - this.unreachableSince > REMOTE_AGENT_READ_GIVE_UP_MS
-        || now - this.congestedSince > REMOTE_AGENT_CONGESTED_GIVE_UP_MS)
-      && (shareRefused || !this.sleepGate?.hold())
+      (unreachableMs > REMOTE_AGENT_READ_GIVE_UP_MS || congestedMs > REMOTE_AGENT_CONGESTED_GIVE_UP_MS)
+      && (shareRefused || (!this.sleepGate?.hold() && wallNow >= this.wakeReconnectUntil))
     ) {
-      const unreachableMs = now - this.unreachableSince;
-      const congestedMs = now - this.congestedSince;
       this.unreachableSince = null;
+      this.upgradeOnlyOutage = false;
       this.congestedSince = null;
       this.attempt = 0;
       const info = remoteAgentErrorFrom(error);
-      const affected = [...this.entries.values()];
+      const affected = [...this.entries.values()].filter(entry =>
+        (!entry.admission || wanted.includes(entry)) && (!upstreamUpgrading || !entry.run.awaitingStart));
       this.log?.warn('remote agent poller giving up after prolonged outage', {
         reason: 'unreachable',
         code: info.code,
@@ -427,6 +512,7 @@ export class RemoteAgentPoller {
       });
       let waiting = false;
       for (const entry of affected) {
+        if (!this.current(entry)) continue;
         if (!shareRefused && (entry.interruptedAt !== undefined
           ? this.now() - entry.interruptedAt < MAX_REMOTE_READ_RECOVERY_MS
           : entry.run.onReadInterrupted?.(entry.cursor))) {
@@ -437,27 +523,25 @@ export class RemoteAgentPoller {
         this.lose(entry, 'unreachable', info);
       }
       if (waiting) this.retryLater(RETRY_MAX_MS);
+      else if (this.entries.size) this.ensureAfterReturn();
       return;
     }
     if (shareRefused) {
-      for (const { runId } of wanted) {
-        const run = this.entries.get(runId)?.run;
-        if (!run?.recoverAuthorization || this.recoveringAuthorization.has(run)) continue;
+      for (const entry of affected) {
+        const { run } = entry;
+        if (!run.recoverAuthorization || this.recoveringAuthorization.has(run)) continue;
         const forceReauth = accessRevoked
           && (this.completedForcedReauth.get(run) ?? 0) < MAX_COMPLETED_FORCED_REAUTH_PER_OUTAGE;
         if (accessRevoked && !forceReauth) continue;
         this.recoveringAuthorization.add(run);
-        void Promise.resolve().then(() => {
-          if (this.entries.get(runId)?.run === run) {
-            return run.recoverAuthorization!(forceReauth ? { force: true } : undefined);
-          }
-        }).then(() => {
-          if (!forceReauth || this.entries.get(runId)?.run !== run) return;
+        void Promise.resolve().then(async () => {
+          if (!this.current(entry) || !this.admitted(entry)) return;
+          await run.recoverAuthorization!(forceReauth ? { force: true } : undefined);
+          if (!forceReauth || !this.current(entry)) return;
           this.completedForcedReauth.set(run, (this.completedForcedReauth.get(run) ?? 0) + 1);
           this.wake();
         }).catch((authErr: unknown) => {
-          const entry = this.entries.get(runId);
-          if (!entry || entry.run !== run) return;
+          if (!this.current(entry)) return;
           if (isAuthoritativeShareAuthRevocation(authErr) || run.canRecoverAuthorization?.() === false) {
             this.onAuthoritativeShareRevoked?.();
             this.lose(entry, 'read-failed', remoteAgentErrorFrom(authErr));

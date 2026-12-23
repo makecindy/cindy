@@ -155,6 +155,18 @@ describe('MobileNotifyDeduper', () => {
     expect(deduper.shouldSend('session', 'done', 1_001)).toBe(false);
     expect(deduper.shouldSend('session', 'done', 6_000)).toBe(true);
   });
+
+  it('bounds tracked event and anonymous dedup entries to avoid unbounded growth', () => {
+    const deduper = new MobileNotifyDeduper(5_000);
+    for (let i = 0; i < 2100; i += 1) {
+      deduper.recordSent(`s-${i}`, 'done', i * 10, `evt-${i}`);
+      deduper.recordSent(`anon-${i}`, 'done', i * 10);
+    }
+    expect(deduper.shouldSend('s-2099', 'done', 30_000, 'evt-2099')).toBe(false);
+    expect(deduper.shouldSend('s-0', 'done', 30_000, 'evt-0')).toBe(true);
+    expect(deduper.shouldSend('anon-2099', 'done', 20_995, 'turn:100:200')).toBe(false);
+    expect(deduper.shouldSend('anon-0', 'done', 30_000, 'turn:0:0')).toBe(true);
+  });
 });
 
 it('uses final-message identity for completed replies, allowing distinct replies within five seconds', () => {

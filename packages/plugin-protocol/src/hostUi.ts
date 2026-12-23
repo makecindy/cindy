@@ -68,7 +68,16 @@ export interface GhostHostUiCommand extends GhostHostUiAction {
   shortcut?: string;
   [key: string]: unknown;
 }
+export interface GhostComposerPet {
+  view: string;
+  width: number;
+  height: number;
+  overhang?: number;
+  hitArea?: { x: number; y: number }[];
+  menu?: { id: string; title: string }[];
+}
 export interface GhostHostUi {
+  composerPet?: GhostComposerPet;
   views?: GhostHostUiView[];
   contributions?: GhostHostUiContribution[];
   commands?: GhostHostUiCommand[];
@@ -112,6 +121,22 @@ export function matchesGhostHostUiAttachment(accept: GhostHostUiContribution['ac
 export const isHostUiCapability = (value: string): value is GhostHostUiCapability =>
   (HOST_UI_CAPABILITIES as readonly string[]).includes(value);
 
+function validComposerPet(pet: unknown, views?: GhostHostUiView[]): pet is GhostComposerPet {
+  const integer = (n: unknown, min: number, max: number): n is number =>
+    typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max;
+  if (!object(pet) || Object.keys(pet).some(key => !['view', 'width', 'height', 'overhang', 'hitArea', 'menu'].includes(key))) return false;
+  const { view, width, height, overhang = 0, hitArea, menu } = pet;
+  if (!integer(width, 24, 96) || !integer(height, 24, 96) || !integer(overhang, 0, Math.min(24, height / 2)) ||
+      !id(view) || !views?.some(item => item.id === view && item.scope !== 'task')) return false;
+  if (hitArea !== undefined && (!Array.isArray(hitArea) || hitArea.length < 3 || hitArea.length > 24 ||
+      !hitArea.every(point => object(point) && Object.keys(point).length === 2 &&
+        integer(point.x, 0, width) && integer(point.y, 0, height - overhang)))) return false;
+  if (menu !== undefined && (!Array.isArray(menu) || !menu.length || menu.length > 8 ||
+      !menu.every(item => object(item) && Object.keys(item).length === 2 && id(item.id) && title(item.title) &&
+        item.title.length <= 48 && !/[\r\n]/.test(item.title)) || new Set(menu.map(item => item.id)).size !== menu.length)) return false;
+  return true;
+}
+
 export function parseGhostHostUi(
   raw: unknown,
   resources: ReadonlySet<string>,
@@ -131,6 +156,7 @@ export function parseGhostHostUi(
       views.add(view.id);
     }
   }
+  if (raw.composerPet !== undefined && !validComposerPet(raw.composerPet, raw.views as GhostHostUiView[] | undefined)) return null;
   const action = (value: Record<string, unknown>) => {
     const count = Number(value.view !== undefined) + Number(value.tool !== undefined);
     return count === 1 && (value.view === undefined || typeof value.view === 'string' && views.has(value.view)) &&
@@ -235,6 +261,7 @@ export function parseStoredGhostHostUi(
   const strict = parse(raw);
   if (strict || !object(raw)) return strict;
   const compatible = { ...raw };
+  if (raw.composerPet !== undefined && !parse({ views: raw.views, composerPet: raw.composerPet })) delete compatible.composerPet;
   delete compatible.settings;
   if (Array.isArray(raw.contributions)) {
     compatible.contributions = raw.contributions.filter(item => !object(item) ||
@@ -252,8 +279,17 @@ export function parseStoredGhostHostUi(
   return parse(compatible);
 }
 
+export function composerPetApproval(host?: GhostHostUi): string | undefined {
+  const pet = host?.composerPet;
+  const view = host?.views?.find(view => view.id === pet?.view);
+  if (pet && view) return JSON.stringify({ view: pet.view, resource: view.resourceUri, width: pet.width, height: pet.height,
+    overhang: pet.overhang, hitArea: pet.hitArea?.map(({ x, y }) => [x, y]), menu: pet.menu?.map(item => item.id) });
+}
+
 export function hostUiApprovalSubjects(host: GhostHostUi): { key: string; detail: string }[] {
   const result: { key: string; detail: string }[] = [];
+  const pet = composerPetApproval(host);
+  if (pet) result.push({ key: 'composerPet', detail: pet });
   for (const view of host.views ?? []) result.push({ key: `view:${view.id}`,
     detail: JSON.stringify({ resource: view.resourceUri, scope: view.scope ?? 'global' }) });
   const action = (item: GhostHostUiAction) => ({ view: item.view, tool: item.tool,

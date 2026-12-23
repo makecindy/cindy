@@ -26,6 +26,24 @@ function harness() {
 }
 
 describe('permanent Bot model selection', () => {
+  it('reapplies the persisted lane override if saving the companion default fails', async () => {
+    const h = harness();
+    const override = { ...h.state.chain[0]!, model: 'plugin-override' };
+    let current = h.state.current as Parameters<typeof h.apply>[1];
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner',
+      read: async (_id, _purpose, options) => ({ ...h.state, current,
+        chain: options?.ignorePluginImOverride ? h.state.chain : [override] }),
+      apply: async (_id, route) => { current = route; },
+    });
+    await reconcile('lane');
+    expect(current.model).toBe('plugin-override');
+    await expect(reconcile.restorePluginImDefault('lane', () => {}, async () => { throw new Error('save failed'); }))
+      .rejects.toThrow('save failed');
+    expect(current.model).toBe(h.state.chain[0]?.model);
+    await reconcile('lane');
+    expect(current.model).toBe('plugin-override');
+  });
+
   it('does not stage or commit a configured route on the old home and can apply after takeover', async () => {
     const h = harness();
     const saved = vi.fn();
@@ -390,6 +408,15 @@ describe('permanent Bot model selection', () => {
     h.state.hasRuntimeOverride = true;
     expect(await h.reconcile.preview('canonical')).toEqual(h.state.current);
     h.state.next = { ...h.state.current, agentKind: 'claude-code', model: 'pending' };
+    expect(await h.reconcile.preview('canonical')).toEqual(h.state.next);
+    expect(h.apply).not.toHaveBeenCalled();
+  });
+  it('previews the runtime route of a partner without a model chain', async () => {
+    const h = harness();
+    h.state.chain = [];
+    h.state.hasRuntimeOverride = true;
+    expect(await h.reconcile.preview('canonical')).toEqual(h.state.current);
+    h.state.next = { ...h.state.current, model: 'pending-runtime-model' };
     expect(await h.reconcile.preview('canonical')).toEqual(h.state.next);
     expect(h.apply).not.toHaveBeenCalled();
   });

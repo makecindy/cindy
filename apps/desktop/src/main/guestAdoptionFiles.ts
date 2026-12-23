@@ -1,0 +1,336 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { ownerScopedPath } from './dataOwnerPath.js';
+
+export const GUEST_ADOPTION_SETTINGS_FILES = [
+  'model-groups.json',
+  'model-disable-prefs.json',
+  'model-context-limit-prefs.json',
+  'provider-order-prefs.json',
+] as const;
+
+export const GUEST_ADOPTION_PROJECT_FILES = [
+  'project-directories.json',
+  'project-icons.json',
+  'project-notification-mutes.json',
+  'sidebar-settings.json',
+] as const;
+
+export const GUEST_ADOPTION_MEMORY_FILES = ['memory-settings.json'] as const;
+export const GUEST_ADOPTION_MEMORY_DIRS = ['user-memory', 'maker-memory'] as const;
+export const GUEST_ADOPTION_PARTNER_DIRS = ['bots'] as const;
+
+const MEMORY_INDEX_FILE = 'MEMORY.md';
+const GUEST_ADOPTION_COPY_JOURNAL = 'guest-adoption-copied-files.jsonl';
+const GUEST_ADOPTION_STAGING_DIR = 'guest-adoption-staging';
+const SKIPPED_ENTRY_PATTERNS = [
+  /^fts\.db/,
+  /\.tmp$/,
+  /\.tmp-\d+$/,
+  /\.tmp-\d+-\d+$/,
+  /\.migrating-\d+-\d+$/,
+  /\.lock$/,
+  /^\.cindy-merge-/,
+];
+const HARD_LINK_UNSUPPORTED = ['EXDEV', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'];
+
+export interface GuestAdoptionFileSelection {
+  projects: boolean;
+  memory: boolean;
+  partners: boolean;
+}
+
+function directoryEntries(directory: string): fs.Dirent[] {
+  try {
+    return fs.readdirSync(directory, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+function countMemoryFilesIn(directory: string): number {
+  return directoryEntries(directory).filter(
+    (entry) => entry.isFile() && entry.name.endsWith('.md') && entry.name !== MEMORY_INDEX_FILE,
+  ).length;
+}
+
+export function countOwnerMemoryFiles(userDataDir: string, ownerId: string): number {
+  const root = ownerScopedPath(userDataDir, ownerId);
+  let count = countMemoryFilesIn(path.join(root, 'user-memory'));
+  const projectMemoryRoot = path.join(root, 'maker-memory');
+  for (const entry of directoryEntries(projectMemoryRoot)) {
+    if (entry.isDirectory()) count += countMemoryFilesIn(path.join(projectMemoryRoot, entry.name));
+  }
+  return count;
+}
+
+function isSkippedEntry(file: string): boolean {
+  const name = path.basename(file);
+  return SKIPPED_ENTRY_PATTERNS.some((pattern) => pattern.test(name));
+}
+
+interface CopyJournalEntry {
+  copy: string;
+  stage: string;
+  mode?: 'creating' | 'copy';
+}
+
+async function sealUnfinishedRecord(handle: fs.promises.FileHandle): Promise<void> {
+  const { size } = await handle.stat({ bigint: true });
+  if (size === 0n) return;
+  const last = Buffer.alloc(1);
+  await handle.read(last, 0, 1, size - 1n);
+  if (last[0] === 0x0a) return;
+  await handle.appendFile('\n');
+  await handle.datasync();
+}
+
+class CopyJournal {
+  private constructor(
+    private readonly handle: fs.promises.FileHandle,
+    private readonly stagingDir: string,
+  ) {}
+
+  static async open(userDataDir: string, ownerId: string): Promise<CopyJournal> {
+    const stagingDir = copyStagingDir(userDataDir, ownerId);
+    await fs.promises.mkdir(stagingDir, { recursive: true });
+    const handle = await fs.promises.open(copyJournalPath(userDataDir, ownerId), 'a+');
+    try {
+      await sealUnfinishedRecord(handle);
+    } catch (error) {
+      await handle.close();
+      throw error;
+    }
+    return new CopyJournal(handle, stagingDir);
+  }
+
+  nextStage(): string {
+    return path.join(this.stagingDir, randomUUID());
+  }
+
+  async record(entry: CopyJournalEntry): Promise<void> {
+    await this.handle.appendFile(`${JSON.stringify(entry)}\n`);
+    await this.handle.datasync();
+  }
+
+  close(): Promise<void> {
+    return this.handle.close();
+  }
+}
+
+async function flushFile(file: string): Promise<void> {
+  const handle = await fs.promises.open(file, 'r+');
+  try {
+    await handle.datasync();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function pathExists(file: string): Promise<boolean> {
+  try {
+    await fs.promises.lstat(file, { bigint: true });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function removeIfStill(file: string, created: fs.BigIntStats): Promise<void> {
+  const current = await fs.promises.lstat(file, { bigint: true }).catch(() => null);
+  if (current && current.dev === created.dev && current.ino === created.ino) await removeIfPresent(file);
+}
+
+async function copyExclusively(stage: string, target: string, journal: CopyJournal): Promise<void> {
+  await journal.record({ copy: target, stage, mode: 'creating' });
+  let handle: fs.promises.FileHandle;
+  try {
+    handle = await fs.promises.open(target, 'wx');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'EEXIST') return;
+    throw error;
+  }
+  let unrecorded: fs.BigIntStats | null = null;
+  try {
+    unrecorded = await handle.stat({ bigint: true });
+    await journal.record({ copy: target, stage, mode: 'copy' });
+    unrecorded = null;
+    await handle.writeFile(await fs.promises.readFile(stage));
+    await handle.datasync();
+  } finally {
+    await handle.close();
+    if (unrecorded) await removeIfStill(target, unrecorded).catch(() => undefined);
+  }
+}
+
+async function copyFileIfAbsent(source: string, target: string, journal: CopyJournal): Promise<void> {
+  if (!(await pathExists(source)) || (await pathExists(target))) return;
+  const stage = journal.nextStage();
+  try {
+    await fs.promises.copyFile(source, stage, fs.constants.COPYFILE_EXCL);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
+    throw error;
+  }
+  await flushFile(stage);
+  await fs.promises.mkdir(path.dirname(target), { recursive: true });
+  await journal.record({ copy: target, stage });
+  try {
+    await fs.promises.link(stage, target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code ?? '';
+    if (code === 'EEXIST') return;
+    if (!HARD_LINK_UNSUPPORTED.includes(code)) throw error;
+    await copyExclusively(stage, target, journal);
+  }
+}
+
+async function copyDirectoryIfPresent(source: string, target: string, journal: CopyJournal): Promise<void> {
+  for (const entry of directoryEntries(source)) {
+    const from = path.join(source, entry.name);
+    if (isSkippedEntry(from)) continue;
+    const to = path.join(target, entry.name);
+    if (entry.isDirectory()) await copyDirectoryIfPresent(from, to, journal);
+    else if (entry.isFile()) await copyFileIfAbsent(from, to, journal);
+  }
+}
+
+function copyJournalPath(userDataDir: string, ownerId: string): string {
+  return ownerScopedPath(userDataDir, ownerId, GUEST_ADOPTION_COPY_JOURNAL);
+}
+
+function copyStagingDir(userDataDir: string, ownerId: string): string {
+  return ownerScopedPath(userDataDir, ownerId, GUEST_ADOPTION_STAGING_DIR);
+}
+
+export async function copyGuestOwnerFiles(
+  userDataDir: string,
+  fromOwnerId: string,
+  toOwnerId: string,
+  selection: GuestAdoptionFileSelection,
+): Promise<void> {
+  const from = (...parts: string[]) => ownerScopedPath(userDataDir, fromOwnerId, ...parts);
+  const to = (...parts: string[]) => ownerScopedPath(userDataDir, toOwnerId, ...parts);
+  await discardGuestOwnerFileCopies(userDataDir, toOwnerId);
+  const journal = await CopyJournal.open(userDataDir, toOwnerId);
+  try {
+    const files: string[] = [...GUEST_ADOPTION_SETTINGS_FILES];
+    if (selection.projects) files.push(...GUEST_ADOPTION_PROJECT_FILES);
+    if (selection.memory) files.push(...GUEST_ADOPTION_MEMORY_FILES);
+    for (const file of files) await copyFileIfAbsent(from(file), to(file), journal);
+    if (selection.memory) {
+      for (const directory of GUEST_ADOPTION_MEMORY_DIRS) {
+        await copyDirectoryIfPresent(from(directory), to(directory), journal);
+      }
+    }
+    if (selection.partners) {
+      for (const directory of GUEST_ADOPTION_PARTNER_DIRS) {
+        await copyDirectoryIfPresent(from(directory), to(directory), journal);
+      }
+    }
+  } finally {
+    await journal.close();
+  }
+}
+
+async function removeIfPresent(file: string): Promise<void> {
+  try {
+    await fs.promises.unlink(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+  }
+}
+
+function within(entry: unknown, directory: string): string | null {
+  if (typeof entry !== 'string') return null;
+  const resolved = path.resolve(entry);
+  return resolved.startsWith(`${directory}${path.sep}`) ? resolved : null;
+}
+
+function journalEntries(raw: string, ownerRoot: string, stagingDir: string): CopyJournalEntry[] {
+  const entries: CopyJournalEntry[] = [];
+  for (const line of raw.split('\n')) {
+    if (!line) continue;
+    let entry: Partial<Record<keyof CopyJournalEntry, unknown>> | null;
+    try {
+      entry = JSON.parse(line) as Partial<Record<keyof CopyJournalEntry, unknown>> | null;
+    } catch {
+      continue;
+    }
+    if (!entry || typeof entry !== 'object') continue;
+    const copy = within(entry.copy, ownerRoot);
+    const stage = within(entry.stage, stagingDir);
+    if (!copy || !stage || within(copy, stagingDir)) continue;
+    entries.push(entry.mode === 'copy' || entry.mode === 'creating' ? { copy, stage, mode: entry.mode } : { copy, stage });
+  }
+  return entries;
+}
+
+async function sameFile(a: string, b: string): Promise<boolean> {
+  try {
+    const [left, right] = await Promise.all([
+      fs.promises.lstat(a, { bigint: true }),
+      fs.promises.lstat(b, { bigint: true }),
+    ]);
+    return left.dev === right.dev && left.ino === right.ino;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function readFileIfPresent(file: string): Promise<Buffer | null> {
+  try {
+    return await fs.promises.readFile(file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'EISDIR') return null;
+    throw error;
+  }
+}
+
+async function isEmptyFile(file: string): Promise<boolean> {
+  try {
+    const stat = await fs.promises.lstat(file, { bigint: true });
+    return stat.isFile() && stat.size === 0n;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function isOwnCopy({ copy, stage, mode }: CopyJournalEntry): Promise<boolean> {
+  if (mode === 'creating') return isEmptyFile(copy);
+  if (mode !== 'copy') return sameFile(copy, stage);
+  const [copied, staged] = await Promise.all([readFileIfPresent(copy), readFileIfPresent(stage)]);
+  return copied !== null && staged !== null && staged.subarray(0, copied.length).equals(copied);
+}
+
+async function readJournal(file: string): Promise<string> {
+  try {
+    return await fs.promises.readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return '';
+    throw error;
+  }
+}
+
+export async function discardGuestOwnerFileCopies(userDataDir: string, ownerId: string): Promise<void> {
+  const journal = copyJournalPath(userDataDir, ownerId);
+  const stagingDir = path.resolve(copyStagingDir(userDataDir, ownerId));
+  const ownerRoot = path.resolve(ownerScopedPath(userDataDir, ownerId));
+  for (const entry of journalEntries(await readJournal(journal), ownerRoot, stagingDir)) {
+    if (await isOwnCopy(entry)) await removeIfPresent(entry.copy);
+  }
+  await fs.promises.rm(stagingDir, { recursive: true, force: true });
+  await removeIfPresent(journal);
+}
+
+export async function forgetGuestOwnerFileCopies(userDataDir: string, ownerId: string): Promise<void> {
+  await fs.promises.rm(copyStagingDir(userDataDir, ownerId), { recursive: true, force: true });
+  await removeIfPresent(copyJournalPath(userDataDir, ownerId));
+}

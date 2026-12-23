@@ -282,7 +282,7 @@ export interface StreamingRevealState {
   draining: boolean;
 }
 
-export function useStreamingReveal(content: string, streaming: boolean, pace: boolean): StreamingRevealState {
+export function useStreamingReveal(content: string, streaming: boolean, pace: boolean, skipEndDrain?: (source: string) => boolean): StreamingRevealState {
   const [state, setState] = useState<StreamingRevealState>({ text: content, draining: false });
   const controllerRef = useRef<RevealController | null>(null);
   if (controllerRef.current === null) {
@@ -311,9 +311,11 @@ export function useStreamingReveal(content: string, streaming: boolean, pace: bo
     controller.renderStartedAt = performance.now();
   }
   const wasStreamingRef = useRef(streaming);
+  const endingWithBacklog = !streaming && wasStreamingRef.current && pace && !isDocumentHidden() &&
+    typeof requestAnimationFrame === 'function' && (controller.buffer.pending || content !== state.text) &&
+    !skipEndDrain?.(content);
 
   useLayoutEffect(() => {
-    const wasStreaming = wasStreamingRef.current;
     wasStreamingRef.current = streaming;
     controller.pace = pace;
     const now = performance.now();
@@ -323,7 +325,7 @@ export function useStreamingReveal(content: string, streaming: boolean, pace: bo
       if (controller.buffer.text !== controller.publishedText || controller.buffer.pending) scheduleReveal(controller);
       return;
     }
-    if (wasStreaming && pace && !isDocumentHidden() && typeof requestAnimationFrame === 'function') {
+    if (endingWithBacklog) {
       controller.buffer.update(content, now);
       if (controller.buffer.pending) {
         controller.drainUntil = now + STREAM_REVEAL_END_DRAIN_MS;
@@ -360,13 +362,6 @@ export function useStreamingReveal(content: string, streaming: boolean, pace: bo
 
   useLayoutEffect(() => () => cancelScheduled(controller), [controller]);
 
-  const endingWithBacklog =
-    !streaming &&
-    wasStreamingRef.current &&
-    pace &&
-    !isDocumentHidden() &&
-    typeof requestAnimationFrame === 'function' &&
-    (controller.buffer.pending || content !== state.text);
   const live = streaming || state.draining || endingWithBacklog;
   if (!live) return { text: content, draining: false };
   return {

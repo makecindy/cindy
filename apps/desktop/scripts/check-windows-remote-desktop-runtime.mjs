@@ -255,10 +255,17 @@ $process.Dispose()
     const assert = require('node:assert/strict');
     const addon = require(process.argv[1]);
     assert.equal(typeof addon.DesktopConnection.open, 'function');
-    addon.DesktopConnection.open('missing-fixture.exe', '{}').then(
-      () => { throw new Error('Missing fixture unexpectedly connected'); },
-      error => { assert.match(error.message, /DESKTOP_SYSTEM_SERVICE_UNAVAILABLE/); },
-    );
+    assert.equal(typeof addon.GpuCapture.open, 'function');
+    Promise.all([
+      assert.rejects(
+        addon.DesktopConnection.open('missing-fixture.exe', '{}'),
+        /DESKTOP_SYSTEM_SERVICE_UNAVAILABLE/,
+      ),
+      assert.rejects(
+        addon.GpuCapture.open({ x: 2147483647, y: 2147483647, maxEdge: 640 }),
+        /DESKTOP_GPU_CAPTURE_UNAVAILABLE:/,
+      ),
+    ]).catch(error => { console.error(error); process.exitCode = 1; });
   `,
         path.join(helpers, addonName),
       ],

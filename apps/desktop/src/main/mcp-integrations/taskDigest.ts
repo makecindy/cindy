@@ -1,4 +1,5 @@
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
 import { redactLocalPathText } from '../maker-ipc/coldPiRehydrationFailure.js';
 import type {
   TaskDigestCurrentRoute,
@@ -76,7 +77,7 @@ export interface TaskDigestDeps {
     readActivity(deviceId: string, sessionId: string): Promise<TaskDigestActivity | null>;
     readLastExchange(deviceId: string, sessionId: string): Promise<TaskDigestExchange>;
     readError?(deviceId: string, sessionId: string, activity: TaskDigestActivity | null, facts: TaskDigestSessionFacts): Promise<string | null>;
-    readQueueBlock?(deviceId: string, sessionId: string, callerSessionId?: string): Promise<TaskDigestWire['queue_block']>;
+    readRuntime?(deviceId: string, sessionId: string, callerSessionId?: string): Promise<TaskDigestActivity | null>;
     readQueueState?(deviceId: string, sessionId: string): Promise<{ queuedCount: number | null; queuePaused?: boolean }>;
     prStatus(deviceId: string, sessionId: string): Promise<string | null>;
   };
@@ -174,6 +175,27 @@ const settle = async <T>(read: () => Promise<T>, fallback: T): Promise<T> => {
   }
 };
 
+const RECOVERABLE_LIST_FAILURES = new Set(['INVOKE_TIMEOUT', 'PEER_RESET', 'BACKPRESSURE', 'REMOTE_SHAPE']);
+
+function isRecoverableListFailure(error: unknown): boolean {
+  if (!(error instanceof Error) || error.cause != null) return false;
+  const { code } = error as { code?: unknown };
+  if (typeof code !== 'string' || !RECOVERABLE_LIST_FAILURES.has(code)) return false;
+  for (const [embedded] of error.message.matchAll(/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/gi)) {
+    if (embedded.toUpperCase() !== code) return false;
+  }
+  return true;
+}
+
+function reusableRuntimeActivity(runtime: TaskDigestActivity, facts: TaskDigestSessionFacts): TaskDigestActivity | null {
+  if (runtime.phase === 'error' && !runtime.currentTurnActive) {
+    const at = runtime.lastActivityAtMs;
+    if (typeof at !== 'number' || !Number.isFinite(at) || at <= (facts.clearedAt ?? 0)
+      || at < Math.max(facts.startedAtMs ?? 0, runtime.startedAtMs ?? 0)) return null;
+  }
+  return { ...runtime, currentActionSummary: null };
+}
+
 export function createTaskDigestReader(deps: TaskDigestDeps) {
   return async (args: { sessionId: string; callerSessionId?: string }): Promise<
     { ok: true; digest: TaskDigestWire } | Failure
@@ -201,8 +223,12 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
         };
       }
       if (!facts || facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '那台电脑上没有这件任务' };
-      const [activity, exchange, prStatus, deviceName, queueState] = await Promise.all([
-        settle(() => remote.readActivity(deviceId, sessionId), null),
+      let recoverFromQueue = false;
+      const [listed, exchange, prStatus, deviceName, queueState] = await Promise.all([
+        settle(() => remote.readActivity(deviceId, sessionId).catch((error: unknown) => {
+          recoverFromQueue = isRecoverableListFailure(error);
+          return null;
+        }), null),
         settle(() => remote.readLastExchange(deviceId, sessionId), { lastUserAsk: null, lastAssistantLine: null }),
         settle(() => remote.prStatus(deviceId, sessionId), null),
         settle(() => remote.deviceName(deviceId), null),
@@ -211,8 +237,18 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
           { queuedCount: null },
         ),
       ]);
+      const checkIdle = !facts.shared && !watched && !!args.callerSessionId
+        && listed?.phase === 'idle' && !listed.currentTurnActive && !listed.currentActionSummary;
+      const checkQueue = !facts.shared && !queueState.queuePaused && !!queueState.queuedCount;
+      const runtime = checkIdle || checkQueue
+        ? await settle(() => remote.readRuntime?.(deviceId, sessionId, args.callerSessionId) ?? Promise.resolve(null), null)
+        : null;
+      const reused = checkQueue && runtime && !watched && args.callerSessionId && recoverFromQueue
+        ? reusableRuntimeActivity(runtime, facts)
+        : null;
+      const activity = checkIdle && runtime ? runtime : listed ?? reused;
       const phase = watched?.phase ?? fallbackDigestPhase(activity);
-      const error = !facts.shared && (phase === 'errored' || (activity?.phase === 'idle' && !watched))
+      const error = !facts.shared && !reused && (phase === 'errored' || (activity?.phase === 'idle' && !watched))
         ? await settle(() => remote.readError?.(deviceId, sessionId, activity, facts) ?? Promise.resolve(null), null)
         : null;
       const remoteRoute = facts.route ? { ...facts.route } : null;
@@ -227,9 +263,7 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
             : await settle(() => remote.deviceName(remoteRoute.provider_device_id!), null);
         }
       }
-      const queueBlock = !facts.shared && !queueState.queuePaused && queueState.queuedCount
-        ? await settle(() => remote.readQueueBlock?.(deviceId, sessionId, args.callerSessionId) ?? Promise.resolve(undefined), undefined)
-        : undefined;
+      const queueBlock = checkQueue ? runtime?.queueBlock : undefined;
       const remoteFacts = remoteRoute === facts.route ? facts : { ...facts, route: remoteRoute };
       return {
         ok: true,
@@ -323,9 +357,14 @@ function assemble(input: {
     : (activity && 'lastRouteChange' in activity
       ? activity.lastRouteChange ?? null
       : input.facts.lastRouteChange ?? null);
-  const currentActionSummary = !input.facts.shared && typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
-    ? activity.currentActionSummary.trim()
+  const queueBlock = !input.facts.shared && input.queuedCount !== 0 && !input.queuePaused
+    ? visibleSessionQueueBlock(input.queueBlock)
     : undefined;
+  const currentActionSummary = queueBlock?.code === 'STARTUP_FAILED' && (phase === 'finished' || phase === 'idle')
+    ? '任务启动失败，队首消息待处理'
+    : !input.facts.shared && typeof activity?.currentActionSummary === 'string'
+      ? activity.currentActionSummary.trim()
+      : undefined;
   return {
     session_id: input.key,
     device: input.device,
@@ -345,7 +384,7 @@ function assemble(input: {
     suggested_route: input.suggestedRoute,
     pr_status: input.prStatus,
     queued_count: input.queuedCount,
-    ...(!input.facts.shared && input.queuedCount !== 0 && !input.queuePaused && input.queueBlock && { queue_block: input.queueBlock }),
+    ...(queueBlock && { queue_block: queueBlock }),
     ...(input.queuePaused === undefined ? {} : { queue_paused: input.queuePaused }),
     follower_bot_id: watched?.followerBotId ?? null,
     creator_bot_id: watched?.creatorBotId ?? null,

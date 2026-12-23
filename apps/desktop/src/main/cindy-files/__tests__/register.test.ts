@@ -32,6 +32,8 @@ vi.mock('../../local-themes/omarchy', async (original) => ({
   ...await original<typeof import('../../local-themes/omarchy')>(),
   watchOmarchyTheme: () => null,
 }));
+vi.mock('../../mainConfirmation.js', () => ({ confirmInWindow: vi.fn() }));
+vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn() {}, info() {} }) }));
 vi.mock('../../appSessionState', () => ({
   onAppSessionInvalidated: vi.fn(),

@@ -11,7 +11,7 @@ export type ImportRuntime = Pick<typeof desktop, 'resolveRoute' | 'sendProgress'
     'readProjectlessThreadIds' | 'readSessionIndex' | 'normalizeThreadRow'>>;
 };
 export interface DirectoryPorts {
-  scanPaths(): { homeDir?: string; userData: string | null; appData: string | null; dialogues: string[] };
+  scanPaths(): { homeDir?: string; userData: string | null; appData: string | null; dialogues: string[]; readsHostHistory?: boolean };
   startProbe(): {
     on(event: 'message', listener: (...args: any[]) => void): unknown;
     once(event: 'exit' | 'error', listener: () => void): unknown;
@@ -32,6 +32,12 @@ interface ImportRequest {
 
 export class ImportAdmissionError extends Error {}
 
+export interface BoundImportAttachment {
+  path(): string;
+  assertAuthorized?(): void;
+  close(): void;
+}
+
 const request = new AsyncLocalStorage<ImportRequest>();
 export const importExecution = new AsyncLocalStorage<{
   runtime: ImportRuntime & DirectoryPorts;
@@ -39,7 +45,7 @@ export const importExecution = new AsyncLocalStorage<{
   sources?: readonly import('./types.js').SourceAdapter[];
   preSend(): void;
   pathFor(file: string): string;
-  bindAttachment?(file: string): { path(): string; close(): void };
+  bindAttachment?(file: string): BoundImportAttachment | null;
   track<T>(work: Promise<T>): Promise<T>;
 }>();
 
@@ -84,10 +90,20 @@ export function importPath(file: string) {
   return host ? host.pathFor(file) : file;
 }
 
-export function bindImportAttachment(file: string) {
+export function assertImportExecutionCurrent(): void {
+  importExecution.getStore()?.preSend();
+}
+
+export function bindImportAttachment(file: string): BoundImportAttachment | null {
   const host = importExecution.getStore();
-  if (!host?.bindAttachment) return { path: () => importPath(file), close() {} };
+  if (!host) return { path: () => file, close() {} };
+  if (!host.bindAttachment) return { path: () => importPath(file), close() {} };
   host.preSend();
   const bound = host.bindAttachment(file);
-  return { path() { host.preSend(); return bound.path(); }, close: () => bound.close() };
+  if (!bound) return null;
+  return {
+    path() { host.preSend(); return bound.path(); },
+    assertAuthorized() { host.preSend(); bound.assertAuthorized?.(); },
+    close: () => bound.close(),
+  };
 }

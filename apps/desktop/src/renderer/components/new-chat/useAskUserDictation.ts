@@ -344,13 +344,6 @@ export function useAskUserDictation(
         clearRetainedAudio();
         return;
       }
-      if (event.type === 'refinement-preview') {
-        const submitted = submittedRef.current;
-        if (!submitted) return;
-        const preview = spliceText(targetRef.current.getText(), submitted.range, event.text);
-        setLiveText(preview.value);
-        return;
-      }
       if (event.type === 'refined') {
         const submitted = submittedRef.current;
         if (!submitted) return;

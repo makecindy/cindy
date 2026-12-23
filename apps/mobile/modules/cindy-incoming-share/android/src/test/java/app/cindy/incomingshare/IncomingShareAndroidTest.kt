@@ -550,7 +550,7 @@ class IncomingShareAndroidTest {
   fun clearWithBoundedRetryAbsorbsBriefLockContention() {
     val container = File(tempRoot, "retry-slot")
     val acquired = java.util.concurrent.CountDownLatch(1)
-    val basePrefs = InMemorySlotPreferences()
+    val basePrefs = FakeSlotPreferences()
     var holdNextRead = false
     val slotPrefs = object : SlotPreferences by basePrefs {
       override fun getString(key: String): String? {
@@ -562,7 +562,7 @@ class IncomingShareAndroidTest {
         return basePrefs.getString(key)
       }
     }
-    val rejectionPrefs = InMemorySlotPreferences()
+    val rejectionPrefs = FakeSlotPreferences()
     val slot = IncomingShareSlot(container, slotPrefs, rejectionPrefs)
     val snapshot = slot.write("""[{"type":"text","value":"brief contention"}]""")
 

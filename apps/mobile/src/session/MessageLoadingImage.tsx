@@ -1,12 +1,14 @@
 import { useState } from "react";
 import {
   ActivityIndicator,
+  Platform,
   StyleSheet,
   View,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
 import { Image as ExpoImage, type ImageProps } from "expo-image";
+import Animated from "react-native-reanimated";
 import { ImageOff, LoaderCircle } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -72,7 +74,7 @@ export function MessageLoadingImage(props: MessageLoadingImageProps) {
   return <ImageLoad key={props.recyclingKey} {...props} />;
 }
 
-function ImageLoad({ style, squareCorners, onDisplay, onError, ...props }: MessageLoadingImageProps) {
+function ImageLoad({ style, squareCorners, onLoad, onDisplay, onError, ...props }: MessageLoadingImageProps) {
   const [status, setStatus] = useState<"loading" | "displayed" | "error">(
     "loading",
   );
@@ -80,11 +82,12 @@ function ImageLoad({ style, squareCorners, onDisplay, onError, ...props }: Messa
   const { colors } = useTheme();
   const { t } = useTranslation();
   const animate = useReduceMotionEnabled() === false;
+  const [memoryHit, setMemoryHit] = useState(false);
+  const androidFade = Platform.OS === "android" && animate;
+  const loading = status === "loading" && <MessageImagePlaceholder style={StyleSheet.absoluteFill} />;
   return (
     <View style={[styles.frame, !squareCorners && styles.roundedFrame, style]}>
-      {status === "loading" && (
-        <MessageImagePlaceholder style={StyleSheet.absoluteFill} />
-      )}
+      {!androidFade && loading}
       {status === "error" ? (
         <View
           style={[styles.placeholder, StyleSheet.absoluteFill]}
@@ -97,7 +100,11 @@ function ImageLoad({ style, squareCorners, onDisplay, onError, ...props }: Messa
         <ExpoImage
           {...props}
           style={StyleSheet.absoluteFill}
-          transition={animate ? motionDuration.fast : 0}
+          transition={animate && !androidFade ? motionDuration.fast : 0}
+          onLoad={(event) => {
+            if (androidFade && event.cacheType === "memory") setMemoryHit(true);
+            onLoad?.(event);
+          }}
           onDisplay={() => {
             setStatus("displayed");
             onDisplay?.();
@@ -109,6 +116,20 @@ function ImageLoad({ style, squareCorners, onDisplay, onError, ...props }: Messa
         />
       )}
       {status === "displayed" && <ChatMediaTint />}
+      {androidFade && status !== "error" && (status === "loading" || !memoryHit) && (
+        <Animated.View
+          testID="message.mediaThumbCover"
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, {
+            backgroundColor: colors.surfaceChip,
+            opacity: status === "loading" ? 1 : 0,
+            transitionProperty: "opacity",
+            transitionDuration: motionDuration.fast,
+          }]}
+        >
+          {loading}
+        </Animated.View>
+      )}
     </View>
   );
 }

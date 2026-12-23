@@ -49,11 +49,13 @@ export function visiblePageItems(items: PluginMarketItem[] | undefined, publishe
 export interface PluginBrowserCache {
   key: string;
   partitionKey?: string;
+  sortSelection?: { sort: string | null };
   variants?: Map<string, PluginBrowserCache>;
   countsKey: string;
   pages: Map<number, PluginMarketItem[]>;
   pageByPlugin?: Map<string, number>;
   cursors: Map<number, string | null>;
+  cursorSort?: string;
   sizes: Map<number, ReturnType<typeof pluginPageSize>>;
   last: number;
   hasNext: boolean;
@@ -78,8 +80,10 @@ export function emptyPluginBrowserCache(key = '', countsKey = ''): PluginBrowser
     hasNext: false, counts: null, metadata: null, error: null, grid: { columns: 2, measurements: [] },
     groups: new Map(), lastSource: new Map(), refreshedAt: 0, countsAt: 0 };
 }
-export function pluginBrowserKey(ownerKey: string, catalogKey: string, query = '', scope = 'all') {
-  return JSON.stringify([pluginCatalogPageLimit(scope, query), ownerKey, catalogKey, query.trim(), scope]);
+export function pluginBrowserKey(ownerKey: string, catalogKey: string, query: string, scope: string, userSelectedSort: string | null) {
+  const pageLimit = pluginCatalogPageLimit(scope, query);
+  const intent = query.trim() || scope === 'custom' || userSelectedSort === null ? 'auto' : `explicit:${userSelectedSort}`;
+  return JSON.stringify([pageLimit, ownerKey, catalogKey, query.trim(), scope, intent]);
 }
 
 function isPluginIconRecord(value: Record<string, unknown>): boolean {

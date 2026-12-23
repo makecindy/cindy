@@ -6,6 +6,8 @@ import {
   clearAllPendingInteractionCollapse,
   getCollapsedPendingRequestIds,
   prunePendingInteractionCollapse,
+  setPendingInteractionCollapsed,
+  setPendingInteractionsCollapsed,
   subscribeCollapsedPendingRequestIds,
   togglePendingInteractionCollapse,
 } from '@/session/pendingInteractionCollapseStore';
@@ -85,6 +87,29 @@ describe('pendingInteractionCollapseStore', () => {
       expect(notifications).toBe(3);
       prunePendingInteractionCollapse('session-1', [askCard('ask-1')], AUTHORITATIVE);
       expect(notifications).toBe(3);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('sets collapse state idempotently without toggling back on repeated calls', () => {
+    let notifications = 0;
+    const unsubscribe = subscribeCollapsedPendingRequestIds(() => { notifications += 1; });
+    try {
+      setPendingInteractionCollapsed('session-1', 'ask-1', true);
+      setPendingInteractionCollapsed('session-1', 'ask-1', true);
+      expect(getCollapsedPendingRequestIds('session-1')).toEqual(['ask-1']);
+      expect(notifications).toBe(1);
+
+      setPendingInteractionCollapsed('session-1', 'ask-1', false);
+      setPendingInteractionCollapsed('session-1', 'ask-1', false);
+      expect(getCollapsedPendingRequestIds('session-1')).toEqual([]);
+      expect(notifications).toBe(2);
+
+      setPendingInteractionsCollapsed('session-1', ['ask-1', 'ask-2'], true);
+      expect(getCollapsedPendingRequestIds('session-1')).toEqual(['ask-1', 'ask-2']);
+      setPendingInteractionsCollapsed('session-1', ['ask-1', 'ask-2'], false);
+      expect(getCollapsedPendingRequestIds('session-1')).toEqual([]);
     } finally {
       unsubscribe();
     }

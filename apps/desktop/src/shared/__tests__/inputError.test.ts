@@ -6,9 +6,32 @@ import {
   PI_IMAGE_INPUT_UNSUPPORTED_MARKER,
   createModelImageInputUnsupportedError,
   isImageInputUnsupportedError,
+  isInvalidEncryptedContentError,
   isModelImageInputUnsupportedError,
   isPiImageInputUnsupportedError,
+  isClaudeInvalidImageError,
 } from '../inputError';
+
+describe('isInvalidEncryptedContentError', () => {
+  it('recognizes hydration failures from provider error text', () => {
+    expect(isInvalidEncryptedContentError({ code: 'invalid_encrypted_content' })).toBe(true);
+    expect(isInvalidEncryptedContentError('code=invalid_encrypted_content')).toBe(true);
+    expect(isInvalidEncryptedContentError('Encrypted content could not be decrypted or parsed.')).toBe(true);
+    expect(isInvalidEncryptedContentError('temporary upstream failure')).toBe(false);
+  });
+});
+
+describe('isClaudeInvalidImageError', () => {
+  const message = 'The image data you provided does not represent a valid image. Please check your input and try again.';
+  it('requires a concrete invalid-image rejection and HTTP 400', () => {
+    expect(isClaudeInvalidImageError({ message: `API Error: 400 ${message}` })).toBe(true);
+    expect(isClaudeInvalidImageError({ sdkError: message, errorStatus: 400 })).toBe(true);
+    for (const data of [null, { message }, { message: `quoted API Error: 400 ${message}` },
+      { message: `API Error: 500 ${message}` }, { message: 'API Error: 400 temporary failure' }]) {
+      expect(isClaudeInvalidImageError(data)).toBe(false);
+    }
+  });
+});
 
 describe('isPiImageInputUnsupportedError', () => {
   it('recognizes both the structured code and the wire-safe marker', () => {

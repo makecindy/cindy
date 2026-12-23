@@ -516,7 +516,8 @@ describe('MakerScheduleRunner send outcome policy', () => {
         return vi.fn();
       },
     });
-    vi.mocked(maker.getSessionMeta).mockResolvedValue({ workDir: '/work', sdkSessionId: 'native-history', model: 'gpt-6-astra' } as never);
+    vi.mocked(maker.getSessionMeta).mockResolvedValue({ workDir: '/work', workspaceKind: 'dialogue', projectDir: null,
+      sdkSessionId: 'native-history', model: 'gpt-6-astra' } as never);
     const pause = vi.fn();
     const update = vi.fn();
     runner.attachScheduler({ pause, update, isRunSilenced: () => false } as never);
@@ -524,7 +525,9 @@ describe('MakerScheduleRunner send outcome policy', () => {
       .resolves.toMatchObject({ sessionId: h.session.id });
     expect(maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
       id: h.session.id, resumeSessionId: 'native-history', agentDeviceId: 'other-computer',
+      workspaceKind: 'dialogue', projectDir: null,
     }));
+    expect(vi.mocked(maker.createSession).mock.calls[0]?.[0].isNewMakerTask).toBeUndefined();
     expect(h.send).toHaveBeenCalledOnce();
     expect(target.status).toBe('active');
     expect(mocks.restoreArchivedSessionForSend).toHaveBeenCalledOnce();
@@ -823,25 +826,31 @@ describe('MakerScheduleRunner send outcome policy', () => {
     vi.spyOn(ownerContext, 'isOwnerBoundaryPending').mockReturnValue(false);
     const billing = 'HTTP 403: You have run out of credits or need a Grok subscription.';
     const generation = vi.fn();
+    const accepted = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const abort = new AbortController();
     const { runner, maker, notifier } = createRunnerHarness({} as Session);
     async function fire(id: string, providerId: string, error?: string, wait?: Promise<void>) {
+      abort.signal.throwIfAborted();
       const h = createSessionHarness(async (_input, opts) => {
         await opts?.onAccepted?.();
         generation(id);
+        if (wait) accepted.resolve();
         await wait;
+        abort.signal.throwIfAborted();
         h.emit(error ? { type: 'error', data: { message: error, isTerminal: true } }
           : { type: 'done', data: { result: 'done' } });
         return { accepted: true };
       });
       Object.assign(h.session, { id, agentKind: 'pi', model: 'grok-4.6' });
       vi.mocked(maker.createSession).mockResolvedValueOnce(h.session);
-      return runner.fire(baseSchedule({ id, agentKind: 'pi', model: 'grok-4.6', providerId }), { ...createFireContext(), runId: id });
+      return runner.fire(baseSchedule({ id, agentKind: 'pi', model: 'grok-4.6', providerId }), { ...createFireContext(), runId: id, signal: abort.signal });
     }
-    let release!: () => void;
-    try {
-      const gate = new Promise<void>(resolve => { release = resolve; });
-      const inflight = expect(fire('inflight', 'xai', billing, gate)).rejects.toThrow(billing);
-      await vi.waitFor(() => expect(generation).toHaveBeenCalledWith('inflight'));
+    const inflight = fire('inflight', 'xai', billing, gate.promise);
+    const scenario = (async () => {
+      await Promise.race([accepted.promise, inflight.then(() => {
+        throw new Error('In-flight run completed before send acceptance');
+      })]);
       let failedWrites = 0;
       if (writeFailures) {
         const rename = fs.renameSync;
@@ -861,8 +870,8 @@ describe('MakerScheduleRunner send outcome policy', () => {
       const persisted = JSON.parse(await readFile(join(dir, '1', 'scheduled-billing-holds.json'), 'utf8'));
       expect(persisted.holds.xai).toEqual({ version: expect.any(String), notified: true });
       const stale = captureManualPiBillingRecovery('xai');
-      release();
-      await inflight;
+      gate.resolve();
+      await expect(inflight).rejects.toThrow(billing);
       const success = { type: 'done', source: 'pi', data: { status: 'completed', result: 'ok' } } as const;
       stale?.(success);
       await expect(fire('second', 'xai')).rejects.toThrow('Waiting for credits');
@@ -891,12 +900,16 @@ describe('MakerScheduleRunner send outcome policy', () => {
       captureManualPiBillingRecovery('xai')?.(success);
       await expect(fire('recovered', 'xai')).resolves.toMatchObject({ resultText: 'done' });
       expect(generation.mock.calls.flat()).toEqual(['inflight', 'first', 'ordinary', 'other-allowed', 'rate', 'after-rate', 'timed', 'after-timed', 'another-owner', 'recovered']);
-    } finally {
-      release?.();
+    })();
+    onTestFinished(async () => {
+      abort.abort();
+      gate.resolve();
+      await Promise.allSettled([inflight, scenario]);
       await flushScheduledBillingWrites();
       vi.restoreAllMocks();
       await rm(dir, { recursive: true, force: true });
-    }
+    });
+    await scenario;
   });
 
   it.each([

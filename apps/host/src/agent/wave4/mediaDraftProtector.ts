@@ -323,6 +323,7 @@ export function createMediaDraftProtector(ports: MediaDraftPorts) {
       requests.set(original, request);
       const cache = channel === 'image-cache:cleanup-files' || channel === 'image-cache:cleanup-session';
       const staged = channel === 'chat-attachment:cleanup';
+      const clearChatAttachments = channel === 'cindy-media:chat-attachments-clear';
       if (cache || staged || channel === 'cindy-media:storage-cleanup' || channel === 'cindy-media:storage-scan' ||
           channel === 'cindy-media:report-draft-urls') request.check = assertDeliveryCurrent;
       const execute = async () => {
@@ -353,7 +354,7 @@ export function createMediaDraftProtector(ports: MediaDraftPorts) {
         return invoke(args, original);
       };
       try {
-        const result = await (cache || staged ? publication.withRootLock(execute) : execute());
+        const result = await (cache || staged || clearChatAttachments ? publication.withRootLock(execute) : execute());
         request.check = assertDeliveryCurrent;
         assertDeliveryCurrent();
         return result;

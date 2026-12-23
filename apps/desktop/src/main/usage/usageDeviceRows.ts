@@ -1,7 +1,9 @@
+import { parseProviderYears, type ProviderYears } from '@cindy/maker-shared/recap-connections';
 import { randomUUID } from 'node:crypto';
 import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
 import { promisify } from 'node:util';
 
+import { providerYears } from './recapProviderYears.js';
 import { normalizeRegionalMoney, type RegionalMoney } from '../../shared/regionalMoney.js';
 import type { DailyModelUsageRow } from '../localDb/dailyModelUsage.js';
 import type { DailySessionUsageRow, UsageTaskMeta } from '../localDb/dailySessionUsage.js';
@@ -20,6 +22,7 @@ export interface UsageSpendDayRow {
 }
 
 export interface UsageDeviceRows {
+  providerYears?: ProviderYears;
   spendDays: UsageSpendDayRow[];
   modelRows: DailyModelUsageRow[];
   sessionRows: DailySessionUsageRow[];
@@ -54,6 +57,7 @@ export type UsageDeviceRowsResponse =
   | { format: typeof USAGE_DEVICE_ROWS_FORMAT; oversize: true };
 
 export interface UsageDeviceRowsReaderDeps {
+  getProviderYears?(): ProviderYears | undefined;
   getAllSpendDays(): Promise<UsageSpendDayRow[]>;
   getModelUsageSince(sinceDayKey: string): Promise<DailyModelUsageRow[]>;
   getSessionUsageSince(
@@ -130,18 +134,20 @@ export function isDayKey(value: unknown): value is string {
 export interface UsageDeviceRowsRequest {
   sinceDay: string | null;
   tasksBase?: string | null;
+  modelsOnly?: boolean;
 }
 
 export function parseUsageDeviceRowsRequest(arg: unknown): UsageDeviceRowsRequest | null {
   if (arg === undefined || arg === null) return { sinceDay: null };
   if (typeof arg !== 'object' || Array.isArray(arg)) return null;
-  const raw = arg as { sinceDay?: unknown; tasksBase?: unknown };
+  const raw = arg as { sinceDay?: unknown; tasksBase?: unknown; modelsOnly?: unknown };
   const sinceDay = raw.sinceDay;
   if (sinceDay !== undefined && sinceDay !== null && !isDayKey(sinceDay)) return null;
   const tasksBase = isTaskBaseToken(raw.tasksBase) ? raw.tasksBase : undefined;
   return {
     sinceDay: sinceDay ?? null,
     ...(tasksBase ? { tasksBase } : {}),
+    ...(raw.modelsOnly === true ? { modelsOnly: true } : {}),
   };
 }
 
@@ -150,29 +156,40 @@ export async function readUsageDeviceRows(
   request: UsageDeviceRowsRequest,
 ): Promise<UsageDeviceRowsResponse> {
   const todayKey = deps.todayKey();
+  const recorded = deps.getProviderYears?.();
   const sinceDay = request.sinceDay;
   const [spendDays, modelRows, sessionUsage] = await Promise.all([
-    deps.getAllSpendDays(),
+    request.modelsOnly ? [] : deps.getAllSpendDays(),
     deps.getModelUsageSince(sinceDay ?? '0000-01-01'),
-    deps.getSessionUsageSince(sinceDay ?? '0000-01-01'),
+    request.modelsOnly ? { tasks: [], rows: [] } : deps.getSessionUsageSince(sinceDay ?? '0000-01-01'),
   ]);
-  const visible = await deps.remoteVisibleTaskIds(sessionUsage.tasks.map((task) => task.sessionId));
+  const visible = request.modelsOnly ? new Set<string>() : await deps.remoteVisibleTaskIds(sessionUsage.tasks.map((task) => task.sessionId));
   const visibleTasks = sessionUsage.tasks.filter((task) => visible.has(task.sessionId));
-  const encodedTasks = deps.taskDeltaCache
+  const encodedTasks = !request.modelsOnly && deps.taskDeltaCache
     ? deps.taskDeltaCache.encode(
         deps.scopeKey?.() ?? 'default',
         sinceDay ? request.tasksBase : null,
         visibleTasks,
       )
     : { tasks: visibleTasks, tasksToken: undefined, tasksDelta: undefined };
-  const rows: UsageDeviceRows = {
+  const rows = {
     spendDays: sinceDay ? spendDays.filter((row) => row.day >= sinceDay) : spendDays,
-    modelRows,
+    modelRows: request.modelsOnly
+      ? modelRows.map(({ day, agentKind, model, inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens }) =>
+          ({ day, agentKind, model, inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens }))
+      : modelRows,
     sessionRows: sessionUsage.rows.filter((row) => visible.has(row.sessionId)),
     tasks: encodedTasks.tasks,
   };
-  const rowsGz = (await gzipAsync(Buffer.from(JSON.stringify(rows), 'utf8'))).toString('base64');
-  if (Buffer.byteLength(rowsGz, 'utf8') > MAX_ROWS_GZ_BASE64_BYTES) {
+  const years = parseProviderYears(request.modelsOnly ? providerYears(modelRows, todayKey, recorded) : recorded);
+  const encode = async (summary?: ProviderYears) => {
+    const json = Buffer.from(JSON.stringify({ ...rows, providerYears: summary }), 'utf8');
+    if (json.length > MAX_ROWS_JSON_BYTES) return null;
+    const compressed = (await gzipAsync(json)).toString('base64');
+    return compressed.length <= MAX_ROWS_GZ_BASE64_BYTES ? compressed : null;
+  };
+  const rowsGz = (years ? await encode(years) : null) ?? await encode();
+  if (!rowsGz) {
     return { format: USAGE_DEVICE_ROWS_FORMAT, oversize: true };
   }
   return {
@@ -209,6 +226,7 @@ function isAgentKind(value: unknown): value is DailyModelUsageRow['agentKind'] {
 export function sanitizeUsageDeviceRows(value: unknown): UsageDeviceRows | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as {
+    providerYears?: unknown;
     spendDays?: unknown;
     modelRows?: unknown;
     sessionRows?: unknown;
@@ -271,7 +289,8 @@ export function sanitizeUsageDeviceRows(value: unknown): UsageDeviceRows | null 
       lastActiveAt: isUnixMs(task.lastActiveAt) ? task.lastActiveAt : 0,
     });
   }
-  return { spendDays, modelRows, sessionRows, tasks };
+  const providerYears = parseProviderYears(raw.providerYears);
+  return { spendDays, modelRows, sessionRows, tasks, ...(providerYears ? { providerYears } : {}) };
 }
 
 function isShortString(value: unknown): value is string {

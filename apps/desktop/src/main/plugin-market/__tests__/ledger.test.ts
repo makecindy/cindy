@@ -1122,3 +1122,19 @@ it('persists default-install changes without changing release identity and snaps
   expect(ledger.installationForPlugin(old)).toMatchObject({ installed: false, defaultInstall: false });
   expect(ledger.isDefaultInstallSuppressed('account', old.pluginId)).toBe(true);
 });
+
+it('tracks isCurrent by default and fails closed when trackCurrent is false', () => {
+  const { ledger } = harness();
+  const installed = record({ namespace: null });
+  ledger.upsertInstallation(installed);
+  const tracked = ledger.createListingLookup();
+  expect(tracked.lookup({ ghostId: installed.ghostId, namespace: null }).kind).toBe('found');
+  expect(tracked.isCurrent()).toBe(true);
+
+  const untracked = ledger.createListingLookup({ trackCurrent: false });
+  expect(untracked.lookup({ ghostId: installed.ghostId, namespace: null }).kind).toBe('found');
+  expect(untracked.isCurrent()).toBe(false);
+
+  ledger.upsertInstallation({ ...installed, version: '2.0.0' });
+  expect(tracked.isCurrent()).toBe(false);
+});

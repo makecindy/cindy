@@ -1,4 +1,4 @@
-import type { SharedTaskApi, SharedTaskCloseResult, SharedTaskOwnedItem, SharedTaskSettings } from '@cindy/device-link';
+import type { SharedTaskApi, SharedTaskCloseResult, SharedTaskGuestList, SharedTaskOwnedItem, SharedTaskSettings } from '@cindy/device-link';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { parseSharedTaskCommand, sharedTaskIdentifier } from './sharedTaskCommandsCore.js';
 
@@ -25,7 +25,12 @@ export async function executeSharedTaskAccountCommand(raw: unknown, api: SharedT
   closeHosted?(sharedTaskId: string): Promise<void>;
 }): Promise<unknown> {
   const input = parseSharedTaskCommand(raw);
-  if (input.action === 'list') return (await api.list()).filter((item) => item.ownerAccountId !== accountId);
+  if (input.action === 'list') {
+    const listing = await api.list();
+    const sharedTasks = listing.filter((item) => item.ownerAccountId !== accountId);
+    if (input.includePendingGuests !== true) return sharedTasks;
+    return { sharedTasks, pendingGuestPeers: [...listing.pendingGuestPeers ?? []] } satisfies SharedTaskGuestList;
+  }
   if (input.action === 'owned') {
     if (!accountId) return [] satisfies SharedTaskOwnedItem[];
     const hosted = deps?.hostedIds?.() ?? [];

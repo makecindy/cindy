@@ -144,7 +144,7 @@ it('moves only the waiting or finished device’s task to Pending without a list
   expect(rows(pending)).toEqual([null]);
 });
 
-it('keeps a running local task with an unanswered question in Pending without its waiting dot', () => {
+it.each(['local', 'remote'])('keeps a running %s task with an unanswered question in Pending', origin => {
   let statuses = new Map<string, SessionStatusInfo>();
   const listeners = new Set<() => void>();
   const snapshot = vi.spyOn(makerChatStore, 'getRunningSnapshot').mockImplementation(() => statuses);
@@ -159,6 +159,13 @@ it('keeps a running local task with an unanswered question in Pending without it
   });
   try {
     const task = { id: 'asking', title: 'Asking', status: 'active' } as Session;
+    if (origin === 'remote') {
+      task.deviceLinkDeviceId = 'studio';
+      remoteProjectsStore.setDeviceSessions('studio', 'Studio', [task]);
+      remoteProjectsStore.applyScheduleRunPatch('studio', {
+        scheduleId: 'job', runId: 'r1', sessionId: task.id, status: 'bound',
+      });
+    }
     const running = new Set([task.id]);
     const view = render(<TaskInbox sessions={[task]} priorityContext={{ runningSessionIds: running, attentionSessionIds: new Set() }}
       activeSessionId={task.id} runningSessionIds={running} attachedSessionIds={new Set()} notifications={new Set()}
@@ -206,6 +213,48 @@ it('guards actions in a window without a sidebar while a remote task starts', ()
   } finally {
     act(() => clearSessionStarting(session.id));
   }
+});
+
+it('uses an in-flight remote run only for its own row while activity is missing', () => {
+  const session = { id: 'scheduled', source: 'scheduler', status: 'active', deviceLinkDeviceId: 'studio' } as Session;
+  const sessions = [session, { ...session, deviceLinkDeviceId: 'other' }, { ...session, deviceLinkDeviceId: undefined }];
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', [session]);
+  const empty = new Set<string>();
+  const view = render(<TaskInbox sessions={sessions} activeSessionId={session.id}
+    priorityContext={{ runningSessionIds: empty, attentionSessionIds: empty }}
+    runningSessionIds={empty} attachedSessionIds={empty} notifications={empty}
+    onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+  const [pending, working] = view.container.querySelectorAll('section');
+  const read = remoteProjectsStore.beginDeviceScheduleIndexRead('studio');
+  act(() => {
+    read.commit(new Map(), [{ runId: 'r1', sessionId: session.id, silenced: true }]);
+    read.release();
+  });
+  expect(working.querySelectorAll('[data-testid="row"]')).toHaveLength(1);
+  expect(working.querySelector('[data-device="studio"]')).toBeTruthy();
+  expect(pending.querySelectorAll('[data-testid="row"]')).toHaveLength(2);
+  for (const phase of ['needs-interaction', 'error', 'completed']) {
+    act(() => applyRemoteSessionActivity('studio', { sessionId: session.id, phase, attention: true }));
+    expect(pending.querySelector('[data-device="studio"]')).toBeTruthy();
+  }
+});
+
+it('shows a newly bound remote run as working even after an earlier completion was read', () => {
+  const session = { id: 'recurring', source: 'scheduler', status: 'active', deviceLinkDeviceId: 'studio' } as Session;
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', [session]);
+  act(() => applyRemoteSessionActivity('studio', { sessionId: session.id, phase: 'completed', attention: false }));
+  const empty = new Set<string>();
+  const view = render(<TaskInbox sessions={[session]} activeSessionId={session.id}
+    priorityContext={{ runningSessionIds: empty, attentionSessionIds: empty }}
+    runningSessionIds={empty} attachedSessionIds={empty} notifications={empty}
+    onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+  const [, working] = view.container.querySelectorAll('section');
+  act(() => remoteProjectsStore.applyScheduleRunPatch('studio', {
+    scheduleId: 'job', runId: 'r2', sessionId: session.id, status: 'bound',
+  }));
+  expect(working.querySelector('[data-device="studio"]')).toBeTruthy();
+  act(() => remoteProjectsStore.applyScheduleRunPatch('studio', { scheduleId: 'job', runId: 'r2', sessionId: session.id, status: 'terminal' }));
+  expect(working.querySelector('[data-device="studio"]')).toBeFalsy();
 });
 
 it('keeps an unread remote automation in Pending when there is no activity replay', () => {

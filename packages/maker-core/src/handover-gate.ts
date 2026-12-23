@@ -367,13 +367,25 @@ export function withUnadoptedProfile(profile: string, operation: (pending: boole
 }
 
 export function enterLegacyWriter(profile: string): Pick<AdmissionLease, 'release'> {
-  const { db, root, checkIdentity, close } = openLedger(profile, 'shared');
+  return admitLegacyProfile(profile, 'shared');
+}
+
+export function enterLegacyRecoveryWriter(profile: string): AdmissionLease {
+  return admitLegacyProfile(profile, 'exclusive');
+}
+
+function admitLegacyProfile(profile: string, mode: 'shared' | 'exclusive'): AdmissionLease {
+  const { db, root, checkIdentity, close } = openLedger(profile, mode);
   try {
-    db.exec('BEGIN');
+    db.exec(mode === 'exclusive' ? 'BEGIN EXCLUSIVE' : 'BEGIN');
     if (readLockedLedger(db, root, checkIdentity)) throw new AdmissionError('HOST_PROFILE_ADOPTED');
     if (readAdoptionMarker(root) === 'adopted') throw new AdmissionError('HOST_PROFILE_ADOPTED');
     assertUnfencedProfile(root, 'HOST_PROFILE_ADOPTED');
-    return lease(root, close);
+    return lease(root, close, () => {
+      if (checkIdentity().size !== 0n || readAdoptionMarker(root) !== 'absent') {
+        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      }
+    });
   } catch (error) {
     close();
     return fail(error);

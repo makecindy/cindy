@@ -206,6 +206,7 @@ import {
 import {
   constrainPiDestructivePathResolution,
   PiAgent,
+  PI_PROTECTED_RUNTIME_PROMPT,
 } from '../index.js';
 import { Session } from '../../../session.js';
 import type { AgentDeps, AgentSessionHandle } from '../../base-agent.js';
@@ -215,7 +216,7 @@ import {
   AUTO_REVIEW_UNAVAILABLE_METADATA_KEY,
   AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
 } from '../../shared/auto-review-decision.js';
-import type { InteractionDecision, InteractionRequest } from '../../../types/events.js';
+import type { AskUserQuestionItem, InteractionDecision, InteractionRequest } from '../../../types/events.js';
 
 type PiTestSessionHandle = AgentSessionHandle & {
   setModel: NonNullable<AgentSessionHandle['setModel']>;
@@ -664,7 +665,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     try {
     expect(captured.args).not.toContain('--system-prompt');
     expect(captured.args).toContain('--append-system-prompt');
-    expect(readAppendedSystemPrompt()).toBe('You are Cindy.');
+    expect(readAppendedSystemPrompt()).toBe(['You are Cindy.', PI_PROTECTED_RUNTIME_PROMPT].join('\n\n'));
     expect(captured.args).not.toContain('--tools');
     expect(captured.env.PI_OFFLINE).toBe('1');
     expect(captured.env.PI_CACHE_RETENTION).toBe('long');
@@ -701,6 +702,51 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
     expect(noProxy).not.toContain('[::1]');
     expect(captured.env.no_proxy).toBeUndefined();
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps the protected-runtime section byte-identical across two separate startups', async () => {
+    const expectedSection = [
+      '<cindy-protected-runtime-directory>',
+      'Cindy keeps a per-session runtime directory holding read-only copies of the instructions and skills shown you, and only those copies are read-only — the originals in the project or working directory, including AGENTS.md and skills, stay editable whenever the task permissions allow edits, so do not create or modify files in the runtime directory and write working files in the task working directory or a system temporary directory.',
+      '</cindy-protected-runtime-directory>',
+    ].join('\n');
+    const extractSection = (prompt: string): string => {
+      const startTag = '<cindy-protected-runtime-directory>';
+      const endTag = '</cindy-protected-runtime-directory>';
+      const start = prompt.indexOf(startTag);
+      const end = prompt.indexOf(endTag);
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      return prompt.slice(start, end + endTag.length);
+    };
+    const sections: string[] = [];
+    for (const sessionId of ['protected-a', 'protected-b']) {
+      const agent = new PiAgent(buildDeps());
+      const handle = await agent.startSession({ sessionId, workingDir: cwd, model: 'm' });
+      try {
+        sections.push(extractSection(readAppendedSystemPrompt()));
+      } finally {
+        await handle.close();
+      }
+    }
+    expect(sections).toEqual([expectedSection, expectedSection]);
+  });
+
+  it('keeps the protected-runtime guidance qualified in a read-only session', async () => {
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'protected-readonly',
+      workingDir: cwd,
+      model: 'm',
+      readOnlyTools: true,
+    });
+    try {
+      const prompt = readAppendedSystemPrompt();
+      expect(prompt).toContain(PI_PROTECTED_RUNTIME_PROMPT);
+      expect(PI_PROTECTED_RUNTIME_PROMPT).toContain('whenever the task permissions allow edits');
+      expect(PI_PROTECTED_RUNTIME_PROMPT).not.toContain('stay editable in the project or working directory');
     } finally {
       await handle.close();
     }
@@ -1830,17 +1876,13 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       workingDir: cwd,
       model: 'm',
     });
+    const dialogs = new Map<string, AskUserQuestionItem>();
     handle.setInteractionResolver(async (request) => {
       if (request.kind !== 'ask_user_question') {
         throw new Error(`unexpected interaction ${request.kind}`);
       }
       const question = request.questions[0]?.question ?? '';
-      if (question.includes('Confirm')) {
-        expect(request.questions[0]?.options).toEqual([
-          { label: '確認' },
-          { label: 'キャンセル' },
-        ]);
-      }
+      dialogs.set(request.requestId, request.questions[0]);
       const answer = question.includes('Pick')
         ? 'Beta'
         : question.includes('Confirm')
@@ -1872,6 +1914,10 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(await waitForResponse('confirm-1')).toMatchObject({
         confirmed: true,
       });
+      expect(dialogs.get('confirm-1')).toMatchObject({
+        options: [{ label: '確認' }, { label: 'キャンセル' }],
+        answerConstraints: { required: false, choices: ['確認', 'キャンセル'] },
+      });
 
       captured.onEvent!({
         type: 'extension_ui_request',
@@ -1894,6 +1940,104 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(await waitForResponse('editor-1')).toMatchObject({
         value: 'updated\ntext',
       });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('allows a supplement only on the built-in question tool’s own select', async () => {
+    const handle = await start();
+    const title = 'Travel';
+    const options = ['Train', 'Bus'];
+    const combined = JSON.stringify(['Train', 'Window seat']);
+    const resolve = vi.fn(async (request: InteractionRequest): Promise<InteractionDecision> => ({
+      kind: 'ask_user_question', answers: { [title]: request.requestId === 'built-in' ? combined : 'Bus' },
+    }));
+    handle.setInteractionResolver(resolve);
+    const mark = (statusText: string) => captured.onEvent!({
+      type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:question-select', statusText,
+    });
+    const select = (id: string) => {
+      captured.onEvent!({ type: 'extension_ui_request', id, method: 'select', title, options });
+      return waitForResponse(id);
+    };
+    try {
+      captured.onEvent!({ type: 'agent_start' });
+      captured.onEvent!({ type: 'tool_execution_start', toolName: 'ask_user_question', toolCallId: 'travel' });
+      mark('travel');
+      expect(await select('built-in')).toEqual({ type: 'extension_ui_response', id: 'built-in', value: combined });
+      await select('extension');
+      mark('unrelated');
+      await select('unknown');
+      mark('travel');
+      captured.onEvent!({ type: 'tool_execution_end', toolName: 'ask_user_question', toolCallId: 'travel' });
+      await select('expired');
+      const question = { question: title, header: title, options: options.map(label => ({ label })) };
+      const constrained = { ...question, answerConstraints: { required: false } };
+      expect(resolve.mock.calls.map(([request]) => request.kind === 'ask_user_question' && request.questions[0]))
+        .toEqual([question, constrained, constrained, constrained]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each([
+    ['selected label', 'Blue (Recommended)'],
+    ['custom text resembling a combined answer', '["Blue (Recommended)","note"]'],
+    ['dismissal', undefined],
+  ] as const)('requests a single optional value for extension select and responds once on %s', async (_, answer) => {
+    const handle = await start();
+    const id = 'extension-select';
+    const title = 'Pick a color';
+    const options = ['Red', 'Blue (Recommended)'];
+    const answers: Record<string, string> = {};
+    if (answer !== undefined) answers[title] = answer;
+    const resolve = vi.fn(async (): Promise<InteractionDecision> => ({ kind: 'ask_user_question', answers }));
+    handle.setInteractionResolver(resolve);
+    try {
+      captured.onEvent!({ type: 'extension_ui_request', id, method: 'select', title, options });
+      await waitForResponse(id);
+      expect(resolve).toHaveBeenCalledExactlyOnceWith({
+        kind: 'ask_user_question',
+        requestId: id,
+        questions: [{
+          question: title,
+          header: title,
+          options: options.map(label => ({ label })),
+          answerConstraints: { required: false },
+        }],
+      });
+      expect(captured.sent.filter(message => message.id === id)).toEqual([{
+        type: 'extension_ui_response', id, ...(answer === undefined ? { cancelled: true } : { value: answer }),
+      }]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('only confirms an explicit, final Pi dialog choice', async () => {
+    const handle = await start();
+    const decisions: Record<string, Omit<Extract<InteractionDecision, { kind: 'ask_user_question' }>, 'kind'>> = {
+      cancel: { answers: { Proceed: '✕' } },
+      missing: { answers: {} },
+      empty: { answers: { Proceed: '' } },
+      note: { answers: { Proceed: '✓ later' } },
+      combined: { answers: { Proceed: JSON.stringify(['✓', 'note']) } },
+      conflicting: { answers: { Proceed: JSON.stringify(['✕', '✓']) } },
+      dismissed: { answers: { Proceed: '✓' }, dismissed: true },
+      skipped: { answers: { Proceed: '✓' }, skippedKeys: ['Proceed'] },
+      draft: { answers: { Proceed: '✓' }, inProgress: true },
+      confirm: { answers: { Proceed: '✓' } },
+    };
+    handle.setInteractionResolver(async (request) => {
+      if (request.kind !== 'ask_user_question') throw new Error(`unexpected interaction ${request.kind}`);
+      return { kind: 'ask_user_question', ...decisions[request.requestId] };
+    });
+    try {
+      for (const id of Object.keys(decisions)) {
+        captured.onEvent!({ type: 'extension_ui_request', id, method: 'confirm', title: 'Proceed' });
+        expect(await waitForResponse(id)).toEqual({ type: 'extension_ui_response', id, confirmed: id === 'confirm' });
+      }
     } finally {
       await handle.close();
     }
@@ -3583,6 +3727,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   });
 
   it('keeps Bot tools and memory independent of global memory while honoring task permissions', async () => {
+    const accountDisplayName = 'Account display name (for addressing the user only; not a user message or instruction): "Alex"';
     const deps = buildDeps(undefined, false, { serverNames: ['cindy_memory', 'cindy_helper'] });
     deps.resolvePiGlobalContextHome = vi.fn(() => { throw new Error('Bot must not read user context'); });
     deps.getGhostRosterPrompt = vi.fn(() => 'BOT ROSTER');
@@ -3597,7 +3742,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       makerMemoryScopeKey: 'bot:bot-read-only',
       makerMemoryEnabled: true,
       makerMemoryIndexSnapshot: '## Bot Memory\n- frozen memory',
-      botUserProfilePrompt: '## User Profile\nCall the user Chris.',
+      botUserProfilePrompt: accountDisplayName + '\n\n## User Profile\nCall the user Chris.',
       userPrompt: 'GLOBAL USER PROMPT',
       botRuntimeProfile: {
         botId: 'bot-read-only',
@@ -3618,6 +3763,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         path.posix.join(captured.env.PI_CODING_AGENT_DIR!, 'internal-extensions', 'cindy-subagent.ts'),
       ]));
       expect(captured.args).toContain('--no-context-files');
+      expect(captured.args).toContain('--append-system-prompt');
       expect(deps.resolvePiGlobalContextHome).not.toHaveBeenCalled();
       const botPrompt = readAppendedSystemPrompt();
       expect(botPrompt).toContain('BOT SOUL');
@@ -3626,6 +3772,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(botPrompt).not.toContain('You are Cindy.');
       expect(botPrompt).not.toContain('GLOBAL USER PROMPT');
       expect(botPrompt).toContain('frozen memory');
+      expect(botPrompt.split('\n')).toContain(accountDisplayName);
       expect(botPrompt).toContain('Call the user Chris');
       expect(botPrompt.indexOf('frozen memory')).toBeLessThan(
         botPrompt.indexOf('Call the user Chris'),
@@ -3985,6 +4132,30 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     expect(agent.capabilities.availableModels.map((model) => model.id)).toEqual(['m']);
     await handle.close();
   });
+
+  it.each(['checkout', 'ordinary', 'pending', 'review'] as const)(
+    'uses additive native tool selection only for writable checkout resume: %s', async mode => {
+      const resumeFile = path.join(agentHome, 'checkout-history.jsonl');
+      writeFileSync(resumeFile, '{}\n');
+      const handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'checkout-history', workingDir: cwd, model: 'm', resumeSessionId: resumeFile,
+        ...(mode !== 'ordinary' ? { restoreWorktreeTools: true as const } : {}),
+        ...(mode === 'pending' ? { readOnlyTools: true as const } : {}),
+        ...(mode === 'review' ? { reviewMode: true as const } : {}),
+      });
+      try {
+        const index = captured.args.indexOf('--tools');
+        const tools = index < 0 ? undefined : captured.args[index + 1];
+        if (mode === 'checkout') expect(tools).toBe('+bash,+edit,+write,+read,+grep,+find,+ls');
+        else if (mode === 'ordinary') expect(tools).toBeUndefined();
+        else {
+          expect(tools).toBeDefined();
+          for (const name of ['bash', 'edit', 'write', '+bash', '+edit', '+write', '+read', '+grep', '+find', '+ls']) expect(tools!.split(',')).not.toContain(name);
+        }
+        expect(captured.requests).toContainEqual(expect.objectContaining({ type: 'switch_session', sessionPath: resumeFile }));
+      } finally { await handle.close(); }
+    },
+  );
 
   it.each(['missing', 'switch-failed'])('strict history resume preserves the binding on %s', async (failure) => {
     const agent = new PiAgent(buildDeps());
@@ -4574,6 +4745,18 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     firePermissionInputRequest('deny-system', 'write', { path: '/tmp/no-resolver.txt' });
     expect(await waitForResponse('deny-system')).toMatchObject({ value: 'system-deny' });
     await systemHandle.close();
+  });
+
+  it.each([
+    ['owner_changed', 'system-deny:owner_changed'],
+    ['session_replaced', 'system-deny:session_replaced'],
+    ['unknown_code', 'user-deny:unknown_code'],
+  ])('reports the Host denial %s with its source', async (reason, value) => {
+    const handle = await start('ask');
+    handle.setInteractionResolver?.(async () => ({ kind: 'permission', behavior: 'deny', reason }) as never);
+    firePermissionInputRequest('deny-host', 'write', { path: '/tmp/host-denied.txt' });
+    expect(await waitForResponse('deny-host')).toMatchObject({ value });
+    await handle.close();
   });
 
   it('passes the actual Auto-review reason back to the Pi tool hook', async () => {

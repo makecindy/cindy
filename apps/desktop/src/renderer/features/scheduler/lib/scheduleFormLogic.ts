@@ -22,7 +22,7 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import type { SessionReference } from '../../../../shared/sessionReference';
-import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
+import { PLUGIN_ENGINE_DEFAULT_MODEL, restrictedPluginEngine, type PluginEngineChoice, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { isPluginEngineEffort } from '../../../../shared/pluginEngines';
 import {
   DEFAULT_SCHEDULE_WEBHOOK_PRESET,
@@ -550,6 +550,19 @@ export function scheduleEngineFormFields(
   };
 }
 
+export function keepsUnconfirmedSchedulePluginModel(
+  initial: Schedule | null,
+  selection: PluginEngineSelection,
+  engines: readonly PluginEngineChoice[],
+): boolean {
+  const saved = initial ? scheduleEngineFormFields(initial).pluginEngine : null;
+  if (!saved || saved.deviceId || selection.deviceId || saved.modelId === PLUGIN_ENGINE_DEFAULT_MODEL
+    || saved.providerId !== selection.providerId || saved.modelId !== selection.modelId
+    || saved.effort !== selection.effort) return false;
+  const engine = restrictedPluginEngine(engines, selection);
+  return engine !== null && engine.models.length === 0 && !engine.disabledModels?.length;
+}
+
 export function scheduleAgentKindForForm(form: ScheduleFormState): ScheduleFormState['agentKind'] {
   return form.executionMode !== 'script' && hasRealBinding(form) &&
     form.boundAgent?.sessionId === form.targetSessionId.trim()
@@ -783,7 +796,7 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
   else if (form.modelAgentKind && form.model.trim()) base.effort = undefined;
   if (form.agentKind === 'codex' || form.agentKind === 'pi') base.fastMode = form.fastMode;
   if (form.pluginEngine) {
-    const pluginDeviceId = form.pluginEngine.deviceId?.trim() || undefined;
+    const pluginDeviceId = form.pluginEngine.deviceId?.trim() || '';
     return {
       ...base,
       agentKind: 'acp',
@@ -792,7 +805,7 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
       providerId: form.pluginEngine.providerId,
       effort: form.pluginEngine.effort,
       fastMode: false,
-      agentDeviceId: pluginDeviceId,
+      agentDeviceId: pluginDeviceId || undefined,
       modelAgentDeviceId: pluginDeviceId,
     };
   }

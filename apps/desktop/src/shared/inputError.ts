@@ -29,6 +29,14 @@ export function isImageInputUnsupportedError(value: unknown): boolean {
   return isPiImageInputUnsupportedError(value) || isModelImageInputUnsupportedError(value);
 }
 
+const INVALID_ENCRYPTED_CONTENT_RE =
+  /invalid_encrypted_content|invalid-argument[\s\S]{0,160}encrypted_content|could not decrypt(?: the provided)? encrypted_content|encrypted content could not be (?:decrypted|verified|parsed)/i;
+
+export function isInvalidEncryptedContentError(value: unknown): boolean {
+  const message = value instanceof Error ? value.message : String(value ?? '');
+  return readErrorCode(value) === 'invalid_encrypted_content' || INVALID_ENCRYPTED_CONTENT_RE.test(message);
+}
+
 export function createModelImageInputUnsupportedError(): Error & { code: typeof MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } {
   return Object.assign(
     new Error(
@@ -44,5 +52,15 @@ export function isPiPromptRpcTimeoutError(data: unknown): boolean {
   const rec = data as { message?: unknown; sdkError?: unknown };
   return [rec.message, rec.sdkError].some(
     value => typeof value === 'string' && /pi rpc timeout after \d+ms: prompt\b/i.test(value),
+  );
+}
+
+export function isClaudeInvalidImageError(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const rec = data as { message?: unknown; sdkError?: unknown; errorStatus?: unknown };
+  return [rec.message, rec.sdkError].some(value =>
+    typeof value === 'string' &&
+    (rec.errorStatus === 400 || /^API Error: 400\b/.test(value)) &&
+    /\bThe image data you provided does not represent a valid image\b/i.test(value),
   );
 }

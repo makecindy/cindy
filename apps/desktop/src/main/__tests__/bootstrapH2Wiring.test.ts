@@ -12,19 +12,20 @@ import { createDbClientForHandle } from '../localDb/client/createDbClientForHand
 import { sessions } from '../localDb/schema.js';
 import { createDrizzleProxy } from '../localDb/client/drizzleProxy.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
+import { createAgentHandoffPendingRegistry } from '../maker-ipc/agentHandoff.js';
 import { withLocalProjectContext } from '../mcp-integrations/localProjectContext.js';
 import { isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { createGhostProductionCallbacks } from '../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
 import { createNativeOAuthCommands, type CredentialLease } from '../stage5CredentialsCore.js';
 import { createProjectFromTaskHandlers, type CreateProjectFromTaskDeps } from '../createProjectFromTask.js';
-import { hostLocalModeAuthorizer } from '../host-delegation.js';
-import { createLocalModeRequest } from '../host-window-adapters/m8LocalModeRequest.js';
+import { requestWindowLocalMode } from '../host-window-adapters/m8LocalModeRequest.js';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from '../profile/profileRegistryModel.js';
 import { setHostClientMode } from '../host-client-mode.js';
 import { configureWorktreeAutoCleanupPolicyStore } from '../worktree/autoCleanupPolicyCore.js';
 import { runIdleWorktreeAutoCleanupIfEnabled, scheduleIdleWorktreeAutoCleanupAfterPolicyChange } from '../worktree/idleWorktreeCleanup.js';
+import { onWebContentsEvent, onceWebContentsEvent } from '../webContentsEventHubCore.js';
 
 const bind = createGhostProductionCallbacks<{
   loginNativeProvider(event: object, provider: string, key?: string, method?: string): Promise<unknown>;
@@ -40,7 +41,7 @@ const bind = createGhostProductionCallbacks<{
     'runProjectFromTask', 'startReadyWorktreeMaintenance'],
   variables: ['windowDocuments', 'windowOwners', 'sessionLifetime', 'nativeOAuth'],
   callbacks: { enter: ['ipcMain.handle', 'auth:enter-local'], exit: ['ipcMain.handle', 'auth:exit-local'] },
-  initialize: 'let stopIdleImMaintenance;',
+  initialize: 'let stopIdleImMaintenance, stopBotCanonicalRotation;',
 });
 
 function fixture(hostClientMode = false, extra: Record<string, unknown> = {}) {
@@ -51,17 +52,25 @@ function fixture(hostClientMode = false, extra: Record<string, unknown> = {}) {
   const authManager = { getActiveAuthRealm: () => 'cn', getAuthState: () => owner,
     waitForSessionInvalidation: vi.fn(), enterLocalMode: vi.fn(), exitLocalMode: vi.fn() };
   const startIdleWorktreeMaintenance = vi.fn();
+  const startBotCanonicalRotationMaintenance =
+    vi.fn<typeof import('../localDb/ipc/botCanonicalRotationCore.js').startBotCanonicalRotationMaintenance>(() => vi.fn());
   const startWorktreeRecycleMaintenance = vi.fn();
   const mainWindowRef = { isDestroyed: () => false };
   const api = bind({
-    hostClientMode, createNativeOAuthCommands, createLocalModeRequest, hostLocalModeAuthorizer, localModeWindow: undefined, authManager,
+    hostClientMode, createNativeOAuthCommands, requestWindowLocalMode, localModeHost: undefined, localModeWindow: undefined, authManager,
+    onWebContentsEvent, onceWebContentsEvent,
     matchesHostIpcOwnerStamp, isDataOwnerPushStamp, LOCAL_PROFILE_DATA_OWNER_ID,
     isCloudManagementInvocation: () => false, isAppSessionBoundaryPending: () => false,
     projectWindowOwnerStamp: () => owner, assertTrustedAppRendererEvent: vi.fn(),
     getActiveAppSession: () => ({ mode: 'cloud' }), capturePickerDocument: () => native,
     isQuitting: false, mainWindowRef, worktreeMaintenanceReadyWindows: new Set([mainWindowRef]),
-    worktreeRuntimeCloseReady: true, getMakerIfReady: () => ({}), tryGetDbClient: () => ({}),
-    startIdleWorktreeMaintenance, startWorktreeRecycleMaintenance,
+    worktreeRuntimeCloseReady: true, getMakerIfReady: () => ({ closeSession: vi.fn() }), tryGetDbClient: () => ({}),
+    captureDataOwnerBroadcastScope: () => owner,
+    broadcastSessionPatched: vi.fn(),
+    broadcastBotProfileChanged: vi.fn(),
+    broadcastWorktreeChanged: vi.fn(),
+    startIdleWorktreeMaintenance, startBotCanonicalRotationMaintenance, startWorktreeRecycleMaintenance,
+    dbClientLog: { warn: vi.fn() },
     MAKER_PUSH: { PROVIDER_OAUTH_PROGRESS: 'progress' }, hasGrokOAuthLogin: () => true,
     ...extra,
   });
@@ -69,7 +78,8 @@ function fixture(hostClientMode = false, extra: Record<string, unknown> = {}) {
     sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
     sender.emit('did-navigate');
   };
-  return { api, event, authManager, navigate, startIdleWorktreeMaintenance, startWorktreeRecycleMaintenance, owner, native };
+  return { api, event, authManager, navigate, startIdleWorktreeMaintenance, startBotCanonicalRotationMaintenance,
+    startWorktreeRecycleMaintenance, owner, native };
 }
 
 it.each(['navigation', 'account', 'cancel', 'current'])('binds xAI device progress and publication to the original document: %s', async scenario => {
@@ -120,12 +130,72 @@ it('drops late Claude CLI success after navigation without binding or notifying'
   expect(broadcast).not.toHaveBeenCalled();
 });
 
+it.each(['disconnected', 'reconnected', 'superseded'])('confirms a signed-out Host entry when %s', async scenario => {
+  const source = { mode: 'signed-out', owner: null, dataOwnerId: null, ownerGeneration: 3,
+    isAuthenticated: false, authenticated: false, user: null, canEnterApp: false };
+  const local = { ...source, mode: 'local', owner: LOCAL_PROFILE_DATA_OWNER_ID, dataOwnerId: LOCAL_PROFILE_DATA_OWNER_ID,
+    ownerGeneration: 4, canEnterApp: true };
+  const client = { instanceId: 'instance', request: vi.fn() };
+  const apply = vi.fn(async (state: object) => { Object.assign(f.owner, state); });
+  const f = fixture(true, {
+    localModeHost: { instance: () => client.instanceId, connectedClient: () => undefined, authClient: () => client, apply },
+  });
+  Object.assign(f.owner, source);
+  client.request.mockResolvedValueOnce(source)
+    .mockResolvedValueOnce({ instance: 'instance', document: f.native.id, ticket: 'once' })
+    .mockImplementationOnce(async () => {
+      if (scenario === 'reconnected') Object.assign(f.owner, local);
+      return { instance: 'instance', document: 'once', state: local };
+    })
+    .mockResolvedValueOnce(scenario === 'superseded' ? { ...source, ownerGeneration: 5 } : local);
+  const result = f.api.enter(f.event);
+  if (scenario === 'superseded') await expect(result).rejects.toThrow('PRECONDITION_FAILED');
+  else await expect(result).resolves.toEqual(local);
+  expect(client.request.mock.calls.map(([path, body]) => [path, body])).toEqual([
+    ['/api/auth/state', null],
+    ['/api/auth/enter-local', { window: f.native.id, source: { mode: 'signed-out', dataOwnerId: null, ownerGeneration: 3 } }],
+    ['/api/auth/enter-local', { document: 'once' }],
+    ...(scenario === 'reconnected' ? [] : [['/api/auth/state', null]]),
+  ]);
+  if (scenario === 'disconnected') expect(apply).toHaveBeenCalledExactlyOnceWith(local);
+  else expect(apply).not.toHaveBeenCalled();
+  expect(f.owner).toMatchObject(scenario === 'superseded' ? source : local);
+  expect(f.authManager.enterLocalMode).not.toHaveBeenCalled();
+});
+
+it.each(['pending', 'generation', 'instance', 'navigation', 'owner', 'unavailable', 'credentials'])(
+  'refuses a signed-out Host preflight after %s changes', async fault => {
+    const source = { mode: 'signed-out', owner: null, dataOwnerId: null, ownerGeneration: 3,
+      isAuthenticated: false, authenticated: false, user: null, canEnterApp: false };
+    let instance = 'host';
+    const client = { instanceId: instance, request: vi.fn() };
+    const apply = vi.fn();
+    const f = fixture(true, { localModeHost: { instance: () => instance, connectedClient: () => undefined, authClient: () => client, apply } });
+    Object.assign(f.owner, source);
+    client.request.mockImplementationOnce(async () => {
+      if (fault === 'pending') Object.assign(f.owner, { ownerBoundaryPending: true });
+      if (fault === 'instance') instance = 'replacement';
+      if (fault === 'navigation') f.event.senderFrame = {};
+      if (fault === 'generation') return { ...source, ownerGeneration: 4 };
+      if (fault === 'unavailable') return { ...source, hostUnavailable: {} };
+      if (fault === 'credentials') return { ...source, credentialStoreUnavailable: true };
+      if (fault === 'owner') return { ...source, mode: 'cloud', owner: 'account', dataOwnerId: 'account' };
+      return source;
+    });
+    await expect(f.api.enter(f.event)).rejects.toThrow('PRECONDITION_FAILED');
+    expect(client.request).toHaveBeenCalledExactlyOnceWith('/api/auth/state', null, f.native.signal);
+    expect(apply).not.toHaveBeenCalled();
+    expect(f.authManager.enterLocalMode).not.toHaveBeenCalled();
+  },
+);
+
 it('requires the Host handoff and exact native mode receipt, with no local fallback', async () => {
   const client = { instanceId: 'instance', request: vi.fn() };
   let attached = false;
   const opened: string[] = [];
   const f = fixture(true, {
-    localModeClient: () => attached ? { ...client } : undefined,
+    localModeHost: { instance: () => client.instanceId, connectedClient: () => attached ? { ...client } : undefined,
+      authClient: () => client, apply: async (auth: object) => { Object.assign(f.owner, auth); } },
     localModeWindow: async (document: { id: string }) => { opened.push(document.id); return { instance: 'instance', stream: 'stream' }; },
   });
   Object.assign(f.owner, { mode: 'cloud' });
@@ -153,7 +223,8 @@ it('requires the Host handoff and exact native mode receipt, with no local fallb
     .mockResolvedValueOnce({ instance: 'instance', document: 'ticket-exit', state: signedOut });
   await expect(f.api.exit(f.event)).resolves.toEqual(signedOut);
   Object.assign(f.owner, signedOut);
-  client.request.mockResolvedValueOnce({ instance: 'instance', document: f.native.id, ticket: 'ticket-stale' })
+  client.request.mockResolvedValueOnce(signedOut)
+    .mockResolvedValueOnce({ instance: 'instance', document: f.native.id, ticket: 'ticket-stale' })
     .mockResolvedValueOnce({ instance: 'instance', document: 'ticket-stale', state: local });
   await expect(f.api.enter(f.event)).rejects.toThrow('PRECONDITION_FAILED');
   expect(client.request).toHaveBeenCalledWith('/api/auth/enter-local',
@@ -231,7 +302,7 @@ afterEach(() => {
   configureWorktreeAutoCleanupPolicyStore(null);
 });
 
-it('prevents client cleanup timers, direct scans and recycle startup even when ready', async () => {
+it('prevents client worktree and bot session maintenance even when ready', async () => {
   vi.useFakeTimers();
   const get = vi.fn(() => ({ enabled: true }));
   configureWorktreeAutoCleanupPolicyStore({ get, set: vi.fn() });
@@ -244,11 +315,61 @@ it('prevents client cleanup timers, direct scans and recycle startup even when r
   expect(get).not.toHaveBeenCalled();
   client.api.startReadyWorktreeMaintenance();
   expect(client.startIdleWorktreeMaintenance).not.toHaveBeenCalled();
+  expect(client.startBotCanonicalRotationMaintenance).not.toHaveBeenCalled();
   expect(client.startWorktreeRecycleMaintenance).not.toHaveBeenCalled();
-  const embedded = fixture(false);
+  const broadcastWorktreeChanged = vi.fn();
+  const embedded = fixture(false, { broadcastWorktreeChanged });
   embedded.api.startReadyWorktreeMaintenance();
   expect(embedded.startIdleWorktreeMaintenance).toHaveBeenCalledOnce();
+  expect(embedded.startBotCanonicalRotationMaintenance).toHaveBeenCalledOnce();
   expect(embedded.startWorktreeRecycleMaintenance).toHaveBeenCalledOnce();
+  const [options] = embedded.startWorktreeRecycleMaintenance.mock.calls[0];
+  options.onWorktreeChanged('locked-wt');
+  expect(broadcastWorktreeChanged).toHaveBeenCalledExactlyOnceWith('locked-wt');
+});
+
+it('wires desktop draft checks, runtime close, and broadcasts for companion native rotation', async () => {
+  const getDesktopComposerDraft = vi.fn(async (id: string) => ({
+    draft: id === 'with-draft' ? { text: 'unsent' } : null,
+  }));
+  const closeSession = vi.fn(async () => {});
+  const broadcastSessionPatched = vi.fn();
+  const broadcastBotProfileChanged = vi.fn();
+  const emit = vi.fn();
+  const scheduleReplyOrigins = { snapshotForRestore: vi.fn(), restoreCanonicalTarget: vi.fn() };
+  const agentHandoffPending = createAgentHandoffPendingRegistry(async () => null);
+  const embedded = fixture(false, {
+    agentHandoffPending,
+    scheduleReplyOrigins, getSchedulerIfInitialized: () => ({ emit }),
+    ensureSchedulerQueueRestored: async (id: string) => id === 'ready',
+    hasPendingSchedulerTargetInput: (id: string) => id === 'busy',
+    getDesktopComposerDraft,
+    getMakerIfReady: () => ({ closeSession }),
+    broadcastSessionPatched,
+    broadcastBotProfileChanged,
+  });
+  embedded.api.startReadyWorktreeMaintenance();
+  const [readPorts] = embedded.startBotCanonicalRotationMaintenance.mock.calls[0];
+  const ports = readPorts()!;
+  expect(ports.pendingHandoff).toBe(agentHandoffPending);
+  expect(await ports.ensureQueueRestored('ready')).toBe(true);
+  expect(ports.hasPendingInput('busy')).toBe(true);
+  expect(ports.getScheduleReplyOrigins()).toBe(scheduleReplyOrigins);
+  ports.onScheduleChanged('daily');
+  expect(emit).toHaveBeenCalledWith('changed', { type: 'changed', scheduleId: 'daily' });
+  await expect(ports.hasDraft!('with-draft')).resolves.toBe(true);
+  await expect(ports.hasDraft!('without-draft')).resolves.toBe(false);
+  expect(getDesktopComposerDraft.mock.calls).toEqual([['with-draft'], ['without-draft']]);
+  await ports.closeSession('sess-1');
+  expect(closeSession).toHaveBeenCalledWith('sess-1');
+  ports.onSessionPatched!('sess-1', { sdkSessionId: null, contextTokens: 0, updatedAt: '2026-12-15T00:00:00.000Z' });
+  expect(broadcastSessionPatched).toHaveBeenCalledWith(
+    'sess-1',
+    { sdkSessionId: null, contextTokens: 0, updatedAt: '2026-12-15T00:00:00.000Z' },
+    embedded.owner,
+  );
+  ports.onBotProfileChanged!('bot-1');
+  expect(broadcastBotProfileChanged).toHaveBeenCalledWith({ botId: 'bot-1', change: 'updated' });
 });
 
 it.each(['navigation', 'account', 'occupied', 'replaced'])('recovers the interrupted task move using only original entries: %s', async scenario => {

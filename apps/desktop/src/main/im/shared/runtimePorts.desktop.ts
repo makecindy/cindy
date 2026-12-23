@@ -7,9 +7,9 @@ import * as sessionControl from '../../maker-ipc/register.js';
 import { enqueueDurableWrite, recordStartupError, redactToolInputForUntrustedBoundary } from '../../messagePersistBroadcaster.desktop.js';
 import { readImDefaultSettings } from '../defaultSettingsStore.js';
 import { persistDispatchError, persistUserMessage } from '../messagePersistence.js';
-import { getDesktopCcPrefs } from '../index.js';
+import { discordIm, feishuIm, getDesktopCcPrefs, telegramIm } from '../index.js';
 import { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../maker-host/model-route-guard-live.js';
-import { listPluginEngineViews } from '../../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, listPluginEngineViewsForAdmission } from '../../maker-ipc/pluginEnginesIpc.js';
 import { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines } from '../../remote-agent/controller/deviceCatalog.desktop.js';
 import { remoteBackgroundInvoke } from '../../device-link/index.js';
@@ -32,6 +32,8 @@ import { readAutoReviewHistoryPage } from '../../localDb/ipc/messages.js';
 export function bindDesktopImRuntime(): void {
   bindImRuntimePorts({
     runInbound: regionalClientGate.runInbound,
+    personalTransport: channel => channel === 'discord' ? discordIm : channel === 'feishu' ? feishuIm
+      : channel === 'telegram' ? telegramIm : undefined,
     maker: () => getMaker(),
     createSession: options => sessionControl.bootstrapImSession(options),
     listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),
@@ -56,11 +58,12 @@ export function bindDesktopImRuntime(): void {
     resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
     resolveNewTaskDefaultModelRoute: (...args) => resolveNewTaskDefaultModelRoute(...args),
     listPluginEngineViews: () => listPluginEngineViews(),
+    listPluginEngineViewsForAdmission: providerId => listPluginEngineViewsForAdmission(providerId),
     readRemoteProviderViews: deviceId => readDeviceProviderViews(remoteBackgroundInvoke, deviceId),
     readRemoteProviderRoute: route => readImRemoteProviderRoute(route),
     async readRemotePluginEngines(deviceId, showRemoteError) {
       if (!showRemoteError) return readRemotePluginEngines(deviceId);
-      const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
+      const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false }]);
       if (!reply.ok) {
         throw new Error(reply.error?.message || '无法读取远程电脑上的插件引擎列表。请稍后重试。');
       }

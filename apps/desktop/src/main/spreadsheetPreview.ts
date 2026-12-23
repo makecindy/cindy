@@ -175,7 +175,7 @@ parentPort.on('message', async (task) => {
   try {
     await assertSafeXlsxArchive(task.archive);
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(Buffer.from(task.archive));
+    await workbook.xlsx.load(Buffer.from(task.archive), { ignoreNodes: ['dataValidations'] });
     const sheetNames = workbook.worksheets.map((ws) => ws.name);
     if (sheetNames.length === 0) {
       parentPort.postMessage({
@@ -276,6 +276,7 @@ function getActiveWorker(): Worker {
   if (!activeWorker) {
     const requireFromHere = createRequire(import.meta.url);
     activeWorker = new Worker(XLSX_PREVIEW_WORKER_SOURCE, {
+      name: 'cindy-xlsx',
       eval: true,
       workerData: {
         jszipPath: requireFromHere.resolve('jszip'),
