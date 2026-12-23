@@ -144,6 +144,7 @@ interface BillingReservation {
   segments: BillingReceipt[];
   requestedFast: boolean;
   reservedAt: number;
+  requestedAt: number;
   parentToolUseId?: string;
 }
 
@@ -152,7 +153,7 @@ function recordBillingSegment(
   message: Record<string, unknown> | null,
   usage: BillingUsage,
 ): void {
-  const { segments, reservedAt, parentToolUseId, requestedFast } = reservation;
+  const { segments, reservedAt, requestedAt, parentToolUseId, requestedFast } = reservation;
   if (!message || typeof message.id !== 'string' || !message.id ||
       typeof message.model !== 'string' || !message.model.trim() ||
       usage.input_tokens === undefined || usage.output_tokens === undefined) return;
@@ -166,7 +167,7 @@ function recordBillingSegment(
   const id = message.id;
   if (segments.length >= MAX_SEGMENTS_PER_TASK) return;
   segments.push({
-    reservedAt, parentToolUseId, id, model: message.model, modelConfirmed: true,
+    reservedAt, requestedAt, parentToolUseId, id, model: message.model, modelConfirmed: true,
     complete: usage.cache_read_input_tokens !== undefined && usage.cache_creation_input_tokens !== undefined,
     priceVariant: speed === 'fast' || tier === 'priority' ? 'priority' : tier === 'batch' ? 'batch' : 'standard',
     inputTokens: usage.input_tokens, outputTokens: usage.output_tokens,
@@ -280,10 +281,16 @@ export class ClaudeSubagentUsageBridge {
     this.reservations.set(reqId, {
       taskId,
       billing: segments && (body.speed == null || body.speed === 'standard' || body.speed === 'fast')
-        ? { segments, requestedFast: body.speed === 'fast', reservedAt: performance.now(), parentToolUseId: selected?.parentToolUseId }
+        ? { segments, requestedFast: body.speed === 'fast', reservedAt: performance.now(), requestedAt: Date.now(), parentToolUseId: selected?.parentToolUseId }
         : undefined,
     });
     return taskId;
+  }
+
+  markDispatched(reqId: number, dispatchedAt: number = Date.now()): void {
+    const billing = this.reservations.get(reqId)?.billing;
+    if (!billing || !Number.isFinite(dispatchedAt) || dispatchedAt <= 0) return;
+    billing.requestedAt = dispatchedAt;
   }
 
   billingForRequest(reqId: number) {
