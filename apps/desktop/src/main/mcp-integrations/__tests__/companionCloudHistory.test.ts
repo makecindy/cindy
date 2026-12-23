@@ -993,6 +993,211 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       },
     );
 
+    it.each([
+      ['asc', 1, false], ['asc', 2, true], ['asc', 4, true], ['asc', 4, false],
+      ['desc', 1, false], ['desc', 2, true], ['desc', 4, true], ['desc', 4, false],
+    ] as const)('continues %s local pages when %i room copies are rewound before the page is read (cloud tail: %s)', async (order, rewoundCount, cloudTail) => {
+      const sequence = order === 'asc' ? [1, 2, 3, 4, 5] : [5, 4, 3, 2, 1];
+      const ordered = sequence.map((seq) => ({
+        id: `m${seq}`, seq: String(seq), role: 'assistant' as const, text: `m${seq}`, createdAt: 1_000,
+      }));
+      const mirrored = ordered.slice(0, 4);
+      const cloud = cloudTail ? ordered : mirrored;
+      for (const message of mirrored) {
+        insertLocalMessage({
+          ...message, id: `local-${message.id}`, sessionId: 'bot-a-main', clientId: `cloud-history:${message.id}`,
+        });
+      }
+      let rewound = false;
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({ messages: cloud, incomplete: false, failed: null, snapshotBefore: '6' })),
+        readLocalMessages: async (args, db) => {
+          if (!rewound) {
+            rewound = true;
+            for (const message of mirrored.slice(0, rewoundCount)) {
+              h.sqlite!.prepare('UPDATE messages SET rewind_at = 2000 WHERE id = ?').run(`local-${message.id}`);
+            }
+          }
+          return getMessagesForHistory(args, db);
+        },
+      });
+      const expected = [
+        ...mirrored.slice(rewoundCount).map(({ id }) => `local-${id}`),
+        ...(cloudTail ? [`cloud:${ordered[4]!.id}`] : []),
+      ];
+      if (expected.length === 0) {
+        expect(await getMessages(baseArgs({ order, limit: 1 }))).toMatchObject({
+          ok: true, page: { items: [], hasMore: false, nextCursor: null },
+        });
+        return;
+      }
+      let cursor: HistoryCursor | null = null;
+      for (const [index, id] of expected.entries()) {
+        const result = await getMessages(baseArgs({ order, limit: 1, cursor }));
+        const hasMore = index < expected.length - 1;
+        expect(result).toMatchObject({ ok: true, page: { items: [{ id }], hasMore } });
+        if (!result.ok) throw new Error(result.message);
+        cursor = result.page.nextCursor;
+        expect(cursor !== null).toBe(hasMore);
+      }
+    });
+
+    it.each([
+      ['asc', 'same session'], ['asc', 'previous session'], ['desc', 'same session'], ['desc', 'previous session'],
+    ] as const)('returns the surviving %s copy from the %s when another is rewound before the page is read', async (order, placement) => {
+      const sameSession = placement === 'same session';
+      if (!sameSession) linkPreviousSession();
+      const cloud = ['s1', 's2', 's3'].map((id, index) => ({
+        id, seq: String(index + 1), role: 'assistant' as const, text: id, createdAt: 1_000,
+      }));
+      for (const message of cloud) {
+        insertLocalMessage({ ...message, id: `a-${message.id}`, sessionId: 'bot-a-main', clientId: `chat-direct:first:${message.id}` });
+      }
+      insertLocalMessage({
+        ...cloud[1]!, id: 'b-s2', sessionId: sameSession ? 'bot-a-main' : 'bot-a-old', clientId: 'chat-direct:second:s2',
+      });
+      let rewindBeforeRead = false;
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({ messages: cloud, incomplete: false, failed: null, snapshotBefore: '4' })),
+        readLocalMessages: async (args, db) => {
+          if (rewindBeforeRead) h.sqlite!.prepare("UPDATE messages SET rewind_at = 2000 WHERE id = 'a-s2'").run();
+          return getMessagesForHistory(args, db);
+        },
+      });
+      const scope = sameSession ? {} : { sessionIds: ['bot-a-main', 'bot-a-old'], requestedSessionIds: null };
+      const sources = order === 'asc' ? ['s1', 's2', 's3'] : ['s3', 's2', 's1'];
+      for (const rewound of [false, true]) {
+        let cursor: HistoryCursor | null = null;
+        for (const [index, source] of sources.entries()) {
+          rewindBeforeRead = rewound && index === 1;
+          const result = await getMessages(baseArgs({ ...scope, order, limit: 1, cursor }));
+          const id = source === 's2' && rewound ? 'b-s2' : `a-${source}`;
+          expect(result).toMatchObject({ ok: true, page: { items: [{ id }], hasMore: index < sources.length - 1 } });
+          if (!result.ok) throw new Error(result.message);
+          cursor = result.page.nextCursor;
+        }
+        expect(cursor).toBeNull();
+      }
+    });
+
+    it.each(['asc', 'desc'] as const)('counts each %s source once while skipping rewound copies ahead of duplicated survivors', async (order) => {
+      const cloud = Array.from({ length: 8 }, (_, index) => ({
+        id: `s${index}`, seq: String(index + 1), role: 'assistant' as const, text: `s${index}`, createdAt: 1_000,
+      }));
+      for (const message of cloud) {
+        for (const copy of ['a', 'b']) {
+          insertLocalMessage({ ...message, id: `${copy}-${message.id}`, sessionId: 'bot-a-main', clientId: `chat-direct:${copy}:${message.id}` });
+        }
+      }
+      const sources = order === 'asc' ? cloud : [...cloud].reverse();
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({ messages: cloud, incomplete: false, failed: null, snapshotBefore: '9' })),
+        readLocalMessages: async (args, db) => {
+          const rewind = h.sqlite!.prepare('UPDATE messages SET rewind_at = 2000 WHERE id = ?');
+          for (const { id } of sources.slice(0, 5)) {
+            rewind.run(`a-${id}`);
+            rewind.run(`b-${id}`);
+          }
+          return getMessagesForHistory(args, db);
+        },
+      });
+      const result = await getMessages(baseArgs({ order, limit: 2 }));
+      expect(result).toMatchObject({
+        ok: true, page: { items: sources.slice(5, 7).map(({ id }) => ({ id: `a-${id}` })), hasMore: true },
+      });
+    });
+
+    it.each(['asc', 'desc'] as const)('finds scattered %s survivors of a bulk rewind without a query per skipped copy', async (order) => {
+      const cloud = Array.from({ length: 320 }, (_, index) => ({
+        id: `m${index}`, seq: String(index + 1), role: 'assistant' as const, text: `m${index}`, createdAt: 1_000 + Math.floor(index / 40),
+      }));
+      const localId = (index: number) => `local-${String((index * 77) % 320).padStart(3, '0')}`;
+      for (const [index, message] of cloud.entries()) {
+        insertLocalMessage({ ...message, id: localId(index), sessionId: 'bot-a-main', clientId: `cloud-history:${message.id}` });
+      }
+      const survivors = [40, 41, 160, 279];
+      let queries = 0;
+      h.client!.drizzle = drizzle(h.sqlite!, { schema, logger: { logQuery: () => { queries += 1; } } });
+      const pageQueries: number[] = [];
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({ messages: cloud, incomplete: false, failed: null, snapshotBefore: '321' })),
+        readLocalMessages: async (args, db) => {
+          if (pageQueries.length === 0) {
+            const rewind = h.sqlite!.prepare('UPDATE messages SET rewind_at = 2000 WHERE id = ?');
+            for (const index of cloud.keys()) if (!survivors.includes(index)) rewind.run(localId(index));
+          }
+          const before = queries;
+          const page = await getMessagesForHistory(args, db);
+          pageQueries.push(queries - before);
+          return page;
+        },
+      });
+      const expected = (order === 'asc' ? survivors : [...survivors].reverse()).map(localId);
+      const first = await getMessages(baseArgs({ order, limit: 2 }));
+      if (!first.ok) throw new Error(first.message);
+      expect(first.page.items.map(({ id }) => id)).toEqual(expected.slice(0, 2));
+      expect(first.page.hasMore).toBe(true);
+      const second = await getMessages(baseArgs({ order, limit: 2, cursor: first.page.nextCursor }));
+      if (!second.ok) throw new Error(second.message);
+      expect(second.page.items.map(({ id }) => id)).toEqual(expected.slice(2));
+      expect(second.page).toMatchObject({ hasMore: false, nextCursor: null });
+      expect(pageQueries).toEqual([3, 2]);
+    });
+
+    it.each([
+      ['asc', 'no copies', 0, 0], ['asc', 'preferred copies', 6, 1], ['asc', 'the leading source', 1, 5], ['asc', 'all leading sources', 3, 5],
+      ['desc', 'no copies', 0, 0], ['desc', 'preferred copies', 6, 1], ['desc', 'the leading source', 1, 5], ['desc', 'all leading sources', 3, 5],
+    ] as const)('reads one %s body per selected source when %s are rewound', async (order, _case, rewoundSources, rewoundCopies) => {
+      const cloud = Array.from({ length: 6 }, (_, index) => ({
+        id: `s${index}`, seq: String(index + 1), role: 'assistant' as const, text: `s${index}`, createdAt: 1_000,
+      }));
+      const copies = ['a', 'b', 'c', 'd', 'e'];
+      for (const message of cloud) {
+        for (const copy of copies) {
+          insertLocalMessage({
+            ...message, id: `${copy}-${message.id}`, sessionId: 'bot-a-main', clientId: `chat-direct:${copy}:${message.id}`,
+            content: JSON.stringify(`body:${copy}-${message.id}`),
+          });
+        }
+      }
+      const sources = order === 'asc' ? cloud : [...cloud].reverse();
+      const statementBodies: string[][] = [];
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({ messages: cloud, incomplete: false, failed: null, snapshotBefore: '7' })),
+        readLocalMessages: async (args, db) => {
+          const rewind = h.sqlite!.prepare('UPDATE messages SET rewind_at = 2000 WHERE id = ?');
+          for (const { id } of sources.slice(0, rewoundSources)) {
+            for (const copy of copies.slice(0, rewoundCopies)) rewind.run(`${copy}-${id}`);
+          }
+          const prepare = h.sqlite!.prepare.bind(h.sqlite!);
+          const spy = vi.spyOn(h.sqlite!, 'prepare').mockImplementation((source: string) => {
+            const statement = prepare(source);
+            const all = statement.all.bind(statement);
+            statement.all = (...params: unknown[]) => {
+              const rows = all(...params);
+              statementBodies.push(rows.flatMap((row) => Object.values(row as object))
+                .filter((value): value is string => typeof value === 'string' && value.startsWith('"body:'))
+                .map((value) => (JSON.parse(value) as string).slice('body:'.length)));
+              return rows;
+            };
+            return statement;
+          });
+          try {
+            return await getMessagesForHistory(args, db);
+          } finally {
+            spy.mockRestore();
+          }
+        },
+      });
+      const survivingCopy = rewoundCopies === copies.length ? 'a' : copies[rewoundCopies]!;
+      const skipped = rewoundCopies === copies.length ? rewoundSources : 0;
+      const expected = sources.slice(skipped, skipped + 3).map(({ id }) => `${survivingCopy}-${id}`);
+      const result = await getMessages(baseArgs({ order, limit: 2 }));
+      expect(result).toMatchObject({ ok: true, page: { items: expected.slice(0, 2).map((id) => ({ id })), hasMore: true } });
+      expect(statementBodies.flat().sort()).toEqual([...expected].sort());
+      expect(statementBodies).toHaveLength(skipped > 0 ? 3 : 2);
+    });
+
     it.each(['asc', 'desc'] as const)('keeps %s room sequence when equal-timestamp chunks are imported between pages', async (order) => {
       const cloud = ['z', 'a', 'm'].map((id, index) => ({
         id, seq: String(9 + index), role: 'assistant' as const, text: id, createdAt: 1_000,

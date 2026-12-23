@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, lt, inArray, isNotNull, isNull, ne, not, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lt, inArray, isNotNull, isNull, ne, not, or, sql, type SQL } from 'drizzle-orm';
 
 import type { HistoryCompanion } from '@cindy/mcps';
 import { COMPANION_DIRECT_CLIENT_PREFIX, COMPANION_HISTORY_CLIENT_PREFIX } from '../companion-cloud/mirror.js';
@@ -411,7 +411,7 @@ export async function getMessagesForHistory(
     }
   }
 
-  const conds = [];
+  const conds: (SQL | undefined)[] = [];
   if (!params.includeRewound) conds.push(isNull(messages.rewindAt));
   if (sessionIdsToFilter !== null && sessionIdsToFilter.length > 0) {
     conds.push(inArray(messages.sessionId, sessionIdsToFilter));
@@ -475,15 +475,34 @@ export async function getMessagesForHistory(
 
   if (roomOrder) {
     const cursor = params.cursor;
-    const ids = [...roomOrder.positions]
+    const copies = [...roomOrder.positions]
       .filter(([, position]) => !cursor || compareHistoryMessageOrder(position, cursor, params.order) > 0)
-      .sort((a, b) => compareHistoryMessageOrder(a[1], b[1], params.order))
-      .slice(0, fetchLimit)
-      .map(([id]) => id);
-    if (ids.length) {
-      const projected = await selectMessages().where(and(...conds,
-        sql`${messages.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
-      ));
+      .sort((a, b) => compareHistoryMessageOrder(a[1], b[1], params.order));
+    const sourceCopies = new Map<string, string[]>();
+    for (const [id, position] of copies) {
+      const ids = sourceCopies.get(position.id);
+      if (ids) ids.push(id);
+      else sourceCopies.set(position.id, [id]);
+    }
+    const groups = [...sourceCopies.values()];
+    if (groups.length) {
+      const selectVisibleSources = (sources: string[][], limit: number) => {
+        const sourceGroup = sql`json_extract(room_positions.value, '$[1]')`;
+        const candidates = sources.flatMap((ids, group) => ids.map((id) => [id, group]));
+        const visibleIds = db.select({ id: sql<string>`min(${messages.id})` })
+          .from(sql`json_each(${JSON.stringify(candidates)}) AS room_positions`)
+          .crossJoin(messages)
+          .innerJoin(sessions, eq(messages.sessionId, sessions.id))
+          .where(and(eq(messages.id, sql`json_extract(room_positions.value, '$[0]')`), ...conds))
+          .groupBy(sourceGroup)
+          .orderBy(sourceGroup)
+          .limit(limit);
+        return selectMessages().where(inArray(messages.id, visibleIds));
+      };
+      const projected = await selectVisibleSources(groups.slice(0, fetchLimit), fetchLimit);
+      if (projected.length < fetchLimit && groups.length > fetchLimit) {
+        projected.push(...await selectVisibleSources(groups.slice(fetchLimit), fetchLimit - projected.length));
+      }
       rows.push(...projected);
       const position = ({ m }: typeof rows[number]) => roomOrder.positions.get(m.id)
         ?? { createdAt: m.createdAt, id: historyCloudSortId(m) };
