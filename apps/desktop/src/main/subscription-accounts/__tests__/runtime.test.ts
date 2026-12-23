@@ -8205,6 +8205,19 @@ describe('native account assignment on the executing computer', () => {
     await expect(readBoundSubscriptionBelowReserve('openai', 'unbound', 'gpt-5', 10)).resolves.toBeUndefined();
   });
 
+  it('reads the bound account window against the reserve with an inclusive boundary and task-before-native binding', async () => {
+    const resetsAt = Date.now() / 1000 + 7200;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      claudeUsage: { updatedAt: Date.now(), fiveHour: { utilization: dir.endsWith('second') ? 90 : 10, resetsAt } },
+    }));
+    h.bindings.set('task:task-1', { providerId: 'anthropic', accountId: 'second' });
+    h.bindings.set('native:sdk-1', { providerId: 'anthropic', accountId: 'default' });
+    await expect(readBoundSubscriptionBelowReserve('anthropic', 'task-1', 'claude-sonnet-5', 10, 'sdk-1')).resolves.toBe(true);
+    await expect(readBoundSubscriptionBelowReserve('anthropic', 'task-1', 'claude-sonnet-5', 9, 'sdk-1')).resolves.toBe(false);
+    await expect(readBoundSubscriptionBelowReserve('anthropic', 'other', 'claude-sonnet-5', 9, 'sdk-1')).resolves.toBe(false);
+    await expect(readBoundSubscriptionBelowReserve('anthropic', 'other', 'claude-sonnet-5', 10)).resolves.toBeUndefined();
+  });
+
   it('forces fresh usage on post-limit task lookup and preserves pre-pool default fallback', async () => {
     const resetsAt = Date.now() / 1000 + 7200;
     let secondUtilization = 40;

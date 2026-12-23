@@ -153,7 +153,7 @@ import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
   clearLegacyApiKeyPoolBinding, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
-import { poolAccountModelAvailable, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
+import { poolAccountModelAvailable, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -2694,9 +2694,7 @@ export async function readBoundSubscriptionBelowReserve(
     sessionId, nativeSessionId, providerId,
   }, { boundOnly: true });
   if (!usage) return undefined;
-  const nativeModel = ref.kind === 'openai' ? model.replace(/^chatgpt\//, '') : model;
-  const facts = providerGroupMemberUsageState(usage, nativeModel, Date.now(), ref.kind === 'openai' ? 'codex' : 'claude-code');
-  return facts.limited || (facts.minWindowLeft != null ? facts.minWindowLeft <= reservePercent : undefined);
+  return poolBoundBelowReserve(ref.kind, usage, model, reservePercent, Date.now());
 }
 
 function runtimeWithSwitchableSibling(provider: SubscriptionProvider, accountId: string): OwnerRuntime | null {
