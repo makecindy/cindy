@@ -1026,6 +1026,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           ...collect,
           workingDir: opts.workingDir,
           ...(isolatedBot ? {} : { disabledSkillPaths }),
+          ...(agent?.pluginEngineProviderId ? { pluginEngineProviderId: agent.pluginEngineProviderId } : {}),
           ...(managedSkills ? { managedSkills } : {}),
           ...(managedSkills && agent?.managedSkillDigests ? { agentDigests: agent.managedSkillDigests } : {}),
         });

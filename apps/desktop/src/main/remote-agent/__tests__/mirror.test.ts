@@ -678,6 +678,54 @@ describe('collectPersonalConfig', () => {
       .toEqual({ personal: { files: [] }, roots: [] });
   });
 
+  it.each([
+    'acp-plugin:gemini:cli',
+    'acp-plugin:_root__gemini:acp~12345678',
+    'acp-plugin:_root__cindy-antigravity-acp:agy',
+    'acp-plugin:_ns__local__agy-acp:agy@google-gemini-api',
+  ])('collects only the personal Gemini instruction file alongside skills for %s', async (pluginEngineProviderId) => {
+    const home = path.join(root, 'home');
+    const source = path.join(home, 'rules', 'global.md');
+    write(source, 'shared instructions');
+    write(path.join(home, '.gemini', 'other.md'), 'unrelated file');
+    write(path.join(home, '.agents', 'skills', 'daily', 'SKILL.md'), 'daily');
+    const file = path.join(home, '.gemini', 'GEMINI.md');
+    if (!linkFile(source, file)) fs.copyFileSync(source, file);
+    const { personal } = await collectPersonalConfig('pi', [], { env: {}, home, skipCredentials: true, pluginEngineProviderId });
+    expect(personal.instructions).toBe('shared instructions');
+    expect(decode(personal.files)).toEqual({ '.agents/skills/daily/SKILL.md': 'daily' });
+  });
+
+  it('keeps Gemini instructions out of Pi and unrelated plugin engines', async () => {
+    write(path.join(root, '.gemini', 'GEMINI.md'), 'private instructions');
+    for (const pluginEngineProviderId of [undefined, 'acp-plugin:other:gemini', 'acp-plugin:other:agy',
+      'acp-plugin:gemini:other', 'acp-plugin:agy:other', 'acp-plugin:other:cli@google-gemini-api']) {
+      const { personal } = await collectPersonalConfig('pi', [], { env: {}, home: root, pluginEngineProviderId });
+      expect(personal.instructions, pluginEngineProviderId).toBeUndefined();
+    }
+  });
+
+  it('omits missing, blank, oversized and sensitive Gemini instruction files on shares', async () => {
+    const file = path.join(root, '.gemini', 'GEMINI.md');
+    const read = async () => (await collectPersonalConfig('pi', [], {
+      home: root, env: {}, skipCredentials: true, pluginEngineProviderId: 'acp-plugin:agy:agy',
+    })).personal.instructions;
+    expect(await read()).toBeUndefined();
+    write(file, '   ');
+    expect(await read()).toBeUndefined();
+    write(file, 'x'.repeat(512 * 1024 + 1));
+    expect(await read()).toBeUndefined();
+    write(file, 'Authorization: Bearer fixture-only');
+    expect(await read()).toBeUndefined();
+    for (const target of ['antigravity-cli/auth.json', 'oauth_creds.json']) {
+      const sensitive = path.join(root, '.gemini', target);
+      write(sensitive, 'private');
+      fs.unlinkSync(file);
+      if (!linkFile(sensitive, file)) break;
+      expect(await read()).toBeUndefined();
+    }
+  });
+
   it("uses Codex's personal instructions, preferring the override file", async () => {
     const codexHome = path.join(root, 'codex');
     write(path.join(codexHome, 'AGENTS.md'), 'base');

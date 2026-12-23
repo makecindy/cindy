@@ -5,10 +5,13 @@ import path from 'node:path';
 import type { RemoteAgentKind } from '@cindy/device-link';
 
 import { isSkillDisabled } from '@cindy/maker-core';
+import { isAntigravityPluginId } from '@cindy/maker-shared/branding';
 
 import { codexHomeDir as resolveCodexHomeDir } from '../../../shared/codexHome.js';
+import { parsePluginEngineProviderId } from '../../../shared/pluginEngineProviderId.js';
+import { parsePluginStoragePart } from '../../../shared/pluginIdentity.js';
 
-import { isShareCredentialPath } from '../credentials';
+import { isShareCredentialPath, textSpellsOutSecret } from '../credentials';
 import { listManagedSkillFiles, managedSkillDigest } from '../managedSkillDigest';
 import {
   ANCESTOR_INSTRUCTION_FILES,
@@ -332,6 +335,7 @@ export interface CollectPersonalOptions extends CollectOptions {
   disabledSkillPaths?: readonly string[];
   managedSkills?: readonly LocalManagedSkill[];
   agentDigests?: Readonly<Record<string, string>>;
+  pluginEngineProviderId?: string;
 }
 
 async function addManagedSkill(
@@ -361,6 +365,26 @@ async function addManagedSkill(
   budget.bytes += bytes;
   out.push(...read);
   return true;
+}
+
+function usesGeminiInstructions(providerId: string | undefined): boolean {
+  const engine = parsePluginEngineProviderId(providerId);
+  if (!engine) return false;
+  if (isAntigravityPluginId(engine.ghostId)) {
+    return ['agy', 'antigravity', 'gemini', 'multi-gemini'].includes(engine.harnessId);
+  }
+  const plugin = parsePluginStoragePart(engine.ghostId);
+  return !!plugin && ['gemini', 'gemini-cli', 'gemini-acp'].includes(plugin.ghostId)
+    && ['gemini', 'cli', 'acp', 'gemini-cli'].includes(engine.harnessId);
+}
+
+async function readGeminiInstructions(home: string, budget: Budget): Promise<string | undefined> {
+  const file = path.join(home, '.gemini', 'GEMINI.md');
+  const target = await fs.realpath(file).catch(() => null);
+  if (!target || (budget.skipCredentials && path.basename(target).toLowerCase() === 'oauth_creds.json')) return;
+  const text = (await readLimited(target, budget))?.toString('utf8');
+  if (!text?.trim() || (budget.skipCredentials && textSpellsOutSecret(text))) return;
+  return text;
 }
 
 export async function collectPersonalConfig(
@@ -506,6 +530,10 @@ export async function collectPersonalConfig(
     await addSource(scanRoot(path.join(home, '.agents', 'skills'), '.agents/skills'), true);
     await addSource(scanRoot(path.join(codexHome, 'skills'), '.codex/skills'), true);
   } else if (kind === 'pi') {
+    if (usesGeminiInstructions(options.pluginEngineProviderId)) {
+      const instructions = await readGeminiInstructions(home, budget);
+      if (instructions) personal.instructions = instructions;
+    }
     if (options.workingDir) {
       const ancestorSkills = await repoAncestorSkillDirs(options.workingDir);
       if (ancestorSkills) {

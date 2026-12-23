@@ -202,6 +202,7 @@ export interface StartRemoteAgentDeps {
   listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   collectPersonal?(kind: RemoteAgentKind, projectFiles: readonly RemoteAgentWireFile[], agent?: {
     managedSkillDigests?: Readonly<Record<string, string>>;
+    pluginEngineProviderId?: string;
   }): Promise<{
     personal: RemoteAgentWirePersonal;
     roots: Array<{ relative: string; local: string; managed?: true }>;
@@ -1374,8 +1375,11 @@ async function prepareAndStartRemoteAgentSession(
     const collectedPersonal = await timing
       .measure(
         'personal-config',
-        () => (!hostToolsOnly && deps.collectPersonal?.(builtinKind, projectFiles, caps.managedSkills
-          ? { managedSkillDigests: caps.managedSkills.digests } : undefined) || Promise.resolve(null)),
+        () => (!hostToolsOnly && deps.collectPersonal?.(builtinKind, projectFiles, {
+          ...(caps.managedSkills ? { managedSkillDigests: caps.managedSkills.digests } : {}),
+          ...(pluginEngine && !startOptions.reviewMode && !isolatedBotProfile(startOptions.botRuntimeProfile)
+            && startOptions.providerId ? { pluginEngineProviderId: startOptions.providerId } : {}),
+        }) || Promise.resolve(null)),
       )
       .catch(() => null);
     requireOpen();
