@@ -5426,6 +5426,78 @@ test('companion details handles profile, memories, import flow and voice call se
   assert.equal(vc2.selectedModelId, 'cindy/realtime');
 });
 
+test('runProfileAction determines companion deletion by panel id instead of raw.deleted', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#companion-delete');
+  const app = new Workspace(() => {});
+  const host = 'mac-companion-del';
+  app.session = { id: 'owner' };
+  app.locale = 'zh-CN';
+  app.state.devices = [{ id: host, title: 'Mac Studio', offline: false }];
+  app.available = (id) => id === host;
+  let deleteMode = 'ok';
+  app.client = {
+    isLinkReady: () => true,
+    openLink: async () => {},
+    async invoke(peer, { channel, args }) {
+      assert.equal(peer, host);
+      assert.equal(channel, 'maker:remote-resources:invoke');
+      const actionId = args[0]?.actionId;
+      if (actionId === 'grant-delete') {
+        if (deleteMode === 'rpc-error') {
+          return { ok: false, error: { code: 'PRECONDITION_FAILED', message: 'Buddy settings changed' } };
+        }
+        if (deleteMode === 'soft-error') {
+          return { ok: true, result: { ok: false, message: 'Delete rejected' } };
+        }
+        return {
+          ok: true,
+          result: {
+            effects: [
+              { kind: 'refresh-collection', collectionId: 'teammates' },
+              { kind: 'toast', message: { fallback: 'Buddy deleted', translations: { 'zh-CN': '伙伴已删除' } } },
+            ],
+          },
+        };
+      }
+      if (actionId === 'grant-profile') {
+        return {
+          ok: true,
+          result: {
+            deleted: true,
+            effects: [
+              { kind: 'refresh-collection', collectionId: 'teammates' },
+              { kind: 'refresh-resource', ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' } },
+              { kind: 'toast', message: { fallback: 'Buddy settings saved', translations: { 'zh-CN': '伙伴设置已保存' } } },
+            ],
+          },
+        };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const deleted = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-delete', { confirmName: 'Ada' }, 'rev-1', 'delete');
+  assert.deepEqual(deleted, { ok: true, message: '伙伴已删除', deleted: true });
+
+  deleteMode = 'rpc-error';
+  await assert.rejects(
+    app.companionDetails.runProfileAction(host, 'bot-1', 'grant-delete', { confirmName: 'Ada' }, 'rev-1', 'delete'),
+    /Buddy settings changed/,
+  );
+
+  deleteMode = 'soft-error';
+  const softFail = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-delete', { confirmName: 'Ada' }, 'rev-1', 'delete');
+  assert.deepEqual(softFail, { ok: false, message: 'Delete rejected', deleted: false });
+
+  const renamed = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-profile', { name: 'Ada v2' }, 'rev-1', 'profile');
+  assert.deepEqual(renamed, { ok: true, message: '伙伴设置已保存', deleted: false });
+
+  const untagged = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-profile', { name: 'Ada v3' }, 'rev-1');
+  assert.deepEqual(untagged, { ok: true, message: '伙伴设置已保存', deleted: false });
+});
+
 test('home inbox parity: schedule follow-up, failed run status, worker filtering, muted/silent turns and archivedAt sort', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
