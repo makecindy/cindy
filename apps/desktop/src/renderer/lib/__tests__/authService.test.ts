@@ -13,6 +13,10 @@ vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), error: vi.fn() }),
 }));
 
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map() },
+}));
+
 const signedOut: AuthState = {
   user: null,
   mode: 'signed-out',

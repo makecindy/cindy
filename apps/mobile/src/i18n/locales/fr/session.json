@@ -679,6 +679,7 @@
     "copyFailed": "Échec de la copie",
     "deleteConfirmTitle": "Supprimer la tâche ?",
     "deleteConfirmBody": "Cette action est irréversible.",
+    "deleteCollabHint": "La suppression d’une tâche collaborative ne met pas automatiquement fin à la collaboration. Si elle est toujours en cours, vérifiez d’abord si vous devez la terminer.",
     "archiveScheduleConfirmTitle": "Archiver la tâche ?",
     "archiveScheduleConfirmBody_one": "L'automatisation liée {{names}} continuera de s'exécuter et restaurera cette tâche.",
     "archiveScheduleConfirmBody_other": "Les automatisations liées {{names}} continueront de s'exécuter et restaureront cette tâche.",
