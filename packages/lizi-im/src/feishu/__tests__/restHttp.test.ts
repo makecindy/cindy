@@ -427,6 +427,10 @@ it.each([
   { service: 'lark', status: 401, code: 99991663, terminal: 'error' },
   { service: 'feishu', status: 400, code: 230002, terminal: 'answer' },
   { service: 'lark', status: 200, code: 230002, terminal: 'error' },
+  { service: 'feishu', status: 200, code: 99991663, terminal: 'process' },
+  { service: 'lark', status: 400, code: 230002, terminal: 'plan' },
+  { service: 'feishu', status: 401, code: 99991663, terminal: 'revoked-plan' },
+  { service: 'lark', status: 200, code: 230002, terminal: 'closed-plan' },
   { service: 'feishu', status: 200, code: 99991663, terminal: 'revoked' },
   { service: 'lark', status: 401, code: 99991663, terminal: 'rebound' },
 ] as const)('guards final delivery after a rejected placeholder ($service $status $terminal)', async ({ service, status, code, terminal }) => {
@@ -439,7 +443,7 @@ it.each([
     const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
     if (url.pathname.endsWith('/tenant_access_token/internal')) {
       exchanges++;
-      if (terminal === 'revoked' && exchanges === 2) current = false;
+      if ((terminal === 'revoked' || terminal === 'revoked-plan') && exchanges === 2) current = false;
       return ok({ code: 0, tenant_access_token: crypto.randomUUID(), expire: 3600 });
     }
     expect(url.pathname).toBe('/open-apis/im/v1/messages');
@@ -456,18 +460,32 @@ it.each([
       bindClient({ ...credentials, service });
       expect(tryClaimOwner('ou_receiver')).toBe(true);
       const handle = await im.startStreamingText('ou_receiver', 'waiting', { verifyDirectReply: async () => current });
-      handle.replace('intermediate');
+      vi.useFakeTimers();
+      try {
+        handle.append('intermediate-draft');
+        await vi.advanceTimersByTimeAsync(2000);
+        handle.replace('intermediate');
+        await vi.advanceTimersByTimeAsync(2000);
+      } finally {
+        vi.useRealTimers();
+      }
       expect(posts).toHaveLength(1);
       if (terminal === 'rebound') {
         clear();
         expect(tryClaimOwner('ou_receiver')).toBe(true);
       }
-      const valid = terminal === 'answer' || terminal === 'error';
+      if (terminal === 'closed-plan') handle.close();
+      const valid = terminal === 'answer' || terminal === 'error' || terminal === 'plan' || terminal === 'process';
       const body = 'terminal-' + terminal;
-      expect(await handle.finalizeDelivered!(body)).toBe(valid);
-      expect(await handle.finalizeDelivered!(body)).toBe(false);
+      const plan = { title: 'Steps', items: [{ content: body, status: 'completed' }] } as const;
+      const options = terminal === 'process' ? { process: { title: 'Summary', lines: [], plan } }
+        : terminal.endsWith('plan') ? { plan } : undefined;
+      const finalText = options ? '' : body;
+      expect(await handle.finalizeDelivered!(finalText, options)).toBe(valid);
+      expect(await handle.finalizeDelivered!(finalText, options)).toBe(false);
       expect(posts.map(p => p.receive_id)).toEqual(valid ? ['ou_receiver', 'ou_receiver'] : ['ou_receiver']);
       expect(posts.filter(p => p.content.includes(body))).toHaveLength(valid ? 1 : 0);
+      if (terminal === 'process') expect(posts[1]?.content).toContain('Summary');
       expect(posts.every(p => !p.content.includes('intermediate'))).toBe(true);
       expect(exchanges).toBe(code === 99991663 && terminal !== 'rebound' ? 2 : 1);
     });

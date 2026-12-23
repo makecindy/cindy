@@ -262,13 +262,16 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   private extraImageAbsPaths: string[] = [];
   private process: StreamingProcessRecord | undefined;
   private finalPlan: StreamingPlanSnapshot | undefined;
+  private readonly suppressIntermediate: boolean;
   private readonly flusher: SingleFlightFlusher;
 
   constructor(
     private readonly deps: FeishuStreamingDeps,
     messageId: string | null,
     initial: string,
+    progress: 'normal' | 'deferred' = 'normal',
   ) {
+    this.suppressIntermediate = deps.resultOnly === true || progress === 'deferred';
     this.messageIdValue = messageId;
     this.initialPlaceholder = initial.trim() || transportMessages.streaming.randomThinking();
     this.buffer = '';
@@ -288,14 +291,14 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   }
 
   append(delta: string): void {
-    if (this.finalized || this.deps.resultOnly) return;
+    if (this.finalized || this.suppressIntermediate) return;
     this.progressBody = undefined;
     this.buffer += delta;
     this.flusher.markDirty();
   }
 
   replace(fullText: string, options?: StreamingReplaceOptions): void {
-    if (this.finalized || this.deps.resultOnly) return;
+    if (this.finalized || this.suppressIntermediate) return;
     this.buffer = fullText;
     this.progressBody = options?.progressBody;
     this.plan = options?.plan ?? null;
@@ -695,7 +698,7 @@ export async function start(
     return new FeishuStreamingTextHandle(deps, messageId, initial);
   } catch (error) {
     if (!guardedDirect || !deps.isCurrent() || !isDefiniteCreateRejection(error)) throw error;
-    return new FeishuStreamingTextHandle({ ...deps, resultOnly: true }, null, '');
+    return new FeishuStreamingTextHandle(deps, null, '', 'deferred');
   }
 }
 
