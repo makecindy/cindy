@@ -21520,6 +21520,7 @@
       "confirmDelete": {
         "title": "Aufgabe löschen",
         "description": "Diese Aufgabe löschen? Das kann nicht rückgängig gemacht werden.",
+        "collaborationHint": "Das Löschen einer Zusammenarbeitsaufgabe beendet die Zusammenarbeit nicht automatisch. Falls die Zusammenarbeit noch läuft, prüfe zuerst, ob sie beendet werden soll.",
         "dirtyWorktreeWarning": "Der Worktree dieser Aufgabe enthält nicht committete Änderungen. Sie werden vor dem Löschen als Git-Snapshot gespeichert (der Branch bleibt erhalten und kann über git wiederhergestellt werden).",
         "gitOperationWorktreeWarning": "Das Worktree dieser Aufgabe enthält eine laufende Git-Operation oder ungelöste Konflikte. Dieser Zustand wird vor dem Löschen als Git-Snapshot gespeichert (der Branch bleibt erhalten und kann über git wiederhergestellt werden).",
         "unknownWorktreeWarning": "Der Worktree-Status dieser Aufgabe konnte nicht überprüft werden. Eventuelle nicht committete Änderungen werden vor dem Löschen geschützt.",

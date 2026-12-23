@@ -21744,6 +21744,7 @@
       "confirmDelete": {
         "title": "Eliminar tarefa",
         "description": "Eliminar esta tarefa? Esta ação não pode ser anulada.",
+        "collaborationHint": "Eliminar uma tarefa de colaboração não para automaticamente a colaboração. Se a colaboração ainda estiver em curso, verifique primeiro se é necessário pará-la.",
         "dirtyWorktreeWarning": "O worktree desta tarefa tem alterações sem commit; serão guardadas como um snapshot git antes da eliminação (a branch é mantida e pode ser recuperada através do git).",
         "gitOperationWorktreeWarning": "O Worktree desta tarefa tem uma operação Git em curso ou conflitos por resolver; este estado será guardado como snapshot git antes da eliminação (o branch é mantido e recuperável via git).",
         "unknownWorktreeWarning": "Não foi possível verificar o estado do Worktree desta tarefa; quaisquer alterações sem commit serão protegidas antes da eliminação.",

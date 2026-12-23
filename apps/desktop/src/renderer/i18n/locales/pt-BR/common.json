@@ -21744,6 +21744,7 @@
       "confirmDelete": {
         "title": "Excluir tarefa",
         "description": "Excluir esta tarefa? Esta ação não pode ser desfeita.",
+        "collaborationHint": "Excluir uma tarefa de colaboração não interrompe automaticamente a colaboração. Se a colaboração ainda estiver em andamento, verifique primeiro se é necessário interrompê-la.",
         "dirtyWorktreeWarning": "O worktree desta tarefa tem alterações sem commit; elas serão salvas como um snapshot do git antes da exclusão (a branch será mantida e poderá ser recuperada pelo git).",
         "gitOperationWorktreeWarning": "O Worktree desta tarefa tem uma operação do Git em andamento ou conflitos não resolvidos; esse estado será salvo como snapshot do git antes da exclusão (o branch é mantido e pode ser recuperado via git).",
         "unknownWorktreeWarning": "Não foi possível verificar o status do Worktree desta tarefa; quaisquer alterações não confirmadas serão protegidas antes da exclusão.",

@@ -21518,6 +21518,7 @@
       "confirmDelete": {
         "title": "Delete session",
         "description": "Delete this session? This cannot be undone.",
+        "collaborationHint": "Deleting a collaboration session does not automatically stop collaboration. If collaboration is still in progress, first check whether it needs to be stopped.",
         "dirtyWorktreeWarning": "This session's worktree has uncommitted changes; they will be saved as a git snapshot before deletion (the branch is kept and recoverable via git).",
         "gitOperationWorktreeWarning": "This session’s worktree has an in-progress Git operation or unresolved conflicts; this state will be saved as a git snapshot before deletion (the branch is kept and recoverable via git).",
         "unknownWorktreeWarning": "Could not verify this session’s worktree status; any uncommitted changes will be protected before deletion.",

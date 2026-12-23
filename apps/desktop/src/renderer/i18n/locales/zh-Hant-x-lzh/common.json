@@ -21404,6 +21404,7 @@
       "confirmDelete": {
         "title": "刪除差事",
         "description": "確欲刪此差事乎？刪之則不可復原。",
+        "collaborationHint": "刪協同差事，不自止其協同。若協同猶在，請先審當止與否。",
         "dirtyWorktreeWarning": "此差事之 worktree 有未提交之改動；刪除前將自存為 git 快照（分支留存，可以 git 尋回）。",
         "gitOperationWorktreeWarning": "此差事之 worktree 有行中之 Git 事或未解之衝突；刪除前將自存為 git 快照（分支留存，可以 git 尋回）。",
         "unknownWorktreeWarning": "未能核定此差事之 worktree 狀態；刪除前將自護其中或有之未提交改動。",

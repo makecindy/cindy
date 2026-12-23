@@ -21404,6 +21404,7 @@
       "confirmDelete": {
         "title": "タスクを削除",
         "description": "このタスクを削除しますか？削除後は復元できません。",
+        "collaborationHint": "協同タスクを削除しても、協同は自動的には終了しません。協同がまだ進行中の場合は、終了する必要があるか先に確認してください。",
         "dirtyWorktreeWarning": "このタスクの worktree には未コミットの変更があります。削除前に git スナップショットとして自動保存されます（ブランチは保持され、git で復元できます）。",
         "gitOperationWorktreeWarning": "このタスクの worktree には進行中の Git 操作または未解決の競合があります。削除前に git スナップショットとして保存されます（ブランチは残るため git で復元できます）。",
         "unknownWorktreeWarning": "このタスクの worktree 状態を確認できませんでした。未コミットの変更がある場合は削除前に保護されます。",

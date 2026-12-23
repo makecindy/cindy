@@ -21744,6 +21744,7 @@
       "confirmDelete": {
         "title": "Eliminar tarea",
         "description": "¿Eliminar esta tarea? Esta acción no se puede deshacer.",
+        "collaborationHint": "Eliminar una tarea colaborativa no detiene automáticamente la colaboración. Si la colaboración sigue en curso, comprueba primero si es necesario detenerla.",
         "dirtyWorktreeWarning": "El worktree de esta tarea tiene cambios sin commit; se guardarán como una instantánea de git antes de eliminarla (la rama se conserva y se puede recuperar mediante git).",
         "gitOperationWorktreeWarning": "El worktree de esta tarea tiene una operación de Git en curso o conflictos sin resolver; este estado se guardará como una instantánea de git antes de eliminarla (la rama se conserva y se puede recuperar mediante git).",
         "unknownWorktreeWarning": "No se pudo verificar el estado del worktree de esta tarea; cualquier cambio sin confirmar quedará protegido antes de eliminar.",

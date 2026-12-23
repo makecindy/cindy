@@ -21404,6 +21404,7 @@
       "confirmDelete": {
         "title": "删除任务",
         "description": "确定要删除这个任务吗？删除后无法恢复。",
+        "collaborationHint": "删除协同任务不会自动结束协同。若协同仍在进行，请先确认是否需要结束协同。",
         "dirtyWorktreeWarning": "该任务的 worktree 有未提交的更改；删除前会自动保存为 git 快照（分支保留，可用 git 找回）。",
         "gitOperationWorktreeWarning": "该任务的 worktree 有进行中的 Git 操作或未解决的冲突；删除前会自动保存为 git 快照（分支保留，可用 git 找回）。",
         "unknownWorktreeWarning": "未能确认该任务的 worktree 状态；删除前会自动保护其中可能存在的未提交更改。",

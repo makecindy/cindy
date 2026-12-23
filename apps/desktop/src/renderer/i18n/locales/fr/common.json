@@ -21744,6 +21744,7 @@
       "confirmDelete": {
         "title": "Supprimer la tâche",
         "description": "Supprimer cette tâche ? Cette action est irréversible.",
+        "collaborationHint": "La suppression d'une tâche de collaboration n'arrête pas automatiquement la collaboration. Si la collaboration est toujours en cours, vérifiez d'abord s'il faut l'arrêter.",
         "dirtyWorktreeWarning": "Le worktree de cette tâche contient des modifications non commitées ; elles seront enregistrées sous forme de snapshot git avant la suppression (la branche est conservée et récupérable via git).",
         "gitOperationWorktreeWarning": "Le worktree de cette tâche comporte une opération Git en cours ou des conflits non résolus ; cet état sera enregistré comme instantané git avant la suppression (la branche est conservée et récupérable via git).",
         "unknownWorktreeWarning": "Impossible de vérifier l’état du worktree de cette tâche ; toute modification non validée sera protégée avant la suppression.",
