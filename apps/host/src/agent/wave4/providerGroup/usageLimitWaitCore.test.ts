@@ -25,14 +25,16 @@ const queued = (): AgentInputQueuedMessage => ({
   createOpts: { agentKind: 'codex', workingDir: '/project', model: 'fixture' },
 }) as AgentInputQueuedMessage;
 
-interface Options { reconcile?: boolean; eligible?: boolean; registry?: boolean; row?: Record<string, unknown>; owner?: string; file: string; snapshot?: AgentInputQueuedMessage[]; network?: HostUsageWaitPorts['network']; resetAt?: number | null }
+interface Options { gateFirstRead?: boolean; reconcile?: boolean; eligible?: boolean; registry?: boolean; row?: Record<string, unknown>; owner?: string; file: string; snapshot?: AgentInputQueuedMessage[]; network?: HostUsageWaitPorts['network']; resetAt?: number | null }
 
 function build(options: Options) {
   let owner = options.owner ?? 'owner-a';
   const clock = { now: 1_000_000 };
   const timers: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
   const sends: string[] = [];
-  const dispatched = Promise.withResolvers<void>();
+  let dispatched = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let reads = 0;
   let wait!: HostUsageWait;
   let resets = 0;
   const registry = options.registry ? createHostSchedulerRecoveryRegistry({
@@ -41,7 +43,7 @@ function build(options: Options) {
   }) : null;
   const store = createUsageLimitRecoveryStore({ filePath: () => `${options.file}.${owner}`, scopeKey: () => owner,
     log: { info() {}, warn() {} } });
-  const coordinator = new AgentInputCoordinator({
+  const make = () => new AgentInputCoordinator({
     emitProjection(projection) { if (options.reconcile !== false) wait?.reconcile(projection.sessionId); },
     isTurnRunning: () => false, hasPendingInteraction: () => false, hasAssistantProgressAfter: async () => false,
     getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
@@ -58,6 +60,7 @@ function build(options: Options) {
       void wait.waitForReset(id, signals, token, undefined, registry?.openUsageLimit(id, 'run', token, signals.message));
     },
   });
+  let coordinator = make();
   const hooks: { read?: () => void } = {};
   const row = { status: 'active', agentKind: 'codex', providerId: null, model: 'fixture', agentDeviceId: null, remoteHostId: null, ...options.row };
   const settled: string[] = [];
@@ -68,18 +71,24 @@ function build(options: Options) {
     clearTimer: handle => { (handle as { cleared: boolean }).cleared = true; },
     isEligible: async () => options.eligible !== false,
     resolveResetAt: async () => { resets++; return options.resetAt === undefined ? clock.now + 10_000 : options.resetAt; },
-    readRow: async () => { hooks.read?.(); return row; },
+    readRow: async () => {
+      hooks.read?.();
+      if (options.gateFirstRead && reads++ === 0) await gate.promise;
+      return row;
+    },
     isScheduleOriginCurrent: async () => true,
     ownerKey: () => owner,
-    coordinator,
+    get coordinator() { return coordinator; },
     store,
     settleTerminalChildTaskFailure: id => { settled.push(id); },
     scheduler: registry,
     network: options.network === undefined ? null : options.network,
     log: { info() {}, warn() {} },
   });
-  return { coordinator, wait, hooks, registry, resetCalls: () => resets, clock, timers, sends, dispatched: dispatched.promise, settled, networkCalls,
-    setOwner: (next: string) => { owner = next; }, store };
+  return { get coordinator() { return coordinator; }, wait, hooks, registry, resetCalls: () => resets, clock, timers, sends,
+    get dispatched() { return dispatched.promise; }, settled, networkCalls,
+    setOwner: (next: string) => { owner = next; }, store, reads: () => reads, openGate: () => gate.resolve(),
+    rebuild: () => { dispatched = Promise.withResolvers<void>(); coordinator = make(); } };
 }
 type Harness = ReturnType<typeof build>;
 
@@ -271,4 +280,25 @@ test('a restored wait for a session that is no longer eligible leaves no record 
   await until(() => second.store.readAll().length === 0, 'record removed');
   assert.equal(second.timers.length, 0);
   second.wait.dispose();
+});
+
+test('a save still running from before a suspend cannot reach the same token on a rebuilt coordinator', async (t) => {
+  const h = build({ file: tmp(t), gateFirstRead: true });
+  await h.coordinator.enqueue(SESSION, queued());
+  await h.dispatched;
+  h.coordinator.onTurnEvent(SESSION, 'error', LIMIT_MESSAGE, { sdkError: 'rate_limit' });
+  h.coordinator.onTurnEvent(SESSION, 'done');
+  await until(() => h.reads() > 0, 'old save started');
+  h.wait.suspend();
+  h.rebuild();
+  await h.wait.restoreAll();
+  await failWithLimit(h);
+  const fresh = h.store.readAll()[0]!;
+  h.openGate();
+  await flush();
+  await h.wait.flush();
+  await flush();
+  assert.deepEqual(h.store.readAll().map(record => record.id), [fresh.id]);
+  assert.equal(h.coordinator.hasUsageLimitRecovery(SESSION), true);
+  h.wait.dispose();
 });

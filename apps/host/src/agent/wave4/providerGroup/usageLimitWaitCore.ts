@@ -53,7 +53,7 @@ export interface HostUsageWaitPorts {
 }
 
 export interface HostUsageWait {
-  usage: UsageLimitAutoResume;
+  readonly usage: UsageLimitAutoResume;
   waitForReset(sessionId: string, signals: Signals, token: number, recovery?: UsageLimitRecoveryOptions,
     pending?: SchedulerRecoveryPending): Promise<boolean>;
   restoreAll(): Promise<void>;
@@ -71,6 +71,7 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
   const { store } = ports;
   const saved = new Map<string, { token: number; record: SavedUsageLimitWait }>();
   let suspended = false;
+  let epoch = 0;
 
   const isValid = async (record: SavedUsageLimitWait): Promise<boolean> => {
     const row = await ports.readRow(record.sessionId);
@@ -96,17 +97,21 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
       ports.log.warn('could not cancel saved usage-limit wait', { sessionId, error: String(error) }));
   };
 
-  const usage = new UsageLimitAutoResume({
+  const createUsage = () => {
+    const own = ++epoch;
+    const active = () => own === epoch && !suspended;
+    return new UsageLimitAutoResume({
     now: ports.now, random: ports.random, setTimer: ports.setTimer, clearTimer: ports.clearTimer,
     isEligible: ports.isEligible, resolveResetAt: ports.resolveResetAt, canSwitchAccount: ports.canSwitchAccount,
-    arm: (sessionId, token, resumeAt) => ports.coordinator.armUsageLimitWait(sessionId, token, resumeAt),
-    isCurrent: (sessionId, token) => !suspended && ports.coordinator.isUsageLimitWaitCurrent(sessionId, token),
+    arm: (sessionId, token, resumeAt) => active() && ports.coordinator.armUsageLimitWait(sessionId, token, resumeAt),
+    isCurrent: (sessionId, token) => active() && ports.coordinator.isUsageLimitWaitCurrent(sessionId, token),
     saveWait: async (sessionId, token, resumeAt, attempts, groupQuota) => {
       const scope = ports.ownerKey();
+      if (!active()) return false;
       const snapshot = ports.coordinator.snapshotUsageLimitRecovery(sessionId, token);
-      if (!snapshot || suspended) return false;
+      if (!snapshot) return false;
       const row = await ports.readRow(sessionId);
-      const live = () => scope === ports.ownerKey() && !suspended && ports.coordinator.isUsageLimitWaitCurrent(sessionId, token);
+      const live = () => scope === ports.ownerKey() && active() && ports.coordinator.isUsageLimitWaitCurrent(sessionId, token);
       if (!row || !live()) return false;
       const prior = saved.get(sessionId);
       const record: SavedUsageLimitWait = { ...snapshot, sessionId, resumeAt, attempts, groupQuota,
@@ -114,7 +119,7 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
         savedAt: prior?.token === token ? prior.record.savedAt : ports.now(), route: usageLimitSavedRoute(row) };
       saved.set(sessionId, { token, record });
       if (!await store.save(record, live)) return false;
-      if (scope !== ports.ownerKey() || suspended) return false;
+      if (scope !== ports.ownerKey() || !active()) return false;
       if (!ports.coordinator.isUsageLimitWaitCurrent(sessionId, token)) {
         await store.take(sessionId, record.id);
         return false;
@@ -122,6 +127,7 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
       return true;
     },
     cancel: (sessionId, token) => {
+      if (!active()) return;
       const had = ports.coordinator.hasUsageLimitRecovery(sessionId, token);
       ports.coordinator.cancelUsageLimitWait(sessionId, token);
       if (had) ports.settleTerminalChildTaskFailure(sessionId);
@@ -129,15 +135,18 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
     continueSession: async (sessionId, token, info) => {
       const scope = ports.ownerKey();
       const wait = saved.get(sessionId);
-      if (wait?.token !== token || !await isValid(wait.record) || scope !== ports.ownerKey() || suspended) return 'superseded';
+      if (!active() || wait?.token !== token) return 'superseded';
+      if (!await isValid(wait.record) || scope !== ports.ownerKey() || !active()) return 'superseded';
       if (ports.scheduler?.resumeQuotaWait(sessionId, 'usage', token) === false) return 'capacity-wait';
       if (!await store.take(sessionId, wait.record.id)) return 'superseded';
-      if (scope !== ports.ownerKey() || suspended) return 'superseded';
+      if (scope !== ports.ownerKey() || !active()) return 'superseded';
       saved.delete(sessionId);
       return ports.coordinator.continueAfterUsageLimitReset(sessionId, token, info);
     },
     log: ports.log.info,
-  });
+    });
+  };
+  let usage = createUsage();
 
   const waitForReset: HostUsageWait['waitForReset'] = async (sessionId, signals, token, recovery, pending) => {
     const { scheduler, network } = ports;
@@ -175,9 +184,11 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
     const record = store.readAll().find(wait => wait.sessionId === sessionId);
     if (!record) return;
     const scope = ports.ownerKey();
+    const own = epoch;
+    const stale = () => scope !== ports.ownerKey() || suspended || own !== epoch;
     const generation = ports.coordinator.getGeneration(sessionId);
     const valid = await isValid(record);
-    if (scope !== ports.ownerKey() || suspended || saved.has(sessionId)) return;
+    if (stale() || saved.has(sessionId)) return;
     if (!valid) { await store.take(sessionId, record.id); return; }
     if (!store.readAll().some(wait => wait.sessionId === sessionId && wait.id === record.id)) return;
     const pending = { token: 0, record };
@@ -185,7 +196,7 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
     const token = ports.coordinator.restoreUsageLimitRecovery(sessionId, record, generation);
     if (token === null) { forgetIfCurrent(sessionId, pending); return; }
     pending.token = token;
-    if (!await ports.isEligible(sessionId) || scope !== ports.ownerKey() || suspended || saved.get(sessionId) !== pending) {
+    if (!await ports.isEligible(sessionId) || stale() || saved.get(sessionId) !== pending) {
       ports.coordinator.cancelUsageLimitWait(sessionId, token);
       forgetIfCurrent(sessionId, pending);
       return;
@@ -199,7 +210,7 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
   };
 
   return {
-    usage,
+    get usage() { return usage; },
     waitForReset,
     async restoreAll() {
       suspended = false;
@@ -225,7 +236,10 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
     },
     suspend() {
       suspended = true;
-      usage.suspend();
+      const retired = usage;
+      usage = createUsage();
+      retired.suspend();
+      retired.dispose();
       for (const [sessionId, wait] of saved) ports.coordinator.unloadUsageLimitRecovery(sessionId, wait.token);
       saved.clear();
     },
