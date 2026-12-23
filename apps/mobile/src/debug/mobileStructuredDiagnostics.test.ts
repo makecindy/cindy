@@ -167,6 +167,41 @@ describe('mobile structured diagnostics wiring', () => {
     expect(env.consentListeners.size).toBe(0);
   });
 
+  it('publishes the background scene with the latest link state without waiting for paused timers', async () => {
+    const { Platform } = await import('react-native');
+    const native = await import('./nativeCrashDiagnostics');
+    const wiring = await import('./mobileStructuredDiagnostics');
+    const update = vi.fn(async () => undefined);
+    const os = vi.spyOn(Platform, 'OS', 'get');
+    os.mockReturnValue('android');
+    native.setCrashDiagnosticsTestOverrides({ nativeModule: () => ({ updateCrashScene: update }) });
+    env.consent = 'allowed';
+    const realNow = Date.now.bind(Date);
+    let skew = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skew);
+    wiring.setMobileDiagnosticsRoute('/plugins');
+    const stop = wiring.startMobileStructuredDiagnostics();
+    try {
+      await wiring.setAutoDiagnosticsEnabled(true);
+      await vi.waitFor(() => expect(update).toHaveBeenCalledWith('active', 'plugins', expect.any(String), expect.any(String)));
+      wiring.setMobileDiagnosticsDeviceLinkStatus('online');
+      skew += 2_000;
+      env.appStateListeners.forEach(listener => listener('background'));
+      expect(update).toHaveBeenLastCalledWith('active>background', 'plugins', expect.any(String), expect.stringMatching(/^2[0-9u]{7}:\d+$/));
+      const calls = update.mock.calls.length;
+      skew += 11_000;
+      wiring.setMobileDiagnosticsDeviceLinkStatus('stopped');
+      expect(update).toHaveBeenCalledTimes(calls + 1);
+      expect(update).toHaveBeenLastCalledWith('active>background', 'plugins', expect.any(String), expect.stringMatching(/^0[0-9u]{7}:\d+$/));
+    } finally {
+      stop();
+      clock.mockRestore();
+      os.mockRestore();
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null });
+      wiring.setMobileDiagnosticsDeviceLinkStatus(null);
+    }
+  });
+
   it('queues a pending iOS launch crash when consent is granted during the same run', async () => {
     const wiring = await import('./mobileStructuredDiagnostics');
     const native = await import('./nativeCrashDiagnostics');

@@ -293,6 +293,7 @@ import {
 } from './project-resource-cli.js';
 import {
   beginPiModelRequest,
+  recordPiRequestStartedAt,
   createPiTranslateContext,
   disposePiTranslateContext,
   isCurrentTurnHostAbortRequested,
@@ -4252,6 +4253,9 @@ export class PiAgent extends BaseAgent {
             cacheReadTokens: seg.cacheRead,
             cacheCreateTokens: seg.cacheWrite,
             ...(seg.cost > 0 ? { costUsd: seg.cost } : {}),
+            ...(seg.requestedAt !== undefined && Number.isFinite(seg.requestedAt) && seg.requestedAt > 0
+              ? { requestedAt: seg.requestedAt }
+              : {}),
             recordedAt,
           });
         }
@@ -4735,6 +4739,7 @@ export class PiAgent extends BaseAgent {
               serverName: mcpTarget.serverName,
               toolName: mcpTarget.toolName,
               toolParams: input,
+              ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
             });
             if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
               return policy;
@@ -5531,6 +5536,7 @@ export class PiAgent extends BaseAgent {
             if (event.message.startsWith(prefix) && event.message.length <= prefix.length + 1024) {
               try {
                 const metadata = projectPiRequestDiagnostics(JSON.parse(event.message.slice(prefix.length)));
+                recordPiRequestStartedAt(ctx);
                 providerRequestObservedAt = performance.now();
                 providerTurnObservedAt ??= providerRequestObservedAt;
                 providerFirstOutputLogged = false;
@@ -5847,6 +5853,9 @@ export class PiAgent extends BaseAgent {
         onExit: ({ code, signal, turnDiagnostic }) => {
           const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx, true);
           const usage = ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
+          const unconfirmedToolUseIds = !remote && ctx.isStreaming && ctx.pendingHostTurnStartToken === null
+            ? [...ctx.toolNamesByCallId.keys()]
+            : [];
           piProcessExited = true;
           clearPiSubagentRefreshTimer();
           void deferProxyDisposalForDetachedRuns();
@@ -5867,6 +5876,9 @@ export class PiAgent extends BaseAgent {
                   + (turnDiagnostic ? `\nPi RPC: ${turnDiagnostic}` : ''),
                 isTerminal: true,
                 usage,
+                ...(unconfirmedToolUseIds.length > 0
+                  ? { reason: 'pi-tool-result-unknown', unconfirmedToolUseIds }
+                  : {}),
               },
               source: 'pi',
             });
@@ -9593,11 +9605,13 @@ export class PiAgent extends BaseAgent {
           const classifier = this.deps.getMcpToolApprovalPolicy;
           if (!classifier) return null;
           if (!mcpTarget) return null;
+          const permissionSessionId = getPermissionCtx().sessionId;
           try {
             const policy = classifier({
               serverName: mcpTarget.serverName,
               toolName: mcpTarget.toolName,
               toolParams: input,
+              ...(permissionSessionId ? { sessionId: permissionSessionId } : {}),
             });
             if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
               return policy;

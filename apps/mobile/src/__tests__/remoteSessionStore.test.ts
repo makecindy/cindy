@@ -6364,9 +6364,9 @@ describe('remoteSessionStore', () => {
 });
 
 describe('maker:session-model-pref:changed push 路由', () => {
-  it('路由进 sessionModelMirror(镜像可读),非法 payload 静默忽略', async () => {
-    const { makeSessionMirrorAccessors, clearSessionMirror } = await import('@/session/sessionModelMirror');
-    const acc = makeSessionMirrorAccessors('s-pref', vi.fn());
+  it('记到发来推送的那台电脑名下，之后在它上面开的任务都能读到', async () => {
+    const { draftModelMemoryFor, __resetForTest } = await import('@/session/draftModelMemory');
+    __resetForTest();
     remoteSessionStore.applyRemotePush('dev-1', 'maker:session-model-pref:changed', {
       sessionId: 's-pref',
       agent: 'codex',
@@ -6375,12 +6375,10 @@ describe('maker:session-model-pref:changed push 路由', () => {
       effort: 'xhigh',
       fast: true,
     });
-    expect(acc.getEffort('codex', 'xd', 'gpt-5.5')).toBe('xhigh');
-    expect(acc.getFast('codex', 'xd', 'gpt-5.5')).toBe(true);
-
-    remoteSessionStore.applyRemotePush('dev-1', 'maker:session-model-pref:changed', { nope: 1 });
-    expect(acc.getEffort('codex', 'xd', 'nope')).toBeUndefined();
-    clearSessionMirror('s-pref');
+    expect(draftModelMemoryFor('dev-1').getEffort('codex', 'xd', 'gpt-5.5')).toBe('xhigh');
+    expect(draftModelMemoryFor('dev-1').getFast('codex', 'xd', 'gpt-5.5')).toBe(true);
+    expect(draftModelMemoryFor('dev-2').getEffort('codex', 'xd', 'gpt-5.5')).toBeUndefined();
+    __resetForTest();
   });
 });
 
