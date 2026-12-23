@@ -221,6 +221,7 @@ export function parseModelsListResponse(
   if (!list) return null;
   const glmModels = /^https:\/\/open\.bigmodel\.cn\/api\/paas\/v4\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
   const anthropicModels = /^https:\/\/api\.anthropic\.com\/v1\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
+  const tokenHub = /^https:\/\/tokenhub\.tencentmaas\.(?:com|cn)\/v1\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
   const isOpenRouter = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl);
   const imageCatalog = isOpenRouter && new URL(sourceUrl).searchParams.get('output_modalities') === 'image';
   const copilot = sourceUrl && copilotModelsUrl(sourceUrl);
@@ -263,6 +264,11 @@ export function parseModelsListResponse(
                     : google ? google.name.slice('models/'.length) : null
           : null;
     if (!id || seen.has(id)) continue;
+    if (tokenHub) {
+      const row = item as { status?: unknown; max_output_tokens?: unknown };
+      if ((row.status !== undefined && row.status !== 'online') || typeof row.max_output_tokens !== 'number' ||
+          !Number.isFinite(row.max_output_tokens) || row.max_output_tokens <= 0) continue;
+    }
     onCatalogId?.(id);
     if (isOpenRouter && item && typeof item === 'object') {
       const endpoints = (item as { endpoints?: unknown }).endpoints;
