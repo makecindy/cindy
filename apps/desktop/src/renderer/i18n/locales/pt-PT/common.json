@@ -16217,7 +16217,7 @@
         "reactions": "Reações com emoji",
         "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
         "progressCard": "Cartão de progresso",
-        "progressCardHint": "Desative para ocultar o progresso e receber o resultado numa nova mensagem quando a tarefa terminar.",
+        "progressCardHint": "Desative para ocultar o progresso. Normalmente, a resposta chega numa nova mensagem quando a tarefa termina. Antes de fazer uma pergunta ou pedir confirmação, parte do texto da resposta poderá ainda assim ser enviada.",
         "saveFailed": "Não foi possível guardar. Tente novamente."
       },
       "externalNote": "Após a associação, Telegram e Feishu/Lark só aceitam mensagens privadas do proprietário. Os grupos seguem as definições de participação de cada plataforma e as permissões das ferramentas de {{name}}. Tarefas separadas partilham ficheiros e memória.",

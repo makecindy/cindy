@@ -16075,7 +16075,7 @@
         "reactions": "Emoji-Reaktionen",
         "reactionsHint": "Automatisch mit einem Emoji auf eingehende Nachrichten reagieren.",
         "progressCard": "Fortschrittskarte",
-        "progressCardHint": "Wenn die Karte deaktiviert ist, wird der Fortschritt ausgeblendet und das Ergebnis als neue Nachricht gesendet.",
+        "progressCardHint": "Wenn die Karte deaktiviert ist, wird kein Fortschritt angezeigt. Die Antwort kommt meist nach Abschluss der Aufgabe als neue Nachricht. Bevor eine Frage gestellt oder um Bestätigung gebeten wird, kann dennoch schon ein Teil des Antworttexts gesendet werden.",
         "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen."
       },
       "externalNote": "Nach der Verknüpfung nehmen Telegram und Feishu/Lark private Nachrichten nur vom Besitzer an. Für Gruppen gelten die jeweiligen Teilnahme-Einstellungen und die Tool-Berechtigungen von {{name}}. Getrennte Aufgaben teilen Dateien und Erinnerungen.",

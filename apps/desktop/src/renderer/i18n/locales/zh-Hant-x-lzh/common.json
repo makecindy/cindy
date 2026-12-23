@@ -16000,7 +16000,7 @@
         "reactions": "表情回應",
         "reactionsHint": "收訊即以表情應之。",
         "progressCard": "工作進度卡",
-        "progressCardHint": "關之則不示進度，事畢另發新訊以告其果。",
+        "progressCardHint": "關之則不示進度。常俟事畢，另發新訊以覆。發問或請確認之前，猶或先發覆文之一部。",
         "saveFailed": "未能存之，請再試。"
       },
       "externalNote": "Telegram 與飛書/Lark 既綁定，私訊惟受已繫使用者。群訊依各平台參與之設，工具循 {{name}} 之權柄。差事雖分，資料與記憶共用。",
