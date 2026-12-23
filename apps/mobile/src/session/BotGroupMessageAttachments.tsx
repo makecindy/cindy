@@ -11,6 +11,7 @@ import {
 } from "@/chat/chatServerMediaCache";
 import type { ChatServerMedia, ResolveChatServerMedia } from "@/chat/chatServerClient";
 import { RemoteAttachmentGallery, type GalleryAttachment } from "./RemoteAttachmentPreview";
+import { startMessageMediaOpen, type MessageImageOpen } from "./messageImageOpen";
 import { presentNativeInformationalAlert } from "./nativeInformationalAlert";
 import { Text } from "@/components/AppText";
 import { spacing, textStyles, useTheme } from "@/theme";
@@ -367,6 +368,15 @@ function drainPreviews() {
   }
 }
 
+function serverPreviewTarget(attachment: BotGroupAttachment): { id: string; imageOpen?: MessageImageOpen } {
+  return {
+    id: attachment.id,
+    ...(attachment.category === "image" || attachmentPreviewKind(attachment.name, attachment.mimeType) === "image"
+      ? { imageOpen: startMessageMediaOpen("image") }
+      : {}),
+  };
+}
+
 function ServerAttachments({
   roomId,
   historyRevision,
@@ -583,7 +593,7 @@ function ServerAttachments({
           ),
     ),
   );
-  const [filePreview, setFilePreview] = useState<string | null>(null);
+  const [filePreview, setFilePreview] = useState<{ id: string; imageOpen?: MessageImageOpen } | null>(null);
   const readyAttachments = runs.flatMap((run) =>
     run.kind === "ready" ? run.attachments : [],
   );
@@ -593,7 +603,7 @@ function ServerAttachments({
     lastHandledOpenNonce.current = openRequest.nonce;
     const ready = readyAttachments.find((item) => item.id === openRequest.id);
     if (ready) {
-      setFilePreview(ready.id);
+      setFilePreview(serverPreviewTarget(ready));
       return;
     }
     const pending = runs.find(
@@ -609,7 +619,7 @@ function ServerAttachments({
   }, [openRequest, readyAttachments, runs, t]);
   const open = (id: string) => {
     const attachment = readyAttachments.find((item) => item.id === id);
-    if (attachment) setFilePreview(id);
+    if (attachment) setFilePreview(serverPreviewTarget(attachment));
   };
   const resolveFile = async (id: string, signal: AbortSignal) => {
     const value = await resolve(id, signal);
@@ -696,8 +706,9 @@ function ServerAttachments({
       )}
       {filePreview ? (
         <RemoteAttachmentGallery
-          key={filePreview}
-          selectedId={filePreview}
+          key={filePreview.id}
+          selectedId={filePreview.id}
+          imageOpen={filePreview.imageOpen}
           onClose={() => setFilePreview(null)}
           items={readyAttachments.map((item): GalleryAttachment => ({
             id: item.id, name: item.name, mimeType: item.mimeType,

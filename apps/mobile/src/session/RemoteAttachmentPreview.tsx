@@ -89,10 +89,11 @@ async function shareItem(uri: string, name: string, mimeType?: string) {
   }
 }
 
-export function RemoteAttachmentGallery({ items, selectedId, annotation, onClose }: {
+export function RemoteAttachmentGallery({ items, selectedId, annotation, imageOpen, onClose }: {
   items: readonly GalleryAttachment[];
   selectedId: string;
   annotation?: ImageLightboxProps['annotation'];
+  imageOpen?: ImageLightboxProps['imageOpen'];
   onClose(): void;
 }) {
   const only = items.length === 1 ? items[0] : undefined;
@@ -119,6 +120,7 @@ export function RemoteAttachmentGallery({ items, selectedId, annotation, onClose
   return <ImageLightbox
     images={pages}
     annotation={annotation}
+    imageOpen={imageOpen}
     initialImageKey={initial.key}
     initialUrl={initial.url}
     resolveOpaqueSource
