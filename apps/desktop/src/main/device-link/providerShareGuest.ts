@@ -101,7 +101,6 @@ const guest = createProviderShareGuestCore({
     stop: () => stopProviderShareCrossRegion(),
   },
   prefs: {
-    withLeave: (shareId, leave) => withProviderShareGuestLeave(shareId, leave),
     isCredentialConsentSkipped: (shareId, mode) => isProviderShareCredentialConsentSkipped(shareId, mode ?? 'quiet'),
     retryRemovals: retryProviderShareGuestPrefsRemovals,
   },
