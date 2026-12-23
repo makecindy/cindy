@@ -20,7 +20,7 @@ export const HOST_SHARE_GUEST_RUNTIME_NOTES = {
   usage: '用量只走 B6 的同一个用量实例和同一把写闸：本地执行的用量记录排进一笔用量事务并落盘，事务里再核准入代次、作用域和闸门是否开着。换代后迟到的、或在掉线期间才轮到的记录被丢弃；掉线前已记下、重连后才轮到的记录是真实发生的用量，照常落盘。读取走同一实例的读视图。',
   effects: 'lifecycle 给生命周期／成员结清的 effects 与 openUsage：中止、在跑控制者、严格清理来自同一个活 runHost；转分享裁剪、直接执行清理和写闸分别来自执行 Core、当前作用域的直接执行日志和 B6。',
   fresh: '恢复只认本轮恢复开始之后才开始、并且完整成功的属主列表读取（与重连闸门同一套读取序号）：先后刷新两次，第一次可能并进恢复之前就在跑的读取，第二次一定是新的；读取序号没有超过恢复开始时的序号就按失败处理，不拿换手或换代之前的旧名单放行。',
-  handover: 'handover 端口由合装接 B7 保险库的换手刷新：pending 为真时一律拒绝准入，恢复在结清待清理项之后调用 settle，成功且 pending 转为假才继续；失败保持拒绝，下一轮恢复重试。代次为零（重启或重建）时 B7 这道闸不生效，由上面的新读取要求保证 B11 不在权威对账完成前放行。',
+  handover: 'handover 端口由合装接 B7 保险库的换手刷新：准入作用域键带上它的写入者代次，换手即重置准入、中止来宾并要求重新恢复，不依赖外层作用域键是否变化；pending 为真时一律拒绝准入，恢复在结清待清理项之后调用 settle，成功且 pending 转为假才继续；失败保持拒绝，下一轮恢复重试。代次为零（重启或重建）时 B7 这道闸不生效，由上面的新读取要求保证 B11 不在权威对账完成前放行。',
   journal: '每个作用域一份直接执行日志，作用域一换就中止旧日志的信号；续租的截止由属主侧双时钟决定，路由在两个时钟任一到期就不再放行。恢复时连做两次对账：第一次可能并进恢复之前别处发起、因闸门关着而空转的对账，第二次一定在恢复自己的上下文里完整跑一遍。',
 } as const;
 
@@ -51,6 +51,7 @@ export interface HostShareGuestGate {
 }
 
 export interface HostShareGuestHandover {
+  generation(): number;
   pending(): boolean;
   settle(check: Check): Promise<void>;
 }
@@ -136,7 +137,10 @@ export function createHostShareGuestRuntime(sources: HostShareGuestRuntimeSource
   const admission = createShareGuestAdmission({
     gate: inner,
     open: () => !closed && !!gate?.open() && !sources.handover?.pending(),
-    scope: () => (closed ? null : sources.scope()?.key ?? null),
+    scope: () => {
+      const key = closed ? null : sources.scope()?.key ?? null;
+      return key === null || !sources.handover ? key : JSON.stringify([key, sources.handover.generation()]);
+    },
     abortGuests: () => runHost.abortControllers(isGuest),
     warn: sources.warn,
     recover: {

@@ -552,8 +552,9 @@ test('recovery only trusts an owner list read that started after recovery itself
 });
 
 test('a pending vault handover keeps every guest refused until its roster refresh settles, and a failed refresh can be retried', async t => {
-  const handover = { waiting: true, attempts: 0, fail: true, checks: [] as Array<() => void> };
+  const handover = { generation: 1, waiting: true, attempts: 0, fail: true, checks: [] as Array<() => void> };
   const port: HostShareGuestHandover = {
+    generation: () => handover.generation,
     pending: () => handover.waiting,
     async settle(check) {
       handover.attempts++;
@@ -572,9 +573,13 @@ test('a pending vault handover keeps every guest refused until its roster refres
   assert.equal(handover.attempts, 2);
   assert.equal(admitted(h), true);
   const grant = h.runtime.admission.view.captureGuest(GUEST);
+  handover.generation++;
   handover.waiting = true;
   assert.equal(admitted(h), false, 'a new handover refuses guests again at once');
   assert.throws(() => grant.assertCurrent(), /expired/);
+  await h.runtime.admission.recover();
+  assert.equal(handover.attempts, 3, 'a handover under an unchanged owner scope still gets a fresh recovery and settle');
+  assert.equal(admitted(h), true);
   h.state.policy++;
   assert.throws(() => handover.checks.at(-1)!(), /unavailable/, 'the settle check dies with the recovery scope');
 });
