@@ -6,7 +6,7 @@ import { captureProviderManagementScope } from '../provider-group/managementScop
 import { ownerScopedUserDataPath, activeOwnerScopeKey } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { createLogger } from '../logger.js';
-import { isShareAvailabilityNotFoundError } from './providerShareAvailabilityBackoff.js';
+import { isShareAvailabilityNotFoundError } from './providerShareAvailabilityErrorsCore.js';
 
 export { isShareAvailabilityNotFoundError };
 

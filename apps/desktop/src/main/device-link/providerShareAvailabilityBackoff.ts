@@ -23,17 +23,6 @@ const MAX_PUBLISHED_POLICY_ENTRIES = 1024;
 const MAX_CONVERGED_DISABLED_ENTRIES = 2048;
 const MAX_CATALOG_RESET_GENERATIONS = 2048;
 
-export function isShareAvailabilityNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const candidate = error as { code?: unknown; statusCode?: unknown; status?: unknown };
-  const status = typeof candidate.statusCode === 'number'
-    ? candidate.statusCode
-    : typeof candidate.status === 'number'
-      ? candidate.status
-      : undefined;
-  return candidate.code === 'NOT_FOUND' && status === 404;
-}
-
 export function classifyStandbySyncFailure(error: unknown): StandbySyncFailureKind | null {
   if (!error || typeof error !== 'object') return null;
   const candidate = error as { code?: unknown; statusCode?: unknown; status?: unknown };

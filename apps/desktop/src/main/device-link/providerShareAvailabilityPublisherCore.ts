@@ -15,12 +15,12 @@ import {
   clearStandbyPublishedPolicy,
   expectedErrorsForStandbyProbe,
   getStandbyPublishedPolicy,
-  isShareAvailabilityNotFoundError,
   isStandbyDisabledConverged,
   markStandbyDisabledConverged,
   setStandbyPublishedPolicy,
   standbyPublishBackoff,
 } from './providerShareAvailabilityBackoff.js';
+import { isShareAvailabilityNotFoundError } from './providerShareAvailabilityErrorsCore.js';
 import { consistentShareAvailabilityModels, type ShareAvailabilityModel as Model } from './providerShareAvailabilityModels.js';
 
 export interface ShareAvailabilityExecutor { deviceId: string; providerId: string; models: Model[]; limit: number }
