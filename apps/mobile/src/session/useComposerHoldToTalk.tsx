@@ -39,12 +39,10 @@ export interface HoldToTalkOverlaySink {
 }
 
 export interface HoldToTalkHybridDriver {
-  limitSeconds?: number;
   start(
     overlay: HoldToTalkOverlaySink,
     readInteractionSound?: (deviceId: string) => Promise<boolean | undefined>,
   ): Promise<HoldToTalkOutcome | null>;
-  pauseForLimit?(): Promise<void>;
   finish(kind: HoldToTalkExternalActionKind): Promise<HoldToTalkOutcome>;
   cancel(): void;
 }
@@ -76,7 +74,6 @@ export interface ComposerHoldToTalk {
 }
 
 const NOTICE_MS = 5000;
-const HYBRID_HOLD_LIMIT_SECONDS = 180;
 const HOLD_PRESS_DURATION_MS = 300;
 const HOLD_ALLOWABLE_MOVEMENT = 24;
 const SHORT_PRESS_MAX_MOVEMENT = 16;
@@ -184,9 +181,7 @@ export function useComposerHoldToTalk({
     releaseToSend: t('composer.holdToTalk.releaseToSend'),
     releaseToCancel: t('composer.holdToTalk.releaseToCancel'),
     releaseToEdit: t('composer.holdToTalk.releaseToEdit'),
-    secondsLeft: t('composer.holdToTalk.secondsLeft', { seconds: '{count}' }),
     tapToSend: t('composer.holdToTalk.tapToSend'),
-    tapLimitReached: t('composer.holdToTalk.tapLimitReached', { seconds: '{count}' }),
     cancel: t('composer.holdToTalk.cancel'),
     edit: t('composer.holdToTalk.edit'),
     send: t('composer.holdToTalk.send'),
@@ -210,7 +205,6 @@ export function useComposerHoldToTalk({
     resetMinimized();
     const seq = ++runSeqRef.current;
     const startedAtMs = Date.now();
-    const limitSeconds = driver.limitSeconds ?? HYBRID_HOLD_LIMIT_SECONDS;
     const sessionId = `rn-voice-overlay-${++nextOverlaySessionId}`;
     activeSessionIdRef.current = sessionId;
     const previousDriver = activeDriverRef.current;
@@ -240,10 +234,6 @@ export function useComposerHoldToTalk({
 
     const handleAction = (kind: HoldToTalkOverlayAction, options?: { preserveWithoutFocus?: boolean }) => {
       if (runSeqRef.current !== seq || finishingSeqRef.current === seq) return;
-      if (kind === 'limitReached') {
-        void driver.pauseForLimit?.().catch(() => undefined);
-        return;
-      }
       if (kind === 'minimize') {
         if (!tapMode || minimizedRef.current) return;
         enterMinimized({
@@ -259,7 +249,7 @@ export function useComposerHoldToTalk({
           edit: () => handleAction('edit'),
           cancel: () => handleAction('cancel'),
           send: () => handleAction('send'),
-        }, limitSeconds);
+        });
         return;
       }
       finishingSeqRef.current = seq;
@@ -306,8 +296,6 @@ export function useComposerHoldToTalk({
       sessionId,
       tapMode,
       minimizeSupported: tapMode,
-      startedAt: startedAtMs,
-      limitSeconds,
       strings: stringsRef.current,
       onAction: handleAction,
     });

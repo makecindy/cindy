@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   __testing,
-  chooseMobileVoiceOverlayAction,
   getMobileVoiceOverlaySnapshot,
   presentMobileVoiceOverlay,
   subscribeMobileVoiceOverlay,
@@ -15,9 +14,7 @@ const strings = {
   releaseToSend: 'Release to send',
   releaseToCancel: 'Release to cancel',
   releaseToEdit: 'Release to edit',
-  secondsLeft: '{count}s left',
   tapToSend: 'Tap send',
-  tapLimitReached: '{count}s limit reached',
   cancel: 'Cancel',
   edit: 'Edit',
   send: 'Send',
@@ -26,7 +23,7 @@ const strings = {
 };
 
 function present(onAction = vi.fn()): ReturnType<typeof vi.fn> {
-  expect(presentMobileVoiceOverlay({ sessionId, tapMode: true, limitSeconds: 180, strings, onAction })).toBe(true);
+  expect(presentMobileVoiceOverlay({ sessionId, tapMode: true, strings, onAction })).toBe(true);
   return onAction;
 }
 
@@ -89,30 +86,6 @@ describe('mobileVoiceOverlayStore stable snapshot', () => {
     const after = getMobileVoiceOverlaySnapshot();
     expect(after).not.toBe(before);
     expect(after?.phase).toBe('listening');
-  });
-
-  it('emits once when the held limit flips and keeps held pushes silent', () => {
-    const onAction = present();
-    const before = getMobileVoiceOverlaySnapshot();
-    const listener = vi.fn();
-    const unsubscribe = subscribeMobileVoiceOverlay(listener);
-    chooseMobileVoiceOverlayAction(sessionId, 'limitReached');
-    expect(listener).toHaveBeenCalledTimes(1);
-    expect(onAction).toHaveBeenCalledTimes(1);
-    const held = getMobileVoiceOverlaySnapshot();
-    expect(held).not.toBe(before);
-    expect(held?.held).toBe(true);
-    updateMobileVoiceOverlay(sessionId, { settled: '', pending: '', level: 0.75, phase: 'listening' });
-    expect(listener).toHaveBeenCalledTimes(2);
-    const listening = getMobileVoiceOverlaySnapshot();
-    expect(listening).not.toBe(held);
-    expect(listening?.phase).toBe('listening');
-    expect(listening?.level).toBe(0);
-    listener.mockClear();
-    updateMobileVoiceOverlay(sessionId, { settled: '', pending: '', level: 0.9, phase: 'listening' });
-    expect(listener).not.toHaveBeenCalled();
-    expect(getMobileVoiceOverlaySnapshot()).toBe(listening);
-    unsubscribe();
   });
 
   it('ignores an update whose level normalises onto the current value', () => {

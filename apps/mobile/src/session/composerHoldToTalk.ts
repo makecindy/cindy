@@ -2,7 +2,7 @@ import { resolveFallbackSpeechLocale } from '@cindy/voice-input-core';
 
 export type HoldToTalkFailureReason = 'micDenied' | 'micUnavailable' | 'unsupported' | 'recognition' | 'rateLimited';
 
-export type HoldToTalkExternalActionKind = 'send' | 'edit' | 'cancel' | 'interrupted' | 'limitReached';
+export type HoldToTalkExternalActionKind = 'send' | 'edit' | 'cancel' | 'interrupted';
 
 export type HoldToTalkOverlayAction = HoldToTalkExternalActionKind | 'minimize';
 
@@ -99,7 +99,6 @@ export function parseHoldToTalkExternalAction(payload: unknown): HoldToTalkOverl
     || kind === 'edit'
     || kind === 'cancel'
     || kind === 'interrupted'
-    || kind === 'limitReached'
     || kind === 'minimize'
   ) {
     return kind;
