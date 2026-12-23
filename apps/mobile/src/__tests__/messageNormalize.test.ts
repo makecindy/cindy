@@ -962,6 +962,21 @@ describe('normalizeRemoteMessages', () => {
     }
   });
 
+  it('does not reuse an earlier-turn image unless the caller preserves the receipt after its call', () => {
+    const url = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+    const rows = [
+      message({ id: 'user', role: 'user', content: 'draw', createdAt: '2026-01-01T00:00:01.000Z' }),
+      message({ id: 'call', role: 'tool_use', toolUseId: 'call_1',
+        content: { toolName: 'image_generate' }, createdAt: '2026-01-01T00:00:02.000Z' }),
+      message({ id: 'receipt', role: 'tool_result', toolUseId: 'call_1',
+        content: JSON.stringify({ xdt_image_url: url }), createdAt: '2026-01-01T00:00:00.000Z' }),
+    ];
+    const tool = (preserveSourceOrder: boolean) => normalizeRemoteMessages(rows, { preserveSourceOrder })
+      .find(row => row.kind === 'tool');
+    expect(tool(false)).toMatchObject({ toolSettled: false, media: [] });
+    expect(tool(true)).toMatchObject({ toolSettled: true, media: [{ url }] });
+  });
+
   it('collects assistant inline URLs once a tool result in the turn gains an image', () => {
     const inlineUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
     const keptUrl = `cindy-media://blobs/${'e'.repeat(64)}.png`;
@@ -969,6 +984,7 @@ describe('normalizeRemoteMessages', () => {
       id: 'result-late-image',
       role: 'tool_result',
       toolUseId: 'tu-late-image',
+      createdAt: '2026-01-01T00:00:03.000Z',
       content: JSON.stringify({ ok: true, text: 'still rendering' }),
     });
     const rows = [
