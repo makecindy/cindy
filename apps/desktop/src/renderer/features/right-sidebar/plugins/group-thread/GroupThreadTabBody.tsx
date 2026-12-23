@@ -361,6 +361,7 @@ export function GroupThreadTabBody({
         key={`${group.id}:${state.rootId}:${ownerKey}`}
         embedded
         visible={visible}
+        sidebarSessionId={isSidebarTabWindow() ? undefined : ctx.sessionId}
         timelineDay={timelineDay}
         group={group}
         rootId={state.rootId}
