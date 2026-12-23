@@ -27,14 +27,18 @@ export async function goalOwnsAutomaticRecovery(db: () => GoalDrizzleDb, session
   return state?.status === 'active' || state?.status === 'usageLimited';
 }
 
-export function createHostGoalDefaults(profileDir: string, log: GoalControllerDeps['logger']) {
-  const store = createOverrideSettingsFile({
+export function createHostGoalSettingsFile(profileDir: string, log: GoalControllerDeps['logger']) {
+  return createOverrideSettingsFile({
     filePath: () => path.join(profileDir, 'goal-settings.json'),
     defaults: DEFAULT_GOAL_SETTINGS,
     normalize: normalizeGoalSettings,
     log,
     label: 'goal',
   });
+}
+
+export function createHostGoalDefaults(profileDir: string, log: GoalControllerDeps['logger']) {
+  const store = createHostGoalSettingsFile(profileDir, log);
   return () => {
     store.invalidateIfChanged();
     return store.read();

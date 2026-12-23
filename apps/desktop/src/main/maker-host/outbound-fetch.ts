@@ -761,7 +761,35 @@ async function normalizeForUndici(
   };
 }
 
-const outboundUndiciFetch: typeof undiciFetch = async (input, init) => {
+type ObserveDispatch = (event: 'dispatch' | 'started') => void;
+type ObservedFetch = (
+  input: Parameters<typeof undiciFetch>[0], init?: Parameters<typeof undiciFetch>[1], observe?: ObserveDispatch,
+) => ReturnType<typeof undiciFetch>;
+
+function observeDispatcher(dispatcher: Dispatcher, observe?: ObserveDispatch, admit?: () => void): Dispatcher {
+  if (!observe && !admit) return dispatcher;
+  return dispatcher.compose(dispatch => (options, handler) => {
+    admit?.();
+    if (!observe) return dispatch(options, handler);
+    observe('dispatch');
+    return dispatch(options, {
+      onRequestStart(controller, context) {
+        observe('started');
+        handler.onRequestStart?.(controller, context);
+      },
+      onRequestUpgrade: handler.onRequestUpgrade?.bind(handler),
+      onRequestSent: handler.onRequestSent?.bind(handler),
+      onBodySent: handler.onBodySent?.bind(handler),
+      onResponseStarted: handler.onResponseStarted?.bind(handler),
+      onResponseStart: handler.onResponseStart?.bind(handler),
+      onResponseData: handler.onResponseData?.bind(handler),
+      onResponseEnd: handler.onResponseEnd?.bind(handler),
+      onResponseError: handler.onResponseError?.bind(handler),
+    });
+  });
+}
+
+const outboundUndiciFetch: ObservedFetch = async (input, init, observe) => {
   const target =
     typeof input === 'string'
       ? input
@@ -774,27 +802,24 @@ const outboundUndiciFetch: typeof undiciFetch = async (input, init) => {
   );
   const dispatcher = await resolveOutboundDispatcher(target, { signal });
   if (!dispatcher) {
-    return undiciFetch(input, init?.dispatcher ? init : { ...init, dispatcher: getDirectAgent() });
+    return undiciFetch(input, { ...init, dispatcher: observeDispatcher(init?.dispatcher ?? getDirectAgent(), observe) });
   }
   const request = await normalizeForUndici(
     input as Parameters<typeof globalThis.fetch>[0],
     init as Parameters<typeof globalThis.fetch>[1],
   );
   if (request.init.redirect !== 'follow') {
-    return undiciFetch(request.url, { ...request.init, dispatcher } as never);
+    return undiciFetch(request.url, { ...request.init, dispatcher: observeDispatcher(dispatcher, observe) } as never);
   }
-  return (await followRedirectsThroughProxy(request, dispatcher, signal)) as Awaited<
+  return (await followRedirectsThroughProxy(request, dispatcher, signal, undefined,
+    observe ? current => observeDispatcher(current, observe) : undefined)) as Awaited<
     ReturnType<typeof undiciFetch>
   >;
 };
 
-function admittedOutboundUndiciFetch(admit: () => void): typeof undiciFetch {
-  const admitted = (dispatcher: Dispatcher): Dispatcher =>
-    dispatcher.compose(dispatch => (options, handler) => {
-      admit();
-      return dispatch(options, handler);
-    });
-  return (async (input, init) => {
+function admittedOutboundUndiciFetch(admit: () => void): ObservedFetch {
+  return async (input, init, observe) => {
+    const admitted = (dispatcher: Dispatcher) => observeDispatcher(dispatcher, observe, admit);
     const target =
       typeof input === 'string'
         ? input
@@ -819,7 +844,7 @@ function admittedOutboundUndiciFetch(admit: () => void): typeof undiciFetch {
     return (await followRedirectsThroughProxy(request, dispatcher, signal, admit, admitted)) as Awaited<
       ReturnType<typeof undiciFetch>
     >;
-  }) as typeof undiciFetch;
+  };
 }
 
 async function createOutboundHttpAgent(url: string): Promise<NodeHttpAgent | undefined> {

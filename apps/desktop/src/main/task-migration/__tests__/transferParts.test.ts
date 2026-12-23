@@ -192,4 +192,3 @@ describe('resumable and windowed part transfer', () => {
     expect(remote.sentBytes).toBe(7);
   });
 });
-

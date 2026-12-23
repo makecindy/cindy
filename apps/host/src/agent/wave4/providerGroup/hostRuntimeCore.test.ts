@@ -4,6 +4,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../../../desktop
 import type { HostProviderGroupCommandSources } from '../../../assembly/provider-group-command.js';
 import { createHostGroupStorage, type HostGroupWriterPolicy } from '../../../assembly/provider-group-storage.js';
 import type { HostProviderGroupRuntimeDeps } from '../../provider-group-runtime.js';
+import type { ProviderGroupInputOwner, ProviderGroupOwnerInputs } from './hostInputsCore.ts';
 import {
   createProviderGroupHostRuntime, createProviderGroupWriterSlot, type ProviderGroupCutoverSources, type ProviderGroupHostRuntimeSources,
   type ProviderGroupReceivedShareAccess,
@@ -13,9 +14,14 @@ function harness(t: TestContext) {
   const client = {} as Parameters<typeof setCurrentDbClient>[0];
   setCurrentDbClient(client, 'owner-a');
   t.after(() => clearCurrentDbClient(client));
-  let holdGeneration = 0, link: unknown = null;
+  let holdGeneration = 0, link: unknown = null, inputGeneration = 1;
+  const opened: ProviderGroupInputOwner[] = [];
   const listeners = new Set<() => void>();
   const captured = { runtime: [] as HostProviderGroupRuntimeDeps[], command: [] as HostProviderGroupCommandSources[], warnings: [] as string[], poolViews: [] as string[] };
+  const scheduled = {
+    probes: [] as ((sessionId: string) => boolean)[], running: new Set<string>(), cooling: [] as string[], coolingFails: false,
+    prepared: [] as string[], recovered: [] as string[][], accountListeners: new Set<unknown>(),
+  };
   const invalidated: string[] = [];
   const guestAccess = {
     shareId: 'share-1', memberId: 'member-1', hostDeviceId: 'host-1', accessEpoch: 1, refusal: 0,
@@ -63,45 +69,71 @@ function harness(t: TestContext) {
     storage: createHostGroupStorage(writer.policy),
     writer,
     withAvailabilityPolicyMutation: async (_providerId, work) => work(),
-    runtime: {
-      pluginGroups: null, listLocalProviders: async () => [], localDeviceName: () => 'Here', localAppVersion: () => '1',
-      deviceLinkEndpoint: () => undefined, readSubscriptionPoolUsage: async () => undefined,
+    inputs: {
+      generation: () => [inputGeneration],
+      open(owner) {
+        opened.push(owner);
+        return {
+          runtime: {
+            pluginGroups: null, listLocalProviders: async () => [], localDeviceName: () => 'Here', localAppVersion: () => '1',
+            deviceLinkEndpoint: () => undefined, readSubscriptionPoolUsage: async () => undefined,
+          },
+          command: { reads: { localDeviceId: () => 'here' } } as unknown as ProviderGroupOwnerInputs['command'],
+          accounts: { credentials: () => null, readKey: () => null },
+          session: {
+            isTurnRunning: sessionId => scheduled.running.has(sessionId), isEligible: async () => true, movesSessions: () => false,
+            captureSessionPatch: () => () => {},
+          },
+          quota: {
+            readCodexRateLimits: async () => ({}),
+            readPoolView: async providerId => { captured.poolViews.push(providerId); return { accounts: [{ id: 'default' }] }; },
+          },
+        };
+      },
     },
-    command: { reads: { localDeviceId: () => 'here' } } as unknown as ProviderGroupHostRuntimeSources['command'],
-    accounts: () => ({}) as HostProviderGroupCommandSources['accounts'],
+    scheduling: {
+      onSubscriptionAccountsChanged(listener) {
+        scheduled.accountListeners.add(listener);
+        return () => { scheduled.accountListeners.delete(listener); };
+      },
+      async prepareGroup(providerId, check) { check(); scheduled.prepared.push(providerId); },
+      async writeCooling(value, check) {
+        check();
+        if (scheduled.coolingFails) throw new Error('disk full');
+        scheduled.cooling.push(JSON.stringify(value));
+      },
+    },
+    createAccounts: () => ({}) as HostProviderGroupCommandSources['accounts'],
     share: {
       receivedShares: received,
       shareDirectory,
       onReceivedChanged(listener) { shareListeners.add(listener); return () => { shareListeners.delete(listener); }; },
       shareChanged: providerId => { shares.changed.push(providerId); },
     },
-    session: {
-      isTurnRunning: () => false, isEligible: async () => true, movesSessions: () => false,
-      captureSessionPatch: () => () => {},
-    },
-    quota: {
-      readCodexRateLimits: async () => ({}),
-      readPoolView: async providerId => { captured.poolViews.push(providerId); return { accounts: [{ id: 'default' }] }; },
-    },
     cutover: () => ({ remote: {} }) as unknown as ProviderGroupCutoverSources,
     createRuntime(deps) {
       captured.runtime.push(deps);
       return {
         attachDeviceLink: () => () => {}, captureRemoteAccess: () => () => true, router: {}, remoteClient: () => ({}),
+        setTurnProbe: (probe: (sessionId: string) => boolean) => { scheduled.probes.push(probe); },
         directory: { invalidate: (deviceId: string) => { invalidated.push(deviceId); } },
         receivedShareState: () => deps.receivedShares?.state() ?? 'absent', readsSharedComputers: deps.shareDirectory !== undefined,
       } as never;
     },
     createCommand(command) {
       captured.command.push(command);
-      return { command: async () => null, close: async () => {} };
+      const owner = captured.command.length;
+      return { command: async () => null, close: async () => {}, captureShareRecovery: () => async ids => { scheduled.recovered.push([`owner ${owner}`, ...ids]); } };
     },
     warn: code => { captured.warnings.push(code); },
   };
   const lease = { profile: '/profile', assertCurrent() {} };
   const retire = () => { holdGeneration++; for (const listener of listeners) listener(); };
   const shareEvent = () => { for (const listener of [...shareListeners]) listener(); };
-  return { sources, captured, invalidated, guestAccess, writer, retire, shares, shareListeners, shareEvent, setLink: (next: unknown) => { link = next; } };
+  return {
+    sources, captured, scheduled, invalidated, guestAccess, writer, retire, shares, shareListeners, shareEvent, opened,
+    setLink: (next: unknown) => { link = next; }, setInputGeneration: (next: number) => { inputGeneration = next; },
+  };
 }
 
 test('share members, catalog reads and remote members handed to an owner are refused once it retires', async t => {
@@ -310,4 +342,75 @@ test('an entry handed to the owner that finds the identity moved without any eve
   assert.equal(h.writer.policy(), null);
   assert.ok(runtime.providerGroupCommand());
   assert.equal(h.captured.runtime[1]!.deviceLink(), second);
+});
+
+test('each owner opens the Host inputs once with its own stamp and link, and a new Host service generation retires it on first use', async t => {
+  const h = harness(t);
+  const link = { name: 'link' };
+  h.setLink(link);
+  const runtime = createProviderGroupHostRuntime(h.sources);
+  assert.ok(runtime.providerGroupCommand());
+  assert.equal(h.opened.length, 1);
+  const first = h.opened[0]!, policy = h.writer.policy()!;
+  assert.deepEqual([first.stamp, first.link, first.live()], [{ dataOwnerId: 'owner-a', ownerGeneration: 1 }, link, true]);
+
+  h.setInputGeneration(2);
+  assert.equal(first.live(), false);
+  assert.throws(() => policy.check(), /PRECONDITION_FAILED\] Provider group owner retired/);
+  assert.equal(runtime.live(), false);
+  await runtime.drained();
+  assert.equal(h.writer.policy(), null);
+  assert.ok(runtime.providerGroupCommand());
+  assert.equal(h.opened.length, 2);
+  assert.equal(h.opened[1]!.live(), true);
+  assert.equal(first.live(), false);
+});
+
+test('each owner runtime counts a bound turn as running from that owner session ports, and the probe goes quiet once the owner retires', async t => {
+  const h = harness(t);
+  const runtime = createProviderGroupHostRuntime(h.sources);
+  assert.ok(runtime.current());
+  const [probe] = h.scheduled.probes;
+  h.scheduled.running.add('s1');
+  assert.deepEqual([probe!('s1'), probe!('s2')], [true, false]);
+  h.retire();
+  assert.equal(probe!('s1'), false);
+  await runtime.drained();
+  assert.ok(runtime.current());
+  assert.equal(h.scheduled.probes.length, 2);
+  assert.equal(h.scheduled.probes[1]!('s1'), true);
+});
+
+test('the scheduling an owner runtime runs with is the owner bundle scheduling, writing cooling and preparing groups under that owner writer and recovering shares through its command', async t => {
+  const h = harness(t);
+  const runtime = createProviderGroupHostRuntime(h.sources);
+  const bundle = runtime.current()!;
+  const deps = h.captured.runtime[0]!;
+  assert.equal(deps.scheduling, bundle.scheduling);
+  const cooling = { anthropic: { local: { '': 1_900_000_000_000 } } };
+  deps.scheduling!.writeCooling(cooling);
+  await deps.scheduling!.prepareGroup('openai');
+  const recover = deps.scheduling!.captureShareRecovery!();
+  await recover(['share:a']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([h.scheduled.cooling, h.scheduled.prepared, h.scheduled.recovered], [[JSON.stringify(cooling)], ['openai'], [['owner 1', 'share:a']]]);
+  h.scheduled.coolingFails = true;
+  deps.scheduling!.writeCooling(cooling);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(h.captured.warnings, ['PROVIDER_GROUP_COOLING_WRITE_FAILED']);
+  h.scheduled.coolingFails = false;
+  deps.scheduling!.onSubscriptionAccountsChanged(() => {});
+  assert.equal(h.scheduled.accountListeners.size, 1);
+
+  h.retire();
+  assert.equal(h.scheduled.accountListeners.size, 0);
+  deps.scheduling!.writeCooling(cooling);
+  await assert.rejects(deps.scheduling!.prepareGroup('openai'), /PRECONDITION_FAILED/);
+  await recover(['share:b']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([h.scheduled.cooling.length, h.scheduled.prepared, h.scheduled.recovered.length, h.captured.warnings.length], [1, ['openai'], 1, 1]);
+  await runtime.drained();
+  const next = runtime.current()!;
+  assert.notEqual(next.scheduling, bundle.scheduling);
+  assert.equal(h.captured.runtime[1]!.scheduling, next.scheduling);
 });

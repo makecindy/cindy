@@ -105,38 +105,13 @@ export function flushBackgroundDiskCaches(
 }
 
 export function startHistoryDiskBackgroundFlush(options?: { beginWork?: BeginBackgroundWorkFn }): () => void {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let pendingTrigger: 'inactive' | 'background' = 'background';
   let previousState: string | null | undefined = AppState.currentState;
-  const cancelPending = () => {
-    if (timer) clearTimeout(timer);
-    timer = undefined;
-  };
-  const scheduleFlush = (trigger: 'inactive' | 'background') => {
-    pendingTrigger = trigger;
-    cancelPending();
-    timer = setTimeout(() => {
-      timer = undefined;
-      void flushBackgroundDiskCaches({ ...options, trigger: pendingTrigger });
-    }, 0);
-  };
   const subscription = AppState.addEventListener('change', (state) => {
     const prev = previousState;
     previousState = state;
-    if (state === 'active') {
-      cancelPending();
-      return;
-    }
-    if (state === 'background') {
-      scheduleFlush('background');
-      return;
-    }
-    if (state === 'inactive' && prev !== 'background') {
-      scheduleFlush('inactive');
+    if (state === 'background' || (state === 'inactive' && prev !== 'background')) {
+      void Promise.resolve().then(() => flushBackgroundDiskCaches({ ...options, trigger: state }));
     }
   });
-  return () => {
-    cancelPending();
-    subscription.remove();
-  };
+  return () => subscription.remove();
 }
