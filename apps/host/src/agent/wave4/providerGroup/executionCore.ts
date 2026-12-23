@@ -114,6 +114,14 @@ export interface ProviderExecutionCore {
   close(): Promise<void>;
 }
 
+interface Caller {
+  readonly sessionId: string;
+  readonly signal: AbortSignal;
+  readonly source: ReturnType<typeof getDeviceLinkInvokeContext>;
+  assertCallerCurrent(): void;
+  assertSessionCurrent(): void;
+}
+
 type Settlement<T> = { kind: 'completed'; result: T } | { kind: 'not-started'; error: unknown };
 type Switching = ProviderGroupFailureDecision & { action: 'switch' };
 type Recovery = { route: ExecutionRoute & { memberKey: string }; decision: Switching; signals: InterruptedTurnErrorSignals; error: unknown };
@@ -153,6 +161,54 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
     || !scheduling.onSubscriptionAccountsChanged || !scheduling.prepareGroup || !scheduling.writeCooling
     || !ports.acquireAccount || !ports.reserveTarget || !runtime.supportsExecution(ports.storage, scheduling)) refused();
 
+  function checkpoints(caller: Caller) {
+    const { sessionId: id, signal, source } = caller;
+    const peer = source?.controllerDeviceId, channel = source?.channel;
+    const generation = ports.holdGeneration();
+    const admission = captureDomainAdmission(profile, lease);
+    const scope = runtime.ownerScope();
+    const sourceCurrent = peer ? runtime.captureRemoteAccess(peer) : undefined;
+    const state = { active: true, destination: undefined as (() => boolean) | undefined };
+    function delivery() {
+      signal.throwIfAborted();
+      caller.assertCallerCurrent();
+      if (ports.admission() !== lease || isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner
+        || db.userId !== getActiveDataOwnerPushStamp().dataOwnerId || getCurrentDbClientSnapshot() !== db
+        || realpathSync.native(getUserDataDir()) !== profile
+        || (sourceCurrent && !sourceCurrent()) || (state.destination && !state.destination())) refused();
+      if (source && peer && channel) ports.assertDeviceAuthorized(peer, channel, id, source);
+      (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
+    }
+    function receipt() {
+      delivery();
+      caller.assertSessionCurrent();
+      ports.assertExclusiveWriter();
+    }
+    function write() {
+      delivery();
+      if (!state.active || closed || !ports.live() || !scope.isCurrent() || ports.held() || ports.holdGeneration() !== generation
+        || getDeviceLinkInvokeContext() !== source) refused();
+      admission();
+      caller.assertSessionCurrent();
+      ports.assertExclusiveWriter();
+    }
+    return { state, scope, generation, receipt, write };
+  }
+
+  function grouped(write: Check, id: string, providerId: string, config: ReturnType<typeof groups.readProviderGroup>,
+    mixed: () => boolean, expected: () => ReturnType<typeof bindings.readProviderGroupBinding>) {
+    function stable() {
+      write();
+      if ((config && bindings.isProviderGroupReleased(id, { providerId })) || (!config && !mixed())
+        || !isDeepStrictEqual(groups.readProviderGroup(providerId), config)) refused();
+    }
+    function current() {
+      stable();
+      if (!isDeepStrictEqual(bindings.readProviderGroupBinding(id), expected())) refused();
+    }
+    return { stable, current };
+  }
+
   async function execute<T>(input: ExecutionTurn, dispatch: Dispatch<T>): Promise<T> {
     const { sessionId: id, phase, signal } = input;
     let row = { ...input.row };
@@ -166,35 +222,8 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id) || !['first', 'continue', 'retry'].includes(phase) || !model || !row.providerId || row.remoteHostId || inFlight.has(id) || ports.isMakerTurnRunning(id)
       || (phase === 'first' && nativeId) || (source && (!peer?.trim() || !channel || source.sharedTask
         || isScopedPeer(peer) || isProviderSharePeer(peer)))) refused();
-    const generation = ports.holdGeneration();
-    const admission = captureDomainAdmission(profile, lease);
-    const scope = runtime.ownerScope();
-    const sourceCurrent = peer ? runtime.captureRemoteAccess(peer) : undefined;
-    let destination: (() => boolean) | undefined;
-    let active = true;
-    function delivery() {
-      signal.throwIfAborted();
-      input.assertCallerCurrent();
-      if (ports.admission() !== lease || isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner
-        || db.userId !== getActiveDataOwnerPushStamp().dataOwnerId || getCurrentDbClientSnapshot() !== db
-        || realpathSync.native(getUserDataDir()) !== profile
-        || (sourceCurrent && !sourceCurrent()) || (destination && !destination())) refused();
-      if (source && peer && channel) ports.assertDeviceAuthorized(peer, channel, id, source);
-      (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
-    }
-    function receipt() {
-      delivery();
-      input.assertSessionCurrent();
-      ports.assertExclusiveWriter();
-    }
-    function write() {
-      delivery();
-      if (!active || closed || !ports.live() || !scope.isCurrent() || ports.held() || ports.holdGeneration() !== generation
-        || getDeviceLinkInvokeContext() !== source) refused();
-      admission();
-      input.assertSessionCurrent();
-      ports.assertExclusiveWriter();
-    }
+    const guard = checkpoints(input);
+    const { scope, generation, receipt, write } = guard;
     write();
     inFlight.add(id);
     let handOff: (() => void) | null = track();
@@ -239,15 +268,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       const reservePercent = reserve?.percent;
       const excluded = new Set<string>(), accounts = new Set<string>();
       let expected = original;
-      function stable() {
-        write();
-        if ((config && bindings.isProviderGroupReleased(id, { providerId })) || (!config && !isMixedOpenAiPoolRoute(id, providerId, nativeId))
-          || !isDeepStrictEqual(groups.readProviderGroup(providerId), config)) refused();
-      }
-      function current() {
-        stable();
-        if (!isDeepStrictEqual(bindings.readProviderGroupBinding(id), expected)) refused();
-      }
+      const { stable, current } = grouped(write, id, providerId, config, () => isMixedOpenAiPoolRoute(id, providerId, nativeId), () => expected);
       const { router } = scope;
       router.resetTurn(id);
       const relocate = ports.relocate;
@@ -411,7 +432,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           route.providerId = pick.member.providerId;
           route.agentDeviceId = pick.member.agentDeviceId;
         }
-        destination = route.agentDeviceId ? connections.get(route.agentDeviceId) ?? refused() : undefined;
+        guard.state.destination = route.agentDeviceId ? connections.get(route.agentDeviceId) ?? refused() : undefined;
         current();
         const needsAccount = !route.agentDeviceId && isMixedOpenAiPoolRoute(id, route.providerId, nativeId);
         const target = await ports.reserveTarget(input, Object.freeze({ ...route }), current, confirmed) ?? refused();
@@ -482,9 +503,9 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             throw result.error;
           }
           if (route.agentDeviceId) {
-            if (destination?.()) check();
+            if (guard.state.destination?.()) check();
             live = false;
-            destination = undefined;
+            guard.state.destination = undefined;
             current();
             await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
             current();
@@ -524,7 +545,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         }
       }
     } finally {
-      active = false;
+      guard.state.active = false;
       inFlight.delete(id);
       scope.router.releaseReservation?.(id);
       scope.router.resetTurn(id);
