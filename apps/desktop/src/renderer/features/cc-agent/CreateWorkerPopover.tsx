@@ -1008,6 +1008,7 @@ function CreateWorkerPopoverForm({
         }),
       }
     : undefined;
+  const hasCustomModelGroup = Boolean(modelGroup && !isExpandedModelGroupId(modelGroup));
   const activeModels = useMemo(() => {
     return selectWorkerModels({
       agent,
@@ -1022,11 +1023,19 @@ function CreateWorkerPopoverForm({
       isVisible: deviceId
         ? undefined
         : (providerId, catalogModel) => isModelEnabled(agent, providerId, catalogModel),
+      keepSelected:
+        !deviceId && !pluginEngine && !hasCustomModelGroup && providerSource && model
+          ? { providerId: providerSource, modelId: model }
+          : undefined,
     });
   }, [
     activeCaps,
     agent,
     deviceId,
+    hasCustomModelGroup,
+    model,
+    pluginEngine,
+    providerSource,
     providers,
     providersError,
     providersLoading,

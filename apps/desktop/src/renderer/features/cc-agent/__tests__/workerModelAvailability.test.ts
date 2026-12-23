@@ -226,4 +226,155 @@ describe('selectWorkerModels', () => {
       }).map((entry) => entry.id),
     ).toEqual(['claude-opus-4-8']);
   });
+
+  it('retains only the explicitly selected routable model from a hidden connected local provider', () => {
+    const selected = model('claude-sonnet-4-6');
+    const otherHidden = model('claude-opus-4-8');
+    const hiddenProvider = {
+      ...provider('custom-claude', true, 'claude-code', [selected, otherHidden]),
+      source: 'user',
+      hidden: true,
+    } as unknown as ProviderView;
+
+    expect(
+      selectWorkerModels({
+        agent: 'claude-code',
+        capabilities: capabilities([selected, otherHidden]),
+        providers: [hiddenProvider],
+        providersLoading: false,
+        providersError: null,
+      }),
+    ).toEqual([]);
+
+    expect(
+      selectWorkerModels({
+        agent: 'claude-code',
+        capabilities: capabilities([selected, otherHidden]),
+        providers: [hiddenProvider],
+        providersLoading: false,
+        providersError: null,
+        keepSelected: { providerId: 'custom-claude', modelId: selected.id },
+      }).map((entry) => entry.id),
+    ).toEqual([selected.id]);
+  });
+
+  it('retains only the explicitly selected routable model when hidden by per-model visibility', () => {
+    const hiddenSelected = model('claude-sonnet-4-6');
+    const hiddenOther = model('claude-haiku-4-5');
+    const visibleModel = model('claude-opus-4-8');
+
+    expect(
+      selectWorkerModels({
+        agent: 'claude-code',
+        capabilities: capabilities([hiddenSelected, hiddenOther, visibleModel]),
+        providers: [
+          provider('anthropic', true, 'claude-code', [hiddenSelected, hiddenOther, visibleModel]),
+        ],
+        providersLoading: false,
+        providersError: null,
+        isVisible: (_providerId, entry) => entry.id === visibleModel.id,
+        keepSelected: { providerId: 'anthropic', modelId: hiddenSelected.id },
+      }).map((entry) => entry.id),
+    ).toEqual([hiddenSelected.id, visibleModel.id]);
+  });
+
+  it('does not retain keepSelected when the exact source is disconnected, suspended, disabled, retired, paid-gated, or missing the model', () => {
+    const target = model('claude-sonnet-4-6');
+    const capsOne = capabilities([target]);
+
+    const disconnected = {
+      ...provider('custom-claude', false, 'claude-code', [target]),
+      hidden: true,
+    } as unknown as ProviderView;
+    const suspended = {
+      ...provider('custom-claude', true, 'claude-code', [target]),
+      hidden: true,
+      suspended: true,
+    } as unknown as ProviderView;
+    const disabledModel = {
+      ...provider('custom-claude', true, 'claude-code', [target]),
+      hidden: true,
+      models: { 'claude-code': [{ ...target, name: target.displayName, disabled: true }] },
+    } as unknown as ProviderView;
+    const retiredModel = {
+      ...provider('custom-claude', true, 'claude-code', [target]),
+      hidden: true,
+      models: { 'claude-code': [{ ...target, name: target.displayName, status: 'retired' }] },
+    } as unknown as ProviderView;
+    const paidModel = {
+      ...provider('custom-claude', true, 'claude-code', [target]),
+      hidden: true,
+      models: {
+        'claude-code': [{ ...target, name: target.displayName, availability: 'requires_payment' }],
+      },
+    } as unknown as ProviderView;
+    const routingDisabled = {
+      ...provider('custom-claude', true, 'claude-code', [target]),
+      hidden: true,
+      routing: { 'claude-code': { disabled: true } },
+    } as unknown as ProviderView;
+    const otherHiddenOfferingTarget = {
+      ...provider('other-claude', true, 'claude-code', [target]),
+      hidden: true,
+    } as unknown as ProviderView;
+
+    for (const providers of [
+      [disconnected],
+      [suspended],
+      [disabledModel],
+      [retiredModel],
+      [paidModel],
+      [routingDisabled],
+      [otherHiddenOfferingTarget],
+    ]) {
+      expect(
+        selectWorkerModels({
+          agent: 'claude-code',
+          capabilities: capsOne,
+          providers,
+          providersLoading: false,
+          providersError: null,
+          keepSelected: { providerId: 'custom-claude', modelId: target.id },
+        }),
+      ).toEqual([]);
+    }
+  });
+
+  it('still excludes SSH-disallowed chat-bridged and subscription-direct models even when keepSelected matches', () => {
+    const bridgedModel = model('deepseek-chat');
+    const chatgpt = model('chatgpt/gpt-5.5');
+    const bridgedProvider = {
+      ...provider('deepseek', true, 'codex', [bridgedModel]),
+      hidden: true,
+      routing: { codex: { wireProtocol: 'openai-chat' } },
+    } as unknown as ProviderView;
+    const subProvider = {
+      ...provider('openai', true, 'codex', [chatgpt]),
+      hidden: true,
+    } as unknown as ProviderView;
+
+    expect(
+      selectWorkerModels({
+        agent: 'codex',
+        capabilities: capabilities([bridgedModel]),
+        providers: [bridgedProvider],
+        providersLoading: false,
+        providersError: null,
+        excludeChatBridgedCodex: true,
+        keepSelected: { providerId: 'deepseek', modelId: bridgedModel.id },
+      }),
+    ).toEqual([]);
+
+    expect(
+      selectWorkerModels({
+        agent: 'codex',
+        capabilities: capabilities([chatgpt]),
+        providers: [subProvider],
+        providersLoading: false,
+        providersError: null,
+        excludeSubscriptionDirect: true,
+        keepSelected: { providerId: 'openai', modelId: chatgpt.id },
+      }),
+    ).toEqual([]);
+  });
 });

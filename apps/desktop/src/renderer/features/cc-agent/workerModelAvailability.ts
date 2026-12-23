@@ -1,4 +1,7 @@
 import {
+  connectedProvidersForAgent,
+  getModel,
+  isModelSelectableForNewRoute,
   visibleModelUnion,
   type AgentKind,
   type CatalogModel,
@@ -9,6 +12,11 @@ import type { AgentCapabilities, ModelDescriptor } from '@/hooks/useAgentCapabil
 import { filterChatBridgedCodexProviders } from '@/lib/providerModels';
 import { isSubscriptionDirectModel } from '../../../shared/subscriptionModels';
 
+export interface SelectedWorkerModelSource {
+  providerId: string;
+  modelId: string;
+}
+
 export interface SelectWorkerModelsOptions {
   agent: AgentKind;
   capabilities: AgentCapabilities | null;
@@ -18,8 +26,24 @@ export interface SelectWorkerModelsOptions {
   providersError: string | null;
   providersUnsupported?: boolean;
   isVisible?: (providerId: string, model: CatalogModel) => boolean;
+  keepSelected?: SelectedWorkerModelSource | null;
   excludeSubscriptionDirect?: boolean;
   excludeChatBridgedCodex?: boolean;
+}
+
+function isRoutableSelectedModel(
+  providers: readonly ProviderView[],
+  agent: AgentKind,
+  selected: SelectedWorkerModelSource | null | undefined,
+): boolean {
+  if (!selected?.providerId || !selected.modelId) return false;
+  const provider = providers.find((candidate) => candidate.id === selected.providerId);
+  if (!provider) return false;
+  const catalogModel = getModel(provider, selected.modelId, agent);
+  return (
+    catalogModel !== undefined &&
+    isModelSelectableForNewRoute(catalogModel, { userProvider: provider.source === 'user' })
+  );
 }
 
 export function selectWorkerModels({
@@ -31,6 +55,7 @@ export function selectWorkerModels({
   providersError,
   providersUnsupported,
   isVisible,
+  keepSelected,
   excludeSubscriptionDirect,
   excludeChatBridgedCodex,
 }: SelectWorkerModelsOptions): ModelDescriptor[] {
@@ -47,6 +72,12 @@ export function selectWorkerModels({
         (model) => model.id,
       ),
     );
+    if (
+      keepSelected &&
+      isRoutableSelectedModel(connectedProvidersForAgent(routedProviders, agent), agent, keepSelected)
+    ) {
+      selectableIds.add(keepSelected.modelId);
+    }
     const selectable = models.filter((model) => selectableIds.has(model.id));
     return excludeSubscriptionDirect
       ? selectable.filter((model) => !isSubscriptionDirectModel(model.id))
