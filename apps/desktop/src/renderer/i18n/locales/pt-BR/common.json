@@ -8820,7 +8820,7 @@
       "title": "Vinculação de dispositivos",
       "description": "Dispositivos conectados à mesma conta do Feishu podem se descobrir. Quando “Permitir controle” estiver ativado, seus outros dispositivos poderão controlar remotamente o {{appName}} nesta máquina.",
       "allowControl": "Permitir que dispositivos da mesma conta controlem esta máquina",
-      "allowControlHint": "Quando ativado, outros dispositivos conectados à mesma conta podem controlar esta máquina sem aprovação por conexão. Um indicador visível é exibido durante o controle, e você pode desconectar a qualquer momento.",
+      "allowControlHint": "Esta configuração é salva nesta máquina e permanece igual ao trocar de conta. Quando ativada, outros dispositivos da conta atual podem controlar esta máquina sem aprovação por conexão. Um indicador visível é exibido durante o controle, e você pode desconectar a qualquer momento.",
       "keepAwake": "Manter computador ativo",
       "linkStatus": {
         "stopped": "Não conectado",
@@ -20217,6 +20217,7 @@
         "ghApiCall": "Chamar API do GitHub"
       },
       "status": {
+        "resultUnknown": "Resultado desconhecido",
         "running": "Em execução",
         "done": "Concluído",
         "failed": "Falhou"
@@ -25225,6 +25226,7 @@
       "qrExpired": "O código QR expirou. Comece novamente",
       "registrationFailed": "Falha na criação. Tente novamente mais tarde",
       "silentStopExhausted": "Foi detectada uma resposta vazia. A continuação automática foi pausada.",
+      "piToolResultUnknown": "O Pi foi encerrado antes de a ferramenta retornar um resultado. O resultado é desconhecido.",
       "executionResultUnavailable": "Não foi possível obter o resultado da execução. A continuação automática foi interrompida. Peça ao assistente para verificar o resultado da execução existente.",
       "malformedToolMarkup": "O modelo retornou uma chamada de ferramenta malformada, então nenhuma ferramenta foi executada neste turno. Reenvie sua mensagem para tentar novamente.",
       "worktreeReservationConflict": "Arquivos ou pastas extras impediram o checkout. Tudo foi mantido. Só se o checkout deste espaço de trabalho ainda estiver pendente, confira os itens ocultos no computador que executa a tarefa. Deixe .git no lugar, mova apenas os itens extras confirmados e tente novamente.",
