@@ -23300,7 +23300,7 @@
         "manually": "Manuellement",
         "session": "Tâche",
         "silentRun": "Exécution silencieuse",
-        "silentRunTooltip": "Lorsque cette option est activée, les exécutions réussies ne notifient pas par défaut. Si le prompt de la tâche demande une notification dans certaines conditions, l'IA la signalera lorsqu'elles sont remplies. Les échecs et les erreurs sont toujours notifiés.",
+        "silentRunTooltip": "En exécution silencieuse, les résultats réussis ne sont par défaut ni notifiés ni envoyés automatiquement à Feishu, WeCom ou aux groupes. Si le prompt de la tâche demande une notification dans certaines conditions, l'IA peut demander une notification. Les échecs restent notifiés selon les réglages de notification ; une même erreur peut ne pas être signalée à nouveau tant qu'elle n'est pas résolue.",
         "finishSendToFeishu": "Envoyer le résultat à FeishuBot",
         "finishSendToWecomGroup": "Envoyer le résultat au groupe WeCom",
         "configWecomGroup": "Configurer les notifications du groupe WeCom",
