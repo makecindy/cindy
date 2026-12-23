@@ -333,8 +333,8 @@ import { NO_DEVICE_CONNECTIONS, readDeviceConnections, type ReadDeviceConnection
 import { meterDeviceLinkInvokes, recordDeviceLinkPush } from '@/debug/deviceLinkTraffic';
 import { decodeDeflateRawBase64TextBounded, decodeGzipBase64TextBounded } from '@/utils/gzipBase64';
 import { gunzipBase64OffThread } from '@/utils/gunzipOffThread';
-import { isRecoveringTaskScreen } from './foregroundRecovery';
-import { createLowPriorityReadGate, isLowPriorityRead, type LowPriorityReadGate } from './lowPriorityReadGate';
+import { isFocusedRecoverySession, isRecoveringTaskScreen, subscribeRecoveryFocus } from './foregroundRecovery';
+import { createLowPriorityReadGate, isLowPriorityRead, type LatestReadHandle, type LowPriorityReadGate } from './lowPriorityReadGate';
 import { createReadInvokeDeduplicator, isDeduplicatedReadInvoke, type ReadInvokeDeduplicator } from './readInvokeDeduplicator';
 import { invokeMetricLabel, jankMetricsEnabled, recordInvokeSent, recordInvokeTransfer, recordPresenceUpdate, recordPushHandled } from '@/debug/jankMetrics';
 import { localNetworkStore, type NetworkState } from '@/device-link/localNetworkStatus';
@@ -442,6 +442,7 @@ export interface DeviceLinkContextValue {
   readDeviceList(options?: { fresh?: boolean; waitForRefresh?: true }): Promise<{ devices: DeviceView[]; stale?: boolean; partial?: boolean;
     accountDirectory?: true;
     displayBudget?: { remainingMs: number } }>;
+  beginTaskSync?(deviceId: string, sessionId: string): LatestReadHandle | undefined;
   openLink(deviceId: string): Promise<LinkAcceptPayload>;
   reopenLink(deviceId: string): Promise<LinkAcceptPayload>;
   recoverWaitingPeer(deviceId: string): Promise<boolean>;
@@ -471,7 +472,11 @@ const lowPriorityReadGates = new WeakMap<PeerLinks, LowPriorityReadGate>();
 function lowPriorityReadGateFor(client: PeerLinks): LowPriorityReadGate {
   let gate = lowPriorityReadGates.get(client);
   if (!gate) {
-    gate = createLowPriorityReadGate();
+    gate = createLowPriorityReadGate(undefined, undefined, Date.now, summary => {
+      mobileDebugLog('debug', 'recovery', 'background read protection ended', {
+        ...summary, appVersion: mobileRuntimeIdentity().version,
+      });
+    });
     lowPriorityReadGates.set(client, gate);
   }
   return gate;
@@ -1900,13 +1905,14 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const catalogRefresh = createDeviceCatalogRefresh({
       connectionEpoch: connectionEpochFor,
       canRead: canRefreshCatalog,
-      readProviders: (deviceId) => sendInvokeWithAccessHandling<DeviceProvidersPayload>(
-        client, deviceId, 'maker:provider:list',
-        mobileProviderPickerListArgs(deviceId), catalogReadGuard(deviceId),
-      ),
-      readCapabilities: (deviceId, agent) => sendInvokeWithAccessHandling<unknown>(
-        client, deviceId, 'maker:get-capabilities', [agent], catalogReadGuard(deviceId),
-      ),
+      readProviders: (deviceId) => lowPriorityReadGateFor(client).run(null, () =>
+        sendInvokeWithAccessHandling<DeviceProvidersPayload>(
+          client, deviceId, 'maker:provider:list', mobileProviderPickerListArgs(deviceId), catalogReadGuard(deviceId),
+        ), { deviceId, channel: 'maker:provider:list' }),
+      readCapabilities: (deviceId, agent) => lowPriorityReadGateFor(client).run(null, () =>
+        sendInvokeWithAccessHandling<unknown>(
+          client, deviceId, 'maker:get-capabilities', [agent], catalogReadGuard(deviceId),
+        ), { deviceId, channel: 'maker:get-capabilities' }),
     });
     const rehydrate = (deviceId?: string) => {
       catalogRefresh.wake(deviceId);
@@ -1923,6 +1929,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     recoveryDiagnostics.set(client, diagnostics);
     if (getEffectiveAppState() === 'active') diagnostics.foreground();
     let networkPathChanged = false;
+    let cellularConnected = false;
+    let hasConnected = client.getStatus() === 'online';
+    let reconnecting = false;
+    const protectCellularRecovery = () => {
+      if (cellularConnected && getEffectiveAppState() === 'active') {
+        lowPriorityReadGateFor(client).beginCellularRecovery(() =>
+          cellularConnected && getEffectiveAppState() === 'active' && isRecoveringTaskScreen());
+      }
+    };
     let lastConnectedNetworkType: string | undefined;
     let lastLocalIpSignature: string | undefined;
     let localIpCheckRevision = 0;
@@ -1938,6 +1953,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     };
     const recoverNetwork = (urgent: boolean) => {
       const replaceOldPath = networkPathChanged;
+      if (replaceOldPath) protectCellularRecovery();
       networkPathChanged = false;
       if (urgent || replaceOldPath) resetMobileAgentNetMediaRoutes();
       const notifyAgentNet = replaceOldPath ? primaryEncrypted || agentNetEnabled : urgent && agentNetEnabled;
@@ -2100,6 +2116,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     });
     let foregroundRecoveryNetworkRevision: number | null = null;
     const offStatus = client.onStatusChange((next) => {
+      if (next === 'online') {
+        if (reconnecting) protectCellularRecovery();
+        hasConnected = true;
+      }
+      reconnecting = hasConnected && next !== 'online';
       setStatus(next);
       peerReconnectWaits.notify();
       syncSharedTaskAvailable();
@@ -2364,6 +2385,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       };
     };
     const offFrame = client.onFrame((env) => {
+      if (env.kind === 'push' && env.src) lowPriorityReadGates.get(client)?.notePeerPush(env.src);
       if (env.kind === 'push' && env.src && (env.payload as { channel?: unknown } | undefined)?.channel === 'maker:new-maker-draft:changed') {
         readInvokeDeduplicatorFor(client).invalidate(env.src, 'maker:get-new-maker-defaults');
       }
@@ -2522,6 +2544,19 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       void rehydrate(deviceId);
     });
 
+    const offRecoveryFocus = subscribeRecoveryFocus((deviceId, sessionId) => {
+      if (getEffectiveAppState() !== 'active' || !scopeCurrent()) return;
+      lowPriorityReadGateFor(client).noteTaskFocus(deviceId,
+        () => getEffectiveAppState() === 'active' && isFocusedRecoverySession(sessionId, deviceId),
+        () => openLinkInFlightRef.current.get(deviceId)?.pending === true);
+      if (!unresponsiveDevicesStore.has(deviceId) || isScopedPeer(deviceId) || !canUsePeerData(client, deviceId) || revokedDevicesStore.has(deviceId)
+        || localNetworkStore.getSnapshot().status === 'unavailable'
+        || client.isOutboundExplicitlyClosed(deviceId) || presenceAvailableByDeviceRef.current.get(deviceId) === false
+        || rehydrateSuppressedDeviceIds.has(deviceId) || peerRecoverySchedulerRef.current?.getSnapshot(deviceId).phase === 'running') return;
+      if (expediteDeviceResponsivenessProbe(deviceId, { preserveBackoff: true, minIntervalMs: 10_000 })) {
+        void rehydrateWithClient(client, deviceId);
+      }
+    });
     let lastUnresponsiveSnapshot = unresponsiveDevicesStore.getSnapshot();
     const offUnresponsive = unresponsiveDevicesStore.subscribe(() => {
       const next = unresponsiveDevicesStore.getSnapshot();
@@ -2585,7 +2620,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       noteAppLifecycleState(next);
       setMobileAppForegroundForPluginEngines(next === 'active');
       if (next === 'active') {
-        if (isRecoveringTaskScreen()) lowPriorityReadGateFor(client).beginTaskRecovery();
+        if (cellularConnected) protectCellularRecovery();
+        else if (isRecoveringTaskScreen()) lowPriorityReadGateFor(client).beginTaskRecovery();
         const refreshRevision = refreshNetworkState();
         diagnostics.foreground();
         const resumingFromBackground = backgroundReleaseInFlightRef.current;
@@ -2680,13 +2716,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           && sameAsPrevious
           && !networkPathChanged;
         lastNetworkHandledAt = now;
+        const reportedType = diagnosticNetworkType(network);
+        cellularConnected = reportedType === 'CELLULAR' && network.isConnected === true && network.isInternetReachable !== false;
+        if (urgent) protectCellularRecovery();
         localNetworkStore.update(network);
         if (localNetworkStore.getSnapshot().status === 'unavailable') {
           resetDeviceResponsivenessTracking();
         }
         previousNetwork = network;
         const effectiveAppState = getEffectiveAppState();
-        const reportedType = diagnosticNetworkType(network);
         mobileDebugLog('debug', 'device-link', 'network path notification', {
           type: reportedType,
           ...(reportedType !== network.type ? { reportedBy: 'native-interface' } : {}),
@@ -2747,6 +2785,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       if (backgroundConnectionRef.current === backgroundConnection) backgroundConnectionRef.current = null;
       backgroundConnection.dispose();
       backgroundTransitions.current.clear();
+      offRecoveryFocus();
       offUnresponsive();
       offResponseEvidence();
       offBeforeLink();
@@ -2965,8 +3004,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     opts?: DeviceLinkInvokeOptions,
   ) => {
     const evidence = invokeSendEvidence(opts);
-    const opening = !opts?.background && typeof args[0] === 'string' ? sessionOpenFor(deviceId, args[0]) : undefined;
-    const tail = opening && isLatestHistoryRead({ channel, args }) ? opening.request() : undefined;
+    const latestSession = !opts?.background && typeof args[0] === 'string' && isLatestHistoryRead({ channel, args })
+      ? args[0] : undefined;
+    const recoveryClient = clientRef.current;
+    const finishLatest = latestSession && recoveryClient && isFocusedRecoverySession(latestSession, deviceId)
+      ? lowPriorityReadGates.get(recoveryClient)?.captureLatestRead() : undefined;
+    const tail = latestSession ? sessionOpenFor(deviceId, latestSession)?.request() : undefined;
     const { onRequestWritten, viaTransport } = evidence;
     const reconnect = waitForReconnectingPeer(deviceId);
     const preSend = () => {
@@ -3055,24 +3098,29 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       if (channel === 'maker:apply-new-maker-draft-pref' || channel === 'maker:apply-new-maker-worktree-pref' || channel === 'maker:set-session-model-pref') {
         readInvokeDeduplicatorFor(client).invalidate(deviceId, 'maker:get-new-maker-defaults');
       }
-      const lowPriority = isLowPriorityRead(channel, args);
+      if (client !== recoveryClient) finishLatest?.(false);
+      else finishLatest?.sending();
+      const lowPriority = opts?.background !== false && isLowPriorityRead(channel, args);
       const execute = () => runMobilePrReadWithSupportCache(deviceId, channel, send);
       const canCoalesce = !(opts?.preSend || opts?.onRequestWritten || opts?.onNotSent);
       const runGated = () => lowPriority
         ? lowPriorityReadGateFor(client).run(
           canCoalesce ? JSON.stringify([deviceId, channel, args, opts?.background ?? null]) : null,
           execute,
+          { deviceId, channel },
         )
         : execute();
       const result = canCoalesce && isDeduplicatedReadInvoke(channel)
         ? await readInvokeDeduplicatorFor(client).run(deviceId, channel, args, runGated, { noResultCache: opts?.noResultCache })
         : await runGated();
+      finishLatest?.(!!latestSession && isFocusedRecoverySession(latestSession, deviceId));
       tail?.response();
       if (channel === 'local-db:sessions:list') {
         refreshProjectAliasesForClient(client, deviceId, false, undefined, REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS);
       }
       return result;
     } catch (error) {
+      finishLatest?.(false);
       evidence.failed();
       throw error;
     }
@@ -3177,6 +3225,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const beginTaskSync = useCallback((deviceId: string, sessionId: string) => {
+    const client = clientRef.current;
+    if (!client) return;
+    return lowPriorityReadGateFor(client).beginTaskSync(deviceId, () =>
+      clientRef.current === client && getEffectiveAppState() === 'active' && isFocusedRecoverySession(sessionId, deviceId));
+  }, []);
+
   const actionsValue = useMemo<DeviceLinkActionsValue>(() => ({
     beginBackgroundTransition,
     holdBackgroundConnection,
@@ -3188,6 +3243,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getPresenceSnapshots,
     getDevicePresenceEpoch,
     readDeviceList,
+    beginTaskSync,
     openLink,
     recoverWaitingPeer,
     reopenLink,
@@ -3211,6 +3267,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getPresenceSnapshots,
     getDevicePresenceEpoch,
     readDeviceList,
+    beginTaskSync,
     openLink,
     recoverWaitingPeer,
     reopenLink,

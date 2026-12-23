@@ -150,6 +150,18 @@ export const cloudProviderSettingsRequestSchema = z.discriminatedUnion('op', [
               outputPerMtok: z.number().finite(),
               cacheReadPerMtok: z.number().finite().nullable().optional(),
               cacheCreatePerMtok: z.number().finite().nullable().optional(),
+              timeOfUse: z
+                .strictObject({
+                  schedule: z.literal('deepseek-official'),
+                  offPeak: z.strictObject({
+                    inputPerMtok: z.number().finite().min(0),
+                    outputPerMtok: z.number().finite().min(0),
+                    cacheReadPerMtok: z.number().finite().min(0).nullable().optional(),
+                    cacheCreatePerMtok: z.number().finite().min(0).nullable().optional(),
+                  }),
+                })
+                .nullable()
+                .optional(),
             }),
         ])
         .optional(),
