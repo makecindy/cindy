@@ -2,7 +2,7 @@ import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
-import { cacheConfirmedHomeSessionStatus } from './mobileHomeListCache';
+import { cacheConfirmedHomeSessionStatus, getHomeDeviceDirectoryScopeKey } from './mobileHomeListCache';
 import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
@@ -1056,6 +1056,13 @@ setRemoteSessionStoreSizeSource(() => {
     previewSubscriberCount: previewSubscribers,
   };
 });
+export function countRemoteSessionStoreSubscribers(): number {
+  let count = subs.size + homeStatusSubs.size + sessionCatalogSubs.size;
+  for (const perSession of [sessionMessageSubs, sessionRunningSubs, sessionUsageSubs, sessionMessagePreviewSubs]) {
+    for (const listeners of perSession.values()) count += listeners.size;
+  }
+  return count;
+}
 const pendingMessagePreviewSessionIds = new Set<string>();
 const pendingRunningSubSessionIds = new Set<string>();
 const pendingUsageSubSessionIds = new Set<string>();
@@ -6078,8 +6085,9 @@ export const remoteSessionStore = {
           this.applySessionPatch(deviceId, sessionId, filtered as Partial<RemoteSession>);
           if (filtered.status === 'archived' || filtered.status === 'active') {
             const owner = getMobileAuthOwner();
+            const scopeKey = owner.accountKey ? getHomeDeviceDirectoryScopeKey(owner.accountKey) : owner.accountId;
             void cacheConfirmedHomeSessionStatus(owner.accountId, deviceId, sessionId, filtered,
-              () => isMobileAuthOwnerCurrent(owner));
+              () => isMobileAuthOwnerCurrent(owner), scopeKey);
           }
         }
       }

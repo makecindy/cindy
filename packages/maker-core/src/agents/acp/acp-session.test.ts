@@ -2900,6 +2900,278 @@ describe('AcpSession model and effort', () => {
     expect(session.model).toBe('');
     await session.close();
   });
+
+  const makeEffortConfigOptions = (model: string, effort: string, effortValues = ['low', 'medium', 'high']) => [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: model,
+      options: [{
+        group: 'deepseek',
+        name: 'DeepSeek',
+        options: [
+          { value: 'v4-pro', name: 'V4 Pro' },
+          { value: 'v4-flash', name: 'V4 Flash' },
+        ],
+      }],
+    },
+    {
+      id: 'reasoning_effort',
+      name: 'Reasoning',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: effort,
+      options: effortValues.map((value) => ({ value, name: value })),
+    },
+  ];
+
+  const createStatefulEffortAgent = (defaults: Record<string, string> = { 'v4-flash': 'high', 'v4-pro': 'medium' }) => {
+    let activeModel = 'v4-flash';
+    let activeEffort = defaults[activeModel] ?? 'high';
+    let effortMutated = false;
+    return createFakeAgent({
+      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+      configOptions: makeEffortConfigOptions(activeModel, activeEffort),
+      handlers: {
+        'session/new': () => {
+          activeModel = 'v4-flash';
+          activeEffort = defaults[activeModel] ?? 'high';
+          effortMutated = false;
+          return { sessionId: 'sess-1', configOptions: makeEffortConfigOptions(activeModel, activeEffort) };
+        },
+        'session/resume': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+        'session/load': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'model' && typeof value === 'string') {
+            activeModel = value;
+            if (!effortMutated) activeEffort = defaults[activeModel] ?? activeEffort;
+          } else if (configId === 'reasoning_effort' && typeof value === 'string') {
+            activeEffort = value;
+            effortMutated = true;
+          }
+          return { configOptions: makeEffortConfigOptions(activeModel, activeEffort) };
+        },
+      },
+    });
+  };
+
+  it('keeps unmodified model defaultEffort after setEffort and marks models switched post-override as defaultEffortUnknown', async () => {
+    const agent = createStatefulEffortAgent();
+    const { session } = await open(agent);
+    const updates: Array<Array<{ id: string; defaultEffort: string | null; defaultEffortUnknown?: boolean }>> = [];
+    session.onCapabilitiesChange((caps) => {
+      updates.push(caps.availableModels.map(({ id, defaultEffort, defaultEffortUnknown }) => ({
+        id,
+        defaultEffort,
+        ...(defaultEffortUnknown ? { defaultEffortUnknown } : {}),
+      })));
+    });
+
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+
+    await session.setEffort('low');
+    expect(session.getEffort()).toBe('low');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    expect(updates.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+
+    await session.setModel('v4-pro');
+    expect(session.getEffort()).toBe('low');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+
+    await session.setModel('v4-flash');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    await session.close();
+  });
+
+  it('preserves unmodified model defaultEffort across applyInitialSelection effort overrides and AcpAgent startup', async () => {
+    const sameModelAgent = createStatefulEffortAgent();
+    const { session: sameModelSession } = await open(sameModelAgent, { model: 'v4-flash', effort: 'low' });
+    expect(sameModelSession.getEffort()).toBe('low');
+    expect(sameModelSession.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      defaultEffort: 'high',
+    });
+    expect(sameModelSession.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    await sameModelSession.close();
+
+    const switchedModelAgent = createStatefulEffortAgent({ 'v4-flash': 'high', 'v4-pro': 'medium' });
+    const { session: switchedSession } = await open(switchedModelAgent, { model: 'v4-pro', effort: 'low' });
+    expect(switchedSession.model).toBe('v4-pro');
+    expect(switchedSession.getEffort()).toBe('low');
+    expect(switchedSession.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      defaultEffort: 'medium',
+    });
+    expect(switchedSession.capabilities.availableModels.find((m) => m.id === 'v4-pro')?.defaultEffortUnknown).toBeUndefined();
+    await switchedSession.close();
+
+    const bufferedAgent = createStatefulEffortAgent();
+    const published: Array<Array<{ id: string; defaultEffort: string | null; defaultEffortUnknown?: boolean }>> = [];
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      onSessionCapabilities: (_harnessKey, caps) => {
+        published.push(caps.availableModels.map(({ id, defaultEffort, defaultEffortUnknown }) => ({
+          id,
+          defaultEffort,
+          ...(defaultEffortUnknown ? { defaultEffortUnknown } : {}),
+        })));
+      },
+      endpoints: { connect: async () => bufferedAgent.transport },
+    });
+    const handle = await engine.startSession({
+      workingDir: '/repo',
+      model: 'v4-flash',
+      effort: 'low',
+      providerId: 'acp-plugin:dsh:dsh',
+    });
+    expect(handle.getEffort?.()).toBe('low');
+    expect(published.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+    await handle.setEffort?.('medium');
+    expect(handle.getEffort?.()).toBe('medium');
+    expect(published.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+    await handle.close();
+  });
+
+  it('marks defaultEffortUnknown on resumed sessions, no-configOptions model switches, and post-in-band effort updates', async () => {
+    const resumeAgent = createStatefulEffortAgent();
+    const { session: resumed } = await open(resumeAgent, { resumeSessionId: 'old-resume-1' });
+    expect(resumed.getEffort()).toBe('low');
+    expect(resumed.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await resumed.close();
+
+    const loadAgent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      configOptions: makeEffortConfigOptions('v4-flash', 'high'),
+      handlers: {
+        'session/load': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+      },
+    });
+    const { session: loaded } = await open(loadAgent, { resumeSessionId: 'old-load-1' });
+    expect(loaded.getEffort()).toBe('low');
+    expect(loaded.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await loaded.close();
+
+    const sparseAgent = createFakeAgent({
+      configOptions: makeEffortConfigOptions('v4-flash', 'high'),
+      handlers: {
+        'session/set_config_option': () => ({}),
+      },
+    });
+    const { session: sparse } = await open(sparseAgent);
+    await sparse.setModel('v4-pro');
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    sparseAgent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: makeEffortConfigOptions('v4-pro', 'medium'),
+    });
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'medium',
+    });
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')?.defaultEffortUnknown).toBeUndefined();
+    await sparse.close();
+
+    const inBandAgent = createStatefulEffortAgent();
+    const { session: inBand } = await open(inBandAgent);
+    inBandAgent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: makeEffortConfigOptions('v4-flash', 'low'),
+    });
+    expect(inBand.getEffort()).toBe('low');
+    expect(inBand.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      defaultEffort: 'high',
+    });
+    await inBand.setModel('v4-pro');
+    expect(inBand.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await inBand.close();
+  });
+
+  it.each(['new', 'resumed'] as const)('does not adopt a session effort carried across a model switch as the next model default on a %s session', async (start) => {
+    const sessionLevelOptions = (model: string, effort: string) => [
+      {
+        id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
+        options: [{ value: 'v4-flash', name: 'V4 Flash' }, { value: 'v4-pro', name: 'V4 Pro' }],
+      },
+      {
+        id: 'reasoning_effort', name: 'Reasoning', category: 'thought_level', type: 'select', currentValue: effort,
+        options: ['low', 'medium', 'high'].map((value) => ({ value, name: value })),
+      },
+    ];
+    let state = { model: 'v4-flash', effort: start === 'new' ? 'high' : 'medium' };
+    const reply = () => ({ configOptions: sessionLevelOptions(state.model, state.effort) });
+    const agent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: sessionLevelOptions('v4-flash', 'high'),
+      handlers: {
+        'session/new': () => ({ sessionId: 'sess-1', ...reply() }),
+        'session/resume': () => reply(),
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'model') state = { ...state, model: String(value) };
+          if (configId === 'reasoning_effort') state = { ...state, effort: String(value) };
+          return reply();
+        },
+      },
+    });
+    const { session } = await open(agent, start === 'resumed' ? { resumeSessionId: 'old-1' } : {});
+    const modelEntry = (id: string) => session.capabilities.availableModels.find((model) => model.id === id);
+    const carried = session.getEffort();
+    expect(carried).toBe(start === 'new' ? 'high' : 'medium');
+
+    await session.setModel('v4-pro', { effort: carried! });
+    expect(session.model).toBe('v4-pro');
+    expect(session.getEffort()).toBe(carried);
+    expect(modelEntry('v4-pro')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+    agent.update({ sessionUpdate: 'config_option_update', ...reply() });
+    expect(modelEntry('v4-pro')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+
+    await session.setEffort('low');
+    await session.setModel('v4-flash', { effort: 'low' });
+    expect(session.model).toBe('v4-flash');
+    expect(session.getEffort()).toBe('low');
+    if (start === 'new') {
+      expect(modelEntry('v4-flash')).toMatchObject({ defaultEffort: 'high' });
+      expect(modelEntry('v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    } else {
+      expect(modelEntry('v4-flash')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+    }
+    await session.close();
+  });
 });
 
 describe('AcpSession agent modes', () => {

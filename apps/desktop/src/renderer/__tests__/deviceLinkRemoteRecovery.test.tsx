@@ -47,8 +47,14 @@ import { prefetchDeviceGitSafetySettings } from '@/hooks/useGitSafetySettings';
 import { clearCachedDevice, readCachedSessionList } from '@/features/device-link/mirrorCacheClient';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
+import { registerActiveViewedSession, registerViewedSessionSource } from '@/lib/sessionAttentionStore';
 import { useSelectedMachinePlaceholder } from '@/features/device-link/useMachineSwitcher';
-import { MACHINE_ALL, setSelectedMachineIdTransient } from '@/features/device-link/selectedMachineStore';
+import {
+  MACHINE_ALL,
+  MACHINE_LOCAL,
+  setSelectedMachineIdTransient,
+  type MachineSelection,
+} from '@/features/device-link/selectedMachineStore';
 
 const peers = ['slow', 'healthy'].map((deviceId): DeviceLinkDeviceView => ({
   deviceId,
@@ -1537,6 +1543,138 @@ describe('stale device directory', () => {
       invoke.mock.calls.filter(([peer, channel]) => peer === 'healthy' && channel === 'local-db:sessions:list'),
     ).not.toHaveLength(0);
   });});
+
+describe('explicit machine selection', () => {
+  const lists = (peer: string) =>
+    invoke.mock.calls.filter(([p, channel]) => p === peer && channel === 'local-db:sessions:list').length;
+  const minutes = async (count: number) => {
+    for (let i = 0; i < count; i++) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+    }
+  };
+  const select = (selection: MachineSelection) => {
+    setSelectedMachineIdTransient(selection);
+    onTestFinished(() => setSelectedMachineIdTransient(MACHINE_ALL));
+  };
+
+  it('bootstraps every peer once but stops re-listing peers hidden by a local-only selection', async () => {
+    select([MACHINE_LOCAL]);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(lists('slow')).toBe(1);
+    expect(lists('healthy')).toBe(1);
+    expect(remoteProjectsStore.getDeviceIds().sort()).toEqual(['healthy', 'slow']);
+
+    invoke.mockClear();
+    await minutes(4);
+    expect(lists('slow')).toBe(0);
+    expect(lists('healthy')).toBe(0);
+  });
+
+  it('keeps re-listing a selected peer while skipping the hidden one', async () => {
+    select([MACHINE_LOCAL, 'healthy']);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    invoke.mockClear();
+    await minutes(3);
+    expect(lists('healthy')).toBeGreaterThanOrEqual(2);
+    expect(lists('slow')).toBe(0);
+  });
+
+  it.each([
+    { label: 'that peer', next: [MACHINE_LOCAL, 'slow'] as MachineSelection },
+    { label: 'all machines', next: MACHINE_ALL as MachineSelection },
+  ])('refreshes a hidden peer right away when the selection widens to $label', async ({ next }) => {
+    select([MACHINE_LOCAL]);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    await minutes(2);
+    invoke.mockClear();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    act(() => setSelectedMachineIdTransient(next));
+    await settle();
+    expect(lists('slow')).toBe(1);
+
+    invoke.mockClear();
+    await minutes(2);
+    expect(lists('slow')).toBeGreaterThanOrEqual(1);
+  });
+
+  it('does not refresh peers when the selection only narrows', async () => {
+    select(MACHINE_ALL);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    invoke.mockClear();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    act(() => setSelectedMachineIdTransient([MACHINE_LOCAL, 'healthy']));
+    await settle();
+    expect(lists('healthy')).toBe(0);
+    expect(lists('slow')).toBe(0);
+  });
+
+  it('keeps re-listing a hidden peer while one of its tasks is open in this window', async () => {
+    const owner = { dataOwnerId: 'test-owner', generation: 1 };
+    setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    select([MACHINE_LOCAL]);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    const closeTask = registerViewedSessionSource('task-on-slow', null, owner, {
+      deviceId: 'slow',
+    });
+    const closeHiddenPane = registerViewedSessionSource('task-on-healthy', null, owner, {
+      deviceId: 'healthy',
+      visible: false,
+    });
+    onTestFinished(closeHiddenPane);
+    invoke.mockClear();
+    await minutes(3);
+    expect(lists('slow')).toBeGreaterThanOrEqual(2);
+    expect(lists('healthy')).toBe(0);
+
+    closeTask();
+    invoke.mockClear();
+    await minutes(3);
+    expect(lists('slow')).toBe(0);
+  });
+
+  it('keeps re-listing a hidden peer while this window shows it as the active task', async () => {
+    select([MACHINE_LOCAL]);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    const release = registerActiveViewedSession('task-on-slow', 'slow');
+    onTestFinished(release);
+    invoke.mockClear();
+    await minutes(3);
+    expect(lists('slow')).toBeGreaterThanOrEqual(2);
+    expect(lists('healthy')).toBe(0);
+  });
+
+  it('still retries a failed sessions subscription for a hidden peer', async () => {
+    select([MACHINE_LOCAL]);
+    subscribe.mockImplementation((peer: string) =>
+      peer === 'slow' && subscribe.mock.calls.filter(([p]) => p === 'slow').length === 1
+        ? Promise.reject(new Error('[DEVICE_LINK_BUSY] request expired before socket write'))
+        : Promise.resolve({}),
+    );
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(2);
+    invoke.mockClear();
+    await minutes(3);
+    expect(lists('slow')).toBe(0);
+  });
+});
 
 describe('late cold-start cache hydrate', () => {
   it.each([

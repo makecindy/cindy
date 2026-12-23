@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import WebSocket from 'ws';
 import type { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { delegationVisibleTo, type DeviceCertificate, type DeviceView, type Delegation } from '@cindy/agent-net-protocol';
+import { delegationVisibleTo, extractDateHeader, type DeviceCertificate, type DeviceView, type Delegation } from '@cindy/agent-net-protocol';
 import { DatagramSendQueue, verifyDelegation } from '@cindy/agent-net-relay';
 import { delegatedPeerTarget, type ScopedPeerTarget } from './scopedRoutes.js';
 import { MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
@@ -41,7 +41,8 @@ export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
   };
 export function workerClient(client: AgentNetClient) {
   return { base: client.base, identity: client.identity, certificate: client.certificate, rootPublicKey: client.rootPublicKey,
-    delegation: client.delegation, ownerPinnedHttp: client.transport.ownerPinnedHttp };
+    delegation: client.delegation, ownerPinnedHttp: client.transport.ownerPinnedHttp,
+    ...(typeof client.clockOffsetMs === 'function' ? { clockOffsetMs: client.clockOffsetMs() } : {}) };
 }
 export interface AgentNetSocketLog {
   info(message: string): void;
@@ -665,8 +666,15 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         try { this.options.assertCurrent?.(); } catch { discard(); this.terminate(); return; }
         if (this.closed) { discard(); return; }
         this.network.set(message.id, ws);
-        const relay = (event: string, value?: unknown, binary?: boolean) => { if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event, value, binary }); };
+        const relay = (event: string, value?: unknown, binary?: boolean, date?: string | null) => {
+          if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event, value, binary, ...(date ? { date } : {}) });
+        };
         let opened = false;
+        ws.once('upgrade', (response) => {
+          const date = extractDateHeader(response?.headers);
+          if (date) this.client.syncClockOffsetFromDate?.(date);
+          relay('upgrade', undefined, undefined, date);
+        });
         ws.on('open', () => {
           opened = true;
           if (this.renewalRefusal?.wsIds.has(message.id)) this.renewalRefusal.code = null;
@@ -682,8 +690,10 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
           if ((response.statusCode === 401 || response.statusCode === 403) && this.renewalRefusal?.wsIds.has(message.id)) {
             this.renewalRefusal.code = 'AGENT_NET_UPGRADE_' + response.statusCode;
           }
+          const date = extractDateHeader(response.headers);
+          if (date) this.client.syncClockOffsetFromDate?.(date);
           this.options.log?.warn(`agent-net relay connection refused status=${response.statusCode}`);
-          relay('unexpected-response', response.statusCode);
+          relay('unexpected-response', response.statusCode, undefined, date);
         });
         ws.on('close', (code, reason) => {
           const current = this.network.get(message.id) === ws;
@@ -804,9 +814,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     const controller = new AbortController();
     try {
       this.options.assertCurrent?.();
-      const expected = message.method === 'GET' ? this.client.path('/directory')
-        : message.method === 'POST' ? this.client.path('/notify') : null;
-      if (!expected || message.url !== this.client.base + expected || this.http.size >= 4 || this.http.has(message.id)
+      const expected = message.method === 'GET' ? [this.client.path('/directory'), '/api/agent-net/info']
+        : message.method === 'POST' ? [this.client.path('/notify')] : [];
+      if (!expected.some((path) => message.url === this.client.base + path) || this.http.size >= 4 || this.http.has(message.id)
         || (message.body !== undefined && (typeof message.body !== 'string' || Buffer.byteLength(message.body) > 16_384))) {
         throw new Error('AGENT_NET_INVALID_CONTROL_REQUEST');
       }
@@ -814,6 +824,8 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       const response = await (this.client.transport.fetch ?? fetch)(message.url, { method: message.method,
         headers: message.headers, ...(message.body ? { body: message.body } : {}), redirect: 'error',
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) });
+      const date = response.redirected ? null : extractDateHeader(response.headers);
+      if (date) this.client.syncClockOffsetFromDate?.(date);
       const parts: Uint8Array[] = []; let size = 0;
       const reader = response.body?.getReader();
       try {
@@ -826,7 +838,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       } finally { if (reader) { await reader.cancel().catch(() => undefined); reader.releaseLock(); } }
       this.options.assertCurrent?.();
       if (!this.closed && !controller.signal.aborted) this.worker.postMessage({ type: 'http-result', id: message.id,
-        status: response.status, body: new Uint8Array(Buffer.concat(parts)) });
+        status: response.status, body: new Uint8Array(Buffer.concat(parts)), ...(date ? { date } : {}) });
     } catch {
       if (!this.closed) this.worker.postMessage({ type: 'http-result', id: message.id, error: true });
     } finally { if (this.http.get(message.id) === controller) this.http.delete(message.id); }
