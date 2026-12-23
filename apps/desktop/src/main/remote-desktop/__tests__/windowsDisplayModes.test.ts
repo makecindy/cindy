@@ -192,6 +192,119 @@ describe('windowsDisplayModesCore', () => {
     );
   });
 
+  it('keeps the original snapshot when a helper failure follows an applied temporary switch', async () => {
+    let currentRect: WindowsDisplayRect = { x: 0, y: 0, width: 3840, height: 2160 };
+    let currentHz = 144;
+    const calls: string[][] = [];
+    const run = vi.fn<WindowsDisplayModesExec>(async (_file, args) => {
+      calls.push(args);
+      if (args[0] === '--display-modes') {
+        return { stdout: modesJson(currentRect.width, currentRect.height, currentHz) };
+      }
+      if (args[0] === '--display-mode' && args[2] === '192001080') {
+        currentRect = { x: 0, y: 0, width: 1920, height: 1080 };
+        currentHz = 60;
+        throw new Error('helper response lost after driver applied mode');
+      }
+      if (args[0] === '--display-mode-restore') {
+        currentRect = { x: 0, y: 0, width: Number(args[2]), height: Number(args[3]) };
+        currentHz = Number(args[4]);
+        return { stdout: 'ready\n' };
+      }
+      throw new Error(`unexpected args: ${args.join(' ')}`);
+    });
+    const manager = new WindowsDisplayModesManager(() => 'C:\\win-input.exe', run);
+
+    await expect(
+      manager.set('disp-1', currentRect, '192001080', vi.fn(), { temporary: true }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+    await manager.set('disp-1', currentRect, '384002160', vi.fn(), { restoringOriginal: true });
+
+    expect(calls).toContainEqual([
+      '--display-mode-restore',
+      '\\\\.\\DISPLAY1',
+      '3840',
+      '2160',
+      '144',
+      '32',
+      '0',
+      '0',
+      '0',
+    ]);
+    expect(currentRect).toEqual({ x: 0, y: 0, width: 3840, height: 2160 });
+    expect(currentHz).toBe(144);
+  });
+
+  it('clears the snapshot when the helper rejects before changing the display', async () => {
+    let currentRect: WindowsDisplayRect = { x: 0, y: 0, width: 3840, height: 2160 };
+    const calls: string[][] = [];
+    const run = vi.fn<WindowsDisplayModesExec>(async (_file, args) => {
+      calls.push(args);
+      if (args[0] === '--display-modes') {
+        return { stdout: modesJson(currentRect.width, currentRect.height) };
+      }
+      if (args[0] === '--display-mode' && args[2] === '192001080') {
+        throw new Error('helper rejected before driver change');
+      }
+      if (args[0] === '--display-mode') return { stdout: 'ready\n' };
+      throw new Error(`unexpected args: ${args.join(' ')}`);
+    });
+    const manager = new WindowsDisplayModesManager(() => 'C:\\win-input.exe', run);
+
+    await expect(
+      manager.set('disp-1', currentRect, '192001080', vi.fn(), { temporary: true }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+    await manager.set('disp-1', currentRect, '384002160', vi.fn(), { restoringOriginal: true });
+
+    expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(0);
+    expect(calls.at(-1)).toEqual(['--display-mode', '\\\\.\\DISPLAY1', '384002160']);
+  });
+
+  it('does not apply a saved snapshot to a different helper device or a later lease', async () => {
+    let currentRect: WindowsDisplayRect = { x: 0, y: 0, width: 3840, height: 2160 };
+    let currentDevice = '\\\\.\\DISPLAY1';
+    let allowTargetFailure = true;
+    const calls: string[][] = [];
+    const modesForCurrentDevice = () => {
+      const value = JSON.parse(modesJson(currentRect.width, currentRect.height)) as Record<string, unknown>;
+      value.device = currentDevice;
+      return { stdout: JSON.stringify(value) };
+    };
+    const run = vi.fn<WindowsDisplayModesExec>(async (_file, args) => {
+      calls.push(args);
+      if (args[0] === '--display-modes') return modesForCurrentDevice();
+      if (args[0] === '--display-mode' && args[2] === '192001080') {
+        currentRect = { x: 0, y: 0, width: 1920, height: 1080 };
+        if (allowTargetFailure) throw new Error('helper response lost after driver applied mode');
+        return { stdout: 'ready\n' };
+      }
+      if (args[0] === '--display-mode') return { stdout: 'ready\n' };
+      if (args[0] === '--display-mode-restore') {
+        currentRect = { x: 0, y: 0, width: Number(args[2]), height: Number(args[3]) };
+        return { stdout: 'ready\n' };
+      }
+      throw new Error(`unexpected args: ${args.join(' ')}`);
+    });
+    const manager = new WindowsDisplayModesManager(() => 'C:\\win-input.exe', run);
+
+    await expect(
+      manager.set('disp-1', currentRect, '192001080', vi.fn(), { temporary: true }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+    currentDevice = '\\\\.\\DISPLAY2';
+    await manager.set('disp-1', currentRect, '384002160', vi.fn(), { restoringOriginal: true });
+
+    expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(0);
+    expect(calls.at(-1)).toEqual(['--display-mode', '\\\\.\\DISPLAY2', '384002160']);
+
+    currentDevice = '\\\\.\\DISPLAY1';
+    currentRect = { x: 0, y: 0, width: 3840, height: 2160 };
+    allowTargetFailure = false;
+    await manager.set('disp-1', currentRect, '192001080', vi.fn(), { temporary: true });
+    await manager.set('disp-1', currentRect, '384002160', vi.fn(), { restoringOriginal: true });
+    await manager.set('disp-1', currentRect, '384002160', vi.fn(), { restoringOriginal: true });
+    expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(1);
+  });
+
   it('waits for physical display bounds with fractional-DPI tolerance and handles unplug/timeout/cancellation', async () => {
     vi.useFakeTimers();
     let rect: WindowsDisplayRect | null = { x: 0, y: 0, width: 3840, height: 2160 };
@@ -327,6 +440,107 @@ describe('windowsDisplayModesCore', () => {
 
     await controller.stopAndRestore();
     expect(rect).toEqual({ x: 0, y: 0, width: 3840, height: 2160 });
+    expect(run).toHaveBeenLastCalledWith(
+      'C:\\win-input.exe',
+      ['--display-mode-restore', '\\\\.\\DISPLAY1', '3840', '2160', '144', '32', '0', '0', '0'],
+      { timeout: 5000, maxBuffer: 1024, windowsHide: true },
+    );
+  });
+
+  it('restores all original attributes after a pending switch fails late during signaling loss', async () => {
+    let rect: WindowsDisplayRect = { x: 0, y: 0, width: 3840, height: 2160 };
+    let hz = 144;
+    let bpp = 32;
+    let orientation = 0;
+    let displayFlags = 0;
+    let fixedOutput = 0;
+    let targetStarted!: () => void;
+    let rejectTarget!: (error: Error) => void;
+    const targetReady = new Promise<void>((resolve) => {
+      targetStarted = resolve;
+    });
+    const run = vi.fn<WindowsDisplayModesExec>(async (_file, args) => {
+      if (args[0] === '--display-modes') {
+        const value = JSON.parse(modesJson(rect.width, rect.height, hz)) as Record<string, unknown>;
+        value.restore = { width: rect.width, height: rect.height, hz, bpp, orientation, displayFlags, fixedOutput };
+        return { stdout: JSON.stringify(value) };
+      }
+      if (args[0] === '--display-mode' && args[2] === '192001080') {
+        rect = { x: 0, y: 0, width: 1920, height: 1080 };
+        hz = 60;
+        bpp = 16;
+        orientation = 1;
+        displayFlags = 1;
+        fixedOutput = 2;
+        targetStarted();
+        await new Promise<never>((_resolve, reject) => {
+          rejectTarget = reject;
+        });
+      }
+      if (args[0] === '--display-mode') return { stdout: 'ready\n' };
+      if (args[0] === '--display-mode-restore') {
+        rect = { x: 0, y: 0, width: Number(args[2]), height: Number(args[3]) };
+        hz = args[4] === '-' ? hz : Number(args[4]);
+        bpp = args[5] === '-' ? bpp : Number(args[5]);
+        orientation = args[6] === '-' ? orientation : Number(args[6]);
+        displayFlags = args[7] === '-' ? displayFlags : Number(args[7]);
+        fixedOutput = args[8] === '-' ? fixedOutput : Number(args[8]);
+        return { stdout: 'ready\n' };
+      }
+      throw new Error(`unexpected args: ${args.join(' ')}`);
+    });
+    const manager = new WindowsDisplayModesManager(() => 'C:\\win-input.exe', run);
+    const controller = new RemoteDesktopController({
+      authorized: () => true,
+      capabilities: async () => ({
+        version: 1,
+        enabled: true,
+        canControl: true,
+        platform: 'win32',
+        displayModes: true,
+        displays: [{ id: '1', name: 'Display 1', width: rect.width, height: rect.height }],
+      }),
+      frame: async () => null,
+      startInput: async () => {},
+      input: async () => true,
+      stopInput: () => {},
+      stopVideo: () => {},
+      offer: async () => 'answer',
+      changed: () => {},
+      displayModes: (id) => manager.read(id, rect),
+      displayPresent: async () => true,
+      resolution: async (id, modeId, beforeChange, expected) => {
+        await manager.set(id, rect, modeId, beforeChange, { temporary: Boolean(expected) });
+        if (expected) await waitForWindowsDisplayRect(() => rect, expected, beforeChange, { requirePresent: true, attempts: 2, intervalMs: 0 });
+      },
+      restoreResolution: async (id, modeId, beforeChange, expected) => {
+        await manager.set(id, rect, modeId, beforeChange, { restoringOriginal: true });
+        await waitForWindowsDisplayRect(() => rect, expected, beforeChange, { attempts: 2, intervalMs: 0 });
+      },
+    });
+
+    const started = (await controller.request('peer', { op: 'start', displayId: '1', control: true })) as { lease: string };
+    const resolutionRequest = controller.request('peer', {
+      op: 'resolution',
+      lease: started.lease,
+      modeId: '192001080',
+      temporary: true,
+      control: true,
+    });
+    await targetReady;
+    controller.signalingLost('peer');
+    rejectTarget(new Error('late helper response lost'));
+    await expect(resolutionRequest).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+    await controller.stopAndRestore();
+
+    expect(rect).toEqual({ x: 0, y: 0, width: 3840, height: 2160 });
+    expect({ hz, bpp, orientation, displayFlags, fixedOutput }).toEqual({
+      hz: 144,
+      bpp: 32,
+      orientation: 0,
+      displayFlags: 0,
+      fixedOutput: 0,
+    });
     expect(run).toHaveBeenLastCalledWith(
       'C:\\win-input.exe',
       ['--display-mode-restore', '\\\\.\\DISPLAY1', '3840', '2160', '144', '32', '0', '0', '0'],

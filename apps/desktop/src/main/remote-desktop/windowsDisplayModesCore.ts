@@ -291,17 +291,29 @@ export class WindowsDisplayModesManager {
     try {
       const binary = await this.resolveBinary();
       if (!binary) throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
-      const saved = this.savedRestore.get(displayId);
+      let saved = this.savedRestore.get(displayId);
 
       if (options.restoringOriginal) {
-        if (saved && encodeWindowsModeId(saved.width, saved.height) === modeId) {
-          beforeChange();
-          await this.execChange(binary, restoreArgs(saved));
+        let parsed: ParsedWindowsDisplayModes | undefined;
+        if (saved) {
+          if (!rect) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+          parsed = await this.readParsed(rect);
+          if (
+            saved.device.toLowerCase() === parsed.device.toLowerCase() &&
+            encodeWindowsModeId(saved.width, saved.height) === modeId
+          ) {
+            beforeChange();
+            await this.execChange(binary, restoreArgs(saved));
+            this.savedRestore.delete(displayId);
+            return;
+          }
           this.savedRestore.delete(displayId);
-          return;
+          saved = undefined;
         }
-        if (!rect) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
-        const parsed = await this.readParsed(rect);
+        if (!parsed) {
+          if (!rect) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+          parsed = await this.readParsed(rect);
+        }
         if (!parsed.modes.some((mode) => mode.id === modeId)) {
           throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
         }
@@ -317,6 +329,11 @@ export class WindowsDisplayModesManager {
         throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
       }
 
+      if (saved && saved.device.toLowerCase() !== parsed.device.toLowerCase()) {
+        this.savedRestore.delete(displayId);
+        saved = undefined;
+      }
+
       const matchingSavedOriginal =
         saved &&
         saved.device.toLowerCase() === parsed.device.toLowerCase() &&
@@ -326,15 +343,31 @@ export class WindowsDisplayModesManager {
         this.savedRestore.set(displayId, parsed.restore);
       }
 
+      let changeIssued = false;
       try {
         beforeChange();
+        changeIssued = true;
         if (matchingSavedOriginal && saved) {
           await this.execChange(binary, restoreArgs(saved));
         } else {
           await this.execChange(binary, ['--display-mode', parsed.device, modeId]);
         }
       } catch (error) {
-        if (options.temporary && !saved) {
+        if (options.temporary && !saved && changeIssued) {
+          try {
+            const afterFailure = await this.readParsed(rect);
+            const current = afterFailure.modes.find((mode) => mode.current);
+            const originalModeId = encodeWindowsModeId(parsed.restore.width, parsed.restore.height);
+            if (
+              afterFailure.device.toLowerCase() !== parsed.device.toLowerCase() ||
+              !current ||
+              current.id === originalModeId
+            ) {
+              this.savedRestore.delete(displayId);
+            }
+          } catch {
+          }
+        } else if (options.temporary && !saved) {
           this.savedRestore.delete(displayId);
         }
         throw error;
