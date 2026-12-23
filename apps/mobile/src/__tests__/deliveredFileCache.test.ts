@@ -10,6 +10,7 @@ vi.mock('expo-crypto', () => ({
   digestStringAsync: async (_algorithm: string, text: string) => createHash('sha256').update(text).digest('hex'),
   randomUUID: () => `copy-${++disk.seq}`,
 }));
+vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 vi.mock('expo-file-system', async () => (await import('./fixtures/memoryFileSystem')).memoryFileSystem(disk));
 vi.mock('expo-file-system/legacy', async () => (await import('./fixtures/memoryFileSystem')).memoryLegacyFileSystem(disk));
 
