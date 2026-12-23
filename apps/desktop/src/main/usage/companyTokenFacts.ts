@@ -1,4 +1,4 @@
-import type { TurnTokenDeltas } from './turnCostCalculator.js';
+import type { ResolvedModelCost, TurnTokenDeltas } from './turnCostCalculator.js';
 import type { CompanyTokenCounts } from './companyTokenQueue.js';
 
 export type CompanyModelTokens = CompanyTokenCounts & { model: string };
@@ -12,6 +12,12 @@ export function companyModelTokens(model: string, usage: TurnTokenDeltas): Compa
     cacheRead: usage.cacheReadTokens,
     cacheWrite: usage.cacheCreateTokens,
   };
+}
+
+export function claudeCompanyTokens(rows: readonly ResolvedModelCost[]): CompanyModelTokens[] {
+  return rows
+    .filter(row => row.source !== 'gateway')
+    .map(row => companyModelTokens(row.pricingModel ?? row.model, row.deltas));
 }
 
 let capture: (() => CaptureCompanyUsage | undefined) | undefined;

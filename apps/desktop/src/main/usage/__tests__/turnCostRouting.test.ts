@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { claudeCompanyTokens } from '../companyTokenFacts';
+import { projectUsage } from '../companyTokenQueue';
 
 import {
   __resetActiveLedgerCurrencyForTesting,
@@ -155,6 +157,25 @@ describe('turn cost routing regression', () => {
   });
 
 
+
+  it('reports the observed company model once while keeping Auto display attribution', () => {
+    const { perModel } = resolveClaudeTurnCostSinks(
+      [delta({ model: 'auto', inputTokensDelta: 100, outputTokensDelta: 20 })], null,
+      { providerId: 'custom-provider', billingRoute: 'provider-api', accessKind: 'api', region: 'global', selectedModel: 'auto' },
+      [{
+        id: 'claude:1:__main__', model: 'gpt-5', inputTokens: 100, outputTokens: 20,
+        cacheReadTokens: 0, cacheCreateTokens: 0, complete: true,
+      }], true,
+    );
+    expect(perModel.map(row => row.model)).toEqual(['auto']);
+    const samples = claudeCompanyTokens(perModel);
+    const day = '2026-12-23';
+    expect(samples.map(row => projectUsage(new Set(['gpt-5']), day, row.model, row))).toEqual([
+      { model: 'gpt-5', day, input: 100, output: 20, cacheRead: 0, cacheWrite: 0 },
+    ]);
+    expect(projectUsage(new Set(), day, samples[0]!.model, samples[0]!)).toBeNull();
+    expect(claudeCompanyTokens([{ ...perModel[0]!, source: 'gateway' }])).toEqual([]);
+  });
 
   it('keeps observed concrete-model pricing when aliasing auto usage', () => {
     const result = resolveClaudeTurnCostSinks(

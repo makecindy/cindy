@@ -1,4 +1,4 @@
-import { companyModelTokens, takeCompanyTurn } from '../usage/companyTokenFacts.js';
+import { claudeCompanyTokens, takeCompanyTurn } from '../usage/companyTokenFacts.js';
 import { captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isOpenAiSubscriptionProviderId } from './turnUsagePorts.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -347,7 +347,7 @@ export function recordSessionClaudeTurnUsage(
             (explicitProviderBillingRoute === 'provider-api' && turnContext.isUserProviderRoute) ||
             explicitProviderBillingRoute === 'subscription') ? takeCompanyTurn(turnContext) : undefined;
         if (companyUsage && (billingRoute === 'subscription' || billingRoute === 'provider-api')) {
-          companyUsage(perModel.filter(m => m.source !== 'gateway').map(m => companyModelTokens(m.model, m.deltas)));
+          companyUsage(claudeCompanyTokens(perModel));
         }
         for (const m of perModel) {
           const isSubscriptionValueRow = m.source === 'subscription';
