@@ -3535,12 +3535,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     if (deps.getRemoteControlAccount && deps.canRegister() && !deps.profileHold?.() && hostOwnsSettings() && !activatingControlAccount) {
       activatingControlAccount = true;
-      const activate = (assertWritable: () => void) => settingsStore.activateRemoteControlAccount(() => {
+      const activation = settings.activateRemoteControlAccount(() => {
         assertCurrent();
-        assertWritable();
         refuseControlWhileHeld();
       });
-      const activation = ownership ? ownership.hostWrite(activate) : activate(() => {});
       void activation.catch(() => { log.warn('Could not publish remote control settings for the active account'); })
         .finally(() => { activatingControlAccount = false; });
     }

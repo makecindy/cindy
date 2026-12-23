@@ -2629,10 +2629,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     stopped: () => linkTornDown && !daemonEdgeState?.connected,
   });
   bindSharedTaskCommands(sharedWiring.run, () => sharedWiring?.allowed() === true && isDeviceLinkStandby());
-  if (sharedWiring.allowed()) {
+  if (sharedWiring.allowed() || isHostClientMode()) {
     unsubscribeStableSession = onAppSessionStable(() => syncWithAuthState(authManager.getAuthState().isAuthenticated));
-    syncWithAuthState(authManager.getAuthState().isAuthenticated);
     unsubscribeAuthState = authManager.onAuthStateChange((state) => syncWithAuthState(state.isAuthenticated));
+    syncWithAuthState(authManager.getAuthState().isAuthenticated);
+  }
+  if (sharedWiring.allowed()) {
     unsubscribeAccessTokenRefresh = authManager.onAccessTokenRefreshed(reconnectAfterAccessTokenRefresh);
   }
   onQuit('device-link', () => {
@@ -2686,6 +2688,16 @@ let authSettingsGeneration = 0;
 let appliedAuthOwner: string | null = null;
 function syncWithAuthState(isAuthenticated: boolean): void {
   const generation = ++authSettingsGeneration;
+  if (isHostClientMode()) {
+    if (isAuthenticated && !isAppSessionBoundaryPending()) {
+      void activateRemoteControlAccount(() => {
+        if (!client || !isHostClientMode() || !authManager.getAuthState().isAuthenticated) {
+          throw new Error('Desktop settings publication was superseded');
+        }
+      }).catch(() => { log.warn('Could not publish remote control settings for the active account'); });
+    }
+    return;
+  }
   if (!mayConnect()) return;
   if (!isAuthenticated) {
     appliedAuthOwner = null;

@@ -61,6 +61,38 @@ export function getRemoteControlAccountForSession(): string | null | false {
   return session?.mode === 'cloud' ? session.dataOwnerId ?? false : null;
 }
 
+const MAX_REMOTE_CONTROL_ACCOUNTS = 64;
+const accountHashPattern = /^[a-f0-9]{24}$/;
+
+function normalizeRemoteControlAccounts(raw: unknown): DeviceLinkSettings['remoteControlAccounts'] {
+  if (!isSettingsObject(raw) || typeof raw.legacyDefault !== 'boolean' || !isSettingsObject(raw.choices)) return;
+  if (raw.active !== undefined && (typeof raw.active !== 'string' || !accountHashPattern.test(raw.active))) return;
+  const choices: Array<[string, boolean]> = [];
+  for (const [key, value] of Object.entries(raw.choices)) {
+    if (!accountHashPattern.test(key) || typeof value !== 'boolean') return;
+    if (choices.length === MAX_REMOTE_CONTROL_ACCOUNTS) return;
+    choices.push([key, value]);
+  }
+  return { legacyDefault: raw.legacyDefault, active: raw.active, choices: Object.fromEntries(choices) };
+}
+
+function hashRemoteControlAccount(scope: string | null | false) {
+  return typeof scope === 'string' ? createHash('sha256').update(scope).digest('hex').slice(0, 24) : scope;
+}
+
+export function isPublishedRemoteControlEnabled(settings: Record<string, unknown>, scope: string | null | false): boolean {
+  return settings.remoteControlEnabled === true &&
+    allowsRemoteControlAccount(normalizeRemoteControlAccounts(settings.remoteControlAccounts), hashRemoteControlAccount(scope));
+}
+
+function allowsRemoteControlAccount(
+  accounts: DeviceLinkSettings['remoteControlAccounts'],
+  account: string | null | false,
+): boolean {
+  if (account === null) return true;
+  return account !== false && accounts?.active === account && (accounts.choices[account] ?? accounts.legacyDefault);
+}
+
 export interface DeviceLinkSettingsStorePorts {
 getUserDataDir: () => string;
 getRemoteControlAccount?: () => string | null | false;
@@ -237,24 +269,8 @@ function optional<
   return value ? { [key]: value } as Partial<Pick<DeviceLinkSettings, K>> : {};
 }
 
-const MAX_REMOTE_CONTROL_ACCOUNTS = 64;
-const accountHashPattern = /^[a-f0-9]{24}$/;
-
-function normalizeRemoteControlAccounts(raw: unknown): DeviceLinkSettings['remoteControlAccounts'] {
-  if (!isSettingsObject(raw) || typeof raw.legacyDefault !== 'boolean' || !isSettingsObject(raw.choices)) return;
-  if (raw.active !== undefined && (typeof raw.active !== 'string' || !accountHashPattern.test(raw.active))) return;
-  const choices: Array<[string, boolean]> = [];
-  for (const [key, value] of Object.entries(raw.choices)) {
-    if (!accountHashPattern.test(key) || typeof value !== 'boolean') return;
-    if (choices.length === MAX_REMOTE_CONTROL_ACCOUNTS) return;
-    choices.push([key, value]);
-  }
-  return { legacyDefault: raw.legacyDefault, active: raw.active, choices: Object.fromEntries(choices) };
-}
-
 function remoteControlAccount() {
-  const scope = ports.getRemoteControlAccount?.() ?? null;
-  return typeof scope === 'string' ? createHash('sha256').update(scope).digest('hex').slice(0, 24) : scope;
+  return hashRemoteControlAccount(ports.getRemoteControlAccount?.() ?? null);
 }
 
 function normalizeAccountScopedDeviceIdLists(raw: unknown): Record<string, string[]> | undefined {
@@ -389,11 +405,7 @@ function statFileIdentity(file: string): string | null {
 
 let publishedFloor: { file: string; epochs: Record<string, number> } | undefined;
 function projectRemoteControlAccount(current: DeviceLinkSettings, account: string | null | false): DeviceLinkSettings {
-  if (!current.remoteControlEnabled || account === null) return current;
-  const accounts = current.remoteControlAccounts;
-  if (account !== false && accounts?.active === account && (accounts.choices[account] ?? accounts.legacyDefault)) {
-    return current;
-  }
+  if (!current.remoteControlEnabled || allowsRemoteControlAccount(current.remoteControlAccounts, account)) return current;
   return { ...current, remoteControlEnabled: false };
 }
 
@@ -647,11 +659,10 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   return queueSettingsWrite(key, updater, peer, publish);
 }
 
-function activateRemoteControlAccount(assertWritable = () => {}): Promise<void> {
+async function activateRemoteControlAccount(assertWritable = () => {}): Promise<void> {
   const account = remoteControlAccount();
-  if (!account || readStoredSettings().remoteControlAccounts?.active === account) return Promise.resolve();
-  return queueSettingsWrite('remoteControlEnabled', current => current, undefined, undefined, assertWritable)
-    .then(() => undefined);
+  if (!account || readStoredSettings().remoteControlAccounts?.active === account) return;
+  await queueSettingsWrite('remoteControlEnabled', current => current, undefined, undefined, assertWritable);
 }
 
 function queueSettingsWrite<K extends keyof DeviceLinkSettings>(
