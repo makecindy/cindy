@@ -1,16 +1,23 @@
 import type { TurnPermissionPolicy } from '@cindy/maker-core';
 
-import { channelForceConfirmToolCall } from '../shared/channelToolPolicy';
+import {
+  resolveImBotTurnPermissionPolicy,
+  resolveLegacyOwnerCompatTurnPermissionPolicy,
+} from '../../policy/executionPolicyBridgeCore.js';
 
 export function createDiscordChannelTurnPermissionPolicy(taskId: string, isOwner?: boolean): TurnPermissionPolicy {
-  return {
+  const unified = resolveImBotTurnPermissionPolicy({
+    channel: 'discord',
+    isOwner,
+    chatKind: 'group',
     origin: { kind: 'im', channel: 'discord', taskId },
-    autoReviewContext: {
-      requesterAuthority: isOwner === true ? 'owner' : isOwner === false ? 'guest' : 'unknown',
+  });
+  return (
+    unified ??
+    resolveLegacyOwnerCompatTurnPermissionPolicy({
+      origin: { kind: 'im', channel: 'discord', taskId },
       source: 'group',
-    },
-    confirmationSurface: 'channel',
-    confirmationTimeoutMs: 30 * 60 * 1_000,
-    forceConfirmToolCall: channelForceConfirmToolCall,
-  };
+      scope: 'destructive',
+    })
+  );
 }

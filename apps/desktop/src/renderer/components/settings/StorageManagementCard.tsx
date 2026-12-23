@@ -476,7 +476,7 @@ export function StorageManagementCard() {
     const removed = result.tmpFilesRemoved;
     const skipped = result.tmpFilesSkipped ?? 0;
     const otherRemoved = result.zeroRef.deleted + result.cacheEvicted.deleted + result.deadDirs.removed.length;
-    if (otherRemoved === 0 && summary.skipped === skipped && removed + skipped > 0) {
+    if (result.freedBytes === 0 && otherRemoved === 0 && summary.skipped === skipped && removed + skipped > 0) {
       return skipped > 0
         ? t('settings.about.storage.cleanupTmpIncomplete', { removed, skipped })
         : t('settings.about.storage.cleanupTmpDone', { removed });
