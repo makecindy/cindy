@@ -88,6 +88,27 @@ describe('entering side chats from the main task', () => {
     await expect(resolve(host())).resolves.toEqual({ kind: 'create' });
   });
 
+  it('lists instead of creating when the side chat list fails for an ordinary reason', async () => {
+    const maker = host(chat('one', 1));
+    maker.listSideChats.mockRejectedValue(new Error('TIMEOUT'));
+    await expect(resolve(maker)).resolves.toEqual({ kind: 'list' });
+  });
+
+  it('lists when only some side chats could be read, so the latest one is not skipped', async () => {
+    const maker = host(chat('old', 1), chat('new', 3));
+    maker.getSession.mockImplementation(async (id: string) => {
+      if (id === 'new') throw new Error('OFFLINE');
+      return chat(id, 1);
+    });
+    await expect(resolve(maker)).resolves.toEqual({ kind: 'list' });
+  });
+
+  it('lists under an archived task even when it has side chats', async () => {
+    const maker = host(chat('one', 1));
+    await expect(resolve(maker, { parent: { ...parent, status: 'archived' } })).resolves.toEqual({ kind: 'list' });
+    expect(maker.getSession).not.toHaveBeenCalled();
+  });
+
   it('still creates on a computer without list support, but not under an archived task', async () => {
     const maker = host();
     maker.listSideChats.mockRejectedValue(new Error('No handler'));
@@ -109,6 +130,7 @@ it('does not bring back a side chat closed while its row was loading', async () 
   const loading = loadSideChatRows({ deviceId, parentId: parent.id, hostIds: ['one'], maker: { getSession } });
   removeCachedSideChatRow(deviceId, parent.id, 'one');
   finish(chat('one', 1));
-  await loading;
+  const rows = await loading;
   expect(getCachedSideChats(deviceId, parent.id)?.rows).toEqual([]);
+  expect(rows).toEqual([]);
 });

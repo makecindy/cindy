@@ -1810,8 +1810,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const sideChatMenuPendingRef = useRef<PendingSideChatMenuState>({ pending: false });
   const sideChatCreatingRef = useRef(false);
   const sideChatEnteringRef = useRef(false);
+  const sideChatEnteringTokenRef = useRef(0);
   const [sideChatEntering, setSideChatEntering] = useState(false);
   useEffect(() => {
+    sideChatEnteringTokenRef.current += 1;
+    sideChatEnteringRef.current = false;
+    setSideChatEntering(false);
     setSideChatsOpen(false);
     setSideChatClosing(sideChatClosingIdsRef.current.has(sessionId));
     sideChatMenuPendingRef.current.pending = false;
@@ -6135,7 +6139,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     Keyboard.dismiss();
     const target = { sessionId: row.id, deviceId, deviceName };
     const switchesPeer = insideSideChat && row.source === 'side-chat' && row.id !== sessionId
-      && !hasAttachmentInput() && !findStackedSessionRoute(navigation.getState(), target);
+      && !hasAttachmentInput() && attachmentsRef.current.length === 0 && !findStackedSessionRoute(navigation.getState(), target);
     if (!switchesPeer) {
       openCollabSession(row.id, undefined, row.pendingLocalCreation);
       return;
@@ -6190,10 +6194,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, []);
   const runSideChatEntry = useStableCallback((enter: () => Promise<void>) => {
     if (sideChatEnteringRef.current) return;
+    const token = ++sideChatEnteringTokenRef.current;
     sideChatEnteringRef.current = true;
-    const slow = setTimeout(() => setSideChatEntering(true), 200);
+    const slow = setTimeout(() => {
+      if (sideChatEnteringTokenRef.current === token) setSideChatEntering(true);
+    }, 200);
     void enter().finally(() => {
       clearTimeout(slow);
+      if (sideChatEnteringTokenRef.current !== token) return;
       sideChatEnteringRef.current = false;
       setSideChatEntering(false);
     });

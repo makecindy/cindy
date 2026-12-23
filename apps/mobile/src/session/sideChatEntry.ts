@@ -12,6 +12,8 @@ export type SideChatEntry =
   | { kind: 'create' }
   | { kind: 'list' };
 
+const UNSUPPORTED_HOST = /CHANNEL_NOT_ALLOWED|CHANNEL_UNSUPPORTED|UNSUPPORTED_CHANNEL|UNSUPPORTED_CAPABILITY|No handler/i;
+
 function activityMs(row: RemoteSession): number {
   return Math.max(...[row.lastActivityAt, row.userSendAt, row.createdAt].map(value => Date.parse(value ?? '') || 0));
 }
@@ -60,9 +62,9 @@ export async function loadSideChatRows({ deviceId, parentId, hostIds, maker }: {
     if (existing) return existing;
     const fetched = await maker.getSession(id).catch(() => null);
     if (!isSideChatOf(fetched, parentId)) return null;
-    if (getCachedSideChats(deviceId, parentId)?.confirmedHostIds?.includes(id)) {
-      upsertCachedSideChatRow(deviceId, parentId, fetched, scope);
-    }
+    const confirmedHostIds = getCachedSideChats(deviceId, parentId)?.confirmedHostIds;
+    if (confirmedHostIds && !confirmedHostIds.includes(id)) return null;
+    if (confirmedHostIds) upsertCachedSideChatRow(deviceId, parentId, fetched, scope);
     return fetched;
   }));
   return rows.filter(row => row !== null);
@@ -75,18 +77,24 @@ export async function resolveSideChatEntry({ parent, deviceId, maker, remoteAvai
   remoteAvailable: boolean;
   readPending(parent: RemoteSession, hostIds: ReadonlySet<string>): Promise<RemoteSession[]>;
 }): Promise<SideChatEntry> {
-  if (!captureSideChatsCacheScope(deviceId)) return { kind: 'list' };
-  const hostIds = getCachedSideChats(deviceId, parent.id)?.confirmedHostIds
-    ?? (remoteAvailable
-      ? await maker.listSideChats(parent.id).then(rows => rows.map(row => row.id)).catch(() => undefined)
-      : undefined);
+  if (parent.status !== 'active' || !captureSideChatsCacheScope(deviceId)) return { kind: 'list' };
+  let hostIds: readonly string[] | undefined = getCachedSideChats(deviceId, parent.id)?.confirmedHostIds;
+  if (!hostIds && remoteAvailable) {
+    try {
+      hostIds = (await maker.listSideChats(parent.id)).map(row => row.id);
+    } catch (error) {
+      if (!UNSUPPORTED_HOST.test(String(error instanceof Error ? error.message : error))) return { kind: 'list' };
+    }
+  }
+  const wanted = new Set(hostIds);
   const [rows, pending] = await Promise.all([
     hostIds && remoteAvailable
       ? loadSideChatRows({ deviceId, parentId: parent.id, hostIds, maker })
-      : readKnownSideChatRows(deviceId, parent.id).filter(row => !hostIds || hostIds.includes(row.id)),
-    readPending(parent, new Set(hostIds)).catch((): RemoteSession[] => []),
+      : readKnownSideChatRows(deviceId, parent.id).filter(row => !hostIds || wanted.has(row.id)),
+    readPending(parent, wanted).catch((): RemoteSession[] => []),
   ]);
+  if (hostIds && remoteAvailable && new Set(rows.map(row => row.id)).size < wanted.size) return { kind: 'list' };
   const row = pickLatestSideChat([...rows, ...pending]);
   if (row) return { kind: 'open', row };
-  return hostIds?.length || !remoteAvailable || parent.status !== 'active' ? { kind: 'list' } : { kind: 'create' };
+  return hostIds?.length || !remoteAvailable ? { kind: 'list' } : { kind: 'create' };
 }
