@@ -126,8 +126,10 @@ export function createHostProviderShareGuestLocal(deps: HostProviderShareGuestLo
     };
   };
   const agentNet = (): ProviderShareGuestLocalAgentNet | null => {
-    const vault = deps.vault?.();
-    if (vault) return throughWriter(vault);
+    if (deps.vault) {
+      const vault = deps.vault();
+      return vault ? throughWriter(vault) : null;
+    }
     const context = deps.agentNet?.();
     if (!context) return null;
     const generation = deps.holdGeneration();

@@ -79,10 +79,11 @@ export interface ProviderShareGuestLocalAgentNet {
 }
 
 export const PROVIDER_SHARE_GUEST_LOCAL_VAULT_NOTES = {
-  commands: '提供 vault 时，preview、sendRequest、withdraw、leave 逐个请求各开一次 withRoutes，请求期间保持事务，写权交接会等它结清；sendRequest 先预览再发送，是两次独立事务。加密邀请链接先按纯解析判断，校验（自家中继、路由冲突）在每次请求的事务里做。',
+  commands: '提供 vault 时，preview、sendRequest、withdraw、leave 逐个请求各开一次 withRoutes，请求期间保持事务，写权交接会等它结清；sendRequest 先预览再发送，是两次独立事务。加密邀请链接先按纯解析判断，校验（自家中继、路由冲突）在每次请求的事务里做。withRoutes 在进入回调前就因保险库不可读而失败、且允许旧服务时，服务器链接的命令照旧改走旧服务（与裸路由一致，旧服务命令不写保险库）；加密链接不改走。',
+  view: '只读口 open 本身不读保险库，读不了时由 known、request 抛 AGENT_NET_SHARING_VAULT_UNREADABLE；allowsLegacy 只答网络策略，不读保险库，保险库不可读时也要能答。',
   background: '后台轮询 getRequest 不持锁等网络：用只读口 open 按别名找路由并发请求，结果是已批准才用一次短事务 commit 落盘来宾路由和成员别名，成功才返回结果，失败留给下次轮询。',
   cross: '跨区链接和跨区命令先判断走哪个区，跨区不打开任何事务；cross.requests() 在组装请求来源时调用，不在任何事务里。',
-  bare: '提供 vault 时 routes() 不再使用（装配层让它拒绝），不能绕过写闸直接写保险库。',
+  bare: '提供 vault 时 routes() 不再使用（装配层让它拒绝），不能绕过写闸直接写保险库；装配层只要传了 vault 依赖就不再读裸路由上下文，vault() 暂时返回 null 时按没有 Agent-Net 处理（加密链接拒绝），不回落到裸路由。',
 } as const;
 
 export interface ProviderShareGuestLocalPrefs {
@@ -240,8 +241,21 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
     const commandRoutes = () => aliasPorts(agentNet, runtime, () => { runtime(); guard(); }, command);
     const routed = <T>(work: (opened: ReturnType<typeof portsOf>) => Promise<T>) =>
       vault!.withRoutes(runtime, routes => work(portsOf(routes, agentNet!, () => { runtime(); guard(); }, command)));
-    const commandOp = <T>(work: (client: ReturnType<typeof createProviderShareAliasApi> | ReturnType<typeof api>) => Promise<T>) =>
-      vault ? routed(opened => work(createProviderShareAliasApi(opened.ports))) : work(commandApi());
+    const legacyOnly = {
+      ...command,
+      async leave(memberId: string) {
+        await command.leave(memberId);
+        agentNet?.forgetMember?.(memberId, null);
+      },
+    };
+    const commandOp = <T>(work: (client: ReturnType<typeof createProviderShareAliasApi> | ReturnType<typeof api>) => Promise<T>) => {
+      if (!vault) return work(commandApi());
+      let entered = false;
+      return routed(opened => { entered = true; return work(createProviderShareAliasApi(opened.ports)); }).catch((error: unknown) => {
+        if (entered || !unreadableVault(error) || !agentNet!.allowLegacy()) throw error;
+        return work(legacyOnly);
+      });
+    };
     const backgroundRoutes = () => aliasPorts(liveAgentNet(), scoped, scoped, background);
     const commandApi = () => {
       const opened = commandRoutes();
@@ -309,21 +323,21 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
       const source = liveAgentNet();
       if (!source?.vault) return backgroundApi().getRequest(requestId);
       const store = source.vault;
-      const view = store.open(scoped);
-      let route: AgentNetSharingRoute | null = null;
+      let view: ProviderShareGuestLocalVaultView | null = null, route: AgentNetSharingRoute | null = null;
       try {
+        view = store.open(scoped);
         route = view.known().find(item => item.aliases?.requests?.includes(requestId)) ?? null;
       } catch (error) {
-        if (!view.allowsLegacy() || !unreadableVault(error)) throw error;
+        if (!unreadableVault(error) || !source.allowLegacy()) throw error;
       }
-      if (!route) return background.getRequest(requestId);
-      const target = route;
+      if (!view || !route) return background.getRequest(requestId);
+      const target = route, opened = view;
       const relay = createProviderShareApi({
         captureScope: () => ({ isCurrent: () => { try { scoped(); return true; } catch { return false; } } }),
         async request(path, options) {
           if (!options.isCurrent()) throw new ProviderShareScopeChangedError();
           scoped();
-          try { return await view.request(target, path, options, scoped); } catch (error) { failed(error); }
+          try { return await opened.request(target, path, options, scoped); } catch (error) { failed(error); }
         },
       });
       const result = await relay.getRequest(requestId);
@@ -331,7 +345,7 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
       const member = result.memberId;
       if (result.shareId !== target.resourceId || !member) throw new Error('INVALID_AGENT_NET_SHARING_ADMISSION');
       await store.commit(scoped, writes => {
-        const next = target.hostDeviceId !== view.device() ? writes.rememberGuest(target, member) ?? target : target;
+        const next = target.hostDeviceId !== opened.device() ? writes.rememberGuest(target, member) ?? target : target;
         writes.rememberAliases(next, latest => ({ members: [...new Set([...latest.aliases?.members ?? [], member])] }));
       });
       return result;

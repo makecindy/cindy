@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { buildProviderShareLink, type ProviderShareReceived } from '@cindy/device-link';
+import type { AgentNetSharingRoute } from '../../../desktop/src/main/device-link/agentNetSharing.js';
 import type { ProviderShareGuestSession } from '../../../desktop/src/main/device-link/providerShareGuestCore.js';
 import {
   configureProviderShareGuestPrefs,
@@ -150,3 +151,31 @@ test('with a share writer, guest commands run inside its transactions under the 
   assert.deepEqual([journal, f.state.calls.length], [['withRoutes'], 1]);
 });
 
+test('a background poll through the share writer saves nothing once the hold generation moved during its relay request', async t => {
+  const journal: string[] = [];
+  const target = { v: 2, kind: 'provider-share', resourceId: 'share-1', server: 'https://relay.fixture.invalid', networkId: 'public:test',
+    rootPublicKey: 'root', hostDeviceId: 'host-device', region: 'global', guest: true, aliases: { requests: ['request-1'] } } as AgentNetSharingRoute;
+  let f!: ReturnType<typeof fixture>;
+  const vault: ProviderShareGuestLocalVault = {
+    open: check => {
+      check();
+      return { device: () => 'device-a', allowsLegacy: () => true, known: () => [target], async request(_route, requestPath) {
+        check();
+        journal.push(`relay ${requestPath}`);
+        f.state.generation++;
+        return { requestId: 'request-1', status: 'approved', shareId: 'share-1', memberId: 'member-1', pairingCode: '1234', expiresAt: '2030-01-01T00:00:00.000Z' };
+      } };
+    },
+    commit: async (check, change) => { check(); journal.push('commit'); return change({ known: () => [target], rememberGuest: () => target, rememberAliases() {} }); },
+    withRoutes: async () => { throw new Error('not used'); },
+  };
+  f = fixture(t, { vault: () => vault });
+  await assert.rejects(f.prepare({ action: 'get-request', requestId: 'request-1' }), code('PRECONDITION_FAILED'));
+  assert.deepEqual([journal, f.state.calls], [['relay /api/device-link/provider-shares/requests/request-1'], []]);
+});
+
+test('a share writer dependency with no writer right now never falls back to the bare vault context', async t => {
+  const f = fixture(t, { vault: () => null, agentNet: () => { throw new Error('bare vault context'); } });
+  await commit(await f.prepare({ action: 'withdraw', requestId: 'request-1' }));
+  assert.deepEqual(f.state.calls.map(call => call.path), ['/api/device-link/provider-shares/requests/request-1/withdraw']);
+});

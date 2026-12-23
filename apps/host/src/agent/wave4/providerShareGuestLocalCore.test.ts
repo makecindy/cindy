@@ -800,3 +800,51 @@ test('cross-region commands and polls never open a writer transaction, and the p
   assert.deepEqual(new Set(w.journal), new Set(['peer depth 0']), w.journal.join('\n'));
 });
 
+function unreadableWriter(legacy: { allowed: boolean }) {
+  const unreadable = () => new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  const forgotten: string[] = [];
+  const source: ProviderShareGuestLocalAgentNet = {
+    allowLegacy: () => legacy.allowed,
+    routes: () => { throw new Error('bare vault routes'); },
+    forgetMember: (memberId, route) => { forgotten.push(`${memberId} ${route}`); },
+    vault: {
+      open: () => { throw unreadable(); },
+      commit: async () => { throw new Error('not used'); },
+      withRoutes: async () => { throw unreadable(); },
+    },
+  };
+  return { source, forgotten };
+}
+
+test('a writer that cannot read the vault before the command keeps the server fallback the bare routes had, only where legacy is allowed', async t => {
+  const legacy = { allowed: true };
+  const w = unreadableWriter(legacy);
+  const f = fixture({ agentNet: () => w.source });
+  assert.ok('result' in await f.prepare({ action: 'preview', link }));
+  assert.ok('result' in await f.prepare({ action: 'get-request', requestId: 'request-1' }));
+  for (const raw of [{ action: 'send-request', link }, { action: 'withdraw', requestId: 'request-1' }, { action: 'leave', memberId: 'member-1' }]) {
+    await commit(await f.prepare(raw));
+  }
+  assert.deepEqual(f.log, [
+    'POST /api/device-link/provider-shares/preview',
+    'GET /api/device-link/provider-shares/requests/request-1',
+    'POST /api/device-link/provider-shares/preview', `card:sha(${invitation.length})`, 'POST /api/device-link/provider-shares/requests',
+    'POST /api/device-link/provider-shares/requests/request-1/withdraw',
+    'forget:share-1', 'POST /api/device-link/provider-shares/received/member-1/leave', 'drop:member-1', 'refresh:left',
+  ]);
+  assert.deepEqual(w.forgotten, ['member-1 null']);
+
+  legacy.allowed = false;
+  const g = fixture({ agentNet: () => w.source });
+  await assert.rejects(commit(await g.prepare({ action: 'withdraw', requestId: 'request-1' })), /AGENT_NET_SHARING_VAULT_UNREADABLE/);
+  await assert.rejects(g.prepare({ action: 'get-request', requestId: 'request-1' }), /AGENT_NET_SHARING_VAULT_UNREADABLE/);
+  assert.deepEqual(g.log, []);
+
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  legacy.allowed = true;
+  const h = fixture({ agentNet: () => w.source });
+  await assert.rejects(commit(await h.prepare({ action: 'send-request', link: a.link(relayRoute) })));
+  assert.deepEqual([h.log.filter(entry => entry.startsWith('POST ') || entry.startsWith('GET ')), a.relayed], [[], []],
+    'an encrypted link never falls back to the server');
+});
