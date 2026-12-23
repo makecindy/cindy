@@ -1070,12 +1070,24 @@ export function useAutomationsData(focused: boolean) {
       for (const agentKind of candidates) {
         const remainingMs = totalDeadline - Date.now();
         if (remainingMs <= 0) return undefined;
+        let expired = false;
+        let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<undefined>((resolve) => {
+          deadlineTimer = setTimeout(() => {
+            expired = true;
+            resolve(undefined);
+          }, remainingMs);
+        });
         try {
-          const raw = await invoke<unknown>(deviceId, 'maker:get-capabilities', [agentKind], {
+          const probe = invoke<unknown>(deviceId, 'maker:get-capabilities', [agentKind], {
             background: false,
             requestTimeoutMs: Math.min(4_000, remainingMs),
+            preSend: () => {
+              if (expired || !isCurrent()) throw new Error('Capability probe is no longer needed');
+            },
           });
-          if (!isCurrent() || getAgentCapabilitiesGeneration(deviceId) !== attemptGeneration) {
+          const raw = await Promise.race([probe, deadline]);
+          if (expired || !isCurrent() || getAgentCapabilitiesGeneration(deviceId) !== attemptGeneration) {
             return undefined;
           }
           const normalized = normalizeMobileAgentCapabilities(raw);
@@ -1089,6 +1101,8 @@ export function useAutomationsData(focused: boolean) {
           if (isFatalProbeError(error)) throw error;
           if (isNotRegisteredError(error)) continue;
           return undefined;
+        } finally {
+          clearTimeout(deadlineTimer);
         }
       }
       return undefined;

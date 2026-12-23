@@ -12,8 +12,10 @@ import {
   DeviceLinkError,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  InvokeScheduler,
   PROVIDER_GROUP_CHANGED_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
+  RemoteListingReadCoalescer,
   SESSION_ACTIVITY_CHANNEL,
   SHARED_TASK_CAPABILITY,
   isScopedPeer,
@@ -81,7 +83,7 @@ import { getDeviceFetchEpoch, getDeviceProvidersGen, subscribeDeviceProviders, s
 import { cachedHostModelGroups, useHostModelGroupsState } from '../session/hostModelGroups';
 import { useRemoteAgentCatalogs } from '../session/useRemoteAgentCatalogs';
 import { useAutomationsData } from '../scheduler/useAutomationsData';
-import { resetAgentCapabilitiesCache } from '../session/agentCapabilitiesCache';
+import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities, resetAgentCapabilitiesCache } from '../session/agentCapabilitiesCache';
 import { subscribeCredentialSwitchOutcome, subscribeSessionCredentialSwitchNotices } from '../session/credentialSwitchOutcome';
 import { resolveSessionLinkDeviceId } from '../session/sessionLinks';
 
@@ -1880,6 +1882,136 @@ describe('Provider pre-send link recovery', () => {
     });
     expect(await history).toBe('history page');
     await act(async () => fresh.resolve(accepted(supported)));
+  });
+});
+
+describe('desktop notification probe deadline', () => {
+  type Reply = { afterMs: number; result?: unknown; error?: string };
+  const saves = ['create', 'edit'] as const;
+  const cached = () => getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey('host', 'claude-code'));
+
+  async function open(reply: (agentKind: unknown) => Reply | undefined) {
+    vi.useFakeTimers();
+    resetAgentCapabilitiesCache();
+    const client = transport.clients[0]!;
+    client.openLink.mockResolvedValue(accepted(supported));
+    const scheduler = new InvokeScheduler();
+    const coalescer = new RemoteListingReadCoalescer();
+    const sent: { atMs: number; call: string; desktop?: boolean }[] = [];
+    let startedAt = 0;
+    const write = async (channel: string, args: unknown[] | undefined, timeoutMs: number) => {
+      const atMs = Date.now() - startedAt;
+      if (channel === 'maker:get-capabilities') {
+        sent.push({ atMs, call: `probe ${String(args![0])}` });
+        const answer = reply(args![0]);
+        const answered = answer !== undefined && answer.afterMs < timeoutMs;
+        await new Promise(resolve => setTimeout(resolve, answered ? answer.afterMs : timeoutMs));
+        if (!answered) throw new DeviceLinkError('INVOKE_TIMEOUT', 'no reply');
+        if (answer.error) throw new Error(answer.error);
+        return { ok: true as const, result: answer.result };
+      }
+      if (channel === 'maker:schedule:create' || channel === 'maker:schedule:update') {
+        const input = args!.at(-1) as { notify?: { desktop?: boolean } };
+        sent.push({ atMs, call: channel === 'maker:schedule:create' ? 'create' : 'edit', desktop: input.notify?.desktop });
+        return { ok: true as const, result: { id: 'saved' } };
+      }
+      return { ok: true as const, result: [] };
+    };
+    client.invoke.mockImplementation((id, payload, timeout = 30_000, options) => coalescer.run(
+      'scope', id, payload, options?.background ? 'background' : 'foreground', timeout, options,
+      (priority, waitMs, execute) => scheduler.run(id, priority, waitMs, execute),
+      wire => write(wire.payload.channel, wire.payload.args, wire.timeoutMs),
+    ) ?? scheduler.run(id, 'foreground', timeout, async () => {
+      options?.preSend?.();
+      return write(payload.channel, payload.args, timeout);
+    }));
+    await act(async () => { render(createElement(AutomationsProbe)); });
+    return {
+      client, sent,
+      fillQueue: (ms: number) => {
+        for (let slot = 0; slot < 12; slot += 1) {
+          void scheduler.run('host', 'foreground', 30_000, () => new Promise<void>(resolve => setTimeout(resolve, ms)));
+        }
+      },
+      save: async (kind: typeof saves[number]) => {
+        startedAt = Date.now();
+        const input = { name: 'Daily check', notify: { desktop: true } } as Parameters<typeof automations.createAutomation>[1];
+        await act(async () => {
+          void (kind === 'create' ? automations.createAutomation('host', input) : automations.updateAutomation('host', 'saved', input))
+            .catch(() => undefined);
+        });
+      },
+      advance: (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }),
+    };
+  }
+  afterEach(() => {
+    agentNetPeerStates.clear();
+    resetAgentCapabilitiesCache();
+    vi.useRealTimers();
+  });
+
+  it.each(saves.flatMap(kind => [[kind, 'never comes'], [kind, 'comes late']] as const))(
+    'saves the original %s after five seconds when the probe queues for 3.5 seconds and its reply %s', async (kind, outcome) => {
+      const page = await open(() => outcome === 'comes late'
+        ? { afterMs: 2_500, result: { supportsScheduleDesktopNotification: false } } : undefined);
+      page.fillQueue(3_500);
+      await page.save(kind);
+      await page.advance(30_000);
+      expect(page.sent).toEqual([
+        { atMs: 3_500, call: 'probe claude-code' },
+        { atMs: 5_000, call: kind, desktop: true },
+      ]);
+      expect(cached()).toBeFalsy();
+    });
+
+  it.each(saves)('sends the original %s, not another probe, once a computer that dropped mid-probe is back', async kind => {
+    const page = await open(() => ({ afterMs: 1_000, error: "Agent 'claude-code' is not registered" }));
+    const online = { deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1 } as const;
+    await act(async () => { page.client.presenceChanged(online); });
+    agentNetPeerStates.set('host', 'online');
+    await page.save(kind);
+    await page.advance(900);
+    await act(async () => { page.client.presenceChanged({ ...online, online: false, remoteControlEnabled: false }); });
+    await page.advance(4_700);
+    expect(page.sent).toEqual([{ atMs: 0, call: 'probe claude-code' }]);
+    await act(async () => { page.client.presenceChanged(online); });
+    await page.advance(30_000);
+    expect(page.sent).toEqual([
+      { atMs: 0, call: 'probe claude-code' },
+      { atMs: 5_600, call: kind, desktop: true },
+    ]);
+  });
+
+  it.each(['leaving the page', 'switching accounts'])('drops a queued probe after %s', async change => {
+    const page = await open(() => ({ afterMs: 0, result: { supportsScheduleDesktopNotification: false } }));
+    page.fillQueue(3_500);
+    await page.save('create');
+    await page.advance(1_000);
+    await act(async () => { if (change === 'leaving the page') render(); else setMobileAuthOwner('next-owner'); });
+    await page.advance(30_000);
+    expect(page.sent).toEqual([]);
+    expect(cached()).toBeFalsy();
+  });
+
+  it('clears the deadline as soon as the computer answers', async () => {
+    const page = await open(() => ({ afterMs: 200, result: { supportsScheduleDesktopNotification: false } }));
+    const armed = vi.spyOn(globalThis, 'setTimeout');
+    const cleared = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      await page.save('create');
+      const deadlines = armed.mock.results.filter((_, index) => armed.mock.calls[index]![1] === 5_000).map(result => result.value);
+      expect(deadlines).toHaveLength(1);
+      await page.advance(200);
+      expect(page.sent).toEqual([
+        { atMs: 0, call: 'probe claude-code' },
+        { atMs: 200, call: 'create', desktop: false },
+      ]);
+      expect(cleared.mock.calls.map(([timer]) => timer)).toContain(deadlines[0]);
+    } finally {
+      armed.mockRestore();
+      cleared.mockRestore();
+    }
   });
 });
 
