@@ -1632,7 +1632,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
         usageModel: '',
         usageParts: [{ usageModel: '', usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 } }],
       } },
-      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
+      { type: 'compact_boundary', turnScope: 'background', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
       { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false, contextTokens: context, contextWindow: 1_000_000 } },
     ]);
     expect(session.getUsageSnapshot().contextTokens).toBe(context);
@@ -1702,7 +1702,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
       await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
       expect(events.map((event) => event.data)).toEqual([
         { status: 'Compacting context…', isRunning: true, manualCompact: true },
-        { trigger: 'manual' },
+        { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual' },
         { status: 'Done', isRunning: false },
       ]);
     } finally {
@@ -1878,7 +1878,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     agent.update(reading(45_177));
     await vi.waitFor(() => expect(events.findIndex((event) => event.type === 'compact_boundary')).toBeGreaterThan(0));
     const at = events.findIndex((event) => event.type === 'compact_boundary');
-    expect(events[at]).toEqual({ type: 'compact_boundary', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
+    expect(events[at]).toEqual({ type: 'compact_boundary', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
     expect(events[at - 1]).toMatchObject({ type: 'text', data: { text: 'Reading the remaining files.', isFinal: true } });
     await vi.waitFor(() => expect(events[at + 1]).toMatchObject({ type: 'status', data: { isRunning: true, contextTokens: 45_177 } }));
     expect(session.isTurnRunning()).toBe(true);
@@ -1893,10 +1893,12 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
     await session.close();
     await ended;
-    expect(boundaries(events)).toEqual([
-      { turnScope: undefined, data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
-      { turnScope: undefined, data: { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
+    const emittedBoundaries = boundaries(events);
+    expect(emittedBoundaries).toEqual([
+      { turnScope: undefined, data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      { turnScope: undefined, data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
     ]);
+    expect((emittedBoundaries[0]!.data as AcpRecord).boundaryId).not.toBe((emittedBoundaries[1]!.data as AcpRecord).boundaryId);
     expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
   });
 
@@ -1916,7 +1918,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(events.slice(mark)).toEqual([
-      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      { type: 'compact_boundary', turnScope: 'background', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
     ]);
   });
 
@@ -1940,9 +1942,9 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(boundaries(events).map(({ data }) => data)).toEqual([
-      { trigger: 'auto', preTokens: 486_723 },
-      { trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
-      { trigger: 'auto' },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto' },
     ]);
   });
 
@@ -1967,8 +1969,8 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(boundaries(events).map(({ data }) => data)).toEqual([
-      { trigger: 'auto', preTokens: 486_723, ...first },
-      { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, ...first },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
     ]);
   });
 
@@ -2023,7 +2025,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
     await session.close();
     await ended;
-    expect(boundaries(events).map(({ data }) => data)).toEqual([{ trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
+    expect(boundaries(events).map(({ data }) => data)).toEqual([{ boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
   });
 
   it('does not show a drop seen only on resuming, yet still restores the briefing', async () => {
@@ -8331,9 +8333,16 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expect(events.filter(e => e.type === 'error' && String((e.data as AcpRecord).message)
         .includes('[MCP_APPROVAL_AUTO_BLOCKED]'))).toHaveLength(1);
       const expectedText = userStopped ? '' : answer || expect.stringContaining('Cindy Auto-review');
-      expect.soft(events.at(-1)?.data).toMatchObject({
+      const unrecoveredAutoBlock = !userStopped && !(answer && !beforePermission);
+      const doneData = events.at(-1)?.data as AcpRecord;
+      expect.soft(doneData).toMatchObject({
         status: stopReason === 'cancelled' ? 'cancelled' : 'completed', stopReason, result: expectedText,
+        ...(unrecoveredAutoBlock ? { is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED' } : {}),
       });
+      if (!unrecoveredAutoBlock) {
+        expect.soft(doneData.is_error).toBeUndefined();
+        expect.soft(doneData.reason).toBeUndefined();
+      }
       expect.soft(events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal).map(e => (e.data as AcpRecord).text))
         .toEqual(userStopped ? [] : [expectedText]);
     } finally {

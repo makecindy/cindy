@@ -132,7 +132,7 @@ import { createHostMessageStore, createHostMessageRecovery } from '../message-st
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
-import { AgentStartupStoppedError, Maker } from '@cindy/maker-core';
+import { AgentStartupStoppedError, Maker, PiByomRouteAbsentError } from '@cindy/maker-core';
 import { createHostSessionMovePorts } from './session-move.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostService } from '../service.mjs';
@@ -5923,6 +5923,75 @@ test('model change at send: the context rollover resumes a released Pi task to r
   assert.notEqual(answer, 'unknown-context');
   assert.deepEqual(started.at(-1), { model: 'big', resumeSessionId: 'native-cold-pi-rollover-1' },
     'the released runtime is resumed to read its window');
+});
+
+test('model change at send: a cold Pi task whose custom provider was deleted recovers on a healthy provider via owner and rebuild paths', { timeout: 30_000 }, async t => {
+  const r = await modelChangeRuntime(t, { agent: 'pi' });
+  const deletedProvider = 'prov-a';
+  const healthyProvider = 'local-healthy0000000000000000000002';
+  const started = [];
+  const create = r.h.maker.createSession.bind(r.h.maker);
+  let deleted = false;
+  r.h.maker.createSession = async opts => {
+    started.push({ model: opts.model, providerId: opts.providerId, resumeSessionId: opts.resumeSessionId });
+    if (deleted && opts.providerId === deletedProvider) {
+      throw new AgentStartupStoppedError(
+        new PiByomRouteAbsentError(
+          deletedProvider,
+          `BYOM provider '${deletedProvider}' absent; refusing to fall back to the Cindy gateway`,
+        ),
+      );
+    }
+    const session = await create(opts);
+    session.getUsageSnapshot = () => ({ tokenUsage: 0, contextTokens: 50_000, contextWindow: 200_000, costUsd: 0 });
+    return session;
+  };
+
+  await r.createTask('deleted-pi-owner');
+  await r.runTurn('deleted-pi-owner', 'deleted-pi-owner-1', { contextTokens: 50_000, contextWindow: 200_000 });
+  await r.h.maker.closeSession('deleted-pi-owner');
+
+  await r.createTask('deleted-pi-rebuild');
+  await r.runTurn('deleted-pi-rebuild', 'deleted-pi-rebuild-1', { contextTokens: 95_000, contextWindow: 200_000 });
+  await r.h.maker.closeSession('deleted-pi-rebuild');
+
+  deleted = true;
+  r.views.current = [{
+    id: healthyProvider,
+    connected: true,
+    agents: ['pi'],
+    source: 'user',
+    routing: { pi: {} },
+    models: { pi: ['big', 'small'].map(switchModel) },
+  }];
+  forgetSessionLastLiveUsage('deleted-pi-owner');
+  forgetSessionLastLiveUsage('deleted-pi-rebuild');
+
+  await r.h.queue.enqueue('deleted-pi-owner', { clientId: 'deleted-pi-owner-direct', text: 'direct without switch' });
+  await waitFor(() => r.h.queue.projection('deleted-pi-owner').error);
+  assert.equal(r.h.maker.sessions.get('deleted-pi-owner'), undefined);
+  assert.equal(r.row('deleted-pi-owner').provider_id, deletedProvider);
+
+  const ownerPick = await r.selectFromPhone('deleted-pi-owner', 'big', healthyProvider);
+  assert.equal(ownerPick.body.pendingUntilSend, true);
+  await r.h.queue.retryLastError('deleted-pi-owner');
+  await waitFor(() => r.h.maker.sessions.get('deleted-pi-owner')?.sent.length === 1 || Boolean(r.h.queue.projection('deleted-pi-owner').error));
+  assert.equal(r.h.queue.projection('deleted-pi-owner').error ?? null, null);
+  assert.equal(r.row('deleted-pi-owner').provider_id, healthyProvider);
+  assert.equal(r.row('deleted-pi-owner').model, 'big');
+  assert.equal(r.h.maker.sessions.get('deleted-pi-owner').options.providerId, healthyProvider);
+  assert.deepEqual(r.rebuilds('deleted-pi-owner'), []);
+
+  await r.selection.setModel('deleted-pi-rebuild', 'small', healthyProvider, undefined, undefined);
+  await r.h.queue.enqueue('deleted-pi-rebuild', { clientId: 'deleted-pi-rebuild-2', text: 'continue after shrink rebuild' });
+  await waitFor(() => r.h.maker.sessions.get('deleted-pi-rebuild')?.sent.length === 1 || r.h.queue.projection('deleted-pi-rebuild').error);
+  assert.equal(r.h.queue.projection('deleted-pi-rebuild').error ?? null, null);
+  assert.equal(r.row('deleted-pi-rebuild').provider_id, healthyProvider);
+  assert.equal(r.row('deleted-pi-rebuild').model, 'small');
+  assert.deepEqual(r.rebuilds('deleted-pi-rebuild').map(marker => marker.reason), ['model-window-switch']);
+  assert.equal(r.h.maker.sessions.get('deleted-pi-rebuild').options.providerId, healthyProvider);
+  assert.equal(started.some(entry => entry.providerId === healthyProvider && entry.model === 'big'), true);
+  assert.equal(started.some(entry => entry.providerId === healthyProvider && entry.model === 'small' && entry.resumeSessionId === undefined), true);
 });
 
 async function declarePluginEngineFixture(t, { id = 'dsh-acp', name = 'DeepSeek ACP', harness = 'dsh', model = 'deepseek-v4' } = {}) {
