@@ -2390,7 +2390,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       stop: (id: string) => stopInstallation(id, 'plugin-update'),
       resume: (ghost: InstalledGhost) => suspended.delete(installedGhostStoragePart(ghost)),
     },
-    marketInstalls, forgeInstall, setEnabled, uninstall, prepareAgentPluginUninstall, captureManagementMutation, localUpdateSource, assertLocalPackageUpdate, updateLocalPackage,
+    marketInstalls, forgeInstall, setEnabled, uninstall, prepareAgentPluginUninstall, captureManagementMutation, localUpdateSource, assertLocalPackageUpdate, updateLocalPackage, setSessionHidden,
     close() { return closing ??= dispose(); },
   };
 }

@@ -2395,3 +2395,101 @@ it('applies synchronized preferences pushed via active scope updates without re-
   expect(runtime.receive).toHaveBeenCalledWith({ type: 'fileClipboard', enabled: false });
   expect(runtime.receive).toHaveBeenCalledWith({ type: 'videoSettings', audio: false });
 });
+
+it('reconnects instead of sending switchDisplay when switching or detaching displays on a Windows protected multiDisplay session', async () => {
+  const winMultiCaps = {
+    version: 1 as const,
+    enabled: true,
+    platform: 'win32' as const,
+    canControl: true,
+    autoControl: true,
+    automaticReconnect: true,
+    privacyScreen: true,
+    privacyScreenOnStart: true,
+    multiDisplay: true as const,
+    displays: multiDisplayCaps.displays,
+  };
+  const requests: RemoteDesktopRequest[] = [];
+  const openDisplay = vi.fn(async () => {});
+  let leaseSeq = 0;
+  let holdStop: ReturnType<typeof deferred<{ ok: true }>> | null = null;
+  await fixture(undefined, false, {
+    caps: winMultiCaps,
+    api: {
+      openDisplay,
+      preferences: async () => ({ ...DEFAULT_VIEWER_PREFERENCES, privacyScreen: true }),
+      request: async (_generation, req) => {
+        requests.push(req);
+        if (req.op === 'capabilities') return winMultiCaps;
+        if (req.op === 'start') {
+          const display =
+            winMultiCaps.displays.find((item) => item.id === req.displayId) ??
+            winMultiCaps.displays[0];
+          return {
+            lease: `lease-${++leaseSeq}`,
+            display,
+            controlling: req.control === true,
+            privacyActive: req.privacyScreenOnStart === true ? true : undefined,
+          };
+        }
+        if (req.op === 'switchDisplay') {
+          throw new Error('[PRECONDITION_FAILED] DESKTOP_PRIVACY_UNAVAILABLE');
+        }
+        if (req.op === 'stop') {
+          if (holdStop) return holdStop.promise;
+          return { ok: true };
+        }
+        if (req.op === 'heartbeat') return { controlling: true };
+        return {};
+      },
+    },
+  });
+  runtime.post?.({ type: 'streaming', epoch: 'lease-1' });
+  expect(snapshot).toMatchObject({
+    displayId: 'one',
+    controlling: true,
+    status: 'live',
+    error: null,
+  });
+
+  controller.selectDisplay('two');
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.post?.({ type: 'streaming', epoch: 'lease-2' });
+  expect(requests.some((req) => req.op === 'switchDisplay')).toBe(false);
+  expect(snapshot).toMatchObject({
+    displayId: 'two',
+    controlling: true,
+    status: 'live',
+    error: null,
+  });
+  expect(
+    requests.filter((req) => req.op === 'start').map((req) => ({
+      displayId: req.displayId,
+      privacyScreenOnStart: req.privacyScreenOnStart,
+    })),
+  ).toEqual([
+    { displayId: 'one', privacyScreenOnStart: true },
+    { displayId: 'two', privacyScreenOnStart: true },
+  ]);
+
+  holdStop = deferred<{ ok: true }>();
+  const detaching = controller.detachDisplay('two', 'one', { screenX: 400, screenY: 180 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(requests.some((req) => req.op === 'switchDisplay')).toBe(false);
+  expect(openDisplay).not.toHaveBeenCalled();
+
+  holdStop.resolve({ ok: true });
+  holdStop = null;
+  await detaching;
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.post?.({ type: 'streaming', epoch: 'lease-3' });
+
+  expect(requests.some((req) => req.op === 'switchDisplay')).toBe(false);
+  expect(openDisplay).toHaveBeenCalledExactlyOnceWith(1, 'two', { screenX: 400, screenY: 180 });
+  expect(snapshot).toMatchObject({
+    displayId: 'one',
+    controlling: true,
+    status: 'live',
+    error: null,
+  });
+});
