@@ -436,7 +436,7 @@ describe('botDirectMessageService', () => {
           VALUES ('canonical-receipt', 'b-main', ?, 'user', '', 1, NULL)`).run(item.clientId);
         await drain();
         expect(vendor).toHaveBeenCalledOnce(); expect(discard).not.toHaveBeenCalled();
-        expect(sqlite.prepare('SELECT delivery_status FROM bot_direct_messages').pluck().get()).toBe('pending');
+        expect(sqlite.prepare('SELECT delivery_status FROM bot_direct_messages').pluck().get()).toBe('delivered');
       } else {
         // Fence works even if queue drain wins the startup race with DM restore.
         await expect(drain()).rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
@@ -777,7 +777,7 @@ describe('botDirectMessageService', () => {
           }),
         }),
       }),
-      { broadcastOwnerScope: undefined },
+      expect.objectContaining({ broadcastOwnerScope: undefined, shouldBroadcast: expect.any(Function) }),
     );
   });
 
@@ -1475,7 +1475,7 @@ describe('botDirectMessageService', () => {
       .toEqual([{ sequence: 1, delivery_status: 'failed' }, { sequence: 2, delivery_status: 'delivered' }]);
     expect(h.createMessage).toHaveBeenCalledWith('a-main', expect.objectContaining({
       agentMeta: expect.objectContaining({ botDirectMessage: expect.objectContaining({ sequence: 2 }) }),
-    }), { broadcastOwnerScope: undefined });
+    }), expect.objectContaining({ broadcastOwnerScope: undefined, shouldBroadcast: expect.any(Function) }));
   });
 
   it('includes newly created teammates without a canonical session in the available roster', async () => {
@@ -1710,6 +1710,7 @@ describe('cross-device teammate messages', () => {
     failResponse = true;
     const sent = await atLeft(() => left.messageAgent({ callerSessionId: 'a-main', targetBotId: 'right::bot-b', message: 'uncertain' }));
     rightDb.prepare("UPDATE bot_direct_messages SET delivery_status='pending'").run();
+    rightDb.prepare("DELETE FROM messages WHERE session_id='b-main' AND role='user'").run();
     expect(await atLeft(() => left.checkMessage({ callerSessionId: 'a-main', messageId: sent.messageId! })))
       .toMatchObject({ ok: true, accepted: null, delivered: null, replied: false });
     expect(leftDb.prepare('SELECT delivery_status FROM bot_direct_messages').get()).toEqual({ delivery_status: 'pending' });
