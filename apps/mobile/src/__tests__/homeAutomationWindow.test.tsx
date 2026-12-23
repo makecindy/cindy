@@ -17,6 +17,7 @@ import type { HomeActiveSelection } from '@/session/HomeActiveSelectionContext';
 import { i18n } from '@/i18n';
 import { SUPPORTED_LOCALES } from '@/i18n/locale';
 import { automationGroupPreview } from '@/session/automationGroupPreview';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { homeAutomationRouteParams, homeViewAllParams } from '@/session/homeSearchScope';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import type { RemoteAutomationSessionGroup } from '@/session/sessionList';
@@ -35,7 +36,7 @@ it('keeps the automation callback across list updates and opens the latest selec
   const body = home.slice(home.indexOf('  const viewAllParams = useMemo('), home.indexOf('  const togglePinned = useCallback('));
   const guardedPush = vi.fn();
   const fixed = {
-    useCallback, useMemo, useRef, homeAutomationRouteParams, homeViewAllParams, guardedPush, t: (key: string) => key,
+    useCallback, useMemo, useRef, useStableCallback, homeAutomationRouteParams, homeViewAllParams, guardedPush, t: (key: string) => key,
     setError: vi.fn(), remoteSessionStore: {}, deviceDisplayName: () => 'PC', filterWithoutQuery: true, listStatus: 'active',
   };
   const names = [...Object.keys(fixed), 'indexedSearch', 'searchProjects'];

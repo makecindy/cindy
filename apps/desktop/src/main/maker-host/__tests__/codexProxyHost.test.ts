@@ -6489,7 +6489,7 @@ describe('codex proxy host', () => {
         await res.text();
         await new Promise(resolveWait => setTimeout(resolveWait, 30));
         expect(resolveObserved({ threadId: 'codex-non-xai-thread', inputTokens: 40, outputTokens: 12, cacheReadTokens: 15 }))
-          .toEqual({ model: 'gpt-5.4-codex' });
+          .toEqual({ model: 'gpt-5.4-codex', requestedAt: expect.any(Number) });
 
         const wsTransform = options.webSocketTransforms({
           url: '/backend-api/codex/responses',

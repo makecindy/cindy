@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { resolveHref } from 'expo-router/build/link/href';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import * as searchModule from '@/session/conversationSearch';
 import * as scopeModule from '@/session/homeSearchScope';
 import { selectVisibleDeviceSessions } from '@/session/mobileHome';
@@ -92,7 +93,7 @@ async function fromHome(
   let navigation!: ReturnType<typeof useHomeNavigation>;
   function Home() {
     navigation = useHomeNavigation({
-      ...scopeModule, useCallback, useMemo, useRef, guardedPush, t: (key: string) => key, setError: vi.fn(),
+      ...scopeModule, useCallback, useMemo, useRef, useStableCallback, guardedPush, t: (key: string) => key, setError: vi.fn(),
       remoteSessionStore: store, deviceDisplayName: () => 'Studio', filterWithoutQuery: true, listStatus: 'active',
       indexedSearch: { agentFilter: agent, lastActivityFilter: activity, physicalProjectSelection: selection },
       searchProjects: projects, swipeRegistry: { closeOpenRow: () => false }, runDisclosure: vi.fn(), setPinnedCollapsed: vi.fn(),
