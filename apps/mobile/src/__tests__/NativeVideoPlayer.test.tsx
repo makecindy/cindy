@@ -312,6 +312,18 @@ describe('NativeVideoPlayer', () => {
     expect(slow.mock.calls[0][0].playRequested()).toBe(false);
   });
 
+  it('does not count background time toward the slow-line check while previewing in full screen', () => {
+    const slow = vi.fn();
+    openStream(23.6 * MB, 26, { preview: { onControlsVisible: vi.fn() }, onSlowStart: slow });
+    h.appState = 'inactive';
+    h.lifecycle.forEach(listener => listener('inactive'));
+    act(() => vi.advanceTimersByTime(60000));
+    h.appState = 'active';
+    h.lifecycle.forEach(listener => listener('active'));
+    act(() => vi.advanceTimersByTime(1000));
+    expect(slow).not.toHaveBeenCalled();
+  });
+
   it.each([['steady line', 23.6, 26, 1.1], ['small file', 3, 26, 0.02], ['long film', 100, 600, 0.05], ['light video', 5, 60, 0.2]] as const)(
     'does not ask the computer for a smaller video needlessly (%s)', (_name, size, seconds, speed) => {
       const slow = vi.fn();
