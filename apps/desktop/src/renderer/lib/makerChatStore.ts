@@ -1,4 +1,5 @@
 import { omittedImageName } from './omittedImageName';
+import { isCompactingWorkingStatus } from '../../shared/workingStatus';
 import { readSucceededBackgroundCommandIds } from './backgroundCommandWakeup';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
@@ -910,6 +911,7 @@ interface RemoteOptimisticSendRecord {
   needsDeliveryProof?: boolean;
   retryProofCurrent?: () => boolean;
   receiptEpoch?: number;
+  messageRemoval?: symbol;
   beforeEnqueue?: () => Promise<boolean>;
   preflightCompleted: boolean;
   materializationPending: boolean;
@@ -6280,6 +6282,22 @@ export function handleStreamEvent(
       ? stateBeforeReconnectCleanup
       : { ...stateBeforeReconnectCleanup, messages: messagesAfterReconnectCleanup };
   const incomingMeta = event.agentMeta ?? null;
+  const isSubagentProgressEvent =
+    typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid.length > 0;
+  const compactingFallbackStatus =
+    isSubagentProgressEvent
+      ? null
+      : event.type === 'compact_boundary'
+        ? 'Thinking...'
+        : event.turnScope === 'background'
+          ? null
+          : event.type === 'text'
+            ? 'Generating...'
+            : event.type === 'thinking'
+              ? 'Thinking...'
+              : event.type === 'tool_use'
+                ? 'Working...'
+                : null;
   const phaseData = event.data as { phase?: unknown; runtimeRecovery?: boolean } | undefined;
   const assistantPhase = phaseData?.runtimeRecovery === true
     ? 'commentary'
@@ -6306,6 +6324,8 @@ export function handleStreamEvent(
   });
   let cachedAssistantMetaFields: ReturnType<typeof buildAssistantMetaFields> | undefined;
   const getAssistantMetaFields = () => (cachedAssistantMetaFields ??= buildAssistantMetaFields());
+  let skipCompactingFallback = false;
+  const reduced = ((): SessionChatState => {
   switch (event.type) {
     case 'text': {
       const { text, isFinal, isFullText } = event.data as {
@@ -6413,6 +6433,7 @@ export function handleStreamEvent(
             !last.isStreaming &&
             (!event.persistId || last.clientId === event.persistId)
           ) {
+            skipCompactingFallback = true;
             return textState;
           }
 
@@ -6674,7 +6695,10 @@ export function handleStreamEvent(
         const previous = finalized.messages[existingUpdatableToolIdx];
         if (toolName === 'update_plan' && !event.source &&
             (event.data as { runtimeActivity?: unknown })?.runtimeActivity === 'snapshot' &&
-            (previous.terminalPlanSnapshot === true || previous.turnCompleted === false)) return finalized;
+            (previous.terminalPlanSnapshot === true || previous.turnCompleted === false)) {
+          skipCompactingFallback = true;
+          return finalized;
+        }
         const assistantMetaFields = getAssistantMetaFields();
         const messages = finalized.messages.slice();
         messages[existingUpdatableToolIdx] = {
@@ -7386,12 +7410,24 @@ export function handleStreamEvent(
       };
       const boundaryId =
         typeof data.boundaryId === 'string' && data.boundaryId ? data.boundaryId : undefined;
-      const clientId = boundaryId ? `compact:${boundaryId}` : crypto.randomUUID();
-      if (boundaryId && state.messages.some((message) => message.clientId === clientId)) {
-        return state;
+      let clientId: string;
+      if (boundaryId) {
+        clientId = `compact:${boundaryId}`;
+        if (state.messages.some((message) => message.clientId === clientId)) {
+          return state;
+        }
+      } else {
+        const fingerprint = compactBoundaryFingerprint(data as unknown as Record<string, unknown>);
+        const fallbackPrefix = `compact:fallback:${fingerprint}`;
+        if (hasTrailingFallbackCompactBoundary(state.messages, fallbackPrefix)) {
+          return state;
+        }
+        clientId = `${fallbackPrefix}:${crypto.randomUUID()}`;
       }
       const nextState =
-        event.turnScope === 'background' ? state : finalizeStreamingInState(state);
+        event.turnScope === 'background'
+          ? state
+          : finalizeStreamingInState(state);
       return {
         ...nextState,
         messages: [
@@ -7413,6 +7449,73 @@ export function handleStreamEvent(
     default:
       return state;
   }
+  })();
+  if (
+    !skipCompactingFallback &&
+    compactingFallbackStatus !== null &&
+    reduced.messages !== state.messages
+  ) {
+    return clearCompactingAgentStatus(reduced, compactingFallbackStatus);
+  }
+  return reduced;
+}
+
+function matchesFallbackCompactClientId(clientId: string, fallbackPrefix: string): boolean {
+  return clientId === fallbackPrefix || clientId.startsWith(`${fallbackPrefix}:`);
+}
+
+function hasTrailingFallbackCompactBoundary(
+  messages: readonly ChatMessage[],
+  fallbackPrefix: string,
+): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.systemCardType !== 'compact') return false;
+    if (matchesFallbackCompactClientId(message.clientId, fallbackPrefix)) return true;
+  }
+  return false;
+}
+
+function clearCompactingAgentStatus(
+  state: SessionChatState,
+  fallbackRunningStatus: string,
+): SessionChatState {
+  if (!isCompactingWorkingStatus(state.agentStatus.status)) return state;
+  const nextStatus = state.agentStatus.isRunning ? fallbackRunningStatus : 'Done';
+  const { manualCompact: _manualCompact, ...restStatus } = state.agentStatus;
+  return {
+    ...state,
+    agentStatus: {
+      ...restStatus,
+      status: nextStatus,
+    },
+  };
+}
+
+function compactBoundaryFingerprint(data: Record<string, unknown>): string {
+  const canonical = canonicalCompactBoundaryJson(data);
+  return `${compactBoundaryFnv1aHex(canonical, 0x811c9dc5)}${compactBoundaryFnv1aHex(canonical, 0x9e3779b9)}`;
+}
+
+function canonicalCompactBoundaryJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalCompactBoundaryJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalCompactBoundaryJson(record[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? String(value);
+}
+
+function compactBoundaryFnv1aHex(value: string, seed: number): string {
+  let hash = seed >>> 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
 }
 
 function finalizeStreamingInState(state: SessionChatState): SessionChatState {
@@ -7616,10 +7719,14 @@ function applyBackgroundStatus(
   data: Record<string, unknown>,
 ): SessionChatState {
   const rawStatus = typeof data.status === 'string' ? data.status.trim() : '';
-  const status =
-    !rawStatus || (rawStatus === 'Done' && state.agentStatus.isRunning)
-      ? state.agentStatus.status
+  const status = !rawStatus
+    ? state.agentStatus.status
+    : rawStatus === 'Done' && state.agentStatus.isRunning
+      ? (isCompactingWorkingStatus(state.agentStatus.status) ? 'Thinking...' : state.agentStatus.status)
       : rawStatus;
+  const nextManualCompact = isCompactingWorkingStatus(status)
+    ? state.agentStatus.manualCompact
+    : undefined;
   let contextTokens = state.agentStatus.contextTokens;
   let contextWindow = state.agentStatus.contextWindow;
   let contextWindowFromRuntime = state.agentStatus.contextWindowFromRuntime;
@@ -7637,6 +7744,7 @@ function applyBackgroundStatus(
   }
   if (
     status === state.agentStatus.status &&
+    nextManualCompact === state.agentStatus.manualCompact &&
     contextTokens === state.agentStatus.contextTokens &&
     contextWindow === state.agentStatus.contextWindow &&
     contextWindowFromRuntime === state.agentStatus.contextWindowFromRuntime &&
@@ -7644,12 +7752,14 @@ function applyBackgroundStatus(
   ) {
     return state;
   }
+  const { manualCompact: _prevManualCompact, ...restAgentStatus } = state.agentStatus;
   return {
     ...state,
     contextReadingRevision,
     agentStatus: {
-      ...state.agentStatus,
+      ...restAgentStatus,
       status,
+      ...(nextManualCompact === true ? { manualCompact: true } : {}),
       contextTokens,
       contextWindow,
       contextWindowFromRuntime,
@@ -9973,6 +10083,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         return;
       }
       const change = raw as { status?: string; dataPathChangedDeviceId?: string } | null;
+      if (remoteOutboxRelayUnavailable && change?.status === 'online') remoteQueueHistoryReconnects += 1;
       remoteOutboxRelayUnavailable = change?.status !== 'online';
       if (change?.status !== 'online' || change.dataPathChangedDeviceId) {
         invalidateRemoteQueueConfirmations(change?.dataPathChangedDeviceId);
@@ -11952,11 +12063,13 @@ function invalidateRemoteQueueConfirmations(deviceId?: string): void {
 function beginRemoteQueueConfirmation(sessionId: string, record: RemoteOptimisticSendRecord) {
   const operation = beginInputProjectionOperation(sessionId, record.deviceId);
   const epoch = record.receiptEpoch;
+  const messageRemoval = record.messageRemoval;
   const isCurrent = () => !record.accepted && isRemoteOptimisticSendRegistered(sessionId, record)
     && getStickySessionDeviceId(sessionId) === record.deviceId
     && (_inputProjectionAuthorityEpoch.get(sessionId) ?? 0) === operation.epoch
     && (rendererClearGenerationBySession.get(sessionId) ?? 0) === record.clearGeneration
     && record.receiptEpoch === epoch
+    && record.messageRemoval === messageRemoval
     && !hasPendingRemoteClearFence(sessionId);
   return { isCurrent, operation };
 }
@@ -11986,6 +12099,7 @@ async function confirmRemoteQueueDelivery(
     projection = await readProjection();
     if (!isCurrent()) return 'unknown';
   }
+  const messagesEpoch = _messagesEpoch.get(sessionId) ?? 0;
   let persisted: Message | undefined;
   let exactMiss = false;
   const matches = (row: Message) => row.role === 'user' && row.sessionId === sessionId && row.clientId === clientId;
@@ -12009,6 +12123,7 @@ async function confirmRemoteQueueDelivery(
   }
   if (!isCurrent()) return 'unknown';
   if (persisted) {
+    if ((_messagesEpoch.get(sessionId) ?? 0) !== messagesEpoch) return 'unknown';
     settleRemoteOptimisticHistory(sessionId, clientId, persisted);
     return 'accepted';
   }
@@ -12041,6 +12156,55 @@ async function confirmRemoteQueueDelivery(
   if (!exactMiss) return 'unknown';
   record.retrySafe = projection.inputDeliveryVersion === 1;
   return 'missing';
+}
+
+let remoteQueueHistoryReconnects = 0;
+interface RemoteQueueHistoryRead {
+  attempt: string;
+  messagesEpoch: number;
+  pending: boolean;
+  requestedEpoch?: number;
+}
+
+const remoteQueueHistoryReads = new WeakMap<RemoteOptimisticSendRecord, RemoteQueueHistoryRead>();
+
+async function settleRemoteQueueHeadFromHistory(
+  sessionId: string,
+  historyRows: readonly { role: string; clientId: string }[],
+): Promise<void> {
+  const record = firstUnacceptedRemoteOptimisticSend(sessionId);
+  const clientId = record?.queued.clientId;
+  if (!record || !clientId || record.deliveryMode !== 'queue' || record.localDelivery?.state !== 'unconfirmed'
+      || record.localDelivery.checking || record.dispatching) return;
+  const confirmation = beginRemoteQueueConfirmation(sessionId, record);
+  if (!confirmation.isCurrent()) return;
+  const attempt = [remoteQueueHistoryReconnects, record.receiptEpoch, confirmation.operation.epoch, record.deviceId].join(':');
+  if (!historyRows.some((row) => row.role === 'user' && row.clientId === clientId)) return;
+  const messagesEpoch = _messagesEpoch.get(sessionId) ?? 0;
+  const previous = remoteQueueHistoryReads.get(record);
+  if (previous?.attempt === attempt) {
+    if (previous.pending && previous.messagesEpoch !== messagesEpoch) previous.requestedEpoch = messagesEpoch;
+    return;
+  }
+  const read: RemoteQueueHistoryRead = { attempt, messagesEpoch, pending: true };
+  remoteQueueHistoryReads.set(record, read);
+  try {
+    const rows = await aroundMessagesByClientIdForDevice(record.deviceId, sessionId, clientId, { radius: 0 }, true);
+    const persisted = rows.find((row) => row.id && row.role === 'user'
+      && row.sessionId === sessionId && row.clientId === clientId);
+    if (persisted && (_messagesEpoch.get(sessionId) ?? 0) === messagesEpoch && confirmation.isCurrent()) {
+      settleRemoteOptimisticHistory(sessionId, clientId, persisted);
+    }
+  } catch {
+    log.warn('remote queue history confirmation failed');
+  }
+  read.pending = false;
+  const latestEpoch = _messagesEpoch.get(sessionId) ?? 0;
+  if (latestEpoch === messagesEpoch || remoteQueueHistoryReads.get(record) !== read) return;
+  remoteQueueHistoryReads.delete(record);
+  if (read.requestedEpoch === latestEpoch && confirmation.isCurrent()) {
+    void settleRemoteQueueHeadFromHistory(sessionId, sessions.get(sessionId)?.messages ?? []);
+  }
 }
 
 async function retryRemotePendingMessage(sessionId: string, clientId: string, automatic = false): Promise<void> {
@@ -12929,6 +13093,9 @@ function createRemoteHistoryView(sessionId: string) {
             hasMoreMessages: snapshot.hasMore, isLoadingMore,
             oldestMessageId: snapshot.nextCursor };
     });
+    if (!snapshot.stale && !snapshot.error) {
+      void settleRemoteQueueHeadFromHistory(sessionId, available);
+    }
   };
   view.subscribe(() => {
     if (persistTimer) clearTimeout(persistTimer);
@@ -13573,6 +13740,11 @@ function removeMessagesByClientIds(
 ): void {
   const deletedClientIds = new Set(clientIds.filter(Boolean));
   if (deletedClientIds.size === 0) return;
+  for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
+    if (record.localDelivery?.checking && deletedClientIds.has(record.queued.clientId)) {
+      record.messageRemoval = Symbol();
+    }
+  }
   notifyMessageRemovals(sessionId, deletedClientIds);
   invalidateRemoteMessageCache(sessionId);
   const pending = pendingTextDeltaBatches.get(sessionId);
