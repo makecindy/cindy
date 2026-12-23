@@ -6,6 +6,7 @@ import { projectAliasesForCache } from './remoteProjectAliases';
 import { cachedProjectAliases, projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeHomeDisplayOrder, type HomeDisplayOrder } from './homeProjectOrder';
 import { parseTaskCompanion, parseTaskTeammate } from './teammateTaskSource';
+import { orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -220,7 +221,7 @@ async function writeHomeListSnapshot(userId: string, sessions: readonly RemoteSe
   if (!userId.trim()) return;
   const storageKey = storageKeyForUser(userId);
   const epoch = writeEpoch;
-  const grouped = groupSessionsByDevice(sessions);
+  const grouped = groupSessionsByDevice(homeWorkOwner === userId ? sessions.map(withLastKnownWork) : sessions);
   for (const device of grouped) {
     device.projectAliases = projectAliasesForSessionList(projectAliasesForCache(userId, device.deviceId), device.sessions);
     device.followUps = followUpsOwner === userId ? followUpsByDevice.get(device.deviceId) : undefined;
@@ -312,14 +313,47 @@ export function restoreHomeFollowUps(
   }]));
 }
 
+export interface HomeWork {
+  runningSessionIds: ReadonlySet<string>;
+  waitingSessionIds: ReadonlySet<string>;
+  liveActivityIndex: ReadonlyMap<string, unknown>;
+  orcaLeadFollowingKeys: ReadonlySet<string>;
+}
+
+let homeWorkOwner = '';
+let homeWork: HomeWork | null = null;
+export function rememberHomeWork(userId: string, work: HomeWork): void {
+  homeWorkOwner = userId;
+  homeWork = work;
+}
+
+function lastKnownWorkOf(session: RemoteSession, work: HomeWork): RemoteSession['lastKnownWork'] {
+  if (work.waitingSessionIds.has(session.id)) return undefined;
+  if (work.runningSessionIds.has(session.id)) return 'running';
+  if ([session.deviceLinkDeviceId, session.canonicalDeviceId]
+    .some(deviceId => deviceId && work.orcaLeadFollowingKeys.has(orcaLeadSessionKey(session.id, deviceId)))) return 'following';
+  return session.cacheSeeded && !work.liveActivityIndex.has(session.id) ? session.lastKnownWork : undefined;
+}
+
+function withLastKnownWork(session: RemoteSession): RemoteSession {
+  const lastKnownWork = homeWork ? lastKnownWorkOf(session, homeWork) : session.lastKnownWork;
+  return lastKnownWork === session.lastKnownWork ? session : { ...session, lastKnownWork };
+}
+
+export function dropLastKnownWork(session: RemoteSession): RemoteSession {
+  return session.lastKnownWork ? { ...session, lastKnownWork: undefined } : session;
+}
+
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let writeEpoch = 0;
-let pendingPersist: {
+type HomeListPersist = {
   userId: string;
   collect: () => readonly RemoteSession[];
   owner: ReturnType<typeof getMobileAuthOwner>;
   route: number;
-} | null = null;
+};
+let pendingPersist: HomeListPersist | null = null;
+let latestPersist: HomeListPersist | null = null;
 
 export function flushHomeListSnapshotPersist(): Promise<void> {
   if (persistTimer) {
@@ -345,14 +379,17 @@ export function scheduleHomeListSnapshotPersist(
 ): void {
   const owner = getMobileAuthOwner();
   if (owner.switching || (owner.accountId && owner.accountId !== userId)) return;
-  pendingPersist = { userId, collect, owner, route: getSelfHostedRelayRouteGeneration() };
+  pendingPersist = latestPersist = { userId, collect, owner, route: getSelfHostedRelayRouteGeneration() };
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     void flushHomeListSnapshotPersist();
   }, debounceMs);
 }
 
-registerBackgroundCacheFlusher('home-list', flushHomeListSnapshotPersist);
+registerBackgroundCacheFlusher('home-list', () => {
+  if (!pendingPersist && latestPersist?.collect().length) pendingPersist = latestPersist;
+  return flushHomeListSnapshotPersist();
+});
 
 function resetHomeListMemoryOnRouteChange(): void {
   writeEpoch += 1;
@@ -361,12 +398,15 @@ function resetHomeListMemoryOnRouteChange(): void {
   displayOrder = null;
   followUpsOwner = '';
   followUpsByDevice.clear();
+  homeWorkOwner = '';
+  homeWork = null;
   lastPersistedContentByUser.clear();
   if (persistTimer) {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
   pendingPersist = null;
+  latestPersist = null;
 }
 
 subscribeSelfHostedRelayRoute(() => {
@@ -380,12 +420,15 @@ export async function clearCachedHomeListSnapshot(): Promise<void> {
   displayOrder = null;
   followUpsOwner = '';
   followUpsByDevice.clear();
+  homeWorkOwner = '';
+  homeWork = null;
   lastPersistedContentByUser.clear();
   if (persistTimer) {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
   pendingPersist = null;
+  latestPersist = null;
   await enqueueHomeCacheWrite(async () => {
     const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
     const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
@@ -544,6 +587,7 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
     session[field] = typeof item[field] === 'string' && Number.isFinite(Date.parse(item[field]))
       ? item[field] : null;
   }
+  if (item.lastKnownWork === 'running' || item.lastKnownWork === 'following') session.lastKnownWork = item.lastKnownWork;
   if (item.imInboxBound === true) session.imInboxBound = true;
   if (typeof item.inboxHandledAt === 'string' && Number.isFinite(Date.parse(item.inboxHandledAt))) {
     session.inboxHandledAt = item.inboxHandledAt;

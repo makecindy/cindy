@@ -116,6 +116,7 @@ export interface RemoteSession {
   preview?: string | null;
   summary?: string | null;
   cacheSeeded?: boolean;
+  lastKnownWork?: 'running' | 'following';
   pendingLocalCreation?: boolean;
   creationPreviewOnly?: boolean;
   sideChatCreationError?:

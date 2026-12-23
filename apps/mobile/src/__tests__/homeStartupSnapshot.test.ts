@@ -3,6 +3,7 @@ import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import * as routing from '@/device-link/selfHostedRelayRouting';
 import { observeDirectoryBudgetExpiry, toDeviceListItems } from '@/device-link/devices';
@@ -12,6 +13,7 @@ import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import * as sync from '@/session/homeDeviceSync';
 import { HomeDeviceRosterPublisher } from '@/session/homeDeviceRosterPublisher';
 import { applyHomeContentFilters } from '@/session/homeContentFilters';
+import { listBackgroundCacheFlushers } from '@/session/backgroundCacheFlushRegistry';
 import { buildHomeSections, buildInboxHomeSections } from '@/session/homeSections';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import * as cache from '@/session/mobileHomeListCache';
@@ -43,6 +45,10 @@ function collect(node: ts.Node) {
     && node.arguments[0].getText(source).includes('getCachedHomeListState(homeCacheUserId)')) {
     callbacks.set('startup', node.arguments[0].getText(source));
   }
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
+    && node.arguments[0].getText(source).includes('rememberHomeWork(')) {
+    callbacks.set('rememberWork', node.arguments[0].getText(source));
+  }
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'markDeviceViewsOffline') {
     callbacks.set(node.name.text, node.getText(source));
   }
@@ -50,7 +56,7 @@ function collect(node: ts.Node) {
 }
 collect(source);
 const code = ts.transpileModule([...callbacks].map(([name, value]) => `const ${name} = ${value};`).join('\n') +
-  '\nreturn { startup, loadHome, startSilentHomeSync, commitDisplayOrder, refreshDeviceScheduleIndex };', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  '\nreturn { startup, loadHome, startSilentHomeSync, commitDisplayOrder, refreshDeviceScheduleIndex, rememberWork: typeof rememberWork === "undefined" ? () => {} : rememberWork };', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 const user = 'test-owner';
 const key = cache.__testing.storageKeyForUser(user);
@@ -67,6 +73,7 @@ async function boot(preferencesReady = true, savedList?: string) {
   vi.useFakeTimers();
   const read = Promise.withResolvers<string | null>();
   const list = Promise.withResolvers<RemoteSession[]>();
+  const active: { current: unknown } = { current: null };
   await cache.cacheHomeListSnapshot(user, [row('old-a', 'a'), row('old-b', 'b')]);
   const snapshot = JSON.parse(disk.get(key)!);
   snapshot.displayOrder = { scope: 'cached', keys: ['old-b', 'old-a'] };
@@ -90,6 +97,7 @@ async function boot(preferencesReady = true, savedList?: string) {
   const followed = new Map<string, string[]>();
   const invoke = vi.fn(async (device: string, method: string) => {
     if (method === 'local-db:sessions:list') return list.promise;
+    if (method === 'maker:list-active') return list.promise.then(() => active.current);
     if (method === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
     if (method !== 'maker:schedule:list') return null;
     return (followed.get(device) ?? []).map(id => ({
@@ -141,6 +149,8 @@ async function boot(preferencesReady = true, savedList?: string) {
     setDeviceRosterState: noop, setDeviceConnectionStates: noop, setDisplayOrderSeed, hydrateRemoteProjectAliases,
     setError: (value: unknown) => { if (value) throw Error(String(value)); },
     formatRemoteError: (error: unknown) => { throw error; },
+    runningSessionIds: new Set<string>(), priorityContext: { waitingSessionIds: new Set<string>() },
+    liveActivityIndex: new Map<string, unknown>(), orcaLeadFollowingKeys: new Set<string>(),
     setHomeListCacheHydrated: () => { bindings.homeListCacheHydrated = true; mount().startSilentHomeSync(); },
   };
   const create = new Function(...Object.keys(bindings), code);
@@ -157,14 +167,28 @@ async function boot(preferencesReady = true, savedList?: string) {
       refreshDeviceScheduleIndex(device, scheduleIndexes.scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), device));
       await advance(200);
     },
+    showWork: (work: { running?: string[]; waiting?: string[]; leadFollowing?: string[] }) => {
+      bindings.runningSessionIds = new Set(work.running);
+      bindings.priorityContext = { waitingSessionIds: new Set(work.waiting) };
+      bindings.orcaLeadFollowingKeys = new Set(work.leadFollowing);
+      mount().rememberWork();
+    },
+    reportActive: (running: string[]) => {
+      active.current = { format: 'active-sessions-v2', sessions: running.map(sessionId => ({ sessionId, isTurnRunning: true })) };
+    },
     inbox: (hideTaskCreated = false) => Object.fromEntries(buildInboxHomeSections(
       applyHomeContentFilters(
-        buildMobileHomePresentation({ sessions: remoteSessionStore.getHomeSessions(), scheduleIndex }),
+        buildMobileHomePresentation({ sessions: remoteSessionStore.getHomeSessions(), scheduleIndex,
+          liveActivityIndex: new Map(remoteSessionStore.getHomeSessions().flatMap(session => {
+            const activity = remoteSessionStore.getSessionLiveActivity(session.id);
+            return activity ? [[session.id, activity] as const] : [];
+          })) }),
         { projects: 'all', vendor: 'all', lastActivity: 'all', hideAutomations: false, hideIm: false, hideTaskCreated },
         Date.parse('2026-10-02T00:00:00Z'),
       ),
       new Set(),
-      { runningSessionIds: new Set(), waitingSessionIds: new Set(), unreadSessionIds: new Set() },
+      { runningSessionIds: new Set(remoteSessionStore.getHomeSessions().map(session => session.id)
+        .filter(id => remoteSessionStore.isSessionRunning(id))), waitingSessionIds: new Set(), unreadSessionIds: new Set() },
       Date.parse('2026-10-02T00:00:00Z'),
     ).map(section => [section.key, section.data.flatMap(item => item.kind === 'session' ? [item.item.session.id] : []).sort()])),
     setDisplayOrderSeed, cancel, loadHome, deliver: () => read.resolve(original),
@@ -360,4 +384,98 @@ it('keeps tasks created by other tasks hidden from launch until each computer re
   const after = await relaunch(disk.get(key)!);
   expect(after.inbox()['inbox-inbox']).toEqual(['created', 'old-b', 'own']);
   expect(after.inbox(true)['inbox-inbox']).toEqual(['old-b', 'own']);
+});
+
+it('keeps running tasks in Working from launch until their computer reports', async () => {
+  const before = await boot();
+  before.deliver();
+  await advance();
+  before.showWork({ running: ['old-a', 'old-b'] });
+  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions());
+  before.cancel();
+
+  const after = await relaunch(disk.get(key)!);
+  expect(after.inbox()).toMatchObject({ 'inbox-inbox': [], 'inbox-working': ['old-a', 'old-b'] });
+  expect(remoteSessionStore.isSessionRunning('old-a')).toBe(false);
+  after.reportActive(['still-a']);
+  after.finish([row('old-a', 'a'), row('still-a', 'a')]);
+  await advance(2000);
+  expect(after.inbox()).toMatchObject({ 'inbox-inbox': ['old-a'], 'inbox-working': ['old-b', 'still-a'] });
+  after.showWork({ running: ['still-a'] });
+  await Promise.all(listBackgroundCacheFlushers().map(flush => flush()));
+  after.cancel();
+
+  const offline = await relaunch(disk.get(key)!);
+  expect(offline.inbox()).toMatchObject({ 'inbox-inbox': ['old-a'], 'inbox-working': ['old-b', 'still-a'] });
+});
+
+it('trusts a live result over the saved running state before the list arrives', async () => {
+  const before = await boot();
+  before.deliver();
+  await advance();
+  before.showWork({ running: ['old-a', 'old-b'] });
+  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions());
+  before.cancel();
+
+  const after = await relaunch(disk.get(key)!);
+  remoteSessionStore.applySessionActivity('a', { sessionId: 'old-a', phase: 'completed', attention: true, compactDetail: '' });
+  expect(remoteSessionStore.getSessionLiveActivity('old-a')?.phase).toBe('completed');
+  expect(after.inbox()).toMatchObject({ 'inbox-inbox': ['old-a'], 'inbox-working': ['old-b'] });
+});
+
+it('does not save a running task that is waiting for an answer as Working', async () => {
+  const before = await boot();
+  before.deliver();
+  await advance();
+  before.showWork({ running: ['old-a', 'old-b'], waiting: ['old-a'] });
+  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions());
+  before.cancel();
+  const after = await relaunch(disk.get(key)!);
+  expect(after.inbox()).toMatchObject({ 'inbox-inbox': ['old-a'], 'inbox-working': ['old-b'] });
+});
+
+it('keeps a handled team lead in Working from launch while its members are followed', async () => {
+  const before = await boot();
+  before.deliver();
+  await advance();
+  const lead = (id: string, inboxHandledAt: string | null) => ({
+    ...row(id, 'a'), orcaRole: 'lead', userSendAt: '2026-10-01T00:00:00Z', inboxHandledAt,
+  } as RemoteSession);
+  remoteSessionStore.setDeviceSessions('a', 'a', [lead('handled', '2026-10-01T01:00:00Z'), lead('new-result', null)]);
+  before.showWork({ leadFollowing: ['handled', 'new-result'].map(id => orcaLeadSessionKey(id, 'a')) });
+  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions());
+  before.cancel();
+  const after = await relaunch(disk.get(key)!);
+  expect(after.inbox()).toMatchObject({ 'inbox-inbox': ['new-result', 'old-b'], 'inbox-working': ['handled'] });
+});
+
+it('saves the latest list when the app leaves the foreground', async () => {
+  const before = await boot();
+  before.deliver();
+  await advance();
+  before.finish([row('old-a', 'a')]);
+  await advance(3200);
+  const handledAt = '2026-10-01T02:00:00Z';
+  remoteSessionStore.applySessionPatch('a', 'old-a', { inboxHandledAt: handledAt });
+  before.showWork({ running: ['old-b'] });
+  await advance(5000);
+  expect(disk.get(key)).not.toContain(handledAt);
+  await Promise.all(listBackgroundCacheFlushers().map(flush => flush()));
+  expect(disk.get(key)).toContain(handledAt);
+  before.cancel();
+  const after = await relaunch(disk.get(key)!);
+  expect(after.inbox()['inbox-working']).toEqual(['old-b']);
+});
+
+it('does not save an emptied list over the last one when leaving the foreground', async () => {
+  const before = await boot();
+  before.deliver();
+  await advance();
+  before.finish([row('old-a', 'a')]);
+  await advance(3200);
+  const saved = disk.get(key);
+  remoteSessionStore.clear();
+  await Promise.all(listBackgroundCacheFlushers().map(flush => flush()));
+  expect(disk.get(key)).toBe(saved);
+  before.cancel();
 });

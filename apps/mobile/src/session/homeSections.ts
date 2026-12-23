@@ -712,11 +712,15 @@ export function buildInboxHomeSections(
       if (row.kind !== 'session') continue;
       for (const item of row.item.automationGroup?.items ?? [row.item]) {
         const task = item.session;
+        const lastKnownWork = item.liveActivity ? undefined : (task as RemoteSession).lastKnownWork;
+        const signals = taskInboxSignalsFromRank(sessionPriorityRank(task.id, ctx), naturalPriorityRankForId(task.id, ctx));
         const group = taskInboxSection(task, {
-          ...taskInboxSignalsFromRank(sessionPriorityRank(task.id, ctx), naturalPriorityRankForId(task.id, ctx)),
-          ...mobileTaskInboxContextSignals(task as RemoteSession, item.scheduleInfo?.hasActiveFollowUp, {
-            projectAliases, orcaLeadFollowingKeys: extraFollowingSessionKeys,
-          }),
+          ...signals,
+          running: signals.running || lastKnownWork === 'running',
+          ...mobileTaskInboxContextSignals(task as RemoteSession,
+            item.scheduleInfo?.hasActiveFollowUp || lastKnownWork === 'following', {
+              projectAliases, orcaLeadFollowingKeys: extraFollowingSessionKeys,
+            }),
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
           turnInboxPolicy: item.liveActivity?.turnInboxPolicy,
         }, nowMs);
