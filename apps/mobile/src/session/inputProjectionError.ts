@@ -1,4 +1,7 @@
-import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
+import {
+  isCodexResumeNotReadyProjectionError,
+  isWorkdirMissingProjectionError,
+} from '@cindy/maker-shared/agent-input-projection';
 import { isAcpModelNotOfferedStartupError } from '@cindy/maker-shared/error-redaction';
 import type { InputProjection } from './types';
 
@@ -33,12 +36,14 @@ export type InputProjectionErrorI18nKey =
   | 'message.queue.piImageInputUnsupported'
   | 'message.queue.modelImageInputUnsupported'
   | 'message.queue.targetModelWindowUnverified'
-  | 'message.queue.acpModelNotOffered';
+  | 'message.queue.acpModelNotOffered'
+  | 'message.queue.workdirMissing';
 
 export function inputProjectionErrorI18nKey(
   error: string,
   projection?: Pick<InputProjection, 'recovery' | 'pendingQueue' | 'queueHoldPerMessage'>,
 ): InputProjectionErrorI18nKey | null {
+  if (isWorkdirMissingProjectionError(error)) return 'message.queue.workdirMissing';
   if (isCodexResumeNotReadyProjectionError(error)) return 'message.queue.codexResumeNotReady';
   if (isPiImageInputUnsupportedProjectionError(error)) return 'message.queue.piImageInputUnsupported';
   if (isModelImageInputUnsupportedProjectionError(error)) return 'message.queue.modelImageInputUnsupported';

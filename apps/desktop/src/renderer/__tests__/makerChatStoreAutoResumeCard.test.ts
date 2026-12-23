@@ -575,6 +575,7 @@ describe('applyInputProjection 自愈进行中提示', () => {
             queuedCount: state.pendingQueue.length,
             queuePaused: state.queuePaused,
             queueInteractionLocks: state.queueInteractionLocks,
+            queueHeadBlocked: makerChatStore.getLightSnapshot(SID).blockedQueueHeadClientId !== null,
           }),
         }),
       };
@@ -590,6 +591,16 @@ describe('applyInputProjection 自愈进行中提示', () => {
     expect(present('error').sidebar).toBe('error');
     expect(present('done').sidebar).toBe('done');
     expect(present('awaiting').sidebar).toBe('awaiting');
+
+    inputProjectionCb!(projection({
+      pendingQueue,
+      error: 'WORKDIR_MISSING: working directory is missing for session s1',
+      recovery: { kind: 'queue-head', clientId: 'queued-1', workdirFailureId: 'f1' },
+    }));
+    expect(makerChatStore.getLightSnapshot(SID).blockedQueueHeadClientId).toBe('queued-1');
+    expect(makerChatStore.hasQueuedInput(SID)).toBe(false);
+    expect(present()).toEqual(idle);
+    expect(present('error').sidebar).toBe('error');
 
     inputProjectionCb!(projection({ pendingQueue, queuePaused: true }));
     expect(present()).toEqual(idle);

@@ -1925,6 +1925,7 @@ function CCAgentSessionContent({
     errorRetryText,
     queueHeadRetry,
     inputNotDispatched,
+    blockedQueueHeadClientId,
     failedLocalCodexProviderId,
     worktreeRestoreRecheckKey,
     errorCanContinue,
@@ -2811,6 +2812,7 @@ function CCAgentSessionContent({
       queuedCount: visiblePendingQueue.length,
       queuePaused,
       queueInteractionLocks,
+      queueHeadBlocked: blockedQueueHeadClientId !== null,
     }),
   });
   const composerStatus = runningWorkflow
@@ -6783,7 +6785,7 @@ function CCAgentSessionContent({
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
-      retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery}
+      retainedUnsent={!!retained} sendBlocked={!retained && entry.clientId === blockedQueueHeadClientId} hideRetryDelivery={hideRetryDelivery}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
       onMove={(clientId, visibleTargetIndex) => {

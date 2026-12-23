@@ -42,7 +42,7 @@ function makeQueue(kind: string) {
     entry('second', '把桌面版的交互对齐，保留图片、附件和引用。'),
   ];
   if (kind === 'empty' || kind === 'delivered') return [];
-  if (kind === 'single' || kind === 'cleanup-failure' || kind === 'codex-metadata-stale')
+  if (kind === 'single' || kind === 'cleanup-failure' || kind === 'codex-metadata-stale' || kind === 'workdir-missing')
     return q.slice(0, 1);
   if (kind === 'remote-account') return [{ ...q[0], waitingForRemoteAccount: true }];
   if (kind === 'many')
@@ -163,6 +163,7 @@ function Fixture({ kind }: { kind: string }) {
               editLocks={kind === 'remote-edit' ? ['first'] : editing ? [editing] : []}
               interactionLocks={kind === 'locked' ? ['other-device'] : []}
               readOnly={kind === 'readonly' || kind === 'stopping'}
+              sendBlocked={kind === 'workdir-missing' && index === 0}
               simplifiedBotConversation={companion}
               onEdit={(entry) => setEditing(entry.clientId)}
               onSteer={async (id) => {
@@ -216,6 +217,16 @@ function Fixture({ kind }: { kind: string }) {
             error="LAZY_CREATE_FAILED: Codex native fallback metadata changed; update the bundled compatibility descriptor"
             agentKind="codex"
             queuedSendRecovery
+            retryText="先核对手机版的消息排队逻辑。"
+            onRetry={noop}
+          />
+        )}
+        {kind === 'workdir-missing' && (
+          <ErrorBanner
+            error="WORKDIR_MISSING: working directory is missing for session queue-gallery"
+            agentKind="codex"
+            queuedSendRecovery
+            inputNotDispatched
             retryText="先核对手机版的消息排队逻辑。"
             onRetry={noop}
           />
