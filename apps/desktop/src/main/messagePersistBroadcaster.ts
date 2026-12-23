@@ -1,4 +1,8 @@
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import {
+  persistAnnotationMarks,
+  readPersistedAnnotationMarks,
+} from '@cindy/maker-shared/image-annotation-marks';
 import { createHash } from 'node:crypto';
 import type { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
 import { taskMediaFromBytes } from './cindy-media/taskMediaProvenance.js';
@@ -2385,14 +2389,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
               ? item.annotationSourceUrl
               : undefined;
-            const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
-              ? item.annotationStrokes
-              : undefined;
+            const annotationMarks = annotationSourceUrl ? readPersistedAnnotationMarks(item) : null;
             return [{
               url,
               mimeType,
               ...(originalName ? { originalName } : {}),
-              ...(annotationSourceUrl && annotationStrokes ? { annotationSourceUrl, annotationStrokes } : {}),
+              ...(annotationSourceUrl && annotationMarks
+                ? { annotationSourceUrl, ...persistAnnotationMarks(annotationMarks) }
+                : {}),
             }];
           });
       const lines = Object.entries(answers)
