@@ -96,6 +96,9 @@ const codex = { id: 'openai', name: 'OpenAI', source: 'builtin', connected: true
 } as unknown as ReturnType<typeof claude>;
 
 const SHARE = { ...LOCAL, key: 'share:a:anthropic', kind: 'share', agentDeviceId: 'share:a' } as const;
+const SHARE_CATALOG = { providers: [{ ...claude('anthropic'), auth: { method: 'oauth', native: 'claude' }, remoteInvocationEnabled: true }] };
+const SHARE_ROW = { shareId: 'a', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude', hostDeviceId: 'owner-desk', deviceName: 'Owner Desk',
+  owner: { displayName: 'Owner', avatarUrl: null, region: 'global' as const }, status: 'active' as const, hostOnline: true, hostCapable: true };
 const COMPANION = { role: 'canonical', profileStatus: 'active', hiddenAt: null, shadowed: false };
 const DESK = { ...MINI, key: 'device:desk:anthropic-desk', agentDeviceId: 'desk', providerId: 'anthropic-desk' };
 
@@ -136,7 +139,7 @@ const DAY = 24 * 60 * 60_000;
 const week = (used: number) => ({ updatedAt: Date.now(), fiveHour: null, sevenDay: { utilization: used, resetsAt: (Date.now() + DAY) / 1000 },
   scoped: [], rateLimitStatus: 'allowed', representativeClaim: null });
 
-interface Sources { execution?: boolean; relocate?: boolean; unusable?: boolean; localReserve?: boolean; lease?: boolean }
+interface Sources { execution?: boolean; relocate?: boolean; unusable?: boolean; localReserve?: boolean; lease?: boolean; shares?: boolean }
 
 async function fixture(t: TestContext, mixed = false, withGuest = false, sources: Sources = {}) {
   const id = 'turn-' + crypto.randomUUID(), ownerId = 'owner-' + id;
@@ -352,13 +355,17 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
     createAccounts: () => ({}) as never,
     share: {
       receivedShares: () => {
+        if (sources.shares) return { list: () => [SHARE_ROW], accessEpoch: () => 1, state: () => 'confirmed', requests: () => ({ refresh: async () => {} }) };
         const received = shared?.service.receivedShares;
         return received ? {
           list: options => received.list(options), accessEpoch: shareId => received.accessEpoch(shareId), state: () => received.state(),
           requests: () => ({ refresh: async () => {} }),
         } : null;
       },
-      shareDirectory: () => null,
+      shareDirectory: () => sources.shares ? {
+        captureShareGuestAccess: () => ({ assertCurrent() {} }) as never,
+        readCatalog: async (_shareId, _args, guard) => { guard.assertCurrent(); return { ok: true as const, result: SHARE_CATALOG }; },
+      } : null,
       onReceivedChanged: () => () => {},
       shareChanged: () => {},
     },
@@ -1743,4 +1750,58 @@ test('a continuation off a removed computer whose move loses the race to another
   await assert.rejects(f.core.execute(await f.turnFor(), f.send('bad')), /Settings conflict/);
   const row = await f.row();
   assert.deepEqual([f.sent, f.state.relocations, seen.theirs?.at, f.binding(), row.agentDeviceId], [[], [], 1, seen.theirs, 'mini']);
+});
+
+async function sharedGroup(t: TestContext, members: readonly object[], bind?: string) {
+  const f = await fixture(t, false, false, { shares: true });
+  await f.storage.groups.writeProviderGroup('anthropic', { strategy: 'order', members, autoSwitch: true });
+  if (bind) {
+    await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: bind }, Date.now(), host.lease.assertCurrent);
+    if (bind === SHARE.key) host.db.drizzle.update(sessions).set({ providerId: 'anthropic', agentDeviceId: 'share:a' }).where(eq(sessions.id, f.id)).run();
+  }
+  const routes: string[] = [];
+  async function run(turn: ExecutionTurn, first?: () => unknown) {
+    const error = await f.core.execute(turn, async (route, send) => {
+      routes.push(`${route.memberKey}@${route.agentDeviceId ?? 'here'}`);
+      if (routes.length === 1 && first) return first() as never;
+      send();
+      return accepted(route.memberKey!);
+    }).then(() => null, (failure: Error) => failure.message);
+    return { error, routes: [...routes], binding: f.binding()?.memberKey ?? null, device: (await f.row()).agentDeviceId, moves: f.state.relocations.length };
+  }
+  return { ...f, run };
+}
+
+test('Host execution keeps refusing a shared member the router picks: first, mixed, failover, pinned and before-send moves never dispatch, relocate or rebind to it', async t => {
+  const refusal = /UNSUPPORTED_CAPABILITY.*Provider execution authority unavailable/;
+  const lone = await sharedGroup(t, [SHARE]);
+  const pick = await lone.core.runtime.router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: 'claude-fable-5-2', localTask: true, fresh: true });
+  assert.equal(pick.kind === 'member' && pick.member.key, SHARE.key);
+  const first = await lone.run(lone.turn);
+  assert.match(first.error!, refusal);
+  assert.deepEqual([first.routes, first.binding, first.device, first.moves], [[], null, null, 0]);
+
+  const mixed = await sharedGroup(t, [SHARE, LOCAL]);
+  const local = await mixed.core.runtime.router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: 'claude-fable-5-2', localTask: true,
+    fresh: true, exclude: new Set([SHARE.key]) });
+  assert.equal(local.kind === 'member' && local.member.key, 'local');
+  const swallowed = await mixed.run(mixed.turn);
+  assert.match(swallowed.error!, refusal);
+  assert.deepEqual([swallowed.routes, swallowed.binding, swallowed.device], [[], null, null]);
+
+  const failover = await sharedGroup(t, [LOCAL, SHARE]);
+  const retried = await failover.run({ ...failover.turn, phase: 'retry' }, () => limited);
+  assert.match(retried.error!, refusal);
+  assert.deepEqual([retried.routes, retried.binding, retried.device, retried.moves], [['local@here'], 'local', null, 0]);
+
+  const pinned = await sharedGroup(t, [LOCAL, SHARE], SHARE.key);
+  const continued = await pinned.run({ ...pinned.turn, row: await pinned.row(), phase: 'continue' });
+  assert.match(continued.error!, refusal);
+  assert.deepEqual([continued.routes, continued.binding, continued.device, continued.moves], [[], SHARE.key, 'share:a', 0]);
+
+  const cooling = await sharedGroup(t, [LOCAL, SHARE], 'local');
+  cooling.core.runtime.router.markCooling('anthropic', 'local', Date.now() + 60 * 60_000, 'claude-fable-5-2');
+  const moved = await cooling.run({ ...cooling.turn, row: await cooling.row(), phase: 'continue' });
+  assert.match(moved.error!, /REMOTE_AGENT_GROUP_COOLING/);
+  assert.deepEqual([moved.routes, moved.binding, moved.device, moved.moves], [[], 'local', null, 0]);
 });
