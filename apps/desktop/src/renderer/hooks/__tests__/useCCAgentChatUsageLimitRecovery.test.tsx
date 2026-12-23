@@ -177,9 +177,10 @@ describe('useCCAgentChat recoverable limit notice across mounts and projections'
     data: Record<string, unknown>,
     seq: number | null = 1,
     sessionId = SESSION_A,
+    source: 'acp' | 'pi' = 'acp',
   ) => act(() => emit({
     sessionId,
-    event: { type, source: 'acp', data, ...(seq === null ? {} : { hostTurn: { runtime: 'fixture-rt', seq } }) },
+    event: { type, source, data, ...(seq === null ? {} : { hostTurn: { runtime: 'fixture-rt', seq } }) },
   }));
   const mount = (sessionId = SESSION_A) =>
     renderHook(({ id }) => useCCAgentChat(id, undefined, options), { initialProps: { id: sessionId } });
@@ -372,6 +373,18 @@ describe('useCCAgentChat recoverable limit notice across mounts and projections'
       expect(translateMock).toHaveBeenCalledWith('chat.errorBanner.rateLimitRetryingWithReset', {
         attempt: 2, maxAttempts: 10, resetAt: expect.any(String),
       });
+    });
+
+    it('shows Pi retry progress without a reset time when the provider omits its time zone', () => {
+      const { result } = start();
+      fire('error', {
+        message: 'HTTP 429: 请求过于频繁，18:58 前不再请求',
+        errorStatus: 429, isTerminal: false, willRetry: true, retryAttempt: 2, maxRetries: 10,
+      }, 1, SESSION_A, 'pi');
+      expect(result.current.usageLimitRecovery).toEqual({ resetAtMs: null });
+      render(banner(result.current));
+      expect(screen.getByText('chat.errorBanner.rateLimitRetrying')).toBeTruthy();
+      expect(screen.queryByText(/^chat\.errorBanner\.rateLimitRetryingWithReset:/)).toBeNull();
     });
 
     it('clears the retry reset time after the turn succeeds', () => {

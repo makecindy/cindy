@@ -306,7 +306,7 @@ function parseTextResetAt(
 
   return parseRelativeResetAt(text, nowMs)
     ?? parseTimeOfDayResetAt(text, nowMs, opts)
-    ?? parseChineseTimeOfDayResetAt(text, nowMs, opts);
+    ?? parseChineseTimeOfDayResetAt(text, nowMs);
 }
 
 const BILLING_DEPLETION_PATTERN =

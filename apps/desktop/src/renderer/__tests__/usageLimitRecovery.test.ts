@@ -84,7 +84,7 @@ describe('usage limit recovery detection', () => {
     ).toBe(NOW + 75 * 60_000);
   });
 
-  it('parses Chinese retry clock wording with an explicit or trusted time zone', () => {
+  it('parses Chinese retry clock wording with an explicit time zone', () => {
     expect(
       extractUsageLimitRecoveryHint(
         { errorStatus: 429, message: '请求过于频繁，18:58 前不再请求（Asia/Shanghai）' },
@@ -109,15 +109,12 @@ describe('usage limit recovery detection', () => {
         NOW,
       ),
     ).toEqual({ resetAtMs: Date.parse('2026-01-24T10:58:00.000Z') });
-    const sameDay = new Date(NOW);
-    sameDay.setHours(18, 58, 0, 0);
-    if (sameDay.getTime() <= NOW) sameDay.setDate(sameDay.getDate() + 1);
     expect(
       extractUsageLimitRecoveryHint(
         { errorStatus: 429, message: '请求过于频繁，18:58 前不再请求' },
         NOW,
-      )?.resetAtMs,
-    ).toBe(sameDay.getTime());
+      ),
+    ).toEqual({ resetAtMs: null });
   });
 
   it('leaves untrusted or ambiguous Chinese clock wording without a reset time', () => {

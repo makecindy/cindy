@@ -1,9 +1,5 @@
-export interface UsageLimitResetParseOptions {
-  localTimeZoneTrusted?: boolean;
-}
-
 const CHINESE_CLOCK_RETRY_RE =
-  /(?:(北京时间|东八区|UTC|GMT|UTC\s*[+-]\s*\d{1,2}(?::?\d{2})?|GMT\s*[+-]\s*\d{1,2}(?::?\d{2})?)\s*)?(?:(\d{1,2})[:：](\d{2})|(\d{1,2})\s*[点时](?:\s*(\d{1,2})\s*分?)?)\s*(?:[（(]([^）)]+)[）)]\s*)?(之前|前|之后|以后|后)\s*(?:[（(]([^）)]+)[）)])?\s*(不再|不能|不可|无法|禁止|请勿|勿|别|可|可以|再|重新|恢复|重试|请求|尝试|使用)/g;
+  /(?:(北京时间|东八区|UTC|GMT|UTC\s*[+-]\s*\d{1,2}(?::?\d{2})?|GMT\s*[+-]\s*\d{1,2}(?::?\d{2})?)\s*)?(?:(\d{1,2})[:：](\d{2})|(\d{1,2})\s*[点时](?:\s*(\d{1,2})\s*分?)?)\s*(?:[（(]([^）)]+)[）)]\s*)?(之前|前|之后|以后|后)\s*(?:[（(]([^）)]+)[）)])?\s*(不再|不能|不可|无法|禁止|请勿|勿|别)?\s*(?:(?:可以?|再|重新|恢复)\s*)?(?:重试|请求|尝试|使用)(?:\s*[（(]([^）)]+)[）)])?(?=$|[\s，。,;；:：.!！])/g;
 
 type ZoneSpec = { kind: 'iana'; timeZone: string } | { kind: 'offset'; offsetMinutes: number };
 
@@ -120,7 +116,6 @@ function resolveZone(raw: string | undefined): ZoneSpec | null {
 export function parseChineseTimeOfDayResetAt(
   text: string,
   nowMs: number,
-  opts?: UsageLimitResetParseOptions,
 ): number | null {
   CHINESE_CLOCK_RETRY_RE.lastIndex = 0;
   for (const match of text.matchAll(CHINESE_CLOCK_RETRY_RE)) {
@@ -128,25 +123,11 @@ export function parseChineseTimeOfDayResetAt(
     const minute = Number(match[3] ?? match[5] ?? 0);
     if (!Number.isInteger(hour) || hour < 0 || hour > 23 || minute < 0 || minute > 59) continue;
     const direction = match[7];
-    const cue = match[9];
     const before = direction === '前' || direction === '之前';
-    const negativeCue = /^(?:不再|不能|不可|无法|禁止|请勿|勿|别)/.test(cue);
-    const positiveCue = /^(?:可|可以|再|重新|恢复|重试|请求|尝试|使用)/.test(cue);
-    if (before ? !negativeCue : !positiveCue) continue;
-
-    const suffixZone = /^\s*[^\s，。,;；:：（(\n]{0,8}\s*[（(]([^）)]+)[）)]/.exec(
-      text.slice((match.index ?? 0) + match[0].length, (match.index ?? 0) + match[0].length + 32),
-    )?.[1]?.trim();
-    const explicitZone = match[1]?.trim() || match[6]?.trim() || match[8]?.trim() || suffixZone;
-    let zone: ZoneSpec | null;
-    if (explicitZone) {
-      zone = resolveZone(explicitZone);
-      if (!zone) continue;
-    } else {
-      if (opts?.localTimeZoneTrusted === false) continue;
-      const local = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-      zone = { kind: 'iana', timeZone: local };
-    }
+    if (before !== Boolean(match[9])) continue;
+    const explicitZone = match[1]?.trim() || match[6]?.trim() || match[8]?.trim() || match[10]?.trim();
+    const zone = resolveZone(explicitZone);
+    if (!zone) continue;
 
     const current = partsInZone(nowMs, zone);
     if (!current) continue;

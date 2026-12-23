@@ -852,6 +852,13 @@ const PI_RETRY_AFTER_SECONDS_KEYS = new Set([
   'retry-after',
 ]);
 
+function parsePiZonedResetDate(value: string, nowMs: number): number | null {
+  const text = value.trim();
+  if (!/(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})|\d{2}:\d{2}:\d{2}\s+GMT)$/i.test(text)) return null;
+  const timestamp = Date.parse(text);
+  return Number.isFinite(timestamp) && timestamp > nowMs ? timestamp : null;
+}
+
 function piAbsoluteResetAt(value: unknown, nowMs: number): number | null {
   let numeric: number | null = null;
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -863,11 +870,7 @@ function piAbsoluteResetAt(value: unknown, nowMs: number): number | null {
     const timestamp = Math.round(numeric >= 100_000_000_000 ? numeric : numeric * 1000);
     return Number.isSafeInteger(timestamp) && timestamp > nowMs ? timestamp : null;
   }
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) && parsed > nowMs ? parsed : null;
-  }
-  return null;
+  return typeof value === 'string' ? parsePiZonedResetDate(value, nowMs) : null;
 }
 
 function piRetryAfterResetAt(value: unknown, nowMs: number, unit: 'ms' | 'seconds'): number | null {
@@ -884,8 +887,7 @@ function piRetryAfterResetAt(value: unknown, nowMs: number, unit: 'ms' | 'second
         return Number.isSafeInteger(timestamp) ? timestamp : null;
       }
     }
-    const parsed = Date.parse(trimmed);
-    return Number.isFinite(parsed) && parsed > nowMs ? parsed : null;
+    return parsePiZonedResetDate(trimmed, nowMs);
   }
   return null;
 }
@@ -935,13 +937,26 @@ function piUsageResetAtFromMessage(rawMessage: string, nowMs: number): number | 
   return parseChineseTimeOfDayResetAt(trimmed, nowMs);
 }
 
+function piReportedHttpStatus(message: string): number | undefined {
+  const status = /^\s*(?:HTTP\s+([45]\d{2})\b|([45]\d{2})\s*:|.{1,128}? API error \(([45]\d{2})\):)/i.exec(message);
+  return status ? Number(status[1] ?? status[2] ?? status[3]) : undefined;
+}
+
+function isPiUsageResetError(message: string, errorStatus: number | undefined, usageLimit: boolean): boolean {
+  return !isProviderSafetyRefusalError(message)
+    && (errorStatus === 429
+      || (errorStatus === undefined && usageLimit && !parseOverloadError(message)));
+}
+
 function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
   const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
+  const reportedStatus = piReportedHttpStatus(rawError) ?? errorStatus;
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
   const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
-  const usageResetAt = isSafetyRefusal ? null : piUsageResetAtFromMessage(rawError, Date.now());
+  const usageResetAt = isPiUsageResetError(rawError, reportedStatus, signals.usageLimit)
+    ? piUsageResetAtFromMessage(rawError, Date.now()) : null;
   const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
     ? UPSTREAM_OVERLOAD_REASON : (errorStatus === 404 || signals.reason === 'model_unavailable') ? signals.reason : undefined;
   return {
@@ -1591,23 +1606,26 @@ function translatePiEventInternal(
       ctx.pendingMessageStartedAt = [];
       if (isCurrentTurnHostAbortRequested(ctx)) return;
       const progress = modelRetryCounts(event.attempt, event.maxAttempts);
+      const rawRetryError = typeof event.errorMessage === 'string' ? event.errorMessage.trim() : '';
       const sdkError = typeof event.errorMessage === 'string' ? redactSensitiveText(event.errorMessage) : undefined;
-      const rawMessage = sdkError?.trim() || ctx.pendingAssistantError?.message || '';
+      const pendingError = rawRetryError ? null : ctx.pendingAssistantError;
+      const rawMessage = rawRetryError || pendingError?.message || '';
+      const messageForDisplay = sdkError?.trim() || pendingError?.message || '';
       const signals = extractNonSecretErrorSignals(rawMessage);
-      const errorStatus = ctx.pendingAssistantError?.errorStatus ?? signals.errorStatus;
+      const errorStatus = piReportedHttpStatus(rawMessage) ?? signals.errorStatus ?? pendingError?.errorStatus;
       const concurrency = isPiConcurrencyLimit(rawMessage);
       const overload = parseOverloadError(rawMessage, errorStatus) !== null;
       const network = isNetworkishErrorMessage(rawMessage) || rawMessage === 'Stream ended without finish_reason';
       const nowMs = Date.now();
-      const usageResetAt = readPiUsageResetAt(event, nowMs)
-        ?? readPiUsageResetAt(event.errorMessage, nowMs)
-        ?? piUsageResetAtFromMessage(rawMessage, nowMs)
-        ?? ctx.pendingAssistantError?.usageResetAt
-        ?? null;
-      let message = rawMessage || 'Retrying the model request…';
+      const usageResetAt = isPiUsageResetError(rawMessage, errorStatus, signals.usageLimit)
+        ? readPiUsageResetAt(event, nowMs)
+          ?? pendingError?.usageResetAt
+          ?? piUsageResetAtFromMessage(rawMessage, nowMs)
+        : null;
+      let message = messageForDisplay || 'Retrying the model request…';
       if (progress) {
-        if (concurrency) message = formatTerminalRateLimitRetryMessage(rawMessage, progress.attempt, progress.maxAttempts);
-        else if (overload) message = formatOverloadRetryMessage(rawMessage, progress.attempt, progress.maxAttempts);
+        if (concurrency) message = formatTerminalRateLimitRetryMessage(messageForDisplay, progress.attempt, progress.maxAttempts);
+        else if (overload) message = formatOverloadRetryMessage(messageForDisplay, progress.attempt, progress.maxAttempts);
         else if (network) message = `Reconnecting... ${progress.attempt}/${progress.maxAttempts}`;
       }
       queue.push({
@@ -1652,11 +1670,12 @@ function translatePiEventInternal(
       const finalError = rawFinalError
         ? piAssistantErrorOf(rawFinalError)
         : pendingError ?? piAssistantErrorOf('pi auto-retry failed');
-      if (finalError.usageResetAt === undefined) {
-        const eventResetAt = readPiUsageResetAt(event, Date.now())
-          ?? readPiUsageResetAt(event.finalError, Date.now())
-          ?? pendingError?.usageResetAt;
-        if (eventResetAt !== undefined && eventResetAt !== null) finalError.usageResetAt = eventResetAt;
+      const finalMessage = rawFinalError ?? finalError.message;
+      const finalStatus = piReportedHttpStatus(finalMessage) ?? finalError.errorStatus;
+      if (finalError.usageResetAt === undefined
+        && isPiUsageResetError(finalMessage, finalStatus, finalError.usageLimit === true)) {
+        const eventResetAt = readPiUsageResetAt(event, Date.now());
+        if (eventResetAt !== null) finalError.usageResetAt = eventResetAt;
       }
       ctx.pendingAssistantError = null;
       ctx.terminalAssistantErrorEmitted = true;
@@ -1672,6 +1691,7 @@ function translatePiEventInternal(
         type: 'error',
         data: {
           ...finalError,
+          ...(finalStatus !== undefined ? { errorStatus: finalStatus } : {}),
           usage: piTurnUsageOf(ctx),
           ...(finalError.reason === UNSUPPORTED_REQUEST_OPTION_REASON ? {
             piCacheCompatibility: ctx.getCacheCompatibility?.(),
