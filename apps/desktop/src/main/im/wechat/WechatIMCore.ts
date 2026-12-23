@@ -1483,14 +1483,23 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           }
         },
         inheritCompanionOwnerPermissions: true,
-        turnPermissionPolicy: createWechatTurnPermissionPolicy(task.id, {
-          isOwner: requesterIsOwner,
-          onInteractionStateChange: (state) => {
-            if (signal.aborted) return;
-            void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
-              .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
-          },
-        }),
+        onInteractionStateChange: (state) => {
+          if (signal.aborted) return;
+          void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
+            .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
+        },
+        ...(requesterIsOwner
+          ? {}
+          : {
+              turnPermissionPolicy: createWechatTurnPermissionPolicy(task.id, {
+                isOwner: requesterIsOwner,
+                onInteractionStateChange: (state) => {
+                  if (signal.aborted) return;
+                  void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
+                    .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
+                },
+              }),
+            }),
       });
     } catch (error) {
       if (error instanceof PluginEngineUnsupportedError) {
