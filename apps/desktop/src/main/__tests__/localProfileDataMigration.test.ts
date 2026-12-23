@@ -17,6 +17,7 @@ import {
   LOCAL_PROFILE_MIGRATION_LOCK_DB_SUFFIX,
   LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX,
   LOCAL_PROFILE_MIGRATION_TMP_SUFFIX,
+  recoverLocalProfileDatabasePublication,
   recoverPendingLocalProfileDataOwner,
   reserveCommittedLocalProfileDataOwner,
   reserveCommittedLocalProfileDataOwnerDetailed,
@@ -53,6 +54,32 @@ async function fixture(): Promise<{ root: string; deps: LocalProfileDataMigratio
       },
     },
   };
+}
+
+async function leaveDeletionOnlyInLog(target: string): Promise<void> {
+  const staging = `${target}.staging`;
+  const db = createBetterSqliteDatabase(staging);
+  try {
+    db.pragma('journal_mode = WAL');
+    db.pragma('wal_autocheckpoint = 0');
+    db.exec("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('removed before sign-in')");
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.exec('DELETE FROM notes');
+    await fs.copyFile(staging, target);
+    await fs.copyFile(`${staging}-wal`, `${target}-wal`);
+  } finally {
+    db.close();
+  }
+  await fs.rm(staging, { force: true });
+}
+
+function countNotes(file: string): number {
+  const db = createBetterSqliteDatabase(file, { fileMustExist: true });
+  try {
+    return db.prepare('SELECT count(*) FROM notes').pluck().get() as number;
+  } finally {
+    db.close();
+  }
 }
 
 afterEach(async () => {
@@ -442,6 +469,27 @@ describe('adoptLocalProfileDatabase', () => {
     });
     await expect(fs.readFile(target, 'utf8')).resolves.toBe('local-db');
     await expect(fs.access(pending)).rejects.toThrow();
+  });
+
+  it('settles an unfinished publication on its own so a full-looking copy is not trusted', async () => {
+    const { root, deps } = await fixture();
+    const target = path.join(root, 'cindy-owner-a.db');
+    const pending = `${target}.local-profile-copy-pending`;
+    await fs.writeFile(target, 'complete-bytes-but-unconfirmed');
+    await fs.writeFile(pending, JSON.stringify({ version: 1, attemptId: 'crashed', phase: 'copying' }));
+
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(true);
+    await expect(fs.access(target)).rejects.toThrow();
+    await expect(fs.access(pending)).rejects.toThrow();
+
+    await fs.writeFile(target, 'someone-else');
+    await fs.writeFile(pending, JSON.stringify({ version: 1, attemptId: 'claim', phase: 'claiming' }));
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(false);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('someone-else');
+
+    await fs.rm(pending);
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(true);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('someone-else');
   });
 
   it('preserves a raced cloud target when pending-marker cleanup fails', async () => {
@@ -909,6 +957,106 @@ describe('adoptLocalProfileDatabase', () => {
     await expect(fs.readFile(path.join(root, 'cindy-owner-a.db'), 'utf8')).resolves.toBe(
       'cloud-db',
     );
+  });
+
+  it('sets an empty cloud database aside only after the guest source is proven', async () => {
+    const { root, deps } = await fixture();
+    deps.fs.rename = (source, target) => fs.rename(source, target);
+    deps.fs.consolidateDatabase = createProductionLocalProfileDataMigrationDeps(root, 'cindy').fs.consolidateDatabase;
+    const target = path.join(root, 'cindy-owner-a.db');
+    await leaveDeletionOnlyInLog(target);
+    const replaceEmptyTarget = vi.fn(() => true);
+
+    await expect(adoptLocalProfileDatabase('owner-a', deps, { replaceEmptyTarget })).resolves.toEqual({
+      status: 'no-local-db',
+    });
+    await expect(fs.access(`${target}-wal`)).resolves.toBeUndefined();
+
+    await fs.writeFile(path.join(root, 'cindy-local-v1.db'), 'local-db');
+    await expect(adoptLocalProfileDatabase('owner-a', deps, { replaceEmptyTarget })).resolves.toMatchObject({
+      status: 'adopted',
+    });
+    expect(replaceEmptyTarget).toHaveBeenCalledWith(target);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('local-db');
+    await expect(fs.access(`${target}-wal`)).rejects.toThrow();
+    await expect(fs.access(`${target}-shm`)).rejects.toThrow();
+    const asideFiles = (await fs.readdir(root)).filter((name) =>
+      name.startsWith('cindy-owner-a.db.before-guest-adoption-'),
+    );
+    expect(asideFiles).toHaveLength(1);
+    expect(countNotes(path.join(root, asideFiles[0] ?? ''))).toBe(0);
+  });
+
+  it('never brings back rows an empty cloud database deleted when setting it aside fails', async () => {
+    const { root, deps } = await fixture();
+    deps.fs.consolidateDatabase = createProductionLocalProfileDataMigrationDeps(root, 'cindy').fs.consolidateDatabase;
+    const target = path.join(root, 'cindy-owner-a.db');
+    await leaveDeletionOnlyInLog(target);
+    deps.fs.rename = async (source, destination) => {
+      if (source === target) throw Object.assign(new Error('fixture rename failure'), { code: 'EBUSY' });
+      await fs.rename(source, destination);
+    };
+    await fs.writeFile(path.join(root, 'cindy-local-v1.db'), 'local-db');
+
+    await expect(
+      adoptLocalProfileDatabase('owner-a', deps, { replaceEmptyTarget: () => true }),
+    ).resolves.toMatchObject({ status: 'failed' });
+    expect(countNotes(target)).toBe(0);
+  });
+
+  it('keeps a cloud database that is not confirmed empty', async () => {
+    const { root, deps } = await fixture();
+    deps.fs.rename = (source, target) => fs.rename(source, target);
+    await fs.writeFile(path.join(root, 'cindy-local-v1.db'), 'local-db');
+    await fs.writeFile(path.join(root, 'cindy-owner-a.db'), 'cloud-db');
+
+    await expect(
+      adoptLocalProfileDatabase('owner-a', deps, { replaceEmptyTarget: () => false }),
+    ).resolves.toEqual({ status: 'target-exists' });
+    await expect(fs.readFile(path.join(root, 'cindy-owner-a.db'), 'utf8')).resolves.toBe('cloud-db');
+  });
+
+  it('copies only the selected guest items and skips provider keys when model services are left out', async () => {
+    const { root, deps } = await fixture();
+    deps.fs.pruneDatabase = createProductionLocalProfileDataMigrationDeps(root, 'cindy').fs.pruneDatabase;
+    const source = path.join(root, 'cindy-local-v1.db');
+    const db = createBetterSqliteDatabase(source);
+    try {
+      db.exec('CREATE TABLE custom_providers (id TEXT, runtimes TEXT, auth TEXT, created_at INTEGER, updated_at INTEGER)');
+      db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY, status TEXT)");
+      db.exec("INSERT INTO custom_providers VALUES ('example', '{}', NULL, 1, 1)");
+      db.exec("INSERT INTO schedules VALUES ('sch-1', 'active')");
+    } finally {
+      db.close();
+    }
+    expect(reserveLocalProfileDataOwnerDetailed('owner-a', root, 'cindy', true).status).toBe('claimed');
+    expect(recoverPendingLocalProfileDataOwner('owner-a', root, 'cindy')).toBe('finalized');
+    const markerFile = path.join(root, `cindy-local-v1${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`);
+    expect(JSON.parse(await fs.readFile(markerFile, 'utf8'))).toHaveProperty('adoptProviderKeys');
+
+    await expect(
+      adoptLocalProfileDatabase('owner-a', deps, {
+        selection: { tasks: true, projects: true, schedules: true, partners: true, customProviders: false },
+      }),
+    ).resolves.toMatchObject({ status: 'adopted' });
+
+    expect(JSON.parse(await fs.readFile(markerFile, 'utf8'))).not.toHaveProperty('adoptProviderKeys');
+    const target = createBetterSqliteDatabase(path.join(root, 'cindy-owner-a.db'), {
+      readonly: true,
+      fileMustExist: true,
+    });
+    try {
+      expect(target.prepare('SELECT count(*) FROM custom_providers').pluck().get()).toBe(0);
+      expect(target.prepare('SELECT count(*) FROM schedules').pluck().get()).toBe(1);
+    } finally {
+      target.close();
+    }
+    const guest = createBetterSqliteDatabase(source, { readonly: true, fileMustExist: true });
+    try {
+      expect(guest.prepare('SELECT count(*) FROM custom_providers').pluck().get()).toBe(1);
+    } finally {
+      guest.close();
+    }
   });
 
   it('does not publish into an existing cloud database file group', async () => {

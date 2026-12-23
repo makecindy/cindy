@@ -115,6 +115,7 @@ import {
   type RetransmitEstimate,
 } from './transport.js';
 import { PLUGIN_SYNC_CHANNEL } from './pluginSyncProtocol.js';
+import { REMOTE_PLUGIN_CATALOG_CHANNEL, REMOTE_PLUGIN_RECEIPT_CHANNEL } from './remotePluginCall.js';
 import { SSH_ACCESS_ANNOUNCE_CHANNEL } from './sshAccess.js';
 import { DL_REMOTE_TERMINAL_CHANNEL } from './remoteTerminal.js';
 import { RELAY_AUTH_CHANNEL, relayAuthHandshake } from './selfHostedRelayAuth.js';
@@ -540,7 +541,17 @@ export function computeDuplicateIdentityCooldownMs(input: {
 
 export type InboundFrameHandler = (env: Envelope) => unknown | Promise<unknown>;
 
+type RecoverLinkOpen = (remainingMs: number) => Promise<LinkAcceptPayload>;
+type WatchLinkRecovery = (resume: (open: RecoverLinkOpen) => void) => () => void;
+
+type ResumeCatalogRead = (payload: InvokePayload, remainingMs: number, check: () => void) => Promise<InvokeResultPayload>;
+
+class CatalogReadHandoff {
+  constructor(readonly resume: ResumeCatalogRead) {}
+}
+
 interface PendingRequest {
+  canHandoffCatalogRead?: boolean;
   expireIfOverdue(): boolean;
   noteFirstWrite?: () => void;
   cancel?: () => void;
@@ -565,6 +576,7 @@ interface PendingRequest {
     envelope: Envelope;
     resends: number;
     firstWriteMonotonicAt: () => number | undefined;
+    handoff: (open: RecoverLinkOpen) => void;
     lastSentAt?: number;
     sawOffline?: boolean;
   };
@@ -1887,7 +1899,7 @@ export class DeviceLinkClient {
     dst: string,
     payload: unknown,
     timeoutMs?: number,
-    options?: { preSend?: () => void; preSendAsync?: () => Promise<void> },
+    options?: { preSend?: () => void; preSendAsync?: () => Promise<void>; watchRecovery?: WatchLinkRecovery },
   ): Promise<LinkAcceptPayload> {
     options?.preSend?.();
     if (options?.preSendAsync) {
@@ -1926,12 +1938,24 @@ export class DeviceLinkClient {
           }
         : undefined,
     );
+    const watch = options?.watchRecovery;
     if (offer && this.pending.has(id)) {
       peer.controllerOpen = { id, epoch: this.connEpoch, generation: peer.linkGeneration, offer, response };
     }
+    let stopWatching: (() => void) | undefined;
     try {
+      if (watch && !isScopedPeer(dst) && !options.preSendAsync && this.pending.has(id) && this.needsLinkRecovery(dst)) {
+        const epoch = this.connEpoch;
+        const generation = peer.linkGeneration;
+        stopWatching = watch(open => {
+          if (epoch !== this.connEpoch || this.peerTransport.get(dst) !== peer || generation !== peer.linkGeneration
+            || peer.outboundExplicitlyClosed || this.remoteControlDisabled.has(dst) || !this.needsLinkRecovery(dst)) return;
+          this.pending.get(id)?.linkOpenRetry?.handoff(open);
+        });
+      }
       return (await response).payload as LinkAcceptPayload;
     } finally {
+      stopWatching?.();
       if (peer.controllerOpen?.id === id) peer.controllerOpen = undefined;
     }
   }
@@ -2101,6 +2125,7 @@ export class DeviceLinkClient {
         checkBeforeSendAsync?: () => Promise<void>;
         checkBeforeRetry: () => void;
         checkBeforeRetryAsync?: () => Promise<void>;
+        checkCatalogHandoff?: () => void;
         canRerouteBeforeWrite?: () => boolean;
         setUnderlyingControls?: (controls: ListingUnderlyingControls) => void;
       },
@@ -2174,6 +2199,7 @@ export class DeviceLinkClient {
               noteRequestWritten();
             } : undefined,
             onCreatedControls: hooks.setUnderlyingControls,
+            canHandoffCatalogRead: id === requestId && !!hooks.checkCatalogHandoff,
             cancelBeforeWrite: options?.cancelBeforeWrite,
             ...(options?.preSend || packageBlock ? { preSend: hooks.checkBeforeSend } : {}),
             ...(hooks.checkBeforeSendAsync ? { preSendAsync: hooks.checkBeforeSendAsync } : {}),
@@ -2204,6 +2230,21 @@ export class DeviceLinkClient {
           throw new DeviceLinkError('BACKPRESSURE', 'view package block expired before write');
         outcome = await attempt(requestId, false, attemptTimeout);
       } catch (error) {
+        if (error instanceof CatalogReadHandoff && hooks.checkCatalogHandoff) {
+          const recheck = hooks.checkCatalogHandoff;
+          const remaining = () => Math.floor(effectiveSlotBudgetMs - Math.max(this.monotonicNow() - sentAt, Date.now() - sentWallAt));
+          const check = () => {
+            if (this.stopped || this.connEpoch !== epoch || transport !== this.peerTransport.get(dst)
+              || transport?.linkGeneration !== generation || this.isOutboundExplicitlyClosed(dst) || this.remoteControlDisabled.has(dst)) {
+              throw new DeviceLinkError('LINK_NOT_OPEN', 'catalog read superseded during handoff');
+            }
+            if (remaining() <= 0) throw new DeviceLinkError('BACKPRESSURE', 'catalog read expired during handoff');
+            recheck();
+          };
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+          check();
+          return error.resume(wirePayload, remaining(), check);
+        }
         if (!(error instanceof RetiredUnwrittenRequest) || !scheduledGuard || options?.skipScheduledModelRetry) throw error;
         await new Promise<void>(resolve => setTimeout(resolve, SCHEDULED_MODEL_RETRY_DELAY_MS));
         const elapsed = Math.max(this.monotonicNow() - sentAt, Date.now() - sentWallAt);
@@ -2260,6 +2301,9 @@ export class DeviceLinkClient {
         (ctx) => executeWire(ctx.payload, ctx.timeoutMs, {
           checkBeforeSend: () => {},
           checkBeforeRetry: () => ctx.recheckBeforeRetry(),
+          checkCatalogHandoff: priority === 'background' && !ctx.canRerouteBeforeWrite
+            && (ctx.payload.channel === 'maker:provider:list' || ctx.payload.channel === 'maker:get-capabilities')
+            ? () => ctx.recheckBeforeRetry({ preSendOnly: true }) : undefined,
           canRerouteBeforeWrite: ctx.canRerouteBeforeWrite,
           setUnderlyingControls: (controls) => ctx.setUnderlyingControls(controls),
         }),
@@ -2566,6 +2610,46 @@ export class DeviceLinkClient {
     return this.peerTransport.get(dst)?.pending.size ?? 0;
   }
 
+  hasOnlyUnwrittenInvokeSkips(dst: string): boolean {
+    const peer = this.peerTransport.get(dst);
+    if (!peer?.pending.size) return false;
+    for (const pending of peer.pending.values()) {
+      if (pending.sent || pending.writtenPreviously || pending.envelope.kind !== 'invoke'
+        || !isTransportSkipPayload(pending.envelope.payload)) return false;
+    }
+    return true;
+  }
+
+  prepareCatalogHandoff(dst: string): ((resume: ResumeCatalogRead) => void) | undefined {
+    const peer = this.peerTransport.get(dst);
+    if (isScopedPeer(dst) || this.connectionFor(dst) !== this || !peer?.reliable || this.isPeerSendReady(peer)
+      || peer.outboundExplicitlyClosed || this.invokeScheduler.hasQueued(dst) || !peer.pending.size) return;
+    const reads = new Map<string, PendingRequest>();
+    for (const entry of peer.pending.values()) {
+      if (entry.sent || entry.writtenPreviously || entry.envelope.kind !== 'invoke') return;
+      if (isTransportSkipPayload(entry.envelope.payload)) continue;
+      const id = entry.envelope.id;
+      if (!id) return;
+      const request = this.pending.get(id);
+      if (!request?.canHandoffCatalogRead || request.reliableDst !== dst || request.hasWritten()) return;
+      reads.set(id, request);
+    }
+    if (!reads.size) return;
+    for (const [id, request] of this.pending) {
+      if (request.dst === dst && request.expectKind === 'invoke-result' && !reads.has(id)) return;
+    }
+    const epoch = this.connEpoch;
+    const generation = peer.linkGeneration;
+    return resume => {
+      if (this.connEpoch !== epoch || this.peerTransport.get(dst) !== peer || peer.linkGeneration !== generation
+        || peer.outboundExplicitlyClosed || this.isPeerSendReady(peer) || this.connectionFor(dst) !== this) return;
+      for (const [id, request] of reads) {
+        if (this.pending.get(id) !== request || request.hasWritten() || request.expireIfOverdue()) continue;
+        this.rejectPendingPreSend(dst, id, request, new CatalogReadHandoff(resume));
+      }
+    };
+  }
+
   hasReliableSendProgress(dst: string): boolean {
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) return true;
     const peer = this.peerTransport.get(dst);
@@ -2633,6 +2717,7 @@ export class DeviceLinkClient {
       beforeFirstWrite?: () => void;
       onFirstWrite?: () => void;
       onCreatedControls?: (controls: ListingUnderlyingControls) => void;
+      canHandoffCatalogRead?: boolean;
       preSend?: () => void;
       preSendAsync?: () => Promise<void>;
       allowClosedTargetTransport?: boolean;
@@ -2818,6 +2903,7 @@ export class DeviceLinkClient {
         },
         preSend: lifecycle?.preSend,
         preSendAsync: lifecycle?.preSendAsync,
+        canHandoffCatalogRead: lifecycle?.canHandoffCatalogRead,
         failWith: (err) => {
           clearTimeout(timer);
           clearLinkOpenRetry();
@@ -2828,7 +2914,7 @@ export class DeviceLinkClient {
             reject(failure);
             return;
           }
-          logFinished('error');
+          if (!(err instanceof CatalogReadHandoff)) logFinished('error');
           reject(err);
         },
         timer,
@@ -2847,6 +2933,18 @@ export class DeviceLinkClient {
           envelope: { ...env, id },
           resends: 0,
           firstWriteMonotonicAt: () => firstWriteAt,
+          handoff: (open) => {
+            const dst = env.dst;
+            if (!dst || firstWriteAt === undefined || pendingRequest.expireIfOverdue()) return;
+            const remaining = Math.floor(Math.min(deadlineMonotonicAt - this.monotonicNow(), deadlineWallAt - Date.now()));
+            if (remaining <= 0 || this.pending.get(id) !== pendingRequest) return;
+            this.pending.delete(id);
+            this.recentOutboundLinkOpens.get(dst)?.delete(id);
+            this.settleOutboundRouteAttemptsForId(dst, id);
+            clearTimeout(timer);
+            clearLinkOpenRetry();
+            resolve(open(remaining).then(payload => ({ v: PROTOCOL_VERSION, kind: 'link-accept', id, src: dst, payload })));
+          },
         };
       }
       const roundedReadTimeoutMs = Number.isFinite(timeout) ? Math.ceil(timeout) : Number.POSITIVE_INFINITY;
@@ -3106,6 +3204,7 @@ export class DeviceLinkClient {
         ? undefined : { seq, gate: pending.lastBlockedBy ?? 'none' };
       this.replacePendingWithSkip(peer, seq, pending);
       this.sendSkipPlaceholderNow(dst, peer, pending);
+      if (retired && !this.isPeerSendReady(peer)) this.emitPeerSendProgress(dst);
       return retired;
     }
   }
@@ -8451,6 +8550,8 @@ const UNLINKED_LEGACY_INVOKE_CHANNELS = new Set([
 const UNLINKED_LEGACY_PUSH_CHANNELS = new Set([
   'device-link:remote-control-consent',
   PLUGIN_SYNC_CHANNEL,
+  REMOTE_PLUGIN_CATALOG_CHANNEL,
+  REMOTE_PLUGIN_RECEIPT_CHANNEL,
   'device-link:voice:dictionary:snapshot',
   SSH_ACCESS_ANNOUNCE_CHANNEL,
 ]);

@@ -11,6 +11,8 @@ import { captureProviderManagementScope } from '../../../desktop/src/main/provid
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createProviderGroupCommandCore, type ProviderGroupCommandPorts } from '../agent/wave4/providerGroup/commandCore.js';
 import type { createHostOpenAiAccountSources } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
+import type { ProviderGroupHostQuotaRefresh } from '../agent/wave4/providerGroup/quotaRefreshCore.js';
+import type { ProviderGroupHostRebalance } from '../agent/wave4/providerGroup/rebalanceCore.js';
 import { createProviderGroupHostReadDeps, type ProviderGroupHostReadDeps } from '../ipc-bindings/provider-group.js';
 import type { createHostGroupStorage } from './provider-group-storage.js';
 
@@ -20,7 +22,6 @@ type Config = Ports['config'];
 export interface HostProviderGroupCutoverPorts {
   reshare: Config['reshare'];
   notifyShareCatalogChanged: Config['notifyShareCatalogChanged'];
-  accounts: Pick<Ports['accounts'], 'refreshAccountQuota' | 'rebalanceDecision' | 'rebalancePreference'>;
   remote: Ports['remote'];
 }
 
@@ -40,6 +41,9 @@ export interface HostProviderGroupCommandSources {
   invokeRemoteAgent: GroupFastPolicySyncPorts['invoke'];
   selfDeviceId(): string | null;
   notifyFastPolicyChanged(): Promise<unknown>;
+  shareChanged?(providerId: string): void;
+  rebalance: Pick<ProviderGroupHostRebalance, 'suggestion' | 'decision' | 'preference'>;
+  quota: ProviderGroupHostQuotaRefresh;
   cutover: HostProviderGroupCutoverPorts;
 }
 
@@ -103,7 +107,7 @@ export function createHostProviderGroupCommand(sources: HostProviderGroupCommand
     keyChecks: () => sources.accounts.keyChecks(),
     reads: {
       router: reads.router, directory: reads.directory, sessionGroup: reads.sessionGroup,
-      rebalanceSuggestion: reads.rebalanceSuggestion, accountResult: row => sources.accounts.accountResult(row),
+      rebalanceSuggestion: sessionId => sources.rebalance.suggestion(sessionId), accountResult: row => sources.accounts.accountResult(row),
     },
     config: {
       profileDir: sources.profileDir, groups: storage.groups, bindings: storage.bindings,
@@ -117,12 +121,13 @@ export function createHostProviderGroupCommand(sources: HostProviderGroupCommand
       fastPolicyPending: providerId => fastPolicy.pending(providerId),
       notifyShareCatalogChanged: cutover.notifyShareCatalogChanged,
       reshare: cutover.reshare,
+      ...(sources.shareChanged ? { onGroupChanged: sources.shareChanged } : {}),
     },
     accounts: {
       probeAccount: (id, agent, control) => sources.accounts.probeAccount(id, agent, control),
-      refreshAccountQuota: cutover.accounts.refreshAccountQuota,
-      rebalanceDecision: cutover.accounts.rebalanceDecision,
-      rebalancePreference: cutover.accounts.rebalancePreference,
+      refreshAccountQuota: (providerId, forceUsage, control) => sources.quota.refreshAccountQuota(providerId, forceUsage, control),
+      rebalanceDecision: (sessionId, memberKey, remember, clientId, control) => sources.rebalance.decision(sessionId, memberKey, remember, clientId, control),
+      rebalancePreference: (sessionId, enabled, control) => sources.rebalance.preference(sessionId, enabled, control),
       changed,
       withWriter: storage.withWriter,
     },

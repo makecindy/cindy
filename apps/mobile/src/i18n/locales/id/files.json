@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Bagikan / Simpan semua",
+    "showAll": "Lihat semua file",
     "titleFallback": "Berkas jarak jauh",
     "workdirSuffix": " · Direktori kerja",
     "footerOnline": "Terhubung · Sinkronisasi langsung",
