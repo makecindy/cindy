@@ -1,28 +1,35 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import fsSync, { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { setImmediate as nextTick } from 'node:timers/promises';
-import { WebSocketServer, type WebSocket } from 'ws';
-import { AgentNetSessionLinks, type AgentNetSessionLinksOptions } from '@cindy/agent-net';
+import { WebSocket, WebSocketServer } from 'ws';
+import { AgentNetSessionLinks, AgentNetWorkerSocket, agentNetSessionLane, type AgentNetSessionLinksOptions } from '@cindy/agent-net';
 import {
-  FILE_PEER_CHANNEL, PROTOCOL_VERSION, buildAttachmentOssRef, buildPeerAttachmentRef,
-  parsePeerAttachmentRef, type DeviceLinkClient, type Envelope, type InvokePayload,
+  approveJoin, createJoinRequest, generateIdentity, issueCertificate, publicBytes, startAgentNetRelay,
+} from '@cindy/agent-net-relay';
+import { AgentNetClient, pollJoin, submitJoin } from '@cindy/agent-net-relay/client';
+import {
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, FILE_PEER_CHANNEL, PROTOCOL_VERSION, buildAttachmentOssRef, buildPeerAttachmentRef,
+  parsePeerAttachmentRef, DeviceLinkClient, type Envelope, type InvokePayload, type WsLike,
 } from '@cindy/device-link';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createFilePeerCore } from '../../../desktop/src/main/device-link/filePeerCore.js';
 import { filePeerSessionStream } from '../../../desktop/src/main/device-link/filePeerSessionRoute.js';
 import type { TransferGuard } from '../../../desktop/src/main/device-link/remoteAttachmentCore.js';
 import { createPeerAttachmentStore } from '../../../desktop/src/main/device-link/peerAttachmentStoreCore.js';
+import { desktopTransferCodec } from '../../../desktop/src/main/device-link/transferCodec.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import type { ProfileHold } from '../agent/profile-hold.js';
 import {
   TaskCopyPeerDiscardError, TaskCopyPeerUploadError, createHostDeviceLink, type HostDeviceLinkPorts,
 } from '../device-link.ts';
+import { evaluateTaskCopyPeerAttachmentPolicy } from './taskCopyPeerAttachmentCore.ts';
 
 const sha256Hex = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
 
@@ -1175,4 +1182,462 @@ test('finishing an upload syncs through a writable handle so a Windows Host, whi
   assert.ok(parsed);
   const stored = await fs.readFile(path.join(ownerScopedPath(env.profileBeta, env.ownerId, 'peer-attachment-inbox'), parsed.ticket));
   assert.equal(sha256Hex(stored), sha256Hex(payload));
+});
+
+const privateRelayWorkerFile = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../../packages/agent-net/dist/node-worker.mjs',
+);
+const privateRelayCoreFile = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../../packages/agent-net-core/dist/core.wasm',
+);
+let privateRelayCoreModule: Promise<WebAssembly.Module> | null = null;
+function loadPrivateRelayCore(): Promise<WebAssembly.Module> {
+  privateRelayCoreModule ??= fs.readFile(privateRelayCoreFile).then(bytes => WebAssembly.compile(bytes));
+  return privateRelayCoreModule;
+}
+
+function privateRelayRuntime(secrets: Map<string, string>, options: { officialBase?: string; reads?: { count: number } } = {}) {
+  return {
+    officialAgentNetBase: () => options.officialBase ?? 'https://official-agent-net.invalid',
+    readRelaySecrets: async (_ownerId: string, relayId: string) => {
+      if (options.reads) options.reads.count += 1;
+      return secrets.get(relayId) ?? null;
+    },
+    workerFile: () => privateRelayWorkerFile,
+    coreModule: () => loadPrivateRelayCore(),
+    fetch: (input: string | URL | Request, init?: RequestInit) => fetch(input, init),
+    createWebSocket: async (url: string, options: { headers?: Record<string, string>; maxPayload?: number }) =>
+      new WebSocket(url, {
+        ...(options.headers ? { headers: options.headers } : {}),
+        ...(options.maxPayload ? { maxPayload: options.maxPayload } : {}),
+      }),
+  };
+}
+
+function relayConfig(active: Record<string, unknown>): string {
+  return JSON.stringify({
+    version: 2,
+    active,
+    host: { enabled: false, port: 0, listenAll: false, externalUrl: null, relayId: null },
+    deployments: [],
+  });
+}
+
+async function writePrivateRelayState(
+  profileDir: string, ownerId: string, active: Record<string, unknown>, secrets: Map<string, string>, plaintext: string,
+): Promise<void> {
+  const configPath = ownerScopedPath(profileDir, ownerId, 'device-link-relay', 'config.json');
+  await fs.mkdir(path.dirname(configPath), { recursive: true });
+  await fs.writeFile(configPath, relayConfig(active), 'utf8');
+  secrets.set(String(active.relayId), plaintext);
+}
+
+function privateRelaySecretJson(identity: ReturnType<typeof generateIdentity>, certificate: unknown, rootPublicKey: string): string {
+  return JSON.stringify({
+    credential: '',
+    seed: randomBytes(32).toString('base64url'),
+    agentNet: {
+      version: 2,
+      signingPrivateKey: identity.signingPrivateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      transportPrivateKey: identity.transportPrivateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      certificate,
+      rootPublicKey,
+    },
+  });
+}
+
+interface PrivateRelayNetwork {
+  relayId: string;
+  networkId: string;
+  root: ReturnType<typeof generateKeyPairSync>['privateKey'];
+  rootPublicKey: string;
+  relayUrl: string;
+  ownerId: string;
+  ownerClient: AgentNetClient;
+  ownerIdentity: ReturnType<typeof generateIdentity>;
+  ownerCertificate: ReturnType<typeof issueCertificate>;
+  memberDeviceId: string;
+  memberIdentity: ReturnType<typeof generateIdentity>;
+  memberCertificate: ReturnType<typeof issueCertificate>;
+  close(): Promise<void>;
+}
+
+async function startPrivateRelayNetwork(t: test.TestContext, ownerId: string, memberDeviceId: string): Promise<PrivateRelayNetwork> {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-private-task-relay-'));
+  const root = generateKeyPairSync('ed25519').privateKey;
+  const rootPublicKey = publicBytes(root);
+  const networkId = `private:${randomUUID()}`;
+  const relayId = networkId.slice('private:'.length);
+  const ownerIdentity = generateIdentity('device-alpha');
+  const ownerCertificate = issueCertificate(root, { networkId, subject: ownerId, identity: ownerIdentity, role: 'owner' });
+  const bootstrap = { networkId, name: 'Private attachment relay', rootPublicKey, ownerCertificate };
+  const relay = await startAgentNetRelay({ dataDir, bootstrap, port: 0, udpPort: 0 });
+  let closed = false;
+  const closeRelay = async () => {
+    if (closed) return;
+    closed = true;
+    await relay.close();
+  };
+  t.after(async () => {
+    await closeRelay();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const ownerClient = new AgentNetClient(relay.url, ownerIdentity, ownerCertificate, rootPublicKey);
+  const network: PrivateRelayNetwork = {
+    relayId, networkId, root, rootPublicKey, relayUrl: relay.url, ownerId, ownerClient,
+    ownerIdentity, ownerCertificate, memberDeviceId, memberIdentity: ownerIdentity, memberCertificate: ownerCertificate,
+    close: closeRelay,
+  };
+  const member = await joinPrivateRelayMember(network, memberDeviceId);
+  network.memberIdentity = member.identity;
+  network.memberCertificate = member.certificate;
+  return network;
+}
+
+async function joinPrivateRelayMember(network: PrivateRelayNetwork, deviceId: string) {
+  const { joinCode } = await network.ownerClient.request<{ joinCode: string }>('POST', '/join-codes');
+  const identity = generateIdentity(deviceId);
+  const joinSecret = randomBytes(32).toString('base64url');
+  const request = createJoinRequest(identity, network.networkId, joinCode, deviceId, joinSecret);
+  const submitted = await submitJoin(network.relayUrl, request);
+  const certificate = approveJoin(network.root, request, joinSecret, network.ownerId);
+  await network.ownerClient.request('POST', '/join-requests/' + request.requestId + '/approve', { certificate });
+  const polled = await pollJoin(network.relayUrl, network.rootPublicKey, network.networkId, request.requestId, submitted.pollToken);
+  assert.equal(polled.status, 'approved');
+  return { deviceId, identity, certificate };
+}
+
+
+function countOfficialAttachmentFrames(frames: Array<{ env: Envelope }>): number {
+  let count = 0;
+  for (const frame of frames) {
+    const payload = unwrapPayload(frame.env.payload);
+    if (payload?.channel === FILE_PEER_CHANNEL && extractAttachmentOp(payload) !== null) count += 1;
+  }
+  return count;
+}
+
+async function openPrivateRelayProbe(t: test.TestContext, network: PrivateRelayNetwork, deviceId: string) {
+  const member = await joinPrivateRelayMember(network, deviceId);
+  const agentNetClient = new AgentNetClient(network.relayUrl, member.identity, member.certificate, network.rootPublicKey,
+    undefined, {
+      fetch: (input, init) => fetch(input, init),
+      createWebSocket: async (url, options) => new WebSocket(url, options),
+    });
+  const module = await loadPrivateRelayCore();
+  const silentLog = { debug() {}, info() {}, warn() {}, error() {} };
+  const opened = await AgentNetWorkerSocket.open({
+    workerFile: privateRelayWorkerFile,
+    client: agentNetClient,
+    module,
+    userId: network.ownerId,
+    udp: false,
+    lanDiscovery: false,
+    log: silentLog,
+  });
+  t.after(() => { try { opened.terminate(); } catch { } });
+  const linkClient = new DeviceLinkClient({
+    getWsUrl: () => network.relayUrl,
+    getToken: async () => 'private-relay-probe',
+    getHello: () => ({
+      deviceName: deviceId,
+      platform: 'test',
+      appVersion: 'test',
+      remoteControlEnabled: false,
+      remoteDesktopEnabled: false,
+      busy: false,
+    }),
+    createWebSocket: async () => opened as unknown as WsLike,
+    logger: silentLog,
+    reliablePeerTransport: () => false,
+    peerResetReadRetry: false,
+    transferCodec: desktopTransferCodec,
+  });
+  t.after(() => { try { linkClient.stop(); } catch { } });
+  const links = new AgentNetSessionLinks({
+    session: peer => opened.session(peer),
+    connectionEpoch: () => 1,
+    connect: peer => opened.connectSession(peer),
+    agentNetPeer: peer => (opened.supports(peer) ? 'online' : opened.knowsPeer(peer) ? 'offline' : null),
+    selfDeviceId: () => linkClient.getSelfDeviceId(),
+    path: peer => opened.pathTo(peer) ?? null,
+    rttMs: peer => opened.peerSnapshot(peer)?.rttMs ?? null,
+    transferCodec: desktopTransferCodec,
+    log: silentLog,
+  });
+  opened.useSessions({ laneFor: agentNetSessionLane, handlers: peer => links.handlers(peer) });
+  linkClient.start();
+  await linkClient.waitUntilOnline(8_000);
+  return { socket: opened, links, linkClient };
+}
+
+async function preparePrivateRelayPair(t: test.TestContext, ownerId: string) {
+  const alphaSecrets = new Map<string, string>();
+  const betaSecrets = new Map<string, string>();
+  const env = await setupPair(t, ownerId, {
+    alphaExtra: { taskCopyPrivateRelay: privateRelayRuntime(alphaSecrets) },
+    betaExtra: { taskCopyPrivateRelay: privateRelayRuntime(betaSecrets) },
+  });
+  const network = await startPrivateRelayNetwork(t, env.ownerId, 'device-beta');
+  const alphaActive = {
+    relayId: network.relayId, name: 'Private attachment relay', baseUrl: network.relayUrl,
+    role: 'owner', origin: 'server', deviceId: 'device-alpha', ownerPublicKey: network.rootPublicKey,
+  };
+  const betaActive = {
+    relayId: network.relayId, name: 'Private attachment relay', baseUrl: network.relayUrl,
+    role: 'member', origin: 'join', deviceId: 'device-beta', ownerPublicKey: network.rootPublicKey,
+  };
+  await writePrivateRelayState(env.profileAlpha, env.ownerId, alphaActive, alphaSecrets,
+    privateRelaySecretJson(network.ownerIdentity, network.ownerCertificate, network.rootPublicKey));
+  await writePrivateRelayState(env.profileBeta, env.ownerId, betaActive, betaSecrets,
+    privateRelaySecretJson(network.memberIdentity, network.memberCertificate, network.rootPublicKey));
+  await until(() => env.hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-beta').allowed
+    && env.getHostBeta().inspectTaskCopyPeerAttachmentPolicy('device-alpha').allowed, 20_000);
+  return { env, network, alphaSecrets, betaSecrets, alphaActive, betaActive };
+}
+
+test('two Hosts upload, verify, and discard task attachments through a real self-hosted Agent-Net relay with zero official attachment frames', async t => {
+  const alphaSecrets = new Map<string, string>();
+  const betaSecrets = new Map<string, string>();
+  const env = await setupPair(t, 'owner-private-relay-roundtrip', {
+    alphaExtra: { taskCopyPrivateRelay: privateRelayRuntime(alphaSecrets) },
+    betaExtra: { taskCopyPrivateRelay: privateRelayRuntime(betaSecrets) },
+  });
+  const network = await startPrivateRelayNetwork(t, env.ownerId, 'device-beta');
+  const hostAlpha = env.hostAlpha;
+  const hostBeta = env.getHostBeta();
+  await writePrivateRelayState(env.profileAlpha, env.ownerId, {
+    relayId: network.relayId, name: 'Private attachment relay', baseUrl: network.relayUrl,
+    role: 'owner', origin: 'server', deviceId: 'device-alpha', ownerPublicKey: network.rootPublicKey,
+  }, alphaSecrets, privateRelaySecretJson(network.ownerIdentity, network.ownerCertificate, network.rootPublicKey));
+  await writePrivateRelayState(env.profileBeta, env.ownerId, {
+    relayId: network.relayId, name: 'Private attachment relay', baseUrl: network.relayUrl,
+    role: 'member', origin: 'join', deviceId: 'device-beta', ownerPublicKey: network.rootPublicKey,
+  }, betaSecrets, privateRelaySecretJson(network.memberIdentity, network.memberCertificate, network.rootPublicKey));
+  await until(() => hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-beta').allowed
+    && hostBeta.inspectTaskCopyPeerAttachmentPolicy('device-alpha').allowed, 20_000);
+  const payload = randomBytes(1536 * 1024 + 19);
+  const ref = await hostAlpha.uploadTaskMigrationFile('device-beta', payload, {
+    preSend: () => {},
+    signal: new AbortController().signal,
+  });
+  const parsed = parsePeerAttachmentRef(ref);
+  assert.ok(parsed);
+  assert.equal(parsed.sha256, sha256Hex(payload));
+  const inboxFile = path.join(ownerScopedPath(env.profileBeta, env.ownerId, 'peer-attachment-inbox'), parsed.ticket);
+  assert.equal(sha256Hex(await fs.readFile(inboxFile)), sha256Hex(payload));
+  assert.equal(countOfficialAttachmentFrames(env.relay.frames), 0);
+  const receipt = await hostAlpha.discardTaskMigrationFileVerified('device-beta', ref, { preSend: () => {} });
+  assert.equal(receipt.confirmed, true);
+  assert.equal(receipt.status, 'deleted');
+  assert.equal(countOfficialAttachmentFrames(env.relay.frames), 0);
+});
+
+
+test('self-hosted relay stays blocked when only the official encrypted Agent-Net route is online', async () => {
+  const snapshot = evaluateTaskCopyPeerAttachmentPolicy({
+    profileDir: '/nonexistent-private-relay-profile',
+    ownerId: 'owner-private-policy',
+    peerDeviceId: 'device-beta',
+    settingsReady: true,
+    settings: { agentNetEnabled: true, agentNetOnlyEncrypted: true },
+    encryptedTransportActive: true,
+    directTransportActive: false,
+    selfHostedRelay: { state: 'active', relayId: randomUUID(), baseUrl: 'https://relay.example.invalid' },
+    privateRelay: { available: false, targetOnline: false },
+  });
+  assert.equal(snapshot.allowed, false);
+  assert.equal(snapshot.blockedReason, 'private-relay-active');
+  assert.equal(snapshot.encryptedTransportActive, true);
+});
+
+test('self-hosted relay rejects mismatched root, network, official address, and missing identity with zero official attachment frames', async t => {
+  const alphaSecrets = new Map<string, string>();
+  const alphaReads = { count: 0 };
+  const env = await setupPair(t, 'owner-private-relay-validation', {
+    alphaExtra: { taskCopyPrivateRelay: privateRelayRuntime(alphaSecrets, { reads: alphaReads }) },
+  });
+  const network = await startPrivateRelayNetwork(t, env.ownerId, 'device-beta');
+  const active = {
+    relayId: network.relayId, name: 'Private attachment relay', baseUrl: network.relayUrl,
+    role: 'owner', origin: 'server', deviceId: 'device-alpha', ownerPublicKey: network.rootPublicKey,
+  };
+  const sample = randomBytes(64 * 1024);
+  const assertBlocked = async () => {
+    await until(() => env.hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-beta').blockedReason === 'private-relay-active');
+    await assert.rejects(
+      () => env.hostAlpha.uploadTaskMigrationFile('device-beta', sample, { preSend: () => {}, signal: new AbortController().signal }),
+      (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_RELAY_BLOCKED' && err.retryable === false,
+    );
+    const syntheticRef = buildPeerAttachmentRef({ ticket: randomUUID(), size: 16, sha256: 'c'.repeat(64) });
+    await assert.rejects(
+      () => env.hostAlpha.discardTaskMigrationFile('device-beta', syntheticRef, { preSend: () => {} }),
+      (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'MIGRATION_RELAY_BLOCKED' && err.retryable === false,
+    );
+  };
+
+  const wrongRoot = generateKeyPairSync('ed25519').privateKey;
+  await writePrivateRelayState(env.profileAlpha, env.ownerId, { ...active, ownerPublicKey: publicBytes(wrongRoot) },
+    alphaSecrets, privateRelaySecretJson(network.ownerIdentity, network.ownerCertificate, network.rootPublicKey));
+  let reads = alphaReads.count;
+  await until(() => alphaReads.count > reads, 5_000);
+  await assertBlocked();
+
+  const otherNetworkId = `private:${randomUUID()}`;
+  const wrongNetworkCertificate = issueCertificate(network.root, {
+    networkId: otherNetworkId, subject: env.ownerId, identity: network.ownerIdentity, role: 'owner',
+  });
+  await writePrivateRelayState(env.profileAlpha, env.ownerId, active,
+    alphaSecrets, privateRelaySecretJson(network.ownerIdentity, wrongNetworkCertificate, network.rootPublicKey));
+  reads = alphaReads.count;
+  await until(() => alphaReads.count > reads, 5_000);
+  await assertBlocked();
+
+  await writePrivateRelayState(env.profileAlpha, env.ownerId, active, alphaSecrets,
+    JSON.stringify({ credential: '', seed: randomBytes(32).toString('base64url') }));
+  reads = alphaReads.count;
+  await until(() => alphaReads.count > reads, 5_000);
+  await assertBlocked();
+
+  const officialBase = 'https://official-agent-net.invalid';
+  await writePrivateRelayState(env.profileAlpha, env.ownerId, { ...active, baseUrl: officialBase },
+    alphaSecrets, privateRelaySecretJson(network.ownerIdentity, network.ownerCertificate, network.rootPublicKey));
+  await assertBlocked();
+  assert.equal(countOfficialAttachmentFrames(env.relay.frames), 0);
+});
+
+
+test('switching the self-hosted relay mid-upload fails with MIGRATION_RELAY_BLOCKED and keeps cancel off the official route', async t => {
+  const { env, alphaActive } = await preparePrivateRelayPair(t, 'owner-private-relay-switch');
+  const configPath = ownerScopedPath(env.profileAlpha, env.ownerId, 'device-link-relay', 'config.json');
+  let switched = false;
+  const payload = randomBytes(12 * 1024 * 1024);
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', payload, {
+      preSend: () => {},
+      signal: new AbortController().signal,
+      onProgress: () => {
+        if (switched) return;
+        switched = true;
+        fsSync.writeFileSync(configPath, relayConfig({ ...alphaActive, relayId: randomUUID() }), 'utf8');
+      },
+    }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_RELAY_BLOCKED' && err.uncertainRemote === false,
+  );
+  assert.equal(switched, true);
+  await until(async () => (await listInboxFiles(env.profileBeta, env.ownerId)).length === 0 ? true : false);
+  assert.equal(countOfficialAttachmentFrames(env.relay.frames), 0);
+});
+
+test('disabling the self-hosted relay mid-upload fails with MIGRATION_RELAY_BLOCKED and leaves no partial files', async t => {
+  const { env } = await preparePrivateRelayPair(t, 'owner-private-relay-disable');
+  const configPath = ownerScopedPath(env.profileAlpha, env.ownerId, 'device-link-relay', 'config.json');
+  let disabled = false;
+  const payload = randomBytes(12 * 1024 * 1024);
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', payload, {
+      preSend: () => {},
+      signal: new AbortController().signal,
+      onProgress: () => {
+        if (disabled) return;
+        disabled = true;
+        fsSync.writeFileSync(configPath, relayConfig(null as unknown as Record<string, unknown>), 'utf8');
+      },
+    }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_RELAY_BLOCKED' && err.uncertainRemote === false,
+  );
+  assert.equal(disabled, true);
+  await until(async () => (await listInboxFiles(env.profileBeta, env.ownerId)).length === 0 ? true : false);
+  assert.equal(countOfficialAttachmentFrames(env.relay.frames), 0);
+});
+
+test('cancelling a private-relay upload mid-transfer cleans up without any official attachment frame', async t => {
+  const { env } = await preparePrivateRelayPair(t, 'owner-private-relay-cancel');
+  const controller = new AbortController();
+  let cancelled = false;
+  const payload = randomBytes(12 * 1024 * 1024);
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', payload, {
+      preSend: () => {},
+      signal: controller.signal,
+      onProgress: () => {
+        if (cancelled) return;
+        cancelled = true;
+        controller.abort(new Error('MIGRATION_CANCELLED: user cancelled private relay upload'));
+      },
+    }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.uncertainRemote === false,
+  );
+  assert.equal(cancelled, true);
+  await until(async () => (await listInboxFiles(env.profileBeta, env.ownerId)).length === 0 ? true : false);
+  assert.equal(countOfficialAttachmentFrames(env.relay.frames), 0);
+});
+
+test('disconnecting the self-hosted relay mid-upload fails and leaves no partial files or official attachment frames', async t => {
+  const { env, network } = await preparePrivateRelayPair(t, 'owner-private-relay-disconnect');
+  let closed = false;
+  const payload = randomBytes(48 * 1024 * 1024);
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', payload, {
+      preSend: () => {},
+      signal: new AbortController().signal,
+      onProgress: () => {
+        if (closed) return;
+        closed = true;
+        void network.close();
+      },
+    }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_DISCONNECTED',
+  );
+  assert.equal(closed, true);
+  await until(async () => (await listInboxFiles(env.profileBeta, env.ownerId)).length === 0 ? true : false, 20_000);
+  assert.equal(countOfficialAttachmentFrames(env.relay.frames), 0);
+});
+
+
+test('a receiver with an active self-hosted relay rejects task attachment requests arriving on the official route', async t => {
+  const { env } = await preparePrivateRelayPair(t, 'owner-private-relay-receiver-official');
+  const caps = await env.hostAlpha.invokeRemoteWorker('device-beta', FILE_PEER_CHANNEL, [{ action: 'caps', purpose: 'task-copy' }]);
+  assert.equal(caps.ok, false);
+  assert.match(JSON.stringify(caps), /FILE_PEER_UNAVAILABLE/);
+  const open = await env.hostAlpha.invokeRemoteWorker('device-beta', FILE_PEER_CHANNEL, [{ action: 'stream-open', purpose: 'task-copy' }]);
+  assert.equal(open.ok, false);
+  assert.match(JSON.stringify(open), /FILE_PEER_UNAVAILABLE/);
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+});
+
+test('the private relay channel accepts only task-copy FILE_PEER_CHANNEL requests and rejects other channels', async t => {
+  const { env, network } = await preparePrivateRelayPair(t, 'owner-private-relay-channel-policy');
+  const probe = await openPrivateRelayProbe(t, network, 'device-probe');
+  await until(() => env.hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-probe').allowed, 20_000);
+  await until(() => probe.socket.supports('device-alpha'), 20_000);
+  await until(async () => {
+    if (!probe.socket.supports('device-alpha')) return false;
+    await probe.socket.connectSession('device-alpha').catch(() => false);
+    return probe.socket.session('device-alpha') !== null;
+  }, 20_000);
+  const accepted = await probe.links.openLink('device-alpha', {
+    controllerName: 'probe',
+    protocolVersion: 1,
+    capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+  }, 8_000);
+  assert.ok(accepted.capabilities?.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1));
+  const other = await probe.links.invoke('device-alpha', { channel: 'private-probe:other', args: [] }, 8_000);
+  assert.equal(other.ok, false);
+  assert.equal(other.ok === false ? other.error.code : null, 'CHANNEL_NOT_ALLOWED');
+  const pluginOffer = await probe.links.invoke('device-alpha', {
+    channel: FILE_PEER_CHANNEL,
+    args: [{ action: 'offer', purpose: 'plugin-package' }],
+  }, 8_000);
+  assert.equal(pluginOffer.ok, false);
+  assert.equal(pluginOffer.ok === false ? pluginOffer.error.code : null, 'CHANNEL_NOT_ALLOWED');
+  const taskCaps = await probe.links.invoke('device-alpha', {
+    channel: FILE_PEER_CHANNEL,
+    args: [{ action: 'caps', purpose: 'task-copy' }],
+  }, 8_000);
+  assert.equal(taskCaps.ok, true);
+  assert.equal(taskCaps.ok === true ? (taskCaps.result as { purpose?: unknown })?.purpose : null, 'task-copy');
+  assert.equal(countOfficialAttachmentFrames(env.relay.frames), 0);
 });
