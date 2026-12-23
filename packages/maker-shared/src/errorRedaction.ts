@@ -521,13 +521,17 @@ export function matchesBotCandidateAccountText(text: string): boolean {
   return /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded/i.test(text);
 }
 
+export function matchesConnectionUnreachableText(text: string): boolean {
+  return /\[CODEX_ACCOUNT_SERVICE_UNREACHABLE\]|\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ConnectTimeoutError)\b|connect ETIMEDOUT|TLS handshake timeout|account\/rateLimits\/read timed out/i.test(text);
+}
+
 export function matchesProviderCallerPermissionText(text: string): boolean {
   return /\bthe caller does not have permission\b/i.test(text);
 }
 
 export function matchesProviderRecoveryText(text: string): boolean {
   return billingCodes.has(text) || matchesBillingDepletionText(text) || matchesProviderAuthenticationText(text)
-    || matchesProviderCallerPermissionText(text)
+    || matchesProviderCallerPermissionText(text) || matchesConnectionUnreachableText(text)
     || matchesProviderOverloadText(text) || matchesProviderUsageLimitText(text)
     || matchesDeterministicUsageExhaustionText(text) || matchesBotCandidateAccountText(text);
 }

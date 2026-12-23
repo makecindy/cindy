@@ -175,6 +175,10 @@ describe('Bot candidate recovery', () => {
       [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', message: JSON.stringify({
         error: { param: 'insufficient_balance_error', message: 'Invalid field' },
       }) }) }, false, null, null],
+      ...['TLS handshake timeout', 'ConnectTimeoutError', 'account/rateLimits/read timed out', '[CODEX_ACCOUNT_SERVICE_UNREACHABLE]'].map(message => [
+        undefined, { raw: '400 ' + JSON.stringify({ error: { type: 'invalid_request_error', message } }), interrupted: false }, true, null, null,
+      ] as const),
+      [400, { raw: '400 {"type":"invalid_request_error","param":"ConnectTimeoutError","message":"Invalid timeout value"}' }, false, null, null],
       [undefined, { raw: '400 {"error":{"type":"invalid_request_error","message":"529: Overloaded"}}', interrupted: true }, true, null, null],
       [400, { raw: '400 {"type":"invalid_request_error","message":"- free space on that volume: 529 MB"}', interrupted: false }, false, null, null],
       [400, { raw: '400 {"type":"invalid_request_error","message":"Retry budget exhausted"}' }, false, null, null],

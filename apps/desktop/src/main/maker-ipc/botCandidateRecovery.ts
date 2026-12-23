@@ -6,6 +6,7 @@ import {
   isAcpSourceUnavailableError,
   isProviderSafetyRefusalError,
   matchesBotCandidateAccountText,
+  matchesConnectionUnreachableText,
   matchesDeterministicUsageExhaustionText,
   matchesProviderCallerPermissionText,
   parseAgentErrorCode,
@@ -108,8 +109,6 @@ export function isModelGroupConnectionOutOfCredit(signals: InterruptedTurnErrorS
     /\binsufficient_quota\b|insufficient[_ -](?:balance|credits?|funds)|credit balance (?:is )?too low|402 payment required|billing[_ -](?:hard[_ -])?limit|spend(?:ing)?[_ -]limit|out of credits?|no remaining credits?|exceeded your current quota|余额不足|欠费/i.test(signals.message ?? '');
 }
 
-const CONNECTION_UNREACHABLE_TEXT = /\[CODEX_ACCOUNT_SERVICE_UNREACHABLE\]|\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ConnectTimeoutError)\b|connect ETIMEDOUT|TLS handshake timeout|account\/rateLimits\/read timed out/i;
-
 export function isConnectionUnreachableError(signals: InterruptedTurnErrorSignals): boolean {
   const reason = signals.reason ?? '';
   if (reason === TLS_CERTIFICATE_ERROR_REASON) return true;
@@ -117,7 +116,7 @@ export function isConnectionUnreachableError(signals: InterruptedTurnErrorSignal
     return false;
   }
   const message = signals.message ?? '';
-  if (CONNECTION_UNREACHABLE_TEXT.test(message)) return true;
+  if (matchesConnectionUnreachableText(message)) return true;
   const startupFailure = MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason) || reason === 'agent-start-failed';
   return startupFailure && isNetworkishErrorMessage(message);
 }
