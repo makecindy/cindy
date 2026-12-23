@@ -100,6 +100,16 @@ describe('settings discoverability regressions', () => {
         .toMatchObject({ tab: 'providers', targetId: 'settings-panel-providers' });
     }
   });
+  it('finds provider settings by the model sync action and removal warning', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      for (const key of ['settings.providers.custom.fetch.selectFetched', 'settings.providers.custom.fetch.removalHint']) {
+        const query = searchI18n.t(key, { lng });
+        expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'providers')?.entry)
+          .toMatchObject({ tab: 'providers', targetId: 'settings-panel-providers' });
+      }
+    }
+  });
   it('finds the local API import entry by its titles and source app names before mounting settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const query of [

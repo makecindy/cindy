@@ -210,6 +210,7 @@ interface ModelPickerState {
   agent: DialogAgentKind;
   models: ModelRow[];
   selected: Set<string>;
+  fetchedIds?: ReadonlySet<string>;
   query: string;
 }
 type DialogChildLayer =
@@ -1758,9 +1759,14 @@ export function ProviderConnectionDialog({
           ...previous,
           [agent]: { signature: requestSig, status: 'success', count: fetchedIds.size },
         }));
+        const canReplace = editing && authMode !== 'oauth' && 'complete' in result && result.complete === true
+          && fetchedIds.size > 0 && current.some(model => !fetchedIds.has(model.id));
         setChildLayer({
           kind: 'model-picker',
-          value: { agent, models: rows, selected: new Set(currentById.keys()), query: '' },
+          value: {
+            agent, models: rows, selected: new Set(currentById.keys()), query: '',
+            ...(canReplace ? { fetchedIds } : {}),
+          },
         });
         setActiveTab(agent);
       } else {
@@ -3449,6 +3455,7 @@ export function ModelPickerOverlay({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const primaryButtonRef = useRef<HTMLButtonElement>(null);
   const q = picker.query.trim().toLowerCase();
+  const fetchedIds = picker.fetchedIds;
   const filtered = q
     ? picker.models.filter(
         (m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q),
@@ -3531,14 +3538,28 @@ export function ModelPickerOverlay({
                 aria-label={t('settings.providers.custom.fetch.searchPlaceholder')}
               />
             )}
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <Button data-settings-search-action="Select every model in the filtered fetch list" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllFiltered(true)}>
                 {t('settings.providers.custom.fetch.selectAll')}
               </Button>
               <Button data-settings-search-action="Clear every model in the filtered fetch list" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllFiltered(false)}>
                 {t('settings.providers.custom.fetch.clearAll')}
               </Button>
+              {fetchedIds && !q && (
+                <Button
+                  data-settings-search-action="Select only models returned by the latest complete fetch"
+                  variant="secondary" size="xs" tone="quiet" compact type="button"
+                  onClick={() => onChange({ ...picker, selected: new Set(fetchedIds) })}
+                >
+                  {t('settings.providers.custom.fetch.selectFetched')}
+                </Button>
+              )}
             </div>
+            {fetchedIds && picker.models.some(model => !fetchedIds.has(model.id) && !picker.selected.has(model.id)) && (
+              <p className="text-12 text-[var(--text-secondary)]">
+                {t('settings.providers.custom.fetch.removalHint')}
+              </p>
+            )}
           </div>
           <div className="mt-2 flex-1 overflow-y-auto px-3 pb-2">
             {filtered.length === 0 ? (

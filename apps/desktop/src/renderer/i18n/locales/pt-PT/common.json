@@ -5008,13 +5008,15 @@
           "fetching": "A obter modelos…",
           "needBaseUrl": "Preencha primeiro o URL base",
           "failed": "Não foi possível obter a lista de modelos",
-          "pickerTitle": "Selecionar modelos a adicionar ({{runtime}})",
+          "pickerTitle": "Selecionar modelos ({{runtime}})",
           "pickerCount": "{{selected}} de {{total}} selecionados",
           "searchPlaceholder": "Pesquisar modelos…",
           "selectAll": "Selecionar tudo",
           "clearAll": "Limpar",
+          "selectFetched": "Selecionar apenas os modelos obtidos",
+          "removalHint": "Ao guardar, os modelos não selecionados serão removidos deste motor, incluindo os adicionados manualmente.",
           "empty": "Nenhum modelo correspondente",
-          "confirm": "Adicionar modelos selecionados ({{count}})"
+          "confirm": "Usar modelos selecionados ({{count}})"
         },
         "authMode": {
           "label": "Autenticação",

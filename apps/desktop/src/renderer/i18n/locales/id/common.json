@@ -4924,13 +4924,15 @@
           "fetching": "Mengambil model…",
           "needBaseUrl": "Isi base URL lebih dulu",
           "failed": "Gagal mengambil daftar model",
-          "pickerTitle": "Pilih model yang akan ditambahkan ({{runtime}})",
+          "pickerTitle": "Pilih model ({{runtime}})",
           "pickerCount": "{{selected}} dari {{total}} dipilih",
           "searchPlaceholder": "Cari model…",
           "selectAll": "Pilih semua",
           "clearAll": "Kosongkan",
+          "selectFetched": "Pilih hanya model yang diambil",
+          "removalHint": "Saat disimpan, model yang tidak dicentang akan dihapus dari mesin ini, termasuk yang ditambahkan secara manual.",
           "empty": "Tidak ada model yang cocok",
-          "confirm": "Masukkan model terpilih ({{count}})"
+          "confirm": "Gunakan model terpilih ({{count}})"
         },
         "authMode": {
           "label": "Metode autentikasi",

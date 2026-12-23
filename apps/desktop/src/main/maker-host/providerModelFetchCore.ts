@@ -475,9 +475,11 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
       cache.set(openAiKey, { ids: new Set(models.map(model => model.id)), complete, expires: Date.now() + OPENAI_MODEL_LIST_TTL_MS });
       if (cache.size > 32) cache.delete(cache.keys().next().value!);
     }
+    const initialListing = !spec.savedProviderId && !spec.catalogPresetId && !isGlmCatalog(url) && models.length > 0
+      && (spec.authMethod === 'apiKey' || spec.authMethod === 'none');
     return {
       ok: true,
-      models: issueModelSourceSnapshot(models, spec.agent, signature),
+      models: issueModelSourceSnapshot(models, spec.agent, signature, initialListing),
       ...(glmFlashProbe && { glmFlashProbe }),
       complete: !commandCode && complete,
     };

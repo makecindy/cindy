@@ -2123,6 +2123,39 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(finalize).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['apiKey', 'none'] as const)('remembers only verified %s catalog rows when creating a connection', async method => {
+    mountDb();
+    const harness = new IpcHarness();
+    const baseUrl = 'http://127.0.0.1:8080/v1';
+    const apiKey = method === 'apiKey' ? 'test-key' : null;
+    registerProviderHandlers(harness, makeDeps({
+      fetchModels: spec => fetchProviderModels(spec, async () => Response.json({ data: [{ id: 'listed' }, { id: 'renamed' }] })),
+      storeCustomProviderKey: vi.fn(() => true),
+    }));
+    const { models } = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl, authMethod: method, apiKey, allowEmpty: true,
+    }) as { models: DiscoveredModel[] };
+    const config: CustomProviderConfig = {
+      id: 'first-listing', name: 'Gateway', auth: { method },
+      runtimes: { codex: { baseUrl, models: [
+        models[0],
+        { ...models[1], nameExplicit: true },
+        { ...models[0], id: 'forged', listedUpstream: true },
+        { id: 'typed', name: 'Typed', discoveredMetadata: {} },
+      ] } },
+    };
+    const keys = apiKey ? { codex: apiKey } : {};
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config, keys);
+    const saved = (await getCustomProvider(config.id))!.runtimes.codex!.models;
+    expect(saved.filter(model => model.listedUpstream).map(model => model.id)).toEqual(['listed']);
+    expect(saved.some(model => model.discoverySnapshotId || model.missingUpstream)).toBe(false);
+    const changed = { ...config, id: 'changed-route', runtimes: {
+      codex: { ...config.runtimes.codex!, baseUrl: 'http://127.0.0.1:9000/v1' },
+    } };
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, changed, keys);
+    expect((await getCustomProvider(changed.id))!.runtimes.codex!.models.some(model => model.listedUpstream)).toBe(false);
+  });
+
   it('binds overlapping OpenRouter image discoveries, prices and listing receipts to the saved connection', async () => {
     mountDb();
     const baseUrl = 'https://openrouter.ai/api/v1';
