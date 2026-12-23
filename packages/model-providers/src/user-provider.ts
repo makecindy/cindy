@@ -707,6 +707,16 @@ export function buildUserProvider(
         ...(rt.catalogPresetId ? { catalogPresetId: rt.catalogPresetId } : {}),
       };
     });
+    if (agent === 'pi' && followsPreset && presetRuntime.media && strategy === 'api-key-header') {
+      routing[agent]!.mediaProtocol = presetRuntime.media.protocol;
+      for (const media of presetRuntime.media.models) {
+        if (models[agent]!.some(model => model.id === media.id)) continue;
+        models[agent]!.push({
+          ...media, presetMedia: true, catalogPresetId: rt.catalogPresetId,
+          efforts: [], defaultEffort: null, contextWindow: 0, defaultEnabled: true,
+        });
+      }
+    }
     if (agent === 'claude-code' && rt.supportsDeferredTools === true &&
       (rt.wireProtocol ?? defaultWireProtocol(agent)) === 'anthropic-messages' &&
       models[agent]!.every(model => (!model.route || model.route.wireProtocol === 'anthropic-messages') &&
