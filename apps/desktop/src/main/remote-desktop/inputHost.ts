@@ -122,6 +122,9 @@ async function resolveBinary(): Promise<string> {
       digest.update(
         await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'selection.rs')),
       );
+      digest.update(
+        await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'shortcuts.rs')),
+      );
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'Cargo.toml')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'Cargo.lock')));
     }

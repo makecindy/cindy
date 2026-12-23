@@ -150,6 +150,7 @@ interface ImageLightboxProps {
   src: string;
   resolveOpeningSource?: () => Promise<string>;
   filename?: string;
+  caption?: string;
   onClose: () => void;
   galleryId?: string;
   galleryTarget?: string;
@@ -253,6 +254,7 @@ function ImageLightboxContent({
   src,
   resolveOpeningSource,
   filename,
+  caption,
   onClose,
   enableGallery = false,
   galleryId,
@@ -280,7 +282,7 @@ function ImageLightboxContent({
     const single: GalleryImage =
       annotationFallbackSrc && !annotationEdit && initialStrokes?.length
         ? { src: annotationFallbackSrc, annotationSourceUrl: src, annotationStrokes: initialStrokes }
-        : { src };
+        : { src, caption: galleryScope ? caption : undefined };
     if (!enableGallery) return { items: [single], start: 0 };
     const opening = {
       src: single.src,
@@ -307,6 +309,20 @@ function ImageLightboxContent({
   const [index, setIndex] = useState<number>(gallery.start);
   const hasMultiple = galleryItems.length > 1;
   const currentItem = galleryItems[index] ?? { src };
+  const captionRef = useRef<HTMLParagraphElement>(null);
+  const [captionFooterHeight, setCaptionFooterHeight] = useState(0);
+  const hasCaption = Boolean(currentItem.caption);
+  const imageBottomInset = hasCaption ? Math.max(0, captionFooterHeight + 8 - 80) : 0;
+  useLayoutEffect(() => {
+    const footer = captionRef.current?.closest('footer');
+    if (!hasCaption || !footer) return;
+    const measure = () => setCaptionFooterHeight(footer.offsetHeight);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(footer, { box: 'border-box' });
+    return () => observer.disconnect();
+  }, [hasCaption]);
   const [failedAnnotationSources, setFailedAnnotationSources] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -405,7 +421,7 @@ function ImageLightboxContent({
     ? containImageSize(
         { width: currentNaturalSize.w, height: currentNaturalSize.h },
         viewportSize.width - 80,
-        viewportSize.height - 160,
+        viewportSize.height - 160 - imageBottomInset,
       )
     : null;
 
@@ -586,6 +602,7 @@ function ImageLightboxContent({
     if (!overlay) return;
     const trackWheelSource = createWheelSourceTracker();
     const onWheel = (e: globalThis.WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey && e.target instanceof Node && captionRef.current?.contains(e.target)) return;
       e.preventDefault();
       const current = viewportRef.current;
       const source =
@@ -615,7 +632,7 @@ function ImageLightboxContent({
       const rect = overlay.getBoundingClientRect();
       const point = {
         cx: e.clientX - rect.left - rect.width / 2,
-        cy: e.clientY - rect.top - rect.height / 2,
+        cy: e.clientY - rect.top - (rect.height - imageBottomInset) / 2,
       };
       const next = zoomAtPoint(
         current,
@@ -630,7 +647,7 @@ function ImageLightboxContent({
     };
     overlay.addEventListener('wheel', onWheel, { passive: false });
     return () => overlay.removeEventListener('wheel', onWheel);
-  }, [applyViewport, markWheeling]);
+  }, [applyViewport, imageBottomInset, markWheeling]);
 
   function startPan(clientX: number, clientY: number) {
     if (viewportRef.current.scale <= 1) return;
@@ -1256,6 +1273,7 @@ function ImageLightboxContent({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
+        paddingBottom: imageBottomInset || undefined,
         transition: 'opacity 200ms ease',
         opacity: isVisible ? 1 : 0,
         cursor: 'default',
@@ -1365,7 +1383,7 @@ function ImageLightboxContent({
             width: fittedImageSize?.width,
             height: fittedImageSize?.height,
             maxWidth: 'calc(var(--preview-width) - 80px)',
-            maxHeight: 'calc(var(--preview-height) - 160px)',
+            maxHeight: `calc(var(--preview-height) - ${160 + imageBottomInset}px)`,
             objectFit: 'contain',
             userSelect: 'none',
           }}
@@ -1491,6 +1509,15 @@ function ImageLightboxContent({
         </DropdownMenu>
       ) : null}
         <PreviewFooter>
+          {currentItem.caption && (
+            <p
+              key={index}
+              ref={captionRef}
+              className="max-h-[min(5rem,20vh)] basis-full overflow-y-auto overscroll-contain whitespace-pre-wrap px-2 text-center text-sm text-[var(--text-secondary)] [overflow-wrap:anywhere]"
+            >
+              {currentItem.caption}
+            </p>
+          )}
           <LightboxToolbarButton
             label={t('chat.mermaidLightbox.zoomOut')}
             disabled={scale <= IMAGE_MIN_SCALE}

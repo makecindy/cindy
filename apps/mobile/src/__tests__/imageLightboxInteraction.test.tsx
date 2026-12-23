@@ -2689,3 +2689,82 @@ it('keeps markup strokes on their original page and blocks swipes during annotat
   act(() => list.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 400 } } }));
   expect(activePosition()).toBe('1 / 2');
 });
+
+describe('gallery failure copy', () => {
+  const fetchFailed = 'deviceLink.remoteError.mediaFetchFailed';
+  const unavailable = 'files.presentation.preview.failure.default';
+  const notFound = 'files.presentation.preview.failure.notFound';
+  const item = (kind: 'image' | 'video', name: string) => {
+    const url = 'xdt-file://open?path=%2Ffixture%2F' + name;
+    return { key: name, title: name, url,
+      payload: { kind: 'media', media: { kind, url, previewable: false } } } as ImageLightboxProps['images'][number];
+  };
+  const video = item('video', 'clip.mp4');
+  const photo = item('image', 'photo.png');
+  const playable: MobileResolvedRemoteMedia = { url: 'file:///fixture/clip.mp4', previewable: true, mimeType: 'video/mp4',
+    ossKey: '', size: 16, expiresAt: '2099-01-01T00:00:00Z' };
+  const shown = () => [fetchFailed, unavailable, notFound, 'files.preview.playbackFailed', 'files.preview.unsupportedType', 'message.lightbox.loadFailed', 'message.lightbox.sourceMissing',
+    'message.lightbox.deviceOffline', 'message.lightbox.agentNetUnavailable'].filter(key => container.textContent?.includes(key));
+  const failPlayback = () => {
+    act(() => runtime.nodes.get('message.imageLightboxVideoPlayer').onError('decode'));
+    act(() => runtime.nodes.get('message.imageLightboxVideoWebPlayer').onStatusChange({ state: 'error' }));
+  };
+
+  it.each([
+    ['INVOKE_TIMEOUT', fetchFailed, 'message.lightbox.loadFailed'],
+    ['[MEDIA_SOURCE_MISSING] gone', notFound, 'message.lightbox.sourceMissing'],
+    ['NOT_CONNECTED', 'message.lightbox.deviceOffline', 'message.lightbox.deviceOffline'],
+    ['AGENT_NET_MEDIA_PEER_UNAVAILABLE', 'message.lightbox.agentNetUnavailable', 'message.lightbox.agentNetUnavailable'],
+  ])('describes %s for the media on each page of a mixed gallery', async (code, videoCopy, imageCopy) => {
+    const resolver = vi.fn(async () => { throw new Error(code); });
+    await act(async () => { mount({ images: [video, photo], initialUrl: video.url, onResolveRemoteMedia: resolver }); });
+    expect(shown()).toEqual([videoCopy]);
+    expect(isMounted('message.imageLightboxRetryButton')).toBe(true);
+    runtime.renderPageIndex = 1;
+    await act(async () => { runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 400 } } }); });
+    expect(shown()).toEqual([imageCopy]);
+    expect(isMounted('message.imageLightboxRetryButton')).toBe(true);
+  });
+
+  it('separates a playback failure from the failed refetch that follows it', async () => {
+    const resolver = vi.fn(async () => playable);
+    await act(async () => { mount({ images: [video], initialUrl: video.url, onResolveRemoteMedia: resolver }); });
+    failPlayback();
+    expect(shown()).toEqual([unavailable]);
+    resolver.mockRejectedValue(new Error('INVOKE_TIMEOUT'));
+    await act(async () => press('message.imageLightboxRetryButton'));
+    expect(shown()).toEqual([fetchFailed]);
+    resolver.mockResolvedValue(playable);
+    await act(async () => press('message.imageLightboxRetryButton'));
+    expect(shown()).toEqual([]);
+    expect(runtime.nodes.get('message.imageLightboxVideoPlayer').url).toBe(playable.url);
+  });
+
+  it('describes a fetched file that cannot be played without promising an action', async () => {
+    const resolver = vi.fn(async () => ({ ...playable, previewable: false, mimeType: 'application/octet-stream' }));
+    await act(async () => { mount({ images: [video], initialUrl: video.url, onResolveRemoteMedia: resolver }); });
+    expect(shown()).toEqual([unavailable]);
+  });
+
+  it('describes a video without any source without promising a retry, an export or a type problem', async () => {
+    const url = 'https://example.invalid/clip.mp4';
+    const resolver = vi.fn(async () => playable);
+    await act(async () => { mount({ images: [{ ...video, url,
+      payload: { ...video.payload, media: { kind: 'video', url, previewable: false } } }], initialUrl: url,
+      onResolveRemoteMedia: resolver }); });
+    expect(shown()).toEqual([unavailable]);
+    expect(isMounted('message.imageLightboxRetryButton')).toBe(false);
+    expect(runtime.nodes.get('message.videoDownload').source).toBe(null);
+    expect(resolver).not.toHaveBeenCalled();
+  });
+
+  it('keeps the retry for a direct video that fails to play', async () => {
+    const url = 'https://example.invalid/direct.mp4';
+    await act(async () => { mount({ images: [{ ...video, url,
+      payload: { ...video.payload, media: { kind: 'video', url, previewable: true } } }], initialUrl: url }); });
+    failPlayback();
+    expect(shown()).toEqual([unavailable]);
+    await act(async () => press('message.imageLightboxRetryButton'));
+    expect(shown()).toEqual([]);
+  });
+});
