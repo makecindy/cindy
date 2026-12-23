@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { clampLiveRowCreatedAt, listMessagesWithPayloadRetry } from '@/session/messagePaging';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
-import { MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
+import { buildMobileToolInputDetail, MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
 import { countRemoteSessionStoreSubscribers, remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
@@ -280,8 +280,103 @@ it('coalesces running step pushes and still notifies interaction phases immediat
   }
 });
 
+it('sends running step text to the row that shows it without refreshing the whole task list', () => {
+  vi.useFakeTimers();
+  try {
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('s1'), session('s2')]);
+    const push = (activity: Record<string, unknown>) => {
+      remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:activity', { sessionId: 's1', phase: 'running', ...activity });
+      vi.advanceTimersByTime(200);
+    };
+    push({ compactDetail: 'Reading a', workingPhase: 'thinking' });
+    const listVersion = remoteSessionStore.getHomeStatusVersion();
+    const list = vi.fn();
+    const row = vi.fn();
+    const otherRow = vi.fn();
+    const everyone = vi.fn();
+    const offs = [
+      remoteSessionStore.subscribeHomeStatus(list),
+      remoteSessionStore.subscribeSessionMessagePreview('s1', row),
+      remoteSessionStore.subscribeSessionMessagePreview('s2', otherRow),
+      remoteSessionStore.subscribe(everyone),
+    ];
+    push({ compactDetail: 'Editing b', workingPhase: 'tool' });
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ compactDetail: 'Editing b', workingPhase: 'tool' });
+    expect(row).toHaveBeenCalledTimes(1);
+    expect(everyone).toHaveBeenCalledTimes(1);
+    expect(otherRow).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getHomeStatusVersion()).toBe(listVersion);
+
+    push({ compactDetail: 'Editing b', workingPhase: 'tool', attention: true });
+    expect(list).toHaveBeenCalledTimes(1);
+    push({ phase: 'completed', attention: true, compactDetail: 'Done' });
+    expect(list).toHaveBeenCalledTimes(2);
+    offs.forEach(off => off());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('merges a burst of task updates into one follow-up notification and archives at once', () => {
+  vi.useFakeTimers();
+  try {
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('s1'), session('s2'), session('s3')]);
+    vi.advanceTimersByTime(1_000);
+    const notify = vi.fn();
+    const off = remoteSessionStore.subscribe(notify);
+    const patch = (sessionId: string, value: Record<string, unknown>) =>
+      remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', { sessionId, patch: value });
+    patch('s1', { preview: 'one' });
+    expect(notify).toHaveBeenCalledTimes(1);
+    patch('s1', { preview: 'two' });
+    patch('s2', { runtimeBaselineRecoveryPending: true });
+    patch('s1', { preview: 'three' });
+    expect(remoteSessionStore.getHomeSessions().find(row => row.id === 's1')?.preview).toBe('three');
+    expect(notify).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(100);
+    expect(notify).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1_000);
+    expect(notify).toHaveBeenCalledTimes(2);
+
+    patch('s2', { preview: 'four' });
+    expect(notify).toHaveBeenCalledTimes(3);
+    patch('s3', { status: 'archived' });
+    expect(notify).toHaveBeenCalledTimes(4);
+    expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['s1', 's2']);
+    off();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe('remoteSessionStore', () => {
   beforeEach(() => remoteSessionStore.clear());
+
+  it('keeps untouched rows when a task update needs a full merge and still resolves duplicates by latest activity', () => {
+    const at = (day: number) => `2026-01-0${day}T00:00:00.000Z`;
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('shared', { title: 'Older copy', updatedAt: at(2) }), session('a', { updatedAt: at(1) }),
+    ]);
+    remoteSessionStore.setDeviceSessions('dev-2', 'PC', [
+      session('shared', { title: 'Newer copy', updatedAt: at(3) }), session('b', { updatedAt: at(1) }),
+    ]);
+    const before = new Map(remoteSessionStore.getSessions().map(row => [row.id, row]));
+    expect(before.get('shared')?.title).toBe('Newer copy');
+
+    remoteSessionStore.applySessionPatch('dev-1', 'a', { pinnedAt: at(4) });
+    const pinned = new Map(remoteSessionStore.getSessions().map(row => [row.id, row]));
+    expect(pinned.get('a')).toMatchObject({ pinnedAt: at(4), canonicalDeviceId: 'dev-1' });
+    expect(pinned.get('shared')).toBe(before.get('shared'));
+    expect(pinned.get('b')).toBe(before.get('b'));
+
+    remoteSessionStore.applySessionPatch('dev-1', 'shared', { pinnedAt: at(5), updatedAt: at(6) });
+    expect(remoteSessionStore.getSessions().find(row => row.id === 'shared')).toMatchObject({
+      title: 'Older copy', pinnedAt: at(5), deviceLinkDeviceId: 'dev-1',
+    });
+  });
 
   it('lists independent teammate lanes, excludes canonical chat and retains attribution after legacy detail reads', () => {
     const taskTeammate = { id: 'cindy-default', name: 'Cindy' };
@@ -452,6 +547,26 @@ describe('remoteSessionStore', () => {
       },
     });
   });
+
+  it.each(['setMessages', 'setLatestMessageWindow', 'mergeMessages'] as const)(
+    'keeps large completed inputs compact when %s receives the same source rows again', (write) => {
+      const full = { payload: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) };
+      const rows: RemoteMessage[] = [
+        { ...message('use', 's1'), role: 'tool_use', toolUseId: 'tool-1',
+          content: { toolName: 'WebFetch', toolUseId: 'tool-1', input: full } },
+        { ...message('result', 's1'), role: 'tool_result', toolUseId: 'tool-1', content: 'finished',
+          createdAt: '2026-01-01T00:00:01.000Z' },
+      ];
+      for (let i = 0; i < 2; i += 1) {
+        remoteSessionStore[write]('s1', rows);
+        const stored = remoteSessionStore.getMessages('s1')[0];
+        expect(stored.mobileToolInputProjection?.toolUseMessageId).toBe('use');
+        expect(stored.content).toMatchObject({ input: null, mobilePayloadProjected: true });
+        expect(buildMobileToolInputDetail(rows, stored.mobileToolInputProjection!)?.body)
+          .toBe(JSON.stringify(full, null, 2));
+      }
+    },
+  );
 
   it('normalizes same-timestamp messages by host rowid', () => {
     const createdAt = '2026-01-01T00:00:00.000Z';
