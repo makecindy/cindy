@@ -1262,7 +1262,7 @@ export function collectSessionImageSrcs(
             push(img.url, img.originalName ? { ...meta, name: img.originalName } : meta);
           } else {
             push(
-              `data:${img.mimeType};base64,${img.base64}`,
+              inlineImageUrl(img),
               img.originalName ? { name: img.originalName } : undefined,
             );
           }
@@ -1280,7 +1280,7 @@ export function collectSessionImageSrcs(
             push(img.url, img.originalName ? { ...meta, name: img.originalName } : meta);
           } else {
             push(
-              `data:${img.mimeType};base64,${img.base64}`,
+              inlineImageUrl(img),
               img.originalName ? { name: img.originalName } : undefined,
             );
           }
@@ -3016,6 +3016,17 @@ const EMPTY_GALLERY_IMAGES: GalleryImage[] = [];
 const EMPTY_ATTACHMENT_COLLECTION: AttachmentCollectionItem[] = [];
 const EMPTY_ASK_USER_CONTEXT_MESSAGES: ReturnType<typeof toAskQuestionContextMessages> = [];
 const EMPTY_ASK_USER_SOURCE_TARGETS: ReadonlyMap<string, AskQuestionContextTarget | null> = new Map();
+
+type InlineImageData = { mimeType: string; base64: string };
+const inlineImageUrlCache = new WeakMap<object, { mimeType: string; base64: string; url: string }>();
+
+function inlineImageUrl(image: InlineImageData): string {
+  const cached = inlineImageUrlCache.get(image);
+  if (cached && cached.mimeType === image.mimeType && cached.base64 === image.base64) return cached.url;
+  const url = `data:${image.mimeType};base64,${image.base64}`;
+  inlineImageUrlCache.set(image, { mimeType: image.mimeType, base64: image.base64, url });
+  return url;
+}
 
 function sameMediaSourceItem(a: RenderItem, b: RenderItem): boolean {
   if (a === b) return true;
