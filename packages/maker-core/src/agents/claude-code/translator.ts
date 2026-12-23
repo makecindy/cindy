@@ -36,7 +36,7 @@ import {
   llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import type { ClaudeSubagentTaskUsage } from '../base-agent.js';
-import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
+import { CLAUDE_SUBAGENT_PROMPT_ESTIMATE, MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import type { UsageSegment, UsageTracker } from '../shared/usage-tracker.js';
 import { isModelAccessDenied } from './model-access-error.js';
 import { attachLiveGeneration, sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -57,7 +57,11 @@ import {
 } from './generation-timing.js';
 
 export interface TurnState {
-  subagentTasks?: Map<string, { startedAt: number; taskId?: string }>;
+  subagentTasks?: Map<string, {
+    startedAt: number;
+    taskId?: string;
+    completion?: { taskId: string; totalTokens: number } | null;
+  }>;
   messageIdBySegment?: Map<string, string>;
   assistantOnlyUsage?: Set<string>;
   mainAssistantCachePresence?: { segmentId: string; read: boolean; create: boolean };
@@ -274,6 +278,29 @@ function ccLiveStatus(
   };
 }
 
+function matchesConfirmedReceipt(receipt: UsageSegment, sdk: UsageSegment, assistantOnly: boolean): boolean {
+  const estimate = receipt[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+  if (!estimate || !receipt.complete || receipt.model !== sdk.model || receipt.priceVariant !== sdk.priceVariant ||
+      sdk.ambiguousPriceVariant || sdk.requestBoundaryUnknown || sdk.outputTokens > receipt.outputTokens) return false;
+  const expected = assistantOnly ? estimate : receipt;
+  return (assistantOnly || sdk.outputTokens === receipt.outputTokens) &&
+    expected.inputTokens === sdk.inputTokens && expected.cacheReadTokens === sdk.cacheReadTokens &&
+    expected.cacheCreateTokens === sdk.cacheCreateTokens &&
+    (expected.cacheCreate1hTokens ?? 0) === (sdk.cacheCreate1hTokens ?? 0);
+}
+
+function hasConfirmedChildTotal(
+  turn: TurnState, child: UsageSegment, parent: string | undefined,
+): boolean {
+  const task = parent ? turn.subagentTasks?.get(parent) : undefined;
+  const estimate = child[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+  if (!task?.completion || task.taskId !== task.completion.taskId || !estimate) return false;
+  const reported = child.outputTokens + Math.max(child.inputTokens, estimate.inputTokens) +
+    Math.max(child.cacheReadTokens ?? 0, estimate.cacheReadTokens) +
+    Math.max(child.cacheCreateTokens ?? 0, estimate.cacheCreateTokens);
+  return task.completion.totalTokens === reported;
+}
+
 function compatibleReceiptCounts(receipt: UsageSegment, sdk: UsageSegment): boolean {
   return (['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const).every(key => {
     const proxyCount = receipt[key] ?? 0;
@@ -405,6 +432,9 @@ function mergeProxyUsage(
       else candidates.set(id, [request]);
     }
     for (const [id, group] of candidates) {
+      if (billing.requestCount !== 1 || group.length > 1) {
+        for (const receipt of group) delete receipt[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+      }
       const request = group[0]!;
       const index = indexBySegment.get(id);
       if (group.some(receipt => receipt !== request && !isDeepStrictEqual(receipt, request))) {
@@ -421,6 +451,9 @@ function mergeProxyUsage(
       if (index === undefined) {
         const proxyRequestedAt = resolveProxyRequestedAt();
         merged.push({ ...request, id, ...(proxyRequestedAt !== undefined ? { requestedAt: proxyRequestedAt } : {}) });
+      } else if (matchesConfirmedReceipt(request, sdk[index]!, ctx.turn.assistantOnlyUsage?.has(id) === true)) {
+        const mergedRequestedAt = sdk[index]!.requestedAt ?? resolveProxyRequestedAt();
+        merged[index] = { ...request, id, ...(mergedRequestedAt !== undefined ? { requestedAt: mergedRequestedAt } : {}) };
       } else if (!merged[index]?.complete) {
         const previous = merged[index]!;
         const sdk1h = previous.cacheCreate1hTokens ?? 0;
@@ -1240,6 +1273,17 @@ function handleSystem(
     msg.subtype === 'task_progress' ||
     msg.subtype === 'task_notification'
   ) {
+    if (msg.subtype === 'task_notification' && msg.tool_use_id) {
+      const invocation = ctx.turn.subagentTasks?.get(msg.tool_use_id);
+      if (invocation) {
+        const total = msg.usage?.total_tokens;
+        const completion = msg.task_id && (msg.status === 'completed' || msg.status === undefined) &&
+          msg.usage?.tool_uses === 0 && typeof total === 'number' && Number.isSafeInteger(total) && total >= 0
+          ? { taskId: msg.task_id, totalTokens: total } : null;
+        invocation.completion = invocation.completion === undefined || isDeepStrictEqual(invocation.completion, completion)
+          ? completion : null;
+      }
+    }
     const update = toClaudeTaskUpdate(msg, ctx.rt, ctx.getSubagentTaskUsage);
     if (update) {
       queue.push({
@@ -1637,7 +1681,7 @@ function handleAssistant(
         });
       }
       if (assistantRequestId) {
-        if (parentToolUseId && !reusedSegmentId && ctx.rt.settledProxyUsage?.requests.size) {
+        if (parentToolUseId && !reusedSegmentId) {
           (ctx.turn.assistantOnlyUsage ??= new Set()).add(segmentId);
         }
         (ctx.turn.messageIdBySegment ??= new Map()).set(segmentId, assistantRequestId);
@@ -2356,6 +2400,7 @@ function handleResult(
     sumCounter(proposedSegments, key) > resultUsage[key]!);
   const sdkOnlyTotal = !proposalMatches && proposedSegments.length > sdkSegments.length && matchesResult(sdkSegments);
   const turnUsageSegments = proposalMatches ? proposedSegments : proposedSegments.map((proposal, index): UsageSegment => {
+    if (proposal[CLAUDE_SUBAGENT_PROMPT_ESTIMATE]) return proposal;
     const observed = sdkSegments[index];
     if (sdkOnlyTotal && observed) {
       return { ...observed, complete: true, ambiguousPriceVariant: proposal.ambiguousPriceVariant ?? observed.ambiguousPriceVariant };
@@ -2780,6 +2825,11 @@ function handleResult(
         }
       : msg;
   const settled = reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage);
+  const mainSegments = ctx.turn.subagentTasks?.size === 1 && settled.usageSegments.some(s => s[CLAUDE_SUBAGENT_PROMPT_ESTIMATE])
+    ? settled.usageSegments.filter(s => isMainUsageSegmentId(s.id)) : [];
+  const mainUsageConfirmed = mainSegments.length > 0 && settled.usageSegments.length === mainSegments.length + 1 &&
+    knownCacheBaseline && msg.usage?.input_tokens !== undefined && msg.usage.output_tokens !== undefined &&
+    resultUsage?.cacheReadTokens !== undefined && resultUsage.cacheCreateTokens !== undefined && matchesResult(mainSegments);
   const resultWithUsageSegments = {
     ...safeResult,
     requestUsage: ctx.tracker.getRequestMetering(),
@@ -2787,7 +2837,13 @@ function handleResult(
     usageSegments: settled.usageSegments.map(segment => {
       const origin = segment.id ? origins.get(segment.id) : undefined;
       const includedInTurnTotal = segmentsMatchResult ? true : sdkOnlyTotal ? !origin : undefined;
-      return tagClaudeUsageSegment(segment, ctx.turn, origin, includedInTurnTotal);
+      const tagged = tagClaudeUsageSegment(segment, ctx.turn, origin, includedInTurnTotal);
+      const estimate = tagged[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+      if (estimate && mainUsageConfirmed && segment.id &&
+          hasConfirmedChildTotal(ctx.turn, segment, origin?.parent ?? sdkParent(segment.id))) {
+        tagged[CLAUDE_SUBAGENT_PROMPT_ESTIMATE] = { ...estimate, requestCoverageConfirmed: true };
+      }
+      return tagged;
     }),
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
