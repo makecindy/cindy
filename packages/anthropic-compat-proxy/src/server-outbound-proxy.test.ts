@@ -151,7 +151,7 @@ describe('anthropic-compat-proxy outbound proxy wiring', () => {
     expect(await res.json()).toEqual({ via: 'socks5' });
 
     expect(stub.requests).toEqual([{ atyp: 0x03, host: 'upstream.invalid', port: 8080 }]);
-    expect(seen).toEqual([{ url: '/v1/messages', host: 'upstream.invalid' }]);
+    expect(seen).toEqual([{ url: '/v1/messages', host: 'upstream.invalid:8080' }]);
   });
 
   it('encodes IPv6 literal upstreams as ATYP=0x04 through the whole forward path', async () => {
