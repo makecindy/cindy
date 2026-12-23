@@ -113,6 +113,7 @@ function pinReceivedShares(shares: ReceivedShares, live: () => boolean): Receive
       return shares.accessEpoch(shareId);
     },
     state: () => (live() ? shares.state() : 'unavailable'),
+    removed: shareId => live() && (shares.removed?.(shareId) ?? false),
   };
 }
 
@@ -136,6 +137,7 @@ function readShares(ports: ProviderGroupSharePorts) {
     list: options => ports.receivedShares()?.list(options) ?? [],
     accessEpoch: shareId => ports.receivedShares()?.accessEpoch(shareId) ?? 0,
     state: () => ports.receivedShares()?.state() ?? 'unavailable',
+    removed: shareId => ports.receivedShares()?.removed?.(shareId) ?? false,
   };
   const directory: ShareDirectory = {
     captureShareGuestAccess: shareId => (ports.shareDirectory() ?? unreachable()).captureShareGuestAccess(shareId),
