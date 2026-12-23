@@ -4245,6 +4245,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (closed) return null;
       return remoteAgentHost?.resolveClaudeSessionId(sdkSessionId) ?? null;
     },
+    remoteAgentTurnRunningProviders(): string[] {
+      if (closed) return [];
+      return remoteAgentHost?.turnRunningProviders() ?? [];
+    },
     async sshAccess(action: string, body: { publicKey?: unknown; label?: unknown; fingerprint?: unknown }) {
       assertCurrent();
       if (action !== 'ssh-access-status') deps.maintenance?.assertAccepting();

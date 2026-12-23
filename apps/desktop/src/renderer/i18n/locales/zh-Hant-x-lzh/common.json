@@ -3757,7 +3757,7 @@
           "failure": {
             "credentialsMissing": "缺所需憑證，請先畢其設。",
             "authenticationFailed": "鑑權未成，請察此服務之憑證。",
-            "routeUnavailable": "AI 閘道器不支援或未啟所擇即時 ASR 路由。",
+            "routeUnavailable": "語音服務不支援或未啟所擇即時 ASR 路由。",
             "timeout": "連線逾時，請察網路與服務狀態後再試。",
             "network": "未能連服務，請察網路、地址與證書之設。",
             "serviceError": "服務握手未成，請稍後再試，或察服務之設。",
@@ -3788,7 +3788,7 @@
             "label": "WebSocket 地址",
             "hint": "填完整 wss:// 地址；此機迴環服務可用 ws://。",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "請輸有效且不含憑證之 wss:// 地址；唯此機迴環服務可用 ws://。"
+            "invalid": "請輸有效之 wss:// 地址（唯此機迴環服務可用 ws://），毋含憑證、#片段及不支援之查詢參數。"
           },
           "model": {
             "label": "ASR 模型",
@@ -8667,7 +8667,7 @@
       "title": "諸器互聯",
       "description": "以同一飛書名籍登入之裝置可互相發現；開「許控此機」後，君之他裝置可遠端連線此機之 {{appName}}。",
       "allowControl": "許同名籍裝置控此機",
-      "allowControlHint": "開啟之後，以同一名籍登入之他裝置無須逐次確認即可控此機；此機將顯遠端操控之示，可隨時斷開。慎之。",
+      "allowControlHint": "此設存於本機，易名籍亦不改。啟之，則當前名籍之他裝置無須逐次確認即可控此機；此機將顯遠端操控之示，可隨時斷開。慎之。",
       "keepAwake": "令機常醒",
       "linkStatus": {
         "stopped": "未連",
@@ -19935,6 +19935,7 @@
         "ghApiCall": "呼 GitHub API"
       },
       "status": {
+        "resultUnknown": "結果未明",
         "running": "方行",
         "done": "已畢",
         "failed": "未成"
@@ -24801,6 +24802,7 @@
       "qrExpired": "二維碼已逾時，請重新起始",
       "registrationFailed": "立之未成，請稍後再試",
       "silentStopExhausted": "察得空答，自動續行已暫止。",
+      "piToolResultUnknown": "工具未報其果而 Pi 已退，成否未明。",
       "executionResultUnavailable": "未得行之結果，自動接續已止。可請助手察既有之結果。",
       "malformedToolMarkup": "模型所返工具之召，格式有誤，本輪諸器未行。請復發此訊以重試",
       "worktreeReservationConflict": "另有檔案或目錄，故未能檢出，內容皆已保全。惟此任務之預留工作區尚未檢出，方可於執行之電腦察看隱藏項，保留 .git，僅移出確屬多餘者，再試之。",
