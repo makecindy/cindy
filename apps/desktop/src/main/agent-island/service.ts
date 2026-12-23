@@ -1328,9 +1328,7 @@ export class AgentIslandService {
 
   handleScheduleEvent(event: SchedulerEvent): void {
     if (event.type === 'changed' || event.type === 'skipped') {
-      for (const [sessionId, { facts }] of this.inboxFacts) {
-        if (facts?.autoRuns) this.handleSessionInboxFactsChanged(sessionId);
-      }
+      for (const sessionId of [...this.inboxFacts.keys()]) this.handleSessionInboxFactsChanged(sessionId);
     }
     if (event.type === 'silenced') {
       this.markSilencedScheduleRun(event.runId, event.sessionId);

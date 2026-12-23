@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import type { ScheduleBinding } from '@/features/scheduler/lib/scheduleBindingIndex';
 
-const { navigate, ensure, localSchedules } = vi.hoisted(() => ({
+const { navigate, ensure, localSchedules, localIndex } = vi.hoisted(() => ({
   navigate: vi.fn(),
+  localIndex: { value: new Map<string, unknown>() },
   ensure: vi.fn(async () => []),
   localSchedules: [
     {
@@ -23,6 +24,10 @@ const { navigate, ensure, localSchedules } = vi.hoisted(() => ({
 vi.mock('@/features/scheduler/lib/schedulesStore', () => ({
   useSchedulesSnapshot: () => localSchedules,
   schedulesStore: { ensure },
+}));
+vi.mock('@/features/cc-agent/hooks/useAutomationScheduleSessionIndex', async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  usePublishedAutomationScheduleSessionIndex: () => localIndex.value,
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => navigate }));
 vi.mock('react-i18next', () => ({
@@ -77,6 +82,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   invoke.mockReset();
   remoteProjectsStore.clear();
+  localIndex.value = new Map();
   window.electronAPI = { deviceLink: { invoke } } as unknown as typeof window.electronAPI;
 });
 afterEach(() => {
@@ -226,6 +232,17 @@ describe('remote schedule binding badges', () => {
       read.release();
     });
     expect(remote()).toBeUndefined();
+  });
+
+  it('does not hold a local task whose automation failure was read but is still unrecovered', () => {
+    const { result, rerender } = renderHook(() => useInboxAutoRuns());
+    expect(result.current({ id: 'task' })).toHaveLength(1);
+    localIndex.value = new Map([['task', {
+      scheduleId: 'local', scheduleName: 'Local', unreadRunIds: [], hasUnreadRun: false,
+      unreadFailedRunIds: [], hasFailedRun: true, hasUnreadFailedRun: false,
+    }]]);
+    rerender();
+    expect(result.current({ id: 'task' })).toBeUndefined();
   });
 
   it('projects only display fields and rejects malformed responses', () => {

@@ -602,6 +602,29 @@ it('shows a result as Working until its next automatic run is overdue, then ligh
   }
 });
 
+it('refreshes a standalone task header when its automatic-run hold expires', () => {
+  vi.useFakeTimers();
+  try {
+    const delivered = Date.now();
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', []);
+    remoteProjectsStore.setDeviceScheduleBindings('studio', [{
+      id: 'watch', name: 'Watch', status: 'active', targetSessionId: 'solo', cronExpr: '*/5 * * * *', manual: false,
+      nextFireAt: delivered + 300_000,
+    }]);
+    const session = { id: 'solo', deviceLinkDeviceId: 'studio', status: 'active',
+      lastActivityAt: new Date(delivered).toISOString(), inboxHandledAt: null } as Session;
+    applyRemoteSessionActivity('studio', { sessionId: 'solo', phase: 'completed', attention: true });
+    const view = renderHook(() => useInboxWorkingTask(session, true, false));
+    expect(view.result.current).toBe(true);
+    act(() => vi.advanceTimersByTime(359_999));
+    expect(view.result.current).toBe(true);
+    act(() => vi.advanceTimersByTime(1));
+    expect(view.result.current).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('renders EnvironmentHealthStrip only when alerts exist, supports expand, action, and dismiss', () => {
   const onAction = vi.fn();
   const onDismiss = vi.fn();

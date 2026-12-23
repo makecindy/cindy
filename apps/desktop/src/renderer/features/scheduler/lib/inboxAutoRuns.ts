@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from 'react';
 import { isTimedAutoRun, type AutoRunTiming } from '@cindy/maker-shared/live-task-priority';
-import { useLocalFailedScheduleSessionIds } from '@/features/cc-agent/hooks/useAutomationScheduleSessionIndex';
+import { usePublishedAutomationScheduleSessionIndex } from '@/features/cc-agent/hooks/useAutomationScheduleSessionIndex';
 import {
   remoteProjectsStore,
   useRemoteScheduleBindingsRevision,
@@ -15,7 +15,7 @@ export type InboxAutoRunReader = (
 
 export function useInboxAutoRuns(): InboxAutoRunReader {
   const snapshot = useSchedulesSnapshot();
-  const localFailedSessionIds = useLocalFailedScheduleSessionIds();
+  const localIndex = usePublishedAutomationScheduleSessionIndex();
   const remoteIndex = useRemoteScheduleIndex();
   const remoteBindingsRevision = useRemoteScheduleBindingsRevision();
   useEffect(() => {
@@ -28,12 +28,12 @@ export function useInboxAutoRuns(): InboxAutoRunReader {
     return ({ id, deviceLinkDeviceId }) => {
       const failed = deviceLinkDeviceId
         ? remoteProjectsStore.getSessionScheduleInfo(id, deviceLinkDeviceId)?.hasFailedRun === true
-        : localFailedSessionIds.has(id);
+        : localIndex.get(id)?.hasFailedRun === true;
       if (failed) return undefined;
       const bindings = deviceLinkDeviceId
         ? remoteProjectsStore.getSessionScheduleBindings(deviceLinkDeviceId, id)
         : localBindings.get(id);
       return bindings?.filter(isTimedAutoRun);
     };
-  }, [snapshot, localFailedSessionIds, remoteIndex, remoteBindingsRevision]);
+  }, [snapshot, localIndex, remoteIndex, remoteBindingsRevision]);
 }

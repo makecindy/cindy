@@ -14,6 +14,7 @@ import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { remoteInboxPhase, isRemoteTaskRunning } from '../lib/sidebarPriorityContext';
 import { useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import { useInboxWorkingRow } from './inboxWorkingRegistry';
+import { useTaskInboxClock } from './useInboxUnread';
 import { sessionRowKey } from './sessionRowKey';
 
 export function useInboxWorkingTask(session: Session, inboxMode: boolean, localRunning: boolean): boolean {
@@ -36,6 +37,7 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
   const headerSessions = useMemo(() => [session], [session]);
   const followingSessions = useActiveFollowUpSessions(headerSessions);
   const autoRunsFor = useInboxAutoRuns();
+  const now = useTaskInboxClock(headerSessions, autoRunsFor);
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
@@ -51,5 +53,5 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
     following: followingSessions.has(session),
     quietRun: !remote && inflightSilencedSessions.has(session.id),
     autoRuns: autoRunsFor(session),
-  }, Date.now()) === 'working';
+  }, now) === 'working';
 }
