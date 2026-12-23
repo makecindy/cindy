@@ -5,6 +5,7 @@ import { PR_WATCH_EXPANDED_BLANK_FIXTURE } from '@/__tests__/fixtures/prWatchExp
 import {
   collectMobileMarkdownImages,
   mobileMarkdownListMarkerText,
+  mobileMarkdownTableToTsv,
   isMobileMarkdownImageDirectUrl,
   mobileMarkdownImageTitle,
   mobileMarkdownImageUrlForWorkdir,
@@ -2373,6 +2374,18 @@ it('uses rendered nested-prefix offsets when quoting text with an emoji', () => 
 
 describe('streaming past a table', () => {
   const table = '| A | B |\n|---|---|\n| 1 | 2 |\n';
+  it('does not copy the next section into a streaming or reopened table', () => {
+    const prefix = table + '## Cost';
+    const source = prefix + ' | Risk\n- Compare A | B';
+    const streamed = parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(prefix));
+    const reopened = parseMobileMarkdownDocument(source);
+    expect(streamed.blocks).toEqual(reopened.blocks);
+    expect(streamed.blocks.map(block => block.type)).toEqual(['table', 'heading', 'list_item']);
+    const first = streamed.blocks[0];
+    if (first.type !== 'table') throw Error('missing table');
+    expect(mobileMarkdownTableToTsv(first)).toBe('A\tB\n1\t2');
+  });
+
   it('reuses a completed table after an unambiguous line and preserves following list ranges', () => {
     const old = parseMobileMarkdownIncremental(table + 'Notes\n- first');
     const next = parseMobileMarkdownIncremental(old.source + '\n- second', old);
