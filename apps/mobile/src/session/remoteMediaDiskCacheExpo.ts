@@ -15,6 +15,7 @@ const SHARE_TMP_DIR_NAME = "remote-media-share";
 const activeDirectShareDownloads = new Set<string>();
 const RESUME_MAX_ENTRIES = 8;
 const RESUME_TTL_MS = 15 * 60_000;
+const DOWNLOAD_RANGE_BYTES = 8 * 1024 * 1024;
 const RESUME_APPEND_CHUNK_BYTES = 1024 * 1024;
 
 export interface ShareTempDownloadOptions {
@@ -26,8 +27,6 @@ export interface ShareTempDownloadOptions {
 interface ResumableDownloadState {
   tempUri: string;
   bytesWritten: number;
-  totalBytes: number;
-  resumeData?: string;
   savedAt: number;
 }
 
@@ -71,18 +70,6 @@ function isRetryableDownloadStatus(status: number): boolean {
   return status === 408 || status === 429 || (status >= 500 && status <= 599);
 }
 
-function isRetryableDownloadError(error: unknown): boolean {
-  if (!(error instanceof Error)) return true;
-  if (
-    error.message === "DOWNLOAD_CANCELLED"
-    || error.message === "PREVIEW_TOO_LARGE"
-    || error.message === "DOWNLOAD_PERMANENT_FAILURE"
-  ) {
-    return false;
-  }
-  return true;
-}
-
 async function appendPartToFile(baseUri: string, partUri: string, offset: number): Promise<boolean> {
   const base = new File(baseUri);
   const part = new File(partUri);
@@ -110,6 +97,47 @@ async function appendPartToFile(baseUri: string, partUri: string, offset: number
   }
 }
 
+async function downloadRequest(
+  url: string,
+  uri: string,
+  signal: AbortSignal,
+  range: string | undefined,
+  onProgress: (loaded: number, total: number) => void,
+  maxBytes?: number,
+) {
+  const FileSystem = await import("expo-file-system/legacy");
+  if (signal.aborted) throw new Error("DOWNLOAD_CANCELLED");
+  let rejectStopped: (error: Error) => void = () => undefined;
+  const stopped = new Promise<never>((_, reject) => {
+    rejectStopped = reject;
+  });
+  const task = FileSystem.createDownloadResumable(
+    url,
+    uri,
+    range ? { headers: { Range: range } } : {},
+    ({ totalBytesWritten, totalBytesExpectedToWrite }) => {
+      if (signal.aborted) return;
+      onProgress(totalBytesWritten, totalBytesExpectedToWrite);
+      if (maxBytes !== undefined
+        && (totalBytesWritten > maxBytes || totalBytesExpectedToWrite > maxBytes)) {
+        rejectStopped(new Error("PREVIEW_TOO_LARGE"));
+      }
+    },
+  );
+  const stop = () => rejectStopped(new Error("DOWNLOAD_CANCELLED"));
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    const result = await Promise.race([task.downloadAsync(), stopped]);
+    if (!result) throw new Error("DOWNLOAD_FAILED");
+    return result;
+  } catch (error) {
+    await task.cancelAsync().catch(() => undefined);
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
+}
+
 async function downloadCancellable(
   url: string,
   target: File,
@@ -118,174 +146,99 @@ async function downloadCancellable(
   onProgress?: (loaded: number, total: number) => void,
   options?: ShareTempDownloadOptions,
 ): Promise<File> {
-  const FileSystem = await import("expo-file-system/legacy");
-  const resumeKey = options?.resumeKey;
   const expectedSize = options?.expectedSize;
+  const resumeKey = options?.resumeKey;
   const maxRetries = resumeKey ? Math.max(0, options?.maxRetries ?? 2) : 0;
   if (resumeKey) prunePendingResumes();
-
-  let saved = resumeKey ? pendingResumes.get(resumeKey) : undefined;
+  const saved = resumeKey ? pendingResumes.get(resumeKey) : undefined;
   if (resumeKey) pendingResumes.delete(resumeKey);
-  let accumUri = saved?.tempUri ?? target.uri;
-  let rangeResetUsed = false;
-
-  for (let attempt = 0; ; attempt += 1) {
-    if (signal.aborted) {
-      await FileSystem.deleteAsync(accumUri, { idempotent: true }).catch(() => undefined);
-      throw new Error("DOWNLOAD_CANCELLED");
-    }
-
-    const useNativeResume = Boolean(resumeKey && saved?.resumeData);
-    const baseOffset = resumeKey && !useNativeResume && saved && saved.bytesWritten > 0 ? saved.bytesWritten : 0;
-    const attemptUri = baseOffset > 0 ? `${accumUri}.part-${attempt}` : accumUri;
-    let knownTotal = expectedSize ?? saved?.totalBytes ?? 0;
-
-    let rejectStopped: (reason: Error) => void = () => undefined;
-    const stopped = new Promise<never>((_, reject) => {
-      rejectStopped = reject;
-    });
-
-    const taskOptions = baseOffset > 0
-      ? { headers: { Range: `bytes=${baseOffset}-` } }
-      : {};
-    const task = FileSystem.createDownloadResumable(
-      url,
-      attemptUri,
-      taskOptions,
-      (progress) => {
-        const deltaWritten = progress.totalBytesWritten;
-        const loaded = useNativeResume ? deltaWritten : baseOffset + deltaWritten;
-        const rawTotal = progress.totalBytesExpectedToWrite;
-        const total = useNativeResume
-          ? (rawTotal > 0 ? rawTotal : knownTotal)
-          : (rawTotal > 0 ? (baseOffset + rawTotal) : knownTotal);
-        if (total > 0) knownTotal = total;
-        if (!signal.aborted) onProgress?.(loaded, total);
-        if (maxBytes !== undefined && (loaded > maxBytes || total > maxBytes)) {
-          rejectStopped(new Error("PREVIEW_TOO_LARGE"));
-          void task.cancelAsync().catch(() => undefined);
+  const accumUri = saved?.tempUri ?? target.uri;
+  const partUri = resumeKey ? `${accumUri}.part` : accumUri;
+  let offset = saved?.bytesWritten ?? 0;
+  let useRanges = Boolean(resumeKey && expectedSize !== undefined && expectedSize > 0);
+  let retry = 0;
+  let keepCheckpoint = false;
+  try {
+    for (;;) {
+      const end = useRanges && expectedSize !== undefined
+        ? Math.min(offset + DOWNLOAD_RANGE_BYTES, expectedSize) - 1
+        : undefined;
+      let result;
+      try {
+        result = await downloadRequest(
+          url, partUri, signal, end === undefined ? undefined : `bytes=${offset}-${end}`,
+          (loaded, total) => onProgress?.(
+            Math.min(offset + loaded, expectedSize ?? Infinity), expectedSize ?? total,
+          ),
+          maxBytes,
+        );
+      } catch (error) {
+        if (signal.aborted || (error instanceof Error && error.message === "PREVIEW_TOO_LARGE")) throw error;
+        if (retry++ < maxRetries) {
+          await deleteUriQuietly(partUri);
+          continue;
         }
-      },
-      useNativeResume ? saved?.resumeData : undefined,
-    );
-
-    const stop = () => {
-      rejectStopped(new Error("DOWNLOAD_CANCELLED"));
-      void task.cancelAsync().catch(() => undefined);
-    };
-    signal.addEventListener("abort", stop, { once: true });
-
-    let responseStatus: number | undefined;
-    try {
+        keepCheckpoint = true;
+        throw error;
+      }
       if (signal.aborted) throw new Error("DOWNLOAD_CANCELLED");
-      const run = useNativeResume && typeof task.resumeAsync === "function"
-        ? task.resumeAsync()
-        : task.downloadAsync();
-      const result = await Promise.race([run, stopped]);
-      if (!result) throw new Error("DOWNLOAD_FAILED");
-      responseStatus = result.status;
-
-      if (baseOffset > 0 && result.status === 416 && !rangeResetUsed) {
-        rangeResetUsed = true;
-        await FileSystem.deleteAsync(attemptUri, { idempotent: true }).catch(() => undefined);
-        await FileSystem.deleteAsync(accumUri, { idempotent: true }).catch(() => undefined);
-        saved = undefined;
-        accumUri = target.uri;
-        attempt -= 1;
+      if (resumeKey && isRetryableDownloadStatus(result.status)) {
+        if (retry++ < maxRetries) {
+          await deleteUriQuietly(partUri);
+          continue;
+        }
+        keepCheckpoint = true;
+        throw new Error("DOWNLOAD_FAILED");
+      }
+      if (result.status === 416 && useRanges) {
+        useRanges = false;
+        offset = 0;
+        retry = 0;
+        await deleteUriQuietly(partUri);
+        await deleteUriQuietly(accumUri);
         continue;
       }
 
-      if (baseOffset > 0 && result.status === 206) {
-        const header = Object.entries(result.headers ?? {}).find(([name]) => name.toLowerCase() === "content-range")?.[1];
-        const partSize = new File(attemptUri).size;
-        const total = expectedSize ?? knownTotal;
-        const appended = partSize > 0 && total === baseOffset + partSize
-          && header === `bytes ${baseOffset}-${total - 1}/${total}`
-          && await appendPartToFile(accumUri, attemptUri, baseOffset);
-        await FileSystem.deleteAsync(attemptUri, { idempotent: true }).catch(() => undefined);
-        if (!appended) {
-          await FileSystem.deleteAsync(accumUri, { idempotent: true }).catch(() => undefined);
-          saved = undefined;
-          accumUri = target.uri;
-          if (!rangeResetUsed) {
-            rangeResetUsed = true;
-            attempt -= 1;
-            continue;
-          }
+      const part = new File(partUri);
+      if (result.status === 206 && end !== undefined) {
+        const contentRange = Object.entries(result.headers ?? {})
+          .find(([name]) => name.toLowerCase() === "content-range")?.[1];
+        if (contentRange !== `bytes ${offset}-${end}/${expectedSize}` || part.size !== end - offset + 1) {
           throw new Error("DOWNLOAD_FAILED");
         }
-      } else if (baseOffset > 0 && result.status === 200) {
-        const partFile = new File(attemptUri);
-        const accumFile = new File(accumUri);
-        partFile.moveSync(accumFile, { overwrite: true });
-      } else if (result.status < 200 || result.status >= 300) {
-        if (!isRetryableDownloadStatus(result.status)) {
-          throw new Error("DOWNLOAD_PERMANENT_FAILURE");
+        if (offset === 0) {
+          part.moveSync(new File(accumUri), { overwrite: true });
+        } else {
+          if (!await appendPartToFile(accumUri, partUri, offset)) throw new Error("DOWNLOAD_FAILED");
+          await deleteUriQuietly(partUri);
         }
+        offset = end + 1;
+        if (expectedSize !== undefined && offset < expectedSize) {
+          retry = 0;
+          continue;
+        }
+      } else {
+        if (result.status < 200 || result.status >= 300 || (resumeKey && result.status !== 200)
+          || (expectedSize !== undefined && part.size !== expectedSize)) {
+          throw new Error("DOWNLOAD_FAILED");
+        }
+        if (partUri !== accumUri) part.moveSync(new File(accumUri), { overwrite: true });
+      }
+      if (signal.aborted) throw new Error("DOWNLOAD_CANCELLED");
+      if (expectedSize !== undefined && new File(accumUri).size !== expectedSize) {
         throw new Error("DOWNLOAD_FAILED");
       }
-
-      const finalFile = new File(accumUri);
-      const finalSize = finalFile.size ?? -1;
-      if (expectedSize !== undefined && finalSize !== expectedSize) {
-        await FileSystem.deleteAsync(accumUri, { idempotent: true }).catch(() => undefined);
-        throw new Error("DOWNLOAD_PERMANENT_FAILURE");
-      }
-      if (accumUri !== target.uri) {
-        finalFile.moveSync(target, { overwrite: true });
-      }
+      if (accumUri !== target.uri) new File(accumUri).moveSync(target, { overwrite: true });
       return target;
-    } catch (error) {
-      const cancelled = signal.aborted || (error instanceof Error && error.message === "DOWNLOAD_CANCELLED");
-      const tooLarge = error instanceof Error && error.message === "PREVIEW_TOO_LARGE";
-      const permanent = error instanceof Error && error.message === "DOWNLOAD_PERMANENT_FAILURE";
-      if (cancelled || tooLarge || permanent) {
-        await task.cancelAsync().catch(() => undefined);
-        if (attemptUri !== accumUri) {
-          await FileSystem.deleteAsync(attemptUri, { idempotent: true }).catch(() => undefined);
-        }
-        await FileSystem.deleteAsync(accumUri, { idempotent: true }).catch(() => undefined);
-        throw permanent ? new Error("DOWNLOAD_FAILED") : error;
-      }
-
-      if (attemptUri !== accumUri) {
-        await FileSystem.deleteAsync(attemptUri, { idempotent: true }).catch(() => undefined);
-      }
-      if (responseStatus !== undefined && baseOffset === 0) {
-        await FileSystem.deleteAsync(accumUri, { idempotent: true }).catch(() => undefined);
-        saved = undefined;
-        accumUri = target.uri;
-        if (attempt < maxRetries) continue;
-        throw error;
-      }
-      const nextWritten = new File(accumUri).size ?? 0;
-      let resumeData: string | undefined;
-      if (resumeKey && baseOffset === 0 && nextWritten > 0 && typeof task.savable === "function") {
-        try {
-          resumeData = task.savable()?.resumeData || undefined;
-        } catch {
-          resumeData = undefined;
-        }
-      }
-      if (resumeKey && nextWritten > 0 && isRetryableDownloadError(error)) {
-        saved = {
-          tempUri: accumUri,
-          bytesWritten: nextWritten,
-          totalBytes: knownTotal,
-          ...(resumeData ? { resumeData } : {}),
-          savedAt: Date.now(),
-        };
-        if (attempt < maxRetries) continue;
-        savePendingResume(resumeKey, saved);
-        throw error;
-      }
-
-      await task.cancelAsync().catch(() => undefined);
-      await FileSystem.deleteAsync(accumUri, { idempotent: true }).catch(() => undefined);
-      throw error;
-    } finally {
-      signal.removeEventListener("abort", stop);
     }
+  } catch (error) {
+    if (partUri !== accumUri) await deleteUriQuietly(partUri);
+    if (resumeKey && keepCheckpoint && offset > 0 && !signal.aborted) {
+      savePendingResume(resumeKey, { tempUri: accumUri, bytesWritten: offset, savedAt: Date.now() });
+    } else {
+      await deleteUriQuietly(accumUri);
+    }
+    throw error;
   }
 }
 

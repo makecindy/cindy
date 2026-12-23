@@ -20,11 +20,9 @@ const io = vi.hoisted(() => ({
   remove: vi.fn(),
   move: vi.fn(),
   resumable: vi.fn(),
-  resumeAsync: vi.fn(),
-  savable: vi.fn(() => ({ resumeData: undefined as string | undefined })),
-  createCalls: [] as Array<{ url: string; uri: string; options?: unknown; resumeData?: string }>,
+  createCalls: [] as Array<{ url: string; uri: string; options?: unknown }>,
   cancel: vi.fn(async () => undefined),
-  deleteAsync: vi.fn(async () => undefined),
+  deleteAsync: vi.fn(async (_uri: string, _options?: { idempotent?: boolean }) => undefined),
   writeBase64: vi.fn(async (uri: string, base64: string) => { io.sizes.set(uri, Math.floor(base64.length * 3 / 4)); }),
   progress: (_value: { totalBytesWritten: number; totalBytesExpectedToWrite?: number }) => {},
 }));
@@ -32,13 +30,11 @@ const io = vi.hoisted(() => ({
 vi.mock('react-native', () => ({ Platform: { get OS() { return io.os; } } }));
 
 vi.mock('expo-file-system/legacy', () => ({
-  createDownloadResumable: (url: string, uri: string, options?: unknown, progress?: typeof io.progress, resumeData?: string) => {
-    io.createCalls.push({ url, uri, options, resumeData });
+  createDownloadResumable: (url: string, uri: string, options?: unknown, progress?: typeof io.progress) => {
+    io.createCalls.push({ url, uri, options });
     io.progress = progress ?? (() => {});
     return {
       downloadAsync: () => io.resumable(url, uri),
-      resumeAsync: () => io.resumeAsync(url, uri, resumeData),
-      savable: () => io.savable(),
       cancelAsync: io.cancel,
     };
   },
@@ -145,11 +141,12 @@ beforeEach(() => {
     return target;
   });
   io.resumable.mockReset().mockResolvedValue({ status: 200 });
-  io.resumeAsync.mockReset().mockResolvedValue({ status: 200 });
-  io.savable.mockReset().mockReturnValue({ resumeData: undefined });
   io.createCalls.length = 0;
   io.cancel.mockClear();
-  io.deleteAsync.mockClear();
+  io.deleteAsync.mockReset().mockImplementation(async (uri: string) => {
+    io.sizes.delete(uri);
+    io.contents.delete(uri);
+  });
   io.writeBase64.mockClear();
 });
 
@@ -561,129 +558,86 @@ describe('share temp downloads', () => {
 });
 
 describe('resumable signed-URL downloads', () => {
-  it('resumes from received bytes via HTTP Range 206 and reports cumulative progress', async () => {
-    const full = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  const checkpoint = 8 * 1024 * 1024;
+  const size = checkpoint + 4;
+  const range = () => (io.createCalls.at(-1)?.options as { headers?: Record<string, string> })?.headers?.Range;
+
+  it.each(['ios', 'android'])('resumes from a validated checkpoint after %s drops the response', async os => {
+    io.os = os;
+    const prefix = new Uint8Array(checkpoint).fill(7);
+    const suffix = new Uint8Array([8, 9, 10, 11]);
     const progress: Array<[number, number]> = [];
     io.resumable
       .mockImplementationOnce(async (_url: string, uri: string) => {
-        io.contents.set(uri, full.slice(0, 4));
-        io.sizes.set(uri, 4);
-        io.progress({ totalBytesWritten: 4, totalBytesExpectedToWrite: 10 });
+        io.contents.set(uri, prefix);
+        io.progress({ totalBytesWritten: checkpoint, totalBytesExpectedToWrite: checkpoint });
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        if (os === 'android') io.contents.set(uri, new Uint8Array([5, 0, 3]));
+        io.progress({ totalBytesWritten: 3, totalBytesExpectedToWrite: 4 });
         throw new Error('network reset');
       })
       .mockImplementationOnce(async (_url: string, uri: string) => {
-        expect((io.createCalls.at(-1)?.options as { headers?: Record<string, string> } | undefined)?.headers?.Range).toBe('bytes=4-');
-        io.contents.set(uri, full.slice(4));
-        io.sizes.set(uri, 6);
-        io.progress({ totalBytesWritten: 6, totalBytesExpectedToWrite: 6 });
-        return { status: 206, headers: { 'Content-Range': 'bytes 4-9/10' } };
+        io.contents.set(uri, suffix);
+        io.progress({ totalBytesWritten: 4, totalBytesExpectedToWrite: 4 });
+        return { status: 206, headers: { 'content-range': `bytes ${checkpoint}-${size - 1}/${size}` } };
       });
-    const result = await downloadRemoteMediaShareTemp(
-      'https://oss.example/video.mp4?sig=1',
-      'video/mp4',
-      'video.mp4',
-      new AbortController().signal,
-      (loaded, total) => progress.push([loaded, total]),
-      { resumeKey: 'device:video:v1:10', expectedSize: 10, maxRetries: 2 },
+    const options = { resumeKey: `video-v1-${os}`, expectedSize: size, maxRetries: 0 };
+    const download = (signature: string) => downloadRemoteMediaShareTemp(
+      `https://oss.example/video.mp4?sig=${signature}`, 'video/mp4', 'video.mp4',
+      new AbortController().signal, (...bytes) => progress.push(bytes), options,
     );
-    expect(result).toMatch(/\/video\.mp4$/);
-    expect([...io.contents.get(result!)!]).toEqual([...full]);
-    expect(progress).toEqual([[4, 10], [10, 10]]);
-    expect(io.resumable).toHaveBeenCalledTimes(2);
+    expect(await download('old')).toBeNull();
+    const uri = await download('new');
+    expect(uri).toMatch(/\/video\.mp4$/);
+    expect(io.createCalls.map(call => (call.options as { headers?: Record<string, string> })?.headers?.Range))
+      .toEqual([`bytes=0-${checkpoint - 1}`, `bytes=${checkpoint}-${size - 1}`, `bytes=${checkpoint}-${size - 1}`]);
+    expect(io.contents.get(uri!)?.subarray(0, checkpoint).every(byte => byte === 7)).toBe(true);
+    expect(io.contents.get(uri!)?.slice(checkpoint)).toEqual(suffix);
+    expect(progress).toContainEqual([size, size]);
   });
 
-  it('resumes across retries using native resumeData and a refreshed signed URL', async () => {
-    io.savable.mockReturnValue({ resumeData: 'opaque-resume-token' });
-    io.resumable.mockImplementationOnce(async (_url: string, uri: string) => {
-      io.sizes.set(uri, 40 * 1024 * 1024);
-      io.progress({ totalBytesWritten: 40 * 1024 * 1024, totalBytesExpectedToWrite: 163 * 1024 * 1024 });
-      throw new Error('connection dropped');
-    });
-    const first = await downloadRemoteMediaShareTemp(
-      'https://oss.example/big.mp4?sig=old',
-      'video/mp4',
-      'big.mp4',
-      new AbortController().signal,
-      undefined,
-      { resumeKey: 'device:big:v1', expectedSize: 163 * 1024 * 1024, maxRetries: 0 },
-    );
-    expect(first).toBeNull();
-    expect(io.deleteAsync).not.toHaveBeenCalled();
-
-    io.resumeAsync.mockImplementationOnce(async (_url: string, uri: string, token?: string) => {
-      expect(token).toBe('opaque-resume-token');
-      io.sizes.set(uri, 163 * 1024 * 1024);
-      io.progress({ totalBytesWritten: 163 * 1024 * 1024, totalBytesExpectedToWrite: 163 * 1024 * 1024 });
-      return { status: 206 };
-    });
-    const second = await downloadRemoteMediaShareTemp(
-      'https://oss.example/big.mp4?sig=new',
-      'video/mp4',
-      'big.mp4',
-      new AbortController().signal,
-      undefined,
-      { resumeKey: 'device:big:v1', expectedSize: 163 * 1024 * 1024, maxRetries: 1 },
-    );
-    expect(second).toMatch(/\/big\.mp4$/);
-    expect(io.resumeAsync).toHaveBeenCalledOnce();
-    expect(io.createCalls.at(-1)?.resumeData).toBe('opaque-resume-token');
-  });
-
-  it('restarts cleanly when server returns 200 (no Range) or 416 (invalid Range)', async () => {
-    const full = new Uint8Array([10, 20, 30, 40, 50]);
-    io.resumable
-      .mockImplementationOnce(async (_url: string, uri: string) => {
-        io.contents.set(uri, full.slice(0, 2));
-        io.sizes.set(uri, 2);
-        io.progress({ totalBytesWritten: 2, totalBytesExpectedToWrite: 5 });
-        throw new Error('drop');
-      })
-      .mockImplementationOnce(async () => ({ status: 416 }))
-      .mockImplementationOnce(async (_url: string, uri: string) => {
-        expect((io.createCalls.at(-1)?.options as { headers?: Record<string, string> } | undefined)?.headers?.Range).toBeUndefined();
-        io.contents.set(uri, full);
-        io.sizes.set(uri, 5);
-        return { status: 200 };
-      });
-    const uri = await downloadRemoteMediaShareTemp(
-      'https://oss.example/doc.pdf',
-      'application/pdf',
-      'doc.pdf',
-      new AbortController().signal,
-      undefined,
-      { resumeKey: 'device:doc:416', expectedSize: 5, maxRetries: 2 },
-    );
-    expect(uri).toMatch(/\/doc\.pdf$/);
-    expect([...io.contents.get(uri!)!]).toEqual([...full]);
-    expect(io.resumable).toHaveBeenCalledTimes(3);
-  });
-
-  it('accepts a 200 full body if a server ignores the Range header', async () => {
+  it('retries from byte zero when the first failed response left an unverified body', async () => {
     const full = new Uint8Array([7, 8, 9, 10]);
     io.resumable
       .mockImplementationOnce(async (_url: string, uri: string) => {
-        io.contents.set(uri, full.slice(0, 2));
-        io.sizes.set(uri, 2);
-        io.progress({ totalBytesWritten: 2, totalBytesExpectedToWrite: 4 });
-        throw new Error('drop');
+        io.contents.set(uri, new Uint8Array([5, 0, 3]));
+        throw new Error('error response disconnected');
       })
       .mockImplementationOnce(async (_url: string, uri: string) => {
-        expect((io.createCalls.at(-1)?.options as { headers?: Record<string, string> } | undefined)?.headers?.Range).toBe('bytes=2-');
+        expect(range()).toBe('bytes=0-3');
         io.contents.set(uri, full);
-        io.sizes.set(uri, 4);
-        return { status: 200 };
+        return { status: 206, headers: { 'Content-Range': 'bytes 0-3/4' } };
       });
     const uri = await downloadRemoteMediaShareTemp(
-      'https://oss.example/no-range.bin',
-      'application/octet-stream',
-      'no-range.bin',
-      new AbortController().signal,
-      undefined,
-      { resumeKey: 'device:norange', expectedSize: 4, maxRetries: 2 },
+      'https://oss.example/video.mp4', 'video/mp4', 'video.mp4',
+      undefined, undefined, { resumeKey: 'video-unverified', expectedSize: 4 },
+    );
+    expect(uri).toMatch(/\/video\.mp4$/);
+    expect(io.contents.get(uri!)).toEqual(full);
+  });
+
+  it.each([200, 416])('accepts a complete body when a Range request returns %s', async status => {
+    const full = new Uint8Array([7, 8, 9, 10]);
+    const complete = async (_url: string, uri: string) => {
+      io.contents.set(uri, full);
+      return { status: 200 };
+    };
+    io.resumable.mockImplementationOnce(async (url, uri) => {
+      expect(range()).toBe('bytes=0-3');
+      return status === 416 ? { status } : complete(url, uri);
+    }).mockImplementationOnce(async (url, uri) => {
+      expect(range()).toBeUndefined();
+      return complete(url, uri);
+    });
+    const uri = await downloadRemoteMediaShareTemp(
+      'https://oss.example/no-range.bin', 'application/octet-stream', 'no-range.bin',
+      undefined, undefined, { resumeKey: `video-range-${status}`, expectedSize: 4 },
     );
     expect(uri).toMatch(/\/no-range\.bin$/);
-    expect([...io.contents.get(uri!)!]).toEqual([...full]);
-    expect(io.resumable).toHaveBeenCalledTimes(2);
+    expect(io.contents.get(uri!)).toEqual(full);
+    expect(io.resumable).toHaveBeenCalledTimes(status === 416 ? 2 : 1);
   });
 
   it('clears saved partial state and deletes the temp file when cancelled', async () => {
