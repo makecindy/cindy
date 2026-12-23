@@ -50,6 +50,7 @@ interface State {
   live: Map<string, Live>; pins: Map<string, () => void>; connections: Map<string, DeviceLinkClient>;
   transportBackoff: Map<string, { failures: number; authRejectStreak?: number; retryAt: number; serverRetryAt?: number; parked?: boolean; omittedFromList?: true }>;
   parkedTransportSnapshots: Map<string, MobileParkedTransportSnapshot>;
+  admissionEpoch: Map<string, number>;
   unlistedGuestRoutes: Set<string>;
   listedGuestTasks: Map<string, unknown>;
   binding?: { client: RoutedDeviceLinkClient; options: Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> };
@@ -67,7 +68,8 @@ const MOBILE_AUTH_REJECT_FIRST_RETRY_MS = 5_000;
 const MOBILE_PARKED_HALF_OPEN_COOLDOWN_MS = [30 * 60_000, 60 * 60_000] as const;
 const MOBILE_MAX_UNCHANGED_REVIVALS = 3;
 const MOBILE_STABLE_GUEST_CONNECTION_MS = 60_000;
-const routeAdmission = (r: Pick<Route, 'memberId' | 'seedId' | 'retired'>) => JSON.stringify([r.memberId ?? null, r.seedId ?? null, r.retired === true]);
+const routeAdmission = (state: State, r: Pick<Route, 'kind' | 'resourceId' | 'memberId' | 'seedId' | 'retired'>) =>
+  JSON.stringify([r.memberId ?? null, r.seedId ?? null, r.retired === true, state.admissionEpoch.get(routeKey(r)) ?? 0]);
 const mobileParkedCooldownMs = (probes: number) =>
   MOBILE_PARKED_HALF_OPEN_COOLDOWN_MS[Math.min(probes, MOBILE_PARKED_HALF_OPEN_COOLDOWN_MS.length - 1)];
 function mobileSharingStatusOf(error: unknown): number | undefined {
@@ -170,7 +172,7 @@ function closeState(state: State): void {
   for (const connection of state.connections.values()) connection.stop();
   for (const { api, signer } of state.business.values()) { api.close(); void signer.destroy(); }
   for (const live of state.live.values()) { live.lease.close(); live.socket?.close(); void live.signer.destroy(); }
-  state.pins.clear(); state.connections.clear(); state.business.clear(); state.live.clear(); state.livePending.clear(); state.transportBackoff.clear(); state.parkedTransportSnapshots.clear();
+  state.pins.clear(); state.connections.clear(); state.business.clear(); state.live.clear(); state.livePending.clear(); state.transportBackoff.clear(); state.parkedTransportSnapshots.clear(); state.admissionEpoch.clear();
 }
 function dropLive(state: State, key: string): void {
   state.livePending.delete(key);
@@ -191,6 +193,33 @@ function resetScopedConnection(state: State, route: Route, singleProbe = false):
   state.pins.delete(key);
   dropLive(state, key);
   install(state, route);
+}
+function clearLocalMobileTransportPark(state: State, route: Route): void {
+  if (route.retired) return;
+  const key = routeKey(route);
+  state.parkedTransportSnapshots.delete(key);
+  const backoff = state.transportBackoff.get(key);
+  const hasConnection = state.connections.has(key);
+  const deviceRemoved = state.connections.get(key)?.getConnectionIssue()?.kind === 'device-removed';
+  const now = Date.now();
+  const serverRetryAt = backoff && (backoff.serverRetryAt ?? 0) > now ? backoff.serverRetryAt! : 0;
+  if (serverRetryAt > 0) {
+    const needsReinstall = !hasConnection || deviceRemoved || Boolean(backoff?.parked)
+      || (backoff !== undefined && backoff.retryAt > serverRetryAt);
+    state.transportBackoff.set(key, { failures: 0, retryAt: serverRetryAt, serverRetryAt });
+    if (needsReinstall) {
+      state.connections.get(key)?.stop();
+      state.connections.delete(key);
+      state.pins.get(key)?.();
+      state.pins.delete(key);
+      dropLive(state, key);
+      install(state, route);
+    }
+    return;
+  }
+  if (backoff || deviceRemoved || !hasConnection) {
+    resetScopedConnection(state, route);
+  }
 }
 export function stopMobileAgentNetSharing(): void { lifecycle++; const old = current; current = null; pending = null; if (old) closeState(old); }
 subscribeMobileAuthOwner(stopMobileAgentNetSharing);
@@ -225,7 +254,7 @@ async function stateFor(context: MobileSharingContext): Promise<State> {
     if (!/^[A-Za-z0-9_-]{43}$/.test(seed)) throw new Error('AGENT_NET_SHARING_SEED_UNREADABLE');
     const state: State = { key, context, book, storage, seed, guard, business: new Map(), ownedPrivateTasks: new Map(),
       ordinaryOwnedTaskSources: { sequence: 0, tasks: new Map() }, listSequence: 0,
-      live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), parkedTransportSnapshots: new Map(), unlistedGuestRoutes: new Set(), listedGuestTasks: new Map(), livePending: new Map(), writes: Promise.resolve() };
+      live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), parkedTransportSnapshots: new Map(), admissionEpoch: new Map(), unlistedGuestRoutes: new Set(), listedGuestTasks: new Map(), livePending: new Map(), writes: Promise.resolve() };
     guard(); current = state; return state;
   })();
   pending = { key, value }; try { return await value; } finally { if (pending?.value === value) pending = null; }
@@ -259,21 +288,41 @@ async function saveBook(state: State, routes: SharingRoutes, version: RouteVersi
     ...(version === 2 && routes.origins ? { origins: routes.origins } : {}) };
   await AsyncStorage.setItem(state.storage[version], JSON.stringify(book)); state.guard(); state.book = routes;
 }
-async function remember(state: State, route: Route, seed?: string, expectedAdmission?: string): Promise<void> {
+async function remember(
+  state: State,
+  route: Route,
+  seed?: string,
+  expectedAdmission?: string,
+  options?: { clearLocalPark?: boolean },
+): Promise<void> {
   const work = state.writes.then(async () => {
     state.guard(); if (!valid(route)) throw new Error('INVALID_AGENT_NET_SHARING_ROUTE');
     const old = checkPin(state, route), key = routeKey(route);
-    if (expectedAdmission !== undefined && (!old || routeAdmission(old) !== expectedAdmission)) return;
+    if (expectedAdmission !== undefined && (!old || routeAdmission(state, old) !== expectedAdmission)) return;
     if (!old && state.book.routes.filter(r => r.v === route.v).length >= 1024) throw new Error('AGENT_NET_SHARING_ROUTE_LIMIT');
     if (seed) { await setSecureItem(state.storage[route.v] + '.' + route.seedId, seed, { thisDeviceOnly: true }); state.guard(); }
     await saveBook(state, { ...state.book, routes: [...state.book.routes.filter(r => routeKey(r) !== key), route] }, route.v);
-    if (!old || old.memberId !== route.memberId || old.seedId !== route.seedId || old.retired !== route.retired) {
+    const admissionChanged = !old || old.memberId !== route.memberId || old.seedId !== route.seedId || old.retired !== route.retired;
+    if (admissionChanged) {
+      const now = Date.now();
+      const prevServerRetryAt = !route.retired ? (state.transportBackoff.get(key)?.serverRetryAt ?? 0) : 0;
       state.listedGuestTasks.delete(route.resourceId);
-      state.transportBackoff.delete(key);
+      if (prevServerRetryAt > now) {
+        state.transportBackoff.set(key, { failures: 0, retryAt: prevServerRetryAt, serverRetryAt: prevServerRetryAt });
+      } else {
+        state.transportBackoff.delete(key);
+      }
       state.parkedTransportSnapshots.delete(key);
+      state.admissionEpoch.set(key, (state.admissionEpoch.get(key) ?? 0) + 1);
       state.connections.get(key)?.stop(); state.connections.delete(key); state.pins.get(key)?.(); state.pins.delete(key);
       state.livePending.delete(key);
       const live = state.live.get(key); live?.lease.close(); live?.socket?.close(); if (live) await live.signer.destroy(); state.live.delete(key);
+      install(state, route);
+      return;
+    }
+    if (options?.clearLocalPark) {
+      state.admissionEpoch.set(key, (state.admissionEpoch.get(key) ?? 0) + 1);
+      clearLocalMobileTransportPark(state, route);
     }
     install(state, route);
   }); state.writes = work.catch(() => undefined); return work;
@@ -289,7 +338,13 @@ export async function joinMobileAgentNetSharedTask(input: string, displayName: s
   const result = await api.request<Awaited<ReturnType<SharedTaskApi['join']>>>('/api/device-link/shared-tasks/join', { method: 'POST', body: { invitation, displayName } });
   state.guard(); if (result.sharedTaskId !== route.resourceId || result.status !== 'joined' || !id(result.memberId) || typeof result.created !== 'boolean') throw new Error('INVALID_AGENT_NET_SHARING_ADMISSION');
   const reuse = old?.memberId === result.memberId && !old.retired;
-  await remember(state, { ...route, memberId: result.memberId, seedId: reuse ? old.seedId : toBase64Url(getRandomBytes(18)), retired: false }, reuse ? undefined : toBase64Url(getRandomBytes(32)));
+  await remember(
+    state,
+    { ...route, memberId: result.memberId, seedId: reuse ? old.seedId : toBase64Url(getRandomBytes(18)), retired: false },
+    reuse ? undefined : toBase64Url(getRandomBytes(32)),
+    undefined,
+    { clearLocalPark: true },
+  );
   return result;
 }
 export async function requestMobileAgentNetSharedTask(path: string, options: SharingRequestOptions, context: MobileSharingContext,
@@ -337,7 +392,7 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
     const sources: Array<{ route?: SharingSource; read(signal: AbortSignal): Promise<unknown> }> =
       [...origins.values()].map(route => ({ route, read: async signal => (await business(state, route)).request(path, { ...options, signal }) }));
     if (mobileAgentNetAllowsLegacy()) sources.push({ read: legacy });
-    const admission = (r: Route) => JSON.stringify([r.memberId ?? null, r.seedId ?? null, r.retired === true]);
+    const admission = (r: Route) => routeAdmission(state, r);
     const requestedAdmissions = new Map(state.book.routes.map(r => [routeKey(r), admission(r)]));
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12_000);
     const results: PromiseSettledResult<unknown>[] = new Array(sources.length); let cursor = 0;
@@ -462,7 +517,7 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
           } else if (prev && prev.signature === signature && now < prev.nextProbeAt) {
             continue;
           }
-          const capturedAdmission = routeAdmission(existing);
+          const capturedAdmission = routeAdmission(state, existing);
           let detailRemoved = false;
           let detailHealed = false;
           try {
@@ -470,7 +525,7 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
               '/api/device-link/shared-tasks/' + encodeURIComponent(existing.resourceId), { method: 'GET', signal: AbortSignal.timeout(3000) });
             state.guard();
             const currentRoute = state.book.routes.find(r => routeKey(r) === existingKey);
-            if (!currentRoute || routeAdmission(currentRoute) !== capturedAdmission) continue;
+            if (!currentRoute || routeAdmission(state, currentRoute) !== capturedAdmission) continue;
             if (detail && typeof detail.status === 'string' && Array.isArray(detail.guests)) {
               const member = detail.status === 'active' ? detail.guests.find(g => g.accountId === subject) : undefined;
               if (!member || !id(member.memberId)) {
@@ -478,7 +533,7 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
               } else if (member.memberId !== existing.memberId) {
                 const updated: Route = { ...existing, memberId: member.memberId, seedId: toBase64Url(getRandomBytes(18)), retired: false };
                 await remember(state, updated, toBase64Url(getRandomBytes(32)), capturedAdmission);
-                requestedAdmissions.set(existingKey, routeAdmission(updated));
+                requestedAdmissions.set(existingKey, routeAdmission(state, updated));
                 detailHealed = true;
               }
             }
@@ -493,7 +548,7 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
             const applyRemoval = state.writes.then(async () => {
               state.guard();
               const currentRoute = state.book.routes.find(r => routeKey(r) === existingKey);
-              if (!currentRoute || routeAdmission(currentRoute) !== capturedAdmission) return;
+              if (!currentRoute || routeAdmission(state, currentRoute) !== capturedAdmission) return;
               const removedAt = Date.now();
               const nextProbes = prev && prev.signature === signature ? prev.probes + 1 : 0;
               state.listedGuestTasks.delete(existing.resourceId);
@@ -518,23 +573,29 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
             await applyRemoval;
             continue;
           }
+          const currentRoute = state.book.routes.find(r => routeKey(r) === existingKey);
+          if (!currentRoute || routeAdmission(state, currentRoute) !== capturedAdmission) continue;
+          const currentBackoff = state.transportBackoff.get(existingKey);
+          const currentDeviceRemoved = state.connections.get(existingKey)?.getConnectionIssue()?.kind === 'device-removed';
           const latestNow = Date.now();
-          if (deviceRemoved && !backoff?.parked) {
-            const nextProbes = (prev?.probes ?? 0) + 1;
+          if ((!currentBackoff?.parked && !currentDeviceRemoved) || (currentBackoff?.serverRetryAt ?? 0) > latestNow) continue;
+          const latestPrev = state.parkedTransportSnapshots.get(existingKey);
+          if (currentDeviceRemoved && !currentBackoff?.parked) {
+            const nextProbes = (latestPrev?.probes ?? 0) + 1;
             state.parkedTransportSnapshots.set(existingKey, { signature, revivals: MOBILE_MAX_UNCHANGED_REVIVALS, nextProbeAt: latestNow + mobileParkedCooldownMs(nextProbes), probes: nextProbes });
             resetScopedConnection(state, existing, true);
             continue;
           }
-          if (!prev) {
+          if (!latestPrev) {
             state.parkedTransportSnapshots.set(existingKey, { signature, revivals: MOBILE_MAX_UNCHANGED_REVIVALS, nextProbeAt: latestNow + mobileParkedCooldownMs(0), probes: 0 });
             continue;
           }
-          if (prev.signature !== signature) {
+          if (latestPrev.signature !== signature) {
             state.parkedTransportSnapshots.delete(existingKey);
             resetScopedConnection(state, existing);
             continue;
           }
-          const nextProbes = prev.probes + 1;
+          const nextProbes = latestPrev.probes + 1;
           state.parkedTransportSnapshots.set(existingKey, { signature, revivals: MOBILE_MAX_UNCHANGED_REVIVALS, nextProbeAt: latestNow + mobileParkedCooldownMs(nextProbes), probes: nextProbes });
           resetScopedConnection(state, existing, true);
         }
