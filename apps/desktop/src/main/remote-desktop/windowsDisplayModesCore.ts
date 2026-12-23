@@ -323,7 +323,7 @@ export class WindowsDisplayModesManager {
             this.savedRestore.delete(displayId);
             throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
           }
-          if (!parsed || encodeWindowsModeId(saved.width, saved.height) === modeId) {
+          if (encodeWindowsModeId(saved.width, saved.height) === modeId) {
             beforeChange();
             await this.execChange(binary, restoreArgs(saved));
             this.savedRestore.delete(displayId);

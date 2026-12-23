@@ -445,6 +445,25 @@ describe('windowsDisplayModesCore', () => {
     ).rejects.toThrow('DESKTOP_DISPLAY_MODE_MISSING');
   });
 
+  it('rejects a mode-id mismatch when the restore rectangle is unavailable', async () => {
+    const calls: string[][] = [];
+    const run = vi.fn<WindowsDisplayModesExec>(async (_file, args) => {
+      calls.push(args);
+      if (args[0] === '--display-modes') return { stdout: modesJson(3840, 2160) };
+      if (args[0] === '--display-mode') return { stdout: 'ready\n' };
+      if (args[0] === '--display-mode-restore') return { stdout: 'ready\n' };
+      throw new Error(`unexpected args: ${args.join(' ')}`);
+    });
+    const manager = new WindowsDisplayModesManager(() => 'C:\\win-input.exe', run);
+    const rect = { x: 0, y: 0, width: 3840, height: 2160 };
+
+    await manager.set('disp-1', rect, '192001080', vi.fn(), { temporary: true });
+    await expect(
+      manager.set('disp-1', null, '192001080', vi.fn(), { restoringOriginal: true }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_MODE_MISSING');
+    expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(0);
+  });
+
   it('waits for physical display bounds with fractional-DPI tolerance and handles unplug/timeout/cancellation', async () => {
     vi.useFakeTimers();
     let rect: WindowsDisplayRect | null = { x: 0, y: 0, width: 3840, height: 2160 };
