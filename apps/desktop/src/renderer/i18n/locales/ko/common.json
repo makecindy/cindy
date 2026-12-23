@@ -25492,7 +25492,7 @@
       "cleared": "목표를 지웠습니다"
     },
     "wake": "목표 깨우기",
-    "wakeByMessage": "이 세션에 메시지를 보내 목표를 계속 진행하세요.",
+    "wakeByMessage": "계속하려면 메시지를 보내세요.",
     "networkResumeNotice": "네트워크가 복구되어 목표를 계속 진행합니다"
   },
   "review": {

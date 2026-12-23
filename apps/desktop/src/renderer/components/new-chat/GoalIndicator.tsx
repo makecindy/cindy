@@ -12,7 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { useGoalStatus } from '@/hooks/useGoalStatus';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { createLogger } from '@/lib/logger';
-import { goalApiFor, isRemoteSessionSticky } from '@/lib/makerTransport';
+import { goalApiFor } from '@/lib/makerTransport';
 import { resolveGoalIpcErrorMessage, type GoalActionChannel } from '@/lib/remoteCapabilityNotices';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
@@ -349,7 +349,7 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
   };
 
   const resumeKey = JSON.stringify([sessionId, goal.status, goal.waitingSince]);
-  const waitingOnHost = waiting && window.electronAPI.hostClientMode && !isRemoteSessionSticky(sessionId);
+  const waitingOnHost = waiting && window.electronAPI?.hostClientMode && !getStickySessionDeviceId(sessionId);
   const wakeByMessage = waitingOnHost &&
     (typeof window.electronAPI.maker.resumeGoal !== 'function' || unsupportedWake === resumeKey);
   const attention = isAttentionStatus(goal.status);

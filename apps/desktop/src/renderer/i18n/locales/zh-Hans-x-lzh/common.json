@@ -25492,7 +25492,7 @@
       "cleared": "目标已清"
     },
     "wake": "唤醒目标",
-    "wakeByMessage": "于此会话发一言，即可续行其目标。",
+    "wakeByMessage": "发一言，即可续行。",
     "networkResumeNotice": "网络已复，续推目标"
   },
   "review": {

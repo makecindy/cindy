@@ -25593,7 +25593,7 @@
       "cleared": "Tujuan dihapus"
     },
     "wake": "Wake goal",
-    "wakeByMessage": "Kirim pesan dalam sesi ini untuk melanjutkan tujuan.",
+    "wakeByMessage": "Kirim pesan untuk melanjutkan.",
     "networkResumeNotice": "Jaringan pulih — melanjutkan target"
   },
   "review": {
