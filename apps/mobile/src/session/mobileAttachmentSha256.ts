@@ -140,12 +140,22 @@ function matchesNativeErrorCode(error: unknown, expected: string): boolean {
   return code === expected || message.includes(expected);
 }
 
+async function loadAgentNetNative(): Promise<typeof import('../../modules/cindy-agent-net/src').agentNetNative | null> {
+  try {
+    const { agentNetNative } = await import('../../modules/cindy-agent-net/src');
+    return agentNetNative ?? null;
+  } catch {
+    return null;
+  }
+}
+
 async function trySha256FileNative(
   uri: string,
   expectedSize: number,
   signal?: AbortSignal,
 ): Promise<{ sha256: string; bytesRead: number } | null> {
-  const { agentNetNative } = await import('../../modules/cindy-agent-net/src');
+  const agentNetNative = await loadAgentNetNative();
+  if (!agentNetNative) return null;
   if (typeof agentNetNative?.beginSha256File === 'function'
     && typeof agentNetNative?.sha256FileCancellable === 'function'
     && typeof agentNetNative?.cancelSha256File === 'function') {
