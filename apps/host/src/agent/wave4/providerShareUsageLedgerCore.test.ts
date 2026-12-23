@@ -38,6 +38,7 @@ function profile(t: TestContext) {
 }
 
 function harness(t: TestContext, dir = profile(t), options: { assembly?: boolean } = {}) {
+  const hooks: { persist?: () => void } = {};
   const lease: ShareWriteLease = { profile: dir, assertCurrent() {}, assertDeliveryCurrent() {} };
   const state = { owner: 'u1', ownerGeneration: 1, policy: 0, hold: 0, held: false, scope: 'scope-1' as string | null };
   const authority = createShareWriteAuthority({
@@ -53,10 +54,12 @@ function harness(t: TestContext, dir = profile(t), options: { assembly?: boolean
   const wired = options.assembly ? createHostShareUsageLedger({ writer: host, epoch }) : null;
   const ledger: ShareUsageLedger = wired ?? createShareUsageLedger({
     writer: host, file: host.usageFile, epoch,
-    open: (file, transactionCheck) => createProviderShareUsageStore(file, { transactionCheck, deltaMinBaseEntries: 0 }),
+    open: (file, transactionCheck) => createProviderShareUsageStore(file, {
+      transactionCheck: () => { hooks.persist?.(); transactionCheck(); }, deltaMinBaseEntries: 0,
+    }),
   });
   return {
-    dir, state, host, ledger, wired, epoch,
+    dir, state, host, ledger, wired, epoch, hooks,
     restart: () => harness(t, dir, options),
     hold() { state.held = true; state.scope = null; state.hold++; },
     releaseHold() { state.held = false; state.scope = `scope-after-hold-${state.hold}`; },
@@ -356,8 +359,10 @@ test('direct receipts are recorded once: committed receipts are not redone acros
   assert.deepEqual(tokens(inspect(h)), [{ model: 'gpt', tokens: 10 }]);
 
   const second = receipt();
-  let step = 0;
-  const held = await send(h.ledger, second, () => { if (++step === 4) h.hold(); });
+  const held = await send(h.ledger, second, () => {
+    if (!h.state.held && tokens(inspect(h)).some(row => row.tokens === 20)) h.hold();
+  });
+  assert.equal(h.state.held, true);
   assert.equal(held.value, true);
   assert.equal(held.reply(), true);
   assert.deepEqual(tokens(inspect(h)), [{ model: 'gpt', tokens: 20 }]);
@@ -379,7 +384,7 @@ test('direct receipts are recorded once: committed receipts are not redone acros
 
   const third = receipt();
   let attempts = 0;
-  await assert.rejects(send(restarted.ledger, third, () => { if (++attempts === 3) throw new Error('executor revoked'); }), /executor revoked/);
+  await assert.rejects(send(restarted.ledger, third, () => { if (++attempts === 4) throw new Error('executor revoked'); }), /executor revoked/);
   assert.deepEqual(tokens(inspect(h)), [{ model: 'gpt', tokens: 20 }]);
   assert.equal(restarted.ledger.read(() => true), null);
   assert.equal((await send(restarted.ledger, third)).value, true);
@@ -500,4 +505,97 @@ test('invalid peer receipts and refused admission keep the shared instance reada
   await reader.preload();
   assert.deepEqual(h.ledger.state(), { ready: true, recoveries: 2 });
   assert.deepEqual(tokens(reader), []);
+});
+
+test('a borrowed view revoked mid-borrow cannot change usage memory, and a borrow that wrote before failing poisons the outer flush', async t => {
+  const h = harness(t);
+  await reconcile(h.ledger, ['m1']);
+  const usage = { kind: 'codex', providerId: 'openai', memberKey: 'device:member-1', samples: [sample(9)] };
+  let revoked = false;
+  const guard = () => { if (revoked) throw new Error('borrow revoked'); };
+  await h.ledger.transact(async (store, tx) => {
+    await assert.rejects(tx.borrow(async () => {
+      h.ledger.openUsage(guard);
+      revoked = true;
+      store.record('s1', 'm1', usage);
+    }), /borrow revoked/);
+    await store.flush();
+  });
+  assert.deepEqual(tokens(inspect(h)), []);
+  assert.deepEqual(h.ledger.read(store => tokens(store)), []);
+  assert.deepEqual(h.ledger.state(), { ready: true, recoveries: 1 });
+
+  revoked = false;
+  await assert.rejects(h.ledger.transact(async (store, tx) => {
+    await assert.rejects(tx.borrow(async () => {
+      const borrowed = h.ledger.openUsage(guard);
+      borrowed.record('s1', 'm1', usage);
+      revoked = true;
+      await borrowed.flush();
+    }), /borrow revoked/);
+    await store.flush();
+  }), changed);
+  assert.deepEqual(tokens(inspect(h)), []);
+  assert.equal(h.ledger.state().ready, false);
+  await h.ledger.preload();
+  assert.deepEqual(h.ledger.read(store => tokens(store)), []);
+  assert.deepEqual(h.ledger.state(), { ready: true, recoveries: 2 });
+});
+
+test('a receipt whose admission is revoked while its flush is writing is not committed and leaves the ledger file unchanged', async t => {
+  const h = harness(t);
+  await reconcile(h.ledger, ['m1']);
+  const saved = route();
+  await commitRoute(h.ledger, saved);
+  const before = readFileSync(h.host.usageFile, 'utf8');
+  let revoked = false;
+  h.hooks.persist = () => { revoked = true; };
+  const receipt = { shareId: 's1', memberId: 'm1', guestDeviceId: saved.guestDeviceId, sessionId: saved.sessionId, generation: saved.generation,
+    agentKind: 'codex', usageId: randomUUID(), samples: [sample(10)] };
+  await assert.rejects(h.ledger.recordReceipt({
+    ownerScope: OWNER, ownerDeviceId: DEVICE, executorDeviceId: saved.executorDeviceId, receipt,
+    admit: () => { if (revoked) throw new Error('executor revoked'); },
+  }), /executor revoked/);
+  assert.equal(revoked, true);
+  assert.equal(readFileSync(h.host.usageFile, 'utf8'), before);
+  assert.deepEqual(tokens(inspect(h)), []);
+});
+
+test('a membership view kept from a dropped instance follows the recovered instance, so cleanup another instance persisted keeps the member blocked', async t => {
+  const h = harness(t, undefined, { assembly: true });
+  const peer = providerShareGuestPeer('s1', 'm1', 'guest-pc');
+  let interrupted = false;
+  const ports = effects({
+    activeControllers: () => [peer],
+    async purgeControllers(_match, _strict, check) {
+      check();
+      if (interrupted) throw new Error('purge interrupted');
+    },
+  });
+  const share = (m1: string): ProviderShareOwned[] => [{
+    ...owned([])[0]!,
+    members: [{ ...person, memberId: 'm1', status: 'active', joinedAt: m1 }, { ...person, memberId: 'm2', status: 'active', joinedAt: J1 }],
+  }];
+  const ready = (memberId: string, joinedAt: string) => member.events.memberReady({ shareId: 's1', memberId, joinedAt });
+  const member = membership(h, ports);
+  assert.equal(await member.events.prepareSnapshot(share(J1), evidence), true);
+  assert.equal(ready('m1', J1), true);
+
+  await assert.rejects(h.ledger.transact(async store => {
+    store.record('s1', 'm2', { kind: 'codex', providerId: 'openai', memberKey: 'device:member-2', samples: [sample(4)] });
+    throw new Error('journal write failed');
+  }), /journal write failed/);
+  assert.equal(h.ledger.read(() => true), null);
+  assert.equal(ready('m1', J1), true);
+  assert.equal(ready('m2', J1), true);
+
+  interrupted = true;
+  await assert.rejects(member.events.prepareSnapshot(share(J2), evidence), /purge interrupted/);
+  assert.deepEqual(inspect(h).listPendingMemberCleanup(OWNER, DEVICE).map(row => [row.memberId, row.joinedAt]), [['m1', J2]]);
+  for (const joinedAt of [J1, J2]) assert.equal(ready('m1', joinedAt), false);
+  assert.equal(ready('m2', J1), false);
+
+  await h.ledger.preload();
+  for (const joinedAt of [J1, J2]) assert.equal(ready('m1', joinedAt), false);
+  assert.equal(ready('m2', J1), true);
 });
