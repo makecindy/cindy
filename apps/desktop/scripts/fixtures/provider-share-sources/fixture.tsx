@@ -1,11 +1,11 @@
+import { checkHostIpcArgs, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { ProvidersSection } from '../../../src/renderer/components/settings/ProvidersSection';
 import { mountPage, subscription, forbid } from '../../ui-page/harness';
 import { normalizeProviderGroupConfig, type ProviderGroupDisplayRead } from '../../../src/shared/providerGroup';
 import type { SubscriptionAccountCommand } from '../../../src/shared/subscriptionAccounts';
 
-// The isolated HTTP fixture lacks secure-context randomUUID. These are only
-// correlation IDs for mock login/cancel commands; no credential is generated.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -18,7 +18,7 @@ const provider = (id: string, name?: string) => ({
 });
 const providers: ProviderView[] = [provider('anthropic'), provider('openai')];
 const group = {
-  strategy: 'least', autoSwitch: true,
+  strategy: 'expiring', autoSwitch: true,
   members: [{ kind: 'local', label: 'Studio' }, { kind: 'device', label: 'Notebook', agentDeviceId: 'fixture-executor', providerId: 'anthropic' }],
 };
 const entries = [provider('anthropic', 'Team Anthropic'), provider('openai', 'Private OpenAI')];
@@ -32,8 +32,16 @@ const snapshot = {
   },
 };
 const refreshControl = { defer: false, pending: false, release: (): void => {} };
+const customMutationChecks: { action: 'disconnect' | 'delete'; scope: unknown; error: string | null }[] = [];
+function customMutation(action: 'disconnect' | 'delete', args: unknown[]) {
+  const entry = findHostIpcEntry('maker:provider:custom:' + action);
+  if (!entry) throw new Error('Missing custom provider contract');
+  const error = checkHostIpcArgs(entry, args);
+  customMutationChecks.push({ action, scope: args[1], error });
+  if (error) throw new Error(error);
+  return { ok: true as const };
+}
 const keySaveControl = { pending: false, release: (): void => {} };
-// Example quota snapshots in the host's own formats: 5 hours, weekly and one model-specific window.
 const accountUsage = (providerId: string, [session, week, model]: number[]) => {
   const now = Date.now();
   const window = (utilization: number, hours: number) => ({ utilization, resetsAt: Math.floor(now / 1000) + hours * 3600 });
@@ -49,6 +57,7 @@ const accountUsage = (providerId: string, [session, week, model]: number[]) => {
   } };
 };
 const subscriptionControl = { connected: false, commands: [] as { action?: string; providerId: string; loginKey?: string }[], cancel: (): void => {} };
+const notes: Record<string, string> = {};
 const received = [{
   shareId: 'fixture-received', memberId: 'fixture-member', providerId: 'anthropic',
   providerLabel: 'Anthropic', hostDeviceId: 'fixture-share-host', deviceName: 'Example computer',
@@ -77,6 +86,7 @@ Object.assign(window, { providerSourcesFixture: {
   snapshot,
   groupControl,
   refreshControl,
+  customMutationChecks,
   keySaveControl,
   subscriptionControl,
   devices: [{ deviceId: 'fixture-host', name: 'Studio', platform: 'darwin' }],
@@ -87,6 +97,20 @@ Object.assign(window, { providerSourcesFixture: {
 mountPage({
   route: '/settings?tab=providers&connect=anthropic',
   host: ctx => {
+    if (ctx.case === 'received-note') {
+      setDataOwnerGeneration('fixture-invitee');
+      received.push({ ...received[0], shareId: 'fixture-second', memberId: 'second-member',
+        hostDeviceId: 'second-host', deviceName: 'Private second computer' });
+    }
+    if (ctx.case === 'custom-owner-scope') {
+      setDataOwnerGeneration('fixture-owner', 1);
+      providers.push({
+        ...provider('anthropic', 'Fixture API'),
+        id: 'fixture-api', source: 'user', auth: { method: 'apiKey' },
+        agents: ['codex'], models: { codex: [{ id: 'fixture-model', name: 'Fixture model', efforts: [], defaultEffort: null }] },
+      });
+      snapshot.providerOrder = providers.map(item => item.id);
+    }
     refreshControl.defer = ctx.case === 'wizard-reopen';
     if (ctx.case.startsWith('legacy-upgrade')) providers.push(...['one', 'two'].map(suffix => ({
       ...provider('openai'), id: `legacy-openai-${suffix}`, name: `Old login ${suffix}`,
@@ -94,12 +118,12 @@ mountPage({
       ...(ctx.case === 'legacy-upgrade-shared' && suffix === 'one' ? { connected: false, suspended: true } : {}),
       models: { codex: [{ id: 'fixture-model', name: 'Fixture model', efforts: [], defaultEffort: null }] },
     })));
-    // These connections were already listed before upgrade, including their saved order.
-    if (ctx.case.startsWith('legacy-upgrade')) snapshot.providerOrder = providers.map(item => item.id);
-    if (ctx.case === 'builtin-save-guard') snapshot.providers.push({
+    if (ctx.case === 'builtin-save-guard' || ctx.case.endsWith('-key-editor')) snapshot.providers.push({
       ...provider('anthropic'), id: 'gemini', name: 'Gemini', connected: false,
+      removed: ctx.case.endsWith('-key-editor') ? false : undefined,
       agents: [], auth: { method: 'apiKey' }, audioModels: [{ id: 'fixture-media', name: 'Fixture' }],
     });
+    if (ctx.case.startsWith('legacy-upgrade') || ctx.case.endsWith('-key-editor')) snapshot.providerOrder = providers.map(item => item.id);
     return {
       subscriptionAccounts: {
         command: async (command: SubscriptionAccountCommand) => {
@@ -117,7 +141,7 @@ mountPage({
             identity: typeof ctx.data.identity === 'string' ? ctx.data.identity : 'alex@example.com',
             plan: command.providerId === 'anthropic' ? 'Max' : 'Plus', status: 'ready', directory,
             running: 0, paused: false, limit: 4, weight: 1 };
-          return { providerId: command.providerId, configured, strategy: 'least',
+          return { providerId: command.providerId, configured, strategy: 'expiring',
             ...(command.action === 'preview' && ctx.case.endsWith('-added') ? { defaultAdded: true } : {}),
             accounts: configured ? [
             { ...defaultAccount, usage: accountUsage(command.providerId, [2, 86, 16]) },
@@ -132,7 +156,11 @@ mountPage({
         await new Promise<void>(resolve => { keySaveControl.release = () => { keySaveControl.pending = false; resolve(); }; });
       },
       maker: {
-        listProviders: async () => snapshot,
+        listProviders: async () => ctx.case === 'custom-owner-scope'
+          ? { providers, providerOrder: snapshot.providerOrder, dataOwnerId: 'fixture-owner', ownerGeneration: 1 }
+          : snapshot,
+        disconnectCustomProvider: async (...args: unknown[]) => customMutation('disconnect', args),
+        deleteCustomProvider: async (...args: unknown[]) => customMutation('delete', args),
         scanLocalCli: async () => ({ detections: [] }),
         requestProviderModelsAutoRefresh: async () => ({ ok: true }),
         setProviderOrder: forbid('setProviderOrder'),
@@ -145,9 +173,16 @@ mountPage({
       },
       deviceLink: { listDevices: async () => ({ devices: [] }), getState: async () => ({ remoteControlEnabled: true }) },
       providerShare: {
+        readReceivedNotes: async () => ({ ...notes }),
+        setReceivedNote: async (owner: unknown, shareId: string, note: string) => {
+          notes[shareId] = note;
+          (window as unknown as { __uiPage: { emit(name: string, value: unknown): void } }).__uiPage.emit('receivedNotesChanged', owner);
+        },
+        onReceivedNotesChanged: subscription('receivedNotesChanged'),
         command: async () => ({ ready: true, providerIds: ctx.case === 'no-outgoing-shares' ? []
           : ctx.case === 'legacy-upgrade-shared' ? ['legacy-openai-one'] : ['openai'] }),
         onOwnedChanged: subscription('ownedChanged'),
+        onReceivedChanged: subscription('receivedChanged'),
       },
       providerGroup: {
         command: async (command: { action: string; display?: ProviderGroupDisplayRead }) => command.action === 'list' ? {}

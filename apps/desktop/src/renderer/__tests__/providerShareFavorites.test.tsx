@@ -40,8 +40,6 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('recipient-owned shared model favorites', () => {
-  // #8028 r4429989411 / unit: B's membership is absent/different on A.
-  // Exercise real projections and writes; never infer membership from an old favorite.
   it.each(['missing', 'different'])('uses B membership when A membership is %s and rejects replaced grants', mode => {
     publish(mode === 'missing' ? [] : [share('s1', 'a-member')], false);
     const bShare = share('s1', 'b-member');
@@ -77,8 +75,6 @@ describe('recipient-owned shared model favorites', () => {
     expect([...sources.result.current.values()]).toEqual(['share:s1', 'share:s2']);
     act(() => publish([{ ...share(), status: 'paused' }, { ...share('s2', 'm2'), hostCapable: false }]));
     expect(sources.result.current.size).toBe(0);
-    // 2026-11-23 用户裁决「保留并标注」: an owner computer that is only temporarily offline keeps its
-    // favorites resolvable (greyed with the catalog) instead of making them vanish and come back.
     act(() => publish([share(), { ...share('s2', 'm2'), hostOnline: false, hostCapable: false }]));
     expect([...sources.result.current.values()]).toEqual(['share:s1', 'share:s2']);
     act(() => publish([share('s1', 'replacement')]));
@@ -154,7 +150,6 @@ describe('recipient-owned shared model favorites', () => {
     const localShare = { ...share(), owner: { ...share().owner, region } };
     const peerRegion = region === 'cn' ? 'global' as const : 'cn' as const;
     const peerShare = { ...share('peer', 'peer-member'), owner: { ...share().owner, region: peerRegion } };
-    // 模拟重启前已有对方区域收藏，启动后该区域尚未成功加载。
     addModelFavorite({ ...config, providerId: providerShareFavoriteSource(peerShare) });
     publish([], false);
     const view = mount();
@@ -170,11 +165,9 @@ describe('recipient-owned shared model favorites', () => {
     const uid = view.result.current.items[0]!.uid;
     act(() => view.result.current.store.update(uid, { effort: 'low' }));
     expect(view.result.current.items[0]?.effort).toBe('low');
-    // 只清理确认退出的成员，未知区域继续保留。
     act(() => update([], [region], [localShare.memberId]));
     expect(view.result.current.items).toEqual([]);
     expect(listModelFavorites()).toEqual([expect.objectContaining({ providerId: providerShareFavoriteSource(peerShare) })]);
-    // 对方区域确认退出后清理它的最后一条收藏。
     act(() => update([], [region, peerRegion], [peerShare.memberId]));
     expect(listModelFavorites()).toEqual([]);
   });
@@ -192,13 +185,11 @@ describe('recipient-owned shared model favorites', () => {
     expect(listModelFavorites()).toHaveLength(3);
     act(() => a.result.current.store.add({ ...config, effort: 'low' }));
     expect(a.result.current.items).toHaveLength(2);
-    // 换账号再回来强制从持久化值加载，配置和来源仍完整。
     act(() => { setModelFavoritesOwner('other'); setModelFavoritesOwner('recipient'); });
     expect(a.result.current.items[0]).toMatchObject(config);
     expect(b.result.current.items).toHaveLength(1);
   });
 
-  // 回归：本机直写分享收藏时，改推理档不得把 ultrafast 收成普通 fast，否则星标对不上、再点会多一条。
   it('keeps ultrafast when editing a locally stored shared favorite', () => {
     const view = mount();
     const ultra = { ...config, fast: 'ultrafast' as const };
@@ -245,10 +236,6 @@ describe('recipient-owned shared model favorites', () => {
     expect(view.result.current.items).toHaveLength(0);
   });
 
-  // 测试价值（unit）：真实收藏 hook 添加配置，reconcileProviderShareFavorites 接收名单，
-  // 恢复后检查原 UID 和配置。依据：0.1.141 现场分享收藏失踪。已有用例覆盖未确认区域
-  // 和成员确定被替换；这里最小输入是一条收藏，原成员和供应商恢复前只收到一次缺行或旧别名。
-  // 单文件实测 3.09 秒。
   it.each(['missing', 'provider alias'] as const)('restores the same favorite after transient %s in a confirmed list', (interruption) => {
     const original = share();
     const view = mount();

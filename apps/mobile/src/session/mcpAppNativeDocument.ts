@@ -1,3 +1,4 @@
+import { Platform } from "react-native";
 import { Directory, File, Paths } from "expo-file-system";
 import { getRandomBytes } from "expo-crypto";
 import {
@@ -5,9 +6,17 @@ import {
   HOST_APP_SDK_PATH,
   CINDY_VIEW_STATE_SDK_PATH,
   CINDY_VIEW_STATE_REACT_SDK_PATH,
+  MCP_APP_RESOURCE_PRESENTED_SCRIPT,
+  pluginAssetType,
   type McpAppDocument,
 } from "@cindy/maker-shared/mcp-apps";
 import native from "../../modules/cindy-html-preview/src/CindyHtmlPreviewModule";
+import type { MobileViewPackage } from './mobileViewPackage';
+
+export function supportsNativeViewPackages(): boolean {
+  return process.env.EXPO_PUBLIC_CINDY_ENABLE_VIEW_PACKAGES === '1' &&
+    !!native?.appHostAvailable && typeof native.startApp === 'function' && typeof native.stop === 'function';
+}
 
 export interface McpAppNativeDocument {
   source: { uri: string };
@@ -17,8 +26,57 @@ export interface McpAppNativeDocument {
 }
 let swept = false;
 
-// Only geometry leaves the resource. The existing sandbox checks its window and
-// origin; the native View consumes this notification locally, before MCP routing.
+const IOS_INLINE_SCROLL = `<script data-cindy-ios-scroll>
+document.addEventListener('DOMContentLoaded', () => {
+  // WebKit zooms a small focused text field beyond the fixed native card slot.
+  // Increase just its editing size and let WebKit keep its normal pinch range.
+  const editingSize = document.createElement('style');
+  editingSize.textContent = 'input:focus { font-size: 16px !important }';
+  document.addEventListener('focus', event => {
+    // The previous field can disappear without firing blur. Measure the next
+    // field with the App's own styles, including any explicit larger font.
+    editingSize.remove();
+    const input = event.target;
+    if (input instanceof HTMLInputElement && !input.readOnly &&
+        ['text', 'search', 'email', 'tel', 'url', 'password'].includes(input.type) &&
+        parseFloat(getComputedStyle(input).fontSize) < 16) {
+      document.head.append(editingSize);
+      input.addEventListener('blur', () => editingSize.remove(), { once: true });
+    }
+  }, true);
+  const root = document.documentElement;
+  const body = document.body;
+  if (!body) return;
+  const style = document.createElement('style');
+  style.media = 'not all';
+  // First cascade layer: explicit plugin styles take precedence.
+  style.textContent = '@layer { :where(html) { overflow: clip } }';
+  document.head.prepend(style);
+
+  const defaultOverflow = value => value === 'visible' || value === 'clip';
+  const fitsViewport = () => {
+    if (innerHeight <= 0 || innerWidth <= 0 ||
+        Math.max(root.scrollHeight, body.scrollHeight) > innerHeight + 2 ||
+        Math.max(root.scrollWidth, body.scrollWidth) > innerWidth) return false;
+    const rootStyle = getComputedStyle(root);
+    const bodyStyle = getComputedStyle(body);
+    return defaultOverflow(rootStyle.overflowX) && defaultOverflow(rootStyle.overflowY) &&
+      bodyStyle.overflowX === 'visible' && bodyStyle.overflowY === 'visible';
+  };
+  const update = () => {
+    const media = fitsViewport() ? 'all' : 'not all';
+    if (style.media !== media) style.media = media;
+  };
+  const size = new ResizeObserver(update);
+  size.observe(root, { box: 'border-box' });
+  size.observe(body, { box: 'border-box' });
+  window.addEventListener('resize', update);
+  // Positioned content can change scroll extents without resizing either box.
+  document.addEventListener('touchstart', update, { passive: true, capture: true });
+  update();
+}, { once: true });
+</script>`;
+
 export const MCP_APP_FOCUS_SCRIPT = `<script data-cindy-mobile-focus>
 (()=>{
  let scheduled=false;
@@ -114,9 +172,6 @@ export const MCP_APP_FOCUS_SCRIPT = `<script data-cindy-mobile-focus>
 })();
 </script>`;
 
-// Android's WebStorage.deleteOrigin does not clear localStorage and has no
-// completion callback. Run in the new App origin, before any untrusted HTML,
-// and do not navigate to that HTML until IndexedDB deletion has completed.
 export const MCP_APP_STORAGE_BOOTSTRAP = `<!doctype html><meta charset="utf-8"><script>
 (async()=>{
   localStorage.clear();
@@ -132,10 +187,22 @@ export const MCP_APP_STORAGE_BOOTSTRAP = `<!doctype html><meta charset="utf-8"><
 })().catch(()=>{});
 </script>`;
 
-/** Reuse the installed loopback server; different ports give proxy and App distinct origins. */
+function androidStorageSupportProbe(bridgeKey: string): string {
+  const key = JSON.stringify(bridgeKey).replace(/</g, '\\u003c');
+  return `<script>
+if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') {
+  window.ReactNativeWebView.postMessage(JSON.stringify({
+    key:${key},message:{jsonrpc:'2.0',method:'ui/notifications/sandbox-webview-update-required'}
+  }));
+}
+</script>`;
+}
+
 export async function prepareMcpAppNativeDocument(
   document: McpAppDocument,
   bridgeKey: string,
+  isPageSession = false,
+  viewPackage?: MobileViewPackage,
 ): Promise<McpAppNativeDocument> {
   if (!native?.appHostAvailable || !native.startApp) throw new Error("MCP_APP_NATIVE_UPDATE_REQUIRED");
   const server = native;
@@ -149,7 +216,6 @@ export async function prepareMcpAppNativeDocument(
           try {
             child.delete();
           } catch {
-            /* OS cache eviction remains the fallback. */
           }
         }
       }
@@ -182,7 +248,21 @@ export async function prepareMcpAppNativeDocument(
     const sdkSource = typeof document.sdk?.source === "string" ? document.sdk.source : undefined;
     const resource = new File(directory, "0");
     resource.create();
-    const entries: string[][] = [["initialize.html", "2", "text/html"], ["resource.html", "0", "text/html"]];
+    const resourcePath = viewPackage ? '__cindy/assets/' + viewPackage.entry : 'resource.html';
+    const resourceLocation = '/' + resourcePath.split('/').map(encodeURIComponent).join('/');
+    const entries: string[][] = [["initialize.html", "2", "text/html"], [resourcePath, "0", "text/html"]];
+    if (viewPackage) {
+      let index = 6;
+      for (const [name, bytes] of viewPackage.files) {
+        const mime = pluginAssetType(name);
+        if (!mime) throw new Error('MCP_APP_INVALID_VIEW_PACKAGE');
+        const fileName = String(index++);
+        const file = new File(directory, fileName);
+        file.create();
+        file.writeSync(bytes);
+        entries.push(['__cindy/assets/' + name, fileName, mime]);
+      }
+    }
     if (sdkSource !== undefined) {
       const sdk = new File(directory, "3");
       sdk.create();
@@ -199,7 +279,9 @@ export async function prepareMcpAppNativeDocument(
     }
     const bootstrap = new File(directory, "2");
     bootstrap.create();
-    bootstrap.writeSync(MCP_APP_STORAGE_BOOTSTRAP);
+    bootstrap.writeSync(viewPackage
+      ? MCP_APP_STORAGE_BOOTSTRAP.replace("'/resource.html'", JSON.stringify(resourceLocation))
+      : MCP_APP_STORAGE_BOOTSTRAP);
     started.push(resourceToken);
     const resourceUrl = await start(
       root,
@@ -209,15 +291,20 @@ export async function prepareMcpAppNativeDocument(
       entries,
     );
     const html = (await import("@cindy/maker-shared/mcp-app-sdk")).withHostAppSdk(
-      document.html, new URL(HOST_APP_SDK_PATH, resourceUrl).href,
+      viewPackage?.html ?? document.html, new URL(HOST_APP_SDK_PATH, resourceUrl).href,
       addon ? { coreUrl: new URL(CINDY_VIEW_STATE_SDK_PATH, resourceUrl).href, reactUrl: new URL(CINDY_VIEW_STATE_REACT_SDK_PATH, resourceUrl).href } : undefined,
-      MCP_APP_FOCUS_SCRIPT,
+      MCP_APP_FOCUS_SCRIPT + (isPageSession
+        ? (document.readyWhen === 'document-load' ? MCP_APP_RESOURCE_PRESENTED_SCRIPT : "")
+        : Platform.OS === "ios" ? IOS_INLINE_SCROLL : ""),
     );
     resource.writeSync(html);
     const resourceOrigin = new URL(resourceUrl).origin;
     const proxy = new File(directory, "1");
     proxy.create();
-    proxy.writeSync(mcpAppSandboxDocument(bridgeKey, resourceUrl));
+    const proxyHtml = mcpAppSandboxDocument(bridgeKey, resourceUrl);
+    proxy.writeSync(Platform.OS === 'android'
+      ? proxyHtml.replace('<body>', `<body>${androidStorageSupportProbe(bridgeKey)}`)
+      : proxyHtml);
     const csp = `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src ${resourceOrigin}; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
     started.push(proxyToken);
     const proxyUrl = await start(root, "proxy.html", proxyToken, csp, [
@@ -228,13 +315,12 @@ export async function prepareMcpAppNativeDocument(
     return {
       source: { uri: proxyUrl },
       resourceUrl,
-      // Each server bootstraps its HttpOnly cookie then redirects to its one manifest entry.
       documentUrls: [
         proxyUrl,
         new URL("/proxy.html", proxyUrl).href,
         resourceUrl,
         new URL("/initialize.html", resourceUrl).href,
-        new URL("/resource.html", resourceUrl).href,
+        new URL(resourceLocation, resourceUrl).href,
       ],
       close,
     };

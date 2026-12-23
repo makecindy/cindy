@@ -1,13 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { hostPackagedReleaseIdentity } from './runtime-layout.mjs';
 
 const ENDPOINT_FILE = 'host-endpoint.json';
 
-/** Called only while holding the profile's service lease. */
-export function publishHostEndpoint(profile, baseUrl, instanceId, pid = process.pid) {
+export function publishHostEndpoint(profile, baseUrl, instanceId, pid = process.pid, release = hostPackagedReleaseIdentity()) {
   const file = path.join(profile, ENDPOINT_FILE);
-  const record = { pid, baseUrl, instanceId };
+  const record = {
+    pid,
+    baseUrl,
+    instanceId,
+    ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
+    ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
+    ...(release && typeof release.region === 'string' && release.region ? { region: release.region } : {}),
+  };
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     fs.writeFileSync(temporary, JSON.stringify(record), { mode: 0o600 });
@@ -18,7 +25,6 @@ export function publishHostEndpoint(profile, baseUrl, instanceId, pid = process.
   return () => {
     try {
       const current = JSON.parse(fs.readFileSync(file, 'utf8'));
-      // A late cleanup must never remove a replacement process's endpoint.
       if (current.instanceId === instanceId && current.pid === pid) fs.rmSync(file, { force: true });
     } catch (error) { if (error?.code !== 'ENOENT') throw error; }
   };
@@ -35,17 +41,30 @@ export function readHostEndpoint(profile) {
   return record;
 }
 
-async function controlRequest(profile, endpoint, pathname, body, timeoutMs = 5_000) {
+export async function controlRequest(profile, endpoint, pathname, body, timeoutMs = 5_000, headers = {}) {
   const token = fs.readFileSync(path.join(profile, 'host-api-token'), 'utf8').trim();
   const response = await fetch(`${endpoint.baseUrl}${pathname}`, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: { authorization: `Bearer ${token}`,
+    headers: { ...headers, authorization: `Bearer ${token}`,
       ...(endpoint.instanceId ? { 'x-cindy-host-instance': endpoint.instanceId } : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!response.ok) throw new Error(`Host control request failed (${response.status})`);
+  if (!response.ok) {
+    const failure = await response.json().catch(() => null);
+    const reported = failure?.error;
+    const code = typeof reported === 'string' ? reported
+      : reported && typeof reported.code === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(reported.code) ? reported.code : null;
+    const error = new Error(code
+      ? `Host control request failed (${response.status}): ${code}`
+      : `Host control request failed (${response.status})`);
+    if (pathname === '/api/providers' && response.status === 409 && code === 'owner_runtime_unavailable'
+      && failure.reason === 'HOST_PROFILE_IN_USE_BY_DESKTOP') {
+      Object.assign(error, { reason: failure.reason });
+    }
+    throw error;
+  }
   return response.json();
 }
 
@@ -57,16 +76,31 @@ export async function readHostProcessStatus(profile) {
     if (endpoint.instanceId && health.instanceId !== endpoint.instanceId) throw new Error('Host endpoint belongs to another instance');
     if (health.clientProtocol === 1 && health.pid !== endpoint.pid) throw new Error('Host process identity changed');
     return { running: true, pid: endpoint.pid, baseUrl: endpoint.baseUrl, runtime: health.runtime, instanceId: health.instanceId,
-      // The running Host's edition (a release's build region), so a client can refuse the other edition.
+      ...(typeof health.version === 'string' ? { version: health.version } : {}),
+      ...(typeof health.commit === 'string' ? { commit: health.commit } : {}),
       ...(typeof health.region === 'string' ? { region: health.region } : {}),
-      // How the running Host finds its outbound proxy (row 28; never an address or a setting).
       ...(health.outboundProxy && typeof health.outboundProxy === 'object' ? { outboundProxy: health.outboundProxy } : {}),
       ...(health.legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals: health.legacyPluginApprovals }),
+      ...(health.pluginChromium === undefined ? {} : { pluginChromium: health.pluginChromium }),
       ...(health.clientProtocol === undefined ? {} : { clientProtocol: health.clientProtocol }) };
   } catch (error) {
-    // An unresponsive service is not proof that its process has exited.
     return { running: null, pid: endpoint.pid, baseUrl: endpoint.baseUrl, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+export const MAINTENANCE_PREPARE_TIMEOUT_MS = 20_000;
+
+export function pinMaintenanceControl(profile, expectedInstance, options = {}) {
+  const endpoint = readHostEndpoint(profile);
+  if (!expectedInstance || endpoint?.instanceId !== expectedInstance) throw new Error('Maintenance Host changed');
+  const defaultTimeoutMs = options.timeoutMs ?? 5_000;
+  const prepareTimeoutMs = options.prepareTimeoutMs ?? MAINTENANCE_PREPARE_TIMEOUT_MS;
+  return body => {
+    const timeoutMs = body && typeof body === 'object' && body.action === 'prepare'
+      ? prepareTimeoutMs
+      : defaultTimeoutMs;
+    return controlRequest(profile, endpoint, '/control/maintenance-restart', body, timeoutMs);
+  };
 }
 
 export async function requestHostStop(profile) {
@@ -76,10 +110,33 @@ export async function requestHostStop(profile) {
   return controlRequest(profile, endpoint, '/control/stop', { instanceId: endpoint.instanceId });
 }
 
-export async function requestHostRemote(profile, action, deviceId) {
+export async function requestHostRemote(profile, action, deviceId, extra = {}) {
   const endpoint = readHostEndpoint(profile);
   if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
-  // 「重新加入」 waits on two service requests (Device Link, then Agent-Net enrollment, up to 10 s each).
-  return controlRequest(profile, endpoint, '/control/remote', { instanceId: endpoint.instanceId, action, deviceId },
-    action === 'rejoin' ? 30_000 : undefined);
+  return controlRequest(profile, endpoint, '/control/remote', { ...extra, instanceId: endpoint.instanceId, action, deviceId },
+    action === 'rejoin' || action.startsWith('ssh-') ? 30_000 : action === 'agent-net-on' ? 35_000 : undefined);
+}
+
+export async function requestHostTelegram(profile, action, input) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/telegram', { action, ...input }, 45_000);
+}
+
+export async function requestHostFeishu(profile, action, input) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/feishu', { action, ...input }, 45_000);
+}
+
+export async function requestHostProviders(profile) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/api/providers', {}, 30_000);
+}
+
+export async function requestHostDiscord(profile, action, input) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/discord', { action, ...input }, 45_000);
 }

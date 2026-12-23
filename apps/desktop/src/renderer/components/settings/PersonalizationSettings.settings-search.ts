@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const personalizationSettings = defineSettings({
   personalization: {
     id: 'personalization',
@@ -38,14 +37,14 @@ export const personalizationSettings = defineSettings({
   },
   subagents: {
     id: 'personalization.subagents',
-    tab: 'personalization',
+    tab: 'model-groups',
     targetId: 'settings-search-target-personalization-subagents',
     titleKey: 'settings.sections.subagentModels',
     sectionKey: 'settings.sections.subagentModels',
   },
   auxiliaryModels: {
     id: 'personalization.auxiliaryModels',
-    tab: 'personalization',
+    tab: 'model-groups',
     targetId: 'settings-search-target-personalization-auxiliary-models',
     titleKey: 'settings.sections.auxiliaryModels',
     sectionKey: 'settings.sections.auxiliaryModels',

@@ -1,3 +1,4 @@
+import { CindyAuthClient } from '@cindy/auth-client';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { fixture } from './fixture';
@@ -37,6 +38,7 @@ vi.mock('../../authManager', () => ({
   },
 }));
 vi.mock('../../appSessionState', () => ({
+  onAppSessionInvalidated: () => () => {},
   isAppSessionBoundaryPending: () => mock.pending,
   peekCommittedAppSession: () => ({
     mode: mock.mode,
@@ -44,6 +46,7 @@ vi.mock('../../appSessionState', () => ({
     generation: mock.generation,
   }),
 }));
+vi.mock('../../i18n.desktop', () => ({ getResolvedMainLocale: () => 'zh-CN', t: () => 'Cloud login' }));
 vi.mock('../../clientEndpointsService', () => ({ getClientEndpointForRealm: () => mock.baseUrl }));
 vi.mock('../../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: (event: { trusted: boolean }) => {
@@ -52,12 +55,10 @@ vi.mock('../../security/trustedAppRenderer', () => ({
 }));
 import { registerCloudSettingsClientIpc } from '../runtime';
 
-// Window creation fails: the IPC cases must never reach a usable login window.
 const createWindow = vi.fn<() => never>(() => { throw Error('fixture login window unavailable'); });
 let f: ReturnType<typeof fixture>;
 let sender: EventEmitter & { id: number; isDestroyed(): boolean };
 let event: { sender: typeof sender; trusted: boolean };
-// Main registers the bridge once per process; the tests drive the handlers it registered.
 const handlers = new Map<string, (event: unknown, raw: unknown) => unknown>();
 let quit: () => void;
 beforeAll(() => {
@@ -95,7 +96,6 @@ beforeEach(() => {
     device: 'controller-a',
     baseUrl: 'https://cis.example.test',
   });
-  // The restored account is announced like any auth change, so the bridge binds to it afresh.
   mock.authChanged!();
   f = fixture();
   sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false });
@@ -113,12 +113,10 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
-  // Quitting ends every cloud settings session and the login window.
   quit();
   f.stop();
   vi.useRealTimers();
 });
-// A throttled access check tells the renderer how long the service asked it to wait.
 it('passes the service\'s Retry-After of a throttled access check to the renderer', async () => {
   mock.fetch.mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '30' } }));
   await expect(call('instanceAccess', {})).rejects.toThrow('CLOUD_SETTINGS_BUSY retryAfterMs=30000');
@@ -127,8 +125,6 @@ it('passes the service\'s Retry-After of a throttled access check to the rendere
   expect(error.message).toContain('CLOUD_SETTINGS_BUSY');
   expect(error.message).not.toContain('retryAfterMs');
 });
-// An admitted account that only chats locally gets no hidden login window; the first instance
-// that needs a sign-in creates it.
 it('creates the login window only when an instance first needs a sign-in', async () => {
   mock.fetch.mockResolvedValueOnce(Response.json({ schemaVersion: 1, allowed: true }));
   await expect(call('instanceAccess', {})).resolves.toMatchObject({ allowed: true });
@@ -138,12 +134,9 @@ it('creates the login window only when an instance first needs a sign-in', async
       image: 'registry.example.test/cloud:0.1.113', readiness: { ready: false }, updateAvailable: false,
       latestReleaseTag: null, upgrade: { state: 'idle' }, loginRequired: true } };
   mock.fetch.mockResolvedValueOnce(Response.json({ instances: [target] }));
-  // Fixture window creation deliberately fails, after the window was asked for once.
   await expect(handler(CLOUD_LOGIN_WINDOW.open)(event, { deviceId: 'cloud-a' })).rejects.toThrow('CLOUD_SETTINGS_UNAVAILABLE');
   expect(createWindow).toHaveBeenCalledTimes(1);
 });
-// Ordinary clients: the access check of a region without a cloud instance service says so, so
-// the renderer stops asking; it still refuses an untrusted sender first and never reaches CIS.
 it('reports the access check of a client without a cloud instance service as unsupported', async () => {
   mock.baseUrl = '';
   await expect(call('instanceAccess', {})).rejects.toThrow('[CLOUD_SETTINGS_UNSUPPORTED]');
@@ -177,8 +170,6 @@ it.each(['signed-out', 'local', 'mismatch', 'boundary'])(
     expect(mock.fetch).not.toHaveBeenCalled();
   },
 );
-// A signed-out client must never reach CIS, whichever entry point the renderer calls.
-// Valid payloads, so each call is refused for the missing identity, not by validation.
 it('makes no CIS request from any entry point while signed out', async () => {
   Object.assign(mock, { mode: 'signed-out', authenticated: false, token: '' });
   mock.authChanged!();
@@ -188,8 +179,6 @@ it('makes no CIS request from any entry point while signed out', async () => {
     ['instanceList', {}],
     ['instanceCapacity', {}],
     ['instanceClaim', {}],
-    ['instanceInitialize', { deviceId }],
-    ['instanceLoginStart', { deviceId }],
     ['instanceRead', { deviceId }],
     ['instancePower', { deviceId, action: 'wake' }],
     ['instanceUpgrade', { deviceId, requestId: '00000000-0000-4000-8000-000000000000' }],
@@ -280,8 +269,6 @@ it.each(['destroyed', 'render-process-gone', 'navigation'])(
   },
 );
 
-// The auxiliary window has its own capability surface: even a trusted main
-// renderer must not submit/poll another window's login or bypass input validation.
 it('rejects cross-window login actions and invalid open parameters before network access', async () => {
   const invoke = (channel: string, raw: unknown) => handler(channel)(event, raw);
   await expect(invoke(CLOUD_LOGIN_WINDOW.open, { deviceId: 'cloud-a', owner: 'forged' })).rejects.toThrow('INVALID_PARAMS');
@@ -301,9 +288,126 @@ it('checks the owned login-required target without requesting maintenance or wak
   const open = handler(CLOUD_LOGIN_WINDOW.open);
   await expect(open(event, { deviceId: 'cloud-a' })).rejects.toThrow('CONFLICT');
   mock.fetch.mockResolvedValueOnce(Response.json({ instances: [{ ...target, status: { ...target.status, loginRequired: true } }] }));
-  // Fixture window creation deliberately fails. Reaching that stage proves an
-  // uninitialized instance doesn't need a maintenance runtime to open login.
   await expect(open(event, { deviceId: 'cloud-a' })).rejects.toThrow('CLOUD_SETTINGS_UNAVAILABLE');
   expect(mock.fetch).toHaveBeenCalledTimes(2);
   expect(mock.fetch.mock.calls.every(([url, init]) => String(url).endsWith('/manage/instances') && init?.method === 'GET')).toBe(true);
+});
+
+it('refuses window creation when the trusted opener navigates during target lookup', async () => {
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<Response>();
+  mock.fetch.mockImplementationOnce(() => { started.resolve(); return resume.promise; });
+  const opening = handler(CLOUD_LOGIN_WINDOW.open)(event, { deviceId: 'cloud-a' });
+  await started.promise;
+  sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  resume.resolve(Response.json({ instances: [{ instanceId: 'instance-a', deviceId: 'cloud-a', nameSequence: 1,
+    customLabel: null, status: { instanceId: 'instance-a', deviceId: 'cloud-a', desiredState: 'stopped', runtimeState: 'missing',
+      image: 'registry.example.test/cloud:0.1.113', readiness: { ready: false }, updateAvailable: false,
+      latestReleaseTag: null, upgrade: { state: 'idle' }, loginRequired: true } }] }));
+  await expect(opening).rejects.toThrow('SCOPE_CHANGED');
+  expect(createWindow).not.toHaveBeenCalled();
+});
+
+it('blocks the native Auth request when its opener navigates before the SDK sends', async () => {
+  const child = Object.assign(new EventEmitter(), { id: 22, send: vi.fn(), isDestroyed: () => false });
+  const win = Object.assign(new EventEmitter(), {
+    webContents: child, isDestroyed: () => false, isMinimized: () => false, isVisible: () => false,
+    isFullScreen: () => false, hide: vi.fn(), destroy: vi.fn(), setTitle: vi.fn(),
+  });
+  createWindow.mockReturnValueOnce(win as never);
+  const deviceId = 'cloud-a';
+  const target = { instanceId: 'instance-a', customLabel: null, deviceId, nameSequence: 1,
+    status: { instanceId: 'instance-a', deviceId, desiredState: 'running', runtimeState: 'missing',
+      image: 'registry.example.test/cloud:0.1.113', readiness: { ready: false }, updateAvailable: false,
+      latestReleaseTag: null, upgrade: { state: 'idle' }, loginRequired: true, ownership: { orgSlug: null } } };
+  mock.fetch.mockImplementation(async url => {
+    if (String(url).endsWith('/manage/instances')) return Response.json({ instances: [target] });
+    throw new Error('unexpected dispatch');
+  });
+  const original = CindyAuthClient.prototype.getProviders;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const providers = vi.spyOn(CindyAuthClient.prototype, 'getProviders').mockImplementationOnce(async function (this: CindyAuthClient) {
+    entered.resolve();
+    await resume.promise;
+    return original.call(this);
+  });
+  try {
+    await handler(CLOUD_LOGIN_WINDOW.open)(event, { deviceId });
+    const childEvent = { sender: child, trusted: true };
+    const { generation } = await handler(CLOUD_LOGIN_WINDOW.ready)(childEvent, {}) as { generation: number };
+    const login = handler(CLOUD_LOGIN_WINDOW.start)(childEvent, { generation });
+    await entered.promise;
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    resume.resolve();
+    await expect(login).rejects.toThrow();
+    expect(mock.fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/instance-login/api/manage/instances', '/instance-login/api/manage/instances',
+    ]);
+  } finally { resume.resolve(); providers.mockRestore(); }
+});
+
+it('advances login generation monotonically when closing and reopening the same window', async () => {
+  let pageState: { generation: number; target: { deviceId: string } | null } = { generation: -1, target: null };
+  let visible = false;
+  const child = Object.assign(new EventEmitter(), {
+    id: 23,
+    isDestroyed: () => false,
+    send: vi.fn((channel: string, payload: unknown) => {
+      if (channel === CLOUD_LOGIN_WINDOW.changed) {
+        const next = payload as typeof pageState;
+        if (next.generation >= pageState.generation) pageState = next;
+      }
+    }),
+  });
+  const win = Object.assign(new EventEmitter(), {
+    webContents: child,
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    isVisible: () => visible,
+    isFullScreen: () => false,
+    show: vi.fn(() => { visible = true; win.emit('show'); }),
+    focus: vi.fn(),
+    restore: vi.fn(),
+    hide: vi.fn(() => { visible = false; win.emit('hide'); }),
+    destroy: vi.fn(),
+    setTitle: vi.fn(),
+  });
+  createWindow.mockReturnValueOnce(win as never);
+  const deviceId = 'cloud-a';
+  const target = { instanceId: 'instance-a', customLabel: null, deviceId, nameSequence: 1,
+    status: { instanceId: 'instance-a', deviceId, desiredState: 'running', runtimeState: 'missing',
+      image: 'registry.example.test/cloud:0.1.113', readiness: { ready: false }, updateAvailable: false,
+      latestReleaseTag: null, upgrade: { state: 'idle' }, loginRequired: true, ownership: { orgSlug: null } } };
+  mock.fetch.mockImplementation(async url => {
+    if (String(url).endsWith('/manage/instances')) return Response.json({ instances: [target] });
+    throw new Error(`unexpected dispatch ${String(url)}`);
+  });
+  const providers = vi.spyOn(CindyAuthClient.prototype, 'getProviders').mockResolvedValue({
+    region: 'cn', attribution: 'phone', phone: true, email: false, social: [],
+  });
+  try {
+    const childEvent = { sender: child, trusted: true };
+    await handler(CLOUD_LOGIN_WINDOW.open)(event, { deviceId });
+    const first = await handler(CLOUD_LOGIN_WINDOW.ready)(childEvent, {}) as typeof pageState;
+    await handler(CLOUD_LOGIN_WINDOW.presented)(childEvent, {});
+    expect(pageState.target?.deviceId).toBe(deviceId);
+    expect(pageState.generation).toBe(first.generation);
+
+    await handler(CLOUD_LOGIN_WINDOW.close)(childEvent, { generation: first.generation });
+    expect(pageState.target).toBeNull();
+    const closedGeneration = pageState.generation;
+    expect(closedGeneration).toBeGreaterThan(first.generation);
+
+    await handler(CLOUD_LOGIN_WINDOW.open)(event, { deviceId });
+    expect(createWindow).toHaveBeenCalledTimes(1);
+    expect(pageState.target?.deviceId).toBe(deviceId);
+    expect(pageState.generation).toBeGreaterThan(closedGeneration);
+
+    const started = await handler(CLOUD_LOGIN_WINDOW.start)(childEvent, { generation: pageState.generation }) as { handle: string };
+    expect(started.handle).toBeTruthy();
+
+    await handler(CLOUD_LOGIN_WINDOW.close)(childEvent, { generation: first.generation });
+    expect(pageState.target?.deviceId).toBe(deviceId);
+  } finally { providers.mockRestore(); }
 });

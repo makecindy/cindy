@@ -1,15 +1,34 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
 
-export type HapticKind = 'selection' | 'commit';
+export type LegacyHapticKind = 'selection' | 'commit';
+export type HapticKind = LegacyHapticKind | 'read' | 'archive' | 'success';
 
-/** Optional enhancement: native hardware/policy gates run on every interaction.
- * Older builds and web stay silent; haptic failures must never interrupt an action.
- */
+interface CindyHapticsNativeModule {
+  readonly supportedKinds?: readonly string[];
+  play(kind: HapticKind): Promise<boolean>;
+}
+
+const LEGACY_FALLBACK: Record<HapticKind, LegacyHapticKind> = {
+  selection: 'selection',
+  commit: 'commit',
+  read: 'commit',
+  archive: 'commit',
+  success: 'commit',
+};
+
+function resolveNativeKind(native: CindyHapticsNativeModule, kind: HapticKind): HapticKind {
+  if (kind === 'selection' || kind === 'commit') return kind;
+  if (Array.isArray(native.supportedKinds) && native.supportedKinds.includes(kind)) {
+    return kind;
+  }
+  return LEGACY_FALLBACK[kind];
+}
+
 export function playHaptic(kind: HapticKind): void {
   try {
-    const native = requireOptionalNativeModule<{ play(kind: HapticKind): Promise<boolean> }>('CindyHaptics');
-    void native?.play(kind).catch(() => {});
+    const native = requireOptionalNativeModule<CindyHapticsNativeModule>('CindyHaptics');
+    if (!native) return;
+    void native.play(resolveNativeKind(native, kind)).catch(() => {});
   } catch {
-    // An unavailable native bridge is equivalent to unsupported hardware.
   }
 }

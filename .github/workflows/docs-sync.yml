@@ -1,0 +1,107 @@
+name: Sync user guides
+
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: sync-user-guides
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: github.repository == 'makecindy/cindy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      publish: ${{ steps.checkpoint.outputs.publish }}
+      parent: ${{ steps.previous.outputs.parent }}
+    env:
+      ASTRO_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        with:
+          package_json_file: apps/docs/package.json
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/docs
+      - name: Load published guide data and review cursor
+        id: previous
+        run: bash apps/docs/scripts/snapshot-store.sh read >> "$GITHUB_OUTPUT"
+      - name: Materialize guides and identify changed sources
+        id: range
+        run: |
+          node apps/docs/scripts/snapshot.mjs restore >> "$GITHUB_OUTPUT"
+          node apps/docs/scripts/sync-context.mjs --since "$(cat apps/docs/.sync/reviewed)" --out apps/docs/.sync >> "$GITHUB_OUTPUT"
+      - name: Collect recently answered public questions
+        id: questions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/docs/scripts/answered-questions.sh >> "$GITHUB_OUTPUT"
+      - name: Review affected product code and generate Markdown updates
+        if: steps.range.outputs.has_changes == 'true' || steps.questions.outputs.answered == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_BASE_URL: ${{ vars.ANTHROPIC_BASE_URL }}
+          DOCS_MODEL: ${{ vars.DOCS_SYNC_MODEL }}
+        run: |
+          test -n "$ANTHROPIC_API_KEY"
+          node apps/docs/scripts/request-sync.mjs --out "$RUNNER_TEMP/docs-response.json"
+      - name: Validate and apply the model response
+        if: steps.range.outputs.has_changes == 'true' || steps.questions.outputs.answered == 'true'
+        env:
+          # Passed only to reject any returned guide containing the workflow credential before upload.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: node apps/docs/scripts/snapshot.mjs update "$RUNNER_TEMP/docs-response.json"
+      - name: Advance only after verifying the effective site
+        id: checkpoint
+        if: steps.range.outputs.since != github.sha || steps.questions.outputs.seen == 'true' || steps.range.outputs.discarded != '0'
+        working-directory: apps/docs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          pnpm check
+          pnpm build:global
+          node scripts/check-edition.mjs dist global
+          pnpm build:cn
+          node scripts/check-edition.mjs dist cn
+          mkdir -p "$RUNNER_TEMP/guides"
+          cp .sync/{active.json,through} "$RUNNER_TEMP/guides/"
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.checkpoint.outputs.publish == 'true'
+        with:
+          name: checked-guides
+          path: ${{ runner.temp }}/guides/
+          if-no-files-found: error
+          retention-days: 2
+
+  checkpoint:
+    needs: review
+    if: needs.review.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: checked-guides
+          path: apps/docs/.sync
+      - name: Record verified data and cursor together
+        env:
+          PARENT: ${{ needs.review.outputs.parent }}
+        run: bash apps/docs/scripts/snapshot-store.sh publish "$PARENT"

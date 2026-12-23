@@ -19,7 +19,8 @@ export function NewChatDefaultPermissionSection() {
         <DefaultOverrideControls isCustomized={override != null}
           onReset={() => setNewChatDefaultPermissionMode(null)} />
       </div>
-      <PermissionSelector permissionMode={override ?? 'auto'}
+      <PermissionSelector permissionMode={override ?? 'followLast'}
+        onFollowLast={() => setNewChatDefaultPermissionMode(null)}
         vendorKey="cc" triggerVariant="field" allowedModes={DEFAULT_MODES}
         ariaContext={t(generalSettings.newChatPermission.titleKey)}
         onPermissionModeChange={setNewChatDefaultPermissionMode} />

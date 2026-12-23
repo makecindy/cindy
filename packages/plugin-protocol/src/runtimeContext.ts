@@ -1,4 +1,3 @@
-/** Data supplied by runtime providers. Origin is always attached by the Host. */
 export interface GhostContextBlock { id: string; text: string }
 export interface GhostMemoryEntry { id: string; title: string; content: string; type?: 'user' | 'feedback' | 'project' | 'reference' }
 export interface GhostSystemPromptFragment {

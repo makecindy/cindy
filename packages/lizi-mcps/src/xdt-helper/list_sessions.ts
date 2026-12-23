@@ -1,15 +1,3 @@
-/**
- * xdt-helper/list_sessions.ts —— history 类工具 2/3。
- *
- * 列出会话元数据(不含 messages 内容)。按 workdir / 时间段 / agentKind 任意组合过滤,
- * 默认按 createdAt desc。messageCount 用相关子查询带出(已过滤 rewindAt)。
- *
- * 设计:
- *  - 时间参数接受 ISO 8601 字符串, 内部转 unix ms 后入 SQL
- *  - 时间解析失败 → INVALID_ARGS (zod 之外的业务校验)
- *  - 默认不含 status='deleted'; includeDeleted=true 时全量返
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -25,6 +13,7 @@ import { historyDeviceShape, HISTORY_DEVICE_DESCRIPTION, queryHistoryDevices } f
 const DESCRIPTION = [
   HISTORY_DEVICE_DESCRIPTION,
   'sessionUrl 是可直接引用的任务链接；用 [任务标题](sessionUrl) 返回给用户。',
+  '需要链接到某条用户消息时，用返回的任务 id 调用 get_chat_history({session_ids: [id], roles: ["user"]})，取目标行的 clientId，按 get_chat_history 的说明在原 sessionUrl 上设置消息锚点。',
   '列出所选电脑数据库里的 session 元数据(id / title / workingDir / agentKind / model /',
   '时间戳 / messageCount 等), 按多种过滤条件组合查。**不返回 messages 内容** —',
   '要拉具体聊天内容请用 get_chat_history。',
@@ -36,7 +25,7 @@ const DESCRIPTION = [
   '【过滤参数】所有参数可任意组合, 不传 = 不过滤:',
   '  - workdir: 精确匹配 sessions.workingDir',
   '  - from / to: ISO 8601 时间窗 (from 含, to 不含), 按 time_field 过滤（默认创建时间，activity 为最近活动）',
-  '  - agent_kind: cc(Claude Code) | codex | pi',
+  '  - agent_kind: cc(Claude Code) | codex | pi | acp(插件引擎)',
   '  - include_deleted: 默认 false (排除 status=deleted)',
   '',
   'pinned 表示侧栏置顶状态。旧版远程电脑省略该字段时可查 get_task_digest。',
@@ -81,7 +70,7 @@ export function registerListSessionsTool(
         .optional()
         .describe('ISO 8601 时间字符串(不含), 过滤所选 time_field < to。'),
       agent_kind: z
-        .enum(['cc', 'codex', 'pi'])
+        .enum(['cc', 'codex', 'pi', 'acp'])
         .optional()
         .describe('过滤 agent 类型, 不传 = 全部返回。'),
       include_deleted: z
@@ -150,8 +139,6 @@ export function registerListSessionsTool(
         }
         queuedCounts = countsResult.counts;
       }
-      // Token 优化: orcaRole / parentSessionId / userSendAt 这几个字段在绝大多数
-      // session 上都是 null, 逐行带 null 会浪费 token。改成 omit-when-null。
       return okPayload({
         sessions: page.items.map((s) => {
           const out: Record<string, unknown> = {

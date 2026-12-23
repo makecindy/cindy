@@ -1,28 +1,17 @@
-/**
- * Main-process source of truth for the shared auxiliary-model chain.
- *
- * Only an explicit `models` override is persisted. An empty list (or a missing
- * file) means “automatic”, so restoring the default deletes the file rather
- * than writing a snapshot of the current built-in chain.
- */
-
-// The store itself lives in auxiliaryModelSettingsStoreCore.ts (shared with the Node Host).
-// This module builds the single Desktop instance; its ports resolve the Desktop modules when
-// called, never when this module loads.
 import { createAuxiliaryModelSettingsStore } from './auxiliaryModelSettingsStoreCore.js';
 import { app } from 'electron';
+import { isHostClientMode } from '../host-client-mode.js';
 import { hasExclusiveSharedLegacyUserDataAccess, hasLegacyOwnerNamespaceClaim, isLegacyOwnerNamespaceClaimedByOtherOwner } from '../ownerNamespaceMigration.js';
 
 let modelsRead: ((models: readonly string[]) => void) | undefined;
 
-/** Observe normalized, effective file reads, including supported external edits. */
 export function onAuxiliaryModelSettingsRead(observer: (models: readonly string[]) => void): void {
   modelsRead = observer;
 }
 
 const desktopStore = createAuxiliaryModelSettingsStore({
   app: { getPath: (name) => app.getPath(name) },
-  hasExclusiveSharedLegacyUserDataAccess: (...args) => hasExclusiveSharedLegacyUserDataAccess(...args),
+  hasExclusiveSharedLegacyUserDataAccess: (...args) => !isHostClientMode() && hasExclusiveSharedLegacyUserDataAccess(...args),
   hasLegacyOwnerNamespaceClaim: (...args) => hasLegacyOwnerNamespaceClaim(...args),
 });
 type Instance = typeof desktopStore;
@@ -57,10 +46,8 @@ export function resetAuxiliaryModelSettings(...args: Parameters<Instance['resetA
   return desktopStore.resetAuxiliaryModelSettings(...args);
 }
 
-/** 只观察保存事实：不自动迁移，不加载环境 override、动态目录或凭据。 */
 export function inspectAuxiliaryModelSettings(options: { ownerRoot: string; userDataPath: string; ownerId: string }): ReturnType<Instance['inspectAuxiliaryModelSettings']> {
   return desktopStore.inspectAuxiliaryModelSettings({ ...options, isLegacyOwnerNamespaceClaimedByOtherOwner: (...args) => isLegacyOwnerNamespaceClaimedByOtherOwner(...args) });
 }
 
-/** Internal Host settings adapter; uses the native persistence and revision lock. */
 export function getAuxiliaryModelSettingsStore() { return desktopStore.getAuxiliaryModelSettingsStore(); }

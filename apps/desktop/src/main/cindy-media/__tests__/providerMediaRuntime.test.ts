@@ -24,8 +24,6 @@ const hidden = {
 };
 
 describe('provider media runtime display switch', () => {
-  // Unit, #4577490768: the public port must retain the selected owner; Core's
-  // lifecycle harness substitutes this port, so it cannot catch a dropped argument.
   it('passes a selected video runtime to the configured connection resolver', async () => {
     const connection = { baseUrl: 'https://pi.example.invalid/v1', headers: {}, revision: 'pi-1', assertCurrent: vi.fn() };
     const resolveVideoConnection = vi.fn((_provider: string, _model: string, agent?: string) => agent === 'pi' ? connection : null);

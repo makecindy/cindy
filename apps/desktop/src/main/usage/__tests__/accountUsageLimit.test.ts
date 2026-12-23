@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  providers: [] as Array<{ id: string; auth: { native?: string } }>,
+  providers: [] as Array<{ id: string; auth: { native?: string }; subscriptionPool?: 'anthropic' | 'openai' }>,
   codex: vi.fn(),
   claude: vi.fn(),
   xai: vi.fn(),
@@ -27,8 +27,10 @@ import {
   codexAccountUsageLimit,
   readAccountUsageLimit,
   readRemoteAccountUsageLimit,
+  readRemotePoolUsageLimit,
   sessionUsesOtherMachineAccount,
   subscriptionFamilyOf,
+  subscriptionPoolAccountUsageLimit,
   xaiAccountUsageLimit,
 } from '../accountUsageLimit';
 import { CodexResetAutoUse, DEFAULT_CODEX_RESET_AUTO_USE } from '../codexResetAutoUse';
@@ -38,11 +40,7 @@ import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-lin
 import type { CodexAccountUsagePayload } from '../../usageBroadcaster';
 import { readLegacySubscriptionQuota } from '../../subscription-accounts/legacyQuota';
 
-// 远程 Agent 的任务撞上限额时,本机订阅快照属于另一个账号(2026-10-09:与 SSH 同一边界)。
 describe('sessionUsesOtherMachineAccount', () => {
-  // Unit regression, PR #9295: a task reset lookup must retain its exhausted
-  // account's reset time when another account makes the provider pool usable.
-  // Existing remote tests returned a single snapshot without the real pool adapter.
   it.each(['claude', 'codex'] as const)('keeps the exhausted task account reset time with a usable %s pool', async family => {
     const reset = Date.now() / 1000 + 3600;
     const now = Date.now();
@@ -93,6 +91,31 @@ describe('sessionUsesOtherMachineAccount', () => {
     expect(mocks.claude).not.toHaveBeenCalled();
   });
 
+  it('reads remote pool usage without a session scope for Claude and Codex pools', async () => {
+    const now = Date.now();
+    const soonReset = Math.floor(now / 1000) + 2200;
+    const invoke = vi.fn(async (_device: string, channel: string) => ({
+      ok: true,
+      result: channel === 'maker:usage:claude-subscription'
+        ? { providerId: 'anthropic', fiveHour: { utilization: 100, resetsAt: soonReset }, sevenDay: null, scoped: [] }
+        : {
+            providerId: 'openai',
+            appServerBuckets: {
+              codex: { limitId: 'codex', limitName: null, updatedAt: now, primary: { usedPercent: 100, resetsAt: soonReset, windowMinutes: 300 }, secondary: null },
+            },
+            webSnapshot: null,
+          },
+    }));
+    expect(await readRemotePoolUsageLimit({
+      deviceId: 'mini', providerId: 'anthropic', family: 'claude', agentKind: 'claude-code', modelId: 'claude-fable-5-2',
+    }, invoke)).toEqual({ limited: true, resetAtMs: soonReset * 1000 });
+    expect(invoke).toHaveBeenCalledWith('mini', 'maker:usage:claude-subscription', ['anthropic', true]);
+    expect(await readRemotePoolUsageLimit({
+      deviceId: 'mini', providerId: 'openai', family: 'codex', agentKind: 'pi', modelId: 'chatgpt/gpt-6',
+    }, invoke)).toEqual({ limited: true, resetAtMs: soonReset * 1000 });
+    expect(invoke).toHaveBeenCalledWith('mini', 'maker:usage:account', ['codex', 'openai']);
+  });
+
   it('SSH 远程工作区与远程 Agent(含分享来的供应商)都用另一台机器的账号', () => {
     expect(sessionUsesOtherMachineAccount({ remoteHostId: 'host-1' })).toBe(true);
     expect(sessionUsesOtherMachineAccount({ agentDeviceId: 'device-agent' })).toBe(true);
@@ -109,17 +132,15 @@ describe('sessionUsesOtherMachineAccount', () => {
     const read = (relative: string) => readFileSync(resolve(__dirname, relative), 'utf8');
     expect(read('../../maker-ipc/register.ts')).toContain('sessionUsesOtherMachineAccount(row)');
     expect(read('../../goal-host/index.ts')).toContain('sessionUsesOtherMachineAccount(row)');
-    // 目标模式对远程 Agent 也不回落本机网关预算(那台的独立账号本机目录认不出时同样如此)。
     expect(read('../../goal-host/index.ts')).toContain(
       'if (row?.agentDeviceId && !row.remoteHostId) return null;',
     );
-    expect(read('../../localDb/ipc/sessions.ts')).toContain(
+    expect(read('../../localDb/sessionBatchReads.ts')).toContain(
       'agentDeviceId: sessions.agentDeviceId,',
     );
   });
 });
 
-// 必须在未来:过期窗口的 app-server 桶会被选桶逻辑当作陈旧桶跳过。
 const NOW_SEC = Math.floor(Date.now() / 1000);
 const RESET_5H = NOW_SEC + 3 * 60 * 60;
 const RESET_WEEK = NOW_SEC + 5 * 24 * 60 * 60;
@@ -134,7 +155,6 @@ beforeEach(() => {
 
 describe('codexAccountUsageLimit', () => {
   it.each(['pi', 'claude-code'])('automatic reset refreshes the 100%% web slot before resuming %s', async agentKind => {
-    // Integration: old WHAM quota must not strand an existing wait after app-server redemption.
     const now = Date.now();
     const secondary = { usedPercent: 100, windowMinutes: 10080, resetsAt: now / 1000 + 4 * 86400 };
     let payload: CodexAccountUsagePayload = { accountId: 'account-id', secondary,
@@ -147,7 +167,7 @@ describe('codexAccountUsageLimit', () => {
       recordSnapshot: async webSnapshot => { payload = { ...payload, webSnapshot }; },
       clearSnapshot: async () => {}, readCachedSnapshot: async () => payload, now: () => now, onRefreshError: vi.fn(),
     });
-    await webReader({ fresh: true }); // Prime the throttle with the old 100% web quota.
+    await webReader({ fresh: true });
     const continueSession = vi.fn(async () => 'resumed' as const);
     let arm!: () => void;
     const armed = new Promise<void>(resolve => { arm = resolve; });
@@ -245,6 +265,20 @@ describe('codexAccountUsageLimit', () => {
 });
 
 describe('claudeAccountUsageLimit', () => {
+  it('expires overage at its own plan reset without ignoring another exhausted window', () => {
+    const snapshot = {
+      fiveHour: { utilization: 92, resetsAt: RESET_5H },
+      usingOverage: true,
+      representativeClaim: 'five_hour',
+    };
+    expect(claudeAccountUsageLimit(snapshot, null, RESET_5H * 1000 - 1))
+      .toEqual({ limited: true, resetAtMs: RESET_5H * 1000 });
+    expect(claudeAccountUsageLimit(snapshot, null, RESET_5H * 1000))
+      .toEqual({ limited: false, resetAtMs: null });
+    expect(claudeAccountUsageLimit({ ...snapshot, sevenDay: { utilization: 100, resetsAt: RESET_WEEK } }, null, RESET_5H * 1000))
+      .toEqual({ limited: true, resetAtMs: RESET_WEEK * 1000 });
+  });
+
   it('treats the rejected headers window as exhausted', () => {
     expect(
       claudeAccountUsageLimit({
@@ -312,7 +346,6 @@ describe('xaiAccountUsageLimit', () => {
 
 describe('subscriptionFamilyOf / readAccountUsageLimit', () => {
   it('maps a provider to its subscription family, independent of the agent', () => {
-    // 内置默认账号目录里不带 auth.native。
     mocks.providers = [
       { id: 'openai', auth: {} },
       { id: 'anthropic', auth: {} },
@@ -326,7 +359,6 @@ describe('subscriptionFamilyOf / readAccountUsageLimit', () => {
     expect(subscriptionFamilyOf('pi', 'xai')).toBe('xai');
     expect(subscriptionFamilyOf('codex', 'codex-work')).toBe('codex');
     expect(subscriptionFamilyOf('claude-code', 'kimi-coding')).toBeNull();
-    // 旧会话缺省 provider:只有 Codex 能确定是 ChatGPT 默认账号。
     expect(subscriptionFamilyOf('codex', null)).toBe('codex');
     expect(subscriptionFamilyOf('claude-code', null)).toBeNull();
   });
@@ -359,5 +391,88 @@ describe('subscriptionFamilyOf / readAccountUsageLimit', () => {
       resetAtMs: RESET_WEEK * 1000,
     });
     expect(mocks.xai).not.toHaveBeenCalled();
+  });
+
+  it('recognizes created subscription providers and resolves remote/pool limits for them', async () => {
+    mocks.providers = [
+      { id: 'anthropic-sub-a1b2c3d4', auth: {}, subscriptionPool: 'anthropic' },
+      { id: 'openai-sub-12345678', auth: {}, subscriptionPool: 'openai' },
+    ];
+    expect(subscriptionFamilyOf('claude-code', 'anthropic-sub-a1b2c3d4')).toBe('claude');
+    expect(subscriptionFamilyOf('codex', 'openai-sub-12345678')).toBe('codex');
+    expect(subscriptionFamilyOf('pi', 'openai-sub-12345678')).toBe('codex');
+
+    expect(subscriptionPoolAccountUsageLimit('claude', {
+      claudeUsage: { fiveHour: { utilization: 100, resetsAt: RESET_5H }, updatedAt: Date.now() },
+    }, { agentKind: 'claude-code' })).toEqual({ limited: true, resetAtMs: RESET_5H * 1000 });
+    expect(subscriptionPoolAccountUsageLimit('codex', {
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex',
+            limitName: null,
+            updatedAt: Date.now(),
+            primary: { usedPercent: 100, windowMinutes: 300, resetsAt: RESET_5H },
+            secondary: null,
+          },
+        },
+        webSnapshot: null,
+      },
+    }, { agentKind: 'pi', modelId: 'chatgpt/gpt-5.4' })).toEqual({ limited: true, resetAtMs: RESET_5H * 1000 });
+
+    const remoteClaude = await readRemoteAccountUsageLimit(
+      {
+        deviceId: 'host-1',
+        providerId: 'anthropic-sub-a1b2c3d4',
+        family: 'claude',
+        agentKind: 'claude-code',
+        sdkSessionId: 'sdk-created',
+      },
+      async (_deviceId, channel, args) => ({
+        ok: true,
+        result: await readLegacySubscriptionQuota(
+          async () => null,
+          channel,
+          args,
+          async () => ({ claudeUsage: { fiveHour: { utilization: 100, resetsAt: RESET_5H }, updatedAt: Date.now() } }),
+        ),
+      }),
+    );
+    expect(remoteClaude).toEqual({ limited: true, resetAtMs: RESET_5H * 1000 });
+
+    const remoteCodexFirstTurn = await readRemoteAccountUsageLimit(
+      {
+        deviceId: 'host-1',
+        providerId: 'openai-sub-12345678',
+        family: 'codex',
+        agentKind: 'pi',
+        modelId: 'chatgpt/gpt-5.4',
+        sdkSessionId: null,
+      },
+      async (_deviceId, channel, args) => ({
+        ok: true,
+        result: await readLegacySubscriptionQuota(
+          async (_provider, id) => id === 'openai-sub-12345678'
+            ? {
+                codexUsage: {
+                  appServerBuckets: {
+                    codex: {
+                      limitId: 'codex',
+                      limitName: null,
+                      updatedAt: Date.now(),
+                      primary: { usedPercent: 100, windowMinutes: 300, resetsAt: RESET_5H },
+                      secondary: null,
+                    },
+                  },
+                  webSnapshot: null,
+                },
+              }
+            : null,
+          channel,
+          args,
+        ),
+      }),
+    );
+    expect(remoteCodexFirstTurn).toEqual({ limited: true, resetAtMs: RESET_5H * 1000 });
   });
 });

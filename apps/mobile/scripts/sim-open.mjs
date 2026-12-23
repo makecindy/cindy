@@ -13,7 +13,6 @@ try {
   const { simulatorUdid, passthrough } = extractSimWhoamiUdidArgs(args);
   if (passthrough.length)
     throw new Error(`Unsupported arguments: ${passthrough.join(" ")}`);
-  // Do not boot an arbitrary default device or change the user's current target.
   const { deviceSet, targetBooted } = selectBootedSimulator(
     resolveSimulatorDeviceSets(),
     (set) =>
@@ -27,7 +26,6 @@ try {
     throw new Error(
       "Select one booted simulator with --udid; no device was changed.",
     );
-  // Device Hub only shows the system device set; Cindy's simulator has its own sidebar viewer.
   if (deviceSet.path)
     throw new Error(
       `The booted device belongs to the ${deviceSet.name} simulator; open it in Cindy's sidebar instead of an external window.`,

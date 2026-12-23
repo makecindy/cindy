@@ -4,11 +4,12 @@ import { Profiler } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import type { SessionStatusInfo } from '@/lib/makerChatStore';
 import type { WorkerInfo } from '../hooks/useWorkers';
-import { WorkerListToolbar } from '../RolePillDropdown';
+import { RolePillDropdown, WorkerListToolbar } from '../RolePillDropdown';
 import {
   addSessionAttention,
   clearSessionAttention,
@@ -46,10 +47,14 @@ function setPendingAsk(sessionId: string, pending: boolean) {
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, values?: { totalCount: number; activeCount: number }) =>
-      key === 'orca.rolePill.workerCountSummary' && values
+    t: (key: string, values?: { totalCount: number; activeCount: number; name?: string }) => {
+      if (key === 'orca.rolePill.focusSyncFailed') return `Could not confirm ${values?.name}`;
+      if (key === 'orca.createWorker.templates.developer.name') return '开发';
+      if (key === 'orca.createWorker.templates.reviewer.name') return '审查';
+      return key === 'orca.rolePill.workerCountSummary' && values
         ? `${values.totalCount} workers · ${values.activeCount} running`
-        : key,
+        : key;
+    },
   }),
 }));
 
@@ -61,7 +66,6 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }),
 }));
 
-// 与 RolePillDropdown.tsx 顶部的 hover 时序常量保持一致。
 const HOVER_OPEN_DELAY_MS = 60;
 const HOVER_CLOSE_DELAY_MS = 160;
 
@@ -104,10 +108,111 @@ function menuButton(): HTMLElement {
   return screen.getByRole('button', { name: 'orca.rolePill.layoutMenuLabel' });
 }
 
-// Tip 与 Radix Tooltip 都不产生 DOM 包装节点，⋮ 按钮的父元素即菜单 wrapper。
 function wrapperOf(element: HTMLElement): HTMLElement {
   return element.parentElement as HTMLElement;
 }
+
+it('uses remote activity to breathe on a Worker before the workflow snapshot catches up', () => {
+  const current = worker({ status: 'idle' });
+  const { container } = renderToolbar({ worker: current, workers: [current], pluginEngineDeviceId: 'host' });
+  try {
+    expect(container.querySelector('[data-worker-source-mark].session-status-breathing')).toBeNull();
+    act(() => applyRemoteSessionActivity('host', { sessionId: current.sessionId, phase: 'running', attention: false, compactDetail: '' }));
+    expect(container.querySelector('[data-worker-source-mark].session-status-breathing')).not.toBeNull();
+    act(() => applyRemoteSessionActivity('host', { sessionId: current.sessionId, phase: 'completed', attention: false, compactDetail: '' }));
+    expect(container.querySelector('[data-worker-source-mark].session-status-breathing')).toBeNull();
+  } finally {
+    act(() => clearRemoteSessionActivity());
+    cleanup();
+  }
+});
+
+describe('worker focus feedback', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it('marks only the locally selected row current when the server focus is different', () => {
+    const current = worker({ workerId: 'local', sessionId: 'local', role: 'reviewer', focused: false });
+    const view = render(<RolePillDropdown worker={current} workers={[worker(), current]}
+      selectedWorkerId="local" activeWorkerCount={2} onSwitchFocus={vi.fn()} onArchiveWorker={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '审查' }));
+    expect([...view.container.querySelectorAll('[aria-current="true"]')].map(node => node.textContent))
+      .toEqual([expect.stringContaining('审查')]);
+  });
+
+  it.each(['tabs', 'dropdown'])('%s shows a static clock only after 200 ms and immediately after failure', (layout) => {
+    const current = worker();
+    localStorage.setItem('orca-worker-list-layout-v1', layout);
+    const props = {
+      worker: current, workers: [current], selectedWorkerId: current.workerId, activeWorkerCount: 1,
+      softLimit: 5, hardLimit: 8, onOpenCreate: vi.fn(), onSwitchFocus: vi.fn(), onArchiveWorker: vi.fn(),
+    };
+    const pending = { workerId: current.workerId, status: 'pending' as const };
+    const view = render(<WorkerListToolbar {...props} focusSync={pending} />);
+    const icon = () => view.container.querySelector('[data-worker-focus-sync]');
+    act(() => { vi.advanceTimersByTime(199); });
+    expect(icon()).toBeNull();
+    view.rerender(<WorkerListToolbar {...props} focusSync={null} />);
+    act(() => { vi.advanceTimersByTime(5); });
+    expect(icon()).toBeNull();
+    view.rerender(<WorkerListToolbar {...props} focusSync={pending} />);
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(icon()?.getAttribute('data-worker-focus-sync')).toBe('pending');
+    expect(icon()?.classList.contains('animate-spin')).toBe(false);
+    const trigger = icon()?.closest('button');
+    view.rerender(<WorkerListToolbar {...props} focusSync={{ ...pending, status: 'failed' }} />);
+    expect(icon()?.getAttribute('data-worker-focus-sync')).toBe('failed');
+    expect(icon()?.closest('button')).toBe(trigger);
+    act(() => trigger?.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('Could not confirm 开发');
+  });
+
+  it('clears the open tooltip when the sync label disappears and ignores focus while it is absent', () => {
+    const current = worker();
+    const props = {
+      worker: current, workers: [current], selectedWorkerId: current.workerId, activeWorkerCount: 1,
+      onSwitchFocus: vi.fn(), onArchiveWorker: vi.fn(),
+    };
+    const failed = { workerId: current.workerId, status: 'failed' as const };
+    const view = render(<RolePillDropdown {...props} focusSync={failed} />);
+    const trigger = screen.getByRole('button', { name: '开发' });
+    act(() => trigger.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('Could not confirm 开发');
+
+    view.rerender(<RolePillDropdown {...props} focusSync={null} />);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    view.rerender(<RolePillDropdown {...props} focusSync={failed} />);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    view.rerender(<RolePillDropdown {...props} focusSync={null} />);
+    act(() => { trigger.blur(); trigger.focus(); });
+    view.rerender(<RolePillDropdown {...props} focusSync={failed} />);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('hides the tooltip while the Worker dropdown is open above its trigger', async () => {
+    const current = worker();
+    render(<RolePillDropdown worker={current} workers={[current]}
+      selectedWorkerId={current.workerId} activeWorkerCount={1}
+      onSwitchFocus={vi.fn()} onArchiveWorker={vi.fn()}
+      focusSync={{ workerId: current.workerId, status: 'failed' }} />);
+    const trigger = screen.getByRole('button', { name: '开发' });
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, window.innerHeight - 32, 100, 24));
+    act(() => trigger.focus());
+    expect(screen.getByRole('tooltip')).toBeTruthy();
+    fireEvent.mouseEnter(wrapperOf(trigger));
+    await act(async () => { vi.advanceTimersByTime(HOVER_OPEN_DELAY_MS); });
+    expect(screen.getByText('orca.rolePill.workersHeader').closest('.bottom-full')).toBeTruthy();
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+});
 
 describe('WorkerLayoutMenu hover interaction', () => {
   beforeEach(() => {
@@ -149,7 +254,7 @@ describe('WorkerLayoutMenu hover interaction', () => {
       expect(onOpenSettings).toHaveBeenCalledOnce();
       expect(onOpenCreate).not.toHaveBeenCalled();
       fireEvent.click(
-        layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /^developer/ }),
+        layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /^开发/ }),
       );
       expect(screen.getByText('5 workers · 2 running')).toBeTruthy();
     },
@@ -236,7 +341,6 @@ describe('WorkerLayoutMenu hover interaction', () => {
   });
 });
 
-// 使用真实提醒 store 驱动四个展示入口；防止只修 helper 却漏接其中一份列表。
 describe('Worker list task attention', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => {
@@ -265,17 +369,17 @@ describe('Worker list task attention', () => {
       const view = renderToolbar({ worker: current, workers: [current, hidden] });
       const openList = () =>
         fireEvent.click(
-          layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /^developer/ }),
+          layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /^开发/ }),
         );
 
-      // 未展开时：平铺 tab 或折叠入口都必须能看出隐藏 Worker 出错。
       expect(screen.getByLabelText('orca.rolePill.errorBadgeAria')).toBeTruthy();
       openList();
-      const row = screen.getAllByRole('button', { name: /reviewer.*gpt-5.4/ })[0];
-      expect(row.className).toContain('border-[var(--error-fg)]');
-      expect(
-        within(row.parentElement!).getByLabelText('orca.rolePill.errorBadgeAria'),
-      ).toBeTruthy();
+      const row = screen.getAllByRole('button', { name: /审查.*GPT-5\.4/ })[0];
+      const ordinaryRow = screen.getByRole('button', { name: /开发.*GPT-5\.4/ });
+      expect(row.className).toBe(ordinaryRow.className);
+      const errorDot = within(row).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' });
+      expect(errorDot.textContent).toBe('');
+      expect(errorDot.firstElementChild?.className).toContain('var(--card-status-error)');
 
       act(() => {
         clearSessionAttention(hidden.sessionId, { intent: 'explicit' });
@@ -288,15 +392,13 @@ describe('Worker list task attention', () => {
       fireEvent.keyDown(document, { key: 'Escape' });
       expect(screen.getByLabelText('orca.rolePill.awaitingBadgeAria')).toBeTruthy();
 
-      // 当前 Worker 等确认仍显示；错误优先于当前/隐藏 Worker 的蓝点。
       act(() => addSessionAttention(current.sessionId, 'awaiting'));
       expect(screen.getAllByLabelText('orca.rolePill.awaitingBadgeAria').length).toBe(
         layout === 'tabs' ? 2 : 1,
       );
       act(() => addSessionAttention(current.sessionId, 'error'));
-      expect(screen.getByRole('button', { name: /^developer/ }).className).toContain(
-        'border-[var(--error-',
-      );
+      const currentButton = screen.getByRole('button', { name: /^开发/ });
+      expect(within(currentButton).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeTruthy();
       if (layout === 'dropdown')
         expect(screen.queryByLabelText('orca.rolePill.awaitingBadgeAria')).toBeNull();
       act(() => {
@@ -305,9 +407,16 @@ describe('Worker list task attention', () => {
       });
       expect(screen.queryByLabelText('orca.rolePill.errorBadgeAria')).toBeNull();
       expect(screen.queryByLabelText('orca.rolePill.awaitingBadgeAria')).toBeNull();
+      const unreadDot = { name: 'orca.rolePill.unread' };
+      if (layout === 'dropdown') {
+        const trigger = screen.getByRole('button', { name: /^开发/ });
+        expect(within(trigger).queryByRole('img', unreadDot)).toBeNull();
+      } else {
+        expect(screen.getByRole('img', unreadDot).textContent).toBe('');
+      }
       openList();
-      expect(screen.getAllByLabelText('orca.rolePill.unread').length).toBeGreaterThan(0);
-      // 选中完成 Worker 后绿点隐藏，原来的「完成未读」语义不变。
+      const unreadRow = screen.getByRole('button', { name: /审查.*GPT-5\.4/ });
+      expect(within(unreadRow).getByRole('img', unreadDot).textContent).toBe('');
       view.rerender(
         <WorkerListToolbar
           worker={hidden}
@@ -328,6 +437,28 @@ describe('Worker list task attention', () => {
       expect(screen.queryByLabelText('orca.rolePill.unread')).toBeNull();
     },
   );
+
+  it('keeps the current error row distinct from its focusable actions', () => {
+    localStorage.setItem('orca-worker-list-layout-v1', 'dropdown');
+    const selected = worker();
+    const onEditWorker = vi.fn();
+    const onSwitchFocus = vi.fn();
+    addSessionAttention(selected.sessionId, 'error');
+    renderToolbar({ onEditWorker, onSwitchFocus });
+    fireEvent.click(screen.getByRole('button', { name: /^(?!.*GPT-5\.4)开发/ }));
+    const row = screen.getByRole('button', { name: /^开发.*GPT-5\.4/ });
+    expect(row.getAttribute('aria-current')).toBe('true');
+    expect(within(row).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeTruthy();
+    const edit = screen.getByRole('button', { name: 'orca.rolePill.editWorkerAria' });
+    const archive = screen.getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' });
+    expect(row.contains(edit)).toBe(false);
+    expect(row.contains(archive)).toBe(false);
+    edit.focus();
+    expect(document.activeElement).toBe(edit);
+    fireEvent.click(edit);
+    expect(onEditWorker).toHaveBeenCalledWith(selected.workerId);
+    expect(onSwitchFocus).not.toHaveBeenCalled();
+  });
 
   it.each(['execution-device', 'remote-worker', 'remote-lead'] as const)('%s 不读本机同 id 的任务提醒，仍保留运行态 error；错误压过完成未读', (location) => {
     const remote = worker({
@@ -375,7 +506,7 @@ describe('Worker list task attention', () => {
       expect(getSessionAttentionKinds().has(current.sessionId)).toBe(false);
       expect(screen.getByLabelText('orca.rolePill.awaitingBadgeAria')).toBeTruthy();
       fireEvent.click(
-        layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /developer/ }),
+        layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /开发/ }),
       );
       expect(screen.getAllByLabelText('orca.rolePill.awaitingBadgeAria').length).toBe(2);
       act(() => setPendingAsk(current.sessionId, false));

@@ -1,7 +1,5 @@
-// Compile the production NSIS hooks and exercise their Win32 preflight in an
-// isolated native harness. Does not install Cindy, change registry keys, or open UAC.
-// Run explicitly on Windows: node apps/desktop/scripts/check-windows-installer.mjs
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,41 +7,90 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 
-const require = createRequire(import.meta.url);
-const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const resources = path.join(desktop, 'resources');
-const { build, Platform, Arch } = require('app-builder-lib');
+export function resolveWindowsInstallerArch(
+  argv = process.argv.slice(2),
+  hostArch = process.arch,
+) {
+  let requested;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--arch') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Missing value for --arch (expected x64 or arm64).');
+      }
+      requested = next;
+      i += 1;
+    } else if (arg.startsWith('--arch=')) {
+      requested = arg.slice('--arch='.length);
+      if (!requested) {
+        throw new Error('Missing value for --arch (expected x64 or arm64).');
+      }
+    }
+  }
+  const resolved = (requested ?? hostArch).trim().toLowerCase();
+  if (resolved === 'arm64' || resolved === 'x64') {
+    return resolved;
+  }
+  throw new Error(
+    `Unsupported Windows installer check architecture: ${resolved} (expected x64 or arm64).`,
+  );
+}
 
-if (process.platform !== 'win32')
-  throw new Error('This check requires Windows and the NSIS toolchain.');
-const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-installer-check-'));
-console.log(`Installer check directory: ${root}`);
-try {
-  const payload = path.join(root, 'payload');
-  await fs.mkdir(path.join(payload, 'resources'), { recursive: true });
-  await fs.writeFile(
-    path.join(payload, 'CindyInstallerProbe.exe'),
-    'Compile fixture; never execute.',
+export function resolveElectronBuilderArch(archName, Arch) {
+  if (archName === 'arm64') return Arch.arm64;
+  if (archName === 'x64') return Arch.x64;
+  throw new Error(
+    `Unsupported Windows installer check architecture: ${archName} (expected x64 or arm64).`,
   );
-  await fs.writeFile(
-    path.join(root, 'package.json'),
-    JSON.stringify({
-      name: 'cindy-installer-probe',
-      version: '0.0.1',
-      description: 'Installer compile check',
-      author: 'Test',
-    }),
-  );
-  // Exercise the real electron-builder installer AND uninstaller templates, with
-  // a tiny inert payload. The generated setup is deliberately never launched.
-  await build({
-    projectDir: root,
-    prepackaged: payload,
-    targets: Platform.WINDOWS.createTarget('nsis', Arch.x64),
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  const entry = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(entry);
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(entry);
+  }
+}
+
+async function main() {
+  const require = createRequire(import.meta.url);
+  const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const resources = path.join(desktop, 'resources');
+  const { build, Platform, Arch } = require('app-builder-lib');
+
+  if (process.platform !== 'win32')
+    throw new Error('This check requires Windows and the NSIS toolchain.');
+  const archName = resolveWindowsInstallerArch();
+  const targetArch = resolveElectronBuilderArch(archName, Arch);
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-installer-check-'));
+  console.log(`Installer check directory: ${root} (arch: ${archName})`);
+  try {
+    const payload = path.join(root, 'payload');
+    await fs.mkdir(path.join(payload, 'resources'), { recursive: true });
+    await fs.writeFile(
+      path.join(payload, 'CindyInstallerProbe.exe'),
+      'Compile fixture; never execute.',
+    );
+    await fs.writeFile(
+      path.join(root, 'package.json'),
+      JSON.stringify({
+        name: 'cindy-installer-probe',
+        version: '0.0.1',
+        description: 'Installer compile check',
+        author: 'Test',
+      }),
+    );
+    await build({
+      projectDir: root,
+      prepackaged: payload,
+      targets: Platform.WINDOWS.createTarget('nsis', targetArch),
     config: {
       appId: 'app.cindy.installer-test',
       productName: 'CindyInstallerProbe',
-      electronVersion: '42.11.12',
+      electronVersion: '42.11.16',
       compression: 'store',
       directories: { output: path.join(root, 'out'), buildResources: resources },
       win: { signAndEditExecutable: false, sign: async () => {} },
@@ -119,8 +166,6 @@ try {
   assert.deepEqual(await fs.readdir(writable), ['uninstallerIcon.ico']);
   assert.equal(await fs.readFile(icon, 'utf8'), originalIcon);
 
-  // Deny writes only inside our unique fixture using the real current SID.
-  // This reproduces protected directories without changing system ACLs.
   const protectedDirectory = path.join(root, 'protected');
   await fs.mkdir(protectedDirectory);
   const acl = (args) => {
@@ -208,9 +253,13 @@ try {
   console.log(
     'PASS: directory access, locked/read-only files, cancellation, child exit and identity/scope preservation',
   );
-} finally {
-  // Delete only the unique test root allocated above, never an inferred workspace.
-  assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
-  assert.ok(path.basename(root).startsWith('cindy-installer-check-'));
-  await fs.rm(root, { recursive: true, force: true });
+  } finally {
+    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(root).startsWith('cindy-installer-check-'));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+if (isMainModule()) {
+  await main();
 }

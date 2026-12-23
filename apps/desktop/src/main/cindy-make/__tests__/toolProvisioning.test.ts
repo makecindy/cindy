@@ -24,8 +24,6 @@ afterAll(async () => {
 });
 
 describe('pinned platform tool catalog', () => {
-  // pnpm 11 reads this prefix. A differently-cased inherited twin can otherwise
-  // win on Windows and let a version probe download a project-selected manager.
   it('pins pnpm 11 version switching off without an inherited case twin', () => {
     const inherited = { PATH: '', PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS: 'true' };
     const env = makeToolProcessEnvironment({}, inherited, 'win32', 'C:\\home');
@@ -35,6 +33,7 @@ describe('pinned platform tool catalog', () => {
   });
   it.each([
     ['win32', 'x64', 5],
+    ['win32', 'arm64', 5],
     ['darwin', 'x64', 4],
     ['darwin', 'arm64', 4],
     ['linux', 'x64', 4],
@@ -51,8 +50,17 @@ describe('pinned platform tool catalog', () => {
       expect(artifact.executable).not.toMatch(/\\|\.\./);
     }
   });
+  it('selects native ARM64 Windows artifacts for win32/arm64', () => {
+    const byId = Object.fromEntries(makeToolCatalog('win32', 'arm64').map((a) => [a.id, a]));
+    expect(byId.git.url).toContain('MinGit-2.55.0.5-arm64.zip');
+    expect(byId.node.url).toContain('node-v22.23.2-win-arm64.zip');
+    expect(byId.node.executable).toBe('node-v22.23.2-win-arm64/node.exe');
+    expect(byId.pnpm.url).toContain('pnpm-win32-arm64.zip');
+    expect(byId.python.url).toContain('aarch64-pc-windows-msvc-install_only_stripped.tar.gz');
+    expect(byId.gitLfs.url).toContain('git-lfs-windows-arm64-v3.8.0.zip');
+  });
   it.each([
-    ['win32', 'arm64'],
+    ['win32', 'ia32'],
     ['freebsd', 'x64'],
     ['linux', 'ia32'],
   ])('has no guessed fallback for %s/%s', (platform, arch) => {
@@ -61,7 +69,6 @@ describe('pinned platform tool catalog', () => {
 });
 
 describe('private, atomic tool installation', () => {
-  // This suite isolates promotion semantics with a fake raw binary payload.
   const artifact = { ...makeToolCatalog('win32', 'x64').find((a) => a.id === 'pnpm')!, format: 'binary' as const };
   const setup = () => ({
     root: path.join(temp, String(++sequence)),
@@ -74,9 +81,6 @@ describe('private, atomic tool installation', () => {
     await writeFile(options.targetPath, 'test executable');
   });
 
-  // pnpm 11 has no Intel Mac standalone. The real installer must publish a
-  // PATH-discoverable shim beside its modules, rather than fail on a missing entry.
-  // Existing raw-binary promotion tests cannot cover this archive layout. Unit, no process spawn.
   it('publishes the official Node shim as pnpm for Intel Mac and preserves its sibling modules', async () => {
     const nodeArtifact = makeToolCatalog('darwin', 'x64').find((entry) => entry.id === 'pnpm')!;
     const input = { ...setup(), artifact: nodeArtifact };

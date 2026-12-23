@@ -1,11 +1,16 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { ProviderShareReceived } from '@cindy/device-link';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
+import { modelBrand } from '@cindy/model-providers/model-brand';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { isShortQuotaWindow } from '@cindy/maker-shared/quota-pool-math';
 import {
+  combineWeeklyWithShortWindow,
   weeklyQuota,
   type ProviderWeeklyQuota,
 } from '@/components/new-chat/useProviderWeeklyQuota';
@@ -13,8 +18,6 @@ import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
 import type { ProviderShareInsights } from '../../../shared/providerShareInsights';
 import { useProviderShareReceived } from './providerShareStore';
 
-// Popovers may retain their children during the closing animation. Stop reads at close,
-// while directly mounted model lists remain eligible for viewing.
 export const ProviderShareQuotaViewingContext = createContext(true);
 
 function shareIdentity(share: ProviderShareReceived | undefined): string {
@@ -24,11 +27,54 @@ function shareIdentity(share: ProviderShareReceived | undefined): string {
         share.memberId,
         share.status,
         share.hostCapable,
+        share.providerId,
+        share.providerLabel,
       ])
     : '';
 }
 
-function readWeeklyQuota(view: ProviderShareInsights): ProviderWeeklyQuota | null {
+type ShareQuotaWindows = {
+  weekly: ProviderWeeklyQuota;
+  short: { usedPercent: number; resetsAt: number | null } | null;
+};
+
+function shareWindowPoolKey(window: { label: string | null; models?: string[] }): string | null {
+  const group = parsePluginQuotaWindowLabel(window.label ?? '').groupName?.trim().toLowerCase();
+  if (group) return `group:${group}`;
+  if (window.models && window.models.length > 0) {
+    const ids = [...new Set(window.models.map((id) => id.trim().toLowerCase()).filter(Boolean))].sort();
+    if (ids.length > 0) return `models:${ids.join('\u0000')}`;
+  }
+  return null;
+}
+
+function isGeminiShareWindow(window: { label: string | null; models?: string[] }): boolean {
+  const group = parsePluginQuotaWindowLabel(window.label ?? '').groupName ?? '';
+  if (/\bgemini\b/i.test(group)) return true;
+  return Boolean(
+    window.models?.some((id) => {
+      const normalized = id.trim();
+      return /^gemini(?:-|$)/i.test(normalized) || /\bgemini\b/i.test(normalized) || modelBrand({ id: normalized })?.key === 'google';
+    }),
+  );
+}
+
+function sameShareWindowPool(
+  weeklyWindow: { label: string | null; models?: string[] },
+  candidate: { label: string | null; models?: string[] },
+): boolean {
+  const weekKey = shareWindowPoolKey(weeklyWindow);
+  const candidateKey = shareWindowPoolKey(candidate);
+  if (weekKey === null || candidateKey === null) return weekKey === candidateKey;
+  if (weekKey === candidateKey) return true;
+  if (weeklyWindow.models?.length && candidate.models?.length) {
+    const allowed = new Set(weeklyWindow.models);
+    return candidate.models.some((id) => allowed.has(id));
+  }
+  return false;
+}
+
+function readQuotaWindows(view: ProviderShareInsights, isAntigravity: boolean): ShareQuotaWindows | null {
   if (
     !view.capabilities.quota ||
     view.status.quota !== 'ready' ||
@@ -38,16 +84,34 @@ function readWeeklyQuota(view: ProviderShareInsights): ProviderWeeklyQuota | nul
     return null;
   const account = view.quota.accounts[0];
   if (account.state !== 'ready' || account.balance) return null;
-  const window = account.windows.find(
-    (item) => item.kind === 'week',
+  const nowMs = Date.now();
+  const liveWindows = account.windows.filter(
+    (item) => item.resetsAt === null || item.resetsAt > nowMs,
   );
-  return window
-    ? weeklyQuota(
-        100 - window.remainingPercent,
-        window.resetsAt === null ? null : window.resetsAt / 1000,
-        Date.now(),
-      )
-    : null;
+  const liveWeeks = liveWindows.filter((item) => item.kind === 'week');
+  const window = isAntigravity
+    ? liveWeeks.find(isGeminiShareWindow)
+      ?? (liveWeeks.some((item) => shareWindowPoolKey(item) !== null) ? undefined : liveWeeks[0])
+    : liveWeeks[0];
+  if (!window) return null;
+  const weekly = weeklyQuota(
+    100 - window.remainingPercent,
+    window.resetsAt === null ? null : window.resetsAt / 1000,
+    nowMs,
+  );
+  if (!weekly) return null;
+  const shortWindow = liveWindows.find(
+    (item) =>
+      isShortQuotaWindow({ kind: item.kind, windowMinutes: item.windowMinutes ?? 0 })
+      && sameShareWindowPool(window, item),
+  );
+  return {
+    weekly,
+    short: shortWindow ? {
+      usedPercent: 100 - shortWindow.remainingPercent,
+      resetsAt: shortWindow.resetsAt === null ? null : shortWindow.resetsAt / 1000,
+    } : null,
+  };
 }
 
 const RECHECK_MS = 5_000;
@@ -56,7 +120,7 @@ type Entry = {
   identity: string;
   hostOnline: boolean;
   readNotBefore: number;
-  quota: ProviderWeeklyQuota | null;
+  quota: ShareQuotaWindows | null;
   lastRead: number;
   revision: number;
   pending: Promise<void> | null;
@@ -90,8 +154,6 @@ function entryFor(shareId: string, identity: string, hostOnline: boolean): Entry
     entries.set(key, entry);
   } else if (entry.hostOnline !== hostOnline) {
     entry.hostOnline = hostOnline;
-    // A healthy direct path keeps rechecking permissions on schedule. Only
-    // an empty quota view can wait for a staggered retry after relay recovery.
     entry.readNotBefore = hostOnline && !entry.quota && !entry.pending
       ? Math.max(Date.now(), entry.lastRead + RECHECK_MS) + 500 + Math.floor(Math.random() * 1_500)
       : 0;
@@ -99,8 +161,6 @@ function entryFor(shareId: string, identity: string, hostOnline: boolean): Entry
   return entry;
 }
 
-// This observer lives above the directory's changing provider-reader tree. A rail
-// remount may reuse its entry, but actually closing/unmounting the picker clears it.
 export function useProviderShareQuotaViewing(viewing: boolean): void {
   useEffect(() => {
     const clearUnused = () => {
@@ -118,13 +178,13 @@ export function useProviderShareQuotaViewing(viewing: boolean): void {
   }, [viewing]);
 }
 
-/** Mounted rail only: read permission + quota, never request or retain usage history. */
 export function useProviderShareWeeklyQuota(deviceId: string): ProviderWeeklyQuota | null {
   useOptionalAuthUser();
   const viewing = useContext(ProviderShareQuotaViewingContext);
   const { received } = useProviderShareReceived();
   const shareId = providerShareIdOfAgentDeviceId(deviceId);
   const share = received.find((item) => item.shareId === shareId);
+  const isAntigravity = Boolean(share && isAntigravityProviderId(share.providerId, share.providerLabel));
   const identity = shareIdentity(share);
   const available = share?.status === 'active' && share.hostCapable;
   const entry = shareId ? entryFor(shareId, identity, share?.hostOnline === true) : null;
@@ -162,7 +222,7 @@ export function useProviderShareWeeklyQuota(deviceId: string): ProviderWeeklyQuo
         const request = window.electronAPI.providerShare.command({
           action: 'insights', shareId, includeUsage: false,
         }).then((view) => {
-          if (accept()) entry.quota = readWeeklyQuota(view);
+          if (accept()) entry.quota = readQuotaWindows(view, isAntigravity);
         }).catch(() => {
           if (accept()) entry.quota = null;
         }).finally(() => {
@@ -206,7 +266,6 @@ export function useProviderShareWeeklyQuota(deviceId: string): ProviderWeeklyQuo
       document.removeEventListener('visibilitychange', visibility);
       entry.listeners.delete(notify);
       if (!entry.listeners.size) {
-        // Briefly bridge directory remounts; do not retain unused snapshots forever.
         entry.expiry = setTimeout(() => {
           clear(entry);
           const key = JSON.stringify([entry.owner.dataOwnerId, shareId]);
@@ -214,10 +273,16 @@ export function useProviderShareWeeklyQuota(deviceId: string): ProviderWeeklyQuo
         }, RECHECK_MS);
       }
     };
-  }, [available, entry, identity, shareId, viewing]);
+  }, [available, entry, identity, isAntigravity, shareId, viewing]);
 
-  return viewing && available && entry && isDataOwnerGenerationCurrent(entry.owner) &&
-    document.visibilityState !== 'hidden' && entry.quota
-    ? weeklyQuota(entry.quota.usedPercent, entry.quota.resetsAt, Date.now())
-    : null;
+  if (!viewing || !available || !entry?.quota || !isDataOwnerGenerationCurrent(entry.owner) ||
+      document.visibilityState === 'hidden') return null;
+  const { weekly, short } = entry.quota;
+  const nowMs = Date.now();
+  return combineWeeklyWithShortWindow(
+    weeklyQuota(weekly.usedPercent, weekly.resetsAt, nowMs),
+    short?.usedPercent,
+    short?.resetsAt ?? null,
+    nowMs,
+  );
 }

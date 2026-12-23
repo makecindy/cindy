@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// Explicit native E2E: node apps/desktop/scripts/check-macos-region-snapping.mjs
-// Production entry: macos-snapshot.swift's JSON protocol against owned AppKit
-// windows. #7661 added window-at without initializing NSApplication, returning
-// 0 even over a real window. Unit tests mock native replies and cannot catch it.
-// Minimal failure: a fresh helper + window-at at the visible window's center.
-// --helper=<binary> runs the same assertions against a pre-fix shipping helper.
-// Requires a logged-in Mac desktop; AX region checks also require Accessibility.
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -60,7 +53,6 @@ async function eventually(operation, predicate, label) {
   do {
     result = await operation();
     if (predicate(result)) return result;
-    // E2E: allow WindowServer composition / AX exposure to catch up.
     await delay(30);
   } while (Date.now() < deadline);
   assert.fail(`${label}: ${JSON.stringify(result)}`);
@@ -104,15 +96,12 @@ try {
   assert.deepEqual(coveredContent.preferredRect, content.preferredRect, 'Content region remains identifiable underneath the screenshot overlay');
   await fixture({ op: 'overlay', ignore: true });
   await eventually(() => hit(opaque), r => r.hwnd === geometry.hwnd, 'Input-ignoring overlay must not intercept snapping');
-  // Re-enable input: a real occluder must block again, including on systems
-  // whose hit-testing treats visually transparent pixels as input regions.
   await fixture({ op: 'overlay', ignore: false });
   await eventually(() => hit(opaque), r => r.hwnd === overlay.overlay, 'Re-enabled opaque region must block again');
   const reference = await fixture({ op: 'state' });
   assert.ok([geometry.hwnd, overlay.overlay].includes(reference.transparentHit), 'Reference hit belongs to an owned window');
   assert.equal((await hit(transparent)).hwnd, reference.transparentHit, 'Transparent pixel follows native AppKit hit testing');
   await fixture({ op: 'hide' });
-  // A second fresh process catches accidental reliance on a previous session.
   const second = client(binary);
   assert.equal((await second({ op: 'window-at', ...point, exclude: [] })).hwnd, geometry.hwnd);
   console.log(JSON.stringify({ result: 'passed', seconds: +((performance.now() - started) / 1000).toFixed(2),

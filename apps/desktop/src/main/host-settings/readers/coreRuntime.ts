@@ -20,7 +20,6 @@ import { getSettingsReadContext } from '../readContext.js';
 import type { ReadonlySettingsInspection } from '../readTypes.js';
 import { readCoreSettings, type CoreSettingsStores } from './core.js';
 
-/** 生产适配表仅保存函数引用；模块加载时不读取设置、身份、目录或凭据。 */
 const stores: CoreSettingsStores = {
   collaboration: inspectCollaborationSettings,
   agentResource: inspectAgentResourceSettings,
@@ -43,7 +42,6 @@ const stores: CoreSettingsStores = {
   logUpload: inspectLogUploadSettings,
 };
 
-/** 快照聚合使用的生产入口；所有公开脱敏仍由最终 projection 负责。 */
 export function inspectCoreSettingsForSnapshot(): ReadonlySettingsInspection {
   return readCoreSettings({ getContext: getSettingsReadContext, stores });
 }

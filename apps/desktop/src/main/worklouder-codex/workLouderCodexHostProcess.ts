@@ -1,9 +1,3 @@
-/**
- * Isolated utility-process host for the optional Work Louder Codex Micro SDK.
- * The package is loaded only from a path resolved by Electron main; Cindy does
- * not bundle or copy the proprietary SDK.
- */
-
 import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -83,7 +77,6 @@ interface WorkLouderApi {
   onHidReceived?(listener: (event: unknown) => void): (() => void) | void;
   onJoystickMove?(listener: (event: unknown) => void): (() => void) | void;
   getDeviceStatus?(): Promise<WorkLouderDeviceStatus | WorkLouderRpcResult>;
-  /** Runtime field on `RPCApiOAI`; sharing it avoids a second RPC client on the same HID. */
   api?: WorkLouderFsApi;
 }
 
@@ -131,9 +124,7 @@ let lastLoggedError: string | null = null;
 let lastActivityPostedAt = 0;
 let permissionBlocked = false;
 const sdkLogBuckets = new Map<string, { startedAt: number; emitted: number; suppressed: number }>();
-/** The native SDK often logs a dead USB/BT handle instead of throwing. */
 let transportFaulted = false;
-/** Which device the current `api` handle belongs to, so probes can refresh it. */
 let connectedDevice: {
   deviceType: 'codex-micro' | 'creator-micro-2';
   isUsb: boolean;
@@ -147,7 +138,6 @@ let creatorKeymapRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let creatorKeymapRetryAt = 0;
 let creatorKeymap: readonly (readonly string[])[] = CREATOR_MICRO_2_AGENT_KEYMAP;
 let creatorKeymapGeneration = 0;
-/** The SDK offers no file RPC, so the board keeps its factory keymap. */
 let keymapUnsupported = false;
 
 if (parentPort) {
@@ -179,8 +169,6 @@ if (parentPort) {
       latestFrame = request.frame;
       requestApply();
     } else if (request?.kind === 'probe') {
-      // This is also used by background polling. Main owns explicit permission
-      // recovery and creates a fresh host through retryPermission/the toggle.
       requestProbe();
     } else if (request?.kind === 'discover') {
       requestDiscover();
@@ -264,7 +252,6 @@ function loadWorkLouderFsApi(
       ) as Partial<WorkLouderSdk>;
       if (typeof kit.WLRPCApi === 'function') return new kit.WLRPCApi(deviceComm, sdkLogger);
     } catch {
-      // ChatGPT nests the filesystem API under wl-device-kit; cindy-package may hoist it.
     }
   }
   return null;
@@ -312,7 +299,6 @@ async function drainApplyQueue(): Promise<void> {
       !stopping &&
       !permissionBlocked
     ) {
-      // Drop a stale handle before lighting or HID reuse it.
       if (discoverPending) {
         discoverPending = false;
         discoverPresence();
@@ -388,18 +374,6 @@ async function applyFrame(frame: WorkLouderCodexLightingFrame): Promise<void> {
   }
 }
 
-/**
- * Check the device is still physically there.
- *
- * Nothing in the SDK reports a disconnect, and a cached `api` handle keeps
- * looking valid after the cable is pulled — so the only way to find out is to
- * ask the device something and see whether it answers. `getDeviceStatus` is
- * that question: it is the cheapest round trip that reaches the hardware, and
- * its answer doubles as fresh battery and firmware values.
- *
- * Callers drive the cadence. This runs only while something is actually
- * showing connection state, so an idle app is not waking the device on a timer.
- */
 async function probeConnection(): Promise<void> {
   if (stopping || permissionBlocked) return;
   if (api) {
@@ -408,9 +382,6 @@ async function probeConnection(): Promise<void> {
       await disconnect();
     } else if (typeof api.getDeviceStatus === 'function') {
       try {
-        // Call it directly rather than through postDeviceStatus, which swallows
-        // failures — swallowing here would make every probe "succeed" and defeat
-        // the whole point. Same round trip also keeps battery and firmware fresh.
         const status = readWorkLouderDeviceStatusOrThrow(await api.getDeviceStatus());
         if (stopping || permissionBlocked) return;
         if (!transportFaulted) {
@@ -541,11 +512,6 @@ async function listenForAgentKeys(): Promise<void> {
   }
 }
 
-/**
- * Creator firmware often omits `method` on HID reports. Patch the SDK's JSON
- * parser so those lines become `v.oai.hid` / `v.oai.rad` notifies instead of
- * being dropped as "RPC call without id and method".
- */
 function recoverBareWorkLouderNotifies(comm: WorkLouderComm): void {
   const target = comm as WorkLouderComm & {
     parseRpcData?: (data: string) => boolean;
@@ -698,7 +664,6 @@ async function restoreCreatorKeymap(deviceApi: WorkLouderApi): Promise<void> {
   }
   creatorKeymapBound = false;
   creatorKeymapWritten = false;
-  // A snapshot that outlives its restore would overwrite the next, unrelated layout.
   await fs.rm(sessionPath, { force: true });
   hostLog('info', 'Work Louder pre-occupancy keymap restored');
 }
@@ -727,8 +692,6 @@ async function backupCreatorKeymap(
   } catch {
     await writeKeymapSnapshot(factoryPath, liveText);
   }
-  // Snapshot the whole document, but decide from the layer Cindy is about to
-  // overwrite. A stale Cindy map on another layer must not skip this capture.
   const sessionPath = path.join(
     keymapBackupDir,
     creatorMicro2KeymapSessionFileName(connectedDevice?.backupId),
@@ -765,9 +728,6 @@ async function bindCreatorAgentKeys(deviceApi: WorkLouderApi): Promise<void> {
   if (!comm) return;
   const generation = creatorKeymapGeneration;
   const fsApi = loadWorkLouderFsApi(deviceApi, comm);
-  // Optional in the SDK contract, and old firmware may refuse the file RPC. Stay on the
-  // factory keymap and say so, instead of leaving the bind loop to spin or reconnect on a
-  // board that can never be rewritten.
   const keepFactoryKeymap = async (reason: string): Promise<void> => {
     hostLog('warn', `Work Louder keymap bind ${reason}; keeping factory keymap`);
     keymapUnsupported = true;
@@ -816,8 +776,6 @@ async function bindCreatorAgentKeys(deviceApi: WorkLouderApi): Promise<void> {
   const next = applyCreatorMicro2AgentLayer(document, layerIndex, creatorKeymap, profileIndex);
   if (!next.changed) {
     creatorKeymapBound = true;
-    // Nothing was changed, so there is nothing to hand back, unless an earlier
-    // occupancy was never released and its snapshot is still waiting.
     if (next.alreadyBound && (await hasKeymapSession())) creatorKeymapWritten = true;
     clearCreatorKeymapRetry();
     hostLog(
@@ -912,13 +870,10 @@ async function ensureConnected(): Promise<WorkLouderApi | null> {
   const loaded = loadSdk();
   const nextComm = new loaded.WLDeviceCommImpl(sdkLogger);
   recoverBareWorkLouderNotifies(nextComm);
-  // A failed connect can already own native listeners/queues. Keep local
-  // ownership until success, and also close a late connection after stop/denial.
   let connected = false;
   try {
     connected = await nextComm.connect(candidate.device);
   } catch (error) {
-    // Notify main before awaiting native cleanup, which can itself hang.
     reportPermissionError(safeErrorMessage(error));
     throw error;
   } finally {
@@ -926,7 +881,6 @@ async function ensureConnected(): Promise<WorkLouderApi | null> {
       try {
         await nextComm.disconnect();
       } catch {
-        // Best effort; main also retires the utility process on permission denial.
       }
     }
   }
@@ -976,11 +930,6 @@ function postActivity(): void {
   post({ kind: 'activity' });
 }
 
-/**
- * The SDK exposes status as an optional RPC on some firmware versions. Keep
- * that compatibility failure non-fatal, but treat every other rejection as a
- * failed hardware round trip so unplugged handles are recycled promptly.
- */
 export function isOptionalDeviceStatusError(error: unknown): boolean {
   const record =
     typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : null;
@@ -1021,7 +970,6 @@ export async function postDeviceStatus(
   if (!stopping && !permissionBlocked) postDeviceState(deviceType, isUsbConnection, status);
 }
 
-/** Publish a device snapshot, clamping whatever the SDK handed back. */
 function postDeviceState(
   deviceType: 'codex-micro' | 'creator-micro-2',
   isUsbConnection: boolean,
@@ -1048,10 +996,6 @@ function postDeviceState(
 export function classifyConnectionError(
   message: string,
 ): 'connection-failed' | 'permission-required' | 'device-in-use' {
-  // Input Monitoring is a macOS authorization boundary. On Windows, the HID
-  // backend also reports transient handle contention as "access denied"; that
-  // must stay on the bounded connection retry path instead of tripping the
-  // permanent permission circuit breaker.
   if (
     process.platform === 'darwin' &&
     (isWorkLouderHidPermissionError(message) ||
@@ -1074,17 +1018,11 @@ function reportPermissionError(message: string): boolean {
   discoverPending = false;
   clearRetry();
   clearCreatorKeymapRetry();
-  // The SDK sometimes only logs denial. Release its active subscriptions and
-  // transport even when no RPC rejects, and let main retire a stuck native host.
   void disconnect();
   post({ kind: 'state', status: 'error', reason: 'permission-required' });
   return true;
 }
 
-/**
- * Creator Micro 2 ids stay unprefixed so existing backups keep matching. Codex
- * Micro backups share the directory, so they carry their own prefix.
- */
 function creatorKeymapBackupId(
   device: WorkLouderDevice,
   deviceType: 'codex-micro' | 'creator-micro-2',
@@ -1133,8 +1071,6 @@ function clearRetry(): void {
 async function disconnect(): Promise<void> {
   clearCreatorKeymapRetry();
   const currentApi = api;
-  // Denial must not cause more device writes, including keymap restoration.
-  // Keep its snapshot for the next authorized connection.
   if (currentApi && creatorKeymapWritten && !permissionBlocked) {
     try {
       await restoreCreatorKeymap(currentApi);
@@ -1154,7 +1090,6 @@ async function disconnect(): Promise<void> {
     try {
       unsubscribe();
     } catch {
-      // Subscription teardown is best effort before closing the HID transport.
     }
   }
   const unsubscribeStick = unsubscribeJoystick;
@@ -1163,7 +1098,6 @@ async function disconnect(): Promise<void> {
     try {
       unsubscribeStick();
     } catch {
-      // Subscription teardown is best effort before closing the HID transport.
     }
   }
   const current = comm;
@@ -1173,7 +1107,6 @@ async function disconnect(): Promise<void> {
   try {
     await current.disconnect();
   } catch {
-    // Connection teardown is best effort after a failed HID RPC.
   }
 }
 
@@ -1206,12 +1139,10 @@ async function stop(): Promise<void> {
   hidListeningRequested = false;
   clearRetry();
   clearCreatorKeymapRetry();
-  // Client disconnectHost() kills this process after 1s. Do not wait on SDK RPCs.
   await awaitWithTimeout(applyTask, 400);
   await awaitWithTimeout(creatorKeymapBinding, 400);
   const currentApi = api;
   if (currentApi && !permissionBlocked) {
-    // Cindy's keymap can bind up to 13 task-key threads; clear them all.
     const off = createWorkLouderCodexOffFrame(WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT);
     await awaitWithTimeout(
       Promise.allSettled([

@@ -1,7 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { SettingsSubpageBackContext, useSettingsEscape } from '../useSettingsEscape';
 
-/** Give a real settings section the window-level Escape handling it gets in SettingsView. */
 export function SettingsEscapeHarness({ children }: { children: ReactNode }) {
   const root = useRef<HTMLDivElement>(null);
   const [exited, setExited] = useState(false);

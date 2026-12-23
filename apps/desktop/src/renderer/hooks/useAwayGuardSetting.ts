@@ -6,7 +6,6 @@ import type { AwayGuardDelaySeconds, AwayGuardPreviewResult, AwayGuardState } fr
 
 type PreviewState = 'idle' | 'starting' | Extract<AwayGuardPreviewResult, { ok: false }>['reason'];
 
-/** Local privacy screen preferences and the last attempt to show the screen. */
 export function useAwayGuardSetting() {
   const { t } = useTranslation();
   const [preview, setPreview] = useState<PreviewState>('idle');
@@ -15,8 +14,6 @@ export function useAwayGuardSetting() {
   const [busy, setBusy] = useState(false);
   const mounted = useRef(false);
   const generation = useRef(0);
-  // Main confirms the OS version (macOS 14+, supported Hyprland). Windows is implemented
-  // but off until verified on Windows hardware (WINDOWS_PRIVACY_SCREEN_ENABLED).
   const supported = ['darwin', 'linux'].includes(window.electronAPI?.platform ?? '');
 
   const applyState = useCallback((next: AwayGuardState) => {
@@ -61,7 +58,6 @@ export function useAwayGuardSetting() {
         if (generation.current === current) {
           applyState(next);
         } else {
-          // A focus read may have finished before the preference was committed.
           void refresh();
         }
       } catch {

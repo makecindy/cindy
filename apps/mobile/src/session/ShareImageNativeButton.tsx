@@ -7,7 +7,6 @@ export interface ShareImageNativeButtonProps {
   children: ReactNode;
 }
 
-/** Non-iOS platforms retain the existing share action. */
 export function ShareImageNativeButton({
   children,
 }: ShareImageNativeButtonProps) {

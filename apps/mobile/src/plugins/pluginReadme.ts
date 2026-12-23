@@ -11,15 +11,8 @@ import {
 import type { RemoteInvoke } from "@/device-link/mobileMakerTransport";
 import { parseMobileMarkdown } from "@/session/messageMarkdown";
 
-/**
- * Plugin detailed introduction (manifest.readme) on the phone: the detail resource only says
- * one exists; the content is fetched from the Host when the page opens. Only package images
- * the Host returned are shown.
- */
-/** Same action id as the Host's `PLUGIN_README_ACTION` (mobilePageService). */
 export const PLUGIN_README_ACTION = "readme:get";
 
-/** Host reply shape check; anything else is treated as a failed read. */
 export function parsePluginReadme(value: unknown): GhostReadmeContent | null {
   if (value === null) return null;
   const raw = value as Partial<GhostReadmeContent> | undefined;
@@ -36,14 +29,9 @@ export function parsePluginReadme(value: unknown): GhostReadmeContent | null {
   const images: Record<string, string> = {};
   for (const [path, uri] of Object.entries(raw.images))
     if (typeof uri === "string" && uri.startsWith("data:image/")) images[path] = uri;
-  // 手机的 Markdown 解析器只认行内图片：引用式图片先改写成行内，图片查表和渲染用同一份正文。
   return { path: raw.path, markdown: inlineGhostReadmeReferenceImages(raw.markdown), images };
 }
 
-/**
- * Image sources keyed by the URLs exactly as the reader sees them. Only package images the
- * Host returned are listed; every other image renders as the reader's text placeholder.
- */
 export function pluginReadmeImageSources(
   content: GhostReadmeContent,
 ): ReadonlyMap<string, { uri: string }> {

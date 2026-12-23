@@ -1,13 +1,22 @@
-/**
- * Window-local open state of the new-computer setup dialog. Settings, the first sign-in check
- * and the checklist open the same dialog; nothing here is persisted.
- */
 import { useSyncExternalStore } from 'react';
+
+import type {
+  SetupMigrationChecklistItem,
+  SetupMigrationFirstRunGuide,
+} from '../../../shared/setupMigration';
+
+export interface SetupMigrationOpenOptions {
+  initialDeviceId?: string;
+  initialSourceName?: string;
+  autoPreview?: boolean;
+}
 
 export interface SetupMigrationDialogState {
   open: boolean;
-  /** Bumps on every open so the dialog restarts from a clean state. */
   session: number;
+  initialDeviceId?: string;
+  initialSourceName?: string;
+  autoPreview?: boolean;
 }
 
 let state: SetupMigrationDialogState = { open: false, session: 0 };
@@ -18,12 +27,18 @@ function emit(next: SetupMigrationDialogState): void {
   for (const listener of listeners) listener();
 }
 
-export function openSetupMigration(): void {
-  emit({ open: true, session: state.session + 1 });
+export function openSetupMigration(options?: SetupMigrationOpenOptions): void {
+  emit({
+    open: true,
+    session: state.session + 1,
+    ...(options?.initialDeviceId ? { initialDeviceId: options.initialDeviceId } : {}),
+    ...(options?.initialSourceName ? { initialSourceName: options.initialSourceName } : {}),
+    ...(options?.autoPreview ? { autoPreview: true } : {}),
+  });
 }
 
 export function closeSetupMigration(): void {
-  if (state.open) emit({ ...state, open: false });
+  if (state.open) emit({ open: false, session: state.session });
 }
 
 export function subscribeSetupMigration(listener: () => void): () => void {
@@ -41,7 +56,6 @@ export function useSetupMigrationDialog(): SetupMigrationDialogState {
   return useSyncExternalStore(subscribeSetupMigration, getSetupMigrationState);
 }
 
-/** Settings and the dialog re-read the persisted checklist after either changes it. */
 const stateListeners = new Set<() => void>();
 
 export function notifySetupMigrationStateChanged(): void {
@@ -55,14 +69,8 @@ export function subscribeSetupMigrationStateChanged(listener: () => void): () =>
   };
 }
 
-/**
- * "Go through the list": this window walks the checklist one item at a time, opening each item's
- * Settings page. Window-local; the persisted checklist stays the source of truth for done items.
- */
 export interface SetupMigrationWalkthroughState {
-  /** Item ids in list order, captured when the walkthrough started. */
   ids: readonly string[];
-  /** Index into `ids` of the item shown now; equals `ids.length` once the list is finished. */
   index: number;
 }
 
@@ -78,7 +86,6 @@ export function startSetupMigrationWalkthrough(ids: readonly string[]): void {
   emitWalkthrough(ids.length > 0 ? { ids: [...ids], index: 0 } : null);
 }
 
-/** Moves past the current item, skipping ids that `isDone` reports finished meanwhile. */
 export function advanceSetupMigrationWalkthrough(isDone: (id: string) => boolean): void {
   if (!walkthrough) return;
   let index = walkthrough.index + 1;
@@ -103,5 +110,50 @@ export function useSetupMigrationWalkthrough(): SetupMigrationWalkthroughState |
       };
     },
     getSetupMigrationWalkthrough,
+  );
+}
+
+export type SetupMigrationOfferBannerState =
+  | {
+      kind: 'returning-offer';
+      persistent: boolean;
+      guide: SetupMigrationFirstRunGuide;
+    }
+  | {
+      kind: 'post-reload-checklist';
+      sourceName: string;
+      pendingCount: number;
+      checklist: SetupMigrationChecklistItem[];
+    };
+
+let offerBanner: SetupMigrationOfferBannerState | null = null;
+const offerBannerListeners = new Set<() => void>();
+
+function emitOfferBanner(next: SetupMigrationOfferBannerState | null): void {
+  offerBanner = next;
+  for (const listener of offerBannerListeners) listener();
+}
+
+export function showSetupMigrationOfferBanner(next: SetupMigrationOfferBannerState): void {
+  emitOfferBanner(next);
+}
+
+export function clearSetupMigrationOfferBanner(): void {
+  if (offerBanner !== null) emitOfferBanner(null);
+}
+
+export function getSetupMigrationOfferBanner(): SetupMigrationOfferBannerState | null {
+  return offerBanner;
+}
+
+export function useSetupMigrationOfferBanner(): SetupMigrationOfferBannerState | null {
+  return useSyncExternalStore(
+    (listener) => {
+      offerBannerListeners.add(listener);
+      return () => {
+        offerBannerListeners.delete(listener);
+      };
+    },
+    getSetupMigrationOfferBanner,
   );
 }

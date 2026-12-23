@@ -5,6 +5,7 @@ import type { PluginHostToolCaller } from '../mcp-integrations/hostToolCaller.js
 import { hasPluginHostToolGroupApproval } from '../cindy-brain/taskCapability.js';
 import { pluginNodeEnvironment } from '../cindy-brain/nodeRuntimeProcessAdapter.js';
 import { HostTerminalService, type HostTerminalScope, type HostTerminalStart } from './hostTerminalService.js';
+import { getMultiboxEnvForSession, getMultiboxEnvForWorkingDir } from '../worktree/WorktreeManager.js';
 
 interface LiveSession {
   instanceId: string;
@@ -23,7 +24,6 @@ interface Ports {
   defaultShell?(): HostTerminalStart['shellPref'];
 }
 
-/** Shared Desktop/Node Host adapter. Identity comes from the existing Host gateway or live Session. */
 export function createTerminalToolExecutor(ports: Ports): NonNullable<XdtHelperMcpDeps['terminal']> {
   function capture(context: LiziMcpSessionContext): HostTerminalScope {
     const owner = ports.owner();
@@ -56,6 +56,12 @@ export function createTerminalToolExecutor(ports: Ports): NonNullable<XdtHelperM
     };
     assertCurrent();
     const environment = pluginNodeEnvironment(''); delete environment.CINDY_GHOST_ID;
+    const multiboxEnv = getMultiboxEnvForSession(id) ?? getMultiboxEnvForWorkingDir(session.workDir);
+    if (multiboxEnv) {
+      for (const [key, value] of Object.entries(multiboxEnv)) {
+        if (environment[key] === undefined) environment[key] = value;
+      }
+    }
     return { key: JSON.stringify([owner.dataOwnerId, owner.ownerGeneration, 'task', id]), revision: session.instanceId,
       defaultCwd: session.workDir, environment, assertCurrent,
       onClosed: dispose => session.onStatusChange(status => { if (status === 'closed') dispose(); }) };

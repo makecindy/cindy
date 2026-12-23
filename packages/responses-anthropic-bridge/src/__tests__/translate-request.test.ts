@@ -999,7 +999,13 @@ describe('Responses → Anthropic request translation', () => {
   });
 
   it('cannot disable thinking on always-on models', () => {
-    for (const model of ['claude-fable-5', 'claude-mythos-5', 'claude-opus-5-5']) {
+    for (const model of [
+      'claude-fable-5',
+      'claude-mythos-5',
+      'claude-opus-5-5',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
+    ]) {
       const result = translateResponsesRequest({
         model,
         reasoning: { effort: 'none' },
@@ -1010,8 +1016,20 @@ describe('Responses → Anthropic request translation', () => {
     }
   });
 
-  it('uses adaptive thinking for Opus 5.5 with default and explicit efforts', () => {
-    for (const model of ['claude-opus-5-5', 'anthropic/claude-opus-5.5', 'claude-opus-5-5-20260922']) {
+  it('uses adaptive thinking for Opus 5.5 and Claude 5.6 models with default and explicit efforts', () => {
+    for (const model of [
+      'claude-opus-5-5',
+      'anthropic/claude-opus-5.5',
+      'claude-opus-5-5-20260922',
+      'claude-opus-5-6',
+      'anthropic/claude-opus-5.6',
+      'claude-opus-5-6-20261221',
+      'claude-opus-5-6[1m]',
+      'claude-sonnet-5-6',
+      'anthropic/claude-sonnet-5.6',
+      'claude-sonnet-5-6-20261221',
+      'claude-sonnet-5-6[1m]',
+    ]) {
       for (const effort of [undefined, 'low', 'medium', 'high', 'xhigh', 'max']) {
         const result = translateResponsesRequest({
           model,
@@ -1025,7 +1043,17 @@ describe('Responses → Anthropic request translation', () => {
     }
   });
 
-  it.each(['claude-opus-5-5', 'anthropic/claude-opus-5.5', 'claude-opus-5-5-20260922'])(
+  it.each([
+    'claude-opus-5-5',
+    'anthropic/claude-opus-5.5',
+    'claude-opus-5-5-20260922',
+    'claude-opus-5-6',
+    'anthropic/claude-opus-5.6',
+    'claude-opus-5-6-20261221',
+    'claude-sonnet-5-6',
+    'anthropic/claude-sonnet-5.6',
+    'claude-sonnet-5-6-20261221',
+  ])(
     'rejects incompatible tool requests without disabling thinking for %s', (model) => {
       const tools = [{ type: 'function', name: 'run', parameters: { type: 'object' } }];
       const expected = new InvalidResponsesRequestError(
@@ -1121,5 +1149,45 @@ describe('Responses → Anthropic request translation', () => {
       { type: 'text', text: 'before' },
       { type: 'text', text: '[orphan tool_result orphan omitted from replay]' },
     ]);
+  });
+
+  it('parses multi-megabyte and multi-parameter data URLs in linear time without stack overflow', () => {
+    const largePayload = 'A'.repeat(4_500_000);
+    const largeResult = translateResponsesRequest({
+      model: 'claude',
+      input: [{
+        role: 'user',
+        content: [{ type: 'input_image', image_url: `data:image/png;base64,${largePayload}` }],
+      }],
+    });
+    const largeBlock = (largeResult.request.messages[0].content as Array<Record<string, unknown>>)[0];
+    expect(largeBlock).toMatchObject({
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/png' },
+    });
+    expect(((largeBlock.source as Record<string, unknown>).data as string)).toHaveLength(largePayload.length);
+
+    const adversarial = `data:image/png${';a=1'.repeat(40)},AAAA`;
+    const startedAt = Date.now();
+    expect(() => translateResponsesRequest({
+      model: 'claude',
+      input: [{
+        role: 'user',
+        content: [{ type: 'input_image', image_url: adversarial }],
+      }],
+    })).toThrow();
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+
+    const multiParam = translateResponsesRequest({
+      model: 'claude',
+      input: [{
+        role: 'user',
+        content: [{ type: 'input_image', image_url: `data:image/png${';a=1'.repeat(40)};base64,AAAA` }],
+      }],
+    });
+    expect(multiParam.request.messages[0].content).toEqual([{
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/png', data: 'AAAA' },
+    }]);
   });
 });

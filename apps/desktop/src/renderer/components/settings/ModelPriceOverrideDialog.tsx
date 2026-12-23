@@ -13,6 +13,7 @@ import { toast } from '@/lib/toast';
 
 import type {
   ModelPriceOverrideDesiredQuote,
+  ModelPriceOverrideTarget,
   ModelPriceOverrideView,
 } from '../../../shared/modelPriceOverride';
 import type { UnionModelRow } from './UnifiedModelList';
@@ -33,6 +34,7 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   presentation?: 'dialog' | 'inline';
   referenceDetails?: ReactNode | ((agent: AgentKind) => ReactNode);
+  subscriptionPricing?: (agent: AgentKind) => boolean;
   onPendingChange?: (pending: boolean) => void;
 }
 
@@ -52,17 +54,18 @@ const EMPTY_FORM: FormState = {
   cacheCreate: '',
 };
 
-function formFromView(view: ModelPriceOverrideView): FormState {
-  const quote = view.effective ?? view.reference;
+function formFromView(view: ModelPriceOverrideView | null | undefined): FormState {
+  const quote = view?.effective ?? view?.reference;
+  const empty = { ...EMPTY_FORM, currency: view?.allowedCurrencies?.[0] ?? EMPTY_FORM.currency };
   return quote
     ? {
-        currency: quote.currency,
-        input: String(quote.inputPerMtok),
-        output: String(quote.outputPerMtok),
-        cacheRead: quote.cacheReadPerMtok === undefined ? '' : String(quote.cacheReadPerMtok),
-        cacheCreate: quote.cacheCreatePerMtok === undefined ? '' : String(quote.cacheCreatePerMtok),
+        currency: quote.currency ?? empty.currency,
+        input: quote.inputPerMtok?.toString() ?? '',
+        output: quote.outputPerMtok?.toString() ?? '',
+        cacheRead: quote.cacheReadPerMtok?.toString() ?? '',
+        cacheCreate: quote.cacheCreatePerMtok?.toString() ?? '',
       }
-    : EMPTY_FORM;
+    : empty;
 }
 
 function parseRequiredPrice(value: string): number | null {
@@ -77,15 +80,30 @@ function parseOptionalPrice(value: string): number | null | 'invalid' {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 'invalid';
 }
 
-export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, presentation = 'dialog', referenceDetails, onPendingChange }: Props) {
+export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, presentation = 'dialog', referenceDetails, subscriptionPricing, onPendingChange }: Props) {
   const inline = presentation === 'inline';
   const { t } = useTranslation();
   const pricingSetting = useSettingDefinition(providersSettings.modelPricing, t);
   const [agent, setAgent] = useState<AgentKind>(row.avail[0]);
-  const [view, setView] = useState<ModelPriceOverrideView | null>(null);
-  const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  const [loadedQuote, setLoadedQuote] = useState<{
+    target: ModelPriceOverrideTarget;
+    view: ModelPriceOverrideView;
+  } | null>(null);
+  const [draft, setForm] = useState<FormState>(EMPTY_FORM);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const loadedTarget = loadedQuote?.target;
+  const matchesRow = loadedTarget?.providerId === provider.id &&
+    row.avail.includes(loadedTarget.agent) && row.byAgent[loadedTarget.agent]?.id === loadedTarget.modelId;
+  const view = inline && !matchesRow ? null : loadedQuote?.view ?? null;
+  const displayedAgent = inline && matchesRow ? loadedTarget.agent : agent;
+  const pricingPending = loading || displayedAgent !== agent;
+  const form = view ? draft : EMPTY_FORM;
+  const isSubscription =
+    (subscriptionPricing?.(displayedAgent) ?? false) ||
+    provider.access?.kind === 'subscription' ||
+    view?.effective?.source === 'subscription-reference' ||
+    view?.reference?.source === 'subscription-reference';
   const writableCurrencies = view?.allowedCurrencies ?? [];
   const referenceCurrency = (view?.effective ?? view?.reference)?.currency;
   const currencies = referenceCurrency && !writableCurrencies.includes(referenceCurrency)
@@ -101,19 +119,15 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     }
   };
   const pendingRef = useRef(false);
-  // The currency list renders in a portal outside the editor; while it is open, focus moving into
-  // it is not leaving the editor, so blur must not save with the previous currency.
   const currencyOpenRef = useRef(false);
   const setPending = (pending: boolean) => {
     pendingRef.current = pending;
     setSaving(pending);
     onPendingChange?.(pending);
   };
-  // Another device's settings (cloud instance page) answer instead of this device.
   const source = useModelSettingsSource();
   const sourceRef = useRef(source);
   sourceRef.current = source;
-  // Resolved when a request runs, like a direct preload call.
   const maker = () => sourceRef.current?.maker ?? window.electronAPI.maker;
 
   const model = row.byAgent[agent];
@@ -122,23 +136,17 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     [agent, model, provider.id],
   );
 
-  // DESIGN.md §4:弹窗打开时焦点落主输入,而不是 Radix 默认的首个可聚焦元素(关闭按钮)。
   const primaryInputRef = useRef<HTMLInputElement | null>(null);
   const resetButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreResetFocus = () => {
     if (inline && document.activeElement === resetButtonRef.current) primaryInputRef.current?.focus();
   };
 
-  // 弹窗关闭或目标切换后,在途 save/reset 的迟到响应必须整体作废:旧实例捕获的
-  // setView/onOpenChange(false) 会覆盖新目标的表单、甚至直接关掉刚打开的弹窗。
   const mutationEpochRef = useRef(0);
   useEffect(() => {
     mutationEpochRef.current += 1;
     if (inline) setPending(false);
   }, [open, target]);
-  // UnifiedModelList 按行条件渲染本弹窗:换行会卸载重挂、换新实例,但旧实例的
-  // 在途 save/reset 闭包仍握着共享的 onOpenChange。卸载时同样作废 epoch,
-  // 迟到响应不得关掉新实例的弹窗或触发任何副作用。
   useEffect(
     () => () => {
       mutationEpochRef.current += 1;
@@ -156,17 +164,18 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     if (!open || !target) return;
     let cancelled = false;
     setLoading(true);
-    setView(null);
-    setForm(EMPTY_FORM);
+    if (!inline) setLoadedQuote(null);
     void maker()
       .getModelPriceOverride(target)
       .then((next) => {
         if (cancelled) return;
-        setView(next);
+        setLoadedQuote({ target, view: next });
         setForm(formFromView(next));
       })
       .catch(() => {
-        if (!cancelled) toast.error(t('settings.providers.models.priceOverride.loadFailed'));
+        if (cancelled) return;
+        setLoadedQuote(null);
+        toast.error(t('settings.providers.models.priceOverride.loadFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -174,10 +183,10 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     return () => {
       cancelled = true;
     };
-  }, [open, target, t]);
+  }, [open, target, t, inline]);
 
   const save = async () => {
-    if (!target || !view || !canWriteCurrency || loading || (inline && (pendingRef.current || !view.editable))) return false;
+    if (!target || !view || !canWriteCurrency || pricingPending || (inline && (pendingRef.current || !view.editable))) return false;
     const inputPerMtok = parseRequiredPrice(form.input);
     const outputPerMtok = parseRequiredPrice(form.output);
     const cacheReadPerMtok = parseOptionalPrice(form.cacheRead);
@@ -213,7 +222,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     try {
       const next = await maker().setModelPriceOverride(target, desired);
       if (mutationEpochRef.current !== epoch) return false;
-      setView(next);
+      setLoadedQuote({ target, view: next });
       setForm(formFromView(next));
       toast.success(t('settings.providers.models.priceOverride.saved'));
       if (!inline) onOpenChange(false);
@@ -228,7 +237,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   };
 
   const reset = async () => {
-    if (!target || (inline && (pendingRef.current || !view?.editable))) return;
+    if (!target || (inline && (pricingPending || pendingRef.current || !view?.editable))) return;
     if (inline && view && !view.override) {
       restoreResetFocus();
       setForm(formFromView(view));
@@ -239,7 +248,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     try {
       const next = await maker().resetModelPriceOverride(target);
       if (mutationEpochRef.current !== epoch) return;
-      setView(next);
+      setLoadedQuote({ target, view: next });
       setForm(formFromView(next));
       restoreResetFocus();
       toast.success(t('settings.providers.models.priceOverride.resetDone'));
@@ -258,11 +267,11 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   );
 
   if (inline) {
-    const unavailable = loading || !view?.editable;
+    const unavailable = pricingPending || !view?.editable;
     const dirty = view && JSON.stringify(form) !== JSON.stringify(formFromView(view));
-    const details = typeof referenceDetails === 'function' ? referenceDetails(agent) : referenceDetails;
+    const details = !isSubscription && (typeof referenceDetails === 'function' ? referenceDetails(displayedAgent) : referenceDetails);
     return (
-      <section {...pricingSetting.anchorProps} data-model-price-editor className="pt-5" aria-busy={saving}
+      <section {...pricingSetting.anchorProps} data-model-price-editor className="pt-5" aria-busy={saving || pricingPending}
         aria-label={t('settings.providers.models.advanced.pricing')}
         onBlur={(event) => {
           if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
@@ -286,7 +295,14 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
             {t('settings.providers.models.priceOverride.resetShort')}
           </Button>
         </div>
-        {row.avail.length > 1 && <SegmentedControl className="mt-1.5" value={agent} disabled={saving || loading}
+        {isSubscription && <p className="mt-2 text-12 text-[var(--text-secondary)]">
+          {t(
+            view?.reference
+              ? 'settings.providers.models.priceOverride.subscriptionEstimateHint'
+              : 'settings.providers.models.subscription',
+          )}
+        </p>}
+        {row.avail.length > 1 && <SegmentedControl className="mt-1.5" value={displayedAgent} disabled={saving || pricingPending}
           aria-label={t('settings.providers.custom.fields.protocols')}
           data-settings-search-action="Choose which engine quote to edit"
           onValueChange={(next) => {
@@ -295,7 +311,6 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
           }} options={row.avail.map(candidate => ({ value: candidate, label: AGENT_LABEL[candidate] }))} />}
         {currencies.length > 1 && <div className="mt-2 flex items-center justify-between gap-4 text-12 text-[var(--text-secondary)]">
           {t('settings.providers.models.priceOverride.currency')}
-          {/* Changes are ignored while a save is pending (the trigger keeps focus). */}
           <Select {...pricingSetting.controlProps} label={t('settings.providers.models.priceOverride.currency')}
             size="compact" value={form.currency} disabled={unavailable}
             onOpenChange={(open) => { currencyOpenRef.current = open; }}
@@ -323,7 +338,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
         </details>}
         {view?.conflict && <p className="mt-2 text-12 text-[var(--warning-fg)]">{t('settings.providers.models.priceOverride.conflict')}</p>}
         <p className="mt-2 text-11 text-[var(--text-tertiary)]">{t('settings.providers.models.priceOverride.description')}</p>
-        {view?.registryUpdatedAt && <p className="mt-1 text-11 text-[var(--text-tertiary)]">
+        {view?.registryUpdatedAt && view?.reference && <p className="mt-1 text-11 text-[var(--text-tertiary)]">
           {t('settings.providers.models.priceOverride.registryDate', { date: view.registryUpdatedAt.slice(0, 10) })}
         </p>}
       </section>
@@ -381,6 +396,16 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
                   label: AGENT_LABEL[candidate],
                 }))}
               />
+            )}
+
+            {isSubscription && (
+              <p className="text-12 text-[var(--text-secondary)]">
+                {t(
+                  view?.reference
+                    ? 'settings.providers.models.priceOverride.subscriptionEstimateHint'
+                    : 'settings.providers.models.subscription',
+                )}
+              </p>
             )}
 
             {view?.conflict && (

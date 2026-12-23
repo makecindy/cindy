@@ -1,12 +1,3 @@
-/**
- * builtinsRemoteRouting.test.ts
- * ---------------------------------------------------------------------------
- * desktop 命令按会话归属路由的回归:ctx.deviceId 存在(device-link 远程会话)时,
- * /goal /learn /cmd 的业务体必须经 deps.remoteInvoke 隧道到被控端对应 channel,
- * 且**不**触碰本机 controller;本机会话(无 deviceId)行为与改造前一致。
- * 错误分类:隧道 `[CODE] message` 编码与本机 err.code 收敛到同一套。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -18,7 +9,6 @@ vi.mock('electron', () => ({
   BrowserWindow: {
     getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.webContentsSend } }],
   },
-  // sendDesktopCommandToSender:无 senderWebContentsId → 回退广播(测试统一走广播捕获)
   webContents: { fromId: () => undefined },
 }));
 vi.mock('../../logger.js', () => ({
@@ -30,7 +20,6 @@ import { registerBuiltinDesktopCommands } from '../builtins.js';
 
 type Payload = Record<string, unknown>;
 
-/** 取广播出去的 DESKTOP_COMMAND_TRIGGERED payload(每条 send 的第二个参数)。 */
 function sentPayloads(): Payload[] {
   return h.webContentsSend.mock.calls.map((c) => c[1] as Payload);
 }
@@ -101,8 +90,6 @@ describe('/learn SSH fallback', () => {
   });
 
   it('lists Learn from its preference and checks availability only on execution', async () => {
-    // Unit regression: task switches must not hash bundled Skills for display;
-    // a visible command still cannot execute when its integrity gate rejects it.
     const enabled = vi.fn(() => false);
     const { registry, learnController } = makeHarness({
       isLearnEnabled: enabled,

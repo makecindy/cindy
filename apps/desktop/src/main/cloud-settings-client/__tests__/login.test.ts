@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AuthApiError } from '@cindy/auth-client';
 
-// Unit: native login must open the selected Auth method, preserve SSO and
-// route the final credential only to the owned cloud device. The onboarding
-// tests cover the browser continuation, not these native actions/lifetimes.
 import { createCloudInstanceLogin } from '../login';
 import { CloudClientError, type CloudClientIdentity, type CloudClientHttp } from '../transport';
 
@@ -364,8 +361,6 @@ describe('native cloud login controller', () => {
     expect(f.openExternal).not.toHaveBeenCalled();
   });
 
-  // Unit / caller-and-device isolation: previous cases only used one target.
-  // Two active targets plus A's late status must not cancel, complete or expose B.
   it('isolates two device attempts and drops A’s late completion without disturbing B', async () => {
     const f = fixture();
     const other = structuredClone(f.target);
@@ -430,7 +425,7 @@ describe('native cloud login controller', () => {
     expect((await f.service.poll(callerB, b.handle)).complete).toBe(true);
     resolveA({ status: 'ready' });
     await rejected;
-    await f.service.close(f.caller, b.handle); // foreign caller cannot close B
+    await f.service.close(f.caller, b.handle);
     expect((await f.service.poll(callerB, b.handle)).complete).toBe(true);
     expect(f.cancelLogin).toHaveBeenCalledTimes(1);
     await f.service.close(callerB, b.handle);

@@ -10,16 +10,6 @@ import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { useRemoteDesktopAvailability } from './useRemoteDesktopAvailability';
 
-/**
- * 当前任务在同账号另一台电脑上时，放在右栏开关旁的远程桌面入口（由 MainLayout 摆位：
- * mac 在顶栏右端、Windows 在内容区右上角的浮动 chip 栈）。
- *
- * 状态口径与侧栏电脑分组上的入口一致：可连 → 打开；检查中 → 转圈；暂时不能连 →
- * 置灰，悬停 / 点击说明原因；被打断的检查在再次悬停或聚焦时重查。这台电脑本身或
- * 手机不是远程桌面目标，不显示。调用方按 deviceId 加 key，换电脑即重建。
- *
- * 两端共用 28px 胶囊按钮；Windows chip 栈容器 pointer-events-none，按钮自带 auto。
- */
 export function TaskRemoteDesktopButton({
   deviceId,
   className,
@@ -50,7 +40,6 @@ export function TaskRemoteDesktopButton({
       : t('remoteDesktop.shortcut.unavailable', {
           reason: t(availability.reason ?? 'remoteDesktop.shortcut.checkFailed'),
         });
-  // 侧栏同款：被打断的检查在用户再次看向入口时重查。
   const reveal = () => {
     if (availability.retryable) availability.retry();
   };

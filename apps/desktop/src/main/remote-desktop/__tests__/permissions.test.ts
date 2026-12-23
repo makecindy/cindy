@@ -3,13 +3,16 @@ import { RemoteDesktopPermissionsService } from '../permissions';
 function harness() {
   const deps = {
     required: true,
-    screen: vi.fn(() => 'missing' as const),
+    screen: vi.fn((): 'missing' | 'granted' => 'missing'),
     accessibility: vi.fn(async () => 'granted' as const),
     request: vi.fn(
       async (_permission: string, _isCurrent: () => boolean, _signal: AbortSignal) => false,
     ),
     openSettings: vi.fn(async (_permission: string, _separateWindow: boolean) => {}),
+    settingsOpened: vi.fn(),
+    closeAccessory: vi.fn(),
     showGuide: vi.fn(),
+    guideChanged: vi.fn(),
   };
   return { deps, service: new RemoteDesktopPermissionsService(deps) };
 }
@@ -20,6 +23,18 @@ describe('remote desktop OS permissions', () => {
     expect(deps.request).not.toHaveBeenCalled();
     expect(deps.openSettings).not.toHaveBeenCalled();
     expect(deps.showGuide).not.toHaveBeenCalled();
+  });
+  it('uses the attached service instead of the main app when deciding whether to show the guide', async () => {
+    const { service, deps } = harness();
+    deps.screen.mockReturnValue('granted');
+    await service.showIfNeeded(() => true, async () => ({ screenRecording: 'missing', accessibility: 'granted' }));
+    expect(deps.showGuide).toHaveBeenCalledOnce();
+    expect(deps.screen).not.toHaveBeenCalled();
+    expect(deps.request).not.toHaveBeenCalled();
+    service.dismiss();
+    await service.showIfNeeded(() => false, async () => ({ screenRecording: 'missing', accessibility: 'missing' }));
+    await service.showIfNeeded(() => true, async () => ({ screenRecording: 'granted', accessibility: 'granted' }));
+    expect(deps.showGuide).toHaveBeenCalledOnce();
   });
   it('does not claim a failed probe is granted', async () => {
     const { service, deps } = harness();
@@ -41,6 +56,32 @@ describe('remote desktop OS permissions', () => {
     expect(deps.request).not.toHaveBeenCalled();
     service.dismiss();
     expect(service.guideOpen).toBe(false);
+  });
+  it('notifies the main window once per guide open or close transition', () => {
+    const { service, deps } = harness();
+    service.dismiss();
+    expect(deps.guideChanged).not.toHaveBeenCalled();
+    service.show();
+    service.show();
+    expect(deps.guideChanged).toHaveBeenCalledOnce();
+    service.dismiss();
+    service.dismiss();
+    expect(deps.guideChanged).toHaveBeenCalledTimes(2);
+  });
+  it('attaches the accessory only to an opened pane and drops it on dismissal', async () => {
+    const { service, deps } = harness();
+    await service.open('screenRecording');
+    await service.open('screenRecording');
+    expect(deps.settingsOpened.mock.calls).toEqual([['screenRecording'], ['screenRecording']]);
+    const delayed = Promise.withResolvers<void>();
+    deps.openSettings.mockReturnValueOnce(delayed.promise);
+    const pending = service.open('accessibility');
+    await vi.waitFor(() => expect(deps.openSettings).toHaveBeenCalledTimes(3));
+    service.dismiss();
+    delayed.resolve();
+    await pending;
+    expect(deps.closeAccessory).toHaveBeenCalledTimes(4);
+    expect(deps.settingsOpened).toHaveBeenCalledTimes(2);
   });
   it('cancels a pending OS follow-up after the guide closes', async () => {
     const { service, deps } = harness();
@@ -69,7 +110,6 @@ describe('remote desktop OS permissions', () => {
     expect(deps.openSettings).toHaveBeenCalledWith('screenRecording', false);
     expect((await service.read()).screenRecording).toBe('missing');
   });
-  // A first-use system dialog can finish the grant without a trip to Settings.
   it('keeps the user in Cindy if the explicit native request confirms access', async () => {
     const { service, deps } = harness();
     deps.request.mockResolvedValue(true);
@@ -93,8 +133,6 @@ describe('remote desktop OS permissions', () => {
       ['screenRecording', true], ['screenRecording', false], ['screenRecording', false],
     ]);
   });
-  // Some versions of System Settings refuse a second instance. Both cases
-  // exercise the real guide action with the same failed Launch Services call.
   it('falls back to the usual settings pane if a separate window cannot open', async () => {
     const { service, deps } = harness();
     await service.open('screenRecording');

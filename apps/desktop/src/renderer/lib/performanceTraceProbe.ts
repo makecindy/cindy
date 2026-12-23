@@ -1,6 +1,5 @@
 import type { PerformanceTraceEvent } from '../../shared/performanceTrace';
 
-/** No key values, DOM target/text, URLs or composition data are read. */
 export function installPerformanceTraceProbe(
   send: (events: PerformanceTraceEvent[]) => void,
 ): () => void {
@@ -23,7 +22,6 @@ export function installPerformanceTraceProbe(
       observer.observe({ type, buffered: false, durationThreshold: 16 } as PerformanceObserverInit);
       observers.push(observer);
     } catch {
-      /* Unsupported entry types do not disable the other probes. */
     }
   };
   observe('longtask', (entries) => {

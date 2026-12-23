@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RemoteOfficialXCard } from '../RemoteOfficialXCard';
 
@@ -16,9 +16,13 @@ const render_ = (summary: Record<string, unknown>) => {
   return api;
 };
 
-it('lists the X account when the other computer lists it, even before it is usable there', async () => {
+it('lists the X account collapsed by default when the other computer lists it, and expands to show finishOnHost', async () => {
   const api = render_({ available: false, visible: true });
   expect(await screen.findByLabelText('settings.tina.prefs.providerX')).toBeTruthy();
+  const trigger = document.getElementById('companion-im-x-trigger')!;
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(trigger);
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
   expect(screen.getByText('bots.remoteSettings.finishOnHost')).toBeTruthy();
   expect(api.get).toHaveBeenCalledOnce();
 });

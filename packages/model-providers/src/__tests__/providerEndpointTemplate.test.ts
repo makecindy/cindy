@@ -146,7 +146,7 @@ describe('Sub2API self-hosted setup', () => {
     for (const runtime of Object.values(preset.runtimes)) {
       const bound = bindProviderPresetRuntime(runtime!, endpoint);
       expect(bound.baseUrl).toBe(expected);
-      expect(bound.modelsUrl).toBe(`${expected}/models?client_version=0.147.0`);
+      expect(bound.modelsUrl).toBeUndefined();
       expect(bound.models).toEqual([]);
     }
   });

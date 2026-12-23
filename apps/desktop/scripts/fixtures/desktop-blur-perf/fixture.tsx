@@ -1,5 +1,3 @@
-// Controlled performance specimen: real theme, shared surfaces, background hook
-// and sidebar geometry hook; synthetic rows isolate composition from agent work.
 import { useLayoutEffect, useRef, useState } from 'react';
 import { mountPage } from '../../ui-page/harness';
 import { useWallpaperBackground } from '../../../src/renderer/hooks/useWallpaperBackground';

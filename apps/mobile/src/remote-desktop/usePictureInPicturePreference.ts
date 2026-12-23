@@ -1,9 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-// Phone-local override. The default is off; closing the floating window is not
-// a preference change. Serialize writes across navigation/remounts. A device
-// screen (a simulator) keeps its own choice, apart from the computer's.
 const keys = {
   desktop: "cindy.mobile.remote-desktop.picture-in-picture.v1",
   liveScreen: "cindy.mobile.live-screen.picture-in-picture.v1",

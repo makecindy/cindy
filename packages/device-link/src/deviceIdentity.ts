@@ -1,7 +1,3 @@
-/** Additive HTTPS identity directory contract, mirrored in device-link-server.
- * These parsers validate structure/scope only. Native code must fetch from the
- * trusted directory, verify JWK thumbprints and private-key possession itself.
- */
 export const DEVICE_IDENTITY_PATH = "/api/device-link/identities";
 export interface DeviceIdentityPublicKey {
   kty: "EC";
@@ -23,12 +19,10 @@ export interface DeviceIdentityChallenge {
   membershipId: string;
   thumbprint: string;
   expiresAt: number;
-  /** Sign decoded bytes in Native; never reserialize the transcript in JS. */
   message: string;
 }
 const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-// Exactly 32 decoded bytes, canonical unpadded base64url (last two bits zero).
 const digest = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const object = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== "object" || Array.isArray(value))

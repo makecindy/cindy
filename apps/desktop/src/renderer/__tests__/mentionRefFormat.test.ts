@@ -7,7 +7,6 @@ import {
   parseMentionToken,
 } from '@/lib/mentionRefFormat';
 
-/** 模拟 UserMessage.renderContent 的切词：返回每个 mention token 解析出的 ref。 */
 function extractMentionRefs(line: string): string[] {
   const refs: string[] = [];
   for (const part of line.split(MENTION_TOKEN_SPLIT)) {
@@ -40,7 +39,6 @@ describe('mentionRefFormat', () => {
     const ref = '参考-Smack Studio 角色编辑器.md';
     const line = `看下 @${formatMentionRef(ref)} 这个`;
     expect(line).toBe('看下 @"参考-Smack Studio 角色编辑器.md" 这个');
-    // 旧的 @\S+ 会切成 ['参考-Smack']；现在应整体还原。
     expect(extractMentionRefs(line)).toEqual([ref]);
   });
 
@@ -55,7 +53,6 @@ describe('mentionRefFormat', () => {
   it('Windows 含空格绝对路径(反斜杠)序列化后反斜杠不被吞、整体切回', () => {
     const ref = 'C:\\Users\\My Documents\\file.md';
     const line = `@${formatMentionRef(ref)}`;
-    // 只有 `"` 被转义，反斜杠原样保留
     expect(line).toBe('@"C:\\Users\\My Documents\\file.md"');
     expect(extractMentionRefs(line)).toEqual([ref]);
   });

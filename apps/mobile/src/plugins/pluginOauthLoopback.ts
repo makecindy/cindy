@@ -6,7 +6,6 @@ export interface MobileLoopbackNative {
   status(id: string): Promise<string>;
   close(id: string): Promise<void>;
 }
-/** The receiver owns no provider credentials, browser cookies, verifier or token exchange. */
 export async function receivePluginOauthLoopback(input: {
   request: MobileLoopbackRequest; expiresAt: number; signal?: AbortSignal;
   native: MobileLoopbackNative | null; id: string; platform: string;
@@ -26,6 +25,8 @@ export async function receivePluginOauthLoopback(input: {
     throw new Error("PLUGIN_OAUTH_CALLBACK_UNSUPPORTED");
   let closed = false, browserOpened = false, wentAway = false;
   let returnTimer: ReturnType<typeof setTimeout> | undefined;
+  let ticker: ReturnType<typeof setInterval> | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
   let rejectCancellation!: (error: Error) => void;
   const cancelled = new Promise<never>((_, reject) => { rejectCancellation = reject; });
   const fail = () => {
@@ -38,14 +39,16 @@ export async function receivePluginOauthLoopback(input: {
     input.assertCurrent();
     if (closed || input.signal?.aborted || now() >= input.expiresAt) throw new Error("PLUGIN_OAUTH_CLOSED");
   };
+  const startTicker = () => { if (ticker === undefined) ticker = setInterval(() => { try { check(); } catch { fail(); } }, 200); };
+  const expire = () => { expiry = setTimeout(() => { try { check(); expire(); } catch { fail(); } }, Math.max(0, input.expiresAt - now())); };
   const removeAppState = input.onAppState((state) => {
+    if (state === "background") { clearInterval(ticker); ticker = undefined; }
+    else if (state === "active") startTicker();
     if (!browserOpened) return;
     if (state === "background") {
       if (input.platform === "android") wentAway = true;
     } else if (state === "active" && wentAway && input.platform === "android") {
       wentAway = false;
-      // The browser may foreground Cindy just before the JS callback promise drains.
-      // Inspect the native receiver after that drain, never treat `opened` as done.
       clearTimeout(returnTimer);
       returnTimer = setTimeout(() => {
         void native.status(input.id).then((status) => { if (status !== "received") fail(); }, fail);
@@ -53,11 +56,10 @@ export async function receivePluginOauthLoopback(input: {
     }
   });
   input.signal?.addEventListener("abort", fail);
-  const ticker = setInterval(() => { try { check(); } catch { fail(); } }, 200);
+  startTicker(); expire();
   try {
     check();
     const starting = native.start({ id: input.id, callbackUrl: input.request.callbackUrl, state: input.request.state, expiresAt: input.expiresAt });
-    // If owner/cancellation changes before a late bind resolves, close that bind too.
     void starting.then(() => { if (closed) void native.close(input.id).catch(() => {}); }, () => {});
     await Promise.race([starting, cancelled]);
     check();
@@ -80,7 +82,7 @@ export async function receivePluginOauthLoopback(input: {
     return value;
   } finally {
     closed = true;
-    clearInterval(ticker); clearTimeout(returnTimer);
+    clearInterval(ticker); clearTimeout(expiry); clearTimeout(returnTimer);
     input.signal?.removeEventListener("abort", fail); removeAppState();
     await native.close(input.id).catch(() => {});
     if (browserOpened && input.platform === "ios") await input.dismissBrowser().catch(() => {});

@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["maker:message:delete", "maker:turn-change-sets:get"]
+}

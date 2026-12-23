@@ -7,10 +7,6 @@ type RecordValue = Record<string, unknown>;
 const record = (value: unknown): RecordValue =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as RecordValue) : {};
 
-/** List/query only: never creates, edits, deletes or downloads a voice. The list
- * response may omit target_model, so query details instead of guessing from IDs.
- * https://help.aliyun.com/zh/model-studio/voice-clone-design-http-api
- */
 export async function loadDashscopeVoices(
   modelId: string,
   baseUrl: string,
@@ -48,8 +44,6 @@ export async function loadDashscopeVoices(
         if (typeof entry.target_model === 'string' && entry.target_model !== modelId) continue;
         let metadata = entry;
         if (!entry.target_model || !entry.status) {
-          // The total 15s deadline also covers these requests. Bound the fan-out
-          // independently of list size; unverified entries remain manual-only.
           if (details >= 100) {
             truncated = true;
             continue;
@@ -73,8 +67,6 @@ export async function loadDashscopeVoices(
       }
     }
   } catch {
-    // Do not turn an ownership/credential change into a successful fallback with
-    // private results. Provider failure alone leaves known public/verified voices.
     assertCurrent();
     customVoicesUnavailable = true;
   }

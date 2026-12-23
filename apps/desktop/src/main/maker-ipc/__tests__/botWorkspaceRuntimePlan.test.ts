@@ -6,7 +6,10 @@ const h = vi.hoisted(() => ({ sqlite: null as import('better-sqlite3').Database 
 
 vi.mock('../../mcp-integrations/projectManagementCore.js', () => ({ registeredTaskProject: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: () => '/legacy-user-data' } }));
-vi.mock('../../appSessionState.js', () => ({ ownerScopedUserDataPath: () => '/owner-root' }));
+vi.mock('../../appSessionState.js', () => ({
+  ownerScopedUserDataPath: () => '/owner-root',
+  activeOwnerScopeKey: () => 'bot-workspace-test-owner:1',
+}));
 vi.mock('../../localDb/client/current.js', async () => {
   const { drizzle } = await import('drizzle-orm/better-sqlite3');
   return { getDbClient: () => ({ drizzle: drizzle(h.sqlite!) }) };
@@ -76,7 +79,7 @@ describe('prepareBotWorkspaceRuntime for 分工 Sessions', () => {
       .toEqual({ workspace_kind: 'project', project_dir: path.join('/owner-root', 'bots', 'v2', 'workspace') });
   });
 
-  it('keeps a hidden or unregistered buddy project out of the sidebar on resume', async () => {
+  it('falls back to dialogue storage when the unregistered buddy directory is missing on resume', async () => {
     const o = opts('v2-main');
     await prepareBotWorkspaceRuntime(o, { ...deps, registeredProject: async () => null });
     expect(o).toMatchObject({ workspaceKind: 'dialogue', projectDir: undefined, workingDir: '/dialogues/session' });
@@ -104,5 +107,20 @@ describe('prepareBotWorkspaceRuntime for 分工 Sessions', () => {
     const o = opts('plain');
     await prepareBotWorkspaceRuntime(o, deps);
     expect(o).toMatchObject({ workingDir: '/somewhere/else', workspaceKind: 'project', remoteHostId: 'remote-1' });
+  });
+
+  it('marks an unreadable buddy project directory so model fallback leaves it alone', async () => {
+    const o = opts('v2-main');
+    const unreadable = Object.assign(new Error('EACCES: permission denied, stat /owner-root/bots/v2/workspace'), { code: 'EACCES' });
+    await expect(prepareBotWorkspaceRuntime(o, {
+      ...deps,
+      registeredProject: async () => null,
+      isDirectory: async () => { throw unreadable; },
+    })).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('[BOT_WORKDIR_UNAVAILABLE]'),
+      cause: unreadable,
+    });
+    expect(o.workingDir).toBe('/somewhere/else');
   });
 });

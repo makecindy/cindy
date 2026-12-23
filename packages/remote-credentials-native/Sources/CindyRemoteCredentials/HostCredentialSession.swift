@@ -24,8 +24,6 @@ private struct AttemptQuery: Codable { let id: String }
 struct CredentialDesktopRequest: Codable { let id: String; let payload: Data }
 struct CredentialDesktopResponse: Codable { let id: String; let payload: Data; let success: Bool }
 
-/// Shared by all sessions of one host, so reconnecting cannot reset the limit.
-/// Its owner serializes access on the same queue as the host sessions.
 final class CredentialAttemptLimiter {
   private var attempts: [TimeInterval] = []
   private let uptime: () -> TimeInterval
@@ -40,9 +38,6 @@ final class CredentialAttemptLimiter {
   }
 }
 
-/// Password-bearing packets terminate here. Only authenticated ordinary desktop
-/// commands and encrypted replies may cross the helper's Main-process bridge.
-/// The production owner must supply OS verification and serialize all calls.
 @MainActor final class HostCredentialSession {
   enum Delivery {
     case reply(String)
@@ -70,8 +65,6 @@ final class CredentialAttemptLimiter {
   var authenticationSession: String? {
     do {
       try channel.active()
-      // A status query before the first ready packet is normal. It must not
-      // close the very handshake that will establish peer confirmation.
       guard channel.peerConfirmed else { return nil }
       return authorization
     }
@@ -97,7 +90,6 @@ final class CredentialAttemptLimiter {
         guard existing.digest == digest else { close(); throw CredentialError.invalidMessage }
         return .reply(try resultPacket(existing.result))
       }
-      // Do not evict outcomes: an evicted attempt could execute a second time.
       guard !verifying, authorization == nil, completed.count < 5 else { throw CredentialError.unavailable }
       try limiter.admit()
       verifying = true
@@ -111,7 +103,6 @@ final class CredentialAttemptLimiter {
           if error != .invalidIdentity { failure = error }
         } else { failure = .unavailable }
       }
-      // Verification may have blocked while the security session expired.
       try channel.requireConfirmed()
       let result = AuthenticationResult(id: attempt.id, account: account, accepted: accepted, failure: failure)
       completed[attempt.id] = Completed(digest: digest, result: result)

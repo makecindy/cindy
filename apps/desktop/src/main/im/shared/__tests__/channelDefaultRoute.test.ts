@@ -29,7 +29,7 @@ describe('fingerprintImDefaultSettings', () => {
   it('distinguishes the same provider/model on local and shared computers', () => {
     const base = settings();
     const shared = structuredClone(base);
-    shared.agents[shared.agentKind].agentDeviceId = 'share:a';
+    shared.agents['claude-code'].agentDeviceId = 'share:a';
     expect(fingerprintImDefaultSettings(shared)).not.toBe(fingerprintImDefaultSettings(base));
     expect(sameImDefaultRoute(OLD, { ...OLD, agentDeviceId: 'share:a' })).toBe(false);
     const route = { ...OLD, agentDeviceId: 'share:a' };
@@ -41,13 +41,44 @@ describe('fingerprintImDefaultSettings', () => {
     expect(fingerprintImDefaultSettings(settings({ permissionMode: 'bypassPermissions' }))).toBe(fp);
     expect(fingerprintImDefaultSettings(settings({ groupPermissionMode: 'ask' }))).toBe(fp);
     expect(fingerprintImDefaultSettings(settings({ agentKind: 'codex' }))).not.toBe(fp);
-    // 选定引擎之外的设置也算: 选定引擎的模型全被停用时会回落到别的引擎。
     const pi = structuredClone(base);
     pi.agents.pi.model = 'other-model';
     expect(fingerprintImDefaultSettings(pi)).not.toBe(fp);
     const effort = structuredClone(base);
-    effort.agents[base.agentKind].effort = 'low';
+    effort.agents['claude-code'].effort = 'low';
     expect(fingerprintImDefaultSettings(effort)).not.toBe(fp);
+  });
+
+  it('supports plugin engine defaults in fingerprints and route records while keeping legacy built-in fingerprints stable', () => {
+    const base = settings();
+    const baseFp = fingerprintImDefaultSettings(base);
+    const acpSettings = settings({
+      agentKind: 'acp',
+      agents: {
+        ...base.agents,
+        acp: { providerId: 'acp-plugin:dsh-acp:dsh', model: 'deepseek-v4', effort: '' },
+      },
+    });
+    const acpFp = fingerprintImDefaultSettings(acpSettings);
+    expect(acpFp).not.toBe(baseFp);
+    const remoteAcpSettings = settings({
+      agentKind: 'acp',
+      agents: {
+        ...base.agents,
+        acp: { providerId: 'acp-plugin:dsh-acp:dsh', model: 'deepseek-v4', effort: '', agentDeviceId: 'studio' },
+      },
+    });
+    expect(fingerprintImDefaultSettings(remoteAcpSettings)).not.toBe(acpFp);
+
+    const acpRoute: ImDefaultRoute = {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:dsh-acp:dsh',
+      model: 'deepseek-v4',
+      effort: null,
+      agentDeviceId: 'studio',
+    };
+    const parsed = parseImDefaultRouteRecord(buildImDefaultRouteRecord(acpFp, acpRoute));
+    expect(parsed).toEqual({ v: 1, fp: acpFp, route: acpRoute });
   });
 });
 
@@ -111,21 +142,16 @@ describe('decideImDefaultRoute', () => {
   });
 
   it('adopts the record when its own pending target already landed on the task', () => {
-    // 发送路径替本功能应用了意图、记录还没跟上: 仍是跟随中的任务, 只补指纹。
     expect(
       decide({ record: record({ pendingRoute: NEW, pendingFp: 'fp-older' }), current: NEW, target: NEW }),
     ).toEqual({ kind: 'adopt' });
   });
 
   it('does not adopt a manual pick that happens to equal the new default', () => {
-    // 用户单独改成 NEW、默认随后也改到 NEW: 不能洗成跟随, 否则下次默认变化会盖掉用户的选择
-    // (chatgpt-codex-connector P2, PR #5155)。
     expect(decide({ record: record(), current: NEW, target: NEW })).toEqual({ kind: 'manual' });
   });
 
   it('never follows again once the task carries a manual override marker', () => {
-    // 同值重选在路由值上无痕, 选择落地时立墓碑; 此后无论默认怎么变都不跟随
-    // (greptile P1 补充, PR #5155)。
     const tombstoned = { ...record(), manual: true as const };
     expect(decide({ record: tombstoned, current: OLD, target: NEW })).toEqual({ kind: 'manual' });
     expect(decide({ record: tombstoned, current: OLD, target: OLD })).toEqual({ kind: 'manual' });
@@ -144,9 +170,6 @@ describe('decideImDefaultRoute', () => {
   });
 
   it('treats a user re-pick of the same route as a manual choice', () => {
-    // 自动切换未生效时用户又明确挑了同一模型/来源: 意图被顶掉但值一模一样,
-    // 只靠路由值会误认成自己的意图(greptile P1, PR #5155)。注册修订号每次
-    // set/clear 都推进, 对不上就按用户选择对待, 并清掉过时的待生效声称。
     expect(
       decide({
         record: record({ pendingRoute: NEW, pendingFp: 'fp-new', pendingRev: 3 }),
@@ -215,11 +238,9 @@ describe('decideImDefaultRoute', () => {
 
   it('keeps following after its pending switch was lost (restart) or already applied', () => {
     const newer: ImDefaultRoute = { ...NEW, model: 'gpt-5.6' };
-    // 意图丢失: 任务仍在记录的旧路由上。
     expect(
       decide({ record: record({ pendingRoute: NEW }), current: OLD, target: newer }),
     ).toEqual({ kind: 'switch' });
-    // 意图已被发送路径应用, 记录尚未更新, 默认又变了。
     expect(
       decide({ record: record({ pendingRoute: NEW }), current: NEW, target: newer }),
     ).toEqual({ kind: 'switch' });

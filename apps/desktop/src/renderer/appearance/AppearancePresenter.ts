@@ -16,11 +16,9 @@ function packageThemeSelection(theme: Theme): ThemeSelection | undefined {
   } : undefined;
 }
 
-/** Explicit package choices prepare before committing browser storage or palette. */
 export function prepareThemeSelection(theme: Theme, commit: () => void, current: () => boolean = () => true): Promise<boolean> | undefined {
   const value = packageThemeSelection(theme);
   if (!value) {
-    // Even choosing the current builtin cancels an in-flight package choice.
     if (packageSelection) {
       packageSelection = undefined;
       void window.electronAPI?.appearanceSettings?.selectTheme?.(null).catch(() => {
@@ -35,8 +33,6 @@ export function prepareThemeSelection(theme: Theme, commit: () => void, current:
   return bridge.selectTheme(value).then(() => {
     if (packageSelection !== requested) return false;
     if (!current()) {
-      // An expired Agent request never becomes the saved choice. Rebuild only
-      // the Host defaults from the palette that is still selected.
       const active = themeService.getCurrentTheme();
       if (active) presentTheme(active, false);
       return false;
@@ -49,7 +45,6 @@ export function prepareThemeSelection(theme: Theme, commit: () => void, current:
   });
 }
 
-/** Preserve synchronous palette application; only packages prepare extra defaults. */
 export function presentTheme(theme: Theme, notifyFailure = true, prepare = true): void {
   const previous = packageSelection;
   const value = packageThemeSelection(theme);
@@ -68,7 +63,6 @@ export function presentTheme(theme: Theme, notifyFailure = true, prepare = true)
     });
 }
 
-/** Errors use the existing toast; translation/notice modules stay off the default path. */
 export function notifyThemeAppearanceFailure(font = false): void {
   void Promise.all([import('../lib/toast'), import('../i18n')]).then(([{ toast }, { default: i18n }]) => {
     toast.error(i18n.t(font ? 'settings.appearance.themeFontFailed' : 'settings.appearance.themeApplyFailed'));
@@ -87,8 +81,13 @@ const colorVariables: Record<PluginAppearanceColor, string[]> = {
   userBubble: ['--msg-user-bg'], userText: ['--msg-user-text'], assistantBubble: [],
 };
 
-// Consume the generated values, not OS-reduced computed durations or already
-// scaled document values. Restoring motion/density must never compound scales.
+function bodyFontFamily(family: string): string {
+  if (!family.includes(',') && !/^\s*["']/.test(family)) return JSON.stringify(family);
+  const style = document.createElement('span').style;
+  style.fontFamily = family;
+  return style.fontFamily || JSON.stringify(family);
+}
+
 function css(settings: AppearanceSettings, dark: boolean): string {
   const declarations: string[] = [], rules: string[] = [];
   const spacing: string[] = [], motion: string[] = [];
@@ -104,7 +103,7 @@ function css(settings: AppearanceSettings, dark: boolean): string {
   for (const [role, color] of Object.entries(settings.themeColors?.[dark ? 'dark' : 'light'] ?? {}))
     for (const variable of colorVariables[role as PluginAppearanceColor] ?? []) declarations.push(`${variable}:${color}`);
   const font = settings.bodyFont;
-  if (font?.family) declarations.push(`font-family:${JSON.stringify(font.family)},var(--app-font-ui-default)`);
+  if (font?.family) declarations.push(`font-family:${bodyFontFamily(font.family)},var(--app-font-ui-default)`);
   if (font?.size !== undefined) {
     declarations.push(`font-size:${font.size}px`);
     rules.push(`${region} .msg-markdown :is(p,li,blockquote){font-size:${font.size}px}`);
@@ -149,7 +148,6 @@ function wallpaperApplicationStatus(settings: AppearanceSettings, dark: () => bo
   return 'applied';
 }
 
-/** Only font bytes and the closed appearance model reach this consumer. */
 export async function applyAppearance(settings: AppearanceSettings, options: {
   bridge: Bridge; style: HTMLStyleElement; faces: Faces; pending: PendingFonts; dark(): boolean; current(): boolean; applyFonts(settings: AppearanceSettings): void;
 }): Promise<'applied' | 'saved' | 'failed'> {
@@ -169,7 +167,6 @@ export async function applyAppearance(settings: AppearanceSettings, options: {
     let loading = pending.get(role);
     if (loading?.key !== resourceKey) {
       const entry: PendingFont = { key: resourceKey, current: options.current, promise: Promise.resolve(bridge.loadPluginFont?.(role)).then(async loaded => {
-        // A reset, new resource or unmount cancels decoding of the superseded read.
         if (pending.get(role) !== entry || !entry.current() || !loaded || loaded.family !== resource.family) return undefined;
         try { return await new FontFace(resource.family, loaded.bytes).load(); }
         catch (error) {
@@ -191,8 +188,6 @@ export async function applyAppearance(settings: AppearanceSettings, options: {
     catch (error) {
       if (!options.current()) return 'saved';
       if (!('themeId' in resource.source)) throw error;
-      // A resource read failure retains the current appearance. Decoder failures
-      // are handled per role above, so the remaining theme can still apply.
       return 'failed';
     }
     if (!options.current()) return 'saved';
@@ -218,7 +213,6 @@ export async function applyAppearanceInWindow(settings: AppearanceSettings) {
   return { status: applyInWindow ? await applyInWindow(settings) : 'saved' as const };
 }
 
-/** Forward an existing settings subscription without installing a second one. */
 export function presentAppearance(settings: AppearanceSettings): void {
   void applyInWindow?.(settings);
 }
@@ -241,7 +235,6 @@ function releasePresenter(): () => void {
   };
 }
 
-/** One runtime per document, shared by startup, React views and fixed-capability receipts. */
 export function installAppearancePresenter(applyFonts: (settings: AppearanceSettings) => void, follow = true, initial?: AppearanceSettings): () => void {
   if (disposePresenter) { presenterUsers++; return releasePresenter(); }
   const bridge = window.electronAPI?.appearanceSettings;
@@ -305,10 +298,8 @@ export function installAppearancePresenter(applyFonts: (settings: AppearanceSett
     return promise;
   };
   applyInWindow = apply;
-  const snapshot = initial ?? bridge.getSync(); // Cached preload snapshot, no IPC.
+  const snapshot = initial ?? bridge.getSync();
   if (snapshot) void apply(snapshot);
-  // Main views reuse FontSettingsProvider's existing fan-out; utility windows
-  // have no provider and follow the same presenter directly.
   const stop = follow ? bridge.onChanged(next => { void apply(next); }) : () => {};
   disposePresenter = () => {
     live = false; generation++; stop(); clearStyle();

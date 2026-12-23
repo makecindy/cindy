@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`maker:usage:codex-rate-limits` 的 `openai` 目标由
- *   `createCodexRateLimitResetService(withDetachedDefaultCodexHome(内置目标))` 组成（maker-ipc/usage.ts），
- *   这里用同样的组合读取额度并兑换重置次数，断言返回的额度与兑换落在哪个账号目录。
- * - Bug 依据：Windows 默认账号在 `~/.codex` 正常运行任务，设置页却报 `no_oauth`。2026-11-14
- *   复现时 codex-home 仍有旧 auth.json 和断开标记，文件存在使先前针对空目录的修复失效。
- * - 现有覆盖缺口：原用例只覆盖私有目录没有登录文件，未覆盖已授权系统默认账号与旧私有文件并存。
- * - 最小失败输入：非旧版默认账号已授权使用系统登录；两个目录都有 auth.json；私有登录已断开。
- * - tier：unit（真实临时目录 + 进程内假 CLI，不启动 Codex）。
- * - 实测耗时：2026-11-14 单文件运行 4.18s，21 项通过。
- */
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -39,7 +27,6 @@ vi.mock('../../subscription-accounts/store.js', () => ({
 vi.mock('../../subscription-accounts/nativeCli.js', () => ({
   codexAccountRpc: h.rpc,
   readNativeAccount: h.readNativeAccount,
-  // The real token reader parses auth.json; the fake only proves the guard is consulted.
   readNativeCodexTokens: h.readNativeCodexTokens,
   readCodexWebTokens: h.readNativeCodexTokens,
 }));
@@ -89,7 +76,6 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe('built-in Codex quota target of the account pool default account', () => {
   it('refreshes the authorized default without a null reset notification, including after reconnect', async () => {
-    // #12700: the private adapter remains disconnected while the pool owns the system login.
     const adapter = { getAccessToken: vi.fn().mockResolvedValue(null), getAccountId: vi.fn() };
     const snapshot = { accountId: 'workspace-default', source: 'openai-web' };
     const clearSnapshot = vi.fn();
@@ -134,7 +120,6 @@ describe('built-in Codex quota target of the account pool default account', () =
     expect(snapshot.rateLimits?.primary?.usedPercent).toBe(42);
     expect(snapshot.account?.email).toBe('de***@example.com');
     expect(builtIn.readRateLimits).not.toHaveBeenCalled();
-    // The built-in usage cache is not overwritten by another home's read.
     expect(builtIn.recordRateLimitSnapshot).not.toHaveBeenCalled();
 
     const result = await service.consume(snapshot.resetOffer!.idempotencyKey);

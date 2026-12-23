@@ -1,0 +1,3 @@
+export const DEFAULT_GIT_MAX_BUFFER = 16 * 1024 * 1024;
+
+export const GIT_LISTING_MAX_BUFFER = 256 * 1024 * 1024;

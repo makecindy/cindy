@@ -1,7 +1,6 @@
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 
-// Migration companion scripts intentionally use CommonJS so the runtime loader can replay them.
 const { default: migration0079 } = (await import(
   '../../../../drizzle/scripts/0079_futuristic_hercules'
 )) as { default: { run(db: Database.Database): void } };
@@ -44,8 +43,6 @@ describe('0079 legacy scheduler session fallback boundary', () => {
         INSERT INTO schedules (id, name, workspace_kind, working_dir, created_at)
         VALUES (?, ?, ?, ?, ?)
       `).run('new', 'Weekly summary', 'project', '/repo', 200);
-      // Companion scripts may be invoked directly while diagnosing migration state; reruns must
-      // not grant legacy compatibility to schedules created after the original migration.
       migration0079.run(db);
       expect(
         db

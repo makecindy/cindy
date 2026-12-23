@@ -20,6 +20,7 @@ vi.mock('@/device-link/remoteResources', () => ({ invokeRemoteResourceAction: (.
 vi.mock('@/session/useHostTeammates', () => ({ useHostTeammates: () => ({ rows: h.local, loading: false, failed: false }) }));
 vi.mock('@/session/useBotGroupSettingsManagement', () => ({ useCloudGroupCandidates: () => ({ rows: h.cloud, loading: false, failed: false }) }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BOT_GROUP_ROW_AVATAR_SIZE: 32, BotGroupAvatar: () => null }));
+vi.mock('@/session/CompanionChoice', () => ({ CompanionChoice: () => null }));
 vi.mock('@/session/FormSheet', () => ({ FormSheet: ({ children, trailingAction }: any) => { h.submit = trailingAction; return el('div', null, children); } }));
 import { BotGroupCreateSheet } from '@/session/BotGroupCreateSheet';
 
@@ -35,7 +36,7 @@ beforeEach(() => {
     display: { title: 'Local' }, links: [] } }];
   h.cloud = [
     { id: 'actor-local', externalId: 'local', name: 'Local', homeDeviceId: 'mac', avatar: null },
-    { id: 'actor-linux', externalId: 'linux', name: 'Linux offline', homeDeviceId: 'linux-device', avatar: null },
+    { id: 'actor-linux', externalId: 'linux', name: 'Linux offline', homeDeviceId: 'cloud-device-123456789012345678901234', avatar: null },
     { id: 'actor-hidden', externalId: 'hidden', name: 'Hidden local', homeDeviceId: 'mac', avatar: null },
   ];
   h.invoke.mockResolvedValue({ effects: [{ kind: 'navigate', target: { kind: 'resource', ref: {
@@ -49,7 +50,9 @@ it('selects an offline remote companion once and sends its external ID through t
   await render();
   expect(node.querySelectorAll('[data-testid="botGroup.create.member.local"]')).toHaveLength(1);
   expect(node.querySelector('[data-testid="botGroup.create.member.hidden"]')).toBeNull();
+  expect(node.textContent).not.toContain('groupChat.create.cloudBuddyReplyLimit');
   await act(async () => { (node.querySelector('[data-testid="botGroup.create.member.linux"]') as HTMLButtonElement).click(); h.input.onChangeText('Across devices'); });
+  expect(node.textContent).toContain('groupChat.create.cloudBuddyReplyLimit');
   await act(async () => { await h.submit.onPress(); });
   expect(h.openLink).toHaveBeenCalledWith('mac');
   expect(h.invoke).toHaveBeenCalledWith(h.invoke, props.host, {

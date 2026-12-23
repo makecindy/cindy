@@ -21,14 +21,12 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.lang.ref.WeakReference
 
-/** Adds actions to the existing TextView selection menu; leaves native layout and handles intact. */
 @OptIn(UnstableReactNativeAPI::class)
 class CindySelectionMenuModule : Module() {
   private data class Binding(
     val view: WeakReference<TextView>,
     val previous: ActionMode.Callback?,
     val callback: ActionMode.Callback,
-    var activeMode: ActionMode? = null,
   )
   private val bindings = mutableMapOf<String, Binding>()
 
@@ -36,8 +34,6 @@ class CindySelectionMenuModule : Module() {
     Name("CindySelectionMenu")
     Events("onAction")
 
-    // Register before the first text tree is built. Fabric uses this same
-    // registry for both measurement and display, including prepared layouts.
     Function("registerListIndent") {
       val context = appContext.reactContext as? ReactContext ?: return@Function false
       val manager = UIManagerHelper.getUIManager(context, UIManagerType.FABRIC) as? FabricUIManager
@@ -56,7 +52,6 @@ class CindySelectionMenuModule : Module() {
     AsyncFunction("attach") { tag: Int, registration: String, quoteLabel: String, sideChatLabel: String ->
       val view = appContext.findView<View>(tag) as? TextView ?: return@AsyncFunction
       detach(registration)
-      // Recycling/re-rendering can attach again before an earlier JS cleanup arrives.
       bindings.filterValues { it.view.get() === view }.keys.toList().forEach { detach(it) }
       val previous = view.customSelectionActionModeCallback
       val quoteId = View.generateViewId()
@@ -73,7 +68,6 @@ class CindySelectionMenuModule : Module() {
 
         override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
           if (previous?.onCreateActionMode(mode, menu) == false) return false
-          bindings[registration]?.activeMode = mode
           addActions(menu)
           return true
         }
@@ -90,7 +84,6 @@ class CindySelectionMenuModule : Module() {
             sideChatId -> "side-chat"
             else -> return previous?.onActionItemClicked(mode, item) ?: false
           }
-          // Resolve at tap time: handles may have moved since the menu first appeared.
           val text = view.text
           val start = minOf(view.selectionStart, view.selectionEnd)
           val end = maxOf(view.selectionStart, view.selectionEnd)
@@ -104,7 +97,6 @@ class CindySelectionMenuModule : Module() {
         }
 
         override fun onDestroyActionMode(mode: ActionMode) {
-          bindings[registration]?.let { if (it.activeMode === mode) it.activeMode = null }
           previous?.onDestroyActionMode(mode)
         }
 
@@ -128,9 +120,6 @@ class CindySelectionMenuModule : Module() {
   }
 
   private fun restore(binding: Binding) {
-    // A retained React history can hide without detaching its TextView. Finish
-    // the platform selection while its callback still owns the action mode.
-    binding.activeMode?.finish()
     val view = binding.view.get() ?: return
     if (view.customSelectionActionModeCallback === binding.callback) {
       view.customSelectionActionModeCallback = binding.previous

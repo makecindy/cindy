@@ -1,8 +1,3 @@
-/**
- * 堆采样摘要的归因规则:泄漏排查读的是「最近一帧应用代码」排名。叶子帧常是
- * JSON.parse / Array.push / 字符串拼接这类通用帧,若不往上归到打包产物里的调用方,
- * 摘要第一名会是 V8 内部函数,指不到泄漏模块。单独成文件:与 memory-log 是不同模块。
- */
 import { describe, expect, it } from 'vitest';
 
 import { summarizeSamplingProfile, type SamplingHeapProfileNode } from '../heap-sampling.js';

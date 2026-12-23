@@ -7,11 +7,12 @@ const AZURE_RESOURCE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])$/;
 const VERTEX_REGIONAL_TEMPLATE = 'https://{location}-aiplatform.googleapis.com';
 const VERTEX_MULTIREGION_TEMPLATE = 'https://aiplatform.{location}.rep.googleapis.com';
 const VERTEX_GLOBAL_HOST = 'https://aiplatform.googleapis.com';
-// Self-hosted gateways have no fixed host, scheme, port or deployment prefix.
 const SELF_HOSTED_TEMPLATE = 'https://{endpoint}/v1';
 
 function stripTrailingSlash(value: string): string {
-  return value.replace(/\/+$/, '');
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(0, end);
 }
 
 function parseHttpUrl(value: string): URL | null {
@@ -88,7 +89,6 @@ function genericBindings(template: string, endpoint: string): Record<string, str
   return names.every((name, index) => bindings[name] === matches[index + 1]) ? bindings : null;
 }
 
-/** Only declared account/location placeholders bind. Official host aliases stay explicit; no cross-origin guessing. */
 export function providerEndpointBindings(template: string, endpoint: string): Record<string, string> | null {
   if (template === SELF_HOSTED_TEMPLATE) {
     const url = parseHttpUrl(endpoint);
@@ -130,7 +130,6 @@ export function canonicalProviderEndpoint(template: string, endpoint: string): s
   return bindings ? bindProviderEndpoint(template, bindings, endpoint) : null;
 }
 
-/** Only declared account/location placeholders are substituted. No cross-origin URL guessing. */
 export function bindProviderPresetRuntime(runtime: ProviderPresetRuntime, endpoint: string): ProviderPresetRuntime {
   const bindings = providerEndpointBindings(runtime.baseUrl, endpoint);
   const resolved = bindings ? bindProviderEndpoint(runtime.baseUrl, bindings, endpoint) : endpoint;
