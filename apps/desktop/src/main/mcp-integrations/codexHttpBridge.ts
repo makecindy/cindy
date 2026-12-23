@@ -1220,14 +1220,19 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
 function unwrapCindyCallTool(server: unknown, tool: unknown, value: unknown): { name: string; args: Record<string, unknown> } | null {
-  if (server !== 'cindy' || tool !== 'call_tool' || !value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  if (Object.keys(record).some(key => key !== 'name' && key !== 'args')) return null;
-  const name = record.name;
-  const args = record.args;
-  if (typeof name !== 'string' || !name || name.trim() !== name || name === 'call_tool' || name === 'list_tools' || name.startsWith('ghost_start_')) return null;
-  if (args !== undefined && (typeof args !== 'object' || args === null || Array.isArray(args))) return null;
+  if (server !== 'cindy' || tool !== 'call_tool' || !isPlainObject(value)) return null;
+  if (Object.keys(value).some(key => key !== 'name' && key !== 'args')) return null;
+  const name = value.name;
+  const args = value.args;
+  if (typeof name !== 'string' || name.length === 0 || name.trim() !== name || name === 'call_tool' || name === 'list_tools' || name.startsWith('ghost_start_')) return null;
+  if (args !== undefined && !isPlainObject(args)) return null;
   return { name, args: args ?? {} };
 }
 

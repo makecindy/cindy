@@ -1,6 +1,7 @@
 import { runProjectQuery } from '../project-query.js';
 import { describe, it, expect, vi } from 'vitest';
 import { businessOperations, parseBusinessQuery } from '../project-business';
+import type { AgentKind, EngineKind } from '../../../types/common.js';
 
 describe('project business queries', () => {
   it('maps browser reads to the local built-in MCP without exposing navigation or page commands', () => {
@@ -56,26 +57,58 @@ describe('project business queries', () => {
   });
 });
 
-describe('Codex Cindy project query routing', () => {
-  it('uses call_tool for Codex Cindy and direct tool for Claude', async () => {
+describe('project query engine routing', () => {
+  it('routes all EngineKind branches explicitly and fails closed for ACP', async () => {
     const innerParams = { ghost_id: 'cindy-github', namespace: null, tool: 'list_tools', args: {} };
-    for (const [agentKind, expectedTool, expectedParams] of [
-      ['codex', 'call_tool', { name: 'ghost_call', args: innerParams }],
-      ['claude-code', 'ghost_call', innerParams],
+    for (const [agentKind, expectedResult, expectedTool, expectedParams] of [
+      ['codex', 'ok', 'call_tool', { name: 'ghost_call', args: innerParams }],
+      ['claude-code', 'ok', 'ghost_call', innerParams],
+      ['pi', 'ok', 'ghost_call', innerParams],
+      ['acp', undefined, null, null],
     ] as const) {
       const invoke = vi.fn(async () => 'ok');
-      await runProjectQuery({ operation: 'github_list_tools', arguments_json: '{}' }, {
-        context: { sessionId: 's', agentKind, workingDir: '/repo' },
+      const toClaudeSdkConfig = vi.fn(() => ({ type: 'sdk', name: 'cindy', instance: {} }));
+      const engineKind: EngineKind = agentKind;
+      const result = await runProjectQuery({ operation: 'github_list_tools', arguments_json: '{}' }, {
+        context: { sessionId: 's', agentKind: engineKind as AgentKind, workingDir: '/repo' },
         query: { requested: false, invoke },
         deps: {
           getMcpToolApprovalPolicy: () => 'auto-approve',
-          mcpProviders: [{ name: 'cindy', capability: { source: 'builtin' }, toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy', instance: {} }) }],
+          mcpProviders: [{ name: 'cindy', capability: { source: 'builtin' }, toClaudeSdkConfig }],
         },
         memoryEnabled: false,
         isCurrent: () => true,
       });
-      expect(invoke).toHaveBeenCalledWith(expect.anything(), expectedTool, expectedParams, expect.anything());
+      expect(result).toBe(expectedResult);
+      if (expectedTool) {
+        expect(toClaudeSdkConfig).toHaveBeenCalledTimes(1);
+        expect(invoke).toHaveBeenCalledWith(expect.anything(), expectedTool, expectedParams, expect.anything());
+      } else {
+        expect(toClaudeSdkConfig).not.toHaveBeenCalled();
+        expect(invoke).not.toHaveBeenCalled();
+      }
     }
+  });
+
+  it('keeps non-cindy MCP calls direct for Codex', async () => {
+    const invoke = vi.fn(async () => 'ok');
+    const result = await runProjectQuery({ operation: 'group_history', arguments_json: JSON.stringify({ query: 'release' }) }, {
+      context: { sessionId: 's', agentKind: 'codex', workingDir: '/repo' },
+      query: { requested: false, invoke },
+      deps: {
+        getMcpToolApprovalPolicy: () => 'auto-approve',
+        mcpProviders: [{ name: 'cindy_group_history', capability: { source: 'builtin' }, toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy_group_history', instance: {} }) }],
+      },
+      memoryEnabled: false,
+      isCurrent: () => true,
+    });
+    expect(result).toBe('ok');
+    expect(invoke).toHaveBeenCalledWith(
+      expect.anything(),
+      'search',
+      { query: 'release' },
+      expect.anything(),
+    );
   });
 });
 
