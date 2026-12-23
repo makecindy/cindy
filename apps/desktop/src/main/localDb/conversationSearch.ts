@@ -38,7 +38,7 @@ import {
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
   classifyVisibleFtsMatchTier,
-  isSingleUnderscoreIdentifier,
+  isSingleCompoundIdentifier,
   visibleTextMatchesMessagesFtsQuery,
 } from './chatHistorySearch.pure.js';
 import {
@@ -130,7 +130,7 @@ export async function searchConversations(
   const skipVector =
     request.semanticMode === 'keyword' ||
     parsedQuery.explicit ||
-    isSingleUnderscoreIdentifier(query);
+    isSingleCompoundIdentifier(query);
   if (filters.sessionIds && filters.sessionIds.length === 0) {
     return {
       query,
