@@ -1302,20 +1302,6 @@ var cindyMail = (function () {
           }
         }
       }
-      let attachmentQueued = false;
-      let queuedSnapshot;
-      if (['attach', 'image'].includes(match[1]) && adapter.richText && edit && !edit.sent && !edit.sending && message.mailAttachment) {
-        cancelMailSend(key);
-        if (edit.error?.execution === 'not_executed' && !edit.error.stale) edit.error = undefined;
-        queuedSnapshot = { additions: edit.additions, bodyHtml: edit.fields.bodyHtml, revision: edit.revision };
-        edit.additions = [...(edit.additions || []), message.mailAttachment];
-        if (message.mailAttachment.contentId) {
-          const alt = message.mailAttachment.filename.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-          edit.fields.bodyHtml += '<p><img src="cid:' + message.mailAttachment.contentId + '" alt="' + alt + '" style="max-width:100%"></p>';
-        }
-        edit.revision++;
-        attachmentQueued = true;
-      }
       let actionRevision = edit?.revision;
       const [records, copy] = await Promise.all([mailRecords(), mailCopy()]);
       var record = records[key];
@@ -1408,30 +1394,46 @@ var cindyMail = (function () {
           return;
         }
       }
-      if (["change", "attach", "image", "quote"].includes(match[1])) {
-        if (match[1] === "change" && !formChanged && (edit.syncing || edit.savedRevision === edit.revision)) return;
-        const canPublishEdit = () => isLiveDraft(key, edit) && edit.revision === actionRevision;
-        const superseded = () => {
-          if (!['attach', 'image'].includes(match[1]) || !attachmentQueued) return;
-          return isLiveDraft(key, edit)
-            ? { ok: true, accepted: true }
-            : { ok: false, execution: 'not_executed', message: copy.failed };
-        };
-        if (!canPublishEdit()) return superseded();
+      if (['attach', 'image'].includes(match[1]) && adapter.richText && !edit.sent && !edit.sending && message.mailAttachment) {
+        cancelMailSend(key);
+        if (edit.error?.execution === 'not_executed' && !edit.error.stale) edit.error = undefined;
         clearTimeout(edit.timer);
         var selected = await adapter.selectAccount(record.account);
-        if (!canPublishEdit()) return superseded();
-        if (!selected.ok && ['attach', 'image'].includes(match[1])) {
-          if (queuedSnapshot) {
-            edit.additions = queuedSnapshot.additions;
-            edit.fields.bodyHtml = queuedSnapshot.bodyHtml;
-            edit.revision = queuedSnapshot.revision;
-            attachmentQueued = false;
-          }
-          if (isLiveDraft(key, edit) && !edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
+        if (!isLiveDraft(key, edit))
+          return { ok: false, execution: 'not_executed', message: copy.failed };
+        if (!selected.ok) {
+          if (!edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
             scheduleMailSave(key, record.callId, copy.failed);
           return { ok: false, execution: 'not_executed', message: selected.message || copy.failed };
         }
+        edit.additions = [...(edit.additions || []), message.mailAttachment];
+        if (message.mailAttachment.contentId) {
+          const alt = message.mailAttachment.filename.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+          edit.fields.bodyHtml += '<p><img src="cid:' + message.mailAttachment.contentId + '" alt="' + alt + '" style="max-width:100%"></p>';
+        }
+        edit.revision++;
+        await showMailDraft(
+          { callId: record.callId },
+          selected,
+          edit.readBack,
+          copy.waiting,
+          key,
+          edit.fields,
+          true,
+          false,
+          undefined,
+          () => isLiveDraft(key, edit),
+        );
+        scheduleMailSave(key, record.callId, copy.failed);
+        return { ok: true, accepted: true };
+      }
+      if (["change", "attach", "image", "quote"].includes(match[1])) {
+        if (match[1] === "change" && !formChanged && (edit.syncing || edit.savedRevision === edit.revision)) return;
+        const canPublishEdit = () => isLiveDraft(key, edit) && edit.revision === actionRevision;
+        if (!canPublishEdit()) return;
+        clearTimeout(edit.timer);
+        var selected = await adapter.selectAccount(record.account);
+        if (!canPublishEdit()) return;
         if (selected.ok)
           await showMailDraft(
             { callId: record.callId },
@@ -1445,10 +1447,10 @@ var cindyMail = (function () {
             undefined,
             canPublishEdit,
           );
-        if (!canPublishEdit()) return superseded();
+        if (!canPublishEdit()) return;
         scheduleMailSave(key, record.callId, copy.failed);
         if (['attach', 'image'].includes(match[1]))
-          return attachmentQueued ? { ok: true, accepted: true } : { ok: false, execution: 'not_executed', message: copy.failed };
+          return { ok: false, execution: 'not_executed', message: copy.failed };
         return;
       }
       clearTimeout(edit.timer);

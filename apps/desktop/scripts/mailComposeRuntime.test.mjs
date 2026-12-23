@@ -2062,6 +2062,69 @@ test('a rejected attachment keeps an earlier unsaved edit scheduled for autosave
   assert.equal(f.current().attachments.filter(a => a.filename === 'notes.txt').length, 1);
 });
 
+test('a rejected attachment does not restore an attachment consumed by an in-flight save', async () => {
+  let failAccount = false;
+  let writeCount = 0;
+  const aStarted = Promise.withResolvers();
+  const aRelease = Promise.withResolvers();
+  const bStarted = Promise.withResolvers();
+  const aSaved = Promise.withResolvers();
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (failAccount) {
+        bStarted.resolve();
+        await aSaved.promise;
+        return { ok: false, message: 'Gmail 账号未授权' };
+      }
+      return null;
+    },
+    write: async (request) => {
+      if (writeCount++ === 0 && request.attachments.some(a => a.filename === 'a.txt')) {
+        aStarted.resolve();
+        await aRelease.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-a',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'a.txt', bytes: 10, contentId: 'cid-a' },
+  });
+  const saving = f.advance(2000);
+  await aStarted.promise;
+  failAccount = true;
+  const pendingB = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-b',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'b.txt', bytes: 6, contentId: 'cid-b' },
+  });
+  await bStarted.promise;
+  aRelease.resolve();
+  await saving;
+  aSaved.resolve();
+  await pendingB;
+  await f.advance(2000);
+  assert.deepEqual(
+    f.receipts.find(receipt => receipt.clickId === 'attach-b'),
+    { type: 'card-action-ack', clickId: 'attach-b', status: 'rejected', note: 'Gmail 账号未授权' },
+  );
+  assert.deepEqual(f.current().attachments.map(a => a.filename), ['a.txt']);
+  assert.equal(f.current().editor.bodyHtml.includes('cid-a'), true);
+  assert.equal(f.current().editor.bodyHtml.includes('cid-b'), false);
+});
+
 test('an attachment discarded by a fresh draft present is reported rejected', async () => {
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
