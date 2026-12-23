@@ -18,8 +18,9 @@ import {
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { usageModelSelection } from '../../shared/usageModelLabel.js';
-import type { ModelGroupCandidateFacts } from './pick.js';
+import type { ModelGroupCandidateFacts, ModelGroupCandidateFactsOptions } from './pick.js';
 import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
+import type { SameAccountFailoverExpansion } from './sourceRoutes.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
@@ -52,10 +53,11 @@ export interface ModelGroupSwitchOfferDeps {
   isShared(sessionId: string): boolean;
   hasGoal(sessionId: string): Promise<boolean>;
   config(): ModelGroupsConfig;
+  augmentFailoverRoute?(route: ModelGroupRoute, config: ModelGroupsConfig): SameAccountFailoverExpansion;
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
-    options?: { sshHostId?: string; cachedQuota?: boolean; freshQuota?: boolean },
+    options?: Pick<ModelGroupCandidateFactsOptions, 'sshHostId' | 'cachedQuota' | 'freshQuota' | 'failoverCovers'>,
   ): Promise<ModelGroupCandidateFacts[]>;
   readTaskAccount?(sessionId: string, providerId: string): string | undefined;
   readProviderGroupBinding?(sessionId: string): {
@@ -77,10 +79,12 @@ function isModelGroupAgentKind(value: unknown): value is ModelGroupAgentKind {
 
 export interface ModelGroupRecoveryRequest {
   scheduled?: boolean;
+  localOnly?: boolean;
   readOnlyLocal?: boolean;
   visited: ReadonlySet<string>;
   coolingRoutes?: readonly string[];
   accountUnavailable: boolean;
+  connectionUnreachable?: true;
   hasImages?: boolean;
   manual?: true;
   providerGroupExhausted?: true;
@@ -240,11 +244,16 @@ export async function computeModelGroupSwitchOffer(
   if (recovery && !recovery.manual && !modelGroupAutoSwitchFor(config, selection)) return null;
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') return null;
-  const { route } = target;
 
   const sshHostId = row.remoteHostId || undefined;
+  const restrictLocal = Boolean(sshHostId || recovery?.localOnly === true || recovery?.readOnlyLocal === true);
+  const augmented = !restrictLocal && deps.augmentFailoverRoute
+    ? deps.augmentFailoverRoute(target.route, config)
+    : { route: target.route, failoverCovers: undefined };
+  const { route, failoverCovers } = augmented;
   const excludeCurrentModel = recovery?.excludeCurrentModel === true || hint?.excludeCurrentModel === true;
   const accountUnavailable = recovery?.accountUnavailable ?? !excludeCurrentModel;
+  const connectionUnreachable = recovery?.connectionUnreachable === true;
   const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
   const blockedDelegatedOrigin = recovery?.providerGroupMemberBlocked === true && groupOriginBase !== null;
   const exhaustedGroup = groupExhausted && deps.readExhaustedProviderGroup
@@ -279,12 +288,13 @@ export async function computeModelGroupSwitchOffer(
     const failedCurrent = !blockedDelegatedOrigin && (
       key === currentKey
       || (storedPickKey !== undefined && key === storedPickKey)
+      || (connectionUnreachable && sameLocation && candidate.providerId === current.providerId)
       || (!ignoreAccountRule
         && accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount)
     );
     const failed = failedCurrent || failedOrigin || sameGroup || sameModel
       || (Boolean(unavailableDeviceId) && candidate.agentDeviceId === unavailableDeviceId);
-    const locationBlocked = ((!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId)
+    const locationBlocked = (restrictLocal && !!candidate.agentDeviceId)
       || (!!sshHostId && !isSameEngine(candidate, current))
       || (recovery?.readOnlyLocal === true && (!!candidate.agentDeviceId || candidate.agentKind === 'acp'));
     return {
@@ -315,10 +325,16 @@ export async function computeModelGroupSwitchOffer(
   }
 
   const context = recoveryContext(bindingMatchesCurrent ? storedBinding : null, recovery?.current ?? row, recovery);
+  const factsOptions = sshHostId || failoverCovers?.size
+    ? {
+        ...(sshHostId ? { sshHostId } : {}),
+        ...(failoverCovers?.size ? { failoverCovers } : {}),
+      }
+    : undefined;
   const facts = await deps.candidateFacts(
     eligible,
     context,
-    sshHostId ? { sshHostId } : undefined,
+    factsOptions,
   );
 
   const picked = pickRecoveryCandidate(eligible, facts, {
@@ -329,6 +345,7 @@ export async function computeModelGroupSwitchOffer(
     context,
     manual: !recovery || recovery.manual,
     preferBuiltIn: recovery?.turnPolicyUnsupported,
+    allowCreditsFallback: true,
     coolingRoutes: recovery?.manual ? undefined : recovery?.coolingRoutes,
   });
   if (!picked || picked.index === null) return null;

@@ -37,6 +37,7 @@ export function classifyTurnUsageLimit(data: unknown): boolean {
   if (d.sdkError === 'rate_limit') return true;
   if (d.codexErrorInfo === 'usageLimitExceeded' || d.codexErrorInfo === 'rateLimitExceeded') return true;
   if (d.reason === 'acp-usage-limit') return true;
+  if (/\[1308\]\s*\[已达到\s*(?:5\s*小时|每周)的使用上限/.test(msg)) return true;
   if (d.usageLimit === true) return true;
   if (d.errorStatus === 429 || d.errorStatus === 529) return true;
   return isClaudeUsageLimitMessage(msg) || /rate.?limit|usage.?limit|quota|too\s*many\s*requests/i.test(msg);

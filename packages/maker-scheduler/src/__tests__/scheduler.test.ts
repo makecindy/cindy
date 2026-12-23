@@ -31,7 +31,9 @@ class InMemoryStorage implements ScheduleStorage {
   runs = new Map<string, ScheduleRun>();
   claimInterruptedRun?: ScheduleStorage['claimInterruptedRun'];
   latestClosureFailure?: ScheduleStorage['latestClosureFailure'];
+  pruneExpiredSchedules?: ScheduleStorage['pruneExpiredSchedules'];
   pruneOldSkippedRuns?: ScheduleStorage['pruneOldSkippedRuns'];
+  hasFailureSinceSuccess?: ScheduleStorage['hasFailureSinceSuccess'];
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const all = [...this.schedules.values()];
@@ -4330,9 +4332,13 @@ describe('Scheduler', () => {
 
   it('recurring fire updates lastFiredAt and recomputes nextFireAt', async () => {
     const sch = await h.scheduler.create({ ...baseInput });
+    const starts: SchedulerEvent[] = [];
+    h.scheduler.on('fired', (event) => starts.push(event));
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
     await h.scheduler.tick();
     expect(h.runner.fire).toHaveBeenCalledTimes(1);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).not.toHaveProperty('lastFiredAt');
     const after = await h.storage.get(sch.id);
     expect(after?.status).toBe('active');
     expect(after?.lastFiredAt).toBe(Date.UTC(2026, 0, 1, 0, 1, 5));
@@ -4680,6 +4686,8 @@ describe('Scheduler', () => {
     const events: string[] = [];
     let firedRunId: string | undefined;
     let deferredRunId: string | undefined;
+    const deferrals: SchedulerEvent[] = [];
+    local.scheduler.on('deferred', (event) => deferrals.push(event));
     local.scheduler.on('fired', (e) => { firedRunId = e.runId; });
     local.scheduler.on('completed', () => events.push('completed'));
     local.scheduler.on('failed', () => events.push('failed'));
@@ -4697,6 +4705,7 @@ describe('Scheduler', () => {
     expect(events).toContain('deferred');
     expect(deferredRunId).toBe(firedRunId);
     expect(after?.lastFiredAt).toBeUndefined();
+    expect(deferrals).toMatchObject([{ revertedFire: { firedAt: runAt, lastFiredAt: undefined } }]);
   });
 
   it('escalates retry delay and logs warning on sustained consecutive deferrals, then resets after running', async () => {
@@ -4953,6 +4962,30 @@ describe('Scheduler', () => {
       e.scheduleId === sch.id,
     );
     expect(changedAfterCompletedIndex).toBeGreaterThan(completedIndex);
+  });
+
+  it('publishes the persisted start while paused and retains it when a manual run is cancelled', async () => {
+    const started = Promise.withResolvers<void>();
+    const local = makeHarness({
+      runnerImpl: (_schedule, ctx) => new Promise((_, reject) => {
+        ctx.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        started.resolve();
+      }),
+    });
+    const sch = await local.scheduler.create(baseInput);
+    const paused = await local.scheduler.pause(sch.id);
+    const events: SchedulerEvent[] = [];
+    local.scheduler.on('fired', (event) => events.push(event));
+    local.scheduler.on('changed', (event) => events.push(event));
+    const running = local.scheduler.runNow(sch.id);
+    await started.promise;
+    const during = await local.storage.get(sch.id);
+    expect(during).toMatchObject({ status: 'paused', nextFireAt: paused.nextFireAt, lastFiredAt: local.clock.now() });
+    expect(events).toMatchObject([{ type: 'fired', scheduleId: sch.id, lastFiredAt: during?.lastFiredAt }]);
+    await local.scheduler.pause(sch.id);
+    await running;
+    expect((await local.scheduler.listRuns(sch.id))[0].status).toBe('aborted');
+    expect((await local.storage.get(sch.id))?.lastFiredAt).toBe(during?.lastFiredAt);
   });
 
   it('runNow updates lastFiredAt but keeps nextFireAt; emits changed', async () => {
@@ -6178,7 +6211,7 @@ describe('Scheduler', () => {
     expect(runs[0].id).toBe(runId);
     expect(runs[0].readAt).toBe(runs[0].finishedAt);
     expect(events).toEqual([
-      { type: 'fired', scheduleId: sch.id, runId, silent: true },
+      { type: 'fired', scheduleId: sch.id, runId, silent: true, lastFiredAt: runs[0].firedAt },
       { type: 'session-bound', scheduleId: sch.id, runId, sessionId: 'sess-silent' },
       { type: 'silenced', scheduleId: sch.id, runId, sessionId: 'sess-silent' },
       { type: 'completed', scheduleId: sch.id, runId, sessionId: 'sess-silent', silenced: true },
@@ -9812,6 +9845,127 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     aborted: false,
   };
 
+  it('only silences the first automatic PR dispatch failure across a skip and restart, then resets on success', async () => {
+    const storage = new InMemoryStorage();
+    storage.hasFailureSinceSuccess = async (scheduleId, firedAt) => {
+      const rows = await storage.listRuns(scheduleId);
+      const latest = rows.find(run => run.firedAt <= firedAt && ['success', 'failed', 'interrupted'].includes(run.status));
+      return latest?.status === 'failed' || latest?.status === 'interrupted';
+    };
+    const clock = new FakeClock();
+    const options = { storage, clock, generateId: makeIdGen() };
+    const error = 'schedule route unavailable: remote invoke expired before dispatch';
+    const sessionId = 'pr-task';
+    const notify = vi.fn();
+    const failed = vi.fn();
+    const hook = { ...baseHook, decision: 'run' as const, status: 'passed' as const, exitCode: 0, checkSucceeded: true as const };
+    let mode: 'fail' | 'skip' | 'success' = 'fail';
+    const runnerImpl = async (_schedule: Schedule, ctx: FireContext) => {
+      if (mode === 'skip') {
+        await ctx.onPreRunHookCompleted?.({ ...hook, decision: 'skip', status: 'skipped', exitCode: 2 });
+        return { sessionId: '', skipped: true };
+      }
+      await ctx.onPreRunHookCompleted?.(hook);
+      if (mode === 'success') return { sessionId };
+      const quiet = await ctx.tryQuietPrGateDispatchFailure?.(sessionId, error);
+      if (quiet) {
+        expect(storage.runs.get(ctx.runId)).toMatchObject({
+          status: 'failed', errorMsg: error, readAt: clock.now(), sessionId,
+          preRunHookResult: { ...hook, transientQuiet: true },
+        });
+      } else notify(ctx.runId);
+      throw new Error(error);
+    };
+    let h = makeHarness({ ...options, runnerImpl });
+    clock.setTo(Date.UTC(2026, 11, 21, 3));
+    const schedule = await h.scheduler.create({
+      ...baseInput, intervalMs: 300_000, targetSessionId: sessionId,
+      prTrigger: { url: 'https://github.com/o/r/pull/1', change: 'any' },
+      preRunHook: { command: 'gate' },
+    });
+    const due = async () => {
+      const next = await storage.get(schedule.id);
+      expect(next?.nextFireAt).toBeDefined();
+      clock.setTo(next!.nextFireAt!);
+      await h.scheduler.tick();
+    };
+    h.scheduler.on('failed', failed);
+    await h.scheduler.start();
+    try {
+      await due();
+      expect(notify).not.toHaveBeenCalled();
+      expect(failed).toHaveBeenLastCalledWith(expect.objectContaining({ silenced: true }));
+      mode = 'skip';
+      await due();
+      await h.scheduler.stop();
+      h = makeHarness({ ...options, runnerImpl });
+      h.scheduler.on('failed', failed);
+      await h.scheduler.start();
+      mode = 'fail';
+      await h.scheduler.runNow(schedule.id, {
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/o/r/pull/1' },
+        deferToCaller: true,
+      });
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(failed.mock.lastCall?.[0].silenced).toBeUndefined();
+      mode = 'success';
+      await due();
+      mode = 'fail';
+      await due();
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(failed).toHaveBeenLastCalledWith(expect.objectContaining({ silenced: true }));
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each(['immediate', 'one-shot', 'low-frequency', 'expiry', 'history-error', 'save-error'] as const)(
+    'keeps the first PR dispatch failure audible for %s', async mode => {
+      const storage = new InMemoryStorage();
+      storage.hasFailureSinceSuccess = async () => {
+        if (mode === 'history-error') throw new Error('history unavailable');
+        return false;
+      };
+      const updateRun = storage.updateRun.bind(storage);
+      vi.spyOn(storage, 'updateRun').mockImplementation(async (id, patch) => {
+        if (mode === 'save-error' && patch.preRunHookResult?.transientQuiet) throw new Error('cannot persist');
+        return updateRun(id, patch);
+      });
+      const notify = vi.fn();
+      const h = makeHarness({
+        storage,
+        runnerImpl: async (_schedule, ctx) => {
+          await ctx.onPreRunHookCompleted?.({ ...baseHook, decision: 'run', status: 'passed', exitCode: 0, checkSucceeded: true });
+          if (!await ctx.tryQuietPrGateDispatchFailure?.('pr-task', 'route timeout')) notify(ctx.runId);
+          throw new Error('route timeout');
+        },
+      });
+      h.clock.setTo(Date.UTC(2026, 11, 21, 3));
+      const schedule = await h.scheduler.create({
+        ...baseInput, intervalMs: mode === 'low-frequency' ? 600_000 : 300_000,
+        ...(mode === 'one-shot' ? { recurring: false }
+          : { prTrigger: { url: 'https://github.com/o/r/pull/1', change: 'any' } }),
+        ...(mode === 'expiry' ? { expireAt: h.clock.now() + 600_000 } : {}),
+        targetSessionId: 'pr-task',
+        preRunHook: { command: 'gate https://github.com/o/r/pull/1' },
+      });
+      await h.scheduler.start();
+      try {
+        if (mode === 'immediate') await h.scheduler.runNow(schedule.id);
+        else {
+          h.clock.setTo(schedule.nextFireAt!);
+          await h.scheduler.tick();
+        }
+        expect(notify).toHaveBeenCalledTimes(1);
+        const [run] = await storage.listRuns(schedule.id);
+        expect(run).toMatchObject({ status: 'failed', errorMsg: 'route timeout' });
+        expect(run.preRunHookResult?.transientQuiet).toBeUndefined();
+      } finally {
+        await h.scheduler.stop();
+      }
+    },
+  );
+
   it.each([
     ['prCheck rate-limit', { ...baseHook, prCheckDiagnosis: { kind: 'rate-limit', device: 'Mac', failures: 1, retryAt: 2000 } }, true],
     ['prCheck timeout', { ...baseHook, prCheckDiagnosis: { kind: 'timeout', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
@@ -10696,6 +10850,101 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
       expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNext);
       expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
       expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNext);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('protects a manual run and an edit while both are still loading expired schedules', async () => {
+    const h = makeHarness();
+    const running = await h.scheduler.create(baseInput);
+    const editing = await h.scheduler.create(baseInput);
+    for (const { id } of [running, editing]) {
+      await h.storage.update(id, { status: 'expired', nextFireAt: undefined });
+    }
+    const prune = vi.fn<NonNullable<ScheduleStorage['pruneExpiredSchedules']>>().mockResolvedValue([]);
+    h.storage.pruneExpiredSchedules = prune;
+    await h.scheduler.start();
+    const hold = Promise.withResolvers<void>();
+    const get = h.storage.get.bind(h.storage);
+    const waitForRead = async (id: string) => { await hold.promise; return get(id); };
+    vi.spyOn(h.storage, 'get').mockImplementationOnce(waitForRead).mockImplementationOnce(waitForRead);
+    const run = h.scheduler.runNow(running.id);
+    const edit = h.scheduler.update(editing.id, { name: 'Edited' });
+    try {
+      await h.scheduler.tick();
+      expect(h.storage.runs.size).toBe(0);
+      expect(prune.mock.calls[0][2]).toEqual(expect.arrayContaining([running.id, editing.id]));
+    } finally {
+      hold.resolve();
+      await Promise.all([run, edit]).finally(() => h.scheduler.stop());
+    }
+  });
+
+  it('holds edits and manual runs admitted after the snapshot until the expired cleanup settles', async () => {
+    const h = makeHarness();
+    const late = await h.scheduler.create(baseInput);
+    await h.storage.update(late.id, { status: 'expired', nextFireAt: undefined });
+    const pending = Promise.withResolvers<string[]>();
+    const prune = vi.fn<NonNullable<ScheduleStorage['pruneExpiredSchedules']>>().mockReturnValue(pending.promise);
+    h.storage.pruneExpiredSchedules = prune;
+    await h.scheduler.start();
+    try {
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(1);
+      const get = vi.spyOn(h.storage, 'get');
+      const edit = h.scheduler.update(late.id, { name: 'Edited' });
+      const run = h.scheduler.runNow(late.id);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(get).not.toHaveBeenCalled();
+      expect(h.storage.runs.size).toBe(0);
+      pending.resolve([]);
+      await Promise.all([edit, run]);
+      expect(get).toHaveBeenCalled();
+    } finally {
+      pending.resolve([]);
+      await h.scheduler.stop();
+    }
+  });
+
+  it('drains expired history in bounded batches without overlapping or publishing after shutdown', async () => {
+    const h = makeHarness();
+    const now = Date.UTC(2026, 11, 21);
+    h.clock.setTo(now);
+    const first = Promise.withResolvers<string[]>();
+    const prune = vi.fn<NonNullable<ScheduleStorage['pruneExpiredSchedules']>>()
+      .mockReturnValueOnce(first.promise)
+      .mockImplementationOnce(async (_, limit) => Array.from({ length: limit }, (__, i) => String(i)))
+      .mockResolvedValue([]);
+    h.storage.pruneExpiredSchedules = prune;
+    const changes: string[] = [];
+    h.scheduler.on('changed', e => changes.push(e.scheduleId));
+    await h.scheduler.start();
+    try {
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledWith(now - 7 * 86_400_000, 16, []);
+      h.clock.setTo(now + 86_400_000);
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(1);
+      await h.scheduler.stop();
+      first.resolve(['stale']);
+      await first.promise;
+      expect(changes).toEqual([]);
+      await h.scheduler.start();
+      await h.scheduler.tick();
+      expect(changes).toEqual(Array.from({ length: 16 }, (_, i) => String(i)));
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(2);
+      h.clock.setTo(now + 86_400_000 + 60_000);
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(3);
+      h.clock.setTo(now + 86_400_000 + 3600_000);
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(3);
+      h.clock.setTo(now + 86_400_000 + 7 * 3600_000);
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(4);
+      expect(h.fireCalls).toEqual([]);
     } finally {
       await h.scheduler.stop();
     }

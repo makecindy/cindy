@@ -1,4 +1,5 @@
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
+import { WAVE4_MARKET_INSTALL_IPC } from './marketInstalls.js';
 
 const text = { type: 'string' } as const;
 const nullable = { ...text, nullable: true } as const;
@@ -109,10 +110,14 @@ const read = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-ren
   nativeOnly: true, documentScope: 'connection', access: 'read' } as const;
 const write = { ...read, access: 'write', awaitsAcceptedWork: true } as const;
 
+const removalNotice = { ...object({ count, name: nullable }), nullable: true } as const;
+
 export const WAVE4_MARKET_IPC: readonly HostIpcEntry[] = [
+  { ...write, channel: 'plugin-market:consume-removal-notice', params: [], result: removalNotice },
   { ...read, channel: 'plugin-market:detail', params: [id, optional(object({
     includeReadme: optional(flag), includeUpdates: optional(flag),
   }))], result: detail },
+  ...WAVE4_MARKET_INSTALL_IPC,
   listSources,
   { ...read, channel: 'plugin-market:local-icons', params: [{ ...array(object(icon)), maxItems: 8 }],
     result: array(oneOf(object({ ...icon, status: choice('loaded'), dataUrl: text }), object({ ...icon, status: choice('missing', 'retryable') }))) },

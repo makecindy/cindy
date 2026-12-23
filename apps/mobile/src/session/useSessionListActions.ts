@@ -3,7 +3,7 @@ import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { isRemoteSessionDeletionUnknown, isSharedTaskPeer } from '@cindy/device-link';
 import { extractForkErrorCode } from '@cindy/maker-shared/fork-request';
 import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
@@ -50,6 +50,7 @@ import {
   type SessionOptionsContext,
 } from '@/session/swipeRowRegistry';
 import type { RemoteSession } from '@/session/types';
+import { HomePopupsDismissedContext, useHomePopupState } from '@/session/homePopupState';
 import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { playHaptic, type HapticKind } from '@/platform/haptics';
@@ -126,8 +127,9 @@ export function useSessionListActions(options?: {
   onInboxActivityChangedRef.current = options?.onInboxActivityChanged;
   const hasActiveAutomationRef = useRef(options?.hasActiveAutomation);
   hasActiveAutomationRef.current = options?.hasActiveAutomation;
+  const inboxMode = options?.inboxMode === true;
   const isInboxModeRef = useRef<() => boolean>(() => false);
-  isInboxModeRef.current = options?.isInboxMode ?? (() => options?.inboxMode === true);
+  isInboxModeRef.current = options?.isInboxMode ?? (() => inboxMode);
   const userIdRef = useRef(options?.userId ?? '');
   userIdRef.current = options?.userId ?? '';
   const isDeviceOfflineRef = useRef(options?.isDeviceOffline);
@@ -152,9 +154,9 @@ export function useSessionListActions(options?: {
   const { status: linkStatus, connectionEpoch } = useDeviceLinkPeerConnection();
   const getConnectionState = useDeviceLinkConnectionReader();
   const swipeRegistry = useMemo(() => createSwipeRowRegistry(), []);
-  const [actionSheetSession, setActionSheetSession] = useState<RemoteSession | null>(null);
+  const [actionSheetSession, setActionSheetSession] = useHomePopupState<RemoteSession | null>(null);
   const [actionSheetContext, setActionSheetContext] = useState<SessionOptionsContext | undefined>(undefined);
-  const [renameSessionTarget, setRenameSessionTarget] = useState<RemoteSession | null>(null);
+  const [renameSessionTarget, setRenameSessionTarget] = useHomePopupState<RemoteSession | null>(null);
   const [renameSessionDraft, setRenameSessionDraft] = useState('');
   const [generatingFor, setGeneratingFor] = useState<string | null>(null);
   const pendingGeneration = useRef<{ sessionId: string; draftOnly: boolean } | null>(null);
@@ -191,7 +193,11 @@ export function useSessionListActions(options?: {
       setGeneratingFor(null);
     }
   }, []);
-  const [snoozeSessionTarget, setSnoozeSessionTarget] = useState<RemoteSession | null>(null);
+  const popupsDismissed = useContext(HomePopupsDismissedContext);
+  useEffect(() => {
+    if (popupsDismissed) discardRenameDraft();
+  }, [discardRenameDraft, popupsDismissed]);
+  const [snoozeSessionTarget, setSnoozeSessionTarget] = useHomePopupState<RemoteSession | null>(null);
   const pendingSnoozeActionRef = useRef<(() => void) | null>(null);
   const pendingSheetActionRef = useRef<(() => void) | null>(null);
   const forkMenuScope = useRef<(() => boolean) | null>(null);
@@ -702,7 +708,7 @@ export function useSessionListActions(options?: {
       void markSessionUnreadRef.current(session);
       return;
     }
-    runSwipeAction(session, action);
+    runSwipeAction(session, action, action === 'pin' || action === 'unpin' ? { hapticOnSuccess: 'selection' } : undefined);
   }, [applyOfflineInboxAction, discardRenameDraft, generateTitle, isSessionHostOffline, patchSession, runSwipeAction, t]);
 
   const handleSessionSheetAction = useCallback((action: SessionSwipeAction) => {
@@ -747,7 +753,7 @@ export function useSessionListActions(options?: {
   }, [closeRenameSession, patchSession, renameSessionDraft, renameSessionTarget, t]);
 
   const toggleSessionPinned = useCallback((session: RemoteSession) => {
-    runSwipeAction(session, session.pinnedAt ? 'unpin' : 'pin');
+    runSwipeAction(session, session.pinnedAt ? 'unpin' : 'pin', { hapticOnSuccess: 'selection' });
   }, [runSwipeAction]);
 
   const recordInboxHandled = useCallback(async (

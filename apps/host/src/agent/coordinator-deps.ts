@@ -62,6 +62,7 @@ export interface HostPluginTaskLifecycleHooks {
 
 export interface HostCoordinatorQueueDeps {
   getOrca?: () => HostOrca | null;
+  getLocalDeviceId?(): string | null;
   getTaskRuntimePlugins?(): Pick<Deps, 'screenUserMessage' | 'onUserMessageBlocked' | 'onUserMessageRewritten'> | null;
   getMaker(): { getSession(sessionId: string): LiveSession | undefined } | null | undefined;
   readSession(sessionId: string): Promise<{
@@ -165,6 +166,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
   return explicitPorts<HostCoordinatorDeps>({
     now: Date.now,
     assertNewInputAccepted: deps.maintenance?.assertAccepting,
+    remoteAutoBridgeWake: undefined,
     mayStartQueuedDispatch: id => !deps.maintenance?.closed && ctx.mayStartQueuedDispatch(id),
     async assertQueuedOrcaAuthority(id, item) {
       if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
@@ -445,6 +447,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       return resolveAgentSessionReadHint({
         agentKind,
         remoteHostId: live.remoteHostId,
+        selfDeviceId: deps.getLocalDeviceId?.(),
         supportsRemote: false,
         supportsTaskDigest: false,
         hasHelperMcp: agentKind === 'acp'

@@ -1,6 +1,7 @@
 import Foundation
 import ApplicationServices
 import AppKit
+import Carbon.HIToolbox
 import IOKit.graphics
 import Security
 import Darwin
@@ -120,6 +121,7 @@ if CommandLine.arguments.count >= 3 && ["--display-modes", "--display-mode"].con
 let source = CGEventSource(stateID: .privateState)
 let keyMetadataSource = CGEventSource(stateID: .privateState)
 var keys = Set<CGKeyCode>()
+var capsLockActive = false
 var buttons = Set<Int>()
 var location = CGPoint.zero
 var lastSeen = Date()
@@ -128,21 +130,37 @@ var lastClickLocation = CGPoint.zero
 var lastClickButton = -1
 var clickCount: Int64 = 0
 let lock = NSLock()
+let modifierKeyCodes: Set<CGKeyCode> = [54, 55, 56, 57, 58, 59, 60, 61, 62]
 let keyCodes: [String: CGKeyCode] = [
   "KeyA":0,"KeyS":1,"KeyD":2,"KeyF":3,"KeyH":4,"KeyG":5,"KeyZ":6,"KeyX":7,"KeyC":8,"KeyV":9,
   "KeyB":11,"KeyQ":12,"KeyW":13,"KeyE":14,"KeyR":15,"KeyY":16,"KeyT":17,
   "Digit1":18,"Digit2":19,"Digit3":20,"Digit4":21,"Digit6":22,"Digit5":23,"Equal":24,"Digit9":25,"Digit7":26,"Minus":27,"Digit8":28,"Digit0":29,
   "BracketRight":30,"KeyO":31,"KeyU":32,"BracketLeft":33,"KeyI":34,"KeyP":35,"Enter":36,"KeyL":37,"KeyJ":38,"Quote":39,"KeyK":40,"Semicolon":41,"Backslash":42,"Comma":43,"Slash":44,"KeyN":45,"KeyM":46,"Period":47,
-  "Tab":48,"Space":49,"Backquote":50,"Backspace":51,"Escape":53,"MetaLeft":55,"ShiftLeft":56,"AltLeft":58,"ControlLeft":59,
+  "Tab":48,"Space":49,"Backquote":50,"Backspace":51,"Escape":53,"MetaRight":54,"MetaLeft":55,"ShiftLeft":56,"CapsLock":57,"AltLeft":58,"ControlLeft":59,"ShiftRight":60,"AltRight":61,"ControlRight":62,
   "F1":122,"F2":120,"F3":99,"F4":118,"F5":96,"F6":97,"F7":98,"F8":100,"F9":101,"F10":109,"F11":103,"F12":111,
   "Insert":114,"Home":115,"PageUp":116,"Delete":117,"End":119,"PageDown":121,"ArrowLeft":123,"ArrowRight":124,"ArrowDown":125,"ArrowUp":126,
 ]
 func flags() -> CGEventFlags {
   var result: CGEventFlags = []
-  for (key, flag) in [(55, CGEventFlags.maskCommand), (56,.maskShift), (58,.maskAlternate), (59,.maskControl)] {
+  for (key, flag) in [
+    (55, CGEventFlags.maskCommand), (54, .maskCommand),
+    (56, .maskShift), (60, .maskShift),
+    (58, .maskAlternate), (61, .maskAlternate),
+    (59, .maskControl), (62, .maskControl),
+  ] {
     if keys.contains(CGKeyCode(key)) { result.insert(flag) }
   }
-  return result
+  if capsLockActive { result.insert(.maskAlphaShift) }
+  var raw = result.rawValue
+  for (key, mask) in [
+    (55, UInt64(0x000008)), (54, UInt64(0x000010)),
+    (56, UInt64(0x000002)), (60, UInt64(0x000004)),
+    (58, UInt64(0x000020)), (61, UInt64(0x000040)),
+    (59, UInt64(0x000001)), (62, UInt64(0x00002000)),
+  ] {
+    if keys.contains(CGKeyCode(key)) { raw |= mask }
+  }
+  return CGEventFlags(rawValue: raw)
 }
 func configureKeyFlags(_ event: CGEvent, _ code: CGKeyCode, _ down: Bool) {
   let metadata = CGEvent(keyboardEventSource: keyMetadataSource, virtualKey: code, keyDown: down)
@@ -152,8 +170,59 @@ func configureKeyFlags(_ event: CGEvent, _ code: CGKeyCode, _ down: Bool) {
 }
 func makeKeyEvent(_ code: CGKeyCode, _ down: Bool) -> CGEvent? {
   let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
-  if let event = event { configureKeyFlags(event, code, down) }
+  if let event = event {
+    if modifierKeyCodes.contains(code) { event.type = .flagsChanged }
+    configureKeyFlags(event, code, down)
+  }
   return event
+}
+func selectableInputSources() -> [(id: String, source: TISInputSource)] {
+  let filter: [CFString: Any] = [
+    kTISPropertyInputSourceCategory: kTISCategoryKeyboardInputSource!,
+    kTISPropertyInputSourceIsSelectCapable: true,
+    kTISPropertyInputSourceIsEnabled: true,
+  ]
+  guard let list = TISCreateInputSourceList(filter as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource] else {
+    return []
+  }
+  var result: [(id: String, source: TISInputSource)] = []
+  for item in list {
+    guard let rawType = TISGetInputSourceProperty(item, kTISPropertyInputSourceType),
+      let type = Unmanaged<CFString>.fromOpaque(rawType).takeUnretainedValue() as String?,
+      type == (kTISTypeKeyboardLayout as String) || type == (kTISTypeKeyboardInputMode as String),
+      let rawId = TISGetInputSourceProperty(item, kTISPropertyInputSourceID)
+    else { continue }
+    let id = Unmanaged<CFString>.fromOpaque(rawId).takeUnretainedValue() as String
+    if !id.isEmpty { result.append((id: id, source: item)) }
+  }
+  return result
+}
+func nextInputSourceIndex(ids: [String], currentId: String?) -> Int? {
+  guard ids.count > 1 else { return nil }
+  if let currentId = currentId, let index = ids.firstIndex(of: currentId) {
+    return (index + 1) % ids.count
+  }
+  return 0
+}
+func switchInputSource() -> Bool {
+  CFRunLoopRunInMode(.defaultMode, 0.01, false)
+  let sources = selectableInputSources()
+  let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
+  let currentId = current.flatMap { source -> String? in
+    guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+    return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+  }
+  if let nextIndex = nextInputSourceIndex(ids: sources.map(\.id), currentId: currentId) {
+    let ok = TISSelectInputSource(sources[nextIndex].source) == noErr
+    if ok { CFRunLoopRunInMode(.defaultMode, 0.01, false) }
+    return ok
+  }
+  if sources.count == 1 {
+    key(56, true)
+    key(56, false)
+    return true
+  }
+  return false
 }
 var inputTargetPid: pid_t?
 let pointerEventTypes: Set<CGEventType> = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
@@ -168,7 +237,26 @@ func targetIsFrontmost(_ pid: pid_t) -> Bool {
   AXUIElementSetMessagingTimeout(app, 0.3)
   return handoffBool(app, kAXFrontmostAttribute) == true
 }
+func applyCapsLockState(_ down: Bool) -> Bool {
+  if down {
+    if !keys.contains(57) {
+      keys.insert(57)
+      capsLockActive.toggle()
+      return true
+    }
+    return false
+  }
+  keys.remove(57)
+  return false
+}
 func key(_ code: CGKeyCode, _ down: Bool) {
+  if code == 57 {
+    if applyCapsLockState(down) {
+      deliver(makeKeyEvent(code, capsLockActive))
+      usleep(8000)
+    }
+    return
+  }
   if down { keys.insert(code) } else { keys.remove(code) }
   deliver(makeKeyEvent(code, down))
   usleep(8000)
@@ -204,6 +292,13 @@ func confineFrame(_ c: HandoffConfine) -> CGRect? {
     let bounds = CGRect(dictionaryRepresentation: raw), bounds.width >= 1, bounds.height >= 1 else { return nil }
   return bounds
 }
+func confineHit(_ c: HandoffConfine, _ point: CGPoint,
+                primaryHeight: CGFloat = CGDisplayBounds(CGMainDisplayID()).height,
+                hitTest: (CGPoint) -> Int = { NSWindow.windowNumber(at: $0, belowWindowWithWindowNumber: 0) }) -> Bool {
+  guard primaryHeight > 0 else { return false }
+  let cocoaPoint = CGPoint(x: point.x, y: primaryHeight - point.y)
+  return hitTest(cocoaPoint) == Int(c.window)
+}
 func confineFocusedPid() -> Int32? {
   let system = AXUIElementCreateSystemWide()
   AXUIElementSetMessagingTimeout(system, 0.3)
@@ -225,6 +320,9 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
   switch event["kind"] as? String {
   case "move", "button":
     let up = event["kind"] as? String == "button" && event["down"] as? Bool == false
+    if up {
+      guard let button = event["button"] as? Int, buttons.contains(button) else { return nil }
+    }
     guard let frame = confineFrame(c) else {
       return up ? event.merging(["x": Double(location.x), "y": Double(location.y)]) { $1 } : nil
     }
@@ -232,19 +330,19 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
     let point = CGPoint(x: frame.minX + min(max(x, 0), 1) * (frame.width - 1),
                         y: frame.minY + min(max(y, 0), 1) * (frame.height - 1))
     let result = event.merging(["x": Double(point.x), "y": Double(point.y)]) { $1 }
-    if up || !buttons.isEmpty { return result }
-    return handoffOwnsPoint(c.pid, point) ? result : nil
+    if up || (event["kind"] as? String == "move" && !buttons.isEmpty) { return result }
+    return confineHit(c, point) ? result : nil
   case "key":
     guard let code = event["code"] as? String, let native = keyCodes[code], let down = event["down"] as? Bool else { return nil }
     if !down { return keys.contains(native) ? event : nil }
     if code.hasPrefix("F"), code.count <= 3, Int(code.dropFirst()) != nil { return nil }
-    let command = keys.contains(55), control = keys.contains(59)
+    let command = keys.contains(55) || keys.contains(54), control = keys.contains(59) || keys.contains(62)
     if (command || control) && confineSystemKeys.contains(code) || command && control { return nil }
     return confineFocusedWindow(c) ? event : nil
   case "text":
     return confineFocusedWindow(c) ? event : nil
   case "scroll":
-    guard let frame = confineFrame(c), frame.contains(location), handoffOwnsPoint(c.pid, location) else { return nil }
+    guard let frame = confineFrame(c), frame.contains(location), confineHit(c, location) else { return nil }
     return event
   default:
     return nil
@@ -441,7 +539,8 @@ final class RemoteWindowFollower {
       shortcut = nil
       return nil
     }
-    if down && keys.contains(55) && keys.isSubset(of: [55, 56, 48])
+    let commandHeld = keys.contains(55) || keys.contains(54)
+    if down && commandHeld && keys.isSubset(of: [54, 55, 56, 60, 48])
       && (code == "Tab" || (keys.count == 1 && ["KeyO", "ArrowDown"].contains(code))) {
       if shortcut == nil {
         if code == "Tab", let before = focusedPid() { shortcut = .switched(before) }
@@ -453,7 +552,7 @@ final class RemoteWindowFollower {
     } else if !down, let intent = shortcut, keys.subtracting([keyCodes[code] ?? 0]).isEmpty {
       shortcut = nil
       return (intent, serial)
-    } else if down && code != "ShiftLeft" { shortcut = nil }
+    } else if down && code != "ShiftLeft" && code != "ShiftRight" { shortcut = nil }
     return nil
   }
 }
@@ -771,6 +870,21 @@ struct PrivacyInputGate {
       return (true, false)
     }
     return (false, false)
+  }
+}
+
+struct AwayGuardHealth {
+  static let timeout: TimeInterval = 30
+  static let retryInterval: TimeInterval = 5
+  var lastPing: TimeInterval
+
+  func lockReason(now: TimeInterval, callerAlive: Bool) -> String? {
+    if !callerAlive { return "main-gone" }
+    return now - lastPing >= Self.timeout ? "main-timeout" : nil
+  }
+
+  func needsRetry(now: TimeInterval, callerAlive: Bool) -> Bool {
+    callerAlive && now - lastPing >= Self.retryInterval
   }
 }
 
@@ -1470,6 +1584,75 @@ func appControlAllowed(_ bundleId: String?) -> Bool? {
     key as String: (bundleId ?? allApps as String)] as CFDictionary
   return AXIsProcessTrustedWithOptions(options)
 }
+let macViewerKeyCodeNames: [CGKeyCode: String] = Dictionary(uniqueKeysWithValues: keyCodes.map { ($0.value, $0.key) })
+
+enum ViewerShortcutDecision: Equatable {
+  case pass
+  case escape
+  case forward(code: String, down: Bool)
+}
+
+struct ViewerShortcutGate {
+  var active = true
+  var intercepted = Set<CGKeyCode>()
+
+  static func isSystemShortcut(keyCode: CGKeyCode, flags: CGEventFlags) -> Bool {
+    let cmd = flags.contains(.maskCommand)
+    let ctrl = flags.contains(.maskControl)
+    let alt = flags.contains(.maskAlternate)
+    if cmd && [48, 49, 50, 4, 46, 12].contains(keyCode) { return true }
+    if cmd && alt && keyCode == 53 { return true }
+    if ctrl && [49, 123, 124, 125, 126].contains(keyCode) { return true }
+    if keyCode == 103 && !cmd && !ctrl && !alt { return true }
+    return false
+  }
+
+  mutating func handle(
+    keyCode: CGKeyCode,
+    down: Bool,
+    flags: CGEventFlags,
+    frontmostMatchesCaller: Bool
+  ) -> ViewerShortcutDecision {
+    if !active { return .pass }
+    if !down && intercepted.remove(keyCode) != nil {
+      guard let name = macViewerKeyCodeNames[keyCode] else { return .pass }
+      return .forward(code: name, down: false)
+    }
+    guard frontmostMatchesCaller else { return .pass }
+    if down && keyCode == 53 && flags.contains(.maskControl) && flags.contains(.maskAlternate) {
+      active = false
+      intercepted.removeAll()
+      return .escape
+    }
+    if down && Self.isSystemShortcut(keyCode: keyCode, flags: flags) {
+      guard let name = macViewerKeyCodeNames[keyCode] else { return .pass }
+      intercepted.insert(keyCode)
+      return .forward(code: name, down: true)
+    }
+    return .pass
+  }
+}
+
+func viewerShortcutLine(
+  code: String,
+  down: Bool,
+  flags: CGEventFlags,
+  isRepeat: Bool
+) -> String? {
+  let payload: [String: Any] = [
+    "type": "key",
+    "code": code,
+    "down": down,
+    "ctrl": flags.contains(.maskControl),
+    "alt": flags.contains(.maskAlternate),
+    "shift": flags.contains(.maskShift),
+    "meta": flags.contains(.maskCommand),
+    "repeat": isRepeat,
+  ]
+  guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+  return String(data: data, encoding: .utf8)
+}
+
 func controlsAllApps() -> Bool? { appControlAllowed(nil) }
 
 #if !DESKTOP_INPUT_TEST
@@ -1545,6 +1728,7 @@ func systemLockScreen() -> (@convention(c) () -> Int32)? {
     let symbol = dlsym(handle, "SACLockScreenImmediate") else { return nil }
   return unsafeBitCast(symbol, to: (@convention(c) () -> Int32).self)
 }
+let lockShortcutGate = NSLock()
 func lockOwnedSession(requireCaller: Bool) -> SessionLockFailure? {
   func awaitLock(_ seconds: TimeInterval) -> SessionLockFailure? {
     let deadline = Date().addingTimeInterval(seconds)
@@ -1565,8 +1749,10 @@ func lockOwnedSession(requireCaller: Bool) -> SessionLockFailure? {
     if failure != .timeout { return failure }
   }
   guard AXIsProcessTrusted() else { return system == nil ? .permission : .timeout }
-  key(59, true); key(55, true); key(12, true)
-  key(12, false); key(55, false); key(59, false)
+  lockShortcutGate.withLock {
+    key(59, true); key(55, true); key(12, true)
+    key(12, false); key(55, false); key(59, false)
+  }
   return awaitLock(3)
 }
 if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--verify-owner" {
@@ -1590,6 +1776,113 @@ if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-scree
   print("locked"); exit(0)
 }
 guard AXIsProcessTrusted() else { print("permission"); fflush(stdout); exit(2) }
+if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--file-drop-at" {
+  guard let session = ownedConsoleSession(), !(session["CGSSessionScreenIsLocked"] as? Bool ?? false),
+    let x = Float(CommandLine.arguments[2]), let y = Float(CommandLine.arguments[3]),
+    x.isFinite, y.isFinite else { exit(2) }
+  let system = AXUIElementCreateSystemWide()
+  AXUIElementSetMessagingTimeout(system, 0.3)
+  var hit: AXUIElement?
+  var pid: pid_t = 0
+  guard AXUIElementCopyElementAtPosition(system, x, y, &hit) == .success, let item = hit,
+    AXUIElementGetPid(item, &pid) == .success,
+    NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder" else { exit(2) }
+  func directory(_ url: URL) -> Bool {
+    guard url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost",
+      let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey])
+      else { return false }
+    return values.isDirectory == true && values.isSymbolicLink != true && values.isPackage != true
+  }
+  func outputDirectory(_ url: URL) -> Never {
+    guard directory(url), let encoded = try? JSONEncoder().encode(url.standardizedFileURL.path) else { exit(2) }
+    FileHandle.standardOutput.write(encoded)
+    exit(0)
+  }
+  func fileURL(_ element: AXUIElement) -> URL? {
+    guard let raw = handoffString(element, kAXURLAttribute, limit: 16384),
+      let url = URL(string: raw), url.isFileURL else { return nil }
+    return url
+  }
+  func firstItemURL(_ node: AXUIElement, depth: Int, remaining: inout Int) -> URL? {
+    guard depth > 0, remaining > 0 else { return nil }
+    remaining -= 1
+    if let url = fileURL(node) { return url }
+    var raw: CFArray?
+    guard AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, 8, &raw) == .success,
+      let children = raw as? [AXUIElement] else { return nil }
+    for child in children {
+      if let url = firstItemURL(child, depth: depth - 1, remaining: &remaining) { return url }
+    }
+    return nil
+  }
+  func finderFolder(_ window: AXUIElement, _ view: AXUIElement?) -> URL? {
+    if let raw = handoffString(window, kAXDocumentAttribute, limit: 16384),
+      let url = URL(string: raw), directory(url) { return url }
+    var remaining = 36
+    if let view = view, let item = firstItemURL(view, depth: 6, remaining: &remaining),
+      let title = handoffString(window, kAXTitleAttribute, limit: 1024) {
+      let folder = item.deletingLastPathComponent()
+      if directory(folder), FileManager.default.displayName(atPath: folder.path) == title { return folder }
+    }
+    guard let frame = handoffFrame(window), let id = handoffWindowID(pid, frame) else { return nil }
+    let command = "tell application id \"com.apple.finder\" to get POSIX path of (target of Finder window id \(id) as alias)"
+    guard let script = NSAppleScript(source: command),
+      let result = script.executeAndReturnError(nil).stringValue, result.hasPrefix("/") else { return nil }
+    return URL(fileURLWithPath: result, isDirectory: true)
+  }
+  var itemName: String?
+  var view: AXUIElement?
+  var content = false
+  var windowFound = false
+  for _ in 0..<24 {
+    guard let element = hit else { break }
+    let role = handoffString(element, kAXRoleAttribute) ?? ""
+    if let url = fileURL(element), directory(url) { outputDirectory(url) }
+    if ["AXToolBar", "AXButton", "AXMenuBar", "AXSheet"].contains(role) { exit(2) }
+    if ["AXRow", "AXCell"].contains(role) {
+      var remaining = 12
+      if let url = firstItemURL(element, depth: 4, remaining: &remaining), directory(url) { outputDirectory(url) }
+    }
+    if ["AXScrollArea", "AXList", "AXOutline", "AXTable", "AXBrowser", "AXGrid"].contains(role) {
+      content = true
+      if view == nil { view = element }
+    }
+    if role == "AXStaticText" && itemName == nil {
+      itemName = handoffString(element, kAXValueAttribute, limit: 1024)
+    }
+    if role == "AXWindow" {
+      windowFound = true
+      if content && handoffString(element, kAXIdentifierAttribute) == "FinderWindow",
+        let folder = finderFolder(element, view), directory(folder) {
+        if let name = itemName, !name.contains("/"), name != ".", name != ".." {
+          let child = folder.appendingPathComponent(name)
+          if directory(child) { outputDirectory(child) }
+        }
+        outputDirectory(folder)
+      }
+      break
+    }
+    hit = handoffElement(handoffAttr(element, kAXParentAttribute))
+  }
+  let point = CGPoint(x: CGFloat(x), y: CGFloat(y))
+  let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+  for info in windows {
+    guard info[kCGWindowOwnerPID as String] as? pid_t == pid,
+      let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+      let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary), rect.contains(point),
+      let level = info[kCGWindowLayer as String] as? Int else { continue }
+    if level == 0 && windowFound { exit(2) }
+    if level == Int(CGWindowLevelForKey(.desktopIconWindow)) {
+      guard let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first else { exit(2) }
+      if let name = itemName, !name.contains("/"), name != ".", name != ".." {
+        let child = desktop.appendingPathComponent(name)
+        if directory(child) { outputDirectory(child) }
+      }
+      outputDirectory(desktop)
+    }
+  }
+  exit(2)
+}
 if CommandLine.arguments.dropFirst() == ["--editable-check"] {
   print("editable-v1"); exit(0)
 }
@@ -1624,6 +1917,86 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
   case "exposePage": handoffRespond(handoffExposePage(request))
   default: handoffRespond(["error": "invalid"])
   }
+}
+if CommandLine.arguments == [CommandLine.arguments[0], "--viewer-shortcuts"] {
+  guard AXIsProcessTrusted() else { print("permission"); fflush(stdout); exit(2) }
+  final class ViewerShortcutContext {
+    var tap: CFMachPort?
+    var gate = ViewerShortcutGate()
+    let callerPid: pid_t = getppid()
+    let selfPid: pid_t = getpid()
+  }
+  var heartbeat = ProcessInfo.processInfo.systemUptime
+  let context = ViewerShortcutContext()
+  let mask = (CGEventMask(1) << CGEventMask(CGEventType.keyDown.rawValue))
+    | (CGEventMask(1) << CGEventMask(CGEventType.keyUp.rawValue))
+  guard let tap = CGEvent.tapCreate(
+    tap: .cgSessionEventTap,
+    place: .headInsertEventTap,
+    options: .defaultTap,
+    eventsOfInterest: mask,
+    callback: { _, type, event, info in
+      let ctx = Unmanaged<ViewerShortcutContext>.fromOpaque(info!).takeUnretainedValue()
+      if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if let tap = ctx.tap {
+          CGEvent.tapEnable(tap: tap, enable: true)
+          if CGEvent.tapIsEnabled(tap: tap) { return Unmanaged.passUnretained(event) }
+        }
+        print("error"); fflush(stdout); exit(2)
+      }
+      guard type == .keyDown || type == .keyUp else { return Unmanaged.passUnretained(event) }
+      let sourcePid = pid_t(event.getIntegerValueField(.eventSourceUnixProcessID))
+      if sourcePid == ctx.selfPid { return Unmanaged.passUnretained(event) }
+      let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+      let down = type == .keyDown
+      let isRepeat = down && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+      let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == ctx.callerPid
+      switch ctx.gate.handle(
+        keyCode: keyCode,
+        down: down,
+        flags: event.flags,
+        frontmostMatchesCaller: frontmost
+      ) {
+      case .pass:
+        return Unmanaged.passUnretained(event)
+      case .escape:
+        if let tap = ctx.tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        print("{\"type\":\"escape\"}"); fflush(stdout)
+        DispatchQueue.main.async { exit(0) }
+        return nil
+      case .forward(let code, let isDown):
+        if let line = viewerShortcutLine(code: code, down: isDown, flags: event.flags, isRepeat: isRepeat) {
+          print(line); fflush(stdout)
+        }
+        return nil
+      }
+    },
+    userInfo: Unmanaged.passUnretained(context).toOpaque()
+  ), let runSource = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
+    print("error"); fflush(stdout); exit(2)
+  }
+  context.tap = tap
+  CFRunLoopAddSource(CFRunLoopGetMain(), runSource, .commonModes)
+  CGEvent.tapEnable(tap: tap, enable: true)
+  print("ready"); fflush(stdout)
+  DispatchQueue.global().async {
+    while let command = readLine() {
+      guard command == "ping" else { exit(2) }
+      DispatchQueue.main.async {
+        heartbeat = ProcessInfo.processInfo.systemUptime
+      }
+    }
+    exit(0)
+  }
+  let timer = DispatchSource.makeTimerSource(queue: .main)
+  timer.schedule(deadline: .now() + 1, repeating: 1)
+  timer.setEventHandler {
+    if ProcessInfo.processInfo.systemUptime - heartbeat > 4 || inputCaller.code() == nil
+      || !AXIsProcessTrusted() { exit(2) }
+  }
+  timer.resume()
+  CFRunLoopRun()
+  exit(0)
 }
 if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
   var heartbeat = ProcessInfo.processInfo.systemUptime
@@ -1723,25 +2096,59 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
 final class AwayGuard {
   var tap: CFMachPort?
   var gate = AwayInputGate()
+  var health = AwayGuardHealth(lastPing: ProcessInfo.processInfo.systemUptime)
   var pointer = PointerNotice()
   var remoteMatcher = ExternalRemoteDesktopMatcher()
   private(set) var ended = false
   private let lockSession: () -> SessionLockFailure?
-  init(lockSession: @escaping () -> SessionLockFailure?) { self.lockSession = lockSession }
-  func finish(lock: Bool, reason: String) {
-    if ended { return }
-    ended = true
-    if lock { print("reason \(reason)"); fflush(stdout) }
-    DispatchQueue.global().async { [self] in
-      if !lock { print("released"); fflush(stdout); exit(0) }
-      if let failure = lockSession() { print("lock-failed \(failure.rawValue)"); fflush(stdout); exit(3) }
-      DispatchQueue.main.sync { if let tap = tap { CGEvent.tapEnable(tap: tap, enable: false) } }
+  let callerAlive: () -> Bool
+  init(lockSession: @escaping () -> SessionLockFailure?, callerAlive: @escaping () -> Bool) {
+    self.lockSession = lockSession
+    self.callerAlive = callerAlive
+  }
+  func releaseUnderLock() -> Never {
+    lockShortcutGate.withLock {
+      if let tap = tap { CGEvent.tapEnable(tap: tap, enable: false) }
+      if CommandLine.arguments.last == "--lock-signal" {
+        var confirmed: UInt8 = 1
+        while write(3, &confirmed, 1) < 0 && errno == EINTR {}
+      }
       print("locked"); fflush(stdout); exit(0)
     }
   }
+  func finish(lock: Bool, reason: String) {
+    if ended { return }
+    ended = true
+    if !lock { print("released"); fflush(stdout); exit(0) }
+    print("reason \(reason)"); fflush(stdout)
+    attemptLock()
+  }
+  private func needsRetry() -> Bool {
+    health.needsRetry(now: ProcessInfo.processInfo.systemUptime, callerAlive: callerAlive())
+  }
+  private func reportFailure(_ failure: SessionLockFailure) -> Never {
+    print("lock-failed \(failure.rawValue)"); fflush(stdout); exit(3)
+  }
+  private func attemptLock() {
+    DispatchQueue.global().async { [self] in
+      let failure = lockSession()
+      DispatchQueue.main.async { [self] in
+        guard let failure = failure else { releaseUnderLock() }
+        if !needsRetry() { reportFailure(failure) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + AwayGuardHealth.retryInterval) { [self] in
+          if !needsRetry() { reportFailure(failure) }
+          attemptLock()
+        }
+      }
+    }
+  }
 }
-if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
-  let away = AwayGuard(lockSession: { lockOwnedSession(requireCaller: false) })
+if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] ||
+  CommandLine.arguments == [CommandLine.arguments[0], "--away-guard", "--lock-signal"] {
+  let away = AwayGuard(
+    lockSession: { lockOwnedSession(requireCaller: false) },
+    callerAlive: { inputCaller.code() != nil }
+  )
   signal(SIGPIPE, SIG_IGN)
   var terminations: [DispatchSourceSignal] = []
   for number in [SIGTERM, SIGHUP, SIGINT] {
@@ -1814,7 +2221,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
     while let command = readLine() {
       DispatchQueue.main.async {
         switch command {
-        case "ping": break
+        case "ping": away.health.lastPing = ProcessInfo.processInfo.systemUptime
         case "release": away.finish(lock: false, reason: "")
         case "lock": away.finish(lock: true, reason: "requested")
         default: away.finish(lock: true, reason: "command")
@@ -1826,7 +2233,15 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
   let timer = DispatchSource.makeTimerSource(queue: .main)
   timer.schedule(deadline: .now() + 1, repeating: 1)
   timer.setEventHandler {
-    if inputCaller.code() == nil { away.finish(lock: true, reason: "main-gone") }
+    if ownedConsoleSession()?["CGSSessionScreenIsLocked"] as? Bool == true {
+      away.releaseUnderLock()
+    }
+    if away.ended { return }
+    if let reason = away.health.lockReason(
+      now: ProcessInfo.processInfo.systemUptime, callerAlive: away.callerAlive()
+    ) {
+      away.finish(lock: true, reason: reason)
+    }
   }
   timer.resume()
   CFRunLoopRun()
@@ -1943,6 +2358,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--lock-keys"] {
 if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--window" {
   guard let window = UInt32(CommandLine.arguments[2]), window > 0,
     let pid = Int32(CommandLine.arguments[3]), pid > 0 else { exit(2) }
+  NSApplication.shared.setActivationPolicy(.prohibited)
   confine = HandoffConfine(window: window, pid: pid)
 }
 guard CGPreflightPostEventAccess() || (confine.map { selectInputTarget($0.pid) } == true && inputTargetPid != nil) else {
@@ -1973,15 +2389,20 @@ while let line = readLine() {
   guard line.utf8.count <= 65536, let data = line.data(using: .utf8), let events = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { continue }
   lock.lock(); lastSeen = Date()
   var applied = true
+  var failureWord = "unmoved"
   for event in events {
     follower?.observe(event)
     if follower != nil, event["kind"] as? String == "moveWindowHere" {
       applied = (event["displayId"] as? String).flatMap { UInt32($0) }.map {
         RemoteFocusedWindow.current()?.move(to: $0) == true
       } ?? false
+      if !applied { failureWord = "unmoved" }
+    } else if event["kind"] as? String == "switchInputSource" {
+      applied = (confine.map { confineFocusedWindow($0) } ?? true) && switchInputSource()
+      if !applied { failureWord = "unswitched" }
     } else { apply(event) }
   }
-  print(applied ? "ok" : "unmoved"); fflush(stdout)
+  print(applied ? "ok" : failureWord); fflush(stdout)
   lock.unlock()
 }
 lock.lock(); releaseAll(); lock.unlock()

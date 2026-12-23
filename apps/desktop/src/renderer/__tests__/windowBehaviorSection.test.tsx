@@ -518,7 +518,7 @@ describe('AwayFromComputerSection privacy screen shortcut', () => {
     Object.assign(window.electronAPI, { openExternal, remoteDesktop: { openPermission } });
     awayGuard.state = { ...awayGuard.state, permission: 'missing' };
     renderSection();
-    fireEvent.click(screen.getByRole('button', { name: 'regionScreenshot.permission.openSettings' }));
+    fireEvent.click(screen.getByRole('button', { name: /regionScreenshot.permission.openSettings/ }));
     await waitFor(() => expect(awayGuard.refresh).toHaveBeenCalled());
     expect(openExternal).toHaveBeenCalledWith('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
     expect(openPermission).not.toHaveBeenCalled();

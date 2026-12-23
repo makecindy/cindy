@@ -8,6 +8,7 @@ import { diffLines, diffWordsWithSpace } from 'diff';
 export interface ExecutorPathAlias {
   from: string;
   to: string;
+  inbound?: true;
 }
 
 export interface ExecutorWorkspaceRoots {
@@ -152,6 +153,16 @@ interface AliasPrefixes<T extends ExecutorPathAlias> {
   prefixes: Array<{ alias: T; pattern: RegExp }>;
 }
 
+type AgentAliasSnapshot = readonly Readonly<ExecutorPathAlias>[];
+
+function samePathAliases(left: AgentAliasSnapshot, right: AgentAliasSnapshot): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((alias, index) => {
+    const other = right[index];
+    return other?.from === alias.from && other.to === alias.to;
+  });
+}
+
 function aliasPrefixes<T extends ExecutorPathAlias>(
   aliases: readonly T[], { escapedSeparators = false }: { escapedSeparators?: boolean } = {},
 ): AliasPrefixes<T> {
@@ -180,6 +191,70 @@ function quotedWordContinues(text: string, index: number, inBacktick = false): b
   if (char === undefined || (inBacktick && char === '\x60')) return false;
   if (QUOTED_WORD_END.test(char)) return false;
   return !/['"\\]/.test(char);
+}
+
+type AssignedValue = { value: string; end: number };
+
+function readAssignedValue(command: string, from: number, limit: number): AssignedValue | undefined {
+  let index = from;
+  const quote = command[index] === '"' || command[index] === "'" ? command[index] : null;
+  if (quote) index += 1;
+  let value = '';
+  for (; index < limit; index += 1) {
+    const char = command[index];
+    if (quote) {
+      if (char === quote) return { value, end: index + 1 };
+      value += char;
+      continue;
+    }
+    if (char === '\\' && /[\r\n]/.test(command[index + 1] ?? '')) { index += 1; continue; }
+    if (/[\s;&|()\r\n]/.test(char)) return { value, end: index };
+    value += char;
+  }
+  return undefined;
+}
+
+function isStandaloneAssignment(command: string, end: number): boolean {
+  let index = end;
+  while (index < command.length && /[ \t]/.test(command[index])) index += 1;
+  const char = command[index];
+  return char === undefined || /[;&|\r\n]/.test(char);
+}
+
+function assignedVariableValue(
+  command: string,
+  upTo: number,
+  name: string,
+  isCode: (index: number, boundary: string) => boolean,
+): string | undefined {
+  const pattern = new RegExp(`(^|[\\n;&|(]|['"])(\\s*)((?:export\\s+|env\\s+)?)${name}=`, 'g');
+  let value: string | undefined;
+  for (const match of command.slice(0, upTo).matchAll(pattern)) {
+    const nameIndex = match.index + match[1].length + match[2].length + match[3].length;
+    if (!isCode(nameIndex, match[1])) continue;
+    const assigned = readAssignedValue(command, nameIndex + name.length + 1, upTo);
+    if (!assigned) continue;
+    if (!isStandaloneAssignment(command, assigned.end)) continue;
+    value = assigned.value;
+  }
+  return value;
+}
+
+function variableSuffixReachesPathBoundary(
+  command: string,
+  expansion: number,
+  upTo: number,
+  isCode: (index: number, boundary: string) => boolean,
+): boolean {
+  const matched = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}|^\$([A-Za-z_][A-Za-z0-9_]*)/.exec(command.slice(expansion, expansion + 1024));
+  if (!matched) return false;
+  const value = assignedVariableValue(command, upTo, matched[1] ?? matched[2], isCode);
+  if (value === undefined) return false;
+  if (value === '') return true;
+  const quote = value[0] === '"' || value[0] === "'" ? value[0] : null;
+  const head = quote ? value.slice(1) : value;
+  if (head === '') return true;
+  return head[0] === '/' || head[0] === '\\';
 }
 
 function matchingExpansionClose(text: string, open: number): number {
@@ -580,7 +655,8 @@ export class ExecutorWorkspace {
     aliases: ExecutorPathAlias[];
     toLocal?: ExecutorPathAlias[];
     prefixes?: readonly string[];
-    toAgent?: ExecutorPathAlias[];
+    toAgent?: AgentAliasSnapshot;
+    toAgentCheckedThisBatch?: boolean;
     preparedProjection?: { canonicalKey: string; projection: ExecutorAgentProjection };
     preparingProjection?: Promise<ExecutorAgentProjection>;
   };
@@ -604,7 +680,7 @@ export class ExecutorWorkspace {
       expanded.push(alias);
       const canonicalPaths = [realPathOrAncestor(alias.to), realPathOrAncestorPortable(alias.to)];
       for (const canonical of canonicalPaths) {
-        if (path.resolve(canonical) !== path.resolve(alias.to)) expanded.push({ from: alias.from, to: canonical });
+        if (path.resolve(canonical) !== path.resolve(alias.to)) expanded.push({ ...alias, to: canonical });
       }
     }
     this.installAliases(expanded);
@@ -623,7 +699,10 @@ export class ExecutorWorkspace {
   }
 
   addAliases(aliases: readonly ExecutorPathAlias[], replaceFrom?: ReadonlySet<string>): void {
-    const kept = replaceFrom?.size ? this.aliases.filter((alias) => !replaceFrom.has(alias.from)) : this.aliases;
+    const slashed = (from: string) => from.replace(/\\/g, '/');
+    const inbound = new Map(aliases.map((alias) => [slashed(alias.from), alias.inbound === true]));
+    const kept = this.aliases.filter((alias) => !replaceFrom?.has(alias.from)
+      && (inbound.get(slashed(alias.from)) ?? alias.inbound === true) === (alias.inbound === true));
     this.setAliases([...kept, ...aliases]);
   }
 
@@ -661,7 +740,7 @@ export class ExecutorWorkspace {
     const native = /^[A-Za-z]:|^\\\\/.test(this.virtualRoot) ? path.win32 : path.posix;
     return dirs.map((dir) => {
       const real = this.resolve(dir);
-      const exact = this.aliases.find((alias) => path.resolve(alias.to) === real);
+      const exact = this.aliases.find((alias) => !alias.inbound && path.resolve(alias.to) === real);
       if (exact) return exact.from;
       const virtual = native.join(this.virtualRoot!, 'additional', 'runtime-' + this.aliases.length);
       this.setAliases([...this.aliases, { from: virtual, to: real }]);
@@ -674,11 +753,11 @@ export class ExecutorWorkspace {
     const native = /^[A-Za-z]:|^\\\\/.test(this.virtualRoot) ? path.win32 : path.posix;
     for (const dir of dirs) {
       const real = this.resolve(dir);
-      if (this.aliases.some((alias) => path.resolve(alias.to) === real)) continue;
+      if (this.aliases.some((alias) => !alias.inbound && path.resolve(alias.to) === real)) continue;
       const canonical = await Promise.all([
         realPathOrAncestorAsync(real), realPathOrAncestorAsync(real, portableRealpathAsync),
       ]);
-      if (this.aliases.some((alias) => path.resolve(alias.to) === real)) continue;
+      if (this.aliases.some((alias) => !alias.inbound && path.resolve(alias.to) === real)) continue;
       const from = native.join(this.virtualRoot, 'additional', 'runtime-' + this.aliases.length);
       this.installAliases([...this.aliases, ...[real, ...canonical].map((to) => ({ from, to }))]);
     }
@@ -725,7 +804,7 @@ export class ExecutorWorkspace {
   }
 
   private pathToAgent(input: string, pathAliases: readonly ExecutorPathAlias[]): string {
-    const aliases = [...pathAliases].sort((a, b) => b.to.length - a.to.length);
+    const aliases = pathAliases.filter((alias) => !alias.inbound).sort((a, b) => b.to.length - a.to.length);
     for (const alias of aliases) {
       if (isFilesystemRootPath(alias.to) && !this.isExplicitRoot(alias.to)) continue;
       const rest = stripAliasPrefix(input, alias.to);
@@ -766,7 +845,7 @@ export class ExecutorWorkspace {
       }
       const canonical = new Map(resolvedEntries);
       const projectedAliases = this.agentAliases(aliases, canonical);
-      const pathAliases = aliases.flatMap((alias) => [alias, ...canonical.get(alias.to)!.map((to) => ({ from: alias.from, to }))]);
+      const pathAliases = aliases.flatMap((alias) => [alias, ...canonical.get(alias.to)!.map((to) => ({ ...alias, to }))]);
       const project = (text: string, context: PathTextContext = 'text') =>
         projectPathText(text, projectedAliases, context, (mapped) => fs.existsSync(this.localPathFromAgent(mapped, aliases) ?? mapped),
           { continuesName: this.continuesName });
@@ -788,13 +867,17 @@ export class ExecutorWorkspace {
     }
   }
 
-  private agentAliases(aliases: readonly ExecutorPathAlias[] = this.aliases, canonical?: ReadonlyMap<string, readonly string[]>): ExecutorPathAlias[] {
+  private agentAliases(aliases: readonly ExecutorPathAlias[] = this.aliases, canonical?: ReadonlyMap<string, readonly string[]>): AgentAliasSnapshot {
     if (canonical || aliases !== this.aliases) return this.buildAgentAliases(aliases, canonical);
     const derived = this.derivedAliases();
-    if (!derived.toAgent) {
-      derived.toAgent = this.buildAgentAliases(aliases, canonical);
-      setImmediate(() => { derived.toAgent = undefined; });
+    if (derived.toAgentCheckedThisBatch && derived.toAgent) return derived.toAgent;
+    const built = this.buildAgentAliases(aliases, canonical);
+    if (!derived.toAgent || !samePathAliases(derived.toAgent, built)) {
+      for (const alias of built) Object.freeze(alias);
+      derived.toAgent = Object.freeze(built);
     }
+    derived.toAgentCheckedThisBatch = true;
+    setImmediate(() => { derived.toAgentCheckedThisBatch = false; });
     return derived.toAgent;
   }
 
@@ -807,7 +890,7 @@ export class ExecutorWorkspace {
     const seen = new Set<string>();
     const isWin32 = process.platform === 'win32';
     const temporary = isWin32 ? os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '') : '';
-    return aliases.flatMap((alias) => {
+    return aliases.filter((alias) => !alias.inbound).flatMap((alias) => {
       const targets = [alias.to, ...(canonical ? canonical.get(alias.to)! : [realPathOrAncestor(alias.to)])];
       return targets.flatMap((target) => {
         const real = target.replace(/\\/g, '/');
@@ -993,6 +1076,8 @@ export class ExecutorWorkspace {
       wordStart: number;
       escaped: boolean;
       inBacktick: boolean;
+      nestedBacktick: boolean;
+      payloadScript: boolean;
       shellPayload: boolean;
       opaqueNested: boolean;
     };
@@ -1084,24 +1169,33 @@ export class ExecutorWorkspace {
           state.quote = 'single';
           state.innerQuote = 'none';
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
+          state.payloadScript = state.shellPayload;
+          state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'none' && char === '"') {
           state.quote = 'double';
           state.innerQuote = 'none';
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
+          state.payloadScript = state.shellPayload;
+          state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'single' && char === "'") {
           state.quote = 'none';
           state.innerQuote = 'none';
           state.shellPayload = false;
+          state.payloadScript = false;
+          state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'double' && char === '"') {
           state.quote = 'none';
           state.innerQuote = 'none';
           state.shellPayload = false;
+          state.payloadScript = false;
+          state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'single') {
           if (char === '\\' || char === '\x60') {
+            if (dialect === 'bash' && char === '\x60' && state.payloadScript) state.nestedBacktick = !state.nestedBacktick;
             state.shellPayload = false;
             if ((char === '\\' && (command[i + 1] === '\\' || command[i + 1] === '"'))
               || (char === '\x60' && (command[i + 1] === '\x60' || command[i + 1] === '"'))) {
@@ -1123,6 +1217,7 @@ export class ExecutorWorkspace {
             || (dialect === 'cmd' && (char === '%' || char === '!'))) {
             state.shellPayload = false;
             state.opaqueNested = true;
+            if (dialect === 'bash' && char === '\x60') state.nestedBacktick = !state.nestedBacktick;
           } else if (char === "'") {
             state.innerQuote = state.innerQuote === 'single' ? 'none' : 'single';
           }
@@ -1139,6 +1234,8 @@ export class ExecutorWorkspace {
       wordStart: 0,
       escaped: false,
       inBacktick: false,
+      nestedBacktick: false,
+      payloadScript: false,
       shellPayload: false,
       opaqueNested: false,
     };
@@ -1161,11 +1258,20 @@ export class ExecutorWorkspace {
         wordStart: 0,
         escaped: false,
         inBacktick: false,
+        nestedBacktick: false,
+        payloadScript: false,
         shellPayload: false,
         opaqueNested: false,
       };
       advanceState(fresh, index);
       return fresh;
+    };
+
+    const isCodePosition = (index: number, boundary: string): boolean => {
+      const state = contextAt(index);
+      if (state.opaqueNested) return false;
+      if (state.quote === 'none') return boundary !== '"' && boundary !== "'";
+      return state.shellPayload && state.innerQuote === 'none';
     };
 
     const quote = (value: string, context: QuoteState): string => {
@@ -1198,7 +1304,9 @@ export class ExecutorWorkspace {
       while (wordStart < start && /["']/.test(text[wordStart])) wordStart += 1;
       return inPathList(wordStart, start);
     };
-    const nestedWordEnd = (text: string, nextIndex: number, start: number, state: ScannerState): boolean => {
+    const nestedWordEnd = (text: string, nextIndex: number, start: number, state: ScannerState, upTo = nextIndex): boolean => {
+      if (dialect === 'bash' && text[nextIndex] === '$'
+        && variableSuffixReachesPathBoundary(text, nextIndex, upTo, isCodePosition)) return true;
       const afterExpansion = parameterExpansionEnd(text, nextIndex);
       if (afterExpansion > nextIndex) {
         if (pathListSeparatorAt(text, afterExpansion, start, state)) return true;
@@ -1253,10 +1361,14 @@ export class ExecutorWorkspace {
         }
         return pos >= text.length && inner === 'none';
       };
+      const closesNestedBacktick = (nextIndex: number): boolean =>
+        stateAtStart.nestedBacktick && text[nextIndex] === '\x60';
       if ((stateAtStart.innerQuote === 'double' && char === '"') || (stateAtStart.innerQuote === 'single' && char === "'")) {
-        if (nestedWordEnd(text, index + 1, start, stateAtStart)) return isSafeNestedTarget(aliasTo, true);
+        if (nestedWordEnd(text, index + 1, start, stateAtStart, index)) return isSafeNestedTarget(aliasTo, true);
+        if (closesNestedBacktick(index + 1) && isOuterBoundary(index + 2)) return isSafeNestedTarget(aliasTo, true);
         return !stateAtStart.opaqueNested && isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
       }
+      if (closesNestedBacktick(index) && isOuterBoundary(index + 1)) return isSafeNestedTarget(aliasTo, false);
       if (stateAtStart.opaqueNested) return false;
       if (stateAtStart.shellPayload && stateAtStart.innerQuote === 'none' && /[\s;|&()<>]/.test(char)) {
         return isSafeNestedTarget(aliasTo, false);
@@ -1276,6 +1388,10 @@ export class ExecutorWorkspace {
       if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
         const afterExpansion = parameterExpansionEnd(text, index + 1);
         if (pathListSeparatorAt(text, afterExpansion, start, stateAtStart)) return 'separator';
+        if (alias && dialect === 'bash' && text[afterExpansion] === '$'
+          && variableSuffixReachesPathBoundary(text, afterExpansion, index, isCodePosition)) {
+          return 'separator';
+        }
         return quotedWordContinues(text, afterExpansion, inBacktick) ? null : 'separator';
       }
       if (dialect === 'cmd' && /[%!^]/.test(char)) return 'separator';

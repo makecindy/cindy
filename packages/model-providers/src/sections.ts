@@ -28,6 +28,7 @@ export interface SectionModel {
   icon?: string;
   availability?: CatalogModel['availability'];
   upstreamAccess?: CatalogModel['upstreamAccess'];
+  upstreamGuide?: CatalogModel['upstreamGuide'];
 }
 
 export interface ProviderSection {
@@ -118,6 +119,7 @@ export function buildProviderSections(args: {
       if (m.icon !== undefined) sm.icon = m.icon;
       if (m.availability !== undefined) sm.availability = m.availability;
       if (m.upstreamAccess !== undefined) sm.upstreamAccess = m.upstreamAccess;
+      if (m.upstreamGuide !== undefined) sm.upstreamGuide = m.upstreamGuide;
       return sm;
     }),
   }));

@@ -36,6 +36,8 @@ export interface ComputerPermissionGuideNativeState {
   switchTargetY?: number;
   switchWindowWidth?: number;
   switchWindowHeight?: number;
+  step?: number;
+  stepCount?: number;
 }
 
 export interface MacComputerPermissionGuideNativeHostOptions {
@@ -136,7 +138,9 @@ export class MacComputerPermissionGuideNativeHost {
       const args = [appBundlePath, locale];
       if (this.options.remoteDesktopName) {
         args.push(this.options.remoteDesktopName);
-        if (usesMacProtectionOverride(process.platform, release())) args.push('--protection-override');
+        if (usesMacProtectionOverride(process.platform, process.getSystemVersion?.() ?? release())) {
+          args.push('--protection-override');
+        }
       }
       const child = spawn(binary, args, {
         stdio: ['pipe', 'pipe', 'pipe'],

@@ -37,6 +37,7 @@ import {
   REVIEW_LIVE_DELIVERY,
   ASYNC_QUESTION_ANSWER,
   MAIN_OWNED_SEND_CONTEXT,
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   PINNED_SKILL_INVOCATION,
@@ -66,7 +67,7 @@ import {
   botRuntimeSkillPolicy,
   isolatedBotProfile,
 } from '../base-agent.js';
-import { skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
+import { canonicalSkillPathAsync, skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
 import {
   buildStartupContextFootprint,
   deriveContextSessionMode,
@@ -219,6 +220,7 @@ import {
   isAuthRelatedErrorMessage,
   isCodexAccessRejectedError,
   classifyCodexError,
+  codexErrorHttpStatus,
   translateErrorNotification,
   translateItemNotification,
   translateOmittedItem,
@@ -246,6 +248,7 @@ import {
   readCodexSubagentSpawnRegistration,
   type CodexRuntimeState,
 } from './translator.js';
+import { createRolloutPlanPoller } from './rollout-plan-poller.js';
 import {
   createSubagentLiveCardTracker,
   type SubagentLiveCardUpdate,
@@ -272,6 +275,7 @@ import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } fro
 import { CodexForkError, type CodexForkStage } from './fork-error.js';
 import { resolveForkTurnAnchor } from './fork-turn-anchor.js';
 import { parseReconnectAttemptMessage, type ReconnectAttempt } from '../shared/network-error.js';
+import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
   extractNonSecretErrorSignals,
   isProviderSafetyRefusalError,
@@ -513,6 +517,10 @@ export function hostKey(remoteHostId?: string | null): string {
 
 export function codexLocalAuthHostIdentity(key: string, policy?: 'isolated' | 'legacy-shared'): string {
   return policy === 'isolated' ? `${key}:external-auth` : key;
+}
+
+function codexContextProviderId(providerId: string | null | undefined, account?: NativeSubscriptionAccount) {
+  return providerId === 'openai' ? account?.sharedProviderId ?? providerId : providerId;
 }
 
 function localSessionHostIdentity(input: {
@@ -2155,6 +2163,7 @@ export class CodexAgent extends BaseAgent {
       discoverySignal.throwIfAborted();
       const host = new AppServerHost({
         createTransport: () => createStdioTransport({
+          exclusiveReader: true,
           binaryPath: this.deps.binaryPath,
           env: useCodexHistoryHome(env, env.CODEX_HOME ?? path.join(os.homedir(), '.codex')),
           extraArgs: [
@@ -3508,7 +3517,12 @@ assertRouteCurrent();
     } else {
       const binaryPath = this.deps.binaryPath;
       localBinaryPath = binaryPath;
+      if (hostPurpose !== 'control-plane') {
+        env = { ...env };
+        applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
+      }
       createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
+        exclusiveReader: true,
         binaryPath,
         env,
         extraArgs: modelProvider
@@ -4072,10 +4086,14 @@ assertRouteCurrent();
         reliable: speed !== undefined,
       });
     };
+    const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+    const contextProviderFor = (providerId: string | null | undefined) =>
+      codexContextProviderId(providerId, nativeSubscriptionAccount);
+    const initialContextProvider = contextProviderFor(opts.providerId);
     let activeTurnModel: string | undefined = opts.model;
     let activeTurnWireModel: string | undefined = opts.model;
-    let activeTurnContextLimit = this.deps.resolveModelContextLimit?.(opts.providerId, opts.model) ?? null;
-    let activeTurnCompactionPct = this.deps.resolveModelCompactionPct?.(opts.providerId, opts.model) ?? 90;
+    let activeTurnContextLimit = this.deps.resolveModelContextLimit?.(initialContextProvider, opts.model) ?? null;
+    let activeTurnCompactionPct = this.deps.resolveModelCompactionPct?.(initialContextProvider, opts.model) ?? 90;
     let mutableContextWindowBudget: number | null =
       typeof opts.contextWindowBudget === 'number' && Number.isSafeInteger(opts.contextWindowBudget)
       && opts.contextWindowBudget > 0
@@ -4094,7 +4112,7 @@ assertRouteCurrent();
       const configured = activeTurnContextLimit;
       if (configured && Number.isFinite(configured) && configured > 0) return configured;
       const verified = activeTurnModel
-        ? (this.deps.resolveVerifiedContextWindow?.(activeTurnProviderId, activeTurnModel) ?? null)
+        ? (this.deps.resolveVerifiedContextWindow?.(contextProviderFor(activeTurnProviderId), activeTurnModel) ?? null)
         : null;
       return verified !== null && Number.isFinite(verified) && verified > 0 ? verified : null;
     };
@@ -4844,11 +4862,15 @@ assertRouteCurrent();
     const observedRequestBudgetExceeded = (
       errorThread: string, turnId: string, error: Parameters<typeof classifyCodexError>[0],
     ): boolean => {
+      if (opts.remoteHostId || errorThread !== threadId || !turnId) return false;
       const info = error?.codexErrorInfo;
-      if (opts.remoteHostId || errorThread !== threadId || !turnId || !info || typeof info !== 'object'
+      if (codexErrorInfoTag(info) === 'usageLimitExceeded') {
+        return this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.normalized === true;
+      }
+      if (!info || typeof info !== 'object'
         || !('responseTooManyFailedAttempts' in info) || info.responseTooManyFailedAttempts?.httpStatusCode !== 429) return false;
       const requestId = /, request id: ([A-Za-z0-9_.:-]{1,128})$/.exec(error?.message ?? '')?.[1];
-      return !!requestId && this.deps.getCodexBudgetRequestId?.(sid, errorThread, turnId) === requestId;
+      return this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.requestId === (requestId ?? null);
     };
 
     const previousCompactionModelRejection = (errorThread: string, turnId: string): CodexDownshiftModelRejection | undefined => {
@@ -5228,7 +5250,6 @@ assertRouteCurrent();
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
     const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
-    const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     nativeSubscriptionAccount?.assertCurrent();
     const accountSessionHost = !opts.remoteHostId && (nativeSubscriptionAccount !== undefined || accountProviderId !== undefined || this.deps.isolateCodexAccountSessions === true);
     if (opts.remoteHostId && accountProviderId) throw new Error('This Codex account belongs to the local device');
@@ -5247,9 +5268,10 @@ assertRouteCurrent();
     let credentialMode = requestedCredentialMode
       ?? (localAuthPolicy === 'isolated' ? 'provider-oauth' : undefined);
     const resolveCodexThreadContextWindow = this.deps.resolveCodexThreadContextWindow;
-    let initialCustomContextWindow = !reviewMode
-      ? mutableContextWindowBudget ?? await resolveCodexThreadContextWindow?.(opts.providerId, opts.model) ?? null
-      : null;
+    const resolveInitialContextWindow = async () => reviewMode
+      ? null
+      : mutableContextWindowBudget ?? await resolveCodexThreadContextWindow?.(initialContextProvider, opts.model) ?? null;
+    let initialCustomContextWindow = await resolveInitialContextWindow();
     const customContextCatalogIdentity = (
       providerId: string | null | undefined,
       model: string,
@@ -5262,7 +5284,7 @@ assertRouteCurrent();
         ])
         : null;
     let initialCustomContextCatalogIdentity = customContextCatalogIdentity(
-      opts.providerId,
+      initialContextProvider,
       opts.model,
       initialCustomContextWindow,
     );
@@ -5271,9 +5293,9 @@ assertRouteCurrent();
       newModel: string,
       setOpts?: { providerId?: string | null; contextWindowBudget?: number | null },
     ): Promise<string | null> => {
-      const providerId = setOpts && Object.hasOwn(setOpts, 'providerId')
+      const providerId = contextProviderFor(setOpts && Object.hasOwn(setOpts, 'providerId')
         ? setOpts.providerId
-        : mutableProviderId;
+        : mutableProviderId);
       const nextBudget = setOpts?.contextWindowBudget !== undefined
         ? setOpts.contextWindowBudget
         : mutableContextWindowBudget;
@@ -5387,7 +5409,7 @@ assertRouteCurrent();
                 hostPurpose: 'custom-context' as const,
                 customContextModel: opts.model,
                 customContextWindow: initialCustomContextWindow ?? undefined,
-                customContextProviderId: opts.providerId,
+                customContextProviderId: initialContextProvider,
               }
             : {}),
       });
@@ -5406,9 +5428,8 @@ assertRouteCurrent();
           routeSelection = await this.resolveLocalAuthSelection(opts.providerId, opts.model);
           localAuthPolicy = routeSelection.policy;
           credentialMode = requestedCredentialMode ?? (localAuthPolicy === 'isolated' ? 'provider-oauth' : undefined);
-          initialCustomContextWindow = !reviewMode
-            ? await resolveCodexThreadContextWindow?.(opts.providerId, opts.model) ?? null : null;
-          initialCustomContextCatalogIdentity = customContextCatalogIdentity(opts.providerId, opts.model, initialCustomContextWindow);
+          initialCustomContextWindow = await resolveInitialContextWindow();
+          initialCustomContextCatalogIdentity = customContextCatalogIdentity(initialContextProvider, opts.model, initialCustomContextWindow);
           usesCustomContextHost = initialCustomContextCatalogIdentity !== null;
           currentHostKey = resolveSessionHostKey();
         }
@@ -6456,6 +6477,7 @@ assertRouteCurrent();
                   : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                     ? 'priority'
                     : 'standard');
+              const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
               const childSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
                 id: nextCodexUsageReceiptId('codex-child'),
                 ...seg,
@@ -6465,6 +6487,9 @@ assertRouteCurrent();
                 } : {}),
                 ...(childModel ? { model: childModel } : {}),
                 ...(requestModel ? { requestModel } : {}),
+                ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                  ? { requestedAt: observedRequestedAt }
+                  : {}),
                 modelConfirmed: childModelConfirmed,
                 priceVariant,
               }));
@@ -6712,11 +6737,11 @@ assertRouteCurrent();
     }
 
     const currentCompactionPct = () => this.deps.resolveModelCompactionPct?.(
-      mutableProviderId, mutableCatalogModel ?? mutableModel,
+      contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel,
     ) ?? null;
     const currentContextLimit = (): number | null => {
       if (mutableContextWindowBudget !== null) return mutableContextWindowBudget;
-      const limit = this.deps.resolveModelContextLimit?.(mutableProviderId, mutableCatalogModel ?? mutableModel);
+      const limit = this.deps.resolveModelContextLimit?.(contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel);
       return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0 ? limit : null;
     };
     const effectiveThreadContextWindow = (contextLimit: number | null): number | null => {
@@ -7002,8 +7027,9 @@ assertRouteCurrent();
 
     const toTurnInput = async (
       content: UserMessage['content'],
+      action: 'send' | 'steer',
+      sendOpts?: SendOptions,
       pinnedSkill?: PinnedSkillInvocation,
-      sourceContent?: UserMessage['content'],
     ): Promise<UserInput[]> => {
       const inputOptions: ToAppServerInputOptions = {
         supportsLocalAudio: supportsLocalAudioInput(),
@@ -7031,10 +7057,10 @@ assertRouteCurrent();
         return toAppServerInput(content, opts.workingDir, inputOptions);
       }
 
-      const slash = parseLeadingSlashToken(
-        (pinnedSkill && typeof sourceContent === 'string' ? sourceContent : content).trim(),
-      );
+      const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT];
+      const wireSlash = parseLeadingSlashToken(content.trim());
       if (pinnedSkill) {
+        const slash = typeof sourceContent === 'string' ? parseLeadingSlashToken(sourceContent.trim()) : wireSlash;
         const normalizedSlashName = slash?.name.toLowerCase();
         const normalizedSkillName = pinnedSkill.name.toLowerCase();
         if (
@@ -7049,33 +7075,60 @@ assertRouteCurrent();
           name: pinnedSkill.name,
           path: pinnedSkill.path,
         }];
-        const wireSlash = parseLeadingSlashToken(content.trim());
         const prompt = (wireSlash?.name.toLowerCase() === normalizedSlashName
           ? wireSlash.rest
           : content).trim();
         if (prompt) inputs.push({ type: 'text', text: prompt });
         return inputs;
       }
+
+      const context = sendOpts?.[MAIN_OWNED_SEND_CONTEXT];
+      const localSource = context?.origin.kind === 'desktop'
+        && !opts.remoteHostId && !hosted && !isolatedBotProfile(opts.botRuntimeProfile)
+        && (!sendOpts?.origin || sendOpts.origin.kind === 'user' && !sendOpts.origin.surface)
+        && !sendOpts?.[ASYNC_QUESTION_ANSWER] && !sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]
+        ? context.rawChannelText
+        : undefined;
+      const slash = localSource === undefined ? wireSlash : parseLeadingSlashToken(localSource.trim());
       if (!slash) return toAppServerInput(content, opts.workingDir);
 
+      const timeout = localSource === undefined ? undefined : new AbortController();
+      const lookupSignal = timeout && sendOpts?.signal
+        ? AbortSignal.any([timeout.signal, sendOpts.signal])
+        : timeout?.signal;
+      const timer = timeout && setTimeout(() => timeout.abort(), CRITICAL_THREAD_RPC_TIMEOUT_MS);
       try {
-        const { skills } = await listSessionSkills();
+        rejectIfCancelled(sendOpts, action);
+        const { skills } = localSource === undefined
+          ? await listSessionSkills()
+          : await awaitCodexRouteSelection(listSessionSkills(CRITICAL_THREAD_RPC_TIMEOUT_MS), lookupSignal);
         const skill = selectInvocableCodexSkill(
           guestSkillAllowed ? skills.filter((candidate) => guestSkillAllowed(candidate.path, candidate.scope)) : skills,
           slash.name,
         );
         if (!skill) return toAppServerInput(content, opts.workingDir);
+        if (localSource !== undefined && disabledSkillSnapshot.length > 0) {
+          rejectIfCancelled(sendOpts, action);
+          const identity = await awaitCodexRouteSelection(canonicalSkillPathAsync(skill.path), lookupSignal);
+          if (disabledSkillSnapshot.includes(identity)) return toAppServerInput(content, opts.workingDir);
+        }
 
         const inputs: UserInput[] = [{ type: 'skill', name: skill.name, path: skill.path }];
-        const prompt = slash.rest.trim() || skill.interface?.defaultPrompt?.trim() || '';
+        const defaultPrompt = skill.interface?.defaultPrompt?.trim();
+        const prompt = wireSlash?.name.toLowerCase() === slash.name.toLowerCase()
+          ? wireSlash.rest.trim() || defaultPrompt
+          : content;
         if (prompt) inputs.push({ type: 'text', text: prompt });
         return inputs;
       } catch (err) {
+        rejectIfCancelled(sendOpts, action);
         log.warn('failed to resolve leading slash as Codex skill, sending literal text', {
           name: slash.name,
           error: String(err),
         });
         return toAppServerInput(content, opts.workingDir);
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     };
 
@@ -7632,9 +7685,7 @@ assertRouteCurrent();
           ? { developerInstructions }
           : {}),
       };
-      try {
-        acquireHostBindingLeaseIfNeeded();
-        assertCurrentHost('thread/resume');
+      const resumeAndBind = async () => {
         let providerHistoryFork = false;
         const matchesImportedHistory = async (file: unknown, id: string, provider: string | undefined) =>
           !hosted && !reviewMode && !localClient && !!sid && !!mutableProviderId && !!sessionCodexHome
@@ -7643,7 +7694,7 @@ assertRouteCurrent();
             sessionId: sid, threadId: params.threadId, providerId: mutableProviderId, rolloutPath: file,
           })
           && await readCodexRolloutModelProvider(file, id) === provider;
-        const resume = () => withMcpDiscoveryContext(async () => {
+        const requestResume = async () => {
           assertCurrentHost('thread/resume dispatch');
           const requestOptions = {
             ...criticalThreadRpcOptions(),
@@ -7676,23 +7727,8 @@ assertRouteCurrent();
             providerHistoryFork = true;
             return fork;
           }
-        });
-        let resp: ThreadResumeResponse;
-        try {
-          resp = await resume();
-        } catch (error) {
-          if (indexedRolloutMissing || !isExactArchivedThreadResumeError(error, opts.resumeSessionId)) throw error;
-          startup.threadDispatched = false;
-          assertCurrentHost('thread/unarchive');
-          const restoredPath = await syncCodexArchiveState(
-            (method, requestParams) => host.request(method, requestParams, criticalThreadRpcOptions()),
-            opts.resumeSessionId, false, () => assertCurrentHost('thread/unarchive'),
-          );
-          await recordNativeThreadLocation({ id: opts.resumeSessionId, path: restoredPath });
-          preparedResumePath = restoredPath;
-          params.path = restoredPath;
-          resp = await resume();
-        }
+        };
+        const resp = await requestResume();
         assertCurrentHost('thread/resume');
         if (Object.hasOwn(resp, 'serviceTier')) {
           serviceTierState.value = normalizeServiceTier(resp.serviceTier) ?? null;
@@ -7748,12 +7784,33 @@ assertRouteCurrent();
         }
         threadTouchedPlanMode = true;
         planModeDefaultMarkerNeeded = true;
+        assertCurrentHost('thread/resume MCP registration');
+        registerRootCodexMcpContext();
         log.info('thread/resume ok', {
           threadId,
           model: resp.model,
           modelProvider: codexThreadModelProviderId ?? null,
           serviceTier: serviceTierState.value ?? null,
         });
+      };
+      try {
+        acquireHostBindingLeaseIfNeeded();
+        assertCurrentHost('thread/resume');
+        try {
+          await withMcpDiscoveryContext(resumeAndBind);
+        } catch (error) {
+          if (threadId || indexedRolloutMissing || !isExactArchivedThreadResumeError(error, opts.resumeSessionId)) throw error;
+          startup.threadDispatched = false;
+          assertCurrentHost('thread/unarchive');
+          const restoredPath = await syncCodexArchiveState(
+            (method, requestParams) => host.request(method, requestParams, criticalThreadRpcOptions()),
+            opts.resumeSessionId, false, () => assertCurrentHost('thread/unarchive'),
+          );
+          await recordNativeThreadLocation({ id: opts.resumeSessionId, path: restoredPath });
+          preparedResumePath = restoredPath;
+          params.path = restoredPath;
+          await withMcpDiscoveryContext(resumeAndBind);
+        }
       } catch (e) {
         if (!startup.threadDispatched && (e instanceof CodexRouteSelectionChangedError || startup.signal.aborted)) throw e;
         let freshThreadStarted = false;
@@ -9876,7 +9933,10 @@ assertRouteCurrent();
       const classifier = this.deps.getMcpToolApprovalPolicy;
       if (!classifier) return 'prompt' as const;
       try {
-        const policy = classifier(context);
+        const policy = classifier({
+          ...context,
+          ...(context.sessionId ? {} : opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        });
         if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
           return policy;
         }
@@ -10910,83 +10970,56 @@ assertRouteCurrent();
       stopActiveRolloutPlanFallback();
       seenRolloutPlanCallIds.clear();
 
-      let stopped = false;
       let timer: ReturnType<typeof setInterval> | null = null;
-      let rolloutPath = '';
-      let offset = 0;
-      let remainder = '';
 
-      const scanText = (text: string, allowFallbackTurnId: boolean): void => {
-        const lines = `${remainder}${text}`.split(/\r?\n/);
-        remainder = lines.pop() ?? '';
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          let entry: unknown;
-          try {
-            entry = JSON.parse(line);
-          } catch {
-            continue;
-          }
-          const parsed = extractRolloutUpdatePlanFunctionCallEvent(
-            entry,
-            allowFallbackTurnId ? turnId : undefined,
-            { requireTurnId: true },
-          );
-          if (!parsed) continue;
-          if (parsed.turnId && shouldIgnoreStaleTurnEvent(parsed.turnId)) continue;
-          if (parsed.turnId && parsed.turnId !== turnId) continue;
-          if (parsed.callId) {
-            if (seenRolloutPlanCallIds.has(parsed.callId)) {
-              continue;
-            }
-            seenRolloutPlanCallIds.add(parsed.callId);
-          }
-          const input = parsed.event.data as { input?: { plan?: unknown } };
-          if (parsed.turnId && Array.isArray(input.input?.plan)) {
-            latestPlanByTurn.set(
-              parsed.turnId,
-              input.input.plan as TurnPlanUpdatedNotification['params']['plan'],
-            );
-          }
-          eventQueue.push(parsed.event);
-        }
-      };
-
-      const poll = async (allowFallbackTurnId: boolean): Promise<void> => {
-        if (stopped || !rolloutPath) return;
-        let stat: Awaited<ReturnType<typeof fs.stat>>;
+      const handleRolloutLine = (line: string, allowFallbackTurnId: boolean): void => {
+        let entry: unknown;
         try {
-          stat = await fs.stat(rolloutPath);
+          entry = JSON.parse(line);
         } catch {
           return;
         }
-        if (stat.size < offset) {
-          offset = 0;
-          remainder = '';
+        const parsed = extractRolloutUpdatePlanFunctionCallEvent(
+          entry,
+          allowFallbackTurnId ? turnId : undefined,
+          { requireTurnId: true },
+        );
+        if (!parsed) return;
+        if (parsed.turnId && shouldIgnoreStaleTurnEvent(parsed.turnId)) return;
+        if (parsed.turnId && parsed.turnId !== turnId) return;
+        if (parsed.callId) {
+          if (seenRolloutPlanCallIds.has(parsed.callId)) {
+            return;
+          }
+          seenRolloutPlanCallIds.add(parsed.callId);
         }
-        if (stat.size === offset) return;
-
-        const length = stat.size - offset;
-        const buffer = Buffer.alloc(length);
-        let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
-        try {
-          handle = await fs.open(rolloutPath, 'r');
-          const read = await handle.read(buffer, 0, length, offset);
-          offset += read.bytesRead;
-          scanText(buffer.subarray(0, read.bytesRead).toString('utf8'), allowFallbackTurnId);
-        } catch (e) {
-          log.debug('rollout plan fallback poll failed', { error: String(e), threadId, turnId });
-        } finally {
-          try { await handle?.close(); } catch { }
+        const input = parsed.event.data as { input?: { plan?: unknown } };
+        if (parsed.turnId && Array.isArray(input.input?.plan)) {
+          latestPlanByTurn.set(
+            parsed.turnId,
+            input.input.plan as TurnPlanUpdatedNotification['params']['plan'],
+          );
         }
+        eventQueue.push(parsed.event);
       };
 
+      const poller = createRolloutPlanPoller({
+        onLine: handleRolloutLine,
+        onError: (e) => {
+          log.debug('rollout plan fallback poll failed', { error: String(e), threadId, turnId });
+        },
+      });
+
       stopRolloutPlanFallback = () => {
-        if (timer) clearInterval(timer);
-        stopped = true;
+        if (timer) {
+          clearInterval(timer);
+          timer = null;
+        }
+        poller.stop();
       };
 
       void (async () => {
+        let rolloutPath: string;
         try {
           rolloutPath = await this.findRolloutPath(threadId, sessionRolloutPath, sessionCodexHome ?? undefined);
         } catch (e) {
@@ -10997,10 +11030,11 @@ assertRouteCurrent();
           });
           return;
         }
-        if (stopped) return;
-        await poll(false);
-        if (stopped) return;
-        timer = setInterval(() => void poll(true), 500);
+        if (poller.isStopped()) return;
+        poller.setPath(rolloutPath);
+        await poller.poll(false);
+        if (poller.isStopped()) return;
+        timer = setInterval(() => void poller.poll(true), 500);
       })();
     };
 
@@ -12481,11 +12515,15 @@ assertRouteCurrent();
                 : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                   ? 'priority'
                   : 'standard');
+            const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
             const lateSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
               id: nextCodexUsageReceiptId('codex'),
               ...seg,
               ...(resolvedModel ? { model: resolvedModel } : {}),
               ...(requestModel ? { requestModel } : {}),
+              ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                ? { requestedAt: observedRequestedAt }
+                : {}),
               modelConfirmed,
               priceVariant,
             }));
@@ -12549,12 +12587,16 @@ assertRouteCurrent();
               : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                 ? 'priority'
                 : 'standard');
+          const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
           const acceptedSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
             [MODEL_REQUEST_SOURCE]: { agent: 'codex', threadId: params.threadId, turnId: params.turnId },
             id: nextCodexUsageReceiptId('codex'),
             ...seg,
             ...(resolvedModel ? { model: resolvedModel } : {}),
             ...(requestModel ? { requestModel } : {}),
+            ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+              ? { requestedAt: observedRequestedAt }
+              : {}),
             modelConfirmed,
             priceVariant,
           }));
@@ -12591,6 +12633,7 @@ assertRouteCurrent();
             previousTotal: previousTotal?.totalTokens ?? null,
             cumulativeTotal: cumulativeTotal.totalTokens,
           });
+          if (totalInput > 0) return;
         }
         const stormDecision = compactionStormTracker.noteUsage(totalInput, Date.now());
         if (stormDecision?.escalate) {
@@ -13100,6 +13143,7 @@ assertRouteCurrent();
             armReconnectStall(reconnectTurnId);
             if (params.turnId && reconnectStallTurnId === params.turnId) {
               reconnectStallSawServerError ||= observedUpstreamServerError(params.threadId, params.turnId);
+              if (codexErrorHttpStatus(params.error?.codexErrorInfo) === 524) reconnectStallErrorStatus = 524;
             }
           }
         }
@@ -13567,19 +13611,20 @@ assertRouteCurrent();
         try {
           turnInput = await toTurnInput(
             withLibraryNativeReadContext(message.content, mutableLibraryRoot, mutableExtraDirs),
+            'send',
+            sendOpts,
             sendOpts?.[PINNED_SKILL_INVOCATION],
-            sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT],
           );
+          if (rejectClosedOrCancelledSend(sendOpts, 'after input preparation')) {
+            isTurnStartPending = false;
+            abandonBufferedTurns('send cancelled after input preparation');
+            flushDeferredTerminalTurnCompletionsIfIdle();
+            return;
+          }
         } catch (e) {
           isTurnStartPending = false;
           flushDeferredTerminalTurnCompletionsIfIdle();
           throw e;
-        }
-        if (rejectClosedOrCancelledSend(sendOpts, 'after input preparation')) {
-          isTurnStartPending = false;
-          abandonBufferedTurns('send cancelled after input preparation');
-          flushDeferredTerminalTurnCompletionsIfIdle();
-          return;
         }
         const autoReviewIntent = (sendOpts as CodexInternalSendOptions | undefined)?.[
           CODEX_AUTO_REVIEW_INTENT
@@ -14091,7 +14136,7 @@ assertRouteCurrent();
           yieldCapacityBackoffToDesktopSteer(sendOpts);
           throw new Error('No active Codex turn to steer');
         }
-        const input = await toTurnInput(message.content);
+        const input = await toTurnInput(message.content, 'steer', sendOpts);
         rejectIfCancelled(sendOpts, 'steer');
         if (closed) {
           throw new Error('No active Codex turn to steer: session is closed');
@@ -15065,10 +15110,10 @@ assertRouteCurrent();
       await settleRetirements();
       if (!registryCurrent()) continue;
       const selection = await this.resolveLocalAuthSelection(opts.providerId, opts.model);
-      const contextWindow = opts.reviewMode ? null
-        : await this.deps.resolveCodexThreadContextWindow?.(opts.providerId, opts.model);
-      const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
       const subscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+      const contextWindow = opts.reviewMode ? null
+        : await this.deps.resolveCodexThreadContextWindow?.(codexContextProviderId(opts.providerId, subscriptionAccount), opts.model);
+      const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
       const storage = await this.deps.resolveCodexThreadStorage?.(
         opts.threadId, subscriptionAccount?.historyDir ? { skipLegacyDiscovery: true } : undefined,
       );

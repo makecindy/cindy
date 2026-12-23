@@ -16,6 +16,8 @@ import { isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
 import { awayFromComputerSettings } from './AwayFromComputerSection.settings-search';
 import { AwayGuardShortcutRow, useAwayGuardShortcutAvailable } from './AwayGuardShortcutRow';
 import { BehaviorRow } from './BehaviorRow';
+import { ComputerPermissionList, ComputerPermissionRow, PermissionAppIdentity } from './ComputerPermissionRow';
+import accessibilityIcon from '@/assets/system-settings/accessibility-icon.webp';
 
 type AwayMode = 'system' | 'awake' | 'privacy';
 
@@ -111,28 +113,41 @@ export function AwayFromComputerSection() {
     }
   };
 
+  const appName = appPath?.split('/').pop()?.replace(/\.app$/, '') || 'Cindy';
+  const revealApp = async (filePath: string) => {
+    try {
+      const result = await window.electronAPI.showItemInFolder({ filePath });
+      if (!result.success) toast.error(t('remoteDesktop.permissionActionFailed'));
+    } catch {
+      toast.error(t('remoteDesktop.permissionActionFailed'));
+    }
+  };
   const permissionNotice = permissionMissing ? (
     <ErrorNotice
-      className="min-w-0 max-w-full break-words"
+      className="w-full min-w-0 max-w-full break-words"
       role="alert"
       message={t('settings.windowBehavior.awayGuard.permissionMissing')}
-      description={<span className="whitespace-pre-line">{modernPermissions
-        ? t('macControlPermission.review', { app: appPath?.split('/').pop() ?? 'Cindy' })
-        : t('settings.windowBehavior.awayGuard.permission')}</span>}
-      actions={
-        <Button
-          data-settings-search-action="Opens macOS System Settings for the privacy screen control permission"
-          variant="secondary"
-          size="sm"
-          onClick={() => void openPermission()}
-        >
-          {t('regionScreenshot.permission.openSettings')}
-        </Button>
-      }
     >
-      {appPath && (
-        <p className={`${SETTINGS_HINT} mt-1 select-all font-mono [overflow-wrap:anywhere]`}>{appPath}</p>
-      )}
+      <div className="mt-2 flex flex-col gap-2">
+        <ComputerPermissionList>
+          <ComputerPermissionRow
+            label={t(modernPermissions ? 'macControlPermission.pane' : 'remoteDesktop.accessibility')}
+            iconSrc={accessibilityIcon}
+            granted={false}
+            pending={false}
+            actionLabel={t('regionScreenshot.permission.openSettings')}
+            onAction={() => void openPermission()}
+          />
+        </ComputerPermissionList>
+        {appPath && (
+          <PermissionAppIdentity name={appName} path={appPath} onReveal={() => void revealApp(appPath)} />
+        )}
+        <p className="whitespace-pre-line text-12 leading-[1.5] text-[var(--text-secondary)]">
+          {modernPermissions
+            ? t('macControlPermission.review', { app: appPath?.split('/').pop() ?? 'Cindy' })
+            : t('settings.windowBehavior.awayGuard.permission')}
+        </p>
+      </div>
     </ErrorNotice>
   ) : permissionUnknown || failed ? (
     <ErrorNotice

@@ -2053,9 +2053,45 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const worktree = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-worktree-pref', args: [{ worktreeEnabled: true }] });
   assert.equal(worktree.ok, true, JSON.stringify(worktree));
   assert.equal(worktree.result.pi.worktreeEnabled, true);
-  const branch = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-worktree-branch-pref', args: [{ baseRepo: '/project', sourceBranch: 'main' }] });
-  assert.equal(branch.ok, true, JSON.stringify(branch));
-  assert.equal(branch.result.sourceBranch, 'main');
+  const branchEvents = [];
+  const remoteBranchPushes = [];
+  let branchFenceSeen = false;
+  const offBranchHub = hub.subscribe(event => {
+    if (event?.type === 'new_maker_worktree_branch_changed') branchEvents.push(event);
+  });
+  const offRemoteBranch = clients[2].onFrame(frame => {
+    if (frame.kind === 'push' && frame.src === 'host' && frame.payload?.channel === 'maker:new-maker-worktree-branch:changed') {
+      remoteBranchPushes.push(frame.payload.payload);
+    }
+    if (frame.kind === 'push' && frame.src === 'host' && frame.payload?.channel === 'local-db:session:error-persisted'
+      && frame.payload?.payload?.persistId === 'branch-owner-fence') {
+      branchFenceSeen = true;
+    }
+  });
+  let branch;
+  try {
+    const expectedBranchOwner = broadcastTap.captureDataOwnerBroadcastScope().ownerStamp;
+    assert.ok(expectedBranchOwner?.dataOwnerId);
+    branch = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-worktree-branch-pref', args: [{ baseRepo: '/project', sourceBranch: 'main' }] });
+    assert.equal(branch.ok, true, JSON.stringify(branch));
+    assert.equal(branch.result.sourceBranch, 'main');
+    await waitFor(() => remoteBranchPushes.length >= 1);
+    assert.deepEqual(remoteBranchPushes, [branch.result]);
+    assert.equal(branchEvents.length, 1);
+    assert.deepEqual(branchEvents[0].snapshot, branch.result);
+    assert.deepEqual(branchEvents[0].ownerStamp, expectedBranchOwner);
+    hub.publish({
+      type: 'new_maker_worktree_branch_changed',
+      snapshot: { baseRepo: '/project', sourceBranch: 'stale-owner-branch', revision: 99 },
+      ownerStamp: { ...expectedBranchOwner, ownerGeneration: expectedBranchOwner.ownerGeneration + 99 },
+    });
+    hub.publish({ type: 'error_persisted', sessionId: 'task', persistId: 'branch-owner-fence' });
+    await waitFor(() => branchFenceSeen);
+    assert.deepEqual(remoteBranchPushes, [branch.result]);
+  } finally {
+    offBranchHub();
+    offRemoteBranch();
+  }
   const branchRead = await clients[0].invoke('host', { channel: 'maker:get-new-maker-worktree-branch-pref', args: [{ baseRepo: '/project' }] });
   assert.equal(branchRead.ok, true, JSON.stringify(branchRead));
   assert.equal(branchRead.result.sourceBranch, 'main');
@@ -3270,16 +3306,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           assert.equal(miss.error.code, 'NOT_FOUND');
           await f.store.update(f.store.getSnapshot()[0], { historyConfirmation: 'requested' });
           await f.run();
-          const firstRecord = f.store.getSnapshot()[0];
-          assert.equal(firstRecord.state, 'failed');
-          assert.equal(firstRecord.historyConfirmation, inQueue ? 'unconfirmed' : undefined);
-          await f.run();
-          assert.deepEqual(f.enqueued, []);
-          assert.equal(count(f.first), 0);
-          assert.equal(count(f.next), 0);
-          if (inQueue) return;
+          if (inQueue) {
+            const firstRecord = f.store.getSnapshot()[0];
+            assert.equal(firstRecord.state, 'failed');
+            assert.equal(firstRecord.historyConfirmation, 'unconfirmed');
+            await f.run();
+            assert.deepEqual(f.enqueued, []);
+            assert.equal(count(f.first), 0);
+            assert.equal(count(f.next), 0);
+            return;
+          }
 
-          await f.store.update(firstRecord, { state: 'queued' });
           for (let pass = 0; pass < 4; ++pass) await f.run();
           assert.deepEqual(f.enqueued, [f.first, f.next]);
           assert.equal(count(f.first), 1);
@@ -3335,11 +3372,15 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           const exactRead = f.calls.find(([, name]) => name === channel);
           assert.deepEqual(exactRead, ['host', channel, sessionId, f.first, { radius: 1 }]);
           const retained = f.store.getSnapshot().find(row => row.item.clientId === f.first);
-          if (committed) assert.ok(!retained || retained.historyConfirmed);
-          else assert.equal(retained?.state, 'failed');
-          assert.deepEqual(f.enqueued, []);
-          assert.equal(sqlite.prepare('SELECT total_changes() AS count').get().count, before);
-          assert.equal(count(f.first), Number(committed));
+          if (committed) {
+            assert.ok(!retained || retained.historyConfirmed);
+            assert.deepEqual(f.enqueued, []);
+            assert.equal(sqlite.prepare('SELECT total_changes() AS count').get().count, before);
+          } else {
+            assert.notEqual(retained?.state, 'failed');
+            assert.deepEqual(f.enqueued, [f.first]);
+          }
+          assert.equal(count(f.first), 1);
         } finally {
           cutOutboxFrame = () => false;
           outboxDisconnectSocket = undefined;
@@ -3798,12 +3839,12 @@ const PINNED_DISPATCH_PORTS = {
     'releaseSharedTaskWatchesOnWorkdirChange', 'admitSharedTaskFsWatchTopics', 'setBroadcastTapListener', 'broadcastTap',
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
     'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers'],
-  'service-gate': ['captureMemberAccess', 'executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess', 'receivedCatalogGuard'],
+  'service-gate': ['captureMemberAccess', 'executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess', 'receivedCatalogGuard', 'companionLiveGuard', 'requestTaskMigration'],
   'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'setTelegramRemoteOnline',
     'supportsOwnedWorkerWorktree'],
   unbound: ['captureMemberNotification', 'readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
     'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed', 'mobileBoundByok',
-    'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestTaskMigration',
+    'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage',
     'delegatedProviderShareGuestAccess', 'locallyProvenProviderShareDelegation',
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
     'remoteDesktop', 'requestRemoteDesktop', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',

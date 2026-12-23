@@ -1,4 +1,8 @@
 {
+  "desktop:remote-outbox:list": "2c382b577a9bf1d3",
+  "desktop:remote-outbox:remove": "e36297767f667791",
+  "desktop:remote-outbox:remove-session": "963e9c52dd8ff753",
+  "desktop:remote-outbox:upsert": "54d63cff311116e9",
   "local-db:session-import:cancel": "d7baa5c9d0075504",
   "local-db:session-import:relocate": "5c0614c8216668b5",
   "local-db:session-import:scan": "06fb8473faf20647",

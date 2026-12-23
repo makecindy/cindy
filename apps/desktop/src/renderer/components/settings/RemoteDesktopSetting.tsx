@@ -1,3 +1,4 @@
+import { startVisibleInterval } from '@/hooks/useWindowVisible';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DesktopLocalState, WindowsDesktopSupport } from '../../../shared/remoteDesktop';
@@ -62,12 +63,11 @@ export function RemoteDesktopSetting() {
         });
     };
     refreshStatus.current = refresh;
-    refresh();
-    const timer = setInterval(refresh, 2000);
+    const stopPolling = startVisibleInterval(refresh, 2000, { immediate: true, triggerOnResume: true });
     return () => {
       revision.current++;
       refreshStatus.current = undefined;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [isWindows]);
   if (!window.electronAPI?.remoteDesktop) return null;

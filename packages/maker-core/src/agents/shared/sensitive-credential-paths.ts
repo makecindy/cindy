@@ -43,6 +43,14 @@ export const SENSITIVE_CREDENTIAL_PATH_PATTERN_SPECS = [
     flags: "i",
   },
   {
+    source: String.raw`(?:^|[\\/\s'"~])pi-google-ai-ultra(?:[\\/\s'"]|$)`,
+    flags: "i",
+  },
+  {
+    source: String.raw`(?:^|[\\/\s'"~])pi-agent-home[\\/]run-tmp[\\/][^\\/\s'"]+[\\/]auth\.json\b`,
+    flags: "i",
+  },
+  {
     source: String.raw`(?:^|[\\/\s'"~])\.gemini[\\/]antigravity-cli(?:[\\/\s'"]|$)`,
     flags: "i",
   },
@@ -83,6 +91,9 @@ export const SENSITIVE_CREDENTIAL_GLOB_PATTERNS = [
   "**/.gemini/antigravity-cli",
   "**/.gemini/antigravity-cli/**",
   "**/antigravity-oauth-token",
+  "**/pi-google-ai-ultra",
+  "**/pi-google-ai-ultra/**",
+  "**/pi-agent-home/run-tmp/*/auth.json",
   "**/owners/*/plugin-engine-accounts",
   "**/owners/*/plugin-engine-accounts/**",
   "**/plugin-engine-accounts/*/*/cindy-*",
