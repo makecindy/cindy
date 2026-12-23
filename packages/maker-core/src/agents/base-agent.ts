@@ -1309,7 +1309,12 @@ export interface StartSessionOptions {
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
-  }) => 'standard' | 'priority' | { priceVariant?: 'standard' | 'priority'; model?: string } | undefined;
+  }) =>
+    | 'standard'
+    | 'priority'
+    | { priceVariant?: 'standard' | 'priority'; model?: string; requestedAt?: number }
+    | undefined;
+  resolveRequestStartedAt?: (messageId: string) => number | undefined;
   thinkingEnabled?: boolean;
   userPrompt?: string;
   pluginEngineBriefing?: string;

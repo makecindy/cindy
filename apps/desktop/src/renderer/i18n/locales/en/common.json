@@ -5098,7 +5098,12 @@
           "saved": "API price estimate saved",
           "invalid": "Enter valid non-negative input and output prices",
           "loadFailed": "Couldn’t load the price estimate. Try again.",
-          "saveFailed": "Couldn’t save the price estimate. Try again."
+          "saveFailed": "Couldn’t save the price estimate. Try again.",
+          "timeOfUse": "Time-of-use pricing",
+          "peakRates": "Peak rates",
+          "offPeakRates": "Off-peak rates",
+          "deepseekScheduleNote": "Uses Beijing time (UTC+8): Mon–Fri 09:00–12:00 and 14:00–18:00 are peak (excluding Chinese statutory holidays); all other times are off-peak. Client-side estimate only; actual billing follows your provider invoice.",
+          "invalidTimeOfUse": "Enter valid non-negative peak and off-peak input and output prices"
         },
         "advanced": {
           "open": "Advanced settings",

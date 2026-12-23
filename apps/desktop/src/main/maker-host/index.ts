@@ -226,7 +226,7 @@ import { captureCodexLocalAuthPolicy, needsClaudeMidConversationSystemFallback, 
 import { resolveSessionCcDebugFile, trackSessionCcDebugFile } from '../logger.js';
 import { resetProviderModelAutoRefreshCooldowns } from './provider-model-auto-refresh.js';
 import { getThinkingEnabledFromMemory } from './newMakerDefaultsCache.js';
-import { registerUsagePricing, clearUsagePricing } from './model-usage-pricing.js';
+import { registerUsagePricing, registerClaudeRequestStartedAt, clearUsagePricing } from './model-usage-pricing.js';
 import { getSessionFastMode } from './session-effort-store.js';
 import { createSshDaemonTransport } from './codex-remote-transport.js';
 import { getRemoteSshPool, broadcastSilentInstallStatus, ensureRemoteAgentInstalledOrInstall } from '../remote-ssh/index.js';
@@ -2457,6 +2457,9 @@ export function getMaker(): Maker {
           }
           if (opts.agentKind === 'codex' || opts.agentKind === 'pi') {
             opts.resolveUsagePriceVariant = registerUsagePricing(sessionId, true);
+          }
+          if (opts.agentKind === 'claude-code') {
+            opts.resolveRequestStartedAt = registerClaudeRequestStartedAt(sessionId);
           }
           if (opts.agentKind === 'pi') {
             opts.getPriceVariant = () => (getSessionFastMode(sessionId) ? 'priority' : 'standard');

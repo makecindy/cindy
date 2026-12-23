@@ -118,6 +118,7 @@ export interface RuntimeState {
   mainOpenRequest: { requestId?: string; sawAssistant: boolean } | null;
   activeUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
   pendingUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
+  activeUsageRequestedAtBySegment: Map<string, number>;
   toolResultBatchSeq: number;
   usageSegmentSeq: number;
   generation: ClaudeGenerationState;
@@ -145,6 +146,7 @@ export function newRuntimeState(): RuntimeState {
     mainOpenRequest: null,
     activeUsagePriceVariantByParent: new Map(),
     pendingUsagePriceVariantByParent: new Map(),
+    activeUsageRequestedAtBySegment: new Map(),
     toolResultBatchSeq: 0,
     usageSegmentSeq: 0,
     generation: newClaudeGenerationState(),
@@ -369,7 +371,8 @@ function mergeProxyUsage(
     if (!billing || billing.sdkSessionId !== ctx.getSdkSessionId()) continue;
     if (anonymousOwners.has(taskId) || anonymousOwners.has(undefined)) continue;
     const candidates = new Map<string, UsageSegment[]>();
-    for (const { reservedAt, parentToolUseId, ...request } of billing.segments) {
+    const requestedAtById = new Map<string, number>();
+    for (const { reservedAt, parentToolUseId, requestedAt, ...request } of billing.segments) {
       if (!request.id) continue;
       const sameId = segmentsByMessageId.get(request.id) ?? [];
       const possible = sameId.filter(id => {
@@ -391,6 +394,9 @@ function mergeProxyUsage(
       }
       const id = sdkId ?? `claude:proxy/${request.id}:${parent}`;
       if (!sdkId) origins.set(id, { parent, messageId: request.id });
+      if (!requestedAtById.has(id) && typeof requestedAt === 'number' && Number.isFinite(requestedAt) && requestedAt > 0) {
+        requestedAtById.set(id, requestedAt);
+      }
       const group = candidates.get(id);
       if (group) group.push(request);
       else candidates.set(id, [request]);
@@ -407,8 +413,11 @@ function mergeProxyUsage(
         }
         continue;
       }
+      const resolveProxyRequestedAt = () =>
+        (request.id ? ctx.resolveRequestStartedAt?.(request.id) : undefined) ?? requestedAtById.get(id);
       if (index === undefined) {
-        merged.push({ ...request, id });
+        const proxyRequestedAt = resolveProxyRequestedAt();
+        merged.push({ ...request, id, ...(proxyRequestedAt !== undefined ? { requestedAt: proxyRequestedAt } : {}) });
       } else if (!merged[index]?.complete) {
         const previous = merged[index]!;
         const sdk1h = previous.cacheCreate1hTokens ?? 0;
@@ -418,8 +427,14 @@ function mergeProxyUsage(
         if (request.model !== previous.model || request.priceVariant !== previous.priceVariant ||
             proxy1h < sdk1h || proxy5m < sdk5m) continue;
         if (!compatibleReceiptCounts(request, previous)) continue;
-        merged[index] = request.complete ? { ...request, id } : {
+        const mergedRequestedAt = previous.requestedAt ?? resolveProxyRequestedAt();
+        merged[index] = request.complete ? {
+          ...request,
+          id,
+          ...(mergedRequestedAt !== undefined ? { requestedAt: mergedRequestedAt } : {}),
+        } : {
           ...request, id,
+          ...(mergedRequestedAt !== undefined ? { requestedAt: mergedRequestedAt } : {}),
           inputTokens: Math.max(previous.inputTokens, request.inputTokens),
           outputTokens: Math.max(previous.outputTokens, request.outputTokens),
           cacheReadTokens: Math.max(previous.cacheReadTokens ?? 0, request.cacheReadTokens ?? 0),
@@ -732,6 +747,7 @@ interface TranslateContext {
   getEffort: () => string;
   getPermissionMode: () => string;
   getFastMode?: () => boolean;
+  resolveRequestStartedAt?: (messageId: string) => number | undefined;
   onSessionId: (sdkSessionId: string | undefined) => void;
   getSdkSessionId: () => string | undefined;
   modelUsageCumulativeStartsAtZero?: () => boolean;
@@ -1623,12 +1639,16 @@ function handleAssistant(
             || typeof rawAssistantUsage.cache_creation_input_tokens === 'number',
         };
       }
+      const assistantRequestedAt =
+        ctx.rt.activeUsageRequestedAtBySegment.get(segmentId) ??
+        (assistantRequestId ? ctx.resolveRequestStartedAt?.(assistantRequestId) : undefined);
       ctx.tracker.upsertApiCallUsage(
         segmentId,
         {
           id: segmentId,
           model: assistantModel ?? streamModel ?? ctx.getModel(),
           priceVariant,
+          ...(assistantRequestedAt !== undefined ? { requestedAt: assistantRequestedAt } : {}),
           inputTokens: dIn,
           outputTokens: dOut,
           cacheReadTokens: dCacheRead,
@@ -1944,10 +1964,12 @@ function handleStreamEvent(
         'cache_read_input_tokens',
       ].every((field) => Number.isFinite(usage[field]) && usage[field]! >= 0);
       const previousOutput = ctx.tracker.getTurnUsage().output;
+      const deltaRequestedAt = ctx.rt.activeUsageRequestedAtBySegment.get(segmentId);
       ctx.tracker.upsertApiCallUsage(segmentId, {
         id: segmentId,
         model: streamModel ?? ctx.getModel(),
         priceVariant,
+        ...(deltaRequestedAt !== undefined ? { requestedAt: deltaRequestedAt } : {}),
         inputTokens: dIn,
         outputTokens: dOut,
         cacheReadTokens: dCacheRead,
@@ -2029,6 +2051,11 @@ function handleStreamEvent(
       (ctx.getFastMode?.() ? 'priority' : 'standard');
     ctx.rt.pendingUsagePriceVariantByParent.delete(parentStreamKey);
     ctx.rt.activeUsagePriceVariantByParent.set(parentStreamKey, priceVariant);
+    const requestedAt =
+      (typeof eventRequestId === 'string' && eventRequestId
+        ? ctx.resolveRequestStartedAt?.(eventRequestId)
+        : undefined) ?? Date.now();
+    ctx.rt.activeUsageRequestedAtBySegment.set(segmentId, requestedAt);
 
     const usage = event.message?.usage as Record<string, number> | undefined;
     if (usage) {
@@ -2041,6 +2068,7 @@ function handleStreamEvent(
           id: segmentId,
           model: event.message?.model ?? streamModel ?? ctx.getModel(),
           priceVariant,
+          requestedAt,
           inputTokens: dIn,
           outputTokens: 0,
           cacheReadTokens: dCacheRead,
@@ -2672,6 +2700,7 @@ function handleResult(
   });
   resetTurnState(ctx.turn);
   ctx.rt.activeUsageSegmentByParent.clear();
+  ctx.rt.activeUsageRequestedAtBySegment.clear();
   ctx.rt.usageSegmentIdByRequest.clear();
   ctx.rt.mainRequestToolUseIds.clear();
   resetClaudeGenerationTiming(ctx.rt.generation);
