@@ -8567,10 +8567,22 @@
           "interopNote": "Applies only to this computer. When two devices use different protocols, they automatically fall back to a shared protocol."
         },
         "refused": "This device's Agent-Net identity was refused, so it fell back to Device Link. Other devices using Agent-Net won't be able to connect to it.",
-        "refusedNeedsApproval": "This device's Agent-Net identity doesn't match the cloud record, so it fell back to Device Link and other Agent-Net devices can't connect to it. Try rejoining below, or remove this device from My Devices on another device first, then rejoin here.",
+        "refusedNeedsApproval": "This computer’s Agent-Net identity differs from the cloud record. It has fallen back to Device Link.",
         "refusedRejoin": "Rejoin Agent-Net",
         "refusedRejoining": "Rejoining…",
-        "refusedRejoinRequiresRemoval": "An older Agent-Net identity for this device is still active. Remove this device from My Devices on another device first, then select Rejoin Agent-Net here.",
+        "refusedRejoinRequiresRemoval": "The current device list could not be verified. Open My devices on another computer in the same account and organization with Agent-Net working. Wait until this computer is offline. Delete its old entry only if certain and authorized, then select “Rejoin Agent-Net” here.",
+        "rejoinGuide": {
+          "reason": "The cloud still has this computer’s old Agent-Net identity",
+          "denied": "No permission to read the device list. Check your account and access.",
+          "ambiguous": "This computer’s old entry is missing, unnamed or ambiguous. Refresh the list. Don’t delete anything if unsure.",
+          "phone": "On a phone such as {{names}}, open Device Management and swipe left on the entry.",
+          "computer": "On a computer such as {{names}}, open My devices. Wait for this computer to go offline before deleting.",
+          "unknown": "Other devices’ names or online status could not be verified.",
+          "offline": "No suitable online device was found.",
+          "target": "Use the same account and organization with Agent-Net working. Remove only this computer’s old entry “{{name}}” if unique and permitted. Then select “Rejoin Agent-Net” here.",
+          "connect": "Connect another computer, open My devices and wait until this computer appears offline.",
+          "steps": "Open My devices on another computer in the same account and organization with Agent-Net working. Wait until this computer is offline. Delete its old entry only if certain and authorized, then select “Rejoin Agent-Net” here."
+        },
         "unreadableCredentials": {
           "bannerMessage": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Regular shared providers continue over Device Link, while encrypted Agent-Net features are paused.",
           "bannerMessageOnlyEncrypted": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Encrypted-only connections and sharing are paused until local credentials are reset.",

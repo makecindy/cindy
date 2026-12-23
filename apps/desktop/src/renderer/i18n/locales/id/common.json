@@ -8552,10 +8552,22 @@
           "interopNote": "Hanya berlaku untuk komputer ini. Jika dua perangkat memakai protokol berbeda, keduanya otomatis menggunakan protokol yang sama-sama didukung."
         },
         "refused": "Identitas Agent-Net perangkat ini ditolak sehingga beralih kembali ke Device Link. Perangkat lain yang memakai Agent-Net tidak dapat terhubung ke perangkat ini.",
-        "refusedNeedsApproval": "Identitas Agent-Net perangkat ini tidak cocok dengan catatan cloud sehingga beralih kembali ke Device Link. Coba gabung ulang di bawah, atau hapus perangkat ini di Perangkat Saya dari perangkat lain terlebih dahulu.",
+        "refusedNeedsApproval": "Identitas Agent-Net komputer ini berbeda dari catatan cloud. Koneksi beralih ke Device Link.",
         "refusedRejoin": "Gabung ulang ke Agent-Net",
         "refusedRejoining": "Menggabung ulang…",
-        "refusedRejoinRequiresRemoval": "Identitas Agent-Net lama untuk perangkat ini masih aktif. Hapus perangkat ini terlebih dahulu dari Perangkat Saya di perangkat lain, lalu pilih Gabung ulang ke Agent-Net di sini.",
+        "refusedRejoinRequiresRemoval": "Daftar perangkat saat ini tidak dapat diverifikasi. Buka Perangkat milikku di komputer lain dengan akun dan organisasi yang sama serta Agent-Net yang berfungsi. Tunggu hingga komputer ini offline. Hapus entri lamanya hanya jika yakin dan berwenang, lalu pilih “Gabung ulang ke Agent-Net” di sini.",
+        "rejoinGuide": {
+          "reason": "Identitas Agent-Net lama komputer ini masih tersimpan di cloud",
+          "denied": "Tidak ada akses ke daftar perangkat. Periksa akun dan izin.",
+          "ambiguous": "Entri lama tidak ditemukan atau namanya tidak unik. Muat ulang daftar. Jangan hapus jika ragu.",
+          "phone": "Di ponsel seperti {{names}}, buka Manajemen perangkat lalu geser entri ke kiri.",
+          "computer": "Di komputer seperti {{names}}, buka Perangkat milikku. Tunggu hingga komputer ini offline sebelum menghapus.",
+          "unknown": "Nama atau status online perangkat lain belum pasti.",
+          "offline": "Tidak ditemukan perangkat online yang sesuai.",
+          "target": "Gunakan akun dan organisasi yang sama dengan Agent-Net yang berfungsi. Hapus hanya entri lama “{{name}}” milik komputer ini jika namanya unik dan Anda berwenang. Lalu pilih “Gabung ulang ke Agent-Net” di sini.",
+          "connect": "Hubungkan komputer lain, buka Perangkat milikku dan tunggu hingga komputer ini terlihat offline.",
+          "steps": "Buka Perangkat milikku di komputer lain dengan akun dan organisasi yang sama serta Agent-Net yang berfungsi. Tunggu hingga komputer ini offline. Hapus entri lamanya hanya jika yakin dan berwenang, lalu pilih “Gabung ulang ke Agent-Net” di sini."
+        },
         "unreadableCredentials": {
           "bannerMessage": "Kredensial Agent-Net terenkripsi lokal di komputer ini tidak dapat didekripsi. Penyedia bersama reguler tetap berjalan lewat Device Link, sedangkan fitur Agent-Net terenkripsi dijeda.",
           "bannerMessageOnlyEncrypted": "Kredensial Agent-Net terenkripsi lokal di komputer ini tidak dapat didekripsi. Koneksi dan berbagi khusus terenkripsi tetap dijeda hingga kredensial lokal direset.",

@@ -8505,10 +8505,22 @@
           "interopNote": "仅影响这台电脑；当两台设备协议不一致时，会自动协商使用双方共同支持的协议。"
         },
         "refused": "本器之 Agent-Net 身分见拒，今暂退 Device Link，余启 Agent-Net 者皆不得连。",
-        "refusedNeedsApproval": "本器之 Agent-Net 身分与云籍不符，今暂退 Device Link，余启 Agent-Net 者皆不得连。可试下方重入；若须先除籍，请于他器「我的设备」中除之，再归此重入。",
+        "refusedNeedsApproval": "本机 Agent-Net 之凭与云端异，已退用 Device Link。",
         "refusedRejoin": "重入 Agent-Net",
         "refusedRejoining": "方重入…",
-        "refusedRejoinRequiresRemoval": "云端尚存本器旧籍。请先于他器「我的设备」中移除本器，再归此点「重入 Agent-Net」。",
+        "refusedRejoinRequiresRemoval": "器目未可核。于同账号、同组织且 Agent-Net 可用之他机启「我之设备」。俟本机离线，辨明旧录且有权方删，还此点「重入 Agent-Net」。有疑勿删。",
+        "rejoinGuide": {
+          "reason": "云端尚存本机 Agent-Net 旧凭",
+          "denied": "无权阅器目，宜先核账号与权限。",
+          "ambiguous": "旧录或阙，或同名，或名未明。宜更新器目，未辨勿删。",
+          "phone": "可于手机 {{names}} 启「器物总管」，左划其录。",
+          "computer": "可于电脑 {{names}} 启「我之设备」，俟本机离线乃删。",
+          "unknown": "他器名或在线与否未明。",
+          "offline": "未见合用之在线器。",
+          "target": "须同账号、同组织且 Agent-Net 可用。名无重且有权，方可删本机旧录「{{name}}」。还此点「重入 Agent-Net」。",
+          "connect": "请使他机上线，启「我之设备」，俟本机离线。",
+          "steps": "于同账号、同组织且 Agent-Net 可用之他机启「我之设备」。俟本机离线，辨明旧录且有权方删，还此点「重入 Agent-Net」。有疑勿删。"
+        },
         "unreadableCredentials": {
           "bannerMessage": "此机密存之 Agent-Net 凭据不能解。常例共享供应商仍可经 Device Link 供用，密道与私享暂止。",
           "bannerMessageOnlyEncrypted": "此机密存之 Agent-Net 凭据不能解。既启唯密之禁，未重置本机凭据前，连结与共享皆暂止。",

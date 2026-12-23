@@ -8505,10 +8505,22 @@
           "interopNote": "僅影響這台電腦；當兩台裝置協定不一致時，會自動協商使用雙方共同支援的協定。"
         },
         "refused": "這台裝置的 Agent-Net 身分被拒絕，目前已退回 Device Link，其他開啟了 Agent-Net 的裝置將無法連上本機。",
-        "refusedNeedsApproval": "這台裝置的 Agent-Net 身分與雲端紀錄不一致，目前已退回 Device Link，其他開啟了 Agent-Net 的裝置將無法連上本機。請點下方按鈕重新加入；若提示需要先移除，請在其他裝置的「我的裝置」中先移除本機，再回來點「重新加入 Agent-Net」。",
+        "refusedNeedsApproval": "本機的 Agent-Net 身分與雲端不符，已切回 Device Link。",
         "refusedRejoin": "重新加入 Agent-Net",
         "refusedRejoining": "正在重新加入…",
-        "refusedRejoinRequiresRemoval": "雲端仍保留著本機舊的 Agent-Net 身分。請先在其他裝置的「我的裝置」中移除本機，再回來點「重新加入 Agent-Net」。",
+        "refusedRejoinRequiresRemoval": "無法確認目前的裝置清單。請在同帳號、同組織且 Agent-Net 正常的另一台電腦開啟「我的裝置」。等本機離線，僅在能確認本機舊紀錄且有權限時刪除，再回本機按「重新加入 Agent-Net」。無法確認請勿刪除。",
+        "rejoinGuide": {
+          "reason": "雲端仍保留本機舊的 Agent-Net 身分",
+          "denied": "沒有讀取裝置清單的權限，請先核對帳號和權限。",
+          "ambiguous": "本機舊紀錄缺失、同名或名稱無法確認。請重新整理清單，無法區分時請勿刪除。",
+          "phone": "可在手機 {{names}} 上開啟「裝置管理」，向左滑動紀錄。",
+          "computer": "可在電腦 {{names}} 上開啟「我的裝置」，等本機離線後再刪除。",
+          "unknown": "無法確認其他線上裝置的名稱或狀態。",
+          "offline": "找不到合適的線上裝置。",
+          "target": "先確認所用裝置與本機同帳號、同組織，且 Agent-Net 正常。僅在名稱唯一且允許刪除時，移除本機舊紀錄「{{name}}」。再回本機按「重新加入 Agent-Net」。",
+          "connect": "請讓另一台電腦上線，開啟「我的裝置」，等本機顯示離線。",
+          "steps": "請在同帳號、同組織且 Agent-Net 正常的另一台電腦開啟「我的裝置」。等本機離線，僅在能確認本機舊紀錄且有權限時刪除，再回本機按「重新加入 Agent-Net」。無法確認請勿刪除。"
+        },
         "unreadableCredentials": {
           "bannerMessage": "本機加密儲存的 Agent-Net 憑證無法解密。一般共享供應商仍可透過 Device Link 使用，加密通道與私密共享暫時不可用。",
           "bannerMessageOnlyEncrypted": "本機加密儲存的 Agent-Net 憑證無法解密。目前已開啟僅限加密連線，重設本機憑證前連線與共享將維持暫停。",

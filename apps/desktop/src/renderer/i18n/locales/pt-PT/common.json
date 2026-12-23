@@ -8657,10 +8657,22 @@
           "interopNote": "Aplica-se apenas a este computador. Quando dois dispositivos usam protocolos diferentes, negociam automaticamente um protocolo comum."
         },
         "refused": "A identidade Agent-Net deste dispositivo foi recusada e voltou ao Device Link. Outros dispositivos que usam Agent-Net não conseguirão ligar-se a ele.",
-        "refusedNeedsApproval": "A identidade Agent-Net deste dispositivo não corresponde ao registo na nuvem e voltou ao Device Link. Tente voltar a aderir abaixo ou remova primeiro este dispositivo em Os meus dispositivos noutro dispositivo.",
+        "refusedNeedsApproval": "A identidade do Agent-Net deste computador difere do registo na nuvem. A ligação mudou para o Device Link.",
         "refusedRejoin": "Voltar a aderir ao Agent-Net",
         "refusedRejoining": "A voltar a aderir…",
-        "refusedRejoinRequiresRemoval": "Uma identidade Agent-Net anterior deste dispositivo ainda está ativa. Remova este dispositivo em Os meus dispositivos noutro dispositivo primeiro e depois selecione Voltar a aderir ao Agent-Net aqui.",
+        "refusedRejoinRequiresRemoval": "Não foi possível verificar a lista de dispositivos. Abra «Os meus dispositivos» noutro computador da mesma conta e organização com o Agent-Net a funcionar. Aguarde que este computador fique offline. Elimine o respetivo registo antigo apenas se tiver a certeza e permissão. Depois selecione «Voltar a aderir ao Agent-Net» aqui.",
+        "rejoinGuide": {
+          "reason": "A identidade anterior do Agent-Net deste computador ainda está na nuvem",
+          "denied": "Sem acesso à lista. Verifique a conta e as permissões.",
+          "ambiguous": "O registo antigo não existe ou é ambíguo. Atualize a lista. Em caso de dúvida, não elimine nada.",
+          "phone": "Num telemóvel como {{names}}, abra «Gestão de dispositivos» e deslize o registo para a esquerda.",
+          "computer": "Num computador como {{names}}, abra «Os meus dispositivos». Aguarde que este computador fique offline antes de eliminar.",
+          "unknown": "Não foi possível confirmar o nome ou a ligação de outros dispositivos.",
+          "offline": "Não foi encontrado um dispositivo adequado online.",
+          "target": "Use a mesma conta e organização com o Agent-Net a funcionar. Elimine apenas o registo antigo «{{name}}» deste computador se o nome for único e tiver permissão. Depois selecione «Voltar a aderir ao Agent-Net» aqui.",
+          "connect": "Ligue outro computador à Internet, abra «Os meus dispositivos» e aguarde que este computador apareça offline.",
+          "steps": "Abra «Os meus dispositivos» noutro computador da mesma conta e organização com o Agent-Net a funcionar. Aguarde que este computador fique offline. Elimine o respetivo registo antigo apenas se tiver a certeza e permissão. Depois selecione «Voltar a aderir ao Agent-Net» aqui."
+        },
         "unreadableCredentials": {
           "bannerMessage": "Não é possível desencriptar as credenciais locais do Agent-Net neste computador. Os fornecedores partilhados habituais continuam pelo Device Link, enquanto as funcionalidades encriptadas do Agent-Net ficam em pausa.",
           "bannerMessageOnlyEncrypted": "Não é possível desencriptar as credenciais locais do Agent-Net neste computador. As ligações e partilhas apenas encriptadas permanecem em pausa até repor as credenciais locais.",

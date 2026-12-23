@@ -8657,10 +8657,22 @@
           "interopNote": "Aplica-se apenas a este computador. Quando dois dispositivos usam protocolos diferentes, eles negociam automaticamente um protocolo em comum."
         },
         "refused": "A identidade Agent-Net deste dispositivo foi recusada e ele voltou para o Device Link. Outros dispositivos que usam Agent-Net não conseguirão se conectar a ele.",
-        "refusedNeedsApproval": "A identidade Agent-Net deste dispositivo não corresponde ao registro na nuvem e ele voltou para o Device Link. Tente entrar novamente abaixo ou remova primeiro este dispositivo em Meus dispositivos em outro dispositivo.",
+        "refusedNeedsApproval": "A identidade do Agent-Net deste computador difere do registro na nuvem. A conexão passou para o Device Link.",
         "refusedRejoin": "Entrar novamente no Agent-Net",
         "refusedRejoining": "Entrando novamente…",
-        "refusedRejoinRequiresRemoval": "Uma identidade Agent-Net anterior deste dispositivo ainda está ativa. Remova este dispositivo em Meus dispositivos em outro dispositivo primeiro e depois selecione Entrar novamente no Agent-Net aqui.",
+        "refusedRejoinRequiresRemoval": "Não foi possível verificar a lista de dispositivos. Abra “Meus dispositivos” em outro computador da mesma conta e organização com o Agent-Net funcionando. Espere este computador ficar offline. Exclua o registro antigo dele apenas se tiver certeza e permissão. Depois selecione “Entrar novamente no Agent-Net” aqui.",
+        "rejoinGuide": {
+          "reason": "A identidade anterior do Agent-Net deste computador ainda está na nuvem",
+          "denied": "Sem acesso à lista. Confira a conta e as permissões.",
+          "ambiguous": "O registro antigo não foi encontrado ou é ambíguo. Atualize a lista. Na dúvida, não exclua nada.",
+          "phone": "Em um celular como {{names}}, abra “Gerenciamento de dispositivos” e deslize o registro para a esquerda.",
+          "computer": "Em um computador como {{names}}, abra “Meus dispositivos”. Espere este computador ficar offline antes de excluir.",
+          "unknown": "Não foi possível confirmar o nome ou a conexão de outros dispositivos.",
+          "offline": "Nenhum dispositivo adequado encontrado online.",
+          "target": "Use a mesma conta e organização com o Agent-Net funcionando. Exclua apenas o registro antigo “{{name}}” deste computador se o nome for único e tiver permissão. Depois selecione “Entrar novamente no Agent-Net” aqui.",
+          "connect": "Conecte outro computador, abra “Meus dispositivos” e espere este computador aparecer offline.",
+          "steps": "Abra “Meus dispositivos” em outro computador da mesma conta e organização com o Agent-Net funcionando. Espere este computador ficar offline. Exclua o registro antigo dele apenas se tiver certeza e permissão. Depois selecione “Entrar novamente no Agent-Net” aqui."
+        },
         "unreadableCredentials": {
           "bannerMessage": "Não é possível descriptografar as credenciais locais do Agent-Net neste computador. Os provedores compartilhados comuns continuam pelo Device Link, enquanto os recursos criptografados do Agent-Net ficam pausados.",
           "bannerMessageOnlyEncrypted": "Não é possível descriptografar as credenciais locais do Agent-Net neste computador. Conexões e compartilhamentos somente criptografados permanecem pausados até redefinir as credenciais locais.",

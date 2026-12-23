@@ -8657,10 +8657,22 @@
           "interopNote": "S’applique uniquement à cet ordinateur. Si deux appareils utilisent des protocoles différents, ils basculent automatiquement sur un protocole commun."
         },
         "refused": "L'identité Agent-Net de cet appareil a été refusée et il est repassé sur Device Link. Les autres appareils utilisant Agent-Net ne pourront pas s'y connecter.",
-        "refusedNeedsApproval": "L'identité Agent-Net de cet appareil ne correspond pas à l'enregistrement cloud et il est repassé sur Device Link. Essayez de rejoindre à nouveau ci-dessous, ou supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil.",
+        "refusedNeedsApproval": "L’identité Agent-Net de cet ordinateur diffère de celle du cloud. Device Link a pris le relais.",
         "refusedRejoin": "Rejoindre Agent-Net",
         "refusedRejoining": "Reconnexion en cours…",
-        "refusedRejoinRequiresRemoval": "Une ancienne identité Agent-Net de cet appareil est encore active. Supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil, puis sélectionnez Rejoindre Agent-Net ici.",
+        "refusedRejoinRequiresRemoval": "Impossible de vérifier la liste des appareils. Ouvrez « Mes appareils » sur un autre ordinateur du même compte et de la même organisation avec Agent-Net opérationnel. Attendez que cet ordinateur soit hors ligne. Ne supprimez son ancienne entrée que si vous êtes sûr et autorisé, puis choisissez « Rejoindre Agent-Net » ici.",
+        "rejoinGuide": {
+          "reason": "Le cloud conserve l’ancienne identité Agent-Net de cet ordinateur",
+          "denied": "Accès à la liste refusé. Vérifiez le compte et les droits.",
+          "ambiguous": "L’ancienne entrée est absente ou ambiguë. Actualisez la liste. En cas de doute, ne supprimez rien.",
+          "phone": "Sur un téléphone comme {{names}}, ouvrez « Gestion des appareils » et balayez l’entrée vers la gauche.",
+          "computer": "Sur un ordinateur comme {{names}}, ouvrez « Mes appareils ». Attendez que cet ordinateur soit hors ligne avant de supprimer.",
+          "unknown": "Le nom ou l’état de connexion des autres appareils est incertain.",
+          "offline": "Aucun appareil adapté trouvé en ligne.",
+          "target": "Utilisez le même compte et la même organisation avec Agent-Net opérationnel. Supprimez uniquement l’ancienne entrée « {{name}} » de cet ordinateur si elle est unique et si vous y êtes autorisé. Choisissez ensuite « Rejoindre Agent-Net » ici.",
+          "connect": "Connectez un autre ordinateur, ouvrez « Mes appareils » et attendez que celui-ci apparaisse hors ligne.",
+          "steps": "Ouvrez « Mes appareils » sur un autre ordinateur du même compte et de la même organisation avec Agent-Net opérationnel. Attendez que cet ordinateur soit hors ligne. Ne supprimez son ancienne entrée que si vous êtes sûr et autorisé, puis choisissez « Rejoindre Agent-Net » ici."
+        },
         "unreadableCredentials": {
           "bannerMessage": "Les identifiants Agent-Net chiffrés locaux de cet ordinateur ne peuvent pas être déchiffrés. Les fournisseurs partagés classiques continuent via Device Link tandis que les fonctions chiffrées Agent-Net sont en pause.",
           "bannerMessageOnlyEncrypted": "Les identifiants Agent-Net chiffrés locaux de cet ordinateur ne peuvent pas être déchiffrés. Les connexions et partages uniquement chiffrés restent en pause jusqu’à la réinitialisation des identifiants locaux.",

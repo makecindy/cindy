@@ -8505,10 +8505,22 @@
           "interopNote": "仅影响这台电脑；当两台设备协议不一致时，会自动协商使用双方共同支持的协议。"
         },
         "refused": "这台设备的 Agent-Net 身份被拒绝，当前已退回 Device Link，其他开启了 Agent-Net 的设备将无法连上本机。",
-        "refusedNeedsApproval": "这台设备的 Agent-Net 身份与云端记录不一致，当前已退回 Device Link，其他开启了 Agent-Net 的设备将无法连上本机。请点下方按钮重新加入；若提示需要先移除，请在其他设备的「我的设备」中先移除本机，再回来点「重新加入 Agent-Net」。",
+        "refusedNeedsApproval": "本机的 Agent-Net 身份与云端不符，已退回 Device Link。",
         "refusedRejoin": "重新加入 Agent-Net",
         "refusedRejoining": "正在重新加入…",
-        "refusedRejoinRequiresRemoval": "云端仍保留着本机旧的 Agent-Net 身份。请先在其他设备的「我的设备」中移除本机，再回来点「重新加入 Agent-Net」。",
+        "refusedRejoinRequiresRemoval": "无法核实当前设备名单。请在同账号、同组织且 Agent-Net 正常的另一台电脑打开「我的设备」。等本机离线，仅在能确认本机旧记录且有权限时删除，再回本机点「重新加入 Agent-Net」。无法确认请勿删除。",
+        "rejoinGuide": {
+          "reason": "云端仍保留着本机旧的 Agent-Net 身份",
+          "denied": "没有权限读取设备名单，请先核对账号和权限。",
+          "ambiguous": "本机旧记录缺失、同名或名称无法核实。请刷新名单，无法区分时不要删除。",
+          "phone": "手机 {{names}} 可从侧栏打开「设备管理」，左滑旧记录。",
+          "computer": "电脑 {{names}} 可打开「设置 → 远程连接 → 我的设备」，等本机显示离线。",
+          "unknown": "无法确认其他在线设备的名称或状态。",
+          "offline": "未找到合适的在线设备。",
+          "target": "任选一台同账号、同组织且 Agent-Net 正常的设备。只删除本机旧记录「{{name}}」，再回本机点「重新加入 Agent-Net」。同名、找不到或无权限时请勿删除。",
+          "connect": "请让另一台电脑上线，打开「我的设备」，等本机显示离线。",
+          "steps": "请在同账号、同组织且 Agent-Net 正常的另一台电脑打开「我的设备」。等本机离线，仅在能确认本机旧记录且有权限时删除，再回本机点「重新加入 Agent-Net」。无法确认请勿删除。"
+        },
         "unreadableCredentials": {
           "bannerMessage": "本机加密保存的 Agent-Net 凭据无法解密。常规共享供应商仍可通过 Device Link 使用，加密通道与私密共享暂不可用。",
           "bannerMessageOnlyEncrypted": "本机加密保存的 Agent-Net 凭据无法解密。当前已开启仅加密连接，重置本地凭据前连接与共享将保持暂停。",
