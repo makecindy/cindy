@@ -1747,6 +1747,99 @@ describe('delete confirmation for a collaboration lead', () => {
     mount();
     expect(ask({ ...row, orcaRole: 'lead' })[1]).toBe(hinted);
   });
+
+  it.each([[null, 'lead', plain], ['lead', null, hinted]] as const)(
+    'ignores a newer peer row sharing the same session id (%s vs %s)', (targetRole, peerRole, message) => {
+      const targetRow = { ...row, orcaRole: targetRole, updatedAt: '2026-12-20T00:00:00.000Z' };
+      const peerRow = {
+        ...row,
+        deviceLinkDeviceId: 'peer-shard',
+        deviceLinkDeviceName: 'Mini',
+        orcaRole: peerRole,
+        updatedAt: '2026-12-21T00:00:00.000Z',
+      };
+      remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', [targetRow]);
+      remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [peerRow]);
+      expect(remoteSessionStore.getSessions().find(item => item.id === row.id)?.deviceLinkDeviceId).toBe('peer-shard');
+      mount();
+      const [, body] = ask(targetRow, () => act(() => {
+        remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [{
+          ...peerRow,
+          orcaRole: peerRole,
+          updatedAt: '2026-12-22T00:00:00.000Z',
+        }]);
+      }));
+      expect(body).toBe(message);
+    });
+
+  it('keeps the captured role when the target row leaves while a peer row remains', () => {
+    const targetRow = { ...row, orcaRole: null, updatedAt: '2026-12-20T00:00:00.000Z' };
+    const peerRow = {
+      ...row,
+      deviceLinkDeviceId: 'peer-shard',
+      deviceLinkDeviceName: 'Mini',
+      orcaRole: 'lead',
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    };
+    remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', [targetRow]);
+    remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [peerRow]);
+    mount();
+    const [, body] = ask(targetRow, () => act(() => {
+      remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', []);
+    }));
+    expect(body).toBe(plain);
+  });
+
+  it('uses preferredRpcDeviceId when resolving the live row for the write target', () => {
+    remoteSessionStore.setDeviceSessions('preferred-shard', 'Preferred', [{
+      ...row,
+      deviceLinkDeviceId: 'preferred-shard',
+      deviceLinkDeviceName: 'Preferred',
+      orcaRole: null,
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    }]);
+    remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [{
+      ...row,
+      deviceLinkDeviceId: 'peer-shard',
+      deviceLinkDeviceName: 'Mini',
+      orcaRole: 'lead',
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    }]);
+    mount('preferred-shard');
+    const [, body] = ask({
+      ...row,
+      deviceLinkDeviceId: 'peer-shard',
+      canonicalDeviceId: 'peer-shard',
+      orcaRole: 'lead',
+    });
+    expect(body).toBe(plain);
+  });
+
+  it('resolves a retired shard alias mapped to the canonical write target', () => {
+    remoteSessionStore.setDeviceDirectory([{ deviceId: 'canonical-mac', name: 'Studio', online: true }], true);
+    remoteSessionStore.setDeviceSessions('retired-mac', 'Studio', [{
+      ...row,
+      deviceLinkDeviceId: 'retired-mac',
+      deviceLinkDeviceName: 'Studio',
+      orcaRole: 'lead',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    }]);
+    remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [{
+      ...row,
+      deviceLinkDeviceId: 'peer-shard',
+      deviceLinkDeviceName: 'Mini',
+      orcaRole: null,
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    }]);
+    mount();
+    const [, body] = ask({
+      ...row,
+      deviceLinkDeviceId: 'retired-mac',
+      canonicalDeviceId: 'canonical-mac',
+      orcaRole: null,
+    });
+    expect(body).toBe(hinted);
+  });
 });
 
 describe('inbox Done in-place removal (no bounce-back)', () => {
