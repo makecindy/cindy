@@ -25,19 +25,19 @@ import { iconSize, iconStroke, lightColors } from '@/theme/tokens';
 import { executeRenderer, rendererFunction, rendererSource } from './fixtures/messageRendererComponents';
 
 function View({ children, testID, onPress, disabled, accessibilityValue, onLayout, style }: any) {
-  const ref = onLayout && motion.layout !== false ? () => onLayout({ nativeEvent: { layout: { width: 120 } } }) : undefined;
+  const ref = onLayout && motion.layout !== false ? () => onLayout({ nativeEvent: { layout: { width: motion.width } } }) : undefined;
   const flatten = (value: any): Record<string, unknown> => Array.isArray(value)
     ? Object.assign({}, ...value.map(flatten))
     : value && typeof value === 'object' ? value : {};
   const flattened = flatten(style);
   return React.createElement(onPress ? 'button' : 'div', { 'data-testid': testID, onClick: onPress, disabled,
-    'aria-valuetext': accessibilityValue?.text, ref,
+    'aria-valuetext': accessibilityValue?.text, 'data-layout': onLayout ? 'measured' : undefined, ref,
     style: Object.keys(flattened).length > 0 ? flattened : undefined }, children);
 }
 const motion = vi.hoisted(() => ({
   reduced: true, listeners: new Set<(reduced: boolean) => void>(),
   start: vi.fn(), stop: vi.fn(), land: vi.fn(),
-  layout: true,
+  layout: true, width: 120,
 }));
 vi.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
@@ -111,7 +111,7 @@ function setReducedMotion(reduced: boolean) {
 beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   __test_internals.reset(); child.mockClear(); mediaPreview.mockClear();
-  setReducedMotion(true); motion.layout = true;
+  setReducedMotion(true); motion.layout = true; motion.width = 120;
   motion.start.mockClear(); motion.stop.mockClear(); motion.land.mockClear();
   await i18n.changeLanguage('zh-CN');
 });
@@ -131,6 +131,38 @@ it('keeps a live step on its motion tone before layout starts the beam', () => {
     expect(h.host.textContent).toBe('Reading');
   } finally { h.unmount(); }
 });
+
+it('only measures and observes the live step and waits for fresh width on reactivation', () => {
+  setReducedMotion(false);
+  const listeners = motion.listeners.size;
+  const props = { live: false, style: { fontSize: 14 }, children: 'Reading' };
+  const h = mount('WorkStepText', props);
+  const measured = () => h.host.querySelector('[data-layout="measured"]');
+  const label = h.host.firstElementChild?.firstElementChild;
+  try {
+    expect(h.host.textContent).toBe('Reading');
+    expect(measured()).toBeNull();
+    expect(motion.listeners.size).toBe(listeners);
+    h.update({ ...props, live: true });
+    expect(measured()).not.toBeNull();
+    expect(motion.start).toHaveBeenCalledOnce();
+    motion.width = 360;
+    h.update({ ...props, live: true, boxStyle: { maxWidth: 360 } });
+    expect(Array.from(measured()!.querySelectorAll('div')).some(el => el.style.width === '360px')).toBe(true);
+    expect(h.host.firstElementChild?.firstElementChild).toBe(label);
+    expect(motion.start).toHaveBeenCalledOnce();
+    h.update(props);
+    expect(h.host.firstElementChild?.firstElementChild).toBe(label);
+    expect(motion.stop).toHaveBeenCalledOnce();
+    expect(measured()).toBeNull();
+    expect(motion.listeners.size).toBe(listeners);
+    motion.layout = false;
+    h.update({ ...props, live: true });
+    expect(h.host.textContent).toBe('Reading');
+    expect(motion.start).toHaveBeenCalledOnce();
+  } finally { h.unmount(); }
+});
+
 const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
 function decodedReadImageTool() {
   const base = { sessionId: 'image-task', toolUseId: 'read-image', agentMeta: null,
