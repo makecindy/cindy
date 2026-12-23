@@ -28,6 +28,7 @@ import { isDeviceTerminalWindow } from './device-terminal-window/registry.js';
 import { isRsbWindowWebContentsId } from './right-sidebar-window/registry.js';
 import { isReviewArtifactConfirmWebContentsId } from './reviewer/reviewArtifactConfirmWindowRegistry.js';
 import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegistry.js';
+import { findLiveSecondaryWindowByContents } from './secondaryWindowRegistry.js';
 import { createGpuCrashTracker, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
 import {
   flushAttachedClientStorageSafely,
@@ -431,6 +432,20 @@ function reloadMainRendererAfterExternalKill(
   }
 }
 
+function retireSecondaryWindowAfterExternalKill(contents: Electron.WebContents): boolean {
+  if (!findLiveSecondaryWindowByContents(contents)) return false;
+  log.warn('secondary window renderer was killed externally; closing the window');
+  setImmediate(() => {
+    if (_isDisposing) return;
+    try {
+      findLiveSecondaryWindowByContents(contents)?.destroy();
+    } catch (err) {
+      log.error('failed to close secondary window after external kill', err);
+    }
+  });
+  return true;
+}
+
 function isolatedRendererDescription(contents: Electron.WebContents): string | undefined {
   if (currentMainRenderer?.deref() === contents) return;
   const tracked = isolatedRenderers.get(contents);
@@ -622,6 +637,7 @@ export function installQuitHandler(timeoutMs = 2000): void {
       return;
     }
     if (details.reason === 'killed' && !_isDisposing && reloadMainRendererAfterExternalKill(webContents)) return;
+    if (details.reason === 'killed' && !_isDisposing && retireSecondaryWindowAfterExternalKill(webContents)) return;
     armShutdownHardKillWatchdog();
     log.error(`render-process-gone: reason=${details.reason} exitCode=${details.exitCode}`);
     if (_isDisposing) {

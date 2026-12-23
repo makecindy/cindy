@@ -304,7 +304,7 @@ export class TaskActions extends TaskInputActions {
         id: String(p.id || p.name),
         name: String(p.name || p.title || p.id),
         version: String(p.version || ''),
-        enabled: p.enabled !== false,
+        enabled: (p.effectiveEnabled ?? p.enabled) !== false,
         description: String(p.description || ''),
         toolCount: Array.isArray(p.tools) ? p.tools.length : Number(p.toolCount || 0),
       }));

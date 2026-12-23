@@ -38,6 +38,7 @@ export interface NativeCrashRecord {
   origin?: string;
   work?: string;
   anr?: string;
+  resource?: string;
   summaryMs?: number;
   pssBucket?: NativeMemoryBucket;
   exceptionClass?: string;
