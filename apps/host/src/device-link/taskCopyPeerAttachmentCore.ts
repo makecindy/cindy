@@ -908,7 +908,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
     return !!connection
       && connection.isUsable()
       && connection.isPeerOnline(lease.peer)
-      && sameConnectionIdentity(connection.connectionIdentity(lease.peer), lease.connection);
+      && sameConnectionIdentity(connection.connectionIdentity(lease.peer, 'inbound'), lease.connection);
   }
 
   function isLeaseStale(lease: InboundLease): boolean {
@@ -988,7 +988,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       throw error;
     }
     if (routeConnection) {
-      if (!sameConnectionIdentity(routeConnection.connectionIdentity(lease.peer), lease.connection)) {
+      if (!sameConnectionIdentity(routeConnection.connectionIdentity(lease.peer, 'inbound'), lease.connection)) {
         closeLease(lease.id);
         throw migrationError('FILE_PEER_CLOSED', 'Private relay peer connection changed or closed');
       }
@@ -1081,7 +1081,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       deviceGeneration: deps.deviceAccessGeneration(peer),
       holdGeneration: deps.profileHoldGeneration(),
       connection: routeConnection
-        ? routeConnection.connectionIdentity(peer)
+        ? routeConnection.connectionIdentity(peer, 'inbound')
         : deps.connectionIdentity(peer, true),
       boundToAcceptedLink,
       inboundActive,
@@ -1391,7 +1391,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       }
     }));
     const routeConnectionIdentity = (inbound: boolean): TaskCopyConnectionIdentity => pinnedPrivateRelay
-      ? pinnedPrivateRelay.connectionIdentity(device)
+      ? pinnedPrivateRelay.connectionIdentity(device, inbound ? 'inbound' : 'outbound')
       : deps.connectionIdentity(device, inbound);
 
     const assertRoutePinned = () => {
@@ -1882,6 +1882,16 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
           );
           const parsed = parseInnerStreamRpcReply(outer);
           if (!parsed.ok) {
+            if (parsed.retryable) {
+              try {
+                scope.assertDelivery();
+              } catch (routeError) {
+                const routeCode = extractMigrationCode(routeError, '');
+                if (routeCode === 'MIGRATION_DISCONNECTED' || routeCode === 'MIGRATION_RELAY_BLOCKED') {
+                  throw routeError;
+                }
+              }
+            }
             throw new TaskCopyPeerUploadError({
               code: parsed.code,
               detail: parsed.detail,
