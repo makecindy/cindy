@@ -52,12 +52,13 @@ let uiThread = emptyUiThread();
 let presenceUpdates = 0;
 
 export interface GcTotals { count: number; time: number; allocatedMb: number }
-const emptyLoopWork = () => ({ pushCount: 0, pushMs: 0, topPush: '', topPushMs: 0, replies: 0, parseMs: 0 });
+const emptyLoopWork = () => ({ pushCount: 0, pushMs: 0, topPush: '', topPushMs: 0, replies: 0, parseMs: 0,
+  homeBuilds: 0, homeBuildMs: 0, homeRows: 0 });
 let loopWork = emptyLoopWork();
 let loopTotals: { gc: GcTotals | null; rowRenders: number } | null = null;
 
 export function takeLoopWork(gc: GcTotals | null, rowRenders: number) {
-  const { topPush, topPushMs, pushMs, parseMs, ...counts } = loopWork;
+  const { topPush, topPushMs, pushMs, parseMs, homeBuildMs, ...counts } = loopWork;
   const before = loopTotals;
   loopWork = emptyLoopWork();
   loopTotals = { gc, rowRenders };
@@ -65,6 +66,7 @@ export function takeLoopWork(gc: GcTotals | null, rowRenders: number) {
     ...counts,
     pushMs: Math.round(pushMs),
     parseMs: Math.round(parseMs),
+    homeBuildMs: Math.round(homeBuildMs),
     ...(topPush ? { topPush, topPushMs: Math.round(topPushMs) } : {}),
     ...(before ? { rowRenders: Math.max(0, rowRenders - before.rowRenders) } : {}),
     ...(gc && before?.gc ? {
@@ -111,6 +113,23 @@ export function recordPushHandled(channel: string, durationMs: number): void {
     loopWork.topPush = channel;
     loopWork.topPushMs = durationMs;
   }
+}
+
+export function timedHomeBuild<A, T>(build: (options: A) => T): (options: A) => T {
+  return (options) => {
+    if (!enabled) return build(options);
+    const started = performance.now();
+    try {
+      return build(options);
+    } finally {
+      loopWork.homeBuilds++;
+      loopWork.homeBuildMs += performance.now() - started;
+    }
+  };
+}
+
+export function recordHomeRowRender(): void {
+  if (enabled) loopWork.homeRows++;
 }
 
 export function recordInvokeSent(channel: string): void {

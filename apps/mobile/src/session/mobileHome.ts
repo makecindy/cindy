@@ -15,6 +15,7 @@ import {
   type MobileHomeOptions,
   type MobileHomePresentation,
 } from '@cindy/maker-shared/mobile-home';
+import { timedHomeBuild } from '@/debug/jankMetrics';
 
 export * from '@cindy/maker-shared/mobile-home';
 
@@ -54,7 +55,7 @@ function localizedProjectLabels(
   };
 }
 
-export function buildMobileHomeFilterIndex(options: MobileHomeFilterOptions) {
+export const buildMobileHomeFilterIndex = timedHomeBuild((options: MobileHomeFilterOptions) => {
   const selectedDeviceId = options.selectedDeviceId && isSharedTaskPeer(options.selectedDeviceId)
     ? null : options.selectedDeviceId;
   const index = buildSharedFilterIndex({ ...options, selectedDeviceId });
@@ -66,9 +67,9 @@ export function buildMobileHomeFilterIndex(options: MobileHomeFilterOptions) {
       ...localizedProjectLabels(project, options, nameDevice),
     })),
   };
-}
+});
 
-export function buildMobileHomePresentation(options: MobileHomeOptions): MobileHomePresentation {
+export const buildMobileHomePresentation = timedHomeBuild((options: MobileHomeOptions): MobileHomePresentation => {
   const now = options.now ?? Date.now();
   const translate = createSessionListTranslator();
   const selectedDeviceId = options.selectedDeviceId && isSharedTaskPeer(options.selectedDeviceId)
@@ -110,7 +111,7 @@ export function buildMobileHomePresentation(options: MobileHomeOptions): MobileH
       };
     }),
   };
-}
+});
 
 function localizedHomeEmpty(
   kind: MobileHomePresentation['emptyKind'],

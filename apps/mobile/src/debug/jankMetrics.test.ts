@@ -13,6 +13,8 @@ import {
   setRuntimeHealthSource,
   takeJankMetrics,
   takeLoopWork,
+  timedHomeBuild,
+  recordHomeRowRender,
   takeSyncWorkMetrics,
 } from "./jankMetrics";
 import { readGcTotals, readJsHeapSnapshot, readRuntimeHealthMetrics } from "./runtimeHealth";
@@ -183,18 +185,24 @@ describe("jank metrics", () => {
     setJankMetricsEnabled(true);
     const gc = (count: number, time: number, allocatedMb: number) => ({ count, time, allocatedMb });
     recordPushHandled("early", 90);
-    expect(takeLoopWork(gc(3, 10, 50), 100)).toEqual({ pushCount: 1, pushMs: 90, topPush: "early", topPushMs: 90, replies: 0, parseMs: 0 });
+    expect(takeLoopWork(gc(3, 10, 50), 100)).toEqual({ pushCount: 1, pushMs: 90, topPush: "early", topPushMs: 90, replies: 0, parseMs: 0,
+      homeBuilds: 0, homeBuildMs: 0, homeRows: 0 });
     recordPushHandled("small", 4);
     recordPushHandled("large", 30);
     recordInvokeTransfer({ channel: "a", phase: "decoded", inflateMs: 5, parseMs: 12 });
+    const build = timedHomeBuild((value: number) => value + 1);
+    expect([build(1), build(2)]).toEqual([2, 3]);
+    recordHomeRowRender();
     const work = takeLoopWork(gc(5, 10.25, 58.5), 140);
     expect(work).toEqual({
       pushCount: 2, pushMs: 34, topPush: "large", topPushMs: 30, replies: 1, parseMs: 12,
       rowRenders: 40, gcCount: 2, gcTime: 0.25, allocatedMb: 8.5,
+      homeBuilds: 2, homeBuildMs: expect.any(Number), homeRows: 1,
     });
     const line = serializeMobileDebugRecord("warn", "performance", ["loop stall", { lagMs: 900, ...work }]);
     expect(JSON.parse(line).args[1]).toEqual({ lagMs: 900, ...work });
-    expect(takeLoopWork(null, 140)).toEqual({ pushCount: 0, pushMs: 0, replies: 0, parseMs: 0, rowRenders: 0 });
+    expect(takeLoopWork(null, 140)).toEqual({ pushCount: 0, pushMs: 0, replies: 0, parseMs: 0, rowRenders: 0,
+      homeBuilds: 0, homeBuildMs: 0, homeRows: 0 });
   });
 
   it("reads garbage collection totals only when the runtime reports all of them", () => {

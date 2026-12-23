@@ -17,6 +17,7 @@ import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedStat
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { buildInboxHomeSections } from './homeSections';
 import { startSessionOpen } from '@/debug/sessionOpen';
+import { recordHomeRowRender } from '@/debug/jankMetrics';
 import { taskListSessionTarget } from './sessionDrawerNavigation';
 import {
   collectVisibleHomeSessionItems,
@@ -6722,6 +6723,7 @@ function HomeSessionRowInner({
   testID: string;
   titleTestIDPrefix?: string;
 }) {
+  recordHomeRowRender();
   const activeSelection = useHomeActiveSelection();
   const prepareDisclosure = useDisclosurePrepare();
   const styles = useHomeStyles();
