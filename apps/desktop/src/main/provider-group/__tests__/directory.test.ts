@@ -323,6 +323,7 @@ describe('resolveMembers', () => {
   it('reports each member with a state and reason', async () => {
     const directory = createProviderGroupDirectory(deps({
       listReceivedShares: () => [share('s1'), share('s2', { status: 'paused' })],
+      receivedShareRemoved: (shareId) => shareId === 's9',
     }));
     const config: ProviderGroupConfig = {
       strategy: 'expiring',
@@ -343,8 +344,56 @@ describe('resolveMembers', () => {
       ['device:mini:gone', 'mini-name', 'unavailable', 'provider-off'],
       ['device:off:anthropic', 'off-name', 'offline', null],
       ['share:s2:anthropic', 'Magi', 'unavailable', 'share-paused'],
-      ['share:s9:anthropic', '', 'unavailable', 'share-removed'],
+      ['share:s9:anthropic', 'Kai PC', 'unavailable', 'share-removed'],
     ]);
+  });
+
+  describe('a shared computer missing from the confirmed list', () => {
+    const member = (shareId: string, label?: string) => ({
+      key: `share:${shareId}:anthropic`, kind: 'share' as const, agentDeviceId: `share:${shareId}`, providerId: 'anthropic',
+      ...(label ? { label } : {}), limit: 4, weight: 1, paused: false,
+    });
+    const resolveOne = async (overrides: Partial<ProviderGroupDirectoryDeps>, target = member('s7', 'Kai PC')) => {
+      const directory = createProviderGroupDirectory(deps(overrides));
+      const [resolved] = await directory.resolveMembers('anthropic', { strategy: 'expiring', autoSwitch: true, members: [target] });
+      return [resolved!.label, resolved!.state, resolved!.reason ?? null];
+    };
+    const retainedOnly = (rows: ProviderShareReceived[]) =>
+      (options?: { retainUnavailable?: true }) => (options?.retainUnavailable ? rows : []);
+
+    it('shows an unconfirmed or unreadable share as offline under its owner, not as removed', async () => {
+      expect(await resolveOne({ listReceivedShares: retainedOnly([share('s7')]), receivedShareRemoved: () => false }))
+        .toEqual(['Magi', 'offline', null]);
+    });
+
+    it('shows a share as offline under its saved name after an offline start with nothing retained', async () => {
+      expect(await resolveOne({ listReceivedShares: () => [], receivedShareRemoved: () => false }))
+        .toEqual(['Kai PC', 'offline', null]);
+      expect(await resolveOne({ listReceivedShares: () => [] }, member('s7')))
+        .toEqual(['', 'offline', null]);
+    });
+
+    it('shows a share as removed once there is authoritative evidence, even while an old active row is retained', async () => {
+      expect(await resolveOne({ listReceivedShares: retainedOnly([share('s7')]), receivedShareRemoved: (id) => id === 's7' }))
+        .toEqual(['Magi', 'unavailable', 'share-removed']);
+      expect(await resolveOne({ listReceivedShares: () => [], receivedShareRemoved: (id) => id === 's7' }))
+        .toEqual(['Kai PC', 'unavailable', 'share-removed']);
+    });
+
+    it('keeps a retained paused share paused', async () => {
+      expect(await resolveOne({ listReceivedShares: retainedOnly([share('s7', { status: 'paused' })]) }))
+        .toEqual(['Magi', 'unavailable', 'share-paused']);
+    });
+
+    it('keeps the live probe used before waiting or switching unchanged', async () => {
+      const removedNoEvidence = createProviderGroupDirectory(deps({ listReceivedShares: () => [], receivedShareRemoved: () => false }));
+      expect(await removedNoEvidence.probe('share:s7', 'anthropic')).toBe('unavailable');
+      const retained = createProviderGroupDirectory(deps({
+        listReceivedShares: retainedOnly([share('s7')]), receivedShareRemoved: () => true,
+        readDeviceProviders: async () => { throw new Error('unreachable'); },
+      }));
+      expect(await retained.probe('share:s7', 'anthropic')).toBe('offline');
+    });
   });
 
   it('takes the running count a shared computer reports for this account', async () => {
