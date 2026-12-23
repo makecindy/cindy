@@ -309,8 +309,6 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           : acceptsModelSourceSnapshot(
             model.id, source, config.id, agent as AgentKind, undefined, model.discoverySnapshotId ?? source?.snapshotId);
         const { discoveredSource: _source, listedUpstream: submittedListed, missingUpstream: submittedMissing, ...rest } = model;
-        // A discovery receipt describes the runtime's directory, so it cannot
-        // vouch for a different per-model route.
         if (accepted && signatures.length && source?.snapshotId &&
           source.snapshotId !== previousModel?.discoveredSource?.snapshotId &&
           (model.route?.baseUrl ?? runtime.baseUrl).trim().replace(/\/+$/, '') === runtime.baseUrl.trim().replace(/\/+$/, '') &&
