@@ -92,6 +92,11 @@ export interface MessagePersistencePorts {
   findVisibleToolUseMessageByAliases: typeof findVisibleToolUseMessageByAliases;
   patchMessageAgentMetaWithResult: typeof patchMessageAgentMetaWithResult;
   updateDbMessageContent: typeof updateDbMessageContent;
+  reconcilePendingAsyncQuestionInDb?: (
+    sessionId: string,
+    requestId: string,
+    acceptedAt: number,
+  ) => Promise<Message[]>;
   materializeToolProcessMedia: typeof materializeToolProcessMedia;
   onTurnErrorQueued?: (sessionId: string, persistId: string, errorInstanceId: string) => void;
   onErrorPersisted: (
@@ -2430,9 +2435,19 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   function reconcileAsyncQuestionNotPending(sessionId: string, requestId: string): void {
+    if (!sessionId || !requestId) return;
     const entries = pendingAsyncQuestionPersistIdsBySession.get(sessionId);
     const entry = entries?.get(requestId);
-    if (!entry) return;
+    if (!entry) {
+      const reconcileInDb = deps.reconcilePendingAsyncQuestionInDb;
+      if (!reconcileInDb) return;
+      const acceptedAt = Date.now();
+      enqueueWrite(sessionId, `ask_user_not_pending:${sessionId}:${requestId}`, async (ownerScope) => {
+        const updated = await reconcileInDb(sessionId, requestId, acceptedAt);
+        for (const row of updated) broadcastMessageRow(sessionId, row, ownerScope);
+      });
+      return;
+    }
     forgetPendingAsyncQuestion(sessionId, requestId);
     onInteractionResolved(sessionId, entry.persistId, 'ask_user_question', entry.request, {
       answers: {},

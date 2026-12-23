@@ -27,6 +27,7 @@ import { repairSchemaDriftWithBackup } from './schemaDriftRepair';
 import { reconcileKnownEquivalentMigrationHashes } from './schemaDriftCompatibility';
 import { cleanupStaleOrcaLeadIndex, hasStaleOrcaLeadIndex } from './orcaStaleIndexCleanup';
 import { reconcileStrandedOrcaLeads } from './orcaStrandedLeadReconcile';
+import { reconcileStaleAsyncAskUserRowsAtStartup } from './staleAsyncAskUserReconcile';
 import { initializeCodexHistoryPromptState } from './codexHistoryPromptInit';
 import { dialogueWorkspaceRoots } from './dialogueWorkspace';
 import { repairManagedDialogueWorkspaceSessions } from './managedDialogueWorkspaceRepair';
@@ -564,6 +565,7 @@ async function openOwnerDatabase(
   if (vecResult.loaded) installDeletedTaskVectorCleanup(db);
 
   reconcileStrandedOrcaLeads(db);
+  if (startupLease.kind === 'writer') reconcileStaleAsyncAskUserRowsAtStartup(db);
 
   ensureCjkFtsTempTriggersInstalled(db);
 
