@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { managedSkillDigest } from '../managedSkillDigest';
 import { createRemoteAgentHost, hostSessionIdFor, REMOTE_AGENT_HOST_IDLE_MS, type HostedStartInput } from '../host/runHost';
 import { TunnelLinkActivity } from '../host/linkActivity';
+import { LEGACY_WORKSPACE_SEGMENTS, namedWorkspaceSegments } from '../workspaceNames';
 import { installExecutionReporting } from '../../usage/companyTokenFacts';
 import * as runTunnel from '../host/tunnel';
 
@@ -40,7 +41,7 @@ interface Started {
 function makeHost(
   started: Started[],
   options: {
-    nativeId?: string;
+    nativeId?: string | (() => string);
     onNativeClose?: AgentSessionHandle['close'];
     withPollAuthorizationSnapshot?: Parameters<typeof createRemoteAgentHost>[0]['withPollAuthorizationSnapshot'];
     authorized?: () => boolean;
@@ -76,7 +77,9 @@ function makeHost(
       const record: Started = { input, sends: [], calls: [] };
       started.push(record);
       const handle: AgentSessionHandle = {
-        id: options.nativeId ?? `sdk-${input.hostSessionId}`,
+        get id() {
+          return typeof options.nativeId === 'function' ? options.nativeId() : options.nativeId ?? `sdk-${input.hostSessionId}`;
+        },
         agentKind: input.kind,
         model: input.options.model,
         async send(message, opts) {
@@ -160,8 +163,12 @@ function guestHome(controller: string): string {
   return path.join(runsRoot, 'guest-homes', controllerDir);
 }
 
-function shadowDir(controller: string, sessionId: string): string {
-  return path.join(sessionRoot(controller, sessionId), 'fs', 'workspace', ...Array.from({ length: 24 }, () => 'p'));
+function shadowDir(controller: string, sessionId: string, segments = LEGACY_WORKSPACE_SEGMENTS): string {
+  return path.join(sessionRoot(controller, sessionId), 'fs', 'workspace', ...segments);
+}
+
+function namedDir(controller: string, sessionId: string): string {
+  return shadowDir(controller, sessionId, namedWorkspaceSegments(createHash('sha256').update(controller).digest('hex').slice(0, 16)));
 }
 
 async function waitForStarted(host: ReturnType<typeof makeHost>, controller: string, runId: string) {
@@ -961,6 +968,89 @@ describe('shared run after its user is gone', () => {
       vi.useRealTimers();
       await host.dispose();
     }
+  });
+});
+
+describe('workspace layout across updates', () => {
+  const fresh = (sessionId: string) => openPayload(sessionId, { acceptsWorkspaceNames: true });
+  const resume = (sessionId: string, resumeSessionId: string) =>
+    openPayload(sessionId, { acceptsWorkspaceNames: true, options: { model: 'claude-opus', resumeSessionId } });
+  const run = async (controller: string, json: unknown, agentKind = 'claude-code',
+    options: Parameters<typeof makeHost>[1] = {}, whileRunning?: () => Promise<void>) => {
+    const started: Started[] = [];
+    const host = makeHost(started, options);
+    try {
+      await host.handle(controller, { op: 'open', runId: RUN_1, agentKind, payload: { json } });
+      await waitForStarted(host, controller, RUN_1);
+      expect(fs.existsSync(started[0].input.shadowDir)).toBe(true);
+      await whileRunning?.();
+      return started[0].input.shadowDir;
+    } finally { await host.dispose(); }
+  };
+
+  it.each(['claude-code', 'codex', 'pi'])('keeps the original directory for a %s task that already has a conversation', async (agentKind) => {
+    expect(await run(OWNER, resume('task-1', 'native-before-update'), agentKind)).toBe(shadowDir(OWNER, 'task-1'));
+  });
+
+  it.each([OWNER, GUEST])('keeps the original directory while the project computer of %s is not updated', async (controller) => {
+    expect(await run(controller, openPayload('task-1'), 'claude-code', { nativeId: 'native-1' })).toBe(shadowDir(controller, 'task-1'));
+    expect(await run(controller, resume('task-1', 'native-1'))).toBe(shadowDir(controller, 'task-1'));
+    expect(fs.existsSync(path.join(runsRoot, 'workspace-layouts'))).toBe(false);
+  });
+
+  it.each([OWNER, GUEST])('gives new tasks of %s the new names and keeps them after a restart', async (controller) => {
+    expect(await run(controller, fresh('task-1'), 'claude-code', { nativeId: 'native-new' })).toBe(namedDir(controller, 'task-1'));
+    const moved = { ...resume('task-1', 'native-new'), acceptsWorkspaceNames: undefined,
+      workspace: { workingDir: `/${Array.from({ length: 20 }, () => 'd').join('/')}`, platform: 'darwin', shell: 'zsh' } };
+    expect(await run(controller, moved, 'claude-code', { nativeId: 'native-new' })).toBe(namedDir(controller, 'task-1'));
+  });
+
+  it('returns an earlier conversation of the same task to its own directory', async () => {
+    expect(await run(OWNER, fresh('task-1'), 'codex', { nativeId: 'native-codex' })).toBe(namedDir(OWNER, 'task-1'));
+    expect(await run(OWNER, resume('task-1', 'native-before-update'))).toBe(shadowDir(OWNER, 'task-1'));
+    expect(await run(OWNER, resume('task-1', 'native-codex'), 'codex', { nativeId: 'native-codex' })).toBe(namedDir(OWNER, 'task-1'));
+  });
+
+  it('remembers the directory when the engine only reports its conversation id later', async () => {
+    let nativeId = '<pending>';
+    let emit!: () => void;
+    const reported = new Promise<void>((resolve) => { emit = resolve; });
+    const events = async function* (): AsyncGenerator<AgentEvent> {
+      await reported;
+      yield { type: 'text', source: 'claude-code', data: { text: 'hello' } } as AgentEvent;
+      await new Promise(() => undefined);
+    };
+    const layouts = path.join(runsRoot, 'workspace-layouts');
+    await run(OWNER, fresh('task-1'), 'claude-code', { nativeId: () => nativeId, events }, async () => {
+      expect(fs.existsSync(layouts)).toBe(false);
+      nativeId = 'native-late';
+      emit();
+      await vi.waitFor(() => expect(fs.readdirSync(layouts, { recursive: true }).join()).toContain('.json'));
+    });
+    expect(await run(OWNER, resume('task-1', 'native-late'))).toBe(namedDir(OWNER, 'task-1'));
+  });
+
+  it.each([[OWNER, true], [OWNER, false], [GUEST, true]] as const)('forks for %s inside the source layout (new names: %s)', async (controller, updated) => {
+    const forkHosted = vi.fn(async (_kind: string, _input: { workingDir?: string }) => ({ newSdkSessionId: 'native-child', uuidMap: new Map<string, string>() }));
+    const expected = updated ? namedDir : shadowDir;
+    if (updated) await run(controller, fresh('task-1'), 'claude-code', { nativeId: 'native-source' });
+    const host = makeHost([], { forkHosted: forkHosted as never });
+    try {
+      await host.handle(controller, { op: 'fork', sourceSessionId: 'task-1', newSessionId: 'task-2',
+        agentKind: 'claude-code', sourceSdkSessionId: 'native-source', model: 'claude-opus' });
+    } finally { await host.dispose(); }
+    expect(forkHosted.mock.calls[0]?.[1].workingDir).toBe(expected(controller, 'task-1'));
+    expect(await run(controller, resume('task-2', 'native-child'))).toBe(expected(controller, 'task-2'));
+  });
+
+  it('forgets the directory records of a removed user', async () => {
+    await run(GUEST, fresh('task-1'), 'claude-code', { nativeId: 'native-guest' });
+    await run(OWNER, fresh('task-1'), 'claude-code', { nativeId: 'native-owner' });
+    const layouts = path.join(runsRoot, 'workspace-layouts');
+    expect(fs.readdirSync(layouts)).toHaveLength(2);
+    const host = makeHost([]);
+    try { await host.purgeControllers((controller) => controller === GUEST); } finally { await host.dispose(); }
+    expect(fs.readdirSync(layouts)).toHaveLength(1);
   });
 });
 

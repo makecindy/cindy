@@ -33,7 +33,7 @@ const ref = <T>(current: T) => ({ current });
 function fixture(focused: string | null = null, saved?: object) {
   const state = { revealed: false, away: false };
   const bindings: Record<string, any> = {
-    historyPositioning: true, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
+    historyPositioning: true, companion: false, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
     initialRevealAnimationRef: ref(null), initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: (value: boolean) => { state.revealed = value; },
     setIsAwayFromBottom: (value: boolean) => { state.away = value; },
@@ -336,7 +336,7 @@ describe('leaving a task after its older reading place was superseded', () => {
       historyActive: true, bookmarkHydrating: false, WAITING_FOR_ENTRY_BOOKMARK: Symbol('waiting'),
       readingPosition: { isHydrating: () => false, read: () => store.value, write: (next: object) => { store.value = next; } },
       canUseReadingTail: () => fresh, readingTailRef: ref(tail), readingTail: tail,
-      readingPositionActiveRef: ref(() => true), readingVisitRef: ref(null),
+      readingPositionActiveRef: ref(() => true), readingVisitRef: ref(null), companionEntryReleasedRef: ref(false),
       checkTurnTopAnchorRef: ref(() => {
         if (!options.turnTop || !fresh) return 'follow-bottom';
         h.bindings.nearBottomRef.current = false;
@@ -387,7 +387,7 @@ describe('leaving a task after its older reading place was superseded', () => {
     const WAITING_FOR_ENTRY_BOOKMARK = Symbol('waiting');
     entryBookmarkRef.current = WAITING_FOR_ENTRY_BOOKMARK;
     const take = callback('entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK && !readingPosition?.isHydrating()', {
-      entryBookmarkRef, reopeningAnchorRef: ref(null), WAITING_FOR_ENTRY_BOOKMARK,
+      entryBookmarkRef, companionEntryReleasedRef: ref(false), reopeningAnchorRef: ref(null), WAITING_FOR_ENTRY_BOOKMARK,
       readingPosition: { isHydrating: () => true, write },
     });
     take();
