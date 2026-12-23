@@ -909,6 +909,7 @@ interface RemoteOptimisticSendRecord {
   needsDeliveryProof?: boolean;
   retryProofCurrent?: () => boolean;
   receiptEpoch?: number;
+  messageRemoval?: symbol;
   beforeEnqueue?: () => Promise<boolean>;
   preflightCompleted: boolean;
   materializationPending: boolean;
@@ -9952,6 +9953,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         return;
       }
       const change = raw as { status?: string; dataPathChangedDeviceId?: string } | null;
+      if (remoteOutboxRelayUnavailable && change?.status === 'online') remoteQueueHistoryReconnects += 1;
       remoteOutboxRelayUnavailable = change?.status !== 'online';
       if (change?.status !== 'online' || change.dataPathChangedDeviceId) {
         invalidateRemoteQueueConfirmations(change?.dataPathChangedDeviceId);
@@ -11931,11 +11933,13 @@ function invalidateRemoteQueueConfirmations(deviceId?: string): void {
 function beginRemoteQueueConfirmation(sessionId: string, record: RemoteOptimisticSendRecord) {
   const operation = beginInputProjectionOperation(sessionId, record.deviceId);
   const epoch = record.receiptEpoch;
+  const messageRemoval = record.messageRemoval;
   const isCurrent = () => !record.accepted && isRemoteOptimisticSendRegistered(sessionId, record)
     && getStickySessionDeviceId(sessionId) === record.deviceId
     && (_inputProjectionAuthorityEpoch.get(sessionId) ?? 0) === operation.epoch
     && (rendererClearGenerationBySession.get(sessionId) ?? 0) === record.clearGeneration
     && record.receiptEpoch === epoch
+    && record.messageRemoval === messageRemoval
     && !hasPendingRemoteClearFence(sessionId);
   return { isCurrent, operation };
 }
@@ -11965,6 +11969,7 @@ async function confirmRemoteQueueDelivery(
     projection = await readProjection();
     if (!isCurrent()) return 'unknown';
   }
+  const messagesEpoch = _messagesEpoch.get(sessionId) ?? 0;
   let persisted: Message | undefined;
   let exactMiss = false;
   const matches = (row: Message) => row.role === 'user' && row.sessionId === sessionId && row.clientId === clientId;
@@ -11988,6 +11993,7 @@ async function confirmRemoteQueueDelivery(
   }
   if (!isCurrent()) return 'unknown';
   if (persisted) {
+    if ((_messagesEpoch.get(sessionId) ?? 0) !== messagesEpoch) return 'unknown';
     settleRemoteOptimisticHistory(sessionId, clientId, persisted);
     return 'accepted';
   }
@@ -12020,6 +12026,55 @@ async function confirmRemoteQueueDelivery(
   if (!exactMiss) return 'unknown';
   record.retrySafe = projection.inputDeliveryVersion === 1;
   return 'missing';
+}
+
+let remoteQueueHistoryReconnects = 0;
+interface RemoteQueueHistoryRead {
+  attempt: string;
+  messagesEpoch: number;
+  pending: boolean;
+  requestedEpoch?: number;
+}
+
+const remoteQueueHistoryReads = new WeakMap<RemoteOptimisticSendRecord, RemoteQueueHistoryRead>();
+
+async function settleRemoteQueueHeadFromHistory(
+  sessionId: string,
+  historyRows: readonly { role: string; clientId: string }[],
+): Promise<void> {
+  const record = firstUnacceptedRemoteOptimisticSend(sessionId);
+  const clientId = record?.queued.clientId;
+  if (!record || !clientId || record.deliveryMode !== 'queue' || record.localDelivery?.state !== 'unconfirmed'
+      || record.localDelivery.checking || record.dispatching) return;
+  const confirmation = beginRemoteQueueConfirmation(sessionId, record);
+  if (!confirmation.isCurrent()) return;
+  const attempt = [remoteQueueHistoryReconnects, record.receiptEpoch, confirmation.operation.epoch, record.deviceId].join(':');
+  if (!historyRows.some((row) => row.role === 'user' && row.clientId === clientId)) return;
+  const messagesEpoch = _messagesEpoch.get(sessionId) ?? 0;
+  const previous = remoteQueueHistoryReads.get(record);
+  if (previous?.attempt === attempt) {
+    if (previous.pending && previous.messagesEpoch !== messagesEpoch) previous.requestedEpoch = messagesEpoch;
+    return;
+  }
+  const read: RemoteQueueHistoryRead = { attempt, messagesEpoch, pending: true };
+  remoteQueueHistoryReads.set(record, read);
+  try {
+    const rows = await aroundMessagesByClientIdForDevice(record.deviceId, sessionId, clientId, { radius: 0 }, true);
+    const persisted = rows.find((row) => row.id && row.role === 'user'
+      && row.sessionId === sessionId && row.clientId === clientId);
+    if (persisted && (_messagesEpoch.get(sessionId) ?? 0) === messagesEpoch && confirmation.isCurrent()) {
+      settleRemoteOptimisticHistory(sessionId, clientId, persisted);
+    }
+  } catch {
+    log.warn('remote queue history confirmation failed');
+  }
+  read.pending = false;
+  const latestEpoch = _messagesEpoch.get(sessionId) ?? 0;
+  if (latestEpoch === messagesEpoch || remoteQueueHistoryReads.get(record) !== read) return;
+  remoteQueueHistoryReads.delete(record);
+  if (read.requestedEpoch === latestEpoch && confirmation.isCurrent()) {
+    void settleRemoteQueueHeadFromHistory(sessionId, sessions.get(sessionId)?.messages ?? []);
+  }
 }
 
 async function retryRemotePendingMessage(sessionId: string, clientId: string, automatic = false): Promise<void> {
@@ -12908,6 +12963,9 @@ function createRemoteHistoryView(sessionId: string) {
             hasMoreMessages: snapshot.hasMore, isLoadingMore,
             oldestMessageId: snapshot.nextCursor };
     });
+    if (!snapshot.stale && !snapshot.error) {
+      void settleRemoteQueueHeadFromHistory(sessionId, available);
+    }
   };
   view.subscribe(() => {
     if (persistTimer) clearTimeout(persistTimer);
@@ -13552,6 +13610,11 @@ function removeMessagesByClientIds(
 ): void {
   const deletedClientIds = new Set(clientIds.filter(Boolean));
   if (deletedClientIds.size === 0) return;
+  for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
+    if (record.localDelivery?.checking && deletedClientIds.has(record.queued.clientId)) {
+      record.messageRemoval = Symbol();
+    }
+  }
   notifyMessageRemovals(sessionId, deletedClientIds);
   invalidateRemoteMessageCache(sessionId);
   const pending = pendingTextDeltaBatches.get(sessionId);
