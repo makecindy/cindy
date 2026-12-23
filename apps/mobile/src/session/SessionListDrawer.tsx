@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { Gesture, GestureDetector, GestureHandlerRootView } from '@/platform/gestureHandler';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { mobileDrawerSpring, motionDuration, motionEasing } from '@/theme/tokens';
 import type { RemoteSessionListItem } from './sessionList';
@@ -389,14 +390,15 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
     return () => subscription.remove();
   }, [onClose, open, persistent]);
 
-  const closeFromGesture = useCallback(() => onClose(), [onClose]);
+  const closeFromGesture = useStableCallback(onClose);
   const home = resize?.home;
-  const enterHome = useCallback(() => {
+  const homeFullWidth = home?.width;
+  const enterHome = useStableCallback(() => {
     if (!home) return;
     dismissingRef.current = true;
     setHomeWidth(home.width - insets.left);
     home.open();
-  }, [home, insets.left]);
+  });
   const stretchTo = useCallback((overflow: number) => { stretch.value = rubberBand(overflow); }, [stretch]);
   const settleStretch = useCallback(() => {
     stretch.value = withSpring(0, mobileDrawerSpring);
@@ -463,7 +465,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         cancelAnimation(dragX);
         cancelAnimation(stretch);
         homeEntered.value = false;
-        const room = home ? home.width - (event.absoluteX - event.translationX) : 0;
+        const room = homeFullWidth === undefined ? 0 : homeFullWidth - (event.absoluteX - event.translationX);
         homeAt.value = Math.min(DRAWER_HOME_TRAVEL, Math.max(24, room * 0.6));
       })
       .onUpdate((event) => {
@@ -475,7 +477,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
           return;
         }
         dragX.value = 0;
-        if (home && event.translationX >= homeAt.value) {
+        if (homeFullWidth !== undefined && event.translationX >= homeAt.value) {
           homeEntered.value = true;
           runOnJS(enterHome)();
           return;
@@ -489,7 +491,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         settleSlide(event.translationX, event.velocityX);
       });
     return { panel, scrim };
-  }, [closeFromGesture, closeVelocity, dragX, edgeInset, enterHome, getEdgeLeft, home, homeAt, homeEntered, open, panelWidth, persistent, progress, stretch]);
+  }, [closeFromGesture, closeVelocity, dragX, edgeInset, enterHome, getEdgeLeft, homeAt, homeEntered, homeFullWidth, open, panelWidth, persistent, progress, stretch]);
 
   const scrimStyle = useAnimatedStyle(() => ({
     opacity: Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth)),

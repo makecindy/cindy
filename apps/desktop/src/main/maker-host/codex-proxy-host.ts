@@ -824,12 +824,12 @@ function bridgeUpstreamErrorObserver(
   route: NonNullable<Awaited<ReturnType<typeof resolveSessionRoute>>>,
   downshift: DownshiftRequest | undefined,
   sessionId?: string,
-): ((info: { status: number; body: string }) => void) | undefined {
+): ((info: { status: number; body: string; upstreamUrl?: string }) => void) | undefined {
   const report = isCustomRoutedProvider({ source: route.providerSource });
   if (!report && !downshift) return;
   const providerId = route.providerId;
   const providerName = report ? getActiveCatalog().providers.find(p => p.id === providerId)?.name ?? providerId : providerId;
-  return ({ status, body }) => {
+  return ({ status, body, upstreamUrl }) => {
     if (downshift) {
       downshift.transport = isDownshiftDenialStatus(status)
         && isCodexModelUnavailableError({ message: `HTTP ${status} ${body}` }) ? 'bridge' : undefined;
@@ -842,8 +842,23 @@ function bridgeUpstreamErrorObserver(
         ...(sessionId ? { sessionId } : {}),
         status,
         bodyText: body,
+        ...(upstreamUrl ? { upstreamUrl } : {}),
       });
     }
+  };
+}
+
+function bridgeUpstreamErrorRelay(observe: ReturnType<typeof bridgeUpstreamErrorObserver>) {
+  let upstreamUrl: string | undefined;
+  return {
+    fetchImpl: (async (input, init) => {
+      upstreamUrl = undefined;
+      const response = await outboundFetch(input, init);
+      upstreamUrl = response.url || (input instanceof Request ? input.url : String(input));
+      return response;
+    }) as typeof fetch,
+    onUpstreamError: observe && (({ status, body }: { status: number; body: string }) =>
+      observe({ status, body, upstreamUrl })),
   };
 }
 
@@ -1765,14 +1780,15 @@ function createChatBridgeDecision(
     ? { ...routedCapabilities, systemMessagePolicy }
     : routedCapabilities;
   const onUpstreamError = bridgeUpstreamErrorObserver(route, downshift, sessionId);
+  const relay = bridgeUpstreamErrorRelay(onUpstreamError);
   const handler = createResponsesChatHandler({
     upstreamBase: route.routing.upstream,
     ...(route.routing.requestPath ? { chatCompletionsPath: route.routing.requestPath } : {}),
     buildHeaders: async () => headers,
     rewriteModel: (model: string) => route.routing.modelInterface?.wireModelId ?? rewriteChatBridgeModel(model, stripPrefix),
     capabilities,
-    ...(onUpstreamError ? { onUpstreamError } : {}),
-  }, { logger: log, fetchImpl: outboundFetch });
+    ...(relay.onUpstreamError ? { onUpstreamError: relay.onUpstreamError } : {}),
+  }, { logger: log, fetchImpl: relay.fetchImpl });
   return {
     localHandler: ({ rawBody, parsedBody, ctx, res }) => {
       let body = prepareLocalBridgeBody({
@@ -1856,7 +1872,8 @@ function createChatBridgeDecision(
             if (!response.ok && onUpstreamError
               && (isDownshiftDenialStatus(response.status) || isCustomRoutedProvider({ source: route.providerSource }))) {
               const body = await readBoundedResponseText(response.clone());
-              onUpstreamError({ status: response.status, body });
+              onUpstreamError({ status: response.status, body,
+                upstreamUrl: response.url || (url instanceof Request ? url.url : String(url)) });
             }
             return response;
           },
@@ -2080,6 +2097,7 @@ function createAnthropicBridgeDecision(
   const supportsPromptCaching =
     isXdGatewayBridge || isOfficialAnthropicUpstream(upstreamBase);
   const onUpstreamError = bridgeUpstreamErrorObserver(route, downshift, sessionId);
+  const relay = bridgeUpstreamErrorRelay(onUpstreamError);
   const handler = createResponsesAnthropicHandler({
     upstreamBase,
     ...(route.routing.requestPath ? { requestPath: route.routing.requestPath } : {}),
@@ -2115,10 +2133,10 @@ function createAnthropicBridgeDecision(
       ? undefined
       : () => false,
     imageCodec: desktopAnthropicImageCodec,
-    ...(onUpstreamError ? { onUpstreamError } : {}),
+    ...(relay.onUpstreamError ? { onUpstreamError: relay.onUpstreamError } : {}),
   }, {
     logger: log,
-    fetchImpl: outboundFetch,
+    fetchImpl: relay.fetchImpl,
   });
   return {
     localHandler: ({ rawBody, parsedBody, ctx, res }) => {
@@ -4273,6 +4291,10 @@ async function createCodexProxyHandle(
       .then(available => available && current() ? identity : undefined, () => undefined);
   }
   const routeWithUsageEncoding: RoutingTransform = (body, ctx) => {
+    const headersKey = ctx.headers;
+    const stampDispatch = () => {
+      requestDispatchedAt.set(headersKey, Date.now());
+    };
     if (ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.endsWith('/responses')) {
       const threadId = selectedThreadIdFromHeaders(ctx.headers);
       if (threadId && threadToSession.has(threadId)) {
@@ -4293,6 +4315,31 @@ async function createCodexProxyHandle(
         providerId: customProviderId ?? gatewayProviderIdForRewrittenModel(model) ?? context.providerId ?? guestProviderId
           ?? (gatewayProviderIdForRewrittenModel(model) ? null : (frozenAuthInjection ?? getCodexProxyAuthInjection()) === 'oauth-bearer' ? 'openai' : null),
       }, ctx);
+      if (decision?.localHandler) {
+        const innerLocalHandler = decision.localHandler;
+        decision = {
+          ...decision,
+          localHandler: (args) => {
+            stampDispatch();
+            return innerLocalHandler(args);
+          },
+        };
+      }
+      const withDispatchStamp = (finalDecision: RoutingDecision | null): RoutingDecision | null => {
+        stampDispatch();
+        if (!finalDecision || finalDecision.localHandler || !finalDecision.transformRequestBody) {
+          return finalDecision;
+        }
+        const prevTransform = finalDecision.transformRequestBody;
+        return {
+          ...finalDecision,
+          transformRequestBody: async (raw, transformCtx) => {
+            const result = await prevTransform(raw, transformCtx);
+            stampDispatch();
+            return result;
+          },
+        };
+      };
       const finishForward = (decision: RoutingDecision | null): RoutingDecision | null => {
         if (ports.diagnoseLocalResponsesLifecycle && decision?.upstreamOverride && !decision.localHandler && !guestProviderId
           && ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.replace(/\/+$/, '').endsWith('/responses')
@@ -4322,11 +4369,11 @@ async function createCodexProxyHandle(
           } };
         }
         if (!decision?.localHandler && guestProviderId && (isOpenAiSubscriptionProviderId(guestProviderId) || guestAccount?.sharedProviderId === guestProviderId))
-          return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
+          return withDispatchStamp({ ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } });
         if (decision?.localHandler) plaintextCollaborationResponses.add(ctx.headers);
-        if (decision?.localHandler || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')) return decision;
-        if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !localCustomResponses.has(ctx.headers)) return decision;
-        return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
+        if (decision?.localHandler || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')) return withDispatchStamp(decision);
+        if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !localCustomResponses.has(ctx.headers)) return withDispatchStamp(decision);
+        return withDispatchStamp({ ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } });
       };
       const policy = ports.withRuntimeModelRequestPolicy;
       if (!policy || !context.sessionId || guestProviderId) return finishForward(decision);
@@ -4755,15 +4802,24 @@ async function createCodexProxyHandle(
         )
       : null;
   };
+  const requestDispatchedAt = new WeakMap<object, number>();
   const observeUsagePricing: ResponseObserver = ctx => {
     if (ctx.status < 200 || ctx.status >= 300) return null;
     let record = pricing.get(ctx.reqId);
     if (!record && ctx.method === 'POST') {
       const reqPath = ctx.url.split('?', 1)[0]?.replace(/\/+$/, '') ?? '';
-      if (reqPath.endsWith('/responses') && !guardianParentThreadIdFromHeaders(ctx.requestHeaders)) {
+      if (
+        (reqPath.endsWith('/responses') || reqPath.endsWith('/chat/completions')) &&
+        !guardianParentThreadIdFromHeaders(ctx.requestHeaders)
+      ) {
         const sessionId = sessionIdFromHeaders(ctx.requestHeaders);
         if (sessionId) {
-          record = captureUsagePricing(sessionId, undefined, selectedThreadIdFromObserver(ctx) || undefined);
+          record = captureUsagePricing(
+            sessionId,
+            undefined,
+            selectedThreadIdFromObserver(ctx) || undefined,
+            requestDispatchedAt.get(ctx.requestHeaders),
+          );
         }
       }
     }
@@ -4973,6 +5029,10 @@ async function createCodexProxyHandle(
       routeWithUsageEncoding,
       () => buildCodexGatewayBaseUrl(),
     ),
+    revalidateBeforeDispatch: (_decision, ctx) => {
+      if (ctx) requestDispatchedAt.set(ctx.headers, Date.now());
+      return null;
+    },
     responseObserver: composeResponseObservers(
       ctx => {
         const downshift = downshiftByRequestHeaders.get(ctx.requestHeaders);

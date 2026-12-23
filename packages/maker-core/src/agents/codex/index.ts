@@ -37,6 +37,7 @@ import {
   REVIEW_LIVE_DELIVERY,
   ASYNC_QUESTION_ANSWER,
   MAIN_OWNED_SEND_CONTEXT,
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   PINNED_SKILL_INVOCATION,
@@ -66,7 +67,7 @@ import {
   botRuntimeSkillPolicy,
   isolatedBotProfile,
 } from '../base-agent.js';
-import { skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
+import { canonicalSkillPathAsync, skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
 import {
   buildStartupContextFootprint,
   deriveContextSessionMode,
@@ -219,6 +220,7 @@ import {
   isAuthRelatedErrorMessage,
   isCodexAccessRejectedError,
   classifyCodexError,
+  codexErrorHttpStatus,
   translateErrorNotification,
   translateItemNotification,
   translateOmittedItem,
@@ -515,6 +517,10 @@ export function hostKey(remoteHostId?: string | null): string {
 
 export function codexLocalAuthHostIdentity(key: string, policy?: 'isolated' | 'legacy-shared'): string {
   return policy === 'isolated' ? `${key}:external-auth` : key;
+}
+
+function codexContextProviderId(providerId: string | null | undefined, account?: NativeSubscriptionAccount) {
+  return providerId === 'openai' ? account?.sharedProviderId ?? providerId : providerId;
 }
 
 function localSessionHostIdentity(input: {
@@ -2157,6 +2163,7 @@ export class CodexAgent extends BaseAgent {
       discoverySignal.throwIfAborted();
       const host = new AppServerHost({
         createTransport: () => createStdioTransport({
+          exclusiveReader: true,
           binaryPath: this.deps.binaryPath,
           env: useCodexHistoryHome(env, env.CODEX_HOME ?? path.join(os.homedir(), '.codex')),
           extraArgs: [
@@ -3515,6 +3522,7 @@ assertRouteCurrent();
         applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
       }
       createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
+        exclusiveReader: true,
         binaryPath,
         env,
         extraArgs: modelProvider
@@ -4078,10 +4086,14 @@ assertRouteCurrent();
         reliable: speed !== undefined,
       });
     };
+    const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+    const contextProviderFor = (providerId: string | null | undefined) =>
+      codexContextProviderId(providerId, nativeSubscriptionAccount);
+    const initialContextProvider = contextProviderFor(opts.providerId);
     let activeTurnModel: string | undefined = opts.model;
     let activeTurnWireModel: string | undefined = opts.model;
-    let activeTurnContextLimit = this.deps.resolveModelContextLimit?.(opts.providerId, opts.model) ?? null;
-    let activeTurnCompactionPct = this.deps.resolveModelCompactionPct?.(opts.providerId, opts.model) ?? 90;
+    let activeTurnContextLimit = this.deps.resolveModelContextLimit?.(initialContextProvider, opts.model) ?? null;
+    let activeTurnCompactionPct = this.deps.resolveModelCompactionPct?.(initialContextProvider, opts.model) ?? 90;
     let mutableContextWindowBudget: number | null =
       typeof opts.contextWindowBudget === 'number' && Number.isSafeInteger(opts.contextWindowBudget)
       && opts.contextWindowBudget > 0
@@ -4100,7 +4112,7 @@ assertRouteCurrent();
       const configured = activeTurnContextLimit;
       if (configured && Number.isFinite(configured) && configured > 0) return configured;
       const verified = activeTurnModel
-        ? (this.deps.resolveVerifiedContextWindow?.(activeTurnProviderId, activeTurnModel) ?? null)
+        ? (this.deps.resolveVerifiedContextWindow?.(contextProviderFor(activeTurnProviderId), activeTurnModel) ?? null)
         : null;
       return verified !== null && Number.isFinite(verified) && verified > 0 ? verified : null;
     };
@@ -5238,7 +5250,6 @@ assertRouteCurrent();
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
     const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
-    const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     nativeSubscriptionAccount?.assertCurrent();
     const accountSessionHost = !opts.remoteHostId && (nativeSubscriptionAccount !== undefined || accountProviderId !== undefined || this.deps.isolateCodexAccountSessions === true);
     if (opts.remoteHostId && accountProviderId) throw new Error('This Codex account belongs to the local device');
@@ -5257,9 +5268,10 @@ assertRouteCurrent();
     let credentialMode = requestedCredentialMode
       ?? (localAuthPolicy === 'isolated' ? 'provider-oauth' : undefined);
     const resolveCodexThreadContextWindow = this.deps.resolveCodexThreadContextWindow;
-    let initialCustomContextWindow = !reviewMode
-      ? mutableContextWindowBudget ?? await resolveCodexThreadContextWindow?.(opts.providerId, opts.model) ?? null
-      : null;
+    const resolveInitialContextWindow = async () => reviewMode
+      ? null
+      : mutableContextWindowBudget ?? await resolveCodexThreadContextWindow?.(initialContextProvider, opts.model) ?? null;
+    let initialCustomContextWindow = await resolveInitialContextWindow();
     const customContextCatalogIdentity = (
       providerId: string | null | undefined,
       model: string,
@@ -5272,7 +5284,7 @@ assertRouteCurrent();
         ])
         : null;
     let initialCustomContextCatalogIdentity = customContextCatalogIdentity(
-      opts.providerId,
+      initialContextProvider,
       opts.model,
       initialCustomContextWindow,
     );
@@ -5281,9 +5293,9 @@ assertRouteCurrent();
       newModel: string,
       setOpts?: { providerId?: string | null; contextWindowBudget?: number | null },
     ): Promise<string | null> => {
-      const providerId = setOpts && Object.hasOwn(setOpts, 'providerId')
+      const providerId = contextProviderFor(setOpts && Object.hasOwn(setOpts, 'providerId')
         ? setOpts.providerId
-        : mutableProviderId;
+        : mutableProviderId);
       const nextBudget = setOpts?.contextWindowBudget !== undefined
         ? setOpts.contextWindowBudget
         : mutableContextWindowBudget;
@@ -5397,7 +5409,7 @@ assertRouteCurrent();
                 hostPurpose: 'custom-context' as const,
                 customContextModel: opts.model,
                 customContextWindow: initialCustomContextWindow ?? undefined,
-                customContextProviderId: opts.providerId,
+                customContextProviderId: initialContextProvider,
               }
             : {}),
       });
@@ -5416,9 +5428,8 @@ assertRouteCurrent();
           routeSelection = await this.resolveLocalAuthSelection(opts.providerId, opts.model);
           localAuthPolicy = routeSelection.policy;
           credentialMode = requestedCredentialMode ?? (localAuthPolicy === 'isolated' ? 'provider-oauth' : undefined);
-          initialCustomContextWindow = !reviewMode
-            ? await resolveCodexThreadContextWindow?.(opts.providerId, opts.model) ?? null : null;
-          initialCustomContextCatalogIdentity = customContextCatalogIdentity(opts.providerId, opts.model, initialCustomContextWindow);
+          initialCustomContextWindow = await resolveInitialContextWindow();
+          initialCustomContextCatalogIdentity = customContextCatalogIdentity(initialContextProvider, opts.model, initialCustomContextWindow);
           usesCustomContextHost = initialCustomContextCatalogIdentity !== null;
           currentHostKey = resolveSessionHostKey();
         }
@@ -6466,6 +6477,7 @@ assertRouteCurrent();
                   : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                     ? 'priority'
                     : 'standard');
+              const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
               const childSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
                 id: nextCodexUsageReceiptId('codex-child'),
                 ...seg,
@@ -6475,6 +6487,9 @@ assertRouteCurrent();
                 } : {}),
                 ...(childModel ? { model: childModel } : {}),
                 ...(requestModel ? { requestModel } : {}),
+                ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                  ? { requestedAt: observedRequestedAt }
+                  : {}),
                 modelConfirmed: childModelConfirmed,
                 priceVariant,
               }));
@@ -6722,11 +6737,11 @@ assertRouteCurrent();
     }
 
     const currentCompactionPct = () => this.deps.resolveModelCompactionPct?.(
-      mutableProviderId, mutableCatalogModel ?? mutableModel,
+      contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel,
     ) ?? null;
     const currentContextLimit = (): number | null => {
       if (mutableContextWindowBudget !== null) return mutableContextWindowBudget;
-      const limit = this.deps.resolveModelContextLimit?.(mutableProviderId, mutableCatalogModel ?? mutableModel);
+      const limit = this.deps.resolveModelContextLimit?.(contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel);
       return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0 ? limit : null;
     };
     const effectiveThreadContextWindow = (contextLimit: number | null): number | null => {
@@ -7012,8 +7027,9 @@ assertRouteCurrent();
 
     const toTurnInput = async (
       content: UserMessage['content'],
+      action: 'send' | 'steer',
+      sendOpts?: SendOptions,
       pinnedSkill?: PinnedSkillInvocation,
-      sourceContent?: UserMessage['content'],
     ): Promise<UserInput[]> => {
       const inputOptions: ToAppServerInputOptions = {
         supportsLocalAudio: supportsLocalAudioInput(),
@@ -7041,10 +7057,10 @@ assertRouteCurrent();
         return toAppServerInput(content, opts.workingDir, inputOptions);
       }
 
-      const slash = parseLeadingSlashToken(
-        (pinnedSkill && typeof sourceContent === 'string' ? sourceContent : content).trim(),
-      );
+      const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT];
+      const wireSlash = parseLeadingSlashToken(content.trim());
       if (pinnedSkill) {
+        const slash = typeof sourceContent === 'string' ? parseLeadingSlashToken(sourceContent.trim()) : wireSlash;
         const normalizedSlashName = slash?.name.toLowerCase();
         const normalizedSkillName = pinnedSkill.name.toLowerCase();
         if (
@@ -7059,33 +7075,60 @@ assertRouteCurrent();
           name: pinnedSkill.name,
           path: pinnedSkill.path,
         }];
-        const wireSlash = parseLeadingSlashToken(content.trim());
         const prompt = (wireSlash?.name.toLowerCase() === normalizedSlashName
           ? wireSlash.rest
           : content).trim();
         if (prompt) inputs.push({ type: 'text', text: prompt });
         return inputs;
       }
+
+      const context = sendOpts?.[MAIN_OWNED_SEND_CONTEXT];
+      const localSource = context?.origin.kind === 'desktop'
+        && !opts.remoteHostId && !hosted && !isolatedBotProfile(opts.botRuntimeProfile)
+        && (!sendOpts?.origin || sendOpts.origin.kind === 'user' && !sendOpts.origin.surface)
+        && !sendOpts?.[ASYNC_QUESTION_ANSWER] && !sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]
+        ? context.rawChannelText
+        : undefined;
+      const slash = localSource === undefined ? wireSlash : parseLeadingSlashToken(localSource.trim());
       if (!slash) return toAppServerInput(content, opts.workingDir);
 
+      const timeout = localSource === undefined ? undefined : new AbortController();
+      const lookupSignal = timeout && sendOpts?.signal
+        ? AbortSignal.any([timeout.signal, sendOpts.signal])
+        : timeout?.signal;
+      const timer = timeout && setTimeout(() => timeout.abort(), CRITICAL_THREAD_RPC_TIMEOUT_MS);
       try {
-        const { skills } = await listSessionSkills();
+        rejectIfCancelled(sendOpts, action);
+        const { skills } = localSource === undefined
+          ? await listSessionSkills()
+          : await awaitCodexRouteSelection(listSessionSkills(CRITICAL_THREAD_RPC_TIMEOUT_MS), lookupSignal);
         const skill = selectInvocableCodexSkill(
           guestSkillAllowed ? skills.filter((candidate) => guestSkillAllowed(candidate.path, candidate.scope)) : skills,
           slash.name,
         );
         if (!skill) return toAppServerInput(content, opts.workingDir);
+        if (localSource !== undefined && disabledSkillSnapshot.length > 0) {
+          rejectIfCancelled(sendOpts, action);
+          const identity = await awaitCodexRouteSelection(canonicalSkillPathAsync(skill.path), lookupSignal);
+          if (disabledSkillSnapshot.includes(identity)) return toAppServerInput(content, opts.workingDir);
+        }
 
         const inputs: UserInput[] = [{ type: 'skill', name: skill.name, path: skill.path }];
-        const prompt = slash.rest.trim() || skill.interface?.defaultPrompt?.trim() || '';
+        const defaultPrompt = skill.interface?.defaultPrompt?.trim();
+        const prompt = wireSlash?.name.toLowerCase() === slash.name.toLowerCase()
+          ? wireSlash.rest.trim() || defaultPrompt
+          : content;
         if (prompt) inputs.push({ type: 'text', text: prompt });
         return inputs;
       } catch (err) {
+        rejectIfCancelled(sendOpts, action);
         log.warn('failed to resolve leading slash as Codex skill, sending literal text', {
           name: slash.name,
           error: String(err),
         });
         return toAppServerInput(content, opts.workingDir);
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     };
 
@@ -9890,7 +9933,10 @@ assertRouteCurrent();
       const classifier = this.deps.getMcpToolApprovalPolicy;
       if (!classifier) return 'prompt' as const;
       try {
-        const policy = classifier(context);
+        const policy = classifier({
+          ...context,
+          ...(context.sessionId ? {} : opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        });
         if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
           return policy;
         }
@@ -12469,11 +12515,15 @@ assertRouteCurrent();
                 : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                   ? 'priority'
                   : 'standard');
+            const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
             const lateSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
               id: nextCodexUsageReceiptId('codex'),
               ...seg,
               ...(resolvedModel ? { model: resolvedModel } : {}),
               ...(requestModel ? { requestModel } : {}),
+              ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                ? { requestedAt: observedRequestedAt }
+                : {}),
               modelConfirmed,
               priceVariant,
             }));
@@ -12537,12 +12587,16 @@ assertRouteCurrent();
               : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                 ? 'priority'
                 : 'standard');
+          const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
           const acceptedSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
             [MODEL_REQUEST_SOURCE]: { agent: 'codex', threadId: params.threadId, turnId: params.turnId },
             id: nextCodexUsageReceiptId('codex'),
             ...seg,
             ...(resolvedModel ? { model: resolvedModel } : {}),
             ...(requestModel ? { requestModel } : {}),
+            ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+              ? { requestedAt: observedRequestedAt }
+              : {}),
             modelConfirmed,
             priceVariant,
           }));
@@ -13089,6 +13143,7 @@ assertRouteCurrent();
             armReconnectStall(reconnectTurnId);
             if (params.turnId && reconnectStallTurnId === params.turnId) {
               reconnectStallSawServerError ||= observedUpstreamServerError(params.threadId, params.turnId);
+              if (codexErrorHttpStatus(params.error?.codexErrorInfo) === 524) reconnectStallErrorStatus = 524;
             }
           }
         }
@@ -13556,19 +13611,20 @@ assertRouteCurrent();
         try {
           turnInput = await toTurnInput(
             withLibraryNativeReadContext(message.content, mutableLibraryRoot, mutableExtraDirs),
+            'send',
+            sendOpts,
             sendOpts?.[PINNED_SKILL_INVOCATION],
-            sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT],
           );
+          if (rejectClosedOrCancelledSend(sendOpts, 'after input preparation')) {
+            isTurnStartPending = false;
+            abandonBufferedTurns('send cancelled after input preparation');
+            flushDeferredTerminalTurnCompletionsIfIdle();
+            return;
+          }
         } catch (e) {
           isTurnStartPending = false;
           flushDeferredTerminalTurnCompletionsIfIdle();
           throw e;
-        }
-        if (rejectClosedOrCancelledSend(sendOpts, 'after input preparation')) {
-          isTurnStartPending = false;
-          abandonBufferedTurns('send cancelled after input preparation');
-          flushDeferredTerminalTurnCompletionsIfIdle();
-          return;
         }
         const autoReviewIntent = (sendOpts as CodexInternalSendOptions | undefined)?.[
           CODEX_AUTO_REVIEW_INTENT
@@ -14080,7 +14136,7 @@ assertRouteCurrent();
           yieldCapacityBackoffToDesktopSteer(sendOpts);
           throw new Error('No active Codex turn to steer');
         }
-        const input = await toTurnInput(message.content);
+        const input = await toTurnInput(message.content, 'steer', sendOpts);
         rejectIfCancelled(sendOpts, 'steer');
         if (closed) {
           throw new Error('No active Codex turn to steer: session is closed');
@@ -15054,10 +15110,10 @@ assertRouteCurrent();
       await settleRetirements();
       if (!registryCurrent()) continue;
       const selection = await this.resolveLocalAuthSelection(opts.providerId, opts.model);
-      const contextWindow = opts.reviewMode ? null
-        : await this.deps.resolveCodexThreadContextWindow?.(opts.providerId, opts.model);
-      const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
       const subscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+      const contextWindow = opts.reviewMode ? null
+        : await this.deps.resolveCodexThreadContextWindow?.(codexContextProviderId(opts.providerId, subscriptionAccount), opts.model);
+      const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
       const storage = await this.deps.resolveCodexThreadStorage?.(
         opts.threadId, subscriptionAccount?.historyDir ? { skipLegacyDiscovery: true } : undefined,
       );
