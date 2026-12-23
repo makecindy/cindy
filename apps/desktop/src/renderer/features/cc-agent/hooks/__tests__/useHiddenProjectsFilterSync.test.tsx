@@ -165,6 +165,57 @@ describe('hidden-project filter synchronization', () => {
     expect(JSON.parse(window.localStorage.getItem(OWNER_PROJECTS_KEY) ?? 'null')).toEqual(after);
   });
 
+  function hideBothProjects() {
+    window.localStorage.setItem(OWNER_PROJECTS_KEY, JSON.stringify([PROJECT_A, PROJECT_B]));
+    const view = renderHook(() => useSyncedSidebarFilter());
+    const hidden = new Set<string>();
+    const publish = () => act(() => hiddenProjectsListeners[0]?.([...hidden], OWNER_STAMP));
+    const hide = (key: string) => {
+      const restore = view.result.current.captureProjectFilter(key);
+      hidden.add(key);
+      publish();
+      return () => {
+        hidden.delete(key);
+        publish();
+        act(() => { restore?.(); });
+      };
+    };
+    const undoA = hide(PROJECT_A);
+    const undoB = hide(PROJECT_B);
+    expect(view.result.current.projects).toBe('all');
+    return { view, undoA, undoB };
+  }
+
+  it.each([true, false])('preserves both selections across consecutive hides (undo A first: %s)', (aFirst) => {
+    const { view, undoA, undoB } = hideBothProjects();
+    const expected = aFirst ? [PROJECT_A, PROJECT_B] : [PROJECT_B, PROJECT_A];
+    const [first, second] = aFirst ? [undoA, undoB] : [undoB, undoA];
+    first();
+    expect(view.result.current.projects).toEqual(expected.slice(0, 1));
+    second();
+    expect(view.result.current.projects).toEqual(expected);
+    expect(JSON.parse(window.localStorage.getItem(OWNER_PROJECTS_KEY) ?? 'null')).toEqual(expected);
+  });
+
+  it('keeps an explicit selection made while both projects are hidden', () => {
+    const { view, undoA, undoB } = hideBothProjects();
+    const other = 'local:/workspace/c';
+    act(() => view.result.current.toggleProject(other));
+    undoA();
+    undoB();
+    expect(view.result.current.projects).toEqual([other]);
+    expect(JSON.parse(window.localStorage.getItem(OWNER_PROJECTS_KEY) ?? 'null')).toEqual([other]);
+  });
+
+  it.each(['setProjectsAll', 'resetContentFilters'] as const)('respects %s between undos', (reset) => {
+    const { view, undoA, undoB } = hideBothProjects();
+    undoA();
+    act(() => view.result.current[reset]());
+    undoB();
+    expect(view.result.current.projects).toBe('all');
+    expect(JSON.parse(window.localStorage.getItem(OWNER_PROJECTS_KEY) ?? 'null')).toBe('all');
+  });
+
   it('keeps project restore scoped to the renderer that requested it', () => {
     window.localStorage.setItem(PROJECTS_KEY, JSON.stringify([PROJECT_B]));
     const restoringWindow = renderHook(() => useSyncedSidebarFilter());

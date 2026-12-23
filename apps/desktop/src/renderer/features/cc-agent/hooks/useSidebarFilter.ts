@@ -552,7 +552,10 @@ export function useSidebarFilter(
     persistStatus(s);
   });
 
+  const projectSelectionRevision = useRef<Record<TaskListMode, number>>({ tasks: 0, inbox: 0 });
+
   const toggleProject = useStableCallback((workingDir: string) => {
+      projectSelectionRevision.current[mode] += 1;
       setProjectsState((prev) => {
         const next = nextProjectsAfterToggle(prev, workingDir, projectKeyScope);
         if (next === prev) return prev;
@@ -572,11 +575,11 @@ export function useSidebarFilter(
 
   const captureProjectFilter = useStableCallback((projectKey: string) => {
     if (projects === 'all' || !projectFilterIncludes(new Set(projects), projectKey, projectKeyScope)) return;
+    const revision = projectSelectionRevision.current[mode];
     return () => {
+      if (revision !== projectSelectionRevision.current[mode]) return;
       setProjectsState((prev) => {
-        const next = prev === 'all' && projects.length === 1
-          ? projects
-          : includeProjectInFilter(prev, projectKey, projectKeyScope);
+        const next = includeProjectInFilter(prev === 'all' ? [] : prev, projectKey, projectKeyScope);
         if (next !== prev) persistProjects(next, ownerId, mode);
         return next;
       });
@@ -584,6 +587,7 @@ export function useSidebarFilter(
   });
 
   const setProjectsAll = useStableCallback(() => {
+    projectSelectionRevision.current[mode] += 1;
     setProjectsState((prev) => {
       if (prev === 'all') return prev;
       persistProjects('all', ownerId, mode);
@@ -680,11 +684,7 @@ export function useSidebarFilter(
 
   const resetContentFilters = useStableCallback(() => {
     setPluginSources?.('all');
-    setProjectsState((prev) => {
-      if (prev === 'all') return prev;
-      persistProjects('all', ownerId, mode);
-      return 'all';
-    });
+    setProjectsAll();
     setCreators((previous) => {
       if (previous === 'all' || previous === 'none') return previous;
       persistCreators('all', ownerId, mode);
