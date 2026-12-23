@@ -297,6 +297,7 @@ const { MockCodexTransport, createdTransports, createdStdioOptions, spawnedChild
   const createdTransports: MockCodexTransport[] = [];
   const spawnedChildren: ChildProcessWithoutNullStreams[] = [];
   const createdStdioOptions: Array<{
+    exclusiveReader?: boolean;
     extraArgs?: string[];
     env?: Record<string, string>;
     onProcessSpawned?: (pid: number, child: ChildProcessWithoutNullStreams) => void | (() => void);
@@ -6343,6 +6344,7 @@ describe('CodexAgent.refreshLocalModels', () => {
       [{ pid: 7_001, child: spawnedChildren[0], role: 'task-host' }],
       [{ pid: 7_002, child: spawnedChildren[1], role: 'control-plane-service' }],
     ]);
+    expect(createdStdioOptions.map(options => options.exclusiveReader)).toEqual([true, true]);
     expect(createdTransports[0].closed).toBe(false);
     expect(prepareCodexLocalCredentialModeSwitch).not.toHaveBeenCalled();
     expect(createdTransports[0].lines.some((line) => (
@@ -9601,6 +9603,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     const agent = new CodexAgent(deps);
     try {
       await expect(agent.listAgentSkills({ workingDir: path.join(os.tmpdir(), 'codex-skill-project') })).rejects.toThrow('Skill discovery unavailable');
+      expect(createdStdioOptions.map(options => options.exclusiveReader)).toEqual([true]);
       expect(createdTransports).toHaveLength(1);
       expect(createdTransports[0].closed).toBe(true);
     } finally { await agent.dispose(); }
@@ -19036,8 +19039,10 @@ describe('CodexAgent MCP thread context hooks', () => {
       const safe = ['complete', 'missing-name', 'missing-arguments', 'missing-both'].includes(source);
       expect(result.action).toBe(safe ? 'accept' : 'decline');
       expect(policy).toHaveBeenCalledWith(safe || source === 'ghost-call'
-        ? { serverName: 'cindy', toolName: tool, toolParams: args }
-        : source === 'ambiguous-with-params' ? { serverName: 'cindy', toolParams: args } : { serverName: 'cindy' });
+        ? { serverName: 'cindy', toolName: tool, toolParams: args, sessionId: 'mcp-evidence' }
+        : source === 'ambiguous-with-params'
+          ? { serverName: 'cindy', toolParams: args, sessionId: 'mcp-evidence' }
+          : { serverName: 'cindy', sessionId: 'mcp-evidence' });
       expect(review).toHaveBeenCalledTimes(source === 'ghost-call' || source === 'ambiguous-with-params' ? 1 : 0);
       expect(resolver).not.toHaveBeenCalled();
       await handle.close();
@@ -19069,7 +19074,7 @@ describe('CodexAgent MCP thread context hooks', () => {
       requestedSchema: {}, _meta: { codex_approval_kind: 'mcp_tool_call' } });
     expect(result.action).toBe('accept');
     expect(policy).toHaveBeenLastCalledWith({ serverName: 'cindy', toolName: 'ghost_info',
-      toolParams: { ghost_id: 'current-plugin' } });
+      toolParams: { ghost_id: 'current-plugin' }, sessionId: 'omitted-context' });
     await handle.close();
   });
 
@@ -19109,6 +19114,9 @@ describe('CodexAgent MCP thread context hooks', () => {
     ['interaction_timeout', `Cindy could not approve this tool call (interaction_timeout). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`],
     ['auto-block', 'Cindy Auto-review denied this tool call.'],
     ['no_interaction_route', 'Cindy could not approve this tool call: no_interaction_route'],
+    ['owner_changed', 'Cindy could not approve this tool call: owner_changed'],
+    ['session_replaced', 'Cindy could not approve this tool call: session_replaced'],
+    ['unknown_code', 'User denied this tool call via Cindy: unknown_code'],
     [undefined, 'User denied this tool call via Cindy.'],
     ['User denied', 'User denied this tool call via Cindy.'],
     ['  User denied  ', 'User denied this tool call via Cindy.'],
@@ -19241,6 +19249,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(policy).toHaveBeenCalledWith({
       serverName: 'cindy_contacts',
       toolParams: { name: 'contacts_search', args: { query: 'Carol' } },
+      sessionId: 'session-trusted-elicitation',
     });
     await handle.close();
   });
@@ -19481,7 +19490,7 @@ describe('CodexAgent MCP thread context hooks', () => {
       })).toEqual({
         action: index === 0 ? 'accept' : 'decline', content: null, _meta: null,
       });
-      expect(policy).toHaveBeenLastCalledWith({ serverName, toolName, toolParams });
+      expect(policy).toHaveBeenLastCalledWith({ serverName, toolName, toolParams, sessionId: 'session-imported-mcp-approval' });
     }
     expect(resolver).toHaveBeenCalledTimes(3);
     await handle.close();
@@ -35713,6 +35722,95 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each([
+    { statuses: [524], expected: 524 },
+    { statuses: [502, 524], expected: 524 },
+    { statuses: [524, 503], expected: 503 },
+    { statuses: [524, undefined], expected: 524 },
+  ])('projects the latest HTTP status once without another request: %j', async ({ statuses, expected }) => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'gateway-timeout');
+      const count = (method: string) => host.request.mock.calls.filter(([called]) => called === method).length;
+      const terminals = () => seen.filter(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal);
+      statuses.forEach((status, index) => handlers.error?.({
+        threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
+        error: { message: `Reconnecting... ${index + 1}/5`,
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: status ?? null } },
+          additionalDetails: 'https://private.invalid/?token=secret PRIVATE_RESPONSE',
+        },
+      } as never));
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS - 1);
+      expect(count(Method.TurnInterrupt)).toBe(0);
+      expect(seen.filter(e => (e.data as { errorStatus?: number } | null)?.errorStatus === 524)).toEqual([]);
+      await vi.advanceTimersByTimeAsync(2);
+      const error = { message: `unexpected status ${expected}`, codexErrorInfo: 'other' };
+      handlers.error?.({ threadId: 'start-thread-id', turnId: 'turn-1', willRetry: false, error } as never);
+      handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed', error } } as never);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS * 2);
+      expect(terminals()).toHaveLength(1);
+      expect(terminals()[0]!.data).toMatchObject({
+        reason: 'codex_reconnect_stalled', errorStatus: expected, reconnectAttempt: statuses.length,
+        message: expect.stringMatching(new RegExp(`\\(HTTP ${expected}\\)$`)),
+      });
+      expect(count(Method.TurnInterrupt)).toBe(1);
+      expect(count(Method.TurnStart)).toBe(1);
+      expect(count(Method.ThreadFork)).toBe(0);
+      expect(JSON.stringify(seen)).not.toMatch(/private|secret|PRIVATE_RESPONSE/);
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('drops an HTTP 524 diagnosis after progress and ignores one from an earlier turn', async () => {
+    vi.useFakeTimers();
+    try {
+      const { handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'gateway-timeout-reset');
+      const reconnect = (turnId: string, status?: number) => handlers.error?.({
+        threadId: 'start-thread-id', turnId, willRetry: true,
+        error: { message: 'Reconnecting... 1/5',
+          ...(status ? { codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: status } } } : {}) },
+      } as never);
+      const stalled = () => seen.filter(e => e.type === 'error'
+        && (e.data as { reason?: string }).reason === 'codex_reconnect_stalled');
+      reconnect('turn-1', 524);
+      handlers.agentMessageDelta?.({ threadId: 'start-thread-id', turnId: 'turn-1', itemId: 'answer', delta: 'Recovered' });
+      handlers.itemCompleted?.({ threadId: 'start-thread-id', turnId: 'turn-1',
+        item: { type: 'agentMessage', id: 'answer', text: 'Recovered', phase: 'final_answer' },
+      } as never);
+      reconnect('turn-1');
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      expect(stalled()).toHaveLength(1);
+      expect(stalled()[0]!.data).not.toHaveProperty('errorStatus');
+      await handle.send({ type: 'user', content: 'next' });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } } as never);
+      reconnect('turn-2');
+      reconnect('turn-1', 524);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      expect(stalled()).toHaveLength(2);
+      expect(stalled()[1]!.data).not.toHaveProperty('errorStatus');
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps the existing classification for a direct HTTP 524 failure', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'gateway-timeout-direct');
+      const error = { message: 'stream disconnected before completion: stream closed before response.completed',
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 524 } } };
+      handlers.error?.({ threadId: 'start-thread-id', turnId: 'turn-1', willRetry: false, error } as never);
+      handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed', error } } as never);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS * 2);
+      const terminals = seen.filter(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal);
+      expect(terminals).toHaveLength(1);
+      expect(terminals[0]!.data).toMatchObject({ reason: 'upstream-stream-interrupted' });
+      expect(terminals[0]!.data).not.toHaveProperty('errorStatus');
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toEqual([]);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each([false, true])('clears gateway diagnosis on real progress (late success: %s)', async lateSuccess => {
     vi.useFakeTimers();
     try {
@@ -35749,6 +35847,8 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     { before: 502, during: 503, expected: 503 },
     { before: 502, during: undefined, expected: undefined },
     { before: 502, during: null, expected: 502 },
+    { before: 524, during: null, expected: 524 },
+    { before: 502, during: 524, expected: 524 },
   ])('preserves current reconnect facts when Stop fails: %j', async scenario => {
     vi.useFakeTimers();
     try {
