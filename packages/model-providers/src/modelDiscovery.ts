@@ -183,16 +183,18 @@ function contextTokens(value: unknown, truncate = false): number | undefined {
 
 const knownEfforts: ReadonlySet<string> = new Set(MODEL_ACCESS_EFFORTS);
 
-function declaredReasoningEfforts(value: unknown, key: "effort" | "value") {
+function declaredReasoningEfforts(value: unknown, key?: "effort" | "value") {
   if (!Array.isArray(value)) return undefined;
   const levels = value.map((level: unknown) =>
     typeof level === "string" ? level
-      : level && typeof level === "object" ? (level as Record<string, unknown>)[key]
+      : key && level && typeof level === "object" ? (level as Record<string, unknown>)[key]
         : undefined,
   );
   if (!levels.every((level): level is string => typeof level === "string")) return undefined;
   const supported = levels.filter((level): level is ModelEffort => knownEfforts.has(level));
-  if (levels.length && !supported.length && !levels.includes("none")) return undefined;
+  if (levels.length && !supported.length && !levels.includes("none")) {
+    return levels.every(level => level.trim().length > 0) ? null : undefined;
+  }
   return [...new Set(supported)];
 }
 
@@ -384,6 +386,9 @@ export function parseModelsListResponse(
     const openCodeGroup = openCode && typeof record.type === 'string'
       ? record.type === 'chat' ? categorize(id) : openCodeModelGroups.get(record.type)
       : undefined;
+    const supportedLevels = declaredReasoningEfforts(record.supported_reasoning_levels, "effort");
+    const fallbackLevels = record.efforts === undefined && record.supportsReasoning !== false
+      ? declaredReasoningEfforts(record.reasoning_levels) : undefined;
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
@@ -418,7 +423,7 @@ export function parseModelsListResponse(
           ? reasoning.supported_efforts.filter((value) => value !== "none")
           : undefined) ??
         record.supported_efforts ??
-        declaredReasoningEfforts(record.supported_reasoning_levels, "effort") ??
+        supportedLevels ??
         (record.supportsReasoningEffort === false
           ? [] : declaredReasoningEfforts(record.reasoningEfforts, "value")) ??
         (isVercel && Array.isArray(record.reasoning_options)
@@ -426,7 +431,8 @@ export function parseModelsListResponse(
               option && typeof option === 'object' && (option as { type?: unknown }).type === 'effort')?.values
           : undefined) ??
         (record.reasoning === false || info.supports_reasoning === false
-          ? [] : undefined),
+          ? [] : undefined) ??
+        fallbackLevels,
       supportsToolCalls: Array.isArray(record.supported_parameters)
         ? record.supported_parameters.includes("tools")
         : info.supports_function_calling ?? capabilities.trained_for_tool_use ??
@@ -450,6 +456,10 @@ export function parseModelsListResponse(
           ? inputModalities.includes("audio")
           : undefined),
     }) };
+    if (discoveredMetadata.efforts === undefined && discoveredMetadata.supportsReasoning === undefined &&
+      (supportedLevels === null || fallbackLevels === null)) {
+      discoveredMetadata.supportsReasoning = true;
+    }
     if (discoveredMetadata.contextWindowMax !== undefined &&
       discoveredMetadata.contextWindow !== undefined &&
       discoveredMetadata.contextWindowMax < discoveredMetadata.contextWindow) {
