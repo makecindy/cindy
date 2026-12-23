@@ -241,6 +241,23 @@ describe('mobileHomeListCache', () => {
     expect(cached.contextTokens).toBeUndefined();
   });
 
+  it.each(['😀', '𠮷'])('keeps a full %s or drops it at the cold-list text budget', async (pair) => {
+    const { MAX_CACHED_HOME_TEXT_CHARS: limit } = await import('@/session/mobileHomeListCache');
+    const fit = '行'.repeat(limit - 2) + pair;
+    const prefix = '行'.repeat(limit - 1);
+    const split = prefix + pair + '尾';
+    await cacheHomeListSnapshot(USER_ID, [
+      makeSession('split', 'mac', { title: split, preview: split }),
+      makeSession('fits', 'mac', { title: fit, preview: fit + '尾' }),
+    ]);
+    const [device] = await getCachedHomeListSnapshot(USER_ID);
+    const [a, b] = ['split', 'fits'].map(id => device.sessions.find(row => row.id === id)!);
+    expect(b.title).toBe(fit);
+    expect(b.preview).toBe(fit);
+    expect(a.title).toBe(prefix);
+    expect(a.preview).toBe(prefix);
+  });
+
   it('preserves acp agentKind, providerId, and agentDeviceId across cold-start cache round trips', async () => {
     await cacheHomeListSnapshot(USER_ID, [
       makeSession('s-acp', 'dev-a', {
