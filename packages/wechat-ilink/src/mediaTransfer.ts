@@ -1,7 +1,7 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 
 import type { FetchLike } from "./apiClient.js";
-import { WechatIlinkError } from "./errors.js";
+import { isRetryableHttpStatus, WechatIlinkError } from "./errors.js";
 import {
   aes128EcbPaddedSize,
   decryptAes128Ecb,
@@ -315,7 +315,7 @@ export async function uploadWechatCiphertext(
     throw new WechatIlinkError(
       response.status === 413 ? "WECHAT_FILE_TOO_LARGE" : "HTTP_ERROR",
       `iLink media upload failed with HTTP ${response.status}.`,
-      response.status >= 500,
+      isRetryableHttpStatus(response.status),
     );
   }
   const downloadParam = response.headers.get("x-encrypted-param")?.trim();

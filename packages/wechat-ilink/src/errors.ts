@@ -28,6 +28,10 @@ export class WechatIlinkError extends Error {
   readonly ret?: number;
 }
 
+export function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
 export function asWechatIlinkError(error: unknown): WechatIlinkError {
   if (error instanceof WechatIlinkError) return error;
   if (error instanceof Error && error.name === "AbortError") {
