@@ -18,10 +18,12 @@ import { createHostAgentNetShareRoutes, type HostAgentNetShareRoutesInput } from
 import type { HostReceivedShareAccess } from './providerShareAccessCore.js';
 import {
   createProviderShareGuestLocal,
+  type ProviderShareGuestLocalAgentNet,
   type ProviderShareGuestLocalCrossRegion,
   type ProviderShareGuestLocalNetwork,
   type ProviderShareGuestLocalPrefs,
   type ProviderShareGuestLocalSources,
+  type ProviderShareGuestLocalVault,
 } from './providerShareGuestLocalCore.js';
 
 const src = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
@@ -621,3 +623,180 @@ test('leaving a cross-region membership forgets the consent first and never asks
   await assert.rejects(commit(await g.prepare({ action: 'leave', memberId: 'member-1' })), code('INTERNAL'));
   assert.deepEqual(failing.calls, [], 'a consent that could not be forgotten keeps the membership');
 });
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+function writer(a: ReturnType<typeof agentNetFixture>) {
+  const journal: string[] = [];
+  const hooks = { fail: null as unknown, during: null as null | (() => void) };
+  let lock: Promise<unknown> = Promise.resolve(), depth = 0;
+  const locked = <T>(label: string, check: () => void, run: () => Promise<T> | T) => {
+    const next = lock.then(async () => {
+      journal.push(label);
+      depth++;
+      try {
+        check();
+        if (hooks.fail) throw hooks.fail;
+        return await run();
+      } finally { depth--; journal.push('end ' + label); }
+    });
+    lock = next.catch(() => undefined);
+    return next;
+  };
+  const vault: ProviderShareGuestLocalVault = {
+    open(check) {
+      journal.push('open');
+      const routes = a.port.routes(check);
+      return { device: () => 'device-a', allowsLegacy: () => a.port.allowLegacy(), known: () => routes.routes('provider-share'),
+        request: (route, requestPath, options, beforeSend) => routes.request(route, requestPath, options, beforeSend) };
+    },
+    commit: (check, change) => locked('commit', check, () => {
+      hooks.during?.();
+      const routes = a.port.routes(check);
+      return change({
+        known: () => routes.routes('provider-share'),
+        rememberGuest: (route, memberId) => routes.rememberGuest(route, memberId),
+        rememberAliases: (route, aliases) => {
+          const latest = routes.route('provider-share', route.resourceId) ?? route;
+          routes.remember({ ...latest, aliases: { ...latest.aliases, ...aliases(latest) } });
+        },
+      });
+    }),
+    withRoutes: (check, use) => locked('withRoutes', check, () => use(a.port.routes(check))),
+  };
+  a.relay.served = requestPath => { journal.push(`relay ${requestPath.split('/').pop()} depth ${depth}`); };
+  const source: ProviderShareGuestLocalAgentNet = {
+    allowLegacy: () => a.port.allowLegacy(), routes: () => { throw new Error('bare vault routes'); }, vault,
+  };
+  return { vault, journal, hooks, source, depth: () => depth, ownerWrite: () => locked('owner write', () => {}, () => {}) };
+}
+
+function watchCards(f: ReturnType<typeof fixture>, w: ReturnType<typeof writer>) {
+  const base = f.sources.network!()!;
+  const watched: ProviderShareGuestLocalNetwork = { ...base, identityCard: (nonce, beforeDispatch) => {
+    w.journal.push(`card depth ${w.depth()}`);
+    return base.identityCard(nonce, beforeDispatch);
+  } };
+  f.sources.network = () => watched;
+}
+
+test('through the writer each encrypted command holds one transaction per relay request, and a send previews and sends in two', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  const w = writer(a);
+  const f = fixture({ agentNet: () => w.source });
+  watchCards(f, w);
+  const v2 = a.link(relayRoute);
+  const sha = createHash('sha256').update(invitation).digest('hex');
+  await commit(await f.prepare({ action: 'preview', link: v2 }));
+  assert.deepEqual(a.stored()?.aliases, { invitations: [sha] });
+  const sent = await commit(await f.prepare({ action: 'send-request', link: v2 }));
+  assert.equal((sent as { requestId: string }).requestId, 'request-9');
+  await commit(await f.prepare({ action: 'withdraw', requestId: 'request-9' }));
+  assert.deepEqual(w.journal, [
+    'withRoutes', 'relay preview depth 1', 'end withRoutes',
+    'withRoutes', 'relay preview depth 1', 'end withRoutes', 'card depth 0',
+    'withRoutes', 'relay preview depth 1', 'end withRoutes',
+    'withRoutes', 'relay requests depth 1', 'end withRoutes',
+    'withRoutes', 'relay withdraw depth 1', 'end withRoutes',
+  ]);
+  w.journal.length = 0;
+  const status = await f.prepare({ action: 'get-request', requestId: 'request-9' });
+  assert.ok('result' in status);
+  assert.deepEqual(w.journal, ['open', 'relay request-9 depth 0', 'commit', 'end commit']);
+  assert.equal(a.stored()?.memberId, 'member-9');
+  assert.deepEqual(a.stored()?.aliases, { invitations: [sha], requests: ['request-9'], members: ['member-9'] });
+  assert.equal(f.log.some(entry => entry.startsWith('POST ') || entry.startsWith('GET ')), false, f.log.join('\n'));
+});
+
+test('an owner write waits for a command holding its relay request, but never for a background poll waiting on the relay', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  const w = writer(a);
+  const f = fixture({ agentNet: () => w.source });
+  await commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) }));
+  w.journal.length = 0;
+  let release!: () => void;
+  a.relay.prepare = () => new Promise<void>(resolve => { release = resolve; });
+  const withdraw = commit(await f.prepare({ action: 'withdraw', requestId: 'request-9' }));
+  await tick();
+  let wrote = false;
+  const owner = w.ownerWrite().then(() => { wrote = true; });
+  await tick();
+  assert.equal(wrote, false, 'a writer handover waits for the command to settle');
+  release();
+  await Promise.all([withdraw, owner]);
+  assert.deepEqual(w.journal, ['withRoutes', 'relay withdraw depth 1', 'end withRoutes', 'owner write', 'end owner write']);
+  w.journal.length = 0;
+  a.relay.prepare = () => new Promise<void>(resolve => { release = resolve; });
+  const poll = f.prepare({ action: 'get-request', requestId: 'request-9' });
+  await tick();
+  await w.ownerWrite();
+  assert.deepEqual(w.journal, ['open', 'owner write', 'end owner write']);
+  release();
+  assert.ok('result' in await poll);
+  assert.deepEqual(w.journal.slice(3), ['relay request-9 depth 0', 'commit', 'end commit']);
+});
+
+test('a poll whose admission cannot be saved returns no result and saves nothing; the next poll saves it', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  const w = writer(a);
+  const f = fixture({ agentNet: () => w.source });
+  await commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) }));
+  w.hooks.fail = new Error('AGENT_NET_SHARING_WRITER_MOVED');
+  await assert.rejects(f.prepare({ action: 'get-request', requestId: 'request-9' }), /AGENT_NET_SHARING_WRITER_MOVED/);
+  assert.deepEqual([a.stored()?.memberId, a.stored()?.aliases?.members], [undefined, undefined]);
+  w.hooks.fail = null;
+  const status = await f.prepare({ action: 'get-request', requestId: 'request-9' });
+  assert.ok('result' in status);
+  assert.deepEqual([a.stored()?.memberId, a.stored()?.aliases?.members], ['member-9', ['member-9']]);
+  a.replies['GET /api/device-link/provider-shares/requests/request-9'] = { ...a.replies['GET /api/device-link/provider-shares/requests/request-9'] as object, shareId: 'share-2' };
+  w.journal.length = 0;
+  await assert.rejects(f.prepare({ action: 'get-request', requestId: 'request-9' }));
+  assert.deepEqual(w.journal, ['open', 'relay request-9 depth 0'], 'an admission for another share opens no transaction');
+
+  const b = agentNetFixture();
+  t.after(b.cleanup);
+  const v = writer(b);
+  const g = fixture({ agentNet: () => v.source });
+  await commit(await g.prepare({ action: 'send-request', link: b.link(relayRoute) }));
+  v.hooks.during = () => b.holdVault();
+  await assert.rejects(g.prepare({ action: 'get-request', requestId: 'request-9' }), code('PRECONDITION_FAILED'));
+  assert.deepEqual([b.stored()?.memberId, b.stored()?.aliases?.members, v.journal.slice(-3)],
+    [undefined, undefined, ['relay request-9 depth 0', 'commit', 'end commit']], 'a hold that lands inside the short transaction saves nothing');
+});
+
+test('a transaction the writer refuses stops a command before its relay request', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  const w = writer(a);
+  const f = fixture({ agentNet: () => w.source });
+  w.hooks.fail = createIpcError('PRECONDITION_FAILED', 'writer moved');
+  await assert.rejects(commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) })), code('PRECONDITION_FAILED'));
+  assert.deepEqual(a.relayed, []);
+  assert.equal(a.stored(), null);
+});
+
+test('cross-region commands and polls never open a writer transaction, and the peer requests are built outside any', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  const w = writer(a);
+  const cross = crossAdapter();
+  const requests = cross.adapter.requests;
+  cross.adapter.requests = (guard, background) => { w.journal.push(`peer depth ${w.depth()}`); return requests(guard, background); };
+  const f = fixture({ agentNet: () => w.source, crossRegion: () => cross.adapter });
+  await commit(await f.prepare({ action: 'preview', link: peerLink }));
+  await commit(await f.prepare({ action: 'send-request', link: peerLink }));
+  assert.ok('result' in await f.prepare({ action: 'get-request', requestId: 'request-x' }));
+  await commit(await f.prepare({ action: 'withdraw', requestId: 'request-x' }));
+  await commit(await f.prepare({ action: 'leave', memberId: 'member-1' }));
+  assert.deepEqual(cross.calls, [
+    'resolve:https://peer.fixture.invalid', 'preview:cn',
+    'resolve:https://peer.fixture.invalid', 'preview:cn', 'send:cn',
+    'get:cn:request-x:true', 'withdraw:cn:request-x:true', 'leave:member-1',
+  ]);
+  assert.ok(w.journal.length >= 5);
+  assert.deepEqual(new Set(w.journal), new Set(['peer depth 0']), w.journal.join('\n'));
+});
+

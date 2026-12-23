@@ -1,4 +1,4 @@
-import { parseAgentNetSharingInvitation } from '@cindy/agent-net';
+import { parseAgentNetSharingInvitation, type SharingRequestOptions } from '@cindy/agent-net';
 import {
   createProviderShareApi,
   ProviderShareScopeChangedError,
@@ -49,12 +49,41 @@ export interface ProviderShareGuestLocalNetwork {
 }
 
 type HostAgentNetShareRoutes = ReturnType<typeof createHostAgentNetShareRoutes>;
+type GuestRoutes = Pick<HostAgentNetShareRoutes, 'invitationRoute' | 'providerShareAliasPorts' | 'request'>;
+type Aliases = NonNullable<AgentNetSharingRoute['aliases']>;
+
+export interface ProviderShareGuestLocalVaultView {
+  device(): string;
+  allowsLegacy(): boolean;
+  known(): readonly AgentNetSharingRoute[];
+  request(route: AgentNetSharingRoute, path: string, options: SharingRequestOptions, beforeSend?: () => void): Promise<unknown>;
+}
+
+export interface ProviderShareGuestLocalVaultWrites {
+  known(): readonly AgentNetSharingRoute[];
+  rememberGuest(route: AgentNetSharingRoute, memberId: string): AgentNetSharingRoute | null;
+  rememberAliases(route: AgentNetSharingRoute, aliases: (latest: AgentNetSharingRoute) => Aliases): void;
+}
+
+export interface ProviderShareGuestLocalVault {
+  open(check: () => void): ProviderShareGuestLocalVaultView;
+  commit<T>(check: () => void, change: (writes: ProviderShareGuestLocalVaultWrites) => T): Promise<T>;
+  withRoutes<T>(check: () => void, use: (routes: GuestRoutes) => Promise<T>): Promise<T>;
+}
 
 export interface ProviderShareGuestLocalAgentNet {
   allowLegacy(): boolean;
-  routes(check: () => void): Pick<HostAgentNetShareRoutes, 'invitationRoute' | 'providerShareAliasPorts' | 'request'>;
+  routes(check: () => void): GuestRoutes;
   forgetMember?(memberId: string, route: AgentNetSharingRoute | null): void;
+  vault?: ProviderShareGuestLocalVault;
 }
+
+export const PROVIDER_SHARE_GUEST_LOCAL_VAULT_NOTES = {
+  commands: '提供 vault 时，preview、sendRequest、withdraw、leave 逐个请求各开一次 withRoutes，请求期间保持事务，写权交接会等它结清；sendRequest 先预览再发送，是两次独立事务。加密邀请链接先按纯解析判断，校验（自家中继、路由冲突）在每次请求的事务里做。',
+  background: '后台轮询 getRequest 不持锁等网络：用只读口 open 按别名找路由并发请求，结果是已批准才用一次短事务 commit 落盘来宾路由和成员别名，成功才返回结果，失败留给下次轮询。',
+  cross: '跨区链接和跨区命令先判断走哪个区，跨区不打开任何事务；cross.requests() 在组装请求来源时调用，不在任何事务里。',
+  bare: '提供 vault 时 routes() 不再使用（装配层让它拒绝），不能绕过写闸直接写保险库。',
+} as const;
 
 export interface ProviderShareGuestLocalPrefs {
   forget(shareId: string, guard: () => void): Promise<void>;
@@ -111,6 +140,10 @@ function failed(error: unknown): never {
   const notSent = (error as { code?: unknown; cause?: unknown } | null)?.code === 'REQUEST_NOT_SENT'
     ? (error as { cause?: unknown }).cause : undefined;
   rethrowProviderShareError(notSent ?? error);
+}
+
+function unreadableVault(error: unknown): boolean {
+  return error instanceof Error && (error.message === 'AGENT_NET_SHARING_VAULT_UNREADABLE' || error.message === 'AGENT_NET_SHARING_VAULT_UNAVAILABLE');
 }
 
 function noLinks(): never {
@@ -177,6 +210,7 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
     });
     const command = api(requireNetwork, () => agentNet, () => { runtime(); guard(); });
     const background = api(liveNetwork, liveAgentNet, scoped);
+    const vault = agentNet?.vault ?? null;
     function aliasPorts(
       source: ProviderShareGuestLocalAgentNet | null,
       vaultCheck: () => void,
@@ -184,7 +218,14 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
       legacy: ReturnType<typeof api>,
     ) {
       if (!source) return null;
-      const routes = source.routes(vaultCheck);
+      return portsOf(source.routes(vaultCheck), source, beforeDispatch, legacy);
+    }
+    function portsOf(
+      routes: GuestRoutes,
+      source: ProviderShareGuestLocalAgentNet,
+      beforeDispatch: () => void,
+      legacy: ReturnType<typeof api>,
+    ) {
       const ports = routes.providerShareAliasPorts(legacy, { identityCard: async () => noLinks(), failed, forgetMember: source.forgetMember });
       const relay = (route: Parameters<ProviderShareAliasPorts['scoped']>[0]) => createProviderShareApi({
         captureScope: ports.captureScope,
@@ -197,6 +238,10 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
       return { routes, ports: { ...ports, scoped: relay } satisfies ProviderShareAliasPorts };
     }
     const commandRoutes = () => aliasPorts(agentNet, runtime, () => { runtime(); guard(); }, command);
+    const routed = <T>(work: (opened: ReturnType<typeof portsOf>) => Promise<T>) =>
+      vault!.withRoutes(runtime, routes => work(portsOf(routes, agentNet!, () => { runtime(); guard(); }, command)));
+    const commandOp = <T>(work: (client: ReturnType<typeof createProviderShareAliasApi> | ReturnType<typeof api>) => Promise<T>) =>
+      vault ? routed(opened => work(createProviderShareAliasApi(opened.ports))) : work(commandApi());
     const backgroundRoutes = () => aliasPorts(liveAgentNet(), scoped, scoped, background);
     const commandApi = () => {
       const opened = commandRoutes();
@@ -215,27 +260,12 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
       const parsed = opened.routes.invitationRoute(link, 'provider-share');
       if (!parsed) return null;
       const { ports } = opened;
-      const relay = ports.scoped(parsed.route);
-      const remember = (invitation: string) => {
-        const route = ports.rememberGuest(parsed.route);
-        addProviderShareAlias(ports, route, 'invitations', ports.sha256Hex(invitation));
-      };
       return {
         invitation: parsed.invitation,
         region: null,
         ...(parsed.route.v === 3 ? { identityCard: PRIVATE_PROVIDER_SHARE_IDENTITY_CARD } : {}),
         api: {
-          async preview(invitation: string) {
-            const result = await relay.preview(invitation).catch((error: unknown) => {
-              if (isIpcError(error) && error.code === 'PROVIDER_SHARE_ALREADY_MEMBER') {
-                try { ports.rememberGuest(parsed.route); } catch { }
-              }
-              throw error;
-            });
-            if (result.shareId !== parsed.route.resourceId) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-            remember(invitation);
-            return result;
-          },
+          preview: (invitation: string) => previewOver(ports, parsed.route, invitation),
           async sendRequest(invitation: string, card: string) {
             await this.preview(invitation);
             return createProviderShareAliasApi(ports).sendRequest(invitation, card);
@@ -243,12 +273,75 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
         },
       };
     }
+    async function previewOver(ports: ProviderShareAliasPorts, route: AgentNetSharingRoute, invitation: string) {
+      const result = await ports.scoped(route).preview(invitation).catch((error: unknown) => {
+        if (isIpcError(error) && error.code === 'PROVIDER_SHARE_ALREADY_MEMBER') {
+          try { ports.rememberGuest(route); } catch { }
+        }
+        throw error;
+      });
+      if (result.shareId !== route.resourceId) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+      addProviderShareAlias(ports, ports.rememberGuest(route), 'invitations', ports.sha256Hex(invitation));
+      return result;
+    }
+    function encryptedVaultLink(link: string) {
+      const parsed = parseAgentNetSharingInvitation(link, 'provider-share');
+      if (!parsed) return null;
+      const within = <T>(work: (ports: ProviderShareAliasPorts, route: AgentNetSharingRoute) => Promise<T>) => routed(opened => {
+        const target = opened.routes.invitationRoute(link, 'provider-share');
+        if (!target) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+        return work(opened.ports, target.route);
+      });
+      return {
+        invitation: parsed.receipt.invitation,
+        region: null,
+        ...(parsed.receipt.v === 3 ? { identityCard: PRIVATE_PROVIDER_SHARE_IDENTITY_CARD } : {}),
+        api: {
+          preview: (invitation: string) => within((ports, route) => previewOver(ports, route, invitation)),
+          async sendRequest(invitation: string, card: string) {
+            await within((ports, route) => previewOver(ports, route, invitation));
+            return within(ports => createProviderShareAliasApi(ports).sendRequest(invitation, card));
+          },
+        },
+      };
+    }
+    async function pollRequest(requestId: string) {
+      const source = liveAgentNet();
+      if (!source?.vault) return backgroundApi().getRequest(requestId);
+      const store = source.vault;
+      const view = store.open(scoped);
+      let route: AgentNetSharingRoute | null = null;
+      try {
+        route = view.known().find(item => item.aliases?.requests?.includes(requestId)) ?? null;
+      } catch (error) {
+        if (!view.allowsLegacy() || !unreadableVault(error)) throw error;
+      }
+      if (!route) return background.getRequest(requestId);
+      const target = route;
+      const relay = createProviderShareApi({
+        captureScope: () => ({ isCurrent: () => { try { scoped(); return true; } catch { return false; } } }),
+        async request(path, options) {
+          if (!options.isCurrent()) throw new ProviderShareScopeChangedError();
+          scoped();
+          try { return await view.request(target, path, options, scoped); } catch (error) { failed(error); }
+        },
+      });
+      const result = await relay.getRequest(requestId);
+      if (result.status !== 'approved') return result;
+      const member = result.memberId;
+      if (result.shareId !== target.resourceId || !member) throw new Error('INVALID_AGENT_NET_SHARING_ADMISSION');
+      await store.commit(scoped, writes => {
+        const next = target.hostDeviceId !== view.device() ? writes.rememberGuest(target, member) ?? target : target;
+        writes.rememberAliases(next, latest => ({ members: [...new Set([...latest.aliases?.members ?? [], member])] }));
+      });
+      return result;
+    }
     return {
       session: () => { runtime(); return requests.session(); },
       async resolveLink(link: string | ProviderShareInvitationIntent) {
         const net = requireNetwork();
         if (typeof link !== 'string') unsupported('Provider share invitations must be opened from a link on this computer');
-        const encrypted = encryptedLink(link);
+        const encrypted = vault ? encryptedVaultLink(link) : encryptedLink(link);
         if (encrypted) return encrypted;
         const intent = parseProviderShareInvitationIntent(link) ?? parseProviderShareLink(link);
         if (!intent) throwIpcError('INVALID_PARAMS', 'Invalid provider share link');
@@ -259,11 +352,11 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
         return { invitation: intent.invitation, region };
       },
       api: {
-        preview: invitation => commandApi().preview(invitation),
-        sendRequest: (invitation, card) => commandApi().sendRequest(invitation, card),
-        getRequest: requestId => backgroundApi().getRequest(requestId),
-        withdraw: requestId => commandApi().withdraw(requestId),
-        leave: memberId => commandApi().leave(memberId),
+        preview: invitation => commandOp(client => client.preview(invitation)),
+        sendRequest: (invitation, card) => commandOp(client => client.sendRequest(invitation, card)),
+        getRequest: requestId => pollRequest(requestId),
+        withdraw: requestId => commandOp(client => client.withdraw(requestId)),
+        leave: memberId => commandOp(client => client.leave(memberId)),
       },
       async identityCard(invitation) {
         const card = await requireNetwork().identityCard(sources.sha256Hex(invitation), () => { runtime(); guard(); })

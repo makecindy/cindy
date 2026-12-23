@@ -14,7 +14,10 @@ import {
 } from '../../../desktop/src/main/device-link/providerShareGuestPrefs.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { HostReceivedShareAccess } from '../agent/wave4/providerShareAccessCore.js';
-import { createHostProviderShareGuestLocal, createHostProviderShareGuestPrefs } from './provider-share-guest-local.js';
+import type { ProviderShareGuestLocalVault } from '../agent/wave4/providerShareGuestLocalCore.js';
+import {
+  createHostProviderShareGuestLocal, createHostProviderShareGuestPrefs, type HostProviderShareGuestLocalDeps,
+} from './provider-share-guest-local.js';
 import type { DocumentRegistration, RequestDocumentScope } from './request-document.js';
 
 const endpoint = 'https://device-link.fixture.invalid';
@@ -31,7 +34,7 @@ function code(expected: string) {
   return (error: { code?: string }) => error.code === expected;
 }
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, extra: Partial<HostProviderShareGuestLocalDeps> = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-guest-local-'));
   const file = path.join(root, 'provider-share-guest-prefs.json');
   configureProviderShareGuestPrefs({ resolvePath: () => file });
@@ -66,6 +69,7 @@ function fixture(t: TestContext) {
     holdGeneration: () => state.generation,
     writable,
     assertCurrent() {},
+    ...extra,
   });
   const prepare = (raw: Record<string, unknown>) => local(registration, String(raw.action))!.prepare(raw, scope);
   return { state, file, writable, prepare };
@@ -119,3 +123,30 @@ test('credential consent is saved to the owner preferences only while the profil
   assert.equal(isProviderShareCredentialConsentSkipped('share-1'), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(f.file, 'utf8')).shares, {});
 });
+
+test('with a share writer, guest commands run inside its transactions under the profile and hold checks, and the bare vault context is never opened', async t => {
+  const journal: string[] = [];
+  const vault: ProviderShareGuestLocalVault = {
+    open: check => { check(); return { device: () => 'device-a', allowsLegacy: () => true, known: () => [], request: async () => { throw new Error('not used'); } }; },
+    commit: async (check, change) => { check(); journal.push('commit'); return change({ known: () => [], rememberGuest: () => null, rememberAliases() {} }); },
+    async withRoutes(check, use) {
+      check();
+      journal.push('withRoutes');
+      return use({ providerShareAliasPorts: (legacy: unknown) => ({ legacy, alias: () => null, allowsLegacy: () => true,
+        captureScope: () => ({ isCurrent: () => true }) }) } as never);
+    },
+  };
+  const f = fixture(t, { vault: () => vault, agentNet: () => { throw new Error('bare vault context'); } });
+  await commit(await f.prepare({ action: 'withdraw', requestId: 'request-1' }));
+  assert.deepEqual(journal, ['withRoutes']);
+  assert.deepEqual(f.state.calls.map(call => call.path), ['/api/device-link/provider-shares/requests/request-1/withdraw']);
+  const held = await f.prepare({ action: 'withdraw', requestId: 'request-1' });
+  f.state.held = true;
+  await assert.rejects(commit(held), code('PRECONDITION_FAILED'));
+  f.state.held = false;
+  const moved = await f.prepare({ action: 'withdraw', requestId: 'request-1' });
+  f.state.generation++;
+  await assert.rejects(commit(moved), code('PRECONDITION_FAILED'));
+  assert.deepEqual([journal, f.state.calls.length], [['withRoutes'], 1]);
+});
+
