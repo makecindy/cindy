@@ -52,6 +52,7 @@ import {
   registerDraftFlush, saveDraft, trackPendingDraftAttachment, type BuiltInSkillDraftIntent,
 } from '@/lib/composerDraftStore';
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
+import { newTaskTargetWorkingDir } from '../lib/newMakerRouteState';
 import { newMakerDraftKeyForDevice } from '../newMakerDraftKeys';
 import { captureNewTaskDraftSubmission } from '../newTaskDraftSubmission';
 import { matchWindowSlashCommandName } from '@/lib/navigationCommands';
@@ -651,7 +652,7 @@ async function submit(options: {
       captureLeadInputAcceptance: (id: string) => () => noteLeadInputSent(id),
       captureLeadInputRejection: () => undefined,
     },
-    checkDraftBranchBeforeStart, resolveDraftWorktreeBeforeSend, activeDraftPage, extractIpcError,
+    newTaskTargetWorkingDir, checkDraftBranchBeforeStart, resolveDraftWorktreeBeforeSend, activeDraftPage, extractIpcError,
     resolveDetectedProjectWorktreeMode: options.resolveDetectedProjectWorktreeMode,
     setWtExistingWorktree,
     resolveTaskWorktreeName, getWorktreeModelNamingEnabled: () => options.modelNaming ?? false,
@@ -4215,6 +4216,21 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
     expect(result.ipcCreate.mock.calls[0][0].remoteHostId).toBe('remote-target');
     expect(result.setGoal).toHaveBeenCalledOnce();
   });
+  it.each([
+    { entry: undefined, remoteHostId: 'ssh-host', workingDir: '/remote/project ', expected: '/remote/project ' },
+    { entry: 'goal' as const, remoteHostId: 'ssh-host', workingDir: '/remote/project ', expected: '/remote/project ' },
+    { entry: undefined, remoteHostId: 'ssh-host', workingDir: '/remote/project', expected: '/remote/project' },
+    { entry: 'goal' as const, remoteHostId: 'ssh-host', workingDir: '/remote/project', expected: '/remote/project' },
+    { entry: undefined, remoteHostId: 'ssh-host', workingDir: ' /remote/project ', expected: '/remote/project' },
+    { entry: undefined, remoteHostId: undefined, workingDir: '/local/project ', expected: '/local/project' },
+    { entry: 'goal' as const, remoteHostId: undefined, workingDir: '/local/project ', expected: '/local/project' },
+  ])('creates the $entry task in the selected directory "$workingDir" on $remoteHostId', async ({ expected, ...options }) => {
+    const result = await submit(options);
+    expect(result.errors).toEqual([]);
+    expect(result.ipcCreate).toHaveBeenCalledOnce();
+    expect(result.ipcCreate.mock.calls[0][0].workingDir).toBe(expected);
+    expect(result.ipcCreate.mock.calls[0][0].remoteHostId).toBe(options.remoteHostId);
+  });
   it('does not apply local no-effort metadata to an Agent on another computer', async () => {
     const result = await submit({ entry: 'goal', agentDeviceId: 'remote-target', backendProviders: [provider(providerId, ['medium'])] });
     expect(result.errors).toEqual([]);
@@ -4443,6 +4459,20 @@ describe('plugin engine draft collaboration', () => {
       workingDir || '/isolated/dialogue', [], [], expect.any(Object));
     expect(result.enableOrca.mock.invocationCallOrder[0]).toBeLessThan(result.sendMessage.mock.invocationCallOrder[0]);
     expect(result.checkAndConfirm).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { remoteHostId: 'ssh-host', workingDir: '/remote/project ', expected: '/remote/project ' },
+    { remoteHostId: 'ssh-host', workingDir: '/remote/project', expected: '/remote/project' },
+    { remoteHostId: 'ssh-host', workingDir: ' /remote/project ', expected: '/remote/project' },
+    { remoteHostId: undefined, workingDir: '/local/project ', expected: '/local/project' },
+  ])('uses the selected directory "$workingDir" for a plugin engine task on $remoteHostId', async ({ expected, ...options }) => {
+    const result = await submit({ activePluginEngine: syntheticPluginEngine, ...options });
+    expect(result.errors).toEqual([]);
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'acp', workspaceKind: 'project', workingDir: expected,
+    }));
+    expect(result.sendMessage.mock.calls[0][5]).toBe(expected);
   });
 
   it.each([
@@ -6008,7 +6038,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
       const render = (loaded = true, activePluginEngine: ActivePluginEngine | null = null) => runInNewContext(workdirCode, {
         ...workdirModelMemory, dataOwnerGeneration, savedDraft: draftStore.getDraft(), localAlternate: null,
         restoredWorkdirModel: workdirModelMemory.getRestoredWorkdirDraftState(dataOwnerGeneration, workingDir),
-        applyAlternateDraftModel, isDeviceLinkDraft: false, effectiveAgentDeviceId: undefined,
+        applyAlternateDraftModel, newTaskTargetWorkingDir, isDeviceLinkDraft: false, effectiveAgentDeviceId: undefined,
         effectiveRemoteHostId: null, effectiveWorkingDir: workingDir, getWorkdirModelChoice,
         activePluginEngine, dlPluginEngine: null, controlledPluginEnginesAllowed: false,
         savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,

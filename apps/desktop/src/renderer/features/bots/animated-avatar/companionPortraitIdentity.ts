@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { loadImageSourceBase64 } from '@/lib/annotationBurnIn';
+import { hasWebpAnimation } from '@/lib/webpAnimation';
 import {
   PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
   PORTRAIT_SIGNATURE_SIZE,
@@ -103,20 +104,27 @@ function writeSettledIdentity(key: string, match: PortraitMatch | null): void {
   }
 }
 
+async function stillArtwork(artwork: string, blob: Blob): Promise<Blob | null> {
+  if ((await hasWebpAnimation(new Uint8Array(await blob.arrayBuffer()))) === false) return blob;
+  writeSettledIdentity(identityKey(artwork), null);
+  return null;
+}
+
 async function readArtworkBlob(artwork: string): Promise<Blob | null> {
   const url = artworkUrl(artwork);
   if (!url) return null;
   if (readsDirectly(url)) {
     const response = await fetch(artwork);
-    return response.ok ? response.blob() : null;
+    return response.ok ? stillArtwork(artwork, await response.blob()) : null;
   }
   if (!HOST_READ_PROTOCOLS.has(url.protocol)) return null;
   const { base64, mimeType } = await loadImageSourceBase64(artwork);
-  return new Blob([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], { type: mimeType });
+  return stillArtwork(artwork, new Blob([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], { type: mimeType }));
 }
 
 function readArtworkBlobShared(artwork: string): Promise<Blob | null> {
   const key = identityKey(artwork);
+  if (pendingIdentities.has(key) && peekSettledIdentity(key) === null) return Promise.resolve(null);
   const known = pendingArtworkReads.get(key);
   if (known) return known;
   const pending = readArtworkBlob(artwork).finally(() => {
@@ -378,7 +386,10 @@ export function identifyCompanionPortrait(artwork: string): Promise<PortraitMatc
   if (known) return known;
   const pending = resolvePortraitIdentity(artwork)
     .then((read) => {
-      if (read.settled) writeSettledIdentity(key, read.match);
+      if (read.settled) {
+        pendingIdentities.delete(key);
+        writeSettledIdentity(key, read.match);
+      }
       return read.match;
     })
     .catch(() => null)

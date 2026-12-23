@@ -1533,6 +1533,16 @@ it('projects real cached read fields through load, not only a hand-built UI fixt
   expect(view.messages[0]).toMatchObject({ replyCount: 3, reactions: [{ emoji: '👍', count: 2, me: true }], threadUnread: { count: 1 }, threadPreview: { replies: [{ id: reply.id }] } });
 });
 
+it('labels image-only thread replies as images in the preview', () => {
+  const root = { ...message(20), replyCount: 2 };
+  const reply = (seq: number, caption: string) => ({ ...message(seq), threadRootId: root.id, content: [{ type: 'media', mediaId: id(90 + seq), caption }] });
+  const page = { snapshot: { ...snapshot(), messages: [root, reply(21, 'Report.PDF'), reply(22, 'Shot.PNG')], reads: [] }, messages: [root], before: null };
+  expect(chatGroupView(page, id(11)).messages[0]?.threadPreview?.replies.map(item => item.attachments)).toEqual([
+    [{ name: 'Report.PDF', category: 'file' }],
+    [{ name: 'Shot.PNG', category: 'image' }],
+  ]);
+});
+
 it.each([403, 404, 410])('treats source %s as terminal unavailability without posting', async status => {
   const request = vi.fn().mockRejectedValue({ status });
   await expect(createChatServerClient(request).shareToMain(id(1), id(21), id(20))).rejects.toThrow('SHARE_UNAVAILABLE');

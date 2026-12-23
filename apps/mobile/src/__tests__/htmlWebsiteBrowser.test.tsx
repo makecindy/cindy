@@ -154,3 +154,23 @@ it('still returns to the caller when the first page is reloaded without native h
   expect(state.back).not.toHaveBeenCalled();
   expect(state.chrome.canGoForward).toBe(false);
 });
+
+it('keeps a rejected handoff visible after the user enters another website, and still returns to the file', async () => {
+  let reject!: (err: Error) => void;
+  mount(new Promise<void>((_, fail) => { reject = fail; }));
+  await act(async () => reject(new Error('stop failed')));
+  expect(state.chrome.loading).toBe(false);
+  act(() => { state.chrome.onNavigate('elsewhere.example/next'); });
+  expect(state.chrome.loading).toBe(false);
+  expect(state.web).toBeNull();
+  state.chrome.onBack();
+  expect(onReturn).toHaveBeenCalledOnce();
+});
+
+it('allows a new address after the Android renderer is lost', async () => {
+  mount(Promise.resolve()); await act(async () => {});
+  act(() => state.web.onRenderProcessGone({ nativeEvent: { didCrash: false } }));
+  expect(state.web).toBeNull();
+  act(() => { expect(state.chrome.onNavigate('elsewhere.example/recovered')).toBe(true); });
+  expect(state.web.source.uri).toBe('https://elsewhere.example/recovered');
+});
