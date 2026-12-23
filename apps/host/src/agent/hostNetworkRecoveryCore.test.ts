@@ -83,7 +83,7 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
   const state = {
     scope: 'owner' as string | null, held: false, online: false, probes: 0, sent: [] as string[], running: false,
     autoResume: true, recovery: null as HostNetworkRecovery | null, failSends: 0, eligibilityFault: null as null | 'throw' | 'reject', duringGoalProbe: null as null | (() => void),
-    persistBeforeFailure: false, duringRowRead: null as null | (() => void),
+    persistBeforeFailure: false, duringRowRead: null as null | (() => void | 'missing'),
   };
   client.drizzle.insert(sessions).values({
     id: SID, source: 'desktop', status: 'active', title: SID, workingDir: '/project', agentKind: 'codex', model: 'gpt-5',
@@ -144,7 +144,7 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
       const hook = state.duringRowRead;
       if (hook) {
         state.duringRowRead = null;
-        hook();
+        if (hook() === 'missing') return null;
       }
       return getSessionRowSnapshotStrict(sessionId);
     },
@@ -739,7 +739,7 @@ test('a queue-head send that persisted the user message before failing is still 
   assert.equal(sentCount(f, 'persisted first'), 2);
 });
 
-for (const race of ['read-fails', 'held-again', 'owner-switch'] as const) test(`the reinstate check reads the session first; when that read ${race === 'read-fails' ? 'fails' : race === 'held-again' ? 'is overtaken by a new hold' : 'is overtaken by an owner switch'} nothing is written or sent, and a later release continues once`, async t => {
+for (const race of ['read-fails', 'held-again', 'owner-switch', 'owner-switch-reads-other-db'] as const) test(`the reinstate check reads the session first; when that read ${race === 'read-fails' ? 'fails' : race === 'held-again' ? 'is overtaken by a new hold' : race === 'owner-switch' ? 'is overtaken by an owner switch' : 'lands in the next owner database'} nothing is written or sent, and a later release continues once`, async t => {
   const f = await fixture(t);
   await f.coordinator.ensureQueueRestored(SID);
   await f.dropSend('checked input');
@@ -749,6 +749,7 @@ for (const race of ['read-fails', 'held-again', 'owner-switch'] as const) test(`
     if (race === 'read-fails') throw new Error('database is locked');
     if (race === 'held-again') f.state.held = true;
     else f.state.scope = 'owner-2';
+    return race === 'owner-switch-reads-other-db' ? 'missing' : undefined;
   };
   f.rebuild();
   await release(f, true);
@@ -780,5 +781,32 @@ test('a session read that fails during the restart restore keeps the saved wait 
   await f.restart();
   await f.advance(60_000);
   assert.equal(sentCount(f, 'restored input'), 2, 'the next restore continues exactly once');
+  assert.equal(f.saved().length, 0);
+});
+
+test('a stopped startup record from an earlier turn does not block a new Host wait: the new failure replaces it and continues once', async t => {
+  const f = await fixture(t);
+  const interruptedAt = f.clock.now() - 60_000;
+  getCurrentDbClientSnapshot()!.client.drizzle.update(sessions).set({ activeTurnStartedAt: interruptedAt }).where(eq(sessions.id, SID)).run();
+  const row = await getSessionRowSnapshot(SID);
+  const stopped = {
+    id: 'startup-stopped', sessionId: SID, kind: 'queue-head' as const, item: item('startup-input', 'interrupted at startup'),
+    error: NETWORK_ERROR, reason: 'network' as const, agentDeviceId: null, firstFailedAt: interruptedAt,
+    expiresAt: f.clock.now() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0, savedAt: interruptedAt,
+    route: savedWaitRoute(row), startupInterruptedAt: interruptedAt, autoResumeStoppedAt: interruptedAt,
+  };
+  assert.equal(await f.store.save(stopped), true);
+  assert.equal(f.saved()[0]?.autoResumeStoppedAt, interruptedAt, 'the fixture wrote a real stopped startup record');
+
+  await f.advance(1_000);
+  await f.dropSend('later input');
+  assert.equal(f.waiting(), true, 'the new failure waits');
+  assert.deepEqual(f.saved().map(wait => wait.item.clientId), [f.saved()[0]!.item.clientId]);
+  assert.notEqual(f.saved()[0]?.id, 'startup-stopped', 'the stale stopped record was replaced');
+  f.state.online = true;
+  f.state.recovery!.notifyConnectivityConfirmed();
+  await f.advance(10 * 60_000);
+  assert.equal(sentCount(f, 'later input'), 2, 'one failed attempt plus exactly one continuation');
+  assert.equal(sentCount(f, 'interrupted at startup'), 0, 'the stopped startup input is not revived');
   assert.equal(f.saved().length, 0);
 });

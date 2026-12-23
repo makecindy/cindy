@@ -18,6 +18,7 @@ export const HOST_NETWORK_RECOVERY_NOTES = {
   role: 'Host 的断网自动恢复只建一份桌面 NetworkRecoveryAutoResume；协调器每次现取（解除 hold 会重建），存储用 Host 已有的属主作用域那份，不另建。',
   once: '等待先落盘再计入；续跑前先从存储取走记录，取不到就不续。启动续跑分发器只看存储文件，所以落盘的等待会挡住它，一个会话恰好续一次。',
   boundary: '属主切换、hold 和关闭时 suspend：卸下协调器里的等待和内存计时，不删存储；解除或新属主就绪后由 resume 从存储重新判断。期间存储写入一律带可写检查。',
+  startupRecords: '启动中断留下的记录（含启动续跑分发器写的停止记录）在会话已越过那一轮后按桌面 isSameStartupInterruptedTurn 的口径算过期，Host 新等待可以替换；其余暂不支持的记录照旧保护。',
   handoff: '等待保存后会话又开始过一轮（sessions.activeTurnStartedAt 晚于 savedAt，两端都在发给引擎前后写下）即视为已执行或已有新一轮：续跑、重启恢复和 hold 后写回都不再续。读会话失败算无法判断，不续也不删。',
   transient: '资格判断读失败（库报错、伙伴运行时未就绪、目标探测失败）只取消本次内存等待并显示错误，存储记录保留，下次恢复再判断；恢复时判定不合格也只取消、不删记录，与桌面相同。',
   unsupported: '远端读取续接（remoteRead）、已结束远端轮次（endedRemoteRun）、启动中断和休眠挂起（sleepHeld）的记录 Host 暂不能续，原样留在存储里；远端轮次已结束的新错误拒绝落盘，直接显示错误、不重发。调度来源的输入不在这里等待，交回协调器显示错误。',
@@ -90,8 +91,13 @@ function hostCannotContinue(record: SavedNetworkRecoveryWait): boolean {
     || record.errorReason === REMOTE_RUN_ENDED_REASON || record.sleepHeld === true;
 }
 
-function keepsStoredOver(record: SavedNetworkRecoveryWait) {
-  return (stored: SavedNetworkRecoveryWait) => stored.id !== record.id
+function startupTurnPassed(stored: SavedNetworkRecoveryWait, row: SessionRowSnapshot): boolean {
+  return stored.startupInterruptedAt !== undefined && !(row.activeTurnStartedAt === stored.startupInterruptedAt
+    && (row.lastTurnEndedAt ?? 0) < stored.startupInterruptedAt && (row.clearedAt ?? 0) < stored.startupInterruptedAt);
+}
+
+function keepsStoredOver(record: SavedNetworkRecoveryWait, row: SessionRowSnapshot) {
+  return (stored: SavedNetworkRecoveryWait) => stored.id !== record.id && !startupTurnPassed(stored, row)
     && (hostCannotContinue(stored) || stored.autoResumeStoppedAt !== undefined || stored.savedAt >= record.savedAt);
 }
 
@@ -212,7 +218,7 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
       };
       const pending: Saved = { token, record, scope };
       saved.set(sessionId, pending);
-      const stored = (await ports.store().saveUnless(record, keepsStoredOver(record), current).catch(() => 'skipped')) === 'saved';
+      const stored = (await ports.store().saveUnless(record, keepsStoredOver(record, row), current).catch(() => 'skipped')) === 'saved';
       if (stored && current()) return true;
       if (saved.get(sessionId) === pending) saved.delete(sessionId);
       if (stored) await take(sessionId, record, scope);
@@ -293,10 +299,11 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
     for (const [sessionId, entry] of [...reinstate]) {
       if (entry.scope !== scope || reinstate.get(sessionId) !== entry) continue;
       const waiting = await valid(entry.record);
-      if (reinstate.get(sessionId) !== entry) continue;
-      if (waiting === false) reinstate.delete(sessionId);
-      if (waiting !== true || !live(scope) || ports.coordinator() !== coordinator) {
-        if (!live(scope) || ports.coordinator() !== coordinator) return;
+      if (!live(scope) || ports.coordinator() !== coordinator) return;
+      if (reinstate.get(sessionId) !== entry || waiting === null) continue;
+      if (!waiting) {
+        reinstate.delete(sessionId);
+        ports.log('network-recovery taken wait dropped: the session moved on during the hold', { sessionId, waitId: entry.record.id });
         continue;
       }
       const outcome = await ports.store().saveUnless(entry.record, () => true, () => live(scope)).catch(() => 'skipped' as const);
