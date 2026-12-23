@@ -118,6 +118,7 @@ export function createHostSubscriptionAccountFacts(
   const accounts = new Map<string, number>();
   const rejected = new Map<string, Set<string>>();
   const rejectedUntil = new Map<string, number>();
+  const confirmed = new Map<string, string>();
   const listeners = new Set<(change: SubscriptionAccountChange) => void>();
   const now = () => scope.now?.() ?? Date.now();
   let closed = false;
@@ -130,7 +131,7 @@ export function createHostSubscriptionAccountFacts(
     if (closed) unavailableReader();
     const owner = scope.owner();
     const hold = scope.holdGeneration();
-    if (owner !== seen.owner) { rejected.clear(); rejectedUntil.clear(); }
+    if (owner !== seen.owner) { rejected.clear(); rejectedUntil.clear(); confirmed.clear(); }
     if (owner !== seen.owner || hold !== seen.hold) { reset(); seen = { owner, hold }; }
     if (scope.held()) { reset(); unavailableReader(); }
   };
@@ -209,10 +210,14 @@ export function createHostSubscriptionAccountFacts(
   }
 
   function settle(provider: SubscriptionProvider, accountId: string, key: string, entry: Entry): void {
-    const prev = cache.get(key);
     cache.set(key, entry);
-    if (prev?.facts.authenticated && entry.facts.authenticated && (prev.facts.identity !== entry.facts.identity
-      || prev.facts.accountKey !== entry.facts.accountKey)) emit({ provider, accountId, reason: 'account-switch' });
+    const mark = entry.facts.authenticated
+      ? provider === 'openai' ? entry.facts.accountKey : entry.facts.identity?.trim().toLowerCase() || undefined
+      : undefined;
+    if (!mark) return;
+    const last = confirmed.get(key);
+    confirmed.set(key, mark);
+    if (last !== undefined && last !== mark) emit({ provider, accountId, reason: 'account-switch' });
   }
 
   function flight(provider: SubscriptionProvider, accountId: string, key: string): { stamp: Stamp; promise: Promise<Entry | null> } {
@@ -300,6 +305,7 @@ export function createHostSubscriptionAccountFacts(
       reset();
       rejected.clear();
       rejectedUntil.clear();
+      confirmed.clear();
       listeners.clear();
     },
   };

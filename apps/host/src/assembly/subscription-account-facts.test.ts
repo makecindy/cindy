@@ -418,6 +418,108 @@ test('a rejected OpenAI token keeps the account signed out until the token chang
     'quota-reset', 'quota-reset', 'token-invalidated', 'login']);
 });
 
+function switchingSlots() {
+  const s = { now: START, owner: 'owner-a', hold: 0, held: false, fail: false, unmarked: false,
+    who: new Map<string, string | null>(), workspace: 'workspace-1' };
+  const changes: string[] = [];
+  const source = createHostSubscriptionAccountFacts({
+    pool: () => ({ ...defaultPool(), accounts: ['slot', 'other'].map(id => ({ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id,
+      lastConfirmedIdentity: 'saved@example.invalid' })) }),
+    defaultBound: () => true, signingIn: () => false,
+    async readAuth(provider, accountId) {
+      if (s.fail) throw new Error('read failed');
+      const who = s.who.get(accountId);
+      if (!who) return { authenticated: false };
+      if (s.unmarked) return { authenticated: true };
+      return provider === 'openai' ? { authenticated: true, identity: who, accountKey: `${who.trim().toLowerCase()}|${s.workspace}` }
+        : { authenticated: true, identity: who };
+    },
+    async readUsage() { return undefined; },
+    async readModels() { return undefined; },
+    unreachable: () => false,
+  }, { owner: () => s.owner, held: () => s.held, holdGeneration: () => s.hold, now: () => s.now });
+  source.onAccountChange(change => changes.push(`${change.accountId}:${change.reason}`));
+  const read = (provider: SubscriptionProvider, accountId = 'slot') => { s.now += 30_000; return source.facts(provider, accountId, ok); };
+  return { s, changes, source, read };
+}
+
+test('a different account in a slot is announced once even after a sign-out, a failed read, a hold or an invalidation in between', async () => {
+  for (const provider of ['openai', 'anthropic'] as const) {
+    const f = switchingSlots();
+    const login = async (who: string) => { f.s.who.set('slot', who); return (await f.read(provider))?.identity; };
+    await login('a@example.invalid');
+    assert.equal(await login('b@example.invalid'), 'b@example.invalid');
+    f.s.who.set('slot', null);
+    assert.equal((await f.read(provider))?.authenticated, false);
+    assert.equal(await login('c@example.invalid'), 'c@example.invalid');
+    f.s.fail = true;
+    assert.equal((await f.read(provider))?.unavailable, true);
+    f.s.fail = false;
+    assert.equal(await login('d@example.invalid'), 'd@example.invalid');
+    f.s.held = true;
+    f.s.hold++;
+    await assert.rejects(f.read(provider), refused);
+    f.s.who.set('slot', 'e@example.invalid');
+    f.s.held = false;
+    f.s.hold++;
+    assert.equal((await f.read(provider))?.identity, 'e@example.invalid');
+    f.source.rejectCredential(provider, 'slot');
+    f.source.invalidate(provider, 'slot', 'logout');
+    f.source.invalidate(provider, null, 'login');
+    assert.equal(await login('f@example.invalid'), 'f@example.invalid');
+    assert.deepEqual(f.changes, ['slot:account-switch', 'slot:account-switch', 'slot:account-switch', 'slot:account-switch',
+      'slot:token-invalidated', 'slot:logout', 'null:login', 'slot:account-switch'], provider);
+    f.source.close();
+  }
+  const f = switchingSlots();
+  f.s.who.set('slot', 'w@example.invalid');
+  await f.read('openai');
+  f.s.workspace = 'workspace-2';
+  assert.equal((await f.read('openai'))?.identity, 'w@example.invalid');
+  assert.deepEqual(f.changes, ['slot:account-switch']);
+  f.source.close();
+});
+
+test('the same account coming back, a login without an account mark, another slot or another owner is not announced as a switch', async () => {
+  for (const provider of ['openai', 'anthropic'] as const) {
+    const f = switchingSlots();
+    f.s.who.set('slot', 'a@example.invalid');
+    await f.read(provider);
+    f.s.fail = true;
+    await f.read(provider);
+    f.s.fail = false;
+    await f.read(provider);
+    f.s.who.set('slot', null);
+    await f.read(provider);
+    f.s.who.set('slot', ' A@Example.invalid ');
+    assert.equal((await f.read(provider))?.authenticated, true);
+    f.source.rejectCredential(provider, 'slot');
+    f.source.invalidate(provider, 'slot', 'login');
+    f.s.who.set('slot', 'a@example.invalid');
+    await f.read(provider);
+    f.s.unmarked = true;
+    assert.equal((await f.read(provider))?.authenticated, true);
+    f.s.unmarked = false;
+    await f.read(provider);
+    f.s.who.set('other', 'b@example.invalid');
+    assert.equal((await f.read(provider, 'other'))?.identity, 'b@example.invalid');
+    f.s.owner = 'owner-b';
+    f.s.who.set('slot', 'c@example.invalid');
+    assert.equal((await f.read(provider))?.identity, 'c@example.invalid');
+    f.s.owner = 'owner-a';
+    f.s.who.set('slot', 'a@example.invalid');
+    assert.equal((await f.read(provider))?.identity, 'a@example.invalid');
+    assert.deepEqual(f.changes, ['slot:token-invalidated', 'slot:login'], provider);
+    f.s.unmarked = true;
+    await f.read(provider);
+    f.s.unmarked = false;
+    f.s.who.set('slot', 'd@example.invalid');
+    await f.read(provider);
+    assert.deepEqual(f.changes.slice(2), ['slot:account-switch'], provider);
+    f.source.close();
+  }
+});
+
 test('a bound default account stops reading as signed in once its binding is removed, including from the cache', async t => {
   const f = await fixture(t, {});
   bindNativeProviderAuth('anthropic');
