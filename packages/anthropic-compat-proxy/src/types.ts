@@ -66,6 +66,7 @@ export interface RoutingDecision {
   dispatchGenerationValid?: () => boolean;
   forwardLifecycle?: ForwardLifecycleObserver;
   upstreamH2Keepalive?: boolean;
+  suppressSensitiveLogs?: boolean;
   transformRequestBody?: (
     body: Buffer,
     ctx: RequestTransformCtx,

@@ -1099,6 +1099,266 @@ describe('Copilot Business H2 keepalive routing scope and desktop worker env', (
           clearSessionProvider(sid);
         }
       }
+
+      const earlyExitCases: Array<{
+        label: string;
+        setup: (sid: string, tok: string) => {
+          onOAuth: () => void;
+          cleanup: () => void;
+        };
+      }> = [
+        {
+          label: 'pooled_unreg',
+          setup: (sid, tok) => {
+            setSessionProvider(sid, 'pool-logical-provider');
+            const unbind = bindPoolExecutionRoute(sid, {
+              providerId: 'pool-logical-provider',
+              connectionId: 'copilot-business-direct',
+              logicalModel: 'gemini-4-neon',
+              assertCurrent: () => {},
+              captureTurnRejection: () => {},
+            } as never);
+            const unreg = registerPiProxySession(sid, tok, () => 'copilot-business-direct');
+            return {
+              onOAuth: () => { unreg(); },
+              cleanup: () => { unbind(); unreg(); clearSessionProvider(sid); },
+            };
+          },
+        },
+        {
+          label: 'pooled_unbind',
+          setup: (sid, tok) => {
+            setSessionProvider(sid, 'pool-logical-provider');
+            const unbind = bindPoolExecutionRoute(sid, {
+              providerId: 'pool-logical-provider',
+              connectionId: 'copilot-business-direct',
+              logicalModel: 'gemini-4-neon',
+              assertCurrent: () => {},
+              captureTurnRejection: () => {},
+            } as never);
+            const unreg = registerPiProxySession(sid, tok, () => 'copilot-business-direct');
+            return {
+              onOAuth: () => { unbind(); },
+              cleanup: () => { unbind(); unreg(); clearSessionProvider(sid); },
+            };
+          },
+        },
+        {
+          label: 'normal_mutation',
+          setup: (sid, tok) => {
+            setSessionProvider(sid, 'copilot-business-direct');
+            const unreg = registerPiProxySession(sid, tok, () => 'copilot-business-direct');
+            return {
+              onOAuth: () => {
+                const mut = beginProviderRouteMutation('copilot-business-direct');
+                mut.commit();
+                mut();
+              },
+              cleanup: () => { unreg(); clearSessionProvider(sid); },
+            };
+          },
+        },
+        {
+          label: 'subagent_mutation',
+          setup: (sid, tok) => {
+            const unreg = registerPiProxySession(sid, tok, () => 'copilot-business-direct', { scope: 'subagent-route' });
+            return {
+              onOAuth: () => {
+                const mut = beginProviderRouteMutation('copilot-business-direct');
+                mut.commit();
+                mut();
+              },
+              cleanup: () => { unreg(); },
+            };
+          },
+        },
+        {
+          label: 'pooled_mutation',
+          setup: (sid, tok) => {
+            setSessionProvider(sid, 'pool-logical-provider');
+            const unbind = bindPoolExecutionRoute(sid, {
+              providerId: 'pool-logical-provider',
+              connectionId: 'copilot-business-direct',
+              logicalModel: 'gemini-4-neon',
+              assertCurrent: () => {},
+              captureTurnRejection: () => {},
+            } as never);
+            const unreg = registerPiProxySession(sid, tok, () => 'copilot-business-direct');
+            return {
+              onOAuth: () => {
+                const mut = beginProviderRouteMutation('copilot-business-direct');
+                mut.commit();
+                mut();
+              },
+              cleanup: () => { unbind(); unreg(); clearSessionProvider(sid); },
+            };
+          },
+        },
+        {
+          label: 'normal_guest_release',
+          setup: (sid, tok) => {
+            const guest = registerGuestProviderRoute(sid, 'copilot-business-direct', () => true);
+            const unreg = registerPiProxySession(sid, tok, () => 'copilot-business-direct');
+            return {
+              onOAuth: () => { guest.release(); },
+              cleanup: () => { guest.release(); unreg(); clearSessionProvider(sid); },
+            };
+          },
+        },
+      ];
+
+      for (const testCase of earlyExitCases) {
+        const logs: Array<{ level: string; msg: string; ctx: Record<string, unknown> }> = [];
+        const logger = {
+          debug: (msg: string, ctx?: Record<string, unknown>) => logs.push({ level: 'debug', msg, ctx: ctx ?? {} }),
+          info: (msg: string, ctx?: Record<string, unknown>) => logs.push({ level: 'info', msg, ctx: ctx ?? {} }),
+          warn: (msg: string, ctx?: Record<string, unknown>) => logs.push({ level: 'warn', msg, ctx: ctx ?? {} }),
+          error: (msg: string, ctx?: Record<string, unknown>) => logs.push({ level: 'error', msg, ctx: ctx ?? {} }),
+          isDebugEnabled: () => true,
+        };
+        const sid = `early-exit-${testCase.label}`;
+        const tok = `tok-${sid}`;
+        const state = testCase.setup(sid, tok);
+        setOAuthTokenReader(async () => {
+          state.onOAuth();
+          return BUSINESS_TOKEN;
+        });
+
+        let forkCount = 0;
+        const host = createAnthropicCompatProxyHost(createHostPorts(true));
+        const realProxy = await createRealProxy({
+          upstream: 'https://gateway.example.com',
+          transformRequest: [],
+          logger,
+          debugDumpRequestBody: true,
+          resolveOutboundProxy: () => `http://127.0.0.1:${proxyPort}`,
+          routingTransform: host.createModelRoutingTransform(),
+          h2Keepalive: {
+            tlsCaPemForTest: generated.cert,
+            forkWorker: () => {
+              forkCount += 1;
+              return { postMessage() {}, kill() { return true; }, on() {} };
+            },
+          },
+        });
+        try {
+          const status = await sendReq(
+            realProxy.url,
+            `/chat/completions?key=early-secret-${testCase.label}`,
+            { model: 'gemini-4-neon', stream: true, messages: [{ role: 'user', content: `EARLY_BODY_${testCase.label}` }] },
+            {
+              'x-cindy-pi-session-id': sid,
+              'x-cindy-pi-session-token': tok,
+              'x-cindy-pi-provider-id': 'copilot-business-direct',
+            },
+          );
+          expect(status, testCase.label).toBe(503);
+          expect(forkCount, testCase.label).toBe(0);
+          const serialized = JSON.stringify(logs);
+          expect(serialized, testCase.label).not.toContain(`early-secret-${testCase.label}`);
+          expect(serialized, testCase.label).not.toContain(`EARLY_BODY_${testCase.label}`);
+        } finally {
+          await realProxy.dispose();
+          state.cleanup();
+        }
+      }
+
+      for (const contrast of ['off_mode', 'on_non_target_spoof', 'on_non_target_nonstream'] as const) {
+        const logs: Array<{ level: string; msg: string; ctx: Record<string, unknown> }> = [];
+        const logger = {
+          debug: (msg: string, ctx?: Record<string, unknown>) => logs.push({ level: 'debug', msg, ctx: ctx ?? {} }),
+          info: (msg: string, ctx?: Record<string, unknown>) => logs.push({ level: 'info', msg, ctx: ctx ?? {} }),
+          warn: (msg: string, ctx?: Record<string, unknown>) => logs.push({ level: 'warn', msg, ctx: ctx ?? {} }),
+          error: (msg: string, ctx?: Record<string, unknown>) => logs.push({ level: 'error', msg, ctx: ctx ?? {} }),
+          isDebugEnabled: () => true,
+        };
+        const sid = `early-contrast-${contrast}`;
+        const tok = `tok-${sid}`;
+        const providerId = contrast === 'on_non_target_spoof' ? 'copilot-spoof-host' : 'copilot-business-direct';
+        setSessionProvider(sid, providerId);
+        const unreg = registerPiProxySession(sid, tok, () => providerId);
+        setOAuthTokenReader(async () => {
+          const mut = beginProviderRouteMutation(providerId);
+          mut.commit();
+          mut();
+          return BUSINESS_TOKEN;
+        });
+
+        const host = createAnthropicCompatProxyHost(createHostPorts(contrast !== 'off_mode'));
+        const realProxy = await createRealProxy({
+          upstream: 'https://gateway.example.com',
+          transformRequest: [],
+          logger,
+          debugDumpRequestBody: true,
+          resolveOutboundProxy: () => `http://127.0.0.1:${proxyPort}`,
+          routingTransform: host.createModelRoutingTransform(),
+          ...(contrast !== 'off_mode'
+            ? {
+                h2Keepalive: {
+                  tlsCaPemForTest: generated.cert,
+                  forkWorker: () => ({ postMessage() {}, kill() { return true; }, on() {} }),
+                },
+              }
+            : {}),
+        });
+        try {
+          const status = await sendReq(
+            realProxy.url,
+            `/chat/completions?key=contrast-query-${contrast}`,
+            {
+              model: 'gemini-4-neon',
+              stream: contrast !== 'on_non_target_nonstream',
+              messages: [{ role: 'user', content: `CONTRAST_BODY_${contrast}` }],
+            },
+            {
+              'x-cindy-pi-session-id': sid,
+              'x-cindy-pi-session-token': tok,
+              'x-cindy-pi-provider-id': providerId,
+            },
+          );
+          expect(status, contrast).toBe(503);
+          const serialized = JSON.stringify(logs);
+          expect(serialized, contrast).toContain(`contrast-query-${contrast}`);
+          expect(serialized, contrast).toContain(`CONTRAST_BODY_${contrast}`);
+        } finally {
+          await realProxy.dispose();
+          unreg();
+          clearSessionProvider(sid);
+        }
+      }
+
+      capturedProxyOptions.length = 0;
+      const hostIngress = createAnthropicCompatProxyHost(createHostPorts(true));
+      await hostIngress.ensureAnthropicCompatProxyReady();
+      const ingressOpt = capturedProxyOptions[0]?.h2Keepalive as {
+        isIngressSensitiveCandidate?: (ctx: {
+          method: string;
+          url: string;
+          headers: Record<string, string>;
+        }) => boolean;
+      };
+      expect(typeof ingressOpt?.isIngressSensitiveCandidate).toBe('function');
+      expect(ingressOpt.isIngressSensitiveCandidate!({
+        method: 'POST',
+        url: '/chat/completions?key=s',
+        headers: {
+          'x-cindy-pi-session-id': 'pi-ing-1',
+          'x-cindy-pi-provider-id': 'copilot-business-direct',
+        },
+      })).toBe(true);
+      expect(ingressOpt.isIngressSensitiveCandidate!({
+        method: 'POST',
+        url: '/chat/completions?key=s',
+        headers: {
+          'x-cindy-pi-session-id': 'pi-ing-2',
+          'x-cindy-pi-provider-id': 'copilot-spoof-host',
+        },
+      })).toBe(false);
+      expect(ingressOpt.isIngressSensitiveCandidate!({
+        method: 'POST',
+        url: '/v1/messages?key=s',
+        headers: {},
+      })).toBe(false);
     } finally {
       setOAuthTokenReader(async () => BUSINESS_TOKEN);
       if (prevTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;

@@ -3366,4 +3366,447 @@ describe('h2 keepalive isolated worker and proxy transport', () => {
       else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls;
     }
   });
+
+  it('strips query on ingress 413 for Pi chat candidates and redacts responseObserver errors and content-type parameters on matched streams while preserving OFF and non-target logs', async () => {
+    const bigPayload = Buffer.from(JSON.stringify({ model: 'm', stream: true, pad: 'A'.repeat(5 * 1024) }), 'utf8');
+    const sendChunkedPost = (
+      baseUrl: string,
+      reqPath: string,
+      payload: Buffer,
+      extraHeaders: Record<string, string> = {},
+    ): Promise<number> => new Promise((resolve) => {
+      const u = new URL(reqPath, baseUrl);
+      const req = httpRequest({
+        hostname: u.hostname,
+        port: Number(u.port),
+        path: `${u.pathname}${u.search}`,
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'transfer-encoding': 'chunked',
+          ...extraHeaders,
+        },
+      }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', () => resolve(0));
+      req.write(payload.subarray(0, 2048));
+      req.end(payload.subarray(2048));
+    });
+
+    const onIngressLogs = createCaptureLogger();
+    const onIngressProxy = await createAnthropicCompatProxy({
+      upstream: 'https://gateway.example.com',
+      maxRequestBodyBytes: 1024,
+      transformRequest: [],
+      logger: onIngressLogs.logger,
+      h2Keepalive: {
+        forkWorker: () => ({ postMessage() {}, kill() { return true; }, on() {} }),
+      },
+    });
+    try {
+      const declaredRes = await postStreamRequest(
+        onIngressProxy.url,
+        '/chat/completions?key=ingress-declared-secret',
+        bigPayload,
+        { 'x-cindy-pi-session-id': 'pi-ing-s1' },
+      );
+      expect(declaredRes.status).toBe(413);
+      const chunkedStatus = await sendChunkedPost(
+        onIngressProxy.url,
+        '/chat/completions?key=ingress-chunked-secret',
+        bigPayload,
+        { 'x-cindy-pi-session-id': 'pi-ing-s2' },
+      );
+      expect(chunkedStatus).toBe(413);
+      const nonTargetRes = await postStreamRequest(
+        onIngressProxy.url,
+        '/v1/messages?key=non-target-ingress-visible',
+        bigPayload,
+      );
+      expect(nonTargetRes.status).toBe(413);
+      const serialized = JSON.stringify(onIngressLogs.logs);
+      expect(serialized).not.toContain('ingress-declared-secret');
+      expect(serialized).not.toContain('ingress-chunked-secret');
+      expect(serialized).toContain('non-target-ingress-visible');
+    } finally {
+      await onIngressProxy.dispose();
+    }
+
+    const offIngressLogs = createCaptureLogger();
+    const offIngressProxy = await createAnthropicCompatProxy({
+      upstream: 'https://gateway.example.com',
+      maxRequestBodyBytes: 1024,
+      transformRequest: [],
+      logger: offIngressLogs.logger,
+    });
+    try {
+      const declaredRes = await postStreamRequest(
+        offIngressProxy.url,
+        '/chat/completions?key=off-declared-visible',
+        bigPayload,
+        { 'x-cindy-pi-session-id': 'pi-ing-off' },
+      );
+      expect(declaredRes.status).toBe(413);
+      const chunkedStatus = await sendChunkedPost(
+        offIngressProxy.url,
+        '/chat/completions?key=off-chunked-visible',
+        bigPayload,
+        { 'x-cindy-pi-session-id': 'pi-ing-off-2' },
+      );
+      expect(chunkedStatus).toBe(413);
+      const serialized = JSON.stringify(offIngressLogs.logs);
+      expect(serialized).toContain('off-declared-visible');
+      expect(serialized).toContain('off-chunked-visible');
+    } finally {
+      await offIngressProxy.dispose();
+    }
+
+    let respMode: 'sse_200' | 'buffered_400' | 'status_401' = 'sse_200';
+    const h2Origin = http2.createSecureServer({ key: certPair.key, cert: certPair.cert });
+    h2Origin.on('session', (s) => { s.on('error', () => {}); });
+    h2Origin.on('request', (req, res) => {
+      req.resume();
+      req.on('end', () => {
+        if (respMode === 'sse_200') {
+          res.writeHead(200, { 'content-type': 'text/event-stream; secret=sse-ct-secret' });
+          res.end('data: {"choices":[{"delta":{"content":"OBSERVER_SSE_ECHO_SECRET"}}]}\n\ndata: [DONE]\n\n');
+          return;
+        }
+        if (respMode === 'buffered_400') {
+          res.writeHead(400, { 'content-type': 'application/json; secret=buf400-ct-secret' });
+          res.end(JSON.stringify({ error: { message: 'OBSERVER_400_ECHO_SECRET' } }));
+          return;
+        }
+        res.writeHead(401, { 'content-type': 'application/json; secret=status401-ct-secret' });
+        res.end(JSON.stringify({ error: { message: 'UNAUTHORIZED_BODY_SECRET' } }));
+      });
+    });
+    const h2Port = await listenAnyLoopbackServer(h2Origin);
+    cleanups.push(() => new Promise<void>((resolve) => h2Origin.close(() => resolve())));
+
+    const h1Origin = tls.createServer({
+      key: certPair.key,
+      cert: certPair.cert,
+      ALPNProtocols: ['http/1.1'],
+    }, (socket) => {
+      let buf = '';
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const sep = buf.indexOf('\r\n\r\n');
+        if (sep === -1) return;
+        const lenMatch = /content-length:\s*(\d+)/i.exec(buf.slice(0, sep));
+        const expected = lenMatch ? Number(lenMatch[1]) : 0;
+        if (Buffer.byteLength(buf.slice(sep + 4)) < expected) return;
+        if (respMode === 'sse_200') {
+          const body = 'data: {"choices":[{"delta":{"content":"OBSERVER_SSE_ECHO_SECRET"}}]}\n\ndata: [DONE]\n\n';
+          socket.end(
+            `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; secret=sse-ct-secret\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+          );
+          return;
+        }
+        if (respMode === 'buffered_400') {
+          const body = JSON.stringify({ error: { message: 'OBSERVER_400_ECHO_SECRET' } });
+          socket.end(
+            `HTTP/1.1 400 Bad Request\r\nContent-Type: application/json; secret=buf400-ct-secret\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+          );
+          return;
+        }
+        const body = JSON.stringify({ error: { message: 'UNAUTHORIZED_BODY_SECRET' } });
+        socket.end(
+          `HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; secret=status401-ct-secret\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+        );
+      });
+    });
+    const h1Port = await listenAnyLoopbackServer(h1Origin);
+    cleanups.push(() => new Promise<void>((resolve) => h1Origin.close(() => resolve())));
+
+    const unmatchedRule: RecoveryRule = {
+      id: 'unmatched-400-observer-test',
+      statusCodes: [400],
+      enabled: () => true,
+      matches: () => false,
+      strip: () => null,
+    };
+    const prevTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+    try {
+      for (const [label, port] of [['h2', h2Port], ['h1-fallback', h1Port]] as const) {
+        const logs = createCaptureLogger(true);
+        const p = await createAnthropicCompatProxy({
+          upstream: `https://127.0.0.1:${port}`,
+          transformRequest: [],
+          recoveryRules: [unmatchedRule],
+          logger: logs.logger,
+          responseObserver: () => ({
+            onData: (chunk) => {
+              throw new Error(`OBSERVER_ECHO:${chunk.toString('utf8')}`);
+            },
+          }),
+          routingTransform: () => ({ upstreamH2Keepalive: true }),
+          h2Keepalive: {
+            forkWorker: forkBundledWorker(),
+            tlsCaPemForTest: certPair.cert,
+            allowLoopbackTargetForTest: true,
+          },
+        });
+        try {
+          respMode = 'sse_200';
+          const r200 = await postStreamRequest(p.url, '/chat/completions', JSON.stringify({ model: 'm', stream: true }));
+          expect(r200.status, `${label} 200`).toBe(200);
+          respMode = 'buffered_400';
+          const r400 = await postStreamRequest(p.url, '/chat/completions', JSON.stringify({ model: 'm', stream: true }));
+          expect(r400.status, `${label} 400`).toBe(400);
+          respMode = 'status_401';
+          const r401 = await postStreamRequest(p.url, '/chat/completions', JSON.stringify({ model: 'm', stream: true }));
+          expect(r401.status, `${label} 401`).toBe(401);
+
+          const serialized = JSON.stringify(logs.logs);
+          expect(serialized, label).not.toContain('OBSERVER_SSE_ECHO_SECRET');
+          expect(serialized, label).not.toContain('OBSERVER_400_ECHO_SECRET');
+          expect(serialized, label).not.toContain('UNAUTHORIZED_BODY_SECRET');
+          expect(serialized, label).not.toContain('sse-ct-secret');
+          expect(serialized, label).not.toContain('buf400-ct-secret');
+          expect(serialized, label).not.toContain('status401-ct-secret');
+          expect(logs.logs.some((l) => l.msg === 'responseObserver threw on data' && l.ctx.err === 'response_observer_error'), label).toBe(true);
+          expect(logs.logs.some((l) => l.msg === 'responseObserver threw on buffered recovery response' && l.ctx.err === 'response_observer_error'), label).toBe(true);
+          const warn401 = logs.logs.find((l) => l.msg === '◀ upstream response (non-2xx)' && l.ctx.status === 401);
+          expect(warn401?.ctx.contentType, label).toBe('application/json');
+        } finally {
+          await p.dispose();
+        }
+      }
+
+      const offLogs = createCaptureLogger(true);
+      const offProxy = await createAnthropicCompatProxy({
+        upstream: `https://127.0.0.1:${h1Port}`,
+        transformRequest: [],
+        logger: offLogs.logger,
+        responseObserver: () => ({
+          onData: (chunk) => {
+            throw new Error(`OFF_OBSERVER_ECHO:${chunk.toString('utf8')}`);
+          },
+        }),
+      });
+      try {
+        respMode = 'status_401';
+        const r401 = await postStreamRequest(offProxy.url, '/chat/completions', JSON.stringify({ model: 'm', stream: true }));
+        expect(r401.status).toBe(401);
+        const serialized = JSON.stringify(offLogs.logs);
+        expect(serialized).toContain('OFF_OBSERVER_ECHO');
+        expect(serialized).toContain('status401-ct-secret');
+      } finally {
+        await offProxy.dispose();
+      }
+    } finally {
+      if (prevTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls;
+    }
+  });
+
+  it('preserves baseline 400 requestSizeRetry passthrough when h2Keepalive is off or request is non-target', async () => {
+    const h1Origin = tls.createServer({
+      key: certPair.key,
+      cert: certPair.cert,
+      ALPNProtocols: ['http/1.1'],
+    }, (socket) => {
+      let buf = '';
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const sep = buf.indexOf('\r\n\r\n');
+        if (sep === -1) return;
+        const lenMatch = /content-length:\s*(\d+)/i.exec(buf.slice(0, sep));
+        const expected = lenMatch ? Number(lenMatch[1]) : 0;
+        if (Buffer.byteLength(buf.slice(sep + 4)) < expected) return;
+        const body = JSON.stringify({ error: { message: 'request body too large (exceeds max request size)' } });
+        socket.end(
+          `HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+        );
+      });
+    });
+    const originPort = await listenAnyLoopbackServer(h1Origin);
+    cleanups.push(() => new Promise<void>((resolve) => h1Origin.close(() => resolve())));
+
+    const prevTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+    try {
+      for (const mode of ['off', 'on_non_target_path', 'on_non_target_nonstream'] as const) {
+        let throwOnRecovery = false;
+        const observerEnds: number[] = [];
+        const completes: number[] = [];
+        const failures: string[] = [];
+        const logs = createCaptureLogger();
+        const p = await createAnthropicCompatProxy({
+          upstream: `https://127.0.0.1:${originPort}`,
+          transformRequest: [],
+          logger: logs.logger,
+          responseObserver: () => ({
+            onEnd: () => { observerEnds.push(1); },
+          }),
+          routingTransform: () => ({
+            ...(mode === 'off' ? {} : { upstreamH2Keepalive: true }),
+            forwardLifecycle: {
+              onComplete: (s) => { completes.push(s); },
+              onFailure: (f) => { failures.push(f); },
+            },
+          }),
+          requestSizeRetry: async () => {
+            throwOnRecovery = true;
+            return Buffer.from(JSON.stringify({ model: 'm', stream: mode !== 'on_non_target_nonstream', shrunk: true }), 'utf8');
+          },
+          revalidateBeforeDispatch: () => {
+            if (throwOnRecovery) throw new Error('recovery_reval_throw');
+            return null;
+          },
+          ...(mode === 'off'
+            ? {}
+            : {
+                h2Keepalive: {
+                  forkWorker: () => { throw new Error('non-target must not fork worker'); },
+                  tlsCaPemForTest: certPair.cert,
+                  allowLoopbackTargetForTest: true,
+                },
+              }),
+        });
+        try {
+          const reqPath = mode === 'on_non_target_path' ? '/v1/messages' : '/chat/completions';
+          const res = await postStreamRequest(
+            p.url,
+            reqPath,
+            JSON.stringify({ model: 'm', stream: mode !== 'on_non_target_nonstream', payload: 'large' }),
+          );
+          expect(res.status, mode).toBe(400);
+          expect(observerEnds, mode).toEqual([1]);
+          expect(completes, mode).toEqual([400]);
+          expect(failures, mode).toEqual([]);
+          expect(logs.logs.some((l) => l.msg === 'retry dispatch gate failed'), mode).toBe(false);
+        } finally {
+          await p.dispose();
+        }
+      }
+    } finally {
+      if (prevTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls;
+    }
+  });
+
+  it('coordinates H2 terminal logs and counters on invalid 200 application/json with [DONE] and on proxy-stopped open 413 without client_cancelled', async () => {
+    let originMode: 'json_with_done' | 'open_413' = 'json_with_done';
+    let originPosts = 0;
+    const h2Origin = http2.createSecureServer({ key: certPair.key, cert: certPair.cert });
+    h2Origin.on('session', (s) => { s.on('error', () => {}); });
+    h2Origin.on('stream', (stream: ServerHttp2Stream) => {
+      stream.on('error', () => {});
+      stream.resume();
+      stream.on('end', () => {
+        originPosts += 1;
+        if (originMode === 'json_with_done') {
+          const delta53 = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n';
+          stream.respond({ ':status': 200, 'content-type': 'application/json' });
+          stream.write(delta53);
+          stream.end('data: [DONE]\n\n');
+          return;
+        }
+        stream.respond({ ':status': 413, 'content-type': 'application/json' });
+        stream.write('{"error":{"message":"payload too large"}}');
+      });
+    });
+    const h2Port = await listenAnyLoopbackServer(h2Origin);
+    cleanups.push(() => new Promise<void>((resolve) => h2Origin.close(() => resolve())));
+
+    const jsonLogs = createCaptureLogger();
+    const jsonObserverEnds: number[] = [];
+    const jsonObserverErrors: string[] = [];
+    const jsonCompletes: number[] = [];
+    const jsonFailures: Array<{ failure: string; status?: number }> = [];
+    const jsonProxy = await createAnthropicCompatProxy({
+      upstream: `https://127.0.0.1:${h2Port}`,
+      transformRequest: [],
+      logger: jsonLogs.logger,
+      responseObserver: () => ({
+        onEnd: () => { jsonObserverEnds.push(1); },
+        onError: (err) => { jsonObserverErrors.push(err.message); },
+      }),
+      routingTransform: () => ({
+        upstreamH2Keepalive: true,
+        forwardLifecycle: {
+          onComplete: (s) => { jsonCompletes.push(s); },
+          onFailure: (failure, status) => { jsonFailures.push({ failure, status }); },
+        },
+      }),
+      h2Keepalive: {
+        forkWorker: forkBundledWorker(),
+        tlsCaPemForTest: certPair.cert,
+        allowLoopbackTargetForTest: true,
+      },
+    });
+    try {
+      originMode = 'json_with_done';
+      const res = await postStreamRequest(jsonProxy.url, '/chat/completions', JSON.stringify({ model: 'm', stream: true }));
+      expect(res.status).toBe(502);
+      expect(res.body.toString('utf8')).toContain('non_sse_stream_response');
+      expect(jsonObserverEnds).toEqual([]);
+      expect(jsonObserverErrors).toHaveLength(1);
+      expect(jsonCompletes).toEqual([]);
+      expect(jsonFailures).toEqual([{ failure: 'response-error', status: 200 }]);
+      expect(jsonLogs.logs.some((l) => l.msg === 'h2 keepalive upstream transport completed')).toBe(false);
+      const failedLogs = jsonLogs.logs.filter((l) => l.msg === 'h2 keepalive upstream transport failed');
+      expect(failedLogs).toHaveLength(1);
+      expect(failedLogs[0].ctx.reason).toBe('non_sse_stream_response');
+      expect(failedLogs[0].ctx.transportCompletedCount).toBe(0);
+    } finally {
+      await jsonProxy.dispose();
+    }
+
+    originMode = 'open_413';
+    originPosts = 0;
+    let throwOnRecoveryRevalidate = false;
+    const open413Logs = createCaptureLogger();
+    const open413Failures: string[] = [];
+    const open413Proxy = await createAnthropicCompatProxy({
+      upstream: `https://127.0.0.1:${h2Port}`,
+      transformRequest: [],
+      logger: open413Logs.logger,
+      routingTransform: () => ({
+        upstreamH2Keepalive: true,
+        forwardLifecycle: {
+          onFailure: (f) => { open413Failures.push(f); },
+        },
+      }),
+      oversizedRequestRecovery: () => async () => {
+        throwOnRecoveryRevalidate = true;
+        return Buffer.from(JSON.stringify({ model: 'm', stream: true, shrunk: true }), 'utf8');
+      },
+      revalidateBeforeDispatch: () => {
+        if (throwOnRecoveryRevalidate) throw new Error('open413_reval_boom');
+        return null;
+      },
+      h2Keepalive: {
+        forkWorker: forkBundledWorker(),
+        tlsCaPemForTest: certPair.cert,
+        allowLoopbackTargetForTest: true,
+      },
+    });
+    try {
+      const res = await postStreamRequest(
+        open413Proxy.url,
+        '/chat/completions',
+        JSON.stringify({ model: 'm', stream: true, pad: 'B'.repeat(200) }),
+      );
+      expect(res.status).toBe(503);
+      expect(res.body.toString('utf8')).toContain('dispatch_revalidation_error');
+      expect(originPosts).toBe(1);
+      expect(open413Failures).toEqual(['retry-error']);
+      expect(open413Logs.logs.some((l) => l.msg === 'h2 keepalive upstream transport cancelled' || l.ctx.reason === 'client_cancelled')).toBe(false);
+      const terminalLogs = open413Logs.logs.filter((l) => l.ctx.reqId === 1 && l.msg.startsWith('h2 keepalive upstream transport '));
+      expect(terminalLogs).toHaveLength(1);
+      expect(terminalLogs[0].msg).toBe('h2 keepalive upstream transport completed');
+      expect(terminalLogs[0].ctx.status).toBe(413);
+      expect(terminalLogs[0].ctx.proxyStoppedErrorBody).toBe(true);
+      expect(terminalLogs[0].ctx.transportCompletedCount).toBe(0);
+    } finally {
+      await open413Proxy.dispose();
+    }
+  });
 });

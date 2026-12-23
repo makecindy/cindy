@@ -106,6 +106,11 @@ export interface H2KeepaliveProxyOptions {
   rxWindowBytes?: number;
   uploadWindowBytes?: number;
   uploadChunkBytes?: number;
+  isIngressSensitiveCandidate?: (ctx: {
+    readonly method: string;
+    readonly url: string;
+    readonly headers: Readonly<Record<string, string>>;
+  }) => boolean;
   tlsCaPemForTest?: string;
   allowLoopbackTargetForTest?: boolean;
 }

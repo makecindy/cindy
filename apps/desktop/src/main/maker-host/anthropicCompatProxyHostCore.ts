@@ -188,6 +188,46 @@ function isStrictCopilotBusinessChatCompletionsRoute(
   return isStrictCopilotBusinessChatCompletionsPath(upstreamPathname);
 }
 
+function isCopilotBusinessEarlyRedactionCandidate(
+  providerId: string | null | undefined,
+  sessionId: string | null,
+  requestUrl: string,
+  wireModel?: string,
+): boolean {
+  if (!providerId || providerId === 'xd') return false;
+  const provider = getActiveCatalog().providers.find((candidate) => candidate.id === providerId);
+  if (!provider) return false;
+  const routing = sessionId
+    ? sessionProviderRoutingForModel(sessionId, provider, 'pi', wireModel)
+    : providerRoutingForModel(provider, 'pi', wireModel);
+  if (!routing) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(routing.upstream);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.port !== '' && parsed.port !== '443') return false;
+  if (parsed.username !== '' || parsed.password !== '') return false;
+  const host = parsed.hostname.toLowerCase();
+  const isCandidateHost =
+    host === COPILOT_BUSINESS_HOST
+    || (host === 'api.individual.githubcopilot.com' && routing.authStrategy === 'oauth-token');
+  if (!isCandidateHost) return false;
+  const basePath = parsed.pathname.replace(/\/+$/, '');
+  const routedPath = routing.requestPath ?? requestUrl;
+  const queryIndex = routedPath.indexOf('?');
+  const routedPathname = queryIndex === -1 ? routedPath : routedPath.slice(0, queryIndex);
+  const upstreamBasePath =
+    routedPathname === '/v1' || routedPathname.startsWith('/v1/')
+      ? basePath.replace(/\/v1$/, '')
+      : basePath;
+  const upstreamPathname =
+    `${upstreamBasePath}${routedPathname.startsWith('/') ? routedPathname : `/${routedPathname}`}`;
+  return isStrictCopilotBusinessChatCompletionsPath(upstreamPathname);
+}
+
 export function createAnthropicCompatProxyHost(ports: AnthropicCompatProxyHostPorts) {
 const imagePreprocessor = createInlineImagePreprocessor();
 const { createAttachmentRecovery, createRequestSizeController, outboundFetch, isOpenAiSubscriptionProviderId, createPiWebSocketRequestPreparer, resolvePiWebSocketUpstream, piWebSocketTransforms, isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId, getPiNativeSubscriptionHandler, getResponsesBridgeHandler, subscriptionRequestAllowsFast, withSubscriptionFastRequestPolicy, resolveDesktopOutboundProxy, claudeUpstreamEndpoint, readSilentEncryptedRetrySettings } = ports;
@@ -597,6 +637,7 @@ function createModelRoutingTransform(): RoutingTransform {
   const fastIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId?: string | null; providerId?: string | null }>();
   const runtimePluginIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId: string; providerId?: string | null }>();
   const eligiblePiCopilotH2Validators = new WeakMap<RequestTransformCtx, () => boolean>();
+  const eligibleCopilotH2SensitiveRedactions = new WeakSet<RequestTransformCtx>();
   const route = async (
     body: unknown,
     ctx: RequestTransformCtx,
@@ -604,6 +645,26 @@ function createModelRoutingTransform(): RoutingTransform {
   ): Promise<RoutingDecision | null> => {
     const claimedPiSessionId = headerValue(ctx.headers, 'x-cindy-pi-session-id');
     const claimedPiSessionToken = headerValue(ctx.headers, 'x-cindy-pi-session-token');
+    const isDeclaredStreamBody = isPlainObject(body) && body.stream === true;
+    const preAuthWireModel = isPlainObject(body) && typeof body.model === 'string' ? body.model : undefined;
+    if (claimedPiSessionId && isCopilotH2KeepaliveEnabled() && ctx.method === 'POST' && isDeclaredStreamBody) {
+      const candidateProviderId =
+        headerValue(ctx.headers, 'x-cindy-pi-provider-id') ?? getSessionProvider(claimedPiSessionId);
+      if (
+        candidateProviderId
+        && candidateProviderId !== 'xd'
+        && !isOpenAiSubscriptionProviderId(candidateProviderId)
+        && !isXaiSubscriptionProviderId(candidateProviderId)
+        && isCopilotBusinessEarlyRedactionCandidate(
+          candidateProviderId,
+          claimedPiSessionId,
+          ctx.url,
+          preAuthWireModel,
+        )
+      ) {
+        eligibleCopilotH2SensitiveRedactions.add(ctx);
+      }
+    }
     if (
       claimedPiSessionId
       && !authenticatePiProxySession(
@@ -643,7 +704,6 @@ function createModelRoutingTransform(): RoutingTransform {
     const piGuest = piSessionId ? guestProviderRouteForSession(piSessionId) : null;
     const capturedPiGuestBinding = piSessionId ? captureGuestProviderRoute(piSessionId) : null;
     const poolRoute = readPoolExecutionRoute(piSessionId);
-    const isDeclaredStreamBody = isPlainObject(body) && body.stream === true;
     const capturedPiCredentialProviderId = piProviderId ?? selectedPiProviderId;
     const capturedPiCredentialRevision =
       capturedPiCredentialProviderId && capturedPiCredentialProviderId !== 'xd'
@@ -1109,7 +1169,12 @@ function createModelRoutingTransform(): RoutingTransform {
       };
     };
     const finalize = (resolved: RoutingDecision | null): RoutingDecision | null | Promise<RoutingDecision | null> => {
-      if (ownerBoundDispatchUnsafe(ctx)) return ownerBoundaryPendingRoute();
+      if (ownerBoundDispatchUnsafe(ctx)) {
+        const pending = ownerBoundaryPendingRoute();
+        return isCopilotH2KeepaliveEnabled() && eligibleCopilotH2SensitiveRedactions.has(ctx)
+          ? { ...pending, suppressSensitiveLogs: true }
+          : pending;
+      }
       const headersKey = ctx.headers;
       const stampDispatch = () => {
         const now = Date.now();
@@ -1134,6 +1199,10 @@ function createModelRoutingTransform(): RoutingTransform {
           ctx,
         );
         const piH2AuthValid = eligiblePiCopilotH2Validators.get(ctx);
+        const suppressEarlyExitLogs =
+          Boolean(gated?.localHandler)
+          && isCopilotH2KeepaliveEnabled()
+          && eligibleCopilotH2SensitiveRedactions.has(ctx);
         const annotated =
           gated
           && !gated.localHandler
@@ -1147,7 +1216,9 @@ function createModelRoutingTransform(): RoutingTransform {
                 dispatchGenerationValid: () =>
                   piH2AuthValid() && (gated.dispatchGenerationValid ? gated.dispatchGenerationValid() : true),
               }
-            : gated;
+            : suppressEarlyExitLogs && gated
+              ? { ...gated, suppressSensitiveLogs: true }
+              : gated;
         stampDispatch();
         if (!annotated || annotated.localHandler || !annotated.transformRequestBody) return annotated;
         const prevTransform = annotated.transformRequestBody;
@@ -1416,7 +1487,19 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
       debugDumpRequestBody: process.env.XDT_PROXY_DUMP_REQUEST_BODY === '1',
       resolveOutboundProxy: resolveDesktopOutboundProxy,
       ...(isCopilotH2KeepaliveEnabled()
-        ? { h2Keepalive: { forkWorker: () => ports.forkCopilotH2KeepaliveWorker() } }
+        ? {
+            h2Keepalive: {
+              forkWorker: () => ports.forkCopilotH2KeepaliveWorker(),
+              isIngressSensitiveCandidate: (ctx) => {
+                if (!isCopilotH2KeepaliveEnabled() || ctx.method !== 'POST') return false;
+                const piSessionId = headerValue(ctx.headers, 'x-cindy-pi-session-id');
+                if (!piSessionId) return false;
+                const providerId =
+                  headerValue(ctx.headers, 'x-cindy-pi-provider-id') ?? getSessionProvider(piSessionId);
+                return isCopilotBusinessEarlyRedactionCandidate(providerId, piSessionId, ctx.url);
+              },
+            },
+          }
         : {}),
     });
     if (generation !== _disposeGeneration) {

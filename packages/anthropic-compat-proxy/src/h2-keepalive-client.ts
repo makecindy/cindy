@@ -67,6 +67,11 @@ export interface H2UpstreamRequestLike extends EventEmitter {
   destroy(error?: Error): this;
   end(body?: Buffer): this;
   hasDoneSeen(): boolean;
+  completeTransport(options?: {
+    doneSeen?: boolean;
+    earlyClientCloseAfterDone?: boolean;
+    proxyStoppedErrorBody?: boolean;
+  }): void;
   completeAfterDone(): void;
   failInvalidResponse(reason: string): void;
 }
@@ -137,6 +142,12 @@ interface TrackedStream {
   uploadDone: boolean;
   rxPendingAckBytes: number;
   doneSeen: boolean;
+  pendingResponseEnd: {
+    closedAt: number;
+    lastChunkAt: number | null;
+    doneSeen: boolean;
+    stats: H2PingStatsSnapshot;
+  } | null;
   reqEmitter: H2UpstreamRequestLike | null;
   resReadable: H2IncomingResponseLike | null;
   terminalLogged: boolean;
@@ -537,19 +548,13 @@ export class H2KeepaliveClient {
           );
           return;
         }
-        tracked.settled = true;
         tracked.uploadBody = null;
-        if (tracked.status >= 200 && tracked.status < 300) {
-          this.transportCompletedCount += 1;
-        }
-        if (!tracked.terminalLogged) {
-          tracked.terminalLogged = true;
-          const summary = this.computeSummaryFields(tracked, msg.closedAt, msg.lastChunkAt, msg.stats);
-          this.logger.info?.('h2 keepalive upstream transport completed', {
-            ...summary,
-            doneSeen: msg.doneSeen,
-          });
-        }
+        tracked.pendingResponseEnd = {
+          closedAt: msg.closedAt,
+          lastChunkAt: msg.lastChunkAt,
+          doneSeen: msg.doneSeen,
+          stats: msg.stats,
+        };
         if (!tracked.resReadable.destroyed) {
           tracked.resReadable.complete = true;
           tracked.resReadable.push(null);
@@ -611,6 +616,7 @@ export class H2KeepaliveClient {
       uploadDone: false,
       rxPendingAckBytes: 0,
       doneSeen: false,
+      pendingResponseEnd: null,
       reqEmitter: null,
       resReadable: null,
       terminalLogged: false,
@@ -724,46 +730,61 @@ export class H2KeepaliveClient {
         const emitter = new EventEmitter() as H2UpstreamRequestLike;
         emitter.reusedSocket = false;
         emitter.hasDoneSeen = () => tracked.doneSeen;
-        emitter.completeAfterDone = () => {
+        emitter.completeTransport = (options) => {
           initialBody = null;
           tracked.preDispatchFailure = null;
+          const ended = tracked.pendingResponseEnd;
           if (!tracked.settled) {
             const wasDispatched = tracked.dispatched;
             tracked.settled = true;
             tracked.uploadBody = null;
             this.activeStreams.delete(streamId);
-            this.sendToWorker(worker, { type: 'cancel', streamId });
+            if (!ended) {
+              this.sendToWorker(worker, { type: 'cancel', streamId });
+            }
             if (wasDispatched && tracked.status !== null && tracked.status >= 200 && tracked.status < 300) {
               this.transportCompletedCount += 1;
             }
             if (wasDispatched && !tracked.terminalLogged) {
               tracked.terminalLogged = true;
-              const closedAt = Date.now();
-              const summary = this.computeSummaryFields(tracked, closedAt, tracked.lastChunkAt, tracked.stats);
+              const closedAt = ended ? ended.closedAt : Date.now();
+              const lastChunkAt = ended ? ended.lastChunkAt : tracked.lastChunkAt;
+              const stats = ended ? ended.stats : tracked.stats;
+              const doneSeen = options?.doneSeen ?? (ended ? ended.doneSeen : tracked.doneSeen);
+              const summary = this.computeSummaryFields(tracked, closedAt, lastChunkAt, stats);
               this.logger.info?.('h2 keepalive upstream transport completed', {
                 ...summary,
-                doneSeen: true,
-                earlyClientCloseAfterDone: true,
+                doneSeen,
+                ...(options?.earlyClientCloseAfterDone ? { earlyClientCloseAfterDone: true } : {}),
+                ...(!ended && options?.proxyStoppedErrorBody ? { proxyStoppedErrorBody: true } : {}),
               });
             }
           }
-          if (tracked.resReadable && !tracked.resReadable.destroyed) {
+          if (!ended && tracked.resReadable && !tracked.resReadable.destroyed) {
             tracked.resReadable.destroy();
           }
+        };
+        emitter.completeAfterDone = () => {
+          emitter.completeTransport({ doneSeen: true, earlyClientCloseAfterDone: true });
         };
         emitter.failInvalidResponse = (reason: string) => {
           initialBody = null;
           tracked.preDispatchFailure = null;
+          const ended = tracked.pendingResponseEnd;
           if (!tracked.settled) {
             const wasDispatched = tracked.dispatched;
             tracked.settled = true;
             tracked.uploadBody = null;
             this.activeStreams.delete(streamId);
-            this.sendToWorker(worker, { type: 'cancel', streamId });
+            if (!ended) {
+              this.sendToWorker(worker, { type: 'cancel', streamId });
+            }
             if (wasDispatched && !tracked.terminalLogged) {
               tracked.terminalLogged = true;
-              const closedAt = Date.now();
-              const summary = this.computeSummaryFields(tracked, closedAt, tracked.lastChunkAt, tracked.stats);
+              const closedAt = ended ? ended.closedAt : Date.now();
+              const lastChunkAt = ended ? ended.lastChunkAt : tracked.lastChunkAt;
+              const stats = ended ? ended.stats : tracked.stats;
+              const summary = this.computeSummaryFields(tracked, closedAt, lastChunkAt, stats);
               this.logger.error?.('h2 keepalive upstream transport failed', {
                 ...summary,
                 stage: 'h2_stream',
@@ -778,16 +799,21 @@ export class H2KeepaliveClient {
         emitter.destroy = (err?: Error) => {
           initialBody = null;
           tracked.preDispatchFailure = null;
+          const ended = tracked.pendingResponseEnd;
           if (!tracked.settled) {
             const wasDispatched = tracked.dispatched;
             tracked.settled = true;
             tracked.uploadBody = null;
             this.activeStreams.delete(streamId);
-            this.sendToWorker(worker, { type: 'cancel', streamId });
+            if (!ended) {
+              this.sendToWorker(worker, { type: 'cancel', streamId });
+            }
             if (wasDispatched && !tracked.terminalLogged) {
               tracked.terminalLogged = true;
-              const closedAt = Date.now();
-              const summary = this.computeSummaryFields(tracked, closedAt, tracked.lastChunkAt, tracked.stats);
+              const closedAt = ended ? ended.closedAt : Date.now();
+              const lastChunkAt = ended ? ended.lastChunkAt : tracked.lastChunkAt;
+              const stats = ended ? ended.stats : tracked.stats;
+              const summary = this.computeSummaryFields(tracked, closedAt, lastChunkAt, stats);
               this.logger.info?.('h2 keepalive upstream transport cancelled', {
                 ...summary,
                 reason: 'client_cancelled',
