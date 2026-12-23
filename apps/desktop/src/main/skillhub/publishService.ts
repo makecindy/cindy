@@ -622,8 +622,9 @@ export class SkillPublishServiceCore {
               continue;
             }
           }
-          const code = audienceWrite && err instanceof ServerApiError && isMissingSkillAudienceRoute(err)
-            ? 'AUDIENCE_UNSUPPORTED' as const : serverErrorToCode(err);
+          const code: PublishErrorCode = audienceWrite && err instanceof ServerApiError && isMissingSkillAudienceRoute(err)
+            ? (audienceWrite.version === 'v2' ? 'SERVICE_UNAVAILABLE' : 'AUDIENCE_UNSUPPORTED')
+            : serverErrorToCode(err);
           const message = publicServerErrorMessage(err, code);
           emitProgress(
             {

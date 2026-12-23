@@ -595,16 +595,22 @@ describe('SkillPublishService', () => {
   });
 
   it.each([
-    [undefined, undefined],
-    ['HTTP_404', 'AUDIENCE_UNSUPPORTED'],
-    ['NOT_FOUND', 'AUDIENCE_UNSUPPORTED'],
-    ['SKILL_NOT_FOUND', 'REQUEST_REJECTED'],
-    ['SKILL_DELETED', 'SKILL_DELETED'],
-  ] as const)('sends a team identity audience once and handles v3 result %s', async (failure, expectedCode) => {
+    ['all', 'HTTP_404', 'SERVICE_UNAVAILABLE'],
+    ['departments', 'NOT_FOUND', 'SERVICE_UNAVAILABLE'],
+    ['departments', 'SKILL_NOT_FOUND', 'REQUEST_REJECTED'],
+    ['emails', undefined, undefined],
+    ['emails', 'HTTP_404', 'AUDIENCE_UNSUPPORTED'],
+    ['emails', 'NOT_FOUND', 'AUDIENCE_UNSUPPORTED'],
+    ['emails', 'SKILL_NOT_FOUND', 'REQUEST_REJECTED'],
+    ['emails', 'SKILL_DELETED', 'SKILL_DELETED'],
+  ] as const)('sends one team publication for %s and handles %s', async (kind, failure, expectedCode) => {
     const { ServerApiError } = await import('../../serverApiClient');
     serverPolicy.ownerType = 'organization';
     serverPolicy.allowedVisibilities = ['PUBLIC', 'DEPARTMENT_SCOPED'];
-    const audience = { type: 'matchAny' as const, emails: ['future@example.com'] };
+    const audience = kind === 'all' ? { type: 'all' as const }
+      : kind === 'departments' ? { type: 'matchAny' as const, departmentIds: ['dept'] }
+      : { type: 'matchAny' as const, emails: ['future@example.com'] };
+    const endpoint = kind === 'emails' ? '/api/skills-hub/v3/skills/publish/commit' : '/api/skills-hub/v2/skills/publish/commit';
     writeApiKeyFile();
     fs.mkdirSync(path.join(TEST_ROOT, 'skill'), { recursive: true });
     fs.writeFileSync(
@@ -649,7 +655,7 @@ describe('SkillPublishService', () => {
             uploadUrl: 'https://oss.example.com/skills/lark-task.zip',
           };
         }
-        if (apiPath === '/api/skills-hub/v3/skills/publish/commit') {
+        if (apiPath === endpoint) {
           if (failure) throw new ServerApiError(failure, 404, failure === 'NOT_FOUND' ? '资源不存在' : 'Skill not found');
           return {
             slug: 'lark-task',
@@ -681,13 +687,14 @@ describe('SkillPublishService', () => {
     if (failure) expect(result).toMatchObject({ errorCode: expectedCode });
     if (failure === 'SKILL_NOT_FOUND') expect(result.error).toBe('Skill not found');
     expect(vi.mocked(serverApiFetch).mock.calls.filter(([url]) => url.endsWith('/publish/commit'))).toHaveLength(1);
-    expect(serverApiFetch).toHaveBeenCalledWith('/api/skills-hub/v3/skills/publish/commit', {
+    expect(serverApiFetch).toHaveBeenCalledWith(endpoint, {
       method: 'POST',
       baseUrl: expect.any(Function),
       logLabel: '/api/skills-hub',
       body: expect.objectContaining({
         visibility: 'shared',
-        visibilityAudience: audience,
+        ...(kind === 'emails' ? { visibilityAudience: audience }
+          : { audienceMode: kind, visibilityDepartmentIds: kind === 'departments' ? ['dept'] : [] }),
       }),
     });
   });

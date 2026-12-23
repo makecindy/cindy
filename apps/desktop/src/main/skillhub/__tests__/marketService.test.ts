@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { SkillhubMarketService, normalizeSkillhubSlugs, skillhubIpcError, type SkillhubMarketFetcher } from '../marketService';
 import { ServerApiError, type ApiFetchOptions } from '../../serverApiClient';
+import type { SkillAudience } from '../../../shared/skillhubAudience';
 import type { HubSkillInfoForDesktop } from '../infoMapping';
 
 const warn = vi.hoisted(() => vi.fn());
@@ -464,10 +465,13 @@ describe('SkillhubMarketService', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it.each([
-    { type: 'matchAny' as const, departmentIds: ['dept'] },
-    { type: 'matchAny' as const, membershipIds: ['member'] },
-  ])('stops a versioned write on the legacy missing-route response for %o', async (audience) => {
+  it.each<[SkillAudience, boolean, string, string]>([
+    [{ type: 'all' }, false, 'v2', 'HUB_404'],
+    [{ type: 'matchAny', departmentIds: ['dept'] }, false, 'v2', 'HUB_404'],
+    [{ type: 'all' }, true, 'v3', 'HUB_404'],
+    [{ type: 'matchAny', departmentIds: ['dept'] }, true, 'v3', 'HUB_404'],
+    [{ type: 'matchAny', membershipIds: ['member'] }, false, 'v3', 'AUDIENCE_UNSUPPORTED'],
+  ])('stops on missing visibility route for %o (replace=%s, %s)', async (audience, replaceIdentityAudience, version, code) => {
     const { fetch, calls } = makeFetch([new ServerApiError('NOT_FOUND', 404, '资源不存在')]);
     const service = new SkillhubMarketService({
       fetch,
@@ -475,9 +479,10 @@ describe('SkillhubMarketService', () => {
       assertVisibilityAllowed: vi.fn(),
       updateRegistryCatalogScope: vi.fn(async () => undefined),
     });
-    await expect(service.setPublishedVisibility({ name: 'demo', visibility: 'shared', audience, expectedUpdatedAt: 'v' }))
-      .rejects.toMatchObject({ code: 'AUDIENCE_UNSUPPORTED' });
-    expect(calls).toHaveLength(1);
+    await expect(service.setPublishedVisibility({
+      name: 'demo', visibility: 'shared', audience, expectedUpdatedAt: 'v', replaceIdentityAudience,
+    })).rejects.toMatchObject({ code });
+    expect(calls.map(call => call.path)).toEqual(['/api/skills-hub/' + version + '/skills/demo/set-visibility']);
   });
 
   it('updates installed scope for immediate moves and public-review transitions', async () => {
