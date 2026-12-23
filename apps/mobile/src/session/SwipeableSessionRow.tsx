@@ -449,7 +449,7 @@ function LeftActionsContent({
           accessibilityRole="button"
           onPress={onPin}
           onPressIn={() => prepareDisclosure(true)}
-          style={({ pressed }) => [styles.actionPressable, pressed && mobileInteractionStyles.pressed]}
+          style={({ pressed }) => actionPressableStyle(styles, pressed)}
           testID={testID ? `${testID}.pinAction` : undefined}
         >
           <View style={styles.actionIconWrap}>
@@ -476,7 +476,7 @@ function LeftActionsContent({
             accessibilityLabel={readLabel}
             accessibilityRole="button"
             onPress={onRead}
-            style={({ pressed }) => [styles.actionPressable, pressed && mobileInteractionStyles.pressed]}
+            style={({ pressed }) => actionPressableStyle(styles, pressed)}
             testID={testID ? `${testID}.readAction` : undefined}
           >
             <View style={styles.actionIconWrap}>
@@ -581,7 +581,7 @@ function RightActionsContent({
           accessibilityLabel={secondaryLabel}
           accessibilityRole="button"
           onPress={onOptions}
-          style={({ pressed }) => [styles.actionPressable, pressed && mobileInteractionStyles.pressed]}
+          style={({ pressed }) => actionPressableStyle(styles, pressed)}
           testID={testID ? `${testID}.optionsAction` : undefined}
         >
           <View style={styles.actionIconWrap}>
@@ -609,7 +609,7 @@ function RightActionsContent({
             accessibilityRole="button"
             onPress={onArchive}
             onPressIn={() => prepareDisclosure(true)}
-            style={({ pressed }) => [styles.actionPressable, pressed && mobileInteractionStyles.pressed]}
+            style={({ pressed }) => actionPressableStyle(styles, pressed)}
             testID={testID ? `${testID}.archiveAction` : undefined}
           >
             <View style={styles.actionIconWrap}>
@@ -637,6 +637,10 @@ function TranslationObserver({
 }
 
 type SwipeStyles = ReturnType<typeof makeStyles>;
+
+function actionPressableStyle(styles: SwipeStyles, pressed: boolean) {
+  return [styles.actionPressable, pressed && styles.actionPressed, pressed && mobileInteractionStyles.pressed];
+}
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   pinShell: {
@@ -719,6 +723,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   actionPressable: {
     flex: 1,
+  },
+  actionPressed: {
+    backgroundColor: colors.overlay,
+    borderRadius: radius.pill,
   },
   leadingActionLabelWrap: {
     bottom: 0,
