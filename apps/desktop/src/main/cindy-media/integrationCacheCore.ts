@@ -54,7 +54,13 @@ export function createIntegrationCache({ blobStore, ingestMedia }: {
       return null;
     }
     guard?.();
-    if (!options?.readOnly) void ledger.touchBlob(hash, db).catch(() => undefined);
+    if (!options?.readOnly) {
+      const touched = ledger.touchBlob(hash, db).catch(() => undefined);
+      if (cacheKey.startsWith('remote-media:')) {
+        await touched;
+        guard?.();
+      }
+    }
     return {
       url: blobStore.blobUrl(hash, info.ext),
       absPath: resolved.absPath,

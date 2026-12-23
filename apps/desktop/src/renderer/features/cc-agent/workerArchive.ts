@@ -31,7 +31,9 @@ export function confirmWorkerArchive(confirm: WorkerArchiveConfirm, t: TFunction
       defaultValue: 'Archive worker {{name}}?',
     }),
     description: target.executionDevice
-      ? t('orca.rolePill.archiveRemoteWorkerConfirmDesc', { device: workerDeviceName(t, target.executionDevice) })
+      ? t(target.worktreeBranch
+          ? 'orca.rolePill.archiveRemoteOwnedWorktreeConfirmDesc'
+          : 'orca.rolePill.archiveRemoteWorkerConfirmDesc', { device: workerDeviceName(t, target.executionDevice) })
       : t('newChat.collaboration.archiveWorkerConfirmDesc', {
           defaultValue:
             'This stops the worker SDK session and hides it from the sidebar. History is kept as archived. There is no restore action in the current UI; create a new worker if you archived it by mistake.',

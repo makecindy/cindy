@@ -24,12 +24,17 @@ export function ChatBackgroundBridge() {
     let cancelled = false;
     let refreshing = false;
     let requested = false;
+    let requestedForce = false;
     let identityBound = false;
     let refreshGeneration = 0;
-    const update = async () => {
+    const update = async (forceRefresh = false) => {
       if (cancelled) return;
       const generation = ++refreshGeneration;
-      if (refreshing) { requested = true; return; }
+      if (refreshing) {
+        requested = true;
+        if (forceRefresh) requestedForce = true;
+        return;
+      }
       refreshing = true;
       let lateChat: Promise<{ actor: string; base: string }> | undefined;
       let bindChat: ((chat: { actor: string; base: string }) => Promise<void>) | undefined;
@@ -53,12 +58,16 @@ export function ChatBackgroundBridge() {
         await native.setTaskIdentity?.(api.userId);
         let actor = knownChat.current.actor; let chatBase = knownChat.current.base;
         const current = () => !cancelled && api.current() && generation === refreshGeneration;
-        const configure = async () => {
+        const configure = async (forceTokenRefresh = false) => {
           const backgroundEnabled = await readChatBackgroundEnabled();
           if (!current()) return;
           if (!backgroundEnabled) { await native.stop(); return; }
-          const token = await auth.getAccessToken();
-          if (!current() || !token) return;
+          const token = forceTokenRefresh ? await auth.refreshAccessToken() : await auth.getAccessToken();
+          if (!current()) return;
+          if (!token) {
+            if (forceTokenRefresh) await native.stop();
+            return;
+          }
           const title = t('settings.notifications.backgroundActive');
           const stopLabel = t('settings.notifications.backgroundStop');
           if (native.configureNotifications) {
@@ -71,7 +80,7 @@ export function ChatBackgroundBridge() {
           }
         };
         if (actor) await native.setIdentity(actor);
-        try { await configure(); } catch { }
+        try { await configure(forceRefresh); } catch { }
         if (!current()) return;
         bindChat = async chat => {
           if (!current()) return;
@@ -101,11 +110,16 @@ export function ChatBackgroundBridge() {
       finally {
         if (lateChat && bindChat) void lateChat.then(bindChat).catch(() => { });
         refreshing = false;
-        if (requested) { requested = false; void update(); }
+        if (requested) {
+          const nextForce = requestedForce;
+          requested = false;
+          requestedForce = false;
+          void update(nextForce);
+        }
       }
     };
     const state = AppState.addEventListener('change', value => { if (value === 'active') void update(); });
-    const refresh = native.addListener('refreshRequested', () => { void update(); });
+    const refresh = native.addListener('refreshRequested', (payload) => { void update(payload?.force === true); });
     const prefs = subscribePushPreferences(signedOut => {
       if (signedOut) { cancelled = true; void native.setIdentity(''); void native.setTaskIdentity?.(''); void native.stop(); }
       else void update();
@@ -114,6 +128,6 @@ export function ChatBackgroundBridge() {
     const background = subscribeChatBackground(() => { void update(); });
     void update();
     return () => { cancelled = true; state.remove(); refresh.remove(); prefs(); availability(); background(); void native.stop(); };
-  }, [api, auth.getAccessToken, selfHostedRelay, t, i18n.language]);
+  }, [api, auth.getAccessToken, auth.refreshAccessToken, selfHostedRelay, t, i18n.language]);
   return null;
 }

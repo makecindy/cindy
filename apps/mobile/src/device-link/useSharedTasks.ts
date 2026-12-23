@@ -57,7 +57,7 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
         const peers = new Set(tasks.map((task) => sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId)));
         for (const task of remoteSessionStore.getSessions()) {
           const peer = task.deviceLinkDeviceId;
-          if (peer && isSharedTaskPeer(peer) && !peers.has(peer)) {
+          if (peer && isSharedTaskPeer(peer) && !peers.has(peer) && !all.pendingGuestPeers?.has(peer)) {
             closeLink(peer);
             remoteSessionStore.removeDevice(peer);
           }

@@ -49,7 +49,7 @@ vi.mock('node:child_process', () => ({
   spawn: (...args: Parameters<SpawnHandler>) => spawnHandler(...args),
 }));
 
-function createFakeChild(exitCode: number, stdoutLines: string[] = []): ChildProcessWithoutNullStreams {
+function createFakeChild(exitCode: number, stdoutLines: string[] = [], delimiter = '\n'): ChildProcessWithoutNullStreams {
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
   const stdout = new PassThrough();
   (child as any).stdout = stdout;
@@ -62,7 +62,7 @@ function createFakeChild(exitCode: number, stdoutLines: string[] = []): ChildPro
     if (ended) return;
     for (const line of stdoutLines) {
       if (ended) break;
-      stdout.write(line + '\n');
+      stdout.write(line + delimiter);
     }
     if (!ended) {
       ended = true;
@@ -99,7 +99,7 @@ describe('listAllFiles error handling', () => {
   });
 
   it('resolves when rg exits with code 0', async () => {
-    spawnHandler = () => createFakeChild(0, ['file1.ts', 'file2.js']);
+    spawnHandler = () => createFakeChild(0, ['file1.ts', 'file2.js'], '\0');
 
     const { listAllFiles } = await import('../listAllFiles.js');
     const result = await listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' });
@@ -107,8 +107,26 @@ describe('listAllFiles error handling', () => {
     expect(result.files).toEqual(['file1.ts', 'file2.js']);
   });
 
+  it('preserves newlines and split UTF-8 characters in NUL-delimited file names', async () => {
+    const child = createSigtermIgnoringChild();
+    spawnHandler = (_, args) => {
+      expect(args).toContain('--null');
+      return child;
+    };
+
+    const { listAllFiles } = await import('../listAllFiles.js');
+    const result = listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work', cap: 2 });
+    const data = Buffer.from('./中\n文.ts\0./next.ts\0');
+    const stdout = child.stdout as PassThrough;
+    stdout.write(data.subarray(0, 3));
+    stdout.write(data.subarray(3));
+    finishFakeChild(child, 0);
+
+    await expect(result).resolves.toMatchObject({ files: ['中\n文.ts', 'next.ts'], truncated: false });
+  });
+
   it('does not kill rg or truncate when the file count exactly reaches cap', async () => {
-    const child = createFakeChild(0, ['file1.ts', 'file2.ts']);
+    const child = createFakeChild(0, ['file1.ts', 'file2.ts'], '\0');
     spawnHandler = () => child;
 
     const { listAllFiles } = await import('../listAllFiles.js');
@@ -119,7 +137,7 @@ describe('listAllFiles error handling', () => {
   });
 
   it('resolves when truncated (rg killed by us, exit code non-zero is OK)', async () => {
-    spawnHandler = () => createFakeChild(1, ['a.ts', 'b.ts']);
+    spawnHandler = () => createFakeChild(1, ['a.ts', 'b.ts'], '\0');
 
     const { listAllFiles } = await import('../listAllFiles.js');
     const result = await listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work', cap: 1 });
@@ -134,9 +152,9 @@ describe('listAllFiles error handling', () => {
 
     const { listAllFiles } = await import('../listAllFiles.js');
     const resultPromise = listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work', cap: 1 });
-    (child.stdout as PassThrough).write('a.ts\n');
+    (child.stdout as PassThrough).write('a.ts\0');
     expect(child.kill).not.toHaveBeenCalled();
-    (child.stdout as PassThrough).write('b.ts\n');
+    (child.stdout as PassThrough).write('b.ts\0');
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
 
     await vi.advanceTimersByTimeAsync(200);
@@ -211,6 +229,8 @@ describe('RipgrepSearcher fatal exit handling', () => {
     expect(expanded).toEqual(expect.arrayContaining([
       '*.txt',
       '*.md',
+      '*.mmd',
+      '*.mermaid',
       '*.props',
       '*.axaml',
       '*.csproj.user',
@@ -224,6 +244,7 @@ describe('RipgrepSearcher fatal exit handling', () => {
     ]));
     expect(expanded).not.toContain('*.nupkg');
     expect(args).not.toContain('-i');
+    expect(args).toContain('--max-count=100');
   });
 
   it('handles empty lists, singletons, special glob characters, and chunk limits in buildTextFileGlobArgs', async () => {

@@ -1,3 +1,7 @@
+import type { DeviceLinkOwnershipArbiter } from './ownership.js';
+import { captureSharedTaskAgentCommand } from './sharedTaskCommandsCore.js';
+import { createSharedTaskRetirement } from './sharedTaskClientHandoff.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { createHash } from 'node:crypto';
 import { SHARED_TASK_CAPABILITY } from '@cindy/device-link';
 import type { PeerLinks } from '@cindy/agent-net';
@@ -16,7 +20,7 @@ import { getAuthState, getCurrentUserId, getDeviceId, getActiveAuthRealm } from 
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { classifyAgentNetSharingError } from './agentNetSharingDiagnostics.js';
-import { captureSharedTaskBoundaryClose, forgetSharedTaskList, sharedTaskApi } from './sharedTaskApi.js';
+import { runWithSharedTaskCallerGuard, captureSharedTaskBoundaryClose, forgetSharedTaskList, sharedTaskApi } from './sharedTaskApi.js';
 import { SharedTaskHost, type SharedTaskCreationState } from './sharedTaskHost.js';
 import { setSharedTaskDispatchHost } from './sharedTaskDispatch.js';
 
@@ -62,6 +66,7 @@ function warnAuthorizeDenied(resourceId: string, reason: string, memberVersion?:
 
 export function startSharedTaskRuntime(options: {
   client: PeerLinks;
+  ready?(): void;
   revoke(sharedTaskId: string, memberId?: string): void;
   changed(sharedTaskId: string): void;
 }): void {
@@ -189,7 +194,118 @@ export function startSharedTaskRuntime(options: {
   } };
   authorizeDenyWarnAt.clear();
   setSharedTaskDispatchHost(host);
+  if (current()) options.ready?.();
   schedule();
+}
+
+let desktop: ReturnType<typeof createDesktopSharedTaskWiring> | undefined;
+
+export async function retireDeviceLinkForSharedTasks(guard: () => void, preflight: () => Promise<void>) {
+  if (!desktop) throw new Error('SharedTask service unavailable');
+  return desktop.retire(guard, preflight);
+}
+
+export function captureDesktopSharedTaskCommand(sessionId: string, assertCurrent: () => void) {
+  if (!desktop) throw new Error('SharedTask service unavailable');
+  return desktop.captureCommand(sessionId, assertCurrent);
+}
+
+export function createDesktopSharedTaskWiring(arbiter: DeviceLinkOwnershipArbiter, ports: {
+  profile(): string;
+  ready(): Promise<void>;
+  online(): boolean;
+  available(): boolean;
+  current(): boolean;
+  daemon(): { currentConnectionEpoch: number; isConnected: boolean; currentEdgeState: { connected: boolean } | null;
+    revokeEdgeAndWait(reason: 'disabled', options: { receipt: true }): Promise<{ status: string }> } | null;
+  teardown(): void;
+  retireDirect(stop: () => Promise<void>): Promise<void>;
+  link: Pick<import('@cindy/device-link').RoutedDeviceLinkClient, 'stopAndConfirmDisconnected' | 'getStatus'>;
+  stopped(): boolean;
+}) {
+  const passive = isHostClientMode();
+  let quitting = false, draining = false;
+  let active: ReturnType<typeof createSharedTaskRetirement> | undefined;
+  const allowed = () => !passive && !isHostClientMode() && !quitting && !draining;
+  const unavailable = (): never => throwIpcError('PRECONDITION_FAILED', 'SharedTask writer unavailable');
+  function ready() {
+    active = undefined;
+    const db = getCurrentDbClientSnapshot();
+    const original = binding;
+    if (!allowed() || !ports.current() || !arbiter.isOwner() || !original?.current() || !db ||
+        db.client !== original.database || db.userId !== original.ownerAccountId || !getDeviceId()) return;
+    let disconnected = false;
+    const assertCurrent = () => {
+      const live = getCurrentDbClientSnapshot();
+      if (quitting || isHostClientMode() || !ports.current() || original !== binding ||
+          live?.client !== db.client || live.clientEpoch !== db.clientEpoch || live.userId !== db.userId ||
+          isAppSessionBoundaryPending() || !getAuthState().isAuthenticated || getCurrentUserId() !== db.userId)
+        unavailable();
+    };
+    const identity = () => {
+      assertCurrent();
+      const session = getActiveAppSession();
+      if (session.mode !== 'cloud' || session.dataOwnerId !== db.userId) return unavailable();
+      return { owner: db.userId, ownerGeneration: session.generation, dbEpoch: db.clientEpoch,
+        profile: ports.profile(), deviceId: getDeviceId(), realm: getActiveAuthRealm() };
+    };
+    let daemon: ReturnType<typeof ports.daemon>, epoch: number | undefined;
+    active = createSharedTaskRetirement(arbiter, {
+      identity, assertCurrent,
+      captureRuntime() {
+        const runtime = captureSharedTaskRuntimeHandoff();
+        return { ...runtime, stopAndDrain() { draining = true; return runtime.stopAndDrain(); } };
+      },
+      async disconnect(check) {
+        daemon = ports.daemon();
+        epoch = daemon?.currentConnectionEpoch;
+        if (daemon) {
+          const receipt = await daemon.revokeEdgeAndWait('disabled', { receipt: true });
+          check();
+          if (receipt.status !== 'confirmed' || ports.daemon() !== daemon || daemon.currentConnectionEpoch !== epoch)
+            unavailable();
+        }
+        await ports.retireDirect(async () => {
+          ports.teardown();
+          await ports.link.stopAndConfirmDisconnected();
+        });
+        check();
+        disconnected = true;
+      },
+      disconnected: () => disconnected && ports.stopped() && ports.link.getStatus() === 'stopped' && ports.daemon() === daemon &&
+        (!daemon || (daemon.isConnected && daemon.currentConnectionEpoch === epoch && !daemon.currentEdgeState?.connected)),
+    });
+  }
+  const get = () => {
+    if (!allowed() || !arbiter.isOwner()) return unavailable();
+    binding?.rebindIfStable();
+    if (!active) ready();
+    if (!active || !binding?.current()) return unavailable();
+    return active;
+  };
+  const run = async <T>(work: () => Promise<T>) => get().run(check => runWithSharedTaskCallerGuard(check, work));
+  const wiring = {
+    allowed, ready, run,
+    start() { if (allowed()) arbiter.start(); },
+    quit() { quitting = true; return passive ? Promise.resolve() : arbiter.stop(); },
+    captureCommand(sessionId: string, assertCurrent: () => void) {
+      const execute = captureSharedTaskAgentCommand(sessionId, assertCurrent, {
+        ready: ports.ready, online: ports.online, available: ports.available,
+        host: tryGetSharedTaskHost, runScoped: runWithSharedTaskCallerGuard,
+      });
+      return (command: Parameters<typeof execute>[0]) => run(() => execute(command));
+    },
+    async retire(guard: () => void, preflight: () => Promise<void>) {
+      const target = get();
+      const bridge = ports.daemon(), generation = bridge?.currentConnectionEpoch;
+      return target.retire(() => {
+        guard();
+        if (ports.daemon() !== bridge || bridge?.currentConnectionEpoch !== generation) unavailable();
+      }, preflight);
+    },
+  };
+  desktop = wiring;
+  return wiring;
 }
 
 export function captureSharedTaskRuntimeHandoff() {

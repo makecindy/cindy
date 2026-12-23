@@ -12,7 +12,7 @@ import {
   type DesktopVideoIceConfig,
 } from '@cindy/device-link';
 import { RemoteDaemonServer } from '../edge/daemonServer.js';
-import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
+import { discoverRemoteDaemon, RemoteDaemonBridgeClient } from '../bridgeClient.js';
 import { computeDirectorySha256 } from '../upgrade/versionedStore.js';
 import { NativeMediaClient } from '../media/nativeMediaClient.js';
 import { REMOTE_DAEMON_LOAD_VIDEO_ICE } from '../protocol.js';
@@ -52,6 +52,63 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     daemon = null;
     await fs.rm(tmpRoot, { recursive: true, force: true });
     vi.restoreAllMocks();
+  });
+
+  it('binds a macOS supervisor restart to the attached desktop, its parent process and the idle window', async () => {
+    const rootDir = path.join(tmpRoot, 'mac-standby');
+    const server = new RemoteDaemonServer({
+      rootDir, version: '1.0.0', disconnectGraceMs: 0,
+      adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => false },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    daemon = server;
+    await server.start();
+    const { endpoint, token } = (await discoverRemoteDaemon(rootDir))!;
+    const url = endpoint.url + '/api/remote-desktop/prepare-mac-standby';
+    expect((await fetch(url, { method: 'POST' })).status).toBe(401);
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir, kind: 'desktop', desktopStandby: true, appVersion: '1.0.0', onInvoke: async () => null,
+    });
+    await desktopV1.connect();
+    expect(desktopV1.matchesDesktopVersion).toBe(true);
+    const headers = { authorization: 'Bearer ' + token, 'x-cindy-daemon-instance': endpoint.instanceId };
+    expect((await fetch(url, { method: 'POST', headers, body: JSON.stringify({ supervisorPid: process.ppid }) })).status).toBe(403);
+    expect(await desktopV1.prepareMacStandby(process.pid)).toBe(false);
+    const active = vi.spyOn(server.remoteDesktop, 'hasActiveSession').mockReturnValue(true);
+    expect(await desktopV1.prepareMacStandby(process.ppid)).toBe(false);
+    active.mockReturnValue(false);
+    expect(await desktopV1.prepareMacStandby(process.ppid)).toBe(process.platform === 'darwin');
+    if (process.platform === 'darwin') {
+      await expect(server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [{ op: 'start' }])).rejects.toThrow('DESKTOP_BUSY');
+    }
+  });
+
+  it('keeps video diagnostics local, authenticated and bound to the current lease', async () => {
+    const rootDir = path.join(tmpRoot, 'local-video');
+    const server = new RemoteDaemonServer({ rootDir, adapter: {
+      platform: process.platform, listDisplays: async () => [], canControl: async () => false,
+    } });
+    daemon = server;
+    await server.start();
+    const { endpoint, token } = (await discoverRemoteDaemon(rootDir))!;
+    const url = endpoint.url + '/api/remote-desktop/video-stats';
+    const headers = { authorization: 'Bearer ' + token, 'x-cindy-daemon-instance': endpoint.instanceId };
+    expect((await fetch(url)).status).toBe(401);
+    expect((await fetch(url, { headers: { ...headers, origin: 'https://example.invalid' } })).status).toBe(403);
+    const stats = vi.spyOn(server.remoteDesktop.media, 'videoStats');
+    expect(await (await fetch(url, { headers })).json()).toBeNull();
+    expect(stats).not.toHaveBeenCalled();
+    const active = { lease: 'old', peer: 'viewer', displayId: '1', controlling: true, connectedAt: 1 };
+    const current = vi.spyOn(server.remoteDesktop, 'getActiveSummary').mockReturnValue(active);
+    const sample = { pid: 17, stream: 'stream', hd60: true, directUhdFrames: 55, otherFrames: 0 };
+    stats.mockResolvedValue(sample);
+    expect(await (await fetch(url, { headers })).json()).toEqual(sample);
+    stats.mockImplementationOnce(async () => {
+      current.mockReturnValue({ ...active, lease: 'new' });
+      return sample;
+    });
+    expect(await (await fetch(url, { headers })).json()).toBeNull();
+    expect(stats).toHaveBeenLastCalledWith('old');
   });
 
   it('uses the authorized offer peer and region over the local bridge, and falls back to STUN', async () => {
@@ -104,6 +161,61 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     expect(loadDesktopVideoIce).toHaveBeenCalledTimes(3);
     expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
     await expect(negotiate('example-udp', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
+  });
+
+  it('acknowledges only a confirmed retirement of the requested video attempt and keeps the lease', async () => {
+    const server = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'retire-ice'),
+      adapter: {
+        platform: process.platform,
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    daemon = server;
+    await server.start();
+    const invoke = (request: object) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [request]);
+    const { lease } = await invoke({ op: 'start', displayId: '1' }) as { lease: string };
+    const offer = (attemptId: string) => invoke({ op: 'offer', lease, attemptId, sdp: 'v=0\r\n' });
+    const retire = (attemptId: string) =>
+      invoke({ op: 'ice', lease, attemptId, candidates: [], after: 0, retire: true });
+    vi.spyOn(NativeMediaClient.prototype, 'offer').mockResolvedValue('answer-sdp');
+    const ice = vi.spyOn(NativeMediaClient.prototype, 'ice');
+    const close = vi.spyOn(NativeMediaClient.prototype, 'retire')
+      .mockImplementationOnce(async (_, check) => {
+        check();
+        throw new Error('DESKTOP_VIDEO_TIMEOUT');
+      });
+    const ping = vi.spyOn(NativeMediaClient.prototype, 'ping').mockImplementationOnce(async () => {
+      mediaEvents.stopped?.(lease, 'command-stop');
+      return 'pong';
+    });
+    await offer('timed-out');
+    await expect(retire('timed-out')).rejects.toThrow('DESKTOP_VIDEO_TIMEOUT');
+    await expect(offer('primary')).resolves.toEqual({ sdp: 'answer-sdp' });
+    expect(ping).toHaveBeenCalledOnce();
+    const entered = new EventEmitter();
+    const started = once(entered, 'closing');
+    close.mockImplementationOnce(async (target, check) => {
+      check();
+      expect(target).toBe(lease);
+      await new Promise<void>((resolve) => entered.emit('closing', resolve));
+      mediaEvents.stopped?.(target, 'command-stop');
+    });
+    const pending = retire('primary');
+    const [complete] = await started;
+    await expect(offer('too-early')).rejects.toThrow('DESKTOP_VIDEO_BUSY');
+    complete();
+    await expect(pending).resolves.toEqual({ attemptId: 'primary', next: 0, candidates: [], complete: true });
+    await expect(offer('backup')).resolves.toEqual({ sdp: 'answer-sdp' });
+    await expect(retire('primary')).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+    mediaEvents.stopped?.(lease, 'ice-failed');
+    await expect(retire('backup')).resolves.toEqual({ attemptId: 'backup', next: 0, candidates: [], complete: true });
+    expect(ice).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(ping).toHaveBeenCalledOnce();
+    expect(server.getStatus().activeRemoteDesktop?.lease).toBe(lease);
   });
 
   it('keeps slow channel and action replies alive after the ordinary bridge timeout (#15119)', async () => {

@@ -8,6 +8,7 @@
 "Accounts first" = "Comptes en premier";
 "Hidden accounts" = "Comptes masqués";
 "Accounts" = "Comptes";
+"Page" = "Page";
 "Choose which accounts come first and which to hide. Other accounts, including ones added later, follow in the menu bar's order." = "Choisissez les comptes à placer en premier et ceux à masquer. Les autres, y compris ceux ajoutés plus tard, suivent dans l'ordre de la barre des menus.";
 
 "activity.toReview" = "À consulter";

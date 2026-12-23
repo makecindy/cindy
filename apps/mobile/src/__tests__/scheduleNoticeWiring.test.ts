@@ -51,7 +51,10 @@ it.each(['binding-event', 'history-ready', 'app-active', 'archived'] as const)(
       markRunRead,
     } } as unknown as MobileMakerTransport;
     await loadSharedSessionScheduleIndex('notice-device', maker);
-    const setScheduleFailure = vi.fn();
+    let failureState: { source: string; run?: Record<string, unknown> } | null = null;
+    const setScheduleFailure = vi.fn((next: typeof failureState | ((prev: typeof failureState) => typeof failureState)) => {
+      failureState = typeof next === 'function' ? next(failureState) : next;
+    });
     const stable = { useCallback, useFocusEffect, maker, withTransientRemoteRetry,
       sessionMayHaveScheduleRuns, markSessionScheduleRunsRead, setScheduleFailure,
       getMobileAuthOwner, isMobileAuthOwnerCurrent,
@@ -73,11 +76,11 @@ it.each(['binding-event', 'history-ready', 'app-active', 'archived'] as const)(
     if (archived) {
       expect(listSidebarIndexRuns.mock.calls).toEqual([[{ compact: true }], []]);
       expect(markRunRead).toHaveBeenCalledExactlyOnceWith('run');
-      expect(setScheduleFailure).toHaveBeenCalledWith(expect.objectContaining({ run: expect.objectContaining({ runId: 'run' }) }));
+      expect(failureState).toEqual(expect.objectContaining({ run: expect.objectContaining({ runId: 'run' }) }));
       return;
     }
     expect(markRunRead).not.toHaveBeenCalled();
-    expect(setScheduleFailure).not.toHaveBeenCalled();
+    expect(failureState).toBeNull();
 
     runs = [{ id: 'run', scheduleId: 'schedule', sessionId: 'task', status: 'failed', firedAt: 1 }];
     const event = { type: 'session-bound' as const, scheduleId: 'schedule', runId: 'run', sessionId: 'task' };
@@ -89,15 +92,25 @@ it.each(['binding-event', 'history-ready', 'app-active', 'archived'] as const)(
     await act(async () => root.render(createElement(Notice, { ...gates })));
     if (trigger !== 'binding-event') {
       expect(markRunRead).not.toHaveBeenCalled();
-      expect(setScheduleFailure).not.toHaveBeenCalled();
+      expect(failureState).toBeNull();
       gates.appStateActive = true;
       gates.remoteHistoryAvailable = true;
       await act(async () => root.render(createElement(Notice, { ...gates })));
     }
     expect(markRunRead).toHaveBeenCalledExactlyOnceWith('run');
-    expect(setScheduleFailure).toHaveBeenCalledExactlyOnceWith({
+    expect(failureState).toEqual({
       source: 'owner/notice-device/task',
-      run: { runId: 'run', scheduleId: 'schedule', scheduleStatus: 'active', firedAt: 1, failureKind: 'execution' },
+      run: { runId: 'run', scheduleId: 'schedule', scheduleName: 'Report', scheduleStatus: 'active', firedAt: 1, failureKind: 'execution' },
+    });
+
+    runs = [];
+    remoteScheduleEventStore.apply('notice-device', { type: 'changed', scheduleId: 'schedule' });
+    await loadSharedSessionScheduleIndex('notice-device', maker);
+    gates.version = remoteScheduleEventStore.getSnapshot('notice-device').sessionIndexVersion + 1;
+    await act(async () => root.render(createElement(Notice, { ...gates })));
+    expect(failureState).toEqual({
+      source: 'owner/notice-device/task',
+      run: undefined,
     });
   },
 );

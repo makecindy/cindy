@@ -5,14 +5,14 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import type { ChatMaskState } from '@cindy/maker-shared/botGroupChat';
 
-const h = vi.hoisted(() => ({ client: { mask: vi.fn(), maskMentions: vi.fn() }, online: true,
+const h = vi.hoisted(() => ({ client: { mask: vi.fn(), maskMentions: vi.fn() }, online: true, focused: true,
   network: null as ((state: { isConnected: boolean }) => void) | null }));
 vi.mock('expo-network', () => ({ addNetworkStateListener(listener: typeof h.network) {
   h.network = listener;
   return { remove() { h.network = null; } };
 } }));
 vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }));
-vi.mock('expo-router', () => ({ useIsFocused: () => true }));
+vi.mock('expo-router', () => ({ useIsFocused: () => h.focused }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ getPresenceAvailability: () => h.online }) }));
 vi.mock('@/chat/useChatServer', () => {
@@ -34,7 +34,7 @@ async function render(enabled = true, change = 0) {
 beforeEach(() => {
   const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
   onTestFinished(() => enabled.mockRestore());
-  vi.clearAllMocks(); h.online = true;
+  vi.clearAllMocks(); h.online = true; h.focused = true;
   resetMobileMentionReadStoreForTests();
   server = { revision: 1, status: 'enabled', manualRunning: false, homeDeviceId: 'mac', self: { id: 'human', name: 'Alex', avatarUrl: null }, companions: [],
     settings: { companionId: 'bot', enabled: true, access: 'chat', trigger: 'always', start: '09:00', end: '18:00', timeZone: 'UTC', resumeMinutes: 15, collectTodos: true, digest: 'manual' } };
@@ -211,4 +211,19 @@ it.each([false, true])('replays the same mention receipt on recovery (left room:
   expect(writes[1]![3]).toBe(writes[0]![3]);
   expect(result.mentions).toEqual([]);
   expect(result.error).toBe(false);
+});
+
+it('drops extra mention pages and a queued refresh after blur, then starts over on focus', async () => {
+  let resolve!: (page: unknown) => void;
+  h.client.maskMentions.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  await render();
+  await render(true, 1);
+  h.focused = false;
+  await render(true, 1);
+  await act(async () => resolve({ mentions: [{ messageId: 'stale', sequence: '7' }], hasMore: true }));
+  expect(h.client.maskMentions).toHaveBeenCalledTimes(1);
+  h.focused = true;
+  await render(true, 1);
+  expect(h.client.maskMentions).toHaveBeenCalledTimes(2);
+  expect(h.client.maskMentions.mock.calls[1]![1]).toBeUndefined();
 });

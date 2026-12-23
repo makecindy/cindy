@@ -1,4 +1,4 @@
-import { resolveTeammateStatus, teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
+import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import {
   getRemoteLiveGeneration,
   getRemoteSessionLifecycle,
@@ -114,10 +114,7 @@ export function remoteTeammateStatus(bot: RemoteBot, unread: boolean, quietOffli
     working: !!bot.generation, failed: bot.needsAttention, activities: [bot.teammateActivity] });
 }
 
-export function groupTeammateStatus(group: BotGroupSummary, bots: readonly BotProfile[],
-  activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {
-  return resolveTeammateStatus({ unread, activities: [teammateGroupActivity(group),
-    ...(!group.archived ? bots.flatMap(bot => bot.sessions.filter(session => session.groupId === group.id)
-      .map(session => activities.get(session.id))
-      .filter(activity => activity?.phase === 'needs-interaction')) : [])] });
+export function groupTeammateStatus(group: BotGroupSummary, _bots: readonly BotProfile[],
+  _activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {
+  return resolveTeammateStatus({ unread: !group.archived && unread });
 }

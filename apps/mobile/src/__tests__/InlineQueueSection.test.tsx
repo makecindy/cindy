@@ -1,23 +1,28 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { InlineQueueSection, type InlineQueueSectionProps } from '@/session/InlineQueueSection';
 import type { InputProjection } from '@/session/types';
+import { ACP_MODEL_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { i18n } from '@/i18n';
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
-  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityHint, accessibilityState }: {
+  const flatten = (style: unknown) => Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style]
+    .flat(Infinity).filter((part) => typeof part === 'object'));
+  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityHint, accessibilityState, hitSlop, style }: {
     children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityHint?: string;
-    accessibilityState?: { busy?: boolean };
-  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, title: accessibilityHint, 'aria-busy': accessibilityState?.busy }, children);
+    accessibilityState?: { busy?: boolean }; hitSlop?: unknown; style?: unknown;
+  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, title: accessibilityHint, 'aria-busy': accessibilityState?.busy,
+    'data-hitslop': hitSlop === undefined ? undefined : JSON.stringify(hitSlop),
+    'data-style': style === undefined ? undefined : JSON.stringify(flatten(style)) }, children);
   return { View: view('div'), Text: view('span'), Pressable: view('button'), ActivityIndicator: () => null,
     StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
-vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Info: () => null }));
+vi.mock('lucide-react-native', () => ({ Clock3: () => null, Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Info: () => null }));
 vi.mock('@/session/NoticeExplainSheet', () => ({
   NoticeExplainSheet: () => null,
   NoticeExplainButton: () => null,
@@ -126,6 +131,143 @@ it.each([
   expect(button('clearError').disabled).toBe(false);
   expect(onContinueAfterError).not.toHaveBeenCalled();
 });
+it('explains the protected model-window refusal without echoing its wire text or changing the queue actions', async () => {
+  const error = '[PRECONDITION_FAILED] target context window could not be verified (synthetic-reason: host-7f3a); runtime selection was not changed';
+  const onDiagnose = vi.fn();
+  await show({ projection: { ...projection, error }, onDiagnose });
+  const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
+  expect(notice.textContent).toContain('message.queue.targetModelWindowUnverified');
+  expect(notice.textContent).not.toContain('session.remoteError.PRECONDITION_FAILED');
+  expect(notice.textContent).not.toContain('session.tail.replyFailed');
+  expect(notice.textContent).not.toContain('runtime selection');
+  expect(notice.textContent).not.toContain('host-7f3a');
+  expect(button('retry').disabled).toBe(false);
+  expect(button('clearError').disabled).toBe(false);
+  expect(button('resume').disabled).toBe(false);
+  expect(host.querySelector('[data-testid="queue.inline.changeModelButton"]')).toBeNull();
+  expect(host.querySelector('[data-testid="queue.inline.switchModelAndRetryButton"]')).toBeNull();
+  expect(host.querySelector('[data-testid="queue.inline.modelGroupSwitchButton"]')).toBeNull();
+
+  await show({ projection: { ...projection, error: '[PRECONDITION_FAILED] Pi final context window on the execution computer could not be verified; runtime selection was not changed' } });
+  expect(host.querySelector('[data-testid="queue.inline.error"]')!.textContent).not.toContain('message.queue.targetModelWindowUnverified');
+});
+describe('model-window refusal recovery', () => {
+  const refusal = '[PRECONDITION_FAILED] target context window could not be verified; runtime selection was not changed';
+  const windowRefusal = { ...projection, error: refusal };
+  const actionIds = () => [...host.querySelectorAll('[data-testid="queue.inline.error"] button[data-testid]')]
+    .map((node) => node.getAttribute('data-testid'));
+
+  it('offers the existing model picker first and keeps retry as the secondary action', async () => {
+    const change = vi.fn(), cont = vi.fn(), cancel = vi.fn();
+    await show({ projection: windowRefusal, onChangeModel: change, onContinueAfterError: cont, onCancelUsageLimitWait: cancel });
+    expect(button('changeModel').textContent).toBe('session.screen.changeModel');
+    expect(button('changeModel').disabled).toBe(false);
+    expect(button('retry').disabled).toBe(false);
+    expect(actionIds().indexOf('queue.inline.changeModelButton')).toBeLessThan(actionIds().indexOf('queue.inline.retryButton'));
+    expect(actionIds().filter((id) => id === 'queue.inline.changeModelButton')).toHaveLength(1);
+    await act(async () => button('changeModel').click());
+    expect(change).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+    expect(cont).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+    await act(async () => button('retry').click());
+    expect(retry).toHaveBeenCalledOnce();
+    expect(change).toHaveBeenCalledOnce();
+  });
+
+  it('stays out of the way without an entry and stays inert while busy or read-only', async () => {
+    await show({ projection: windowRefusal });
+    expect(button('changeModel')).toBeNull();
+    expect(button('retry').disabled).toBe(false);
+    const change = vi.fn();
+    await show({ projection: windowRefusal, onChangeModel: change, readOnlyReason: 'Syncing' });
+    expect(button('changeModel').disabled).toBe(true);
+    expect(button('changeModel').title).toBe('Syncing');
+    await show({ projection: windowRefusal, onChangeModel: change, busy: true });
+    expect(button('changeModel').disabled).toBe(true);
+    expect(button('changeModel').getAttribute('aria-busy')).toBe('true');
+    await act(async () => button('changeModel').click());
+    expect(change).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('keeps a host model-group offer ahead of the generic picker', async () => {
+    const change = vi.fn(), switchModel = vi.fn();
+    await show({ projection: windowRefusal, onChangeModel: change, modelGroupSwitchOffer: { label: 'Switch to B', onPress: switchModel } });
+    expect(button('changeModel')).toBeNull();
+    expect(button('modelGroupSwitch')).not.toBeNull();
+    expect(button('retry').disabled).toBe(false);
+    await act(async () => button('modelGroupSwitch').click());
+    expect(switchModel).toHaveBeenCalledOnce();
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another precondition refusal', { error: '[PRECONDITION_FAILED] Pi final context window on the execution computer could not be verified; runtime selection was not changed' }],
+    ['the set-model window gate', { error: '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] target context window or current usage could not be verified; runtime selection was not changed' }],
+    ['a plain failure', { error: 'provider unavailable' }],
+    ['a provider safety refusal', { error: 'declined', errorReason: 'provider-safety-refusal' }],
+  ])('does not add the picker to %s', async (_label, patch) => {
+    const change = vi.fn(), switchModel = vi.fn();
+    await show({ projection: { ...projection, ...patch } as InputProjection, onChangeModel: change, onSwitchModelAndRetry: switchModel });
+    expect(button('changeModel')).toBeNull();
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    ['stale catalog', 'The remote model catalog is stale. Select the previous model or retry after the catalog refreshes.'],
+    ['unverified window', 'The target context window could not be verified in the remote catalog. Select the previous model or one with a known context window.'],
+    ['unchecked catalog', 'The remote catalog could not be checked. Select the previous model or one with a known context window.'],
+  ])('named-model refusal for %s', (_label, reason) => {
+    const named = { ...projection, error: `[PRECONDITION_FAILED] Cannot switch from claude-opus-5-5 to claude-opus-5-6. ${reason}` };
+
+    it('offers the picker before retry and leaves every queue action to the user', async () => {
+      const change = vi.fn();
+      await show({ projection: named, onChangeModel: change });
+      const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
+      expect(notice.textContent).toContain('message.queue.targetModelWindowUnverified');
+      expect(notice.textContent).not.toContain('Cannot switch');
+      expect(actionIds().filter((id) => id === 'queue.inline.changeModelButton')).toHaveLength(1);
+      expect(actionIds().indexOf('queue.inline.changeModelButton')).toBeLessThan(actionIds().indexOf('queue.inline.retryButton'));
+      await act(async () => button('changeModel').click());
+      expect(change).toHaveBeenCalledOnce();
+      expect(retry).not.toHaveBeenCalled();
+      expect(clear).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+      await act(async () => { button('retry').click(); button('clearError').click(); button('resume').click(); });
+      expect(retry).toHaveBeenCalledOnce();
+      expect(clear).toHaveBeenCalledOnce();
+      expect(resume).toHaveBeenCalledOnce();
+      expect(change).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the read-only, busy and model-group rules', async () => {
+      const change = vi.fn(), switchModel = vi.fn();
+      await show({ projection: named, onChangeModel: change, readOnlyReason: 'Syncing' });
+      expect(button('changeModel').disabled).toBe(true);
+      expect(button('changeModel').title).toBe('Syncing');
+      await show({ projection: named, onChangeModel: change, busy: true });
+      expect(button('changeModel').disabled).toBe(true);
+      await act(async () => button('changeModel').click());
+      expect(change).not.toHaveBeenCalled();
+      await show({ projection: named, onChangeModel: change, modelGroupSwitchOffer: { label: 'Switch to B', onPress: switchModel } });
+      expect(button('changeModel')).toBeNull();
+      expect(button('modelGroupSwitch')).not.toBeNull();
+      await show({ projection: named });
+      expect(button('changeModel')).toBeNull();
+      expect(button('retry').disabled).toBe(false);
+    });
+  });
+
+  it('leaves the usage-limit wait with its single picker entry', async () => {
+    const change = vi.fn();
+    await show({ projection: { ...windowRefusal, usageLimitWait: { resumeAt: Date.now() + 3600_000 } }, onChangeModel: change });
+    expect(host.querySelectorAll('[data-testid="queue.inline.changeModelButton"]')).toHaveLength(1);
+    expect(host.querySelector('[data-testid="queue.inline.usageLimitWait"]')).not.toBeNull();
+  });
+});
 it('announces busy recovery actions without treating read-only as busy', async () => {
   const onRecoverHistory = vi.fn();
   const recovery = () => host.querySelector<HTMLButtonElement>('[data-testid="session.readableHistoryRecovery"]')!;
@@ -150,6 +292,24 @@ it('wires queue controls to the session availability gate', () => {
   expect(source).not.toContain('errorRecoveryReadOnlyReason');
 });
 
+it('uses a host switch offer ahead of the picker and keeps network waits independent', async () => {
+  const change = vi.fn(), switchModel = vi.fn(), cancel = vi.fn();
+  const props = { onChangeModel: change, onCancelUsageLimitWait: cancel };
+  await show({ ...props, modelGroupSwitchOffer: { label: 'Switch to B', onPress: switchModel },
+    projection: { ...projection, usageLimitWait: { resumeAt: Date.now() + 3600_000 } } });
+  expect(button('changeModel')).toBeNull();
+  await act(async () => button('modelGroupSwitch').click());
+  expect(switchModel).toHaveBeenCalledOnce();
+  expect(change).not.toHaveBeenCalled();
+  await show({ ...props, projection: { ...projection, error: 'network error',
+    networkRecoveryWait: { expiresAt: Date.now() + 60000, reason: 'remote-device' } } });
+  expect(host.textContent).toContain('message.queue.networkRecoveryRemoteDeviceAutoContinue');
+  expect(button('changeModel')).toBeNull();
+  await act(async () => button('cancelNetworkRecoveryWait').click());
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+});
+
 it('counts down the executing host’s Gemini retry and offers cancellation', async () => {
   vi.useFakeTimers();
   try {
@@ -161,6 +321,16 @@ it('counts down the executing host’s Gemini retry and offers cancellation', as
     expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 57');
     await act(async () => vi.advanceTimersByTime(1000));
     expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 56');
+    await act(async () => vi.advanceTimersByTime(55_599));
+    expect(host.textContent).not.toContain('chat.geminiRateLimit.retryIn 0');
+    expect(host.textContent).toContain('session.recovery.checking');
+    const card = host.querySelector('[data-testid="queue.inline.error"]')!;
+    expect(card.textContent).toContain('session.recovery.followingPaused');
+    expect(card.textContent).not.toContain('message.queue.paused');
+    await act(async () => button('resume').click());
+    expect(resume).toHaveBeenCalledOnce();
+    expect(props.onCancelUsageLimitWait).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
     await act(async () => button('cancelUsageLimitWait').click());
     expect(props.onCancelUsageLimitWait).toHaveBeenCalledOnce();
     await show({ ...props, projection: { ...props.projection, usageLimitWait: null, errorReason: 'gemini-input-retry-exhausted' } });
@@ -214,6 +384,38 @@ it('shows the steer-unsupported notice only while running with queued items and 
   expect(notice()).toBeNull();
 });
 
+it('shows how many messages are paused once only paused messages are left', async () => {
+  const base = {
+    sessionId: 's1',
+    pendingQueue: [{ clientId: 'q1', held: true }, { clientId: 'q2' }],
+    queueHoldPerMessage: true,
+    steeringQueueClientIds: [],
+    queuePaused: false,
+    queueExpanded: false,
+    queueInteractionLocks: [],
+    queueEditLocks: [],
+    queueAbortPending: false,
+    error: null,
+    errorRetryText: null,
+    credentialSwitchWait: null,
+  } as unknown as InputProjection;
+  const notice = () => host.querySelector('[data-testid="queue.inline.heldNotice"]');
+  const allHeld = [{ clientId: 'q1', held: true }, { clientId: 'q2', held: true }] as never[];
+
+  await show({ projection: base, isRunning: false });
+  expect(notice()).toBeNull();
+
+  await show({ projection: { ...base, pendingQueue: allHeld }, isRunning: false });
+  expect(notice()?.textContent).toBe('message.queue.heldCount');
+
+  await show({ projection: { ...base, queueHoldPerMessage: false, pendingQueue: allHeld }, isRunning: false });
+  expect(notice()).toBeNull();
+
+  await show({ projection: { ...base, queuePaused: true, pendingQueue: allHeld }, isRunning: false });
+  expect(notice()).toBeNull();
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
+});
+
 it('shows the paused banner for execution-pause and disables Resume when a blocking lock coexists', async () => {
   const base = {
     sessionId: 's1',
@@ -247,4 +449,64 @@ it('shows the paused banner for execution-pause and disables Resume when a block
 
   await show({ projection: { ...base, pendingQueue: [] }, isRunning: false });
   expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).toBeNull();
+});
+
+const paused = {
+  sessionId: 's1',
+  pendingQueue: [{ clientId: 'q1' }],
+  queueInteractionLocks: ['execution-pause'],
+  queueAbortPending: false,
+  error: null,
+  errorRetryText: null,
+  credentialSwitchWait: null,
+} as unknown as InputProjection;
+const hitSlopOf = (el: HTMLElement) => JSON.parse(el.dataset.hitslop ?? 'null') as { top?: number; bottom?: number } | null;
+const minHeightOf = (el: HTMLElement) => (JSON.parse(el.dataset.style ?? '{}') as { minHeight?: number }).minHeight ?? 0;
+
+it('gives the paused-queue Resume pill a 44 pt tall hit area without resizing it', async () => {
+  await show({ projection: paused });
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
+  const { top = 0, bottom = 0 } = hitSlopOf(button('resume')) ?? {};
+  expect(top + bottom).toBeGreaterThanOrEqual(14);
+  expect(minHeightOf(button('resume')) + top + bottom).toBeGreaterThanOrEqual(44);
+});
+
+it('leaves the 44 pt auto-continue resume action without hit slop', async () => {
+  await show({ projection: { ...paused, error: 'network error',
+    networkRecoveryWait: { expiresAt: Date.now() + 60000, reason: 'remote-device' } } });
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
+  expect(hitSlopOf(button('resume'))).toBeNull();
+  expect(minHeightOf(button('resume'))).toBeGreaterThanOrEqual(44);
+});
+
+describe('ACP model not offered notice', () => {
+  const refusal = { ...projection, error: `LAZY_CREATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}` };
+  const noticeButtons = () => [...host.querySelectorAll('[data-testid="queue.inline.error"] button[data-testid]')]
+    .map((node) => node.getAttribute('data-testid'));
+
+  it.each([
+    ['task owner', { onChangeModel: vi.fn(), onSwitchModelAndRetry: vi.fn() }],
+    ['shared-task guest', {}],
+  ])('explains the refusal to a %s with the same actions as a plain failure', async (_label, props) => {
+    await show({ projection: { ...projection, error: 'provider unavailable' }, ...props });
+    const plainButtons = noticeButtons();
+    await show({ projection: refusal, ...props });
+    const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
+    expect(notice.textContent).toContain('message.queue.acpModelNotOffered');
+    expect(notice.textContent).not.toContain('session.tail.replyFailed');
+    expect(noticeButtons()).toEqual(plainButtons);
+    expect(button('changeModel')).toBeNull();
+    expect(button('resume').disabled).toBe(false);
+    await act(async () => button('retry').click());
+    expect(retry).toHaveBeenCalledOnce();
+    expect(clear).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it('keeps an empty engine catalog on the generic notice', async () => {
+    await show({ projection: { ...projection, error: 'LAZY_CREATE_FAILED: The plugin engine did not load any available models when starting this session' } });
+    const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
+    expect(notice.textContent).toContain('session.tail.replyFailed');
+    expect(notice.textContent).not.toContain('message.queue.acpModelNotOffered');
+  });
 });

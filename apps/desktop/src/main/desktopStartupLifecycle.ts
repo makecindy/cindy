@@ -1,4 +1,4 @@
-import type { App, Protocol } from 'electron';
+import type { App, Dialog, Protocol } from 'electron';
 import { GHOST_SCHEME } from '../shared/ghost.js';
 import { REMOTE_MEDIA_SCHEME } from '../shared/remoteMediaUrl.js';
 
@@ -12,6 +12,16 @@ export async function launchDesktop(protocol: Pick<Protocol, 'registerSchemesAsP
     { scheme: 'cindy-mcp-app', privileges: { ...secure, corsEnabled: true } },
   ]);
   await start();
+}
+
+export async function showStartupErrorBox(
+  app: Pick<App, 'whenReady'>,
+  dialog: Pick<Dialog, 'showErrorBox'>,
+  message: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  if (platform === 'linux') await app.whenReady();
+  dialog.showErrorBox('Cindy', message);
 }
 
 export function createDesktopReadyInitializer(app: Pick<App, 'whenReady'>, admitted: () => boolean, initialize: () => Promise<void>) {

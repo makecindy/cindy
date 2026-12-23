@@ -13,10 +13,16 @@ export default {
     'legacy-split': { about: 'Older host live error with discarded ciphertext details' },
     'history-split': { about: 'Persisted legacy error with discarded ciphertext details' },
     overflow: { about: 'Concrete context overflow retains its own guidance' },
+    'input-item-limit': { about: 'Input count limit on a reopened task without pending text', viewport: { width: 320, height: 440 } },
     'overflow-tail': { about: 'Reopened request overflow without a queued input', viewport: { width: 320, height: 440 } },
     narrow: { about: 'Recovery guidance at 320 px', viewport: { width: 320, height: 440 } },
   },
   async check(page, ui) {
+    if (ui.case === 'input-item-limit') {
+      assert.ok(await page.getByText(await ui.t('chat.errorBanner.inputItemLimit'), { exact: true }).isVisible());
+      assert.equal(await page.getByTitle(await ui.t('chat.errorBanner.retryTitle'), { exact: true }).count(), 0);
+      return;
+    }
     const overflow = ui.case.startsWith('overflow');
     const expected = overflow ? 'chat.errorBanner.contextOverflow' : 'chat.errorBanner.remoteCompactEncryptedContent';
     const other = overflow ? 'chat.errorBanner.remoteCompactEncryptedContent' : 'chat.errorBanner.contextOverflow';

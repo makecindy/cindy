@@ -349,14 +349,16 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     if (body.description !== undefined)
       patch.description = readText(body.description, 'description', 12000);
 
-    const expectedAvatar =
-      body.avatar !== undefined && body.expectedAvatar !== undefined
-        ? readBotAvatar(body.expectedAvatar, true)
-        : current.avatar;
+    const hasAvatarExpectation = body.avatar !== undefined && body.expectedAvatar !== undefined;
+    const expectedAvatar = hasAvatarExpectation ? readBotAvatar(body.expectedAvatar, true) : current.avatar;
+    const requireAvatarMatch = expectedVersion !== undefined && hasAvatarExpectation;
     if (body.avatar !== undefined) {
       const nextAvatar = readBotAvatar(body.avatar, true);
       if (isManagedBotAvatarUrl(nextAvatar) && nextAvatar !== current.avatar) {
         throwIpcError('INVALID_PARAMS', '请通过头像选择器上传图片');
+      }
+      if (requireAvatarMatch && expectedAvatar !== current.avatar) {
+        throwIpcError('PRECONDITION_FAILED', '伙伴头像已更新，请重新读取后重试');
       }
       if (expectedAvatar === current.avatar || nextAvatar === current.avatar) {
         patch.avatar = nextAvatar;
@@ -511,7 +513,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
           capabilitiesJson: safeJson(normalizedNextConfig),
           profileContentChanged,
           expectedCurrentVersion: current.currentVersion,
-          ...(replacesCloudFallback ? { expectedAvatar: current.avatar } : {}),
+          ...(requireAvatarMatch || replacesCloudFallback ? { expectedAvatar: current.avatar } : {}),
           clearBotAvatarRefs:
             patch.avatar !== undefined &&
             isManagedBotAvatarUrl(current.avatar) &&

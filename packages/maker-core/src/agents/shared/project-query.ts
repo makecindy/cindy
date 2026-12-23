@@ -37,7 +37,33 @@ const githubRemoteActions = new Set([
 
 const contactsQueries = new Set(['find', 'get', 'list', 'stats', 'find_duplicates']);
 const contactsRemoteActions = new Set(['save', 'record', 'log_event', 'relate', 'organize', 'groups']);
-const publicRootGhosts = new Set(['cindy-github', 'cindy-contacts', 'feishu']);
+const publicRootGhosts = new Set(['cindy-github', 'cindy-contacts', 'feishu', 'cindy-gitlab']);
+
+export interface ProjectQueryPolicyOptions {
+  allowGroupHistory?: boolean;
+  imLazyWorktree?: boolean;
+}
+
+const gitlabQueries = new Set([
+  'get_merge_request', 'list_merge_requests', 'list_merge_request_changes', 'list_merge_request_commits',
+  'list_merge_request_discussions', 'list_merge_request_notes', 'list_merge_request_approvals',
+  'get_issue', 'list_issues', 'list_issue_notes', 'get_project', 'list_projects', 'get_file',
+  'list_repository_tree', 'list_branches', 'list_tags', 'get_commit', 'list_commits', 'compare_branches',
+  'list_pipelines', 'get_pipeline', 'list_pipeline_jobs', 'get_job', 'get_job_trace',
+  'list_releases', 'get_release', 'search', 'get_user', 'get_current_user',
+  'list_group_projects', 'list_group_members', 'list_project_members',
+]);
+
+const gitlabRemoteActions = new Set([
+  'create_merge_request_note', 'create_merge_request_discussion', 'reply_merge_request_discussion',
+  'resolve_merge_request_discussion', 'approve_merge_request', 'unapprove_merge_request',
+  'create_issue_note', 'create_issue', 'update_issue',
+  'retry_pipeline', 'cancel_pipeline', 'retry_job', 'cancel_job',
+]);
+
+const LOCAL_FS_ARG_KEYS = new Set([
+  'out_file', 'save_dir', 'dir', 'output_path', 'download_dir', 'local_path',
+]);
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -68,42 +94,128 @@ function plainJsonValue(value: unknown, depth = 0): boolean {
     key !== '__proto__' && key !== 'constructor' && key !== 'prototype' && plainJsonValue(entry, depth + 1));
 }
 
-const feishuQueries = new Set(['im_read_messages', 'im_search_messages']);
+function hasForbiddenLocalFsKey(value: unknown, depth = 0): boolean {
+  if (depth > 4 || value === null || value === undefined || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some(item => hasForbiddenLocalFsKey(item, depth + 1));
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (LOCAL_FS_ARG_KEYS.has(key)) return true;
+    if (hasForbiddenLocalFsKey(entry, depth + 1)) return true;
+  }
+  return false;
+}
+
+function githubReviewCommentArray(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length > 200) return false;
+  return value.every(item => {
+    const entry = record(item);
+    return !!entry && keys(entry, 'path line body side start_line start_side position')
+      && Object.values(entry).every(v => typeof v === 'string' || typeof v === 'number');
+  });
+}
+
+function githubActionArgs(input: unknown): boolean {
+  if (input === undefined) return true;
+  const args = record(input);
+  if (!args || !keys(args, `${githubFields} comments`)) return false;
+  return Object.entries(args).every(([key, v]) => {
+    if (key === 'comments') return githubReviewCommentArray(v);
+    return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
+      || (Array.isArray(v) && v.every(item => typeof item === 'string'));
+  });
+}
+
+function manualParamsAllowed(params: Record<string, unknown>): boolean {
+  if (!keys(params, 'ghost_id namespace query section toc limit offset path')) return false;
+  if (typeof params.path === 'string' && params.path.includes('..')) return false;
+  return Object.entries(params).every(([key, v]) =>
+    key === 'ghost_id' || key === 'namespace'
+    || v === undefined || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean');
+}
+
+const feishuQueries = new Set([
+  'im_read_messages', 'im_search_messages',
+  'docx_read', 'docx_read_outline', 'docx_search_blocks',
+  'wiki_list_spaces', 'wiki_read', 'wiki_list_children',
+  'sheet_list_sheets', 'sheet_read_range',
+  'bitable_list_tables', 'bitable_list_fields', 'bitable_list_records',
+]);
 const memoryQueries = new Set(['memory_read', 'memory_search']);
 const githubFields = 'owner repo org team_slug username path ref sha base head branch tag state state_reason sort direction page per_page limit cursor first after query q order pr_number pull_number issue_number number commit_sha commit_id comment_id author committer actor since until before type filter recursive affiliation permission role visibility anon all participating workflow_id run_id job_id release_id check_name task environment title body labels label add_labels remove_labels assignees reviewers team_reviewers names event name thread_id notification_id status conclusion line side start_line start_side';
 const contactsReadFields = 'query limit id compact group status kind offset';
-const feishuFields = 'container_id container_id_type query chat_ids from_ids sender_ids message_type chat_type start_time end_time sort_type page_size page_token user_id_type';
+const feishuFields = 'container_id container_id_type query chat_ids from_ids sender_ids message_type chat_type start_time end_time sort_type page_size page_token user_id_type document_id url_or_document_id keyword max_results node_id space_id spreadsheet sheet range app_token table_id max_images';
 
-export function permitsProjectQuery(name: string, input: unknown, hosts: ReadonlySet<string>): boolean {
+export function permitsProjectQuery(
+  name: string,
+  input: unknown,
+  hosts: ReadonlySet<string>,
+  options?: ProjectQueryPolicyOptions,
+): boolean {
   if (name === 'ToolSearch') return true;
+  if (options?.imLazyWorktree) {
+    if (name === 'WebFetch' || name === 'WebSearch') return true;
+    if (name === 'Agent') {
+      const agentParams = record(input);
+      return !!agentParams && agentParams.subagent_type === 'web-fetch' && agentParams.run_in_background !== true;
+    }
+  }
   const parts = /^mcp__([a-z_]+?)__([a-z_]+)$/.exec(name);
   if (!parts || !hosts.has(parts[1])) return false;
   const [, host, method] = parts;
   const params = record(input);
   if (!params) return false;
-  if (host === 'cindy_group_history') return method === 'search' && queryArgs(params, 'query limit');
+  if (host === 'cindy_group_history') {
+    return options?.allowGroupHistory !== false && method === 'search' && queryArgs(params, 'query limit');
+  }
   if (host === 'cindy_memory') return method === 'call_tool' && keys(params, 'name args') &&
     typeof params.name === 'string' && memoryQueries.has(params.name) && queryArgs(params.args, 'filename query scope limit');
   if (host !== 'cindy') return false;
   const github = params.ghost_id === 'cindy-github' && params.namespace === null;
+  const gitlab = params.ghost_id === 'cindy-gitlab' && params.namespace === null;
   const contacts = params.ghost_id === 'cindy-contacts' && params.namespace === null;
   const feishu = (params.ghost_id === 'feishu' && params.namespace === null) ||
     (params.ghost_id === 'xd-feishu' && params.namespace === 'xd');
-  if (!github && !contacts && !feishu) return false;
+  const isKnownPlugin = params.ghost_id === 'cindy-github' || params.ghost_id === 'cindy-gitlab'
+    || params.ghost_id === 'cindy-contacts' || params.ghost_id === 'feishu' || params.ghost_id === 'xd-feishu';
+  if (!github && !gitlab && !contacts && !feishu) {
+    if (!options?.imLazyWorktree || isKnownPlugin) return false;
+    if (typeof params.ghost_id !== 'string' || !params.ghost_id) return false;
+    if (params.namespace === undefined || params.namespace === 'local') return false;
+    if (params.namespace !== null && typeof params.namespace !== 'string') return false;
+    if (method === 'ghost_info') return keys(params, 'ghost_id namespace');
+    if (method === 'ghost_manual') return manualParamsAllowed(params);
+    if (method !== 'ghost_call' || !keys(params, 'ghost_id namespace tool args')) return false;
+    if (typeof params.tool !== 'string' || !params.tool) return false;
+    if (params.args !== undefined && (!plainJsonValue(params.args) || hasForbiddenLocalFsKey(params.args))) return false;
+    return true;
+  }
   if (method === 'ghost_info') return keys(params, 'ghost_id namespace');
+  if (method === 'ghost_manual') return manualParamsAllowed(params);
   if (method !== 'ghost_call' || !keys(params, 'ghost_id namespace tool args')) return false;
   if (contacts) {
     if (typeof params.tool !== 'string') return false;
     if (contactsQueries.has(params.tool)) return queryArgs(params.args, contactsReadFields);
     return contactsRemoteActions.has(params.tool) && (params.args === undefined || plainJsonValue(params.args));
   }
-  if (params.tool === 'list_tools') return github && queryArgs(params.args, 'query category');
-  const call = record(params.args);
-  if (params.tool !== 'call_tool' || !call || !keys(call, 'name args') || typeof call.name !== 'string') return false;
-  if (github) {
-    if (githubQueries.has(call.name)) return queryArgs(call.args, githubFields);
-    return githubRemoteActions.has(call.name) && (call.args === undefined || queryArgs(call.args, githubFields));
+  if (params.tool === 'list_tools') return (github || gitlab) && queryArgs(params.args, 'query category');
+  if (github && (params.tool === 'pr_follow_settings' || params.tool === 'pr_card' || params.tool === 'actions_card')) {
+    return params.args === undefined || (plainJsonValue(params.args) && !hasForbiddenLocalFsKey(params.args));
   }
+  if (gitlab && (params.tool === 'mr_follow_settings' || params.tool === 'mr_card')) {
+    return params.args === undefined || (plainJsonValue(params.args) && !hasForbiddenLocalFsKey(params.args));
+  }
+  const call = record(params.args);
+  if (params.tool !== 'call_tool' || !call || typeof call.name !== 'string') return false;
+  if (github) {
+    if (!keys(call, 'name args raw') || (call.raw !== undefined && typeof call.raw !== 'boolean')) return false;
+    if (githubQueries.has(call.name)) return queryArgs(call.args, githubFields);
+    return githubRemoteActions.has(call.name) && githubActionArgs(call.args);
+  }
+  if (gitlab) {
+    if (!keys(call, 'name args raw') || (call.raw !== undefined && typeof call.raw !== 'boolean')) return false;
+    if (!gitlabQueries.has(call.name) && !gitlabRemoteActions.has(call.name)) return false;
+    return call.args === undefined || (plainJsonValue(call.args) && !hasForbiddenLocalFsKey(call.args));
+  }
+  if (!keys(call, 'name args')) return false;
   return feishuQueries.has(call.name) && queryArgs(call.args, feishuFields);
 }
 
@@ -111,15 +223,19 @@ export function resolveProjectQueryToolInput(
   name: string,
   input: unknown,
   hosts: ReadonlySet<string>,
+  options?: ProjectQueryPolicyOptions,
 ): { updatedInput?: Record<string, unknown> } | null {
-  if (permitsProjectQuery(name, input, hosts)) return {};
-  if (!hosts.has('cindy') || (name !== 'mcp__cindy__ghost_info' && name !== 'mcp__cindy__ghost_call')) return null;
+  if (permitsProjectQuery(name, input, hosts, options)) return {};
+  if (!hosts.has('cindy') || (name !== 'mcp__cindy__ghost_info' && name !== 'mcp__cindy__ghost_manual' && name !== 'mcp__cindy__ghost_call')) {
+    return null;
+  }
   const params = record(input);
-  if (!params || params.namespace !== undefined || typeof params.ghost_id !== 'string' || !publicRootGhosts.has(params.ghost_id)) {
+  if (!params || params.namespace !== undefined || typeof params.ghost_id !== 'string'
+    || !(publicRootGhosts.has(params.ghost_id) || options?.imLazyWorktree)) {
     return null;
   }
   const pinned: Record<string, unknown> = { ...params, namespace: null };
-  return permitsProjectQuery(name, pinned, hosts) ? { updatedInput: pinned } : null;
+  return permitsProjectQuery(name, pinned, hosts, options) ? { updatedInput: pinned } : null;
 }
 
 const operations = [
@@ -213,11 +329,14 @@ export async function runProjectQuery(input: unknown, options: {
     }
     const call = business ?? parseQuery(input);
     if (!call || (call.serverName === 'cindy_memory' && !options.memoryEnabled)) return;
+    if (call.serverName === 'cindy_group_history' && query.allowGroupHistory === false) return;
     const { serverName, toolName, toolParams } = call;
     const fullName = 'mcp__' + serverName + '__' + toolName;
     const provider = deps.mcpProviders?.find(entry => entry.name === serverName);
     if (!provider?.toClaudeSdkConfig || (provider.capability && provider.capability.source !== 'builtin')
-      || (!business && !permitsProjectQuery(fullName, toolParams, new Set([provider.name])))) return;
+      || (!business && !permitsProjectQuery(fullName, toolParams, new Set([provider.name]), {
+        allowGroupHistory: query.allowGroupHistory,
+      }))) return;
     let fullAccessCurrent: (() => boolean) | undefined;
     const active = () => isCurrent() && (!fullAccessCurrent || fullAccessCurrent());
     const current = () => !query.requested && active() && deps.mcpProviders?.includes(provider) === true

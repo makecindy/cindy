@@ -377,6 +377,8 @@ export interface HomeNavigationPreferences {
   teammatesViewMode?: HomeTeammatesViewMode;
   showCollapsedTeammateAvatars?: boolean;
   inboxShowCollapsedTeammateAvatars?: boolean;
+  taskSuggestionFooterDismissed?: boolean;
+  inboxClearedHintHidden?: boolean;
 }
 const NAVIGATION_PREFIX = 'cindy.mobile.home.navigation.v1.';
 
@@ -393,6 +395,8 @@ export function normalizeHomeNavigationPreferences(value: unknown): HomeNavigati
   return {
     ...(typeof record.inboxShowCollapsedTeammateAvatars === 'boolean' ? { inboxShowCollapsedTeammateAvatars: record.inboxShowCollapsedTeammateAvatars } : {}),
     ...(typeof record.showCollapsedTeammateAvatars === 'boolean' ? { showCollapsedTeammateAvatars: record.showCollapsedTeammateAvatars } : {}),
+    ...(typeof record.taskSuggestionFooterDismissed === 'boolean' ? { taskSuggestionFooterDismissed: record.taskSuggestionFooterDismissed } : {}),
+    ...(typeof record.inboxClearedHintHidden === 'boolean' ? { inboxClearedHintHidden: record.inboxClearedHintHidden } : {}),
     ...(teammatesViewMode ? { teammatesViewMode } : {}),
     ...(typeof record.teammatesCollapsed === 'boolean' ? { teammatesCollapsed: record.teammatesCollapsed } : {}),
     ...(validLast ? { lastTeammate: {

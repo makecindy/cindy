@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
+import { createIpcError } from '../../../../shared/ipc-errors';
+import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { modelGroupCandidateKey, type ModelGroupBindSessionRequest } from '../../../../shared/modelGroups';
 import * as owner from '@/contexts/dataOwnerGeneration';
 import * as coordinator from '@/lib/agentSwitchCoordinator';
@@ -17,11 +19,16 @@ const offer = {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  owner.__testing.reset();
   coordinator.__resetAgentSwitchCoordinatorForTests();
 });
 
-function setup(device: string | null) {
-  const binding = { selection, currentAccountId: 'first', routeName: 'Group', autoSwitch: true };
+function setup(
+  device: string | null,
+  accounts: { current?: string; target?: string } = { current: 'first', target: 'first' },
+) {
+  const { current: currentAccountId, target: targetAccountId } = accounts;
+  const binding = { selection, currentAccountId, routeName: 'Group', autoSwitch: true };
   const bind = vi.fn(async (request: ModelGroupBindSessionRequest): Promise<unknown> => ({
     deferred: false, sessionId: request.sessionId, selection: request.selection, pickedKey: modelGroupCandidateKey(request.route!),
   }));
@@ -42,13 +49,19 @@ function setup(device: string | null) {
   } });
   const resolve = async () => ({
     outcome: 'routed', decisionId: 'choice', supportsDeferredSessionSelection: true, groupName: 'New',
-    modelName: 'B', sourceName: 'Example', route: { ...session, model: 'B', accountId: 'first' },
+    modelName: 'B', sourceName: 'Example', route: { ...session, model: 'B', ...(targetAccountId ? { accountId: targetAccountId } : {}) },
   });
   const ctx = {
-    ...owner, ...coordinator, ...local, ...remote, isSameAcpModelRoute, sessionId: 'target', session,
+    ...owner, ...coordinator, ...local, ...remote, isSameAcpModelRoute, sessionId: 'target',
+    session: {
+      ...session,
+      modelGroupBinding: { currentAccountId },
+      modelGroupCurrentBinding: { currentAccountId },
+    },
     modelGroupsTaskDeviceId: device, modelGroupsConfig: null, sessionNavigationVersionRef: { current: 1 },
     resolveDeviceModelGroup: resolve, resolveModelGroup: resolve, setDetachedBindingKey: vi.fn(),
-    noteSafetyRefusalModelSwitched: vi.fn(), toast: { success: vi.fn(), warning: vi.fn() }, t: (key: string) => key,
+    noteSafetyRefusalModelSwitched: vi.fn(), toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() }, t: (key: string) => key,
+    stageSessionModelGroup: vi.fn(async () => ({ staged: true })),
     isPluginEngineEffort: () => false, sessionManagedKey: 'original', clearStagedSafetyRefusalModelSwitch: vi.fn(),
     pluginEngineSwitchSelectRef: { current: vi.fn(async () => true) },
   };
@@ -57,6 +70,131 @@ function setup(device: string | null) {
     ctx, binding, bind, read, unbind, commit, recheck,
   };
 }
+
+function setupPluginRoute(device: string | null, mode: string) {
+  const { ctx, bind, commit } = setup(device);
+  const model = mode === 'same' ? session.model : 'B';
+  const resolve = vi.fn(async () => ({
+    ...await ctx.resolveModelGroup(), modelName: model, route: { ...session, model },
+  }));
+  const api = {
+    setModel: vi.fn(async () => ({ superseded: mode === 'superseded' })),
+    switchSessionAgent: vi.fn(async () => ({ sameEngineSuperseded: mode === 'cancel' })),
+  };
+  const deps = {
+    ...ctx, mapIpcErrorToI18nKey, resolveModelGroup: resolve, resolveDeviceModelGroup: resolve,
+    session: { ...session, status: mode === 'archived' ? 'archived' : 'active' },
+    pluginEngineDeviceId: device, pluginEngineAgentDeviceId: null, pluginEngineTask: true,
+    pluginEngineOnTaskComputer: true, pluginEngineSwitchEligible: mode !== 'archived' && mode !== 'readOnly',
+    readOnly: mode === 'readOnly', remoteWritesBlocked: mode === 'offline',
+    makerApiFor: () => api, makerApiForDevice: () => api, refreshServerSession: vi.fn(),
+    makerChatStore: { getAgentSwitchIntent: () => mode === 'cancel' },
+    switchablePluginEngines: [], resolvePluginEngineSessionSwitchEffort: () => undefined,
+    runningSessionPluginEngineChoice: null, activeSessionPluginEngineChoice: null,
+    log: { warn: vi.fn() },
+    t: (key: string, params?: { reason?: string }) => params?.reason ?? key,
+  };
+  ctx.pluginEngineSwitchSelectRef.current = callback('handlePluginEngineSwitchSelect', {
+    ...deps, handlePluginEngineModelSelect: callback('handlePluginEngineModelSelect', deps),
+  });
+  return { pick: callback('switchTaskByModelGroup', deps), ctx, bind, commit, api, resolve, model };
+}
+
+it.each([
+  ['same', null], ['change', 'remote'], ['archived', null], ['readOnly', 'remote'], ['offline', 'remote'],
+  ['sending', null], ['busy', 'remote'], ['superseded', 'remote'], ['cancel', null], ['error', null],
+] as const)('applies a plugin route once or explains the failure (%s, %s)', async (mode, device) => {
+  const { pick, ctx, bind, commit, api, resolve, model } = setupPluginRoute(device, mode);
+  if (mode === 'error') api.setModel.mockRejectedValueOnce(new Error('offline'));
+  const release = mode === 'sending' ? coordinator.beginAgentSendDispatch('target')
+    : mode === 'busy' ? coordinator.beginAgentSwitchOperation('target') : undefined;
+  const applied = mode === 'same' || mode === 'change';
+  expect(await pick(selection)).toBe(applied);
+  release?.();
+  expect(resolve).toHaveBeenCalledTimes(Number(!release));
+  expect(api.switchSessionAgent).toHaveBeenCalledTimes(Number(mode === 'cancel'));
+  expect(api.setModel).toHaveBeenCalledTimes(Number(applied || mode === 'superseded' || mode === 'error'));
+  expect(bind).toHaveBeenCalledTimes(Number(applied));
+  expect(commit).toHaveBeenCalledTimes(Number(applied));
+  expect(ctx.toast.success).toHaveBeenCalledTimes(Number(applied));
+  expect(ctx.toast.warning).toHaveBeenCalledTimes(Number(!applied));
+  expect(ctx.toast.error).not.toHaveBeenCalled();
+  if (applied) {
+    expect(bind).toHaveBeenCalledWith(expect.objectContaining({ confirmBinding: true, route: expect.objectContaining({ model }) }));
+  }
+  if (mode === 'offline') expect(ctx.toast.warning).toHaveBeenCalledWith('ccAgent.remoteSession.actionsUnavailable');
+  if (mode === 'archived') expect(ctx.toast.warning).toHaveBeenCalledWith('modelGroups.picker.taskGone');
+  if (mode === 'error') expect(ctx.toast.warning).toHaveBeenCalledWith('newChat.pluginEngines.modelChangeFailed');
+  expect(coordinator.hasPendingAgentSwitchOperation('target')).toBe(false);
+});
+
+it('allows a retry after losing the send race during route resolution', async () => {
+  const { ctx, pick, api, bind, commit } = setupPluginRoute(null, 'change');
+  const first = pick(selection);
+  const release = coordinator.beginAgentSendDispatch('target');
+  expect(await first).toBe(false);
+  expect(ctx.toast.warning).toHaveBeenCalledOnce();
+  expect(api.setModel).not.toHaveBeenCalled();
+  expect(bind).not.toHaveBeenCalled();
+  release();
+  expect(await pick(selection)).toBe(true);
+  expect(api.setModel).toHaveBeenCalledOnce();
+  expect(bind).toHaveBeenCalledOnce();
+  expect(commit).toHaveBeenCalledOnce();
+});
+
+it('reports a rejected plugin switch once without exposing the transport error', async () => {
+  const { ctx, pick, bind, commit } = setupPluginRoute('remote', 'change');
+  ctx.pluginEngineSwitchSelectRef.current = vi.fn().mockRejectedValue(createIpcError('HARNESS_SWITCH_NOT_READY', 'internal'));
+  expect(await pick(selection)).toBe(false);
+  expect(ctx.toast.warning).toHaveBeenCalledExactlyOnceWith('ipcError.HARNESS_SWITCH_NOT_READY');
+  expect(ctx.toast.error).not.toHaveBeenCalled();
+  expect(bind).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+  expect(coordinator.hasPendingAgentSwitchOperation('target')).toBe(false);
+});
+
+it('stages a built-in route without switching the running plugin', async () => {
+  const { ctx, bind } = setup(null);
+  const stageSessionModelGroup = vi.fn(async () => ({ staged: true }));
+  const pick = callback('switchTaskByModelGroup', {
+    ...ctx, stageSessionModelGroup,
+    resolveModelGroup: async () => ({ ...await ctx.resolveModelGroup(), route: offer }),
+  });
+  expect(await pick(selection)).toBe(true);
+  expect(stageSessionModelGroup).toHaveBeenCalledExactlyOnceWith('target', selection, {});
+  expect(ctx.pluginEngineSwitchSelectRef.current).not.toHaveBeenCalled();
+  expect(ctx.toast.warning).not.toHaveBeenCalled();
+  expect(bind).not.toHaveBeenCalled();
+});
+
+it.each(['task', 'owner'])('ignores late plugin failures after changing %s', async (mode) => {
+  const { ctx, pick, api, bind, commit } = setupPluginRoute(null, 'change');
+  api.setModel.mockImplementationOnce(async () => {
+    if (mode === 'task') ctx.sessionNavigationVersionRef.current++;
+    else owner.setDataOwnerGeneration('other-owner');
+    return { superseded: true };
+  });
+  expect(await pick(selection)).toBe(false);
+  expect(api.setModel).toHaveBeenCalledOnce();
+  expect(bind).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+  expect(ctx.toast.warning).not.toHaveBeenCalled();
+  expect(ctx.toast.success).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: 'different accounts', current: 'account-A', target: 'account-B', staged: true },
+  { name: 'same account', current: 'account-A', target: 'account-A', staged: false },
+  { name: 'unknown current account', current: undefined, target: 'account-B', staged: true },
+  { name: 'both accounts unset', current: undefined, target: undefined, staged: false },
+])('routes same-engine ACP selection correctly for $name', async ({ current, target, staged }) => {
+  const { ctx, pick, bind } = setup(null, { current, target });
+  expect(await pick(selection)).toBe(true);
+  expect(ctx.stageSessionModelGroup).toHaveBeenCalledTimes(Number(staged));
+  expect(ctx.pluginEngineSwitchSelectRef.current).toHaveBeenCalledTimes(Number(!staged));
+  expect(bind).toHaveBeenCalledTimes(Number(!staged));
+});
 
 for (const device of [null, 'remote']) {
   it.each(['ok', 'rejected', 'deferred', 'stale', 'account', 'effort', 'absent', 'offline',
@@ -93,14 +231,20 @@ for (const device of [null, 'remote']) {
     },
   );
 
-  it.each(['ok', 'rejected', 'unconfirmed'])(
+  it.each(['ok', 'rejected', 'unconfirmed', 'changed task', 'changed owner'])(
     'keeps the route visible until detach succeeds on ' + (device ?? 'local') + ' (%s)',
     async (mode) => {
       const { ctx, unbind, detach } = setup(device);
       if (mode === 'rejected') unbind.mockRejectedValueOnce(new Error('disk'));
       if (mode === 'unconfirmed') unbind.mockResolvedValueOnce({ ok: true, unbound: false });
-      expect(await detach()).toBe(mode === 'ok');
+      const pending = detach();
+      if (mode === 'changed task') ctx.sessionNavigationVersionRef.current++;
+      if (mode === 'changed owner') owner.setDataOwnerGeneration('other-owner');
+      expect(await pending).toBe(mode === 'ok');
       expect(unbind).toHaveBeenCalledOnce();
+      expect(ctx.toast.success).toHaveBeenCalledTimes(Number(mode === 'ok'));
+      expect(ctx.toast.warning).toHaveBeenCalledTimes(Number(mode === 'rejected' || mode === 'unconfirmed'));
+      expect(coordinator.hasPendingAgentSwitchOperation('target')).toBe(false);
       expect(ctx.setDetachedBindingKey).toHaveBeenCalledTimes(Number(mode === 'ok'));
       expect(ctx.clearStagedSafetyRefusalModelSwitch).toHaveBeenCalledTimes(Number(mode === 'ok'));
     },

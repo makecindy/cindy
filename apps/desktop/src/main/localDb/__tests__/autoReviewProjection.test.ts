@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import {
+  AUTO_REVIEW_PROJECTION_VERSION,
   batchAutoReviewProjection,
   readAutoReviewProjection,
   readAutoReviewProjectionTransaction,
@@ -186,7 +187,7 @@ describe('durable Auto authority projection', () => {
     const rebuilt=read(restarted);
     expect(rebuilt.sessionIntent).toEqual(afterResource.sessionIntent);
     expect(rebuilt.reviewIntent).toEqual(afterResource.reviewIntent);
-    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 5 });
+    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: AUTO_REVIEW_PROJECTION_VERSION });
   });
 
   it.each(['read', 'append'])('rebuilds a current-revision v3 projection with an unanswered card before %s', (entry) => {
@@ -203,14 +204,14 @@ describe('durable Auto authority projection', () => {
     }));
     if (entry === 'append') {
       add(db, 'followup', 'worker', 3, 'continue');
-      expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 5 });
+      expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: AUTO_REVIEW_PROJECTION_VERSION });
     }
     const expectedIntent = entry === 'append'
       ? { earlierUserMessages: ['read only'], currentUserMessage: 'continue' }
       : 'read only';
     expect(read(db)).toMatchObject({ sessionIntent: expectedIntent, reviewIntent: expectedIntent });
     expect(stored(db).revision).toBeGreaterThan(before.revision);
-    expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 5 });
+    expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: AUTO_REVIEW_PROJECTION_VERSION });
   });
 
   it.each([
@@ -234,7 +235,7 @@ describe('durable Auto authority projection', () => {
     }));
     const restarted = open(filename, false);
     expect(read(restarted)).toMatchObject({ sessionIntent: before.sessionIntent, reviewIntent: before.reviewIntent });
-    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 5 });
+    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: AUTO_REVIEW_PROJECTION_VERSION });
     add(restarted, 'reset', 'worker', 4, '');
     add(restarted, 'resume-again', 'worker', 5, 'allow', 'user', { delivery: 'steer', ...meta });
     expect(read(restarted)).toMatchObject({ sessionIntent: '', reviewIntent: '' });

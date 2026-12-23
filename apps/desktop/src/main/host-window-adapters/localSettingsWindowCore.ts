@@ -92,7 +92,10 @@ function project(value: AnalyticsSettingsPayload, accepted: boolean) {
     legalTermsUpdateRequired: !accepted && legalTermsUpdateRequired };
 }
 
-export function createM7LocalSettingsSnapshot(writer: LocalSettingsWriter | ProcessWriter, window: SettingsWindow) {
+type AnalyticsWriter = Pick<LocalSettingsWriter, 'profile' | 'withPreferenceWriter' | 'analyticsSettingsPayload'> &
+  (Pick<LocalSettingsWriter, 'acceptCurrentLegalTerms'> | Pick<ProcessWriter, 'terms'>);
+
+export function createAnalyticsSettingsSnapshot(writer: AnalyticsWriter, window: SettingsWindow) {
   const { profile } = writer;
   const { document } = window;
   const terms = 'terms' in writer ? writer.terms : undefined;
@@ -111,6 +114,9 @@ export function createM7LocalSettingsSnapshot(writer: LocalSettingsWriter | Proc
   }
   return {
     profile, document,
+    ownsTerms(process: ReturnType<typeof createLegalTermsProcess>) {
+      return !!terms && terms === process && 'terms' in writer && writer.terms === terms;
+    },
     current,
     withWriter<T>(check: Check, apply: () => T) {
       current();
@@ -153,6 +159,16 @@ export function createM7LocalSettingsSnapshot(writer: LocalSettingsWriter | Proc
       }
       guard();
     },
+  };
+}
+
+export type AnalyticsSettingsSnapshot = ReturnType<typeof createAnalyticsSettingsSnapshot>;
+
+export function createM7LocalSettingsSnapshot(writer: LocalSettingsWriter | ProcessWriter, window: SettingsWindow) {
+  const analytics = createAnalyticsSettingsSnapshot(writer, window);
+  const { current } = analytics;
+  return {
+    ...analytics,
     writeLsp(enabled: boolean, check: Check, deliver: Check) {
       const before = () => { current(); check(); };
       before();

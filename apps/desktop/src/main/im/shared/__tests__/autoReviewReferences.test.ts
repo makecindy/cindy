@@ -102,6 +102,24 @@ describe('read-only managed attachment paths', () => {
     });
   });
 
+  it('supports sharded two-hex cindy-media blob paths on macOS and Windows while rejecting invalid shards', () => {
+    const shardedMac = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/a1/a1b2c3d4.mp4';
+    const shardedWin = 'C:\\Users\\alice\\AppData\\Roaming\\Cindy\\cindy-media\\blobs\\f0\\f0e1d2c3.jpg';
+    const projected = projectAutoReviewUserReferences({
+      readOnlyAttachmentPaths: [
+        shardedMac,
+        shardedWin,
+        '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/zz/not-hex.mp4',
+        '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/a1/no-ext',
+        '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/a1',
+        '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/a1/../../local.db',
+      ],
+    });
+    expect(projected).toEqual({
+      readOnlyAttachmentPaths: [shardedMac, shardedWin],
+    });
+  });
+
   it('rejects directory roots, traversal, non-managed paths, and wire-supplied paths', () => {
     const projected = hookAutoReviewReferences(undefined, { images: 0, files: 1 }, [
       hookFile,

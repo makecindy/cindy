@@ -1,6 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createOrcaMcpServer, type OrcaMcpDeps, type OrcaMcpSessionCtx } from './server.js';
 
@@ -22,11 +22,14 @@ function payloadOf(result: unknown): Record<string, unknown> {
   return JSON.parse(first.text) as Record<string, unknown>;
 }
 
-async function harness(readWorker: OrcaMcpDeps['readWorker']) {
-  const server = createOrcaMcpServer({ readWorker } as unknown as OrcaMcpDeps, {
+async function harness(readWorker: OrcaMcpDeps['readWorker'], options?: {
+  endTeam: OrcaMcpDeps['endTeam']; vendorOptions: Record<string, unknown>;
+}) {
+  const server = createOrcaMcpServer({ readWorker, endTeam: options?.endTeam } as unknown as OrcaMcpDeps, {
     agentKind: 'claude-code',
     workingDir: '/tmp',
     sessionId: 'lead-1',
+    vendorOptions: options?.vendorOptions,
   } as OrcaMcpSessionCtx);
   const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'orca-test-client', version: '0.0.0' });
@@ -39,6 +42,81 @@ async function harness(readWorker: OrcaMcpDeps['readWorker']) {
     },
   };
 }
+
+it('returns the original pending archive IDs and retries after the Lead role is cleared', async () => {
+  const vendorOptions: Record<string, unknown> = { orcaRole: 'lead' };
+  const calls: Array<Parameters<OrcaMcpDeps['endTeam']>[0]> = [];
+  const { client, cleanup } = await harness(async () => BASE, {
+    vendorOptions,
+    endTeam: async params => {
+      calls.push(params);
+      return params.retryOnly ? { ok: true } : {
+        ok: true, pendingWorkerArchives: [{ workerId: 'original-worker', status: 'archive_pending' }],
+      };
+    },
+  });
+  try {
+    expect(payloadOf(await client.callTool({ name: 'end_team', arguments: {} }))).toMatchObject({
+      pending_worker_archives: [{ worker_id: 'original-worker', status: 'archive_pending' }],
+    });
+    delete vendorOptions.orcaRole;
+    expect(payloadOf(await client.callTool({ name: 'end_team', arguments: {} }))).toMatchObject({
+      instruction: 'Workflow ended. All workers have been archived.',
+    });
+    expect(calls).toEqual([{ leadSessionId: 'lead-1' }, { leadSessionId: 'lead-1', retryOnly: true }]);
+  } finally {
+    await cleanup();
+  }
+});
+
+it('rejects unknown single-worker arguments before authorization and creation', async () => {
+  const authorizeCall = vi.fn<NonNullable<OrcaMcpDeps['authorizeCall']>>(async () => ({ ok: true }));
+  const createWorker = vi.fn<OrcaMcpDeps['createWorker']>(async ({ label, initialTask }) => ({
+    ok: true,
+    workerId: label,
+    workerSessionId: `session-${label}`,
+    dispatched: initialTask !== undefined,
+  }));
+  const server = createOrcaMcpServer({ authorizeCall, createWorker } as unknown as OrcaMcpDeps, {
+    agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'lead-1',
+  });
+  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'orca-test-client', version: '0.0.0' });
+  await Promise.all([server.connect(serverTx), client.connect(clientTx)]);
+  const spec = { role: 'tester', label: 'one' };
+  try {
+    const wrong = await client.callTool({ name: 'create_worker', arguments: { ...spec, prompt: 'verify' } });
+    expect(authorizeCall).not.toHaveBeenCalled();
+    expect(createWorker).not.toHaveBeenCalled();
+    expect(wrong).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/prompt.*initial_task/s) }] });
+    expect(await client.callTool({ name: 'create_worker', arguments: { ...spec, extra: true } }))
+      .toMatchObject({ isError: true });
+    expect(authorizeCall).not.toHaveBeenCalled();
+    expect(createWorker).not.toHaveBeenCalled();
+
+    expect(payloadOf(await client.callTool({ name: 'create_worker', arguments: { ...spec, initial_task: 'verify' } })))
+      .toMatchObject({ ok: true, initial_task_state: 'delivered' });
+    expect(payloadOf(await client.callTool({ name: 'create_worker', arguments: { ...spec, label: 'idle' } })))
+      .toMatchObject({ ok: true, initial_task_state: 'none' });
+    expect(await client.callTool({
+      name: 'create_workers',
+      arguments: { workers: [{ ...spec, label: 'batch-1', prompt: 'invalid' }, { ...spec, label: 'batch-2' }] },
+    })).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/Unrecognized key.*prompt/) }] });
+    const batch = await client.callTool({
+      name: 'create_workers',
+      arguments: { workers: [{ ...spec, label: 'batch-1' }, { ...spec, label: 'batch-2', initial_task: 'review' }] },
+    });
+    expect(batch.isError, JSON.stringify(batch.content)).not.toBe(true);
+    expect(payloadOf(batch)).toMatchObject({ ok: true, success_count: 2 });
+    expect(authorizeCall.mock.calls.map(([request]) => request.tool))
+      .toEqual(['create_worker', 'create_worker', 'create_workers']);
+    expect(createWorker.mock.calls.map(([request]) => request.initialTask))
+      .toEqual(['verify', undefined, undefined, 'review']);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
 
 describe('cindy_orca.read_worker', () => {
   it('把本轮 terminal error 一并交给 Lead', async () => {
