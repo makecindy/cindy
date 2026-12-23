@@ -2188,6 +2188,18 @@ describe('production Session event pipeline', () => {
     },
   );
 
+  it('defers the completion wake ownership to the non-continuation terminal', async () => {
+    const h = harness();
+    effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('waiting-row');
+    h.emit(event('done', { status: 'completed' }, { turnContinuationId: 0 }));
+    expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'waiting-row', undefined, undefined);
+    expect(effects.fn('markCompletionWakeRoundEnded')).not.toHaveBeenCalled();
+    effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('final-row');
+    h.emit(event('done', { status: 'completed' }));
+    expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenLastCalledWith('task', 'final-row', undefined, []);
+    await h.dispose();
+  });
+
   it('passes the native fork anchor to the successful assistant seal after flushing tools', async () => {
     const h = harness();
     const nativeForkAnchor = {

@@ -241,15 +241,16 @@ export function finishSessionTerminalEvent(
         event.type === 'done' &&
         isSuccessfulAssistantReplyDoneData(event.data) &&
         (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data));
+      const taskResultInputIds = isContinuationBoundary ? undefined : prepared.botTaskResultInputIds;
       if (!isSuccessfulDone) {
-        void markAssistantTurnFailed(session.id, turnBoundaryAssistantPersistId, prepared.botTaskResultInputIds);
+        void markAssistantTurnFailed(session.id, turnBoundaryAssistantPersistId, taskResultInputIds);
       } else if (!isPairedFailedTurnDone) {
         const nativeForkAnchor = eventAgentMeta?.nativeForkAnchor;
         void markAssistantTurnCompleted(
           session.id,
           turnBoundaryAssistantPersistId,
           nativeForkAnchor ? { nativeForkAnchor } : undefined,
-          prepared.botTaskResultInputIds,
+          taskResultInputIds,
         );
       }
     } else if (!isContinuationBoundary) {
