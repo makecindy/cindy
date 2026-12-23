@@ -499,6 +499,9 @@ describe('background push recovery', () => {
     expect(heldDropping.stop).not.toHaveBeenCalled();
     expect(heldDropping.leaseEnds[0]).toHaveBeenCalledTimes(1);
     releaseHold();
+    expect(heldDropping.stop).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(heldDropping.stop).toHaveBeenCalledTimes(1);
     heldDropping.lifecycle.dispose();
     f.lifecycle.dispose();
     dropping.lifecycle.dispose();

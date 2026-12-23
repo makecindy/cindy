@@ -373,10 +373,6 @@ export function createBackgroundConnection(
       if (!keepAliveGranted) {
         return;
       }
-      if (options.isHeld?.()) {
-        releaseLease();
-        return;
-      }
       stopImmediatelyInBackground(generation, "connection-lost");
     },
     held() {
