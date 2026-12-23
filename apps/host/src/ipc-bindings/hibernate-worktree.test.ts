@@ -200,7 +200,7 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
     broadcastSessionPatched: () => {},
     publish: () => {},
     logger: {},
-    quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: () => {} },
+    quietArchive: { getLiveSession: () => undefined, lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: () => {} },
     schedulerQueue: () => ({
       isSessionBusy: () => false,
       hasQueuedPrompt: () => false,
@@ -627,7 +627,7 @@ test('Node Host reports gone for a missing unowned managed worktree and falls ba
     broadcastSessionPatched: () => {},
     publish: () => {},
     logger: {},
-    quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: () => {} },
+    quietArchive: { getLiveSession: () => undefined, lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: () => {} },
     schedulerQueue: () => ({
       isSessionBusy: () => false,
       hasQueuedPrompt: () => false,

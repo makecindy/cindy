@@ -6,8 +6,9 @@ import {
   type ModelGroupAlignmentActivityWindow, type ModelGroupAlignmentDetails, type ModelGroupAlignmentStayReason, type ModelGroupAlignmentTaskView,
   type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig,
 } from '../../shared/modelGroups.js';
-import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
-import { normalizeDbEngineKind } from '../../shared/agentKindConversion.js';
+import { modelGroupAlignmentRevision } from '../../shared/modelGroupAlignmentRevision.js';
+import { isNoopScheduledModelBaseline, parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
+import { dbToMakerEngineKind, normalizeDbEngineKind } from '../../shared/agentKindConversion.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import { disabledModelGroupNextTurn, modelGroupAlignmentTarget, modelGroupSourceMatches } from '../../shared/modelGroupNextTurn.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -63,6 +64,7 @@ async function readRows(ids: string[]) {
     model: sessions.model, agentKind: sessions.agentKind, agentDeviceId: sessions.agentDeviceId, remoteHostId: sessions.remoteHostId,
     lastTurnEndedAt: sessions.lastTurnEndedAt, lastActivityAt: sessions.lastActivityAt,
     activeTurnStartedAt: sessions.activeTurnStartedAt, contextTokens: sessions.contextTokens, contextWindow: sessions.contextWindow,
+    effort: sessions.effort, fastMode: sessions.fastMode, permissionMode: sessions.permissionMode,
     pendingChoice: sessions.pendingModelChoice, scheduledBaseline: sessions.scheduledModelBaseline,
   }).from(sessions).where(and(
     or(inArray(sessions.id, ids), isNotNull(sessions.pendingModelChoice)),
@@ -100,11 +102,17 @@ function alignmentDetails(
   const pending: ModelGroupAlignmentDetails['pending'] = [];
   const unchanged: ModelGroupAlignmentTaskView[] = [];
   const unchangedCounts = new Map<ModelGroupAlignmentStayReason, number>();
-  const view = (row: typeof rows[number], task?: AlignmentTask): ModelGroupAlignmentTaskView => ({
-    sessionId: row.id, title: row.title, model: row.model ?? '', agentKind: normalizeDbEngineKind(row.agentKind),
-    ...(row.providerId ? { providerId: row.providerId } : {}),
-    activeAt: lastUsedAt(row), running: task?.running ?? false,
-  });
+  const view = (row: typeof rows[number], task?: AlignmentTask, fallbackSource?: string): ModelGroupAlignmentTaskView => {
+    const source = task?.currentSource ?? task?.source ?? fallbackSource;
+    return {
+      sessionId: row.id, title: row.title, model: row.model ?? '', agentKind: normalizeDbEngineKind(row.agentKind),
+      ...(row.providerId ? { providerId: row.providerId } : {}),
+      ...(source ? { source } : {}),
+      ...((task && isRetiringAlignmentTask(task, retiringKeys)) || (source && retiringKeys.has(source))
+        ? { fromDisabledSource: true as const } : {}),
+      activeAt: lastUsedAt(row), running: task?.running ?? false,
+    };
+  };
   const destination = (sessionId: string, key: string, source?: string) => {
     const binding = selected.get(sessionId)!;
     const resolved = modelGroupRouteFor(config, binding.selection, now);
@@ -122,7 +130,14 @@ function alignmentDetails(
     const binding = selected.get(row.id);
     if (binding?.alignment && !modelGroupAlignmentExpired(binding.alignment, now, lastUsedAt(row))) {
       const target = destination(row.id, binding.alignment.targetKey);
-      pending.push({ ...view(row, task), planId: binding.alignment.id, destination: target });
+      const fallback = row.providerId && row.model ? {
+        providerId: row.providerId, model: row.model, agentKind: normalizeDbEngineKind(row.agentKind),
+        agentDeviceId: row.agentDeviceId ?? undefined, accountId: modelGroupCandidateAccountId(binding.pickedKey),
+      } : undefined;
+      const current = fallback && route.sourceKey(fallback);
+      const fallbackSource = current && route.sources.some(item => item.key === current)
+        ? current : fallback && route.sourceKey({ ...fallback, accountId: undefined });
+      pending.push({ ...view(row, task, fallbackSource), planId: binding.alignment.id, destination: target });
       if (task && !isRetiringAlignmentTask(task, retiringKeys) && task.activeAt > since && task.source === target.source && before.has(target.source)) {
         const from = task.currentSource;
         if (from !== target.source) {
@@ -159,8 +174,7 @@ function alignmentDetails(
       && !other.running && !other.pending && other.targets.some(target => target.key === move.targetKey)
       && other.contextTokens > task.contextTokens)) reasons.push('shorter');
     if (task.targets.find(target => target.key === move.targetKey)?.accountOnly) reasons.push('account-only');
-    return { ...view(rowById.get(move.sessionId)!, task), destination: destination(move.sessionId, move.targetKey, move.to), reasons,
-      ...(retiring ? { fromDisabledSource: true as const } : {}) };
+    return { ...view(rowById.get(move.sessionId)!, task), destination: destination(move.sessionId, move.targetKey, move.to), reasons };
   });
   return {
     older: rows.filter(row => lastUsedAt(row) <= since && !taskById.has(row.id)
@@ -226,15 +240,18 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
         if (!withinRoute(choice.selection)) return [];
       } else if (!binding || (!boundToBaseline && !targetMatchesPickedKey(binding.pickedKey, row) && !pendingTarget)) return [];
       const baselineRoute = boundToBaseline ? baselineTarget : null;
-      return [{ ...row, binding, pendingTarget, choice, baselineRoute }];
+      const noopBaseline = baseline && isNoopScheduledModelBaseline(baseline, {
+        ...row, agentKind: dbToMakerEngineKind(row.agentKind),
+      });
+      return [{ ...row, binding, pendingTarget, choice, baselineRoute, noopBaseline }];
     });
     const otherComputers = rowsForRoute.filter(row => !!row.remoteHostId && lastUsedAt(row) > since).length;
     const rows = rowsForRoute.filter(row => !row.remoteHostId);
     const live = ports.running();
-    const effectiveRoutes = new Map<string, ModelGroupRoute>();
+    const effectiveRouteRevisions = new Map<string, string>();
     const factsByRoute = new Map<string, Promise<{ route: ModelGroupRoute; facts: ModelGroupCandidateFacts[] }>>();
     const tasks = await Promise.all(rows.map(async (row): Promise<AlignmentTask | null> => {
-      const { binding, pendingTarget, choice, baselineRoute } = row;
+      const { binding, pendingTarget, choice, baselineRoute, noopBaseline } = row;
       const activeAt = lastUsedAt(row);
       const running = live.has(row.id) || !!(row.activeTurnStartedAt && row.activeTurnStartedAt > (row.lastTurnEndedAt ?? 0));
       const contextTokens = Number.isFinite(row.contextTokens) ? row.contextTokens ?? 0 : 0;
@@ -252,7 +269,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
       let reading = factsByRoute.get(resolved.route.id);
       if (!reading) {
         const route = resolved.route;
-        effectiveRoutes.set(route.id, route);
+        effectiveRouteRevisions.set(route.id, modelGroupAlignmentRevision(route));
         reading = ports.candidateFacts(route, { cachedQuota: true }).then(facts => ({ route, facts }));
         factsByRoute.set(resolved.route.id, reading);
       }
@@ -264,7 +281,8 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
       const currentSource = currentCandidate && route.sourceKey(currentCandidate);
       const retiring = currentSource !== undefined && retiringKeys.has(currentSource);
       if (activeAt <= since && !retiring) return null;
-      const pending = !!pendingTarget || !!row.pendingChoice || (!!row.scheduledBaseline && !retiring) || !!binding.alignment;
+      const pending = !!pendingTarget || !!row.pendingChoice
+        || (!!row.scheduledBaseline && !noopBaseline && !retiring) || !!binding.alignment;
       const planned = binding.alignment && !pendingTarget && !row.pendingChoice
         ? modelGroupAlignmentTarget(config, binding.selection, binding.alignment.targetKey, now)
         : null;
@@ -308,7 +326,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     const plan = planModelGroupAlignment(route.sources, recentTasks, route.strategy, now, activityWindow);
     const views = new Map(rows.map(row => [row.id, row.title]));
     const planId = createHash('sha256').update(JSON.stringify([
-      scope, routeId, route.strategy, route.sources, [...effectiveRoutes].sort(([a], [b]) => a.localeCompare(b)),
+      scope, routeId, route.strategy, route.sources, [...effectiveRouteRevisions].sort(([a], [b]) => a.localeCompare(b)),
       plan, plan.moves.map(move => selected.get(move.sessionId)),
       ...(activityWindow === '1' ? [] : [activityWindow]),
     ])).digest('hex');

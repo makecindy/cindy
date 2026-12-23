@@ -253,12 +253,12 @@ function nextPreviewWindow() {
 
 describe('session and sidebar drag preview windows', () => {
   const platform = process.platform;
-  const owner = {
+  const owner = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
     isVisible: () => true,
     isMinimized: () => false,
     getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }),
-  } as BrowserWindow;
+  }) as BrowserWindow;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -273,7 +273,47 @@ describe('session and sidebar drag preview windows', () => {
     vi.runOnlyPendingTimers();
     vi.useRealTimers();
     Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    desktop.create.mockReset();
     vi.clearAllMocks();
+  });
+
+  it.each(['session', 'sidebar'])('allows immediate handoff when the %s source closes', async (kind) => {
+    const first = nextPreviewWindow();
+    const next = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as BrowserWindow;
+    desktop.cursor.x = 900;
+    if (kind === 'session') {
+      beginSessionDragPreview(owner, '任务 A', 'a', null, PALETTE);
+      first.webContents.emit('did-finish-load');
+      await Promise.resolve();
+      expect(first.showInactive).toHaveBeenCalledOnce();
+    } else {
+      beginSidebarTabDragPreview(owner, '标签 A', PALETTE);
+    }
+    owner.emit('closed');
+    expect(first.hide).toHaveBeenCalledOnce();
+    const second = nextPreviewWindow();
+    beginSessionDragPreview(next, '任务 B', 'b', null, PALETTE);
+    endSessionDragPreview(owner);
+    first.webContents.emit('did-finish-load');
+    second.webContents.emit('did-finish-load');
+    await Promise.resolve();
+    vi.advanceTimersByTime(0);
+    expect(first.showInactive).toHaveBeenCalledTimes(kind === 'session' ? 1 : 0);
+    expect(first.destroy).toHaveBeenCalledOnce();
+    expect(second.showInactive).toHaveBeenCalledOnce();
+    expect(second.hide).not.toHaveBeenCalled();
+    endSessionDragPreview(next);
+    expect(next.listenerCount('closed')).toBe(0);
+    vi.runOnlyPendingTimers();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ignores a destroyed source before creating a preview', () => {
+    const closed = Object.assign(new EventEmitter(), { isDestroyed: () => true }) as BrowserWindow;
+    nextPreviewWindow();
+    beginSidebarTabDragPreview(closed, '标签 A', PALETTE);
+    endSidebarTabDragPreview(closed);
+    expect(desktop.create).not.toHaveBeenCalled();
   });
 
   it('keeps a static preview click-through without forwarding mouse moves across hide and reshow', async () => {
@@ -292,6 +332,7 @@ describe('session and sidebar drag preview windows', () => {
     desktop.cursor.x = 900;
     vi.advanceTimersByTime(16);
     expect(preview.showInactive).toHaveBeenCalledTimes(2);
+    expect(desktop.create).toHaveBeenCalledOnce();
     endSessionDragPreview(owner);
     expect(preview.setIgnoreMouseEvents.mock.calls).toEqual([[true]]);
   });
@@ -318,6 +359,7 @@ describe('session and sidebar drag preview windows', () => {
     endSidebarTabDragPreview(owner);
     vi.runOnlyPendingTimers();
     expect(second.destroy).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('destroys a still-loading hidden Windows preview if the release never arrives', () => {
@@ -330,23 +372,37 @@ describe('session and sidebar drag preview windows', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('ignores a pending navigation aborted by disposal but reports a live preview load failure', async () => {
-    const released = nextPreviewWindow();
-    let rejectLoad!: (error: Error) => void;
-    released.loadURL.mockReturnValueOnce(new Promise<void>((_, reject) => { rejectLoad = reject; }));
+  async function rejectPreviewLoad(error: Error, state: 'live' | 'disposed') {
+    const preview = nextPreviewWindow();
+    const load = Promise.withResolvers<void>();
+    preview.loadURL.mockReturnValueOnce(load.promise);
     beginSidebarTabDragPreview(owner, '标签 A', PALETTE);
-    endSidebarTabDragPreview(owner);
-    vi.runOnlyPendingTimers();
-    expect(released.destroy).toHaveBeenCalledOnce();
-    rejectLoad(new Error('navigation aborted'));
+    if (state === 'disposed') {
+      endSidebarTabDragPreview(owner);
+      vi.runOnlyPendingTimers();
+      expect(preview.destroy).toHaveBeenCalledOnce();
+    }
+    load.reject(error);
     await Promise.resolve();
+    expect(preview.showInactive).not.toHaveBeenCalled();
+  }
+
+  it.each(['ERR_FAILED', 'ERR_ABORTED'])('ignores %s only after preview disposal', async (code) => {
+    const error = Object.assign(new Error('navigation aborted'), { code });
+    await rejectPreviewLoad(error, 'disposed');
     expect(desktop.warn).not.toHaveBeenCalled();
 
-    const current = nextPreviewWindow();
-    current.loadURL.mockRejectedValueOnce(new TypeError('load failed'));
-    beginSidebarTabDragPreview(owner, '标签 B', PALETTE);
-    await Promise.resolve();
-    expect(desktop.warn).toHaveBeenCalledExactlyOnceWith('session drag preview failed to load', { errorName: 'TypeError' });
+    await rejectPreviewLoad(error, 'live');
+    expect(desktop.warn).toHaveBeenCalledExactlyOnceWith('session drag preview failed to load', {
+      errorName: 'Error',
+    });
+  });
+
+  it.each(['live', 'disposed'] as const)('reports unrelated load failures for a %s preview', async (state) => {
+    await rejectPreviewLoad(new TypeError('load failed'), state);
+    expect(desktop.warn).toHaveBeenCalledExactlyOnceWith('session drag preview failed to load', {
+      errorName: 'TypeError',
+    });
   });
 
   it.each(['darwin', 'linux', 'win32'])('disposes a non-closable sidebar preview after hiding it on %s', (platform) => {

@@ -5,7 +5,7 @@ import { AgentNotAuthenticatedError, Session, toSessionDispatchOutcome, type Age
 import { describe, expect, it, vi } from 'vitest';
 import { routinePermissionSnapshot } from '../../maker-host/routinePermission';
 import { createRemoteAgentHandle, scopeRemoteCodexUsageEvent, type RemoteAgentHandleController, type RemoteAgentLink, type SharedReconnectSendEvidence } from '../controller/proxyHandle';
-import { RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
+import { isUndispatchedRemoteInput, RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
 import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
@@ -61,11 +61,23 @@ describe('remote stream close settles the product turn', () => {
       name: 'AgentStartupStoppedError', message: 'confirmed stopped startup' }, 'start'),
     new AgentNotAuthenticatedError('codex'),
     new Error('[REMOTE_AGENT_PEER_TOO_OLD] upgrade required'),
+    Object.assign(new Error('[REMOTE_AGENT_UNAVAILABLE] CINDY_APP_UPGRADING\nrequestedTarget=host; channel=maker:remote-agent:v1'), { code: 'IPC_ERROR' }),
   ])('preserves semantic preparation rejection identity ($message)', async error => {
     const f = fixture('codex', error);
     try {
       await expect(f.controller.handle.send({ type: 'user', content: 'not sent' })).rejects.toBe(error);
       expect(f.invoke).not.toHaveBeenCalled();
+    } finally { await f.session.close(); }
+  });
+
+  it('does not retry a send when the peer returns an upgrade error', async () => {
+    const f = fixture();
+    const error = Object.assign(new Error('[REMOTE_AGENT_UNAVAILABLE] CINDY_APP_UPGRADING'), { code: 'IPC_ERROR' });
+    f.invoke.mockRejectedValueOnce(error);
+    try {
+      await expect(f.controller.handle.send({ type: 'user', content: 'do not resend' })).rejects.toBe(error);
+      expect(f.invoke).toHaveBeenCalledTimes(1);
+      expect(f.invoke.mock.calls[0]?.[0][0]).toMatchObject({ op: 'call', method: 'send' });
     } finally { await f.session.close(); }
   });
 
@@ -107,10 +119,29 @@ describe('remote stream close settles the product turn', () => {
       const outcome = expect(f.session.send('possibly accepted')).rejects.toBe(timeout);
       await vi.advanceTimersByTimeAsync(REMOTE_AGENT_INVOKE_TIMEOUT_MS);
       await outcome;
+      expect(isUndispatchedRemoteInput(timeout)).toBe(false);
       expect(f.invoke.mock.calls.filter(([args]) => (args[0] as { method?: string }).method === 'send')).toHaveLength(1);
     } finally {
       vi.useRealTimers();
       await f.session.close();
+    }
+  });
+
+  it.each(['send', 'steer'] as const)('tracks lost %s receipts only after the transport write', async method => {
+    const fixtureState = fixture();
+    try {
+      for (const written of [false, true]) {
+        const failure = new Error('connection closed');
+        fixtureState.invoke.mockImplementationOnce(async (_args, options) => {
+          options?.beforeDispatch?.();
+          if (written) (options as { onRequestWritten?: () => void })?.onRequestWritten?.();
+          throw failure;
+        });
+        await expect(fixtureState.client.callWithId(randomUUID(), method, [])).rejects.toBe(failure);
+        expect(isUndispatchedRemoteInput(failure)).toBe(!written);
+      }
+    } finally {
+      await fixtureState.session.close();
     }
   });
 

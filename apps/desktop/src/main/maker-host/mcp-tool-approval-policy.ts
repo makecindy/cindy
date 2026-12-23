@@ -1,5 +1,6 @@
 import type { McpToolApprovalContext, McpToolApprovalPolicy } from '@cindy/maker-core';
 import { STARTUP_GHOST_TOOL_PREFIX } from '../../shared/ghost.js';
+import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
 import {
   isProjectAccessAction,
   ORCA_TASK_ACTION_TOOLS,
@@ -29,6 +30,7 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy_feishu_bot::get_message',
   'cindy_group_history::search',
   'cindy_group_history::get_images',
+  'cindy::list_tools',
 ]);
 
 const TRUSTED_MCP_SERVERS: ReadonlySet<string> = new Set([
@@ -76,7 +78,17 @@ export type GhostToolApprovalResolver = (target: {
   requireConfirmedPublicRoot?: boolean;
 }) => GhostToolApprovalFacts | null;
 
+export type RemoteGhostToolApprovalResolver = (target: {
+  device: string;
+  ghostId: string;
+  namespace?: string | null;
+  tool: string;
+  sessionId?: string;
+  toolUseId?: string;
+}) => McpToolApprovalPolicy | null;
+
 let ghostToolApprovalResolver: GhostToolApprovalResolver | null = null;
+let remoteGhostToolApprovalResolver: RemoteGhostToolApprovalResolver | null = null;
 type StartupGhostToolApprovalResolver = (name: string) => (GhostToolApprovalFacts & {
   ghostId: string; namespace: string | null; tool: string;
 }) | null;
@@ -88,6 +100,12 @@ export function setGhostToolApprovalResolver(
 ): void {
   ghostToolApprovalResolver = resolver;
   startupGhostToolApprovalResolver = startupResolver;
+}
+
+export function setRemoteGhostToolApprovalResolver(
+  resolver: RemoteGhostToolApprovalResolver | null,
+): void {
+  remoteGhostToolApprovalResolver = resolver;
 }
 
 export function isConfirmedPublicRootGhostTool(target: {
@@ -140,6 +158,23 @@ function ghostCallPolicy(context: McpToolApprovalContext): McpToolApprovalPolicy
   const tool = typeof params.tool === 'string' ? params.tool.trim() : '';
   if (!ghostId || !tool) return null;
   const namespace = params.namespace === null || typeof params.namespace === 'string' ? params.namespace : undefined;
+  if (targetsAnotherComputer(params.device)) {
+    const device = typeof params.device === 'string' ? params.device.trim() : '';
+    if (!device || !remoteGhostToolApprovalResolver) return 'prompt-each-time';
+    try {
+      const resolved = remoteGhostToolApprovalResolver({
+        device,
+        ghostId,
+        namespace,
+        tool,
+        ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+        ...(context.toolUseId ? { toolUseId: context.toolUseId } : {}),
+      });
+      return resolved ?? 'prompt-each-time';
+    } catch {
+      return 'prompt-each-time';
+    }
+  }
   let facts: GhostToolApprovalFacts | null = null;
   try {
     facts = ghostToolApprovalResolver?.({ ghostId, namespace, tool }) ?? null;
@@ -185,6 +220,20 @@ export function getDesktopMcpToolApprovalPolicy(
   const { serverName, toolName, toolParams } = context;
   if (toolName && READ_ONLY_MCP_TOOLS.has(`${serverName}::${toolName}`)) {
     return 'auto-approve';
+  }
+  if (serverName === 'cindy' && (toolName === 'call_tool' || toolName === undefined)) {
+    const params = readJsonObject(toolParams);
+    const progressiveShape = toolName === 'call_tool' || (!!params && 'name' in params);
+    if (progressiveShape) {
+      const innerName = typeof params?.name === 'string' && params.name.length > 0 && params.name === params.name.trim()
+        ? params.name
+        : '';
+      const keysValid = !!params && Object.keys(params).every((key) => key === 'name' || key === 'args');
+      const innerArgs = params?.args === undefined ? {} : readJsonObject(params.args);
+      if (!params || !innerName || innerName === 'call_tool' || innerName === 'list_tools' ||
+        innerName.startsWith(STARTUP_GHOST_TOOL_PREFIX) || !keysValid || !innerArgs) return 'prompt-each-time';
+      return getDesktopMcpToolApprovalPolicy({ ...context, toolName: innerName, toolParams: innerArgs });
+    }
   }
   if (serverName === 'cindy_discord') {
     return toolName === 'status' || toolName === 'list_tools' ? 'auto-approve' : 'prompt-each-time';
@@ -277,6 +326,7 @@ export function getDesktopMcpToolApprovalPolicy(
     }
     const action = progressive ? innerName : toolName;
     if (isProjectAccessAction(action, args)) return 'prompt-each-time';
+    if (isTeammateManagementWriteAction(action, args)) return 'prompt-each-time';
     if (
       action === 'file_request' &&
       (!args || !['read', 'list', 'watch', 'changes', 'unwatch'].includes(String(args.op)))

@@ -99,7 +99,7 @@ function boundedText(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.slice(0, MAX_TEXT) : undefined;
 }
 
-function toCachedModels(raw: unknown): CachedPluginEngineModel[] {
+export function toCachedModels(raw: unknown): CachedPluginEngineModel[] {
   if (!Array.isArray(raw)) return [];
   const models: CachedPluginEngineModel[] = [];
   for (const item of raw.slice(0, GHOST_HARNESS_MODELS_MAX)) {
@@ -201,6 +201,25 @@ export function getCachedPluginHarnessModels(key: string): CachedPluginEngineMod
   return harnessModels.get(key) ?? [];
 }
 
+export function hasCachedPluginAccountModels(accountKey: string): boolean {
+  load();
+  for (const key of harnessModels.keys()) {
+    if (key.startsWith(`${accountKey}|`)) return true;
+  }
+  return false;
+}
+
+export function forgetPluginAccountModels(accountKey: string, keepKey?: string): void {
+  load();
+  let changed = false;
+  for (const key of harnessModels.keys()) {
+    if (key === keepKey || !key.startsWith(`${accountKey}|`)) continue;
+    harnessModels.delete(key);
+    changed = true;
+  }
+  if (changed) saveAndNotifyModelsChanged();
+}
+
 export function resetPluginHarnessModelCacheForTests(): void {
   harnessModels.clear();
   harnessResumeSupport.clear();
@@ -234,13 +253,24 @@ function withLastSeenEfforts(
   });
 }
 
+export function observePluginHarnessModels(key: string) {
+  const owner = getDataOwnerLifetime();
+  return (offered: unknown): void => {
+    if (owner === getDataOwnerLifetime()) rememberPluginHarnessModels(key, offered);
+  };
+}
+
 export function rememberPluginHarnessModels(key: string, offered: unknown): void {
   load();
   const previous = harnessModels.get(key);
   const next = withLastSeenEfforts(toCachedModels(offered), offered, previous);
   if (JSON.stringify(previous ?? []) === JSON.stringify(next)) return;
+  harnessModels.delete(key);
   if (next.length) harnessModels.set(key, next);
-  else harnessModels.delete(key);
+  saveAndNotifyModelsChanged();
+}
+
+function saveAndNotifyModelsChanged(): void {
   save();
   for (const listener of listeners) {
     try { listener(); } catch { }

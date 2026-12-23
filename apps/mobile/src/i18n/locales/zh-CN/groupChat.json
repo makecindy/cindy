@@ -441,7 +441,12 @@
     "messageDeleteForbidden": "你没有权限删除这条消息。",
     "slowmodeLimited": "当前已开启慢速模式，冷却结束后再发送。",
     "topicLocked": "该话题已锁定，无法继续回复。",
-    "topicLockForbidden": "只有群主或管理员可以锁定或解锁话题。"
+    "topicLockForbidden": "只有群主或管理员可以锁定或解锁话题。",
+    "botInviteForbidden": "你无权向此群添加伙伴。",
+    "externalInviteForbidden": "外部成员无法向此群邀请新成员。",
+    "orgPolicyLocked": "此项受组织策略限制，无法修改。",
+    "publicAddressConflict": "切换为仅本组织成员前，需先停用公开群链接。",
+    "joinRequestAlreadyDecided": "该入群申请已被其他管理员处理。"
   },
   "followUp": {
     "next": "分工 · 下一步",
@@ -579,7 +584,8 @@
     "chatModeSwitchedToTopic": "从这里开始使用话题模式",
     "chatModeSwitchedToStandard": "从这里恢复普通对话",
     "chatModeSwitchedToTopicBy": "{{name}} 开启了话题模式 · 以下新消息以话题呈现",
-    "chatModeSwitchedToStandardBy": "{{name}} 切换回了普通对话"
+    "chatModeSwitchedToStandardBy": "{{name}} 切换回了普通对话",
+    "openOriginalSession": "查看原对话"
   },
   "mask": {
     "toolAccess": "工具权限",
@@ -773,7 +779,37 @@
     "transferLeaveLabel": "将群主转交给",
     "transferLeaveConfirm": "转让并退出",
     "transferLeaveRowHint": "选择新群主并一步完成转让退出",
-    "hideQuiet": "仅从我的列表隐藏"
+    "hideQuiet": "仅从我的列表隐藏",
+    "inviteBotsLocked": "仅群主和管理员可向此群添加伙伴。",
+    "inviteBotsLockedExternal": "外部成员无法向此群添加伙伴。",
+    "joinControlSection": "入群与邀请权限",
+    "joinRequestsTitle": "入群申请",
+    "joinRequestsHint": "查看并审核待处理的入群申请。",
+    "joinRequestsEmpty": "暂无待处理的入群申请。",
+    "joinRequestApprove": "同意",
+    "joinRequestReject": "拒绝",
+    "joinRequestRejectAndBan": "拒绝并拉黑",
+    "joinScope": "可加入范围",
+    "joinScopeAny": "所有人可加入",
+    "joinScopeOrgOnly": "仅本组织成员",
+    "orgPolicyLockedHint": "受组织策略限制，仅可查看。",
+    "joinScopeOrgOnlyConfirmTitle": "切换为仅本组织成员可加入？",
+    "joinScopeOrgOnlyExistingExternal": "当前群内已有 {{count}} 位外部成员。切换后仅阻止新的外部账号加入，已有成员不会被移出。",
+    "joinScopeOrgOnlyDisablePublicAddress": "切换为仅本组织成员后，将同步停用此群的公开群链接。",
+    "joinVerification": "入群方式",
+    "joinVerificationOpen": "直接加入",
+    "joinVerificationExternalApproval": "外部成员需审核",
+    "joinVerificationApprovalRequired": "所有人需审核",
+    "joinVerificationClosed": "暂停通过链接加入",
+    "joinVerificationOpenHint": "符合范围的成员凭有效链接可直接加入。",
+    "joinVerificationExternalApprovalHint": "本组织成员免审直入，外部账号需经群主或管理员审核。",
+    "joinVerificationApprovalRequiredHint": "通过邀请链接或公开链接入群均需群主或管理员审核。",
+    "joinVerificationClosedHint": "暂停通过邀请链接与公开链接入群，恢复后未过期链接继续有效。",
+    "memberInvitePermission": "谁可以邀请成员",
+    "botInvitePermission": "谁可以添加伙伴",
+    "invitePermissionManagers": "仅群主和管理员",
+    "invitePermissionOrgMembers": "仅本组织成员",
+    "invitePermissionAllMembers": "所有成员"
   },
   "invitation": {
     "join": "加入群聊",
@@ -801,7 +837,11 @@
       "forbidden": "请联系邀请人确认加入权限。",
       "auth": "登录后，重新读取这份邀请。",
       "network": "检查网络后重试。当前邀请会保留。",
-      "uncertain": "暂未确认是否加入成功。重试将继续确认这次加入。"
+      "uncertain": "暂未确认是否加入成功。重试将继续确认这次加入。",
+      "org_required": "此群仅限所属组织成员加入，请切换至对应的企业账号后重试。",
+      "banned": "你无法加入此群。",
+      "join_disabled": "此群已暂停通过邀请链接加入，请联系群管理员。",
+      "approval_required": "此群需经群主或管理员审核通过后才能加入。"
     },
     "joining": "正在加入…",
     "close": "关闭",
@@ -812,9 +852,21 @@
       "forbidden": "当前账号无法加入",
       "auth": "请先登录",
       "network": "暂时无法读取邀请",
-      "uncertain": "暂未确认加入结果"
+      "uncertain": "暂未确认加入结果",
+      "org_required": "需切换组织账号",
+      "banned": "无法加入群聊",
+      "join_disabled": "已暂停加入",
+      "approval_required": "需要入群审核"
     },
-    "externalFormatError": "请从原消息重新打开完整链接。"
+    "externalFormatError": "请从原消息重新打开完整链接。",
+    "requestJoin": "申请加入",
+    "withdrawRequest": "撤回申请",
+    "submitting": "正在提交申请…",
+    "withdrawing": "正在撤回申请…",
+    "pendingHint": "正在等待群主或管理员审核。",
+    "approvalRequiredHint": "提交申请后，需由群主或管理员审核通过才能加入。",
+    "noteLabel": "申请说明（可选）",
+    "notePlaceholder": "填写申请说明，便于管理员核实身份（可选）"
   },
   "waitingForOwner": "等待确认",
   "externalBadge": "外部",
@@ -834,7 +886,9 @@
     "loadReactorsFailed": "暂时看不到回应成员",
     "unknownMember": "群成员",
     "you": "你",
-    "formerMember": "已退出"
+    "formerMember": "已退出",
+    "remaining_one": "及另外 {{count}} 人",
+    "remaining_other": "及另外 {{count}} 人"
   },
   "failureHint": {
     "title": "回复失败",

@@ -45,6 +45,10 @@ export function invalidateProviderShareGuestPrefsCache(): void {
   cache = null;
 }
 
+export function dropProviderShareGuestPrefsReadCache(): void {
+  cache = null;
+}
+
 function currentFile(quiet = false): string | null {
   try {
     return resolvePath ? resolvePath() : null;
@@ -96,19 +100,23 @@ function load(file = currentFile(), quiet = false): Map<string, GuestPrefRecord>
   return shares;
 }
 
-function persist(file: string | null, update: (shares: Map<string, GuestPrefRecord>) => boolean): Promise<void> {
+function persist(file: string | null, update: (shares: Map<string, GuestPrefRecord>) => boolean, guard?: () => void): Promise<void> {
   const expectedGeneration = generation;
   const assertCurrent = () => {
     if (generation !== expectedGeneration) throw new Error('Provider share preferences changed during save');
   };
+  const assertWritable = () => {
+    assertCurrent();
+    guard?.();
+  };
   pendingWrites += 1;
   const write = writes.then(async () => {
-    assertCurrent();
+    assertWritable();
     const commit = async () => {
-      assertCurrent();
+      assertWritable();
       const shares = file ? readFileStrict(file) : new Map(load(file));
       if (update(shares) && file) {
-        await writeFile(file, { version: 1, shares: Object.fromEntries(shares) }, assertCurrent);
+        await writeFile(file, { version: 1, shares: Object.fromEntries(shares) }, assertWritable);
       }
       assertCurrent();
       if (currentFile() === file) cache = { file, shares };
@@ -149,7 +157,7 @@ export function isProviderShareCredentialConsentSkipped(shareId: string, mode?: 
   return shares.get(shareId)?.skipCredentialConsent === true;
 }
 
-export async function setProviderShareCredentialConsent(shareId: string, region: Region, skip: boolean): Promise<void> {
+export async function setProviderShareCredentialConsent(shareId: string, region: Region, skip: boolean, guard?: () => void): Promise<void> {
   if (!SHARE_ID.test(shareId)) throw new Error('Invalid provider share id');
   const file = currentFile();
   const setting: PendingSetting = { file, shareId, cancelled: false };
@@ -161,14 +169,14 @@ export async function setProviderShareCredentialConsent(shareId: string, region:
       if (shares.get(shareId)?.region === region) return false;
       shares.set(shareId, { region, skipCredentialConsent: true });
       return true;
-    });
+    }, guard);
     if (file && !setting.cancelled) revokedShares.get(file)?.delete(shareId);
   } finally {
     pendingSettings.delete(setting);
   }
 }
 
-function removePrefs(file: string, shareIds: ReadonlySet<string>): Promise<void> {
+function removePrefs(file: string, shareIds: ReadonlySet<string>, guard?: () => void): Promise<void> {
   const revoked = revokedShares.get(file) ?? new Map();
   revokedShares.set(file, revoked);
   const removal = Symbol();
@@ -182,7 +190,7 @@ function removePrefs(file: string, shareIds: ReadonlySet<string>): Promise<void>
     const previousSize = shares.size;
     for (const shareId of shareIds) shares.delete(shareId);
     return shares.size !== previousSize;
-  }).then(() => {
+  }, guard).then(() => {
     for (const [shareId, token] of revoked) {
       if (token === removal) revoked.delete(shareId);
     }
@@ -190,18 +198,18 @@ function removePrefs(file: string, shareIds: ReadonlySet<string>): Promise<void>
   });
 }
 
-export function forgetProviderShareGuestPrefs(shareId: string): Promise<void> {
+export function forgetProviderShareGuestPrefs(shareId: string, guard?: () => void): Promise<void> {
   const file = currentFile();
   if (!file) return Promise.reject(new Error('Provider share preferences path is unavailable'));
-  return removePrefs(file, new Set([shareId]));
+  return removePrefs(file, new Set([shareId]), guard);
 }
 
-export function retryProviderShareGuestPrefsRemovals(): Promise<void> | void {
+export function retryProviderShareGuestPrefsRemovals(guard?: () => void): Promise<void> | void {
   if (pendingWrites > 0) return;
   const file = currentFile();
   if (!file) return;
   const retry = new Set(revokedShares.get(file)?.keys());
-  if (retry.size > 0) return removePrefs(file, retry).catch(() => undefined);
+  if (retry.size > 0) return removePrefs(file, retry, guard).catch(() => undefined);
 }
 
 export function flushProviderShareGuestPrefs(): Promise<void> {

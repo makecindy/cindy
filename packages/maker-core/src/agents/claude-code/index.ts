@@ -26,7 +26,7 @@ import type {
   Settings,
 } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { resolveProjectQueryToolInput, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { GITHUB_READ_ONLY_QUERIES, resolveProjectQueryToolInput, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { discoverSubagentDefinitions } from './subagent-definitions.js';
 import { spawnObservedClaudeProcess } from './local-process-spawn.js';
 import { ClaudeProcessExitDiagnostics } from './process-exit-diagnostics.js';
@@ -66,6 +66,7 @@ import {
   DEVICE_HOSTED_GUEST_ROUTE_HEADER,
   type AgentSessionHandle,
   type AgentDeps,
+  type ClaudeQueryCommandGateBinding,
   type StartSessionOptions,
   type OneShotOptions,
   type RefreshLocalModelsOptions,
@@ -186,7 +187,7 @@ import {
 } from './claude-projects-fs.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
-import { translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
+import { claudeDoneUsageSnapshot, mapTaskUpdatedStatus, translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
 import { resetClaudeGenerationTiming } from './generation-timing.js';
 import { classifyBackgroundCommand, type BackgroundCommandKind } from './background-command-kind.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
@@ -244,6 +245,7 @@ import {
 } from '../shared/device-hosted.js';
 import { isSensitiveCredentialPath } from '../shared/sensitive-credential-paths.js';
 import { classifyShellCommand } from '../shared/auto-review.js';
+import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 
 type ClaudeSdkEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -901,6 +903,7 @@ const CAPABILITIES: Capabilities = {
 export class ClaudeCodeAgent extends BaseAgent {
   readonly kind = 'claude-code' as const;
   readonly capabilities: Capabilities;
+  private readonly checkoutProcessExits = new WeakMap<NonNullable<StartSessionOptions['imProjectQuery']>, Set<Promise<void>>>();
 
   constructor(deps: AgentDeps) {
     super(deps);
@@ -1509,6 +1512,9 @@ export class ClaudeCodeAgent extends BaseAgent {
     if (!opts.remoteHostId && !hosted && !reviewMode && opts.sessionId) {
       Object.assign(env, this.deps.runtimeConfig.taskShellEnv?.({ sessionId: opts.sessionId }));
     }
+    if (!opts.remoteHostId) {
+      applyMacOsPkillGuardEnv(env, { mode: 'path-only' });
+    }
     if (guestRouteHeader) {
       env.ANTHROPIC_CUSTOM_HEADERS = env.ANTHROPIC_CUSTOM_HEADERS
         ? `${env.ANTHROPIC_CUSTOM_HEADERS}\n${guestRouteHeader}`
@@ -1546,8 +1552,9 @@ export class ClaudeCodeAgent extends BaseAgent {
     const hostSystemPrompt = isolatedBotProfile(opts.botRuntimeProfile)
       ? undefined
       : this.deps.runtimeConfig.systemPrompt;
+    const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
     const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
-    const ghostRosterPrompt = opts.remoteHostId || reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
+    const ghostRosterPrompt = opts.remoteHostId || (hardReadOnly && !imQuery) || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
@@ -1640,7 +1647,6 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     }
 
-    const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
     const imQueryAllowedMcpNames = imQuery?.allowGroupHistory === false
       ? ['cindy_memory', 'cindy']
       : ['cindy_group_history', 'cindy_memory', 'cindy'];
@@ -1997,6 +2003,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       return { continue: true };
     };
+    let confirmationGeneration: number | undefined;
+    const snapshotCheckoutHint = 'Permission mode does not check out a read-only snapshot. For edits, builds or local tests, call cindy_request_worktree with {} (or purpose "task"). '
+      + 'A blocked Bash call alone does not imply an external read. For a user-requested external read requiring WebFetch, WebSearch or Bash, try approved project queries first. '
+      + 'Only if those queries cannot perform that external read, call cindy_request_worktree with purpose "external_read". Never bypass a denial.';
     const reviewReadOnlyHook: HookCallback = async (input) => {
       if (input.hook_event_name !== 'PreToolUse') return { continue: true };
       if (activeToolsDisabled) return denyTextOnlyTool();
@@ -2039,6 +2049,12 @@ export class ClaudeCodeAgent extends BaseAgent {
             permissionDecision: 'allow',
             updatedInput,
           },
+        };
+      }
+      if (imQuery?.snapshot && ['WebFetch', 'WebSearch', 'Bash'].includes(toolName)) {
+        return {
+          continue: true,
+          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: snapshotCheckoutHint },
         };
       }
       return {
@@ -2112,7 +2128,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         || !usesNativeClaudeAutoReview()
       ) return { continue: true };
       const isMcp = resolveMcpToolTarget(toolName, registeredMcpServerNames) !== null;
-      const mcpPolicy = isMcp ? classifyMcpApprovalPolicy(toolName, pre.tool_input) : null;
+      const mcpPolicy = isMcp ? classifyMcpApprovalPolicy(toolName, pre.tool_input, pre.tool_use_id) : null;
       if (activeTurnPermissionPolicy) return decide('ask', 'Cindy reviews tool calls in channel turns.');
       if (mcpPolicy === 'auto-approve') return decide('ask', 'Trusted Cindy tool: Host shortcut and delegation check.');
       if (mcpPolicy === 'prompt-each-time') return decide('ask', 'This tool requires Cindy confirmation.');
@@ -2280,6 +2296,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     const classifyMcpApprovalPolicy = (
       toolName: string,
       input: unknown,
+      toolUseId?: string,
     ): 'auto-approve' | 'prompt' | 'prompt-each-time' => {
       const target = resolveMcpToolTarget(toolName, registeredMcpServerNames);
       const classifier = this.deps.getMcpToolApprovalPolicy;
@@ -2289,6 +2306,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           serverName: target.serverName,
           toolName: target.toolName,
           toolParams: input,
+          ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+          ...(typeof toolUseId === 'string' && toolUseId.length > 0 ? { toolUseId } : {}),
         });
         if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
           if (policy === 'auto-approve') {
@@ -2435,7 +2454,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
 
       const turnPolicyForcePrompt = forceTurnConfirmation(toolName, input);
-      const mcpApprovalPolicy = classifyMcpApprovalPolicy(toolName, input);
+      const mcpApprovalPolicy = classifyMcpApprovalPolicy(toolName, input, options.toolUseID);
       let forcePrompt = mutablePermissionMode !== 'auto' && turnPolicyForcePrompt;
       let unavailableHandoff = false;
       let autoReviewAskReason: string | undefined;
@@ -2915,6 +2934,16 @@ export class ClaudeCodeAgent extends BaseAgent {
     const nativeAutoQueries = new WeakSet<Query>();
     const queryLongLivedTokenVersions = new WeakMap<Query, { version: string | null }>();
     const processExitDiagnostics = new WeakMap<Query, ClaudeProcessExitDiagnostics>();
+    interface QueryCommandGateContext {
+      readonly scopeId: string;
+      readonly fence: AbortController;
+      readonly binding: ClaudeQueryCommandGateBinding;
+      readonly foregroundLocalBashToolByTaskId: Map<string, string>;
+      readonly settledTaskIds: Set<string>;
+      retired: boolean;
+      retire: (reason: string) => void;
+    }
+    const queryCommandGates = new WeakMap<Query, QueryCommandGateContext>();
 
     const currentTurnSdkPermissionMode = (): SdkPermissionMode =>
       planTurnActive ? 'plan' : toSdkPermissionMode(mutablePermissionMode);
@@ -2963,6 +2992,23 @@ export class ClaudeCodeAgent extends BaseAgent {
     let replayableUserInput: SdkUserInput | null = null;
     let lastSendTitle: string | undefined;
     let closed = false;
+    const checkoutQuery = imQuery?.snapshot && !opts.remoteHostId ? imQuery : undefined;
+    const checkoutProcessExits = (checkoutQuery && this.checkoutProcessExits.get(checkoutQuery)) ?? new Set<Promise<void>>();
+    if (checkoutQuery) this.checkoutProcessExits.set(checkoutQuery, checkoutProcessExits);
+    async function waitForLocalCheckoutProcesses(): Promise<void> {
+      if (checkoutProcessExits.size === 0) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.all(checkoutProcessExits),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Timed out waiting for the local Claude process to exit')), 2_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     let activeRemoteQuery: { close: () => Promise<void>; detach?: () => Promise<void> } | null = null;
     const turnState: TurnState = {
       text: '',
@@ -2997,6 +3043,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       turnState.uiEmittedText = '';
       runtimeState.streamStopTokenByKey.clear();
       turnState.pendingApiError = null;
+      turnState.pendingRefusal = null;
+      turnState.pendingRefusalFallback = null;
+      turnState.rejectedSubscriptionWindows = undefined;
       turnState.lastAssistantRequestId = undefined;
       turnState.lastAssistantMsgHadSubstance = true;
       turnState.generation += 1;
@@ -3327,11 +3376,38 @@ export class ClaudeCodeAgent extends BaseAgent {
                   context: buildMcpProviderContext(false), memoryEnabled: makerMemoryEnabled,
                   isCurrent: () => !closed && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
                 });
-                return { content: [{ type: 'text' as const, text: text ?? 'Project query unavailable' }], isError: !text };
+                const github = GITHUB_READ_ONLY_QUERIES.has(input.operation) || input.operation === 'github_info' || input.operation === 'github_list_tools';
+                const unavailable = github
+                  ? 'GitHub query unavailable. Check the arguments and whether cindy-github is installed, enabled and authorized. Respect any denial.'
+                  : 'Project query unavailable';
+                return { content: [{ type: 'text' as const, text: text || unavailable }], isError: !text };
               })] : []),
             sdkTool('cindy_request_worktree',
-            'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
-            {}, async () => {
+            imQuery.snapshot
+              ? 'Request an isolated checkout for edits, builds or local tests. All snapshot checkout requests require user confirmation. ' + snapshotCheckoutHint + ' After success end this turn immediately without replying. Normal tool permissions still apply.'
+              : 'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
+            imQuery.snapshot ? { purpose: z.enum(['task', 'external_read']).optional() } : {}, async input => {
+              const snapshot = imQuery.snapshot;
+              const generation = turnState.generation;
+              if (snapshot) {
+                const denied = { content: [{ type: 'text' as const, text: 'Checkout not approved. Stay in the snapshot and do not retry this turn.' }], isError: true };
+                const current = () => !closed && turnInFlight && !activeToolsDisabled && !activeTurnPermissionPolicy &&
+                  turnState.generation === generation && !turnState.interruptRequested && turnState.interruptGeneration !== generation &&
+                  !imQuery.requested && !snapshot.activated && snapshot.isOwnerTurn?.() === true;
+                if (confirmationGeneration === generation || !current()) return denied;
+                confirmationGeneration = generation;
+                const externalRead = input?.purpose === 'external_read';
+                const inputForApproval = externalRead ? { purpose: 'external_read' } : {};
+                const decision = await dispatchInteraction({
+                  kind: 'permission', requestId: 'project-checkout-' + randomUUID(), toolName: 'cindy_request_worktree',
+                  input: inputForApproval,
+                  description: externalRead
+                    ? 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.'
+                    : 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+                });
+                if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current() ||
+                    (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(inputForApproval))) return denied;
+              }
               imQuery.requested = true;
               return { content: [{ type: 'text', text: 'End this turn immediately without writing a reply. Cindy will continue the original request in the isolated checkout.' }] };
             })],
@@ -3902,6 +3978,45 @@ export class ClaudeCodeAgent extends BaseAgent {
       };
       const querySignal = abortController.signal;
       if (managedPlugins) querySignal.addEventListener('abort', releaseManagedPlugins, { once: true });
+      let queryGate: QueryCommandGateContext | undefined;
+      let retireOnQueryAbort: (() => void) | undefined;
+      if (!hardReadOnly && this.deps.claudeCommandGate) {
+        const gateScopeId = `cc-query-${randomUUID()}`;
+        const gateFence = new AbortController();
+        const gateBinding = this.deps.claudeCommandGate.bindQuery({
+          scopeId: gateScopeId,
+          signal: gateFence.signal,
+        });
+        const foregroundLocalBashToolByTaskId = new Map<string, string>();
+        queryGate = {
+          scopeId: gateScopeId,
+          fence: gateFence,
+          binding: gateBinding,
+          foregroundLocalBashToolByTaskId,
+          settledTaskIds: new Set<string>(),
+          retired: false,
+          retire(reason: string) {
+            if (this.retired) return;
+            this.retired = true;
+            if (retireOnQueryAbort) {
+              querySignal.removeEventListener('abort', retireOnQueryAbort);
+            }
+            this.foregroundLocalBashToolByTaskId.clear();
+            this.settledTaskIds.clear();
+            this.fence.abort();
+            this.binding.releaseScope(reason);
+          },
+        };
+        retireOnQueryAbort = () => queryGate?.retire('query-aborted');
+        if (querySignal.aborted) {
+          queryGate.retire('query-aborted');
+        } else {
+          querySignal.addEventListener('abort', retireOnQueryAbort, { once: true });
+        }
+      }
+      const queryHooks = queryGate
+        ? mergeClaudeHookSets(localClaudeHooks, queryGate.binding.hooks)
+        : localClaudeHooks;
       const botOwnSkillPluginRoots = reviewMode
         ? []
         : [...new Set([
@@ -3995,9 +4110,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           env: appliedMidConversationSystemFallback
             ? { ...env, [modelCapabilitiesKey]: appliedMidConversationSystemFallback }
             : env,
-          ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth
+          ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth || checkoutQuery
             ? {
                 spawnClaudeCodeProcess: (spawnOptions) => {
+                  if (checkoutQuery && closed) throw new Error('Claude checkout session is closed');
+                  const checkoutExit = checkoutQuery ? Promise.withResolvers<void>() : undefined;
                   if (hosted && spawnOptions.env.CLAUDE_CONFIG_DIR) {
                     recordHostedClaudeConfigDir(spawnOptions.env.CLAUDE_CONFIG_DIR);
                   }
@@ -4016,18 +4133,24 @@ export class ClaudeCodeAgent extends BaseAgent {
                             : {}),
                         }
                       : {}),
-                    registerProcess: (pid) =>
-                      this.deps.registerLocalAgentProcess?.({
+                    registerProcess: (pid) => {
+                      if (checkoutExit) checkoutProcessExits.add(checkoutExit.promise);
+                      return this.deps.registerLocalAgentProcess?.({
                         pid,
                         kind: 'claude',
                         role: 'task-host',
                         sessionId: opts.sessionId ?? null,
-                      }),
+                      });
+                    },
                     trackDebugFile: process.env.XDT_CC_DEBUG_NET === '1' && ccDebugFile
                       ? () => this.deps.trackCcDebugFile?.(ccDebugFile, opts.sessionId) ?? (() => {})
                       : undefined,
                     onStderr: vo.onStderrLine as ((line: string) => void) | undefined,
                     onExit: (observation) => {
+                      if (checkoutExit) {
+                        checkoutProcessExits.delete(checkoutExit.promise);
+                        checkoutExit.resolve();
+                      }
                       exitDiagnostics.noteExit(turnState.generation, observation);
                       const { pid, exitCode, signal, abortRequested } = observation;
                       const details = {
@@ -4074,8 +4197,8 @@ export class ClaudeCodeAgent extends BaseAgent {
               }
             : {}),
           ...(mcpServers ? { mcpServers } : {}),
-          ...(Object.keys(localClaudeHooks).length > 0
-            ? { hooks: localClaudeHooks }
+          ...(Object.keys(queryHooks).length > 0
+            ? { hooks: queryHooks }
             : {}),
         },
       });
@@ -4093,12 +4216,22 @@ export class ClaudeCodeAgent extends BaseAgent {
       } catch (error) {
         if (sdkSessionId === newSdkSessionId) sdkSessionId = previousSdkSessionId;
         querySignal.removeEventListener('abort', releaseManagedPlugins);
+        queryGate?.retire('query-start-failed');
         if (managedPlugins) await managedPlugins.dispose();
         if (flagSettingsFile) await flagSettingsFile.dispose();
         flagSettingsFile = null;
         throw error;
       }
+      if (queryGate) {
+        queryCommandGates.set(query, queryGate);
+        const closeQueryForGate = query.close.bind(query);
+        query.close = () => {
+          queryGate.retire('query-closed');
+          return closeQueryForGate();
+        };
+      }
       if (closed) {
+        queryGate?.retire('session-closed');
         const closeQueryAfterHandleClose = query.close.bind(query);
         query.close = () => {
           try { return closeQueryAfterHandleClose(); }
@@ -4254,7 +4387,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       const settledDoneData = attachUnsettledUsageToSyntheticDone(doneData);
       eventQueue.push({
         type: 'status',
-        data: { status: 'Done', ...usageTracker.snapshot(), isRunning: false },
+        data: { status: 'Done', ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId), isRunning: false },
         source: 'claude-code',
       });
       const doneEvent: AgentEvent = {
@@ -4843,6 +4976,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     let deferResumeFailureBoundary = false;
     let deferredResumeFailureEvents: AgentEvent[] = [];
     let deferredResumeTurnEnd = false;
+    let deferredResumeTurnQuery: Query | undefined;
     let deferredResumeFailureTimer: NodeJS.Timeout | null = null;
     function flushDeferredResumeFailure(): void {
       if (deferredResumeFailureTimer) {
@@ -4851,11 +4985,13 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       const events = deferredResumeFailureEvents;
       const shouldFinishTurn = deferredResumeTurnEnd;
+      const completedQuery = deferredResumeTurnQuery;
       deferredResumeFailureEvents = [];
       deferredResumeTurnEnd = false;
+      deferredResumeTurnQuery = undefined;
       deferResumeFailureBoundary = false;
       for (const event of events) forwardEventSink.push(event);
-      if (shouldFinishTurn) completeTranslatedTurnEnd();
+      if (shouldFinishTurn) completeTranslatedTurnEnd(completedQuery);
     }
     function discardDeferredResumeFailure(): void {
       if (deferredResumeFailureTimer) {
@@ -4864,6 +5000,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       deferredResumeFailureEvents = [];
       deferredResumeTurnEnd = false;
+      deferredResumeTurnQuery = undefined;
       deferResumeFailureBoundary = false;
     }
     let pendingTerminalStatusEvent: AgentEvent | undefined;
@@ -5013,8 +5150,18 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     const registerClaudeSubagentTask = this.deps.registerClaudeSubagentTask;
     const getClaudeSubagentTaskUsage = this.deps.getClaudeSubagentTaskUsage;
-    function completeTranslatedTurnEnd(): void {
+    function completeTranslatedTurnEnd(completedQuery?: Query): void {
       pendingToolIds.clear();
+      const gateForTurn = completedQuery ? queryCommandGates.get(completedQuery) : undefined;
+      if (gateForTurn) {
+        const hasRunningSubagent = [...runningBackgroundTasks.values()].some(
+          (task) => task.taskType !== 'local_bash',
+        );
+        gateForTurn.binding.releaseScope(
+          'turn-end',
+          hasRunningSubagent ? { mainThreadOnly: true } : undefined,
+        );
+      }
       const endingHostAutoCompact = hostAutoCompactInFlight;
       hostAutoCompactInFlight = false;
       if (queuedBridgeTurns > 0) {
@@ -5097,7 +5244,9 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     function startForwardLoop(currentQ: Query): void {
       const exitDiagnostics = processExitDiagnostics.get(currentQ);
+      const currentQueryGate = queryCommandGates.get(currentQ);
       turnState.interruptRequested = false;
+      turnState.rejectedSubscriptionWindows = undefined;
       continuationCancellationGeneration = null;
       lastSteerTurnGeneration = null;
       unconsumedSteeredMessageUuids = [];
@@ -5137,7 +5286,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             }
             if (
               continuationCancellationGeneration !== null &&
-              (rawType === 'assistant' || rawType === 'stream_event' || rawType === 'result')
+              (rawType === 'assistant' || rawType === 'stream_event' || rawType === 'result' || rawType === 'rate_limit_event')
             ) {
               log.debug('ignoring provider activity from cancelled continuation query', {
                 rawType,
@@ -5300,7 +5449,9 @@ export class ClaudeCodeAgent extends BaseAgent {
                 rawType,
                 sdkSessionId,
               });
+              const earlyRejections = turnState.rejectedSubscriptionWindows;
               beginNewTurn(mutableFastMode ? 'priority' : 'standard');
+              turnState.rejectedSubscriptionWindows = earlyRejections;
               resetToolLoopGuards();
               turnInFlight = true;
               forwardEventSink.push({
@@ -5316,21 +5467,115 @@ export class ClaudeCodeAgent extends BaseAgent {
               (resumeValidationPending ||
                 (freshSessionValidationPending && !!sdkSessionId && isClaudeResumeSessionNotFound(rawMsg, sdkSessionId)));
             if (shouldCorrelateResumeFailure) deferResumeFailureBoundary = true;
+            if (currentQueryGate && rawType === 'system') {
+              const sysMsg = rawMsg as {
+                task_id?: unknown;
+                task_type?: unknown;
+                tool_use_id?: unknown;
+                is_backgrounded?: unknown;
+                status?: unknown;
+                patch?: { is_backgrounded?: unknown; status?: unknown; error?: unknown };
+              };
+              const sysTaskId = typeof sysMsg.task_id === 'string' && sysMsg.task_id ? sysMsg.task_id : undefined;
+              const releaseTaskTool = (toolUseId: string, reason: string) => {
+                if (sysTaskId) {
+                  if (currentQueryGate.settledTaskIds.has(sysTaskId)) return;
+                  currentQueryGate.settledTaskIds.add(sysTaskId);
+                }
+                currentQueryGate.binding.releaseTool(toolUseId, reason);
+              };
+              if (rawSubtype === 'task_started' && sysMsg.task_type === 'local_bash') {
+                const bashToolUseId =
+                  typeof sysMsg.tool_use_id === 'string' && sysMsg.tool_use_id ? sysMsg.tool_use_id : undefined;
+                if (bashToolUseId) {
+                  if (sysMsg.is_backgrounded === false && sysTaskId) {
+                    currentQueryGate.foregroundLocalBashToolByTaskId.set(sysTaskId, bashToolUseId);
+                  } else if (sysMsg.is_backgrounded !== false) {
+                    releaseTaskTool(bashToolUseId, 'background-task-started');
+                  }
+                }
+              } else if (rawSubtype === 'task_updated' && sysTaskId) {
+                if (sysMsg.patch?.is_backgrounded === true) {
+                  const bashToolUseId = currentQueryGate.foregroundLocalBashToolByTaskId.get(sysTaskId);
+                  if (bashToolUseId) {
+                    currentQueryGate.foregroundLocalBashToolByTaskId.delete(sysTaskId);
+                    releaseTaskTool(bashToolUseId, 'background-task-updated');
+                  }
+                }
+                const rawPatchStatus =
+                  typeof sysMsg.patch?.status === 'string' && sysMsg.patch.status.length > 0
+                    ? sysMsg.patch.status
+                    : undefined;
+                const patchHasError =
+                  typeof sysMsg.patch?.error === 'string' && sysMsg.patch.error.length > 0;
+                if (
+                  (rawPatchStatus !== undefined || patchHasError) &&
+                  mapTaskUpdatedStatus(rawPatchStatus, patchHasError) !== 'running'
+                ) {
+                  const bashToolUseId = currentQueryGate.foregroundLocalBashToolByTaskId.get(sysTaskId);
+                  if (bashToolUseId) {
+                    currentQueryGate.foregroundLocalBashToolByTaskId.delete(sysTaskId);
+                    releaseTaskTool(bashToolUseId, 'background-task-ended');
+                  } else {
+                    const tracked = runningBackgroundTasks.get(sysTaskId);
+                    if (tracked?.taskType === 'local_bash') {
+                      if (tracked.toolUseId) {
+                        releaseTaskTool(tracked.toolUseId, 'background-task-ended');
+                      }
+                    } else {
+                      currentQueryGate.binding.releaseScope('subagent-ended', {
+                        subagentId: sysTaskId,
+                      });
+                    }
+                  }
+                }
+              } else if (
+                rawSubtype === 'task_notification' &&
+                sysTaskId &&
+                (sysMsg.status === 'completed' ||
+                  sysMsg.status === 'failed' ||
+                  sysMsg.status === 'stopped')
+              ) {
+                const bashToolUseId = currentQueryGate.foregroundLocalBashToolByTaskId.get(sysTaskId);
+                if (bashToolUseId) {
+                  currentQueryGate.foregroundLocalBashToolByTaskId.delete(sysTaskId);
+                  releaseTaskTool(bashToolUseId, 'background-task-ended');
+                } else {
+                  const tracked = runningBackgroundTasks.get(sysTaskId);
+                  if (tracked?.taskType === 'local_bash') {
+                    const resolvedToolUseId =
+                      typeof sysMsg.tool_use_id === 'string' && sysMsg.tool_use_id
+                        ? sysMsg.tool_use_id
+                        : tracked.toolUseId;
+                    if (resolvedToolUseId) {
+                      releaseTaskTool(resolvedToolUseId, 'background-task-ended');
+                    }
+                  } else {
+                    currentQueryGate.binding.releaseScope('subagent-ended', {
+                      subagentId: sysTaskId,
+                    });
+                  }
+                }
+              }
+            }
             translateSdkMessage(rawMsg, forwardEventSink, {
               rt: runtimeState,
               turn: turnState,
               log,
               getModel: () => mutableModel,
               getProviderId: () => mutableProviderId,
+              nativeSubscription: nativeCliAuth,
               getModelContextWindow: () => appliedContextWindow,
               getEffort: () => mutableEffort,
               getPermissionMode: () => mutablePermissionMode,
               getFastMode: () => mutableFastMode,
+              resolveRequestStartedAt: opts.resolveRequestStartedAt,
               getSdkSessionId: () => sdkSessionId,
               modelUsageCumulativeStartsAtZero: () =>
                 modelUsageStartsAtZeroQueries.has(currentQ),
               getLogTitle: () => lastSendTitle,
               tracker: usageTracker,
+              preserveUnmeasuredContext: !!configuredResumeSessionId,
               onSessionId: (sid) => {
                 if (sid && unacceptedForks.has(currentQ)) {
                   sdkSessionId = sid;
@@ -5350,9 +5595,10 @@ export class ClaudeCodeAgent extends BaseAgent {
               onTurnEnd: () => {
                 if (deferResumeFailureBoundary) {
                   deferredResumeTurnEnd = true;
+                  deferredResumeTurnQuery = currentQ;
                   return;
                 }
-                completeTranslatedTurnEnd();
+                completeTranslatedTurnEnd(currentQ);
               },
               onToolUseStart: (
                 id: string,
@@ -5374,6 +5620,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                 isError?: boolean,
                 toolResultBatchId?: string,
               ) => {
+                if (currentQueryGate) {
+                  currentQueryGate.binding.releaseTool(id, 'tool-result');
+                  for (const [taskId, toolUseId] of currentQueryGate.foregroundLocalBashToolByTaskId) {
+                    if (toolUseId !== id) continue;
+                    currentQueryGate.foregroundLocalBashToolByTaskId.delete(taskId);
+                    currentQueryGate.settledTaskIds.add(taskId);
+                  }
+                }
                 pendingToolIds.delete(id);
                 if (turnInFlight) {
                   const verdict = getToolLoopMonitor(parentToolUseId).onToolResult(
@@ -5392,10 +5646,10 @@ export class ClaudeCodeAgent extends BaseAgent {
               ...(autoCompactController
                 ? {
                     onUsageUpdate: (used, window) => {
+                      if (usageTracker.contextPredatesCompact) return;
                       autoCompactController.onUsageUpdate(used, window);
                     },
                     onCompactBoundary: () => {
-                      hostAutoCompactInFlight = false;
                       autoCompactController.onCompactBoundary();
                     },
                   }
@@ -5543,6 +5797,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             }
           }
         } finally {
+          currentQueryGate?.retire('query-stream-ended');
           if (closed || isCurrentQuery(currentQ)) {
             clearUpstreamResponseIdle();
             pendingToolIds.clear();
@@ -6127,6 +6382,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           });
           inputQueue.end();
           inputQueue = createAsyncQueue<SdkUserInput>();
+          queryCommandGates.get(q)?.retire('query-replaced');
           abortController = new AbortController();
           runtimeState.lastResultUsageAggregate = null;
           runtimeState.settledProxyUsage = undefined;
@@ -6434,6 +6690,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async abort() {
+        turnState.rejectedSubscriptionWindows = undefined;
         const bashStopGeneration = lastExplicitSendGeneration;
         clearUpstreamResponseIdle();
         pendingToolIds.clear();
@@ -6508,7 +6765,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             type: 'status',
             data: {
               status: 'Done',
-              ...usageTracker.snapshot(),
+              ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId),
               isRunning: false,
               ...steerDoneData,
             },
@@ -6709,7 +6966,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async close() {
-        if (closed) return;
+        if (closed) return waitForLocalCheckoutProcesses();
         runtimeState.settledProxyUsage = undefined;
         resetClaudeGenerationTiming(runtimeState.generation);
         discardActiveContinuation('session_closed');
@@ -6740,6 +6997,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             log.warn('remoteQuery.close threw (best-effort)', { error: String(e) });
           }
         }
+        await waitForLocalCheckoutProcesses();
       },
 
       ...(opts.remoteHostId

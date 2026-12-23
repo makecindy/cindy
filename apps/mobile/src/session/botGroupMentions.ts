@@ -1,6 +1,6 @@
 import type { BotGroupMemberView, BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupHumanDisplayName, chatGroupMentionRoster, chatGroupOwnedCompanionLabels } from '@cindy/maker-shared/botGroupPresentation';
-import { botGroupMentionRanges, resolveBotGroupMentions, splitBotGroupMentionSegments, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
+import { botGroupMentionRanges, resolveBotGroupMentions, splitBotGroupMentionSegments, BOT_GROUP_HUMAN_BROADCAST_LABELS, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 
 export function chatMessageMentions(message: { mentionAudience?: 'humans' | 'bots' | 'everyone'; mentions?: string[] }): BotGroupMention {
   return { all: message.mentionAudience === 'humans' || message.mentionAudience === 'everyone',
@@ -13,10 +13,7 @@ export const LEGACY_BOT_GROUP_ALL_BOTS_LABELS = [
   'Todos los compañeros', 'Todos os colegas', '诸同僚', '諸同僚',
 ] as const;
 
-export const KNOWN_BOT_GROUP_ALL_LABELS = [
-  '所有人', 'Everyone', '全員', '모두', 'Todos', 'Tout le monde',
-  'Alle', 'Semua orang', '眾人', '众人',
-] as const;
+export const KNOWN_BOT_GROUP_ALL_LABELS = BOT_GROUP_HUMAN_BROADCAST_LABELS;
 
 export const KNOWN_BOT_GROUP_ALL_BOTS_LABELS = [
   '所有伙伴', '所有夥伴', 'All buddies', 'すべての仲間', '모든 동반자',
@@ -38,6 +35,8 @@ export interface BotGroupMentionContext {
   allLabels: readonly string[];
   allBotsLabels: readonly string[];
   labels: readonly string[];
+  selfMemberId?: string;
+  emphasize?: boolean;
   onPress(member: BotGroupMemberView, anchor?: BotGroupMentionPoint): void;
 }
 
@@ -61,7 +60,12 @@ function confirmedMobileMentionRanges(text: string, context: BotGroupMentionCont
   const { members, mentions, allLabels, allBotsLabels } = context;
   const rangesFor = (labels: readonly string[]) => [...new Set(labels.map(label => label.trim()))]
     .flatMap(label => botGroupMentionRanges(text, label));
-  const broadcasts = [mentions.all ? rangesFor(allLabels) : [], mentions.allBots ? rangesFor(allBotsLabels) : []];
+  const humanBroadcasts = mentions.all ? rangesFor(allLabels) : [];
+  const botBroadcasts = mentions.allBots ? rangesFor(allBotsLabels) : [];
+  const broadcasts = [
+    humanBroadcasts.filter(range => !botBroadcasts.some(other => range.start === other.start && range.end < other.end)),
+    botBroadcasts.filter(range => !humanBroadcasts.some(other => range.start === other.start && range.end < other.end)),
+  ];
   const memberRanges = broadcasts.some(ranges => ranges.length > 1)
     ? rangesFor(members.flatMap(botGroupMemberMentionLabels)) : [];
   const fixedBroadcasts = broadcasts.flatMap(ranges => ranges.length === 1 ? ranges : ranges.filter(range =>

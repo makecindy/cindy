@@ -335,7 +335,9 @@ async function readCompatibleInstancePids(): Promise<Set<number> | null> {
         const identity = await readDesktopProcessIdentity(pid);
         if (await readRecord(name) !== raw) return null;
         if (!pidMayBeAlive(pid)) continue;
-        if (identity ? isReusedDesktopInstancePid(record, identity) : startedBeforeBoot(record.startedAtMs)) {
+        const staleRegistration = startedBeforeBoot(record.startedAtMs)
+          && (!identity || (!startedBeforeBoot(identity.startedAtMs) && isLaterProcessThan(record, identity)));
+        if (staleRegistration || (identity && isReusedDesktopInstancePid(record, identity))) {
           reusedInstanceRecords.set(pid, raw);
           continue;
         }

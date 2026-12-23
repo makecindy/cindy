@@ -18,7 +18,7 @@ export default {
     await page
       .locator('[data-session-history-search]')
       .dispatchEvent('open-session-history-search');
-    await page.getByRole('textbox').fill('observatory');
+    await page.locator('[data-session-history-search] input[type="text"]').fill('observatory');
     for (const [snippet, id] of [
       ['Night observatory request', '21'],
       ['Morning observatory report', '48'],

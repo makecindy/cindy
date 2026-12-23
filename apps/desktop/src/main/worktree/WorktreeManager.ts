@@ -67,7 +67,8 @@ import {
 import { OperationBudget, SnapshotOperationDeadlineError, operationWait } from '../utils/operationBudget';
 import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
-import { listRecycleRecords } from './recycleJournal';
+import { listRecycleRecords, readRecycleRecord, writeRecycleRecord } from './recycleJournal';
+import { isPendingReservationRecycle } from './recycleRecordCore';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { withWorktreeRestoreMutation } from './restoreLock';
 import { worktreeManagerPorts } from './WorktreeManagerPorts.js';
@@ -2516,6 +2517,8 @@ async function removeWorktreeForSessionInner(
   }
   if (meta.pendingCommit) {
     if (!(await canRemoveWorktree(removalOptions, worktreePath, sessionId))) return 'claimed';
+    const record = options.preserveDirty ? null : await readRecycleRecord(meta.path);
+    const pending = isPendingReservationRecycle(record, meta) ? record : null;
     const hasValidReservation = (await pathExists(meta.path)) && (await isValidReservation(meta));
     if (hasValidReservation) {
       await releaseCheckout(meta, () => assertWrite?.());
@@ -2536,7 +2539,15 @@ async function removeWorktreeForSessionInner(
     ) {
       await withdrawCreatedBranch(activationBranchOrigin(meta)).catch(() => undefined);
     }
-    await forgetReservationRef(meta, () => assertWrite?.()).catch(() => undefined);
+    if (pending && !(await isWorktreeDirectoryAbsentOnDisk(meta.path))) {
+      throw new Error('The reserved project directory changed');
+    }
+    await forgetReservationRef(meta, () => assertWrite?.()).catch(error => {
+      if (pending) throw error;
+    });
+    if (pending) {
+      await writeRecycleRecord({ ...pending, phase: 'removed', reason: undefined }, undefined, assertWrite);
+    }
     await store.del(sessionId, meta, undefined, assertWrite);
     return null;
   }

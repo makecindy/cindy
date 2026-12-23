@@ -1,13 +1,15 @@
 import { BASE64_ALPHABET, decodePeerAttachmentChunkBase64 } from "./peerFileBase64";
 export { decodePeerAttachmentChunkBase64 } from "./peerFileBase64";
-import { canStagePeerMedia, peerStreamPath, peerStreamTransport } from "./peerFileRegistry";
+import { canStagePeerMedia, peerStreamPath, peerStreamRtt, peerStreamTransport } from "./peerFileRegistry";
 import {
   createFileReadQueue,
   createPeerTransferCooldown,
   createFileTransferWatchdog,
   fileTransferPath,
   filePeerReuseMs,
-  filePeerStreamReadsInFlight,
+  createFileStreamReadWindow,
+  isInterruptedFileRead,
+  FILE_PEER_RANGE_BYTES,
   FILE_PEER_WRITE_BATCH_BYTES,
   FILE_PEER_COMMAND_TIMEOUT_MS,
   FILE_PEER_RECEIVE_TIMEOUT_MS,
@@ -26,7 +28,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createMediaReadWindow } from "./peerReadWindow";
 import { createPeerFileCache } from './peerFileCache';
-import { createPeerFileResumeStore } from './peerFileResume';
+import { peerDownloadResumes } from './peerFileResume';
 import { observeTransportAppState } from "./transportAppState";
 import { getEffectiveAppState } from "@/platform/appForegroundState";
 import { View } from "react-native";
@@ -152,6 +154,7 @@ export function PeerFileTransport() {
         size: number;
         offset: number;
         originalImage: boolean;
+        largeFile: boolean;
         baseOffset: number;
         totalSize: number;
         onProgress?: (loaded: number, total: number) => void;
@@ -161,12 +164,11 @@ export function PeerFileTransport() {
   const streams = useRef(new Map<string, { device: string; remote: string; path?: string | null }>());
   const epoch = useRef(0);
   const cooldown = useRef(createPeerTransferCooldown());
-  const partialResume = useRef(createPeerFileResumeStore());
   const cacheOwner = JSON.stringify([getActiveMobileSessionRealm(), auth.user?.id]);
   const fileCache = useMemo(() => createPeerFileCache(cacheOwner).catch(() => null), [cacheOwner]);
   const account = `${auth.user?.id ?? ""}:${getActiveMobileSessionRealm()}:${auth.isAuthenticated}:${auth.accountGeneration}`;
   useEffect(() => () => {
-    partialResume.current.clearAll();
+    peerDownloadResumes.clearAll();
   }, [account]);
   const owner = `${account}:${link.connectionEpoch}:${link.status}`;
   const enabled = foreground && auth.isAuthenticated && link.status === "online";
@@ -255,19 +257,29 @@ export function PeerFileTransport() {
         return result;
       });
       void (async () => {
-        const original = sinks.current.get(sink)?.originalImage;
+        const target = sinks.current.get(sink);
+        const largeFile = target?.largeFile && !target.originalImage;
         let window: ReturnType<typeof createMediaReadWindow> | undefined;
+        let transfer: ReturnType<typeof createFileStreamReadWindow> | undefined;
         const queue: Array<{ offset: number; bytes: number; data: Promise<string>; window: typeof window; started: number }> = [];
         let next = 0, queuedEnd = false;
         const fill = () => {
           const observedPath = peerStreamPath(stream.device);
           stream.path = observedPath;
-          if (original && window?.path !== observedPath) window = createMediaReadWindow(observedPath);
-          const limit = window?.limit ?? filePeerStreamReadsInFlight(observedPath);
-          while (queue.length < limit && !queuedEnd && !done) {
-            const bytes = Math.min(FILE_PEER_WRITE_BATCH_BYTES, size - next);
-            const started = window ? Date.now() : 0;
-            const data = read(next, Math.max(1, bytes));
+          if ((target?.originalImage || largeFile) && window?.path !== observedPath)
+            window = createMediaReadWindow(observedPath, largeFile);
+          if (!transfer || transfer.path !== observedPath)
+            transfer = createFileStreamReadWindow(observedPath, peerStreamRtt(stream.device));
+          const active = transfer;
+          const limit = observedPath === "direct" ? active.limit : window?.limit ?? active.limit;
+          const pipelineEof = largeFile && observedPath === "relay";
+          while (!queuedEnd && !done && (queue.length < limit || (pipelineEof && next === size && queue.length === limit))) {
+            const bytes = Math.min(active.bytes, size - next);
+            const started = performance.now();
+            const data = read(next, Math.max(1, bytes)).then(result => {
+              active.observe(bytes, performance.now() - started);
+              return result;
+            });
             data.catch(() => undefined);
             queue.push({ offset: next, bytes, data, window, started });
             next += bytes;
@@ -282,7 +294,7 @@ export function PeerFileTransport() {
           if (block.bytes === 0) { if (base64 !== "") throw new Error("FILE_PEER_BLOCK"); break; }
           if (!writeSink(sink, block.offset, base64) || sinks.current.get(sink)?.offset !== block.offset + block.bytes)
             throw new Error("FILE_PEER_BLOCK");
-          if (block.bytes === FILE_PEER_WRITE_BATCH_BYTES) block.window?.observe(Date.now() - block.started);
+          if (block.bytes === FILE_PEER_WRITE_BATCH_BYTES) block.window?.observe(performance.now() - block.started);
           fill();
         }
         if (done) return;
@@ -518,7 +530,7 @@ export function PeerFileTransport() {
     };
     const unregisterReset = installPeerReset((device) => {
       deviceGenerations.set(device, {});
-      partialResume.current.clearForDevice(device);
+      peerDownloadResumes.clearForDevice(device);
       if (connection?.device === device) close(false);
     });
     const transfer = async (
@@ -530,7 +542,8 @@ export function PeerFileTransport() {
       range?: FilePeerRange,
       preview?: NormalizedFilePeerPreview,
       videoCompat?: FilePeerVideoCompat,
-      setup?: { image?: boolean; requireStream?: () => boolean; assertUploadCurrent?: () => void },
+      setup?: { image?: boolean; requireStream?: () => boolean; assertUploadCurrent?: () => void;
+        onInterrupted?: () => void; resumeOnly?: boolean },
     ): Promise<LocalMedia | null> => {
       const { image, requireStream, assertUploadCurrent } = setup ?? {};
       const current = captureDevice(device);
@@ -775,7 +788,7 @@ export function PeerFileTransport() {
         if (range && !connection?.rangeReads) { complete = true; return null; }
         const resumeUrl = videoCompat ? `${url}\u0000videoCompat=${videoCompat}` : url;
         const openRpcTimeoutMs = videoCompat ? MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS : undefined;
-        let resumeCandidate = !range && !preview ? partialResume.current.take(cacheOwner, device, resumeUrl) : null;
+        let resumeCandidate = !range && !preview ? peerDownloadResumes.take(cacheOwner, device, resumeUrl) : null;
         if (resumeCandidate && (!connection?.rangeReads || !connection?.rpc)) {
           resumeCandidate.dispose();
           resumeCandidate = null;
@@ -810,6 +823,7 @@ export function PeerFileTransport() {
               const parsedResume = parseFilePeerFile(resumeReply.result);
               if (!current() || signal?.aborted) throw new Error("FILE_PEER_CLOSED");
               if (parsedResume.version !== resumeRange.version
+                || (setup?.resumeOnly && (parsedResume.preview || parsedResume.mimeType !== resumeCandidate.mimeType))
                 || parsedResume.size !== resumeRange.end - resumeRange.start + 1) {
                 throw new Error('FILE_PEER_CHANGED');
               }
@@ -825,7 +839,7 @@ export function PeerFileTransport() {
               });
             } catch (resumeError) {
               if (!current() || signal?.aborted) {
-                if (signal?.aborted && current()) partialResume.current.save(resumeCandidate);
+                if (signal?.aborted && current()) peerDownloadResumes.save(resumeCandidate);
                 else resumeCandidate.dispose();
                 throw resumeError;
               }
@@ -837,6 +851,7 @@ export function PeerFileTransport() {
             resumeCandidate = null;
           }
         }
+        if (!file && setup?.resumeOnly) return null;
         if (!file) {
           step = "open";
           const request = {
@@ -890,6 +905,7 @@ export function PeerFileTransport() {
           handle,
           size: file.size,
           offset: 0,
+          largeFile: !preview && !range && !file.preview && file.size >= 4 * 1024 * 1024,
           originalImage: !preview && !range && !file.preview && /^image\//i.test(file.mimeType),
           baseOffset: resumeBase,
           totalSize,
@@ -998,12 +1014,15 @@ export function PeerFileTransport() {
       } catch (error) {
         const cancelled = cancelReason();
         const totalReceived = resumeBase + received;
+        const interrupted = !!setup?.onInterrupted && step === "receive" && !signal?.aborted
+          && isInterruptedFileRead(error) && streams.current.has(id) && peerStreamTransport(device)
+          && totalSize - totalReceived <= FILE_PEER_RANGE_BYTES;
         let retainedForResume = false;
         if (
           !range
           && !preview
           && url !== null
-          && signal?.aborted
+          && (signal?.aborted || interrupted)
           && current()
           && target?.exists
           && totalReceived > 0
@@ -1015,7 +1034,7 @@ export function PeerFileTransport() {
         ) {
           const staged = target;
           const resumeKeyUrl = videoCompat ? `${url}\u0000videoCompat=${videoCompat}` : url;
-          retainedForResume = partialResume.current.save({
+          retainedForResume = peerDownloadResumes.save({
             owner: cacheOwner,
             device,
             url: resumeKeyUrl,
@@ -1046,6 +1065,10 @@ export function PeerFileTransport() {
         if (!current() || signal?.aborted)
           throw new Error("FILE_PEER_CANCELLED");
         assertUploadCurrent?.();
+        if (interrupted && retainedForResume) {
+          setup?.onInterrupted?.();
+          return null;
+        }
         if (probeTimedOut) imageProbeCooldown.fail(device);
         else if (step !== "open" && !(requireStream && !requireStream()))
           cooldown.current.fail(device);
@@ -1098,7 +1121,7 @@ export function PeerFileTransport() {
               if (normalizedPreview) {
                 await cache?.invalidateImagePreview?.(device, cacheUrl, normalizedPreview).catch(() => undefined);
               } else {
-                partialResume.current.discard(cacheOwner, device, cacheUrl);
+                peerDownloadResumes.discard(cacheOwner, device, cacheUrl);
                 await cache?.invalidate(device, cacheUrl).catch(() => undefined);
               }
             }
@@ -1116,9 +1139,21 @@ export function PeerFileTransport() {
             }
             if (metadata && !normalizedPreview) await cache?.prune(device, cacheUrl, metadata.size).catch(() => false);
             check();
-            const result = await transfer(device, url, signal, readTrace, onProgress, undefined, normalizedPreview, videoCompat, {
+            let interrupted = false;
+            let result = await transfer(device, url, signal, readTrace, onProgress, undefined, normalizedPreview, videoCompat, {
               image: !!normalizedPreview || /^image\//i.test(metadata?.mimeType ?? ""),
+              onInterrupted: () => { interrupted = true; },
             });
+            if (interrupted) {
+              try {
+                check();
+                result = await transfer(device, url, signal, readTrace, onProgress, undefined, undefined, videoCompat, {
+                  requireStream: () => active() && peerStreamTransport(device), resumeOnly: true,
+                });
+              } finally {
+                if (active() && !signal?.aborted) peerDownloadResumes.discard(cacheOwner, device, cacheUrl);
+              }
+            }
             if (result && active() && !signal?.aborted) {
               if (result.preview && normalizedPreview) {
                 await cache?.storeImagePreview?.(device, cacheUrl, normalizedPreview, metadata, result).catch(() => undefined);
