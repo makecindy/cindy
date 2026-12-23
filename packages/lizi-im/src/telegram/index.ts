@@ -335,6 +335,8 @@ export interface TelegramConfigState {
   saveTimedOut?: boolean;
 }
 
+type RateLimitHandling = 'wait' | 'throw';
+
 export class TelegramIM extends BaseIM implements ChannelIM {
   private readonly messageHandlers = new Set<MessageHandler>();
   private readonly cardActionHandlers = new Set<CardActionHandler>();
@@ -1255,7 +1257,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
             userId,
             markdown,
             detached ? null : undefined,
-            { recordEcho: false },
+            { recordEcho: false, rateLimit: 'throw' },
           );
           return messageId;
         },
@@ -1272,7 +1274,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           this.assertRoundStillLive(round);
           const { chatId, messageId: nativeId } = decodeMessageId(messageId);
           const { html } = markdownToTelegramHtml(markdown);
-          await this.editHtml(chatId, nativeId, html, undefined);
+          await this.editHtml(chatId, nativeId, html, undefined, 'throw');
         },
         uploadImages: async (messageId, imageUrls, imageOpts) => {
           this.assertRoundStillLive(round);
@@ -2623,12 +2625,21 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     };
   }
 
-  private async callSend<T>(method: string, params: Record<string, unknown>, assertCurrent?: () => void): Promise<T> {
+  private async callSend<T>(
+    method: string,
+    params: Record<string, unknown>,
+    assertCurrent?: () => void,
+    rateLimit: RateLimitHandling = 'wait',
+  ): Promise<T> {
     const api = this.requireApi();
     const generation = this.configVersion;
     const abortSignal = this.outboundAbortSignal();
     if (typeof params.chat_id === 'string' || typeof params.chat_id === 'number') {
       this.stopTypingLoopsForChat(String(params.chat_id));
+    }
+    if (rateLimit === 'throw') {
+      assertCurrent?.();
+      return api.call<T>(method, params);
     }
     return callWithTelegramRateLimitRetry(() => {
       assertCurrent?.();
@@ -2709,7 +2720,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     userId: string,
     markdownChunk: string,
     reuseReplyTargetId?: string | null,
-    opts?: { recordEcho?: boolean },
+    opts?: { recordEcho?: boolean; rateLimit?: RateLimitHandling },
   ): Promise<{ messageId: string; imageUrls: string[] }> {
     const target = this.targetOf(userId);
     const reusing = reuseReplyTargetId !== undefined;
@@ -2724,7 +2735,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         text,
         ...(parseHtml ? { parse_mode: 'HTML' } : {}),
         link_preview_options: LINK_PREVIEW_OPTIONS,
-      }),
+      }, undefined, opts?.rateLimit),
     );
     this.commitReplyTarget(lease);
     if (opts?.recordEcho !== false) {
@@ -2770,6 +2781,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     nativeMessageId: string,
     html: string,
     replyMarkup: unknown,
+    rateLimit?: RateLimitHandling,
   ): Promise<void> {
     await editTelegramHtmlWithFallback(html, async (text, parseHtml) => {
       await this.callSend('editMessageText', {
@@ -2779,7 +2791,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         ...(parseHtml ? { parse_mode: 'HTML' } : {}),
         link_preview_options: LINK_PREVIEW_OPTIONS,
         ...(replyMarkup !== undefined ? { reply_markup: replyMarkup } : {}),
-      });
+      }, undefined, rateLimit);
     });
   }
 

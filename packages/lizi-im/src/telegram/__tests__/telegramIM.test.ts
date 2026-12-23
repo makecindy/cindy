@@ -1570,6 +1570,64 @@ describe('TelegramIM', () => {
     expect((richFinal?.params.rich_message as { markdown?: string }).markdown).toContain('完整的最终答案');
   });
 
+  it('进度编辑被限流: 冷却期不重发、只补最新帧, 终稿不等进度冷却', async () => {
+    await connect();
+    const originalCall = api.call.bind(api);
+    const edits: string[] = [];
+    let limited = true;
+    api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+      if (method === 'editMessageText') {
+        edits.push(String(params?.text));
+        if (limited) throw new TelegramApiError(method, 429, 'Too Many Requests: retry after 22', 22);
+      }
+      return originalCall(method, params, signal);
+    }) as FakeApi['call'];
+    const finals = (): number => api.calls.filter((c) => c.method === 'sendRichMessage').length;
+
+    const handle = await im.startStreamingText(OWNER_ID, '首帧');
+    vi.useFakeTimers();
+    try {
+      handle.replace('第 1 帧');
+      await vi.advanceTimersByTimeAsync(1_500);
+      handle.replace('第 2 帧');
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(edits).toEqual(['第 1 帧']);
+      handle.replace('第 3 帧');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(edits).toEqual(['第 1 帧', '第 3 帧']);
+
+      limited = false;
+      await handle.finalize('最终答案');
+      expect(finals()).toBe(1);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(edits).toHaveLength(2);
+      expect(finals()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('首条进度发送被限流: 流式句柄照常可用, 冷却后以最新帧新发一条', async () => {
+    await connect();
+    api.failNextCall('sendMessage', new TelegramApiError('sendMessage', 429, 'Too Many Requests', 22));
+    const before = api.calls.length;
+    const texts = (): unknown[] =>
+      api.calls.slice(before).filter((c) => c.method === 'sendMessage').map((c) => c.params.text);
+    vi.useFakeTimers();
+    try {
+      const handle = await im.startStreamingText(OWNER_ID, '首帧');
+      handle.replace('最新帧');
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(texts()).toEqual(['首帧']);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(texts()).toEqual(['首帧', '最新帧']);
+      expect(handle.messageId).not.toBe('');
+      handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('Rich 不可用时, HTML 新消息承载终稿并撤掉过程消息', async () => {
     await connect();
     const originalCall = api.call.bind(api);

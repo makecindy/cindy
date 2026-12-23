@@ -5,6 +5,7 @@ import {
   type TelegramFinalIntent,
   type TelegramMessageLifecycle,
 } from './messageLifecycle.js';
+import { isTelegramRateLimited, telegramRateLimitWaitMs } from './outboundPolicy.js';
 import {
   isTelegramProgressFrameSilent,
   NO_REPLY_SENTINEL,
@@ -14,6 +15,7 @@ import {
 export { NO_REPLY_SENTINEL };
 
 export const TELEGRAM_UPDATE_THROTTLE_MS = 1500;
+export const TELEGRAM_UPDATE_INTERVAL_MAX_MS = TELEGRAM_UPDATE_THROTTLE_MS * 8;
 const IMAGE_ONLY_PLACEHOLDER = '🖼️';
 
 function isNoReply(text: string): boolean {
@@ -31,6 +33,16 @@ export class TelegramFinalUnconfirmedError extends Error {
         `${unconfirmedChunks.length > 0 ? `, chunks=[${unconfirmedChunks.join(',')}]` : ''}` +
         ' (content may already be delivered; do not resend)',
     );
+  }
+}
+
+export class TelegramProgressBehindError extends Error {
+  readonly name = 'TelegramProgressBehindError';
+  constructor(
+    readonly messageId: string,
+    readonly rateLimit: unknown,
+  ) {
+    super('telegram progress message landed with an older frame', { cause: rateLimit });
   }
 }
 
@@ -69,6 +81,7 @@ export function startTelegramStreaming(
 
 export interface TelegramProgressCarrier {
   readonly messageId: string;
+  readonly rateLimitedUntil: number;
   replace(fullText: string, options?: StreamingReplaceOptions): void;
   flush(): Promise<void>;
   close(): void;
@@ -79,6 +92,9 @@ export function startTelegramProgressCarrier(deps: TelegramProgressDeps): Telegr
   return {
     get messageId() {
       return handle.messageId;
+    },
+    get rateLimitedUntil() {
+      return handle.rateLimitedUntil;
     },
     replace: (fullText, options) => handle.replace(fullText, options),
     flush: () => handle.flush(),
@@ -95,6 +111,9 @@ export function startTelegramTurnCarrier(deps: TelegramStreamingDeps): TelegramT
   return {
     get messageId() {
       return handle.messageId;
+    },
+    get rateLimitedUntil() {
+      return handle.rateLimitedUntil;
     },
     replace: (fullText, options) => handle.replace(fullText, options),
     flush: () => handle.flush(),
@@ -122,6 +141,9 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
   private readonly lifecycle: TelegramMessageLifecycle;
   private extraImageAbsPaths: string[] = [];
   private messageIdValue = '';
+  private updateIntervalMs = TELEGRAM_UPDATE_THROTTLE_MS;
+  private nextFrameAt = 0;
+  private rateLimitedUntilValue = 0;
   private readonly flusher: SingleFlightFlusher;
 
   private constructor(
@@ -130,7 +152,8 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
   ) {
     this.lifecycle = lifecycle;
     this.flusher = createSingleFlightFlusher({
-      throttleMs: TELEGRAM_UPDATE_THROTTLE_MS,
+      throttleMs: () => Math.max(TELEGRAM_UPDATE_THROTTLE_MS, this.nextFrameAt - Date.now()),
+      isHeld: () => Date.now() < this.rateLimitedUntilValue,
       isActive: () => !this.done && this.lifecycle.progressOpen,
       hasChanges: () =>
         this.buffer !== this.flushed &&
@@ -142,6 +165,10 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
 
   get messageId(): string {
     return this.messageIdValue;
+  }
+
+  get rateLimitedUntil(): number {
+    return this.rateLimitedUntilValue;
   }
 
   static createProgressOnly(deps: TelegramProgressDeps): TelegramStreamingTextHandle {
@@ -165,9 +192,8 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
     const handle = new TelegramStreamingTextHandle(deps, createTelegramMessageLifecycle());
     if (initial !== undefined && initial.trim() !== '' && initial !== '…') {
       handle.lifecycle.acceptProgress();
-      handle.messageIdValue = await deps.send(initial);
-      handle.flushed = initial;
       handle.buffer = initial;
+      await handle.flushIntermediate();
     }
     return handle;
   }
@@ -365,12 +391,29 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
     const snapshot = this.buffer;
     const hasPlan = Boolean(this.plan);
     const next = this.clearsFlushedPlan() ? '…' : snapshot;
-    if (!this.messageIdValue) {
-      this.messageIdValue = await this.deps.send(next);
-    } else {
-      await this.deps.edit(this.messageIdValue, next);
+    try {
+      if (!this.messageIdValue) {
+        this.messageIdValue = await this.deps.send(next);
+      } else {
+        await this.deps.edit(this.messageIdValue, next);
+      }
+    } catch (err) {
+      const behind = err instanceof TelegramProgressBehindError ? err : null;
+      if (behind) this.messageIdValue = behind.messageId;
+      const cause = behind ? behind.rateLimit : err;
+      if (!isTelegramRateLimited(cause)) throw err;
+      this.slowDownAfterRateLimit(cause);
+      return;
     }
+    this.nextFrameAt = Date.now() + this.updateIntervalMs;
     this.flushed = snapshot;
     this.flushedPlan = hasPlan;
+  }
+
+  private slowDownAfterRateLimit(rateLimit: unknown): void {
+    this.updateIntervalMs = Math.min(this.updateIntervalMs * 2, TELEGRAM_UPDATE_INTERVAL_MAX_MS);
+    this.rateLimitedUntilValue = Date.now() + telegramRateLimitWaitMs(rateLimit);
+    this.nextFrameAt = this.rateLimitedUntilValue;
+    this.flusher.markDirty();
   }
 }
