@@ -164,7 +164,7 @@ it('keeps a permission-only cached computer local to matching empty Home filters
         projects: 'all', deviceScope: scope.searchDeviceScope,
       }) : undefined;
     const home = buildMobileHomePresentation({
-      sessions: scope.displaySessions, sessionFilter: filter, pendingInteractionIndex: rows.pendingInteractionIndex,
+      sessions: excludeOrcaWorkerSessions(sessions, rows.visibleWorkerIds), sessionFilter: filter, pendingInteractionIndex: rows.pendingInteractionIndex,
     });
     shown = mobileHomeSessionItems(home).map(item => item.session.id);
     return null;
@@ -409,9 +409,9 @@ it('keeps one reachable remote question when empty Home filters hide or restore 
       filters: { agentKind: agentFilter }, now: nowMs,
       sharing: { projects: otherProject ? [projects[0].key] : 'all' as const, projectOptions: projects, deviceScope: scope.searchDeviceScope },
     } : undefined, [query, activeFilterCount, agentFilter, scope, otherProject, projects]);
-    const { rows, homeSessions, sessionFilter } = useFilteredHomeQuestions(sessions, version, isVisible, display, scope, input);
+    const { rows, sessionFilter } = useFilteredHomeQuestions(sessions, version, isVisible, display, scope, input);
     const home = buildMobileHomePresentation({
-      sessions: homeSessions,
+      sessions: excludeOrcaWorkerSessions(sessions, rows.visibleWorkerIds),
       sessionFilter, pendingInteractionIndex: rows.pendingInteractionIndex, now: nowMs,
     });
     const items = mobileHomeSessionItems(applyHomeContentFilters(home, filters, nowMs));

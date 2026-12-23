@@ -36,7 +36,7 @@ export function homeSearchScope(
   const additionalWorkerOrigins = (visible: ReadonlySet<string>) => cachedHomeSearchOrigins(
     sessions.filter(row => visible.has(row.id) && !visibleWorkerIds.has(row.id)), devices, options,
   );
-  return { displaySessions, searchDeviceScope, cachedSearchOrigins, additionalWorkerOrigins };
+  return { searchDeviceScope, cachedSearchOrigins, additionalWorkerOrigins };
 }
 
 type SearchArgs = Parameters<typeof createHomeSearchSessionFilter>;
@@ -69,10 +69,7 @@ export function useFilteredHomeQuestions(
     return (session: Parameters<typeof leadFilter>[0]) => leadFilter(session)
       || (visible.has(session.id) && matchesWorker(session));
   }, [input, leadFilter, visible, scope]);
-  const homeSessions = useMemo(() => leadFilter
-    ? excludeOrcaWorkerSessions(sessions, visible) : scope.displaySessions,
-  [leadFilter, sessions, visible, scope]);
-  return { rows, homeSessions, sessionFilter };
+  return { rows, sessionFilter };
 }
 
 export function homeViewAllParams(

@@ -8,8 +8,8 @@ import { useOrcaQuestionRows } from './orcaQuestionRows';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { ProjectSettingsSheet } from './ProjectSettingsSheet';
 import { matchesPluginSessionSource, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
-import { projectListState } from './projectArchive';
 import { useProjectArchiveAction } from './useProjectArchiveAction';
+import { projectListState } from './projectArchive';
 import { useStableHomeSections, type HomeDisplayOrder } from './homeStableOrder';
 import { playHaptic } from '@/platform/haptics';
 import { TaskSnoozeSheet } from './TaskSnoozeSheet';
@@ -2810,15 +2810,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     effectiveScheduleIndex,
   ]);
   const displayQuestions = useOrcaQuestionRows(sessions, homeStatusVersion, isOrcaLeadVisible);
-  const orcaLeadFollowingKeysRaw = useMemo(
-    () => collectMobileOrcaLeadFollowingKeys(sessions, id => scheduleIndex.get(id)?.hasActiveFollowUp === true),
-    [sessions, scheduleIndex],
-  );
-  const orcaLeadFollowingKeys = useStableValue(
-    orcaLeadFollowingKeysRaw,
-    (a, b) => a.size === b.size && [...a].every((key) => b.has(key)),
-  );
-  orcaLeadFollowingKeysRef.current = orcaLeadFollowingKeys;
   const searchScope = useMemo(() => homeSearchScope(
     sessions, displayQuestions.visibleWorkerIds, deviceModels, selectedDeviceId, revokedDevices,
     deviceRosterState, directoryBudgetObservedExpired,
@@ -2876,7 +2867,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     },
   } : undefined, [filterWithoutQuery, homeSearchOrigins, indexedSearch.agentFilter,
     indexedSearch.lastActivityFilter, indexedSearch.physicalProjectSelection, sharedSearchOwners, searchProjects, searchDeviceScope, searchStatusFilter, searchFilterTick]);
-  const { rows: { pendingInteractionIndex, workerTargets }, homeSessions, sessionFilter: homeSearchSessionFilter } =
+  const { rows: { pendingInteractionIndex, visibleWorkerIds, workerTargets }, sessionFilter: homeSearchSessionFilter } =
     useFilteredHomeQuestions(sessions, homeStatusVersion, isOrcaLeadVisible, displayQuestions, searchScope, emptyQueryFilter);
   const messageSearchVersion = useRemoteMessageVersion(normalizedSearchQuery.length > 0);
   const searchFilterA11y = t('devices.list.search.filterAria', {
@@ -2993,6 +2984,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     return remoteSessionStore.getSessionListMessagePreviewIndex(sessions);
   }, [messageSearchVersion, normalizedSearchQuery, sessions]);
   const messagePreviewIndex = useStableValue(messagePreviewIndexRaw, mapContentEqual);
+  const orcaLeadFollowingKeysRaw = useMemo(
+    () => collectMobileOrcaLeadFollowingKeys(sessions, id => scheduleIndex.get(id)?.hasActiveFollowUp === true),
+    [sessions, scheduleIndex],
+  );
+  const orcaLeadFollowingKeys = useStableValue(
+    orcaLeadFollowingKeysRaw,
+    (a, b) => a.size === b.size && [...a].every((key) => b.has(key)),
+  );
+  orcaLeadFollowingKeysRef.current = orcaLeadFollowingKeys;
+  const homeSessions = useMemo(() => excludeOrcaWorkerSessions(sessions, visibleWorkerIds), [sessions, visibleWorkerIds]);
   const pluginIconTargets = useMemo(() => {
     const locals = new Set<string>();
     const remotes = new Map<string, { deviceId: string; agentDeviceId: string }>();
