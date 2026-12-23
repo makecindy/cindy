@@ -8,7 +8,10 @@ export function sessionPaneLayout(g: WindowGeometry, requestedWidth: number | nu
   const android = process.env.EXPO_OS === 'android';
   const persistent = !!splitAtFold || (!division && g.regularWidth && safe.width >= (android ? 660 : 760) && safe.height >= 480);
   const available = safe.width - 400;
-  const bounds = persistent && !splitAtFold ? taskListResizeBounds(android ? Math.floor(available) : available) : null;
+  const androidPortraitMinimum = android && safe.height >= safe.width ? 240 : undefined;
+  const bounds = persistent && !splitAtFold
+    ? taskListResizeBounds(android ? Math.floor(available) : available, androidPortraitMinimum)
+    : null;
   const resizeBounds = bounds && bounds.min < bounds.max ? bounds : null;
   const sidebarWidth = splitAtFold ? division!.first.width : bounds
     ? taskListWidth(requestedWidth, bounds) : 0;
