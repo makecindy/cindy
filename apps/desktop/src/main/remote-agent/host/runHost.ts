@@ -138,7 +138,16 @@ import {
   skippedStartupMcpServerCount,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
-import { createMcpPrewarmReplay, decodeMcpPrewarm, MCP_PREWARM_PATH, MCP_PREWARM_TIMEOUT_MS } from '../mcpStartupPrewarm';
+import {
+  CODEX_MCP_INITIALIZE_WAIT_MS,
+  CODEX_MCP_PREWARM_TIMEOUT_MS,
+  createMcpPrewarmReplay,
+  decodeMcpPrewarm,
+  isMcpInitializeRequest,
+  MCP_PREWARM_PATH,
+  MCP_PREWARM_TIMEOUT_MS,
+  mcpServerNameFromPath,
+} from '../mcpStartupPrewarm';
 import { createRunTunnel, type RunTunnel, type TunnelHttpRequest, type TunnelHttpResponse } from './tunnel';
 import { createProviderToolResultsInterceptor } from './providerToolResults';
 import {
@@ -513,6 +522,9 @@ interface Run {
   releaseAttachmentPreservation?: () => void;
   execStartupBatches?: Map<string, ReturnType<typeof createExecServerStartupBatch>>;
   execBatchWindowDepth?: number;
+  codexMcpReplayActive?: boolean;
+  codexMcpReplayTimer?: ReturnType<typeof setTimeout>;
+  codexMcpPrewarmAbort?: AbortController;
   attachmentsDir: string;
   workspaceDir?: string;
   virtualRoot?: string;
@@ -1995,7 +2007,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       };
     }
     if (personal.permissions) await mergeLocalPermissions(path.join(shadowDir, '.claude', 'settings.local.json'), Object.fromEntries(Object.entries(personal.permissions).map(([key, rules]) => [key, rules?.map(projectText)])));
-    const shortcutLayout: ExecServerShortcutLayout = { mirrorRoot, mappedRoot: virtualParent, ancestorAbsence, taskAncestorAbsence };
+    const shortcutLayout: ExecServerShortcutLayout = {
+      mirrorRoot,
+      mappedRoot: virtualParent,
+      crossPlatformTask: !samePathFormat,
+      ancestorAbsence,
+      taskAncestorAbsence,
+    };
     return {
       shadowDir, mirrorRoot, shortcutLayout, sessionRoot, extraDirs: virtualAll.slice(0, extraCount), writableDirs: virtualAll.slice(extraCount), projectText,
       ...(controllerManagedSkills ? { controllerManagedSkills } : {}),
@@ -2032,28 +2050,60 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  async function prewarmRunMcp(run: Run): Promise<ReturnType<typeof createMcpPrewarmReplay> | null> {
-    for (let attempt = 1; attempt <= 2 && !run.closing; attempt += 1) {
-      const deadline = AbortSignal.timeout(MCP_PREWARM_TIMEOUT_MS);
+  const CODEX_MCP_REPLAY_IDLE_MS = 30_000;
+
+  function endCodexMcpReplay(run: Run): void {
+    run.codexMcpReplayActive = false;
+    if (run.codexMcpReplayTimer) {
+      clearTimeout(run.codexMcpReplayTimer);
+      run.codexMcpReplayTimer = undefined;
+    }
+    run.codexMcpPrewarmAbort?.abort();
+    run.codexMcpPrewarmAbort = undefined;
+  }
+
+  function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | null> {
+    if (signal.aborted) return Promise.resolve(null);
+    return new Promise<T | null>((resolve) => {
+      const onAbort = () => resolve(null);
+      signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+        () => { signal.removeEventListener('abort', onAbort); resolve(null); },
+      );
+    });
+  }
+
+  async function prewarmRunMcp(
+    run: Run,
+    extraSignal?: AbortSignal,
+    timeoutMs = MCP_PREWARM_TIMEOUT_MS,
+    maxAttempts = 2,
+  ): Promise<ReturnType<typeof createMcpPrewarmReplay> | null> {
+    for (let attempt = 1; attempt <= maxAttempts && !run.closing && !extraSignal?.aborted; attempt += 1) {
+      const deadline = AbortSignal.timeout(timeoutMs);
+      const signal = extraSignal ? AbortSignal.any([deadline, extraSignal]) : deadline;
       try {
         const response = await reverseHttp(run, {
           method: 'POST', path: MCP_PREWARM_PATH, headers: [['content-type', 'application/json']], body: Buffer.from('{}'),
-        }, deadline);
+        }, signal);
         if (response.status === 404) return null;
         if (response.status === 200) {
           const prewarm = decodeMcpPrewarm(response.body);
-          deps.log?.info('remote agent: plugin engine MCP handshakes prepared by the task computer', {
-            runId: run.id, servers: Object.keys(prewarm).length, attempt,
+          deps.log?.info('remote agent: MCP handshakes prepared by the task computer', {
+            runId: run.id, kind: run.kind, servers: Object.keys(prewarm).length, attempt,
           });
           return Object.keys(prewarm).length ? createMcpPrewarmReplay(prewarm) : null;
         }
       } catch {
-        if (deadline.aborted) break;
+        if (deadline.aborted || extraSignal?.aborted) break;
         continue;
       }
-      if (deadline.aborted) break;
+      if (deadline.aborted || extraSignal?.aborted) break;
     }
-    deps.log?.warn('remote agent: plugin engine MCP handshakes could not be prepared; forwarding them', { runId: run.id });
+    if (!run.closing && !extraSignal?.aborted) {
+      deps.log?.warn('remote agent: MCP handshakes could not be prepared; forwarding them', { runId: run.id, kind: run.kind });
+    }
     return null;
   }
 
@@ -2155,7 +2205,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       );
       run.workspaceDir = sessionRoot;
       run.virtualRoot = payload.virtualWorkspace ? mirrorRoot : undefined;
-      const shortcut = payload.virtualWorkspace && !applicationMcp ? createExecServerShortcut(shortcutLayout) : null;
+      const shortcut = payload.virtualWorkspace && !applicationMcp
+        ? createExecServerShortcut({
+            ...shortcutLayout,
+            ...(previousMirrorRoots.length ? { previousMirrorRoots } : {}),
+          })
+        : null;
       execServerStats.shortcutEnabled = shortcut !== null;
       startupBatchWindowOpened = true;
       run.execBatchWindowDepth = (run.execBatchWindowDepth ?? 0) + 1;
@@ -2171,7 +2226,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           })
         : null;
       const execConns = new Set<string>();
+      const bypassedMcpServers = new Set<string>();
       let mcpReplay: ReturnType<typeof createMcpPrewarmReplay> | null = null;
+      let mcpReplayPromise: Promise<ReturnType<typeof createMcpPrewarmReplay> | null> | null = null;
       const tunnel = await timing.measure('tunnel-prepare', () =>
         createRunTunnel({
           trackStartupMcp: run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND,
@@ -2206,7 +2263,20 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               const localToolResult = await toolResultsInterceptor(request);
               if (localToolResult) return localToolResult;
             }
-            const replayed = drainingCancelledStartup() ? null : mcpReplay?.(request, !startupComplete);
+            const serverName = mcpServerNameFromPath(request.path);
+            if (run.kind === 'codex' && serverName && !bypassedMcpServers.has(serverName)
+              && mcpReplayPromise && !mcpReplay && !drainingCancelledStartup()
+              && run.codexMcpReplayActive && isMcpInitializeRequest(request)) {
+              const waitDeadline = AbortSignal.timeout(CODEX_MCP_INITIALIZE_WAIT_MS);
+              const waitSignal = AbortSignal.any([signal, waitDeadline]);
+              const replay = await raceWithAbort(mcpReplayPromise, waitSignal);
+              if (replay) mcpReplay = replay;
+              else if (waitDeadline.aborted) bypassedMcpServers.add(serverName);
+            }
+            const replayStartup = run.kind === 'codex' ? run.codexMcpReplayActive === true : !startupComplete;
+            const replayed = drainingCancelledStartup() || (serverName !== null && bypassedMcpServers.has(serverName))
+              ? null
+              : mcpReplay?.(request, replayStartup);
             if (replayed) return replayed;
             return reverseHttp(run, request, signal);
           },
@@ -2343,6 +2413,20 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && !applicationMcp) {
         mcpReplay = await timing.measure('mcp-prewarm', () => prewarmRunMcp(run));
         if (run.closing) return;
+      } else if (run.kind === 'codex' && !applicationMcp && payload.mcpServers.length > 0) {
+        run.codexMcpReplayActive = true;
+        const prewarmAbort = new AbortController();
+        run.codexMcpPrewarmAbort = prewarmAbort;
+        mcpReplayPromise = timing
+          .measure('mcp-prewarm', () => prewarmRunMcp(run, prewarmAbort.signal, CODEX_MCP_PREWARM_TIMEOUT_MS, 1))
+          .then((replay) => {
+            mcpReplay = replay;
+            return replay;
+          })
+          .catch(() => null)
+          .finally(() => {
+            mcpReplayPromise = null;
+          });
       }
       const localApplicationStorage = payload.options.localApplication
         ? path.join(guestHomeFor(guestScopeOf(run.controller, run.relayKey)),
@@ -2500,6 +2584,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (drainingCancelledStartup()) await run.tunnel?.close().catch(() => undefined);
       if (!nativeStartRequested) await settleArchiveMarker(run, 'startup-ended');
       startupComplete = true;
+      if (run.kind === 'codex') {
+        if (status !== 'ok' || run.closing) {
+          endCodexMcpReplay(run);
+        } else if (run.codexMcpReplayActive) {
+          run.codexMcpReplayTimer = setTimeout(() => endCodexMcpReplay(run), CODEX_MCP_REPLAY_IDLE_MS);
+          (run.codexMcpReplayTimer as { unref?: () => void }).unref?.();
+        }
+      }
       if (startupBatchWindowOpened) {
         run.execBatchWindowDepth = Math.max(0, (run.execBatchWindowDepth ?? 1) - 1);
         if (run.execBatchWindowDepth === 0) {
@@ -2582,6 +2674,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     run.releaseAttachmentPreservation?.();
     run.releaseAttachmentPreservation = undefined;
     await run.tunnel?.close().catch(() => undefined);
+    endCodexMcpReplay(run);
     run.execStartupBatches?.clear();
     run.execBatchWindowDepth = 0;
     await imagePreparation.get(run);
@@ -3742,6 +3835,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     run.releaseAttachmentPreservation?.();
     run.releaseAttachmentPreservation = undefined;
     if (!run.startupAbort || run.handle) await run.tunnel?.close().catch(() => undefined);
+    endCodexMcpReplay(run);
     run.execStartupBatches?.clear();
     run.execBatchWindowDepth = 0;
     await imagePreparation.get(run);
@@ -4015,6 +4109,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
           }
           sendInvoked = true;
+          if (run.codexMcpReplayTimer) {
+            clearTimeout(run.codexMcpReplayTimer);
+            run.codexMcpReplayTimer = undefined;
+          }
           execBatchWindowOpened = true;
           const prevDepth = run.execBatchWindowDepth ?? 0;
           run.execBatchWindowDepth = prevDepth + 1;
@@ -4051,6 +4149,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         rollbackProvider?.();
         throw error;
       } finally {
+        if (sendInvoked && run.codexMcpReplayActive) endCodexMcpReplay(run);
         if (execBatchWindowOpened) {
           run.execBatchWindowDepth = Math.max(0, (run.execBatchWindowDepth ?? 1) - 1);
           if (run.execBatchWindowDepth === 0) {

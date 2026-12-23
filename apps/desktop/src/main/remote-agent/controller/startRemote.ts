@@ -67,7 +67,12 @@ import {
   startupMcpFailureFields,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
-import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcpStartupPrewarm';
+import {
+  CODEX_MCP_PREWARM_SERVER_TIMEOUT_MS,
+  MCP_PREWARM_PATH,
+  prewarmedHandshakes,
+  prewarmStartupMcp,
+} from '../mcpStartupPrewarm';
 import { CINDY_EXEC_MCP_SERVER, PROTOCOL_VERSIONS as EXEC_MCP_PROTOCOL_VERSIONS } from '../executor/ccMcp';
 import { remoteAgentStartupTiming } from '../startupTiming';
 import { RelaySwitchTrace, relaySwitchReason, type RelaySwitchLog } from '../relaySwitchLogging';
@@ -872,14 +877,26 @@ async function prepareAndStartRemoteAgentSession(
   ): Promise<RemoteAgentRunClient> {
     let projectionReady = false;
     let opened = false;
+    let codexPrewarmed = false;
     const early: Array<{ type: 'event'; value: unknown } | { type: 'state'; value: Record<string, unknown> }> = [];
     const startupHandshakes = createMcpHandshakeTracker();
     const prewarmForStartup = async (signal: AbortSignal): Promise<RemoteAgentReply> => {
+      const servers = [
+        ...(pluginEngine ? [CINDY_EXEC_MCP_SERVER] : []),
+        ...[...mcp.servers]
+          .filter(([, target]) => target.localBridge)
+          .map(([name]) => name),
+      ];
+      if (!servers.length) {
+        if (kind === 'codex') codexPrewarmed = true;
+        return {
+          type: 'http', status: 200, headers: [['content-type', 'application/json']],
+          body: Buffer.from(JSON.stringify({ servers: {} })).toString('base64'),
+        };
+      }
       const antigravity = isAntigravityProviderId(providerId);
       const prewarm = await prewarmStartupMcp({
-        servers: [CINDY_EXEC_MCP_SERVER, ...[...mcp.servers]
-          .filter(([, target]) => target.localBridge)
-          .map(([name]) => name)],
+        servers,
         route: async (request, routeSignal) => {
           const reply = await router({
             method: request.method, path: request.path, headers: request.headers,
@@ -889,15 +906,21 @@ async function prepareAndStartRemoteAgentSession(
             ? { status: reply.status, headers: reply.headers, ...(reply.body ? { body: Buffer.from(reply.body, 'base64') } : {}) }
             : { status: 502, headers: [] };
         },
-        clientName: antigravity ? ANTIGRAVITY_MCP_CLIENT_NAME : 'cindy-remote-agent',
+        clientName: antigravity ? ANTIGRAVITY_MCP_CLIENT_NAME : kind === 'codex' ? 'codex-mcp-client' : 'cindy-remote-agent',
         ...(antigravity ? {} : { anyClientExcept: ANTIGRAVITY_MCP_CLIENT_NAME }),
         protocolVersion: LATEST_PROTOCOL_VERSION,
         supportedVersions: (server) => server === CINDY_EXEC_MCP_SERVER ? EXEC_MCP_PROTOCOL_VERSIONS : SUPPORTED_PROTOCOL_VERSIONS,
+        probeDiscover: pluginEngine,
+        ...(kind === 'codex' ? { perServerTimeoutMs: CODEX_MCP_PREWARM_SERVER_TIMEOUT_MS } : {}),
         signal,
       });
-      if (signal.aborted || opened) return { type: 'http', status: 409, headers: [] };
-      for (const { server, toolsListed } of prewarmedHandshakes(prewarm)) {
-        startupHandshakes.begin({ server, hasInitialize: true, hasToolsList: toolsListed }, signal)?.('ok');
+      if (signal.aborted || (pluginEngine ? opened : !isCurrent())) return { type: 'http', status: 409, headers: [] };
+      if (pluginEngine) {
+        for (const { server, toolsListed } of prewarmedHandshakes(prewarm)) {
+          startupHandshakes.begin({ server, hasInitialize: true, hasToolsList: toolsListed }, signal)?.('ok');
+        }
+      } else if (kind === 'codex') {
+        codexPrewarmed = true;
       }
       return {
         type: 'http', status: 200, headers: [['content-type', 'application/json']],
@@ -1015,7 +1038,8 @@ async function prepareAndStartRemoteAgentSession(
         }
         touch();
         if (request.type === 'http') {
-          if (pluginEngine && !opened && request.method.toUpperCase() === 'POST' && request.path === MCP_PREWARM_PATH) {
+          if ((pluginEngine && !opened || kind === 'codex' && !codexPrewarmed)
+            && request.method.toUpperCase() === 'POST' && request.path === MCP_PREWARM_PATH) {
             return prewarmForStartup(signal);
           }
           if (pluginEngine && !opened) {

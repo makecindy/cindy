@@ -217,4 +217,114 @@ describe('native startup manifest batching', () => {
     expect(f.batch.request(query(2, nonCanonical))).toBe(true);
     expect(JSON.parse(f.answered[1])).toMatchObject({ id: 2, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
   });
+
+  it('pipelines git, AGENTS instruction, and skill root probes independently while skipping shortcutted ancestors', () => {
+    const repo = path.join(base, 'repo');
+    const nested = path.join(repo, 'packages', 'app');
+    const isAboveRepo = (target: string) => {
+      const rel = path.relative(repo, target);
+      return rel.startsWith('..') || path.isAbsolute(rel);
+    };
+    const f = fixture(data => {
+      const p = new URL(JSON.parse(data).params.path).pathname;
+      const normalized = process.platform === 'win32' ? p.replace(/^\/([A-Za-z]:)/, '$1').replace(/\//g, '\\') : p;
+      return isAboveRepo(normalized) ? JSON.stringify({ id: 0, error: { code: EXEC_SERVER_NOT_FOUND_CODE } }) : null;
+    });
+
+    const overrideUri = pathToFileURL(path.join(nested, 'AGENTS.override.md')).href;
+    const agentsUri = pathToFileURL(path.join(nested, 'AGENTS.md')).href;
+    const repoAgentsUri = pathToFileURL(path.join(repo, 'AGENTS.md')).href;
+    expect(f.batch.request(query(1, overrideUri, { sandbox: null }))).toBe(true);
+    const agentPaths = f.forwarded.map(d => JSON.parse(d).params.path);
+    expect(agentPaths).toContain(overrideUri);
+    expect(agentPaths).toContain(agentsUri);
+    expect(agentPaths).toContain(repoAgentsUri);
+    expect(agentPaths).toHaveLength(6);
+
+    expect(f.reply(agentsUri, { error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } })).toBe(true);
+    expect(f.batch.request(query(2, agentsUri, { sandbox: null }))).toBe(true);
+    expect(JSON.parse(f.answered[0])).toMatchObject({ id: 2, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
+
+    const beforeGit = f.forwarded.length;
+    const gitUri = pathToFileURL(path.join(nested, '.git')).href;
+    const repoGitUri = pathToFileURL(path.join(repo, '.git')).href;
+    expect(f.batch.request(query(3, gitUri, { sandbox: null }))).toBe(true);
+    const gitPaths = f.forwarded.slice(beforeGit).map(d => JSON.parse(d).params.path);
+    expect(gitPaths).toContain(gitUri);
+    expect(gitPaths).toContain(repoGitUri);
+    expect(gitPaths).toHaveLength(3);
+    expect(f.reply(gitUri, { error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } })).toBe(true);
+    expect(f.batch.request(query(4, gitUri, { sandbox: null }))).toBe(true);
+    expect(JSON.parse(f.answered.at(-1)!)).toMatchObject({ id: 4, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
+
+    const beforeSkills = f.forwarded.length;
+    const agentsSkillsUri = pathToFileURL(path.join(nested, '.agents', 'skills')).href;
+    const codexSkillsUri = pathToFileURL(path.join(nested, '.codex', 'skills')).href;
+    expect(f.batch.request(query(5, agentsSkillsUri, { sandbox: null }))).toBe(true);
+    const skillPaths = f.forwarded.slice(beforeSkills).map(d => JSON.parse(d).params.path);
+    expect(skillPaths).toContain(agentsSkillsUri);
+    expect(skillPaths).toContain(codexSkillsUri);
+    expect(skillPaths).toHaveLength(6);
+    expect(f.reply(codexSkillsUri, { error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } })).toBe(true);
+    expect(f.batch.request(query(6, codexSkillsUri, { sandbox: null }))).toBe(true);
+    expect(JSON.parse(f.answered.at(-1)!)).toMatchObject({ id: 6, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
+  });
+
+  it('shortcuts unmapped host paths outside mirrorRoot when crossPlatformTask is true while keeping previousMirrorRoots reachable', () => {
+    const mirrorRoot = path.join(base, 'sessions', 's2', 'fs');
+    const previousMirrorRoot = path.join(base, 'sessions', 's1', 'fs');
+    const mappedRoot = path.join(mirrorRoot, 'workspace', 'p', 'mapped');
+    const outsideGit = pathToFileURL(path.join(base, 'sessions', '.git')).href;
+    const outsideAgents = pathToFileURL(path.join(base, '.git')).href;
+    const previousParentGit = pathToFileURL(path.join(base, 'sessions', 's1', '.git')).href;
+    const previousWorkspaceFile = pathToFileURL(path.join(previousMirrorRoot, 'workspace', 'p', 'mapped', 'AGENTS.md')).href;
+    const previousHomeSkills = pathToFileURL(path.join(previousMirrorRoot, 'home', '.agents', 'skills')).href;
+    const mappedHome = pathToFileURL(path.join(mirrorRoot, 'home', '.agents', 'skills')).href;
+    const mappedWorkspace = pathToFileURL(path.join(mappedRoot, 'AGENTS.md')).href;
+
+    const samePlatform = createExecServerShortcut({ mirrorRoot, mappedRoot });
+    expect(samePlatform(query(1, outsideGit))).toBeNull();
+
+    const crossPlatform = createExecServerShortcut({
+      mirrorRoot,
+      mappedRoot,
+      crossPlatformTask: true,
+      previousMirrorRoots: [previousMirrorRoot],
+    });
+    expect(JSON.parse(crossPlatform(query(2, outsideGit))!)).toMatchObject({
+      id: 2,
+      error: { code: EXEC_SERVER_NOT_FOUND_CODE },
+    });
+    expect(JSON.parse(crossPlatform(query(3, previousParentGit))!)).toMatchObject({
+      id: 3,
+      error: { code: EXEC_SERVER_NOT_FOUND_CODE },
+    });
+    expect(JSON.parse(crossPlatform(JSON.stringify({
+      id: 4,
+      method: 'fs/getMetadataBatch',
+      params: { paths: [outsideGit, outsideAgents], sandbox: null },
+    }))!)).toEqual({
+      id: 4,
+      result: {
+        results: [
+          { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } },
+          { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } },
+        ],
+      },
+    });
+    expect(crossPlatform(query(5, mappedHome))).toBeNull();
+    expect(crossPlatform(query(6, mappedWorkspace))).toBeNull();
+    expect(crossPlatform(query(7, previousWorkspaceFile))).toBeNull();
+    expect(crossPlatform(query(8, previousHomeSkills))).toBeNull();
+    expect(crossPlatform(JSON.stringify({
+      id: 9,
+      method: 'fs/readFile',
+      params: { path: previousWorkspaceFile, sandbox: null },
+    }))).toBeNull();
+    expect(crossPlatform(JSON.stringify({
+      id: 10,
+      method: 'fs/getMetadataBatch',
+      params: { paths: [outsideGit, previousWorkspaceFile], sandbox: null },
+    }))).toBeNull();
+  });
 });

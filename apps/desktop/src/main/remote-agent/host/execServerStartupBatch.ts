@@ -6,6 +6,8 @@ import { EXEC_SERVER_NOT_FOUND_CODE } from './execServerShortcut';
 import { rpcEnvelope } from './linkActivity';
 
 const MANIFEST_DIRS = ['.codex-plugin', '.claude-plugin', '.cursor-plugin'];
+const AGENT_INSTRUCTION_FILES = ['AGENTS.override.md', 'AGENTS.md'];
+const SKILL_ROOT_DIRS = ['.agents', '.codex'];
 const MAX_LEVELS = 64;
 const MAX_MESSAGE_CHARS = 16 * 1024;
 const READ_ONLY = new Set([
@@ -18,6 +20,29 @@ const READ_ONLY = new Set([
   'fs/listDirectory',
   'fs/walk',
 ]);
+
+type ProbeFamily = 'manifest' | 'git' | 'agents' | 'skills';
+
+function classifyStartupProbe(target: string): { family: ProbeFamily; startDir: string } | null {
+  const base = path.basename(target);
+  const parent = path.dirname(target);
+  if (base === 'plugin.json' && MANIFEST_DIRS.includes(path.basename(parent))) {
+    return { family: 'manifest', startDir: path.dirname(parent) };
+  }
+  if (base === '.git') return { family: 'git', startDir: parent };
+  if (AGENT_INSTRUCTION_FILES.includes(base)) return { family: 'agents', startDir: parent };
+  if (base === 'skills' && SKILL_ROOT_DIRS.includes(path.basename(parent))) {
+    return { family: 'skills', startDir: path.dirname(parent) };
+  }
+  return null;
+}
+
+function candidatesForFamily(family: ProbeFamily, dir: string): string[] {
+  if (family === 'manifest') return MANIFEST_DIRS.map(marker => path.join(dir, marker, 'plugin.json'));
+  if (family === 'git') return [path.join(dir, '.git')];
+  if (family === 'agents') return AGENT_INSTRUCTION_FILES.map(name => path.join(dir, name));
+  return SKILL_ROOT_DIRS.map(marker => path.join(dir, marker, 'skills'));
+}
 
 interface Rpc {
   id?: string | number;
@@ -46,21 +71,28 @@ export function createExecServerStartupBatch(deps: BatchDeps) {
   const pending = new Map<string, { uri: string; generation: number }>();
   const pendingUris = new Map<string, number>();
   const absent = new Set<string>();
-  const probedDirs = new Set<string>();
+  const familyStates = new Map<ProbeFamily, { probedDirs: Set<string>; levelsProbed: number }>();
   const waiters = new Map<string, string[]>();
   let scope: string | undefined;
   let active = deps.initialActive ?? true;
   let generation = 0;
-  let levelsProbed = 0;
   let nextSeq = 0;
+
+  function stateOf(family: ProbeFamily): { probedDirs: Set<string>; levelsProbed: number } {
+    let state = familyStates.get(family);
+    if (!state) {
+      state = { probedDirs: new Set<string>(), levelsProbed: 0 };
+      familyStates.set(family, state);
+    }
+    return state;
+  }
 
   function finish(): void {
     active = false;
     generation += 1;
     scope = undefined;
-    levelsProbed = 0;
     absent.clear();
-    probedDirs.clear();
+    familyStates.clear();
     pendingUris.clear();
     for (const messages of waiters.values()) for (const message of messages) deps.forward(message);
     waiters.clear();
@@ -91,7 +123,8 @@ export function createExecServerStartupBatch(deps: BatchDeps) {
     if (typeof uri !== 'string' || !uri.startsWith('file://')) return false;
     let target: string;
     try { target = fileURLToPath(uri); } catch { return false; }
-    if (path.basename(target) !== 'plugin.json' || !MANIFEST_DIRS.includes(path.basename(path.dirname(target)))) return false;
+    const probe = classifyStartupProbe(target);
+    if (!probe) return false;
     const canonicalUri = pathToFileURL(target).href;
     const rest = { ...rpc.params };
     delete rest.path;
@@ -110,16 +143,17 @@ export function createExecServerStartupBatch(deps: BatchDeps) {
       return true;
     }
 
-    const startDir = path.dirname(path.dirname(target));
-    if (levelsProbed < MAX_LEVELS && !probedDirs.has(startDir)) {
+    const familyState = stateOf(probe.family);
+    const { startDir } = probe;
+    if (familyState.levelsProbed < MAX_LEVELS && !familyState.probedDirs.has(startDir)) {
       scope ??= currentScope;
       const batch: string[] = [];
       let dir = startDir;
-      while (levelsProbed < MAX_LEVELS && !probedDirs.has(dir)) {
-        probedDirs.add(dir);
-        levelsProbed += 1;
-        for (const marker of MANIFEST_DIRS) {
-          const candidate = pathToFileURL(path.join(dir, marker, 'plugin.json')).href;
+      while (familyState.levelsProbed < MAX_LEVELS && !familyState.probedDirs.has(dir)) {
+        familyState.probedDirs.add(dir);
+        familyState.levelsProbed += 1;
+        for (const candidatePath of candidatesForFamily(probe.family, dir)) {
+          const candidate = pathToFileURL(candidatePath).href;
           if (absent.has(candidate) || pendingUris.has(candidate)) continue;
           const id = `${prefix}${nextSeq++}`;
           const message = JSON.stringify({ ...rpc, id, params: { ...rpc.params, path: candidate } });
