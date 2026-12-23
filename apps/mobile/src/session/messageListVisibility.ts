@@ -11,7 +11,8 @@ export function measuredMessageRowVisible(
   state: MeasurableList | undefined, key: string, index: number, viewport: RowBounds | undefined,
   topInset: number, bottomInset: number, threshold: number,
 ): boolean | undefined {
-  if (!state || state.data[index]?.key !== key) return false;
+  if (!state) return undefined;
+  if (state.data[index]?.key !== key) return false;
   if (!state.elementAtIndex) return undefined;
   const view = state.elementAtIndex(index);
   if (!view) return false;

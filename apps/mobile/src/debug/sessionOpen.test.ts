@@ -232,7 +232,7 @@ it('keeps the visible opening of a split reply separate from the final row and c
 it('rejects stale rows before falling back to a token when native measurement is unavailable', () => {
   const viewport = { top: 50, bottom: 1001 };
   const state = { data: [{ key: 'new' }], elementAtIndex: () => undefined };
-  expect(measuredMessageRowVisible(undefined, 'old', 0, viewport, 82, 153, 5)).toBe(false);
+  expect(measuredMessageRowVisible(undefined, 'old', 0, viewport, 82, 153, 5)).toBeUndefined();
   expect(measuredMessageRowVisible(state, 'old', 0, undefined, 82, 153, 5)).toBe(false);
   expect(measuredMessageRowVisible(state, 'new', 0, undefined, 82, 153, 5)).toBe(false);
   expect(measuredMessageRowVisible({ data: state.data }, 'new', 0, viewport, 82, 153, 5)).toBeUndefined();
