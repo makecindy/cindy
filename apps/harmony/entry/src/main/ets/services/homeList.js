@@ -70,6 +70,10 @@ export function activityFields(signal, interrupted, schedule) {
   };
 }
 
+export function isHomeTaskListSession(row) {
+  return row.orcaRole !== 'worker' && row.orcaRemoteLead == null;
+}
+
 export function homeTask(row, signal, schedule) {
   const interrupted = hasPendingSessionInterruption(row);
   const money = resolveSessionTotalMoney(row);

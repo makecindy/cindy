@@ -21,7 +21,7 @@ import {
   useBotProfiles,
 } from './botStore';
 import { botImConnectionApi } from './botImConnectionClient';
-import type { BotCapabilityEntry, BotCapabilityKind, BotSettingsTarget } from './botSettingsTarget';
+import type { BotCapabilityCatalog, BotCapabilityEntry, BotCapabilityKind, BotSettingsTarget } from './botSettingsTarget';
 
 const api = () => window.electronAPI.localDb.bots;
 const ALL_PAGES = ['profile', 'personality', 'wallpaper', 'memory', 'projects', 'automations', 'model', 'voice', 'capabilities', 'channels', 'history', 'advanced'] as const;
@@ -31,27 +31,29 @@ const CATALOG_PATCH_KEYS = [
   'runtimeEffective', 'runtimePending', 'workingDir', 'remoteHostId',
 ];
 
+async function loadPersonal(botId: string): Promise<BotCapabilityEntry[]> {
+  return (await api().listSkills(botId)).map((item) => ({
+    id: `personal:${item.slug}`, name: item.name, description: item.description || undefined,
+    available: item.enabled !== false, personal: true,
+  }));
+}
+
 async function loadCatalog(
   bot: { id: string; canonicalSessionId?: string },
   modelChain: BotModelRoute[],
   isCurrent: () => boolean,
-): Promise<Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>>> {
+): Promise<BotCapabilityCatalog> {
   if (!bot.canonicalSessionId) throw new Error('Missing canonical task');
   const session = await sessionService.get(bot.canonicalSessionId);
   if (!isCurrent()) return {};
   const [personalResult, sharedResult] = await Promise.allSettled([
-    api().listSkills(bot.id),
+    loadPersonal(bot.id),
     loadSharedCatalog(bot.id, bot.canonicalSessionId, session, modelChain, isCurrent),
   ]);
   if (!isCurrent()) return {};
-  const next = sharedResult.status === 'fulfilled' ? sharedResult.value : {};
-  if (personalResult.status === 'fulfilled') {
-    const personal = personalResult.value.map((item) => ({
-      id: `personal:${item.slug}`, name: item.name, description: item.description || undefined,
-      available: item.enabled !== false, personal: true,
-    }));
-    next.skill = [...personal, ...(next.skill ?? [])];
-  }
+  const next: BotCapabilityCatalog = sharedResult.status === 'fulfilled' ? sharedResult.value : {};
+  if (personalResult.status === 'fulfilled') next.skill = [...personalResult.value, ...(next.skill ?? [])];
+  else next.personalFailed = true;
   return next;
 }
 
@@ -151,6 +153,7 @@ export const localBotSettingsTarget: BotSettingsTarget = {
   history: { search: (body) => api().searchHistory(body) as Promise<ConversationSearchResponse> },
   capabilities: {
     load: (bot, modelChain, isCurrent) => loadCatalog(bot, modelChain, isCurrent),
+    loadPersonal,
     watch(bot, refresh) {
       const changed = (sessionId: string, patch: Partial<Session>) => {
         if (sessionId === bot.canonicalSessionId && CATALOG_PATCH_KEYS.some((key) => key in patch)) refresh();
