@@ -86,7 +86,7 @@ test('split UI pages keep lazy imports as loadable assets', async () => {
   const file = await entry('split-page', "void import('./lazy-feature').then(m => console.log(m.label));");
   const bundle = await buildPage({ ...adhocPage(file), splitChunks: true });
   const script = bundle.files.get('/page.js').body.toString();
-  const chunk = [...bundle.files].find(([name]) => name.startsWith('/assets/lazy-feature-'));
+  const chunk = [...bundle.files].find(([name]) => name.startsWith('/assets/ui-chunks/lazy-feature-'));
   assert.ok(chunk && script.includes(chunk[0]));
   assert.ok(!script.includes('deferred fixture marker'));
   assert.ok(chunk[1].body.toString().includes('deferred fixture marker'));
