@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useTranslation } from 'react-i18next';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { PLUGIN_USAGE_READ_INTERVAL_MS } from '@cindy/plugin-protocol';
+import { PLUGIN_USAGE_ERROR_RETRY_MS, PLUGIN_USAGE_READ_INTERVAL_MS } from '@cindy/plugin-protocol';
 import {
   clampPluginQuotaPercent,
   effectivePluginWindowMinutes,
@@ -169,10 +169,12 @@ export function PluginEngineUsageChip({
     let pending = false;
     let retriedMissingUsage = false;
     let nextRead = 0;
+    let resumeAt = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const settling = settlingReadsFor(owner);
     const check = async () => {
       if (!active || !isDataOwnerGenerationCurrent(owner)) return;
+      resumeAt = 0;
       if (pollsWhileRunning && runningRef.current) settling.set(targetKey, null);
       if (!isWindowShown() || pending) return;
       clearTimeout(timer);
@@ -203,11 +205,12 @@ export function PluginEngineUsageChip({
       }
       if (snapshot) retriedMissingUsage = false;
       if (pollsWhileRunning && (runningRef.current || startedRunning)) {
-        const wait = nextRead - Date.now();
-        timer = setTimeout(
-          check,
-          (runningRef.current ? Math.max(PLUGIN_USAGE_READ_INTERVAL_MS, wait) : Math.max(0, wait)) + 1,
-        );
+        const now = Date.now();
+        const cachedMissingUsage = !requested && !snapshot;
+        const lastReadAt = cachedMissingUsage ? nextRead - PLUGIN_USAGE_ERROR_RETRY_MS : now;
+        const pollAt = runningRef.current ? Math.max(lastReadAt + PLUGIN_USAGE_READ_INTERVAL_MS, nextRead) : nextRead;
+        if (requested || cachedMissingUsage) resumeAt = pollAt;
+        timer = setTimeout(check, Math.max(0, pollAt - now) + 1);
         return;
       }
       let settleAt = pollsWhileRunning ? settling.get(targetKey) : undefined;
@@ -217,6 +220,7 @@ export function PluginEngineUsageChip({
       } else if (settleAt !== undefined && requested && startedAt >= settleAt) {
         settling.delete(targetKey);
         settleAt = undefined;
+        resumeAt = nextRead;
       }
       const resets =
         snapshot?.windows?.flatMap((row) =>
@@ -224,21 +228,23 @@ export function PluginEngineUsageChip({
         ) ?? [];
       const wakeUps = settleAt === undefined ? resets : [...resets, settleAt];
       if (wakeUps.length) {
-        timer = setTimeout(
-          check,
-          Math.min(2_147_483_647, Math.max(nextRead, Math.min(...wakeUps)) - Date.now() + 1),
-        );
+        const wakeAt = Math.max(nextRead, Math.min(...wakeUps));
+        if (settleAt !== undefined) resumeAt = wakeAt;
+        timer = setTimeout(check, Math.min(2_147_483_647, wakeAt - Date.now() + 1));
       }
+    };
+    const resume = () => {
+      if (Date.now() >= resumeAt) void check();
     };
     refresh.current = check;
     void check();
-    window.addEventListener('focus', check);
-    const unsubscribeShown = subscribeWindowShown((shown) => { if (shown) void check(); });
+    window.addEventListener('focus', resume);
+    const unsubscribeShown = subscribeWindowShown((shown) => { if (shown) resume(); });
     return () => {
       active = false;
       clearTimeout(timer);
       refresh.current = () => {};
-      window.removeEventListener('focus', check);
+      window.removeEventListener('focus', resume);
       unsubscribeShown();
     };
   }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId, targetKey, pollsWhileRunning]);

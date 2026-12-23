@@ -328,6 +328,149 @@ describe('PluginEngineUsageChip settles the quota after a polled run', () => {
 });
 
 describe('PluginEngineUsageChip while the native window is hidden and the document stays visible', () => {
+  it('keeps the original minute deadline when restoring a running task remounted with a cached miss', async () => {
+    await setVisibility(true);
+    const chip = await setup();
+    const read = vi.fn().mockResolvedValue(null);
+    window.electronAPI.maker.getPluginEngineUsage = read;
+    await setVisibility(false);
+    await advance(1_000);
+    await chip.update({ sessionId: 'task-b' });
+    await advance(1_000);
+    await chip.update({ sessionId: 'task-a' });
+    expect(read).toHaveBeenCalledTimes(2);
+    await setWindowHidden(true);
+    await advance(3_000);
+    await setWindowHidden(false);
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await advance(MINUTE - 5_001);
+    expect(read).toHaveBeenCalledTimes(2);
+    await advance(2);
+    expect(read.mock.calls).toEqual(['task-a', 'task-b', 'task-a'].map(sessionId => ['agy:agy', { sessionId }]));
+  });
+
+  it('allows focus to refresh a remounted successful task when its original minute expires', async () => {
+    const chip = await setup();
+    await advance(1_000);
+    await chip.update({ sessionId: 'task-b' });
+    await advance(1_000);
+    await chip.update({ sessionId: 'task-a' });
+    await advance(MINUTE - 2_000);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(chip.engine.reads.map(({ args }) => args[1])).toEqual([
+      { sessionId: 'task-a' }, { sessionId: 'task-b' }, { sessionId: 'task-a' },
+    ]);
+  });
+
+  it('starts before the first native signal and keeps the minute interval across quick restores after a missing result', async () => {
+    const chip = await setup();
+    expect(chip.engine.reads).toHaveLength(1);
+    const read = vi.fn().mockResolvedValue(null);
+    window.electronAPI.maker.getPluginEngineUsage = read;
+    await setWindowHidden(false);
+    await advance(MINUTE - 1);
+    expect(read).not.toHaveBeenCalled();
+    await advance(100);
+    expect(read).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 3; i++) {
+      await setWindowHidden(true);
+      await advance(2_000);
+      await setWindowHidden(false);
+    }
+    await advance(53_000);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(chipText()).toBe('Gemini 90%');
+    await advance(1_100);
+    expect(read.mock.calls).toEqual(Array(2).fill(['agy:agy', { sessionId: 'task-a' }]));
+  });
+
+  it('keeps the single settling deadline across quick native restores after a hidden finish', async () => {
+    const chip = await setup();
+    await setWindowHidden(true);
+    await chip.work(0.5);
+    await chip.finish();
+    await advance(MINUTE);
+    expect(chip.engine.reads).toHaveLength(1);
+    await setWindowHidden(false);
+    expect(chip.engine.reads).toHaveLength(2);
+    for (let i = 0; i < 2; i++) {
+      await setWindowHidden(true);
+      await advance(1_000);
+      await setWindowHidden(false);
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+    }
+    await advance(3 * MINUTE - 2_001);
+    expect(chip.engine.reads).toHaveLength(2);
+    await advance(100);
+    expect(chipText()).toBe('Gemini 89%');
+    await advance(30 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(3);
+  });
+
+  it('does not queue a read for late focus after restore completed the overdue settling read', async () => {
+    const chip = await setup();
+    await chip.work(0.5);
+    await chip.finish();
+    await advance(MINUTE);
+    await setWindowHidden(true);
+    await advance(5 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(2);
+    await setWindowHidden(false);
+    expect(chipText()).toBe('Gemini 89%');
+    expect(chip.engine.reads).toHaveLength(3);
+    await advance(100);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await advance(30 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(3);
+  });
+
+  it('resumes a new run started in the tray before the previous settling deadline', async () => {
+    const chip = await setup();
+    await chip.finish();
+    await advance(MINUTE + 100);
+    expect(chip.engine.reads).toHaveLength(2);
+    await setWindowHidden(true);
+    await chip.begin();
+    await advance(MINUTE + 100);
+    expect(chip.engine.reads).toHaveLength(2);
+    await setWindowHidden(false);
+    expect(chip.engine.reads).toHaveLength(3);
+    await advance(MINUTE + 100);
+    expect(chip.engine.reads).toHaveLength(4);
+    await setWindowHidden(true);
+    chip.unmount();
+    await setWindowHidden(false);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await advance(10 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(4);
+  });
+
+  it('isolates a late read and a hidden run from the next owner of the same task', async () => {
+    const chip = await setup();
+    const late = Promise.withResolvers<void>();
+    chip.engine.hold = late.promise;
+    await advance(MINUTE + 100);
+    expect(chip.engine.reads).toHaveLength(2);
+    await setWindowHidden(true);
+    await chip.finish();
+    chip.unmount();
+    setDataOwnerGeneration(`quota-settle-${++owner}`);
+    await chip.remount();
+    await advance(5 * MINUTE);
+    await act(async () => { late.resolve(); });
+    expect(screen.queryByTestId('task-usage-trigger')).toBeNull();
+    expect(chip.engine.reads).toHaveLength(2);
+    chip.engine.hold = undefined;
+    chip.engine.used = 24;
+    chip.engine.activity = true;
+    await advance(3 * MINUTE);
+    await setWindowHidden(false);
+    expect(chipText()).toBe('Gemini 66%');
+    await advance(10 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(3);
+  });
+
   it('stops the minute loop when minimized and reads once on restore, with focus arriving in either order', async () => {
     for (const focusFirst of [true, false]) {
       const chip = await setup({ sessionId: `restore-${focusFirst}` });
