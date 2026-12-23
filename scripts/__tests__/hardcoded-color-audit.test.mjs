@@ -20,6 +20,14 @@ const archivedExemptions = JSON.parse(fs.readFileSync(path.join(root, 'scripts/h
 const bash = resolvePosixShell('bash');
 const runBash = script => bash ? spawnSync(bash, ['-e', '-c', script]) : null;
 
+test('GitHub workflows parse with a trigger and at least one job on both runner tiers', () => {
+  const dir = path.join(root, '.github/workflows');
+  for (const file of fs.readdirSync(dir).filter(name => /\.ya?ml$/.test(name))) {
+    const workflow = matter.engines.yaml.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    assert.ok(workflow?.on && Object.keys(workflow.jobs ?? {}).length > 0, file);
+  }
+});
+
 test('Tailwind palette candidates report light/dark variants without expanding blocking scope', () => {
   const hits = inspect(`${renderer}components/Example.tsx`, '<div className="bg-red-50 dark:bg-red-950/30 text-red-600 border-[var(--error-border)]" />');
   const palette = hits.filter(hit => hit.rule === 'named-palette-candidate');
@@ -485,6 +493,22 @@ test('actual layer reporter keeps visible keycap and chart marks separate from t
     assert.equal(result[0].classification, classification, source);
     assert.equal(result[0].disposition, 'report');
   }
+});
+
+test('PR closure shares only the PR client CI group and cannot execute PR code', () => {
+  const readWorkflow = name => matter.engines.yaml.parse(fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8'));
+  const ci = readWorkflow('ci.yml');
+  const cleanup = readWorkflow('cancel-closed-pr-ci.yml');
+  assert.deepEqual(cleanup.on, { pull_request_target: { types: ['closed'] } });
+  assert.deepEqual(cleanup.permissions, {});
+  assert.equal(ci.concurrency.group, 'client-ci-${{ github.event.pull_request.number || github.ref }}');
+  assert.equal(cleanup.concurrency.group, "client-ci-${{ github.run_attempt == 1 && github.event.number || format('close-replay-{0}', github.run_id) }}");
+  assert.equal(cleanup.concurrency['cancel-in-progress'], true);
+  assert.deepEqual(Object.keys(cleanup.jobs), ['record']);
+  const { record } = cleanup.jobs;
+  assert.equal(record.permissions, undefined);
+  assert.equal(record.steps.length, 1);
+  assert.equal(record.steps[0].uses, undefined);
 });
 
 test('CI design commands feed the existing verify job and preserve Windows aggregation', (t) => {

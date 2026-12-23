@@ -1,3 +1,4 @@
+import type { AnnotationMark } from '@cindy/maker-shared/image-annotation-marks';
 import { DownloadImageMenuItem } from '@/components/chat/DownloadImageMenuItem';
 import {
   resolveUserImageTileGeometry,
@@ -61,7 +62,7 @@ interface ChatImageViewProps {
   modelFile?: ToolMediaModelFile;
   sessionId?: string;
   annotationSourceUrl?: string;
-  annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+  annotationStrokes?: AnnotationMark[];
   galleryOccurrence?: GalleryOccurrence;
   tileHeight?: number;
 }
