@@ -25929,6 +25929,7 @@
       "cleared": "Objectif effacé"
     },
     "wake": "Réveiller l'objectif",
+    "wakeByMessage": "Envoyez un message dans cette session pour poursuivre l’objectif.",
     "networkResumeNotice": "Réseau rétabli — reprise de l’objectif"
   },
   "review": {

@@ -25929,6 +25929,7 @@
       "cleared": "Meta removida"
     },
     "wake": "Acordar meta",
+    "wakeByMessage": "Envie uma mensagem nesta sessão para continuar o objetivo.",
     "networkResumeNotice": "Rede restabelecida — retomando o objetivo"
   },
   "review": {

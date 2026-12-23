@@ -12,9 +12,10 @@ import { useTranslation } from 'react-i18next';
 import { useGoalStatus } from '@/hooks/useGoalStatus';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { createLogger } from '@/lib/logger';
-import { goalApiFor } from '@/lib/makerTransport';
+import { goalApiFor, isRemoteSessionSticky } from '@/lib/makerTransport';
 import { resolveGoalIpcErrorMessage, type GoalActionChannel } from '@/lib/remoteCapabilityNotices';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 import {
   GOAL_NETWORK_OUTAGE_LAST_REASON,
   GOAL_OVERLOAD_LAST_REASON,
@@ -284,7 +285,11 @@ function createGoalActionErrorReporter(
   };
 }
 
-function ResumeGoalButton({ sessionId, waiting }: { sessionId: string; waiting: boolean }) {
+function ResumeGoalButton({ sessionId, waiting, onUnsupported }: {
+  sessionId: string;
+  waiting: boolean;
+  onUnsupported?: () => void;
+}) {
   const { t, i18n } = useTranslation();
   const [pending, setPending] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -298,7 +303,10 @@ function ResumeGoalButton({ sessionId, waiting }: { sessionId: string; waiting: 
       const result = await goalApiFor(sessionId).resumeGoal(sessionId);
       if (button.current && !result?.ok) toast.error(t('ipcError.INTERNAL'));
     } catch (error) {
-      if (button.current) reportError(error);
+      if (!button.current) return;
+      const unsupported = extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY';
+      if (unsupported && onUnsupported) onUnsupported();
+      else reportError(error);
     } finally {
       setPending(false);
     }
@@ -325,6 +333,7 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
   const goal = useGoalStatus(sessionId);
   const waiting = goal?.status === 'active' && goal?.waitingSince != null;
   const active = goal?.status === 'active' && !waiting;
+  const [unsupportedWake, setUnsupportedWake] = useState<string>();
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
@@ -339,6 +348,10 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
     void action().catch(reportError);
   };
 
+  const resumeKey = JSON.stringify([sessionId, goal.status, goal.waitingSince]);
+  const waitingOnHost = waiting && window.electronAPI.hostClientMode && !isRemoteSessionSticky(sessionId);
+  const wakeByMessage = waitingOnHost &&
+    (typeof window.electronAPI.maker.resumeGoal !== 'function' || unsupportedWake === resumeKey);
   const attention = isAttentionStatus(goal.status);
   const isCapacityBackoff = isGoalCapacityBackoff(goal.status, goal.lastReason);
   const isNetworkWaiting = isGoalNetworkWaiting(goal.status, goal.lastReason);
@@ -430,44 +443,59 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
             {formatElapsed(elapsedMs, t)}
           </span>
         )}
-        <GoalEditor sessionId={sessionId} goal={goal} />
-        {goal.status === 'active' && (
-          <button
-            type="button"
-            aria-label={t('goal.pause')}
-            title={t('goal.pause')}
-            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
-            style={{ color: 'var(--text-tertiary)' }}
-            onClick={() => {
-              runGoalAction('maker:goal:pause', () => goalApiFor(sessionId).pauseGoal(sessionId));
-            }}
-          >
-            <Pause size={12} strokeWidth={2} />
-          </button>
+        {!wakeByMessage && (
+          <>
+            <GoalEditor sessionId={sessionId} goal={goal} />
+            {goal.status === 'active' && (
+              <button
+                type="button"
+                aria-label={t('goal.pause')}
+                title={t('goal.pause')}
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
+                style={{ color: 'var(--text-tertiary)' }}
+                onClick={() => {
+                  runGoalAction('maker:goal:pause', () => goalApiFor(sessionId).pauseGoal(sessionId));
+                }}
+              >
+                <Pause size={12} strokeWidth={2} />
+              </button>
+            )}
+            {(goal.status === 'paused' ||
+              goal.status === 'blocked' ||
+              goal.status === 'usageLimited' ||
+              waiting) && (
+              <ResumeGoalButton
+                key={resumeKey}
+                sessionId={sessionId}
+                waiting={waiting}
+                onUnsupported={waitingOnHost ? () => setUnsupportedWake(resumeKey) : undefined}
+              />
+            )}
+            <button
+              type="button"
+              aria-label={t('goal.clear')}
+              title={t('goal.clear')}
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
+              style={{ color: 'var(--text-tertiary)' }}
+              onClick={() => {
+                runGoalAction('maker:goal:clear', () => goalApiFor(sessionId).clearGoal(sessionId));
+              }}
+            >
+              <Trash2 size={12} strokeWidth={2} />
+            </button>
+          </>
         )}
-        {(goal.status === 'paused' ||
-          goal.status === 'blocked' ||
-          goal.status === 'usageLimited' ||
-          waiting) && (
-          <ResumeGoalButton
-            key={JSON.stringify([sessionId, goal.status, goal.waitingSince])}
-            sessionId={sessionId}
-            waiting={waiting}
-          />
-        )}
-        <button
-          type="button"
-          aria-label={t('goal.clear')}
-          title={t('goal.clear')}
-          className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
-          style={{ color: 'var(--text-tertiary)' }}
-          onClick={() => {
-            runGoalAction('maker:goal:clear', () => goalApiFor(sessionId).clearGoal(sessionId));
-          }}
-        >
-          <Trash2 size={12} strokeWidth={2} />
-        </button>
       </div>
+      {wakeByMessage && (
+        <div
+          role="status"
+          data-goal-wake-hint
+          className="mt-1 px-2.5 text-12"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          {t('goal.wakeByMessage')}
+        </div>
+      )}
       {goal.status === 'blocked' && (
         <ErrorNotice
           key={sessionId}
