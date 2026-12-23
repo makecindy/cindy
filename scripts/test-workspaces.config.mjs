@@ -93,6 +93,7 @@ const mobileGuardInclude = [
   'src/__tests__/accountDeletion.test.ts',
   'src/__tests__/androidSessionInteractionParity.test.tsx',
   'src/__tests__/chatQuoteCrossDevice.test.ts',
+  'src/__tests__/detachedReadingBackWiring.test.ts',
   'src/__tests__/edgeBlurMask.test.ts',
   'src/__tests__/filePreviewPagerWiring.test.ts',
   'src/__tests__/forcedUpdateGate.test.ts',

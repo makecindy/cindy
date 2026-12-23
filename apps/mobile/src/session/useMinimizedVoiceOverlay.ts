@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, BackHandler } from 'react-native';
 import type { HoldToTalkOverlaySink } from './useComposerHoldToTalk';
+import { acquireLocalBack } from './localBackOwners';
 
 type Transcript = { settled: string; pending: string };
 type OverlayUpdate = Parameters<HoldToTalkOverlaySink['update']>[0];
@@ -35,6 +36,7 @@ export function useMinimizedVoiceOverlay() {
     const app = AppState.addEventListener('change', (state) => {
       if (state === 'background') current.current?.interrupt();
     });
+    const release = acquireLocalBack();
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       const recording = current.current;
       if (!recording) return false;
@@ -43,6 +45,7 @@ export function useMinimizedVoiceOverlay() {
     });
     return () => {
       app.remove();
+      release();
       back.remove();
     };
   }, [active]);

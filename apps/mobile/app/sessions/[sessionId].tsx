@@ -922,6 +922,7 @@ import {
 import { isHiddenSyntheticTriggerItem, type MobileMessageRenderItem } from '@/session/messageRenderModel';
 import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
+import { useDetachedReadingBack } from '@/session/useDetachedReadingBack';
 import { useMobileNavIndex } from '@/session/useMobileNavIndex';
 import { useMobileQuestionJump, useMobileQuestionReading } from '@/session/useMobileQuestionJump';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
@@ -2053,6 +2054,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     messageListFollowLatestCounterRef.current += 1;
     setMessageListFollowLatestRequestKey(messageListFollowLatestCounterRef.current);
   }, [exitQuestionReading]);
+  useDetachedReadingBack(detachedReading, returnToLiveHistory);
   const [bottomOverlayContentHeight, setBottomOverlayContentHeight] = useState(0);
   const [composerInputTop, setComposerInputTop] = useState(0);
   const [topOverlayHeight, setTopOverlayHeight] = useState(0);
