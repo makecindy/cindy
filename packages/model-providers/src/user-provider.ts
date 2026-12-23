@@ -534,6 +534,14 @@ export function buildUserProvider(
         m.route?.baseUrl === presetModel?.route?.baseUrl &&
         m.route?.wireProtocol === presetModel?.route?.wireProtocol &&
         m.route?.requestPath === presetModel?.route?.requestPath;
+      const automaticPresetWindow =
+        presetModel?.contextWindow !== undefined && !presetModel.route && !rt.requestPath &&
+        !storedModel.route && !storedModel.api && !storedModel.piApi &&
+        (!storedModel.interfaceId || storedModel.interfaceId === 'auto') &&
+        m.selectedInterface && m.selectedInterface !== boundConfiguredModel.selectedInterface &&
+        m.selectedInterface.providerId === preset?.id
+          ? { contextWindow: presetModel.contextWindow }
+          : undefined;
       const presetDefaults =
         presetModel && sameRoute
           ? mergeModelMetadata(presetModel.discoveredMetadata, pickModelMetadata({
@@ -544,7 +552,7 @@ export function buildUserProvider(
                   : presetModel.reasoningEfforts,
               defaultEffort: presetModel.reasoningDefaultEffort,
             }))
-          : undefined;
+          : automaticPresetWindow;
       const catalogDefaults =
         agent === "pi" && rt.piCatalogProviderId && !m.route &&
         piNativeCatalogRouteMatches(rt.piCatalogProviderId, resolvedBaseUrl, rt.wireProtocol)

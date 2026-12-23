@@ -100,18 +100,22 @@ struct ToggleQuotaGroupIntent: AppIntent {
   @Parameter(title: "Accounts")
   var path: [String]
 
+  @Parameter(title: "Page", default: 0)
+  var page: Int
+
   init() {
     scope = ""
     path = []
   }
 
-  init(scope: String, path: [String]) {
+  init(scope: String, path: [String], page: Int = 0) {
     self.scope = scope
     self.path = path
+    self.page = page
   }
 
   func perform() async throws -> some IntentResult {
-    WidgetExpansion.set(path, scope: scope)
+    WidgetExpansion.set(path, page: page, scope: scope)
     return .result()
   }
 }

@@ -3263,6 +3263,40 @@ describe('multi-device takeover and input recovery races', () => {
       }
     },
   );
+
+  it('advertises switchInputSource when wired and forwards requests while controlling', async () => {
+    const h = harness();
+    await expect(h.controller.request('phone', { op: 'capabilities' })).resolves.not.toMatchObject({
+      switchInputSource: true,
+    });
+    const switchInputSource = vi.fn(async () => true);
+    h.deps.switchInputSource = switchInputSource;
+    await expect(h.controller.request('phone', { op: 'capabilities' })).resolves.toMatchObject({
+      switchInputSource: true,
+    });
+    const { lease } = await h.start();
+    await expect(
+      h.controller.request('phone', { op: 'switchInputSource', lease }),
+    ).rejects.toThrow('DESKTOP_VIEW_ONLY');
+    await h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await expect(
+      h.controller.request('phone', { op: 'switchInputSource', lease }),
+    ).resolves.toEqual({ switched: true });
+    expect(switchInputSource).toHaveBeenCalledOnce();
+    switchInputSource.mockResolvedValueOnce(false);
+    await expect(
+      h.controller.request('phone', { op: 'switchInputSource', lease }),
+    ).resolves.toEqual({ switched: false });
+  });
+
+  it('rejects switchInputSource with DESKTOP_INPUT_UNSUPPORTED when host lacks a switcher', async () => {
+    const h = harness();
+    const { lease } = await h.start();
+    await h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await expect(
+      h.controller.request('phone', { op: 'switchInputSource', lease }),
+    ).rejects.toThrow('DESKTOP_INPUT_UNSUPPORTED');
+  });
 });
 
 describe('protected Windows desktop startup', () => {
