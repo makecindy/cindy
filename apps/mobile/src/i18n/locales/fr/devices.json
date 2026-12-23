@@ -789,7 +789,9 @@
         "automations": "Tâches automatisées",
         "taskCreated": "Tâches créées par d’autres tâches",
         "teammates": "Tâches des amis",
-        "im": "Tâches IM"
+        "im": "Tâches IM",
+        "taskSuggestions": "Suggestions de tâches",
+        "inboxClearedHint": "Message de boîte de réception vide"
       },
       "taskInfoSection": {
         "identity": "Repères de tâche",
@@ -862,6 +864,7 @@
     },
     "viewAllConversations": "Voir les {{count}} tâches",
     "viewAllRuns": "Voir les {{count}} exécutions",
+    "viewAllRunsEntry": "Voir toutes les exécutions",
     "preview": {
       "needAttention": "{{count}} à traiter",
       "waiting": "{{count}} en attente",
@@ -1160,6 +1163,7 @@
     "artifacts": "Productions",
     "direct": "Messages entre amis",
     "settings": "Modèles et autorisations",
+    "confirmToggleOff": "Désactiver",
     "search": "Rechercher dans les messages",
     "models": "Chaîne de modèles",
     "permissions": "Autorisations d'opération",

@@ -180,6 +180,7 @@ import {
   parseChatQuoteSegments,
   type ChatQuote,
 } from '@cindy/maker-shared/chat-quotes';
+import { splitGhostDirective } from '@cindy/maker-shared/ghost-command';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { QuoteCapsule } from '@/session/QuoteCapsule';
 import { MessageListActionButton } from './MessageListActionButton';
@@ -525,6 +526,7 @@ import {
   type MermaidDiagramWebViewHandle,
 } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
+import { HorizontalSwipeTableBlock } from '@/session/horizontalSwipeClaim';
 import { MarkdownViewportRowContext, useMarkdownBlockViewport, useMarkdownViewportRow } from '@/session/useMarkdownBlockViewport';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
@@ -4609,7 +4611,7 @@ function SyncingMessages() {
 }
 
 function MessageBubble({
-  item,
+  item: sourceItem,
   actions,
 }: {
   item: MobileMessageItem;
@@ -4621,6 +4623,20 @@ function MessageBubble({
   const styles = useMessageReadingStyles();
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
+  const message = sourceItem.message;
+  const canShowPluginDirective = message.kind === 'user' && message.align === 'user'
+    && !actions.companion && !message.hookSource && !message.systemCardType && message.draftBody === undefined;
+  const ghostSplit = useMemo(
+    () => canShowPluginDirective ? splitGhostDirective(message.body) : null,
+    [canShowPluginDirective, message.body],
+  );
+  const item = useMemo(() => ghostSplit
+    ? { ...sourceItem, message: { ...message, body: ghostSplit.body } }
+    : sourceItem, [ghostSplit, message, sourceItem]);
+  const [pluginDirectiveExpanded, setPluginDirectiveExpanded] = useRecyclingState(false);
+  const pluginDirective = ghostSplit?.directive;
+  const pluginDirectiveLabel = pluginDirective?.kind === 'command' ? pluginDirective.name
+    : pluginDirective?.ghosts.map((ghost) => ghost.name).join(t('message.pluginInvocation.listSeparator'));
   const [copyState, setCopyState] = useRecyclingState<CopyMessageStatus | 'idle' | 'copying'>('idle');
   const [actionSheetOpen, setActionSheetOpen] = useRecyclingState(false);
   const historyActive = useMessageHistoryActive();
@@ -4673,8 +4689,10 @@ function MessageBubble({
   const displayBubbleBody = hasSentInlineAtoms
     ? sentInlineTokensDisplayText(sentInlineTokens)
     : bubbleBody;
-  const draftBody = item.message.draftBody ?? item.message.body;
-  const draftText = item.message.draftBody ?? bubbleBody;
+  const draftBody = message.draftBody ?? message.body;
+  const draftText = message.draftBody ?? (
+    ghostSplit ? bubbleBody + message.body.slice(ghostSplit.body.length) : bubbleBody
+  );
   const composerDraftDocument = useMemo(
     () =>
       item.message.kind === 'user'
@@ -5033,7 +5051,7 @@ function MessageBubble({
     />
   ) : null;
   const hasBubbleContent = !!(
-    hookSource || item.message.systemCardType || displayBubbleBody || item.message.secondaryBody ||
+    hookSource || item.message.systemCardType || displayBubbleBody || item.message.secondaryBody || pluginDirective ||
     (item.message.kind === 'ask_user' && item.message.askUserCard) ||
     (companionQuote && (replyQuote || replyTarget))
   );
@@ -5232,6 +5250,25 @@ function MessageBubble({
         >
           {longMessageExpanded ? t('message.renderer.collapse') : t('message.renderer.expand')}
         </Text>
+      ) : null}
+      {pluginDirective && pluginDirectiveLabel ? (
+        <>
+          <Text
+            accessibilityRole="button"
+            accessibilityState={{ expanded: pluginDirectiveExpanded }}
+            onPress={() => {
+              inspectViewport?.(0, item.key);
+              setPluginDirectiveExpanded((expanded) => !expanded);
+            }}
+            style={styles.collapseToggleText}
+            suppressHighlighting
+          >
+            {t(pluginDirectiveExpanded ? 'message.renderer.collapseRow' : 'message.renderer.expandRow', {
+              label: pluginDirectiveLabel,
+            })}
+          </Text>
+          {pluginDirectiveExpanded ? <Text style={styles.detailText}>{pluginDirective.raw}</Text> : null}
+        </>
       ) : null}
       {item.message.secondaryBody ? (
         <MarkdownSelectableText selectable={bubbleTextSelectable} style={styles.detailText}>
@@ -7969,65 +8006,70 @@ function MarkdownBodyBase({
       );
     }
     if (block.type === 'table') {
-      const columnWidths = buildMobileMarkdownTableColumnWidths({
+      const columnWidthsFor = (availableWidth: number) => buildMobileMarkdownTableColumnWidths({
         header: block.header,
         rows: block.rows,
-        availableWidth: layout.markdownTableAvailableWidth,
+        availableWidth,
         minWidth: layout.markdownTableCellMinWidth,
         linkText: groupExternalLinks ? groupExternalLinkText : undefined,
       });
       return (
-        <View key={block.key} style={styles.markdownTableScroll}>
-          <ScrollView
-            horizontal
-            style={styles.markdownTableScroll}
-            testID="message.markdownTable"
-          >
-            <View style={[styles.markdownTable, tableSurface && { backgroundColor: tableSurface.bodyFill }]}>
-              <View style={[styles.markdownTableRow, styles.markdownTableHeaderRow, tableSurface && { backgroundColor: tableSurface.headerFill }]}>
-                {columnWidths.map((columnWidth, index) => {
-                  const cell = block.header[index] ?? [];
-                  return (
-                    <MarkdownSelectableText
-                      adjustVerticalAlignment={false}
-                      allowIosUITextView={singleBlockAllowsIosUITextView}
-                      key={`${block.key}:th:${index}`}
-                      selectable={inlinesSelectable(cell)}
-                      style={[
-                        styles.markdownTableCell,
-                        { width: columnWidth },
-                        styles.markdownTableHeaderCell,
-                      ]}
-                    >
-                      {renderInlines(cell, singleBlockSpanFor(inlinesSelectable(cell)), [styles.markdownTableCell, styles.markdownTableHeaderCell])}
-                    </MarkdownSelectableText>
-                  );
-                })}
-              </View>
-              {block.rows.map((row) => (
-                <View key={row.key} style={styles.markdownTableRow}>
+        <HorizontalSwipeTableBlock
+          key={block.key}
+          estimatedWidth={layout.markdownTableAvailableWidth}
+          style={styles.markdownTableScroll}
+          scrollStyle={styles.markdownTableScroll}
+          scrollTestID="message.markdownTable"
+          footer={codeCopyEnabled && !streaming ? (
+            <MarkdownBlockCopyButton kind="table" text={mobileMarkdownTableToTsv(block)} />
+          ) : null}
+        >
+          {availableWidth => {
+            const columnWidths = columnWidthsFor(availableWidth);
+            return (
+              <View style={[styles.markdownTable, tableSurface && { backgroundColor: tableSurface.bodyFill }]}>
+                <View style={[styles.markdownTableRow, styles.markdownTableHeaderRow, tableSurface && { backgroundColor: tableSurface.headerFill }]}>
                   {columnWidths.map((columnWidth, index) => {
-                    const cell = row.cells[index] ?? [];
+                    const cell = block.header[index] ?? [];
                     return (
                       <MarkdownSelectableText
                         adjustVerticalAlignment={false}
                         allowIosUITextView={singleBlockAllowsIosUITextView}
-                        key={`${row.key}:td:${index}`}
+                        key={`${block.key}:th:${index}`}
                         selectable={inlinesSelectable(cell)}
-                        style={[styles.markdownTableCell, { width: columnWidth }]}
+                        style={[
+                          styles.markdownTableCell,
+                          { width: columnWidth },
+                          styles.markdownTableHeaderCell,
+                        ]}
                       >
-                        {renderInlines(cell, singleBlockSpanFor(inlinesSelectable(cell)), styles.markdownTableCell)}
+                        {renderInlines(cell, singleBlockSpanFor(inlinesSelectable(cell)), [styles.markdownTableCell, styles.markdownTableHeaderCell])}
                       </MarkdownSelectableText>
                     );
                   })}
                 </View>
-              ))}
-            </View>
-          </ScrollView>
-          {codeCopyEnabled && !streaming ? (
-            <MarkdownBlockCopyButton kind="table" text={mobileMarkdownTableToTsv(block)} />
-          ) : null}
-        </View>
+                {block.rows.map((row) => (
+                  <View key={row.key} style={styles.markdownTableRow}>
+                    {columnWidths.map((columnWidth, index) => {
+                      const cell = row.cells[index] ?? [];
+                      return (
+                        <MarkdownSelectableText
+                          adjustVerticalAlignment={false}
+                          allowIosUITextView={singleBlockAllowsIosUITextView}
+                          key={`${row.key}:td:${index}`}
+                          selectable={inlinesSelectable(cell)}
+                          style={[styles.markdownTableCell, { width: columnWidth }]}
+                        >
+                          {renderInlines(cell, singleBlockSpanFor(inlinesSelectable(cell)), styles.markdownTableCell)}
+                        </MarkdownSelectableText>
+                      );
+                    })}
+                  </View>
+                ))}
+              </View>
+            );
+          }}
+        </HorizontalSwipeTableBlock>
       );
     }
     return (
@@ -8653,7 +8695,7 @@ function ToolMediaBlock({
 function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCallIds = [] }: {
   callId: string; sessionId: string; excludedUrls: string[]; actions: MessageActions; anchoredCallIds?: readonly string[];
 }) {
-  const { blocks, error, retry, hidden, spawnCallIds = [] } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId, false, true);
+  const { blocks, error, retry, hidden, offline, spawnCallIds = [] } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId, false, true);
   const layout = buildMessageContentLayout({ screenWidth: actions.screenWidth });
   const styles = useMessageReadingStyles();
   const { t } = useTranslation();
@@ -8700,7 +8742,7 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCa
         <Text style={styles.detailText}>{t('message.renderer.loading')}</Text>
       ) : null}
     {error ? (
-        <MessageContentOpenButton onPress={retry} accessibilityLabel={t('message.renderer.retryPreview')}>
+        <MessageContentOpenButton onPress={retry} disabled={offline} accessibilityLabel={t('message.renderer.retryPreview')}>
       <Text style={styles.detailText}>{t('message.renderer.retryPreview')}</Text>
     </MessageContentOpenButton>
       ) : null}

@@ -19,7 +19,7 @@ export class MobileTaskSettings {
       validate(config: PluginTaskConfig): Promise<void>;
       providers(): Promise<ProviderView[]>;
       agents(): Promise<readonly string[]>;
-      pluginEngines?: () => readonly PluginEngineView[];
+      pluginEngines?: (providerId: string) => Promise<readonly PluginEngineView[]>;
     },
   ) {}
   read(id: string, installRevision: string): PluginTaskPreferences {
@@ -100,7 +100,7 @@ export class MobileTaskSettings {
             effort: (v.effort as string | undefined) ?? '',
             fastMode: false,
           },
-          this.deps.pluginEngines?.() ?? [],
+          await this.deps.pluginEngines?.(v.providerId) ?? [],
         );
         if (!available) throw new Error('PLUGIN_MODEL_UNAVAILABLE');
         if (agentDeviceId === null) next.agentDeviceId = null;

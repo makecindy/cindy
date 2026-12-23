@@ -1,5 +1,10 @@
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import {
+  adaptImBotToExecutionSubject,
+  type ImBotAdapterChannel,
+} from '@cindy/maker-shared/execution-policy';
 import { AcpActionRequiredError, AgentStartupStoppedError, AgentStartupCleanupPendingError } from '@cindy/maker-core';
+import { shouldHardDenyChannelDestructive } from '../../policy/executionPolicyBridgeCore.js';
 import { readTopicBindingCreatedAt } from '../feishu/topicBinding.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
@@ -338,6 +343,7 @@ interface QueuedSend {
   beforeProviderStart?: () => Promise<void>;
   onRouteResolved?: (sessionId: string) => void | Promise<void>;
   turnPermissionPolicy?: TurnPermissionPolicy;
+  onInteractionStateChange?: TurnPermissionPolicy['onInteractionStateChange'];
   requesterIsOwner?: boolean;
   protectedContent?: boolean;
   groupHistoryAccess?: GroupHistoryAccessScope;
@@ -479,6 +485,7 @@ export interface ImRunAgentTurnArgs {
   onRouteResolved?: (sessionId: string) => void | Promise<void>;
   trackBackgroundTask?: (operation: () => Promise<void>) => void;
   turnPermissionPolicy?: TurnPermissionPolicy;
+  onInteractionStateChange?: TurnPermissionPolicy['onInteractionStateChange'];
   inheritCompanionOwnerPermissions?: boolean;
   requesterIsOwner?: boolean;
   questionRespondentId?: string;
@@ -997,8 +1004,36 @@ export function createTurnRunner(
     return dispatchAgentTurnInternal(args);
   }
 
-  function isPersonalGuest(args: Pick<ImRunAgentTurnArgs, 'botContextId' | 'userId' | 'requesterIsOwner' | 'notificationSessionId'>): boolean {
-    if (!deps.personalGuests || args.requesterIsOwner === true || args.notificationSessionId) return false;
+  function resolveTurnRequesterIsOwner(
+    requesterIsOwner: boolean | undefined,
+    channelToolScope: ChannelToolScope | undefined,
+  ): boolean {
+    if (channelToolScope !== undefined) {
+      return channelToolScope.requesterIsOwner === true && requesterIsOwner !== false;
+    }
+    return requesterIsOwner === true;
+  }
+
+  function resolveLiveTurnRequesterIsOwner(
+    item: Pick<QueuedSend, 'requesterIsOwner' | 'channelToolScope'>,
+  ): boolean {
+    if (!resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {
+      return false;
+    }
+    if (item.channelToolScope?.assertCurrent) {
+      try {
+        item.channelToolScope.assertCurrent();
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function isPersonalGuest(
+    args: Pick<ImRunAgentTurnArgs, 'botContextId' | 'userId' | 'requesterIsOwner' | 'channelToolScope' | 'notificationSessionId'>,
+  ): boolean {
+    if (!deps.personalGuests || resolveTurnRequesterIsOwner(args.requesterIsOwner, args.channelToolScope) || args.notificationSessionId) return false;
     return !companionBotIdFor(args.botContextId, args.userId) ||
       (isImChatSettingsChannel(channel) && imChatIdOfLane(channel, args.userId) !== null);
   }
@@ -1671,10 +1706,14 @@ export function createTurnRunner(
       contextAttachments: args.contextAttachments,
       replyContext: args.replyContext,
     });
+    const effectiveRequesterIsOwner = resolveTurnRequesterIsOwner(
+      args.requesterIsOwner,
+      args.channelToolScope,
+    );
     const item: QueuedSend = {
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
-      ...directReplySourceFor(target, botContextId, userId, args.requesterIsOwner),
+      ...directReplySourceFor(target, botContextId, userId, effectiveRequesterIsOwner),
       ...(args.messageOrigin ? { messageOrigin: args.messageOrigin } : {}),
       ...(autoReviewReferences ? { autoReviewReferences } : {}),
       turn,
@@ -1693,13 +1732,18 @@ export function createTurnRunner(
       queueMode: args.queueMode,
       ...(args.beforeProviderStart ? { beforeProviderStart: args.beforeProviderStart } : {}),
       ...(args.onRouteResolved ? { onRouteResolved: args.onRouteResolved } : {}),
-      ...(args.turnPermissionPolicy && !(args.inheritCompanionOwnerPermissions === true
-        && args.requesterIsOwner === true && target.botOwned)
+      ...(args.onInteractionStateChange ?? args.turnPermissionPolicy?.onInteractionStateChange
+        ? {
+            onInteractionStateChange:
+              args.onInteractionStateChange ?? args.turnPermissionPolicy?.onInteractionStateChange,
+          }
+        : {}),
+      ...(args.turnPermissionPolicy && !effectiveRequesterIsOwner
         ? {
             turnPermissionPolicy: withGuestMemoryConfirmation(args.turnPermissionPolicy),
           }
         : {}),
-      ...(args.requesterIsOwner === true ? { requesterIsOwner: true } : {}),
+      ...(effectiveRequesterIsOwner ? { requesterIsOwner: true } : {}),
       ...(guestCapped ? { guestCapped: true } : {}),
       ...(companionChatId && target.botOwned ? {
         companionGroup: { botId: botContextId, companionId: target.botOwned.botId, chatId: companionChatId },
@@ -1876,7 +1920,7 @@ export function createTurnRunner(
     };
     markSeededIfAccepted?: () => void;
   } {
-    if (item.requesterIsOwner !== true) return { sendOptions: {} };
+    if (!resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) return { sendOptions: {} };
     const hadOutput = options?.hadOutput === true;
     const sameLiveSession = liveUnpersistedMakerSessions.has(makerSession);
     const restoreIncomplete = () => {
@@ -2405,6 +2449,19 @@ export function createTurnRunner(
               });
             },
           } : {};
+          const liveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
+          const shouldHardDenyDestructive = () =>
+            shouldHardDenyChannelDestructive(
+              adaptImBotToExecutionSubject({
+                channel: channel as ImBotAdapterChannel,
+                isOwner: resolveLiveTurnRequesterIsOwner(item),
+                chatKind: item.channelToolScope?.chatKind ?? 'group',
+                companion: Boolean(item.companionGroup),
+                guestCapped: item.guestCapped === true,
+              }),
+            );
+          const interactionStateChange =
+            item.onInteractionStateChange ?? effectiveTurnPolicy?.onInteractionStateChange;
           item.turn.interactionRouteLease =
             effectiveTurnPolicy?.confirmationSurface === 'desktop'
               ? beginInteractionRoute(state.makerSession, {
@@ -2414,15 +2471,15 @@ export function createTurnRunner(
                     ...questionPresentation,
                     origin: effectiveTurnPolicy.origin,
                     interactionSurface: 'desktop',
-                    requesterAuthority: item.requesterIsOwner === true ? 'owner' : 'unknown',
+                    requesterAuthority: liveRequesterIsOwner ? 'owner' : 'unknown',
                     ...(effectiveTurnPolicy.confirmationTimeoutMs
                       ? {
                           timeoutMs: effectiveTurnPolicy.confirmationTimeoutMs,
                         }
                       : {}),
-                    ...(effectiveTurnPolicy.onInteractionStateChange
+                    ...(interactionStateChange
                       ? {
-                          onStateChange: effectiveTurnPolicy.onInteractionStateChange,
+                          onStateChange: interactionStateChange,
                         }
                       : {}),
                   },
@@ -2435,12 +2492,12 @@ export function createTurnRunner(
                     origin: effectiveTurnPolicy?.origin ?? { kind: 'im', channel },
                     interactionSurface: 'channel-card',
                     sourceDescription: item.turn.sourceDescription,
-                    requesterAuthority: item.requesterIsOwner === true ? 'owner' : 'unknown',
+                    requesterAuthority: liveRequesterIsOwner ? 'owner' : 'unknown',
                     ...(effectiveTurnPolicy?.confirmationTimeoutMs
                       ? { timeoutMs: effectiveTurnPolicy.confirmationTimeoutMs }
                       : {}),
-                    ...(effectiveTurnPolicy?.onInteractionStateChange
-                      ? { onStateChange: effectiveTurnPolicy.onInteractionStateChange }
+                    ...(interactionStateChange
+                      ? { onStateChange: interactionStateChange }
                       : {}),
                   },
                   handle: handleInteractionFor(
@@ -2448,11 +2505,21 @@ export function createTurnRunner(
                     userId,
                     item.turn.scopeKey,
                     effectiveTurnPolicy?.confirmationTimeoutMs,
+                    shouldHardDenyDestructive,
                   ),
                   permissionGuard: (request) => {
-                    const guard = checkChannelDestructiveToolCall(request.toolName, request.input, request.metadata);
+                    if (!shouldHardDenyDestructive()) return null;
+                    const guard = checkChannelDestructiveToolCall(
+                      request.toolName,
+                      request.input,
+                      request.metadata,
+                    );
                     return guard.destructive
-                      ? { kind: 'permission', behavior: 'deny', reason: `[destructiveGuard] ${guard.reason}` }
+                      ? {
+                          kind: 'permission',
+                          behavior: 'deny',
+                          reason: `[destructiveGuard] ${guard.reason}`,
+                        }
                       : null;
                   },
                   onCancel: (requestId, decision) =>
@@ -2961,9 +3028,10 @@ export function createTurnRunner(
     notificationReply: boolean | undefined,
     policy?: TurnPermissionPolicy,
   ): { kind: 'user'; surface: 'im' } {
-    const turnRequesterIsOwner = item.channelToolScope
-      ? item.channelToolScope.requesterIsOwner
-      : item.requesterIsOwner === true;
+    const turnRequesterIsOwner = resolveTurnRequesterIsOwner(
+      item.requesterIsOwner,
+      item.channelToolScope,
+    );
     if (channel === 'telegram' && ownsChannelOutput(state) && !notificationReply) {
       return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy) as { kind: 'user'; surface: 'im' };
     }
@@ -5376,6 +5444,19 @@ export function createTurnRunner(
               scope: item.channelToolScope,
             });
           }
+          const retryLiveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
+          const shouldRetryHardDenyDestructive = () =>
+            shouldHardDenyChannelDestructive(
+              adaptImBotToExecutionSubject({
+                channel: channel as ImBotAdapterChannel,
+                isOwner: resolveLiveTurnRequesterIsOwner(item),
+                chatKind: item.channelToolScope?.chatKind ?? 'group',
+                companion: Boolean(item.companionGroup),
+                guestCapped: item.guestCapped === true,
+              }),
+            );
+          const retryInteractionStateChange =
+            item.onInteractionStateChange ?? effectiveTurnPolicy?.onInteractionStateChange;
           turn.interactionRouteLease =
             effectiveTurnPolicy?.confirmationSurface === 'desktop'
               ? beginInteractionRoute(state.makerSession, {
@@ -5384,12 +5465,12 @@ export function createTurnRunner(
                     turnId: turn.turnId,
                     origin: effectiveTurnPolicy.origin,
                     interactionSurface: 'desktop',
-                    requesterAuthority: item.requesterIsOwner === true ? 'owner' : 'unknown',
+                    requesterAuthority: retryLiveRequesterIsOwner ? 'owner' : 'unknown',
                     ...(effectiveTurnPolicy.confirmationTimeoutMs
                       ? { timeoutMs: effectiveTurnPolicy.confirmationTimeoutMs }
                       : {}),
-                    ...(effectiveTurnPolicy.onInteractionStateChange
-                      ? { onStateChange: effectiveTurnPolicy.onInteractionStateChange }
+                    ...(retryInteractionStateChange
+                      ? { onStateChange: retryInteractionStateChange }
                       : {}),
                   },
                 })
@@ -5400,12 +5481,12 @@ export function createTurnRunner(
                     origin: effectiveTurnPolicy?.origin ?? { kind: 'im', channel },
                     interactionSurface: 'channel-card',
                     sourceDescription: turn.sourceDescription,
-                    requesterAuthority: item.requesterIsOwner === true ? 'owner' : 'unknown',
+                    requesterAuthority: retryLiveRequesterIsOwner ? 'owner' : 'unknown',
                     ...(effectiveTurnPolicy?.confirmationTimeoutMs
                       ? { timeoutMs: effectiveTurnPolicy.confirmationTimeoutMs }
                       : {}),
-                    ...(effectiveTurnPolicy?.onInteractionStateChange
-                      ? { onStateChange: effectiveTurnPolicy.onInteractionStateChange }
+                    ...(retryInteractionStateChange
+                      ? { onStateChange: retryInteractionStateChange }
                       : {}),
                   },
                   handle: handleInteractionFor(
@@ -5413,11 +5494,21 @@ export function createTurnRunner(
                     userId,
                     turn.scopeKey,
                     effectiveTurnPolicy?.confirmationTimeoutMs,
+                    shouldRetryHardDenyDestructive,
                   ),
                   permissionGuard: (request) => {
-                    const guard = checkChannelDestructiveToolCall(request.toolName, request.input, request.metadata);
+                    if (!shouldRetryHardDenyDestructive()) return null;
+                    const guard = checkChannelDestructiveToolCall(
+                      request.toolName,
+                      request.input,
+                      request.metadata,
+                    );
                     return guard.destructive
-                      ? { kind: 'permission', behavior: 'deny', reason: `[destructiveGuard] ${guard.reason}` }
+                      ? {
+                          kind: 'permission',
+                          behavior: 'deny',
+                          reason: `[destructiveGuard] ${guard.reason}`,
+                        }
                       : null;
                   },
                   onCancel: (requestId, decision) =>
@@ -5839,8 +5930,13 @@ export function createTurnRunner(
     userId: string,
     scopeKey?: string,
     confirmationTimeoutMs?: number,
+    shouldHardDenyDestructive: boolean | (() => boolean) = true,
   ) {
     return async (rawReq: InteractionRequest, sharedPermission?: SharedPermission): Promise<InteractionDecision> => {
+      const hardDenyDestructive =
+        typeof shouldHardDenyDestructive === 'function'
+          ? shouldHardDenyDestructive()
+          : shouldHardDenyDestructive;
       const req: InteractionRequest =
         rawReq.kind === 'permission'
           ? {
@@ -5857,7 +5953,7 @@ export function createTurnRunner(
 
       if (output.kind === 'chunked-text') {
         if (adapter.handleTextInteraction) {
-          if (req.kind === 'permission') {
+          if (hardDenyDestructive && req.kind === 'permission') {
             const guard = checkChannelDestructiveToolCall(req.toolName, req.input, req.metadata);
             if (guard.destructive) {
               log.warn(`destructive tool blocked: ${req.toolName} (${guard.reason})`);
@@ -5891,7 +5987,7 @@ export function createTurnRunner(
         };
       }
 
-      if (req.kind === 'permission') {
+      if (hardDenyDestructive && req.kind === 'permission') {
         const guard = checkChannelDestructiveToolCall(req.toolName, req.input, req.metadata);
         if (guard.destructive) {
           log.warn(`destructive tool blocked: ${req.toolName} (${guard.reason})`);
