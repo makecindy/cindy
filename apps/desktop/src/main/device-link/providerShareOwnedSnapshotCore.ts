@@ -2,6 +2,7 @@ import { parseProviderSharePeer, type ProviderShareListing, type ProviderShareOw
 
 import { ProviderShareListUnavailableError, type ProviderShareListContinuity, type publishProviderShareAuthorityObservation }
   from './providerShareListContinuity.js';
+import type { ProviderShareMemberCommit } from './providerShareListAuthority.js';
 
 export interface ProviderShareGuestAccess {
   shareId: string;
@@ -13,6 +14,11 @@ export interface OwnedShareMemberRef {
   shareId: string;
   memberId: string;
 }
+
+export type PrepareOwnedShareSnapshot = (shares: readonly ProviderShareOwned[], evidence: {
+  complete: boolean;
+  current(): boolean;
+}) => Promise<boolean>;
 
 export interface OwnedShareSnapshotEvents {
   prepareSnapshot?(shares: readonly ProviderShareOwned[]): Promise<void>;
@@ -37,6 +43,7 @@ export interface OwnedShareSnapshotState {
 }
 
 export interface OwnedShareSnapshotPorts<S extends OwnedShareSnapshotState> {
+  prepareSnapshot?: PrepareOwnedShareSnapshot;
   current(rt: S): boolean;
   ownerScopeKey(): string;
   selfDeviceId(): string | null;
@@ -66,6 +73,37 @@ export type OwnedProviderShareGuestDenial =
   | 'provider-not-remote';
 
 export type OwnedShareGuestAccessCheck = { access: ProviderShareGuestAccess } | { denied: OwnedProviderShareGuestDenial };
+
+const FAST_POLL_MS = 5_000;
+const SLOW_POLL_MS = 60_000;
+const GRACE_REFRESH_HEADROOM_MS = 15_000;
+const GRACE_REFRESH_MIN_DELAY_MS = FAST_POLL_MS;
+
+export const OWNED_SHARE_HOT_AFTER_LINK_MS = 6 * 60_000;
+
+export function ownedSharePollDelay(rt: Pick<OwnedShareSnapshotState, 'retryAfterMs' | 'continuity' | 'unavailable'>, hot: boolean): number {
+  const baseDelay = rt.retryAfterMs ?? (hot ? FAST_POLL_MS : SLOW_POLL_MS);
+  const nextExpiryMs = rt.continuity.nextExpiryMs(rt.unavailable);
+  return nextExpiryMs !== undefined
+    ? Math.min(baseDelay, Math.max(GRACE_REFRESH_MIN_DELAY_MS, Math.floor(nextExpiryMs - GRACE_REFRESH_HEADROOM_MS)))
+    : baseDelay;
+}
+
+export function revokeChangedShareMembers(rt: Pick<OwnedShareSnapshotState, 'events' | 'authorityRevokedMembers'>,
+  previous: readonly ProviderShareOwned[], next: readonly ProviderShareOwned[], prepared: boolean): void {
+  for (const share of previous) {
+    for (const member of share.members) {
+      const after = next.find((item) => item.shareId === share.shareId)?.members.find((item) => item.memberId === member.memberId);
+      if (!after || after.joinedAt !== member.joinedAt) {
+        if (!prepared) rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, true);
+      }
+      else if (member.status === 'active' && after.status !== 'active'
+        && !rt.authorityRevokedMembers.has(JSON.stringify([share.shareId, member.memberId]))) {
+        rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, false);
+      }
+    }
+  }
+}
 
 export function withdrawOwnedShares<S extends OwnedShareSnapshotState>(ports: OwnedShareSnapshotPorts<S>, rt: S,
   unavailable: ReadonlySet<string>): void {
@@ -181,7 +219,14 @@ export async function readOwnedShares<S extends OwnedShareSnapshotState>(ports: 
       withdrawOwnedShares(ports, rt, unavailable);
       const preparedBlockingRevision = rt.blockingRevision;
       observedBlockingRevision = preparedBlockingRevision;
-      await rt.events.prepareSnapshot?.(next);
+      let prepared = !!rt.events.prepareSnapshot;
+      if (ports.prepareSnapshot) prepared = await ports.prepareSnapshot(next, {
+        complete: !shares.authorityIncomplete && unavailable.size === 0 && !retained.size,
+        current: () => ports.current(rt) && ports.ownerScopeKey() === requestedGeneration && rt.shares === before
+          && rt.blockingRevision === preparedBlockingRevision && shares.authorityCurrent?.() !== false
+          && !rt.continuity.unavailable().size,
+      });
+      else await rt.events.prepareSnapshot?.(next);
       if (!ports.current(rt)) return;
       if (ports.ownerScopeKey() !== requestedGeneration) continue;
       if (rt.shares !== before || rt.blockingRevision !== preparedBlockingRevision || shares.authorityCurrent?.() === false) continue;
@@ -191,7 +236,7 @@ export async function readOwnedShares<S extends OwnedShareSnapshotState>(ports: 
       const completenessChanged = rt.complete !== complete;
       rt.complete = complete;
       before = next;
-      ports.apply(rt, next, !!rt.events.prepareSnapshot, completenessChanged);
+      ports.apply(rt, next, prepared, completenessChanged);
       if (complete) { rt.blockedMembers.clear(); rt.authorityRevokedMembers.clear(); }
       else {
         const fresh = new Set(next.filter(share => !retained.has(share.shareId) && !unavailable.has(share.shareId)
@@ -250,4 +295,40 @@ export function checkOwnedShareGuestAccess<S extends OwnedShareSnapshotState>(po
     return { denied: 'provider-not-remote' };
   }
   return { access: { shareId: share.shareId, memberId: member.memberId, providerId: share.providerId } };
+}
+
+export function applyOwnedShareLinkRevocation<S extends OwnedShareSnapshotState>(ports: OwnedShareSnapshotPorts<S>, rt: S, linkId: string): void {
+  ports.apply(rt, rt.shares.map((share) => share.links
+    ? { ...share, links: share.links.filter((item) => item.linkId !== linkId) }
+    : share), false, false);
+}
+
+export function applyOwnedShareRequestDecision<S extends OwnedShareSnapshotState>(ports: OwnedShareSnapshotPorts<S>, rt: S, requestId: string): void {
+  ports.apply(rt, rt.shares.map((share) => ({ ...share, requests: share.requests.filter((item) => item.requestId !== requestId) })), false, false);
+}
+
+export function applyOwnedShareMemberChange<S extends OwnedShareSnapshotState>(ports: OwnedShareSnapshotPorts<S>, rt: S, memberId: string,
+  status: 'active' | 'paused' | 'removed', proof?: ProviderShareMemberCommit): void {
+  if (proof && (!proof.member || !proof.isCurrent())) return;
+  const identity = proof?.member;
+  const mayResume = !proof || proof.allowsResume();
+  let unblocked = false, statusChanged = false;
+  const next = rt.shares.map((share) => identity && (rt.shareAuthorities.get(share.shareId) !== identity.sourceKey
+    || share.shareId !== identity.shareId || share.providerId !== identity.providerId || share.hostDeviceId !== identity.hostDeviceId) ? share : ({
+    ...share,
+    members: share.members.flatMap((member) => {
+      if (member.memberId !== memberId || identity && member.joinedAt !== identity.joinedAt || status === 'active' && !mayResume) return [member];
+      statusChanged ||= member.status !== status;
+      if (status === 'active') {
+        const key = JSON.stringify([share.shareId, memberId]);
+        unblocked = rt.blockedMembers.delete(key) || unblocked;
+        unblocked = rt.authorityRevokedMembers.delete(key) || unblocked;
+      }
+      return status === 'removed' ? [] : [{ ...member, status }];
+    }),
+  }));
+  const completenessChanged = !!proof && rt.complete;
+  if (proof) rt.complete = false;
+  ports.apply(rt, next, false, completenessChanged);
+  if (unblocked && !statusChanged) { ports.bumpAccess(); ports.notifyAccess(); }
 }

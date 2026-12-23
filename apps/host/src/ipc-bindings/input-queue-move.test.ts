@@ -17,11 +17,10 @@ test('local move persists the order, checks authorization at mutation, and keeps
   assert.deepEqual(entry.audience, ['local']);
   assert.equal(checkHostIpcArgs(entry, ['task', 'b', 0, { expectedClearBoundaryMs: null }]), null);
   assert.ok(checkHostIpcArgs(entry, ['task', 'b', Infinity]));
-  for (const channel of ['maker:input:update-content', 'maker:input:set-edit-lock']) {
+  for (const channel of ['maker:input:update-content', 'maker:input:set-edit-lock', 'maker:input:update-text']) {
     const editor = findHostIpcEntry(channel);
     assert.deepEqual([editor?.audience, editor?.nativeOnly, editor?.documentScope], [['local'], true, 'connection']);
   }
-  assert.equal(findHostIpcEntry('maker:input:update-text'), undefined);
   assert.ok(!HOST_CONTRACT_CHANNELS.some(row => row.desktopChannel === entry.channel));
   const db = new Database(':memory:');
   const client = createDbClientForHandle({ db, drizzle: drizzle(db) });

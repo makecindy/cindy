@@ -6,6 +6,8 @@ import {
   type HostMaintenanceBridge,
   type SupervisedHostMaintenanceSession,
 } from '../agent/wave4/hostMaintenanceBootstrapCore.js';
+import { createDbMaintenanceStartup } from '../agent/wave4/dbMaintenanceStartupCore.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
 import type { MaintenanceDrain } from '../maintenance-drain.js';
 
 export interface HostMaintenanceBootstrapState {
@@ -41,11 +43,20 @@ export function assembleHostMaintenanceRuntime(options: {
     stopThisInstance: options.stopThisInstance,
   });
 
+  const databaseStartup = createDbMaintenanceStartup({
+    handover: () => bridge.dbStartupHandover(),
+    readOwnerStamp: options.readOwnerStamp,
+    log: createLogger('db-maintenance-startup'),
+  });
   const windowKeyFeed = options.bootstrap.supervised?.windowKeyFeed;
   return {
     bridge,
     windowPublicKey: options.bootstrap.supervised?.windowPublicKey,
-    openDatabasePorts: (ownerId: string) => bridge.openDatabasePorts(ownerId),
+    openDatabasePorts: (ownerId: string) => ({
+      ...bridge.openDatabasePorts(ownerId),
+      ...databaseStartup.openDatabasePorts(ownerId),
+    }),
+    databaseMaintenance: { bridge, drain: options.drain, startup: databaseStartup, profileDir: options.profileDir },
     serverHooks() {
       return {
         ...(bridge.maintenanceControl ? { maintenanceControl: bridge.maintenanceControl } : {}),
@@ -59,6 +70,7 @@ export function assembleHostMaintenanceRuntime(options: {
     },
     dispose: () => {
       windowKeyFeed?.close();
+      databaseStartup.dispose();
       bridge.dispose();
     },
   };

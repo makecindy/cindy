@@ -987,15 +987,29 @@ async function visualMockInvoke<T = unknown>(
       '| B | | 进行中 | 末列第二行 |',
       '', '~~~text', 'code | unchanged', '~~~',
       '', '表格后正文：上下滚动仍可阅读。',
+      '', '| 城市 | 一月 | 二月 | 三月 | 四月 | 五月 | 六月 | 合计 |', '| --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| 北城 | 12 | 15 | 18 | 21 | 24 | 27 | 117 |', '| 南港 | 9 | 11 | 13 | 15 | 17 | 19 | 84 |',
+      '', '$$', 'f(x)=a_0+a_1x+a_2x^2+a_3x^3+a_4x^4+a_5x^5+a_6x^6+a_7x^7+a_8x^8+a_9x^9+a_{10}x^{10}', '$$',
+      '', '宽表下方的正文：在这里左滑引用。',
+    ].join('\n');
+    const richContent = [
+      '富文本消息里的宽表：',
+      '', '| 编号 | 名称 | 颜色 | 尺寸 | 产地 | 库存 | 单价 | 备注 |', '| --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| A1 | [样品甲](https://example.com/a) | 蓝 | 中 | 东岸 | 40 | 12 | 无 |', '| B2 | 样品乙 | 绿 | 大 | 西岸 | 25 | 18 | 无 |',
+      '', '```cindy-ui',
+      JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'note', kind: 'markdown', props: { text: '富文本块：这里左滑引用。' } }),
+      '```',
     ].join('\n');
     return {
       ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: 'table-qa' }, revision: '1',
       display: { title: 'Table QA · Synthetic data' }, actions: [], links: [],
       blocks: [{ id: 'chat', primitive: BOT_GROUP_CHAT_PRIMITIVE, fallbackMarkdown: content, data: {
-        id: 'table-qa', name: 'Table QA · Synthetic data',
+        id: 'table-qa', name: 'Table QA · Synthetic data', serverBacked: true,
         members: [{ botId: 'table-bot', name: 'QA Partner', status: 'active' }],
         messages: [{ id: 'table-message', sequence: 1, kind: 'message', authorKind: 'bot',
-          authorBotId: 'table-bot', authorName: 'QA Partner', content, createdAt: NOW }],
+          authorBotId: 'table-bot', authorName: 'QA Partner', content, createdAt: NOW },
+        { id: 'rich-table-message', sequence: 2, kind: 'message', authorKind: 'bot',
+          authorBotId: 'table-bot', authorName: 'QA Partner', content: richContent, createdAt: NOW + 60_000 }],
         plans: [], createdAt: NOW, updatedAt: NOW,
       } }],
     } as T;

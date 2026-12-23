@@ -2,9 +2,11 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { desktopDaemonTarget, macDaemonNode } from '../../scripts/desktop-target.mjs';
 import {
+  buildNativeMediaCargoEnv,
   buildNativeMediaCargoPlan,
   macH264CaptureClangArgs,
   macNativeMediaTargets,
+  macViewerDisplayClangArgs,
   resolveCargoExecutable,
   resolveNativeMediaCargoTarget,
 } from '../../scripts/build-native-media.mjs';
@@ -36,6 +38,20 @@ describe('build-native-media cargo targeting', () => {
     expect(overrideArgs.slice(0, 5)).toEqual([
       'clang', '-arch', 'x86_64', '-mmacosx-version-min=13.3', '/src/capture.m',
     ]);
+
+    const viewerArgs = macViewerDisplayClangArgs('arm64', '/src/viewer.m', '/out/viewer', {});
+    expect(viewerArgs.slice(0, 5)).toEqual([
+      'clang', '-arch', 'arm64', '-mmacosx-version-min=12.0', '/src/viewer.m',
+    ]);
+    expect(viewerArgs).toContain('CoreGraphics');
+    expect(viewerArgs.slice(-2)).toEqual(['-o', '/out/viewer']);
+
+    expect(buildNativeMediaCargoEnv('darwin', { PATH: '/usr/bin' }, '/Users/dev').MACOSX_DEPLOYMENT_TARGET)
+      .toBe('12.0');
+    expect(
+      buildNativeMediaCargoEnv('darwin', { PATH: '/usr/bin', MACOSX_DEPLOYMENT_TARGET: '13.3' }, '/Users/dev')
+        .MACOSX_DEPLOYMENT_TARGET,
+    ).toBe('13.3');
   });
 
   it('isolates Darwin releases by target and bundle while sharing the desktop version', () => {
@@ -50,7 +66,7 @@ describe('build-native-media cargo targeting', () => {
           nativeMediaDir: root, desktopNativeDir: root, platform: 'darwin', arch,
         });
         const triple = arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
-        expect(plan.mediaArgs).toEqual(['build', '--release', '--target', triple]);
+        expect(plan.mediaArgs).toEqual(['build', '--release', '--locked', '--target', triple]);
         expect(plan.mediaBuiltPath).toBe(path.join(root, 'target', triple, 'release', 'cindy-remote-media'));
       }
     }
@@ -99,7 +115,7 @@ describe('build-native-media cargo targeting', () => {
       });
       expect(plan.cargoTarget).toBe(targetTriple);
       expect(plan.mediaArgs).toEqual([
-        'build', '--release', '--target', targetTriple,
+        'build', '--release', '--locked', '--target', targetTriple,
         '--config', path.join(desktopNativeDir, '.cargo', 'config.toml'),
       ]);
       expect(plan.mediaBuiltPath).toBe(
@@ -158,7 +174,7 @@ describe('build-native-media cargo targeting', () => {
       arch: 'arm64',
     });
     expect(plan.cargoTarget).toBeNull();
-    expect(plan.mediaArgs).toEqual(['build', '--release']);
+    expect(plan.mediaArgs).toEqual(['build', '--release', '--locked']);
     expect(plan.mediaBuiltPath).toBe(
       path.join('/repo/apps/remote-daemon/native-media', 'target', 'release', 'cindy-remote-media'),
     );

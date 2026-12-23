@@ -10,6 +10,13 @@ import type { HostAuxiliaryModels } from '../agent/auxiliary-models.js';
 import { createSetupAuxiliaryModelSettings } from '../agent/wave4/setupAuxiliaryModelSettingsCore.js';
 import { createSetupMemorySettings } from '../agent/wave4/setupMemorySettingsCore.js';
 import type { MakerMemorySettingsDeps } from '../ipc-bindings/maker-memory-settings.js';
+import { createLspSettingsOwner } from '../../../desktop/src/main/maker-host/lspSettingsOwnerCore.js';
+import { setupProfileSettings } from '../agent/wave4/setupProfileSettingsCore.js';
+import type { SetupHostExecutor } from '../agent/wave4/setupMigrationCore.js';
+import { appearanceOverrideState } from '../appearanceSettingsCore.js';
+import { profileSettingPaths, updateAppearanceSettingsAtomic } from '../profile-settings.mjs';
+import { writeHostLspMode } from './wiring/wave4-credentials.js';
+import type { SharedWiringServices } from './wiring/services.js';
 import { agentResourcePortableSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
 import { compactionPortableSettings } from '../../../desktop/src/main/maker-host/compaction-settings-store.js';
 import { gitSafetyPortableSettings } from '../../../desktop/src/main/maker-host/git-safety-settings-store.js';
@@ -23,10 +30,41 @@ import { createSilentEncryptedRetryStore } from '../../../desktop/src/main/maker
 import { subagentModelPortableSettings } from '../../../desktop/src/main/maker-host/subagent-model-settings-store.js';
 import { modelPriceOverridePortableSettings } from '../../../desktop/src/main/usage/modelPriceOverrideStore.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
-import { setupHostSettingsGroups } from '../agent/wave4/setupSettingsGroupsCore.js';
+import { setupHostSettingsGroups, setupHostV8SettingsGroups } from '../agent/wave4/setupSettingsGroupsCore.js';
+import { createHostGoalSettingsFile } from '../agent/goal-runtime.js';
+import { pluginConcurrencyPortableSettings } from '../../../desktop/src/main/cindy-brain/cindyPrefsStore.js';
+import { providerFastPolicyPortableSettings } from '../../../desktop/src/main/maker-host/provider-fast-policy-store.js';
+import { sharedGlobalSkillsPortableSettings } from '../../../desktop/src/main/maker-host/shared-global-skills-settings.js';
 
-export function hostSetupSettingsGroups() {
+export type SetupProfileServices = Parameters<typeof writeHostLspMode>[0] & Pick<SharedWiringServices, 'eventHub' | 'setupBrowser'>;
+
+export function hostSetupSettingsGroups(s: SetupProfileServices, ports: Parameters<SetupHostExecutor>[0],
+  { req, grant, owner }: Parameters<SetupHostExecutor>[1], writer: () => void) {
+  const dataDir = s.profileDir;
+  const profile = { dataDir, ownerId: owner };
+  const lsp = createLspSettingsOwner(() => dataDir, s.hostLog, 'host');
   return setupHostSettingsGroups({
+    ...setupProfileSettings({
+      profile: dataDir, identity: ports.profile,
+      check() {
+        ports.admission();
+        writer();
+        if (dataDir !== s.profileDir) throwIpcError('PRECONDITION_FAILED', 'Setup profile unavailable');
+      },
+      readAppearance: () => appearanceOverrideState(profileSettingPaths(dataDir, owner).appearance),
+      updateAppearance: (update, check, publish) => updateAppearanceSettingsAtomic(profile, update, check, publish),
+      changed(appearance) {
+        s.eventHub.publish({ type: 'appearance_changed', appearance });
+        s.eventHub.publish({ type: 'settings_changed', domain: 'appearance', value: appearance });
+      },
+      browser: () => s.setupBrowser,
+      readLsp() {
+        const saved = lsp.inspectLspModeSettings();
+        if (saved.status !== 'ready') throwIpcError('PRECONDITION_FAILED', 'LSP mode unavailable');
+        return saved.sources.enabled === 'default' ? {} : { enabled: saved.value.enabled };
+      },
+      writeLsp: (enabled, publish) => writeHostLspMode(s, req, grant, enabled, publish),
+    }),
     agentResource: agentResourcePortableSettings,
     compaction: compactionPortableSettings,
     gitSafety: gitSafetyPortableSettings,
@@ -38,6 +76,27 @@ export function hostSetupSettingsGroups() {
     sessionRuntimeFallback: portableOverrideSettings(createSessionRuntimeFallbackSettingsFile(getUserDataDir)),
     silentEncryptedRetry: createSilentEncryptedRetryStore({ getUserDataDir }).silentEncryptedRetryPortableSettings,
     subagentModels: subagentModelPortableSettings,
+  });
+}
+
+export function hostSetupV8SettingsGroups(s: Pick<SetupProfileServices, 'profileDir'>,
+  log: Parameters<typeof createHostGoalSettingsFile>[1], ports: Pick<Parameters<SetupHostExecutor>[0], 'root' | 'admission'>,
+  writer: () => void): readonly SetupSettingsGroup[] {
+  const dataDir = s.profileDir;
+  return setupHostV8SettingsGroups({
+    goal: portableOverrideSettings(createHostGoalSettingsFile(dataDir, log)),
+    pluginConcurrency: pluginConcurrencyPortableSettings,
+    providerFastPolicy: providerFastPolicyPortableSettings,
+    sharedGlobalSkills: sharedGlobalSkillsPortableSettings,
+  }, () => {
+    ports.admission();
+    writer();
+    if (dataDir !== s.profileDir || path.resolve(getUserDataDir()) !== path.resolve(dataDir)) {
+      throwIpcError('PRECONDITION_FAILED', 'Setup profile unavailable');
+    }
+    if (path.resolve(ownerScopedUserDataPath()) !== path.resolve(ports.root)) {
+      throwIpcError('OWNER_CHANGED', 'Active setup settings account changed');
+    }
   });
 }
 
