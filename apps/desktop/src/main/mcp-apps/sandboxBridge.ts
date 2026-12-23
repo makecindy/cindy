@@ -26,8 +26,14 @@ const localNotice=method=>window.parent.postMessage({jsonrpc:'2.0',method},'*');
 let initialToolId,firstToolStartUntil,initialToolActive=false;
 let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling,pollBackoff,resumeVersion=0;
 let pendingVisibleContext,pendingTeardown;
-let closingRetained=false,teardownId,finalSaveId,pausedSave;
+let closingRetained=false,teardownId,finalSaveId,pausedSave,inFlightSaveId;
 const viewStateSave=message=>['cindy/view-state/set','ui/set-view-state'].includes(message?.method)&&'id' in message;
+const rejectUnavailable=id=>frame.contentWindow.postMessage({jsonrpc:'2.0',id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},resourceOrigin);
+const forwardMessage=message=>{
+ if(!closingRetained&&viewStateSave(message)&&(Number.isSafeInteger(message.id)||typeof message.id==='string'))
+  inFlightSaveId=message.id;
+ return invoke({op:'message',message});
+};
 const toolActivity=active=>{
  if(initialToolActive===active)return;
  initialToolActive=active;
@@ -47,24 +53,31 @@ const wakePolling=()=>{
 };
 const stop=()=>{
  stopped=true;
- pendingVisibleContext=pendingTeardown=pausedSave=undefined;
+ pendingVisibleContext=pendingTeardown=pausedSave=inFlightSaveId=undefined;
  clearTimeout(initializationTimer);
  wakePolling();
 };
 const relay=reply=>{
+ if(inFlightSaveId!==undefined&&reply.method===undefined&&reply.id===inFlightSaveId&&('result' in reply||'error' in reply))
+  inFlightSaveId=undefined;
  state(reply,true);
  frame.contentWindow.postMessage(reply,resourceOrigin);
 };
-const releasePausedSave=()=>{
+const releaseSaves=()=>{
+ if(stopped||windowPaused&&(!closingRetained||teardownId===undefined))return;
+ if(closingRetained&&inFlightSaveId!==undefined){
+  if(!pausedSave)rejectUnavailable(inFlightSaveId);
+  inFlightSaveId=undefined;
+ }
  const save=pausedSave;
- if(!save||windowPaused&&(!closingRetained||teardownId===undefined))return;
+ if(!save)return;
  pausedSave=undefined;
- if(stopped||save.generation!==generation)return;
+ if(save.generation!==generation)return;
  if(closingRetained){
   if(finalSaveId!==undefined)return;
   finalSaveId=save.message.id;
  }
- void invoke({op:'message',message:save.message}).catch(fail);
+ void forwardMessage(save.message).catch(fail);
 };
 const deliverPendingTeardown=()=>{
  const reply=pendingTeardown;
@@ -72,7 +85,7 @@ const deliverPendingTeardown=()=>{
  if(!reply)return;
  if(closingRetained)teardownId=reply.id;
  relay(reply);
- releasePausedSave();
+ releaseSaves();
 };
 const fail=error=>{
  if(stopped)return;
@@ -108,7 +121,7 @@ window.addEventListener('message',event=>{
    if(!windowPaused){
     hiddenContextDelivered=false;
     resumeVersion++;
-    releasePausedSave();
+    releaseSaves();
     const context=pendingVisibleContext;
     pendingVisibleContext=undefined;
     if(context)relay(context);
@@ -148,7 +161,7 @@ window.addEventListener('message',event=>{
    if(message.id!==teardownId||!('result' in message||'error' in message))return;
    stop();
   }
-  void invoke({op:'message',message}).catch(fail);
+  void forwardMessage(message).catch(fail);
   return;
  }
  if(windowPaused){
@@ -158,12 +171,12 @@ window.addEventListener('message',event=>{
   }
   if(typeof message.method==='string'&&'id' in message){
    if(!hiddenActivityReported){hiddenActivityReported=true;localNotice('${mcpAppSandboxNotice.hiddenActivity}');}
-   frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},resourceOrigin);
+   rejectUnavailable(message.id);
   }
   return;
  }
  if(message.method==='ui/initialize'&&initialized){
-  generation++;pendingVisibleContext=pendingTeardown=undefined;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
+  generation++;pendingVisibleContext=pendingTeardown=inFlightSaveId=undefined;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
   const current=generation;
   clearTimeout(initializationTimer);
   initializationTimer=setTimeout(()=>{if(generation===current&&!initialized)fail();},45000);
@@ -181,7 +194,7 @@ window.addEventListener('message',event=>{
    initialToolId=message.id;
    if(firstToolStartUntil!==undefined)toolActivity(true);
   }
-  await invoke({op:'message',message});
+  await forwardMessage(message);
  };
  // Await handshake receipts, not long-running tool calls, before the next document.
  const delivery=handshakeDelivery?handshakeDelivery.then(send):send();
@@ -209,7 +222,7 @@ async function poll(){
     if(reply?.method==='ui/resource-teardown'&&'id' in reply&&teardownId===undefined)teardownId=reply.id;
     else if(finalSaveId===undefined||reply?.method!==undefined||reply?.id!==finalSaveId)continue;
     frame.contentWindow.postMessage(reply,resourceOrigin);
-    releasePausedSave();
+    releaseSaves();
     continue;
    }
    if(event.openLink){

@@ -13,7 +13,7 @@ const hiddenActivity = { jsonrpc: '2.0', method: 'ui/notifications/sandbox-hidde
 const unavailable = (id: number) => ({ jsonrpc: '2.0', id, error: { code: -32000, message: 'MCP_APP_VIEW_UNAVAILABLE' } });
 
 beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 function releasedSdk(): typeof createViewState {
   const bytes = readFileSync(new URL('../../cindy-brain/__tests__/fixtures/view-baseline-v0.1.135/view-state-sdk-v0.1.137.js.txt', import.meta.url));
@@ -178,4 +178,98 @@ it('drops a held save once the wrapper has stopped', async () => {
   f.closeRetained();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(f.forwarded()).toEqual([]);
+});
+
+it.each(sdks)('flushes the second edit from the %s SDK when retained close discards the first receipt', async (_, load) => {
+  const f = wrapper();
+  const state = load()(page(f), { version: 1, note: 'initial' });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const save = (id: number, note: string) => ({
+    jsonrpc: '2.0', method: 'cindy/view-state/set', id, params: { state: { version: 1, note } },
+  });
+  const first = save(100, 'first');
+  const last = save(101, 'last');
+  const teardown = { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} };
+  state.set(first.params.state);
+  await vi.advanceTimersByTimeAsync(500);
+  await f.acknowledge();
+  state.set(last.params.state);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(f.forwarded()).toEqual([first]);
+  f.pause(true);
+  await f.poll([{ seq: 1, generation: 0, message: {
+    jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { cindy: { window: { visible: false } } },
+  } }]);
+  f.closeRetained();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.forwarded()).toEqual([first]);
+  expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalledWith(unavailable(100), resourceOrigin);
+
+  await f.poll([{ seq: 2, generation: 0, message: teardown }]);
+  expect(f.forwarded()).toEqual([first, last]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(unavailable(100), resourceOrigin);
+  await f.acknowledge();
+  f.fromPage(save(102, 'extra'));
+  f.fromPage({ jsonrpc: '2.0', method: 'tools/list', id: 103 });
+  f.fromPage({ jsonrpc: '2.0', id: 40, result: {} });
+  const receipt = { jsonrpc: '2.0', id: 101, result: {} };
+  await f.poll([
+    { seq: 3, generation: 0, message: { ...receipt, id: 100 } },
+    { seq: 4, generation: 1, message: receipt },
+  ]);
+  await vi.advanceTimersByTimeAsync(899);
+  expect(f.forwarded()).toEqual([first, last]);
+  expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalledWith({ ...receipt, id: 100 }, resourceOrigin);
+  await f.poll([{ seq: 5, generation: 0, message: receipt }]);
+  const closed = [first, last, { jsonrpc: '2.0', id: 41, result: {} }];
+  expect(f.forwarded()).toEqual(closed);
+  f.fromPage(save(104, 'after close'));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.forwarded()).toEqual(closed);
+  expect(warn).toHaveBeenCalledExactlyOnceWith('VIEW_STATE_SAVE_FAILED');
+  expect(f.parent.postMessage).not.toHaveBeenCalledWith(hiddenActivity, '*');
+});
+
+it('abandons only the resumed save still waiting for a receipt when teardown arrives before close', async () => {
+  const f = wrapper();
+  const save = { jsonrpc: '2.0', method: 'ui/set-view-state', id: 0, params: { state: { note: 'first' } } };
+  const teardown = { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} };
+  f.pause(true);
+  f.fromPage(save);
+  f.pause(false);
+  f.fromPage({ jsonrpc: '2.0', method: 'tools/list', id: 7 });
+  await f.acknowledge();
+  f.pause(true);
+  await f.poll([
+    { seq: 1, generation: 1, message: { jsonrpc: '2.0', id: 0, result: {} } },
+    { seq: 2, generation: 0, message: teardown },
+  ]);
+  expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalled();
+  f.closeRetained();
+  f.closeRetained();
+  expect(f.frame.contentWindow.postMessage.mock.calls).toEqual([[teardown, resourceOrigin], [unavailable(0), resourceOrigin]]);
+});
+
+it.each(['result', 'error', 'replacement'])('does not cancel a previous save after %s', async ending => {
+  const f = wrapper();
+  f.fromPage({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+  await f.acknowledge();
+  f.fromPage({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { note: 'first' } } });
+  await f.acknowledge();
+  if (ending === 'replacement') {
+    f.fromPage({ jsonrpc: '2.0', method: 'ui/initialize', id: 1, params: {} });
+    await f.acknowledge();
+    f.fromPage({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    await f.acknowledge();
+  } else {
+    const reply = { jsonrpc: '2.0', id: 100, [ending]: ending === 'result' ? {} : { code: -32603, message: 'failed' } };
+    await f.poll([{ seq: 1, generation: 0, message: reply }]);
+    expect(f.frame.contentWindow.postMessage).toHaveBeenCalledExactlyOnceWith(reply, resourceOrigin);
+  }
+  f.pause(true);
+  f.closeRetained();
+  const teardown = { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} };
+  await f.poll([{ seq: 2, generation: ending === 'replacement' ? 1 : 0, message: teardown }]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith(teardown, resourceOrigin);
+  expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalledWith(unavailable(100), resourceOrigin);
 });
