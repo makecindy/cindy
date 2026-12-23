@@ -63,7 +63,20 @@ async function openHostSession(
     if (graceTimer) clearTimeout(graceTimer);
     graceTimer = null;
   };
-  const close = () => lifetime.abort();
+  const close = () => {
+    const stopTicket = ticket;
+    const stopGeneration = generation;
+    if (stopTicket && stopGeneration !== undefined) {
+      const stop = findHostIpcEntry(DEVICE_TERMINAL.STOP);
+      if (stop) {
+        try {
+          void Promise.resolve(proxy.invoke(stop, [stopTicket, stopGeneration], origin)).catch(() => undefined);
+        } catch {
+        }
+      }
+    }
+    lifetime.abort();
+  };
   const shutdown = () => {
     clearGrace();
     const current = bound;

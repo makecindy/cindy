@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({
@@ -10,6 +11,7 @@ const fixture = vi.hoisted(() => ({
   canUseDeviceLink: true,
   prewarm: true,
   hostsChanged: new Set<() => void>(),
+  accountOwner: null as string | null,
 }));
 
 vi.mock('electron', () => ({
@@ -21,7 +23,14 @@ vi.mock('electron', () => ({
 vi.mock('../../logger', () => ({
   createLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }),
 }));
-vi.mock('../../appSessionState', () => ({ isAppSessionBoundaryPending: () => false }));
+vi.mock('../../appSessionState', () => ({
+  isAppSessionBoundaryPending: () => false,
+  getActiveAppSession: () => ({
+    mode: fixture.accountOwner ? 'cloud' : 'signed-out',
+    dataOwnerId: fixture.accountOwner,
+    generation: 1,
+  }),
+}));
 vi.mock('../../appCapabilities', () => ({
   getAppCapabilities: () => ({ canUseDeviceLink: fixture.canUseDeviceLink }),
 }));
@@ -149,6 +158,7 @@ afterEach(() => {
   fixture.canUseDeviceLink = true;
   fixture.prewarm = true;
   fixture.hostsChanged.clear();
+  fixture.accountOwner = null;
 });
 
 const hostsChanged = () => fixture.hostsChanged.forEach((listener) => listener());
@@ -255,7 +265,7 @@ it('keeps the hidden spare only while some device is reachable over ssh', async 
   await call(DEVICE_TERMINAL.START, win, call(DEVICE_TERMINAL.STATE, win).generation, 80, 24);
   await vi.waitFor(() => expect(live()).toHaveLength(2));
 
-  fixture.aliases.clear();
+  fixture.prewarm = false;
   hostsChanged();
   await vi.waitFor(() => expect(live()).toEqual([win]));
   expect(fixture.spawns[0].pty.killed).toBe(false);
@@ -618,6 +628,118 @@ it('passes the tmux retention option through to ssh program construction', async
   expect(session).not.toContain('cloud');
   expect(fixture.spawns[1].args).toEqual(['cindy-singapore', 'tmux=' + session]);
   expect(fixture.spawns[0].pty.killed).toBe(true);
+});
+
+it('scopes tmux retention and session names by the active account', async () => {
+  const programCalls: Array<[string, string | null | undefined]> = [];
+  setup({
+    enableSpareReplenish: false,
+    program: (alias, session) => {
+      programCalls.push([alias, session]);
+      return { command: '/usr/bin/ssh', args: [alias] };
+    },
+  });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  fixture.accountOwner = 'account-secret-a';
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const snapshot = call(DEVICE_TERMINAL.STATE, win);
+  const expectedScope = createHash('sha256').update('account-secret-a').digest('hex').slice(0, 16);
+  expect(snapshot.tmuxScope).toBe(expectedScope);
+  expect(snapshot.tmuxScope).not.toContain('secret');
+  await call(DEVICE_TERMINAL.START, win, snapshot.generation, 80, 24, true);
+  expect(programCalls).toEqual([['cindy-singapore', tmuxSessionName('cloud', 'account-secret-a')]]);
+
+  fixture.accountOwner = null;
+  expect(call(DEVICE_TERMINAL.STATE, win).tmuxScope)
+    .toBe(createHash('sha256').update('signed-out').digest('hex').slice(0, 16));
+});
+
+it('ends a local session and notifies the renderer when its ssh alias changes', async () => {
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 60_000 });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  const pty = fixture.spawns[0].pty;
+  win.webContents.send.mockClear();
+
+  fixture.aliases.set('cloud', 'cindy-rotated');
+  hostsChanged();
+  await vi.waitFor(() => expect(pty.killed).toBe(true));
+  expect(call(DEVICE_TERMINAL.STATE, win).target?.alias).toBe('cindy-rotated');
+  expect(pushed(win, DEVICE_TERMINAL.EXIT)).toEqual([
+    { generation, exit: { code: null, signal: 'alias-changed' } },
+  ]);
+});
+
+it('keeps the previous target alias when the ssh alias becomes unavailable', async () => {
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 60_000 });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  const pty = fixture.spawns[0].pty;
+  win.webContents.send.mockClear();
+
+  fixture.aliases.delete('cloud');
+  hostsChanged();
+  await vi.waitFor(() => expect(pty.killed).toBe(true));
+  expect(call(DEVICE_TERMINAL.STATE, win).target?.alias).toBe('cindy-singapore');
+  expect(pushed(win, DEVICE_TERMINAL.EXIT)).toEqual([
+    { generation, exit: { code: null, signal: 'alias-changed' } },
+  ]);
+});
+
+it('leaves a local session running when ssh hosts change without an alias change', async () => {
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 60_000 });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  const pty = fixture.spawns[0].pty;
+  win.webContents.send.mockClear();
+
+  hostsChanged();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(pty.killed).toBe(false);
+  expect(pushed(win, DEVICE_TERMINAL.EXIT)).toEqual([]);
+});
+
+it('ignores ssh alias changes for Host mode entries', async () => {
+  const opener = new AbortController();
+  const terminal = new AbortController();
+  const retireDocument = vi.fn();
+  const proxy = {
+    retireDocument,
+    captureEvent: () => async () => {},
+    async invoke(entry: { channel: string }) {
+      return entry.channel === DEVICE_TERMINAL.OPEN ? 'ticket' : 'instance';
+    },
+  };
+  const stream = { streamId: 'stream', signal: new AbortController().signal, subscribe: () => () => {}, terminal: vi.fn() };
+  setup({ enableSpareReplenish: false, host: {
+    stream: () => stream, proxy: () => proxy,
+    document: (sender: any) => sender === mainSender
+      ? { id: 'source', signal: opener.signal }
+      : { id: 'terminal', signal: terminal.signal },
+  } });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await call(DEVICE_TERMINAL.OPEN, { webContents: mainSender }, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  win.webContents.send.mockClear();
+
+  fixture.aliases.set('cloud', 'cindy-rotated');
+  hostsChanged();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(pushed(win, DEVICE_TERMINAL.EXIT)).toEqual([]);
+  expect(retireDocument).not.toHaveBeenCalled();
+  expect(call(DEVICE_TERMINAL.STATE, win).target?.alias).toBe('');
 });
 
 it('recovers a Host terminal inside the grace window with the same ticket and replays output', async () => {

@@ -10,6 +10,7 @@ export const DEVICE_TERMINAL = {
   LOCALE: 'device-terminal:locale',
   DATA: 'device-terminal:data',
   EXIT: 'device-terminal:exit',
+  STOP: 'device-terminal:stop',
 } as const;
 
 export const DEVICE_TERMINAL_RECOVERY_GRACE_MS = 60_000;
@@ -24,6 +25,7 @@ export interface DeviceTerminalTarget {
 export interface DeviceTerminalSnapshot {
   generation: number;
   target: (DeviceTerminalTarget & { alias: string }) | null;
+  tmuxScope?: string;
 }
 
 export interface DeviceTerminalExit {

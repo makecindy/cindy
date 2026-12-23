@@ -90,10 +90,11 @@ vi.mock('@/i18n', () => ({
 
 import { DeviceTerminalWindow } from '../DeviceTerminalWindow';
 
-function makeSnapshot(generation: number): DeviceTerminalSnapshot {
+function makeSnapshot(generation: number, tmuxScope?: string): DeviceTerminalSnapshot {
   return {
     generation,
     target: { deviceId: 'dev-1', name: `host-${generation}`, alias: `host-${generation}` },
+    tmuxScope,
   };
 }
 
@@ -290,6 +291,74 @@ describe('DeviceTerminalWindow frame write batching', () => {
     await act(async () => {});
     expect(api.start).toHaveBeenCalledWith(1, 80, 24, true);
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('restarts a running session with the new tmux setting when toggled', async () => {
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    const api = window.electronAPI.deviceTerminal as unknown as { start: ReturnType<typeof vi.fn> };
+    expect(api.start).toHaveBeenCalledWith(1, 80, 24, false);
+    api.start.mockClear();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch'));
+    });
+    expect(api.start).toHaveBeenCalledTimes(1);
+    expect(api.start).toHaveBeenCalledWith(1, 80, 24, true);
+  });
+
+  it('disables the tmux switch while the session is starting', async () => {
+    const api = window.electronAPI.deviceTerminal as unknown as { start: ReturnType<typeof vi.fn> };
+    let release: (() => void) | undefined;
+    api.start.mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    const toggle = screen.getByRole('switch') as HTMLButtonElement;
+    expect(toggle.disabled).toBe(true);
+    fireEvent.click(toggle);
+    expect(api.start).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      release?.();
+    });
+    expect(toggle.disabled).toBe(false);
+  });
+
+  it('only persists the tmux setting when the session is not running', async () => {
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    const api = window.electronAPI.deviceTerminal as unknown as { start: ReturnType<typeof vi.fn> };
+    api.start.mockClear();
+    await act(async () => {
+      onExitListener?.({ generation: 1, exit: { code: 0, signal: null } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch'));
+    });
+    expect(api.start).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem('cindy.device-terminal.tmux.dev-1')).toBe('1');
+  });
+
+  it('isolates tmux retention storage by tmuxScope', async () => {
+    const api = window.electronAPI.deviceTerminal as unknown as {
+      start: ReturnType<typeof vi.fn>;
+      state: ReturnType<typeof vi.fn>;
+    };
+    api.state.mockResolvedValue(makeSnapshot(1, 'scope-a'));
+    const first = render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch'));
+    });
+    expect(window.localStorage.getItem('cindy.device-terminal.tmux.scope-a.dev-1')).toBe('1');
+    expect(window.localStorage.getItem('cindy.device-terminal.tmux.dev-1')).toBeNull();
+    first.unmount();
+
+    api.state.mockResolvedValue(makeSnapshot(1, 'scope-b'));
+    api.start.mockClear();
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false');
+    expect(api.start).toHaveBeenCalledWith(1, 80, 24, false);
+    expect(window.localStorage.getItem('cindy.device-terminal.tmux.scope-b.dev-1')).toBeNull();
   });
 
   it('detects a split tmux-missing marker, hides it from xterm, and shows feedback', async () => {

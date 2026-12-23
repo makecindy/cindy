@@ -36,22 +36,22 @@ type Phase =
 const START_ERRORS: readonly DeviceTerminalStartError[] = ['SSH_NOT_READY', 'SSH_NOT_FOUND', 'SPAWN_FAILED'];
 const TMUX_STORAGE_PREFIX = 'cindy.device-terminal.tmux.';
 
-function tmuxStorageKey(deviceId: string): string {
-  return TMUX_STORAGE_PREFIX + deviceId;
+function tmuxStorageKey(deviceId: string, tmuxScope?: string): string {
+  return tmuxScope ? TMUX_STORAGE_PREFIX + tmuxScope + '.' + deviceId : TMUX_STORAGE_PREFIX + deviceId;
 }
 
-function readTmuxRetain(deviceId: string): boolean {
+function readTmuxRetain(deviceId: string, tmuxScope?: string): boolean {
   try {
-    return window.localStorage.getItem(tmuxStorageKey(deviceId)) === '1';
+    return window.localStorage.getItem(tmuxStorageKey(deviceId, tmuxScope)) === '1';
   } catch {
     return false;
   }
 }
 
-function writeTmuxRetain(deviceId: string, enabled: boolean): void {
+function writeTmuxRetain(deviceId: string, tmuxScope: string | undefined, enabled: boolean): void {
   try {
-    if (enabled) window.localStorage.setItem(tmuxStorageKey(deviceId), '1');
-    else window.localStorage.removeItem(tmuxStorageKey(deviceId));
+    if (enabled) window.localStorage.setItem(tmuxStorageKey(deviceId, tmuxScope), '1');
+    else window.localStorage.removeItem(tmuxStorageKey(deviceId, tmuxScope));
   } catch {
   }
 }
@@ -144,6 +144,14 @@ export function DeviceTerminalWindow() {
   const apply = useCallback(
     (next: DeviceTerminalSnapshot) => {
       if (next.generation < generationRef.current) return;
+      const deviceId = next.target?.deviceId ?? null;
+      const tmuxKey = deviceId ? (next.tmuxScope ?? '') + '\u0000' + deviceId : null;
+      if (tmuxKey !== tmuxDeviceRef.current) {
+        tmuxDeviceRef.current = tmuxKey;
+        const stored = deviceId ? readTmuxRetain(deviceId, next.tmuxScope) : false;
+        tmuxRetainRef.current = stored;
+        setTmuxRetain(stored);
+      }
       if (next.generation === generationRef.current) {
         setSnapshot(next);
         return;
@@ -151,13 +159,6 @@ export function DeviceTerminalWindow() {
       generationRef.current = next.generation;
       boundRef.current = next.target !== null;
       setSnapshot(next);
-      const deviceId = next.target?.deviceId ?? null;
-      if (deviceId !== tmuxDeviceRef.current) {
-        tmuxDeviceRef.current = deviceId;
-        const stored = deviceId ? readTmuxRetain(deviceId) : false;
-        tmuxRetainRef.current = stored;
-        setTmuxRetain(stored);
-      }
       markerPendingRef.current = '';
       setTmuxMissing(false);
       terminalRef.current?.writeBatcher.clear();
@@ -275,9 +276,11 @@ export function DeviceTerminalWindow() {
 
   const name = snapshot?.target?.name ?? '';
   const toggleTmuxRetain = (enabled: boolean) => {
+    if (phase.kind === 'starting') return;
     tmuxRetainRef.current = enabled;
     setTmuxRetain(enabled);
-    if (snapshot?.target?.deviceId) writeTmuxRetain(snapshot.target.deviceId, enabled);
+    if (snapshot?.target?.deviceId) writeTmuxRetain(snapshot.target.deviceId, snapshot.tmuxScope, enabled);
+    if (phase.kind === 'running') start(generationRef.current);
   };
   const reconnect = () => {
     if (!boundRef.current) return;
@@ -310,7 +313,7 @@ export function DeviceTerminalWindow() {
           </span>
           <Switch
             checked={tmuxRetain}
-            disabled={!snapshot?.target}
+            disabled={!snapshot?.target || phase.kind === 'starting'}
             aria-label={t('deviceTerminal.keepSession')}
             onCheckedChange={toggleTmuxRetain}
           />

@@ -36,7 +36,7 @@ async function fixture(t: TestContext, native = false, options: DeviceTerminalEx
   };
   const mutable = {
     leaseValid: true, recipientValid: true, originValid: true, recordId: deviceId,
-    hostId: 'studio', windowDevice: deviceId, state: 'ready' as 'ready' | 'unavailable',
+    hostId: 'studio', alias: 'studio', windowDevice: deviceId, state: 'ready' as 'ready' | 'unavailable',
     beforeDevice: async () => {}, beforeWindow: async () => {}, duringSpawn: () => {},
   };
   const events: Array<{ instance: string; generation: number; chunk?: string; exit?: unknown }> = [];
@@ -84,8 +84,9 @@ async function fixture(t: TestContext, native = false, options: DeviceTerminalEx
     captureLease: () => ({ signal: life.lease.signal, assertCurrent() { assert.ok(mutable.leaseValid); } }),
     captureDevice: async () => {
       await mutable.beforeDevice();
-      return { deviceId: mutable.recordId, hostId: mutable.hostId, alias: 'studio', state: mutable.state,
-        signal: life.device.signal, assertCurrent() {} };
+      const alias = mutable.alias;
+      return { deviceId: mutable.recordId, hostId: mutable.hostId, alias, state: mutable.state,
+        signal: life.device.signal, assertCurrent() { assert.equal(mutable.alias, alias); } };
     },
     handoff: async () => {
       await mutable.beforeWindow();
@@ -243,9 +244,19 @@ test('device terminal adds tmux retention only when requested with a safe sessio
   const args = f.calls.commands[1]!;
   assert.deepEqual(args.slice(0, 7), ['ssh', ...KEEPALIVE, '-tt', 'studio']);
   assert.equal(args.length, 8);
-  assert.match(args[7]!, new RegExp('tmux new-session -A -s ' + tmuxSessionName('other') + '$'));
+  assert.match(args[7]!, new RegExp('tmux new-session -A -s ' + tmuxSessionName('other', f.account.dataOwnerId) + '$'));
   assert.match(args[7]!, /^command -v tmux .* exit 127; \}; exec tmux/);
   assert.ok(!args[7]!.includes('\u001b'));
+});
+
+test('device terminal reports an alias-changed exit and kills the PTY when the target alias changes', async t => {
+  const f = await fixture(t);
+  const gen = await f.open();
+  const id = await f.start(gen);
+  f.mutable.alias = 'renamed';
+  f.callbacks[0].data('after');
+  assert.deepEqual(f.events, [{ generation: gen, instance: id, exit: { code: null, signal: 'alias-changed' } }]);
+  assert.equal(f.calls.kills, 1);
 });
 
 test('device terminal checks the account at native stdin flush and the recipient at output delivery', async t => {

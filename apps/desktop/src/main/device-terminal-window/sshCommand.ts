@@ -6,9 +6,10 @@ import { DEVICE_TERMINAL_TMUX_MISSING_MARKER } from '../../shared/deviceTerminal
 
 const SAFE_ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_TMUX_SESSION = /^[A-Za-z0-9_-]{1,64}$/;
-const SERVER_ALIVE_INTERVAL = /^\s*serveraliveinterval(?:[\s=]|$)/i;
-const INCLUDE = /^\s*include(?:[\s=]|$)/i;
-const KEEPALIVE_ARGS = ['-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=3'] as const;
+const CONFIG_LINE = /^\s*([A-Za-z][A-Za-z0-9]*)(?:\s*=\s*|\s+)(.*)$/;
+const CONFIG_BARE = /^\s*([A-Za-z][A-Za-z0-9]*)\s*$/;
+const SERVER_ALIVE_INTERVAL_ARG = ['-o', 'ServerAliveInterval=20'] as const;
+const SERVER_ALIVE_COUNT_MAX_ARG = ['-o', 'ServerAliveCountMax=3'] as const;
 const MAX_INCLUDE_DEPTH = 8;
 
 export function isSafeSshAlias(alias: string): boolean {
@@ -34,45 +35,46 @@ export interface ResolveSshProgramOptions extends SshConfigProbeOptions {
   tmuxSession?: string | null;
 }
 
-export function sshConfigSetsServerAliveInterval(options: SshConfigProbeOptions = {}): boolean {
+export interface SshKeepaliveFlags {
+  interval: boolean;
+  countMax: boolean;
+}
+
+interface KeepaliveScan {
+  sshDir: string;
+  home: string;
+  readFile: (file: string) => string | null;
+  listFiles: (pattern: string) => string[];
+  visited: Set<string>;
+  flags: SshKeepaliveFlags;
+}
+
+export function sshConfigKeepalive(alias: string, options: SshConfigProbeOptions = {}): SshKeepaliveFlags {
   const home = options.homeDir ?? os.homedir();
   const sshDir = path.join(home, '.ssh');
   const readFile = options.readFile ?? readConfigFile;
   const listFiles = options.listFiles ?? expandGlob;
-  const visited = new Set<string>();
-  const visit = (file: string, depth: number): boolean => {
-    if (depth > MAX_INCLUDE_DEPTH) return false;
-    const key = path.resolve(file);
-    if (visited.has(key)) return false;
-    visited.add(key);
-    let text: string | null;
-    try {
-      text = readFile(file);
-    } catch {
-      return false;
-    }
-    if (text === null) return false;
-    if (configTextSetsServerAliveInterval(text)) return true;
-    for (const line of text.split(/\r?\n/)) {
-      if (!INCLUDE.test(line)) continue;
-      for (const token of includeTokens(line)) {
-        const pattern = resolveIncludePath(token, sshDir, home);
-        for (const included of listFiles(pattern)) {
-          if (visit(included, depth + 1)) return true;
-        }
-      }
-    }
-    return false;
+  const scan: KeepaliveScan = {
+    sshDir, home, readFile, listFiles, visited: new Set<string>(), flags: { interval: false, countMax: false },
   };
-  return visit(path.join(sshDir, 'config'), 0);
+  const root = path.resolve(path.join(sshDir, 'config'));
+  scan.visited.add(root);
+  processConfigFile(root, true, alias, scan, 0);
+  return scan.flags;
 }
 
-export function configTextSetsServerAliveInterval(text: string): boolean {
-  return text.split(/\r?\n/).some((line) => SERVER_ALIVE_INTERVAL.test(line));
+export function configTextKeepalive(text: string, alias: string): SshKeepaliveFlags {
+  const scan: KeepaliveScan = {
+    sshDir: '', home: '', readFile: () => null, listFiles: () => [], visited: new Set<string>(),
+    flags: { interval: false, countMax: false },
+  };
+  processConfigText(text, true, alias, scan, 0);
+  return scan.flags;
 }
 
-export function tmuxSessionName(deviceId: string): string {
-  return 'cindy-' + createHash('sha256').update(deviceId).digest('hex').slice(0, 16);
+export function tmuxSessionName(deviceId: string, accountId?: string | null): string {
+  const input = accountId ? accountId + '\0' + deviceId : deviceId;
+  return 'cindy-' + createHash('sha256').update(input).digest('hex').slice(0, 16);
 }
 
 export function tmuxRemoteCommand(session: string): string | null {
@@ -90,8 +92,10 @@ export function resolveSshProgram(alias: string, options: ResolveSshProgramOptio
   if (!command) return null;
   const args: string[] = [];
   const homeDir = options.homeDir ?? (platform === 'win32' ? env.USERPROFILE : env.HOME) ?? os.homedir();
-  if (options.keepalive !== false && !sshConfigSetsServerAliveInterval({ ...options, homeDir })) {
-    args.push(...KEEPALIVE_ARGS);
+  if (options.keepalive !== false) {
+    const keepalive = sshConfigKeepalive(alias, { ...options, homeDir });
+    if (!keepalive.interval) args.push(...SERVER_ALIVE_INTERVAL_ARG);
+    if (!keepalive.countMax) args.push(...SERVER_ALIVE_COUNT_MAX_ARG);
   }
   if (options.tmuxSession) {
     const remote = tmuxRemoteCommand(options.tmuxSession);
@@ -146,12 +150,88 @@ function readConfigFile(file: string): string | null {
   }
 }
 
-function includeTokens(line: string): string[] {
-  const rest = line.replace(/^\s*include(?:[\s=])*/i, '').trim();
+function processConfigFile(file: string, active: boolean, alias: string, scan: KeepaliveScan, depth: number): void {
+  if (depth > MAX_INCLUDE_DEPTH) return;
+  const text = safeRead(scan.readFile, file);
+  if (text === null) return;
+  processConfigText(text, active, alias, scan, depth);
+}
+
+function safeRead(readFile: (file: string) => string | null, file: string): string | null {
+  try {
+    return readFile(file);
+  } catch {
+    return null;
+  }
+}
+
+function processConfigText(text: string, initialActive: boolean, alias: string, scan: KeepaliveScan, depth: number): void {
+  let active = initialActive;
+  for (const line of text.split(/\r?\n/)) {
+    const parsed = parseConfigLine(line);
+    if (!parsed) continue;
+    if (parsed.keyword === 'host') {
+      active = hostBlockMatches(parsed.value, alias);
+      continue;
+    }
+    if (parsed.keyword === 'match') {
+      active = true;
+      continue;
+    }
+    if (parsed.keyword === 'include') {
+      if (!active || depth >= MAX_INCLUDE_DEPTH) continue;
+      for (const token of tokenizeValues(parsed.value)) {
+        const pattern = resolveIncludePath(token, scan.sshDir, scan.home);
+        for (const included of scan.listFiles(pattern)) {
+          const key = path.resolve(included);
+          if (scan.visited.has(key)) continue;
+          scan.visited.add(key);
+          processConfigFile(included, active, alias, scan, depth + 1);
+        }
+      }
+      continue;
+    }
+    if (!active) continue;
+    if (parsed.keyword === 'serveraliveinterval') scan.flags.interval = true;
+    else if (parsed.keyword === 'serveralivecountmax') scan.flags.countMax = true;
+  }
+}
+
+function parseConfigLine(line: string): { keyword: string; value: string } | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith('#')) return null;
+  const match = CONFIG_LINE.exec(line) ?? CONFIG_BARE.exec(line);
+  if (!match) return null;
+  return { keyword: match[1]!.toLowerCase(), value: (match[2] ?? '').trim() };
+}
+
+function hostBlockMatches(value: string, alias: string): boolean {
+  let matched = false;
+  for (const token of tokenizeValues(value)) {
+    const negated = token.startsWith('!');
+    const pattern = negated ? token.slice(1) : token;
+    if (!globMatchesAlias(pattern, alias)) continue;
+    if (negated) return false;
+    matched = true;
+  }
+  return matched;
+}
+
+function globMatchesAlias(pattern: string, alias: string): boolean {
+  let source = '^';
+  for (const char of pattern.toLowerCase()) {
+    if (char === '*') source += '.*';
+    else if (char === '?') source += '.';
+    else source += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(source + '$').test(alias.toLowerCase());
+}
+
+function tokenizeValues(value: string): string[] {
   const tokens: string[] = [];
   const pattern = /"([^"]*)"|'([^']*)'|(\S+)/g;
   let match: RegExpExecArray | null;
-  while ((match = pattern.exec(rest)) !== null) tokens.push(match[1] ?? match[2] ?? match[3]!);
+  while ((match = pattern.exec(value)) !== null) tokens.push(match[1] ?? match[2] ?? match[3]!);
   return tokens;
 }
 

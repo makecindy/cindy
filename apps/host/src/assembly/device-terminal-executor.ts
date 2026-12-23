@@ -143,12 +143,32 @@ export function createDeviceTerminalExecutor(ports: DeviceTerminalPorts, options
     if (!bindings.has(binding)) stale();
   }
 
+  function targetInvalid(binding: Binding) {
+    try {
+      return checkTarget(binding.device, binding.deviceId) !== binding.alias;
+    } catch {
+      return true;
+    }
+  }
+
+  function notifyAliasChanged(binding: Binding, instance: string) {
+    if (binding.detached) return;
+    try {
+      binding.window.deliver({
+        generation: binding.generation, instance, exit: { code: null, signal: 'alias-changed' },
+      });
+    } catch {
+    }
+  }
+
   function check(binding: Binding) {
+    const run = binding.run;
     try {
       checkHard(binding);
       if (binding.detached) stale();
       current(binding.window);
     } catch (error) {
+      if (run && targetInvalid(binding)) notifyAliasChanged(binding, run.id);
       retire(binding);
       throw error;
     }
@@ -242,7 +262,10 @@ export function createDeviceTerminalExecutor(ports: DeviceTerminalPorts, options
       if ('chunk' in payload) binding.buffer.append(payload.chunk);
       if (binding.detached) return;
       try { binding.window.deliver({ generation: binding.generation, instance: id, ...payload }); }
-      catch { retire(binding); }
+      catch {
+        if (targetInvalid(binding)) notifyAliasChanged(binding, id);
+        retire(binding);
+      }
     };
     const manager = new PtyManager<TerminalOwner>({
       spawn(command, args, options) {
@@ -298,7 +321,7 @@ export function createDeviceTerminalExecutor(ports: DeviceTerminalPorts, options
         retire(binding);
         throw error;
       }
-    }, alias => program(alias, tmuxRetain === true ? tmuxSessionName(binding.deviceId) : null), () => stop(binding), (resolved, width, height) => {
+    }, alias => program(alias, tmuxRetain === true ? tmuxSessionName(binding.deviceId, binding.opener.owner) : null), () => stop(binding), (resolved, width, height) => {
       instance = launch(binding, resolved, width, height);
     });
     assertStart();

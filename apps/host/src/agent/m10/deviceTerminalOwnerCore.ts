@@ -76,6 +76,9 @@ export function createDeviceTerminalOwner(
       authority.assertDeliveryCurrent();
       if (revision(file) !== version) denied();
     };
+    const assertRegistrationCurrent = () => {
+      if (revision(file) !== version) denied();
+    };
     const source: TerminalSource = {
       owner, ownerGeneration, document: registration, signal, assertCurrent, self, profile: s.profileDir,
       lease: { profile: lease.profile, assertCurrent, signal }, ssh: runtime.pool,
@@ -195,7 +198,7 @@ export function createDeviceTerminalOwner(
             handoff = createTerminalDocumentHandoff({
               current: sender => sender === registration ? source : null,
               registration: id => id === deviceId && alias ? {
-                deviceId, alias, hostId: alias, state: 'ready', signal, assertCurrent,
+                deviceId, alias, hostId: alias, state: 'ready', signal, assertCurrent: assertRegistrationCurrent,
               } : null,
               refresh: async () => { await refresh(); },
               windows: { async handoff() {
@@ -231,6 +234,12 @@ export function createDeviceTerminalOwner(
         try { assertCurrent(); } catch (error) { retire(); throw error; }
         return handoff;
       },
+      stop(target: ReturnType<typeof caller>, epoch: number) {
+        if (target.registration.owner.dataOwnerId !== owner ||
+            target.registration.owner.ownerGeneration !== ownerGeneration) denied();
+        if (generation !== undefined && generation !== epoch) denied();
+        retire();
+      },
     };
     return session;
   }
@@ -246,6 +255,11 @@ export function createDeviceTerminalOwner(
     if (channel === 'device-terminal:start') {
       if (typeof first !== 'string' || typeof second !== 'number') denied();
       return (tickets.get(first) ?? denied()).start(target, second, third, fourth, fifth === true);
+    }
+    if (channel === 'device-terminal:stop') {
+      if (typeof first !== 'string' || typeof second !== 'number') denied();
+      (tickets.get(first) ?? denied()).stop(target, second);
+      return;
     }
     if (typeof first !== 'number' || typeof second !== 'string') denied();
     const doc = target.registration;

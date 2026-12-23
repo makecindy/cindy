@@ -1,5 +1,5 @@
 import { ipcMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import {
   DEVICE_TERMINAL,
@@ -10,7 +10,7 @@ import {
 } from '../../shared/deviceTerminal.js';
 import type { SupportedLocale } from '../../shared/locale.js';
 import { getAppCapabilities } from '../appCapabilities.js';
-import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getSelfDeviceId } from '../device-link/index.js';
 import { t } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
@@ -95,6 +95,11 @@ export interface DeviceTerminalWindowsOptions {
 }
 
 const available = (): boolean => getAppCapabilities().canUseDeviceLink && !isAppSessionBoundaryPending();
+
+function tmuxScope(): string {
+  const owner = getActiveAppSession().dataOwnerId ?? 'signed-out';
+  return createHash('sha256').update(owner).digest('hex').slice(0, 16);
+}
 
 const createPtyOwner = (): PtyOwner => ({ isDestroyed: () => false, once: () => undefined });
 
@@ -258,7 +263,10 @@ export class DeviceTerminalWindows {
   }
 
   register(): void {
-    onSshDeviceHostsChanged(() => void this.syncSpare());
+    onSshDeviceHostsChanged(() => {
+      void this.syncSpare();
+      void this.refreshAliases();
+    });
     ipcMain.handle(DEVICE_TERMINAL.OPEN, (event, target) => {
       assertTrustedAppRendererEvent(event);
       return this.open(event.sender, target, event);
@@ -305,7 +313,7 @@ export class DeviceTerminalWindows {
     if (await this.reusableLocal(entry, sender, generation, cols, rows, check)) return;
     await startDeviceTerminal(cols, rows, check, () => readyDeviceSshAlias(entry.target!.deviceId), alias => {
       entry.target = { ...entry.target!, alias };
-      return this.program(alias, tmuxRetain ? tmuxSessionName(entry.target.deviceId) : null);
+      return this.program(alias, tmuxRetain ? tmuxSessionName(entry.target.deviceId, getActiveAppSession().dataOwnerId) : null);
     }, () => this.endSession(entry), (program, width, height) => {
       const id = `device-terminal-${randomUUID()}`;
       const owner = createPtyOwner();
@@ -353,6 +361,30 @@ export class DeviceTerminalWindows {
     const replay = session.buffer.snapshot();
     if (replay) this.send(sender, DEVICE_TERMINAL.DATA, { generation: entry.generation, chunk: replay });
     return true;
+  }
+
+  private async refreshAliases(): Promise<void> {
+    const epoch = this.epoch;
+    for (const entry of [...this.entries]) {
+      const session = entry.session;
+      const target = entry.target;
+      if (!session || session.kind !== 'local' || session.ending || !target) continue;
+      const deviceId = session.deviceId;
+      const alias = await readyDeviceSshAlias(deviceId);
+      if (epoch !== this.epoch) return;
+      if (entry.session !== session || session.ending || entry.target !== target || target.deviceId !== deviceId) continue;
+      if (alias === session.alias) continue;
+      this.endSession(entry);
+      entry.target = { ...target, alias: alias ?? target.alias };
+      const win = entry.window;
+      if (win) {
+        this.send(win.webContents, DEVICE_TERMINAL.EXIT, {
+          generation: entry.generation,
+          exit: { code: null, signal: 'alias-changed' },
+        });
+      }
+      this.publish(entry);
+    }
   }
 
   private async startHost(
@@ -509,7 +541,7 @@ export class DeviceTerminalWindows {
   }
 
   private snapshot(entry: Entry): DeviceTerminalSnapshot {
-    return { generation: entry.generation, target: entry.target ? { ...entry.target } : null };
+    return { generation: entry.generation, target: entry.target ? { ...entry.target } : null, tmuxScope: tmuxScope() };
   }
 
   private title(entry: Entry): string {

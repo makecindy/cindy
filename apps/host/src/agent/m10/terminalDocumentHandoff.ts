@@ -158,6 +158,14 @@ export function createTerminalDocumentHandoff(ports: TerminalHandoffPorts) {
           if (window !== target) stale();
         },
         deliver(event) {
+          if ('exit' in event && event.exit.signal === 'alias-changed') {
+            signal.throwIfAborted();
+            if (detached || window !== target || target.signal.aborted) stale();
+            target.assertCurrent();
+            if (epoch !== event.generation) stale();
+            target.deliver({ ...event, generation: target.generation });
+            return;
+          }
           checkHard();
           if (detached || window !== target) stale();
           checkWindow();

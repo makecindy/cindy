@@ -17,5 +17,6 @@ export const DEVICE_TERMINAL_IPC = [
   { ...local, channel: 'device-terminal:open', params: [target], result: id },
   { ...event, ipcKind: 'event', channel: 'device-terminal:resize', params: [generation, id, size, size] },
   { ...local, channel: 'device-terminal:start', params: [id, generation, size, size, tmuxRetain], result: id },
+  { ...local, channel: 'device-terminal:stop', params: [id, generation], result: { type: 'void' } },
   { ...event, ipcKind: 'event', channel: 'device-terminal:write', params: [generation, id, { type: 'string', maxLength: 1048576 }] },
 ] as const satisfies readonly HostIpcEntry[];
