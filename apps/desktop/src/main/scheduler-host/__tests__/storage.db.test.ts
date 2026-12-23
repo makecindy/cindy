@@ -646,7 +646,7 @@ it.each(['eligible', 'paused', 'archived', 'finished', 'manual-continue', 'runni
 
 it.each([
   'unchanged', 'interval edited after inserting run', 'interval edited during runner', 'prompt edited during runner',
-  'next check stretched for multiple PRs',
+  'nearby next check for multiple PRs', 'next check stretched for multiple PRs', 'webhook',
 ] as const)('settles PR watch dispatch failure when the schedule is %s', async mode => {
   const h = createStorageHarness();
   const now = 1_700_000_000_000;
@@ -685,9 +685,10 @@ it.each([
     h.sqlite.exec("INSERT INTO sessions (id, title) VALUES ('task', 'PR follow-up')");
     const schedule = await h.storage.insert(baseSchedule({
       targetSessionId: sessionId, intervalMs: 300_000, createdAt: now, updatedAt: now,
-      ...(mode === 'next check stretched for multiple PRs'
-        ? { nextFireAt: now + 300_000, preRunHook: { command: `gate ${url} https://github.com/o/r/pull/2` } }
-        : { nextFireAt: now + 300_000, prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' } }),
+      nextFireAt: now + 300_000,
+      ...(mode.endsWith('multiple PRs')
+        ? { preRunHook: { command: `gate ${url} https://github.com/o/r/pull/2` } }
+        : { prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' } }),
     }));
     await scheduler.start();
     if (mode === 'next check stretched for multiple PRs') {
@@ -703,13 +704,15 @@ it.each([
         return inserted;
       });
     }
-    await scheduler.dispatchEvent(schedule.id, {
+    await scheduler.dispatchEvent(schedule.id, mode === 'webhook' ? {
+      kind: 'webhook', webhook: { events: [], omitted: 0 },
+    } : {
       kind: 'watch', trigger: { kind: 'watch', source: 'pr-status', detail: url },
       expectedSchedule: (await h.storage.get(schedule.id))!,
     });
     const [run] = await h.storage.listRuns(schedule.id);
-    expect(run).toMatchObject({ status: 'failed', triggerSource: 'pr-status', errorMsg: error });
-    if (mode === 'unchanged') {
+    expect(run).toMatchObject({ status: 'failed', triggerSource: mode === 'webhook' ? 'webhook' : 'pr-status', errorMsg: error });
+    if (mode === 'unchanged' || mode === 'nearby next check for multiple PRs') {
       expect(notify).not.toHaveBeenCalled();
       expect(run.preRunHookResult?.transientQuiet).toBe(true);
       expect(run.readAt).toBe(run.finishedAt);
@@ -725,13 +728,15 @@ it.each([
 });
 
 describe.each(['timer', 'PR watch'] as const)('replanning after a quiet dispatch failure (%s)', trigger => {
-  it.each(['retry succeeds', 'both attempts fail', 'restore unread also fails'] as const)('%s', async fault => {
+  it.each(['write fails after user edit', 'restore unread also fails', 'notification pending'] as const)('%s', async fault => {
     const h = createStorageHarness();
     let now = 1_700_000_000_000;
     const url = 'https://github.com/o/r/pull/1';
     const error = 'original pre-dispatch timeout';
-    const notifyForcedFailure = vi.fn();
+    const notification = Promise.withResolvers<void>();
+    const notifyForcedFailure = vi.fn(() => fault === 'notification pending' ? notification.promise : Promise.resolve());
     const failed = vi.fn();
+    let settled: Promise<unknown> | undefined;
     const update = h.storage.update.bind(h.storage);
     const updateRun = h.storage.updateRun.bind(h.storage);
     let replans = 0;
@@ -759,8 +764,10 @@ describe.each(['timer', 'PR watch'] as const)('replanning after a quiet dispatch
       }));
       await scheduler.start();
       scheduler.on('failed', failed);
+      const userNextFireAt = now + 900_000;
       vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected, mode) => {
-        if (patch.lastFinishedAt !== undefined && (++replans === 1 || fault !== 'retry succeeds')) {
+        if (patch.lastFinishedAt !== undefined && (++replans === 1 || fault !== 'write fails after user edit')) {
+          if (fault === 'write fails after user edit') await update(id, { nextFireAt: userNextFireAt });
           throw new Error('cannot write next fire time');
         }
         return update(id, patch, expected, mode);
@@ -777,25 +784,26 @@ describe.each(['timer', 'PR watch'] as const)('replanning after a quiet dispatch
         kind: 'watch', trigger: { kind: 'watch', source: 'pr-status', detail: url },
         expectedSchedule: (await h.storage.get(schedule.id))!,
       });
-      if (fault === 'retry succeeds') await dispatch;
-      else await expect(dispatch).rejects.toThrow('cannot write next fire time');
-      expect(replans).toBe(2);
+      settled = dispatch.catch(error => error);
+      if (fault === 'notification pending') await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+      await expect(settled).resolves.toMatchObject({ message: 'cannot write next fire time' });
+      expect(replans).toBe(1);
       const [run] = await h.storage.listRuns(schedule.id);
-      const remainsQuiet = fault !== 'both attempts fail';
+      const remainsQuiet = fault === 'restore unread also fails';
       expect(run).toMatchObject({ status: 'failed', errorMsg: error, sessionId: 'task' });
       expect(run.readAt).toBe(remainsQuiet ? run.finishedAt : undefined);
       expect(run.preRunHookResult?.transientQuiet).toBe(remainsQuiet ? true : undefined);
-      expect(restoreWrites).toBe(fault === 'retry succeeds' ? 0 : fault === 'both attempts fail' ? 1 : 2);
+      expect(restoreWrites).toBe(remainsQuiet ? 2 : 1);
       expect(failed).toHaveBeenCalledOnce();
       expect(failed.mock.lastCall?.[0]).toMatchObject({ error });
-      expect(failed.mock.lastCall?.[0].silenced).toBe(fault === 'retry succeeds' ? true : undefined);
-      if (fault === 'retry succeeds') {
-        expect(notifyForcedFailure).not.toHaveBeenCalled();
-        expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(now + 300_000);
-      } else {
-        expect(notifyForcedFailure).toHaveBeenCalledExactlyOnceWith({ scheduleId: schedule.id, runId: run.id, errorMsg: error });
+      expect(failed.mock.lastCall?.[0].silenced).toBeUndefined();
+      expect(notifyForcedFailure).toHaveBeenCalledExactlyOnceWith({ scheduleId: schedule.id, runId: run.id, errorMsg: error });
+      if (fault === 'write fails after user edit') {
+        expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(userNextFireAt);
       }
     } finally {
+      notification.resolve();
+      await settled;
       await scheduler.stop();
       h.close();
     }

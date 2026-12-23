@@ -1599,10 +1599,9 @@ export class Scheduler extends EventEmitter {
     let dispatchFailureSettlement: 'quiet' | 'restore-notice' | undefined;
     const expectedScheduleRevision = timed ? schedule.scheduleRevision : dispatch.expectedScheduleRevision;
     const expectedUpdatedAt = timed ? schedule.updatedAt : dispatch.expectedUpdatedAt;
-    const quietConfig = (timed || (!recovery && options?.deferToCaller
-      && (options.trigger?.kind === 'watch' || options.webhook)))
-      && schedule.status === 'active' && schedule.recurring && !schedule.manual && schedule.targetSessionId
-      && schedule.preRunHook?.command?.trim()
+    const quietConfig = (timed || (!recovery && !options?.webhook && options?.deferToCaller
+      && options.trigger?.source === 'pr-status'))
+      && schedule.targetSessionId && schedule.preRunHook?.command?.trim()
       ? recheckQuietConfig(schedule) : undefined;
     const quietRevision = timed || schedule.scheduleRevision === undefined
       ? schedule.scheduleRevision : schedule.scheduleRevision + 1;
@@ -1702,7 +1701,7 @@ export class Scheduler extends EventEmitter {
                     if (dispatch.plannedFireAt === undefined) return undefined;
                     return nextAutomaticIntervalFire(current, firedAt, now, interval, dispatch.plannedFireAt, dispatch.scheduledIntervalMs);
                   }
-                  return current.nextFireAt !== undefined && !options?.webhook && sameSingleWatchedPr(current, options?.trigger)
+                  return current.nextFireAt !== undefined && sameSingleWatchedPr(current, options?.trigger)
                     ? now + interval
                     : current.nextFireAt;
                 },
@@ -1938,9 +1937,7 @@ export class Scheduler extends EventEmitter {
       let updated: Schedule | null | undefined;
       const quietError = !wasAborted && !stallAborted && dispatchFailureSettlement === 'quiet' ? runError : undefined;
       try {
-        if (timed || !wasAborted || stallAborted) {
-          updated = await (quietError === undefined ? finish() : finish().catch(() => finish()));
-        }
+        if (timed || !wasAborted || stallAborted) updated = await finish();
       } finally {
         if (quietError !== undefined) {
           const nextAt = updated?.nextFireAt;
@@ -1950,7 +1947,7 @@ export class Scheduler extends EventEmitter {
           if (!rearmed) {
             await this.persistFailedRun(runId, { readAt: undefined, preRunHookResult: lastNonHostPersistedHookResult })
               .catch(error => this.logger?.warn?.('scheduler: could not restore recheck failure after replanning', { runId, error: String(error) }));
-            if (this.needsForcedFailureNotification(runId)) await this.notifyForcedFailure(schedule.id, runId, quietError);
+            if (this.needsForcedFailureNotification(runId)) void this.notifyForcedFailure(schedule.id, runId, quietError);
           }
           this.emitFailed(schedule.id, runId, quietError, knownSessionId, rearmed);
         }
@@ -1975,9 +1972,7 @@ export class Scheduler extends EventEmitter {
   ): Promise<'quiet' | 'restore-notice' | undefined> {
     if (hook?.decision !== 'run' || hook.exitCode !== 0 || hook.recheckPending !== true
       || hook.checkSucceeded !== true || hook.automationHost?.hostOnly || signal.aborted
-      || schedule.targetSessionId !== sessionId
-      || !schedule.recurring || schedule.manual || schedule.intervalMs === undefined || schedule.intervalMs > 300_000
-      || !this.storage.hasFailureSinceSuccess) return;
+      || schedule.targetSessionId !== sessionId || !this.storage.hasFailureSinceSuccess) return;
     let attemptedQuietWrite = false;
     try {
       if (await this.storage.hasFailureSinceSuccess(schedule.id, firedAt)) return;

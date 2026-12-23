@@ -76,7 +76,7 @@ describe('executePreRunHook', () => {
     ['extra characters', 'CINDY_RECHECK_PENDING=r1 \n', 0, false, false],
     ['duplicate', 'CINDY_RECHECK_PENDING=r1\nCINDY_RECHECK_PENDING=r1\n', 0, false, false],
     ['marker before the cap', 'CINDY_RECHECK_PENDING=r1\r\n' + 'x'.repeat(8200), 0, true, true],
-    ['marker past the cap', '界'.repeat(2800) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['marker past the byte cap', '界'.repeat(2800) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, false],
     ['marker cut in half', 'x'.repeat(8190) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
     ['line ending past the cap', 'x'.repeat(8167) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
     ['duplicate past the cap', 'CINDY_RECHECK_PENDING=r1\n' + 'x'.repeat(8200) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
@@ -95,6 +95,16 @@ describe('executePreRunHook', () => {
     expect(result.stdoutTruncated).toBe(truncated);
     if (scenario === 'exact line') expect(result.stdout).toBe('report\ndetail\n');
     if (pending) expect(result.stdout).not.toContain('CINDY_RECHECK_PENDING');
+  });
+
+  it('keeps skip control lines when 2800 Chinese characters only exceed the byte limit', async () => {
+    const nextCheckAt = Date.now() + 60_000;
+    const result = await executePreRunHook({
+      command: `node -e "console.log('CINDY_PRECHECK_OK'); console.log('CINDY_NEXT_CHECK_AT=${nextCheckAt}'); console.log(String.fromCodePoint(30028).repeat(2800)); process.exitCode=2;"`,
+      stdinPayload: payload,
+    });
+    expect(result).toMatchObject({ exitCode: 2, decision: 'skip', checkSucceeded: true, nextCheckAt, stdoutTruncated: false });
+    expect(result.stdout).toContain('界'.repeat(2800));
   });
 
   it.runIf(process.platform !== 'win32')('exposes a user-installed gh only to the PR gate with Node already on PATH', async () => {

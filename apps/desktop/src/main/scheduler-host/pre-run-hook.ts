@@ -511,12 +511,12 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
   }
 
   return new Promise<PreRunHookResult>((resolve, reject) => {
-    const stdout = Buffer.alloc(OUTPUT_CAP);
-    let stdoutLength = 0;
+    let stdout = '';
     const recheckMarker = `CINDY_RECHECK_PENDING=${input.stdinPayload.runId}`;
-    const isRecheckMarker = (line: string, terminated: boolean) =>
-      line === recheckMarker || (terminated && line === `${recheckMarker}\r`);
+    const byteMarker = Buffer.from(recheckMarker).toString('latin1');
     let recheckMarkers = 0;
+    let markerEnd = 0;
+    let stdoutBytes = 0;
     let stdoutLine: string | undefined = '';
     let stderr = '';
     let timedOut = false;
@@ -552,18 +552,12 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
                 ? 'skipped'
                 : 'failed';
       const now = Date.now();
-      let safeStdout = status === 'aborted' ? '' : stdout.toString('utf8', 0, stdoutLength);
-      let recheckPending = false;
-      if (status === 'passed') {
-        if (stdoutLine === recheckMarker) recheckMarkers++;
-        const lines = safeStdout.split('\n');
-        const reportLines = lines.filter((line, index) => {
-          const terminated = index < lines.length - 1;
-          return (!terminated && stdoutTruncated) || !isRecheckMarker(line, terminated);
-        });
-        recheckPending = recheckMarkers === 1 && reportLines.length !== lines.length;
-        safeStdout = reportLines.join('\n');
+      const safeStdout = status === 'aborted' ? '' : stdout;
+      if (stdoutLine === byteMarker) {
+        recheckMarkers++;
+        markerEnd = stdoutBytes;
       }
+      const recheckPending = status === 'passed' && recheckMarkers === 1 && markerEnd <= OUTPUT_CAP;
       const safeStderr = status === 'aborted' ? '' : stderr;
       const safeStdoutTruncated = status === 'aborted' ? false : stdoutTruncated;
       const safeStderrTruncated = status === 'aborted' ? false : stderrTruncated;
@@ -579,7 +573,11 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         decision: status === 'passed' ? 'run' : status === 'skipped' ? 'skip' : 'block',
         exitCode,
         durationMs: now - startedAt,
-        stdout: safeStdout,
+        stdout: status === 'passed' && recheckMarkers > 0
+          ? safeStdout.split('\n').filter((line, index, lines) => index === lines.length - 1
+              ? safeStdoutTruncated || line !== recheckMarker
+              : line !== recheckMarker && line !== `${recheckMarker}\r`).join('\n')
+          : safeStdout,
         stderr: safeStderr,
         stdoutTruncated: safeStdoutTruncated,
         stderrTruncated: safeStderrTruncated,
@@ -673,17 +671,21 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       }
 
       child.stdout?.on('data', (chunk: Buffer) => {
-        const retained = chunk.copy(stdout, stdoutLength);
-        stdoutLength += retained;
-        if (retained < chunk.length) stdoutTruncated = true;
+        const text = chunk.toString('utf8');
+        if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
+        stdout = capAppendBase(stdout, text, OUTPUT_CAP);
 
-        const lines = chunk.toString('utf8').split('\n');
-        for (let index = 0; index < lines.length; index++) {
-          const part = lines[index]!;
-          stdoutLine = stdoutLine !== undefined && stdoutLine.length + part.length <= recheckMarker.length + 1
+        const lines = chunk.toString('latin1').split('\n');
+        for (const [index, part] of lines.entries()) {
+          stdoutBytes += part.length;
+          stdoutLine = stdoutLine !== undefined && stdoutLine.length + part.length <= byteMarker.length + 1
             ? stdoutLine + part : undefined;
           if (index === lines.length - 1) break;
-          if (stdoutLine !== undefined && isRecheckMarker(stdoutLine, true)) recheckMarkers++;
+          stdoutBytes++;
+          if (stdoutLine === byteMarker || stdoutLine === `${byteMarker}\r`) {
+            recheckMarkers++;
+            markerEnd = stdoutBytes;
+          }
           stdoutLine = '';
         }
       });
