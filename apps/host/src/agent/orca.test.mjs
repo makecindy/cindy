@@ -1240,6 +1240,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await insert(id);
     assert.equal((await fromAgent(runtime.mcp, id, 'start_team', { worker_permission_mode: 'auto' })).ok, true);
     assert.deepEqual((await fromAgent(runtime.mcp, id, 'list_workers', {})).workers, []);
+    const beforeCreateSeq = runtime.eventsSince(0).at(-1)?.seq ?? 0;
     const byPhone = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
       leadSessionId: id, agent: 'codex', model: model.id, providerId: provider.id, role: 'tester', label: 'phone-worker',
     });
@@ -1247,6 +1248,18 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       agent: 'codex', model: model.id, provider_id: provider.id, role: 'developer', label: 'tool-worker',
     });
     assert.equal(byTool.ok, true, JSON.stringify(byTool));
+    const createdEvents = runtime.eventsSince(beforeCreateSeq).filter(
+      event => event.sessionId === byPhone.workerSessionId || event.sessionId === byTool.worker_session_id,
+    );
+    assert.deepEqual(
+      createdEvents.filter(event => event.type === 'session_changed' && event.action === 'create')
+        .map(({ type, action, sessionId }) => ({ type, action, sessionId })),
+      [
+        { type: 'session_changed', action: 'create', sessionId: byPhone.workerSessionId },
+        { type: 'session_changed', action: 'create', sessionId: byTool.worker_session_id },
+      ],
+    );
+    assert.equal(createdEvents.some(event => event.type === 'session_created'), false);
     const send = async (clientId, text) => {
       const sent = Promise.withResolvers();
       const stop = runtime.maker.onSent(taskId => { if (taskId === id) sent.resolve(); });
