@@ -7406,6 +7406,8 @@ describe('AcpSession auto-review and MCP approval policy', () => {
   it.each([
     ['allow', 'yes', false],
     ['deny', 'no', false],
+    ['dingtalk_user_denied', 'no', false],
+    ['dingtalk_interaction_timeout_or_cancelled', 'no', true],
     ['approval_timeout', 'no', true],
     ['no_interaction_route', 'no', true],
     ['disconnected', 'no', true],
@@ -8158,7 +8160,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectLogLevel: 'warn' as const,
       expectCause: 'no-resolver',
     },
-    ...(['owner_changed', 'session_replaced'] as const).map(reason => ({
+    ...(['owner_changed', 'session_replaced', 'dingtalk_interaction_timeout_or_cancelled'] as const).map(reason => ({
       name: reason,
       mode: 'ask' as const,
       reviewDecision: null,
