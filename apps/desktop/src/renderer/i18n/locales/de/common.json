@@ -171,6 +171,14 @@
       "throttled": "Das Guthaben wurde gerade aktualisiert. Versuche es etwas später erneut.",
       "unknown": "Cindy kann das Guthaben beim Anbieter nicht laden. Versuche es später erneut."
     },
+    "vercel": {
+      "balance": "API-Guthaben des Teams {{amount}}",
+      "passRemaining": "Token Pass: {{amount}} übrig",
+      "passUnreadable": "Token-Pass-Guthaben derzeit nicht lesbar",
+      "passResetsAt": "Token Pass: Zurücksetzung {{at}}",
+      "windowUsed": "5-Stunden-Fenster: {{used}} / {{limit}} verbraucht",
+      "windowResetsAt": "5-Stunden-Fenster: Zurücksetzung {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} Credits übrig"
     },

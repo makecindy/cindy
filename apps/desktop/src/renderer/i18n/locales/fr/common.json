@@ -171,6 +171,14 @@
       "throttled": "Le solde vient d'être actualisé. Réessayez un peu plus tard.",
       "unknown": "Cindy ne parvient pas à charger le solde du fournisseur. Réessayez plus tard."
     },
+    "vercel": {
+      "balance": "Solde API de l’équipe {{amount}}",
+      "passRemaining": "Token Pass restant {{amount}}",
+      "passUnreadable": "Le solde Token Pass est illisible pour le moment",
+      "passResetsAt": "Token Pass réinitialisé le {{at}}",
+      "windowUsed": "Fenêtre de 5 heures : {{used}} / {{limit}} utilisés",
+      "windowResetsAt": "Fenêtre de 5 heures réinitialisée le {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} crédits restants"
     },

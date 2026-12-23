@@ -171,6 +171,14 @@
       "throttled": "残高は更新されたばかりです。少し待ってから再試行してください。",
       "unknown": "プロバイダーの残高を読み込めませんでした。後でもう一度お試しください。"
     },
+    "vercel": {
+      "balance": "チームの API 残高 {{amount}}",
+      "passRemaining": "Token Pass の残り {{amount}}",
+      "passUnreadable": "Token Pass の残高は現在読み取れません",
+      "passResetsAt": "Token Pass のリセット時刻 {{at}}",
+      "windowUsed": "5 時間枠の使用済み {{used}} / {{limit}}",
+      "windowResetsAt": "5 時間枠のリセット時刻 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "残り {{remaining}} / {{total}} credits"
     },
