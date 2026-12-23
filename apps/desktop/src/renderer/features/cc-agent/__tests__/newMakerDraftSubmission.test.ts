@@ -53,7 +53,7 @@ import {
 } from '@/lib/composerDraftStore';
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
 import { newMakerDraftKeyForDevice } from '../newMakerDraftKeys';
-import { captureNewTaskDraftSubmission, markRemoteDraftEdited } from '../newTaskDraftSubmission';
+import { captureNewTaskDraftSubmission, markDraftSelectionEdited } from '../newTaskDraftSubmission';
 import { matchWindowSlashCommandName } from '@/lib/navigationCommands';
 import { findSelectedWindowCollision, loadAllCommands, commandsForHelpCard, type UnifiedCommand, leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend, reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch } from '@/lib/slashCommands';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -159,7 +159,7 @@ function visit(node: ts.Node) {
     if (name === 'mirroredControlledPluginEngine') {
       callbacks.mirroredControlledPluginEngineMemo = node.initializer.arguments[0];
     }
-    if (['patchSshDraftSelection', 'editDlSelection', 'workdirModelMemoryTarget', 'rememberLocalWorkdirModelChoice', 'prepareWorkdirModelRestore', 'provisionalDraftArgs'].includes(name)) {
+    if (['markWorktreeEdited', 'handleWtSelectExistingWorktree', 'handleWtEnableOneOff', 'handleWtCancelOneOff', 'patchSshDraftSelection', 'editDlSelection', 'workdirModelMemoryTarget', 'rememberLocalWorkdirModelChoice', 'prepareWorkdirModelRestore', 'provisionalDraftArgs'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
@@ -242,6 +242,14 @@ function visitSession(node: ts.Node) {
   if (ts.isCallExpression(node) && node.expression.getText(sessionViewSource) === 'useEffect'
     && node.arguments[0]?.getText(sessionViewSource).includes('const pending = consumePending(sessionId)')) {
     sessionCallbacks.pending = node.arguments[0];
+  }
+  if (ts.isVariableDeclaration(node) && node.name.getText(sessionViewSource) === 'restoreRecoverableHandoff'
+    && node.initializer && ts.isCallExpression(node.initializer)) {
+    sessionCallbacks.restoreHandoff = node.initializer.arguments[0];
+  }
+  if (ts.isCallExpression(node) && node.expression.getText(sessionViewSource) === 'useEffect'
+    && node.arguments[0]?.getText(sessionViewSource).includes('consumePendingGoal(sessionId)')) {
+    sessionCallbacks.pendingGoalEffect = node;
   }
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
     && node.left.getText(sessionViewSource) === 'creationPreview?.editAfterFailure' && ts.isJsxElement(node.right)) {
@@ -919,6 +927,7 @@ async function submit(options: {
       const existingWorktree = { path: worktreePath, branch: 'feature' };
       const state = { ...worktreeState, wtExistingWorktree: existingWorktree as typeof existingWorktree | null };
       runInNewContext(executable('handleWtReturnToMain'), {
+        markWorktreeEdited: vi.fn(),
         setWtExistingWorktree: (value: null) => { state.wtExistingWorktree = value; },
         setWtOneOff: (value: null) => { state.wtOneOff = value; },
         setWtUseMainOnce: (value: boolean) => { state.wtUseMainOnce = value; },
@@ -4337,6 +4346,41 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
     expect(result.errors).toHaveLength(goalRejected ? 1 : 0);
     expect(worktreeCreationStore.get('remote-created')).toBeUndefined();
   });
+  it.each(['rejected', 'accepted', 'edited'] as const)('recovers an already open Goal target after handoff (%s)', async outcome => {
+    const sessionId = 'remote-created';
+    const saveComposerDraft = vi.fn();
+    const takeRecoverableHandoffPayload = vi.fn(() => outcome === 'accepted' ? null : { text: 'hello goal' });
+    const t = (key: string) => key;
+    const restoreRecoverableHandoff = runInNewContext(sessionExecutable('restoreHandoff'), {
+      sessionId, worktreeCreationStore, handoffRestoredRef: { current: null },
+      getComposerDraftPresence: () => outcome === 'edited', takeRecoverableHandoffPayload,
+      clearComposerVoiceDictation: vi.fn(), saveComposerDraft, plainTextToTiptapDoc, toast: { info: vi.fn() }, t,
+    });
+    const pendingGoalConsumedRef = { current: false };
+    const effect = sessionExecutable('pendingGoalEffect');
+    let previous: unknown[] | undefined;
+    const render = () => runInNewContext(effect, {
+      sessionId, historyLoaded: true, worktreeCreation: worktreeCreationStore.get(sessionId),
+      pendingGoalConsumedRef, consumePendingGoal: () => null, restoreRecoverableHandoff, t,
+      useEffect: (run: () => void, deps: unknown[]) => {
+        if (!previous || deps.some((value, i) => !Object.is(value, previous?.[i]))) run();
+        previous = deps;
+      },
+    });
+    const result = await submit({
+      entry: 'goal', deviceId: 'host', leaveDuringGoal: 'create', goalRejected: outcome !== 'accepted',
+      onRemoteGoal: render,
+    });
+    expect(result.errors).toHaveLength(outcome === 'accepted' ? 0 : 1);
+    expect(previous).toBeDefined();
+    expect(takeRecoverableHandoffPayload).not.toHaveBeenCalled();
+    render();
+    expect(takeRecoverableHandoffPayload).toHaveBeenCalledTimes(outcome === 'edited' ? 0 : 1);
+    expect(saveComposerDraft).toHaveBeenCalledTimes(outcome === 'rejected' ? 1 : 0);
+    if (outcome === 'rejected') {
+      expect(saveComposerDraft).toHaveBeenCalledWith(sessionId, expect.objectContaining({ text: plainTextToTiptapDoc('hello goal') }));
+    }
+  });
   it('preserves the source draft when off-page remote Goal delivery fails', async () => {
     const result = await submit({ entry: 'goal', deviceId: 'host', leaveDuringGoal: 'create', goalRejected: true });
     expect(result.errors).toMatchObject([{ message: 'Goal rejected' }]);
@@ -4362,12 +4406,34 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
     expect(result.clearDraft).not.toHaveBeenCalled();
     expect(result.environment.navigate).not.toHaveBeenCalled();
   });
+  it.each([
+    ['handleWtSelectExistingWorktree', '/fixture/repo', 0],
+    ['handleWtEnableOneOff', '/fixture/repo', 0],
+    ['handleWtCancelOneOff', '/fixture/repo', 0],
+    ['handleWtReturnToMain', '/fixture/repo', 0],
+    ['handleWtSelectExistingWorktree', '/fixture/other', 1],
+  ] as const)('checks reopened worktree edits via %s in %s before consuming the Goal draft', async (handler, dir, clears) => {
+    const edit = vi.fn(() => {
+      const markWorktreeEdited = runInNewContext(executable('markWorktreeEdited'), {
+        NEW_MAKER_DRAFT_KEY: 'fixture', dataOwnerGeneration: 1, markDraftSelectionEdited,
+        effectiveWorkingDir: dir, sshCodexDraftHostId: null, catalogDeviceId: null,
+      });
+      runInNewContext(executable(handler), {
+        markWorktreeEdited, setWtExistingWorktree: vi.fn(), setWtOneOff: vi.fn(), setWtUseMainOnce: vi.fn(),
+      })(handler === 'handleWtSelectExistingWorktree' ? { path: '/fixture/other-tree', branch: 'feature' } : 'feature');
+    });
+    const result = await submit({ entry: 'goal', workingDir: '/fixture/repo', leaveDuringGoal: 'accept', onGoalAccept: edit });
+    expect(result.errors).toEqual([]);
+    expect(edit).toHaveBeenCalledOnce();
+    expect(result.clearDraft).toHaveBeenCalledTimes(clears);
+    expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledTimes(clears);
+  });
   it.each(['ssh', 'device', 'other device'] as const)('checks a reopened %s draft after an effort-only edit during Goal acceptance', async target => {
     const ssh = target === 'ssh';
     const patch = vi.fn();
     const edit = vi.fn(() => {
       const bindings = {
-        NEW_MAKER_DRAFT_KEY: 'fixture', dataOwnerGeneration: 1, markRemoteDraftEdited,
+        NEW_MAKER_DRAFT_KEY: 'fixture', dataOwnerGeneration: 1, markDraftSelectionEdited,
         sshCodexDraftHostId: ssh ? 'host' : null, patchSshSelection: patch,
         catalogDeviceId: target === 'other device' ? 'other' : 'host', setDlSel: patch,
       };

@@ -6388,7 +6388,7 @@ function CCAgentSessionContent({
         goalSubscription?.release();
       }
     })();
-  }, [historyLoaded, restoreRecoverableHandoff, sessionId, t]);
+  }, [historyLoaded, restoreRecoverableHandoff, sessionId, t, worktreeCreation?.status]);
 
   const learnCardsRestoredRef = useRef<string | null>(null);
   const learnRestoreKey = sessionId ? `${sessionId}:${remoteDeviceId ?? ''}` : null;

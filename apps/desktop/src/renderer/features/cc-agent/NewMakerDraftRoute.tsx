@@ -58,7 +58,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './draftDirectoryRecovery';
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from './newMakerDraftKeys';
-import { captureNewTaskDraftSubmission, markRemoteDraftEdited } from './newTaskDraftSubmission';
+import { captureNewTaskDraftSubmission, markDraftSelectionEdited } from './newTaskDraftSubmission';
 import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { readLegacyTeamMember } from './workerTeamDraft';
@@ -2255,7 +2255,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     sshCodexDraft.providers,
   );
   const patchSshDraftSelection = useCallback((update: Parameters<typeof patchSshSelection>[0]) => {
-    markRemoteDraftEdited(NEW_MAKER_DRAFT_KEY, { generation: dataOwnerGeneration, sshHostId: sshCodexDraftHostId });
+    markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, { generation: dataOwnerGeneration, sshHostId: sshCodexDraftHostId });
     patchSshSelection(update);
   }, [NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, sshCodexDraftHostId, patchSshSelection]);
   const chatPrefs = sshCodexDraftHostId ? {
@@ -2503,7 +2503,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     remoteDraftRevisionRef,
   } = remoteDefaults;
   const editDlSelection = useCallback((update: Parameters<typeof setDlSel>[0]) => {
-    markRemoteDraftEdited(NEW_MAKER_DRAFT_KEY, { generation: dataOwnerGeneration, deviceId: catalogDeviceId });
+    markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, { generation: dataOwnerGeneration, deviceId: catalogDeviceId });
     setDlSel(update);
   }, [NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, catalogDeviceId, setDlSel]);
 
@@ -5480,9 +5480,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [effectiveDeviceLinkDeviceId, handleWorkingDirChange, markSendInFlight, t],
   );
 
+  const markWorktreeEdited = useCallback(() => {
+    markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+      generation: dataOwnerGeneration,
+      sshHostId: sshCodexDraftHostId ?? undefined,
+      deviceId: catalogDeviceId ?? undefined,
+      workingDir: effectiveWorkingDir ?? null,
+    });
+  }, [NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, sshCodexDraftHostId, catalogDeviceId, effectiveWorkingDir]);
+
   const handleWtEnabledChange = useCallback(
     (enabled: boolean, mode?: WorktreeMode) => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return;
+      markWorktreeEdited();
       if (!isDeviceLinkDraft || !enabled) setWtOneOff(null);
       setWtUseMainOnce(false);
       if (enabled) setWtExistingWorktree(null);
@@ -5564,7 +5574,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setWorktreePreference(enabled, mode);
       }
     },
-    [isDeviceLinkDraft, effectiveDeviceLinkDeviceId, wtEnabled, wtProjectKey],
+    [isDeviceLinkDraft, effectiveDeviceLinkDeviceId, wtEnabled, wtProjectKey, markWorktreeEdited],
   );
   const handleWtSourceBranchChange = useCallback(
     (sourceBranch: string) => {
@@ -5574,6 +5584,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (!normalized || !target.baseRepo || wtBranchPreferenceLoadingRef.current) {
         return;
       }
+      markWorktreeEdited();
       wtBranchCommittedValueRef.current = null;
       const branchSyncAtStart = wtBranchSyncRef.current;
       const revisionAtStart =
@@ -5659,7 +5670,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           setWtBranchPreferenceSaving(false);
         });
     },
-    [acceptWtBranchSnapshot, armWtBranchCommittedValue, markWtBranchTargetReady],
+    [acceptWtBranchSnapshot, armWtBranchCommittedValue, markWtBranchTargetReady, markWorktreeEdited],
   );
   const handleWtBaseRepoChange = useCallback(
     (baseRepo: string | null) => {
@@ -5706,12 +5717,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   }, []);
 
   const handleWtEnableOneOff = useCallback((branch?: string) => {
+    markWorktreeEdited();
     setWtExistingWorktree(null);
     setWtOneOff({ sourceBranch: (branch ?? '').trim() });
-  }, []);
+  }, [markWorktreeEdited]);
   const handleWtCancelOneOff = useCallback(() => {
+    markWorktreeEdited();
     setWtOneOff(null);
-  }, []);
+  }, [markWorktreeEdited]);
   const handleWtPromoteOneOff = useCallback(() => {
     const branch = wtOneOff?.sourceBranch?.trim();
     setWtUseMainOnce(false);
@@ -5721,16 +5734,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (!isDeviceLinkDraft) setWtOneOff(null);
   }, [wtOneOff, isDeviceLinkDraft, handleWtSourceBranchChange, handleWtEnabledChange]);
   const handleWtSelectExistingWorktree = useCallback((wt: SelectedExistingWorktree | null) => {
+    markWorktreeEdited();
     setWtExistingWorktree(wt);
     if (wt) {
       setWtOneOff(null);
     }
-  }, []);
+  }, [markWorktreeEdited]);
   const handleWtReturnToMain = useCallback(() => {
+    markWorktreeEdited();
     setWtExistingWorktree(null);
     setWtOneOff(null);
     setWtUseMainOnce(true);
-  }, []);
+  }, [markWorktreeEdited]);
 
   const wtEffectiveSourceBranch =
     wtSourceBranch ||
@@ -8731,6 +8746,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         resetDraftWorkspaceAfterSend();
       }, {
         generation: dataOwnerAtGoal.generation,
+        workingDir: effectiveWorkingDir ?? null,
         sshHostId: sshCodexDraftHostId ?? undefined,
         deviceId: catalogDeviceId ?? undefined,
       });
