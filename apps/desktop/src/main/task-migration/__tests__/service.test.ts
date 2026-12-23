@@ -10,6 +10,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { prepareMoveContinuation } from '../arrivalDispatchCore';
 import { agentNetMediaDestination } from '../../device-link/agentNetMediaRouting';
 import {
+  buildPeerAttachmentRef,
+  FILE_PEER_CHANNEL,
   parseAttachmentOssRef,
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
   TASK_MIGRATION_LOCAL_CHANNEL,
@@ -26,6 +28,15 @@ const state = vi.hoisted(() => ({
   uploadDestinations: [] as Array<string | undefined>,
   peerUploadAttempts: [] as Array<[unknown, unknown]>,
   peerPartLimit: null as number | null,
+  chunkCaps: null as null | { partProbe: boolean; maxParallelParts: number },
+  peerProbe: null as null | ((
+    request: Record<string, unknown>,
+    opts?: { preSend?: () => void },
+  ) => Promise<{ ok: boolean; result?: unknown }>),
+  uploadFailure: null as null | { after: number; error: () => Error },
+  uploads: 0,
+  peerUpload: false,
+  peerTicket: 0,
   uploadSizes: [] as number[],
   uploadedBytes: new Map<string, Buffer>(),
   imports: vi.fn(),
@@ -165,12 +176,14 @@ vi.mock('../../device-link', () => ({
   getSelfDeviceId: device,
   remoteInvoke: async (
     target: string,
-    _channel: string,
+    channel: string,
     args: Array<{ action: string }>,
-    opts?: { preSend(): void },
+    opts?: { preSend?: () => void },
   ) => {
-    opts?.preSend();
+    opts?.preSend?.();
     if (state.offlineError) throw state.offlineError;
+    if (channel === FILE_PEER_CHANNEL && state.peerProbe)
+      return state.peerProbe(args[0] as Record<string, unknown>, opts);
     if (state.oldCancelTarget && args[0].action === 'cancel-receive')
       return { ok: false, error: { code: 'IPC_ERROR', message: 'MIGRATION_INVALID_REQUEST' } };
     if (state.timeoutAction === args[0].action) {
@@ -198,8 +211,19 @@ vi.mock('../../device-link', () => ({
 }));
 vi.mock('../../device-link/filePeer', () => ({ tryUploadPeerAttachment: async (...args: unknown[]) => {
   state.peerUploadAttempts.push([args[0], args[6]]);
-  return null;
-}, taskCopyPeerChunkCaps: async () => null, taskCopyPeerPartLimit: async (_device: string, _invoke: unknown, signal?: AbortSignal) => {
+  if (state.uploadFailure) {
+    state.uploads++;
+    if (state.uploads > state.uploadFailure.after) throw state.uploadFailure.error();
+  }
+  if (!state.peerUpload) return null;
+  const bytes = await fs.readFile(args[1] as string);
+  const ticket = `00000000-0000-4000-8000-${(++state.peerTicket).toString(16).padStart(12, '0')}`;
+  return buildPeerAttachmentRef({
+    ticket,
+    size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  });
+}, taskCopyPeerChunkCaps: async () => state.chunkCaps, taskCopyPeerPartLimit: async (_device: string, _invoke: unknown, signal?: AbortSignal) => {
   if (state.stallPartLimitProbe) {
     state.stallPartLimitProbe();
     await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
@@ -215,6 +239,9 @@ vi.mock('../../device-link/mediaTransfer.desktop', () => ({
     opts: { onProgress?: (bytes: number) => void; signal?: AbortSignal },
   ) => {
     state.uploadDestinations.push(agentNetMediaDestination());
+    state.uploads++;
+    if (state.uploadFailure && state.uploads > state.uploadFailure.after)
+      throw state.uploadFailure.error();
     if (state.stallUpload) {
       state.stallUpload();
       await new Promise((_, reject) =>
@@ -527,6 +554,7 @@ import {
 import { assertTaskAcceptsInput, readTaskMoveState } from '../moveFence';
 import { moveSessionProjectFromHost } from '../../mcp-integrations/moveSession';
 import { migrationScope } from '../journal';
+import { withCrossProcessLock } from '../../device-link/crossProcessLock';
 
 async function settled(sessionId = 'fork') {
   await vi.waitFor(
@@ -560,6 +588,12 @@ describe('resumable cross-computer copy', () => {
     state.uploadDestinations = [];
     state.peerUploadAttempts = [];
     state.peerPartLimit = null;
+    state.chunkCaps = null;
+    state.peerProbe = null;
+    state.uploadFailure = null;
+    state.uploads = 0;
+    state.peerUpload = false;
+    state.peerTicket = 0;
     state.uploadSizes = [];
     state.uploadedBytes.clear();
     state.imports.mockClear();
@@ -1235,6 +1269,42 @@ describe('resumable cross-computer copy', () => {
     state.stallPartLimitProbe = undefined;
     await start();
     expect((await settled()).stage).toBe('complete');
+  });
+  it('cancelling while a resumed chunk probe is stalled closes its lease and stops the copy', async () => {
+    state.peerPartLimit = 10;
+    state.chunkCaps = { partProbe: true, maxParallelParts: 1 };
+    state.peerUpload = true;
+    state.uploadFailure = { after: 1, error: () => new Error('MIGRATION_DISCONNECTED') };
+    await start();
+    expect((await settled()).stage).toBe('transferring');
+    expect(state.peerUploadAttempts).toHaveLength(2);
+    state.uploadFailure = null;
+    const probeActions: string[] = [];
+    let probeStalled!: () => void;
+    const stalled = new Promise<void>((resolve) => (probeStalled = resolve));
+    let releaseProbe!: () => void;
+    state.peerProbe = async (request) => {
+      probeActions.push(String(request.action));
+      if (request.action === 'stream-open')
+        return { ok: true, result: { connection: '00000000-0000-4000-8000-000000000001' } };
+      if (request.action === 'stream-rpc') {
+        probeStalled();
+        await new Promise<void>((resolve) => (releaseProbe = resolve));
+        return { ok: true, result: JSON.stringify({ ok: true, result: { present: [] } }) };
+      }
+      return { ok: true, result: null };
+    };
+    expect((await requestTaskMigration({ action: 'retry', sessionId: 'fork' })).running).toBe(true);
+    await stalled;
+    expect(await requestTaskMigration({ action: 'cancel', sessionId: 'fork' })).toMatchObject({
+      running: true,
+      cancelling: true,
+    });
+    const status = await settled();
+    expect(status.stage).toBe('cancelled');
+    expect(status.error).toBeUndefined();
+    expect(probeActions).toEqual(['stream-open', 'stream-rpc', 'close']);
+    releaseProbe();
   });
   it('closing a failed transfer removes source staging without deleting an already committed target', async () => {
     state.loseReply = 'receive';
@@ -1940,6 +2010,151 @@ describe('resumable cross-computer copy', () => {
       );
       return requestTaskMigration({ action: 'status', sessionId: 'fork' });
     }
+
+    it.each([
+      ['fetch failed', () => new TypeError('fetch failed', {
+        cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+      })],
+      ['OssPutNetworkUnavailableError', () => Object.assign(new Error('OSS 上传失败（ETIMEDOUT）'), {
+        name: 'OssPutNetworkUnavailableError',
+      })],
+    ])('retains the move snapshot when an OSS upload fails with %s', async (_kind, makeError) => {
+      state.uploadFailure = { after: 0, error: makeError };
+      await startMove({ autoContinue: false });
+      const result = await settled();
+      expect(result).toMatchObject({ stage: 'transferring', error: 'MIGRATION_TRANSFER_FAILED' });
+      const record = migrationScope().read('fork');
+      if (record?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+      expect(record.stage).toBe('transferring');
+      expect(record.retainedUntil).toBeGreaterThan(Date.now());
+      expect(syncFs.existsSync(path.join(migrationScope().root, 'outgoing', record.id))).toBe(true);
+    });
+
+    it('skips expired snapshot cleanup while the source lock is held and keeps a refreshed snapshot', async () => {
+      state.uploadFailure = { after: 0, error: () => new TypeError('fetch failed', {
+        cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+      }) };
+      await startMove({ autoContinue: false });
+      await settled();
+      const original = migrationScope().read('fork');
+      if (original?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+      const directory = path.join(migrationScope().root, 'outgoing', original.id);
+      expect(syncFs.existsSync(directory)).toBe(true);
+      migrationScope().save({ ...original, retainedUntil: Date.now() - 1 });
+
+      await withCrossProcessLock(
+        path.join(migrationScope().root, 'source-fork.lock'),
+        { label: 'task-migration', waitMs: 0 },
+        async (lock) => {
+          expect(lock.held).toBe(true);
+          await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          expect(syncFs.existsSync(directory)).toBe(true);
+          const current = migrationScope().read('fork');
+          expect(current).toMatchObject({ stage: 'transferring' });
+          if (current?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+          migrationScope().save({ ...current, retainedUntil: Date.now() + 60_000 });
+          await fs.writeFile(path.join(directory, 'refreshed'), 'new snapshot');
+        },
+      );
+
+      await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await fs.readFile(path.join(directory, 'refreshed'), 'utf8')).toBe('new snapshot');
+      const current = migrationScope().read('fork');
+      expect(current).toMatchObject({ stage: 'transferring' });
+      if (current?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+      expect(current.retainedUntil).toBeGreaterThan(Date.now());
+    });
+
+    async function expiredConfirmingMove() {
+      state.loseReply = 'receive';
+      await startMove({ autoContinue: false });
+      const status = await settled();
+      expect(status).toMatchObject({ stage: 'transferring', confirming: true });
+      const record = migrationScope().read('fork');
+      if (record?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+      migrationScope().save({ ...record, retainedUntil: Date.now() - 1 });
+      return {
+        target: status.targetSessionId!,
+        record,
+        directory: path.join(migrationScope().root, 'outgoing', record.id),
+      };
+    }
+
+    it('finishes an expired confirming move when the target already committed', async () => {
+      const { target, directory } = await expiredConfirmingMove();
+      const incoming = state.context.run({ device: 'B' }, () => migrationScope().readIncoming(target)!);
+      expect(incoming.stage).toBe('active');
+
+      await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      await vi.waitFor(() => {
+        expect(migrationScope().read('fork')).toMatchObject({ stage: 'complete', finalized: true });
+      });
+      const done = migrationScope().read('fork');
+      if (done?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+      expect(done.confirming).toBeUndefined();
+      expect(done.retainedUntil).toBeUndefined();
+      expect(syncFs.existsSync(directory)).toBe(false);
+      expect(readTaskMoveState('fork')?.state).toBe('moved');
+      expect(state.context.run({ device: 'B' }, () => migrationScope().readIncoming(target)?.stage)).toBe('active');
+    });
+
+    it.each(['offline', 'timeout'] as const)(
+      'keeps an expired confirming move fenced when the target is %s',
+      async (mode) => {
+        const { directory } = await expiredConfirmingMove();
+        if (mode === 'offline') state.offlineError = new Error('MIGRATION_TARGET_UNREACHABLE');
+        else state.timeoutAction = 'receipt';
+        try {
+          await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+          await vi.waitFor(() => {
+            const current = migrationScope().read('fork');
+            expect(current).toMatchObject({ stage: 'transferring', confirming: true, expireAttempts: 1 });
+            if (current?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+            expect(current.retainedUntil).toBeGreaterThan(Date.now());
+          });
+          expect(syncFs.existsSync(directory)).toBe(true);
+          expect(readTaskMoveState('fork')?.state).toBe('moving');
+        } finally {
+          state.offlineError = null;
+          state.timeoutAction = '';
+        }
+      },
+    );
+
+    it('expires an expired confirming move once the target holds a cancelled receipt', async () => {
+      const { target, directory } = await expiredConfirmingMove();
+      state.context.run({ device: 'B' }, () => {
+        const incoming = migrationScope().readIncoming(target)!;
+        migrationScope().save({ ...incoming, stage: 'cancelled' });
+      });
+      await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      await vi.waitFor(() => {
+        expect(migrationScope().read('fork')).toMatchObject({ stage: 'cancelled' });
+      });
+      const cancelled = migrationScope().read('fork');
+      if (cancelled?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+      expect(cancelled.confirming).toBeUndefined();
+      expect(cancelled.retainedUntil).toBeUndefined();
+      expect(syncFs.existsSync(directory)).toBe(false);
+      expect(readTaskMoveState('fork')).toBeNull();
+    });
+
+    it('gets a durable cancel-receive acknowledgement before releasing an expired confirming move fence', async () => {
+      const { target, directory } = await expiredConfirmingMove();
+      state.rows.get('B')!.delete(target);
+      await state.context.run({ device: 'B' }, () =>
+        fs.rm(path.join(migrationScope().root, 'receipts', `${target}.json`)),
+      );
+      await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      await vi.waitFor(() => {
+        expect(migrationScope().read('fork')).toMatchObject({ stage: 'cancelled' });
+      });
+      expect(syncFs.existsSync(directory)).toBe(false);
+      expect(readTaskMoveState('fork')).toBeNull();
+      expect(state.context.run({ device: 'B' }, () => migrationScope().readIncoming(target)?.stage)).toBe('cancelled');
+    });
 
     it.each(['unchanged', 'child', 'parent', 'after-divider', 'restore', 'dispatch'] as const)(
       'explicit project arrival rechecks %s before resuming',
