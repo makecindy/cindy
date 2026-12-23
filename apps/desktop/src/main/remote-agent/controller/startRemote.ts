@@ -82,6 +82,7 @@ import type {
   RemoteAgentWirePersonal,
 } from '../wire';
 import { assertRemoteRuntimeSelectionReceipt, encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
+import { namedTwinOfLegacyWorkspace } from '../workspaceNames';
 import { isRemoteRunLimitError, type PooledRemoteConnection, type RemoteConnectionPool } from './connectionPool';
 import { RemoteExecBackgroundNotifier, type RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import {
@@ -273,10 +274,13 @@ export function shadowAliases(
   directories?: { extraDirs: readonly string[]; writableDirs: readonly string[] },
 ): Array<{ from: string; to: string }> {
   if (!started.shadowDir) return [];
-  const aliases: Array<{ from: string; to: string }> = personalRoots.map((root) => ({
-    from: `${started.shadowDir.replace(/[\\/]+$/, '')}/${root.relative}`,
+  const named = started.virtualWorkspace && started.mirrorRoot
+    ? namedTwinOfLegacyWorkspace(started.shadowDir, started.mirrorRoot) : null;
+  const workspaces = [started.shadowDir, ...(named ? [named] : [])];
+  const aliases: Array<{ from: string; to: string }> = workspaces.flatMap((workspace) => personalRoots.map((root) => ({
+    from: `${workspace.replace(/[\\/]+$/, '')}/${root.relative}`,
     to: root.local,
-  }));
+  })));
   if (started.virtualWorkspace && directories) {
     for (const key of ['extraDirs', 'writableDirs'] as const) {
       for (const [index, from] of (started[key] ?? []).entries()) {
@@ -291,18 +295,20 @@ export function shadowAliases(
     aliases.push({ from: native.join(started.mirrorRoot, 'tmp'), to: os.tmpdir() });
   }
   const mirrorRoot = started.mirrorRoot?.replace(/\\/g, '/').replace(/\/+$/, '');
-  let shadow = started.shadowDir;
-  let real = workingDir;
   const realPath = /^[A-Za-z]:|^\\\\/.test(workingDir) ? path.win32 : path.posix;
-  aliases.push({ from: shadow, to: real });
-  if (!mirrorRoot) return aliases;
-  for (;;) {
-    const nextShadow = parentOf(shadow);
-    const nextReal = realPath.dirname(real);
-    if (!nextShadow || nextReal === real || realPath.dirname(nextReal) === nextReal || !nextShadow.startsWith(`${mirrorRoot}/`)) break;
-    shadow = nextShadow;
-    real = nextReal;
+  if (!mirrorRoot) return [...aliases, { from: started.shadowDir, to: workingDir }];
+  for (const workspace of workspaces) {
+    let shadow = workspace;
+    let real = workingDir;
     aliases.push({ from: shadow, to: real });
+    for (;;) {
+      const nextShadow = parentOf(shadow);
+      const nextReal = realPath.dirname(real);
+      if (!nextShadow || nextReal === real || realPath.dirname(nextReal) === nextReal || !nextShadow.startsWith(`${mirrorRoot}/`)) break;
+      shadow = nextShadow;
+      real = nextReal;
+      aliases.push({ from: shadow, to: real });
+    }
   }
   if (started.virtualWorkspace && Array.isArray(started.previousMirrorRoots)) {
     const current = [...aliases];
@@ -922,7 +928,9 @@ async function prepareAndStartRemoteAgentSession(
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
       const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
-      const managed = managedAliasSources(projection.shadowDir, personalRoots);
+      const named = projection.mirrorRoot ? namedTwinOfLegacyWorkspace(projection.shadowDir, projection.mirrorRoot) : null;
+      const managed = new Set([projection.shadowDir, ...(named ? [named] : [])]
+        .flatMap((workspace) => [...managedAliasSources(workspace, personalRoots)]));
       if (reconnect) {
         workspace.addAliases(aliases, new Set([...managedAliasFroms, ...managed]));
       } else workspace.setAliases(aliases);
@@ -1400,6 +1408,7 @@ async function prepareAndStartRemoteAgentSession(
       ...(attachments ? { acceptsAttachmentPreservation: true } : {}),
       ...(imageDeliveryEpoch !== undefined ? { imageDeliveryEpoch } : {}),
       virtualWorkspace: true,
+      acceptsWorkspaceNames: true,
       ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
       options: encodeStartOptions(startOptions, kind),
       workspace: {

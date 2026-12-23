@@ -26,6 +26,7 @@ import { createRemoteAgentHost, mirrorSegments, type HostedStartInput } from '..
 import { createProviderShareMemberPurger, hostedStartOptions } from '../host/service';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { managedSkillDigest } from '../managedSkillDigest';
+import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS, namedWorkspaceSegments } from '../workspaceNames';
 import { MAX_ANCESTOR_LEVELS, MAX_MANAGED_SKILLS, decodeOpenPayload } from '../wire';
 
 const RG = path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg');
@@ -219,6 +220,42 @@ describe('shadowAliases', () => {
       expect(workspace.contains(workspace.resolve(native.join(previous, suffix, '..', 'outside.txt')))).toBe(false);
     }
     expect(workspace.resolve(workspace.toAgentPath(path.join(project, 'src', 'index.ts')))).toBe(path.join(project, 'src', 'index.ts'));
+  });
+
+  it.each(['/runs', 'C:\\runs'])('reads history written on an updated computer after the task moves to one at %s that is not', (runs) => {
+    const native = runs.startsWith('C:') ? path.win32 : path.posix;
+    const project = path.join(root, 'team', 'project');
+    const skill = path.join(root, 'skills', 's1');
+    write(path.join(project, 'src', 'index.ts'), 'original file');
+    write(path.join(root, 'team', 'shared.md'), 'team file');
+    write(path.join(skill, 'SKILL.md'), 'skill file');
+    const controllerKey = '0123456789abcdef';
+    const roots = ['task-child', 'task-other'].map((id) => native.join(runs, 'workspaces', controllerKey, id, 'fs'));
+    const legacy = (mirrorRoot: string) => native.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const named = (mirrorRoot: string) => native.join(mirrorRoot, 'workspace', ...namedWorkspaceSegments(controllerKey));
+    const open = (shadowDir: string) => {
+      const workspace = new ExecutorWorkspace({ workingDir: project });
+      workspace.setAliases(shadowAliases({ shadowDir, mirrorRoot: roots[0], virtualWorkspace: true, previousMirrorRoots: [roots[1]] },
+        project, [{ relative: '.claude/skills/s1', local: skill }]));
+      workspace.setVirtualRoot(roots[0], [roots[1]]);
+      return workspace;
+    };
+    const moved = open(legacy(roots[0]));
+    for (const mirrorRoot of roots) {
+      for (const dir of [legacy(mirrorRoot), named(mirrorRoot)]) {
+        const read = (...parts: string[]) => fs.readFileSync(moved.resolve(native.join(dir, ...parts)), 'utf8');
+        expect(read('src', 'index.ts')).toBe('original file');
+        expect(read('..', 'shared.md')).toBe('team file');
+        expect(read('.claude', 'skills', 's1', 'SKILL.md')).toBe('skill file');
+        expect(moved.contains(moved.resolve(native.join(dir, '..', 'shared.md')))).toBe(false);
+      }
+    }
+    const answers = (workspace: ExecutorWorkspace) => [path.join(project, 'src', 'index.ts'), path.join(root, 'team', 'shared.md'), path.join(skill, 'SKILL.md')]
+      .flatMap((file) => [workspace.toAgentPath(file), workspace.mapTextForAgent(`see ${file} now`)]);
+    expect(answers(moved).join()).toContain(legacy(roots[0]));
+    for (const [workspace, other] of [[moved, named(roots[0])], [open(named(roots[0])), legacy(roots[0])]] as const) {
+      expect(answers(workspace).join().replaceAll('\\', '/')).not.toContain(other.replaceAll('\\', '/'));
+    }
   });
 
   it('only maps the shadow itself when the other computer did not mirror the path', () => {
@@ -873,7 +910,7 @@ describe('shadow on the other computer', () => {
     const read = (file: string) => fs.readFileSync(file, 'utf8');
     expect(input.shadowDir.startsWith(`${input.mirrorRoot}${path.sep}`)).toBe(true);
     expect(input.shadowDir).not.toContain(project);
-    expect(path.relative(input.mirrorRoot, input.shadowDir).split(path.sep)).toHaveLength(MAX_ANCESTOR_LEVELS + 1);
+    expect(path.relative(input.mirrorRoot, input.shadowDir).split(path.sep)).toHaveLength(NAMED_WORKSPACE_LEVELS + 1);
     expect(read(path.join(input.shadowDir, 'CLAUDE.md'))).toBe('project rules');
     expect(read(path.join(path.dirname(input.shadowDir), 'AGENTS.md'))).toBe('team rules');
     expect(read(path.join(path.dirname(path.dirname(input.shadowDir)), 'CLAUDE.md'))).toBe('work rules');
