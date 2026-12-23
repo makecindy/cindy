@@ -14167,9 +14167,13 @@
     "navigation": {
       "more": "Mais",
       "new": "Novo",
+      "pinToTop": "Fixar {{name}} no topo",
+      "unpinFromTop": "Desafixar {{name}} do topo",
+      "pinLimit": "Você pode fixar até {{count}} plugins. Desafixe um para liberar espaço.",
       "customize": {
         "title": "Personalizar",
         "done": "Concluído",
+        "cancel": "Cancelar",
         "reset": "Restaurar padrão",
         "reorder": "Reordene {{name}} com as teclas de seta para cima e para baixo"
       },

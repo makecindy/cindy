@@ -998,3 +998,37 @@ it('does not re-run first-run migration or re-pin a plugin when the user uncheck
   expect(JSON.parse(localStorage.getItem(`sidebar-navigation:v2.owner.${OWNER}`)!)).toEqual({});
   expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
 });
+
+it('renders a pinned plugin once below New while ordinary plugins and Search stay scrollable', () => {
+  const notes = { ...SITES, ghostId: 'notes', instanceId: 'notes', title: 'Notes' };
+  mainViewsMock.routeCapable = [SITES, notes];
+  mainViewsMock.sidebarVisible = [SITES, notes];
+  seedKnownPlugins(['app:xd-sites', 'app:notes']);
+  const pins = { pinnedApps: ['app:xd-sites' as const] };
+  setSidebarNavigationPrefs(OWNER, {
+    ...getSidebarNavigationPrefs(OWNER),
+    appsAtTop: ['app:xd-sites', 'app:notes'],
+    ...pins,
+  });
+  render(
+    <MainViewHistoryProvider>
+      <SidebarTestRouter initialEntries={['/cc-agent']}>
+        <div data-testid="pinned-navigation">
+          <SidebarTopNav section="pinned" />
+        </div>
+        <div data-testid="scrollable-navigation">
+          <SidebarTopNav section="scrollable" />
+        </div>
+      </SidebarTestRouter>
+    </MainViewHistoryProvider>,
+  );
+  const pinned = within(screen.getByTestId('pinned-navigation'));
+  const scrollable = within(screen.getByTestId('scrollable-navigation'));
+  const newTask = pinned.getByRole('button', { name: 'ccAgent.layout.new' });
+  const sites = pinned.getByRole('button', { name: SITES.title });
+  expect(newTask.compareDocumentPosition(sites) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(scrollable.queryByRole('button', { name: SITES.title })).toBeNull();
+  expect(scrollable.getByRole('button', { name: notes.title })).toBeTruthy();
+  expect(scrollable.getByRole('button', { name: 'Search row' })).toBeTruthy();
+  expect(pinned.queryByRole('button', { name: 'Search row' })).toBeNull();
+});

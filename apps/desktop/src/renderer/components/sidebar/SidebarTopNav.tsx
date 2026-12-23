@@ -138,6 +138,7 @@ function useSidebarNavigationActions(
 function useSidebarNavigationEntries(): {
   order: SidebarNavigationEntryId[];
   hidden: SidebarNavigationEntryId[];
+  pinned: SidebarNavigationEntryId[];
   isVisible: (id: SidebarNavigationEntryId) => boolean;
   appFor: (id: SidebarNavigationEntryId) => GhostMainViewItem | undefined;
   unseen: ReadonlySet<SidebarNavigationEntryId>;
@@ -181,6 +182,9 @@ function useSidebarNavigationEntries(): {
     return ghostId === null ? undefined : apps.get(ghostId);
   };
   const hidden = order.filter((id) => !isVisible(id));
+  const pinned = order.filter(
+    (id) => !isBuiltInEntry(id) && isVisible(id) && prefs.pinnedApps?.includes(id),
+  );
   const unseen = new Set(hidden.filter((id) => {
     const ghostId = ghostIdOfEntry(id);
     return ghostId !== null && unseenGhostIds.includes(ghostId);
@@ -188,7 +192,7 @@ function useSidebarNavigationEntries(): {
   const markSeen = () => {
     if (dataOwnerId) markSidebarAppArrivalsSeen(dataOwnerId);
   };
-  return { order, hidden, isVisible, appFor, unseen, markSeen };
+  return { order, hidden, pinned, isVisible, appFor, unseen, markSeen };
 }
 
 function SidebarNavigationMoreMenu({
@@ -559,7 +563,6 @@ export function SidebarTopNav({
     />
   ) : null;
   const rowFor = (id: SidebarNavigationEntryId): React.ReactNode => {
-    if (!showScrollable) return null;
     const app = entries.appFor(id);
     if (app) return <GhostMainViewNavEntry item={app} variant="row" />;
     if (id === 'search') return searchRow;
@@ -567,12 +570,13 @@ export function SidebarTopNav({
   };
   const showSearch = entries.isVisible('search') || showHiddenSearch ||
     search.query.length > 0 || Boolean(search.lockedProjectKey);
-  const orderedIds = entries.order.filter((id) =>
-    entries.isVisible(id) || (id === 'search' && showSearch),
+  const orderedIds = entries.order.filter(
+    (id) =>
+      !entries.pinned.includes(id) && (entries.isVisible(id) || (id === 'search' && showSearch)),
   );
-  const renderRows = (ids: readonly SidebarNavigationEntryId[]) => ids
-    .map((id) => <Fragment key={id}>{rowFor(id)}</Fragment>);
-  const orderedNavigationRows = renderRows(orderedIds);
+  const renderRows = (ids: readonly SidebarNavigationEntryId[]) =>
+    ids.map((id) => <Fragment key={id}>{rowFor(id)}</Fragment>);
+  const orderedNavigationRows = showScrollable ? renderRows(orderedIds) : null;
   const pluginNavigation = readPluginUiEntries('sidebar.navigation');
   const pluginRows = pluginNavigation.length ? <PluginUiSlotControls entries={pluginNavigation} sessionId={null} appearance="navigation" /> : null;
   const customizeRow = showScrollable ? (
@@ -614,6 +618,7 @@ export function SidebarTopNav({
           <SidebarNavigationCustomize
             key={dataOwnerId ?? ''}
             onDone={() => setCustomizing(false)}
+            onCancel={() => setCustomizing(false)}
           />
         ) : !showSearch ? (
           <div data-sidebar-icon-motion="" className="flex flex-col gap-0.5 pr-0 pl-3">
@@ -682,6 +687,7 @@ export function SidebarTopNav({
             ) : null}
           </button>
           {newTaskMenu.contextMenu}
+          {renderRows(entries.pinned)}
         </>
       )}
       {showScrollable &&
@@ -689,6 +695,7 @@ export function SidebarTopNav({
           <SidebarNavigationCustomize
             key={dataOwnerId ?? ''}
             onDone={() => setCustomizing(false)}
+            onCancel={() => setCustomizing(false)}
           />
         ) : (
           orderedNavigationRows

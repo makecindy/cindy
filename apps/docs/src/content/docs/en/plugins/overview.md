@@ -4,6 +4,8 @@ description: "Connect a service and use it from a task in your project."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/sidebar/SidebarNavigationCustomize.tsx"
+  - "apps/desktop/src/renderer/components/sidebar/SidebarTopNav.tsx"
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
@@ -17,6 +19,14 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 4. A Skill supplies instructions for a type of task. After installing one, use its command or describe the task in an engine that supports it.
 
 If the capability does not appear, check the extension type, current project, enabled state and selected engine. [Troubleshoot plugin and Skill loading](/docs/en/plugins/troubleshooting/)
+
+## Pin a plugin in the desktop sidebar
+
+1. In the expanded sidebar, open **More → Customize**. Make sure the plugin’s main view is checked, then select the pin icon beside it.
+2. Select **Done** to save. Up to three plugins stay below **New** as you scroll. Other sidebar entries keep their order.
+3. To return a plugin to its original place, go back to **Customize**, select its pin icon again, then select **Done**. Select **Cancel** to leave the saved layout unchanged. **Reset to default**, followed by **Done**, clears all pins and restores the default sidebar layout.
+
+If a pinned plugin becomes unavailable, it keeps its pin unless you need its slot for a new pin.
 
 ## Ask Cindy to uninstall a plugin
 

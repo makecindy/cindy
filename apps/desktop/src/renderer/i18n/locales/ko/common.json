@@ -13980,9 +13980,13 @@
     "navigation": {
       "more": "더 보기",
       "new": "새 항목",
+      "pinToTop": "{{name}} 상단에 고정",
+      "unpinFromTop": "{{name}} 고정 해제",
+      "pinLimit": "플러그인은 최대 {{count}}개까지 고정할 수 있습니다. 공간을 확보하려면 하나를 고정 해제하세요.",
       "customize": {
         "title": "사용자 지정",
         "done": "완료",
+        "cancel": "취소",
         "reset": "기본값으로 복원",
         "reorder": "위아래 화살표 키로 {{name}} 순서 변경"
       },

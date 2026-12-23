@@ -14031,9 +14031,13 @@
     "navigation": {
       "more": "Lainnya",
       "new": "Baru",
+      "pinToTop": "Sematkan {{name}} di atas",
+      "unpinFromTop": "Lepas sematan {{name}}",
+      "pinLimit": "Anda bisa menyematkan hingga {{count}} plugin. Lepas satu sematan untuk memberi ruang.",
       "customize": {
         "title": "Sesuaikan",
         "done": "Selesai",
+        "cancel": "Batal",
         "reset": "Pulihkan default",
         "reorder": "Atur urutan {{name}} dengan tombol panah atas dan bawah"
       },

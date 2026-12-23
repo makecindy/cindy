@@ -13980,9 +13980,13 @@
     "navigation": {
       "more": "更多",
       "new": "新",
+      "pinToTop": "将{{name}}固定到顶部",
+      "unpinFromTop": "取消固定{{name}}",
+      "pinLimit": "最多固定 {{count}} 个插件。取消固定一个后即可添加。",
       "customize": {
         "title": "自定义",
         "done": "完成",
+        "cancel": "取消",
         "reset": "恢复默认",
         "reorder": "调整{{name}}顺序，按上下方向键"
       },

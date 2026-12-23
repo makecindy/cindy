@@ -14167,9 +14167,13 @@
     "navigation": {
       "more": "Plus",
       "new": "Nouveau",
+      "pinToTop": "Épingler {{name}} en haut",
+      "unpinFromTop": "Désépingler {{name}}",
+      "pinLimit": "Vous pouvez épingler jusqu’à {{count}} extensions. Désépinglez-en une pour libérer une place.",
       "customize": {
         "title": "Personnaliser",
         "done": "Terminé",
+        "cancel": "Annuler",
         "reset": "Réinitialiser",
         "reorder": "Réorganiser {{name}} avec les flèches haut et bas"
       },

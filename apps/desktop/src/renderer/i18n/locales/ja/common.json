@@ -13980,9 +13980,13 @@
     "navigation": {
       "more": "その他",
       "new": "新着",
+      "pinToTop": "{{name}}を上部に固定",
+      "unpinFromTop": "{{name}}の固定を解除",
+      "pinLimit": "固定できるプラグインは最大{{count}}個です。追加するには固定を1つ解除してください。",
       "customize": {
         "title": "カスタマイズ",
         "done": "完了",
+        "cancel": "キャンセル",
         "reset": "初期設定に戻す",
         "reorder": "上下矢印キーで{{name}}の順序を変更"
       },

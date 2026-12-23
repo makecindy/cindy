@@ -14048,9 +14048,13 @@
     "navigation": {
       "more": "More",
       "new": "New",
+      "pinToTop": "Pin {{name}} to top",
+      "unpinFromTop": "Unpin {{name}} from top",
+      "pinLimit": "You can pin up to {{count}} plugins. Unpin one to make room.",
       "customize": {
         "title": "Customize",
         "done": "Done",
+        "cancel": "Cancel",
         "reset": "Reset to default",
         "reorder": "Reorder {{name}} with the up and down arrow keys"
       },

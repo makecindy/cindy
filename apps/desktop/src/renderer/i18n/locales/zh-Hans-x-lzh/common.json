@@ -13980,9 +13980,13 @@
     "navigation": {
       "more": "余者",
       "new": "新",
+      "pinToTop": "固{{name}}于顶",
+      "unpinFromTop": "释{{name}}之固",
+      "pinLimit": "至多固 {{count}} 法器。欲增，先释其一。",
       "customize": {
         "title": "自择",
         "done": "毕",
+        "cancel": "取消",
         "reset": "复常例",
         "reorder": "调{{name}}之序，按上下方向键"
       },

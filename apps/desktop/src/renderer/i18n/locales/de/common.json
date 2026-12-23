@@ -14049,9 +14049,13 @@
     "navigation": {
       "more": "Mehr",
       "new": "Neu",
+      "pinToTop": "{{name}} oben anheften",
+      "unpinFromTop": "{{name}} oben lösen",
+      "pinLimit": "Du kannst bis zu {{count}} Plugins anheften. Löse eines, um Platz zu schaffen.",
       "customize": {
         "title": "Anpassen",
         "done": "Fertig",
+        "cancel": "Abbrechen",
         "reset": "Auf Standard zurücksetzen",
         "reorder": "{{name}} mit den Pfeiltasten nach oben und unten verschieben"
       },

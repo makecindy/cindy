@@ -48,6 +48,20 @@ function MotionRail() {
   </div>;
 }
 
+function PinnedScroll() {
+  return (
+    <div className="w-64">
+      <div data-testid="fixed-navigation">
+        <SidebarTopNav section="pinned" />
+      </div>
+      <div data-testid="scrolling-navigation" className="h-40 overflow-y-auto">
+        <SidebarTopNav section="scrollable" />
+        <div aria-hidden="true" className="h-96" />
+      </div>
+    </div>
+  );
+}
+
 void mountPage({
   route: '/apps/workspace0',
   host: { ghosts: { listSync: () => ({ ghosts: ctx.case.startsWith('motion') ? motionGhosts : ghosts }), onChanged: subscription('ghosts.onChanged') } },
@@ -55,7 +69,8 @@ void mountPage({
     '--sidebar-item-active': ctx.theme === 'dark' ? '0 0% 95%' : '0 0% 10%',
     '--chat-input-chip-bg': ctx.theme === 'dark' ? '#eee' : '#181818',
   } as React.CSSProperties : undefined} className="flex h-screen w-full gap-3 bg-sidebar p-4">
-    {ctx.case === 'motion-menu' ? <div className="w-64"><SidebarTopNav section="scrollable" /></div>
+    {ctx.case === 'pinned-scroll' ? <PinnedScroll />
+      : ctx.case === 'motion-menu' ? <div className="w-64"><SidebarTopNav section="scrollable" /></div>
       : ctx.case.startsWith('motion') ? <MotionRail /> : ctx.case === 'tabs' ? <Tabs /> : <>
       <div className="flex w-10 flex-col items-center"><GhostMainViewNavEntries variant="rail" /></div>
       <div className="w-64"><SidebarTopNav section="scrollable" /></div>

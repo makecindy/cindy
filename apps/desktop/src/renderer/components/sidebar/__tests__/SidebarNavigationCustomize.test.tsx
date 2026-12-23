@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SidebarNavigationCustomize } from '../SidebarNavigationCustomize';
@@ -98,7 +98,7 @@ function order(): string[] {
 describe('sidebar navigation customization', () => {
   it('applies a finished drag and saves only explicit overrides', () => {
     render(<SidebarNavigationCustomize onDone={() => {}} />);
-    expect(sortableMock.props?.filter).toBe("input[type='checkbox']");
+    expect(sortableMock.props?.filter).toBe("input[type='checkbox'], [data-sidebar-app-pin]");
     act(() => sortableMock.props!.onReorder(['plugins', 'search', 'automations']));
     expect(order()).toEqual([
       'sidebar.navigation.items.plugins',
@@ -615,4 +615,157 @@ it('preserves pending plugin toggles that leave sidebarVisible and avoids writin
   fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
   fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
   expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
+});
+
+function pinControl(title: string, pressed: boolean) {
+  const row = screen.getByRole('checkbox', { name: title }).parentElement!.parentElement!;
+  const key = pressed ? 'unpinFromTop' : 'pinToTop';
+  return within(row).queryByRole('button', {
+    name: new RegExp(`^sidebar\\.navigation\\.${key}(?::|$)`),
+    pressed,
+  });
+}
+
+function installVisiblePlugins() {
+  const apps = [
+    SITES,
+    { ...SITES, instanceId: 'team-sites', title: 'Team sites' },
+    { ...SITES, ghostId: 'notes', instanceId: 'notes', title: 'Notes' },
+    { ...SITES, ghostId: 'files', instanceId: 'files', title: 'Files' },
+  ];
+  mainViewsMock.routeCapable = apps;
+  mainViewsMock.sidebarVisible = apps;
+  const appsAtTop = apps.map(({ instanceId }) => `app:${instanceId}` as const);
+  setSidebarNavigationPrefs(OWNER, {
+    order: ['automations', ...appsAtTop, 'plugins', 'search'],
+    visible: [...defaults().visible],
+    appsAtTop,
+  });
+  return appsAtTop;
+}
+
+it('discards a pin draft and its order changes without saving', () => {
+  installVisiblePlugins();
+  const { unmount } = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  const savedOrder = order();
+  fireEvent.click(pinControl(SITES.title, false)!);
+  expect(pinControl(SITES.title, true)).not.toBeNull();
+  fireEvent.keyDown(
+    screen.getByRole('button', { name: 'sidebar.navigation.customize.reorder: 站点' }),
+    { key: 'ArrowDown' },
+  );
+  expect(order()).not.toEqual(savedOrder);
+  unmount();
+
+  render(<SidebarNavigationCustomize onDone={() => {}} />);
+  expect(pinControl(SITES.title, false)).not.toBeNull();
+  expect(order()).toEqual(savedOrder);
+});
+
+it('caps draft pins at three without capping visible apps or changing their saved order', () => {
+  const appsAtTop = installVisiblePlugins();
+  const savedOrder = getSidebarNavigationPrefs(OWNER).order;
+  const { unmount } = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  for (const title of [SITES.title, 'Team sites', 'Notes']) {
+    fireEvent.click(pinControl(title, false)!);
+    expect(pinControl(title, true)).not.toBeNull();
+  }
+  const fourth = pinControl('Files', false);
+  if (fourth) fireEvent.click(fourth);
+  expect(pinControl('Files', true)).toBeNull();
+  fireEvent.click(pinControl(SITES.title, true)!);
+  fireEvent.click(pinControl('Files', false)!);
+  expect(pinControl('Team sites', true)).not.toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(getSidebarNavigationPrefs(OWNER)).toMatchObject({
+    order: savedOrder,
+    appsAtTop,
+    pinnedApps: expect.arrayContaining(['app:team-sites', 'app:notes', 'app:files']),
+  });
+  expect(getSidebarNavigationPrefs(OWNER)).toMatchObject({
+    pinnedApps: expect.not.arrayContaining(['app:xd-sites']),
+  });
+  expect(getSidebarNavigationPrefs('owner-2')).not.toMatchObject({
+    pinnedApps: expect.arrayContaining(['app:team-sites']),
+  });
+  unmount();
+
+  render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Team sites' }));
+  expect(pinControl('Team sites', true)).toBeNull();
+  expect(pinControl('Team sites', false)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(getSidebarNavigationPrefs(OWNER)).not.toMatchObject({
+    pinnedApps: expect.arrayContaining(['app:team-sites']),
+  });
+});
+
+it('restores an unavailable pin unless saving a replacement takes its slot', () => {
+  installVisiblePlugins();
+  const originalPrefs = getSidebarNavigationPrefs(OWNER);
+  setSidebarNavigationPrefs(OWNER, {
+    ...originalPrefs,
+    pinnedApps: ['app:xd-sites', 'app:team-sites', 'app:notes'],
+  });
+  const allViews = mainViewsMock.routeCapable;
+  mainViewsMock.declared = allViews;
+  const availableViews = allViews.filter(({ instanceId }) => instanceId !== 'team-sites');
+  mainViewsMock.routeCapable = availableViews;
+  mainViewsMock.sidebarVisible = availableViews;
+  const done = () =>
+    fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+
+  let view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  expect(screen.queryByRole('checkbox', { name: 'Team sites' })).toBeNull();
+  done();
+  view.unmount();
+
+  mainViewsMock.routeCapable = allViews;
+  mainViewsMock.sidebarVisible = allViews;
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  expect(pinControl('Team sites', true)).not.toBeNull();
+  const originalOrder = order();
+  view.unmount();
+
+  mainViewsMock.routeCapable = availableViews;
+  mainViewsMock.sidebarVisible = availableViews;
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(pinControl('Files', false)!);
+  expect(pinControl('Files', true)).not.toBeNull();
+  done();
+  view.unmount();
+
+  mainViewsMock.routeCapable = allViews;
+  mainViewsMock.sidebarVisible = allViews;
+  render(<SidebarNavigationCustomize onDone={() => {}} />);
+  expect(pinControl('Team sites', false)).not.toBeNull();
+  for (const title of [SITES.title, 'Notes', 'Files']) {
+    expect(pinControl(title, true)).not.toBeNull();
+  }
+  expect(order()).toEqual(originalOrder);
+  const savedPrefs = getSidebarNavigationPrefs(OWNER);
+  expect([...savedPrefs.appsAtTop].sort()).toEqual([...originalPrefs.appsAtTop].sort());
+  expect(savedPrefs).toMatchObject({
+    order: originalPrefs.order,
+    pinnedApps: expect.arrayContaining(['app:xd-sites', 'app:notes', 'app:files']),
+  });
+  expect(getSidebarNavigationPrefs(OWNER).pinnedApps).toHaveLength(3);
+});
+
+it('clears saved pins on reset, including an unavailable plugin', () => {
+  installVisiblePlugins();
+  setSidebarNavigationPrefs(OWNER, {
+    ...getSidebarNavigationPrefs(OWNER),
+    pinnedApps: ['app:xd-sites', 'app:team-sites'],
+  });
+  const allViews = mainViewsMock.routeCapable;
+  mainViewsMock.declared = allViews;
+  mainViewsMock.routeCapable = [SITES];
+  mainViewsMock.sidebarVisible = [SITES];
+  render(<SidebarNavigationCustomize onDone={() => {}} />);
+  expect(pinControl(SITES.title, true)).not.toBeNull();
+  expect(screen.queryByRole('checkbox', { name: 'Team sites' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(getSidebarNavigationPrefs(OWNER).pinnedApps ?? []).toEqual([]);
 });

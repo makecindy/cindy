@@ -8,14 +8,15 @@ export default {
     tabs: { about: 'Add Tab menu with a plugin navigation image' },
     motion: { about: 'Static by default, single hover playback, replay, and reduced motion' },
     'motion-menu': { about: 'A plugin image plays when a More menu item receives keyboard focus' },
+    'pinned-scroll': { about: 'A fixed plugin stays put and navigates while ordinary entries scroll' },
     'motion-static': { about: 'Ordinary navigation images stay static when hovered' },
   },
   viewport: { width: 420, height: 420 },
   real: 'SidebarTopNav, GhostMainViewNavEntries, SidebarNavigationCustomize and AddTabDropdown',
-  notCovered: 'Fixture plugin catalog and menu entries. Installation is covered in GhostManager tests.',
+  notCovered: 'Fixture plugin catalog, menu entries and injected pin preferences (not persistence). Installation is covered in GhostManager tests.',
   stubs: {
     'src/renderer/cindy-brain/mainViewVisibilityStore': 'export const readMainViewSidebarVisible=()=>true;export const useMainViewVisibilityRevision=()=>0;',
-    'src/renderer/components/sidebar/sidebarNavigationPrefs': { partial: "const prefs={order:['plugins','automations','search'],visible:['plugins','automations'],appsAtTop:['app:workspace0']};export const useSidebarNavigationPrefs=()=>prefs;" },
+    'src/renderer/components/sidebar/sidebarNavigationPrefs': { partial: "const prefs={order:['plugins','automations','search'],visible:['plugins','automations'],appsAtTop:['app:workspace0']};const pinnedPrefs={...prefs,appsAtTop:['app:workspace0','app:workspace1'],pinnedApps:['app:workspace1']};export const useSidebarNavigationPrefs=()=>window.__uiPage.ctx.case==='pinned-scroll'?pinnedPrefs:prefs;" },
     'src/renderer/contexts/AuthContext': 'export const useAuth=()=>({dataOwnerId:null});',
     'src/renderer/contexts/PluginReviewUpdatesContext': 'export const usePluginReviewUpdates=()=>({updates:[]});',
     'src/renderer/features/cc-agent/sidebar/conversationSearchContext': "export const useConversationSearchContext=()=>({search:{query:''},allKnownProjects:[],openSignal:0});",
@@ -26,6 +27,36 @@ export default {
     'src/renderer/features/right-sidebar/pluginPlacement': 'export const openPluginInWindow=()=>{};export const openPluginInSidebar=()=>{};export const resetPluginPlacementAndReturn=()=>{};export const resolvePluginOpenTarget=()=>"page";export const focusExistingPluginTab=()=>false;',
   },
   async check(page, ui) {
+    if (ui.case === 'pinned-scroll') {
+      const fixed = page.getByTestId('fixed-navigation');
+      const scroller = page.getByTestId('scrolling-navigation');
+      const pinned = fixed.getByRole('button', { name: '素材库', exact: true });
+      const ordinary = scroller.getByRole('button', { name: '工作台', exact: true });
+      const allPinned = page.getByRole('button', { name: '素材库', exact: true });
+      const top = (entry) => entry.evaluate((element) => element.getBoundingClientRect().top);
+
+      await pinned.waitFor();
+      assert.equal(await allPinned.count(), 1);
+      assert.equal(await ordinary.getAttribute('aria-current'), 'page');
+      const fixedTop = await top(pinned);
+      const ordinaryTop = await top(ordinary);
+      await scroller.hover();
+      await page.mouse.wheel(0, 160);
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="scrolling-navigation"]').scrollTop >= 100,
+      );
+      assert.ok(Math.abs((await top(pinned)) - fixedTop) <= 1);
+      assert.ok(ordinaryTop - (await top(ordinary)) >= 100);
+      assert.equal(await allPinned.count(), 1);
+      await pinned.click();
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="fixed-navigation"] [aria-current="page"]') !== null,
+      );
+      assert.equal(await pinned.getAttribute('aria-current'), 'page');
+      assert.ok((await scroller.evaluate((element) => element.scrollTop)) >= 100);
+      await ui.capture('pinned-after-scroll');
+      return;
+    }
     const image = page.locator('img[src^="data:image/svg+xml"]');
     if (ui.case === 'motion-menu') {
       await page.emulateMedia({ reducedMotion: 'no-preference' });

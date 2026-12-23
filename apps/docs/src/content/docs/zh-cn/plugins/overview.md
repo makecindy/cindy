@@ -4,6 +4,8 @@ description: "安装插件、连接账号，并在任务中使用已启用的能
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/sidebar/SidebarNavigationCustomize.tsx"
+  - "apps/desktop/src/renderer/components/sidebar/SidebarTopNav.tsx"
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
@@ -17,6 +19,14 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 4. Skill 提供处理一类任务的步骤。安装所需 Skill 后，在支持它的任务中输入其指令或描述要完成的工作。
 
 安装后没有出现预期能力时，检查扩展类型、当前项目、启用状态和所选引擎。[插件与 Skill 加载排查](/docs/zh-cn/plugins/troubleshooting/)
+
+## 在桌面侧栏固定插件
+
+1. 展开侧栏，打开 **更多 → 自定义**。勾选要显示的插件主视图，再点它旁边的图钉。
+2. 点 **完成** 保存。最多可固定三个插件；滚动侧栏时，它们仍显示在 **新建** 下方。其他入口的顺序不变。
+3. 要让插件回到原来的位置，在 **自定义** 中再次点它旁边的图钉，再点 **完成**。点 **取消** 保留已保存的布局。点 **恢复默认** 后再点 **完成**，可清除所有固定项并恢复默认侧栏布局。
+
+暂时不可用的插件会保留固定设置；新增固定项需要腾出位置时，才会移除它的固定设置。
 
 ## 让 Cindy 卸载插件
 
