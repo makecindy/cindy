@@ -293,7 +293,7 @@ export function hasAgentIslandNotificationSound(
   kind: 'done' | 'needs-reply' | 'error',
 ): boolean {
   const event = kind === 'done' ? 'complete' : kind === 'needs-reply' ? 'attention' : 'error';
-  return settings.enabled && settings.volume > 0 && !isSilentAgentIslandSoundChoice(settings.sounds[event]);
+  return settings.enabled && !isSilentAgentIslandSoundChoice(settings.sounds[event]);
 }
 
 export function isAgentIslandSoundEvent(value: unknown): value is AgentIslandSoundEvent {

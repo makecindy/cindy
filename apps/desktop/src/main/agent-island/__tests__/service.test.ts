@@ -3622,22 +3622,23 @@ describe('AgentIslandService native publishing', () => {
   });
 
   it.each([
-    { name: 'zero volume', enabled: true, volume: 0, complete: customSound('complete.wav') },
-    { name: 'disabled master switch', enabled: false, volume: 0.5, complete: customSound('complete.wav') },
-    { name: 'silent event choice', enabled: true, volume: 0.5, complete: { type: 'builtin' as const, id: 'none' as const } },
-  ])('keeps alerts silent for $name', async ({ enabled, volume, complete }) => {
+    { name: 'zero volume', enabled: true, volume: 0, complete: customSound('complete.wav'), silenced: [true, true, true] },
+    { name: 'disabled master switch', enabled: false, volume: 0.5, complete: customSound('complete.wav'), silenced: [false, false, false] },
+    { name: 'silent event choice', enabled: true, volume: 0.5, complete: { type: 'builtin' as const, id: 'none' as const }, silenced: [false, true, true] },
+  ].flatMap(spec => [false, true].map(liveOnly => ({ ...spec, liveOnly }))))('keeps alerts silent for $name (liveOnly=$liveOnly)', async ({ enabled, volume, complete, silenced, liveOnly }) => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn(() => true);
     const playSound = vi.fn<(sound: AgentIslandSoundChoice, volume: number) => boolean>(() => true);
     const playSoundWithoutHelper = vi.fn<(sound: AgentIslandSoundChoice, volume: number) => void>();
-    const liveActivity = { sync: vi.fn(), ownsAlerts: () => true, setEnabled: vi.fn(), isSupported: () => true };
+    const liveActivity = { sync: vi.fn(), ownsAlerts: () => liveOnly, setEnabled: vi.fn(), isSupported: () => true };
     const service = new AgentIslandService({
       getMainWindow: () => null,
       nativeHost: { failed: false, publish, playSound, suspend: () => undefined },
       liveActivity: liveActivity as unknown as AgentIslandLiveActivity,
       playSoundWithoutHelper,
     });
-    syncEnabledForTest(service, publish);
+    if (liveOnly) service.setEnabled(false);
+    else syncEnabledForTest(service, publish);
     service.registerIpc();
     service.setSoundSettings({
       enabled,
@@ -3650,7 +3651,11 @@ describe('AgentIslandService native publishing', () => {
     service.handleAgentEvent({ sessionId: 'quiet-alert', agentKind: 'codex' }, doneEvent());
     expect(playSound).not.toHaveBeenCalled();
     expect(playSoundWithoutHelper).not.toHaveBeenCalled();
-    expect(service.shouldSilenceTaskNotification('done')).toBe(false);
+    expect([
+      service.shouldSilenceTaskNotification('done'),
+      service.shouldSilenceTaskNotification('needs-reply'),
+      service.shouldSilenceTaskNotification('error'),
+    ]).toEqual(silenced);
     if (volume === 0) {
       await registeredIpcHandler(AGENT_ISLAND_PREVIEW_SOUND_CHANNEL)(null, 'startup-chime');
       expect(playSound).not.toHaveBeenCalled();
