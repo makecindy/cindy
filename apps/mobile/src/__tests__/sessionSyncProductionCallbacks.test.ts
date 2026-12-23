@@ -786,6 +786,48 @@ describe('production session recovery callbacks', () => {
     expect(f.maker.listMessages).toHaveBeenLastCalledWith('s1', { limit: 20, before: 'before-m1' });
   });
 
+  describe('earlier pages of the history view', () => {
+    const open = async () => {
+      const f = fixture(true);
+      const viewPage = (id: number, hasMore = true) => ({ version: 1 as const, hasMore, nextCursor: hasMore ? `m${id}` : null,
+        items: projectHistoryView([{ id: `m${id}`, clientId: `m${id}`, role: 'user', content: `m${id}`,
+          createdAt: new Date(Date.parse(session.updatedAt) + id * 1000).toISOString() }], false) });
+      const read = vi.fn(async (before?: string) => before ? viewPage(1, false) : viewPage(2));
+      const view = new HistoryViewController({ page: read, refreshOnResume: false,
+        details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }), expanded: async () => undefined });
+      await view.refresh();
+      const requestSync = vi.fn(async () => undefined);
+      const earlier = pageCallback('loadEarlierMessages', { ...f.bindings, requestSync,
+        historyView: { snapshot: view.getSnapshot(), view }, findRemoteHistoryView: () => view });
+      return { f, read, view, requestSync, earlier };
+    };
+
+    it('keeps the loaded messages when the computer cannot page further back, and loads them on retry', async () => {
+      const { f, read, view, requestSync, earlier } = await open();
+      const loaded = view.getSnapshot().items;
+      read.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] History page would split tool context'));
+      await earlier();
+      expect(view.getSnapshot().items).toBe(loaded);
+      expect(view.getSnapshot().ready).toBe(true);
+      expect(f.state.historyError).toContain('UNSUPPORTED_CAPABILITY');
+      expect(requestSync).not.toHaveBeenCalled();
+      await earlier();
+      expect(view.getSnapshot().items).toHaveLength(2);
+      expect(f.state.historyError).toBeNull();
+      expect(requestSync).not.toHaveBeenCalled();
+    });
+
+    it('switches to plain messages when the latest read finds the view unavailable', async () => {
+      const { f, read, view, requestSync, earlier } = await open();
+      read.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] History view is unavailable'));
+      const latest = view.refresh();
+      await earlier();
+      await latest;
+      expect(f.state.historyError).toBeNull();
+      expect(requestSync).toHaveBeenCalledExactlyOnceWith({ reason: 'manual', replaceMessages: true });
+    });
+  });
+
   it('does not let an old page failure clear a new request loading state', async () => {
     const f = fixture();
     const old = deferred<typeof page>();
