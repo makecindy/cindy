@@ -48,7 +48,7 @@ import {
   isTeammateRowActive,
   resolveSidebarActiveFill,
   teammateConversationSessionId,
-  useHomeActiveSelection,
+  useHighlightedHomeSelection,
 } from './HomeActiveSelectionContext';
 import { homeListStyles, SESSION_ROW_LONG_PRESS_MS } from './HomeListVisuals';
 import { HomeSectionOptionsSheet, type HomeSectionOptionsGroup } from './HomeSectionOptionsSheet';
@@ -142,7 +142,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
 }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
-  const activeSelection = useHomeActiveSelection();
+  const activeSelection = useHighlightedHomeSelection();
   const styles = useThemedStyles(makeStyles);
   const list = useThemedStyles(homeListStyles);
   const guardedPush = useGuardedPush();

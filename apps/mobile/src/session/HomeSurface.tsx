@@ -120,10 +120,11 @@ import { dismissStackToRoot } from '@/utils/navigationReset';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
 import { useSidebarSessionId } from './sidebarSessionSelection';
 import {
-  HomeActiveSelectionContext,
+  HomeActiveSelectionProvider,
   isSessionRowActive,
   resolveSidebarActiveFill,
-  useHomeActiveSelection,
+  useHighlightedHomeSessionId,
+  useHomeActiveSelectionValue,
   type HomeActiveSelection,
 } from './HomeActiveSelectionContext';
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
@@ -5079,7 +5080,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
 
   </>);
   return (
-    <HomeActiveSelectionContext.Provider value={activeSelection}>
+    <HomeActiveSelectionProvider value={activeSelection}>
     <View
       ref={homeRootRef}
       style={[styles.safeArea, { paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }]}
@@ -5224,14 +5225,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       {residentList.enabled ? (
         <ResidentHomeList focused={screenFocused && active} top={chromeHeight}
           left={embedded ? 0 : edgePadding.paddingLeft} right={embedded ? 0 : edgePadding.paddingRight}>
-          <HomeActiveSelectionContext.Provider value={activeSelection}>
+          <HomeActiveSelectionProvider value={activeSelection}>
               <View pointerEvents="box-none" style={{ flex: 1, paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }}>
                 {homeListNode}
               </View>
               <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { top: -chromeHeight }]}>
                 {homeListOverlays}
               </View>
-          </HomeActiveSelectionContext.Provider>
+          </HomeActiveSelectionProvider>
         </ResidentHomeList>
       ) : <>{homeListNode}{homeListOverlays}</>}
 
@@ -5560,7 +5561,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         visible={renameSessionTarget !== null}
       />}</MountOnFirstOpen>
     </View>
-    </HomeActiveSelectionContext.Provider>
+    </HomeActiveSelectionProvider>
   );
 }
 
@@ -6075,8 +6076,7 @@ function ProjectRow({
   const prepareDisclosure = useDisclosurePrepare();
   const [windowAnchor, setWindowAnchor] = useState(0);
   const projectLayoutRevision = useSharedValue(0);
-  const { highlightSidebarSelection, sessionId: activeSessionId } = useHomeActiveSelection();
-  const activeAutomationSessionId = highlightSidebarSelection ? activeSessionId : undefined;
+  const activeAutomationSessionId = useHighlightedHomeSessionId();
   const estimatedChildHeights = useMemo(() => {
     const expandedKeys = new Set(expandedAutomationGroups);
     return visibleSessions.map((item) => estimateHomeProjectChildHeight(item, expandedKeys, textMode, showAutomation, activeAutomationSessionId));
@@ -6724,7 +6724,6 @@ function HomeSessionRowInner({
   titleTestIDPrefix?: string;
 }) {
   recordHomeRowRender();
-  const activeSelection = useHomeActiveSelection();
   const prepareDisclosure = useDisclosurePrepare();
   const styles = useHomeStyles();
   const { colors, mode } = useTheme();
@@ -6761,13 +6760,14 @@ function HomeSessionRowInner({
     || item.liveActivity?.attention === true;
   const group = onToggleAutomationGroup ? item.automationGroup : undefined;
   const groupExpanded = !!group && !!expandedAutomationGroups?.includes(group.key);
-  const active = isSessionRowActive(activeSelection, {
+  const highlightSidebarSelection = useHomeActiveSelectionValue(selection => selection.highlightSidebarSelection === true);
+  const active = useHomeActiveSelectionValue(selection => isSessionRowActive(selection, {
     sessionId: item.session.id,
     deviceId: (item.session as RemoteSession).deviceLinkDeviceId,
     source: item.session.source,
-    automationGroupSessionIds: activeSelection.highlightSidebarSelection ? group?.sessionIds : item.automationGroup?.sessionIds,
+    automationGroupSessionIds: highlightSidebarSelection ? group?.sessionIds : item.automationGroup?.sessionIds,
     automationGroupExpanded: groupExpanded,
-  });
+  }));
   const groupChevronVisible = !!group && !selectionMode;
   const { status: rightStatus, target: statusTarget } = resolveMobileSessionRowStatus(item, sessionIsRunning, groupExpanded);
   const showDraftIndicator = readBooleanField(item.session, 'hasDraft')
@@ -6898,7 +6898,7 @@ function HomeSessionRowInner({
         rowStyle={styles.sessionListRow}
         style={({ pressed }) => [
           pinnedView === 'card' && styles.pinnedCard,
-          active && { backgroundColor: activeSelection.highlightSidebarSelection
+          active && { backgroundColor: highlightSidebarSelection
             ? resolveSidebarActiveFill(colors, mode, wallpaperChoice)
             : wallpaperChoice.selected === 'none' ? colors.surfaceChip : wallpaperRaisedFill(colors.surfaceChip, mode, wallpaperChoice.appearance) },
           !showPreviewLine && styles.sessionListRowSingleLine,
@@ -7157,9 +7157,8 @@ function AutomationGroupChildren({
   const styles = useHomeStyles();
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const { highlightSidebarSelection, sessionId: activeSessionId } = useHomeActiveSelection();
   const homeStatusVersion = useRemoteHomeStatusVersion();
-  const activeSelectionId = highlightSidebarSelection ? activeSessionId : undefined;
+  const activeSelectionId = useHighlightedHomeSessionId();
   const { visibleItems, hiddenCount } = useMemo(
     () => resolveHomeAutomationPreview(group, activeSelectionId),
     [activeSelectionId, group, homeStatusVersion],
