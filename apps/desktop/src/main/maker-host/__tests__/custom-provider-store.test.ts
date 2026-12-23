@@ -136,6 +136,24 @@ describe('custom provider updates through the runtime database proxy', () => {
     } } }).ok).toBe(false);
   });
 
+  // Persistence: saving and reloading must retain the values needed to undo a media edit.
+  it('round trips the media capability baseline through provider normalization', async () => {
+    mountDb();
+    const baseline = { mode: 'image_generation', modalities: { input: ['text', 'image'], output: ['image'] },
+      supportsImageInput: true, imageOverride: null, applied: false };
+    const config: CustomProviderConfig = { id: 'relay', name: 'Relay', runtimes: { codex: {
+      baseUrl: 'https://example.test/v1', imageApi: 'openai-images',
+      models: [{ id: 'image', name: 'Image', mode: 'image_generation', supportsImageInput: false,
+        mediaCapabilityEditBaseline: baseline }],
+    } } };
+    expect(validateCustomProviderConfig(config).ok).toBe(true);
+    await createCustomProvider(config);
+    expect((await getCustomProvider(config.id))!.runtimes.codex!.models[0]!.mediaCapabilityEditBaseline).toEqual(baseline);
+    expect(validateCustomProviderConfig({ ...config, runtimes: { codex: { ...config.runtimes.codex!,
+      models: [{ ...config.runtimes.codex!.models[0], mediaCapabilityEditBaseline: { ...baseline, applied: 'false' } }],
+    } } }).ok).toBe(false);
+  });
+
   it('merges a concurrent revocation before saving native account settings', async () => {
     mountDb();
     const config: CustomProviderConfig = { ...valid,
