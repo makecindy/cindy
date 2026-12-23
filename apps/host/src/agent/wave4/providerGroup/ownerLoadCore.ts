@@ -62,9 +62,9 @@ export function createProviderGroupRebalanceEligibility(sources: ProviderGroupEl
     ownsCompanionInput: sources.ownsCompanionInput,
     ownsScheduledQuotaInput: sources.ownsScheduledQuotaInput,
   });
-  return async (sessionId: string): Promise<boolean> => {
+  return async (sessionId: string, context: ProviderGroupEligibilityContext = { kind: 'rebalance' }): Promise<boolean> => {
     if (!live()) return false;
-    const eligible = await eligibility.providerGroup(sessionId, { kind: 'rebalance' });
+    const eligible = await eligibility.providerGroup(sessionId, context);
     return eligible && live();
   };
 }

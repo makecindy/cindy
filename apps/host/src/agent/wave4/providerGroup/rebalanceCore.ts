@@ -1,4 +1,5 @@
 import type { ProviderGroupRuntime } from '../../../../../desktop/src/main/provider-group/runtimeCore.js';
+import type { ProviderGroupEligibilityContext } from '../../../../../desktop/src/main/provider-group/service.js';
 import {
   localGroupMemberKey, remoteGroupMemberKey, withTimeout,
   type ProviderGroupMemberLocator, type ProviderGroupSessionRouteRow, type ProviderGroupSessionRow,
@@ -28,7 +29,7 @@ export type ProviderGroupRebalanceSessionPatch = { providerGroupRebalanceEnabled
 
 export interface ProviderGroupRebalanceSessionPorts {
   isTurnRunning(sessionId: string): boolean;
-  isEligible(sessionId: string): Promise<boolean>;
+  isEligible(sessionId: string, context?: ProviderGroupEligibilityContext): Promise<boolean>;
   movesSessions(): boolean;
   captureSessionPatch(): (sessionId: string, patch: ProviderGroupRebalanceSessionPatch) => void;
 }
