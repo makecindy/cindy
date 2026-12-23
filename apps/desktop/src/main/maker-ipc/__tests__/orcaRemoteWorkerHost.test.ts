@@ -368,6 +368,69 @@ describe('orca remote worker host', () => {
     expect(deps.closeRuntime).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['share:friend', undefined],
+    ['share:friend', ['share:earlier']],
+    [null, ['share:friend']],
+  ])('archives a Worker on shared provider %s after shared providers %s by closing its own runtime', async (device, previous) => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    const row = sessions.get(request.sessionId)!;
+    row.agentDeviceId = device;
+    row.orcaRemoteLead!.previousProviderDevices = previous;
+    deps.localRuntimeInstanceId = () => 'local-instance';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    deps.providerArchive = vi.fn();
+    deps.previousProviderReceipt = vi.fn();
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    expect(pinned).toEqual({ sessionId: request.sessionId, target: { deviceId: null, runId: 'local-instance' } });
+    await expect(host.archive(pinned)).resolves.toEqual({ runtimeClosed: true });
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'orca-archive');
+    expect(sessions.get(request.sessionId)?.orcaRemoteLead).toMatchObject({ releasedAt: 1_000, runtimeClosed: true });
+    expect(deps.providerArchive).not.toHaveBeenCalled();
+    expect(deps.previousProviderReceipt).not.toHaveBeenCalled();
+  });
+
+  it.each(['close-failed', 'replaced'] as const)('keeps a shared-provider Worker when its own runtime is %s', async failure => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    sessions.get(request.sessionId)!.agentDeviceId = 'share:friend';
+    let instance = 'first';
+    deps.localRuntimeInstanceId = () => instance;
+    deps.closeRuntime = vi.fn(async () => { throw new Error('close failed'); });
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    if (failure === 'replaced') instance = 'second';
+    await expect(host.archive(pinned)).rejects.toThrow(failure === 'replaced' ? /WORKER_STATE_CHANGED/ : 'close failed');
+    expect(deps.closeRuntime).toHaveBeenCalledTimes(failure === 'replaced' ? 0 : 1);
+    expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+  });
+
+  it.each(['current', 'previous'] as const)('still requires the same-account %s provider receipt beside a shared provider', async which => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    const row = sessions.get(request.sessionId)!;
+    row.agentDeviceId = which === 'current' ? 'A' : 'share:friend';
+    row.orcaRemoteLead!.previousProviderDevices = [which === 'current' ? 'share:friend' : 'A'];
+    deps.localRuntimeInstanceId = () => 'local-instance';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    let stopped = false;
+    const receipt = async (_device: string, sessionId: string) => {
+      if (!stopped) throw new Error('[REMOTE_AGENT_WORKER_UNCLOSED] provider reply');
+      return { sessionId, runId: 'run-1', runtimeClosed: true };
+    };
+    deps.providerArchive = vi.fn(async (device, sessionId, runId) => runId ? receipt(device, sessionId) : { sessionId, runId: 'run-1' });
+    deps.previousProviderReceipt = vi.fn(receipt);
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+    stopped = true;
+    await expect(host.archive(pinned)).resolves.toEqual({ runtimeClosed: true });
+    for (const [device] of [...vi.mocked(deps.providerArchive).mock.calls, ...vi.mocked(deps.previousProviderReceipt).mock.calls]) {
+      expect(device).toBe('A');
+    }
+  });
+
   it.each([false, true])('rejects an old confirmation but lets a fresh archive select the replacement run (lost stop reply=%s)', async lostReply => {
     const { host, deps } = setup();
     await host.open(request);
