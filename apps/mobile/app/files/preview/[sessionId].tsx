@@ -455,7 +455,16 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           singleAbsPath ??
           `${workdir.replace(/\/$/, '')}/${relPath.replace(/^\//, '')}`;
         return fetchRemoteAbsFileToUrl(
-          { maker, deviceId, openLink, presignGet, stream, isCancelled, deleteOssObject: deleteResourceOssObject },
+          {
+            maker,
+            deviceId,
+            openLink,
+            presignGet,
+            stream,
+            isCancelled,
+            onProgress: options?.onProgress,
+            deleteOssObject: deleteResourceOssObject,
+          },
           absPath,
           sshMediaContext,
         );

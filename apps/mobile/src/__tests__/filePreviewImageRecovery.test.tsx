@@ -93,7 +93,7 @@ vi.mock('@/device-link/useMobileMakerTransport', () => {
   return { useMobileMakerTransport: () => maker };
 });
 vi.mock('@/session/remoteSessionStore', () => ({
-  useRemoteSessions: () => [{ id: 'task', workingDir: '/repo' }],
+  useRemoteSessions: () => [{ id: 'task', workingDir: '/repo', remoteHostId: 'host' }],
   remoteSessionStore: {},
 }));
 vi.mock('@/session/CindyMakeSessionGate', () => ({ CindyMakeSessionGate: ({ children }: { children: ReactNode }) => children }));
@@ -107,7 +107,12 @@ vi.mock('expo-clipboard', () => ({}));
 vi.mock('expo-image', () => ({ Image: ({ source }: { source: { uri: string } }) => <img src={source.uri} /> }));
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
-vi.mock('@/session/remoteAbsFileFetch', () => ({}));
+const remoteAbs = vi.hoisted(() => ({ fetchRemoteAbsFileToUrl: vi.fn() }));
+vi.mock('@/session/remoteAbsFileFetch', () => ({
+  fetchRemoteAbsFileToUrl: remoteAbs.fetchRemoteAbsFileToUrl,
+  adaptTextFilePreviewResult: vi.fn(),
+  fetchRemoteAbsFileToMedia: vi.fn(),
+}));
 vi.mock('@/session/pdfPreviewSource', () => ({}));
 vi.mock('@/session/fileBrowserExport', () => ({}));
 vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () => null }));
@@ -159,6 +164,7 @@ beforeEach(async () => {
   state.appState = 'active';
   state.listeners.clear();
   state.thumbUri = 'file:///thumb.png';
+  remoteAbs.fetchRemoteAbsFileToUrl.mockReset();
   state.readFile.mockResolvedValue({ ok: true, data: { content: '# Example', mtimeMs: 1 } });
   state.listDir.mockImplementation(() => new Promise(() => {}));
   root = createRoot(document.createElement('div'));
@@ -182,7 +188,21 @@ function createTransfer() {
   return { exportToUrl, transfers };
 }
 
-async function renderImagePage(exportToUrl: ReturnType<typeof createTransfer>['exportToUrl'], props: { active?: boolean; visible?: boolean } = {}) {
+function createAbsTransfer() {
+  const transfers: Array<{
+    resolve(uri: string): void;
+    reject(error: Error): void;
+    deps: { onProgress?: (loaded: number, total: number) => void; isCancelled?: () => boolean };
+    absPath: string;
+    ssh: unknown;
+  }> = [];
+  remoteAbs.fetchRemoteAbsFileToUrl.mockImplementation((deps: any, absPath: string, ssh: unknown) => new Promise<string>((resolve, reject) => {
+    transfers.push({ resolve, reject, deps, absPath, ssh });
+  }));
+  return transfers;
+}
+
+async function renderImagePage(exportToUrl?: ReturnType<typeof createTransfer>['exportToUrl'], props: { active?: boolean; visible?: boolean } = {}) {
   const row = state.pager.renderItem({
     item: { name: 'sample.png', relPath: 'sample.png', thumb: 'image', sizeBytes: 1024, mtimeMs: 1 }, index: 0,
   }) as ReactElement<{ children: ReactElement<any> }>;
@@ -190,7 +210,7 @@ async function renderImagePage(exportToUrl: ReturnType<typeof createTransfer>['e
     pageRoot.render(cloneElement(row.props.children, {
       active: props.active ?? true,
       visible: props.visible ?? true,
-      exportToUrl,
+      ...(exportToUrl ? { exportToUrl } : {}),
       onOpenLightbox,
     }));
   });
@@ -234,6 +254,34 @@ describe('image preview original transfer recovery', () => {
     await act(async () => { transfers[1]!.options!.onProgress!(250, 1000); });
     expect(progressText()).toContain('25%');
 
+    await act(async () => { transfers[1]!.resolve('file:///original.png'); });
+    expect(pageHost.querySelector('img')?.getAttribute('src')).toBe('file:///original.png');
+    expect(onOpenLightbox).toHaveBeenCalledExactlyOnceWith('file:///original.png');
+    expect(progressText()).toBeNull();
+  });
+
+  it('forwards transfer progress through the SSH export branch and recovers after returning to foreground', async () => {
+    const transfers = createAbsTransfer();
+    await renderImagePage();
+    expect(transfers).toHaveLength(1);
+    expect(transfers[0]!.absPath).toBe('/repo/sample.png');
+    expect(transfers[0]!.ssh).toEqual({ sessionId: 'task', remoteHostId: 'host', workdir: '/repo' });
+    expect(transfers[0]!.deps.onProgress).toEqual(expect.any(Function));
+    expect(transfers[0]!.deps.isCancelled?.()).toBe(false);
+
+    await act(async () => { transfers[0]!.deps.onProgress!(300, 1000); });
+    expect(progressText()).toContain('30%');
+    expect(pageHost.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('30');
+
+    await act(async () => { state.emitAppState('background'); });
+    await act(async () => { state.emitAppState('active'); });
+    expect(transfers[0]!.deps.isCancelled?.()).toBe(true);
+    expect(transfers).toHaveLength(2);
+    expect(progressText()).toBeNull();
+    expect(pageHost.querySelector('img')?.getAttribute('src')).toBe(state.thumbUri);
+
+    await act(async () => { transfers[1]!.deps.onProgress!(640, 1000); });
+    expect(progressText()).toContain('64%');
     await act(async () => { transfers[1]!.resolve('file:///original.png'); });
     expect(pageHost.querySelector('img')?.getAttribute('src')).toBe('file:///original.png');
     expect(onOpenLightbox).toHaveBeenCalledExactlyOnceWith('file:///original.png');
