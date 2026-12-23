@@ -6311,6 +6311,55 @@ describe('DeviceLinkClient', () => {
     h.client.stop();
   });
 
+  it.each(['presence', 'relay-error'])('rejects queued invokes before a slot opens on peer offline via %s', async source => {
+    const h = makeHarness();
+    h.client.start();
+    try {
+      await tick();
+      const socket = h.current();
+      socket.ack();
+      const errors: unknown[] = [];
+      const calls = Array.from({ length: 16 }, (_, index) =>
+        h.client.invoke('dev-b', { channel: 'x', args: [index] }).catch(error => errors.push(error)));
+      const sent = () => socket.sent.filter(e => e.kind === 'invoke' && e.dst === 'dev-b');
+      const written = sent();
+      expect(written.length).toBeGreaterThan(0);
+      expect(written.length).toBeLessThan(calls.length);
+      if (source === 'presence') {
+        socket.push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'dev-b', online: false } });
+      } else {
+        socket.push({ v: PROTOCOL_VERSION, kind: 'relay-error', id: written[0]!.id, payload: { code: 'DEVICE_OFFLINE', message: 'offline' } });
+      }
+      await tick();
+      expect(sent()).toEqual(written);
+      expect(errors.filter(error => error instanceof DeviceLinkError && error.code === 'DEVICE_OFFLINE' && !error.inFlight))
+        .toHaveLength(calls.length - written.length);
+      for (const frame of written.slice(source === 'presence' ? 0 : 1)) {
+        socket.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', id: frame.id, src: 'dev-b', payload: { ok: true, result: 'receipt' } });
+      }
+      await expect(calls[written.length - 1]).resolves.toMatchObject({ result: 'receipt' });
+      await Promise.all(calls);
+    } finally { h.client.stop(); }
+  });
+
+  it('rechecks peer availability after asynchronous invoke admission', async () => {
+    const h = makeHarness();
+    h.client.start();
+    try {
+      await tick();
+      const socket = h.current();
+      socket.ack();
+      const rejected = vi.fn();
+      const preSendAsync = vi.fn(async () => {});
+      void h.client.invoke('dev-b', { channel: 'x', args: [] }, undefined, { preSendAsync }).catch(rejected);
+      expect(preSendAsync).toHaveBeenCalledOnce();
+      socket.push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'dev-b', online: false } });
+      await tick();
+      expect(socket.sent.some(e => e.kind === 'invoke')).toBe(false);
+      expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ code: 'DEVICE_OFFLINE', inFlight: false }));
+    } finally { h.client.stop(); }
+  });
+
   it('无 pending 的 DEVICE_OFFLINE 也发出单次 peer route offline 事件', async () => {
     const h = makeHarness();
     const routeChanges: unknown[] = [];
@@ -11922,6 +11971,22 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
     }, { pingIntervalMs: 600_000 });
   });
 
+  it('retires unwritten reliable invokes on offline presence before the socket drains', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const socket = h.current();
+      socket.bufferedAmount = 700 * 1024;
+      const rejected = vi.fn();
+      void h.client.invoke('dev-b', { channel: 'maker:send', args: ['never-send'] }).catch(rejected);
+      socket.push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'dev-b', online: false } });
+      await advance(1);
+      expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ code: 'DEVICE_OFFLINE', inFlight: false }));
+      socket.bufferedAmount = 0;
+      socket.push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'dev-b', online: true } });
+      await advance(500);
+      expect(socket.sent.some(env => JSON.stringify(env.payload)?.includes('never-send'))).toBe(false);
+    }, { pingIntervalMs: 600_000 });
+  });
+
   it.each(['disconnect', 'restart'])('retires only unsent reliable commands on %s and preserves the written request', async (mode) => {
     await withFakeTimers(async (h, advance) => {
       const socket = h.current();
@@ -14004,6 +14069,46 @@ describe('link-open lost with a replaced connection', () => {
       lost(h, third);
       expect(opens(h).filter(id => id === third)).toHaveLength(1);
       expect(await slept).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('recovers a silent first link-open within four seconds without renewing the deadline', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 4_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack();
+      const recovered = h.client.openLink('desktop', payload).catch((error: unknown) => error);
+      const failed = h.client.openLink('silent', payload).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_999);
+      const [first, second] = opens(h);
+      expect(opens(h)).toEqual([first, second]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(opens(h)).toEqual([first, second, first, second]);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: first, src: 'desktop', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(recovered).resolves.toMatchObject({ appVersion: '1' });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await failed).toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true, message: 'no link-accept within 4000ms after first socket write' });
+      expect(opens(h)).toHaveLength(4);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('skips a short-window retry when offline or already resent and rechecks authorization', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 4_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack();
+      let allowed = true;
+      const waiting = ['desktop', 'offline', 'guarded'].map(dst => h.client.openLink(dst, payload, undefined, {
+        preSend: () => { if (dst === 'guarded' && !allowed) throw new Error('revoked'); },
+      }).catch((error: unknown) => error));
+      const initial = opens(h);
+      expect(initial).toHaveLength(3);
+      lost(h, initial[0]!);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'offline', online: false } });
+      allowed = false;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(opens(h)).toEqual([...initial, initial[0]]);
+      expect(await Promise.all(waiting)).toMatchObject([{ code: 'INVOKE_TIMEOUT' }, { code: 'INVOKE_TIMEOUT' }, { message: 'revoked' }]);
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 

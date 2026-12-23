@@ -1751,9 +1751,28 @@ export class DeviceLinkClient {
     return out;
   }
 
+  private unsentOfflineError(): DeviceLinkError {
+    const error = new DeviceLinkError('DEVICE_OFFLINE', 'target device offline');
+    error.inFlight = false;
+    return error;
+  }
+
+  private markPeerOffline(deviceId: string): void {
+    this.peerOfflineGate.markOffline(deviceId);
+    const error = this.unsentOfflineError();
+    this.invokeScheduler.cancel(deviceId, error);
+    for (const [id, pending] of this.pending) {
+      if (pending.dst !== deviceId || pending.expectKind !== 'invoke-result' || pending.hasWritten()) continue;
+      this.pending.delete(id);
+      this.settleOutboundRouteAttemptsForId(deviceId, id);
+      if (pending.reliableDst) this.dropReliablePendingForRequest(deviceId, id);
+      pending.reject(error);
+    }
+  }
+
   private notifyPeerRouteOffline(deviceId: string, linkGeneration: number): void {
     if (!isScopedPeer(deviceId) && linkGeneration === this.getPeerLinkGeneration(deviceId)) {
-      this.peerOfflineGate.markOffline(deviceId);
+      this.markPeerOffline(deviceId);
     }
     const notified = this.peerOfflineNotifiedGeneration.get(deviceId);
     if (
@@ -1886,13 +1905,11 @@ export class DeviceLinkClient {
     return true;
   }
 
-  private admitPeerRequest(dst: string): void {
-    if (this.peerOfflineGate.isGated(dst)) {
-      if (this.directPaths.has(dst)) this.peerOfflineGate.markReachable(dst);
-      else if (this.peerOfflineGate.admit(dst) === 'blocked') {
-        throw new DeviceLinkError('DEVICE_OFFLINE', 'target device offline');
-      }
-    }
+  private admitPeerRequest(dst: string): 'open' | 'probe' {
+    if (this.directPaths.has(dst)) this.peerOfflineGate.markReachable(dst);
+    const decision = this.peerOfflineGate.admit(dst);
+    if (decision === 'blocked') throw this.unsentOfflineError();
+    return decision;
   }
 
   async openLink(
@@ -2111,7 +2128,7 @@ export class DeviceLinkClient {
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
       throw new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
     }
-    this.admitPeerRequest(dst);
+    const admission = this.admitPeerRequest(dst);
     const packageBlock = isViewPackageBlockRequest(payload.channel, payload.args);
     const priority = resolveInvokePriority(payload.channel, packageBlock || options?.background, payload.args);
     const effectiveTimeoutMs = timeoutMs ?? this.effectiveRequestTimeoutMs(dst);
@@ -2176,6 +2193,9 @@ export class DeviceLinkClient {
         scheduledGuard?.();
       };
       const attempt = async (id: string, fullHistory: boolean, timeout: number | undefined): Promise<InvokeAttempt> => {
+        if (admission !== 'probe' && this.peerOfflineGate.isGated(dst) && !this.directPaths.has(dst)) {
+          throw this.unsentOfflineError();
+        }
         const reuse = this.messageReuse.prepare(dst, wirePayload);
         const delta = isScopedPeer(dst) ? null : this.historyViewDelta.prepare(dst, reuse.payload, fullHistory);
         const tagged = requestSessionTagCatalog(delta?.payload ?? reuse.payload);
@@ -2832,16 +2852,22 @@ export class DeviceLinkClient {
       };
       let timer = setTimeout(() => expire(false), sendWaitMs);
       const scheduleLinkOpenRetry = (stepIndex: number): void => {
-        if (env.kind !== 'link-open' || !env.dst) return;
-        const targetOffsetMs = LINK_OPEN_RETRY_DELAYS_MS[stepIndex];
-        if (targetOffsetMs === undefined || targetOffsetMs >= timeout - 1_000) return;
+        const dst = env.dst;
+        if (env.kind !== 'link-open' || !dst) return;
+        const offset = LINK_OPEN_RETRY_DELAYS_MS[stepIndex];
+        if (offset === undefined) return;
+        const shortWindow = stepIndex === 0 && offset >= timeout - 1_000 && !isScopedPeer(dst);
+        const targetOffsetMs = shortWindow ? Math.floor(timeout / 2) : offset;
+        if (targetOffsetMs < LINK_OPEN_RESEND_MIN_INTERVAL_MS || targetOffsetMs >= timeout - 1_000) return;
         const prevOffsetMs = stepIndex === 0 ? 0 : LINK_OPEN_RETRY_DELAYS_MS[stepIndex - 1]!;
         const delayMs = Math.max(1, targetOffsetMs - prevOffsetMs);
         clearLinkOpenRetry();
         linkOpenRetryTimer = setTimeout(() => {
           linkOpenRetryTimer = null;
           if (this.pending.get(id) !== pendingRequest) return;
-          this.resendPendingLinkOpen(id, env.dst!, 'retry');
+          if (shortWindow && (this.peerOfflineGate.isGated(dst) || pendingRequest.linkOpenRetry?.resends
+            || pendingRequest.lostLinkOpen?.resent)) return;
+          this.resendPendingLinkOpen(id, dst, 'retry');
           if (this.pending.get(id) === pendingRequest) scheduleLinkOpenRetry(stepIndex + 1);
         }, delayMs);
       };
@@ -4078,7 +4104,7 @@ export class DeviceLinkClient {
           if (!this.retainDirectPathOnSignalingLoss(snap.deviceId, true)) {
             this.detachDirectPath(snap.deviceId, 'peer-offline');
             if (!isScopedPeer(snap.deviceId)) {
-              this.peerOfflineGate.markOffline(snap.deviceId);
+              this.markPeerOffline(snap.deviceId);
               const peer = this.peerTransport.get(snap.deviceId);
               if (peer?.reliable && !this.opts.reliablePeerTransport?.()) peer.relayPeerWentOffline = true;
             }
