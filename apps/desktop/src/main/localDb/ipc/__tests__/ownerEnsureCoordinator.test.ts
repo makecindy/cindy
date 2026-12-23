@@ -106,7 +106,7 @@ describe('createOwnerEnsureCoordinator', () => {
     await expect(stale).resolves.toMatchObject({ ready: false });
     await expect(local).resolves.toEqual({ ready: true });
     expect(ensure).toHaveBeenCalledTimes(1);
-    expect(ensure).toHaveBeenCalledWith('local-v1');
+    expect(ensure).toHaveBeenCalledWith('local-v1', expect.any(Function));
     expect(discard).not.toHaveBeenCalled();
   });
 
