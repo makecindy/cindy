@@ -6346,6 +6346,7 @@ test(`model change at send: a credential switch registered during a turn lands w
   assert.equal(getSessionProvider('settle'), 'prov-b');
   const applied = r.h.events.filter(event => event.type === 'plugin_push' && event.channel === 'maker:session-credential-switch-applied');
   assert.deepEqual(applied.map(event => event.payload), [{ sessionId: 'settle', model: 'small', providerId: 'prov-b' }]);
+  assert.deepEqual(applied.map(event => event.ownerStamp), [getActiveDataOwnerPushStamp()]);
   assert.deepEqual({ ...r.db.db.prepare('SELECT model, effort, provider_id AS providerId FROM sessions WHERE id = ?').get('settle') },
     { model: 'small', effort: 'high', providerId: 'prov-b' });
 });
@@ -10566,6 +10567,8 @@ test('profile hold settlement: aborts a stale Pi credential choice without resto
   assert.deepEqual(updates(), [{ model: 'big', provider_id: 'desktop-provider' }]);
   assert.deepEqual(r.h.events.filter(e => e.channel?.startsWith('maker:session-credential-switch-')).map(e => [e.channel, e.payload]),
     [['maker:session-credential-switch-failed', { sessionId: id, reason: 'apply-failed' }]]);
+  assert.deepEqual(r.h.events.filter(e => e.channel?.startsWith('maker:session-credential-switch-')).map(e => e.ownerStamp),
+    [getActiveDataOwnerPushStamp()]);
 });
 
 for (const source of ['retry timer', 'session close']) {
