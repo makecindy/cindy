@@ -1100,6 +1100,7 @@ describe('local-db:sessions:update handler wiring', () => {
 
   describe('automatic titles copied from the first message', () => {
     const long = '0123456789ABCDEFGHIJ0123456789KLMNOPQRST tail';
+    const longWord = 'a'.repeat(48);
     const opening = 'Celadon lighthouse seven and more words beyond forty';
     const pluginTitles = () => vi.mocked(notifyGhostSessionEvent).mock.calls
       .filter(([kind]) => kind === 'updated').map(([, data]) => data.changes?.title);
@@ -1184,6 +1185,8 @@ describe('local-db:sessions:update handler wiring', () => {
       { text: opening, generated: '[Topic] Celadon lighthouse sev' },
       { text: opening, generated: 'Chat - Reply: “Celadon lighthouse…”' },
       { text: opening, generated: 'A longer label: Celadon lighthouse seven and more words' },
+      { text: longWord, generated: normalizeAutoTitle(`Reply: ${longWord}`) },
+      { text: longWord, generated: normalizeAutoTitle(`📌 Re: ${longWord.toUpperCase()}`) },
       { text: '登录失败，请排查原因并整理后续步骤', generated: '回复：登录失败' },
       { text: '登录失败，请排查原因并整理后续步骤', generated: '回复「登录失败，请排查」' },
     ])('withholds $generated as a labeled excerpt of the message opening', async ({ text, generated }) => {
@@ -1199,6 +1202,9 @@ describe('local-db:sessions:update handler wiring', () => {
       { text: 'Login page fails after update', generated: 'Bug: Login failure triage' },
       { text: 'Fix login redirect loop', generated: 'How to fix login redirect' },
       { text: 'About the launch plan', generated: 'Grade: A' },
+      { text: longWord, generated: 'Review of the launch checklist: Grade: A' },
+      { text: longWord, generated: `Reply: ${'a'.repeat(32)}b` },
+      { text: 'CustomerNotificationPreferenceTests', generated: '📌 Notes: CustomerNotificationPreference' },
       { text: 'up next we plan the launch', generated: 'Launch follow-up' },
       { text: '登录失败，请排查原因', generated: '排查：账号登录异常' },
     ])('sends $generated when it is not a labeled excerpt of $text', async ({ text, generated }) => {
