@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import os from 'node:os';
-import { OperationBudget } from '../../utils/operationBudget';
+import { OperationBudget, SnapshotOperationDeadlineError } from '../../utils/operationBudget';
 import { enqueueGitRepoWrite } from '../../git-snapshot/gitRepoWriteQueue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -569,7 +569,7 @@ describe('macOS Git discovery', () => {
     }
   });
 
-  it('does not log diagnostics for confirmed missing developer tools or total deadline expiry', async () => {
+  it('does not log diagnostics for confirmed missing developer tools', async () => {
     setPlatform('darwin');
     vi.stubEnv('PATH', '/usr/bin');
     vi.stubEnv('DEVELOPER_DIR', '/fixture/confirmed-missing');
@@ -589,19 +589,109 @@ describe('macOS Git discovery', () => {
         developerToolsUnavailable: true,
       });
       expect(mocks.logger.warn).not.toHaveBeenCalled();
-
-      mocks.execFile.mockImplementation((_file, _argv, options, callback: ExecCb) => {
-        options.signal.addEventListener('abort', () => callback(Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }), '', ''));
-        return new EventEmitter();
-      });
-      const pending = gitExec(['--version'], undefined, { avoidMacGitInstallPrompt: true, timeoutMs: 100 });
-      const expectation = expect(pending).rejects.toMatchObject({ timedOut: true });
-      await vi.advanceTimersByTimeAsync(100);
-      await expectation;
-      expect(mocks.logger.warn).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('logs one throttled diagnostic when the selector stalls until the deadline', async () => {
+    setPlatform('darwin');
+    mocks.execFile.mockImplementation((_file, _argv, options, callback: ExecCb) => {
+      options.signal.addEventListener('abort', () =>
+        callback(Object.assign(new Error('aborted in /private/repo'), { code: 'ABORT_ERR' }), 'secret stdout', 'secret stderr'));
+      return new EventEmitter();
+    });
+    const stall = async () => {
+      const pending = Promise.allSettled([1, 2].map(() => gitExec(['-C', '/private/repo', 'status'], '/private/repo', {
+        avoidMacGitInstallPrompt: true, timeoutMs: 100, extraEnv: { PATH: '/private/bin' },
+      })));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toEqual([1, 2].map(() => ({ status: 'rejected', reason: expect.objectContaining({ timedOut: true }) })));
+    };
+    await stall();
+    await stall();
+    expect(mocks.logger.warn.mock.calls).toEqual([['execFile call failed', {
+      callId: expect.any(Number), source: 'worktree.git.mac-probe.select-git', durationMs: expect.any(Number),
+      code: 'DEADLINE_EXCEEDED', timedOut: true,
+    }]]);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await stall();
+    expect(mocks.logger.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('names the developer tools phase when the deadline expires there', async () => {
+    setPlatform('darwin');
+    mocks.execFile.mockImplementation((file, argv, _options, callback: ExecCb) => {
+      if (argv[2] === 'git-path-probe') callback(null, '0 apple\n', '');
+      else if (file === '/usr/bin/xcode-select') setTimeout(() => callback(null, '/private/tools\n', ''), 200);
+      else callback(null, '', '');
+      return new EventEmitter();
+    });
+    const pending = gitExec(['--version'], undefined, {
+      avoidMacGitInstallPrompt: true, timeoutMs: 100, extraEnv: { PATH: '/usr/bin', DEVELOPER_DIR: '/private/slow-tools' },
+    });
+    const expectation = expect(pending).rejects.toMatchObject({ timedOut: true });
+    await vi.advanceTimersByTimeAsync(200);
+    await expectation;
+    expect(mocks.logger.warn.mock.calls).toEqual([['execFile call failed', {
+      callId: expect.any(Number), source: 'worktree.git.mac-probe.check-developer-tools', durationMs: expect.any(Number),
+      code: 'DEADLINE_EXCEEDED', timedOut: true,
+    }]]);
+  });
+
+  it.each([
+    ['its own deadline', undefined, 1],
+    ['a stopped or closed task', (budget: OperationBudget) => budget.cancel(), 0],
+    ['an aborted send', (_budget: OperationBudget, send: AbortController) => send.abort(new Error('stopped by user')), 0],
+    ['a stop just after its deadline', (budget: OperationBudget) => setTimeout(() => budget.cancel(), 1), 1],
+  ] as const)('logs a snapshot that ends in Git discovery only when time ran out: %s', async (_name, end, warnings) => {
+    setPlatform('darwin');
+    vi.stubEnv('PATH', '/usr/bin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    mocks.execFile.mockImplementation((_file, _argv, options, callback: ExecCb) => {
+      options.signal.addEventListener('abort', () => setTimeout(() =>
+        callback(Object.assign(new Error('aborted in /private/repo'), { code: 'ABORT_ERR' }), 'secret stdout', 'secret stderr'), 5));
+      return new EventEmitter();
+    });
+    try {
+      const budget = new OperationBudget(8_000);
+      const send = new AbortController();
+      const settled = Promise.allSettled([budget.run(() => detectCwd('/private/repo'), send.signal)]);
+      await vi.advanceTimersByTimeAsync(7_999);
+      expect(mocks.execFile).toHaveBeenCalledTimes(1);
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+      end?.(budget, send);
+      await vi.advanceTimersByTimeAsync(100);
+      const [result] = await settled;
+      expect(result).toEqual({ status: 'rejected', reason: budget.signal.reason });
+      expect(budget.signal.reason instanceof SnapshotOperationDeadlineError).toBe(warnings === 1);
+      expect(mocks.logger.warn.mock.calls).toEqual(warnings ? [['execFile call failed', {
+        callId: expect.any(Number), source: 'worktree.git.mac-probe.select-git', durationMs: expect.any(Number),
+        code: 'DEADLINE_EXCEEDED', timedOut: true,
+      }]] : []);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(['caller', 'deadline'] as const)('classifies by whichever cancellation comes first: %s', async (first) => {
+    setPlatform('darwin');
+    const controller = new AbortController();
+    const reason = new Error('cancelled by caller');
+    mocks.execFile.mockImplementation((_file, _argv, options, callback: ExecCb) => {
+      options.signal.addEventListener('abort', () => {
+        controller.abort(reason);
+        setTimeout(() => callback(Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }), '', ''), 0);
+      });
+      return new EventEmitter();
+    });
+    if (first === 'caller') setTimeout(() => controller.abort(reason), 100);
+    const pending = gitExec(['--version'], undefined, { avoidMacGitInstallPrompt: true, timeoutMs: 100, signal: controller.signal });
+    const expectation = first === 'caller'
+      ? expect(pending).rejects.toBe(reason) : expect(pending).rejects.toMatchObject({ timedOut: true });
+    await vi.advanceTimersByTimeAsync(101);
+    await expectation;
+    expect(mocks.logger.warn).toHaveBeenCalledTimes(first === 'caller' ? 0 : 1);
   });
 
   it.each([

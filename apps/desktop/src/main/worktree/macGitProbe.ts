@@ -4,6 +4,7 @@ import {
   beginExecFileDiagnostic,
   type ExecFileDiagnosticSpan,
 } from '../utils/execFileDiagnostics.js';
+import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 
 const DEFAULT_PATH = '/usr/bin:/bin';
 const DEVELOPER_TOOLS_CACHE_MS = 5_000;
@@ -68,6 +69,13 @@ function recordMacGitProbeFailure(
   }
   lastProbeDiagnosticAt.set(key, now);
   diagnostic.fail(error, { failureLevel: 'warn' });
+}
+
+function settleAbortedProbe(diagnostic: ExecFileDiagnosticSpan, source: MacGitProbeDiagnosticSource, signal: AbortSignal): void {
+  if (signal.reason instanceof SnapshotOperationDeadlineError
+    || (signal.reason as { timedOut?: unknown } | null | undefined)?.timedOut === true) {
+    recordMacGitProbeFailure(diagnostic, source, { code: 'DEADLINE_EXCEEDED', timedOut: true });
+  } else diagnostic.succeed();
 }
 
 export class MacGitProbeUncertainError extends Error {
@@ -158,14 +166,14 @@ export async function resolveMacGitProbe(
       });
   }).catch((error: unknown) => {
     if (signal.aborted) {
-      selectDiagnostic.succeed();
+      settleAbortedProbe(selectDiagnostic, 'worktree.git.mac-probe.select-git', signal);
       signal.throwIfAborted();
     }
     recordMacGitProbeFailure(selectDiagnostic, 'worktree.git.mac-probe.select-git', error);
     throw new MacGitProbeUncertainError();
   });
   if (signal.aborted) {
-    selectDiagnostic.succeed();
+    settleAbortedProbe(selectDiagnostic, 'worktree.git.mac-probe.select-git', signal);
     signal.throwIfAborted();
   }
   if (!selection) {
@@ -187,7 +195,9 @@ export async function resolveMacGitProbe(
   selectDiagnostic.succeed();
   const next = offset + index + 1;
   if (kind === 'apple') {
+    const waitDiagnostic = beginExecFileDiagnostic('worktree.git.mac-probe.check-developer-tools');
     const tools = await checkDeveloperTools(env);
+    if (signal.aborted && tools !== 'unknown') settleAbortedProbe(waitDiagnostic, 'worktree.git.mac-probe.check-developer-tools', signal);
     if (tools === 'missing') return { file: null, next };
     if (tools === 'unknown') throw new MacGitProbeUncertainError();
   }
