@@ -1111,6 +1111,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
     t(key: string): string;
     locale(): string;
     locationName(agentDeviceId: string): string;
+    harnessName?(route: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string }): string | undefined;
   };
   getExistingSession(sessionId: string): Promise<SessionCreateAndEnqueueExistingRow | null>;
   dispatchLocal(channel: string, args: unknown[]): Promise<unknown>;
@@ -1324,7 +1325,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
         !asNonEmptyString(resolved.groupName) || !asNonEmptyString(resolved.modelName) ||
         !asNonEmptyString(resolved.sourceName) || !asNonEmptyString(resolved.why)
       ) return;
-      const { t, locale, locationName } = deps.modelGroupNoteText;
+      const { t, locale, locationName, harnessName } = deps.modelGroupNoteText;
       const result = modelGroupResolveResultFromRemote(resolved as ModelGroupResolveResult);
       const note = buildModelGroupRouteNote(
         result,
@@ -1332,6 +1333,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
         (key, values) => t(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
         locale(),
         locationName,
+        harnessName,
       );
       if (note) await deps.dispatchLocal(MODEL_GROUPS_IPC.ROUTE_NOTE, [{ sessionId, note }]);
     },

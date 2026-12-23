@@ -12944,6 +12944,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           t: key => t(key),
           locale: () => getResolvedMainLocale(),
           locationName: id => resolveDesktopModelGroupLocationName(id),
+          harnessName: (route) => {
+            if (route.agentKind !== 'acp' || !pluginEngineHostProviderIdFromProviderId(route.providerId)) return undefined;
+            const key = pluginEngineKeyFromProviderId(route.providerId);
+            return key ? listPluginEngineViews().find((engine) => engine.key === key)?.name : undefined;
+          },
         },
         getExistingSession: async (sessionId) => {
           const row = await getSessionRowSnapshotStrict(sessionId);

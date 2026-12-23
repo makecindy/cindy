@@ -1,4 +1,5 @@
 import type { ModelGroupCandidate } from '../../shared/modelGroups.js';
+import { pluginEngineHostProviderIdFromProviderId } from '../../shared/pluginEngines.js';
 
 export type ModelGroupFailureCooldownKind = 'connection' | 'billing' | 'model' | 'device';
 
@@ -36,16 +37,22 @@ function locOf(agentDeviceId?: string | null): string {
   return agentDeviceId?.trim() || 'local';
 }
 
+function ownerProviderOf(agentDeviceId: string | null | undefined, providerId: string): string {
+  return locOf(agentDeviceId) === 'local'
+    ? (pluginEngineHostProviderIdFromProviderId(providerId) ?? providerId)
+    : providerId;
+}
+
 function deviceKey(scope: string, agentDeviceId: string): string {
   return JSON.stringify(['device', scope, agentDeviceId]);
 }
 
 function providerKey(scope: string, agentDeviceId: string | null | undefined, providerId: string): string {
-  return JSON.stringify(['provider', scope, locOf(agentDeviceId), providerId]);
+  return JSON.stringify(['provider', scope, locOf(agentDeviceId), ownerProviderOf(agentDeviceId, providerId)]);
 }
 
 function accountKey(scope: string, agentDeviceId: string | null | undefined, providerId: string, accountId: string): string {
-  return JSON.stringify(['account', scope, locOf(agentDeviceId), providerId, accountId]);
+  return JSON.stringify(['account', scope, locOf(agentDeviceId), ownerProviderOf(agentDeviceId, providerId), accountId]);
 }
 
 function modelKey(
@@ -159,12 +166,15 @@ export function clearRouteScopeFailures(
     accountId?: string | null;
   },
 ): void {
-  const filterProvider = filter?.providerId?.trim() || null;
+  const rawFilterProvider = filter?.providerId?.trim() || null;
   const providerMatches = filter?.providerMatches;
-  const hasProviderFilter = filterProvider !== null || providerMatches !== undefined;
+  const hasProviderFilter = rawFilterProvider !== null || providerMatches !== undefined;
   const filterAccount = filter?.accountId?.trim() || null;
   const hasDeviceFilter = filter?.agentDeviceId !== undefined;
   const filterLoc = hasDeviceFilter ? locOf(filter?.agentDeviceId) : null;
+  const filterProviderOwner = rawFilterProvider && (filterLoc === null || filterLoc === 'local')
+    ? (pluginEngineHostProviderIdFromProviderId(rawFilterProvider) ?? rawFilterProvider)
+    : rawFilterProvider;
   for (const key of [...entries.keys()]) {
     let parsed: unknown;
     try {
@@ -177,8 +187,17 @@ export function clearRouteScopeFailures(
     const kind = parsed[0];
     if (hasProviderFilter) {
       if (kind === 'device' || typeof parsed[3] !== 'string') continue;
-      if (filterProvider !== null && parsed[3] !== filterProvider) continue;
-      if (providerMatches && !providerMatches(parsed[3])) continue;
+      const entryProvider = parsed[3];
+      const ownerProvider = parsed[2] === 'local'
+        ? (pluginEngineHostProviderIdFromProviderId(entryProvider) ?? entryProvider)
+        : entryProvider;
+      const matchesFilterId = (id: string) =>
+        rawFilterProvider === null || id === rawFilterProvider || id === filterProviderOwner;
+      const matchedExact = matchesFilterId(entryProvider) && (!providerMatches || providerMatches(entryProvider));
+      const matchedOwner = ownerProvider !== entryProvider
+        && matchesFilterId(ownerProvider)
+        && (!providerMatches || providerMatches(ownerProvider));
+      if (!matchedExact && !matchedOwner) continue;
     }
     if (filterAccount !== null) {
       if (kind === 'device') continue;

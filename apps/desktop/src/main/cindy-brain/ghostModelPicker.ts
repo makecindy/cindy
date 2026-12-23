@@ -24,8 +24,13 @@ import {
 } from '../../shared/pluginModelPicker.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
+  isHostModelXaiSubscription,
   isPluginEngineEffort,
+  matchesHostModelProviderAllowlist,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
+  resolveHostRoutedPluginProviderModel,
+  supportsPluginEngineHostModel,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
 import { GHOST_REMOTE_AGENT_MODELS } from './ghostAgentModels.js';
@@ -109,6 +114,7 @@ export interface PluginModelPickerTarget {
 export function isPluginEngineModelRouteAvailable(
   route: PluginModelPickerRoute,
   engines: readonly PluginEngineView[],
+  views?: readonly ProviderView[],
 ): boolean {
   if (route.agentKind !== 'acp' || route.fastMode !== false) return false;
   const key = pluginEngineKeyFromProviderId(route.providerId);
@@ -117,6 +123,28 @@ export function isPluginEngineModelRouteAvailable(
   if (!engine || engine.suspended || engine.availability.state === 'unavailable') return false;
   const model = route.model.trim();
   if (!model) return false;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(route.providerId);
+  if (hostProviderId) {
+    if (engine.accountProviderOf || engine.key.includes('~')) return false;
+    if (model === PLUGIN_ENGINE_DEFAULT_MODEL) return false;
+    if (views) {
+      const view = views.find((item) => item.id === hostProviderId);
+      if (!view) return false;
+      const resolved = resolveHostRoutedPluginProviderModel(engine, view, model);
+      if (!resolved) return false;
+      if (route.effort && (!isPluginEngineEffort(route.effort) || !resolved.efforts.includes(route.effort))) {
+        return false;
+      }
+      return true;
+    }
+    if (!supportsPluginEngineHostModel(engine, hostProviderId, model)) return false;
+    if (!matchesHostModelProviderAllowlist(engine.hostModelRouting?.providers, hostProviderId, {
+      enterpriseByok: hostProviderId.startsWith('byok-'),
+      xai: () => isHostModelXaiSubscription(hostProviderId),
+    })) return false;
+    if (route.effort && !isPluginEngineEffort(route.effort)) return false;
+    return true;
+  }
   if (engine.disabledModels?.some((item) => item.id === model)) return false;
   if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {
     if (engine.defaultModelAllowed === false) return false;
@@ -137,7 +165,7 @@ export function isPluginModelPickerRouteAvailable(
   pluginEngines?: readonly PluginEngineView[],
 ): boolean {
   if (route.agentKind === 'acp') {
-    return isPluginEngineModelRouteAvailable(route, pluginEngines ?? []);
+    return isPluginEngineModelRouteAvailable(route, pluginEngines ?? [], views);
   }
   const agent = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
   if (!agents.includes(agent)) return false;
@@ -168,9 +196,13 @@ export async function isGhostCardModelRouteAvailable(
 ): Promise<boolean> {
   const { agentDeviceId, ...base } = route;
   if (base.agentKind === 'acp') {
+    const isHostRouted = !!pluginEngineHostProviderIdFromProviderId(base.providerId);
     if (!agentDeviceId) {
-      return isPluginEngineModelRouteAvailable(base, await sources.localPluginEngines?.(base.providerId) ?? []);
+      const engines = await sources.localPluginEngines?.(base.providerId) ?? [];
+      const views = isHostRouted ? await sources.localViews() : undefined;
+      return isPluginEngineModelRouteAvailable(base, engines, views);
     }
+    if (isHostRouted) return false;
     if (!sources.locations || !sources.remotePluginEngines) return false;
     const { locations } = await sources.locations();
     if (!locations.some((location) => location.agentDeviceId === agentDeviceId)) return false;

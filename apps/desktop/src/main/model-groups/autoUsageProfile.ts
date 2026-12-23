@@ -1,5 +1,6 @@
 import { and, eq, gte, lte, ne, or } from 'drizzle-orm';
 import type { ModelGroupTraceQuota } from '../../shared/modelGroups.js';
+import { pluginEngineHostProviderIdFromProviderId } from '../../shared/pluginEngines.js';
 import { getSessionRuntimeControlSnapshot } from '../maker-ipc/sessionRuntimeControl.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { localDayKey } from '../localDb/dailySpend.js';
@@ -55,7 +56,10 @@ export function canonicalUsageModelId(model: string): string {
 }
 
 export function autoUsageSourceKey(agentDeviceId: string | null | undefined, providerId: string): string {
-  return `${agentDeviceId ?? ''}\u0000${providerId}`;
+  const effectiveProviderId = !agentDeviceId
+    ? (pluginEngineHostProviderIdFromProviderId(providerId) ?? providerId)
+    : providerId;
+  return `${agentDeviceId ?? ''}\u0000${effectiveProviderId}`;
 }
 
 export function autoUsageCandidateKey(
