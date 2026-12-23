@@ -3,6 +3,7 @@ export const WOL_PROTOCOL_VERSION = 1;
 export const WOL_DEFAULT_PORT = 9 as const;
 export const WOL_ALLOWED_PORTS = [7, 9] as const;
 export const WOL_WAKE_TIMEOUT_MS = 15_000;
+export const WOL_PROBE_TIMEOUT_MS = 6_000;
 export const WOL_MAGIC_PACKET_BYTES = 102;
 export const WOL_MAX_INTERFACES_PER_DEVICE = 8;
 

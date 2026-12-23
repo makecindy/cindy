@@ -34,10 +34,11 @@ describe('Mobile wolStore', () => {
   });
 
   it('probes online proxies, derives wakeable offline targets, and clears waiting state when target comes online', async () => {
-    const invoke = vi.fn(async (_deviceId: string, channel: string, args?: unknown[]) => {
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args?: unknown[], options?: { background?: boolean }) => {
       expect(channel).toBe(WOL_WAKE_CHANNEL);
       const req = args?.[0] as { op?: string; targetDeviceId?: string };
       if (req.op === 'probe') {
+        expect(options?.background).toBe(true);
         return {
           version: 1,
           selfSubnets: ['192.168.1.0/24'],
@@ -46,6 +47,7 @@ describe('Mobile wolStore', () => {
         };
       }
       if (req.op === 'wake' && req.targetDeviceId === 'offline-pc') {
+        expect(options?.background).toBe(false);
         return {
           version: 1,
           targetDeviceId: 'offline-pc',

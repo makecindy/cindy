@@ -355,7 +355,7 @@ export async function wakeMobileOfflineDevice(
         proxyId,
         WOL_WAKE_CHANNEL,
         [{ op: 'wake', targetDeviceId }],
-        { background: true, noResultCache: true },
+        { background: false, noResultCache: true },
       );
       if (!isScopeCurrent()) {
         return { ok: false, errorCode: 'WOL_UNAVAILABLE' };
