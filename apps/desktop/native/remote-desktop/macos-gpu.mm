@@ -2,6 +2,7 @@
 #include <node_api.h>
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <IOSurface/IOSurface.h>
 #import <CoreVideo/CoreVideo.h>
@@ -181,6 +182,7 @@ API_AVAILABLE(macos(12.3))
   BOOL _closed;
   BOOL _starting;
   CGSize _bounds;
+  IOPMAssertionID _wakeAssertion;
 }
 - (void)open:(CGDirectDisplayID)display fps:(int)fps edge:(int)edge
      overlay:(BOOL)overlay excluded:(NSSet<NSNumber *> *)excluded;
@@ -192,11 +194,24 @@ API_AVAILABLE(macos(12.3))
   if ((self = [super init])) {
     frames = std::make_shared<Frames>();
     _control = dispatch_queue_create("cindy.gpu.screen", DISPATCH_QUEUE_SERIAL);
+    _wakeAssertion = kIOPMNullAssertionID;
   }
   return self;
 }
 
+- (void)releaseWakeAssertion {
+  if (_wakeAssertion != kIOPMNullAssertionID) {
+    IOPMAssertionRelease(_wakeAssertion);
+    _wakeAssertion = kIOPMNullAssertionID;
+  }
+}
+
+- (void)dealloc {
+  [self releaseWakeAssertion];
+}
+
 - (void)stopStream {
+  [self releaseWakeAssertion];
   SCStream *stream = _stream;
   _stream = nil;
   if (stream) {
@@ -210,6 +225,7 @@ API_AVAILABLE(macos(12.3))
   frames->releaseCallback();
   dispatch_async(_control, ^{
     self->_closed = YES;
+    [self releaseWakeAssertion];
     if (!self->_starting) [self stopStream];
   });
 }
@@ -258,6 +274,14 @@ API_AVAILABLE(macos(12.3))
       self->frames->stop();
       return;
     }
+    IOPMAssertionID activity = self->_wakeAssertion;
+    if (IOPMAssertionDeclareUserActivity(
+          CFSTR("Cindy remote desktop viewer"),
+          kIOPMUserActiveLocal,
+          &activity
+        ) == kIOReturnSuccess) {
+      self->_wakeAssertion = activity;
+    }
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
       completionHandler:^(SCShareableContent *content, NSError *error) {
         dispatch_async(self->_control, ^{
@@ -269,11 +293,13 @@ API_AVAILABLE(macos(12.3))
           for (SCWindow *window in content.windows)
             if ([excluded containsObject:@(window.windowID)]) [windows addObject:window];
           if (error || !selected || windows.count != excluded.count) {
+            [self releaseWakeAssertion];
             self->frames->stop();
             return;
           }
           size_t width = CGDisplayPixelsWide(display), height = CGDisplayPixelsHigh(display);
           if (!width || !height) {
+            [self releaseWakeAssertion];
             self->frames->stop();
             return;
           }
@@ -305,6 +331,7 @@ API_AVAILABLE(macos(12.3))
           NSError *failure = nil;
           if (![self->_stream addStreamOutput:self type:SCStreamOutputTypeScreen
                             sampleHandlerQueue:self->_control error:&failure]) {
+            [self releaseWakeAssertion];
             self->frames->stop();
             self->_stream = nil;
             return;
