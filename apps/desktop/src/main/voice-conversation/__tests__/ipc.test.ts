@@ -1,7 +1,10 @@
+import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth, type Catalog } from '@cindy/model-providers';
+
+import type { XdGatewayModelInfo } from '../../maker-host/active-catalog.js';
 
 type Handler = (...args: unknown[]) => unknown;
 const h = vi.hoisted(() => ({
@@ -11,14 +14,20 @@ const h = vi.hoisted(() => ({
   emit: vi.fn(),
   append: vi.fn(),
   queryOne: vi.fn(),
+  warn: vi.fn(),
   boundary: false,
   gatewayBaseUrl: 'https://gateway.test/v1',
   catalog: undefined as Catalog | undefined,
+  gatewayModels: [] as XdGatewayModelInfo[],
+  realtimeVoiceDefaults: null as { standard?: string; pro?: string } | null,
   oauthToken: vi.fn<() => string | null>(),
   oauthRequestToken: vi.fn<() => Promise<string | null>>(),
   readKey: vi.fn<() => string | null>(),
 }));
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ queryOne: h.queryOne }) }));
+vi.mock('../../localDb/client/current.js', () => {
+  const snapshot = { client: { queryOne: h.queryOne } };
+  return { getDbClient: () => snapshot.client, getCurrentDbClientSnapshot: () => snapshot };
+});
 vi.mock('electron', () => ({
   ipcMain: {
     handle: (name: string, fn: Handler) => h.handlers.set(name, fn),
@@ -38,8 +47,13 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   },
 }));
 vi.mock('../../cindy-brain/index.js', () => ({ hasEnabledGhostAssistantHook: () => false }));
+vi.mock('../../model-access/index.js', () => ({
+  loadGatewayRealtimeGuide: async () => undefined,
+  peekGatewayRealtimeGuide: () => undefined,
+}));
 vi.mock('../../maker-host/active-catalog.js', () => ({
-  getXdGatewayModels: () => [],
+  getXdGatewayModels: () => h.gatewayModels,
+  getXdRealtimeVoiceDefaults: () => h.realtimeVoiceDefaults,
   getActiveCatalog: () => h.catalog ?? ({
     providers: [
       {
@@ -80,28 +94,50 @@ vi.mock('../../localDb/ipc/bots.js', () => ({
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({
   isProviderModelRouteDisabled: () => false,
 }));
-vi.mock('../semanticExit.js', () => ({ classifyVoiceExit: vi.fn(async () => false) }));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() }),
+}));
+vi.mock('../semanticExit.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../semanticExit.js')>(),
+  classifyVoiceExit: vi.fn(async () => false),
+}));
 
-vi.mock('../dialogue.js', () => ({ CompanionCallDialogue: class {
-  async start() {}
-  async end() {}
-  async submit() { return true; }
-  async promote() { return true; }
-  nativeContext() { return 'Cindy'; }
-  beginNativeTurn() {}
-  nativeTurn() { return true; }
-  async nativeHandoff() { return true; }
-  nativeInterrupt() {}
-} }));
+vi.mock('../dialogue.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../dialogue.js')>(),
+  CompanionCallDialogue: vi.fn().mockImplementation(() => ({
+    async start() {},
+    async end() {},
+    async submit() { return true; },
+    async promote() { return true; },
+    nativeContext() { return 'Cindy'; },
+    beginNativeTurn() {},
+    nativeTurn() { return true; },
+    async nativeHandoff() { return true; },
+    nativeInterrupt() {},
+  })),
+}));
 
 import { createGenericOAuthService } from '../../maker-host/generic-oauth.js';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import { runAssistantReplyHook, type AssistantReplyHookDeps } from '../../cindy-brain/assistantReplyHook.js';
 import { VoiceConversationService } from '../service.js';
-import { getRemoteVoiceCallBridge, getVoiceSettingsHostApi, registerVoiceConversationIpc } from '../index.js';
+import { CompanionCallDialogue } from '../dialogue.js';
+import { hasVoiceConversationLease } from '../lease.js';
+import {
+  configureDesktopRemoteVoiceTransport,
+  getRemoteVoiceCallBridge,
+  getVoiceSettingsHostApi,
+  registerVoiceConversationIpc,
+} from '../index.js';
+import type { DesktopRemoteVoiceTransport } from '../remoteClient.js';
+import {
+  DL_VOICE_CALL_CHANNEL,
+  sharedTaskHostPeer,
+} from '@cindy/device-link';
+import { voiceCallCoordinator } from '../callCoordinator.js';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 import { clearModelVisibilityMirror, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
-const sender = (id = 1) => ({ sender: { id, once: vi.fn(), on: vi.fn() } });
+const sender = (id = 1) => ({ sender: Object.assign(new EventEmitter(), { id }) });
 const call = (name: string, ...args: unknown[]) =>
   h.handlers.get(`voice-conversation:${name}`)!(sender(), ...args);
 beforeEach(() => {
@@ -109,9 +145,12 @@ beforeEach(() => {
   h.listeners.clear();
   h.trusted.mockReset();
   h.append.mockReset();
+  h.warn.mockReset();
+  h.queryOne.mockReset();
   h.boundary = false;
   h.gatewayBaseUrl = 'https://gateway.test/v1';
   h.catalog = undefined;
+  h.gatewayModels = [];
   h.oauthToken.mockReset().mockReturnValue(null);
   h.oauthRequestToken.mockReset().mockImplementation(async () => h.oauthToken());
   h.readKey.mockReset().mockReturnValue(null);
@@ -137,6 +176,7 @@ beforeEach(() => {
   });
 });
 afterEach(async () => {
+  configureDesktopRemoteVoiceTransport(null);
   clearModelVisibilityMirror();
   h.trusted.mockReset();
   await call('end', 'call');
@@ -151,8 +191,48 @@ const startInput = () => ({
 });
 const start = () => call('start', startInput());
 
-// #15500, unit: exercise the registered DB reader. The bridge mock supplies plain text
-// and cannot detect dropped rich content or a rejected usage-only historical turn.
+it('only reports a valid local realtime-only binding as incompatible with speech at startup', async () => {
+  const actual = await vi.importActual<typeof import('../dialogue.js')>('../dialogue.js');
+  const binding = {
+    role: 'canonical', source: 'bot', hiddenAt: null, archivedAt: null, botStatus: 'active',
+    agentKind: 'acp', providerId: 'plugin-engine:test', model: 'chosen',
+  };
+  for (const [row, code] of [
+    [binding, 'VOICE_MODEL_UNAVAILABLE'],
+    [{ ...binding, remoteHostId: 'other' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, providerId: ' ' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, role: 'task' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, agentDeviceId: 'other' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, agentKind: 'codex', model: '' }, 'PRECONDITION_FAILED'],
+    [null, 'PRECONDITION_FAILED'],
+  ] as const) {
+    vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));
+    h.queryOne.mockResolvedValueOnce(row);
+    await expect(start()).rejects.toThrow(`[${code}]`);
+    expect(hasVoiceConversationLease()).toBe(false);
+  }
+  vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));
+  h.queryOne.mockRejectedValueOnce(new Error('call_model_unavailable'));
+  await expect(start()).rejects.toThrow('[PRECONDITION_FAILED]');
+  await expect(start()).resolves.toMatchObject({ callId: 'call' });
+});
+
+it('reports a speech turn refused by a realtime-only companion with the model-unavailable code', async () => {
+  const actual = await vi.importActual<typeof import('../dialogue.js')>('../dialogue.js');
+  const submit = vi.fn(async () => {
+    throw new actual.CompanionSpeechUnsupportedError();
+  });
+  vi.mocked(CompanionCallDialogue).mockImplementationOnce(() => ({
+    async start() {},
+    async end() {},
+    submit,
+  }) as never);
+  await expect(start()).resolves.toMatchObject({ callId: 'call' });
+  await expect(call('submit-turn', 'call', 'u1', '你好', false)).rejects.toThrow('[VOICE_MODEL_UNAVAILABLE]');
+  expect(submit).toHaveBeenCalledWith('u1', '你好', false, true);
+  expect(hasVoiceConversationLease()).toBe(true);
+});
+
 it('opens a usage-only rich reply but excludes failed sampling attempts', async () => {
   await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
   const bridge = getRemoteVoiceCallBridge()!;
@@ -181,8 +261,6 @@ it('opens a usage-only rich reply but excludes failed sampling attempts', async 
   expect(outboundFetch).not.toHaveBeenCalled();
 });
 
-// #15509, unit: canned query results cannot distinguish a stored row from a visible reply.
-// Exercise the registered reader against an in-memory database through both playback entries.
 it('only opens replies strictly after the session clear boundary', async () => {
   const db = new DatabaseSync(':memory:');
   const bridge = getRemoteVoiceCallBridge()!;
@@ -219,8 +297,6 @@ it('only opens replies strictly after the session clear boundary', async () => {
   }
 });
 
-// #15509: a hook can start and finish during a DB read. Only a fresh click may
-// synthesize the rewritten answer, even when the first query returns stale text.
 it('discards a reply read overlapping hook eligibility or rewrite persistence', async () => {
   await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
   const bridge = getRemoteVoiceCallBridge()!;
@@ -244,7 +320,6 @@ it('discards a reply read overlapping hook eligibility or rewrite persistence', 
     const checking = runHook();
     await expect(open()).rejects.toThrow('busy');
     expect(speak).not.toHaveBeenCalled();
-    // #15509, unit: a reloaded desktop window has no renderer-side pending flag.
     const desktop = () => call('start-playback', { ...startInput(), messageId: 'history' });
     await expect(desktop()).rejects.toThrow();
     expect(outboundFetch).not.toHaveBeenCalled();
@@ -322,9 +397,6 @@ it('cancels only the matching window and realtime catalog request before fetchin
   expect(outboundFetch).toHaveBeenCalledTimes(2);
 });
 
-// PR #6900 unit: injected model tests missed production credential-store wiring.
-// Exercise real IPC -> catalog -> voice query/synthesis with a legacy display ID,
-// then remove its login. Only the stored ID is read, never an API-key fallback.
 it('uses the saved OpenRouter OAuth connection without exposing its credential to the renderer', async () => {
   const oauth = providerPresetOAuth('openrouter')!;
   const modelId = 'elevenlabs/eleven-v3';
@@ -364,8 +436,6 @@ it('uses the saved OpenRouter OAuth connection without exposing its credential t
   expect(outboundFetch).toHaveBeenCalledTimes(2);
 });
 
-// PR #6768 unit regression: model discovery must wait for current-owner display
-// preferences. Existing IPC tests start with ready state and cannot catch this race.
 it('waits for display preferences before returning the speech picker catalog', async () => {
   clearModelVisibilityMirror();
   const ready = vi.fn();
@@ -377,8 +447,6 @@ it('waits for display preferences before returning the speech picker catalog', a
   await expect(pending).resolves.toEqual([expect.objectContaining({ id: 'voice-test' })]);
 });
 
-// Oct 21 TTS stall: transport tests did not cover the IPC catch-all losing its
-// timeout cause. Unit: real handlers/service/transport, stalled fetch or PCM read.
 it.each(['headers', 'read'] as const)(
   'exposes only a safe timeout code for stalled speech %s',
   async (stage) => {
@@ -435,6 +503,8 @@ it('keeps untrusted upstream errors generic rather than forwarding their text or
   await expect(call('speak', { callId: 'call', requestId: 'one', text: 'hello' })).rejects.toThrow(
     '[PRECONDITION_FAILED] Voice conversation is unavailable.',
   );
+  expect(h.warn).toHaveBeenCalledWith('IPC operation failed', { operation: 'speak', reason: 'request' });
+  expect(JSON.stringify(h.warn.mock.calls)).not.toContain('private upstream detail');
 });
 
 it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA_EXCEEDED without leaking body text', async () => {
@@ -462,6 +532,15 @@ it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('listener');
   h.gatewayBaseUrl = `http://127.0.0.1:${address.port}/v1`;
+  h.gatewayModels = [
+    {
+      id: 'cindy/realtime',
+      name: 'Cindy Realtime',
+      mode: 'realtime',
+      availability: 'available',
+      modalities: { input: ['audio'], output: ['audio'] },
+    },
+  ];
   try {
     const realtimeSelection = {
       mode: 'realtime',
@@ -478,6 +557,13 @@ it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA
     await expect(
       call('preview', { ...realtimeSelection, previewId: 'quota-ipc-preview', text: 'Hi' }),
     ).rejects.toThrow('[VOICE_QUOTA_EXCEEDED] Voice conversation quota exhausted.');
+    const task = { ...realtimeSelection, botId: undefined, sessionId: 'ordinary-task', callId: 'shared-model-ipc-call' };
+    const row = { source: 'desktop', status: 'active', hiddenAt: null, remoteHostId: null, orcaRole: null };
+    h.queryOne.mockResolvedValueOnce({ ...row, agentDeviceId: 'share:received-model' });
+    await expect(call('start', task)).rejects.toThrow('[VOICE_QUOTA_EXCEEDED]');
+    h.queryOne.mockResolvedValueOnce({ ...row, agentDeviceId: 'other-device' });
+    await expect(call('start', task)).rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(h.warn).toHaveBeenCalledWith('IPC operation failed', { operation: 'start', reason: 'invalid_session' });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -543,6 +629,12 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
       } as unknown as Catalog['providers'][number],
     ],
   };
+  expect(await call('realtime-models')).toEqual([]);
+  const row = (id: string): XdGatewayModelInfo => ({
+    id, mode: 'realtime', availability: 'available',
+    modalities: { input: ['audio'], output: ['audio'] },
+  });
+  h.gatewayModels = ['cindy/realtime', 'cindy/realtime-pro'].map(row);
   const aliasOnly = await call('realtime-models');
   expect(aliasOnly).toEqual([
     expect.objectContaining({
@@ -583,40 +675,34 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
     realtimeSelection: proSelection,
   });
 
-  h.catalog = {
-    ...BUNDLED_CATALOG,
-    providers: [
-      {
-        id: 'xd',
-        name: 'Cindy AI',
-        audioModels: [
-          { id: 'gpt-realtime-mini', name: 'GPT Realtime Mini', mode: 'realtime', availability: 'available' },
-          { id: 'qwen3-asr-flash-realtime', name: 'ASR', mode: 'realtime', availability: 'available' },
-        ],
-      } as unknown as Catalog['providers'][number],
-    ],
-  };
+  h.gatewayModels = [row('gpt-realtime-mini')];
+  h.realtimeVoiceDefaults = { standard: 'gpt-realtime-mini' };
   const listed = await call('realtime-models');
   expect(listed).toEqual([
-    expect.objectContaining({
-      id: 'cindy/realtime',
-      providerId: 'xd',
-      protocol: 'openai-realtime',
-      protocolLocked: true,
-    }),
-    expect.objectContaining({
-      id: 'cindy/realtime-pro',
-      providerId: 'xd',
-      protocol: 'openai-realtime',
-      protocolLocked: true,
-    }),
     expect.objectContaining({
       id: 'gpt-realtime-mini',
       providerId: 'xd',
       protocol: 'openai-realtime',
       protocolLocked: true,
+      recommendedTier: 'standard',
     }),
   ]);
+  const tierPref = await call('set-global-realtime-tier', 'pro', { voice: 'cedar', speed: 1.15 });
+  expect(tierPref).toMatchObject({
+    realtimeTier: 'pro',
+    realtimeTierCustomized: true,
+    realtimeSelection: null,
+    realtimeTierVoicePreferences: { pro: { voice: 'cedar', speed: 1.15 } },
+  });
+  await expect(call('set-global-realtime-tier', 'invalid')).rejects.toThrow('PRECONDITION_FAILED');
+  await expect(call('set-global-realtime-tier', 'pro', { speed: 99 })).rejects.toThrow('PRECONDITION_FAILED');
+  const resetTier = await call('set-global-realtime-tier', null);
+  expect(resetTier).toMatchObject({
+    realtimeTier: 'standard',
+    realtimeTierCustomized: false,
+    realtimeSelection: null,
+  });
+  h.realtimeVoiceDefaults = null;
   expect(JSON.stringify(listed)).not.toContain('test-key');
   const gatewaySelection = {
     mode: 'realtime',
@@ -701,18 +787,14 @@ it('validates preview boundaries before synthesis and cleans up when its sender 
   const event = sender(3);
   await h.handlers.get('voice-conversation:preview')!(event, input);
   expect(h.append).not.toHaveBeenCalled();
-  const destroyed = event.sender.once.mock.calls.find(([name]) => name === 'destroyed')?.[1] as
-    (() => void) | undefined;
-  expect(destroyed).toBeTypeOf('function');
-  destroyed!();
+  expect(event.sender.emit('destroyed')).toBe(true);
+  expect(event.sender.listenerCount('destroyed')).toBe(0);
   await expect(
     h.handlers.get('voice-conversation:read-preview')!(event, 'preview'),
   ).rejects.toThrow();
   await expect(start()).resolves.toEqual({ callId: 'call' });
 });
 
-// The call now outlives every route, so only a real reload may release it. A lease
-// left behind would refuse all later calls. Unit, real IPC wiring; under 1s with the file.
 it('reports a held voice lease distinctly and releases it when the owner window reloads', async () => {
   const event = sender();
   const input = await h.handlers.get('voice-conversation:start')!(event, startInput());
@@ -720,10 +802,7 @@ it('reports a held voice lease distinctly and releases it when the owner window 
   await expect(h.handlers.get('voice-conversation:start')!(sender(2), startInput())).rejects.toThrow(
     '[VOICE_CONVERSATION_BUSY]',
   );
-  const reloaded = event.sender.on.mock.calls.find(([name]) => name === 'did-navigate')?.[1] as
-    | (() => void)
-    | undefined;
-  reloaded!();
+  expect(event.sender.emit('did-navigate')).toBe(true);
   await vi.waitFor(async () => {
     await expect(h.handlers.get('voice-conversation:start')!(sender(2), startInput())).resolves.toEqual({
       callId: 'call',
@@ -834,9 +913,6 @@ it('bounds semantic exit IPC to trusted local call/final/generation references',
   await expect(call('classify-exit', 'call', '1', 0)).rejects.toThrow('untrusted frame');
 });
 
-// #7942 / review 4555210017. Unit: real IPC -> service -> speech/catalog transport
-// plus the production OAuth runner with an expired in-memory blob. Cache-only
-// wiring used to send the old Bearer; fake fetches observe every outbound header.
 it.each([
   ...(['voices', 'preview', 'speak'] as const).flatMap(entry =>
     (['refresh-success', 'refresh-failed', 'logout'] as const).map(outcome => ({ entry, outcome }))),
@@ -885,7 +961,6 @@ it.each([
     expect((await pending).failed).toBe(outcome !== 'refresh-success');
     expect(outboundFetch).toHaveBeenCalledTimes(outcome === 'refresh-success' ? 1 : 0);
     if (outcome === 'refresh-success' && entry === 'speak') {
-      // A call can outlive a token; each subsequent utterance must prepare again.
       now += 3_600_000;
       refreshFetch.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'fake-next-voice', expires_in: 3600 })));
       await call('speak', { callId: 'call', requestId: 'speech-2', text: 'Again' });
@@ -899,4 +974,185 @@ it.each([
     release(new Response('{}', { status: 503 }));
     await pending;
   }
+});
+
+it('routes remote voice calls, typed IPC errors, audio/readSpeech, dictation suspend, and call-command deviceId validation', async () => {
+  const eventListeners = new Set<(deviceId: string, payload: unknown) => void>();
+  const invoke = vi.fn<DesktopRemoteVoiceTransport['invoke']>(async () => ({
+    ok: true,
+    result: {
+      callId: 'remote-1',
+      inputGeneration: 4,
+      mode: 'speech',
+      protocol: 'openai',
+      modelName: 'TTS',
+      voice: 'alloy',
+      openingGreeting: true,
+      playInteractionSound: true,
+      submitRetainedText: true,
+    },
+  }));
+  const transport: DesktopRemoteVoiceTransport = {
+    invoke,
+    subscribeEvent: (listener) => {
+      eventListeners.add(listener);
+      return () => {
+        eventListeners.delete(listener);
+      };
+    },
+    subscribePushChannel: () => () => {},
+  };
+  let settings = normalizeVoiceInputSettings({});
+  const dictation = registerVoiceConversationIpc({
+    createAudioGate: () => undefined,
+    getSettings: () => settings,
+    updateSettings: (patch) => {
+      settings = normalizeVoiceInputSettings({ ...settings, ...patch });
+      return settings;
+    },
+    hasDictation: () => false,
+    getRemoteTransport: () => transport,
+    createProvider: async () => ({
+      start: async () => {},
+      stop: async () => {},
+      appendAudio: h.append,
+      flushAudio: async () => {},
+      onEvent: () => {},
+      onSegment: () => {},
+    }),
+  });
+
+  await expect(
+    call('start', {
+      remote: true,
+      deviceId: sharedTaskHostPeer('share-1', 'host-1'),
+      callId: 'bad-scope',
+      sessionId: 'sess-1',
+    }),
+  ).rejects.toThrow('[VOICE_UNSUPPORTED_HOST]');
+
+  invoke.mockResolvedValueOnce({
+    ok: false,
+    error: { code: 'IPC_ERROR', message: 'VOICE_MODEL_UNAVAILABLE' },
+  });
+  await expect(
+    call('start', { remote: true, deviceId: 'mac-studio', callId: 'no-model', sessionId: 'sess-1' }),
+  ).rejects.toThrow('[VOICE_MODEL_UNAVAILABLE]');
+
+  invoke.mockResolvedValueOnce({
+    ok: false,
+    error: { code: 'DEVICE_OFFLINE', message: 'offline' },
+  });
+  await expect(
+    call('start', { remote: true, deviceId: 'mac-studio', callId: 'offline', sessionId: 'sess-1' }),
+  ).rejects.toThrow('[VOICE_HOST_OFFLINE]');
+
+  const started = await call('start', {
+    remote: true,
+    deviceId: 'mac-studio',
+    callId: 'remote-1',
+    sessionId: 'sess-remote',
+    locale: 'zh-CN',
+  });
+  expect(started).toEqual({
+    callId: 'remote-1',
+    inputGeneration: 4,
+    mode: 'speech',
+    openingGreeting: true,
+    playInteractionSound: true,
+    submitRetainedText: true,
+  });
+
+  invoke.mockResolvedValueOnce({ ok: true, result: true });
+  await expect(call('submit-turn', 'remote-1', 'retained-1', '恢复保留文字', false)).resolves.toBe(true);
+  expect(invoke).toHaveBeenLastCalledWith('mac-studio', DL_VOICE_CALL_CHANNEL, [
+    { op: 'submit-turn', callId: 'remote-1', inputId: 'retained-1', text: '恢复保留文字' },
+  ]);
+
+  for (const listener of eventListeners) {
+    listener('mac-studio', {
+      callId: 'remote-1',
+      event: {
+        type: 'realtime-audio-chunk',
+        itemId: 'seg-1',
+        seq: 0,
+        pcmBase64: Buffer.from([1, 2, 3, 4]).toString('base64'),
+        sampleRate: 22_050,
+        done: true,
+      },
+    });
+  }
+  expect(h.emit).toHaveBeenCalledWith('voice-conversation:event', {
+    callId: 'remote-1',
+    inputGeneration: 4,
+    event: { type: 'realtime-audio', itemId: 'seg-1', sampleRate: 22_050 },
+  });
+  const pcmChunk = (await call('read-speech', 'remote-1', 'seg-1')) as {
+    pcm: ArrayBuffer;
+    done: boolean;
+  };
+  expect(Array.from(new Uint8Array(pcmChunk.pcm))).toEqual([1, 2, 3, 4]);
+  expect(pcmChunk.done).toBe(true);
+
+  invoke.mockResolvedValueOnce({ ok: true, result: { inputGeneration: 5 } });
+  expect(dictation.canSuspendForDictation()).toBe(true);
+  expect(await dictation.suspendForDictation()).toBe(true);
+  invoke.mockResolvedValueOnce({ ok: true, result: { inputGeneration: 6 } });
+  await dictation.resumeFromDictation();
+
+  invoke.mockResolvedValue({ ok: true, result: { ok: true } });
+  await call('realtime-question', 'remote-1', true);
+  await call('interrupt', 'remote-1', { itemId: 'seg-1', playedMs: 120 }, 1);
+  await call('finish-utterance', 'remote-1');
+  await call('end', 'remote-1');
+  expect(invoke).toHaveBeenCalledWith('mac-studio', DL_VOICE_CALL_CHANNEL, [
+    { op: 'end', callId: 'remote-1' },
+  ]);
+
+  const receivedCommands: unknown[] = [];
+  voiceCallCoordinator.configure({
+    hostSender: () => 99,
+    send: (_sender, channel, payload) => {
+      if (channel === 'voice-conversation:call-command') receivedCommands.push(payload);
+    },
+    onActiveChange: () => {},
+    leaseHeld: () => false,
+  });
+  voiceCallCoordinator.publish(99, { ready: true });
+  expect(
+    await call('call-command', {
+      type: 'start',
+      sessionId: 'sess-remote',
+      bot: {
+        id: '',
+        kind: 'session',
+        name: 'Remote Task',
+        deviceId: 'mac-studio',
+        deviceName: 'Dash Mac Studio',
+      },
+    }),
+  ).toEqual({ ok: true });
+  expect(receivedCommands.at(-1)).toEqual({
+    type: 'start',
+    sessionId: 'sess-remote',
+    bot: {
+      id: '',
+      kind: 'session',
+      name: 'Remote Task',
+      deviceId: 'mac-studio',
+      deviceName: 'Dash Mac Studio',
+    },
+  });
+  await expect(
+    call('call-command', {
+      type: 'start',
+      sessionId: 'sess-shared',
+      bot: {
+        id: '',
+        kind: 'session',
+        name: 'Shared Task',
+        deviceId: sharedTaskHostPeer('share-1', 'host-1'),
+      },
+    }),
+  ).rejects.toThrow('Voice conversation is unavailable');
 });

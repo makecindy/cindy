@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   directory: [] as Array<{
     deviceId: string;
     name: string;
+    appVersion?: string;
     platform: string;
     online: boolean;
     isSelf: boolean;
@@ -164,33 +165,110 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
     vi.clearAllMocks();
   });
 
+  it('identifies same-name instances and selects the development instance by its own ID', async () => {
+    const release = { ...mocks.directory[0], name: 'Workstation', appVersion: '0.1.190' };
+    const development = { ...release, deviceId: 'dev-workstation-654321', appVersion: '0.0.0' };
+    mocks.directory = [release, development];
+    mocks.devices = [
+      { ...mocks.devices[0], name: release.name },
+      { ...mocks.devices[0], deviceId: development.deviceId, name: development.name },
+    ];
+
+    const menu = await openMenu();
+    expect(within(menu).getByRole('menuitemcheckbox', { name: /Workstation.*v0\.1\.190/ })).toBeTruthy();
+    const devRow = within(menu).getByRole('menuitemcheckbox', { name: /Workstation.*v0\.0\.0.*DEV/ });
+    fireEvent.click(devRow);
+    expect(mocks.select).toHaveBeenCalledWith([development.deviceId]);
+  });
+
+  it('distinguishes same-name remote desktop shortcuts and opens each selected full ID from the keyboard', async () => {
+    const user = userEvent.setup();
+    const release = { ...mocks.directory[0], deviceId: 'release-workstation-123456', name: 'Workstation', appVersion: '0.1.190' };
+    const development = { ...release, deviceId: 'dev-workstation-654321', appVersion: '0.0.0' };
+    mocks.directory = [release, development];
+    mocks.devices = mocks.directory.map(({ deviceId, name }) => ({
+      deviceId, name, status: 'connected', online: true,
+    }));
+
+    const menu = await openMenu();
+    const targets = [
+      { deviceId: release.deviceId, label: 'Workstation · v0.1.190', rowName: /Workstation.*v0\.1\.190/ },
+      { deviceId: development.deviceId, label: 'Workstation · v0.0.0 · DEV', rowName: /Workstation.*v0\.0\.0.*DEV/ },
+    ];
+    for (const [index, target] of targets.entries()) {
+      const row = within(index === 0 ? menu : await screen.findByRole('menu')).getByRole('menuitemcheckbox', {
+        name: target.rowName,
+      });
+      act(() => row.focus());
+      await user.keyboard('{ArrowRight}');
+      const button = within(row).getByRole('button', { name: `remoteDesktop.shortcut.open: ${target.label}` });
+      expect(document.activeElement).toBe(button);
+      await user.keyboard('{Enter}');
+      expect(mocks.openRemoteDesktop).toHaveBeenNthCalledWith(index + 1, {
+        deviceId: target.deviceId,
+        name: target.label,
+      });
+      if (index === 0) fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' });
+    }
+    expect(mocks.openRemoteDesktop).toHaveBeenCalledTimes(2);
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(mocks.toggle).not.toHaveBeenCalled();
+  });
+
+  it('同名同版本双 Dev 实例经鼠标点击快捷按钮打开各自实例标识与完整 ID', async () => {
+    const devA = {
+      ...mocks.directory[0],
+      deviceId: 'dev-instance-a-1111aaaaaa',
+      name: 'Workstation',
+      appVersion: '0.0.0',
+    };
+    const devB = { ...devA, deviceId: 'dev-instance-b-2222bbbbbb' };
+    mocks.directory = [devA, devB];
+    mocks.devices = mocks.directory.map(({ deviceId, name }) => ({
+      deviceId, name, status: 'connected', online: true,
+    }));
+
+    const menu = await openMenu();
+    const row = within(menu).getByRole('menuitemcheckbox', { name: /Workstation.*bbbbbb.*DEV/ });
+    const button = row.querySelector<HTMLButtonElement>('[data-machine-remote-desktop="true"]');
+    const label = 'Workstation · …bbbbbb · DEV';
+    expect(button?.getAttribute('aria-label')).toBe(`remoteDesktop.shortcut.open: ${label}`);
+
+    fireEvent.pointerDown(button!);
+    fireEvent.pointerUp(button!);
+    fireEvent.click(button!);
+
+    expect(mocks.openRemoteDesktop).toHaveBeenCalledExactlyOnceWith({
+      deviceId: devB.deviceId,
+      name: label,
+    });
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(mocks.toggle).not.toHaveBeenCalled();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
   it('底部不再渲染独立的「远程桌面」子菜单，点击底部入口直接打开设备弹窗面板，且勾选框位于左侧', async () => {
     const menu = await openMenu();
 
-    // 底部只保留「管理设备」，不再有独立的「远程桌面」菜单项，也不再跳远程连接设置页。
     expect(within(menu).queryByRole('menuitem', { name: 'remoteDesktop.title' })).toBeNull();
     const manageItem = within(menu).getByRole('menuitem', {
       name: 'ccAgent.sidebar.machineSwitcher.manageDevices',
     });
     expect(manageItem).toBeTruthy();
 
-    // 所有勾选槽都在各自行的最左侧（先于文本节点）。
     const studioRow = within(menu).getByRole('menuitemcheckbox', { name: /Dash的Mac Studio/ });
     const checkSlot = studioRow.querySelector('[data-machine-check-slot="true"]');
     expect(checkSlot).not.toBeNull();
     expect(studioRow.firstElementChild).toBe(checkSlot);
     expect(checkSlot?.querySelector('.lucide-check')).not.toBeNull();
-    // 左侧勾选槽后渲染有意义的设备图标（默认 OS 平台图标，官方云主机用 Cindy 图标，可被自定义图标覆盖）。
     expect(menu.querySelector('.lucide-monitor-smartphone')).toBeNull();
     expect(studioRow.querySelector('[data-machine-device-icon="true"] svg')).not.toBeNull();
 
-    // 全部行不是具体设备，不渲染设备图标槽。
     const allRow = within(menu).getByRole('menuitemcheckbox', {
       name: /ccAgent\.sidebar\.machineSwitcher\.allMachines/,
     });
     expect(allRow.querySelector('[data-machine-device-icon="true"]')).toBeNull();
 
-    // 点击「管理设备」直接打开设备弹窗面板，而不是跳转设置页。
     fireEvent.click(manageItem);
     expect(openDeviceStatusModal).toHaveBeenCalledTimes(1);
     expect(openDeviceStatusModal).toHaveBeenCalledWith({ tab: 'devices' });
@@ -202,12 +280,10 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
 
     const menu = await openMenu();
 
-    // 官方云主机渲染 CindyMark（含特征耳饰路径）
     const cloudRow = within(menu).getByRole('menuitemcheckbox', { name: /Silicon Valley Host/ });
     const cloudIcon = cloudRow.querySelector('[data-machine-device-icon="true"]');
     expect(cloudIcon?.querySelectorAll('svg path').length).toBeGreaterThanOrEqual(2);
 
-    // 自定义为 rocket 预设的设备渲染 Lucide Rocket 图标
     const studioRow = within(menu).getByRole('menuitemcheckbox', { name: /Dash的Mac Studio/ });
     expect(
       studioRow.querySelector('[data-machine-device-icon="true"] .lucide-rocket'),
@@ -224,12 +300,10 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
     expect(rdBtn).not.toBeNull();
     expect(rdBtn?.className).toContain('invisible');
     expect(rdBtn?.className).toContain('group-hover/machine-item:visible');
-    // 按钮上是短词，完整的「打开远程桌面」留给提示和读屏。
     expect(rdBtn?.textContent?.trim()).toBe('remoteDesktop.shortcut.label');
     expect(rdBtn?.getAttribute('aria-label')).toBe('remoteDesktop.shortcut.open: Dash的Mac Studio');
     expect(rdBtn?.querySelector('.lucide-monitor')).not.toBeNull();
 
-    // 本机 / 全部 / 离线 / 显式禁用远程桌面 / 移动端 / 被拒设备不显示右侧远程桌面按钮。
     for (const label of [
       'ccAgent.sidebar.machineSwitcher.allMachines',
       'ccAgent.sidebar.machineSwitcher.localMachine',
@@ -242,7 +316,6 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
       expect(row.querySelector('[data-machine-remote-desktop="true"]')).toBeNull();
     }
 
-    // 点击「远程桌面」按钮：调用 openRemoteDesktop、关闭菜单，且不触发设备切换/多选。
     fireEvent.pointerDown(rdBtn!);
     fireEvent.pointerUp(rdBtn!);
     fireEvent.click(rdBtn!);

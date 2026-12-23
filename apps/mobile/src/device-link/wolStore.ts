@@ -1,19 +1,14 @@
-/**
- * Pure JS/TS Mobile Wake-on-LAN (WOL) proxy store.
- *
- * - Probes online controllable same-account computers via `WOL_WAKE_CHANNEL` (`op: 'probe'`)
- *   using background invoke with 15s cooldown and a 4-way concurrency cap.
- * - Never receives or stores raw MAC addresses; only tracks which online LAN proxy computer(s)
- *   can wake each offline computer on the same account.
- * - Clears all state immediately when the signed-in account changes.
- */
 import {
+  createWolPeerVerdict,
   extractWolErrorCode,
+  isWolPeerVerdictCurrent,
   parseWolProbeReply,
   parseWolWakeReply,
   WOL_WAKE_CHANNEL,
   type DeviceView,
   type WolErrorCode,
+  type WolPeerLinkIdentity,
+  type WolPeerVerdict,
 } from '@cindy/device-link';
 import type { DeviceListItem } from '@cindy/maker-shared/device-list';
 import {
@@ -24,6 +19,10 @@ import {
 } from '@/auth/authOwnerGeneration';
 import type { MachineStatusInvoker } from './machineStatusStore';
 import { isDesktopDevicePlatform } from './machineStatusPresentation';
+import {
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from './selfHostedRelayRouting';
 
 export type MobileWolProxyEntry =
   | { kind: 'ready'; wakeableDeviceIds: string[]; remotePowerEnabled: boolean; fetchedAt: number }
@@ -44,8 +43,14 @@ export type MobileWolWakeResult =
   | { ok: true; alreadyOnline: boolean; proxyDeviceId: string; packetsSent: number }
   | { ok: false; errorCode: WolErrorCode };
 
+export type MobileWolPeerReader = (deviceId: string) => {
+  link: WolPeerLinkIdentity | null;
+  appVersion?: string | null;
+};
+
 export const MOBILE_WOL_PROBE_COOLDOWN_MS = 15_000;
 const MAX_CONCURRENT_WOL_PROBES = 4;
+const MAX_UPDATE_REQUIRED_VERDICTS = 256;
 const WAKE_WAITING_TIMEOUT_MS = 60_000;
 
 interface Snapshot {
@@ -56,6 +61,8 @@ interface Snapshot {
 const proxyEntries = new Map<string, MobileWolProxyEntry>();
 const probedAt = new Map<string, number>();
 const inflight = new Map<string, Promise<MobileWolProxyEntry>>();
+const updateRequiredVerdicts = new Map<string, WolPeerVerdict>();
+const pendingVerdictProbes = new Map<string, { revoked: boolean }>();
 const wakePhases = new Map<string, 'waking' | 'waiting'>();
 const waitTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let snapshot: Snapshot = { proxyEntries: new Map(), wakePhases: new Map() };
@@ -81,6 +88,9 @@ function clearAllState(): void {
   proxyEntries.clear();
   probedAt.clear();
   inflight.clear();
+  updateRequiredVerdicts.clear();
+  for (const probe of pendingVerdictProbes.values()) probe.revoked = true;
+  pendingVerdictProbes.clear();
   wakePhases.clear();
   for (const timer of waitTimers.values()) clearTimeout(timer);
   waitTimers.clear();
@@ -88,6 +98,10 @@ function clearAllState(): void {
 }
 
 subscribeMobileAuthOwner(() => {
+  clearAllState();
+});
+
+subscribeSelfHostedRelayRoute(() => {
   clearAllState();
 });
 
@@ -106,9 +120,28 @@ export const mobileWolStore = {
   },
 };
 
-export function syncMobileWolOnlineDevices(onlineDeviceIds: readonly string[]): void {
+export interface MobileWolListedDevice {
+  readonly deviceId: string;
+  readonly online: boolean;
+}
+
+export function syncMobileWolOnlineDevices(
+  devices: readonly MobileWolListedDevice[],
+  options: { readonly loaded: boolean },
+): void {
+  const listedOnline = new Map(devices.map((device) => [device.deviceId, device.online]));
+  const onlineSet = new Set(devices.filter((device) => device.online).map((device) => device.deviceId));
+  const gone = (deviceId: string) => {
+    const online = listedOnline.get(deviceId);
+    return online === undefined ? options.loaded : !online;
+  };
+  for (const deviceId of updateRequiredVerdicts.keys()) {
+    if (gone(deviceId)) updateRequiredVerdicts.delete(deviceId);
+  }
+  for (const [deviceId, probe] of pendingVerdictProbes) {
+    if (gone(deviceId)) probe.revoked = true;
+  }
   if (wakePhases.size === 0) return;
-  const onlineSet = new Set(onlineDeviceIds);
   let changed = false;
   for (const [deviceId, phase] of wakePhases) {
     if (phase === 'waiting' && onlineSet.has(deviceId)) {
@@ -123,12 +156,20 @@ export function syncMobileWolOnlineDevices(onlineDeviceIds: readonly string[]): 
 export async function probeMobileWolProxy(
   invoke: MachineStatusInvoker,
   proxyDeviceId: string,
-  options: { force?: boolean; now?: () => number } = {},
+  options: { force?: boolean; now?: () => number; readPeer?: MobileWolPeerReader } = {},
 ): Promise<MobileWolProxyEntry> {
   const now = options.now ?? Date.now;
   const existing = proxyEntries.get(proxyDeviceId);
+  const verdict = updateRequiredVerdicts.get(proxyDeviceId);
+  let verdictExpired = false;
+  if (existing?.kind === 'update-required' && verdict && options.readPeer) {
+    const peer = options.readPeer(proxyDeviceId);
+    if (isWolPeerVerdictCurrent(verdict, peer.link, peer.appVersion, now())) return existing;
+    updateRequiredVerdicts.delete(proxyDeviceId);
+    verdictExpired = true;
+  }
   const last = probedAt.get(proxyDeviceId) ?? 0;
-  if (!options.force && existing && now() - last < MOBILE_WOL_PROBE_COOLDOWN_MS) {
+  if (!options.force && !verdictExpired && existing && now() - last < MOBILE_WOL_PROBE_COOLDOWN_MS) {
     return existing;
   }
 
@@ -136,13 +177,19 @@ export async function probeMobileWolProxy(
   if (running) return running;
 
   const owner: MobileAuthOwnerGeneration = getMobileAuthOwner();
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const isScopeCurrent = () =>
+    isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === relayGeneration;
+  const atRequest = options.readPeer?.(proxyDeviceId);
+  const pending = { revoked: false };
+  pendingVerdictProbes.set(proxyDeviceId, pending);
   const req = (async (): Promise<MobileWolProxyEntry> => {
     try {
       const raw = await invoke<unknown>(proxyDeviceId, WOL_WAKE_CHANNEL, [{ op: 'probe' }], {
         background: true,
         noResultCache: true,
       });
-      if (!isMobileAuthOwnerCurrent(owner)) {
+      if (!isScopeCurrent()) {
         return { kind: 'unavailable', fetchedAt: now() };
       }
       const parsed = parseWolProbeReply(raw);
@@ -154,16 +201,28 @@ export async function probeMobileWolProxy(
             fetchedAt: now(),
           }
         : { kind: 'unavailable', fetchedAt: now() };
+      updateRequiredVerdicts.delete(proxyDeviceId);
       probedAt.set(proxyDeviceId, next.fetchedAt);
       proxyEntries.set(proxyDeviceId, next);
       publish();
       return next;
     } catch (error) {
-      if (!isMobileAuthOwnerCurrent(owner)) {
+      if (!isScopeCurrent()) {
         return { kind: 'unavailable', fetchedAt: now() };
       }
       const fetchedAt = now();
       if (extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED') {
+        const verdict = atRequest && options.readPeer && !pending.revoked
+          ? createWolPeerVerdict(atRequest.link, options.readPeer(proxyDeviceId).link, atRequest.appVersion, fetchedAt)
+          : null;
+        if (verdict) {
+          updateRequiredVerdicts.delete(proxyDeviceId);
+          if (updateRequiredVerdicts.size >= MAX_UPDATE_REQUIRED_VERDICTS) {
+            const oldest = updateRequiredVerdicts.keys().next().value;
+            if (oldest !== undefined) updateRequiredVerdicts.delete(oldest);
+          }
+          updateRequiredVerdicts.set(proxyDeviceId, verdict);
+        }
         const next: MobileWolProxyEntry = { kind: 'update-required', fetchedAt };
         probedAt.set(proxyDeviceId, fetchedAt);
         proxyEntries.set(proxyDeviceId, next);
@@ -175,6 +234,7 @@ export async function probeMobileWolProxy(
         probedAt.set(proxyDeviceId, fetchedAt);
         return prior;
       }
+      updateRequiredVerdicts.delete(proxyDeviceId);
       const next: MobileWolProxyEntry = { kind: 'unavailable', fetchedAt };
       probedAt.set(proxyDeviceId, fetchedAt);
       proxyEntries.set(proxyDeviceId, next);
@@ -188,6 +248,9 @@ export async function probeMobileWolProxy(
     if (inflight.get(proxyDeviceId) === req) {
       inflight.delete(proxyDeviceId);
     }
+    if (pendingVerdictProbes.get(proxyDeviceId) === pending) {
+      pendingVerdictProbes.delete(proxyDeviceId);
+    }
   });
   return req;
 }
@@ -195,12 +258,16 @@ export async function probeMobileWolProxy(
 export async function probeMobileWolProxies(
   invoke: MachineStatusInvoker,
   proxyDeviceIds: readonly string[],
-  options: { force?: boolean; now?: () => number; shouldContinue?: () => boolean } = {},
+  options: { force?: boolean; now?: () => number; shouldContinue?: () => boolean; readPeer?: MobileWolPeerReader } = {},
 ): Promise<void> {
   const unique = [...new Set(proxyDeviceIds.filter(Boolean))];
   if (unique.length === 0) return;
   const owner = getMobileAuthOwner();
-  const canContinue = () => isMobileAuthOwnerCurrent(owner) && (options.shouldContinue?.() ?? true);
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const canContinue = () =>
+    isMobileAuthOwnerCurrent(owner)
+    && getSelfHostedRelayRouteGeneration() === relayGeneration
+    && (options.shouldContinue?.() ?? true);
   let cursor = 0;
   const workerCount = Math.min(MAX_CONCURRENT_WOL_PROBES, unique.length);
   const workers = Array.from({ length: workerCount }, async () => {
@@ -266,6 +333,9 @@ export async function wakeMobileOfflineDevice(
   proxyDeviceIds: readonly string[],
 ): Promise<MobileWolWakeResult> {
   const owner = getMobileAuthOwner();
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const isScopeCurrent = () =>
+    isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === relayGeneration;
   const candidates = [...new Set(proxyDeviceIds.filter(Boolean))];
   if (candidates.length === 0) {
     return { ok: false, errorCode: 'WOL_LAN_MISMATCH' };
@@ -277,7 +347,7 @@ export async function wakeMobileOfflineDevice(
 
   let lastErrorCode: WolErrorCode = 'WOL_UNAVAILABLE';
   for (const proxyId of candidates) {
-    if (!isMobileAuthOwnerCurrent(owner)) {
+    if (!isScopeCurrent()) {
       return { ok: false, errorCode: 'WOL_UNAVAILABLE' };
     }
     try {
@@ -287,7 +357,7 @@ export async function wakeMobileOfflineDevice(
         [{ op: 'wake', targetDeviceId }],
         { background: true, noResultCache: true },
       );
-      if (!isMobileAuthOwnerCurrent(owner)) {
+      if (!isScopeCurrent()) {
         return { ok: false, errorCode: 'WOL_UNAVAILABLE' };
       }
       const reply = parseWolWakeReply(raw);
@@ -317,7 +387,7 @@ export async function wakeMobileOfflineDevice(
         packetsSent: reply.packetsSent,
       };
     } catch (error) {
-      if (!isMobileAuthOwnerCurrent(owner)) {
+      if (!isScopeCurrent()) {
         return { ok: false, errorCode: 'WOL_UNAVAILABLE' };
       }
       lastErrorCode = extractWolErrorCode(error) ?? 'WOL_UNAVAILABLE';
@@ -327,7 +397,7 @@ export async function wakeMobileOfflineDevice(
     }
   }
 
-  if (isMobileAuthOwnerCurrent(owner)) {
+  if (isScopeCurrent()) {
     wakePhases.delete(targetDeviceId);
     publish();
   }

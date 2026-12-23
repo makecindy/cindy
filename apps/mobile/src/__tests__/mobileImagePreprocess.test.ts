@@ -1,4 +1,5 @@
 import { deleteAsync } from 'expo-file-system/legacy';
+import { MobileImageWorkCancelledError } from '@/session/mobileImageWorkQueue';
 import { describe, expect, it, vi } from 'vitest';
 import {
   MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
@@ -87,7 +88,6 @@ describe('planMobileImageUploadPreprocess', () => {
       compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
     });
 
-    // 窄长截图(720×12000,短边低于 800 且总像素未超限):PNG 原样直传,大体积 JPEG 只重编码不缩尺寸
     expect(planMobileImageUploadPreprocess({
       mimeType: 'image/png', size: BIG, width: 720, height: 12000,
     })).toBeNull();
@@ -111,7 +111,6 @@ describe('planMobileImageUploadPreprocess', () => {
   });
 
   it('webp 与 png 同待遇:只在超尺寸时缩边并输出 png,绝不进 JPEG 分支拍平透明', () => {
-    // 大体积但不超尺寸:不重编码(JPEG 会把透明 webp 的 alpha 拍平成黑/白底)。
     expect(planMobileImageUploadPreprocess({
       mimeType: 'image/webp', size: BIG, width: 2000, height: 1500,
     })).toBeNull();
@@ -193,6 +192,28 @@ describe('preprocessMobileImageForUpload', () => {
     });
     expect(out.uri).toBe(bigJpeg.uri);
     expect(vi.mocked(deleteAsync).mock.calls).toEqual([[copyUri, { idempotent: true }]]);
+  });
+
+  it('Android 取消后回收迟到的压缩副本，不回退成可上传的原图', async () => {
+    vi.stubEnv('EXPO_OS', 'android');
+    try {
+      vi.mocked(deleteAsync).mockReset();
+      const abort = new AbortController();
+      const statSize = vi.fn();
+      const output = preprocessMobileImageForUpload(bigJpeg, {
+        signal: abort.signal,
+        run: async () => {
+          abort.abort();
+          return { uri: 'file:///tmp/late.jpg' };
+        },
+        statSize,
+      });
+      await expect(output).rejects.toBeInstanceOf(MobileImageWorkCancelledError);
+      expect(statSize).not.toHaveBeenCalled();
+      expect(vi.mocked(deleteAsync).mock.calls).toEqual([['file:///tmp/late.jpg', { idempotent: true }]]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('处理器返回原图 URI 时保留原图', async () => {

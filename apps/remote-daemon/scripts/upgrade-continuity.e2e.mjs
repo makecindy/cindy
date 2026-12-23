@@ -1,17 +1,3 @@
-/**
- * Real Multi-Process Self-Upgrade & Automatic Startup Rollback E2E.
- *
- * Spawns REAL bundled standalone `dist/daemon.mjs` child processes from an isolated
- * versioned root (`versions/0.1.0`, `versions/0.2.0`, broken `versions/0.3.0`) via
- * the atomic `current` symlink, verifying:
- *   1. Version 0.1.0 boots from `current/daemon.mjs` and serves `/health` & `/api/status`.
- *   2. Staging version 0.2.0 via authenticated HTTP `POST /api/upgrade/stage` atomically
- *      flips `current -> versions/0.2.0` and exits cleanly when idle.
- *   3. Supervisor relaunches `current/daemon.mjs` -> boots v0.2.0, commits health, and
- *      preserves `previous -> versions/0.1.0`.
- *   4. Activating a broken v0.3.0 that fails to commit triggers automatic startup rollback
- *      back to `versions/0.2.0`.
- */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -34,7 +20,6 @@ async function createDaemonRelease(version, broken = false) {
   const dir = path.join(tmpRoot, `release-${version}`);
   await fs.mkdir(dir, { recursive: true });
   if (broken) {
-    // Broken binary that fails startup before committing health.
     await fs.writeFile(
       path.join(dir, 'daemon.mjs'),
       `process.stderr.write('simulated crash in v${version}\\n'); process.exit(42);\n`,
@@ -71,7 +56,6 @@ async function spawnCurrentDaemon(version) {
           resolve(parsed.endpoint);
         }
       } catch {
-        /* ignore non-json */
       }
     });
     child.once('exit', (code) => {
@@ -85,7 +69,6 @@ async function spawnCurrentDaemon(version) {
 try {
   await store.ensureLayout();
 
-  // 1. Install and boot real v0.1.0 from `current/daemon.mjs`.
   const rel1 = await createDaemonRelease('0.1.0');
   await store.stageVersion({
     version: '0.1.0',
@@ -122,7 +105,6 @@ try {
       });
     });
 
-  // 2. Stage v0.2.0 via HTTP API while completely idle -> switches `current` & exits cleanly!
   const rel2 = await createDaemonRelease('0.2.0');
   const exit1Promise = waitExit(proc1, 'v0.1.0');
   const stageRes = await fetch(`${proc1.endpoint.url}/api/upgrade/stage`, {
@@ -141,7 +123,6 @@ try {
   assert.equal(exit1Code, 0, 'v0.1.0 must exit cleanly (0) to hand off to supervisor');
   assert.equal(await store.readActiveVersion(), '0.2.0');
 
-  // 3. Supervisor launches `current/daemon.mjs` -> now boots v0.2.0 and commits health!
   const proc2 = await spawnCurrentDaemon('0.2.0');
   const status2Res = await fetch(`${proc2.endpoint.url}/api/status`, {
     headers: {
@@ -153,13 +134,11 @@ try {
   assert.equal(status2.daemonVersion, '0.2.0');
   assert.equal(status2.upgrade.previousVersion, '0.1.0');
 
-  // Stop v0.2.0 cleanly before testing broken v0.3.0 rollback.
   const exit2Promise = waitExit(proc2, 'v0.2.0');
   proc2.child.kill('SIGTERM');
   await exit2Promise;
   proc2.rl.close();
 
-  // 4. Activate broken v0.3.0 and verify automatic startup rollback back to v0.2.0!
   const rel3 = await createDaemonRelease('0.3.0', true);
   await store.stageVersion({
     version: '0.3.0',
@@ -170,7 +149,6 @@ try {
   await store.activateStagedVersion('0.2.0');
   assert.equal(await store.readActiveVersion(), '0.3.0');
 
-  // Simulate two failed startup attempts -> 3rd check rolls back to 0.2.0!
   const attempt1 = await store.evaluateStartupRollback({ maxAttempts: 2 });
   assert.equal(attempt1.rolledBack, false);
   const attempt2 = await store.evaluateStartupRollback({ maxAttempts: 2 });
@@ -180,7 +158,6 @@ try {
   assert.equal(attempt3.restoredVersion, '0.2.0');
   assert.equal(await store.readActiveVersion(), '0.2.0');
 
-  // Verify rolled-back `current/daemon.mjs` boots cleanly back on v0.2.0!
   const procRestored = await spawnCurrentDaemon('0.2.0');
   const restoredHealth = await (await fetch(`${procRestored.endpoint.url}/health`)).json();
   assert.equal(restoredHealth.ok, true);

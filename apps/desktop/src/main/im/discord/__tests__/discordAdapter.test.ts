@@ -1,7 +1,3 @@
-/**
- * Discord adapter characterization test — pins the host-side contract used by
- * the shared IM orchestrator.
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import os from 'node:os';
@@ -39,11 +35,7 @@ const CONFIG = {
   effortOverrides: { 'claude-opus-4-7': 'xhigh' as const },
 };
 
-// unit: a delivered text receipt must also protect best-effort media across an awaited
-// channel fetch. Existing transport tests did not exercise the adapter's terminal media loop.
 describe('discord terminal media lease', () => {
-  // #10002 review: adapter terminal sink -> real transport/outbox -> guarded SDK file send.
-  // Previous lease coverage used nonempty text and tool files, missing Markdown and image-only replies.
   it.each(['text-and-image', 'image-only'] as const)('uploads and deduplicates Markdown media for %s finals', async kind => {
     type Factory = NonNullable<DiscordIMOptions['gatewayFactory']>;
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-discord-final-image-'));
@@ -198,21 +190,60 @@ describe('discord ImChannelAdapter characterization', () => {
     });
   });
 
-  // Unit: an incoming message still identifies its channel when its runtime has
-  // no Discord MCP server. Existing desktop cases always have the tools bound.
   it('only describes and binds Discord tools when the runtime can serve them', async () => {
+    let ownerId = '1';
+    let originValid = true;
+    const im = {
+      getOwnerUserId: () => ownerId,
+      captureTools: (_lane?: string, assertAccess?: () => void) => ({
+        assertCurrent() {
+          assertAccess?.();
+          if (!originValid) throw new Error('DISCORD_IDENTITY_CHANGED');
+        },
+        history: async () => ({ messages: [], incomplete: false }),
+      }),
+    } as unknown as DiscordIM;
     const event: IMMessageEvent = {
       channelName: 'discord', senderId: '1', chatId: '3', contextId: '2', messageId: '3|4',
       text: 'Hello', attachments: [], unsupported: [],
     };
-    const withoutTools = buildDiscordAdapterCore(fakeIm, CONFIG, {
+    const withoutTools = buildDiscordAdapterCore(im, CONFIG, {
       ...desktopDiscordAdapterPorts,
       supportsChannelTools: false,
     });
     expect(await withoutTools.channelNoteSourceFor?.(event)).toEqual({ chatKind: 'direct', chatId: '3' });
-    expect(withoutTools.channelToolScopeFor?.(event)).toBeUndefined();
+    const withoutToolsScope = withoutTools.channelToolScopeFor?.(event);
+    expect(withoutToolsScope).toEqual({
+      channel: 'discord',
+      botId: '2',
+      laneUserId: '1',
+      chatId: '3',
+      chatKind: 'direct',
+      requesterIsOwner: true,
+      companion: false,
+      assertCurrent: expect.any(Function),
+    });
+    expect(withoutToolsScope && 'im' in withoutToolsScope).toBe(false);
+    expect(withoutTools.channelToolScopeFor?.({ ...event, senderId: '999', chatId: '999' })).toMatchObject({
+      channel: 'discord',
+      chatKind: 'direct',
+      requesterIsOwner: false,
+    });
+    expect(withoutTools.channelToolScopeFor?.({ ...event, senderId: 'g/10/20', chatId: '20' })).toMatchObject({
+      channel: 'discord',
+      chatKind: 'group',
+      requesterIsOwner: false,
+    });
+    expect(() => withoutToolsScope?.assertCurrent?.()).not.toThrow();
+    ownerId = '2';
+    expect(() => withoutToolsScope?.assertCurrent?.()).toThrow('DISCORD_OWNER_CHANGED');
+    ownerId = '1';
+    originValid = false;
+    expect(() => withoutToolsScope?.assertCurrent?.()).toThrow('DISCORD_IDENTITY_CHANGED');
     expect(await adapter.channelNoteSourceFor?.(event)).toMatchObject({ toolsHint: expect.stringContaining('cindy_discord') });
     expect(adapter.channelToolScopeFor?.(event)).toMatchObject({ channel: 'discord', requesterIsOwner: true });
+    expect(withoutTools.channelToolScopeFor?.({ ...event, senderId: ' ', chatId: ' ' })).toBeUndefined();
+    expect(adapter.channelToolScopeFor?.({ ...event, senderId: ' ', chatId: ' ' })).toBeUndefined();
   });
 
   it('title, generated title prefix, and processing emoji match Discord contract', () => {
@@ -283,7 +314,6 @@ describe('discord server channel lanes', () => {
     expect(channel).toBe(path.join(root, 'discord-app_123-g-200000000000000001-300000000000000001'));
     expect(thread).toBe(`${channel}-400000000000000001`);
     expect(new Set([dm, channel, thread, otherBot]).size).toBe(4);
-    // 目录是并列的，不是私聊目录的子目录；DM 目录不受 userId 参数影响。
     expect(channel.startsWith(`${dm}${path.sep}`)).toBe(false);
     expect(adapter.sessions.ensureWorkingDir('app_123', '9876543210')).toBe(dm);
   });
@@ -309,16 +339,14 @@ describe('discord server channel lanes', () => {
     expect(adapter.blocksLocalTaskAccess?.('9876543210')).toBe(false);
   });
 
-  it('attaches a confirmation policy to lane turns but not DMs, and only the owner turn may skip it under Full Access', () => {
-    const owner = adapter.turnPermissionPolicyFor!(event(LANE))!;
+  it('leaves owner lane turns unrestricted while attaching a confirmation policy to guest lane turns', () => {
+    const owner = adapter.turnPermissionPolicyFor?.(event(LANE));
     const member = adapter.turnPermissionPolicyFor!(event(LANE, false))!;
-    expect(owner).toMatchObject({ origin: { kind: 'im', channel: 'discord' }, confirmationSurface: 'channel' });
-    expect(owner.autoReviewContext).toMatchObject({ requesterAuthority: 'owner' });
+    expect(owner).toBeUndefined();
+    expect(member).toMatchObject({ origin: { kind: 'im', channel: 'discord' }, confirmationSurface: 'channel' });
     expect(member.autoReviewContext).toMatchObject({ requesterAuthority: 'guest' });
     expect(adapter.turnPermissionPolicyFor?.({ ...event('9876543210'), speaker: undefined })).toBeUndefined();
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', owner)).toBe(true);
     expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', member)).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('auto', owner)).toBe(false);
   });
 
   it('limits history retrieval to the lane (no cross-lane or DM access)', () => {
@@ -337,13 +365,10 @@ describe('discord server channel lanes', () => {
 
   it('labels the speaker for lane turns and leaves DM text untouched', async () => {
     const turn = await adapter.prepareAgentTurnText?.(event(LANE));
-    expect(turn?.agentText).toContain('[发言人] Owner · id:1 · 主人\nhi');
+    expect(turn?.agentText).toContain('[发言人] Owner · id:1 · 绑定用户\nhi');
     expect(await adapter.prepareAgentTurnText?.({ ...event('9876543210'), speaker: undefined })).toBeNull();
   });
 
-  // Unit regression for PR #12389: the adapter's speaker-label test only sends text.
-  // A bare @ with no quote must let the model infer intent from the discussion and ask if unclear.
-  // File runtime: 2.66s.
   it('uses recent discussion to interpret a bare mention without a quote', async () => {
     const turn = await adapter.prepareAgentTurnText?.({ ...event(LANE), text: '', invoked: true });
     expect(turn?.agentText).toContain('结合最近的讨论判断');
@@ -356,7 +381,6 @@ describe('discord server channel lanes', () => {
     expect(teammate.turnPermissionPolicyFor?.(event(LANE))).toBeUndefined();
     const member = teammate.turnPermissionPolicyFor!(event(LANE, false))!;
     expect(member.autoReviewContext).toMatchObject({ requesterAuthority: 'guest' });
-    // 完全访问是主人对伙伴的明确授权: 成员轮次同样取缔策略而不是拒跑。
     expect(teammate.turnPolicyOptionalForMode?.('bypassPermissions', member)).toBe(true);
     expect(teammate.turnPolicyOptionalForMode?.('auto', member)).toBe(false);
   });

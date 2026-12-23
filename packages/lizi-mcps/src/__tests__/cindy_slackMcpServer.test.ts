@@ -1,13 +1,4 @@
-/**
- * cindy_slack MCP server tests: 真 McpServer + InMemoryTransport 驱动三个网关
- * 工具, 假 SlackToolBridge 注入。覆盖:
- *   - slack_status: 本地不可用视角 / server status 合并 / 桥错误透传
- *   - slack_list_tools / slack_call_tool: 透传 + 参数组装
- *   - 桥缺失(null)fail-closed
- *   - 大结果泄洪: >50k 自动落盘 / 显式 out_file / 路径越界拒绝 / 无 workdir 截断
- */
-
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -75,9 +66,6 @@ function tmpWorkdir(): string {
 }
 
 describe('cindy_slack MCP server', () => {
-  // #7756 review: partial image filtering previously claimed an intact result.
-  // Unit MCP call: mixed valid/unsupported/over-count blocks expose omissions;
-  // large valid blocks share the existing inline budget. Existing test has one small image.
   it('fits large images to one budget and reports each omitted image', async () => {
     const image = { type: 'image', data: Buffer.alloc(160_000).toString('base64'), mimeType: 'image/png' };
     const { bridge } = makeBridge({ onCall: () => ({ ok: true, result: {
@@ -96,7 +84,6 @@ describe('cindy_slack MCP server', () => {
       } });
     } finally { await client.close(); }
   });
-  // Unit regression: the gateway previously serialized MCP image blocks into unreadable JSON.
   it('returns large image blocks directly while preserving text metadata', async () => {
     const data = Buffer.alloc(50_000, 1).toString('base64');
     const { bridge } = makeBridge({
@@ -191,8 +178,6 @@ describe('cindy_slack MCP server', () => {
     expect(r.hint).toContain('重新完成一次授权');
   });
 
-  // #8762: existing coverage only used the legacy `arguments` spelling. Drive
-  // tools/call through the real MCP schema so unknown-field stripping is exercised.
   it.each([
     { label: 'args object', input: { args: { channel_id: 'C1', limit: 10 } }, expected: { channel_id: 'C1', limit: 10 } },
     { label: 'stringified args', input: { args: '{"channel_id":"C1","limit":10}' }, expected: { channel_id: 'C1', limit: 10 } },
@@ -271,13 +256,12 @@ describe('cindy_slack MCP server', () => {
   it('自动泄洪撞上不可用 workingDir(如已删目录/远程路径): 降级截断而非 PATH_NOT_ALLOWED', async () => {
     const big = { blob: 'x'.repeat(60_000) };
     const { bridge } = makeBridge({ onCall: () => ({ ok: true, result: big }) });
-    // 不存在的 workingDir: resolvePathInsideRoot 会抛 PathBoundaryError
     const client = await connectServer({
       getBridge: () => bridge,
       workingDir: path.join(os.tmpdir(), 'lizi-slack-gone-' + Date.now().toString(36)),
     });
     const raw = await client.callTool({ name: 'slack_list_tools', arguments: {} });
-    expect(raw.isError).toBeUndefined(); // 数据已拿到, 不整体报错
+    expect(raw.isError).toBeUndefined();
     const r = firstText(raw) as { truncated: boolean; hint: string };
     expect(r.truncated).toBe(true);
     expect(r.hint).toContain('落盘未成功');
@@ -296,9 +280,6 @@ describe('cindy_slack MCP server', () => {
   });
 });
 
-// Unit, user-requested Slack attachment flow: the existing gateway tests only
-// exercise JSON forwarding. A binary bill, a DM and one parent message prove
-// which bytes reached which upload, and that a replay cannot post it twice.
 describe('Slack personal file delivery', () => {
   const uncertainReceipts = {
     repeated: 'File upload completed successfully!\nFile ID: F1\nFile ID: F1',
@@ -347,7 +328,6 @@ describe('Slack personal file delivery', () => {
         let body: unknown = { ok: true, files: [{ id: 'F1' }] };
         if (args?.name === 'slack_get_file_upload_url') {
           expect(args.arguments).toEqual({ filename: 'bill.pdf', content_length: bytes.length });
-          // Production MCP wraps the human-readable reservation in a JSON text block.
           const lines = [
             'Upload URL generated successfully!', '', 'File ID: F1',
             'Upload URL: ' + (scenario === 'wrong_origin' ? 'https://example.org/upload/v1/token'
@@ -482,10 +462,9 @@ describe('Slack personal file delivery', () => {
     writeFileSync(path.join(approved, 'bill.pdf'), 'approved bytes');
     writeFileSync(path.join(other, 'bill.pdf'), 'unapproved bytes');
     const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
-    // While the user is looking at the approval prompt, the approved folder is swapped for a link.
     setSessionPathAuthorizer(async () => {
       renameSync(approved, path.join(outside, 'approved-old'));
-      symlinkSync(other, approved);
+      symlinkSync(other, approved, process.platform === 'win32' ? 'junction' : 'dir');
       return { allowed: true, isCurrent: () => true };
     });
     const upstream: string[] = [];
@@ -518,6 +497,104 @@ describe('Slack personal file delivery', () => {
     } finally {
       setSessionPathAuthorizer(undefined);
       post.mockRestore();
+      await client.close();
+    }
+  });
+
+  async function fileShareFixture() {
+    const workdir = tmpWorkdir();
+    const bytes = Buffer.from('video-bytes');
+    writeFileSync(path.join(workdir, 'demo.mp4'), bytes);
+    const signedUrl = 'https://files.slack.com/upload/v1/comment-test-token';
+    const outboundFetch = vi.fn(async () => new Response(null, { status: 200 }));
+    const completed: unknown[] = [];
+    let supportsComment = true;
+    const { bridge } = makeBridge();
+    bridge.callTool = async (tool, args) => {
+      if (tool === 'status') return { ok: true, result: { teamId: 'T1', slackUserId: 'U1', communicationsEnabled: true, scopes: ['files:write'] } };
+      if (tool === 'listTools') return { ok: true, result: { tools: [
+        { name: 'slack_get_file_upload_url', inputSchema: { type: 'object', properties: { filename: { type: 'string' }, content_length: { type: 'integer' } }, required: ['filename', 'content_length'] } },
+        { name: 'slack_complete_file_upload', inputSchema: { type: 'object', properties: { file_id: { type: 'string' }, channel_id: { type: 'string' }, ...(supportsComment ? { initial_comment: { type: 'string' } } : {}) }, required: ['file_id'] } },
+      ] } };
+      if (args?.name === 'slack_complete_file_upload') completed.push(args.arguments);
+      const result = args?.name === 'slack_get_file_upload_url'
+        ? `Upload URL generated successfully!\n\nFile ID: F9\nUpload URL: ${signedUrl}\n`
+        : 'File upload completed successfully!\n\nFile ID: F9\nTitle: demo.mp4\n';
+      return { ok: true, result: { content: [{ type: 'text', text: JSON.stringify({ result }) }] } };
+    };
+    const journalMap = new Map<string, string>();
+    const legacyFields = [null, realpathSync(path.join(workdir, 'demo.mp4')), 'T1', 'U1', 'C1', null];
+    const journal = {
+      lookup: async (k: string) => journalMap.get(k) ?? null,
+      claim: async (k: string) => { if (journalMap.has(k)) return false; journalMap.set(k, 'unknown'); return true; },
+      confirm: async (k: string, fileId: string) => { journalMap.set(k, fileId); },
+    };
+    const client = await connectServer({ getBridge: () => bridge, outboundFetch,
+      captureFileAction: () => ({ key: 'turn', current: () => true, journal }),
+      getSessionContext: () => ({ sessionId: 'session', agentKind: 'codex', workingDir: workdir }),
+    });
+    return { client, journalMap, legacyFields, outboundFetch, completed,
+      setCommentSupport: (supported: boolean) => { supportsComment = supported; } };
+  }
+
+  it('replays pre-comment file receipts only when the current receipt is absent', async () => {
+    const { client, journalMap, legacyFields, outboundFetch, completed } = await fileShareFixture();
+    const legacy = JSON.stringify(legacyFields);
+    const current = JSON.stringify([...legacyFields, null]);
+    const share = async () => firstText(await client.callTool({ name: 'slack_call_tool', arguments: {
+      team_id: 'T1', name: 'cindy_send_file', args: { file_path: 'demo.mp4', channel_id: 'C1' },
+    } }));
+    try {
+      journalMap.set(legacy, 'FOLD');
+      expect(await share()).toMatchObject({ ok: true, data: { status: 'shared', file_id: 'FOLD' } });
+      journalMap.set(legacy, 'unknown');
+      expect(await share()).toMatchObject({ ok: false, errorCode: 'SHARE_RESULT_UNKNOWN' });
+      journalMap.set(current, 'FNEW');
+      expect(await share()).toMatchObject({ ok: true, data: { file_id: 'FNEW' } });
+      journalMap.set(legacy, 'FOLD');
+      journalMap.set(current, 'unknown');
+      expect(await share()).toMatchObject({ ok: false, errorCode: 'SHARE_RESULT_UNKNOWN' });
+      expect(outboundFetch).not.toHaveBeenCalled();
+      expect(completed).toEqual([]);
+
+      journalMap.clear();
+      expect(await share()).toMatchObject({ ok: true, data: { file_id: 'F9' } });
+      expect([...journalMap]).toEqual([[current, 'F9']]);
+      expect(outboundFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('forwards optional initial_comment in cindy_send_file and rejects blank or unsupported schema', async () => {
+    const { client, journalMap, legacyFields, outboundFetch, completed, setCommentSupport } = await fileShareFixture();
+    journalMap.set(JSON.stringify(legacyFields), 'FOLD');
+    try {
+      const listed = firstText(await client.callTool({ name: 'slack_list_tools', arguments: { team_id: 'T1' } })) as { data: { tools: Array<{ name: string; inputSchema?: { properties?: Record<string, unknown> } }> } };
+      const sendTool = listed.data.tools.find((t) => t.name === 'cindy_send_file');
+      expect(sendTool?.inputSchema?.properties?.initial_comment).toMatchObject({ type: 'string', minLength: 1 });
+
+      const blank = firstText(await client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+        name: 'cindy_send_file', args: { file_path: 'demo.mp4', channel_id: 'C1', initial_comment: '   \n\t ' } } }));
+      expect(blank).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+      setCommentSupport(false);
+      const unsupported = firstText(await client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+        name: 'cindy_send_file', args: { file_path: 'demo.mp4', channel_id: 'C1', initial_comment: 'hello' } } }));
+      expect(unsupported).toMatchObject({ ok: false, errorCode: 'UPLOAD_SCHEMA_UNSUPPORTED' });
+      expect(outboundFetch).not.toHaveBeenCalled();
+
+      setCommentSupport(true);
+      const sent = firstText(await client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+        name: 'cindy_send_file', args: { file_path: 'demo.mp4', channel_id: 'C1', initial_comment: 'New featured game!' } } }));
+      expect(sent).toMatchObject({ ok: true, data: { status: 'shared', file_id: 'F9', channel_id: 'C1', initial_comment: 'New featured game!' } });
+      expect(completed).toEqual([{ file_id: 'F9', channel_id: 'C1', initial_comment: 'New featured game!' }]);
+
+      const replayed = firstText(await client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+        name: 'cindy_send_file', args: { file_path: 'demo.mp4', channel_id: 'C1', initial_comment: 'New featured game!' } } }));
+      expect(replayed).toEqual(sent);
+      expect(completed).toHaveLength(1);
+    } finally {
       await client.close();
     }
   });

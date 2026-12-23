@@ -1,24 +1,35 @@
-/**
- * Shared contract for channels proxied to cindy-host.
- * Used by both desktop host delegation (IPC main) and web client (browser shim).
- */
+export { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
+export const SKILLHUB_PUBLISH_PROGRESS = 'skillhub:publish-progress';
+export const SKILLHUB_LOCAL_STATE_CHANGED = 'skillhub:local-state-changed';
+
+function tailRecoveryGuardBody(opts: unknown): { expectedTailRecoveryId?: unknown } {
+  if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'expectedTailRecoveryId')) return {};
+  const expectedTailRecoveryId = (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId;
+  return expectedTailRecoveryId === undefined ? {} : { expectedTailRecoveryId };
+}
+
+function sessionUpdateBody(sessionId: unknown, patch: unknown) {
+  if (!patch || typeof patch !== 'object' || !Object.hasOwn(patch, 'deleteTarget')) return { sessionId, patch: patch ?? {} };
+  const { deleteTarget, ...fields } = patch as { deleteTarget?: unknown };
+  return { sessionId, patch: fields, ...(deleteTarget === undefined ? {} : { deleteTarget }) };
+}
 
 export interface HostChannelDef {
-  /** IPC channel name used by desktop main / preload (e.g. 'local-db:sessions:list') */
   readonly desktopChannel: string;
-  /** Browser shim dot-notation path (e.g. 'localDb.sessions.list') */
   readonly webPath: string;
-  /** Host HTTP API path */
   readonly hostPath: string;
-  /** HTTP method */
   readonly method?: 'POST' | 'GET';
-  /** How arguments from client invoke map to request body */
   readonly body?: (args: unknown[]) => unknown;
-  /** How host response maps to client expected format */
   readonly map?: (response: unknown) => unknown;
-  /** Desktop-only settings: preserve trusted-renderer admission; no web shim. */
   readonly trustedRenderer?: boolean;
+  readonly ownerBound?: boolean;
 }
+
+export const HOST_IM_STATUS_ROUTES = {
+  telegram: { desktopChannel: 'telegramBot:get-status' },
+  feishu: { desktopChannel: 'feishuBot:get-state' },
+  discord: { desktopChannel: 'discordBot:get-status' },
+} as const;
 
 export const HOST_BROWSER_SETTINGS_ACTIONS = {
   'get-state': 'getState', 'set-kind': 'setKind', 'set-use-real-profile': 'setUseRealProfile',
@@ -52,7 +63,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     hostPath: `/api/right-sidebar-tabs/${action}`,
     body: ([payload]: unknown[]) => payload ?? {},
   })),
-  // --- Sessions ---
   { desktopChannel: 'maker:runtime-plugins', webPath: 'maker.runtimePlugins', hostPath: '/api/runtime-plugins',
     trustedRenderer: true, body: ([sessionId, value]) => ({ sessionId, value }) },
   {
@@ -74,7 +84,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'local-db:sessions:update',
     webPath: 'localDb.sessions.update',
     hostPath: '/api/sessions/update',
-    body: ([sessionId, patch]) => ({ sessionId, patch: patch ?? {} }),
+    body: ([sessionId, patch]) => sessionUpdateBody(sessionId, patch),
   },
   {
     desktopChannel: 'local-db:sessions:create',
@@ -110,7 +120,25 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'notification:clear-session-attention',
     webPath: 'notification.clearSessionAttention',
     hostPath: '/api/notifications/clear-session-attention',
-    body: ([sessionId, intent]) => ({ sessionId, intent }),
+    body: ([sessionId, intent, expectedCompletionToken]) => ({
+      sessionId,
+      intent,
+      ...(typeof expectedCompletionToken === 'string' && expectedCompletionToken
+        ? { expectedCompletionToken }
+        : {}),
+    }),
+  },
+  {
+    desktopChannel: 'notification:mark-session-unread',
+    webPath: 'notification.markSessionUnread',
+    hostPath: '/api/notifications/mark-session-unread',
+    body: ([sessionId]) => ({ sessionId }),
+  },
+  {
+    desktopChannel: 'notification:list-manual-unread',
+    webPath: 'notification.listManualUnread',
+    hostPath: '/api/notifications/list-manual-unread',
+    body: () => null,
   },
   {
     desktopChannel: 'maker:discard-provisional-session',
@@ -205,7 +233,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     map: (response) => response ?? undefined,
   },
 
-  // --- Messages ---
   {
     desktopChannel: 'local-db:messages:around-client-id',
     webPath: 'localDb.messages.aroundClientId',
@@ -260,14 +287,12 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: ([sessionId, message]) => ({ sessionId, message }),
   },
   {
-    // Note: corrected from P3 dead channel name 'local-db:messages:estimated-value'
     desktopChannel: 'local-db:messages:estimatedSessionValue',
     webPath: 'localDb.messages.estimatedSessionValue',
     hostPath: '/api/messages/estimated-value',
     body: ([sessionId]) => ({ sessionId }),
   },
 
-  // --- Durable Subagent work ---
   ...(['list', 'detail', 'transcript'] as const).map(action => ({
     desktopChannel: `local-db:subagent-runs:${action}`,
     webPath: `localDb.subagentRuns.${action}`,
@@ -275,7 +300,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: ([input]: unknown[]) => input ?? {},
   })),
 
-  // --- Maker & Agents ---
   {
     desktopChannel: 'maker:list-active',
     webPath: 'maker.listActive',
@@ -336,7 +360,8 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:agent:status',
     webPath: 'maker.agent.getStatus',
     hostPath: '/api/agents/status',
-    body: ([agentKind]) => ({ agentKind }),
+    body: ([agentKind, options]) => (options && typeof options === 'object' && (options as { binaryOnly?: unknown }).binaryOnly === true
+      ? { agentKind, binaryOnly: true } : { agentKind }),
   },
   {
     desktopChannel: 'maker:auth:trigger-login',
@@ -393,7 +418,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: ([sessionId]) => ({ sessionId }),
   },
 
-  // --- Input Queue ---
   {
     desktopChannel: 'maker:input:get-projection',
     webPath: 'maker.input.getProjection',
@@ -416,7 +440,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:steer',
     webPath: 'maker.input.steer',
     hostPath: '/api/input/steer',
-    body: ([sessionId, item]) => ({ sessionId, item }),
+    body: ([sessionId, item, options]) => ({ sessionId, item, ...(options === undefined ? {} : { options }) }),
     map: (response) => {
       const result = response as { ok?: boolean; projection?: unknown } | null;
       return result?.projection ?? (result?.ok === true);
@@ -426,7 +450,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:resume',
     webPath: 'maker.input.resume',
     hostPath: '/api/input/resume',
-    body: ([sessionId]) => ({ sessionId }),
+    body: ([sessionId, options]) => ({ sessionId, ...(options === undefined ? {} : { options }) }),
   },
   {
     desktopChannel: 'maker:input:remove',
@@ -438,8 +462,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:set-hold',
     webPath: 'maker.input.setHold',
     hostPath: '/api/input/set-hold',
-    // clientId 有值 = 在该条设置停点, null = 解除停点(同一处入口的两个方向)。
-    // options 带远程控制端的清空边界前置条件,与 remove 一致地转给 Host 核对。
     body: ([sessionId, clientId, options]) => ({ sessionId, clientId, ...(options === undefined ? {} : { options }) }),
   },
   {
@@ -459,6 +481,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
       return {
         sessionId,
         ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+        ...tailRecoveryGuardBody(opts),
       };
     },
   },
@@ -466,10 +489,9 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:clear-error',
     webPath: 'maker.input.clearError',
     hostPath: '/api/input/clear-error',
-    body: ([sessionId]) => ({ sessionId }),
+    body: ([sessionId, opts]) => ({ sessionId, ...tailRecoveryGuardBody(opts) }),
   },
 
-  // --- Interactions ---
   {
     desktopChannel: 'maker:get-pending-interactions',
     webPath: 'maker.getPendingInteractions',
@@ -484,7 +506,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     map: (response) => ({ accepted: (response as { accepted?: boolean } | null)?.accepted === true }),
   },
 
-  // --- Usage & Pricing ---
   {
     desktopChannel: 'maker:usage:model-pricing',
     webPath: 'maker.usage.getModelPricing',
@@ -522,7 +543,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => null,
   },
 
-  // --- Project Aliases ---
   { desktopChannel: 'sidebar-settings:get-project-auto-icon', webPath: 'localDb.projectAliases.autoIcon', hostPath: '/api/project-info/auto-icon', body: ([input]) => input ?? {} },
   { desktopChannel: 'sidebar-settings:get-project-icon-image', webPath: 'localDb.projectAliases.iconImage', hostPath: '/api/project-info/image', body: ([input]) => input ?? {} },
   { desktopChannel: 'sidebar-settings:get-project-aliases', webPath: 'localDb.projectAliases.snapshot', hostPath: '/api/project-info/get', body: ([input]) => input ?? null },
@@ -552,7 +572,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => null,
   },
 
-  // --- Settings ---
   {
     desktopChannel: 'appearance-settings:set-patch',
     webPath: 'appearanceSettings.setPatch',
@@ -580,7 +599,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     map: (response) => ({ layout: response, persisted: true }),
   },
 
-  // --- Auth (Single Writer) ---
   {
     desktopChannel: 'auth:logout',
     webPath: 'auth.logout',
@@ -667,7 +685,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     trustedRenderer: true,
   },
 
-  // --- Smart Routing / Model Groups ---
   {
     desktopChannel: 'model-groups:get',
     webPath: 'modelGroups.get',
@@ -723,7 +740,39 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => ({}),
   },
 
-  // --- Plugins / Ghosts ---
+  {
+    desktopChannel: 'model-groups:alignment-plan',
+    webPath: 'modelGroups.alignmentPlan',
+    hostPath: '/api/model-groups/alignment-plan',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-apply',
+    webPath: 'modelGroups.alignmentApply',
+    hostPath: '/api/model-groups/alignment-apply',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-undo',
+    webPath: 'modelGroups.alignmentUndo',
+    hostPath: '/api/model-groups/alignment-undo',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-pending',
+    webPath: 'modelGroups.alignmentPending',
+    hostPath: '/api/model-groups/alignment-pending',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+
   {
     desktopChannel: 'plugin-market:list-installed',
     webPath: 'pluginMarket.listInstalled',
@@ -735,6 +784,14 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     webPath: 'ghosts.listSync',
     hostPath: '/api/ghosts',
     body: () => null,
+  },
+  {
+    desktopChannel: 'ghosts:composer-list',
+    webPath: 'ghosts.composerList',
+    hostPath: '/api/ghosts/composer-list',
+    body: ([workingDir]) => ({ workingDir }),
+    trustedRenderer: true,
+    ownerBound: true,
   },
   {
     desktopChannel: 'ghosts:runtime-states',
@@ -793,7 +850,16 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   },
 ];
 
-/** Transport stays with the caller: web uses its paired cookie, main its token. */
+export const HOST_PROJECT_SEARCH = {
+  start: { desktopChannel: 'maker:search:start', path: '/api/project-search/start' },
+  cancel: { desktopChannel: 'maker:search:cancel', path: '/api/project-search/cancel' },
+} as const;
+
+export const HOST_TERMINAL_SHELL_READS = {
+  list: { desktopChannel: 'terminal:list-available-shells', hostPath: '/api/terminal/list-available-shells' },
+  preference: { desktopChannel: 'terminal:get-default-shell-pref', hostPath: '/api/terminal/get-default-shell-pref' },
+} as const;
+
 export function createHostChannelHandlers(
   request: (path: string, body: unknown, method: 'POST' | 'GET') => Promise<unknown>,
 ): Record<string, (args?: unknown[]) => Promise<unknown>> {
@@ -806,9 +872,33 @@ export function createHostChannelHandlers(
   ]));
 }
 
-/** Stable code for the browser adapter; never includes arguments or secrets. */
 export function unsupportedHostChannel(path: string): Error & { code: string } {
   return Object.assign(new Error(`HOST_CHANNEL_UNSUPPORTED: ${path}`), {
     code: 'HOST_CHANNEL_UNSUPPORTED',
   });
 }
+
+export const HOST_MIGRATION_PROGRESS = {
+  desktopChannel: 'local-db:migration:startup-progress',
+  path: '/control/startup/migration',
+  bind: '/control/startup/migration/bind',
+  header: 'x-cindy-migration-binding',
+  challenge: 'x-cindy-migration-document',
+} as const;
+
+export const HOST_WORKSPACE_MIGRATION_PROGRESS = {
+  desktopChannel: 'local-db:bots:workspace-migration:startup-progress',
+  path: '/control/startup/workspace-migration',
+  bind: '/control/startup/workspace-migration/bind',
+  header: 'x-cindy-workspace-migration-binding',
+  challenge: 'x-cindy-workspace-migration-document',
+} as const;
+
+export const HOST_DB_SLIMMING_STARTUP_PROGRESS = {
+  desktopChannel: 'local-db:maintenance:startup-progress',
+  path: '/control/startup/db-slimming',
+  bind: '/control/startup/db-slimming/bind',
+  cancel: '/control/startup/db-slimming/cancel',
+  header: 'x-cindy-db-slimming-binding',
+  challenge: 'x-cindy-db-slimming-document',
+} as const;

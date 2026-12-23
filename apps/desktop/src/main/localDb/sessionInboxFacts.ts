@@ -1,9 +1,9 @@
+import { imRouteColumns, isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import { eq, sql } from 'drizzle-orm';
 import { isTeammateOwnInboxTask, type TaskInboxState } from '@cindy/maker-shared/live-task-priority';
 import { sessions } from './schema.js';
 import { getDbClient } from './client/current.js';
 
-/** The row facts the shared inbox rules read, so the phone count lists the same tasks. */
 export interface SessionInboxFacts extends TaskInboxState {
   kind: 'canonical' | 'teammate-task' | 'task';
 }
@@ -22,17 +22,15 @@ export async function readSessionInboxFacts(sessionId: string): Promise<SessionI
       lastActivityAt: sessions.lastActivityAt,
       inboxHandledAt: sessions.inboxHandledAt,
       source: sessions.source,
+      ...imRouteColumns(sessions),
       projectDir: sessions.projectDir,
       workingDir: sessions.workingDir,
-      // The same persisted link the task list reads as `session.companion.role`.
       companionRole: sql<string | null>`(SELECT l.role FROM bot_session_links l WHERE l.session_id = ${sessions.id} LIMIT 1)`,
     })
     .from(sessions)
     .where(eq(sessions.id, sessionId))
     .limit(1);
   if (!row) return null;
-  // A teammate's main conversation also wakes on a new reply (see `botInboxSnooze` in
-  // ipc/bots.ts); a reply ends a turn, so the turn end stands in for the reply time.
   const canonical = row.companionRole === 'canonical';
   const inputAt = canonical
     ? Math.max(row.userSendAt ?? 0, row.lastTurnEndedAt ?? 0) || null
@@ -45,7 +43,7 @@ export async function readSessionInboxFacts(sessionId: string): Promise<SessionI
     userSendAt: iso(inputAt),
     lastActivityAt: iso(row.lastActivityAt),
     inboxHandledAt: iso(row.inboxHandledAt),
-    // Main conversations live under the teammate workspace too, but have their own inbox row.
+    imInboxBound: isBoundInboxSession({ ...row, id: sessionId }),
     kind: canonical ? 'canonical' : isTeammateOwnInboxTask({
       source: row.source,
       companion: row.companionRole ? { role: row.companionRole } : null,

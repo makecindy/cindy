@@ -1,25 +1,3 @@
-/**
- * cindy_sshMcpServer.ts
- * ---------------------------------------------------------------------------
- * In-process MCP server exposing xdt-maker's built-in SSH remote-host
- * capability (desktop ConnectionPool) to cc / codex agents. Mirrors the shape
- * of `cindy_schedulerMcpServer.ts`：
- *
- *  - server only exposes two entry tools: `list_tools` / `call_tool`
- *  - fine-grained tools live in ssh/*.ts and register on a registry
- *
- * 定位：用户说"帮我 ssh 到某台机器做某事"时，agent 通过本工具集在**已配置**
- * 主机上直接执行命令——复用已配好的 alias / ssh-agent / key（当前直连，
- * 不支持 ProxyJump 跳板：ConnectionPool 既有限制，远程会话同样如此），
- * 不手拼 ssh 命令行、远端不安装任何东西。与「远程会话」（远端 bootstrap
- * agent 对聊）互补，二者互不替代。
- *
- * 硬规则：
- *  - 只通过 deps.getPool() / deps.ensureReady() 操作，不 import
- *    @cindy/maker-remote-ssh（连接生命周期归 desktop main 管）
- *  - 错误 payload / 日志不携带 command 原文（见 ssh/exec.ts 头注释）
- */
-
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { jsonObjectArg } from './json-object-arg.js';
@@ -63,7 +41,7 @@ const D_CALL_TOOL =
 
 const CATEGORY_ENUM = ['ssh'] as const;
 
-function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): void {
+function registerListToolsEntry(server: McpServer, getRegistry: () => SshToolRegistry): void {
   server.tool(
     'list_tools',
     D_LIST_TOOLS,
@@ -76,14 +54,14 @@ function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): v
     },
     async ({ category, name }) => {
       if (name) {
-        const tool = registry.get(name);
+        const tool = getRegistry().get(name);
         const value = tool ? { ok: true, tool: { name: tool.name, description: tool.description,
           inputSchema: z.toJSONSchema(z.strictObject(tool.inputShape)) } }
           : { ok: false, errorCode: 'UNKNOWN_TOOL' };
         return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
       }
       if (category) {
-        const tools = registry.list(category);
+        const tools = getRegistry().list(category);
         return {
           content: [
             {
@@ -99,7 +77,7 @@ function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): v
         };
       }
       const counts: Record<string, number> = {};
-      for (const t of registry.list()) {
+      for (const t of getRegistry().list()) {
         counts[t.category] = (counts[t.category] ?? 0) + 1;
       }
       return {
@@ -108,7 +86,7 @@ function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): v
             type: 'text' as const,
             text: JSON.stringify({
               ok: true,
-              categories: registry.listCategories().map((c) => ({
+              categories: getRegistry().listCategories().map((c) => ({
                 name: c,
                 tool_count: counts[c] ?? 0,
               })),
@@ -123,7 +101,7 @@ function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): v
 
 function registerCallToolEntry(
   server: McpServer,
-  registry: SshToolRegistry,
+  getRegistry: () => SshToolRegistry,
 ): void {
   server.tool(
     'call_tool',
@@ -135,17 +113,14 @@ function registerCallToolEntry(
       args: jsonObjectArg('工具参数（JSON 对象）。不确定 schema 时可先传 {} 触发错误反馈。'),
     },
     async ({ name, args }) => {
-      return registry.call(name, args);
+      return getRegistry().call(name, args);
     },
   );
 }
 
-// ── Factory ────────────────────────────────────────────────────────────────
-
 function createSshRegistry(deps: SshMcpDeps, feedback?: InvalidArgsFeedback): SshToolRegistry {
   const registry = new SshToolRegistry(feedback);
 
-  // 注册顺序 = list_tools 里的位次。读优先 → 写在后。
   registerSshListHostsTool(registry, deps);
   registerSshHostStatusTool(registry, deps);
   registerSshExecTool(registry, deps);
@@ -157,16 +132,16 @@ function createSshRegistry(deps: SshMcpDeps, feedback?: InvalidArgsFeedback): Ss
 }
 
 function buildSshHostTools(
-  registry: SshToolRegistry,
+  getRegistry: () => SshToolRegistry,
   close: () => Promise<void>,
 ): HostToolRuntime {
   return {
-    list: () => registry.list().map(({ name, category }) => ({ name, category })),
+    list: () => getRegistry().list().map(({ name, category }) => ({ name, category })),
     describe: (name: string) => {
-      const tool = registry.get(name);
+      const tool = getRegistry().get(name);
       return tool ? { name: tool.name, category: tool.category } : undefined;
     },
-    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
+    call: (name: string, args?: Record<string, unknown>) => getRegistry().call(name, args),
     close,
   };
 }
@@ -175,7 +150,8 @@ export function createSshHostTools(
   deps: SshMcpDeps,
   getContext: () => LiziMcpSessionContext | undefined,
 ): HostToolRuntime {
-  return buildSshHostTools(createSshRegistry(deps, new InvalidArgsFeedback(getContext)), async () => {});
+  const registry = createSshRegistry(deps, new InvalidArgsFeedback(getContext));
+  return buildSshHostTools(() => registry, async () => {});
 }
 
 export function createSshMcpServer(deps: SshMcpDeps): HostToolMcpServer {
@@ -184,10 +160,11 @@ export function createSshMcpServer(deps: SshMcpDeps): HostToolMcpServer {
     version: '1.0.0',
   });
 
-  const registry = createSshRegistry(deps);
+  let cached: SshToolRegistry | undefined;
+  const getRegistry = () => cached ??= createSshRegistry(deps);
 
-  registerListToolsEntry(server, registry);
-  registerCallToolEntry(server, registry);
+  registerListToolsEntry(server, getRegistry);
+  registerCallToolEntry(server, getRegistry);
 
-  return Object.assign(server, { hostTools: buildSshHostTools(registry, () => server.close()) });
+  return Object.assign(server, { hostTools: buildSshHostTools(getRegistry, () => server.close()) });
 }

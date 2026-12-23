@@ -1,5 +1,3 @@
-// Shared helpers for the docs scripts: locate pages, read frontmatter and
-// match repository paths against each page's `sources`.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +7,6 @@ export const DOCS_APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.
 export const REPO_ROOT = path.resolve(DOCS_APP_DIR, '..', '..');
 export const CONTENT_DIR = path.join(DOCS_APP_DIR, 'src', 'content', 'docs');
 export const LOCALES = ['zh-cn', 'en'];
-// Pages generated at build time; they are not committed and not checked.
 export const GENERATED_PAGES = new Set([
   'reference/changelog.md', 'reference/errors.md', 'reference/faq.md', 'reference/privacy.md', 'work/offline-buddy.md',
 ]);
@@ -94,9 +91,6 @@ export function sourcesMatch(sources, file) {
   return sources.some((source) => sourceToRegExp(source).test(file));
 }
 
-// Changes under these paths can change what users see or do. When none of
-// the pages lists them in `sources`, the sync job still reviews them so that
-// new features get documented.
 const USER_FACING = [
   /^apps\/desktop\/src\/renderer\//,
   /^apps\/desktop\/src\/main\//,

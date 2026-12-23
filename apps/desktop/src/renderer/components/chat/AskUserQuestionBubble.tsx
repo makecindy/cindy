@@ -1,21 +1,6 @@
-/**
- * AskUserQuestionBubble
- * ---------------------------------------------------------------------------
- * Surfaces settled AskUserQuestion calls back into the chat stream as Q/A
- * pairs, accurately distinguishing:
- *   - answered (✓) and collaborator-answered attribution in shared tasks
- *   - explicitly skipped (–)
- *   - genuinely withdrawn with reason (–)
- *   - unanswered / expired (–), including partially answered multi-question cards
- *
- * For unanswered/expired questions, provides a safe "Answer as follow-up"
- * inline flow that sends an ordinary user message carrying the original
- * question context (never replaying permissions/approvals or treating
- * unanswered items as approved), plus read-time follow-up and in-session
- * source-content jump links.
- */
-
-import { useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { OwnedSharedTasksContext } from '@/features/device-link/ownedSharedTasks';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Check } from 'lucide-react';
 import {
@@ -38,7 +23,6 @@ import { ChatImageView } from './ChatImageView';
 import { AskOptionRecommendationBadge } from './AskOptionRecommendation';
 import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
 
-/** Project Desktop ChatMessages into lightweight context descriptors for source-jump resolution. */
 export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): AskQuestionContextMessage[] {
   return messages.map((msg) => {
     if (msg.role === 'tool_result') {
@@ -84,12 +68,12 @@ export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): 
 interface AskUserQuestionBubbleProps {
   message: ChatMessage;
   sessionId?: string;
+  ownerDeviceId?: string | null;
   readOnly?: boolean;
-  /** Read-time derived follow-up status for this requestId from messages / pending queue. */
   followUpEntry?: AskUserFollowUpEntry | null;
-  /** Optional soft link back to an earlier image message in this session. */
   sourceContextTarget?: AskQuestionContextTarget | null;
   onJumpToMessage?: (clientId: string) => void;
+  autoOpenFollowUp?: boolean;
   onFollowUp?: (
     questions: AskUserQuestionItem[],
     answers: Record<string, string>,
@@ -99,15 +83,22 @@ interface AskUserQuestionBubbleProps {
 export function AskUserQuestionBubble({
   message,
   sessionId,
+  ownerDeviceId,
   readOnly = false,
   followUpEntry,
   sourceContextTarget,
   onJumpToMessage,
+  autoOpenFollowUp = false,
   onFollowUp,
 }: AskUserQuestionBubbleProps) {
   const { t } = useTranslation();
+  const owned = useContext(OwnedSharedTasksContext);
   const { askUserStatus: status } = message;
-  const [followUpOpen, setFollowUpOpen] = useState(false);
+  const reopen = autoOpenFollowUp && !readOnly;
+  const [followUpOpen, setFollowUpOpen] = useState(reopen);
+  useEffect(() => {
+    if (reopen) setFollowUpOpen(true);
+  }, [reopen]);
   const [submitting, setSubmitting] = useState(false);
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
   const [multiSelections, setMultiSelections] = useState<Record<string, string[]>>({});
@@ -137,7 +128,6 @@ export function AskUserQuestionBubble({
     ],
   );
 
-  // Preserve unanswered history as well as answers and explicit withdrawals.
   if (status !== 'answered' && status !== 'expired') return null;
   if (classification.items.length === 0) return null;
 
@@ -147,6 +137,9 @@ export function AskUserQuestionBubble({
     classification.canFollowUp &&
     (Boolean(onFollowUp) || Boolean(sessionId));
 
+  const shared = isSharedTaskPeer(ownerDeviceId) || owned.some(task =>
+    task.sessionId === sessionId && (task.local ? ownerDeviceId === null : task.hostDeviceId === ownerDeviceId),
+  );
   const collaboratorLabel =
     classification.answeredCount > 0 && classification.answeredBy?.kind === 'shared_member'
       ? classification.answeredBy.displayName
@@ -154,7 +147,7 @@ export function AskUserQuestionBubble({
             name: classification.answeredBy.displayName,
           })
         : t('chat.askUserQuestion.answeredByCollaborator')
-      : classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
+      : shared && classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
         ? t('chat.askUserQuestion.answeredByOwner')
         : null;
 
@@ -417,7 +410,6 @@ export function AskUserQuestionBubble({
               {showInlineToggleOnAnswer && followUpToggleButton}
             </div>
 
-            {/* Inline follow-up editor for genuinely unanswered questions */}
             {followUpOpen && effectiveStatus === 'unanswered' && (
               <div
                 data-testid={`ask-user-followup-editor-${index}`}

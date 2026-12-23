@@ -3,6 +3,11 @@ export {
   DEFAULT_VOICE_CONDUCTOR_SCENARIOS,
   buildBenchmarkReference,
   createBenchmarkFixture,
+  findInventedPrRefs,
+  hasUnsolicitedWatchPromise,
+  hedgesUnconfirmedStop,
+  summarizeReplyStyle,
+  wilsonInterval95,
 } from './scenarios.js';
 export {
   BENCHMARK_USD_TO_CNY,

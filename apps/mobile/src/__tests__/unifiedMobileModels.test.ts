@@ -46,9 +46,6 @@ it('an explicitly empty catalog never revives capability models', () => {
   expect(mobileUnifiedEntries([],['codex'],{},false)).toEqual([]);
 });
 
-// #9501 / review 4514451094, unit: the phone's controlled-host picker must show
-// the source budget. Existing picker tests mock entries, missing this projection.
-// Minimal input: a 200K model overridden to 1M, an old-host row, and no remote grants.
 it('uses source budgets in host picker capabilities without filtering or changing catalog defaults', () => {
   const provider: ProviderView = {
     id: 'host-account', name: 'Host account', source: 'builtin', connected: true,
@@ -77,10 +74,6 @@ it('restores Ultrafast only while the selected account advertises that tier', ()
   expect(actual.fast).toBe('ultrafast');
   expect(sameConfiguration(actual, { ...actual, fast: true })).toBe(false);
 });
-// PR #11565 review: a provider hidden from the model picker was dropped from the entries that
-// favorites and saved picks resolve against, so its favorites vanished and a saved pick looked
-// unavailable. Hiding is presentation only. Minimal input: one listed provider, one with
-// `hidden: true`. Tier: unit over the shared derivation the picker sheet uses.
 it('keeps a hidden provider resolvable and folds it only out of the regular list', () => {
   const source = (id: string, extra: Partial<ProviderView> = {}) => ({ id, name: id, source: 'user', agents: ['codex'],
     auth: { method: 'apiKey' }, routing: { codex: {} }, connected: true,
@@ -89,7 +82,6 @@ it('keeps a hidden provider resolvable and folds it only out of the regular list
   const entries = mobileUnifiedEntries(providers, ['codex'], undefined, false);
   expect(entries.map(item => item.providerId)).toEqual(['shown', 'tucked']);
   expect(listedMobileEntries(entries, providers, null).map(item => item.providerId)).toEqual(['shown']);
-  // The model the task is using stays listed even though its provider is hidden.
   expect(listedMobileEntries(entries, providers, { providerId: 'tucked', modelId: 'tucked-model' })
     .map(item => item.providerId)).toEqual(['shown', 'tucked']);
 });

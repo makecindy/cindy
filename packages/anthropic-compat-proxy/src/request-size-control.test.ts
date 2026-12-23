@@ -4,21 +4,9 @@ import { describe, expect, it } from 'vitest';
 import { controlRequestSize, countInlineRequestImages, hasRequestMediaMarkers, mergeRequestSizeBudgets, readInlineImageBase64Hint, requestSizeBudgetAfterRejection, type InlineImagePreprocessor } from './request-size-control.js';
 import { classifyRequestSizeError } from './request-size-errors.js';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：controlRequestSize，验证代理发出的 wire body、替换文本、预算错误和稳定前缀。
- * - Bug／规则依据：长历史图片导致 413；请求大小控制的 32/14MiB、图数上限与前缀缓存契约。
- * - 现有覆盖缺口：旧 recovery 只在溢出后顺序挪图，未覆盖三种 wire、assistant 回合、预处理和快速路径。
- * - 最小失败输入：一张 data URL、一个 tool_result 或 51 张微图，配合小型表驱动预算；tier：unit。
- * - 实测耗时：单独运行本文件约 0.4s（Vitest，含收集）。
- */
-
 const imageData = (value: number, bytes = 400) => Buffer.alloc(bytes, value).toString('base64');
 const preserve = async (_bytes: Buffer, _mime: string, index: number) => `/tmp/recovered-${index}.png`;
 
-// PR #10663: file/document occurrences must not enter image-only preprocessing,
-// count caps or single-image caps. Unit tier; 51 PDFs plus one small PNG fit the
-// byte budget and must remain byte-identical in both native file representations.
 it.each(['responses', 'anthropic'] as const)('keeps PDFs outside image limits and preprocessing in %s', async format => {
   const pdf = Buffer.from('%PDF-' + 'x'.repeat(1100)).toString('base64');
   const png = imageData(1, 100);
@@ -46,8 +34,6 @@ it.each(['responses', 'anthropic'] as const)('keeps PDFs outside image limits an
   expect(prepared).toEqual(['image/png', 'image/png']);
   expect(tightened).toEqual([]);
   expect(omitted).toEqual([]);
-  // A real image-count crossing must skip the PDFs rather than remove them on
-  // its way to the oldest images. Keep their original prefix bytes untouched.
   const crowded = Buffer.from(JSON.stringify({ [format === 'responses' ? 'input' : 'messages']: [{ role: 'user',
     content: [...blocks, ...Array.from({ length: 50 }, () => blocks.at(-1)!)],
   }] }));
@@ -92,13 +78,9 @@ describe('request size control', () => {
     expect(classifyRequestSizeError('unsupported image format')).toEqual({ kind: 'unsupported-image-format' });
     expect(classifyRequestSizeError('only supports text modality')).toEqual({ kind: 'unsupported-image' });
   });
-  // PR #10663 CodeQL js/polynomial-redos: only classify a bounded error prefix.
-  // Unit tier; the old implementation picked up a limit after the 4K window.
   it('classifies only a bounded prefix of an upstream error', () => {
     expect(classifyRequestSizeError('x'.repeat(4096) + 'Too many images (50)')).toEqual({ kind: 'other' });
   });
-  // The old overlapping non-digit repetitions could repeatedly scan these
-  // keyword-rich suffixes. Assert the result, not machine-dependent elapsed time.
   it('returns other for a 100 KiB adversarial error without digits', () => {
     const text = 'image maximum request exceeds '.repeat(4000).slice(0, 100 * 1024);
     expect(classifyRequestSizeError(text)).toEqual({ kind: 'other' });
@@ -126,6 +108,68 @@ describe('request size control', () => {
     const parsed = JSON.parse(result!.body.toString()) as { input: Array<{ content: Array<{ type: string; text?: string }> }> };
     expect(parsed.input[0].content[0].type).toBe('input_text');
     expect(parsed.input[0].content[0].text).toContain('/tmp/recovered-0.png');
+  });
+
+  it.each(['function_call_output', 'custom_tool_call_output'])('preserves only the oldest audio needed from %s', async type => {
+    const audio = (value: number) => ({ audio_url: `data:audio/wav;base64,${imageData(value, 1800)}`, type: 'input_audio' });
+    const conclusion = { type: 'input_text', text: 'The second take is clearer.' };
+    const original = { input: [
+      { type: type.replace('_output', ''), call_id: 'listen' },
+      { output: [audio(1), conclusion, audio(2)], call_id: 'listen', type },
+      { role: 'user', content: 'Continue.' },
+    ] };
+    const raw = Buffer.from(JSON.stringify(original));
+    const saved: [Buffer, string][] = [];
+    const save = async (bytes: Buffer, mime: string) => { saved.push([bytes, mime]); return 'take.wav'; };
+    const policy = { parsedBody: original, triggerBytes: raw.length - 1, targetBytes: raw.length - 1500 };
+    expect(await controlRequestSize(raw, 'responses', { triggerBytes: raw.length }, save)).toBeNull();
+    expect(await controlRequestSize(raw, 'responses', { ...policy, allowRemoval: false }, save)).toBeNull();
+    const result = await controlRequestSize(raw, 'responses', policy, save);
+    expect(saved).toEqual([[Buffer.alloc(1800, 1), 'audio/wav']]);
+    expect(result).toMatchObject({ removedImages: 0, imageCount: 0, reason: 'budget' });
+    expect(result!.bytes).toBeLessThanOrEqual(policy.targetBytes);
+    expect(result!.parsedBody).toEqual(JSON.parse(result!.body.toString()));
+    expect(result!.parsedBody).toEqual({ input: [
+      original.input[0],
+      { type, call_id: 'listen', output: [
+        { type: 'input_text', text: expect.stringContaining('Preserved local file: "take.wav"') }, conclusion, audio(2),
+      ] },
+      original.input[2],
+    ] });
+    expect(JSON.stringify(original)).toBe(raw.toString());
+    await expect(controlRequestSize(raw, 'responses', policy, async () => { throw new Error('disk full'); })).rejects.toThrow('disk full');
+  });
+
+  it('does not use audio for image count, conversion or single-image limits', async () => {
+    const audio = { type: 'input_audio', audio_url: `data:audio/mpeg;base64,${imageData(1, 900)}` };
+    const image = { type: 'input_image', image_url: `data:image/png;base64,${imageData(2)}` };
+    const raw = Buffer.from(JSON.stringify({ input: [{ type: 'function_call_output', output: [audio, image] }] }));
+    const prepared: string[] = [];
+    expect(countInlineRequestImages(raw, 'responses')).toBe(1);
+    const result = await controlRequestSize(raw, 'responses', {
+      triggerImages: 0, targetImages: 0, singleImageMaxBytes: 500,
+      preprocessor: { async prepare(input) { prepared.push(input.mimeType); return null; } },
+    }, preserve);
+    expect(prepared).toEqual(['image/png']);
+    expect(result).toMatchObject({ imageCount: 1, removedImages: 1 });
+    expect(JSON.parse(result!.body.toString()).input[0].output[0]).toEqual(audio);
+  });
+
+  it('ignores non-tool, remote, malformed and non-audio URLs when looking for recoverable audio', async () => {
+    const part = (audio_url: unknown) => ({ type: 'input_audio', audio_url });
+    const valid = part(`data:audio/wav;base64,${imageData(1, 1200)}`);
+    const raw = Buffer.from(JSON.stringify({ input: [
+      { role: 'user', content: [valid] },
+      { type: 'message', output: [valid] },
+      { type: 'function_call_output', output: [
+        part('https://example.invalid/a.wav'), part('data:image/png;base64,AQID'), part('AQID'),
+        part('data:audio/wav;base64,'), part('data:audio/wav;base64,AAA'), part('data:audio/wav;base64,!@#$'),
+        part({ url: valid.audio_url }),
+      ] },
+    ] }));
+    expect(countInlineRequestImages(raw, 'responses')).toBe(0);
+    await expect(controlRequestSize(raw, 'responses', { triggerBytes: 256, targetBytes: 128 },
+      async () => { throw new Error('unexpected preserve'); })).rejects.toThrow('REQUEST_TEXT_TOO_LARGE');
   });
 
   it('supports Anthropic tool_result and Chat Completions image shapes', async () => {
@@ -189,8 +233,6 @@ describe('request size control', () => {
     expect(calls).toBe(2);
   });
 
-  // Format rejection previously discarded a valid PNG because it was larger than
-  // WebP. Unit: one inline image; existing preprocessing tests only shrink bytes.
   it.each([
     { deniedMimeTypes: [], mimeType: 'image/png', accepted: false },
     { deniedMimeTypes: ['image/webp'], mimeType: 'image/png', accepted: true },
@@ -259,9 +301,6 @@ it('allows replayed history to grow above the target without crossing the trigge
   expect(result?.parsedBody).toEqual(JSON.parse(result!.body.toString()));
 });
 
-// Developer's production-code simulation: compression updated only one of the
-// byte counters, and whole-request image counts trimmed every appended image.
-// Unit tier, 40 x 4 KiB encoded images scales the 40 x 1 MiB reproduction.
 const replayHistory = (count: number, encodedBytes: number | ((index: number) => number) = 4096) => Buffer.from(JSON.stringify({
   input: Array.from({ length: count }, (_, index) => ({ id: index, role: 'user', content: [
     { type: 'input_image', image_url: `data:image/png;base64,${imageData(index, (typeof encodedBytes === 'function' ? encodedBytes(index) : encodedBytes) * 3 / 4)}` },
@@ -301,8 +340,6 @@ it.each([['responses', 40], ['responses', 80], ['anthropic', 40], ['anthropic', 
     expect(removedInline).toEqual([]);
     expect(inlineCount(withPreprocessor!.body)).toBe(40);
   } else {
-    // First 51 tiny images cross the count cap; the later large images cross
-    // the byte budget even after compression. Both removals share one replay.
     expect(removedInline.length).toBeGreaterThan(29);
     expect(withPreprocessor!.body).not.toEqual(compressed!.body);
   }
@@ -320,8 +357,6 @@ it.each([
     const body = result?.body ?? raw;
     expect(inlineCount(body), `history with ${count} images`).toBe(expected);
     if (previous && count !== 80) {
-      // Both frames have the same already-emitted input items; only the closing
-      // array/object delimiters move when another item is appended.
       expect(body.subarray(0, previous.length - 2)).toEqual(previous.subarray(0, -2));
     }
     if (!removedPrefix) {
@@ -329,15 +364,11 @@ it.each([
       expect(boundary).toBeGreaterThan(0);
       removedPrefix = body.subarray(0, boundary);
     }
-    // The second count crossing can replace more images, but must preserve the
-    // bytes of placeholders already emitted at the first crossing.
     expect(body.subarray(0, removedPrefix.length)).toEqual(removedPrefix);
     previous = body;
   }
 });
 
-// Regression from real CC/Pi retries: learned limits are replay thresholds,
-// never a request to shrink every subsequent body by another 44% (unit tier).
 it('leaves a small image request byte-identical under its learned trigger', async () => {
   const raw = replayHistory(1, 4096);
   const result = await controlRequestSize(raw, 'responses', {
@@ -347,8 +378,6 @@ it('leaves a small image request byte-identical under its learned trigger', asyn
   expect(result?.removedImages ?? 0).toBe(0);
 });
 
-// A single-image rejection must not remove other, smaller images as a side
-// effect of treating the image's byte limit as a whole-request byte budget.
 it('removes only images still above their learned single-image limit', async () => {
   const raw = Buffer.from(JSON.stringify({ input: [{ role: 'user', content: [
     { type: 'input_image', image_url: `data:image/png;base64,${imageData(1, 4000)}` },
@@ -362,9 +391,6 @@ it('removes only images still above their learned single-image limit', async () 
   expect(content.slice(1)).toEqual(JSON.parse(raw.toString()).input[0].content.slice(1));
 });
 
-// Rule selection is a production pure entry point: an advertised limit can be
-// below actual wire bytes yet above our current trigger. Its target must not
-// loosen the default 14 MiB window or a stricter previously learned window.
 it('never loosens effective trigger or target when interpreting a rejection limit', () => {
   const MiB = 1024 * 1024;
   const error = { kind: 'request-too-large' as const, limitBytes: 40 * MiB };
@@ -376,15 +402,12 @@ it('never loosens effective trigger or target when interpreting a rejection limi
   const equalLimit = requestSizeBudgetAfterRejection(undefined, { kind: 'request-too-large', limitBytes: 14 * MiB }, { bytes: 14 * MiB, images: 3 }, 'gpt');
   expect(equalLimit.triggerBytes).toBe(Math.floor(14 * MiB * 0.44));
   expect(equalLimit.targetBytes).toBe(Math.floor(equalLimit.triggerBytes! * 0.44));
-  // Each dimension decides independently whether its advertised limit explains rejection.
   expect(requestSizeBudgetAfterRejection(undefined, { kind: 'image-count', limitCount: 100, limitBytes: 32000 }, { bytes: 100000, images: 60 }, 'other'))
     .toMatchObject({ triggerBytes: 32000, targetBytes: 14080, triggerImages: 26, targetImages: 11 });
   expect(requestSizeBudgetAfterRejection(undefined, { kind: 'image-count', limitCount: 50, limitBytes: 200000 }, { bytes: 100000, images: 60 }, 'other'))
     .toMatchObject({ triggerBytes: 44000, targetBytes: 19360, triggerImages: 50, targetImages: 22 });
 });
 
-// The production/main placeholder carries a JSON string literal, not a raw
-// filename. Decode that literal before comparing platform-native paths.
 it.each([
   win32.join('C:\\Users', 'User Name', 'media', '截图.png'),
   win32.join('\\\\server\\share', 'media', 'image.png'),
@@ -400,15 +423,13 @@ it.each([
   expect(JSON.parse(quoted!)).toBe(localPath);
 });
 
-// Buffer-level media scanner & COW parsedBody regression tests (unit tier):
-// protect byte-exact rewriting, key-order invariance, sibling fields, strict base64
-// validation, and lazy base64 cache-hit decoding after removing JsonScanner.
 describe('buffer-level media scanner and lazy base64 fast path', () => {
   it.each([
     { json: '{"type":"input_image"}', expected: true },
     { json: '{"type" \n\t : \r "image_url"}', expected: true },
     { json: '{"type":"document","note":"中文"}', expected: true },
     { json: '{"type":"input_file"}', expected: true },
+    { json: '{"type": "input_audio"}', expected: true },
     { json: '{"type":"image"}', expected: true },
     { json: '{"type":"input_text","text":"not image"}', expected: false },
     { json: '{"other":"image"}', expected: false },
@@ -448,7 +469,7 @@ describe('buffer-level media scanner and lazy base64 fast path', () => {
     }, preserve);
 
     expect(result).not.toBeNull();
-    expect(original).toEqual(snapshot); // Caller parsedBody must never be mutated in place.
+    expect(original).toEqual(snapshot);
     expect(result!.parsedBody).toEqual(JSON.parse(result!.body.toString('utf8')));
     const rewrittenBlock = (result!.parsedBody as typeof original).messages[0].content[1] as Record<string, unknown>;
     expect(rewrittenBlock.cache_control).toEqual({ type: 'ephemeral' });
@@ -457,7 +478,6 @@ describe('buffer-level media scanner and lazy base64 fast path', () => {
   });
 
   it('tracks assistant order even when content precedes role and handles strict base64 boundaries', async () => {
-    // Reversed key order: content appears before role="assistant".
     const raw = Buffer.from(JSON.stringify({
       input: [
         { content: [{ type: 'input_image', image_url: `data:image/png;base64,${imageData(1, 300)}` }], role: 'user' },
@@ -468,7 +488,6 @@ describe('buffer-level media scanner and lazy base64 fast path', () => {
     const result = await controlRequestSize(raw, 'responses', { triggerBytes: raw.length - 1, targetBytes: raw.length - 150 }, preserve);
     expect(result?.body.toString()).toContain('An assistant response occurred before this media was removed.');
 
-    // Invalid base64 characters (including base64url '-' and '_') are ignored rather than counted or decoded.
     const invalidChars = Buffer.from(JSON.stringify({
       input: [{ role: 'user', content: [
         { type: 'input_image', image_url: 'data:image/png;base64,ab-d' },
@@ -480,7 +499,6 @@ describe('buffer-level media scanner and lazy base64 fast path', () => {
     expect(countInlineRequestImages(invalidChars, 'responses')).toBe(0);
     expect(await controlRequestSize(invalidChars, 'responses', { allowRemoval: false }, preserve)).toBeNull();
 
-    // Valid strict base64 chars with non-multiple-of-4 length still fail decode with invalid image base64.
     const badLen = Buffer.from(JSON.stringify({
       input: [{ role: 'user', content: [{ type: 'input_image', image_url: 'data:image/png;base64,AAA' }] }],
     }));
@@ -503,7 +521,6 @@ describe('buffer-level media scanner and lazy base64 fast path', () => {
           sawHint = true;
           expect(hint.base64.toString('ascii')).toBe(rawImage.toString('base64'));
           hint.markValidated();
-          // Deliberately do NOT read input.bytes (lazy getter).
           return { bytes: compressed, mimeType: 'image/webp', width: 4, height: 4, changed: true, cacheKey: 'hint-hit' };
         }
         return null;
@@ -515,24 +532,6 @@ describe('buffer-level media scanner and lazy base64 fast path', () => {
     expect(result?.body.toString()).toContain(compressed.toString('base64'));
   });
 });
-
-// ---------------------------------------------------------------------------
-// Properties from fix history
-//
-// 测试价值
-// - 生产入口与可观察结果：requestSizeBudgetAfterRejection / mergeRequestSizeBudgets（上游拒收后学到、
-//   并对后续请求重放的大小规则）与 countInlineRequestImages（决定图数上限与诊断的实际 wire 图片数）。
-// - Bug／规则依据：b7d3da891c1（并发成功重试不得放宽已学规则）、16d2e5ed55e（网关宣称 100 MB 却拒
-//   14 MiB 时按宣称值学规则，重放仍超限）、557a9918490／805fff1b9a2（PDF/文件计入图数上限）、
-//   864e4411ccc（超大 data URL 走正则可能爆栈，计数被 catch 吞成 0；本处 revert 未复现）。
-// - 现有覆盖缺口：上面的表驱动只取了几个固定数值；这里对任意「先前规则 × 拒收类型 × 宣称上限 ×
-//   实际大小」断言：规则只收紧不放宽、学到的触发阈值一定排除被拒的那次请求、target ≤ trigger；
-//   对任意三种 wire 格式的混合内容（图片、PDF、无效 base64、远程 URL、超大图片）断言计数等于生成时
-//   记下的有效图片数。
-// - 最小失败输入（revert 验证得到）：见各 it 上方注释。
-// - tier：unit；纯函数，固定 seed。
-// - 实测耗时：整文件定向运行约 1s。
-// ---------------------------------------------------------------------------
 
 describe('properties from fix history (request size rules)', () => {
   const MiB = 1024 * 1024;
@@ -559,8 +558,6 @@ describe('properties from fix history (request size rules)', () => {
   );
   const actualArb = fc.record({ bytes: fc.integer({ min: 2, max: 120 * MiB }), images: fc.integer({ min: 1, max: 300 }) });
 
-  // Revert of 16d2e5ed55e → fails: limitBytes 100 MB above a rejected 14 MiB request is learned as
-  // a 32 MiB trigger, so the replayed request (14 MiB) is not controlled and is rejected again.
   it('a learned rule never loosens and always excludes the rejected request', () => {
     fc.assert(
       fc.property(fc.option(budgetArb, { nil: undefined }), errorArb, actualArb, fc.constantFrom('gpt', 'claude', 'other') as fc.Arbitrary<'gpt' | 'claude' | 'other'>, (previous, error, actual, family) => {
@@ -616,10 +613,6 @@ describe('properties from fix history (request size rules)', () => {
     return { type: part.kind === 'pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data } };
   }
 
-  // Law introduced with 557a9918490 (only image MIME types count; files/PDFs do not) and the
-  // 864e4411ccc input class (multi-MiB inline data URLs must still be counted, never swallowed as 0).
-  // Honest note: reverting 805fff1b9a2 or 864e4411ccc does NOT fail this property (the former changed
-  // preprocessing rather than counting; the old regex at this site did not overflow up to ~9.5M chars).
   it('countInlineRequestImages counts exactly the valid inline images of the wire format', () => {
     fc.assert(
       fc.property(

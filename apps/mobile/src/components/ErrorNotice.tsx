@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, View, type ViewProps } from 'react-native';
-import { CircleAlert, X } from 'lucide-react-native';
+import { CircleAlert, Info, X } from 'lucide-react-native';
 import { mobileInteractionStyles } from './mobileInteractionStyles';
 import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -14,12 +14,14 @@ import {
   typeScale,
 } from '@/theme/tokens';
 
-/** Mobile counterpart of the shared desktop error card; recovery stays with the caller. */
+export type ErrorNoticeTone = 'error' | 'warning' | 'neutral';
+
 export function ErrorNotice({
   message,
   messageTestID,
   description,
   actions,
+  tone = 'error',
   icon,
   onDismiss,
   dismissLabel,
@@ -35,6 +37,7 @@ export function ErrorNotice({
   messageTestID?: string;
   description?: string;
   actions?: ReactNode;
+  tone?: ErrorNoticeTone;
   icon?: ReactNode;
   onDismiss?: () => void;
   dismissLabel?: string;
@@ -46,6 +49,20 @@ export function ErrorNotice({
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
+  const defaultIcon =
+    tone === 'neutral' ? (
+      <Info
+        color={colors.textSecondary}
+        size={iconSize.sm}
+        strokeWidth={iconStroke.regular}
+      />
+    ) : (
+      <CircleAlert
+        color={tone === 'warning' ? colors.warningFg : colors.statusError}
+        size={iconSize.sm}
+        strokeWidth={iconStroke.regular}
+      />
+    );
   return (
     <View style={[styles.card, style]} {...props}>
       <View style={styles.header}>
@@ -54,16 +71,10 @@ export function ErrorNotice({
           importantForAccessibility="no-hide-descendants"
           style={styles.icon}
         >
-          {icon ?? (
-            <CircleAlert
-              color={colors.statusError}
-              size={iconSize.sm}
-              strokeWidth={iconStroke.regular}
-            />
-          )}
+          {icon ?? defaultIcon}
         </View>
         <View style={styles.heading}>
-          <Text selectable style={styles.message} testID={messageTestID}>
+          <Text selectable style={[styles.message, !!description && styles.title]} testID={messageTestID}>
             {message}
           </Text>
           {description ? (
@@ -100,7 +111,6 @@ export function ErrorNotice({
   );
 }
 
-/** A compact button face with a full-height touch target. */
 export function ErrorNoticeAction({
   label,
   icon,
@@ -138,7 +148,7 @@ export function ErrorNoticeAction({
     >
       <View style={[styles.actionFace, primary && styles.primaryFace]}>
         {icon}
-        <Text style={styles.actionLabel}>{label}</Text>
+        <Text style={[styles.actionLabel, primary && styles.primaryLabel]}>{label}</Text>
       </View>
     </Pressable>
   );
@@ -171,7 +181,7 @@ const makeStyles = (colors: ThemeColors) =>
     disabled: { opacity: 0.5 },
     actionTarget: { minHeight: 44, maxWidth: '100%', justifyContent: 'center' },
     actionFace: {
-      minHeight: lineHeight.bodySmall + spacing.sm * 2,
+      minHeight: 44,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
@@ -183,9 +193,10 @@ const makeStyles = (colors: ThemeColors) =>
       borderColor: colors.border,
     },
     primaryFace: {
-      backgroundColor: colors.surfaceChip,
-      borderColor: colors.surfaceChip,
+      backgroundColor: colors.cta,
+      borderColor: colors.cta,
     },
+    primaryLabel: { color: colors.ctaText },
     actionLabel: {
       flexShrink: 1,
       color: colors.textPrimary,
@@ -199,6 +210,7 @@ const makeStyles = (colors: ThemeColors) =>
       alignItems: 'center',
       gap: spacing.md,
     },
+    title: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.semibold },
     message: {
       color: colors.textPrimary,
       fontSize: typeScale.footnote,

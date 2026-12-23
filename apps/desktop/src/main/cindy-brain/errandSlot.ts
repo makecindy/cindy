@@ -1,24 +1,3 @@
-/**
- * errandSlot — agent 槽「派活取件(errand)」的主机守门层(2026-07-31 开闸)。
- *
- * 与 agentSlot(把回合发进用户会话,结果给用户看)相对:errand 把任务交给
- * 插件**专属 errand 会话**里的 agent 跑一轮,把最终回复文字取回给插件。
- *
- * 安全边界(全部由本层与注入 runner 的主机代码强制,prompt 不构成边界):
- * - 插件必须声明 `agent` 槽 + `agent.errand: true`(插件详情高风险能力单列);
- * - 任务文本只进普通 user 消息,绝不进 system prompt;
- * - errand 会话的 agent/模型/权限档/工作目录由用户配置(runner 侧解析;
- *   权限档默认 plan 只读,协议层就没有 bypassPermissions)。唯一例外:
- *   用户没配工作目录时,插件可在请求里**转述**一个目录,runner 只认
- *   pick 台账里用户亲手选过的(pickGrantsStore),台账没有即明拒;
- * - 每插件同时最多 1 单在途 + 相邻提交最小间隔(防刷);
- * - 任务表在内存:主进程重启即丢,query 对丢失单统一回「查无此任务」,
- *   插件按可重新提交处理(与 cindy 槽异步代办同语义)。
- *
- * 真正的会话创建/投递/收口经 runner 注入(maker-ipc 侧实现),本模块不
- * 反向依赖 maker-ipc,规则可单测(规则 14)。
- */
-
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -34,43 +13,25 @@ import {
   type InstalledGhost,
 } from '../../shared/ghost.js';
 
-/** 归因号长度上限(与 cindySlot 同口径)。 */
 const MAX_CALL_ID_LEN = 128;
-/** 任务号长度上限(主机铸 UUID 量级)。 */
 const MAX_JOB_ID_LEN = 64;
-/** 每插件完成态任务记录保留上限(同 cindySlot 的第二道闸)。 */
 const MAX_SETTLED_JOBS_PER_GHOST = 16;
 
-/** 派活来源：面板/卡片点击 vs MCP/调度器静默回合。由主机归因，插件不能自报。 */
 export type GhostErrandOrigin = 'user-action' | 'background';
 
 export interface GhostErrandRunRequest {
-  /** Host-resolved model context; never accepted from plugin payload. */
   sourceSessionId?: string;
   ghostId: string;
   ghostVersion: string;
-  /** 主机归因的来源；切任务只认 user-action。 */
   origin: GhostErrandOrigin;
-  /** 已组装的最终任务消息(task + 结构化上下文;本层组装,runner 原样投递)。 */
   message: string;
-  /** 首次创建对应 errand 会话时的标题提示。 */
   title?: string;
-  /**
-   * 分会话钥匙(形状已由本层按 GHOST_ERRAND_SESSION_KEY_RE 校验)。缺省 =
-   * 插件共用一间;传了 = 同钥匙同间、异钥匙各间(映射按 ghostId+key 存取)。
-   */
   sessionKey?: string;
-  /**
-   * 插件转述的期望工作目录(仅形状校验;是否真是用户亲选目录由 runner
-   * 对 pick 台账把关——授权对账需要归一化,归一化实现在 runner 侧)。
-   */
   workingDir?: string;
 }
 
 export interface GhostErrandRunHooks {
-  /** errand 会话 id 一旦确定即回报(异步单据此让 query 尽早可见 sessionId)。 */
   onSession?(sessionId: string): void;
-  /** 忙检通过且消息已投进会话后再回报；切任务只认这一下。 */
   onDispatched?(sessionId: string): void;
 }
 
@@ -85,7 +46,6 @@ export type GhostErrandRunOutcome =
         | 'TURN_FAILED'
         | 'TIMEOUT'
         | 'INTERNAL'
-        /** 目前仅一种来源:转述的 workingDir 不在用户亲选台账里。 */
         | 'INVALID_REQUEST';
       message: string;
     };
@@ -99,34 +59,24 @@ export interface GhostErrandSlotDeps {
   resolveSourceSessionId?(ghostId: string, callId: string): string | undefined;
   getGhost(id: string): InstalledGhost | null;
   runner?: GhostErrandRunner | null;
-  /** 管子续命挂钩(同 cindySlot 契约;wait 模式的署名单在途期间续命)。 */
   holdPipeCall?(ghostId: string, callId: string, budgetMs: number): void;
   releasePipeCall?(ghostId: string, callId: string): void;
   now?: () => number;
   createJobId?: () => string;
-  /** 消费卡片点击票（与 agent.run 同一套 Host 铸造票，一次作废）。 */
   consumeUserActionToken?(token: string, ghostId: string): boolean;
   log?: {
     info(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
   };
-  /**
-   * 派活落到专属可见任务时，由主机把左侧切过去。
-   * 签字门「执行」走这条：插件自己开一间 errand 会话干活。
-   */
   onRevealSession?: (sessionId: string) => void;
 }
 
-/** 在途/完成的派活任务记录(内存表;语义同 cindySlot 的 CindyAsyncJob)。 */
 interface ErrandJob {
   ghostId: string;
   startedAt: number;
   status: 'running' | 'done' | 'failed';
-  /** runner 一旦确定 errand 会话即回填(running 期即可见)。 */
   sessionId?: string;
-  /** 本单已经切过左侧，onSession + 收口只切一次。 */
   revealed?: boolean;
-  /** 主机归因：只有 user-action 才切任务。 */
   origin: GhostErrandOrigin;
   result?: { sessionId: string; text: string; agentKind?: string; model?: string };
   errorCode?: GhostAgentErrandErrorCode;
@@ -145,20 +95,17 @@ function fail(
   return { ok: false, errorCode, message };
 }
 
-/** 结果截断(超长从头保留,尾部带明示标记——静默截断会让插件误判拿到了全文)。 */
 export function clampErrandResultText(text: string): string {
   if (text.length <= GHOST_ERRAND_MAX_RESULT_CHARS) return text;
   return `${text.slice(0, GHOST_ERRAND_MAX_RESULT_CHARS)}\n…[结果超长,已截断]`;
 }
 
-/** 面板点击到派活必须紧挨着；订阅/定时器不能吃到几分钟前的一次乱点。 */
 const USER_GESTURE_TTL_MS = 3_000;
 
 export class GhostErrandSlot {
   private readonly jobs = new Map<string, ErrandJob>();
   private readonly inFlightGhosts = new Set<string>();
   private readonly lastRunAt = new Map<string, number>();
-  /** ghostId → 主机观察到的当次点击过期时刻。 */
   private readonly userGestures = new Map<string, number>();
   private runner: GhostErrandRunner | null;
   private onRevealSession: ((sessionId: string) => void) | null;
@@ -168,36 +115,30 @@ export class GhostErrandSlot {
     this.onRevealSession = deps.onRevealSession ?? null;
   }
 
-  /** maker-ipc 初始化完成后注入真实 runner;传 null 用于退出清理。 */
   setRunner(runner: GhostErrandRunner | null): void {
     this.runner = runner;
   }
 
-  /** maker-ipc 初始化完成后注入任务聚焦；传 null 用于退出清理。 */
   setRevealSession(reveal: ((sessionId: string) => void) | null): void {
     this.onRevealSession = reveal;
   }
 
-  /** clearGhost 只删 jobs，不删 inFlightGhosts；收口前两者可能短暂不一致。 */
   hasActiveErrandFor(ghostId: string): boolean {
     return this.inFlightGhosts.has(ghostId) || [...this.jobs.values()].some(
       (job) => job.ghostId === ghostId && job.status === 'running',
     );
   }
 
-  /** 宿主确认的真实点击（卡片按钮 / 面板 mouseDown / keyDown）。 */
   noteUserGesture(ghostId: string): void {
     this.sweepUserGestures();
     this.userGestures.set(ghostId, this.now() + USER_GESTURE_TTL_MS);
   }
 
-  /** 只读检查该插件实例是否处于宿主确认的面板/界面点击窗口内（不消费手势）。 */
   hasActiveUserGesture(ghostId: string): boolean {
     const expiresAt = this.userGestures.get(ghostId);
     return expiresAt !== undefined && expiresAt > this.now();
   }
 
-  /** 插件停用/卸载时清除节流状态与任务记录,防止权限/信息残留。 */
   clearGhost(ghostId: string): void {
     this.lastRunAt.delete(ghostId);
     this.userGestures.delete(ghostId);
@@ -206,7 +147,6 @@ export class GhostErrandSlot {
     }
   }
 
-  /** 处理一条 agent-errand-request;所有失败折叠成结构化返回,永不 reject。 */
   async handleRequest(ghostId: string, payload: unknown): Promise<GhostPipeAgentErrandResult> {
     this.sweepJobs();
     const ghost = this.deps.getGhost(ghostId);
@@ -274,7 +214,6 @@ export class GhostErrandSlot {
     const userActionToken =
       typeof payload.userActionToken === 'string' ? payload.userActionToken : undefined;
 
-    // 结构化上下文:JSON 化由主机做(确定性代码),超限明拒。
     let contextJson: string | null = null;
     if (payload.context !== undefined) {
       try {
@@ -287,8 +226,6 @@ export class GhostErrandSlot {
       }
     }
 
-    // 频控两道:相邻提交最小间隔 + 每插件单在途。间隔在一切校验通过后才
-    // 记账(runner 失败也不退,防重试放大,与 agentSlot 票据同纪律)。
     const now = this.now();
     const last = this.lastRunAt.get(ghostId) ?? 0;
     if (now - last < GHOST_ERRAND_MIN_INTERVAL_MS) {
@@ -309,7 +246,6 @@ export class GhostErrandSlot {
     this.jobs.set(jobId, job);
     this.inFlightGhosts.add(ghostId);
 
-    // 任务消息组装是确定性代码:上下文以固定标记附尾,格式契约写进手册。
     const message =
       contextJson !== null
         ? `${payload.task}\n\n[结构化上下文 JSON]\n${contextJson}`
@@ -387,8 +323,6 @@ export class GhostErrandSlot {
     };
 
     if (payload.mode === 'wait') {
-      // 同步等待:署名单在途期间替管子那头的 tool-call 续命(预算直接给到
-      // 天花板,extendDeadline 会按 GHOST_PIPE_CALL_MAX_TOTAL_MS 钳制)。
       const shouldHold = callId !== 'unattributed';
       if (shouldHold) this.deps.holdPipeCall?.(ghostId, callId, GHOST_PIPE_CALL_MAX_TOTAL_MS);
       try {
@@ -420,14 +354,12 @@ export class GhostErrandSlot {
       return fail('INVALID_REQUEST', 'jobId 不合法');
     }
     const job = this.jobs.get(payload.jobId);
-    // 归属校验与查无此单同一句话术:不给沙箱探测别人 jobId 的空间。
     if (!job || job.ghostId !== ghostId) {
       return fail('JOB_NOT_FOUND', '查无此任务(可能已过期或主机重启过),请重新提交');
     }
     return this.jobResult(payload.jobId, job);
   }
 
-  /** 把任务记录折叠成协议返回(run wait 收口与 query 共用)。 */
   private jobResult(jobId: string, job: ErrandJob): GhostPipeAgentErrandResult {
     if (job.status === 'running') {
       return {
@@ -453,7 +385,6 @@ export class GhostErrandSlot {
   }
 
   private resolveOrigin(ghostId: string, userActionToken?: string): GhostErrandOrigin {
-    // 只认 Host 铸造的当次点击：卡片票，或面板 webview 上真实的 mouse/key。
     if (
       userActionToken &&
       this.deps.consumeUserActionToken?.(userActionToken, ghostId) === true
@@ -465,7 +396,6 @@ export class GhostErrandSlot {
     return 'background';
   }
 
-  /** Host 槽共用一次性手势；消费后不能再用于派活或任务页跳转。 */
   consumeUserGesture(ghostId: string): boolean {
     const expiresAt = this.userGestures.get(ghostId);
     if (expiresAt === undefined) return false;
@@ -487,7 +417,6 @@ export class GhostErrandSlot {
     try {
       this.onRevealSession?.(sessionId);
     } catch {
-      // 聚焦失败不能让已经受理的派活对插件变失败。
     }
   }
 
@@ -495,7 +424,6 @@ export class GhostErrandSlot {
     return this.deps.now?.() ?? Date.now();
   }
 
-  /** 惰性清理:完成态超过 TTL 出表(running 永不清,同 cindySlot)。 */
   private sweepJobs(): void {
     if (this.jobs.size === 0) return;
     const now = this.now();
@@ -506,7 +434,6 @@ export class GhostErrandSlot {
     }
   }
 
-  /** 新 job 入表前按插件淘汰最旧完成记录(条数上限,同 cindySlot 契约)。 */
   private evictSettledJobs(ghostId: string): void {
     const entries = [...this.jobs.entries()].filter(([, j]) => j.ghostId === ghostId);
     const running = entries.filter(([, j]) => j.status === 'running').length;

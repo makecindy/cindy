@@ -1,21 +1,3 @@
-/**
- * Host IPC bindings for the `maker-usage` registry family:
- * - `maker:usage:account`
- * - `maker:usage:claude-subscription`
- * - `maker:usage:codex-rate-limit-reset`
- * - `maker:usage:codex-rate-limits`
- * - `maker:usage:codex-reset-auto-use`
- * - `maker:usage:device-rows`
- * - `maker:usage:history`
- * - `maker:usage:subscription-capacity`
- * - `maker:usage:today`
- * - `maker:usage:xai-subscription`
- *
- * Delegates directly to the shared `HostUsageService` (also used by Device Link) so
- * local client mode works even when Device Link is disabled and shares the exact same
- * Codex reset offer and device-row delta caches.
- */
-
 import type {
   CodexResetAutoUseSettings,
   CodexResetAutoUseState,
@@ -375,6 +357,11 @@ const USAGE_HISTORY_ANOMALY_FIELDS = {
   trailing7DayAvg: 'required',
 } as const satisfies ResultFields<UsageHistoryPayload['anomaly']>;
 
+const USAGE_PROVIDER_COUNT_FIELDS = {
+  count: 'required',
+  partial: 'required',
+} as const satisfies ResultFields<NonNullable<UsageHistoryPayload['providersByYear']>[string]>;
+
 const USAGE_HISTORY_PAYLOAD_FIELDS = {
   currencies: 'optional',
   generatedAt: 'required',
@@ -388,11 +375,15 @@ const USAGE_HISTORY_PAYLOAD_FIELDS = {
   totals: 'required',
   anomaly: 'required',
   devices: 'optional',
+  activeComputersByYear: 'optional',
+  providersByYear: 'optional',
   devicesSyncing: 'optional',
   peerVersion: 'optional',
   taskDaily: 'optional',
   tasks: 'optional',
 } as const satisfies ResultFields<UsageHistoryPayload>;
+
+type HostSubscriptionCapacityEstimate = Omit<SubscriptionCapacityEstimate, 'fullWeightedTokens' | 'remainingWeightedTokens'>;
 
 const SUBSCRIPTION_CAPACITY_FIELDS = {
   poolKey: 'required',
@@ -411,7 +402,7 @@ const SUBSCRIPTION_CAPACITY_FIELDS = {
   observedDeltaPercent: 'required',
   requiredDeltaPercent: 'required',
   updatedAtMs: 'required',
-} as const satisfies ResultFields<SubscriptionCapacityEstimate>;
+} as const satisfies ResultFields<HostSubscriptionCapacityEstimate>;
 
 const AGENT_TODAY_USAGE_FIELDS = {
   day: 'required',
@@ -472,6 +463,7 @@ export const MAKER_USAGE_RESULT_FIELDS: HostIpcResultFields = {
     'result.anomaly': USAGE_HISTORY_ANOMALY_FIELDS,
     'result.anomaly.trailing7DayAvg': REGIONAL_MONEY_FIELDS,
     'result.devices[]': USAGE_DEVICE_SUMMARY_FIELDS,
+    'result.providersByYear[*]': USAGE_PROVIDER_COUNT_FIELDS,
     'result.taskDaily[]': USAGE_HISTORY_TASK_DAY_FIELDS,
     'result.tasks[]': USAGE_HISTORY_TASK_FIELDS,
   },
@@ -517,7 +509,9 @@ export function makerUsageIpcBindings(deps: MakerUsageDeps): Record<string, Host
     'maker:usage:history': async ([opts]) =>
       requireUsageService(deps).readUsageHistory(opts),
     'maker:usage:subscription-capacity': ([query]) =>
-      requireUsageService(deps).readSubscriptionCapacity(query),
+      requireUsageService(deps).readSubscriptionCapacity(query).map(
+        ({ fullWeightedTokens: _fullWeightedTokens, remainingWeightedTokens: _remainingWeightedTokens, ...estimate }): HostSubscriptionCapacityEstimate => estimate,
+      ),
     'maker:usage:today': async ([agentKind]) =>
       requireUsageService(deps).readToday(agentKind),
     'maker:usage:xai-subscription': async ([providerId]) =>

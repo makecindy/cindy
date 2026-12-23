@@ -57,25 +57,11 @@ function getPlainOptionsNamespace(
       }
       continue;
     }
-    // Any interpolation variable, count, context, defaultValue, returnObjects,
-    // keyPrefix, fallbackLng, etc. bypasses the plain-string cache.
     return { cacheable: false };
   }
   return { cacheable: true, explicitNs, lng };
 }
 
-/**
- * Memoize i18next's hottest lookup paths on an initialized instance:
- *
- * 1. `languageUtils.formatLanguageCode` — i18next calls `Intl.getCanonicalLocales(code)`
- *    on every `t()` call for hyphenated locales (`zh-CN`, `zh-TW`, `pt-BR`, etc.).
- * 2. `languageUtils.toResolveHierarchy` — avoids recomputing fallback chains on every
- *    `t()` call while returning a shallow copy so callers (such as i18next's
- *    `setResolvedLanguage`) cannot mutate cached entries.
- * 3. `translator.translate` — caches plain option-free string key lookups (including
- *    `react-i18next`'s `getFixedT` shape `{ lngs: null, ns: 'common' }`), invalidated
- *    automatically on language/resource mutations.
- */
 export function installI18nHotPathCache(instance: I18nInstance): void {
   if (INSTALLED.has(instance)) return;
 

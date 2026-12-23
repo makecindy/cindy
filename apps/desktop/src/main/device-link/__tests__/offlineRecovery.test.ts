@@ -4,7 +4,6 @@ import { expect, it, vi } from 'vitest';
 import { DeviceLinkError, isProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
 import { ensureInvokeLinkReady } from '../linkRecovery';
 
-// Execute the production probe adapter without starting Electron or a real relay.
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 let probe!: ts.PropertyAssignment;
 function findProbe(node: ts.Node): void {
@@ -86,9 +85,6 @@ it('does not reopen a peer whose access was already revoked', async () => {
   expect(h.invoke).not.toHaveBeenCalled();
 });
 
-// Unit regression (2026-11-30): after a peer closes a provider-share link with 'user',
-// client.needsLinkRecovery() is false because peer.reliable was cleared; probeInvoke must
-// still reopen the closed provider-share link before invoking caps.
 it('reopens a closed provider-share host link before sending a caps probe', async () => {
   const h = harness();
   const target = providerShareHostPeer('share-1', 'exec-m');

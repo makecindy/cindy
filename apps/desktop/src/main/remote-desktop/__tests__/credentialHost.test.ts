@@ -50,8 +50,6 @@ describe.runIf(process.platform === 'darwin')('credential helper Keychain wait',
     vi.useRealTimers();
   });
 
-  // Unit: configure used to consume its RPC deadline while resolving the helper.
-  // A late Personal receipt must still use the verified bundle and allow the full approval window.
   it('gives a verified Personal helper its approval time after a slow startup', async () => {
     mocks.app.isPackaged = false;
     vi.stubEnv('CINDY_REMOTE_CREDENTIALS_SIGNING_IDENTITY', 'A'.repeat(40));
@@ -73,8 +71,6 @@ describe.runIf(process.platform === 'darwin')('credential helper Keychain wait',
     await expect(setup).resolves.toBe('descriptor');
   });
 
-  // Unit: one configuration without a peer previously spawned status calls forever.
-  // Exercise the full native reply path, including a late status after the last peer closes.
   it('polls only for an authenticated peer and discards a late poll after close', async () => {
     const setup = remoteCredentialHost.configure('global', 'owner', 'device');
     await vi.advanceTimersByTimeAsync(0);

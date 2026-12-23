@@ -3,8 +3,6 @@ import type { Client } from 'discord.js';
 import { createDiscordOperations, discordOperationFailure, DiscordOperationError } from '../operations.js';
 import { isDiscordLaneEnabled } from '../lane.js';
 
-// unit: production REST adapter. First-phase send tests cannot observe REST history/search or lease expiry.
-// Minimal failures: mismatched thread parent, revocation while fetch is pending, 202 search, other-author edit.
 function harness(boundLane?: string) {
   let enabled = true;
   let current = true;
@@ -19,7 +17,6 @@ function harness(boundLane?: string) {
 const raw = (id: string, channel_id = '30', author = '3') => ({ id, channel_id, author: { id: author, username: 'someone' }, content: `body-${id}`, timestamp: '2026-11-10T01:00:00Z', attachments: [] });
 
 describe('Discord narrow operations', () => {
-  // #10002: callers need the archive timestamp to continue a partial public-thread page.
   it('returns and accepts the continuation timestamp for archived public threads', async () => {
     const h = harness();
     const thread = (id: string, archived: string) => ({ id, guild_id: '10', parent_id: '20', name: `thread-${id}`, thread_metadata: { archive_timestamp: archived } });
@@ -60,9 +57,6 @@ describe('Discord narrow operations', () => {
     h.parent.permissionsFor = () => ({ has: () => false });
     await expect(h.tools.history('g/10/20')).rejects.toMatchObject({ code: 'DISCORD_PERMISSION_DENIED' });
   });
-  // unit: all-server grants still cover only GuildText and its threads (#9709).
-  // Existing parent-id tests allowed a Forum/Announcement parent with a matching id.
-  // Minimal failure: cached thread + hand-written lane; discovery must do no extra I/O.
   it.each([15, 5, undefined])('rejects tools and cached discovery without a GuildText parent (parent type %s)', async type => {
     const h = harness();
     if (type === undefined) h.client.channels.cache.delete('20');

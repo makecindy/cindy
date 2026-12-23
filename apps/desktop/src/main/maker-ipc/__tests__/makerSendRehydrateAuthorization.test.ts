@@ -1,10 +1,3 @@
-/**
- * #14826: production coordinator -> send transaction -> local project context,
- * with real Desktop admission and an in-memory SQLite queue. Previous transaction
- * fixtures replaced bootstrap and could not expose ambient sender authorization.
- * Minimum: queue while busy, roll the sender input, then recover the target cwd.
- * Unit tier: no Electron, provider, real account, filesystem or migrations.
- */
 import { afterEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -38,12 +31,12 @@ it.each(cases)(
     sqlite.exec(`
       CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, cleared_at INTEGER, remote_host_id TEXT);
       CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT);
-      CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, archived_at INTEGER);
+      CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
       CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);
       INSERT INTO sessions VALUES ('sender', 'bot', 'active', NULL, NULL), ('target', 'user', 'active', NULL, NULL);
       INSERT INTO bot_profiles VALUES ('bot', 'active');
-      INSERT INTO bot_session_links VALUES ('sender', 'bot', 'canonical', NULL);
+      INSERT INTO bot_session_links VALUES ('sender', 'bot', 'canonical', NULL, NULL);
     `);
     const client = { drizzle: drizzle(sqlite) } as unknown as DbClient;
     setCurrentDbClient(client, 'test-owner');
@@ -78,6 +71,7 @@ it.each(cases)(
       return { session: live, didInjectOrcaInstructions: false, didInjectProjectContext: true };
     });
     const deps: MakerSendTransactionDeps = {
+      planOrcaRosterNote: async () => null,
       getResolvedMainLocale: () => 'en', getMainClassicalStyle: () => 'plain',
       readMcpAppModelContext: async () => ({ text: '', consume: () => {}, assertCurrent: async () => {} }),
       getSession: () => live, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
@@ -100,6 +94,7 @@ it.each(cases)(
     const finished = new Promise<void>(resolve => { finish = resolve; });
     const outcomes: unknown[] = [];
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (...args) => {
         const result = await transaction.sendToAgentAccepted(...args);
         outcomes.push(result);
@@ -147,7 +142,6 @@ it.each(cases)(
         busy = false;
         coordinator.resume('target');
         await finished;
-        // The receiving runtime's isolated work must not clear the outer action.
         await expect(assertTaskActionCurrent()).rejects.toThrow(
           change === 'project-boundary' ? 'HOST_NOT_READY' : 'AUTHORIZATION_EXPIRED',
         );

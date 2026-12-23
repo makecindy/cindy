@@ -36,8 +36,6 @@ type Props = Pick<
   onOpenChange(): void;
 };
 
-/** Two separate actions per row: a popover of native buttons, not a button nested
- * in a listbox option. Only choosing the name commits the companion preference. */
 export function SpeechVoiceMenu(props: Props) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -231,9 +229,11 @@ export function SpeechVoiceMenu(props: Props) {
           {t(
             props.previewPhase === 'timeout'
               ? 'bots.voiceMode.errors.speechTimeout'
-              : props.previewPhase === 'quota'
-                ? 'bots.voiceMode.errors.quota'
-                : `bots.voiceMode.previewStatus.${props.previewPhase}`,
+              : props.previewPhase === 'guideOutdated'
+                ? 'bots.voiceMode.errors.guideOutdated'
+                : props.previewPhase === 'quota'
+                  ? 'bots.voiceMode.errors.quota'
+                  : `bots.voiceMode.previewStatus.${props.previewPhase}`,
           )}
         </p>
       </PopoverContent>

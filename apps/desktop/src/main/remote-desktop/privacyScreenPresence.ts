@@ -1,9 +1,3 @@
-/**
- * Tracks whether any local privacy screen (away cover, remote-exit cover, or
- * in-session remote-desktop privacy mask) is currently covering this computer's
- * physical displays. Local visual alerts (macOS Live Activity and desktop
- * Notification banners) subscribe to stay suppressed while the screen is covered.
- */
 const activeOwners = new Set<object>();
 const listeners = new Set<(active: boolean) => void>();
 
@@ -21,7 +15,6 @@ export function setLocalPrivacyScreenActive(owner: object, active: boolean): voi
     try {
       listener(nowActive);
     } catch {
-      // A listener failure must never interrupt privacy screen setup or teardown.
     }
   }
 }
@@ -33,8 +26,31 @@ export function onLocalPrivacyScreenChange(listener: (active: boolean) => void):
   };
 }
 
-/** Test-only reset for isolated unit tests that leave mock PrivacyScreen instances unstopped. */
 export function resetLocalPrivacyScreenPresenceForTests(): void {
+  awayOwners.clear();
+  awayListeners.clear();
   activeOwners.clear();
   listeners.clear();
+}
+
+const awayOwners = new Set<object>();
+const awayListeners = new Set<() => void>();
+
+export function isAwayCoverActive(): boolean {
+  return awayOwners.size > 0;
+}
+
+export function setAwayCoverActive(owner: object, active: boolean): void {
+  const wasActive = isAwayCoverActive();
+  if (active) awayOwners.add(owner);
+  else awayOwners.delete(owner);
+  if (wasActive === isAwayCoverActive()) return;
+  for (const listener of [...awayListeners]) {
+    try { listener(); } catch {}
+  }
+}
+
+export function onAwayCoverChange(listener: () => void): () => void {
+  awayListeners.add(listener);
+  return () => { awayListeners.delete(listener); };
 }

@@ -7,7 +7,6 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 
 import { GROUP_COLLABORATION_SKILL_NAME, GROUP_COLLABORATION_SKILL_DESCRIPTION, GROUP_COLLABORATION_SKILL_BODY } from './groupCollaborationSkillContent.js';
 
-/** Managed, versioned source; immutable generations avoid rewriting a Skill under a running harness. */
 export async function collectGroupCollaborationSkillMount(userDataDir: string) {
   const source = `---\nname: ${GROUP_COLLABORATION_SKILL_NAME}\ndescription: ${JSON.stringify(GROUP_COLLABORATION_SKILL_DESCRIPTION)}\n---\n\n${GROUP_COLLABORATION_SKILL_BODY}\n`;
   const version = createHash('sha256').update(source).digest('hex');
@@ -32,7 +31,6 @@ export async function collectGroupCollaborationSkillMount(userDataDir: string) {
   return { name: GROUP_COLLABORATION_SKILL_NAME, description: GROUP_COLLABORATION_SKILL_DESCRIPTION, path: skillPath, filePath, pluginRoot };
 }
 
-/** Tasks of a group's Cindy on this computer, newest last; bounded, local only, no content. */
 const GROUP_CINDY_TASKS_KEPT = 500;
 const file = () => ownerScopedUserDataPath('group-cindy-tasks.json');
 function readTasks(): string[] {
@@ -42,7 +40,6 @@ function readTasks(): string[] {
     return parsed?.success ? parsed.data : [];
   } catch { return []; }
 }
-/** Marks a task as a group's Cindy task, so it starts with the 群协作 Skill; a failed write only loses the Skill. */
 export function markGroupCindyTask(sessionId: string): boolean {
   try {
     const tasks = readTasks();

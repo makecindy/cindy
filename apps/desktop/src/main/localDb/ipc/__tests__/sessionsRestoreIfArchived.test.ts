@@ -1,9 +1,3 @@
-/**
- * sessionsRestoreIfArchived.test.ts — 批量恢复的持久层 compare-and-set 回归测试。
- *
- * 确认框期间会话可能被删除、由其他入口恢复或移动项目；真实 IPC handler 必须用
- * 一条条件 UPDATE 同时校验 archived 状态和项目身份，不能用 get + update 两步校验。
- */
 import { providerShareGuestPeer } from '@cindy/device-link';
 import Database from 'better-sqlite3';
 import os from 'node:os';
@@ -33,7 +27,6 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-  // 导入链会静态引到 WorktreeManager → workdir-probe-host,后者在模块顶层读 app.once。
   app: { getPath: () => os.tmpdir(), once: vi.fn() },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -168,6 +161,7 @@ function createDb(): void {
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER
@@ -226,10 +220,6 @@ afterEach(() => {
 });
 
 describe('local-db:sessions:restore-if-archived', () => {
-  // #10310, db tier: one old archived task restored through the bulk-restore IPC.
-  // Existing CAS tests cover status/project races, but not retention persistence.
-  // Activation must wait for retention; a failed save or owner change must leave
-  // the task archived and must not publish a successful restore.
   it('waits for restore retention to be saved before making the task active', async () => {
     let entered!: () => void;
     const saving = new Promise<void>((resolve) => { entered = resolve; });
@@ -259,7 +249,6 @@ describe('local-db:sessions:restore-if-archived', () => {
   it('keeps the task archived if saving restore retention fails', async () => {
     setSessionRestoreObserver(async () => { throw new Error('RETENTION_WRITE_FAILED'); });
 
-    // The existing lifecycle wrapper maps persistence failures to this IPC code.
     await expect(restore()).rejects.toThrow('[PRECONDITION_FAILED]');
     expect(readStatus()).toBe('archived');
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
@@ -317,7 +306,6 @@ describe('local-db:sessions:restore-if-archived', () => {
       tail = next;
       return next;
     });
-    // Hold the first lock holder long enough to enqueue both the restore and a later recycler.
     const blocker = h.resourceLock([], async () => { entered(); await gate; });
     await waiting;
     const restoring = restore('target', identity);
@@ -329,17 +317,33 @@ describe('local-db:sessions:restore-if-archived', () => {
     await expect(canRecycle).resolves.toBe(false);
   });
 
-  it('restores when archived status and the full project identity still match', async () => {
-    h.sqlite!.prepare("UPDATE sessions SET agent_kind = 'cc', sdk_session_id = 'native-history' WHERE id = 'target'").run();
-    const updated = (await restore()) as { id: string; status: string };
+  it.each([
+    { agentKind: 'cc', providerId: null },
+    { agentKind: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy' },
+  ])('restores when archived status and the full project identity still match ($agentKind)', async ({ agentKind, providerId }) => {
+    h.sqlite!.prepare("UPDATE sessions SET agent_kind = ?, sdk_session_id = 'native-history', provider_id = ?, last_turn_inbox_policy = 'silent' WHERE id = 'target'")
+      .run(agentKind, providerId);
+    const updated = (await restore()) as {
+      id: string;
+      status: string;
+      agentKind: string;
+      sdkSessionId: string;
+      providerId: string | null;
+    };
 
-    expect(updated).toMatchObject({ id: 'target', status: 'active' });
+    expect(updated).toMatchObject({
+      id: 'target',
+      status: 'active',
+      agentKind,
+      sdkSessionId: 'native-history',
+      providerId,
+    });
     expect(readStatus()).toBe('active');
-    expect(h.sqlite!.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'target'").get())
-      .toEqual({ sdk_session_id: 'native-history' });
+    expect(h.sqlite!.prepare("SELECT sdk_session_id, provider_id, last_turn_inbox_policy FROM sessions WHERE id = 'target'").get())
+      .toEqual({ sdk_session_id: 'native-history', provider_id: providerId, last_turn_inbox_policy: null });
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'target',
-      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null },
     });
   });
 
@@ -470,13 +474,11 @@ describe('bounded reconciliation read', () => {
     const result = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
       () => batch({}, ['target', 'missing', 'target']));
     expect(result).toEqual([expected]);
-    // A controller that missed the clear push must still drop any cached route attribution.
     h.sqlite!.prepare("UPDATE sessions SET cleared_at = 100 WHERE id = 'target'").run();
     const afterClear = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
       () => batch({}, ['target'])) as Array<Record<string, unknown>>;
     expect(afterClear[0]).toHaveProperty('runtimeLastRouteChange', null);
   });
-  // DB tier, engineering-conventions §8.1. The legacy array exercises the preview path only.
   it('reads tagged batches of up to 200 ids over an account-owned link without querying previews', async () => {
     const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
     const channel = 'local-db:sessions:get-many';

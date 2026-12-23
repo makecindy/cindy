@@ -12,7 +12,6 @@ import { createLogger } from '@/lib/logger';
 
 const log = createLogger('wallpaper-video');
 
-/** One decoder and one viewport canvas. Custom videos retain a paused frame in static mode. */
 export function WallpaperVideo({
   wallpaperId,
   motion,
@@ -82,8 +81,26 @@ function PlayingWallpaper({
   const [failed, setFailed] = useState(false);
   const playingRef = useRef(playing);
   playingRef.current = playing;
+  const occludedRef = useRef(false);
   const syncPlaybackRef = useRef<() => void>(() => {});
   const syncCanvasPumpRef = useRef<() => void>(() => {});
+
+  const hidden = useCallback(
+    () =>
+      occludedRef.current ||
+      document.hidden ||
+      document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR),
+    [],
+  );
+
+  useLayoutEffect(() => {
+    if (!renderOnCanvas || failed) return;
+    return window.electronAPI?.onWallpaperOcclusionChange?.((occluded) => {
+      if (occludedRef.current === occluded) return;
+      occludedRef.current = occluded;
+      if (playingRef.current) syncPlaybackRef.current();
+    });
+  }, [renderOnCanvas, failed]);
 
   useEffect(() => {
     if (active) return;
@@ -91,8 +108,6 @@ function PlayingWallpaper({
       onExited?.();
       return;
     }
-    // Bound decoder retention even when transitionend is suppressed (e.g. hidden
-    // windows). Read the CSS token's resolved duration rather than duplicating it.
     const duration = getComputedStyle(layerRef.current).transitionDuration;
     const ms = (parseFloat(duration) || 0) * (duration.endsWith('ms') ? 1 : 1000);
     const timeout = window.setTimeout(() => onExited?.(), ms);
@@ -101,13 +116,14 @@ function PlayingWallpaper({
 
   useLayoutEffect(() => {
     if (!ready || failed) return;
-    // A paused custom frame still lives on the video canvas; keep the composer
-    // transparent instead of painting the image-only fallback over that frame.
-    document.documentElement.dataset.wallpaperMotion = 'dynamic';
+    const root = document.documentElement;
+    root.dataset.wallpaperMotion = 'dynamic';
+    if (playing) root.dataset.wallpaperPlaying = 'true';
     return () => {
-      delete document.documentElement.dataset.wallpaperMotion;
+      delete root.dataset.wallpaperMotion;
+      delete root.dataset.wallpaperPlaying;
     };
-  }, [ready, failed]);
+  }, [ready, failed, playing]);
 
   useEffect(() => {
     syncPlaybackRef.current();
@@ -129,11 +145,15 @@ function PlayingWallpaper({
 
     let frameRequest: number | undefined;
     let lastPresentedFrames: number | undefined;
-    const isHidden = () =>
-      document.hidden || document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR);
-    const shouldPump = () => playingRef.current && !isHidden();
+    let deferredPaint = false;
+    const shouldPump = () => playingRef.current && !hidden();
 
     const paintFrame = () => {
+      if (playingRef.current && hidden()) {
+        deferredPaint = true;
+        return;
+      }
+      deferredPaint = false;
       const { videoWidth, videoHeight } = video;
       if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !videoWidth || !videoHeight)
         return;
@@ -160,6 +180,7 @@ function PlayingWallpaper({
       }
     };
     const syncPump = () => {
+      if (deferredPaint && !playingRef.current) paintFrame();
       if (shouldPump()) {
         if (frameRequest === undefined) {
           frameRequest = video.requestVideoFrameCallback(onFrame);
@@ -169,7 +190,6 @@ function PlayingWallpaper({
       }
     };
     syncCanvasPumpRef.current = syncPump;
-    // A custom video in static mode needs its first decoded frame even without playback.
     const onLoadedData = () => {
       lastPresentedFrames = undefined;
       paintFrame();
@@ -179,8 +199,6 @@ function PlayingWallpaper({
       syncPump();
     };
     const onPause = () => {
-      // Media pause events queue asynchronously; ignore a stale pause after a
-      // rapid resume already re-armed playback and the frame pump.
       if (video.paused || !shouldPump()) cancelPump();
     };
     video.addEventListener('loadeddata', onLoadedData);
@@ -195,20 +213,17 @@ function PlayingWallpaper({
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('pause', onPause);
     };
-  }, [failed]);
+  }, [failed, hidden]);
 
   useEffect(() => {
     const video = ref.current;
     if (!video || failed) return;
-    // Effect replay (StrictMode/HMR) may follow a cleanup on the same element.
     video.src = src;
     let generation = 0;
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
     let waitingTimer: ReturnType<typeof setTimeout> | undefined;
     let recoveryAttempts = 0;
     let interrupted = false;
-    const hidden = () =>
-      document.hidden || document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR);
     const cancelWaiting = () => {
       clearTimeout(waitingTimer);
       waitingTimer = undefined;
@@ -220,8 +235,6 @@ function PlayingWallpaper({
     const recover = () => {
       if (recoveryTimer !== undefined || hidden() || !playingRef.current || recoveryAttempts >= 2)
         return;
-      // Only interrupted playback owns a timer. No polling/decoder work while
-      // hidden, and a broken source cannot cause an unbounded reload loop.
       recoveryTimer = setTimeout(() => {
         recoveryTimer = undefined;
         if (hidden() || !playingRef.current) return;
@@ -239,14 +252,9 @@ function PlayingWallpaper({
       }, 5_000);
     };
     const onInterrupted = (event: Event) => {
-      // A stalled download can still have a valid paused/current frame. Keep it
-      // unless the decoder is actually waiting or has discarded its data.
       if (event.type === 'stalled' && video.readyState >= 2) return;
       if (!playingRef.current && video.readyState >= 2) return;
       interrupted = true;
-      // Native loop seeks can wait for just one frame. Keep the last canvas and
-      // its composer CSS marker until waiting persists; repeated events must not
-      // extend the grace period. Discarded data still falls back immediately.
       if (event.type === 'waiting' && playingRef.current && !hidden()) {
         if (waitingTimer === undefined) {
           waitingTimer = setTimeout(() => {
@@ -267,16 +275,9 @@ function PlayingWallpaper({
     };
     const sync = () => {
       const current = ++generation;
-      // The shared gate also covers Electron minimize/hide with throttling disabled.
-      if (
-        !playingRef.current ||
-        document.hidden ||
-        document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR)
-      ) {
+      if (!playingRef.current || hidden()) {
         cancelWaiting();
         cancelRecovery();
-        // Static/reduced-motion custom video keeps its decoded frame. A prior
-        // playback wait no longer applies, including on later hide/show syncs.
         if (!playingRef.current && video.readyState >= 2) interrupted = false;
         if (interrupted) setReady(false);
         video.pause();
@@ -317,7 +318,7 @@ function PlayingWallpaper({
       video.removeAttribute('src');
       video.load();
     };
-  }, [failed, src]);
+  }, [failed, src, hidden]);
 
   if (failed) return null;
   return createPortal(
@@ -331,8 +332,6 @@ function PlayingWallpaper({
           onExited?.();
       }}
     >
-      {/* A visible wallpaper video can keep the macOS display awake through Chromium.
-          Keep the decoder out of layout and present its frames on the wallpaper layer. */}
       {renderOnCanvas && <canvas ref={canvasRef} />}
       <video
         ref={ref}

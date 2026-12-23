@@ -12,9 +12,6 @@ import { Popover, PopoverContent, PopoverTrigger } from '../../../src/renderer/c
 import type { RouteBalance } from '../../../src/renderer/features/model-groups/relationGraph';
 import type { SubscriptionAccountUsage } from '../../../src/shared/subscriptionAccounts';
 
-// 2026-11-30 用户要的体验页：选的是路由(或有几个账号的供应商)时，模型选择器左栏、列表分组标题、任务右下角各写什么，
-// 悬停各看到什么。每个情况给一份算好的混合余额(RouteBalance，线上由 relationGraph.tsx 算出)和任务正在用的那个账号，
-// 画的是线上同一套部件；右下角那一枚的外壳(悬停开合)在这里用一个简单的浮层代替。
 const HOUR = 3_600;
 const now = () => Math.floor(Date.now() / 1000);
 const claude = (fiveHourUsed: number, weekUsed: number, weekResetIn = 3 * 86_400): SubscriptionAccountUsage => ({ claude: {
@@ -37,10 +34,8 @@ interface Scenario {
   title: string;
   about: string;
   brand: 'openai' | 'anthropic';
-  /** 不是路由，是一个有几个账号的普通供应商(那一格没有路由的角标)。 */
   plain?: true;
   balance: RouteBalance | null;
-  /** 任务正在用的账号：名字、套餐、它各窗口的用量。 */
   current: { identity: string; plan: string; usage: SubscriptionAccountUsage };
 }
 
@@ -53,17 +48,17 @@ const SCENARIOS: Scenario[] = [
     brand: 'anthropic',
     balance: balance('Anthropic', [['ada@example.com', 6], ['lin@example.com', 88], ['Mac mini · ops@example.com', 79]]),
     current: { identity: 'ada@example.com', plan: 'Max 20x', usage: claude(94, 41) } },
-  { id: 'one-expiring', title: '有一份配额快过期', about: 'lin 的周限 5 小时后重置，还剩 65%，照现在的速度用不完：外面多一个小饼图和「快过期」，黄的那一块是还没用完的。',
+  { id: 'one-expiring', title: '有一份配额可以尽情用', about: 'lin 的周限 5 小时后重置，还剩 65%，照现在的速度用不完：外面多一个青绿的小饼图和「尽情用」，有颜色的那一块是还没用完的。',
     brand: 'anthropic',
     balance: balance('Anthropic', [['ada@example.com', 48], ['lin@example.com', 65], ['Mac mini · ops@example.com', 55]],
       [expiring('lin@example.com', 65, 5)]),
     current: { identity: 'ada@example.com', plan: 'Max 20x', usage: claude(35, 52) } },
-  { id: 'little-expiring', title: '快过期，但剩得不多', about: 'kai 的周限 4 小时后重置，只剩 22%：饼图里黄的那一块就小，一眼看出没多少可惜的。',
+  { id: 'little-expiring', title: '可以尽情用，但剩得不多', about: 'kai 的周限 4 小时后重置，只剩 22%：饼图里青绿的那一块就小，一眼看出能尽情用的不多。',
     brand: 'anthropic',
     balance: balance('Anthropic', [['ada@example.com', 61], ['kai@example.com', 22], ['Mac mini · ops@example.com', 70]],
       [expiring('kai@example.com', 22, 4)]),
     current: { identity: 'ada@example.com', plan: 'Max 20x', usage: claude(30, 39) } },
-  { id: 'many-expiring', title: '很多配额快过期', about: '六个账号的周限都在一天内重置：外面仍是一个饼图(几份平均还剩多少)，卡片里一句话说有几份，只列最急的三个。',
+  { id: 'many-expiring', title: '很多配额可以尽情用', about: '六个账号的周限都在一天内重置：外面仍是一个饼图(几份合起来占总量多少)，卡片里一句话说有几份，只列最先回满的三个。',
     brand: 'openai',
     balance: balance('OpenAI', [['ada@example.com', 71], ['lin@example.com', 64], ['kai@example.com', 80], ['mo@example.com', 58],
       ['Studio · ops@example.com', 77], ['Mac mini · dev@example.com', 69]], [
@@ -71,7 +66,7 @@ const SCENARIOS: Scenario[] = [
       expiring('Mac mini · dev@example.com', 69, 14), expiring('lin@example.com', 64, 19), expiring('mo@example.com', 58, 22),
     ]),
     current: { identity: 'ada@example.com', plan: 'Pro', usage: claude(18, 29, 5 * HOUR) } },
-  { id: 'pool', title: '有几个账号的供应商', about: '没建路由，一个供应商下登了三个账号(一个暂停了)：同样写这几个账号一共剩多少。这一格是普通供应商，没有路由的那颗星；sub3 的周限快过期。',
+  { id: 'pool', title: '有几个账号的供应商', about: '没建路由，一个供应商下登了三个账号(一个暂停了)：同样写这几个账号一共剩多少。这一格是普通供应商，没有路由的那颗星；sub3 的周限快重置、可以尽情用。',
     brand: 'anthropic', plain: true,
     balance: balance('Anthropic', [['sub1@example.com', 35], ['sub3@example.com', 61]], [expiring('sub3@example.com', 61, 10)], ['sub2@example.com：没在用']),
     current: { identity: 'sub3@example.com', plan: 'Max 5x', usage: claude(12, 39) } },
@@ -91,7 +86,6 @@ function currentCard(scenario: Scenario, t: ReturnType<typeof useTranslation>['t
   return { ...card, title: t('modelGroups.balance.current'), identity: scenario.current.identity, planLabel: scenario.current.plan };
 }
 
-/** 任务右下角那一枚：悬停打开卡片(线上是 TodaySpendChip 的浮层，开合逻辑不在这次改动里)。 */
 function Indicator({ scenario }: { scenario: Scenario }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -133,7 +127,6 @@ function Labelled({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function ScenarioCard({ scenario }: { scenario: Scenario }) {
-  // 路由的那一格带路由的角标(品牌图形右上角的一颗星)；没建路由、只是有几个账号的供应商是普通的一格，没有角标。
   const id = scenario.plain ? `provider-${scenario.id}` : `sroute:${scenario.id}`;
   const providers = [provider(id, scenario.balance!.name, scenario.brand)];
   return (

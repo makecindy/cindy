@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { ScrollViewProps } from "react-native";
 
 export interface SessionDetailsNativeProps {
   visible: boolean;
@@ -9,6 +10,8 @@ export interface SessionDetailsNativeProps {
   onBack?: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  pinnedTop?: ReactNode;
+  renderScrollContent?: (props: Pick<ScrollViewProps, "style" | "contentContainerStyle" | "keyboardShouldPersistTaps" | "testID">) => ReactNode;
   contentPaddingTop?: number;
 }
 
@@ -22,6 +25,7 @@ export interface SessionDetailsTrailingAction {
 }
 
 export interface SessionDetailsAction {
+  icon?: import("lucide-react-native").LucideIcon;
   label: string;
   testID: string;
   disabled?: boolean;

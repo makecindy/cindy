@@ -6,7 +6,6 @@ import { createModelRequestPayloadRunner } from './runtimeModelRequestCore.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
 import { pluginMessageText } from '../../shared/pluginMessage.js';
 
-/** Read only the separately captured input; do not parse authored JSON as an envelope. */
 export function runtimePluginInputText(message: unknown): string {
   if (typeof message === 'string') return message;
   const content = Array.isArray(message) ? message : (message as { content?: unknown } | null)?.content;
@@ -14,7 +13,6 @@ export function runtimePluginInputText(message: unknown): string {
     ? content.filter(item => item?.type === 'text' && typeof item.text === 'string').map(item => item.text).join('\n') : '';
 }
 
-/** Ordinary reference material for normal App sends. */
 export function appendRuntimePluginContext(message: HandoffWireMessage, context: string): HandoffWireMessage {
   return context ? prependNoteToWireUserMessage(message, pluginMessageText('', context).trimStart()) : message;
 }
@@ -24,11 +22,13 @@ export function createTaskRuntimePlugins(deps: {
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
   hasCompanionPayloadPlugins?(): boolean;
   readCompanionPayloadTargets?(sessionId: string, signal?: AbortSignal): Promise<readonly CompanionPayloadTarget[]>;
-  readRoute(sessionId: string): Promise<GhostModelRoute>;
+  readRoute(sessionId: string): Promise<GhostModelRoute | null>;
   routeAvailable(route: GhostModelRoute): Promise<boolean>;
   applyRoute(sessionId: string, route: GhostModelRoute, assertCurrent: () => void): Promise<void>;
   requestSupported?(sessionId: string, route: GhostModelRoute): boolean | Promise<boolean>;
+  managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
   changed(sessionId: string, pluginId: string, phase: string): void;
+  skipped?(sessionId: string, pluginId: string, reason: 'unsupported-engine'): void;
 }) {
   return {
     prepare(sessionId: string, message: unknown, signal?: AbortSignal,
@@ -49,9 +49,11 @@ export function createTaskRuntimePlugins(deps: {
       if (!checkCompanion && !settings?.['will-start-turn']?.length && !ordinaryTargets?.length) return Promise.resolve({});
       return (async () => {
         const text = runtimePluginInputText(message);
-        const turn = deps.control.run<GhostRuntimePointData>('will-start-turn', sessionId, async () => ({ sessionId,
-          route: await deps.readRoute(sessionId), text,
-        }), async (result, data, assertCurrent) => {
+        const turn = deps.control.run<GhostRuntimePointData>('will-start-turn', sessionId, async () => {
+          const route = await deps.readRoute(sessionId);
+          if (!route) throw new Error('Task runtime unavailable');
+          return { sessionId, route, text };
+        }, async (result, data, assertCurrent) => {
           if (result.action !== 'route') return;
           if (!await deps.routeAvailable(result.route)) throw new Error('Unavailable model route');
           assertCurrent();
@@ -61,18 +63,36 @@ export function createTaskRuntimePlugins(deps: {
         }, signal);
         if (turn) await turn;
         const readCompanionTargets = checkCompanion && deps.readCompanionPayloadTargets;
-        // Prove canonical ownership before attaching Pi's request callback to a scoped-only send.
         const companionTargets = readCompanionTargets ? await readCompanionTargets(sessionId, signal) : undefined;
         if (!ordinaryTargets?.length && !companionTargets?.length) return {};
-        // Scoped optimization is optional even if the runtime profile becomes unavailable.
-        const selected = ordinaryTargets?.length
-          ? await deps.readRoute(sessionId)
-          : await deps.readRoute(sessionId).catch(() => undefined);
-        if (!selected || (!ordinaryTargets?.length && selected.agentKind !== 'pi')) return {};
+        if (!ordinaryPreparation) deps.control.beginTurn(sessionId);
+        const requiredControlFailure = () => {
+          for (const { onFailure, pluginId } of deps.readSettings(sessionId)?.['will-model-request'] ?? []) {
+            if (onFailure === 'skip' || onFailure === 'block') {
+              return new RuntimePluginControlError(onFailure, pluginId, true, 'unsupported-engine');
+            }
+          }
+        };
+        const noticeSkippedRequestControl = () => {
+          for (const { pluginId } of ordinaryTargets ?? []) deps.skipped?.(sessionId, pluginId, 'unsupported-engine');
+        };
+        let routeLookupFailed = false;
+        const selected = await deps.readRoute(sessionId).catch(async () => {
+          routeLookupFailed = true;
+          const failure = requiredControlFailure();
+          if (failure && !await deps.managedAcpRequestSupported?.(sessionId)) throw failure;
+          return undefined;
+        });
+        if (!selected) {
+          if (!routeLookupFailed) {
+            const failure = requiredControlFailure();
+            if (failure && !await deps.managedAcpRequestSupported?.(sessionId)) throw failure;
+            noticeSkippedRequestControl();
+          }
+          return {};
+        }
+        if (!ordinaryTargets?.length && selected.agentKind !== 'pi') return {};
         const supportsPayloadHarness = selected.agentKind === 'pi' || selected.agentKind === 'cc' || selected.agentKind === 'codex';
-        // Local Claude Code subscription sessions (`nativeCliAuth`) strip `ANTHROPIC_BASE_URL`
-        // and talk directly to Anthropic without passing through the loopback proxy, so
-        // `will-model-request` cannot observe or rewrite them.
         const directClaudeSubscription = selected.agentKind === 'cc'
           && resolveAgentCredentialMode({
             agentKind: 'claude-code',
@@ -83,23 +103,15 @@ export function createTaskRuntimePlugins(deps: {
         if (supportsPayloadHarness && !selected.agentDeviceId && !directClaudeSubscription) {
           try {
             requestSupported = await deps.requestSupported?.(sessionId, selected) !== false;
-          } catch (error) {
-            if (ordinaryTargets?.length) throw error;
-          }
+          } catch { }
         }
         if (!requestSupported) {
-          for (const target of ordinaryTargets ?? []) {
-            if (target.onFailure !== 'allow' && target.onFailure !== 'skip-optimization') {
-              throw new RuntimePluginControlError(target.onFailure, target.pluginId, true, 'unsupported-engine');
-            }
-          }
+          const failure = requiredControlFailure();
+          if (failure) throw failure;
+          noticeSkippedRequestControl();
           return {};
         }
-        // Claude Code and Codex run `will-model-request` (`phase: 'payload'`) inside their
-        // local loopback proxies (anthropicCompatProxyHostCore / codex-proxy-host), so no
-        // Pi-specific send option is attached here.
         if (selected.agentKind !== 'pi') return {};
-        if (!ordinaryPreparation) deps.control.beginTurn(sessionId);
         const payloadRunner = createModelRequestPayloadRunner({
           control: () => deps.control,
           readSettings: deps.readSettings,
@@ -113,6 +125,7 @@ export function createTaskRuntimePlugins(deps: {
           if (input.phase === 'payload') {
             const outcome = await payloadRunner.runPayload({
               sessionId,
+              requestIdentity: input.requestIdentity,
               route: { agentKind: 'pi', providerId: input.providerId, model: input.model },
               request: input.request,
               preRetained: input.retained,
@@ -145,8 +158,6 @@ export function createTaskRuntimePlugins(deps: {
               return { ...data, route: verdict.route };
             }
           }, signal, undefined, sharedRequestBudget, { taskSelectionOnly: true });
-          // 选模阶段只问任务显式选择的插件;没有就是无事可做。真正的选择变化由
-          // assertCurrent 在飞行中抛出,这里返回 undefined 不代表竞态。
           if (!result) return {};
           let data;
           try { data = await result; }

@@ -9,20 +9,16 @@ import {
   parseOrganizationQuotaResponse,
   type ClaudeAccountUsageSnapshot,
 } from '../../../desktop/src/main/usage/organizationAccountUsageCore.js';
+import { createOrganizationQuotaPersistence } from '../../../desktop/src/main/usage/usageSnapshotPersistenceCore.js';
 
 export const HOST_USAGE_CLAUDE_ACCOUNT_CHANGED = USAGE_CLAUDE_ACCOUNT_CHANGED;
 export { parseOrganizationQuotaResponse };
 
 export interface HostEnterpriseQuotaPorts {
-  /** Whether the current signed-in session is a cloud org membership eligible for enterprise quota. */
   isOrgAccount(): boolean;
-  /** Current Model Access base URL (empty/null disables fetching). */
   modelAccessApiBaseUrl(): string | null | undefined;
-  /** Coexistence plan A: while a desktop holds this profile, avoid background network refreshes. */
   isProfileHeld(): boolean;
-  /** Fetch GET /api/model-access/quota using Cindy session authentication (not gateway key). */
   fetchQuota(baseUrl: string): Promise<unknown>;
-  /** Optional listener for attached local clients (`eventHub`); `tapWindowBroadcast` still runs for Device Link. */
   onChanged?(payload: ClaudeAccountUsageSnapshot | ClaudeQuotaClear | null): void;
   now?: () => number;
 }
@@ -34,10 +30,6 @@ export interface HostEnterpriseQuotaReader {
   invalidate(): void;
 }
 
-/**
- * Node Host adapter over the shared `createOrganizationQuotaReader` core.
- * Injects Host owner+generation+endpoint identity, `profileHold` gating, and outbound fetch.
- */
 export function createHostEnterpriseQuotaReader(ports: HostEnterpriseQuotaPorts): HostEnterpriseQuotaReader {
   const now = () => (ports.now ? ports.now() : Date.now());
   const reader = createOrganizationQuotaReader({
@@ -59,6 +51,7 @@ export function createHostEnterpriseQuotaReader(ports: HostEnterpriseQuotaPorts)
       tapWindowBroadcast(HOST_USAGE_CLAUDE_ACCOUNT_CHANGED, payload);
       ports.onChanged?.(payload);
     },
+    persistence: createOrganizationQuotaPersistence(() => !ports.isProfileHeld()),
     canRefresh: () => !ports.isProfileHeld(),
     throttleForceAfterFailure: true,
     now,

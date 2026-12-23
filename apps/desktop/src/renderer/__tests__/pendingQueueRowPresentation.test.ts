@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render } from '@testing-library/react';
 import { createElement, type PropsWithChildren } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
+import { UserMessage } from '@/components/chat/UserMessage';
+import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { PendingQueuePanel } from '@/components/new-chat/PendingQueuePanel';
 import { appendPendingQueueItems } from '@/components/chat/pendingQueueItems';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -11,6 +13,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { stringifyUserContent } from '@/lib/imageRef';
+import { manualQueueMergeRunLengths } from '../../shared/manualQueueMerge';
 import { updateQueuedMessageText } from '../../shared/agentInputQueue';
 
 import {
@@ -54,8 +57,77 @@ function queuedMessage(patch: Partial<QueuedMessage> = {}): QueuedMessage {
   };
 }
 
-// Unit / #11043 QA: a composer item keeps a persistence envelope after editing.
-// Existing plugin fixtures use plain persisted text, so they bypass the faulty body path.
+describe('PendingQueueBubble in a companion conversation', () => {
+  const text = 'Summary\nReport details';
+  const origin = {
+    kind: 'session' as const, senderSessionId: 'source-task', senderSessionTitle: 'Release checks',
+    senderMessageClientId: 'source-message', displayText: text,
+  };
+  const group = { groupId: 'group', speakerId: 'speaker' };
+  const entry = queuedMessage({
+    origin, text, persistedContent: text, chatMessage: { ...queuedMessage().chatMessage, content: text },
+  });
+  const props = {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, sessionId: 'companion', simplifiedBotConversation: true,
+    index: 0, count: 1, editingClientId: null, steeringClientIds: [], editLocks: [], interactionLocks: [],
+    onEdit: vi.fn(), onMove: vi.fn(), onRemove: vi.fn(),
+  };
+
+  it('opens the source message and keeps the report collapsed when it leaves the queue', async ({ onTestFinished }) => {
+    vi.stubGlobal('electronAPI', { localDb: { sessions: { get: async (id: string) => ({ id, status: 'active' }) } } });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    function Destination() {
+      const jump = useLocation().state?.searchJump;
+      return jump ? createElement('output', null, `${jump.sessionId}/${jump.messageClientId}`) : null;
+    }
+    const view = render(createElement(PendingQueueBubble, { ...props, entry }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(Destination),
+          createElement(Tooltip.Provider, null, createElement(ConfirmDialogProvider, { children }))),
+    });
+    const pill = view.getByRole('button', { name: /Release checks/ });
+    expect(pill.getAttribute('aria-expanded')).toBe('false');
+    expect(view.container.textContent).not.toContain('Report details');
+    expect(view.getAllByText('Release checks')).toHaveLength(1);
+    fireEvent.click(pill);
+    fireEvent.click(view.getByRole('button', { name: i18n.t('chat.botTaskLetter.openTask') }));
+    expect(await view.findByText('source-task/source-message')).toBeTruthy();
+    fireEvent.click(pill);
+    await act(async () => {
+      view.rerender(createElement(UserMessage, {
+        pluginUi: props.pluginUi, sessionId: props.sessionId, simplifiedBotConversation: true,
+        workingDir: '', ...entry.chatMessage, automationOrigin: toMessageAutomationOrigin(entry.origin),
+      }));
+    });
+    expect(view.getByRole('button', { name: /Release checks/ }).getAttribute('aria-expanded')).toBe('false');
+    expect(view.container.textContent).not.toContain('Report details');
+    expect(view.queryByText(i18n.t('newChat.pendingQueue.queued'))).toBeNull();
+  });
+
+  it.each<[string, Partial<QueuedMessage>]>([
+    ['own message', { origin: undefined }],
+    ['group request', { origin: { ...origin, groupRequest: group } }],
+    ['group thread', { origin: { ...origin, groupThread: group } }],
+    ['plugin', { sourcePlugin: { pluginId: 'plugin' } }],
+    ['plugin on the chat message', { chatMessage: { ...entry.chatMessage, sourcePlugin: { pluginId: 'plugin' } } }],
+    ['plugin reply', { origin: { ...origin, pluginReply: { pluginId: 'plugin' } } }],
+    ['Orca', { origin: { kind: 'orca', senderLabel: 'Worker' } }],
+    ['scheduler', { origin: { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily' } }],
+    ['hook', { origin: { kind: 'scheduler', scheduleId: 'hook:im', scheduleName: 'Hook' } }],
+    ['failed delivery', { remoteDelivery: { state: 'failed' } }],
+    ['pending decision', { chatMessage: { ...entry.chatMessage, askUserStatus: 'pending' } }],
+  ])('keeps the %s body visible', async (_label, patch) => {
+    const view = render(createElement(PendingQueueBubble, { ...props, entry: { ...entry, ...patch } }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    expect(view.container.textContent).toContain('Report details');
+    expect(view.queryByText(i18n.t('chat.botTaskLetter.replied'))).toBeNull();
+    if (patch.remoteDelivery) expect(view.getByText(i18n.t('newChat.remoteOutbox.notSent'))).toBeTruthy();
+  });
+});
+
 describe('PendingQueueBubble after a plugin edit', () => {
   it.each([
     ['edited text', false],
@@ -118,10 +190,123 @@ describe('PendingQueueBubble after a plugin edit', () => {
     expect(rendered.container.querySelector('[data-pending-queue-message="client-1"]')).toBe(bubble);
     if (withAttachment) expect(rendered.getByText(file.name, { exact: true })).toBeTruthy();
   });
+
+  it('unwraps queued ghostAgent plugin envelopes in PendingQueueBubble without leaking metadata JSON', async () => {
+    const visibleText = 'Approve plan and proceed';
+    const persistedContent = JSON.stringify({
+      text: visibleText,
+      ghostAgent: {
+        schemaVersion: 1,
+        ghostId: 'example-plugin',
+        ghostVersion: '1.0.0',
+        mode: 'continue',
+        trigger: 'user-action',
+        promptTemplate: '{{user_message}}',
+        userMessage: visibleText,
+        eventJson: '{"action":"approve"}',
+      },
+    });
+    const entry = queuedMessage({
+      text: visibleText,
+      persistedContent,
+      chatMessage: { ...queuedMessage().chatMessage, content: persistedContent },
+      sourcePlugin: { pluginId: 'example-plugin', name: 'Example Plugin' },
+    });
+    expect(getPendingQueueRowPresentation(entry)).toMatchObject({
+      isPlugin: true,
+      displayText: visibleText,
+      rangedSourceText: null,
+    });
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry,
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: [],
+      onEdit: () => {},
+      onSteer: async () => false,
+      onRemove: () => {},
+      onMove: () => {},
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    expect(rendered.getByText(visibleText, { exact: true })).toBeTruthy();
+    expect(rendered.getByText('Example Plugin', { exact: true })).toBeTruthy();
+    expect(rendered.container.textContent).not.toContain('ghostAgent');
+    expect(rendered.container.textContent).not.toContain('eventJson');
+  });
 });
 
-// 插件引擎不支持同轮插话时，任务视图不传 onSteer：排队消息的菜单不出现插话，其他操作照旧。
-// 缺口：此前插话项始终显示，点了之后变成报错。最小失败输入：不传 onSteer 的普通排队消息。
+it('keeps an unsent input and delete visible when only retry is blocked for this route', async () => {
+  const onRetryDelivery = vi.fn();
+  const props: Parameters<typeof PendingQueueBubble>[0] = {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+    entry: queuedMessage({ remoteDelivery: { state: 'failed' } }),
+    index: 0, count: 0, editingClientId: null, steeringClientIds: [],
+    editLocks: [], interactionLocks: [], retainedUnsent: true,
+    onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+    onRetryDelivery, onDiscardDelivery: vi.fn(),
+  };
+  const view = render(createElement(PendingQueueBubble, { ...props, hideRetryDelivery: true }), {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+  });
+  await act(async () => {});
+  expect(view.getByText('queued text', { exact: true })).toBeTruthy();
+  expect(view.queryByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') })).toBeNull();
+  expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.delete') })).toBeTruthy();
+
+  await act(async () => { view.rerender(createElement(PendingQueueBubble, props)); });
+  fireEvent.click(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }));
+  expect(onRetryDelivery).toHaveBeenCalledWith('client-1');
+
+  const entry = queuedMessage({ isPendingEnqueue: true, remoteDelivery: { state: 'unconfirmed' } });
+  view.rerender(createElement(PendingQueueBubble, { ...props, entry, retainedUnsent: false }));
+  fireEvent.click(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }));
+  expect(onRetryDelivery).toHaveBeenCalledTimes(2);
+  expect(onRetryDelivery).toHaveBeenLastCalledWith(entry.clientId);
+});
+
+describe('PendingQueueBubble merge actions', () => {
+  it.each([
+    ['text paste', 0], ['paste text', 1], ['paste paste', 0], ['text paste text', 1],
+    ['paste text text', 2], ['text paste text text text', 3], ['text text text', 3], ['text locked text', 1],
+  ] as const)('limits the menu to the compatible suffix of %s', async (pattern, expected) => {
+    const locked = new Set<string>();
+    const queue = pattern.split(' ').map((kind, index) => {
+      const row = queuedMessage({ clientId: String(index) });
+      row.chatMessage.clientId = row.clientId;
+      if (kind === 'locked') locked.add(row.clientId);
+      if (kind === 'paste') row.chatMessage.pastedTextRanges = [{ start: 0, end: 6, display: 'paste' }];
+      return row;
+    });
+    const entry = queue.at(-1)!;
+    const mergeCount = manualQueueMergeRunLengths(queue, locked).get(entry.clientId) ?? 0;
+    expect(mergeCount).toBe(expected);
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry, index: queue.length - 1, count: queue.length, mergeCount, onMerge: vi.fn(),
+      editingClientId: null, steeringClientIds: [], editLocks: [...locked], interactionLocks: [],
+      onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') });
+    await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+    expect(rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') })).toBeTruthy();
+    expect(Boolean(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.mergePrevious') }))).toBe(expected >= 2);
+    expect(Boolean(rendered.queryByRole('menuitem', {
+      name: i18n.t('newChat.pendingQueue.mergePreviousGroup', { count: mergeCount }),
+    }))).toBe(expected > 2);
+  });
+});
+
 describe('PendingQueueBubble steer action', () => {
   it.each([true, false])('offers steer only when the task can take it (steerable=%s)', async (steerable) => {
     const rendered = render(createElement(PendingQueueBubble, {
@@ -147,6 +332,73 @@ describe('PendingQueueBubble steer action', () => {
 
     expect(rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') })).toBeTruthy();
     expect(Boolean(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.steerAction') }))).toBe(steerable);
+  });
+
+  it.each([
+    ['blocking interaction lock', { interactionLocks: ['session-rewind'] }],
+    ['execution-pause paired with blocking lock', { interactionLocks: ['execution-pause', 'profile-coexistence'] }],
+    ['read-only view', { readOnly: true }],
+  ])('never opens an empty dropdown menu for %s', async (_label, overrides) => {
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry: queuedMessage({ text: CONTINUE_AFTER_ERROR_PROMPT }),
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: [],
+      onEdit: () => {},
+      onSteer: async () => true,
+      onRemove: () => {},
+      onMove: () => {},
+      ...overrides,
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    await act(async () => {
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+      fireEvent.click(trigger);
+      fireEvent.keyDown(trigger, { key: 'Enter' });
+    });
+    expect(rendered.queryByRole('menu')).toBeNull();
+  });
+
+  it('keeps cancel available (and omits steer/edit) on an execution-paused synthetic continue row', async () => {
+    const onRemove = vi.fn();
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry: queuedMessage({ clientId: 'continue-1', text: CONTINUE_AFTER_ERROR_PROMPT }),
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: ['execution-pause'],
+      onEdit: () => {},
+      onSteer: async () => true,
+      onRemove,
+      onMove: () => {},
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(false);
+    await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+
+    const cancelItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.cancelSend') });
+    expect(cancelItem).toBeTruthy();
+    expect(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.steerAction') })).toBeNull();
+    expect(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') })).toBeNull();
+
+    await act(async () => { fireEvent.click(cancelItem); });
+    expect(onRemove).toHaveBeenCalledWith('continue-1');
   });
 });
 
@@ -208,7 +460,6 @@ describe('getPendingQueueRowPresentation', () => {
         }),
       ).displayText,
     ).toBe('see attached');
-    // Without attachments a literal JSON message stays verbatim.
     expect(
       getPendingQueueRowPresentation(
         queuedMessage({ text: '{"text":"x"}', persistedContent: '{"text":"x"}', origin }),
@@ -244,7 +495,6 @@ describe('getPendingQueueRowPresentation', () => {
     });
   });
 
-  // 回归：批次 origin 即使带首个 Worker 的名字，也必须保留总数与正文（unit）。
   it('counts system batches without changing their content or permissions', () => {
     const body = 'Worker A (worker-1): done\nA full report\nWorker B (worker-2): error\nB full report';
     const origin = { kind: 'orca' as const, senderLabel: 'A', senderSessionId: 'worker-1', displayText: body };
@@ -258,8 +508,6 @@ describe('getPendingQueueRowPresentation', () => {
   });
 
   it('marks scheduler heartbeat rows with schedule name, hides silent-run suffix, locks edit/steer', () => {
-    // 撞忙排队的心跳:text 带隐藏静默协议后缀,展示用 persistedContent(原始 prompt);
-    // 机器生成 → 保留重排/删除,禁编辑/steer。
     const presentation = getPendingQueueRowPresentation(
       queuedMessage({
         text: 'PR #971 heartbeat prompt\n\n---\n[Silent scheduled run]\n...',
@@ -406,8 +654,6 @@ describe('getPendingQueueRowPresentation', () => {
   });
 
   it('flags synthetic [UI_ACTION_TRIGGER] rows and locks edit/steer', () => {
-    // error-tail-banner:coordinator 续跑分支入队的合成指令,面板按此标记显示
-    // i18n 遮蔽标签,禁编辑/steer(改了指令就不是规范化续跑了)。
     const presentation = getPendingQueueRowPresentation(
       queuedMessage({ text: '[UI_ACTION_TRIGGER] The previous turn errored partway through.' }),
     );
@@ -416,8 +662,6 @@ describe('getPendingQueueRowPresentation', () => {
       isSyntheticTrigger: true,
       canEdit: false,
       canSteer: false,
-      // 非续跑常量的合成触发(如 Mivo 图片按钮)→ 中性「系统指令」标签,
-      // 不得错标为「继续未完成的任务」(review P2)。
       syntheticKind: 'generic',
     });
   });
@@ -439,8 +683,6 @@ it('keeps answered question replies non-editable and non-steerable', () => {
   expect(getPendingQueueRowPresentation(answered)).toMatchObject({ canEdit: false, canSteer: false });
 });
 
-// Unit regression: pending task input must show the same paragraphs as delivered
-// history, while its send payload and an ordinary user's draft stay literal.
 it('decodes forwarded queue display without mutating the queued body', () => {
   const content = '[来源] 用户原话由宿主从已接收的输入原样保留。\n用户原话："只检查"\nagent补充："第一段\\n第二段"';
   const entry = queuedMessage({ text: content, persistedContent: content, origin: { kind: 'session', senderSessionId: 'sender', displayText: content } });
@@ -449,12 +691,7 @@ it('decodes forwarded queue display without mutating the queued body', () => {
   expect(getPendingQueueRowPresentation(queuedMessage({ text: content })).displayText).toBe(content);
 });
 
-// Queue bubbles now share the transcript key. Previous tests covered menu labels,
-// not independent queue/history arrival: this unit regression prevents double rows
-// and keeps pending input out of turn grouping (minimum: one stale queue echo).
 describe('pending queue timeline', () => {
-  // PR #9727: an accepted answer is already visible on its card. Previous
-  // timeline coverage only tested deduplication against history. Tier: unit.
   it('omits card answers before history arrives without consuming their queued payload', () => {
     const first = queuedMessage().chatMessage;
     const answer = { ...first, clientId: 'question-reply:answered:request-1' };
@@ -466,8 +703,6 @@ describe('pending queue timeline', () => {
     expect(appendPendingQueueItems([], [answer], [])).toEqual([]);
   });
 
-  // Unit: cindy_exec background-command exit wakeups enqueue under remote-exec-bg:
-  // while a turn is busy; hiding them prevents a confusing 「系统指令 · 排队中」 bubble.
   it('omits remote-exec background wakeups while keeping visible messages and other triggers', () => {
     const first = queuedMessage().chatMessage;
     const bgWakeup = {
@@ -497,8 +732,6 @@ describe('pending queue timeline', () => {
   });
 });
 
-// Unit: PendingQueuePanel must hide remote-exec-bg wakeups, render nothing when
-// only hidden entries exist, and map keyboard reorder targets across hidden rows.
 describe('PendingQueuePanel hidden remote-exec wakeups', () => {
   it('returns null when only remote-exec-bg entries are queued', () => {
     const bg = queuedMessage({
@@ -544,7 +777,6 @@ describe('PendingQueuePanel hidden remote-exec wakeups', () => {
     expect(container.querySelectorAll('[role="listitem"]').length).toBe(3);
     const firstHandle = container.querySelector('.pending-queue-drag-handle') as HTMLButtonElement;
     fireEvent.keyDown(firstHandle, { key: 'ArrowDown' });
-    // Moving u1 (visible 0) down past u2 (visible 1) inserts before u3 (raw index 3 in [u1, bg, u2, u3, u4, u5]).
     expect(onReorder).toHaveBeenCalledWith('u1', 3);
   });
 });

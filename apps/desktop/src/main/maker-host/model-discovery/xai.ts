@@ -1,5 +1,3 @@
-/** xAI SuperGrok account model discovery and owner-scoped last-known-good snapshot. */
-
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
@@ -223,10 +221,6 @@ async function runRefresh(
   try {
     token = await deps.getAccessToken();
   } catch (error) {
-    // getGrokAccessToken throws when xAI is not logged in or its token cannot
-    // be refreshed — the bridge turns that into a 502 per request. Discovery
-    // runs from startup/readiness paths that have no catch site, so degrade to
-    // a clean skip instead of surfacing as an unhandled rejection.
     deps.log.warn('xAI account model discovery skipped: no usable access token', {
       error: error instanceof Error ? error.message : String(error),
     });
@@ -281,10 +275,6 @@ export async function refreshXaiModelsFromHttp(
 ): Promise<boolean> {
   const deps = { ...DEFAULT_DEPS, ...injected };
   const scopeKey = deps.getScopeKey();
-  // The owner scope remains stable across an xAI account switch. Only reuse a
-  // flight when it belongs to the same currently-bound access token; otherwise
-  // the new account must start its own discovery immediately. The old flight
-  // is still guarded by isCurrent and cannot apply or persist its late result.
   const currentToken = deps.peekAccessToken();
   if (
     refreshInflight &&
@@ -296,10 +286,6 @@ export async function refreshXaiModelsFromHttp(
   }
   let flight!: Promise<boolean>;
   flight = runRefresh(deps, (resolvedToken) => {
-    // getAccessToken may rotate an expired token before the first network request.
-    // Re-key the active flight to that resolved token so a concurrent startup/
-    // readiness refresh joins it instead of duplicating the same account discovery.
-    // A real account switch still has a different current token and starts a new flight.
     if (refreshInflight === flight) refreshInflightToken = resolvedToken;
   }).finally(() => {
     if (refreshInflight === flight) {
@@ -314,12 +300,10 @@ export async function refreshXaiModelsFromHttp(
   return flight;
 }
 
-/** Clear process membership on logout/account switch, but retain the owner's disk LKG. */
 export function clearXaiDiscoveredModels(): void {
   setXaiDiscoveredModels(null);
 }
 
-/** Explicit re-login may replace the SuperGrok account under the same Cindy owner. */
 export async function discardXaiModelsDiskCache(
   injected: Partial<XaiModelDiscoveryDeps> = {},
 ): Promise<void> {

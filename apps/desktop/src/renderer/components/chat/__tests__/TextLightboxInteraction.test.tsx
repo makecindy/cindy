@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// #8356 r4436061992/r4436061986: production collection + text/diagram viewer.
-// The existing text tests inspect source/line helpers; they cannot observe lost
-// opening props or a missing close surface. Only editor/diagram engines are stubbed.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { use, useRef, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -84,9 +81,6 @@ it.each(['single file', 'attachment collection'])('lets Escape close the %s whil
   expect(report).toHaveBeenLastCalledWith(layerId, false);
 });
 
-// Unit regression (#8481): with find closed, Chromium may deliver fullscreenchange
-// before the same Escape keydown. Exercise the real lightbox close handler in both
-// orders; only native fullscreen and document rendering are fixtures in jsdom.
 it.each(['before', 'after'])('keeps the preview open when fullscreen exits %s Escape', async (order) => {
   vi.useFakeTimers();
   mockFile('# Video');
@@ -171,15 +165,12 @@ it.each(['pending', 'invalid'])('keeps the diagram %s state closable', async (ph
   mockFile('invalid diagram');
   const close = vi.fn();
   render(<TextLightbox filePath="/flow.mmd" onClose={close} />);
-  // Opening by pointer must not inherit the preceding test's keyboard tooltip.
   fireEvent.pointerDown(document.body);
   await act(async () => {
     await vi.runOnlyPendingTimersAsync();
   });
   const button = screen.getByRole('button', { name: i18n.t('chat.lightbox.close') });
   if (phase === 'pending') {
-    // FocusScope can open the toolbar tooltip on entry. Its Escape must not
-    // also close the document (the real Chromium regression found both firing).
     if (screen.queryByRole('tooltip')) {
       fireEvent.keyDown(document.body, { key: 'Escape' });
       expect(close).not.toHaveBeenCalled();
@@ -193,9 +184,6 @@ it.each(['pending', 'invalid'])('keeps the diagram %s state closable', async (ph
   expect(close).toHaveBeenCalledOnce();
 });
 
-// Unit regression from markdown-preview-find: the document capture listener
-// closed the preview before Radix could handle its menu Escape. Use the real
-// preview menu; engine stubs above do not replace keyboard ownership.
 it('closes its menu before the document on Escape', async () => {
   vi.useFakeTimers();
   mockFile('content');

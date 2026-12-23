@@ -14,6 +14,7 @@ import {
 import { buildMobileModelSections, flattenProviderSections } from '@/session/providerModelSections';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
+import { quotaOverviewSources } from '@/widgets/usageQuota';
 import type { UsageWidgetStore } from '@/widgets/usageWidgetSync';
 import type {
   ShortcutBackgroundRequest,
@@ -94,10 +95,6 @@ function notYetConnected(error: unknown): boolean {
   return /not connected|peer.*offline|link.*not.*ready|disconnected/i.test(message);
 }
 
-/**
- * Resolves a valid `(agentKind, model, effort, providerId, permissionMode)` on the target computer
- * without requiring interactive form state, honoring the host's configured defaults when present.
- */
 async function resolveHeadlessSessionRuntime(
   maker: ShortcutMakerClient,
   preferredAgent: NewSessionAgentKind | null,
@@ -208,11 +205,6 @@ async function matchCompanionActor(
   return preset ?? selectCarPlayCompanion(bots, null, await resolveCindyPresetIds(bots));
 }
 
-/**
- * Executes a background App Intent request (`send_task`, `message_companion`, `get_task_status`,
- * `get_quota_summary`) within a strict wall-clock deadline (`untilMs`). Always cleans up staged
- * shortcut attachments before returning.
- */
 export async function executeShortcutBackgroundRequest(
   request: ShortcutBackgroundRequest,
   deps: ShortcutBackgroundDeps,
@@ -458,7 +450,7 @@ export async function executeShortcutBackgroundRequest(
         state.deviceName ||
         store.computers.find((c) => c.id === targetId)?.name ||
         targetId;
-      const sources = state.snapshot.sources ?? [];
+      const sources = quotaOverviewSources(state.snapshot);
       const parts = sources.slice(0, 4).map((source) => {
         const value = source.value ?? source.label ?? '—';
         const unit = source.value == null ? '' : (source.unit ?? '');
@@ -512,8 +504,6 @@ export async function executeShortcutBackgroundRequest(
     }
   }
 }
-
-// MARK: - Foreground Action Execution
 
 export interface ShortcutForegroundDeps {
   navigate: (route: { pathname: string; params?: Record<string, string> }) => void;
@@ -569,10 +559,6 @@ async function buildNewSessionRouteParams(
   return params;
 }
 
-/**
- * Executes a foreground Shortcut or Action Button Control action once the user is signed in
- * and navigation is ready.
- */
 export async function executeShortcutForegroundAction(
   action: ShortcutForegroundAction,
   deps: ShortcutForegroundDeps,
@@ -651,7 +637,6 @@ export async function executeShortcutForegroundAction(
         return;
       }
     } catch {
-      // Fall through to Home when the Buddy's host computer is offline or unreachable.
     }
     deps.navigate({ pathname: '/devices' });
     return;

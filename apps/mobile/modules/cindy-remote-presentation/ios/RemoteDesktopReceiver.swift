@@ -2,9 +2,6 @@ import Foundation
 import WebRTC
 import UIKit
 
-/// One lease owns one receiver. Signaling uses the existing JS adapter; media,
-/// decoding and PiP challenge replies never pass through JS. All state is main-queue
-/// confined, including callbacks from WebRTC's signaling and decoder threads.
 final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate {
   private static let factory: RTCPeerConnectionFactory = {
     RTCInitializeSSL()
@@ -20,10 +17,16 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   var isPresentationAuthorized: () -> Bool = { false }
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
+  private var moveChannel: RTCDataChannel?
+  private var lastReliableSequence = 0
   private var track: RTCVideoTrack?
   private var audioTrack: RTCAudioTrack?
   private var sink: RemoteDesktopFrameSink?
   private var stopped = false
+  private var relayAfterDirect = false
+  private var retryRelay = false
+  private let privacyActive: Bool
+  private var wasConnected = false
   private var audio = false
   private var trickle: Bool
   private let net: [String: Any]
@@ -37,6 +40,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var timer: Timer?
   private var iceTimer: Timer?
   private var disconnectTimer: Timer?
+  private var firstFrameTimer: Timer?
   private var statsTimer: Timer?
   private struct StatsSample {
     var id: String
@@ -61,7 +65,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var configuredTurnCount = 0
   private var lastPairKinds: String?
 
-  init(epoch: String, audio: Bool, trickle: Bool, net: [String: Any], diagnostics: Bool = false) {
+  init(epoch: String, audio: Bool, trickle: Bool, net: [String: Any], privacyActive: Bool = false, diagnostics: Bool = false) {
+    self.privacyActive = privacyActive
     self.epoch = epoch
     self.audio = audio
     self.trickle = trickle
@@ -76,7 +81,6 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     guard !stopped else { return }
     emit(payload.merging(["type": type, "epoch": epoch, "attemptId": attempt]) { _, new in new })
   }
-  // Fixed enums and counts only. No SDP, addresses, URLs or TURN credentials.
   private func diagnose(_ stage: String, _ fields: [String: Any] = [:]) {
     guard diagnostics else { return }
     var values: [String: Any] = ["stage": stage,
@@ -92,6 +96,38 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     return ["serverCount": servers.count,
       "turnUrlCount": urls.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") }.count]
   }
+  private static func parseIPv4Octet(_ part: Substring) -> Int? {
+    let bytes = Array(part.utf8)
+    guard !bytes.isEmpty, bytes.count <= 3, bytes.allSatisfy({ $0 >= 48 && $0 <= 57 }) else { return nil }
+    return Int(part)
+  }
+  private static func isHexDigit(_ byte: UInt8) -> Bool {
+    (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102)
+  }
+  private static func isLinkLocalHostCandidate(_ sdp: String) -> Bool {
+    let parts = sdp.split(whereSeparator: { $0.isWhitespace })
+    guard parts.count >= 8,
+          parts[0].hasPrefix("candidate:"),
+          parts[6] == "typ",
+          parts[7] == "host" else { return false }
+    let rawAddress = parts[4].split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).first ?? parts[4]
+    let address = rawAddress.lowercased()
+    let ipv4 = address.hasPrefix("::ffff:") ? String(address.dropFirst(7)) : address
+    let octets = ipv4.split(separator: ".", omittingEmptySubsequences: false)
+    if octets.count == 4, octets[0] == "169", octets[1] == "254",
+       let third = parseIPv4Octet(octets[2]), let fourth = parseIPv4Octet(octets[3]) {
+      return third <= 255 && fourth <= 255
+    }
+    let utf8 = Array(address.utf8)
+    guard utf8.count >= 5,
+          utf8[0] == UInt8(ascii: "f"),
+          utf8[1] == UInt8(ascii: "e"),
+          (utf8[2] == UInt8(ascii: "8") || utf8[2] == UInt8(ascii: "9") ||
+           utf8[2] == UInt8(ascii: "a") || utf8[2] == UInt8(ascii: "b")),
+          isHexDigit(utf8[3]),
+          utf8[4] == UInt8(ascii: ":") else { return false }
+    return true
+  }
   private func countCandidate(_ sdp: String, side: String) {
     guard diagnostics else { return }
     let parts = sdp.split(whereSeparator: { $0.isWhitespace })
@@ -99,7 +135,6 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     let safeKind = ["host", "srflx", "prflx", "relay"].contains(kind) ? kind : "unknown"
     let key = side + "_" + safeKind
     candidateCounts[key, default: 0] += 1
-    // First occurrence proves each candidate kind was seen without a per-candidate log flood.
     if candidateCounts[key] == 1 { diagnose("candidate-kind") }
   }
   func begin(fallbackServers: [[String: Any]]) {
@@ -115,18 +150,26 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           message["attemptId"] as? String == attempt else { return }
     switch message["type"] as? String {
     case "iceConfig":
+      if peer == nil { relayAfterDirect = message["relayAfterDirect"] as? Bool == true }
       let servers = message["iceServers"] as? [[String: Any]] ?? []
       let policy = message["iceTransportPolicy"] as? String
       diagnose(peer == nil ? "config-received" : "config-late-ignored", serverSummary(servers))
       start(servers: servers, source: "bridge", transportPolicy: policy)
     case "answer":
       guard let peer, let sdp = message["sdp"] as? String, sdp.utf8.count <= 64_000 else { return }
+      if message["relayAfterDirect"] as? Bool == true { relayAfterDirect = true }
+      retryRelay = retryRelay && message["retryRelay"] as? Bool == true
+      let connectLimit = seconds("connectMs", 15_000)
+      let directLimit = (message["directConnectMs"] as? Double).map { max(1, $0 / 1000) }
+      let connectDeadline = message["directFallbackReady"] as? Bool == true
+        ? min(connectLimit, seconds("autoDirectConnectMs", 6_000))
+        : min(connectLimit, directLimit ?? connectLimit)
       peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { [weak self] error in
         DispatchQueue.main.async {
           guard let self, !self.stopped else { return }
           guard error == nil else { self.fail("answer"); return }
           self.diagnose("answer-applied")
-          self.deadline(self.seconds("connectMs", 15_000), "connect-timeout")
+          self.deadline(connectDeadline, "connect-timeout")
           self.exchangeUntil = Date().addingTimeInterval(self.seconds("exchangeMs", 30_000))
           self.pollIce()
         }
@@ -141,9 +184,6 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     timer?.invalidate()
     let config = RTCConfiguration()
     config.sdpSemantics = .unifiedPlan
-    // Video, audio and input share one transport. The default balanced policy gathers
-    // a full candidate set per media type, which on a phone with several networks
-    // approached the 128-candidate limit that ends the attempt without a retry.
     config.bundlePolicy = .maxBundle
     if transportPolicy == "relay" {
       config.iceTransportPolicy = .relay
@@ -157,6 +197,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
                          credential: server["credential"] as? String)
     }
     configuredTurnCount = serverSummary(servers)["turnUrlCount"] as? Int ?? 0
+    retryRelay = source == "native-deadline"
     diagnose("config-applied", [
       "source": source,
       "serverCount": config.iceServers.count,
@@ -167,7 +208,6 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       fail("setup"); return
     }
     peer = rtc
-    // Receive-only: never create microphone or camera capture tracks.
     let direction = RTCRtpTransceiverInit()
     direction.direction = .recvOnly
     RemoteDesktopCodecPreference.apply(to: rtc.addTransceiver(of: .video, init: direction),
@@ -175,6 +215,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     rtc.addTransceiver(of: .audio, init: direction)
     channel = rtc.dataChannel(forLabel: "input-v1", configuration: RTCDataChannelConfiguration())
     channel?.delegate = self
+    let moveConfig = RTCDataChannelConfiguration()
+    moveConfig.isOrdered = false
+    moveConfig.maxRetransmits = 0
+    moveChannel = rtc.dataChannel(forLabel: "input-move-v1", configuration: moveConfig)
+    moveChannel?.delegate = self
     rtc.offer(for: constraints) { [weak self] description, error in
       DispatchQueue.main.async {
         guard let self, !self.stopped else { return }
@@ -207,6 +252,21 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       self.fail(reason)
     }
   }
+  func updateFirstFrameDeadline(active: Bool) {
+    guard active, !stopped, !frameReady, peer?.connectionState == .connected else {
+      firstFrameTimer?.invalidate()
+      firstFrameTimer = nil
+      return
+    }
+    guard firstFrameTimer == nil else { return }
+    firstFrameTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] timer in
+      guard let self, self.firstFrameTimer === timer else { return }
+      self.firstFrameTimer = nil
+      guard !self.stopped, !self.frameReady, self.peer?.connectionState == .connected,
+            UIApplication.shared.applicationState == .active else { return }
+      self.fail("first-frame-timeout")
+    }
+  }
   private func pollIce() {
     guard !stopped, trickle, peer?.remoteDescription != nil, pending == nil,
           Date() < exchangeUntil else { return }
@@ -233,8 +293,6 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           let next = RemoteDesktopBridgeNumber.integer(message["next"]), next == remoteAfter + values.count, next <= 128 else {
       fail("candidates"); return
     }
-    // WebRTC serializes addIceCandidate internally. Mark the batch complete only
-    // after every callback, so an old exchange cannot acknowledge a newer batch.
     func add(_ index: Int) {
       guard !stopped, pending?.id == batch.id else { return }
       if index == values.count {
@@ -271,13 +329,16 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     guard !stopped else { return }
     stopped = true
     pendingViewChallenge = nil
-    for task in [timer, iceTimer, disconnectTimer, statsTimer] { task?.invalidate() }
+    for task in [timer, iceTimer, disconnectTimer, firstFrameTimer, statsTimer] { task?.invalidate() }
     if let sink { track?.remove(sink) }
     sink?.onFrame = nil
     sink = nil
     track = nil
     audioTrack?.isEnabled = false
     audioTrack = nil
+    moveChannel?.delegate = nil
+    moveChannel?.close()
+    moveChannel = nil
     channel?.delegate = nil
     channel?.close()
     channel = nil
@@ -287,17 +348,38 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     emit = { _ in }
     onFrame = { _ in false }
   }
+  private func isUnorderedMoveBatch(_ events: [[String: Any]]) -> Bool {
+    guard !events.isEmpty else { return false }
+    return events.allSatisfy { event in
+      guard let kind = event["kind"] as? String else { return false }
+      if kind == "move" { return true }
+      guard kind == "touch", let touches = event["touches"] as? [[String: Any]], !touches.isEmpty else {
+        return false
+      }
+      return touches.allSatisfy {
+        let phase = $0["phase"] as? String
+        return phase == "moved" || phase == "stationary"
+      }
+    }
+  }
   func sendInput(_ message: [String: Any]) -> Bool {
     guard !stopped, !isPresenting(), UIApplication.shared.applicationState == .active,
           peer?.connectionState == .connected, let channel, channel.readyState == .open,
           channel.bufferedAmount < 16384, let sequence = RemoteDesktopBridgeNumber.integer(message["sequence"]), sequence >= 0,
-          let events = message["events"] as? [[String: Any]], events.count <= 64,
-          let data = try? JSONSerialization.data(withJSONObject: ["sequence": sequence, "events": events]),
+          let events = message["events"] as? [[String: Any]], events.count <= 64 else { return false }
+    if isUnorderedMoveBatch(events), let moveChannel, moveChannel !== channel,
+       moveChannel.readyState == .open, moveChannel.bufferedAmount < 16384 {
+      guard let data = try? JSONSerialization.data(
+        withJSONObject: ["sequence": sequence, "after": lastReliableSequence, "events": events]
+      ), data.count <= 32_768 else { return false }
+      return moveChannel.sendData(RTCDataBuffer(data: data, isBinary: false))
+    }
+    guard let data = try? JSONSerialization.data(withJSONObject: ["sequence": sequence, "events": events]),
           data.count <= 32_768 else { return false }
-    return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+    let sent = channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+    if sent, sequence > lastReliableSequence { lastReliableSequence = sequence }
+    return sent
   }
-  /// A small control request over `input-v1`, so it keeps its order with input.
-  /// False when the channel cannot take it now; the caller then uses the relay.
   func sendRequest(_ message: [String: Any]) -> Bool {
     guard !stopped, !isPresenting(), UIApplication.shared.applicationState == .active,
           peer?.connectionState == .connected, let channel, channel.readyState == .open,
@@ -309,6 +391,16 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           let data = try? JSONSerialization.data(withJSONObject: envelope),
           data.count <= 32_768 else { return false }
     return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+  }
+  func retryDelay(reason: String?, delays: [Double], retries: inout Int) -> Double? {
+    if relayAfterDirect && ["connect-timeout", "transport", "disconnected", "candidates"].contains(reason ?? "") {
+      retries = 0
+    }
+    let limit = reason == "connect-timeout" && configuredTurnCount == 0 && !retryRelay ? min(1, delays.count) : delays.count
+    guard retries < limit else { return nil }
+    let delay = delays[retries]
+    retries += 1
+    return delay / 1000
   }
   private func fail(_ reason: String, retry: Bool = true) {
     diagnose("failed", ["reason": reason])
@@ -337,13 +429,22 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           .map { report.statistics[$0] } ?? rows.first(where: { $0.type == "transport" && $0.values["selectedCandidatePairId"] != nil })
         let pairID = transport?.values["selectedCandidatePairId"] as? String
         let pair = pairID.flatMap { report.statistics[$0] }
-        let local = (pair?.values["localCandidateId"] as? String).flatMap { report.statistics[$0] }?.values["candidateType"] as? String
-        let remote = (pair?.values["remoteCandidateId"] as? String).flatMap { report.statistics[$0] }?.values["candidateType"] as? String
+        let localCandidate = (pair?.values["localCandidateId"] as? String).flatMap { report.statistics[$0] }
+        let remoteCandidate = (pair?.values["remoteCandidateId"] as? String).flatMap { report.statistics[$0] }
+        let local = localCandidate?.values["candidateType"] as? String
+        let remote = remoteCandidate?.values["candidateType"] as? String
+        let localNetwork = localCandidate?.values["networkType"] as? String
+        let proto = localCandidate?.values["protocol"] as? String
+        let relayProto = localCandidate?.values["relayProtocol"] as? String
         if let local, let remote {
-          let kinds = local + "/" + remote
-          if kinds != self.lastPairKinds {
-            self.lastPairKinds = kinds
-            self.diagnose("selected-pair", ["localKind": local, "remoteKind": remote])
+          let signature = [local, remote, localNetwork ?? "", proto ?? "", relayProto ?? ""].joined(separator: "/")
+          if signature != self.lastPairKinds {
+            self.lastPairKinds = signature
+            var fields: [String: Any] = ["localKind": local, "remoteKind": remote]
+            if let localNetwork { fields["localNetwork"] = localNetwork }
+            if let proto { fields["protocol"] = proto }
+            if let relayProto { fields["relayProtocol"] = relayProto }
+            self.diagnose("selected-pair", fields)
           }
         }
         var data: [String: Any] = ["transport": local == "relay" || remote == "relay" ? "relay" : (local != nil && remote != nil ? "direct" : "video")]
@@ -385,9 +486,16 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
     DispatchQueue.main.async { [weak self] in
       guard let self, !self.stopped else { return }
+      if Self.isLinkLocalHostCandidate(candidate.sdp) {
+        if self.diagnostics { self.candidateCounts["local_link_local", default: 0] += 1 }
+        return
+      }
       self.countCandidate(candidate.sdp, side: "local")
       guard self.trickle else { return }
-      guard self.candidates.count < 128 else { self.fail("candidate-limit", retry: false); return }
+      guard self.candidates.count < 128 else {
+        if self.diagnostics { self.candidateCounts["local_capped", default: 0] += 1 }
+        return
+      }
       var value: [String: Any] = ["candidate": candidate.sdp, "sdpMLineIndex": Int(candidate.sdpMLineIndex)]
       if let mid = candidate.sdpMid { value["sdpMid"] = mid }
       self.candidates.append(value)
@@ -401,18 +509,26 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   }
   func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
     DispatchQueue.main.async { [weak self] in
-      guard let self, !self.stopped else { return }
+      guard let self, !self.stopped, self.peer === peerConnection else { return }
       self.diagnose("connection", ["stateCode": newState.rawValue])
+      if self.privacyActive && (self.wasConnected || self.frameReady) &&
+          (newState == .disconnected || newState == .failed || newState == .closed) {
+        self.post("channelClosed")
+        return
+      }
       if newState == .failed || newState == .closed { self.fail("transport") }
       else if newState == .disconnected {
+        self.updateFirstFrameDeadline(active: false)
         self.resetStats()
         guard self.disconnectTimer == nil else { return }
         self.post("reconnecting")
         self.disconnectTimer = Timer.scheduledTimer(withTimeInterval: self.seconds("disconnectedMs", 5_000), repeats: false) { [weak self] _ in self?.fail("disconnected") }
       } else if newState == .connected {
+        self.wasConnected = true
         self.timer?.invalidate()
         self.disconnectTimer?.invalidate()
         self.disconnectTimer = nil
+        self.updateFirstFrameDeadline(active: UIApplication.shared.applicationState == .active)
         if self.frameReady { self.post("streaming") }
       }
     }
@@ -426,17 +542,22 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       }
       guard let video = transceiver.receiver.track as? RTCVideoTrack else { return }
       self.resetStats()
-      if let sink = self.sink { self.track?.remove(sink) }
+      if let sink = self.sink {
+        sink.onFrame = nil
+        self.track?.remove(sink)
+      }
       let sink = RemoteDesktopFrameSink()
       sink.onFrame = { [weak self] frame in
-        guard let self, !self.stopped else { return }
-        guard self.onFrame(frame) else { return }
+        guard let self, !self.stopped else { return true }
+        guard self.onFrame(frame) else { return false }
         if !self.frameReady {
           self.frameReady = true
+          self.updateFirstFrameDeadline(active: false)
           self.diagnose("first-frame")
           self.post("videoFrameReady")
           self.post("streaming")
         }
+        return true
       }
       self.sink = sink
       self.track = video
@@ -451,15 +572,17 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       if message["type"] as? String == "viewPing",
          let challenge = message["challenge"] as? String, challenge.utf8.count <= 64,
          dataChannel.readyState == .open {
-        // The host keeps one outstanding challenge. It can arrive before PiP
-        // starts, so retain it until AVKit confirms actual presentation.
         self.pendingViewChallenge = challenge
         self.replyToViewChallenge()
       } else if message["type"] as? String == "cursor", UIApplication.shared.applicationState == .active {
         self.post("nativeCursor", ["cursor": message["cursor"] ?? NSNull()])
+      } else if message["type"] as? String == "windowDisplay",
+                UIApplication.shared.applicationState == .active,
+                let id = message["id"] as? String, id.utf8.count <= 64,
+                let serial = message["serial"] as? Int {
+        self.post("windowDisplay", ["id": id, "serial": serial])
       } else if message["type"] as? String == "reply",
                 let id = message["id"] as? String, !id.isEmpty, id.utf8.count <= 64 {
-        // The parent matches the id to its pending request and validates the rest.
         var reply: [String: Any] = ["id": id, "ok": message["ok"] as? Bool == true]
         if let result = message["result"] { reply["result"] = result }
         if let error = message["error"] as? String { reply["error"] = error }
@@ -474,7 +597,14 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       pendingViewChallenge = nil
     }
   }
-  func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {}
+  func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+    guard dataChannel.readyState == .closed else { return }
+    DispatchQueue.main.async { [weak self, weak dataChannel] in
+      guard let self, let dataChannel, self.privacyActive, !self.stopped,
+            self.channel === dataChannel else { return }
+      self.post("channelClosed")
+    }
+  }
   func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
   func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
   func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
@@ -494,18 +624,18 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
 }
 
-/// A single-slot mailbox prevents decode callbacks from building a main-queue
-/// frame backlog. The native receiver still consumes frames while JS is suspended.
 private final class RemoteDesktopFrameSink: NSObject, RTCVideoRenderer {
-  var onFrame: ((RTCVideoFrame) -> Void)?
+  var onFrame: ((RTCVideoFrame) -> Bool)?
   private let lock = NSLock()
   private var latest: RTCVideoFrame?
+  private var revision = 0
   private var queued = false
   func setSize(_ size: CGSize) {}
   func renderFrame(_ frame: RTCVideoFrame?) {
     guard let frame else { return }
     lock.lock()
     latest = frame
+    revision &+= 1
     if queued { lock.unlock(); return }
     queued = true
     lock.unlock()
@@ -513,10 +643,21 @@ private final class RemoteDesktopFrameSink: NSObject, RTCVideoRenderer {
       guard let self else { return }
       self.lock.lock()
       let frame = self.latest
+      let revision = self.revision
       self.latest = nil
       self.queued = false
       self.lock.unlock()
-      if let frame { self.onFrame?(frame) }
+      if let frame { self.deliver(frame, revision: revision, retries: 2) }
+    }
+  }
+  private func deliver(_ frame: RTCVideoFrame, revision: Int, retries: Int) {
+    guard onFrame?(frame) == false, retries > 0 else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
+      guard let self else { return }
+      self.lock.lock()
+      let current = self.revision == revision
+      self.lock.unlock()
+      if current { self.deliver(frame, revision: revision, retries: retries - 1) }
     }
   }
 }

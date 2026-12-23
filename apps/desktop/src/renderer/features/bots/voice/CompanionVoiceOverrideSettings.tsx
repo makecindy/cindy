@@ -17,16 +17,8 @@ import {
   type VoiceConversationPreference,
 } from '@/../shared/voiceConversation';
 import {
-  CINDY_REALTIME_MODEL_ID,
-  CINDY_REALTIME_PRO_MODEL_ID,
   type RealtimeVoiceModel,
 } from '@/../shared/realtimeVoice';
-import { BILLING_CURRENCY } from '@/../shared/billingCurrency';
-import {
-  getCindyRealtimeTier,
-  resolveCindyRealtimePerMinuteRange,
-  type CindyRealtimeCurrency,
-} from '@cindy/maker-shared';
 import type { VoicePreviewController } from './VoicePreviewController';
 import { RealtimeVoicePicker } from './RealtimeVoicePicker';
 import { SpeechVoicePicker } from './SpeechVoicePicker';
@@ -42,11 +34,6 @@ type Props = {
   onOpenGlobalVoiceSettings?(): void;
 };
 
-/**
- * Simplified per-companion voice settings:
- * Inherits app-wide global voice model/settings by default, exposing only
- * optional overrides for voice conversation mode and voice (音色).
- */
 export function CompanionVoiceOverrideSettings({
   botId,
   disabled,
@@ -146,9 +133,10 @@ export function CompanionVoiceOverrideSettings({
   );
   const hasAnyOverride = Boolean(override || hasLegacyOverride);
 
-  const modeChoice: ModeChoice = override?.mode ?? 'inherit';
+  const hasRealtime = realtimeModels.length > 0;
+  const modeChoice: ModeChoice = !hasRealtime && override?.mode === 'realtime' ? 'inherit' : override?.mode ?? 'inherit';
   const effectiveMode: VoiceCallMode =
-    override?.mode ?? globalEffective?.mode ?? globalPref.mode;
+    !hasRealtime ? 'speech' : effective?.mode ?? override?.mode ?? globalEffective?.mode ?? globalPref.mode;
 
   const persistOverride = useCallback(
     (next: CompanionVoiceOverride | null) => {
@@ -180,8 +168,6 @@ export function CompanionVoiceOverrideSettings({
     [api, botId, disabled, preview, saving],
   );
 
-  // Saving an override clears legacy per-companion models. Offer the route
-  // the override will actually use, while keeping any compatible saved voice.
   const editorConfig = override ? effective ?? globalEffective : globalEffective;
   const realtimeSelection = editorConfig?.realtimeSelection ?? null;
   const speechSelection = editorConfig?.speechSelection ?? null;
@@ -217,36 +203,20 @@ export function CompanionVoiceOverrideSettings({
     const activeGlobal = globalEffective;
     if (!activeGlobal?.selection) return t('bots.voiceMode.companionOverride.globalUnconfigured');
     const rawName = activeGlobal.modelName ?? activeGlobal.selection.modelId;
-    const friendlyName =
-      activeGlobal.selection.modelId === CINDY_REALTIME_MODEL_ID
-        ? t('bots.voiceMode.realtime.title')
-        : activeGlobal.selection.modelId === CINDY_REALTIME_PRO_MODEL_ID
-          ? t('bots.voiceMode.realtime.proTitle')
-          : rawName;
     const modeLabel = t(
       activeGlobal.mode === 'realtime'
         ? 'settings.voiceInput.conversation.mode.realtime'
         : 'settings.voiceInput.conversation.mode.speech',
     );
-    return `${modeLabel} · ${friendlyName} · ${activeGlobal.selection.voice}`;
+    return [modeLabel, rawName, activeGlobal.selection.voice].filter(Boolean).join(' · ');
   }, [globalEffective, t]);
 
-  const billingCurrency: CindyRealtimeCurrency = BILLING_CURRENCY === 'cny' ? 'CNY' : 'USD';
-  const realtimeCostHint = useMemo(() => {
-    if (effectiveMode !== 'realtime') return null;
-    const tier = getCindyRealtimeTier(realtimeSelection?.providerId, realtimeSelection?.modelId);
-    if (!tier) return null;
-    return t(
-      tier === 'pro'
-        ? 'bots.voiceMode.realtime.proOptionHint'
-        : 'bots.voiceMode.realtime.standardOptionHint',
-      { price: resolveCindyRealtimePerMinuteRange(realtimeModel, tier, billingCurrency) },
-    );
-  }, [billingCurrency, effectiveMode, realtimeModel, realtimeSelection?.modelId, realtimeSelection?.providerId, t]);
+  const price = realtimeModel?.estimatedPerMinute?.rangeLabel;
+  const realtimeCostHint = effectiveMode === 'realtime' && price
+    ? t('bots.voiceMode.realtime.estimatedPerMinute', { price, defaultValue: 'About {{price}} / min' }) : null;
 
   return (
     <div className="space-y-4 pt-3" aria-busy={loading || saving}>
-      {/* Global voice summary banner */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-muted)] px-3.5 py-2.5">
         <div className="min-w-0 flex-1 space-y-0.5">
           <p className="text-12 font-medium text-[var(--text-primary)]">
@@ -276,7 +246,6 @@ export function CompanionVoiceOverrideSettings({
         ) : null}
       </div>
 
-      {/* Voice Mode Override */}
       <FormField
         label={t('bots.voiceMode.companionOverride.modeLabel')}
         hint={t('bots.voiceMode.companionOverride.modeHint')}
@@ -298,10 +267,10 @@ export function CompanionVoiceOverrideSettings({
                 value: 'inherit',
                 label: t('bots.voiceMode.companionOverride.followGlobalMode', { mode: globalModeLabel }),
               },
-              {
+              ...(hasRealtime ? [{
                 value: 'realtime',
                 label: t('settings.voiceInput.conversation.mode.realtime'),
-              },
+              }] : []),
               {
                 value: 'speech',
                 label: t('settings.voiceInput.conversation.mode.speech'),
@@ -311,7 +280,6 @@ export function CompanionVoiceOverrideSettings({
         )}
       </FormField>
 
-      {/* Voice (音色) Override for effective mode */}
       {effectiveMode === 'realtime' ? (
         realtimeSelection ? (
           <RealtimeVoicePicker

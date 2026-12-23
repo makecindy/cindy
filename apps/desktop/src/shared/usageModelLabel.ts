@@ -1,4 +1,6 @@
-import { BYOK_PREFIX, modelCandidates, publicUsagePolicyModel } from './usageModelIdentity.js';
+import { isCodexGatewayWireModel, stripCodexGatewayWirePrefix } from '@cindy/model-providers/classification';
+import { modelPriceQuoteCandidates } from './modelPriceQuote.js';
+import { BYOK_PREFIX, MODEL_CONTEXT_WINDOW_SUFFIX, modelCandidates, publicUsagePolicyModel } from './usageModelIdentity.js';
 
 interface UsageModelEntry {
   id: string;
@@ -15,9 +17,27 @@ function canonicalModelId(id: string, mode: 'aliases' | 'all'): string {
   return key;
 }
 
-// Normalize route aliases and spelling without collapsing separately registered editions.
 export function usageModelIdentity(raw: string): string {
   return canonicalModelId(localModelId(raw), 'aliases');
+}
+
+export function usageModelSelection(raw: string | null | undefined) {
+  const id = localModelId(raw ?? '');
+  const discounted = isCodexGatewayWireModel(id);
+  const window = id.match(MODEL_CONTEXT_WINDOW_SUFFIX)?.[0] ?? '';
+  const baseId = stripCodexGatewayWirePrefix(id).replace(MODEL_CONTEXT_WINDOW_SUFFIX, '');
+  const model = canonicalModelId(baseId, 'aliases');
+  const stable = model.startsWith('claude-') ? modelPriceQuoteCandidates('anthropic', model)[1] : undefined;
+  const usageId = discounted ? `codex/${model}` : model;
+  return {
+    routeId: usageId + window,
+    routeLabel: formatCanonicalModel(model + window),
+    usageId,
+    servingUsageId: model,
+    stableUsageId: stable && (discounted ? `codex/${stable}` : stable),
+    usageLabel: formatCanonicalModel(model),
+    discounted,
+  };
 }
 
 export function createUsageModelResolver(entries: Iterable<UsageModelEntry>) {
@@ -44,13 +64,11 @@ export function createUsageModelResolver(entries: Iterable<UsageModelEntry>) {
   };
 }
 
-/** Local fallback for models that have no name in the current catalog. */
 export function formatModelShort(id: string): string {
   if (typeof id !== 'string' || !id.trim()) return id;
   return formatCanonicalModel(canonicalModelId(localModelId(id), 'all')) || id;
 }
 
-/** Cost rows already have separate amounts, so retain edition suffixes without a catalog lookup. */
 export function formatItemizedUsageModelLabel(id: string): string {
   return formatCanonicalModel(usageModelIdentity(id)) || id;
 }

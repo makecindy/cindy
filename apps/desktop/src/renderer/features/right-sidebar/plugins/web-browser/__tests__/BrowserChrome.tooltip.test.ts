@@ -18,7 +18,7 @@ const actions: Array<[string, Partial<BrowserChromeProps>]> = [
   ['goBack', {}], ['goBackUnavailable', { canGoBack: false }],
   ['goForward', {}], ['goForwardUnavailable', { canGoForward: false }],
   ['reload', {}], ['stop', { isLoading: true }], ['screenshot', {}],
-  ['comment', {}], ['exitCommentMode', { commentActive: true }], ['moreTools', {}],
+  ['comment', {}], ['exitCommentMode', { commentActive: true }], ['moreTools', {}], ['bookmarks.add', {}], ['bookmarks.edit', {}],
 ];
 const cases = actions.flatMap(([label, overrides]) =>
   (['focus', 'hover', 'pending hover'] as const).map((interaction) => ({ label, overrides, interaction })),
@@ -30,9 +30,14 @@ async function tick(ms: number) {
 
 describe('BrowserChrome tooltip lifecycle', () => {
   beforeEach(() => vi.useFakeTimers());
-  afterEach(() => { cleanup(); vi.useRealTimers(); });
+  afterEach(() => { cleanup(); localStorage.clear(); vi.useRealTimers(); });
 
   it.each(cases)('clears $label $interaction on inactivity and allows a new interaction', async ({ label, overrides, interaction }) => {
+    if (label === 'bookmarks.edit') {
+      localStorage.setItem('xdt:browserBookmarks:v1:none', JSON.stringify([
+        { url: base.url, title: 'Example', favicon: null },
+      ]));
+    }
     const props = { ...base, ...overrides };
     const view = render(createElement(BrowserChrome, props));
     const trigger = () => screen.getByRole('button', { name: `rightSidebar.browser.${label}` });
@@ -49,18 +54,15 @@ describe('BrowserChrome tooltip lifecycle', () => {
       } else {
         expect(tip.querySelector('kbd')).toBeNull();
       }
-      expect(view.container.contains(tip)).toBe(false); // Real Tip/Radix body portal.
+      expect(view.container.contains(tip)).toBe(false);
     }
 
-    // The actual retained-host boundary; no synthetic blur/pointerleave closes it.
     view.rerender(createElement(BrowserChrome, { ...props, visible: false }));
     expect(screen.queryByRole('tooltip')).toBeNull();
-    // Return before the original 500ms deadline, without new pointer/focus input.
     view.rerender(createElement(BrowserChrome, props));
     await tick(600);
     expect(screen.queryByRole('tooltip')).toBeNull();
 
-    // Reacquire the visible control and intentionally request its normal tip.
     if (interaction === 'focus') act(() => trigger().focus());
     else hover();
     await tick(550);

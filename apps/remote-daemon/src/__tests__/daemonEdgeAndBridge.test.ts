@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证 RemoteDaemonServer + RemoteDaemonBridgeClient 的鉴权边界、
- *   Cindy Desktop 升级断连与重连期间远程桌面会话 0 中断存活、业务 RPC 返回 CINDY_APP_UPGRADING
- *   并在新版 Cindy 重连后自动恢复，以及新版 Cindy 暂存远程守护进程升级时受活跃远桌阻断直至空闲再升级。
- * - Bug／规则依据：docs/remote-daemon-architecture.md（升级 Cindy 不断远程桌面；远程桌面无人连着再升级）。
- * - 现有覆盖缺口：端到端桥接路由与双侧独立升级生命周期此前无测试覆盖。
- * - 最小失败输入：Desktop 调用 prepareForAppUpgrade 后断开连接，若守护进程停止远桌则心跳/输入失败。
- * - tier：unit（本地 loopback 0 端口 + 内存假媒体，无真实等待，运行 < 1s）。
- */
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -22,7 +12,7 @@ import {
   type DesktopVideoIceConfig,
 } from '@cindy/device-link';
 import { RemoteDaemonServer } from '../edge/daemonServer.js';
-import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
+import { discoverRemoteDaemon, RemoteDaemonBridgeClient } from '../bridgeClient.js';
 import { computeDirectorySha256 } from '../upgrade/versionedStore.js';
 import { NativeMediaClient } from '../media/nativeMediaClient.js';
 import { REMOTE_DAEMON_LOAD_VIDEO_ICE } from '../protocol.js';
@@ -64,6 +54,63 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     vi.restoreAllMocks();
   });
 
+  it('binds a macOS supervisor restart to the attached desktop, its parent process and the idle window', async () => {
+    const rootDir = path.join(tmpRoot, 'mac-standby');
+    const server = new RemoteDaemonServer({
+      rootDir, version: '1.0.0', disconnectGraceMs: 0,
+      adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => false },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    daemon = server;
+    await server.start();
+    const { endpoint, token } = (await discoverRemoteDaemon(rootDir))!;
+    const url = endpoint.url + '/api/remote-desktop/prepare-mac-standby';
+    expect((await fetch(url, { method: 'POST' })).status).toBe(401);
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir, kind: 'desktop', desktopStandby: true, appVersion: '1.0.0', onInvoke: async () => null,
+    });
+    await desktopV1.connect();
+    expect(desktopV1.matchesDesktopVersion).toBe(true);
+    const headers = { authorization: 'Bearer ' + token, 'x-cindy-daemon-instance': endpoint.instanceId };
+    expect((await fetch(url, { method: 'POST', headers, body: JSON.stringify({ supervisorPid: process.ppid }) })).status).toBe(403);
+    expect(await desktopV1.prepareMacStandby(process.pid)).toBe(false);
+    const active = vi.spyOn(server.remoteDesktop, 'hasActiveSession').mockReturnValue(true);
+    expect(await desktopV1.prepareMacStandby(process.ppid)).toBe(false);
+    active.mockReturnValue(false);
+    expect(await desktopV1.prepareMacStandby(process.ppid)).toBe(process.platform === 'darwin');
+    if (process.platform === 'darwin') {
+      await expect(server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [{ op: 'start' }])).rejects.toThrow('DESKTOP_BUSY');
+    }
+  });
+
+  it('keeps video diagnostics local, authenticated and bound to the current lease', async () => {
+    const rootDir = path.join(tmpRoot, 'local-video');
+    const server = new RemoteDaemonServer({ rootDir, adapter: {
+      platform: process.platform, listDisplays: async () => [], canControl: async () => false,
+    } });
+    daemon = server;
+    await server.start();
+    const { endpoint, token } = (await discoverRemoteDaemon(rootDir))!;
+    const url = endpoint.url + '/api/remote-desktop/video-stats';
+    const headers = { authorization: 'Bearer ' + token, 'x-cindy-daemon-instance': endpoint.instanceId };
+    expect((await fetch(url)).status).toBe(401);
+    expect((await fetch(url, { headers: { ...headers, origin: 'https://example.invalid' } })).status).toBe(403);
+    const stats = vi.spyOn(server.remoteDesktop.media, 'videoStats');
+    expect(await (await fetch(url, { headers })).json()).toBeNull();
+    expect(stats).not.toHaveBeenCalled();
+    const active = { lease: 'old', peer: 'viewer', displayId: '1', controlling: true, connectedAt: 1 };
+    const current = vi.spyOn(server.remoteDesktop, 'getActiveSummary').mockReturnValue(active);
+    const sample = { pid: 17, stream: 'stream', hd60: true, directUhdFrames: 55, otherFrames: 0 };
+    stats.mockResolvedValue(sample);
+    expect(await (await fetch(url, { headers })).json()).toEqual(sample);
+    stats.mockImplementationOnce(async () => {
+      current.mockReturnValue({ ...active, lease: 'new' });
+      return sample;
+    });
+    expect(await (await fetch(url, { headers })).json()).toBeNull();
+    expect(stats).toHaveBeenLastCalledWith('old');
+  });
+
   it('uses the authorized offer peer and region over the local bridge, and falls back to STUN', async () => {
     const rootDir = path.join(tmpRoot, 'offer-ice');
     const server = new RemoteDaemonServer({ rootDir, adapter: {
@@ -78,7 +125,7 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     const tcp = { urls: ['turns:example.test:5349?transport=tcp'], username: 'test', credential: 'test' };
     const loadDesktopVideoIce = vi.fn(async (): Promise<DesktopVideoIceConfig> => ({
       kind: 'grouped', expiresAt: Date.now() + 600_000,
-      groups: [{ region: 'example-tcp', iceServers: [tcp] }, { region: 'example-udp', iceServers: [udp, tcp] }],
+      groups: [{ region: 'example-tcp', iceServers: [tcp], iceTransportPolicy: 'all' }, { region: 'example-udp', iceServers: [udp, tcp], iceTransportPolicy: 'relay' }],
     }));
     desktopV1 = new RemoteDaemonBridgeClient({
       rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null, loadDesktopVideoIce,
@@ -89,12 +136,19 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     const { lease } = await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
       { op: 'start', displayId: '1' },
     ]) as { lease: string };
-    const negotiate = (iceRegion: string) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
-      { op: 'offer', lease, attemptId: 'attempt-1', sdp: 'v=0\r\n', iceRegion },
+    await expect(server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [{ op: 'capabilities' }]))
+      .resolves.toMatchObject({ iceRegion: true, iceTransportPolicy: true });
+    const negotiate = (iceRegion: string, iceRoute?: string) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'offer', lease, attemptId: 'attempt-1', sdp: 'v=0\r\n', iceRegion, iceRoute },
     ]);
     await expect(negotiate('example-udp')).resolves.toEqual({ sdp: 'answer-sdp' });
     expect(loadDesktopVideoIce).toHaveBeenCalledExactlyOnceWith('viewer');
     expect(offer.mock.lastCall?.[0].iceServers).toEqual([udp]);
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(true);
+    await negotiate('example-udp', 'direct');
+    expect(loadDesktopVideoIce).toHaveBeenCalledTimes(1);
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(false);
     await negotiate('example-tcp');
     expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
     await negotiate('unknown');
@@ -106,6 +160,62 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await negotiate('example-udp');
     expect(loadDesktopVideoIce).toHaveBeenCalledTimes(3);
     expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
+    await expect(negotiate('example-udp', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
+  });
+
+  it('acknowledges only a confirmed retirement of the requested video attempt and keeps the lease', async () => {
+    const server = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'retire-ice'),
+      adapter: {
+        platform: process.platform,
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    daemon = server;
+    await server.start();
+    const invoke = (request: object) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [request]);
+    const { lease } = await invoke({ op: 'start', displayId: '1' }) as { lease: string };
+    const offer = (attemptId: string) => invoke({ op: 'offer', lease, attemptId, sdp: 'v=0\r\n' });
+    const retire = (attemptId: string) =>
+      invoke({ op: 'ice', lease, attemptId, candidates: [], after: 0, retire: true });
+    vi.spyOn(NativeMediaClient.prototype, 'offer').mockResolvedValue('answer-sdp');
+    const ice = vi.spyOn(NativeMediaClient.prototype, 'ice');
+    const close = vi.spyOn(NativeMediaClient.prototype, 'retire')
+      .mockImplementationOnce(async (_, check) => {
+        check();
+        throw new Error('DESKTOP_VIDEO_TIMEOUT');
+      });
+    const ping = vi.spyOn(NativeMediaClient.prototype, 'ping').mockImplementationOnce(async () => {
+      mediaEvents.stopped?.(lease, 'command-stop');
+      return 'pong';
+    });
+    await offer('timed-out');
+    await expect(retire('timed-out')).rejects.toThrow('DESKTOP_VIDEO_TIMEOUT');
+    await expect(offer('primary')).resolves.toEqual({ sdp: 'answer-sdp' });
+    expect(ping).toHaveBeenCalledOnce();
+    const entered = new EventEmitter();
+    const started = once(entered, 'closing');
+    close.mockImplementationOnce(async (target, check) => {
+      check();
+      expect(target).toBe(lease);
+      await new Promise<void>((resolve) => entered.emit('closing', resolve));
+      mediaEvents.stopped?.(target, 'command-stop');
+    });
+    const pending = retire('primary');
+    const [complete] = await started;
+    await expect(offer('too-early')).rejects.toThrow('DESKTOP_VIDEO_BUSY');
+    complete();
+    await expect(pending).resolves.toEqual({ attemptId: 'primary', next: 0, candidates: [], complete: true });
+    await expect(offer('backup')).resolves.toEqual({ sdp: 'answer-sdp' });
+    await expect(retire('primary')).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+    mediaEvents.stopped?.(lease, 'ice-failed');
+    await expect(retire('backup')).resolves.toEqual({ attemptId: 'backup', next: 0, candidates: [], complete: true });
+    expect(ice).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(ping).toHaveBeenCalledOnce();
+    expect(server.getStatus().activeRemoteDesktop?.lease).toBe(lease);
   });
 
   it('keeps slow channel and action replies alive after the ordinary bridge timeout (#15119)', async () => {
@@ -178,11 +288,9 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     expect(healthRes.status).toBe(200);
     const healthJson = (await healthRes.json()) as Record<string, unknown>;
     expect(healthJson.ok).toBe(true);
-    // Unauthenticated /health must not leak instanceId or session activity.
     expect('instanceId' in healthJson).toBe(false);
     expect('activeRemoteDesktop' in healthJson).toBe(false);
 
-    // Reject browser cross-origin / DNS-rebinding requests carrying Origin.
     const crossOriginHealth = await fetch(`${endpoint.url}/health`, {
       headers: { origin: 'https://evil.example' },
     });
@@ -193,7 +301,6 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     const unauthenticatedStop = await fetch(`${endpoint.url}/api/remote-desktop/stop-lease`, { method: 'POST' });
     expect(unauthenticatedStop.status).toBe(401);
 
-    // Multi-byte UTF-8 token of equal UTF-16 length must never throw RangeError / crash daemon.
     const utf8BadToken = await fetch(`${endpoint.url}/api/status`, {
       headers: {
         authorization: `Bearer ${'é'.repeat(daemon.token.length)}`,
@@ -202,7 +309,6 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     });
     expect(utf8BadToken.status).toBe(401);
 
-    // Missing x-cindy-daemon-instance header must fail closed even with valid Bearer token.
     const missingInstance = await fetch(`${endpoint.url}/api/status`, {
       headers: { authorization: `Bearer ${daemon.token}` },
     });
@@ -216,7 +322,6 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     });
     expect(badInstance.status).toBe(401);
 
-    // Non-allowlisted channels must be blocked before reaching upstream.
     await expect(
       daemon.routeInboundInvoke('viewer-mac', 'shell:open-path', ['/etc/passwd']),
     ).rejects.toThrow(/REMOTE_INVOKE_CHANNEL_FORBIDDEN/);
@@ -462,7 +567,6 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     });
     await daemon.start();
 
-    // 1. Cindy Desktop v1.0.0 attaches as upstream.
     desktopV1 = new RemoteDaemonBridgeClient({
       rootDir: daemonRoot,
       kind: 'desktop',
@@ -473,27 +577,20 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     expect(welcome1.daemonVersion).toBe('0.1.0');
     expect(welcome1.activeRemoteDesktop).toBeNull();
 
-    // 2. Remote viewer opens a live remote desktop session directly on the daemon.
     const started = (await daemon.routeInboundInvoke('viewer-mac', REMOTE_DESKTOP_CHANNEL, [
       { op: 'start', displayId: 'disp-1', control: true },
     ])) as { lease: string; controlling: boolean };
     expect(started.lease).toBeTruthy();
     expect(started.controlling).toBe(true);
 
-    // Ordinary business RPC routes to Cindy Desktop v1.0.0.
     const biz1 = await daemon.routeInboundInvoke('viewer-mac', 'maker:list-active', []);
     expect(biz1).toEqual({ handledBy: 'desktop-1.0.0', channel: 'maker:list-active' });
 
-    // 3. User clicks "Upgrade Cindy" INSIDE the remote desktop!
-    // Desktop notifies daemon and exits (simulating full Cindy.app quit & replace).
     desktopV1.prepareForAppUpgrade('1.1.0');
-    // Flush WS message before closing socket.
     await new Promise((resolve) => setImmediate(resolve));
     desktopV1.disconnect();
     await new Promise((resolve) => setImmediate(resolve));
 
-    // 4. WHILE CINDY DESKTOP IS COMPLETELY DOWN FOR UPGRADE:
-    //    - Remote desktop heartbeat and mouse/keyboard input MUST keep working!
     const hbDuringUpgrade = (await daemon.routeInboundInvoke('viewer-mac', REMOTE_DESKTOP_CHANNEL, [
       { op: 'heartbeat', lease: started.lease },
     ])) as { controlling: boolean };
@@ -509,13 +606,11 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     ]);
     expect(receivedInputs).toEqual([{ kind: 'move', x: 0.4, y: 0.6 }]);
 
-    //    - Business RPC returns clean transient CINDY_APP_UPGRADING without dropping remote desktop!
     await expect(
       daemon.routeInboundInvoke('viewer-mac', 'maker:list-active', []),
     ).rejects.toThrow(/CINDY_APP_UPGRADING|CINDY_UPSTREAM_DISCONNECTED/);
     expect(daemon.remoteDesktop.hasActiveSession()).toBe(true);
 
-    // 5. Upgraded Cindy Desktop v1.1.0 starts up and attaches to the SAME running daemon!
     desktopV2 = new RemoteDaemonBridgeClient({
       rootDir: daemonRoot,
       kind: 'desktop',
@@ -526,12 +621,9 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     expect(welcome2.activeRemoteDesktop?.lease).toBe(started.lease);
     expect(welcome2.activeRemoteDesktop?.peer).toBe('viewer-mac');
 
-    // Business RPC seamlessly resumes on Cindy Desktop v1.1.0!
     const biz2 = await daemon.routeInboundInvoke('viewer-mac', 'maker:list-active', []);
     expect(biz2).toEqual({ handledBy: 'desktop-1.1.0', channel: 'maker:list-active' });
 
-    // 6. Desktop v1.1.0 also carries a newer Remote Daemon v0.2.0 and stages it ->
-    //    MUST stay deferred while the remote desktop viewer is still connected!
     const v2Payload = path.join(tmpRoot, 'daemon-v0.2.0');
     await fs.mkdir(v2Payload, { recursive: true });
     await fs.writeFile(path.join(v2Payload, 'daemon.mjs'), '// v0.2.0\n', 'utf8');
@@ -546,27 +638,21 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     expect(stageSnap.blockReasons).toEqual(['remote-desktop-active']);
     expect(daemonRestarts).toHaveLength(0);
 
-    // 7. Viewer finally disconnects from remote desktop.
     await daemon.routeInboundInvoke('viewer-mac', REMOTE_DESKTOP_CHANNEL, [
       { op: 'stop', lease: started.lease },
     ]);
     expect(daemon.remoteDesktop.hasActiveSession()).toBe(false);
 
-    // Still within 60s grace period -> no restart yet.
     const duringGrace = await daemon.upgradeController.tryApplyIfIdle();
     expect(duringGrace.applied).toBe(false);
     expect(duringGrace.reasons).toEqual(['disconnect-grace-period']);
 
-    // Once grace window elapses -> daemon applies v0.2.0 cleanly!
     clock += 61_000;
     const afterGrace = await daemon.upgradeController.tryApplyIfIdle();
     expect(afterGrace.applied).toBe(true);
     expect(daemonRestarts).toEqual(['0.2.0']);
   });
   it('rejects an oversized push at the bridge and keeps delivering later pushes (#15119)', async () => {
-    // Codex review c6973ad: forwarding an oversized push used to cross the bridge
-    // and throw inside the daemon's synchronous listener. Verify the producer's
-    // synchronous rejection runs first and the bridge still carries ordinary frames.
     const rootDir = path.join(tmpRoot, 'oversized-push');
     const delivered: Array<{ target: string; channel: string; payload: unknown }> = [];
     const server = new RemoteDaemonServer({ rootDir, adapter: {
@@ -597,9 +683,6 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
   });
 
   it('contains an edge push failure instead of killing the daemon (#15119)', async () => {
-    // A daemon-side PAYLOAD_TOO_LARGE used to escape the socket listener as an
-    // uncaught exception, terminating unrelated remote-desktop sessions. The next
-    // frame on the same upstream must still be handled.
     const rootDir = path.join(tmpRoot, 'push-failure');
     const received: string[] = [];
     let resolveSecond!: () => void;

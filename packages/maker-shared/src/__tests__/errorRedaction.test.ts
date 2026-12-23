@@ -1,20 +1,22 @@
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   redactSensitiveText,
   redactSensitiveTextDeep,
   parseAgentErrorCode,
+  localizeSubscriptionAccountError,
+  isAccountUsageLimitReachedText,
+  matchesDeterministicUsageExhaustionText,
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   isAcpPluginUpdateInterruption,
+  isAcpTransientExecutorStepErrorMessage,
 } from '../errorRedaction';
 
-// #14989 · unit: both viewers recognize only the exact Host copy and existing ACP exit reason.
 it('does not infer update presentation from exit reason, exit code or loosely matching text', () => {
   expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, 'acp-agent-exited')).toBe(true);
   expect(isAcpPluginUpdateInterruption('exit 0', 'acp-agent-exited')).toBe(false);
   expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, 'acp-error')).toBe(false);
   expect(isAcpPluginUpdateInterruption('upstream: ' + ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, 'acp-agent-exited')).toBe(false);
-  // Startup projections retain the original pre-dispatch host code; never infer from loose text.
   for (const code of ['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED']) {
     expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, code)).toBe(true);
     expect(isAcpPluginUpdateInterruption(`${code}: ${ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE}`)).toBe(true);
@@ -26,8 +28,33 @@ it('does not infer update presentation from exit reason, exit code or loosely ma
   expect(isAcpPluginUpdateInterruption(`upstream: LAZY_CREATE_FAILED: ${ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE}`)).toBe(false);
 });
 
-// #8706 unit: the shared allowlist feeds Desktop and Mobile error presentation.
-// An unregistered code otherwise collapses the safe quota handoff to an unknown failure.
+it('matches only the Antigravity missing tool-step executor error signature', () => {
+  const realError =
+    'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED';
+  expect(isAcpTransientExecutorStepErrorMessage(realError, 'acp-request-failed')).toBe(true);
+  expect(isAcpTransientExecutorStepErrorMessage(realError)).toBe(true);
+  expect(isAcpTransientExecutorStepErrorMessage(realError, '')).toBe(true);
+  expect(isAcpTransientExecutorStepErrorMessage(realError, 'turn-failed')).toBe(false);
+  expect(
+    isAcpTransientExecutorStepErrorMessage(
+      'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 0, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      'acp-request-failed',
+    ),
+  ).toBe(true);
+  expect(
+    isAcpTransientExecutorStepErrorMessage(
+      'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_RUN_COMMAND',
+      'acp-request-failed',
+    ),
+  ).toBe(false);
+  expect(
+    isAcpTransientExecutorStepErrorMessage(
+      'ACP session/prompt failed (-32603): agent executor error: something else',
+      'acp-request-failed',
+    ),
+  ).toBe(false);
+});
+
 it('recognizes only the registered quota handoff code, including host error wrappers', () => {
   for (const prefix of ['', '[IPC_ERROR] LAZY_CREATE_FAILED: ']) {
     expect(parseAgentErrorCode(`${prefix}[AUTO_REVIEW_UNAVAILABLE_QUOTA] safe fallback`))
@@ -36,12 +63,73 @@ it('recognizes only the registered quota handoff code, including host error wrap
   expect(parseAgentErrorCode('[AUTO_REVIEW_UNAVAILABLE_UNKNOWN] diagnostic')).toBeNull();
 });
 
-/**
- * Error rows reach other processes and devices as `content` of an `error`
- * message. Every string leaf of that structure must leave masked, whatever
- * branch stored it: the write path only masks `message` / `sdkError`, so
- * `reason` (and any future field) relies on this exit pass alone.
- */
+describe('provider group member cooling diagnostic localization', () => {
+  beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(1_899_999_999_000); });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  const translate = (key: string, options?: { resetAt: string; model?: string }) =>
+    [key, options?.model, options?.resetAt].filter(Boolean).join('|');
+
+  it.each(['', 'LAZY_CREATE_FAILED: ', 'REHYDRATE_FAILED: ', "Error invoking remote method 'send': Error: [IPC_ERROR] LAZY_CREATE_FAILED: "])(
+    'formats model and viewer-local cooldown end time through %s without misclassifying as pool exhaustion',
+    (prefix) => {
+      const resetAtMs = 1_900_000_000_000;
+      const raw = `${prefix}[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=${resetAtMs}`;
+      const expectedTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(resetAtMs));
+      expect(parseAgentErrorCode(raw)?.code).toBe('REMOTE_AGENT_GROUP_COOLING');
+      expect(localizeSubscriptionAccountError(raw, translate, 'zh-CN')).toBe(
+        `chat.subscriptionAccountError.providerGroupModelCoolingUntil|claude-fable-5-2|${expectedTime}`,
+      );
+      expect(localizeSubscriptionAccountError(raw, translate, 'zh-Hans-x-lzh')).toBe(
+        `chat.subscriptionAccountError.providerGroupModelCoolingUntil|claude-fable-5-2|${new Intl.DateTimeFormat('zh-Hans', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(resetAtMs))}`,
+      );
+      expect(isAccountUsageLimitReachedText(raw)).toBe(false);
+      expect(matchesDeterministicUsageExhaustionText(raw)).toBe(false);
+    },
+  );
+
+  it('falls back cleanly when reset time or model metadata is absent or expired and fills {{model}} for resetAt-only translators', () => {
+    const resetAtMs = 1_900_000_000_000;
+    const expectedTime = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(resetAtMs));
+    const resetOnlyTranslator = (key: string, options?: { resetAt: string }) => {
+      const templates: Record<string, string> = {
+        'chat.subscriptionAccountError.providerGroupModelCoolingUntil': 'Model {{model}} cooling until {{resetAt}}',
+        'chat.subscriptionAccountError.providerGroupModelCooling': 'Model {{model}} cooling',
+      };
+      const raw = templates[key] ?? key;
+      return options?.resetAt ? raw.replaceAll('{{resetAt}}', () => options.resetAt) : raw;
+    };
+
+    expect(
+      localizeSubscriptionAccountError(
+        `[REMOTE_AGENT_GROUP_COOLING] cooling\nmodel=claude-fable-5-2\nresetAtMs=${resetAtMs}`,
+        resetOnlyTranslator,
+        'en',
+      ),
+    ).toBe(`Model claude-fable-5-2 cooling until ${expectedTime}`);
+
+    expect(
+      localizeSubscriptionAccountError(
+        '[REMOTE_AGENT_GROUP_COOLING] cooling\nmodel=claude-fable-5-2\nresetAtMs=100',
+        resetOnlyTranslator,
+        'en',
+      ),
+    ).toBe('Model claude-fable-5-2 cooling');
+
+    expect(
+      localizeSubscriptionAccountError(
+        `[REMOTE_AGENT_GROUP_COOLING] cooling\nresetAtMs=${resetAtMs}`,
+        translate,
+        'en',
+      ),
+    ).toBe(`chat.subscriptionAccountError.providerGroupCoolingUntil|${expectedTime}`);
+
+    expect(
+      localizeSubscriptionAccountError('[REMOTE_AGENT_GROUP_COOLING] cooling', translate, 'en'),
+    ).toBe('chat.subscriptionAccountError.providerGroupCooling');
+  });
+});
+
 describe('redactSensitiveTextDeep', () => {
   it('masks credentials in nested objects and arrays', () => {
     const input = {
@@ -60,7 +148,6 @@ describe('redactSensitiveTextDeep', () => {
     expect(output.sdkError.output).not.toContain('sk-live-secretvalue123');
     expect(output.reason[0]).toContain('[REDACTED');
     expect(output.reason[0]).not.toContain('sk-live-secretvalue123');
-    // The surrounding diagnostic context survives masking.
     expect(output.message).toBe('POST failed');
   });
 
@@ -134,23 +221,10 @@ describe('redactSensitiveTextDeep', () => {
   });
 });
 
-/*
- * 测试价值（fix 历史 → 性质）
- * - 生产入口与可观察结果：redactSensitiveText / redactSensitiveTextDeep 决定错误行、远程历史与错误卡片
- *   离开本机时还剩什么文本。
- * - Bug 依据：7ab328ca352（网关 principal `aigw:` 原样外泄；二次脱敏把占位符长成 `[REDACTED]]`）、
- *   fa0d3b6ab95（`reason` 等非 message 字段与嵌套结构原样外泄）。
- * - 现有覆盖缺口：相邻用例逐个钉样本；这里把任意凭据形态嵌进任意上下文 / 任意 JSON 结构，断言：
- *   原值不再出现、二次脱敏不变（幂等）、Deep 版保持结构并逐叶等于单值版。
- * - 回退验证：7ab328ca352 的父版本在第一条性质上失败，收缩反例 `quota exceeded for principal aigw:aaaaaaaa`
- *   原样保留。fa0d3b6ab95 新增 Deep 版本，父版本没有该函数，无法回退验证。
- * - tier：unit（纯函数，固定 seed）；单文件实测约 0.3 秒。日志脱敏属于红线：性质只读不改实现，发现问题只报告。
- */
 describe('properties from fix history', () => {
   const alnum = fc
     .array(fc.constantFrom(...'abcdefXYZ0123456789'.split('')), { minLength: 8, maxLength: 24 })
     .map((chars) => chars.join(''));
-  // 秘密值 + 让它出现的上下文；断言里检查「原值」不再出现。
   const secret = fc.oneof(
     alnum.map((v) => ({ value: `sk-${v}`, text: `request failed with sk-${v}` })),
     alnum.map((v) => ({ value: v, text: `Authorization: Bearer ${v}` })),
@@ -186,7 +260,6 @@ describe('properties from fix history', () => {
     })).node;
     const isSecret = (value: unknown): value is { value: string; text: string } =>
       typeof value === 'object' && value !== null && 'text' in value && 'value' in value;
-    // 把生成的秘密叶子换成它的文本，并收集原值。
     const materialize = (value: unknown, secrets: string[]): unknown => {
       if (isSecret(value)) {
         secrets.push(value.value);
@@ -218,4 +291,26 @@ describe('properties from fix history', () => {
       { seed: 20261251, numRuns: 300 },
     );
   });
+});
+
+it('shows the cooling time without displaying model metadata that contains credentials or control characters', () => {
+  for (const model of ['api_key=fixture-value', 'Bearer sample', 'demo\u2028alias', 'demo\u202ealias', 'x{{resetAt}}']) {
+    const label = localizeSubscriptionAccountError(
+      '[REMOTE_AGENT_GROUP_COOLING] model unavailable\nmodel=' + model + '\nresetAtMs=1900000000000',
+      (key, options) => options?.model ?? key,
+      'en',
+    );
+    expect(label).toBe('chat.subscriptionAccountError.providerGroupCoolingUntil');
+  }
+});
+
+it('omits expired or unrepresentable reset times without making a reset-only translator fail', () => {
+  for (const reset of [1, Number.MAX_SAFE_INTEGER]) {
+    const label = localizeSubscriptionAccountError(
+      '[REMOTE_AGENT_GROUP_COOLING] model unavailable\nmodel=team/model-x:preview\nresetAtMs=' + reset,
+      (key, options) => [key, options?.model, options?.resetAt.length].join(' '),
+      'en',
+    );
+    expect(label).toBe('chat.subscriptionAccountError.providerGroupModelCooling team/model-x:preview 0');
+  }
 });

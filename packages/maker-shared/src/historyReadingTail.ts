@@ -1,16 +1,11 @@
-// Reading bookmarks are view-local. Do not put this identity on the history wire.
 import type { HistoryMessageSource, HistoryViewItem } from './historyView.js';
 
 export interface HistoryReadingTail {
   clientId?: string;
   storedId?: string;
-  /** Last known client identity before the chosen endpoint. */
   precedingClientId?: string;
-  /** Last known stored identity before the chosen endpoint. */
   precedingStoredId?: string;
-  /** Source range, independent of which detail rows are loaded. */
   range?: { key: string; firstId: string; anchorClientId?: string; count: number };
-  /** Current window only. Bookmarks must not retain the outline. */
   hasEarlier?: (endpoint: HistoryReadingTail) => boolean;
 }
 
@@ -113,7 +108,6 @@ function sameRangeStart(a: TailRange, b: TailRange): boolean {
   return a.firstId === liveAnchor || b.firstId === liveAnchor;
 }
 
-/** The outline and the rendered overlay supply order, never the device clock. */
 export function resolveHistoryReadingTail<T extends HistoryMessageSource, R extends TailRow>(
   outline: readonly HistoryViewItem<T>[] | undefined,
   sourceRows: readonly R[],
@@ -135,20 +129,16 @@ export function resolveHistoryReadingTail<T extends HistoryMessageSource, R exte
   const overlay = orderedOverlayTail ? rowTail(orderedOverlayTail) : undefined;
   if (!ending || !outline) return overlay ?? source;
 
-  // Without displayed overlay order, only an alias or a proven raw append
-  // may refine the endpoint of a confirmed outline.
   const alias = source && sameIdentity(source, ending) === true ? source : undefined;
   const append = overlay ?? (source && !alias && !hasPredecessor(ending, source)
     && hasPredecessor(source, ending) ? source : undefined);
   const refined = append ?? alias;
   const current = refined ? carryOrder(refined, ending) : ending;
-  // Keep current-window evidence out of the value shape and bookmark copies.
   return Object.defineProperty(current, 'hasEarlier', {
     value: (previous: HistoryReadingTail) => outlineContainsEarlier(outline, previous, append !== undefined),
   });
 }
 
-/** Only compare endpoints of freshly confirmed windows, never their display times. */
 export function historyReadingTailChanged(previous?: HistoryReadingTail, current?: HistoryReadingTail): boolean {
   if (!previous || !current) return false;
   const same = sameIdentity(previous, current);

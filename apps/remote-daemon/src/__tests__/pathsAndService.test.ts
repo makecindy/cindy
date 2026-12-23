@@ -1,12 +1,5 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证 resolveRemoteDaemonRoot、assertDaemonRootOutsideAppInstall、
- *   versionDirectoryFor 与 buildPlatformServiceSpec 在 macOS / Windows / Linux 下的独立路径边界与服务配置输出。
- * - Bug／规则依据：docs/remote-daemon-architecture.md（独立安装目录不得位于主 Cindy 安装包内，防止升级清场）。
- * - 现有覆盖缺口：新增独立守护进程包，无既有路径与三端服务定义测试。
- * - 最小失败输入：把 daemonRoot 设为 Cindy.app 内部路径或传入含 `..` 的非法版本号。
- * - tier：unit（纯内存路径与字符串生成，无 I/O 或子进程）。
- */
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -18,6 +11,7 @@ import {
   versionDirectoryFor,
 } from '../paths.js';
 import { buildPlatformServiceSpec } from '../service/platformService.js';
+import { readDaemonRelease } from '../service/release.js';
 
 describe('remote-daemon paths and install boundaries', () => {
   it('resolves independent roots outside main Cindy app directories on all 3 platforms', () => {
@@ -85,7 +79,8 @@ describe('remote-daemon paths and install boundaries', () => {
       nodeExecutable: '/usr/local/bin/node',
     });
     expect(mac.unitPath).toBe('/Users/tester/Library/LaunchAgents/app.cindy.remote-daemon.plist');
-    expect(mac.content).toContain('<key>KeepAlive</key>');
+    expect(mac.content).toMatch(/<key>KeepAlive<\/key>\s*<true\/>/);
+    expect(mac.content).toMatch(/<key>ThrottleInterval<\/key>\s*<integer>60<\/integer>/);
     expect(mac.content).toContain('/remote-daemon/state/supervisor.mjs');
 
     const linux = buildPlatformServiceSpec({
@@ -106,8 +101,61 @@ describe('remote-daemon paths and install boundaries', () => {
       nodeExecutable: 'C:\\Program Files\\nodejs\\node.exe',
     });
     expect(win.content).toContain('Register-ScheduledTask');
+    const state = "C:\\Users\\O''Connor\\AppData\\Local\\CindyGlobal\\remote-daemon\\state";
+    expect(win.content).toContain(`New-ScheduledTaskAction -Execute '${state}\\cindy-remote-launcher-v2.exe'`);
+    expect(win.content).toContain(`$current.Execute -eq '${state}\\cindy-remote-launcher.exe' -and $current.Arguments -eq $action.Arguments`);
+    expect(win.content).toContain("$current.Execute -eq 'C:\\Program Files\\nodejs\\node.exe' -and $current.Arguments -eq");
+    expect(win.content).toContain('-Argument \'"C:\\Program Files\\nodejs\\node.exe" ');
+    expect(win.content).toContain('-LogonType Interactive -RunLevel Limited');
+    expect(win.content).toContain('-RestartCount 999');
     expect(win.content).toContain("O''Connor");
     expect(win.content).toContain('state\\supervisor.mjs" supervise');
     expect(win.content).toContain('--root "C:\\Users\\O\'\'Connor\\AppData\\Local\\CindyGlobal\\remote-daemon"');
+  });
+
+  it('rejects a macOS daemon release missing cindy-viewer-display and accepts a complete release', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-release-check-'));
+    try {
+      const sourceDir = path.join(dir, 'release');
+      const manifestFile = path.join(dir, 'manifest.json');
+      const metadata = { version: '0.1.999', platform: 'darwin', arch: 'arm64' };
+      const manifest = { ...metadata, sha256: 'a'.repeat(64) };
+      await fs.mkdir(sourceDir, { recursive: true });
+      await fs.writeFile(path.join(sourceDir, 'version.json'), JSON.stringify(metadata));
+      await fs.writeFile(manifestFile, JSON.stringify(manifest));
+
+      const helpers = [
+        'cindy-remote-media',
+        'cindy-macos-h264-capture',
+        'cindy-macos-desktop-input',
+        'cindy-recovery-key',
+        'cindy-remote-desktop-menu',
+        'cindy-viewer-display',
+      ];
+      const files = [
+        'daemon.mjs',
+        'core.wasm',
+        'native/node',
+        ...helpers.map((name) => `native/${name}`),
+        'CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon',
+        'CindyRemoteDaemon.app/Contents/Resources/core.wasm',
+        ...helpers.map((name) => `CindyRemoteDaemon.app/Contents/Resources/tools/remote-desktop/${name}`),
+      ];
+      for (const rel of files) {
+        const abs = path.join(sourceDir, rel);
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        await fs.writeFile(abs, 'ok');
+      }
+
+      const ok = await readDaemonRelease(sourceDir, manifestFile, { platform: 'darwin', arch: 'arm64' });
+      expect(ok.version).toBe('0.1.999');
+
+      await fs.rm(path.join(sourceDir, 'native/cindy-viewer-display'));
+      await expect(
+        readDaemonRelease(sourceDir, manifestFile, { platform: 'darwin', arch: 'arm64' }),
+      ).rejects.toThrow();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

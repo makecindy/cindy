@@ -12,23 +12,14 @@ import { replyGalleryImages, type ReplyImageCache } from '../components/chat/rep
 import {
   buildMessageStreamRenderProjection,
   buildRenderItems,
+  collectSessionImageSrcs,
   collectTaskImageGallery,
+  type TaskImageGalleryCache,
   type RenderItem,
 } from '../components/chat/MessageStream';
 import type { ChatMessage } from '../lib/makerChatStore';
 import type { Session } from '../lib/ccAgent.types';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：覆盖 Tooltip 全局事件合并与延迟挂载 Content、useSidebarMaterial
- *   忽略子元素冒泡 transition/animation、reconcileSessionListIdentity 保留未变行引用、以及
- *   markdownImageTargets / replyGalleryImages 不缓存纯文本正文、>256 条图回复不发生顺序扫描抖动且随窗口裁剪回收。
- * - Bug／规则依据：CN-YXE4-43QR / CN-ZZ97-CDC4（Tooltip 245ms、getAnimations 312ms、
- *   高频侧栏重渲染与 1.6GB 渲染内存）。
- * - 现有覆盖缺口：相邻单测仅验证交互语义，未锁住上述渲染性能与内存不变量。
- * - 最小失败输入：40 个受控 TooltipRoot 的 window.blur 监听计数、子元素 transitionrun
- *   事件、2 条会话仅改 1 条、以及 300 条无图正文进入缓存；tier: unit (jsdom)。
- */
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -86,7 +77,6 @@ describe('renderer performance regressions', () => {
     const triggerNode = screen.getByRole('button', { name: 'Action' });
     expect(screen.queryByText('Deferred tip label')).toBeNull();
 
-    // Toggling delay on Tip inside a parent Provider must not flip tree shape or remount trigger.
     rerender(view(false, 0));
     expect(screen.getByRole('button', { name: 'Action' })).toBe(triggerNode);
 
@@ -134,7 +124,6 @@ describe('renderer performance regressions', () => {
       expect(rafSpy).not.toHaveBeenCalled();
       expect(getAnimations).not.toHaveBeenCalled();
 
-      // An event targeting the sidebar shell itself still schedules tracking.
       act(() => {
         sidebar.dispatchEvent(new Event('transitionrun', { bubbles: true }));
       });
@@ -176,7 +165,6 @@ describe('renderer performance regressions', () => {
       ownershipPending: false,
     };
 
-    // Plain prose replies never enter either cache.
     for (let i = 0; i < 300; i += 1) {
       const prose = `Assistant reply ${i}: ${'x'.repeat(2048)}`;
       expect(extractCachedRenderedMarkdownImageTargets(prose, mdCache, `m-${i}`)).toEqual([]);
@@ -185,9 +173,6 @@ describe('renderer performance regressions', () => {
     expect(mdCache.size).toBe(0);
     expect(galleryCache.size).toBe(0);
 
-    // Loading >256 image-bearing replies must keep every loaded reply cached
-    // across sequential scans (no LRU thrashing) and prune evicted entries once
-    // messages leave the loaded window.
     const loadedMessages: ChatMessage[] = Array.from({ length: 280 }, (_, i) => ({
       id: `id-${i}`,
       clientId: `img-${i}`,
@@ -223,11 +208,9 @@ describe('renderer performance regressions', () => {
     const firstGalleryEntry = galleryCache.get('img-0');
     expect(firstGalleryEntry).toBeDefined();
 
-    // A second full sequential scan hits the exact cached entries without thrashing.
     collectTaskImageGallery(renderItems, () => [], replyOptions);
     expect(galleryCache.get('img-0')).toBe(firstGalleryEntry);
 
-    // Once older messages are trimmed from the loaded window, stale cache entries are evicted.
     const trimmedMessages = loadedMessages.slice(100);
     const trimmedItems = renderItems.slice(100);
     buildMessageStreamRenderProjection({
@@ -250,5 +233,126 @@ describe('renderer performance regressions', () => {
     expect(galleryCache.size).toBe(180);
     expect(galleryCache.has('img-0')).toBe(false);
     expect(galleryCache.has('img-100')).toBe(true);
+  });
+
+  it('reuses gallery rows across fresh projections and refreshes edits with the same key', () => {
+    const cache: TaskImageGalleryCache = { context: undefined, entries: new Map() };
+    const replies: ReplyImageCache = new Map();
+    const options = {
+      cache: replies,
+      resolveInWorkspace: false,
+      workingDir: '/repo',
+      allowPrivilegedLinks: true,
+      remoteMediaOrigin: undefined,
+      ownershipPending: false,
+    };
+    const upload = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const original = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const edited = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const user: ChatMessage = {
+      id: 'request',
+      clientId: 'request',
+      role: 'user',
+      content: 'Compare',
+      images: [upload, upload].map((url) => ({ url, mimeType: 'image/png', originalName: 'a.png' })),
+      createdAt: '2026-12-01T10:00:00Z',
+    };
+    const reply: ChatMessage = {
+      id: 'reply',
+      clientId: 'reply',
+      role: 'assistant',
+      content: `![result](${original})`,
+      createdAt: '2026-12-01T10:00:01Z',
+    };
+    const tail: ChatMessage = {
+      id: 'tail',
+      clientId: 'tail',
+      role: 'user',
+      content: 'Continue',
+      createdAt: '2026-12-01T10:00:02Z',
+    };
+    const structured = vi.fn((item: RenderItem) => collectSessionImageSrcs([item]));
+    const collect = (items: RenderItem[]) =>
+      collectTaskImageGallery(items, structured, options, undefined, cache);
+    const first = buildRenderItems([user, reply]).items;
+    const initial = collect(first);
+    expect(initial.map((image) => image.src)).toEqual([upload, upload, original]);
+    expect(initial.slice(0, 2).map((image) => image.occurrence?.index)).toEqual([0, 1]);
+
+    const appended = buildRenderItems([user, reply, tail]).items;
+    expect(appended[0]).not.toBe(first[0]);
+    expect(appended[1]).not.toBe(first[1]);
+    structured.mockClear();
+    expect(collect(appended)).toEqual(initial);
+    expect(structured.mock.calls).toEqual([[appended[2]]]);
+    expect(replies.has(reply.clientId)).toBe(true);
+
+    const updated = buildRenderItems([
+      user,
+      { ...reply, content: `![result](${edited})` },
+      tail,
+    ]).items;
+    structured.mockClear();
+    expect(collect(updated).map((image) => image.src)).toEqual([upload, upload, edited]);
+    expect(structured.mock.calls).toEqual([[updated[1]]]);
+    expect(collect(buildRenderItems([tail]).items)).toEqual([]);
+    expect(replies.size).toBe(0);
+    expect(cache.entries.size).toBe(1);
+  });
+
+  it('reuses unchanged task gallery rows when a long conversation receives a new tail item', () => {
+    const cache: TaskImageGalleryCache = { context: {}, entries: new Map() };
+    const replyOptions = {
+      cache: new Map(),
+      resolveInWorkspace: false,
+      workingDir: '/repo',
+      allowPrivilegedLinks: false,
+      remoteMediaOrigin: undefined,
+      ownershipPending: false,
+    };
+    const structuredImages = vi.fn((item: RenderItem) =>
+      item.type === 'message' && item.message.role === 'user'
+        ? [{ src: `cindy-media://blobs/${item.message.clientId}.png` }]
+        : [],
+    );
+    const initialItems: RenderItem[] = Array.from({ length: 2700 }, (_, index) => ({
+      type: 'message',
+      key: `message-${index}`,
+      message: {
+        clientId: `message-${index}`,
+        role: 'user',
+        content: `image ${index}`,
+      },
+    }));
+
+    collectTaskImageGallery(initialItems, structuredImages, replyOptions, undefined, cache);
+    const initialCalls = structuredImages.mock.calls.length;
+
+    const tail = {
+      type: 'message' as const,
+      key: 'message-2700',
+      message: { clientId: 'message-2700', role: 'user' as const, content: 'image 2700' },
+    };
+    collectTaskImageGallery(
+      [...initialItems, tail],
+      structuredImages,
+      replyOptions,
+      undefined,
+      cache,
+    );
+
+    expect(initialCalls).toBe(2700);
+    expect(structuredImages).toHaveBeenCalledTimes(2701);
+
+    const newContext = {};
+    collectTaskImageGallery(
+      [...initialItems, tail],
+      structuredImages,
+      replyOptions,
+      undefined,
+      cache,
+      newContext,
+    );
+    expect(structuredImages).toHaveBeenCalledTimes(5402);
   });
 });

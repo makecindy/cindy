@@ -1,11 +1,3 @@
-/**
- * @cindy/maker-remote-ssh — SSH remote host management for xdt-maker.
- *
- * Phase A: connection lifecycle + OpenSSH discovery/managed writes + credential resolution.
- * Phase B (next): bootstrap agent CLI on remote + RemoteAgent that spawns
- * claude/codex over an exec channel + session ingest.
- */
-
 export {
   RemoteHost,
   isAuthFailure,
@@ -28,8 +20,18 @@ export type {
 } from './RemoteHost.js';
 
 export {
+  SSH_AUTH_TIMEOUT_CODE,
+  SSH_CONNECT_TIMEOUT_CODE,
+  SSH_HANDSHAKE_TIMEOUT_CODE,
+  dialTimeoutError,
+} from './dialTimeout.js';
+export type { SshDialTimeoutCode } from './dialTimeout.js';
+
+export {
   installRemoteAgent,
+  PINNED_CODEX_RELEASE_VERSION,
   PINNED_PI_VERSION,
+  RemoteCodexInstallPreflightError,
   probeRemoteAgent,
   uninstallRemoteAgent,
   checkRemoteCodexAuth,
@@ -77,8 +79,6 @@ export type {
   PiManagerInstallEventCallback,
 } from './bootstrap/pi-manager-installer.js';
 
-// 轮 22:pi 独立化 —— 独立 bundled node 安装脚本(pi-manager 不需要 CC/CX
-// 先装 node)。与 bootstrap-script 的 ensure_node 同源语义, 幂等共享目录。
 export { BUNDLED_NODE_INSTALL_SH, BUNDLED_NODE_VERSION } from './bootstrap/bootstrap-script.js';
 
 export {
@@ -98,11 +98,12 @@ export {
   REMOTE_AGENT_PROXY_ENV_PATH,
 } from './constants.js';
 
-export { ConnectionPool } from './ConnectionPool.js';
+export { ConnectionPool, connectionFieldsChanged, connectionIdentity } from './ConnectionPool.js';
 export type { ConnectionPoolDeps } from './ConnectionPool.js';
 
 export {
   FileHostKeyStore,
+  HostKeyConflictError,
   hostKeyFingerprint,
   hostKeyId,
   decideHostKey,

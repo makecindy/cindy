@@ -28,7 +28,6 @@ describe('sent image preview handoff', () => {
       .toMatchObject({ galleryImageKey: 'm-slot-2', uri: 'file:///durable-a.jpg' });
     expect(getSentMessageImagePreview(previews, 's', 'm', 0, second.name, second.id)?.galleryImageKey).toBe('m-slot-1');
     expect(getSentMessageImagePreview(previews, 'other-session', 'm', 0, second.name, second.id)).toBeUndefined();
-    // A stale local row is captured first; the authoritative queue still replaces its images.
     rememberSentMessageImagePreviews(previews, 's', 'm', [image('replacement', second.name)], () => null);
     expect(getSentMessageImagePreview(previews, 's', 'm', 0, second.name, second.id)).toBeUndefined();
     expect(getSentMessageImagePreview(previews, 's', 'm', 0, second.name, 'replacement')?.galleryImageKey).toBeUndefined();
@@ -67,7 +66,6 @@ describe('sent image preview handoff', () => {
       ['message-attachment:a', 'file:///a.jpg'], ['message-attachment:b', 'file:///b.jpg'],
     ]);
     expect(pending.thumbs[0].previewRef).toBe(files[0].url);
-    // Formal messages have no file ID; the accepted message and image position remain stable.
     expect(getPreview('message', 1, 'b.jpg', undefined, files[2].sha256)?.uri).toBe(pending.thumbs[1].uri);
     expect(getPreview('message', 1, 'b.jpg', undefined, 'changed-fingerprint')).toBeUndefined();
     expect(getSentMessageImagePreview(previews, 'other-session', 'message', 1, 'b.jpg')).toBeUndefined();
@@ -105,12 +103,10 @@ describe('sent image preview handoff', () => {
     }
     expect(getSentMessageImagePreview(previews, 's', 'past-0', 0, 'a.jpg', 'a')).toBeUndefined();
     expect(getSentMessageImagePreview(previews, 's', 'past-1', 0, 'a.jpg', 'a')).toBeDefined();
-    // A completed/cancelled message stops being protected even if no new image is recorded.
     const previousLive = new Set(live);
     live.delete('live-0');
     pruneSentMessageImagePreviews(previews, 's', live, previousLive);
     expect(previews.size).toBe(128);
-    // Just completed is recent history: do not lose its identity at the exact formal handoff.
     expect(getSentMessageImagePreview(previews, 's', 'live-0', 0, 'a.jpg', 'a')?.galleryImageKey).toBe('live-0-slot-0');
     expect(getSentMessageImagePreview(previews, 's', 'past-1', 0, 'a.jpg', 'a')).toBeUndefined();
     pruneSentMessageImagePreviews(previews, 's', new Set(), live);
@@ -144,7 +140,6 @@ describe('sent image preview handoff', () => {
     expect(getSentMessageImagePreview(previews, 's', 'm', 0, file.name, undefined, replacement.sha256)?.attachmentId).toBe(replacement.id);
     rememberSentMessageImagePreviews(previews, 's', 'm', [], () => null);
     expect(getSentMessageImagePreview(previews, 's', 'm', 0, file.name, replacement.id)).toBeUndefined();
-    // Text-only queue traffic must not evict image identities from this bounded store.
     rememberSentMessageImagePreviews(previews, 's', 'm', [file], () => null);
     for (let n = 0; n < 65; n++) rememberSentMessageImagePreviews(previews, 's', String(n), [], () => null);
     expect(getSentMessageImagePreview(previews, 's', 'm', 0, file.name, file.id)?.attachmentId).toBe(file.id);
@@ -158,7 +153,6 @@ describe('sent image preview handoff', () => {
     const moved = getSentMessageImagePreview(previews, 's', 'm', 0, 'b.jpg', 'b');
     expect(moved).toMatchObject({ attachmentId: 'b', uri: 'file:///b.jpg', galleryImageKey: 'm-slot-1' });
     expect(getSentMessageImagePreview(previews, 's', 'm', 0, 'b.jpg', 'replacement')).toBeUndefined();
-    // Formal history omits IDs. Reconnect a moved image only after checking its pixels.
     expect(getSentMessageImagePreview(previews, 's', 'm', 0, 'b.jpg', undefined, files[1].sha256)).toEqual(moved);
     expect(getSentMessageImagePreview(previews, 's', 'm', 0, 'b.jpg', undefined, 'changed')).toBeUndefined();
   });
@@ -173,7 +167,6 @@ describe('sent image preview handoff', () => {
       .toMatchObject({ attachmentId: file.id, sourceRef: uri ? file.url : materialized.url, uri, galleryImageKey: 'm-slot-1' });
     expect(getSentMessageImagePreview(previews, 's', 'm', 0, file.name, undefined, undefined, 'cindy-media://blobs/replaced.jpg'))
       .toBeUndefined();
-    // A new attachment ID must not inherit the previous URL bridge or its local pixels.
     const replacement = { ...file, id: 'replacement', url: 'cindy-media://blobs/replaced.jpg' };
     rememberSentMessageImagePreviews(previews, 's', 'm', [replacement], () => null);
     expect(getSentMessageImagePreview(previews, 's', 'm', 0, file.name, undefined, undefined, materialized.url)).toBeUndefined();
@@ -197,7 +190,6 @@ describe('sent image preview handoff', () => {
     rememberSentMessageImagePreviews(previews, 's', 'm', [file], () => uri, () => key);
     const getPreview = (id: string) => getSentMessageImagePreview(previews, 's', 'm', 0, file.name, id);
     expect(getPreview(file.id)).toMatchObject({ uri, galleryImageKey: key });
-    // A text-only edit may refresh the URI or lack a new local preview.
     rememberSentMessageImagePreviews(previews, 's', 'm', [file], () => 'file:///refreshed.jpg');
     expect(getPreview(file.id)).toMatchObject({ uri: 'file:///refreshed.jpg', galleryImageKey: key });
     rememberSentMessageImagePreviews(previews, 's', 'm', [file], () => null);

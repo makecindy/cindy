@@ -34,7 +34,6 @@ export function CompanionNativeField({ field, values, onChange, busy }: { field:
     modifiers={[disabled(busy), accessibilityLabel(label), ...(field.kind === 'multiline' ? [lineLimit({ min: 3, max: 8 })] : [])]} /></Section>;
 }
 const AVATAR_SIZE = 48;
-// SF Symbols have different intrinsic widths; the title column must not depend on the glyph.
 const ROW_ICON_WIDTH = iconSize.xxl;
 const ROW_GAP = spacing.md;
 const Field = CompanionNativeField;
@@ -58,7 +57,6 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
   const label = (value: Parameters<typeof resolveRemoteText>[0]) => resolveRemoteText(value, i18n.language);
   const note = (text: string, error = false) => <Section><Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(error ? colors.errorText : colors.textSecondary)]}>{text}</Text></Section>;
   const action = (text: string, press: () => void, blocked = false, destructive = false) => <Button onPress={press} modifiers={[buttonStyle('plain'), listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 16 }), disabled(blocked || p.busy), frame({ minHeight: 44 }), ...(destructive ? [foregroundStyle(colors.destructive)] : [])]}><HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), contentShape(shapes.rectangle())]}><Text>{text}</Text><Spacer /></HStack></Button>;
-  // A host entry with a subtitle (Android: the same row's detail line), e.g. a Skill that is turned off.
   const detailRow = (text: string, detail: string, press: () => void) => <Button onPress={press} modifiers={[buttonStyle('plain'), listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 16 }), disabled(p.busy), accessibilityLabel(`${text}, ${detail}`)]}>
     <HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), contentShape(shapes.rectangle())]}>
       <VStack alignment="leading" spacing={spacing.xs}><Text>{text}</Text><Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary), lineLimit(2)]}>{detail}</Text></VStack><Spacer />
@@ -83,7 +81,6 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
       <Text modifiers={[font({ textStyle: 'headline' }), lineLimit(2)]}>{p.name}</Text><Spacer />
     </HStack></Section>
     <Section>{row('profile', 'person.crop.circle')}{p.onOpenWallpaper ? row('wallpaper', 'photo', p.onOpenWallpaper, p.wallpaperValue) : null}{row('memory', 'brain')}{row('models', 'slider.horizontal.3')}{p.onOpenVoice ? row('voice', 'waveform', p.onOpenVoice) : null}{row('skills', 'sparkles')}</Section>
-    {/* Device preference for every teammate's chat, not part of this teammate's host profile. */}
     <Section title={tr('chat')} footer={<Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>{tr('showReplyTargetHint')}</Text>}>
       <Toggle label={tr('showReplyTarget')} isOn={showReplyTargets} onIsOnChange={value => void saveCompanionReplyTargetPreference(value)}
         modifiers={[tint(colors.inputCaret)]} testID="companionProfile.showReplyTarget" />
@@ -92,7 +89,6 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
     <Section>{row('channels', 'bubble.left.and.bubble.right')}{row('artifacts', 'doc.text')}{p.onSearch ? row('search', 'magnifyingglass', p.onSearch) : null}{row('permissions', 'hand.raised')}</Section>
     {p.onHome ? <Section>{row('home', 'desktopcomputer', p.onHome)}</Section> : null}
     <Section>{p.data?.panels.filter(item => ['restart', 'resume', 'delete'].includes(item.id) && item.action).map(item => <Button key={item.id} onPress={() => p.onConfirm(item)} modifiers={[buttonStyle('plain'), listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 16 }), disabled(p.busy || !p.online), frame({ minHeight: 44 }), ...(item.id === 'delete' ? [foregroundStyle(colors.destructive)] : [])]}><HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), contentShape(shapes.rectangle())]}><Text>{label(item.action!.label)}</Text><Spacer /></HStack></Button>)}</Section>
-    {/* Same as Android: a host without the settings forms asks for a Cindy update on that computer. */}
     {p.online && p.data && !p.data.panels.some(item => item.id === 'profile') ? note(tr('hostUpgrade')) : null}
   </>;
   return <ComposerSheet visible={p.visible} title={p.title} onClose={p.onClose} onClosed={p.onClosed} onBack={p.onBack}
@@ -103,9 +99,22 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
     {p.conflict ? <>{note(tr('changed'), true)}<Section>{action(tr('discardAndReload'), () => p.onDiscard(true), false, true)}</Section></> : null}
     {p.receipt ? note(p.receipt) : null}
     {p.deleted ? <Section>{action(t('shared.closePanel'), p.onClose)}</Section> : p.confirmation?.action?.confirmation ? <>
-      {note(label(p.confirmation.action.confirmation.body ?? p.confirmation.action.label))}
-      {p.confirmation.action.fields?.map(field => <Field key={field.id} field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online} />)}
-      <Section>{action(label(p.confirmation.action.confirmation.confirmLabel ?? p.confirmation.action.label), () => p.onSubmit(p.confirmation!, true), !p.online || p.confirmation.id === 'delete' && p.values.confirmName !== p.name, p.confirmation.action.tone === 'destructive')}
+      {note(
+        p.confirmation.id === 'delete'
+          ? t(
+              p.values.keepLocalProject === true && p.confirmation.action.fields?.some(field => field.id === 'keepLocalProject')
+                ? 'devices.companionProfile.deleteDescriptionKeepProject'
+                : 'devices.companionProfile.deleteDescriptionPurge',
+              { name: p.name },
+            )
+          : label(p.confirmation.action.confirmation.body ?? p.confirmation.action.label),
+      )}
+      {p.confirmation.action.fields?.filter(field => field.id !== 'confirmName').map(field => (
+        field.kind === 'toggle'
+          ? <Section key={field.id}><Field field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online} /></Section>
+          : <Field key={field.id} field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online} />
+      ))}
+      <Section>{action(label(p.confirmation.action.confirmation.confirmLabel ?? p.confirmation.action.label), () => p.onSubmit(p.confirmation!, true), !p.online, p.confirmation.action.tone === 'destructive')}
         {action(t('devices.common.cancel'), () => p.onConfirm(null))}</Section>
       {p.busy ? <Section><ProgressView /></Section> : null}
     </> : p.page === 'home' ? home : p.loading ? <Section><ProgressView /></Section> : p.page === 'editor' ? p.panel?.id === 'automations' ? automationsView ?? <Section><ProgressView /></Section> : p.panel ? <>{panel(p.panel)}{p.editor?.panels.filter(item => item.id === 'remove' && item.action).map(item => <Section key={item.id}>{action(label(item.action!.label), () => p.onConfirm(item), !p.online, true)}</Section>)}</> : <>{companionEditorSections(p.editor?.panels ?? []).map(section => <Section key={section.key} title={section.title ? label(section.title) : undefined}>{section.panels.flatMap(item => item.entries?.length ? item.entries.map(entry => <Fragment key={`${item.id}:${entry.resourceId}`}>{entry.subtitle ? detailRow(label(entry.title), label(entry.subtitle), () => p.onEditor(entry.resourceId)) : action(label(entry.title), () => p.onEditor(entry.resourceId))}</Fragment>) : [item.action ? <Fragment key={item.id}>{action(label(item.title ?? item.action.label), () => p.onEditorPanel(item))}</Fragment> : <Text key={item.id}>{item.text || tr('emptyEditor')}</Text>])}</Section>)}</>

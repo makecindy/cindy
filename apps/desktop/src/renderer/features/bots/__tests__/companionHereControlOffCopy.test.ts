@@ -10,7 +10,6 @@ const read = (locale: string) => JSON.parse(readFileSync(new URL(`../../../i18n/
 describe('bots.cloud.hereControlOff', () => {
   it.each(locales)('points at the settings page that holds the switch, by its real name (%s)', (locale) => {
     const { settings, bots } = read(locale);
-    // "Allow same-account devices to control this machine" lives under Settings → Remote Connection (settings.tabs.remoteControl).
     expect(bots.cloud.hereControlOff).toContain(settings.tabs.remoteControl);
   });
 });

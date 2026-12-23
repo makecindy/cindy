@@ -1,14 +1,17 @@
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { useCallback, useState } from 'react';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { Cloud } from 'lucide-react-native';
 import { useAuth } from '@/auth/AuthContext';
-import { cloudComputerEntry } from '@cindy/maker-shared/device-list';
-import { APP_SCHEME, getActiveMobileSessionRealm, getMobileEndpointForRealm } from '@/config/env';
-import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import {
+  buildCloudComputerUrl,
+  cloudComputerActions,
+  prefetchCloudComputerEntry,
+  useCloudComputerEntry,
+} from '@/device-link/cloudComputerEntry';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton, MainWindowEmptyState } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -17,7 +20,7 @@ import { deviceDisplayName } from '@/device-link/deviceName';
 import type { DeviceView } from '@cindy/device-link';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { DeviceManagementList } from '@/device-link/DeviceManagementList';
 import { DeviceManagementDialogs } from '@/device-link/DeviceManagementDialogs';
@@ -63,39 +66,12 @@ function peerUpdateErrorMessage(
 function CloudComputerAction() {
   const { user, apiFetch } = useAuth();
   const focused = useIsFocused();
+  const entry = useCloudComputerEntry({ user, apiFetch, active: focused });
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const realm = getActiveMobileSessionRealm();
-  const member = user?.membershipKind === 'org' ? user.id : undefined;
-  const org = user?.orgId;
-  const [foreground, setForeground] = useState(AppState.currentState !== 'background');
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
-    return () => subscription.remove();
-  }, []);
-  const [entry, setEntry] = useState<ReturnType<typeof cloudComputerEntry>>(null);
-  useEffect(() => {
-    setEntry(null);
-    if (!focused || !foreground || !member || !org) return;
-    const owner = getMobileAuthOwner();
-    const controller = new AbortController();
-    const check = () => {
-      if (controller.signal.aborted || !isMobileAuthOwnerCurrent(owner) || getActiveMobileSessionRealm() !== realm) throw new Error('OWNER_CHANGED');
-    };
-    void (async () => {
-      const baseUrl = getMobileEndpointForRealm(realm, 'modelAccessApiBaseUrl');
-      if (!baseUrl) return;
-      const value = await apiFetch<unknown>('/api/model-access/personal/cloud-computer/entry', {
-        baseUrl, timeoutMs: 5000, signal: controller.signal, redirect: 'error', cache: 'no-store', assertCurrent: check,
-      });
-      check();
-      setEntry(cloudComputerEntry(value, member, org));
-    })().catch(() => {});
-    return () => controller.abort();
-  }, [apiFetch, focused, foreground, member, org, realm]);
-  if (!focused || !foreground || !entry) return null;
-  const actions = 'canAdd' in entry && entry.canAdd ? [entry.action, 'addCloud' as const] : [entry.action];
+  if (!entry) return null;
+  const actions = cloudComputerActions(entry);
   return (
     <View style={styles.cloudBar}>
       {actions.map((action) => (
@@ -104,10 +80,7 @@ function CloudComputerAction() {
           accessibilityRole="button"
           key={action}
           onPress={() => {
-            const url = new URL(entry.url);
-            url.searchParams.set('app', APP_SCHEME);
-            if (action === 'addCloud') url.searchParams.set('add', '1');
-            void Linking.openURL(url.href).catch(() => setEntry(null));
+            void Linking.openURL(buildCloudComputerUrl(entry, action)).catch(() => {});
           }}
           style={({ pressed }) => [styles.cloudButton, pressed && mobileInteractionStyles.pressed]}
           testID={action === entry.action ? 'deviceManagement.cloudComputer' : 'deviceManagement.addCloudComputer'}
@@ -123,10 +96,10 @@ function CloudComputerAction() {
 }
 
 function DeviceManagementContent() {
-  const { apiFetch } = useAuth();
+  const { user, apiFetch } = useAuth();
   const focused = useIsFocused();
   const manager = useDeviceManagement(apiFetch, focused, 'management');
-  const { getDeviceConnections } = useDeviceLink();
+  const { getDeviceConnections } = useDeviceLinkActions();
   const revoked = useRevokedDevices();
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -139,7 +112,7 @@ function DeviceManagementContent() {
     (previous, next) => previous.length === next.length && previous.every((id, index) => id === next[index]),
   );
   const connections = useDeviceConnectionReadings(focused, onlineIds, getDeviceConnections);
-  const monitoring = useMultiDeviceLiveMonitoring(rows, focused);
+  const monitoring = useMultiDeviceLiveMonitoring(rows, focused, manager.loaded);
 
   const [updateTarget, setUpdateTarget] = useState<PeerUpdateConfirmTarget | null>(null);
   const [updateSubmitting, setUpdateSubmitting] = useState(false);
@@ -147,10 +120,11 @@ function DeviceManagementContent() {
   const [backgroundNotice, setBackgroundNotice] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
+    void prefetchCloudComputerEntry(apiFetch, user);
     const freshDevices = await manager.refresh();
     const freshRows = freshDevices ? toDeviceListItems(freshDevices, Date.now(), revoked) : undefined;
     await monitoring.refreshLive(freshRows);
-  }, [manager, monitoring, revoked]);
+  }, [apiFetch, manager, monitoring, revoked, user]);
 
   const onRequestPeerUpdate = useCallback((target: PeerUpdateConfirmTarget) => {
     setUpdateError(null);
@@ -204,7 +178,6 @@ function DeviceManagementContent() {
       if (result.ok) {
         setUpdateTarget(null);
       } else if (isStalePeerUpdateTarget(result)) {
-        // 确认框里的版本已过期,原样重试必然再失败:关掉它,让用户点新版本胶囊重新确认。
         setUpdateTarget(null);
         setBackgroundNotice(peerUpdateErrorMessage(result, target.deviceName, t));
       } else {
@@ -215,7 +188,6 @@ function DeviceManagementContent() {
     }
   }, [monitoring, t, updateSubmitting, updateTarget]);
 
-  // 首次加载才显示整页转圈;已有列表时刷新由下拉控件自己表示。
   const initialLoading = manager.loading && rows.length === 0;
   return (
     <SafeAreaView
@@ -325,7 +297,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.bodySmall,
   },
   errorBlock: { marginHorizontal: spacing.lg, marginBottom: spacing.md },
-  // 报错说明:13/18 errorText(黑白系)。
   errorText: { color: colors.errorText, fontSize: typeScale.footnote, fontWeight: fontWeight.regular, lineHeight: lineHeight.caption },
   retryButton: { alignSelf: 'flex-start' },
   loading: { paddingVertical: spacing.lg },

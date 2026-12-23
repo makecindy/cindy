@@ -2,6 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { isWorktreeChannelNotAllowedError } from './newSessionWorktree';
+import {
+  captureWorktreeRepoCacheScope,
+  getCachedCheckoutStatus,
+  invalidateWorktreeRepoCache,
+  putCachedCheckoutStatus,
+} from './worktreeRepoCache';
 
 export interface MobileCheckoutSession {
   id: string;
@@ -70,11 +76,6 @@ export type MobileCheckoutReply = MobileCheckoutResult | { pending: true; operat
 
 type DeviceInvoke = <T = unknown>(deviceId: string, channel: string, args: unknown[]) => Promise<T>;
 
-/**
- * Generates a lowercase RFC 4122 v4 UUID accepted by Desktop's
- * `worktree:checkout` handler (`/^[a-f0-9-]{36}$/`), including on
- * React Native Hermes where `globalThis.crypto.randomUUID` is unavailable.
- */
 export function createMobileCheckoutOperationId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return globalThis.crypto.randomUUID().toLowerCase();
@@ -190,16 +191,11 @@ export interface MobileCheckoutController {
   usedWorktree: () => void;
 }
 
-/**
- * Mobile branch checkout hook (`worktree:checkout`), scoped to (deviceId, baseRepo).
- * Supports status read, clean switch, carry/stash dirty switch, undo, and stash restore.
- */
 export function useMobileCheckout(input: {
   invoke: DeviceInvoke;
   deviceId: string;
   baseRepo: string | null;
   supported: boolean;
-  /** Skip automatic status probing when the user is in Worktree mode (never mutates main checkout). */
   autoRefresh?: boolean;
   onBranchSwitched?: (branch: string) => void;
 }): MobileCheckoutController {
@@ -218,7 +214,10 @@ export function useMobileCheckout(input: {
     dialog?: { branch: string; status: MobileCheckoutStatus };
     receipt?: MobileCheckoutReceipt;
     notice?: { message: string; undoReceiptId?: string };
-  }>({ key });
+  }>(() => ({
+    key,
+    status: getCachedCheckoutStatus(deviceId, baseRepo) ?? undefined,
+  }));
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -238,12 +237,12 @@ export function useMobileCheckout(input: {
     scope.active = true;
     activeRef.current = false;
     pickingRef.current = false;
-    setState({ key });
+    setState({ key, status: getCachedCheckoutStatus(deviceId, baseRepo) ?? undefined });
     return () => {
       mountedRef.current = false;
       scope.active = false;
     };
-  }, [key, scope]);
+  }, [baseRepo, deviceId, key, scope]);
 
   const call = useCallback(
     (req: MobileCheckoutRequest) =>
@@ -275,8 +274,12 @@ export function useMobileCheckout(input: {
     async (branch?: string) => {
       if (!isCurrent() || !deviceId || !baseRepo || !supported || activeRef.current) return undefined;
       const reqId = ++serialRef.current;
+      const cacheScope = captureWorktreeRepoCacheScope();
       try {
         const reply = await call({ action: 'status', baseRepo, branch });
+        if ('status' in reply && reqId === serialRef.current) {
+          putCachedCheckoutStatus(cacheScope, deviceId, baseRepo, reply.status);
+        }
         if ('status' in reply && isCurrent() && reqId === serialRef.current) {
           const prevReceipt = stateRef.current.key === key ? stateRef.current.receipt : undefined;
           const receiptStale = Boolean(prevReceipt && reply.status.current !== prevReceipt.to);
@@ -310,6 +313,7 @@ export function useMobileCheckout(input: {
       if (!isCurrent() || !baseRepo || activeRef.current) return undefined;
       activeRef.current = true;
       ++serialRef.current;
+      const cacheScope = captureWorktreeRepoCacheScope();
       update({ busy: true, error: undefined, errorMessage: undefined });
       try {
         let reply: MobileCheckoutReply | undefined;
@@ -337,13 +341,16 @@ export function useMobileCheckout(input: {
                   break;
                 }
               } catch {
-                // Retry recovering result once more.
               }
             }
           }
           if (!reply || 'pending' in reply) throw error;
         }
         if ('pending' in reply || !isCurrent()) return undefined;
+        if (req.action === 'switch' || req.action === 'undo' || req.action === 'restore') {
+          invalidateWorktreeRepoCache(deviceId, baseRepo);
+        }
+        putCachedCheckoutStatus(cacheScope, deviceId, baseRepo, reply.status);
         let errorCode: string | undefined = reply.blocked;
         if (reply.blocked === 'changed') {
           if (req.action === 'restore') {
@@ -378,9 +385,11 @@ export function useMobileCheckout(input: {
         if (isCurrent() && !isWorktreeChannelNotAllowedError(error)) {
           try {
             const fresh = await call({ action: 'status', baseRepo });
-            if ('status' in fresh) update({ status: fresh.status });
+            if ('status' in fresh) {
+              putCachedCheckoutStatus(cacheScope, deviceId, baseRepo, fresh.status);
+              update({ status: fresh.status });
+            }
           } catch {
-            // Keep existing uncertainty visible.
           }
         }
         return undefined;
@@ -391,7 +400,7 @@ export function useMobileCheckout(input: {
         }
       }
     },
-    [baseRepo, call, isCurrent, reportError, update],
+    [baseRepo, call, deviceId, isCurrent, reportError, update],
   );
 
   const performSwitch = useCallback(
@@ -533,7 +542,9 @@ export function useMobileCheckout(input: {
     [baseRepo, isCurrent, key, mutate, t, update],
   );
 
-  const scoped = state.key === key ? state : { key };
+  const scoped = state.key === key
+    ? state
+    : { key, status: getCachedCheckoutStatus(deviceId, baseRepo) ?? undefined };
 
   return {
     status: scoped.status,

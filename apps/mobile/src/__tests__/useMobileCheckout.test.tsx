@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 依据：移动端主仓库切换分支控制器（useMobileCheckout）的状态机与并发/容错修复。
- * 覆盖缺口：此前无单测覆盖 autoRefresh 节流、硬阻断关闭弹窗、冲突保留错误提示、确定性错误跳过 result 恢复、undoChanged 清空旧通知、detached HEAD 归一化及切仓时旧请求 finally 不误释放新仓锁。
- * 最小失败输入：autoRefresh=false 触发挂载、确认切换返回 occupied/conflict、INVALID_PARAMS 抛错、undo 返回 blocked='changed'、current===head、旧仓请求在新仓切入后完成。
- * Tier: unit
- */
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +8,8 @@ import {
   type MobileCheckoutStatus,
 } from '@/session/useMobileCheckout';
 import { useMobileBranchSync } from '@/session/useMobileBranchSync';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getCachedBranchSyncStatus } from '@/session/worktreeRepoCache';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -124,7 +120,6 @@ describe('useMobileCheckout', () => {
       undefined,
     );
 
-    // 1. Retryable conflict keeps dialog open with errorMessage visible inside conflict sheet
     await act(async () => {
       await result.current.pick('feat-conflict');
     });
@@ -137,7 +132,6 @@ describe('useMobileCheckout', () => {
     expect(result.current.error).toBe('conflict');
     expect(result.current.errorMessage).toContain('session.checkout.errors.conflict');
 
-    // 2. Hard block (occupied) closes dialog and keeps errorMessage
     await act(async () => {
       await result.current.pick('feat-occupied');
     });
@@ -150,7 +144,6 @@ describe('useMobileCheckout', () => {
     expect(result.current.error).toBe('occupied');
     expect(result.current.errorMessage).toContain('session.checkout.errors.occupied');
 
-    // 3. Nested hard block (changed + status.blocked='busy') also closes dialog
     await act(async () => {
       await result.current.pick('feat-changed-busy');
     });
@@ -244,7 +237,6 @@ describe('useMobileCheckout', () => {
       undefined,
     );
 
-    // 1. Switch then undo back to detached HEAD -> onBranchSwitched receives 'HEAD'
     await act(async () => {
       await result.current.pick('feature');
     });
@@ -256,7 +248,6 @@ describe('useMobileCheckout', () => {
     });
     expect(onBranchSwitched).toHaveBeenLastCalledWith('HEAD');
 
-    // 2. Switch again then undo returns blocked:'changed' -> clears notice/receipt & sets undoChanged
     await act(async () => {
       await result.current.pick('feature');
     });
@@ -314,14 +305,12 @@ describe('useMobileCheckout', () => {
     });
     expect(result.current.busy).toBe(true);
 
-    // Resolve stale repo A request while repo B request is still in flight
     await act(async () => {
       resolveRepoA({ status: makeStatus({ files: ['dirty.ts'] }) });
       await pickA;
     });
     expect(result.current.busy).toBe(true);
 
-    // Now finish repo B request (dirty repo opens dialog without extra switch IPC)
     await act(async () => {
       resolveRepoB({ status: makeStatus({ files: ['dirty-b.ts'] }) });
       await pickB;
@@ -414,7 +403,6 @@ describe('useMobileBranchSync sheet close/reopen lifecycle', () => {
     expect(result.current.busy).toBe(true);
     expect(result.current.disabled).toBe(true);
 
-    // Close the branch sheet while sync is still in flight, then reopen on the same branch.
     rerender({ enabled: false });
     expect(result.current.busy).toBe(false);
 
@@ -425,7 +413,6 @@ describe('useMobileBranchSync sheet close/reopen lifecycle', () => {
     expect(result.current.busy).toBe(false);
     expect(result.current.disabled).toBe(false);
 
-    // Clean up unresolved promise
     await act(async () => {
       resolveSync({
         status: {
@@ -483,7 +470,6 @@ describe('useMobileBranchSync sheet close/reopen lifecycle', () => {
     expect(result.current.disabled).toBe(true);
     expect(invoke).toHaveBeenCalledTimes(1);
 
-    // Reopening on the same connection/presence epoch keeps the unsupported cache without re-probing.
     rerender({ enabled: false, connectionEpoch: '1\u00001' });
     await act(async () => {
       rerender({ enabled: true, connectionEpoch: '1\u00001' });
@@ -492,7 +478,6 @@ describe('useMobileBranchSync sheet close/reopen lifecycle', () => {
     expect(result.current.unsupported).toBe(true);
     expect(invoke).toHaveBeenCalledTimes(1);
 
-    // After the host reconnects/upgrades (new epoch), branch-sync probes again and recovers without remount.
     allowChannel = true;
     await act(async () => {
       rerender({ enabled: true, connectionEpoch: '1\u00002' });
@@ -502,5 +487,31 @@ describe('useMobileBranchSync sheet close/reopen lifecycle', () => {
     expect(result.current.unsupported).toBe(false);
     expect(result.current.disabled).toBe(false);
     expect(result.current.status?.behind).toBe(2);
+  });
+
+  it('keeps the newest branch-sync status in the cache when an older request answers last', async () => {
+    setMobileAuthOwner('owner');
+    const status = (behind: number) => ({
+      branch: 'main', remote: 'origin', remoteBranch: 'main', ahead: 0, behind, dirtyFiles: 0, remoteOnly: false,
+    });
+    const answers: Array<(value: unknown) => void> = [];
+    const invoke = vi.fn(() => new Promise((resolve) => { answers.push(resolve); }));
+    const { result } = renderHook(
+      () => useMobileBranchSync({
+        deviceId: 'dev-order', baseRepo: '/repo/order', branch: 'main', enabled: true,
+        connectionEpoch: '1\u00001', invoke: invoke as never,
+      }),
+      undefined,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(answers).toHaveLength(1);
+    await act(async () => { void result.current.refresh(); await Promise.resolve(); });
+    expect(answers).toHaveLength(2);
+
+    await act(async () => { answers[1](status(5)); await Promise.resolve(); });
+    await act(async () => { answers[0](status(1)); await Promise.resolve(); });
+    expect(getCachedBranchSyncStatus('dev-order', '/repo/order', 'main')?.behind).toBe(5);
+    expect(result.current.status?.behind).toBe(5);
+    setMobileAuthOwner(null);
   });
 });

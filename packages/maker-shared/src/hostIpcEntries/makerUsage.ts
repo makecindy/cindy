@@ -1,9 +1,3 @@
-/**
- * Registry entries for `maker:usage:*` (today/account/subscription/Codex rate-limit
- * control plane, device-rows export, usage history, and subscription capacity).
- * Sorted by channel name.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const AGENT_KIND: HostIpcSchema = { type: 'string', enum: ['claude-code', 'codex', 'pi'] };
@@ -441,6 +435,12 @@ const USAGE_HISTORY_PAYLOAD: HostIpcSchema = {
       },
     },
     devices: { type: 'array', items: USAGE_DEVICE_SUMMARY, optional: true },
+    activeComputersByYear: { type: 'record', values: { type: 'number' }, optional: true },
+    providersByYear: {
+      type: 'record',
+      values: { type: 'object', properties: { count: { type: 'number' }, partial: { type: 'boolean' } } },
+      optional: true,
+    },
     devicesSyncing: { type: 'boolean', optional: true },
     peerVersion: { type: 'number', optional: true },
     taskDaily: { type: 'array', items: USAGE_HISTORY_TASK_DAY, optional: true },

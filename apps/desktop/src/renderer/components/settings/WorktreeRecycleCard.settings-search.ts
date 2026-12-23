@@ -1,6 +1,5 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Search entries owned by WorktreeRecycleCard (storage governance + recycle queue). */
 export const worktreeRecycleCardSettings = defineSettings({
   worktreeStorageTitle: {
     id: 'settings.worktreeStorage.title',
@@ -35,6 +34,7 @@ export const worktreeRecycleCardSettings = defineSettings({
     titleKey: 'settings.worktreeRecycle.title',
     sectionKey: 'settings.tabs.storage',
     keywordKeys: [
+      'settings.worktreeRecycle.attentionTitle',
       'settings.worktreeRecycle.remote.title',
       'settings.worktreeRecycle.remote.description',
       'settings.worktreeRecycle.remote.confirmKeepTitle',

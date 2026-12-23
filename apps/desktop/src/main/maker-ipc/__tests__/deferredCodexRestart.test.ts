@@ -93,7 +93,6 @@ describe('DeferredCodexRestartService', () => {
     expect(restart).toHaveBeenCalledTimes(1);
     expect(service.isPending()).toBe(false);
 
-    // 收口后的 settle 不再触发重启
     service.onSessionSettled();
     await vi.runOnlyPendingTimersAsync();
     expect(restart).toHaveBeenCalledTimes(1);
@@ -153,9 +152,6 @@ describe('DeferredCodexRestartService', () => {
   });
 
   it('schedule 缺省 applyRuntime 时保留已登记回调(跨设置域原子接续)', async () => {
-    // spawn 配置变更(自身无 runtime 维度)登记时不传回调 —— service 侧 preserve,
-    // 不丢 memory 域排队中的 native 同步工作;调用方侧 peek-then-schedule 会被
-    // prepare 的 await 窗口打断(codex/greptile review 第 2 轮)。
     const order: string[] = [];
     const restart = vi.fn(async () => {
       order.push('restart');
@@ -178,7 +174,6 @@ describe('DeferredCodexRestartService', () => {
     const memoryRuntime = async () => {};
     service.schedule('memory-change', memoryRuntime);
     expect(service.takePendingApplyRuntime()).toBe(memoryRuntime);
-    // 取走后回调清空,但登记本身仍在(重启仍会兑现)。
     expect(service.takePendingApplyRuntime()).toBeNull();
     expect(service.isPending()).toBe(true);
   });
@@ -367,7 +362,6 @@ describe('DeferredCodexRestartService', () => {
     );
     service.onSessionSettled();
     await Promise.resolve();
-    // runtime 还挂着时 owner 边界 clear —— in-flight 兑现整体失效
     service.clear();
     resolveRuntime();
     await vi.runOnlyPendingTimersAsync();
@@ -417,7 +411,6 @@ describe('DeferredCodexRestartService', () => {
     );
     service.onSessionSettled();
     await Promise.resolve();
-    // 旧 runtime 还挂着时用户再次变更(busy 路径)覆盖登记
     service.schedule('settings-change', kind === 'mcp' ? undefined : async () => {
       order.push('second');
     });
@@ -451,7 +444,6 @@ describe('DeferredCodexRestartService', () => {
     service.onSessionSettled();
     await Promise.resolve();
     await Promise.resolve();
-    // 第一次 restart 还挂着时又来一次变更登记
     if (kind !== 'mcp') {
       service.schedule('memory-change', async () => {
         runtimes.push('second');
@@ -464,7 +456,6 @@ describe('DeferredCodexRestartService', () => {
     resolveRestart();
     await Promise.resolve();
     await Promise.resolve();
-    // 本轮不收口:pending 保持, second 尚未应用
     expect(service.isPending()).toBe(true);
     expect(runtimes).toEqual(['first']);
     expect(snapshots).toEqual([1]);
@@ -590,7 +581,6 @@ describe('runMemoryChangeWithCodexRestart', () => {
     expect(deps.finalize).toHaveBeenCalledTimes(1);
     expect(deps.cancel).not.toHaveBeenCalled();
     expect(deps.scheduleDeferredRestart).not.toHaveBeenCalled();
-    // 立即路径成功后必须丢弃旧的延迟登记 —— 旧 applyRuntime 不能再回放旧设置
     expect(deps.clearDeferredRestart).toHaveBeenCalledTimes(1);
   });
 
@@ -692,8 +682,6 @@ describe('runMemoryChangeWithCodexRestart', () => {
   });
 
   it('applyRuntime 缺省的立即路径: 原子取走并补执行排队回调,再 clear + finalize', async () => {
-    // 子代理 spawn 配置的立即路径:自身无 runtime 工作,但 clear 前必须把 Memory 域
-    // 排队中的回调补执行,否则静默丢工作(review 第 2 轮)。
     const deps = createDeps();
     const order: string[] = [];
     const takePendingApplyRuntime = vi.fn(() => async () => {
@@ -736,9 +724,6 @@ describe('runMemoryChangeWithCodexRestart', () => {
   });
 
   it('busy 路径 persist 后 stillValid 变 false: 不登记延迟重启(owner boundary 窗口)', async () => {
-    // persist 与登记之间还有一个 await 边界:owner boundary 在该窗口清掉旧登记后,
-    // 旧 owner 的变更不得再 schedule —— 其定时器会重启新 owner 的 Codex runtime
-    // (codex review P1 第 3 轮)。写入已由 persist 内的 scope 校验守卫。
     const deps = createDeps();
     deps.prepare.mockRejectedValueOnce(new CodexCredentialModeSwitchBusyError(['s1']));
     let ownerScopeFlipped = false;
@@ -755,9 +740,6 @@ describe('runMemoryChangeWithCodexRestart', () => {
   });
 
   it('立即路径 inherited-runtime 期间 owner 失效: 不 clear 不 finalize, 只释放 guard', async () => {
-    // teardown 在 inherited-runtime 的 await 期间完成时,holder/maker facade 已是
-    // 新 owner 的 —— 继续 clear/finalize 会清掉新 owner 的登记并关闭其 runtime
-    // (review 第 5 轮)。过期路径只走 cancel 释放原 guard。
     const deps = createDeps();
     let ownerScopeFlipped = false;
     const takePendingApplyRuntime = vi.fn(() => async () => {

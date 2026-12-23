@@ -5,7 +5,7 @@ import { mcpAppFrameUrlAllowed } from '@cindy/maker-shared/mcp-apps';
 import { navigateRemoteSettings, parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { router } from 'expo-router';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { useTheme } from '@/theme';
 import { NativeMcpAppHost, NativeMcpAppSlot, mcpAppSurfaceAvailable } from './NativeMcpAppSurface';
@@ -22,10 +22,8 @@ const Context = createContext<{
 export const useMcpAppViews = () => useContext(Context);
 export { NativeMcpAppSlot, mcpAppSurfaceAvailable };
 
-/** Hosts stay at the app root; native slots place their content inline inside
- * the real navigation screen. No root overlay, coordinates or touch interception. */
 export function McpAppViewsProvider({ children }: { children: ReactNode }) {
-  const { invoke, readDeviceList, getUserCloseEpoch, onUserClose } = useDeviceLink();
+  const { invoke, readDeviceList, getUserCloseEpoch, onUserClose, prepareViewPackageLink } = useDeviceLinkActions();
   const views = useRef(new Set<McpAppView>());
   const mounted = useRef(true);
   const [, refresh] = useState(0);
@@ -77,18 +75,17 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
         if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password)
           throw new Error('MCP_APP_INVALID_LINK');
         await Linking.openURL(parsed.href);
-      }, getMobileAuthOwner().generation, placeholder, isPlugin, getUserCloseEpoch, onUserClose, isPageSession);
+      }, getMobileAuthOwner().generation, placeholder, isPlugin, getUserCloseEpoch, onUserClose, isPageSession, prepareViewPackageLink);
     views.current.add(view);
     changed();
     void view.open(context, () => mounted.current && AppState.currentState !== 'background' && quotaVisible());
     return view;
-  }, [invoke, readDeviceList, changed, getUserCloseEpoch, onUserClose]);
+  }, [invoke, readDeviceList, changed, getUserCloseEpoch, onUserClose, prepareViewPackageLink]);
   useEffect(() => {
     mounted.current = true;
     const subscription = AppState.addEventListener('change', (state) => {
       const active = state === 'active';
       if (!active) void getMobileHeights()?.flush();
-      // iOS can briefly become inactive both before and after backgrounding.
       if (state === 'inactive') return;
       if (!active) for (const view of views.current) void view.close();
       setForeground(active);
@@ -123,16 +120,12 @@ function McpAppWebView({ view }: { view: McpAppView }) {
   if (!document || !nativeDocument) return null;
   return <WebView ref={bind} source={nativeDocument.source}
     style={{ height: view.state.height, backgroundColor: colors.surface }}
-    // size-changed owns the viewport height; the message list owns scrolling.
-    // In particular, keyboard insets must not turn an inline card into a scroller.
     scrollEnabled={view.isPageSession} bounces={false}
     automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
     showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}
     originWhitelist={['*']} allowFileAccess={false} allowUniversalAccessFromFileURLs={false}
     sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false}
     incognito={Platform.OS === 'ios'} cacheEnabled={false} domStorageEnabled
-    // A different loopback origin per View isolates web storage. Android's
-    // incognito prop clears the process-wide cookie jar, breaking other Apps.
     javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows
     allowsInlineMediaPlayback={false} mediaPlaybackRequiresUserAction
     onShouldStartLoadWithRequest={(request) => {

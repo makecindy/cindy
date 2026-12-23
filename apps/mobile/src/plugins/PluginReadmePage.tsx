@@ -17,7 +17,6 @@ type ReadmeState =
   | { status: "failed" }
   | { status: "ready"; content: GhostReadmeContent | null };
 
-/** Full-page reader for a plugin's detailed introduction; read-only, fetched when opened. */
 export function PluginReadmePage({
   deviceId,
   pluginId,
@@ -57,6 +56,7 @@ export function PluginReadmePage({
   if (state.status === "ready" && content && imageSources)
     return (
       <MarkdownFileReader
+        onFailure={() => setState({ status: "failed" })}
         markdown={content.markdown}
         imageSources={imageSources}
         testID="plugins.readme.content"

@@ -1,9 +1,3 @@
-/**
- * xdt-helper/set_worker_runtime.ts —— Lead 给自己团队里已开始的 Worker 换引擎、模型、来源、
- * 推理强度与 Fast。与用户在 Worker 任务的模型面板里重新选择同一套宿主事务：选择登记后在下一条
- * send_to_worker 时生效，已有待生效选择时省略 agent 即修改那次选择。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -12,7 +6,7 @@ import type { ControlResult } from '../lizi_xdtHelperMcpServer.js';
 import { okPayload, errorPayload } from './_payload.js';
 import { LOCAL_AGENT_DEVICE, resolveProviderDevicePatch } from './create_worker.js';
 
-const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 type WorkerRuntimeAgent = 'claude-code' | 'codex' | 'pi';
 type WorkerRuntimeEffort = (typeof EFFORT_VALUES)[number];
 

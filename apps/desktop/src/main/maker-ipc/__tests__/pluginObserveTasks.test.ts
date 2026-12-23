@@ -1,17 +1,20 @@
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
+import { beginAppSessionBoundary } from '../../appSessionState.js';
+import { handlePluginObserveRequest } from '../../cindy-brain/pluginObserveSlot.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../localDb/client/current.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
+import { getSessionInterruptionBootAt, setHostAutoContinuePendingRegistry, setSessionInterruptionBootAtForTests } from '../../localDb/sessionInterruptionBoot.js';
 
 const mocks = vi.hoisted(() => ({
-  workdirs: vi.fn<() => Promise<Array<{ path: string; exists: boolean }>>>(),
+  stat: vi.fn<(path: string) => Promise<{ isDirectory(): boolean }>>(),
   phases: new Map<string, { phase: string; attention: boolean }>(),
   snapshots: vi.fn<() => Map<string, { phase: string; attention: boolean }>>(),
 }));
-vi.mock('../../localDb/ipc/recentWorkdirsCore.js', () => ({ listRecentWorkdirs: mocks.workdirs }));
+vi.mock('node:fs/promises', async importOriginal => ({ ...await importOriginal<typeof import('node:fs/promises')>(), stat: mocks.stat }));
 vi.mock('../../agent-island/current.js', () => ({
   getAgentIslandService: () => ({ getSessionActivityFlags: mocks.snapshots }),
 }));
@@ -22,7 +25,9 @@ import { setSessionActivityProvisioningLookup, setSessionActivityWorkerPermissio
 
 let db: Database.Database;
 let client: DbClient;
-const readDb = vi.fn(({ sql, params }: { sql: string; params: unknown[] }) => db.prepare(sql).raw().all(...params));
+const readRows = ({ sql, params, named }: { sql: string; params: unknown[]; named?: boolean }) =>
+  db.prepare(sql).raw(!named).all(...params);
+const readDb = vi.fn(readRows);
 
 beforeEach(() => {
   db = new Database(':memory:');
@@ -33,8 +38,12 @@ beforeEach(() => {
       agent_kind TEXT NOT NULL DEFAULT 'cc', source TEXT NOT NULL DEFAULT 'desktop', orca_role TEXT, orca_remote_lead TEXT,
       remote_host_id TEXT, agent_device_id TEXT, hidden_at INTEGER, side_chat_promoted INTEGER NOT NULL DEFAULT 0,
       active_turn_started_at INTEGER, last_turn_ended_at INTEGER, cleared_at INTEGER,
-      last_activity_at INTEGER, user_send_at INTEGER, updated_at INTEGER NOT NULL
+      last_activity_at INTEGER, user_send_at INTEGER, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL DEFAULT 0
     );
+    CREATE INDEX idx_sessions_workdir_created ON sessions(working_dir, created_at, id);
+    CREATE INDEX idx_sessions_workspace_kind ON sessions(workspace_kind);
+    CREATE TABLE recent_workdirs (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);
+    INSERT INTO recent_workdirs VALUES ('/repo', 2), ('/gone', 1);
     CREATE TABLE messages (session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL, rewind_at INTEGER);
     CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);
     CREATE INDEX idx_messages_rewind_at ON messages(rewind_at);
@@ -42,7 +51,7 @@ beforeEach(() => {
     CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE);
     CREATE TABLE schedules (id TEXT PRIMARY KEY, source TEXT NOT NULL);
     CREATE TABLE schedule_runs (id TEXT PRIMARY KEY, schedule_id TEXT, session_id TEXT, fired_at INTEGER,
-      status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, cost_attribution TEXT);
+      status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, cost_attribution TEXT, result_text TEXT);
     CREATE TABLE schedule_session_latest_runs (session_id TEXT PRIMARY KEY, run_id TEXT NOT NULL);
     CREATE INDEX idx_schedule_runs_session_latest ON schedule_runs(session_id, fired_at DESC, id DESC) WHERE session_id IS NOT NULL;
     CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT NOT NULL, status TEXT NOT NULL);
@@ -61,11 +70,12 @@ beforeEach(() => {
   const unexpected = (): never => { throw new Error('Expected a Drizzle read'); };
   client = {
     drizzle: createDrizzleProxy(transport),
-    query: unexpected, queryOne: unexpected, exec: unexpected, tx: unexpected,
+    async query<T>(sql: string, params: unknown[] = []) { return readDb({ sql, params, named: true }) as T[]; },
+    queryOne: unexpected, exec: unexpected, tx: unexpected,
     vecAvailable: false, async dispose() {},
   };
   setCurrentDbClient(client, 'test-user');
-  mocks.workdirs.mockReset().mockResolvedValue([{ path: '/repo', exists: true }, { path: '/gone', exists: false }]);
+  mocks.stat.mockReset().mockImplementation(async path => ({ isDirectory: () => path !== '/gone' }));
   mocks.phases.clear();
   mocks.snapshots.mockReset().mockImplementation(() => mocks.phases);
 });
@@ -79,8 +89,6 @@ function insert(id: string, workingDir: string | null, updatedAt: number, extra 
   if (extra) db.prepare(`UPDATE sessions SET ${extra} WHERE id = ?`).run(id);
 }
 
-// SQLite: project lists include local records using another Agent device or shared provider.
-// A known dialogue or SSH task is also readable by ID independently of the project registry.
 it('lists registered project metadata and looks up known ordinary session IDs across workspaces', async () => {
   insert('recent', '/repo', 30);
   insert('worktree', '/repo/.cindy-worktrees/branch', 10, 'last_activity_at = 50');
@@ -118,7 +126,7 @@ it('lists registered project metadata and looks up known ordinary session IDs ac
 
   insert('private-side-chat', '/repo', 99, "source = 'side-chat'");
   insert('promoted', '/repo', 99, "source = 'side-chat', side_chat_promoted = 1");
-  mocks.workdirs.mockClear();
+  mocks.stat.mockClear();
   readDb.mockClear();
   const statuses = await listPluginSessionStatuses([
     'dialogue', 'missing', 'recent', 'other-project', 'remote', 'device', 'shared-agent', 'archived',
@@ -130,7 +138,7 @@ it('lists registered project metadata and looks up known ordinary session IDs ac
     { id: 'device', status: 'idle' }, { id: 'shared-agent', status: 'idle' },
     { id: 'archived', status: 'idle' }, { id: 'promoted', status: 'idle' },
   ]);
-  expect(mocks.workdirs).not.toHaveBeenCalled();
+  expect(mocks.stat).not.toHaveBeenCalled();
   expect(JSON.stringify(readDb.mock.results)).not.toContain('worktree');
   const plans = readDb.mock.calls.flatMap(([{ sql, params }]) =>
     db.prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map(row => row.detail));
@@ -141,7 +149,67 @@ it('lists registered project metadata and looks up known ordinary session IDs ac
   ]));
 });
 
-// The sidebar shows worktree creation before an Agent turn starts. Both plugin reads use that same state.
+it.each([0, 50])('projects only the 200 most recent visible tasks with %i unrelated projects', async projectCount => {
+  const register = db.prepare('INSERT INTO recent_workdirs VALUES (?, 3)');
+  db.transaction(() => {
+    for (let i = 0; i < projectCount; i++) {
+      register.run('/other-' + i);
+      for (let j = 0; j < 20; j++) insert(`unrelated-${i}-${j}`, '/other-' + i, 5_000);
+    }
+    for (let i = 0; i < 205; i++) insert('task-' + i, '/repo', i);
+  })();
+  insert('prefix', '/repo-extra', 999);
+  insert('nested', '/repo/sub', 999);
+  insert('hidden', '/repo', 999, 'hidden_at = 1');
+  insert('old', '/repo', 999, 'last_activity_at = 0, user_send_at = 900');
+  insert('legacy', '/repo/.xdt-worktrees/a', 1, 'user_send_at = 500');
+  insert('conventional', '/repo/.claude/worktrees/b', 1, 'last_activity_at = 600');
+  const assertAuthorized = vi.fn();
+  const response = await handlePluginObserveRequest(
+    { projectTasks: listPluginObserveTasks, openTask: vi.fn() },
+    { kind: 'project-tasks', project: '/repo' }, assertAuthorized,
+  );
+  expect(assertAuthorized).toHaveBeenCalledOnce();
+  if (!response.ok || !response.data.tasks) throw new Error('Expected project tasks');
+  expect(response.data.tasks.map(task => task.id)).toEqual([
+    'conventional', 'legacy', ...Array.from({ length: 198 }, (_, i) => 'task-' + (204 - i)),
+  ]);
+  expect(mocks.stat).toHaveBeenCalledExactlyOnceWith('/repo');
+  expect(readDb.mock.results.slice(0, 3).map(result => result.value.length)).toEqual([1, 5, 200]);
+  expect(JSON.stringify(readDb.mock.results)).not.toContain('unrelated-');
+  const plans = readDb.mock.calls.slice(0, 3).flatMap(([{ sql, params }]) =>
+    db.prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map(row => row.detail));
+  expect(plans).toEqual(expect.arrayContaining([
+    expect.stringContaining('idx_sessions_workdir_created (working_dir>?)'),
+    expect.stringContaining('idx_sessions_workdir_created (working_dir=?)'),
+  ]));
+  expect(plans.some(plan => plan.startsWith('SCAN sessions'))).toBe(false);
+});
+
+it('checks only registered aliases, and rejects a changed owner before the next filesystem probe', async () => {
+  db.exec("INSERT INTO recent_workdirs VALUES ('/gone/.worktrees/live', 3)");
+  insert('alias', '/gone/.worktrees/live', 1);
+  await expect(listPluginObserveTasks('/gone')).resolves.toMatchObject([{ id: 'alias' }]);
+  expect(mocks.stat.mock.calls).toEqual([['/gone'], ['/gone/.worktrees/live']]);
+  mocks.stat.mockClear().mockImplementationOnce(async () => {
+    setCurrentDbClient(client, 'other-owner');
+    return { isDirectory: () => false };
+  });
+  await expect(listPluginObserveTasks('/gone')).rejects.toThrow('PERMISSION_DENIED');
+  expect(mocks.stat).toHaveBeenCalledExactlyOnceWith('/gone');
+});
+
+it('retains platform-specific case, separator and worktree grouping for drive and UNC paths', async () => {
+  for (const root of ['C:/RÉPO', '//server/RÉPO']) {
+    db.prepare('INSERT INTO recent_workdirs VALUES (?, 3)').run(root);
+    insert(root, root + '/.cindy-worktrees/a', 2);
+    insert(root + '-case', root.toLowerCase().replaceAll('/', '\\'), 1);
+    const tasks = await listPluginObserveTasks(root + '/');
+    expect(tasks.map(task => task.id)).toEqual(process.platform === 'win32' ? [root, root + '-case'] : [root]);
+  }
+  expect(mocks.stat.mock.calls).toEqual([['C:/RÉPO'], ['//server/RÉPO']]);
+});
+
 it('projects worktree creation and failure only for active records', async () => {
   insert('queued', '/repo', 1);
   insert('failed', '/repo', 2);
@@ -161,8 +229,6 @@ it('projects worktree creation and failure only for active records', async () =>
   ]);
 });
 
-// SQLite regression: Desktop owns a Worker permission card separately from the Lead's turn.
-// Checking Agent Island alone returned running or done while the card still awaited a decision.
 it('reads a pending Desktop Worker permission until its owner changes or the card settles', async () => {
   insert('lead', '/repo', 1);
   const bridge = new OrcaWorkerPermissionConfirmBridge({ broadcast: () => {} });
@@ -209,7 +275,6 @@ it('returns only still-visible local rows after reading their sidebar activity',
   ]);
 });
 
-// unit: sidebar parity for Orca leads (orcaLeadWorkerAttention.ts) — a lead must not look idle while its worker waits or failed.
 it('lifts local worker error and awaiting onto the lead with one batched activity read', async () => {
   for (const id of ['lead-wait', 'lead-error', 'lead-remote', 'lead-done']) insert(id, '/repo', 1, "orca_role = 'lead'");
   for (const id of ['w-wait', 'w-error', 'w-remote', 'w-old']) insert(id, '/repo', 1, "orca_role = 'worker'");
@@ -246,7 +311,6 @@ it('rejects unregistered or missing projects and opens only listable tasks', asy
   await expect(assertPluginObservableTask('missing')).rejects.toThrow('TARGET_UNAVAILABLE');
 });
 
-// Unit coverage for the status-only contract. The old projection mock could hide a body in the DB worker reply.
 it('batches visible terminal hints and preserves native completion, interruption, clear and rewind semantics', async () => {
   const errors = [
     ['malformed', 'private-error-body', 'error'],
@@ -258,9 +322,10 @@ it('batches visible terminal hints and preserves native completion, interruption
     ['non-text', Buffer.from('{"dismissed":true}'), 'idle'],
   ] as const;
   const message = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)');
+  const now = Date.now();
   for (const [id, content] of errors) {
     insert(id, '/repo', 1);
-    message.run(id, 'error', content, 15, null);
+    message.run(id, 'error', content, now, null);
   }
   insert('completed', null, 1, "workspace_kind = 'dialogue', active_turn_started_at = 10, last_turn_ended_at = 20");
   message.run('completed', 'error', 'private-error-body', 20, null);
@@ -270,10 +335,9 @@ it('batches visible terminal hints and preserves native completion, interruption
   message.run('cleared', 'error', 'private-error-body', 20, null);
   insert('interrupted', '/repo', 1, 'active_turn_started_at = 21, last_turn_ended_at = 19, cleared_at = 20');
   insert('unread', '/repo', 1);
-  message.run('unread', 'error', 'private-error-body', 20, null);
+  message.run('unread', 'error', 'private-error-body', now, null);
   mocks.phases.set('unread', { phase: 'completed', attention: true });
 
-  // SQLite evaluates this view column only when a query actually touches the body.
   db.function('error_content', (role, content) => {
     if (role !== 'error') throw new Error('Ordinary message body read');
     return content;
@@ -288,13 +352,12 @@ it('batches visible terminal hints and preserves native completion, interruption
     { id: 'completed', status: 'idle' }, { id: 'cleared', status: 'idle' },
     { id: 'interrupted', status: 'error' }, { id: 'unread', status: 'error' },
   ]);
-  expect(readDb.mock.calls).toHaveLength(3); // facts, batched error hints, final IDs for the local page
+  expect(readDb.mock.calls).toHaveLength(3);
   expect(JSON.stringify(readDb.mock.results)).not.toContain('private-');
   readDb.mockClear();
   await expect(listPluginSessionStatuses(ids, 'device-link')).resolves.toEqual(statuses);
-  expect(readDb.mock.calls).toHaveLength(2); // remote delivery checks IDs in the dispatcher
+  expect(readDb.mock.calls).toHaveLength(2);
 
-  // Dismissing the error exposes the still-unread completion on the same session.
   db.prepare('UPDATE stored_messages SET content = ? WHERE session_id = ?').run('{"dismissed":true}', 'unread');
   await expect(listPluginSessionStatuses(['unread'])).resolves.toEqual([{ id: 'unread', status: 'done' }]);
 });
@@ -326,4 +389,41 @@ it.each([
     return new Map();
   });
   await expect(read()).rejects.toThrow('PERMISSION_DENIED');
+});
+
+const ownerChangeDuringStatusRead = [
+  { stage: 'task rows', query: 1, teardown: false },
+  { stage: 'worker rows', query: 2, teardown: false },
+  { stage: 'error-tail rows', query: 3, teardown: false },
+  { stage: 'error-tail rows during teardown before the DB changes', query: 3, teardown: true },
+] as const;
+
+it.each([...ownerChangeDuringStatusRead.flatMap(scenario => [
+  { ...scenario, query: scenario.query + 2, entry: 'project tasks', read: () => listPluginObserveTasks('/repo') },
+  { ...scenario, entry: 'session statuses', read: () => listPluginSessionStatuses(['lead']) },
+]), ...['registration', 'working directories'].map((stage, index) => ({
+  stage, query: index + 1, teardown: false, entry: 'project tasks', read: () => listPluginObserveTasks('/repo'),
+}))])('does not project an interruption after $entry loses its owner during $stage', async ({ read, query, teardown }) => {
+  insert('lead', '/repo', 1, "orca_role = 'lead', active_turn_started_at = 100");
+  insert('worker', '/repo', 1, "orca_role = 'worker'");
+  db.exec("INSERT INTO orca_teams VALUES ('team', 'lead', 'active'); INSERT INTO orca_workers VALUES ('worker-row', 'team', 'worker', NULL)");
+  const isPending = vi.fn(() => true);
+  const bootAt = getSessionInterruptionBootAt();
+  setSessionInterruptionBootAtForTests(200);
+  setHostAutoContinuePendingRegistry({ isPending, noteTurnEnded: () => false, noteVisibilityLost: () => false });
+  onTestFinished(() => {
+    setSessionInterruptionBootAtForTests(bootAt);
+    setHostAutoContinuePendingRegistry(null);
+  });
+  for (let index = 1; index < query; index += 1) readDb.mockImplementationOnce(readRows);
+  readDb.mockImplementationOnce((request) => {
+    const rows = readRows(request);
+    if (teardown) onTestFinished(beginAppSessionBoundary());
+    else setCurrentDbClient(client, 'next-owner');
+    return rows;
+  });
+
+  await expect(read()).rejects.toThrow('PERMISSION_DENIED');
+  expect(readDb.mock.calls).toHaveLength(query);
+  expect(isPending).not.toHaveBeenCalled();
 });

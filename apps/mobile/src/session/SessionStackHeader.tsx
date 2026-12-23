@@ -1,10 +1,11 @@
 import { Stack } from 'expo-router';
-import { useMemo } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { Menu } from 'lucide-react-native';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { iconSize, iconStroke, useTheme } from '@/theme';
 import { navigationChrome } from '@/theme/tokens';
+import { useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { useNavigationCallback } from '@/platform/chrome/useNavigationCallback';
 import { useStableValue } from '@/utils/useStableValue';
 import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
@@ -14,41 +15,57 @@ import {
   type SessionHeaderNativeActionsProps, type SessionHeaderNativeTitleProps,
 } from './SessionHeaderNativeControls';
 
-type ActionsProps = Pick<SessionHeaderNativeActionsProps, 'available' | 'detailsOnly' | 'screen'> & {
-  filesDisabled: boolean;
-  filesDisabledReason?: string | null;
-  onFiles(): void;
-  onDetails(): void;
-  onDesktop(): void;
-};
+type ActionsProps = Omit<SessionHeaderNativeActionsProps, 'moreLabel'>;
 
-/** Real toolbar buttons retain the system's side/bottom navigation adaptation. */
-export function SessionStackActions({ available, detailsOnly, screen, filesDisabled,
-  onFiles, onDetails, onDesktop }: ActionsProps) {
+function toolbarIcon(icon: ActionsProps['shortcuts'][number]['icon']) {
+  switch (icon) {
+    case 'desktop': return require('../../assets/navigation/monitor.png') as number;
+    case 'files': return require('../../assets/navigation/folder.png') as number;
+    case 'screen': return 'iphone';
+    case 'gamepad': return 'gamecontroller';
+    case 'globe': return 'globe';
+    case 'panel': return 'rectangle.split.2x1';
+  }
+}
+
+function useStableShortcuts(actions: ActionsProps['shortcuts']) {
+  const current = useRef(actions);
+  useLayoutEffect(() => {
+    current.current = actions;
+    return () => { current.current = []; };
+  }, [actions]);
+  return useStableValue(actions.map(action => ({
+    ...action, onPress: () => {
+      const active = current.current.find(candidate => candidate.id === action.id);
+      if (active && !active.disabled) active.onPress();
+    },
+  })), (a, b) => a.length === b.length && a.every((item, i) => {
+    const next = b[i];
+    return item.id === next.id && item.icon === next.icon && item.label === next.label
+      && item.disabled === next.disabled && item.disabledReason === next.disabledReason;
+  }));
+}
+
+export function SessionStackActions({ available, detailsOnly, shortcuts, onDetails }: ActionsProps) {
   const { t } = useTranslation();
-  const desktopLabel = t('remoteDesktop.title');
-  const filesLabel = t('session.presentation.overview.actions.files.a11y');
   const moreLabel = t('session.menu.details');
-  const pressDesktop = useNavigationCallback(onDesktop);
-  const pressFiles = useNavigationCallback(onFiles);
   const pressDetails = useNavigationCallback(onDetails);
-  const pressScreen = useNavigationCallback(screen?.onPress);
-  const hasScreen = !!screen;
-  const screenLabel = screen?.label;
-  // Stack.Toolbar derives options from children identity. Keep the whole array
-  // stable through navigation feedback and unrelated message/store updates.
-  const items = useMemo(() => [
-    detailsOnly ? null : <Stack.Toolbar.Button key="desktop"
-      icon={require('../../assets/navigation/monitor.png')} iconRenderingMode="template"
-      accessibilityLabel={desktopLabel} disabled={!available} onPress={pressDesktop} />,
-    detailsOnly ? null : hasScreen ? <Stack.Toolbar.Button key="screen" icon="iphone"
-      accessibilityLabel={screenLabel} disabled={!available} onPress={pressScreen} />
-      : <Stack.Toolbar.Button key="files" icon={require('../../assets/navigation/folder.png')} iconRenderingMode="template"
-        accessibilityLabel={filesLabel} disabled={!available || filesDisabled} onPress={pressFiles} />,
+  const actions = useStableShortcuts(detailsOnly ? [] : shortcuts);
+  const sideBar = useSystemNavigationBack();
+  const items = useMemo(() => sideBar ? [
+    ...actions.map(action => (
+      <Stack.Toolbar.Button key={action.id} icon={toolbarIcon(action.icon)} iconRenderingMode="template"
+        accessibilityLabel={action.label} accessibilityHint={action.disabledReason ?? undefined}
+        disabled={!available || action.disabled} onPress={action.onPress} />
+    )),
     <Stack.Toolbar.Button key="details" icon="ellipsis" accessibilityLabel={moreLabel}
       disabled={!available} onPress={pressDetails} />,
-  ], [available, detailsOnly, filesDisabled, desktopLabel, filesLabel, moreLabel, hasScreen, screenLabel,
-    pressDesktop, pressFiles, pressDetails, pressScreen]);
+  ] : (
+    <Stack.Toolbar.View hidesSharedBackground>
+      <SessionHeaderNativeActions available={available} detailsOnly={detailsOnly}
+        shortcuts={actions} moreLabel={moreLabel} onDetails={pressDetails} />
+    </Stack.Toolbar.View>
+  ), [sideBar, available, detailsOnly, moreLabel, actions, pressDetails]);
   return <Stack.Toolbar placement="right">{items}</Stack.Toolbar>;
 }
 
@@ -59,43 +76,43 @@ type HeaderProps = ActionsProps & SessionHeaderNativeTitleProps & {
   onOpenSessionList?: () => void;
 };
 
-/** Horizontal system header keeps the existing custom title and native actions. */
 export function SessionStackHeader({ titleMaxWidth, listOnly, onBack, onOpenSessionList,
-  available, detailsOnly, screen, filesDisabled, filesDisabledReason, onFiles, onDetails, onDesktop,
-  title, projectIcon, tags, pinned, syncing, syncingImmediately, notice, onTagsPress, onTitleDoubleTap }: HeaderProps) {
+  available, detailsOnly, shortcuts, onDetails,
+  title, projectIcon, automation, tags, pinned, syncing, syncingImmediately, notice, onTagsPress, onTitleDoubleTap }: HeaderProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const backLabel = t('shared.back');
   const listLabel = t('home.drawer.openA11y');
-  const desktopLabel = t('remoteDesktop.title');
-  const filesLabel = t('session.presentation.overview.actions.files.a11y');
-  const moreLabel = t('session.menu.details');
   const pressBack = useNavigationCallback(onBack);
   const pressList = useNavigationCallback(onOpenSessionList);
-  const pressDesktop = useNavigationCallback(onDesktop);
-  const pressFiles = useNavigationCallback(onFiles);
-  const pressDetails = useNavigationCallback(onDetails);
-  const pressScreen = useNavigationCallback(screen?.onPress);
   const pressTags = useNavigationCallback(onTagsPress);
+  const pressAutomation = useNavigationCallback(automation?.onPress);
   const rename = useNavigationCallback(onTitleDoubleTap);
   const hasList = !!onOpenSessionList;
-  const hasScreen = !!screen;
-  const screenLabel = screen?.label;
+  const hasAutomation = !!automation;
+  const automationLabel = automation?.label;
   const canPressTags = !!onTagsPress;
   const canRename = !!onTitleDoubleTap;
-  // Tags are JSON presentation data; equal snapshots may arrive as new arrays.
-  // Compare all fields, including removals, rather than freezing visible data.
   const stableTags = useStableValue(tags, (previous, next) => reuseJsonSnapshot(previous, next) === previous);
   const screenOptions = useMemo(() => ({ headerShown: true, headerTransparent: true,
       headerShadowVisible: false, headerBackVisible: false, headerTitleAlign: 'center' as const,
       headerStyle: { backgroundColor: 'transparent' }, headerTintColor: colors.textPrimary,
-      // Route-owned title options survive its unmount during a pop transition.
       headerTitle: () => <View style={{ width: titleMaxWidth, height: navigationChrome.target,
         minWidth: 0, flexShrink: 1, overflow: 'hidden', justifyContent: 'center' }}>
-        <SessionHeaderNativeTitle projectIcon={projectIcon} title={title} pinned={pinned} tags={stableTags} onTagsPress={canPressTags ? pressTags : undefined}
-          onTitleDoubleTap={canRename ? rename : undefined} syncing={syncing} syncingImmediately={syncingImmediately} notice={notice} />
+        <SessionHeaderNativeTitle
+          projectIcon={projectIcon}
+          automation={hasAutomation ? { label: automationLabel!, onPress: pressAutomation } : undefined}
+          title={title}
+          pinned={pinned}
+          tags={stableTags}
+          onTagsPress={canPressTags ? pressTags : undefined}
+          onTitleDoubleTap={canRename ? rename : undefined}
+          syncing={syncing}
+          syncingImmediately={syncingImmediately}
+          notice={notice}
+        />
       </View>,
-    }), [colors.textPrimary, titleMaxWidth, title, projectIcon, pinned, stableTags, canPressTags, canRename,
+    }), [colors.textPrimary, titleMaxWidth, title, projectIcon, hasAutomation, automationLabel, pressAutomation, pinned, stableTags, canPressTags, canRename,
       pressTags, rename, syncing, syncingImmediately, notice]);
   const leftItems = useMemo(() => listOnly ? (
     <Stack.Toolbar.Button icon="sidebar.left" accessibilityLabel={listLabel}
@@ -111,19 +128,9 @@ export function SessionStackHeader({ titleMaxWidth, listOnly, onBack, onOpenSess
         </HomeHeaderGlassButton>
       </Stack.Toolbar.View> : null,
     ], [listOnly, backLabel, pressBack, hasList, listLabel, pressList, colors.textPrimary]);
-  const rightItems = useMemo(() => (
-      <Stack.Toolbar.View hidesSharedBackground>
-        <SessionHeaderNativeActions available={available} detailsOnly={detailsOnly}
-          desktopLabel={desktopLabel} filesLabel={filesLabel} moreLabel={moreLabel}
-          files={{ disabled: filesDisabled, disabledReason: filesDisabledReason ?? null }}
-          onDetails={pressDetails} onDesktop={pressDesktop}
-          screen={hasScreen ? { label: screenLabel!, onPress: pressScreen } : undefined} onAction={pressFiles} />
-      </Stack.Toolbar.View>
-    ), [available, detailsOnly, desktopLabel, filesLabel, moreLabel, filesDisabled, filesDisabledReason,
-      pressDetails, pressDesktop, hasScreen, screenLabel, pressScreen, pressFiles]);
   return <>
     <Stack.Screen options={screenOptions} />
     <Stack.Toolbar placement="left">{leftItems}</Stack.Toolbar>
-    <Stack.Toolbar placement="right">{rightItems}</Stack.Toolbar>
+    <SessionStackActions available={available} detailsOnly={detailsOnly} shortcuts={shortcuts} onDetails={onDetails} />
   </>;
 }

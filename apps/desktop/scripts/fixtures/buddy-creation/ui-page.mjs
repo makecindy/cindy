@@ -11,24 +11,33 @@ export default {
     },
     'src/renderer/hooks/useModelRouteDevices': 'export const useModelRouteDevices = () => ({ devices: [], leadAgentDeviceId: null });',
   },
-  cases: { remote: { about: 'Select the main computer for a new buddy' }, default: { about: 'Pending optimistic creation must not show a duplicate-name error (#10298)' } },
+  cases: { 'remote-model-sync': { about: 'Edit a remote buddy after a model sync rejection' }, remote: { about: 'Select the main computer for a new buddy' }, default: { about: 'Pending optimistic creation must not show a duplicate-name error (#10298)' } },
   async ready(page) {
     await page.getByRole('dialog').waitFor();
     await page.locator('input').fill('Mika');
     await page.waitForFunction(() => !document.querySelector('button[type="submit"]')?.disabled);
   },
   async check(page, ui) {
-    if (ui.case === 'remote') {
+    if (ui.case === 'remote' || ui.case === 'remote-model-sync') {
       const selector = page.getByRole('combobox', { name: await ui.t('bots.cloud.homeLabel') });
       assert.equal(await selector.innerText(), await ui.t('bots.cloud.thisComputer'));
       await selector.click();
       await page.getByRole('option', { name: 'Studio B' }).click();
+      if (ui.case === 'remote-model-sync') {
+        await page.locator('button[type="submit"]').click();
+        const alert = page.getByRole('alert');
+        await alert.waitFor();
+        await ui.capture('model-sync');
+        assert.equal(await alert.innerText(), await ui.t('bots.guided.remoteModelSyncRequired', { device: 'Studio B' }));
+        assert.equal(await page.getByRole('textbox').isEditable(), true);
+        assert.equal(await selector.isEnabled(), true);
+        return;
+      }
       await ui.capture('main-computer');
       return;
     }
     await page.locator('button[type="submit"]').click();
     await page.waitForFunction(() => document.querySelector('button[type="submit"]')?.disabled);
-    // Wait until the real store has emitted the optimistic row, not only the local busy state.
     await page.waitForFunction(() => window.__buddyCreationPending === true);
     await ui.capture('creating');
     assert.equal(await page.getByRole('alert').count(), 0, 'Its own optimistic profile is not a duplicate');

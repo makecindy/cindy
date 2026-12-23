@@ -1,30 +1,6 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Button } from '@/components/ui/button';
-/**
- * RewindPreviewDialog
- * ---------------------------------------------------------------------------
- * 5 状态对话框（Running / Loading / Default / Empty / Error），共享同一套结构与视觉规格。
- *
- * 流程：
- *   open=true + running → 直接确认 Stop + Rewind，不读取会立刻过期的 preview
- *   open=true + idle    → 进 Loading → 调 rewindPreview(sessionId, clientId)
- *               ├─ filesChanged.length > 0       → Default（文件清单 + summary）
- *               ├─ conversationOnly              → Empty（说明文件恢复不可用）
- *               ├─ filesChanged.length == 0      → Empty（无文件改动）
- *               └─ canRewind=false 或抛错        → Error（红色 alert + "知道了"）
- *
- *   Confirm 点击（Running / Default / Empty）→ 调 rewindCommit(stopIfRunning=true)
- *             Empty 额外传 allowFileRestore:false，绑定预览时的 conversation-only 承诺
- *                                             → 成功后 onCommitted(session)
- *                                                  → 失败 toast.error 但保持弹窗开
- *
- * 不负责：composer 预填、消息列表重拉、sidebar 同步——这些由调用方
- * （UserMessage）在 onCommitted 回调里串起来，因为它知道 user 消息原文。
- *
- * SDK 限制：RewindFilesResult 只给 filesChanged: string[] + 总 insertions/deletions，
- * 不给 per-file diff 数据。每行只显路径，cursor-default 不可点（hover tooltip 提示）。
- */
 
 import { useCallback, useEffect, useState } from 'react';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
@@ -41,7 +17,6 @@ import type { Session } from '@/lib/ccAgent.types';
 
 type DialogState =
   | { kind: 'running' }
-  // A batch needs the exact withdrawal list from a stopped task before confirmation.
   | { kind: 'batch-running' }
   | { kind: 'loading' }
   | {
@@ -50,24 +25,16 @@ type DialogState =
       insertions: number;
       deletions: number;
     }
-  // empty: 对话可以回退，但文件层面要么没有改动，要么没有可用的恢复点；
-  // note 用于把这两种用户可见结果明确区分。
   | { kind: 'empty'; note?: string }
-  // error: 真硬错（IPC 抛错，非 SDK 软拒绝）—— 阻塞 Confirm
   | { kind: 'error'; errorText: string };
 
 interface RewindPreviewDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   sessionId: string;
-  /** clientId of the user message to rewind to (== messages.client_id). */
   clientId: string;
-  /** Selects the stop-then-rewind confirmation while a turn is active. */
   sessionRunning: boolean;
   queuedBatch?: boolean;
-  /** Called after a successful commit with the updated session row. The
-   *  callback is responsible for composer pre-fill, sidebar bus emit, and
-   *  message reload — Dialog is intentionally agnostic. */
   onCommitted: (session: Session) => void;
 }
 
@@ -87,9 +54,6 @@ export function RewindPreviewDialog({
   const [committing, setCommitting] = useState(false);
   const [batchMessages, setBatchMessages] = useState<RewindFilesResultPayload['queuedBatchMessages']>();
 
-  // (Re-)run dryRun every time the dialog opens for a fresh (sessionId, clientId).
-  // Dialog instance is re-created per open by parent (key={clientId}), but we
-  // also defensively reset state on open transitions.
   useEffect(() => {
     if (!open || committing) return;
     setBatchMessages(undefined);
@@ -114,8 +78,6 @@ export function RewindPreviewDialog({
             deletions: result.deletions ?? 0,
           });
         } else if (result.canRewind && result.conversationOnly) {
-          // The conversation can still rewind, but there is no file restore
-          // plan (for example a non-Git project or missing savepoints).
           setState({
             kind: 'empty',
             note: result.gitSafetyDisabled
@@ -123,12 +85,8 @@ export function RewindPreviewDialog({
               : t('chat.rewind.conversationOnlyNotice'),
           });
         } else if (result.canRewind) {
-          // 文件层面没有检测到改动，仍允许用户回退聊天记录。
           setState({ kind: 'empty' });
         } else {
-          // SDK 软拒绝（最常见："No file checkpoint found for this message"
-          // = 该 user 消息之后没有任何工具改文件；或老 session 没开 checkpointing）。
-          // 对话仍可回退，让用户继续 Confirm；具体原因以 note 形式提示。
           setState({
             kind: 'empty',
             note: result.error || t('chat.rewind.noFilesToRollback'),
@@ -138,13 +96,10 @@ export function RewindPreviewDialog({
       .catch((err: unknown) => {
         if (cancelled) return;
         const code = err instanceof ApiError ? err.code : 'UNKNOWN';
-        // Renderer running state can lag the authoritative main guard by one
-        // event. Upgrade that race to the same stop-then-rewind confirmation.
         if (code === 'SESSION_RUNNING') {
           setState({ kind: queuedBatch ? 'batch-running' : 'running' });
           return;
         }
-        // Other preview-stage errors block confirmation with friendly text.
         const msg =
           code === 'NO_PRIOR_ASSISTANT'
             ? t('chat.rewind.errors.noPriorAssistantPreview')
@@ -182,13 +137,11 @@ export function RewindPreviewDialog({
           : t('chat.rewind.errors.commitGeneric');
       const { toast } = await import('@/lib/toast');
       toast.error(msg);
-      // Keep dialog open so the user can Cancel out themselves.
     } finally {
       setCommitting(false);
     }
   }, [committing, state.kind, sessionId, clientId, batchMessages, onCommitted, onOpenChange, t]);
 
-  // Confirm button enabled on running + preview-confirmable states.
   const canConfirm =
     (state.kind === 'running' || state.kind === 'default' || state.kind === 'empty') &&
     !committing;
@@ -211,7 +164,6 @@ export function RewindPreviewDialog({
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
-          {/* Header */}
           <div className="flex flex-col gap-1.5">
             <AlertDialog.Title className="text-18 font-medium text-[var(--confirm-title)]">
               {isError ? t('chat.rewind.dialog.titleError') : t('chat.rewind.dialog.title')}
@@ -225,7 +177,6 @@ export function RewindPreviewDialog({
             </AlertDialog.Description>
           </div>
 
-          {/* Body — 容器固定 240px 高，5 状态切换 */}
           {!batchRunning && <div className="mt-5">
             {state.kind === 'running' && <BodyRunning />}
             {state.kind === 'loading' && <BodyLoading />}
@@ -244,7 +195,6 @@ export function RewindPreviewDialog({
             </div>
           ) : null}
 
-          {/* Summary（仅 default 显示真实 stats） */}
           {state.kind === 'default' && (
             <div className="mt-3 text-12 text-[var(--settings-section-desc)]">
               {t('chat.rewind.dialog.summaryPrefix', { count: state.filesChanged.length })}
@@ -255,14 +205,12 @@ export function RewindPreviewDialog({
             </div>
           )}
 
-          {/* Error hint */}
           {state.kind === 'error' && (
             <div className="mt-3 text-12 leading-[1.5] text-[var(--settings-section-desc)]">
               {t('chat.rewind.dialog.errorHint')}
             </div>
           )}
 
-          {/* Buttons */}
           <div className="mt-5 flex justify-end gap-2.5">
             {!isError ? (
               <>
@@ -312,8 +260,6 @@ export function RewindPreviewDialog({
     </AlertDialog.Root>
   );
 }
-
-// ─── Body subviews ─────────────────────────────────────────────────────────
 
 function BodyRunning() {
   const { t } = useTranslation();
@@ -415,8 +361,6 @@ function BodyDefault({ files }: { files: string[] }) {
 function BodyError({ errorText }: { errorText: string }) {
   return <ErrorNotice message={errorText} />;
 }
-
-// ─── helpers ───────────────────────────────────────────────────────────────
 
 function describeSummary(state: DialogState, t: TFunction): string {
   if (state.kind === 'running') {

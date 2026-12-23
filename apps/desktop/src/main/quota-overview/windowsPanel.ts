@@ -4,6 +4,7 @@ import type { MenubarView } from '../../shared/menubarQuota.js';
 import { focusMainWindow } from '../deepLink.js';
 import { ResourceUsageWindowController } from '../resource-usage-window/controller.js';
 import { createResourceUsageWindow } from '../resource-usage-window/window.js';
+import { trackIsolatedRenderer } from '../lifecycle.js';
 import { isTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { QuotaPanelController } from './panelController.js';
 import { QUOTA_PANEL_DESIGN, quotaPanelWidth } from '../../shared/quotaPanelDesign.js';
@@ -11,8 +12,6 @@ import { sanitizeMenubarSettingsPatch } from '../menubar/settingsStore.js';
 import { placeTrayCard } from './trayCardPlacement.js';
 
 function withoutWindowAnimation(changeVisibility: () => void): void {
-  // A Chromium hide fade leaves the reused layer transparent if the next show
-  // skips its fade. Both transitions must use the same animation policy.
   const flag = 'wm-window-animations-disabled';
   if (app.commandLine.hasSwitch(flag)) return changeVisibility();
   app.commandLine.appendSwitch(flag);
@@ -23,6 +22,17 @@ function withoutWindowAnimation(changeVisibility: () => void): void {
   }
 }
 
+export function widestQuotaPanelTubes(view: MenubarView | null): number {
+  if (!view || view.gate) return 0;
+  const routing = view.routing;
+  if (!routing) return view.sources.filter(source => source.fill !== null).length;
+  const measured = (ids: readonly string[]) => ids.filter(id => routing.nodes[id]?.cell.fill !== null && routing.nodes[id]?.cell.fill !== undefined).length;
+  let tubes = 0;
+  for (const scope of routing.scopes) tubes = Math.max(tubes, measured(scope.nodeIds));
+  for (const node of Object.values(routing.nodes)) tubes = Math.max(tubes, measured(node.childIds));
+  return routing.allModels ? Math.max(tubes, 5) : tubes;
+}
+
 export class WindowsQuotaPanel {
   private window: BrowserWindow | null = null;
   private active = false;
@@ -30,7 +40,6 @@ export class WindowsQuotaPanel {
   private pendingHover?: NodeJS.Timeout;
   private hoverWatch?: NodeJS.Timeout;
   private anchor?: Rectangle;
-  /** Pinned anchor for the currently open presentation; cleared on dismiss/hide so subsequent opens sample fresh. */
   private openAnchor?: Rectangle;
   private contentHeight = 580;
   private readonly panel = new QuotaPanelController({
@@ -41,9 +50,10 @@ export class WindowsQuotaPanel {
     createWindow: () => this.createWindow(),
     isOpenSender: sender => sender === this.owner()?.webContents,
     resolveNativeTitle: () => 'Cindy',
-    // Activity means "card presented" here: hidden prewarm only loads the renderer, on every
-    // platform. The data prefetch runs through `panel.start()` in `prewarm()` instead.
     prewarmWork: false,
+    onOpenWindowInvalidated: win => {
+      if (this.window === win) this.window = null;
+    },
     onBeforeShow: win => this.position(win),
     showWindow: win => withoutWindowAnimation(() => {
       if (this.preview) {
@@ -53,7 +63,7 @@ export class WindowsQuotaPanel {
       else { win.show(); win.focus(); }
     }),
     hideWindow: win => withoutWindowAnimation(() => win.hide()),
-    onActivityChanged: (_win, active) => {
+    onActivityChanged: (win, active) => {
       if (this.active === active) return;
       this.active = active;
       if (active) {
@@ -61,12 +71,17 @@ export class WindowsQuotaPanel {
         this.send(this.panel.view);
         this.panel.handle({ type: 'panel', open: true });
       } else {
-        this.clearHover();
-        this.openAnchor = undefined;
+        if (win === this.window) {
+          this.clearHover();
+          this.openAnchor = undefined;
+        }
         this.panel.handle({ type: 'panel', open: false });
       }
     },
-    onUnavailable: focusMainWindow,
+    onUnavailable: () => {
+      if (this.preview) this.dismiss();
+      else focusMainWindow();
+    },
   });
 
   constructor(
@@ -84,22 +99,27 @@ export class WindowsQuotaPanel {
   setEnabled(enabled: boolean) {
     if (this.panel.settings.enabled !== enabled) {
       this.panel.updateSettings({ enabled });
-      if (this.panel.settings.enabled) this.prewarm();
-      else {
-        this.dismiss();
+      if (this.panel.settings.enabled) {
+        if (process.platform === 'linux') this.prewarm();
+        else this.start();
+      } else {
+        this.destroyWindow();
         this.panel.stop();
-        // Reuse the mounted renderer on the next enable, without retaining account data.
-        this.send(null);
       }
       this.onEnabledChanged?.(this.panel.settings.enabled);
     }
     return this.state;
   }
 
+  start(): void {
+    if (!this.panel.settings.enabled) return;
+    this.panel.start();
+  }
+
   prewarm(): void {
     if (!this.panel.settings.enabled) return;
     this.controller.prewarm();
-    this.panel.start();
+    this.start();
   }
 
   destroyWindow(): void {
@@ -117,7 +137,12 @@ export class WindowsQuotaPanel {
     }, 100);
   }
 
-  cancelPendingHover(): void {
+  leaveTray(): void {
+    this.cancelPendingHover();
+    if (this.preview && !this.window?.isVisible()) this.dismiss();
+  }
+
+  private cancelPendingHover(): void {
     clearTimeout(this.pendingHover);
     this.pendingHover = undefined;
   }
@@ -125,6 +150,7 @@ export class WindowsQuotaPanel {
   private showHover(anchor: Rectangle): void {
     this.preview = true;
     this.present(anchor);
+    if (!this.preview) return;
     let outsideSince = 0;
     this.hoverWatch = setInterval(() => {
       const cursor = screen.getCursorScreenPoint();
@@ -212,7 +238,6 @@ export class WindowsQuotaPanel {
         this.panel.handle({ type: 'refresh' });
       } else if (action === 'settings' && this.panel.view && !this.panel.view.gate) {
         const patch = sanitizeMenubarSettingsPatch(id);
-        // The tray remains the app's entry point. Its visibility/text belong to the OS.
         delete patch.enabled;
         delete patch.statusText;
         this.panel.handle({ type: 'settings', patch });
@@ -237,12 +262,14 @@ export class WindowsQuotaPanel {
       title: 'Cindy', preload: 'quotaTrayPreload.js', query: 'quotaTray', hash: '/quota-tray',
       width: 360, height: 516, minWidth: 1, minHeight: 1, transparent: true, register: () => {},
     });
+    trackIsolatedRenderer(win.webContents, 'Windows quota panel');
     this.window = win;
     win.setSkipTaskbar(true);
     win.setAlwaysOnTop(true, 'pop-up-menu');
     win.setResizable(false);
     win.on('focus', () => this.clearHover());
     win.on('hide', () => {
+      if (win !== this.window) return;
       this.openAnchor = undefined;
       this.controller.resetPresentation();
     });
@@ -255,7 +282,6 @@ export class WindowsQuotaPanel {
         this.clearHover();
         this.openAnchor = undefined;
         this.active = false;
-        this.panel.stop();
       }
     });
     win.webContents.on('before-input-event', (event, input) => {
@@ -268,7 +294,6 @@ export class WindowsQuotaPanel {
   }
 
   private position(win: BrowserWindow): void {
-    // Reuse the anchor pinned at open time so resize/refresh never jumps with pointer motion.
     const anchor =
       this.openAnchor ??
       (this.anchor?.width && this.anchor.height
@@ -276,7 +301,7 @@ export class WindowsQuotaPanel {
         : { ...screen.getCursorScreenPoint(), width: 0, height: 0 });
     const area = screen.getDisplayNearestPoint({ x: anchor.x + anchor.width / 2, y: anchor.y + anchor.height / 2 }).workArea;
     const zoom = win.webContents.getZoomFactor();
-    const width = Math.min(Math.ceil(quotaPanelWidth(this.panel.view?.sources.filter(source => source.fill !== null).length ?? 0) * zoom), area.width);
+    const width = Math.min(Math.ceil(quotaPanelWidth(widestQuotaPanelTubes(this.panel.view)) * zoom), area.width);
     const height = Math.min(Math.ceil(this.contentHeight * zoom), Math.floor(area.height * QUOTA_PANEL_DESIGN.metrics.heightShare));
     const next = placeTrayCard({ anchor, area, width, height });
     const current = win.getBounds();

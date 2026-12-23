@@ -25,7 +25,6 @@ export interface LinuxX11EwmhFallbackSnapshot {
 
 const LOCAL_X11_DISPLAY_RE = /^:([0-9]{1,5})(?:\.[0-9]{1,2})?$/;
 
-/** True only for a local Linux X11 session (never Wayland, XWayland, or remote TCP DISPLAY). */
 export function isLinuxX11EwmhSession(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
@@ -35,14 +34,6 @@ export function isLinuxX11EwmhSession(
   return LOCAL_X11_DISPLAY_RE.test(env.DISPLAY ?? '');
 }
 
-/**
- * Self-contained Python 3 EWMH + /proc snapshot script.
- *
- * Uses ctypes against system libX11.so.6 (no xdotool/wmctrl/xprop dependency),
- * verifies the local X11 Unix socket before opening DISPLAY, installs a non-fatal
- * X error handler for disappearing windows, and reads /proc/<pid> metadata.
- * Supports `--self-test` for standalone syntax and unit verification.
- */
 export const LINUX_X11_EWMH_SNAPSHOT_SCRIPT = String.raw`
 import ctypes
 import json

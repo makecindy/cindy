@@ -9,7 +9,6 @@ export default {
     'Live Feishu network, credential writes and model/notification settings; transport recovery has targeted unit tests',
   stubs: {
     'src/renderer/components/settings/ImDefaultSettingsSection':
-      // ImBotDefaultsField 是 ImChannelProjectRows 用的行包装, 替身要一起给。
       'export const ImDefaultSettingsSection = () => null;\nexport const ImBotDefaultsField = ({ label, children }) => (<div>{label}{children}</div>);',
     'src/renderer/components/settings/FeishuBotNotificationSection':
       'export const FeishuBotNotificationSection = () => null;',
@@ -40,6 +39,11 @@ export default {
       about: 'Healthy connection retains a quiet reconnect action',
       data: { status: 'connected' },
     },
+    'manual-card-setup': {
+      about: 'Manual Lark setup shows the developer console and then switches to the app-specific links',
+      viewport: { width: 660, height: 900 },
+      data: { manual: true, status: 'idle', hasSecret: false, appId: '', ownerOpenId: null, service: 'lark' },
+    },
     narrow: {
       about: 'Recovery actions wrap at 320px',
       viewport: { width: 320, height: 760 },
@@ -51,12 +55,29 @@ export default {
     },
   },
   async ready(page) {
-    // 已绑定时是连接卡, 未绑定时是同一张个人机器人卡里的扫码入口。
     await page.locator('#personal-im-feishu').waitFor();
   },
   async check(page, ui) {
+    if (ui.data.manual) {
+      const lark = await ui.t('settings.feishuBot.services.lark');
+      const consoleName = await ui.t('settings.feishuBot.qr.cardActionHintAction', { service: lark });
+      await page.getByRole('button', { name: consoleName }).waitFor();
+      await ui.capture('manual-before-id');
+      await page.getByRole('textbox', { name: await ui.t('settings.feishuBot.appIdLabel') }).fill('cli_0123456789abcdef');
+      await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.permission') }).waitFor();
+      await page.getByText(await ui.t('settings.feishuBot.cardSetup.guide'), { exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.copyJson') }).waitFor();
+      await ui.capture('manual-with-id');
+      return;
+    }
+    if (ui.case === 'connected') {
+      await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.permission') }).waitFor();
+      await page.getByText(await ui.t('settings.feishuBot.cardSetup.guide'), { exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.copyJson') }).waitFor();
+      await ui.capture('connected-card-setup');
+      return;
+    }
     if (ui.case === 'unbound') {
-      // 未绑定的本机个人机器人: 扫码授权入口, 不再手填 App ID / App Secret。
       const card = page.locator('#personal-im-feishu');
       assert.ok(
         await card.getByRole('button', { name: await ui.t('settings.feishuBot.qr.begin') }).isVisible(),
@@ -69,7 +90,6 @@ export default {
       );
       return;
     }
-    // 设置 → IM 机器人 → 飞书 子页的连接卡: 一行身份 + 状态, 出错时下面是原因与详情, 末行解绑。
     const card = page.locator('[data-feishu-connection-card]');
     const reconnect = card.getByRole('button', {
       name: await ui.t('settings.feishuBot.connected.reconnect', {

@@ -1,7 +1,11 @@
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
-/** Full-text offsets are shared by textarea, collapsed paste editing, @ picks and dictation. */
 export type BotGroupInitialPaste = { before: string; text: string; selected: string; after: string };
+
+export type BotGroupMappedEdit = {
+  caret: number;
+  mapRange: (start: number, end: number) => number | undefined;
+};
 
 export type BotGroupTextInput = Pick<
   HTMLTextAreaElement,
@@ -12,7 +16,6 @@ export function botGroupInputElement(input: BotGroupTextInput | null): HTMLEleme
   return input?.element ?? (input as HTMLTextAreaElement | null);
 }
 
-/** Per-group main composer `@` target so the sibling settings drawer can mention a member. */
 interface BotGroupComposerMentionTarget {
   mentionMember: (memberId: string) => boolean;
   focus: () => void;
@@ -51,7 +54,6 @@ export function focusBotGroupMemberComposer(groupId: string): void {
   currentMentionTargets().get(groupId)?.focus();
 }
 
-/** Give a topic's input focus even when its long draft loads the editor asynchronously. */
 export function focusBotGroupComposer(panel: HTMLElement | null | undefined): (() => void) | undefined {
   if (!panel) return;
   const composer = panel.querySelector('[data-bot-group-composer]');

@@ -1,5 +1,3 @@
-/** Mobile 登录后为 xd 组织补设备级 beta 默认值的纯策略。 */
-
 const XD_ORG_SLUG = 'xd';
 const XD_ORG_NAME_FALLBACKS = new Set(['xd', '心动网络']);
 
@@ -43,7 +41,6 @@ export function isXdOrgUser(user: XdOrgBetaUser | null | undefined): boolean {
   return name !== undefined && XD_ORG_NAME_FALLBACKS.has(name);
 }
 
-/** 先按 xd 身份判定，只有非 xd 才允许 feature flag 打开设备默认值。 */
 export function shouldAttemptOrgBetaDefault(input: {
   user: XdOrgBetaUser | null | undefined;
   defaultEnableBeta?: boolean;
@@ -76,7 +73,6 @@ export async function maybeEnableXdOrgBetaDefault(
   return maybeEnableBetaDefaultForEligibleUser(request, deps);
 }
 
-/** 为非 xd 组织复用同一套设备默认写盘保护，仅由 feature flag 显式开启。 */
 export async function maybeEnableNonXdOrgBetaDefault(
   request: XdOrgBetaDefaultRequest,
   deps: XdOrgBetaDefaultDeps,

@@ -1,13 +1,3 @@
-/**
- * Get-started guide (docs/product-rules/first-run-guide.md): one window that leads a person
- * through only the steps that apply to them — earlier-version data that was brought over,
- * what Cindy is, migrating from another computer, connecting a model, and bringing in what
- * other AI tools on this computer already hold.
- *
- * Every step reuses an existing capability (Migration Assistant, the provider connect flow and
- * its detection, task import, teammate import). Steps that are finished on another page park the guide and
- * leave a small bar to come back; nothing here installs, writes settings or stores secrets.
- */
 import { Children, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -30,8 +20,6 @@ import { presetDisplayName, type ProviderView } from '@cindy/model-providers';
 import { IMPORT_SOURCE_NAMES } from '@cindy/maker-shared/import-source-marks';
 import type { CompanionImportSource } from '@cindy/maker-shared/companion-import';
 
-import { ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
-import { at, GuideCover } from '@/components/feature-intro/GuideCover';
 import { ImportSourceMark } from '@/components/icons/ImportSourceMark';
 import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
 import { hasProviderLogo, ProviderLogoMark, type ProviderLogoRouting } from '@/components/icons/ProviderLogoMark';
@@ -40,6 +28,7 @@ import { canAccessBillingSettings } from '@/components/settings/billingVisibilit
 import { estimateMinutes, useFormatSize } from '@/components/settings/SessionImportSection';
 import { useProviderSubscriptionCard } from '@/components/settings/useProviderSubscriptionCard';
 import { Badge } from '@/components/ui/badge';
+import { openNewTaskEntry } from '@/features/cc-agent/lib/newTaskEntry';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -60,14 +49,15 @@ import { startChecklistWalkthrough } from '@/features/setup-migration/SetupMigra
 import { useProviderOnboarding, type ProviderOnboardingRow } from '@/hooks/useProviderOnboarding';
 import { useProviders } from '@/hooks/useProviders';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
+import { useSessionImportJob } from '@/hooks/useSessionImportJob';
 import { providerMonogram } from '@/lib/providerModels';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { cn } from '@/lib/utils';
-import { themeService } from '@/themes/theme-service';
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 import { localCliDisplayName } from '../../../shared/localCliDetect';
 import {
+  canQuickImport,
   IMPORT_CONFIRM_BYTES,
   IMPORT_CONFIRM_COUNT,
   type ImportCandidate,
@@ -92,14 +82,11 @@ import {
   type FirstRunGuideContext,
   type FirstRunGuideStepId,
 } from './firstRunGuideStore';
+import { Cindy3DOnboarding } from './Cindy3DOnboarding';
 
-/** Named provider rows on the model step, so the two cards stay on one screen. */
 const MODEL_ROWS = 3;
-/** Local detection that has not answered by now is treated as "nothing found". */
 const DETECTION_TIMEOUT_MS = 10000;
-/** Show up to 50 recent active tasks in the scrollable picker inside the fixed guide modal. */
 const RECENT_TASKS_LIMIT = 50;
-/** Direct-open task shortcuts shown on the Finish step once imported tasks are ready. */
 const FINISH_READY_LIMIT = 3;
 const COMPANION_SOURCE_NAMES: Record<CompanionImportSource['kind'], string> = {
   openclaw: 'OpenClaw',
@@ -113,11 +100,10 @@ interface SourceTasks {
   bytes: number;
 }
 
-/** Tasks the guide can import in one go: listed, readable, and with their folder still there. */
 function tasksBySource(scan: ImportScanResult | null): SourceTasks[] {
   const groups = new Map<ImportSourceId, SourceTasks>();
   for (const candidate of scan?.candidates ?? []) {
-    if (candidate.hidden || candidate.unsupportedVersion || candidate.missingDir) continue;
+    if (!canQuickImport(candidate)) continue;
     const group = groups.get(candidate.source) ?? { source: candidate.source, keys: [], bytes: 0 };
     group.keys.push(candidate.key);
     group.bytes += candidate.sizeBytes;
@@ -126,10 +112,9 @@ function tasksBySource(scan: ImportScanResult | null): SourceTasks[] {
   return [...groups.values()].sort((a, b) => b.keys.length - a.keys.length);
 }
 
-/** Most recently updated importable tasks across all detected tools (default unchecked). */
 function recentTasksOf(scan: ImportScanResult | null): ImportCandidate[] {
   return (scan?.candidates ?? [])
-    .filter((candidate) => !candidate.hidden && !candidate.unsupportedVersion && !candidate.missingDir)
+    .filter(canQuickImport)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, RECENT_TASKS_LIMIT);
 }
@@ -175,9 +160,6 @@ function FirstRunGuideBody({
   const { mode, user } = useAuth();
   const signInToCindy = useSignInToCindy();
   const onboarding = useProviderOnboarding({ loadPresets: true, dismissible: false, always: true });
-  // The cover's brand block follows the active theme, like the new-task page.
-  const [theme, setTheme] = useState(() => themeService.getCurrentTheme());
-  useEffect(() => themeService.onDidChangeTheme(setTheme), []);
   const { confirm } = useConfirmDialog();
   const formatSize = useFormatSize();
   const { providers, loading: providersLoading } = useProviders();
@@ -197,15 +179,14 @@ function FirstRunGuideBody({
   const [steps, setSteps] = useState<FirstRunGuideStepId[] | null>(null);
   const [index, setIndex] = useState(0);
   const [importTab, setImportTab] = useState<'recent' | 'source'>('recent');
-  /** Both recent-active and by-tool selections start unchecked by default. */
   const [selectedRecentKeys, setSelectedRecentKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [checkedSources, setCheckedSources] = useState<ReadonlySet<ImportSourceId>>(() => new Set());
-  const [importState, setImportState] = useState<'idle' | 'starting' | 'started' | 'failed'>('idle');
-  const [activeJob, setActiveJob] = useState<ImportJobView | null>(null);
+  const [startState, setStartState] = useState<'idle' | 'starting' | 'failed'>('idle');
   const openedAtRef = useRef(Date.now());
-  const startedJobIdRef = useRef<string | null>(null);
+  const acceptImportJob = useCallback((view: ImportJobView) => view.startedAt >= openedAtRef.current, []);
+  const { job: activeJob, load: loadImportJob } = useSessionImportJob(acceptImportJob);
+  const importState = activeJob ? 'started' : startState;
   const wasParkedRef = useRef(parked);
-  /** undefined = not read yet; null = this account has no readable balance (shown without it). */
   const [balance, setBalance] = useState<ModelAccessBalance | null | undefined>(undefined);
   const parkedLocationRef = useRef<string | null>(null);
 
@@ -221,45 +202,24 @@ function FirstRunGuideBody({
     stepRef.current = step;
   }, [step]);
 
-  // Keep live progress synchronized for imports launched inside the guide or after returning from Settings.
-  useEffect(() => {
-    const off = window.electronAPI?.localDb?.sessionImport?.onProgress?.((view) => {
-      if (startedJobIdRef.current && view.requestId !== startedJobIdRef.current) return;
-      if (!startedJobIdRef.current && view.startedAt < openedAtRef.current) return;
-      startedJobIdRef.current = view.requestId;
-      setActiveJob(view);
-      setImportState('started');
-    });
-    return () => { off?.(); };
-  }, []);
-
-  // When resuming from Settings → Session Import, sync active job state and refresh available candidates.
   useEffect(() => {
     const resumed = wasParkedRef.current && !parked;
     wasParkedRef.current = parked;
     if (!resumed || stepRef.current !== 'import') return;
-    let cancelled = false;
+    const controller = new AbortController();
     const sessionImportApi = window.electronAPI?.localDb?.sessionImport;
-    void sessionImportApi?.status?.().then((view) => {
-      if (cancelled || !view) return;
-      if (startedJobIdRef.current === view.requestId || view.startedAt >= openedAtRef.current) {
-        startedJobIdRef.current = view.requestId;
-        setActiveJob(view);
-        setImportState('started');
-      }
-    }).catch(() => undefined);
+    void loadImportJob({ signal: controller.signal }).catch(() => undefined);
     void sessionImportApi?.scan?.({ force: true }).then((result) => {
-      if (cancelled || !result) return;
+      if (controller.signal.aborted || !result) return;
       setScan(result);
       const validKeys = new Set(recentTasksOf(result).map((item) => item.key));
       setSelectedRecentKeys((current) => new Set([...current].filter((key) => validKeys.has(key))));
       const validSources = new Set(tasksBySource(result).map((group) => group.source));
       setCheckedSources((current) => new Set([...current].filter((source) => validSources.has(source))));
     }).catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [parked]);
+    return () => controller.abort();
+  }, [loadImportJob, parked]);
 
-  // Read-only detection on this computer; each read is independent and may be absent.
   useEffect(() => {
     let cancelled = false;
     const api = window.electronAPI;
@@ -282,7 +242,6 @@ function FirstRunGuideBody({
     return subscribeSetupMigrationStateChanged(refreshMigration);
   }, [refreshMigration]);
 
-  // Decide the steps once, when detection has answered; they do not shift under the person.
   useEffect(() => {
     if (steps || providersLoading || scan === undefined || companions === undefined) return;
     const nextSteps = firstRunGuideSteps(context, {
@@ -297,8 +256,6 @@ function FirstRunGuideBody({
     }
   }, [companions, context, hasModel, mode, providersLoading, scan, steps]);
 
-  // A step action that leads to another page (connect a model, pick tasks, import a
-  // teammate) parks the guide instead of covering the page it just opened.
   const lastLocationKey = useRef(location.key);
   useEffect(() => {
     if (location.key === lastLocationKey.current) return;
@@ -306,7 +263,6 @@ function FirstRunGuideBody({
     if (stepRef.current === 'models' || stepRef.current === 'import') parkFirstRunGuide();
   }, [location.key]);
 
-  // The handoff coordinator owns completion. Credential pushes cannot finish a dialog.
   useEffect(() => {
     if (!parked) return;
     if (step === 'models') updateFirstRunGuideConnections(
@@ -316,8 +272,6 @@ function FirstRunGuideBody({
       refreshMigration();
       const currentLocation = `${location.pathname}${location.search}`;
       const navigatedAway = parkedLocationRef.current !== null && currentLocation !== parkedLocationRef.current;
-      // Do not pop the guide back over Settings when the user just jumped into a checklist item
-      // or started the checklist walkthrough from Migration Assistant.
       if (getSetupMigrationWalkthrough() === null && !navigatedAway) {
         resumeFirstRunGuide();
       }
@@ -325,8 +279,6 @@ function FirstRunGuideBody({
   }, [providers, location.pathname, location.search, migrationDialogOpen, parked, refreshMigration, step]);
 
   const canOpenBilling = canAccessBillingSettings({ mode, membershipKind: user?.membershipKind ?? null });
-  // The official service's balance, read once when the model step is first shown. Only personal
-  // accounts have one; a failed read simply leaves the card without the number.
   const balanceRequested = useRef(false);
   useEffect(() => {
     if (step !== 'models' || !canOpenBilling || balanceRequested.current) return;
@@ -335,8 +287,6 @@ function FirstRunGuideBody({
       .getBalance()
       .then(setBalance)
       .catch(() => setBalance(null));
-    // This read belongs to the guide instance, not the currently visible step.
-    // Account changes close the instance; React discards its late state updates.
   }, [canOpenBilling, step]);
 
   const goNext = () => setIndex((current) => Math.min(current + 1, (steps?.length ?? 1) - 1));
@@ -358,7 +308,6 @@ function FirstRunGuideBody({
         setOtherDesktops(result.otherDesktops ?? []);
       }
     } catch {
-      // Keep the current view when a transient re-probe fails.
     } finally {
       setRechecking(false);
     }
@@ -393,22 +342,18 @@ function FirstRunGuideBody({
       });
       if (!accepted) return;
     }
-    setImportState('starting');
+    setStartState('starting');
     try {
-      const view = await window.electronAPI.localDb.sessionImport.start(selectedKeys);
-      if (view?.requestId) {
-        startedJobIdRef.current = view.requestId;
-        setActiveJob(view);
-      }
-      setImportState('started');
+      await loadImportJob({ keys: selectedKeys });
+      setStartState('idle');
     } catch {
-      setImportState('failed');
+      setStartState('failed');
     }
   };
 
   const finish = () => {
     closeFirstRunGuide();
-    navigate('/cc-agent/new');
+    openNewTaskEntry(navigate);
   };
 
   const openImportedSession = (sessionId: string) => {
@@ -440,7 +385,6 @@ function FirstRunGuideBody({
   };
 
   if (parked) {
-    // The Migration Assistant is a modal of its own; the bar would only sit behind it.
     if (migrationDialogOpen || !step) return null;
     return (
       <div className="pointer-events-none fixed inset-x-0 bottom-4 z-float-top flex justify-center px-4">
@@ -495,7 +439,6 @@ function FirstRunGuideBody({
   };
 
   let body: ReactNode;
-  /** The step has nothing left to do, so the footer offers "Next" rather than "Skip". */
   let settled = true;
   if (!step) {
     body = (
@@ -650,8 +593,6 @@ function FirstRunGuideBody({
     body = (
       <Stagger className="flex flex-col gap-3">
         <StepHero icon={Sparkles} title={t('firstRunGuide.models.title')} body={t('firstRunGuide.models.body')} />
-        {/* Cindy AI comes with the account: there is nothing to turn on. Without an account the
-            card offers sign-in; an account with no official service (organization-managed) omits it. */}
         {mode !== 'cloud' || onboarding.xdProvider ? (
           <OptionCard
             icon={providerIcon('xd', 'Cindy AI')}
@@ -662,8 +603,6 @@ function FirstRunGuideBody({
             {mode === 'cloud' ? (
               <div className="flex flex-wrap items-end justify-between gap-2">
                 {balance ? (
-                  // What is in the account now. A balance made only of gifted credit is named as
-                  // free and for trying; once the person has paid, it is their available balance.
                   <div className="flex min-w-0 flex-col gap-0.5">
                     <span className="text-20 font-medium leading-[1.4] tabular-nums text-[var(--confirm-title)]">
                       {money(balance.available)}
@@ -716,7 +655,6 @@ function FirstRunGuideBody({
           )}
         >
           <div className="flex flex-col">
-            {/* What is already connected leads, in the same row form as what can be added. */}
             {connectedRows.map((provider) => (
               <ConnectedProviderRow key={`connected-${provider.id}`} provider={provider} onClick={() => goConnect(provider.id)} />
             ))}
@@ -732,7 +670,6 @@ function FirstRunGuideBody({
             ))}
             {onboarding.primaryRows
               .filter((row) => row.kind !== 'builtin' || !row.provider.connected)
-              // A few named rows at most; everything else is one step away in the last row.
               .slice(0, Math.max(0, MODEL_ROWS - connectedRows.length - onboarding.detectedRows.length))
               .map(providerRow)}
           </div>
@@ -753,7 +690,6 @@ function FirstRunGuideBody({
         />
         {hasTaskImport ? (
           <section className="rounded-xl border border-[var(--border-default)] px-4 py-3" aria-label={t('firstRunGuide.import.tasksHeading')}>
-            {/* Actions sit beside the heading so the scrollable task picker and the buddies card stay on one screen. */}
             <SectionHeading
               title={t('firstRunGuide.import.tasksHeading')}
               hint={t('firstRunGuide.import.tasksHint')}
@@ -1018,8 +954,25 @@ function FirstRunGuideBody({
   }
 
   const last = steps !== null && index === steps.length - 1;
-  /** What the cover leads to, so the person knows the guide is short. */
-  const upcoming = (steps ?? []).filter((id) => id !== 'intro' && id !== 'finish');
+  const cindy3dCopy = {
+    pages: [
+      { title: t('firstRunGuide.cindy3d.pages.welcome.title'), description: t('firstRunGuide.cindy3d.pages.welcome.description') },
+      { title: t('firstRunGuide.cindy3d.pages.team.title'), description: t('firstRunGuide.cindy3d.pages.team.description') },
+      { title: t('firstRunGuide.cindy3d.pages.remote.title'), description: t('firstRunGuide.cindy3d.pages.remote.description') },
+      { title: t('firstRunGuide.cindy3d.pages.game.title'), description: t('firstRunGuide.cindy3d.pages.game.description') },
+    ],
+    themeToLight: t('firstRunGuide.cindy3d.themeToLight'),
+    themeToDark: t('firstRunGuide.cindy3d.themeToDark'),
+    skip: t('firstRunGuide.cindy3d.skip'),
+    pagesLabel: t('firstRunGuide.cindy3d.pagesLabel'),
+    navigationLabel: t('firstRunGuide.cindy3d.navigationLabel'),
+    pageLabel: (page: number, title: string) => t('firstRunGuide.cindy3d.pageLabel', { page, title }),
+    next: t('firstRunGuide.cindy3d.next'),
+    start: t('firstRunGuide.cindy3d.start'),
+    demo: t('firstRunGuide.cindy3d.demo'),
+    stopDemo: t('firstRunGuide.cindy3d.stopDemo'),
+    back: t('firstRunGuide.cindy3d.back'),
+  };
   const closeButton = (
     <Dialog.Close asChild>
       <button
@@ -1041,34 +994,12 @@ function FirstRunGuideBody({
           aria-describedby={undefined}
           onPointerDownOutside={(event) => event.preventDefault()}
           style={WINDOW_NO_DRAG_STYLE}
-          className="modal-panel fixed inset-0 z-modal m-auto flex h-[min(640px,88vh)] w-[min(640px,calc(100vw-32px))] flex-col overflow-hidden outline-none"
+          className={step === 'intro'
+            ? 'fixed inset-0 z-modal overflow-hidden outline-none'
+            : 'modal-panel fixed inset-0 z-modal m-auto flex h-[min(640px,88vh)] w-[min(640px,calc(100vw-32px))] flex-col overflow-hidden outline-none'}
         >
           {step === 'intro' ? (
-            // Cover: the one page that carries the brand block and no step chrome.
-            <GuideCover
-              mark={<ThemeBrandLockup theme={theme} />}
-              title={t('firstRunGuide.title.new')}
-              lead={t('firstRunGuide.intro.lead')}
-              cards={([
-                ['work', (start: number) => <WorkVignette start={start} />],
-                ['connect', (start: number) => <ModelsVignette start={start} />],
-                ['continue', (start: number) => <DevicesVignette start={start} />],
-              ] as const).map(([point, scene]) => ({
-                id: point,
-                title: t(`firstRunGuide.intro.${point}.title`),
-                body: t(`firstRunGuide.intro.${point}.body`),
-                scene,
-              }))}
-              action={(
-                <Button variant="cta" size="lg" type="button" className="min-w-[168px]" onClick={goNext}>
-                  {t('firstRunGuide.intro.start')}
-                </Button>
-              )}
-              note={upcoming.length > 0
-                ? [t('firstRunGuide.intro.next'), ...upcoming.map((id) => t(`firstRunGuide.steps.${id}`))].join(' · ')
-                : undefined}
-              close={closeButton}
-            />
+            <Cindy3DOnboarding copy={cindy3dCopy} onSkip={closeFirstRunGuide} onComplete={goNext} />
           ) : (
             <>
               <div className="flex items-center justify-between gap-3 px-5 pb-3 pt-4">
@@ -1157,7 +1088,6 @@ function providerIcon(id: string, name: string, routing?: ProviderLogoRouting): 
   return <span className="text-13 font-semibold leading-none">{providerMonogram(name)}</span>;
 }
 
-/** Neutral icon tile: the only "illustration" the guide uses besides the cover's brand block. */
 function IconChip({ icon: Icon }: { icon: LucideIcon }) {
   return (
     <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-primary)]" aria-hidden="true">
@@ -1166,101 +1096,10 @@ function IconChip({ icon: Icon }: { icon: LucideIcon }) {
   );
 }
 
-/** Cover scene: three tasks are written down and ticked off one after another. */
-function WorkVignette({ start }: { start: number }) {
-  const widths = ['w-[72%]', 'w-[52%]', 'w-[62%]'];
-  return (
-    <div className="flex w-[70%] flex-col gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--confirm-bg)] px-2.5 py-2.5">
-      {widths.map((width, row) => {
-        const written = start + row * 180;
-        const last = row === widths.length - 1;
-        // The last task is seen running for a moment before it is done as well.
-        const done = written + (last ? 380 : 120);
-        return (
-          <span key={row} className="flex items-center gap-2">
-            <span className="relative flex size-[11px] shrink-0 items-center justify-center">
-              {last ? (
-                <span className="first-run-pop absolute inset-0 flex" style={at(written)}>
-                  <span
-                    className="first-run-leave size-full rounded-full border-[1.5px] border-[var(--text-tertiary)]"
-                    style={at(done)}
-                  />
-                </span>
-              ) : null}
-              {/* The wrapper carries the motion: nothing animates on SVG. */}
-              <span className="first-run-pop flex" style={at(done)}>
-                <Check size={11} strokeWidth={2.2} className="text-[var(--status-success)]" />
-              </span>
-            </span>
-            <span className={cn('first-run-draw h-1.5 rounded-full bg-[var(--border-default)]', width)} style={at(written)} />
-          </span>
-        );
-      })}
-    </div>
-  );
-}
-
-/**
- * Cover scene: three widely known model makers arrive one by one, then a key for everything
- * else. The set is fixed and the same in every edition (owner decision, 2026-11-11); it
- * illustrates "the models you already have" and is not the list of providers offered below.
- */
-const COVER_MODEL_MARKS = ['anthropic', 'openai', 'deepseek'] as const;
-
-function ModelsVignette({ start }: { start: number }) {
-  const tile = 'first-run-pop flex size-8 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--confirm-bg)] text-[var(--text-primary)]';
-  return (
-    <div className="flex items-center gap-1.5">
-      {COVER_MODEL_MARKS.map((kind, position) => (
-        <span key={kind} className={tile} style={at(start + position * 100)}>
-          <ProviderLogoMark providerId={kind} logoKind={kind} size={15} />
-        </span>
-      ))}
-      <span className={tile} style={at(start + COVER_MODEL_MARKS.length * 100)}>
-        <KeyRound size={14} strokeWidth={1.8} />
-      </span>
-    </div>
-  );
-}
-
-/** Cover scene: a task on the computer travels to the phone and continues there. */
-function DevicesVignette({ start }: { start: number }) {
-  // 迷你屏幕：插画内部的形状，不是控件框（DESIGN.md §5 插画登记）
-  const screen = 'flex flex-col justify-center gap-1 rounded border border-[var(--text-tertiary)] bg-[var(--confirm-bg)]';
-  // The first line is the same task on both screens; the rest is whatever else is there.
-  const lines = (widths: string[], from: number) => widths.map((width, position) => (
-    <span
-      key={position}
-      className={cn('first-run-draw h-1 rounded-full', width, position === 0 ? 'bg-[var(--text-tertiary)]' : 'bg-[var(--border-default)]')}
-      style={at(from + position * 60)}
-    />
-  ));
-  const travel = start + 300;
-  const phone = travel + 3 * 70;
-  return (
-    <div className="flex items-end gap-2">
-      <span className="first-run-pop flex flex-col items-center gap-0.5" style={at(start)}>
-        <span className={cn(screen, 'h-10 w-[62px] px-2')}>{lines(['w-[78%]', 'w-[52%]', 'w-[66%]'], start + 100)}</span>
-        <span className="h-[3px] w-[74px] rounded-full bg-[var(--text-tertiary)]" />
-      </span>
-      <span className="mb-5 flex items-center gap-1">
-        {[0, 1, 2].map((dot) => (
-          <span key={dot} className="first-run-pop size-1 rounded-full bg-[var(--text-tertiary)]" style={at(travel + dot * 70)} />
-        ))}
-      </span>
-      <span className={cn(screen, 'first-run-pop h-[46px] w-[26px] px-1.5')} style={at(phone)}>
-        {lines(['w-full', 'w-[58%]', 'w-[80%]'], phone + 120)}
-      </span>
-    </div>
-  );
-}
-
-/** Position in the step's entrance: blocks arrive in reading order, at most six apart. */
 function rise(index: number): CSSProperties {
   return { '--rise-index': Math.min(index, 5) } as CSSProperties;
 }
 
-/** Lays out a step's blocks and lets each arrive after the one before it (DESIGN.md §14.4). */
 function Stagger({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <div className={className}>
@@ -1308,7 +1147,6 @@ function OptionCard({ icon, title, badge, body, action, children }: {
   title: string;
   badge: string;
   body: string;
-  /** Sits at the end of the title line, so the card needs no extra row for it. */
   action?: ReactNode;
   children?: ReactNode;
 }) {
@@ -1334,10 +1172,6 @@ function OptionCard({ icon, title, badge, body, action, children }: {
   );
 }
 
-/**
- * A provider that is already connected: same row as the ones that can be added, with the
- * account and plan the provider settings show for it.
- */
 function ConnectedProviderRow({ provider, onClick }: { provider: ProviderView; onClick: () => void }) {
   const { t } = useTranslation();
   const account = useProviderSubscriptionCard(provider);

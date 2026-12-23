@@ -1,17 +1,17 @@
-import { Sparkles } from 'lucide-react';
+import { Box, Sparkles } from 'lucide-react';
 import { AnthropicMark } from '@/components/icons/AnthropicMark';
 import { OpenAIMark } from '@/components/icons/OpenAIMark';
+import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
+import { modelBrand } from '@/lib/modelDisplayNames';
 import { CindyMark } from '@/components/icons/CindyMark';
 import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
 import { hasProviderLogo, ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
-import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
+import { isSourceRouteProviderId, sourceRouteCatalogModel } from '@/features/model-groups/sourceRouteProviders';
 import { providerMonogram } from '@/lib/providerModels';
 import { resolveModelIconKind, type ProviderView } from '@cindy/model-providers';
 import { isProviderLogoKind } from '@cindy/model-providers/branding';
 import { cn } from '@/lib/utils';
 
-// 来源供应商 → 单色官方 mark(fill=currentColor)。trigger 默认右间距 + trigger 文字色;
-// 列表行前缀通过 colorClass / withMargin 改用 secondary 色 + 由 flex gap 控间距。
 export function ProviderMark(props: Parameters<typeof DefaultProviderMark>[0] & {
   customIcon?: string;
 }) {
@@ -38,7 +38,6 @@ function DefaultProviderMark({
   logoKind?: ProviderView['logoKind'];
   colorClass?: string;
   withMargin?: boolean;
-  /** 列表行前缀用 dense:比 trigger 小一档(约 -10%)。两套静态尺寸,JIT 友好。 */
   dense?: boolean;
 }) {
   const common = cn(withMargin && 'mr-1.5', 'shrink-0', colorClass);
@@ -58,12 +57,10 @@ function DefaultProviderMark({
       />
     );
   }
-  // 智能路由(合并了整个供应商、或自己排的那几条)没有品牌标时画路由图形，不画名字的第一个字(「智」)。
   if (isSourceRouteProviderId(providerId)) {
     return <Sparkles size={markSize} strokeWidth={2.2} aria-hidden className={common} />;
   }
   if (!name) return null;
-  // 未知自定义供应商:首字母描边方盒(border 跟随 currentColor = colorClass 设定的文字色)。
   return (
     <span
       className={cn(
@@ -79,11 +76,6 @@ function DefaultProviderMark({
   );
 }
 
-/**
- * 模型行 / trigger 的图标 —— 统一规则(桌面与手机同源,见 resolveModelIconKind):
- * 已选的连接图标优先，否则使用模型厂牌 `icon`，缺省时回落来源供应商标。
- * 禁止在客户端按 model id 猜厂牌。
- */
 export function ModelIconMark({
   icon,
   customIcon,
@@ -95,10 +87,8 @@ export function ModelIconMark({
   withMargin = true,
   dense = false,
 }: {
-  /** 模型条目的展示图标 id(CatalogModel.icon);undefined = 未设定。 */
   icon?: string;
   customIcon?: string;
-  /** 回落用的来源供应商 id / 展示名(与 ProviderMark 同语义)。 */
   providerId: string;
   name?: string;
   routing?: ProviderView['routing'];
@@ -125,5 +115,21 @@ export function ModelIconMark({
       withMargin={withMargin}
       dense={dense}
     />
+  );
+}
+
+export function SourceRouteModelMark({ modelId, className, size = 14 }: {
+  modelId: string;
+  className?: string;
+  size?: number;
+}) {
+  const catalogModel = sourceRouteCatalogModel(modelId);
+  const logoKind = (catalogModel && modelBrand(catalogModel)?.logoKind)
+    ?? modelBrand({ id: modelId })?.logoKind
+    ?? modelBrand({ id: modelId.slice(modelId.lastIndexOf('/') + 1) })?.logoKind;
+  return (
+    <RouteSourceMark markSize={size} className={className}>
+      {logoKind ? <ProviderLogoMark providerId={logoKind} logoKind={logoKind} size={size} /> : <Box size={size} />}
+    </RouteSourceMark>
   );
 }

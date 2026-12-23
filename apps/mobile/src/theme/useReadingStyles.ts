@@ -4,8 +4,6 @@ import { useReadingMultiplier } from './ReadingScaleContext';
 
 type TextMetrics = { fontSize: number; lineHeight: number };
 
-/** Keep each palette/size sheet shared across message rows. Only the named
- * reading styles receive new metrics; action and navigation styles keep their identity. */
 export function createReadingStyles<
   K extends string,
   S extends Record<K, TextMetrics> & Record<string, ViewStyle | TextStyle | ImageStyle>,

@@ -20,8 +20,6 @@ describe('formatQuotesForSend', () => {
   });
 
   it('normalizes leading/trailing blank lines so the block never starts with a bare ">"', () => {
-    // 开头裸 ">" 会被 parseLeadingBlockquotes 的早退守卫拒收(用户手打保护),
-    // 采集侧选区吃进段落边界空行时必须在编码前剔除。
     expect(formatQuotesForSend([{ text: '\n\nselected\n' }], 'hi')).toBe(
       '> <!-- cindy-composer-quote -->\n> selected\n\nhi',
     );

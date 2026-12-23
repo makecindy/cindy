@@ -8,16 +8,11 @@ export interface ComputerToolDef {
   readOnly?: boolean;
 }
 
-/**
- * element_index 动作共用的快照 id 参数。get_window_state 每次成功观察都会返回
- * 一个新 snapshot_id;动作携带它即可在服务端做代际校验(过期 → STALE_SNAPSHOT,
- * 见 server.ts),避免观察和动作之间 UI 树变化时静默作用到错误元素。
- */
 const SNAPSHOT_ID_ARG = z
   .string()
   .optional()
   .describe(
-    'snapshot_id returned by the get_window_state call this element_index comes from. Recommended whenever element_index is used: if the window has been observed again since, the action is rejected with STALE_SNAPSHOT so you can re-observe instead of acting on the wrong element.',
+    'Top-level snapshot_id returned by the get_window_state call this element_index comes from. Pass it with element_index and window_id: once the session has observed a window, an element_index action without window_id and snapshot_id is rejected with STALE_SNAPSHOT, and an action whose snapshot is no longer the latest observation of the window is rejected so you can re-observe instead of acting on the wrong element.',
   );
 
 const ELEMENT_TOKEN_ARG = z.string().min(1).optional().describe(
@@ -33,7 +28,6 @@ export function isDesktopComputerTarget(args: Record<string, unknown>): boolean 
   return (args.target as { kind?: unknown } | undefined)?.kind === 'desktop';
 }
 
-/** Keep the new global-pointer route distinct from legacy exact-window input. */
 export function computerPointerTargetError(name: string, args: Record<string, unknown>): string | undefined {
   if (name !== 'click' && name !== 'drag') return;
   if (!isDesktopComputerTarget(args)) {
@@ -98,7 +92,6 @@ const POSTCONDITION = z
   .min(1)
   .max(8);
 
-/** These input actions may be followed by one read-only postcondition check. */
 export const POSTCHECK_ACTION_TOOLS = new Set<ComputerMcpToolName>([
   "click",
   "double_click",
@@ -114,7 +107,6 @@ export const POSTCHECK_ACTION_TOOLS = new Set<ComputerMcpToolName>([
   "set_window_frame",
 ]);
 
-/** Window-scoped action tools permitted inside a guarded run_steps batch. */
 export const RUN_STEPS_ALLOWED_TOOLS = [
   'click',
   'double_click',
@@ -149,11 +141,17 @@ const DESKTOP_CAPTURE_ID_ARG = z
     'Fresh capture_id from get_desktop_state. Only valid with target:{kind:"desktop",display_id:"primary"}; never pass a get_window_state capture_id or snapshot_id here.',
   );
 
-/** Keep an action's follow-up read in the same bounded window scope. */
 export const WINDOW_READ_SCOPE = {
   query: z.string().optional(),
   max_elements: z.number().int().positive().max(2000).optional().describe('Maximum AX nodes to walk (host default 200). Keep this and query/max_depth stable across rereads; increase only when truncated.'),
   max_depth: z.number().int().positive().optional().describe('Maximum AX tree depth (host default 15).'),
+};
+
+const WINDOW_CAPTURE_OPTIONS = {
+  include_screenshot: z.boolean().optional(),
+  include_accessibility_tree: z.boolean().optional().describe(
+    'Set false for screenshot-only window reads on supported drivers. This implies include_screenshot:true and invalidates previous element references. Omit for normal element inspection.',
+  ),
 };
 
 const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
@@ -222,13 +220,13 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'get_window_state',
     description:
-      'Inspect one exact window before acting. A tree_markdown row [N] is element_index N: act on it with the top-level snapshot_id plus element_index, or with its element_token. include_screenshot:false returns only the accessibility tree; request an image when visual grounding is needed. query, max_elements and max_depth bound the observation. Omit screenshot_out_file for a host-managed temporary image.',
+      'Inspect one exact window before acting. A tree_markdown row [N] is element_index N: act on it with the top-level snapshot_id plus element_index, or with its element_token. When the driver supplies them, data.ui_tree_revision identifies the observed tree and data.links pairs a Markdown row index with its destination URL. include_screenshot:false returns only the accessibility tree; request an image when visual grounding is needed. query, max_elements and max_depth bound the observation. Omit screenshot_out_file for a host-managed temporary image.',
     readOnly: true,
     inputShape: {
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),
       capture_mode: z.enum(['som', 'vision', 'ax']).optional(),
-      include_screenshot: z.boolean().optional(),
+      ...WINDOW_CAPTURE_OPTIONS,
       ...WINDOW_READ_SCOPE,
       screenshot_out_file: z.string().optional(),
       session: z.string().optional(),
@@ -246,7 +244,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
   {
     name: 'verify_state',
-    description: 'Verify a bounded postcondition against an exact window after an action. Only status:satisfied proves the condition; unknown is not success. This observation invalidates previous element references: get_window_state again before the next element action.',
+    description: 'Verify a bounded postcondition against an exact window after an action. Only status:satisfied proves the condition; unknown is not success, and it is not failure either (POSTCONDITION_UNVERIFIABLE). Text predicates such as label_contains on web, Electron or other web-content windows stay unknown until timeout_ms; check those with get_window_state and query instead. This observation invalidates previous element references: get_window_state again before the next element action.',
     readOnly: true,
     inputShape: {
       pid: z.number().int().positive(),
@@ -325,7 +323,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: "drag",
     description:
-      'Drag within a window after get_window_state/zoom (pid required). For menu-bar rearrangement, explicitly use target:{kind:"desktop",display_id:"primary"}, a fresh get_desktop_state capture_id, its screenshot pixels and delivery_mode:"foreground" after user authorization. Window failures never automatically escalate to desktop input.',
+      'Drag within a window after get_window_state/zoom (pid required). For visual loops use observe:{include_accessibility_tree:false} and locate the next target in observation.data.screenshot_file_path. Read again only if that frame is missing, stale, unreadable or inconclusive. For menu-bar rearrangement, explicitly use target:{kind:"desktop",display_id:"primary"}, a fresh get_desktop_state capture_id, its screenshot pixels and delivery_mode:"foreground" after user authorization. Window failures never automatically escalate to desktop input.',
     inputShape: {
       pid: z.number().int().positive().optional(),
       target: DESKTOP_TARGET_ARG,
@@ -351,6 +349,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
     inputShape: {
       pid: z.number().int().positive(),
       text: z.string(),
+      literal: z.boolean().optional().describe('Preserve trailing unbalanced agent-protocol closing tags in the text. The driver normally strips them.'),
       delivery_mode: z.enum(['background', 'foreground']).optional(),
       element_index: z.number().int().nonnegative().optional(),
       element_token: ELEMENT_TOKEN_ARG,
@@ -363,7 +362,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'set_value',
     description:
-      'Set a field or dropdown value through accessibility, without focus or keystrokes. Preferred for Electron/browser/web-content text fields (verified on Cindy\'s own composer: the field updates and its send button enables), for minimized/background fields, and for selecting an option on closed web <select> / AXPopUpButton controls by passing the exact option text (custom ARIA/Radix menu buttons without native <option> children may expose no options and need foreground click or keyboard navigation instead). Requires element_token from the latest get_window_state (query:"AXTextArea", "AXTextField", or "AXPopUpButton" finds it). Replaces the whole value; confirm with observe:{}.',
+      'Set a field or dropdown value through accessibility, without focus or keystrokes. Preferred for Electron/browser/web-content text fields (verified on Cindy\'s own composer: the field updates and its send button enables), for minimized/background fields, and for selecting an option on closed web <select> / AXPopUpButton controls by passing the exact option text (custom ARIA/Radix menu buttons without native <option> children may expose no options and need foreground click or keyboard navigation instead). Requires element_token from the latest get_window_state (query:"AXTextArea", "AXTextField", or "AXPopUpButton" finds it). Reuse exact option text from the observation or a previous mismatch instead of probing with invented values. Replaces the whole value; confirm with observe:{}.',
     inputShape: {
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),
@@ -391,7 +390,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
   {
     name: 'hotkey',
-    description: 'Press a keyboard shortcut in the target app, e.g. ["cmd","c"]. Session-level chords (lock screen, log out, sleep) are refused with HOTKEY_BLOCKED.',
+    description: 'Press a keyboard shortcut in the target app, e.g. ["cmd","c"]. In the background a shortcut only reaches the window that is key in its app; when it is refused (window_not_key) or nothing changes, run the same command through invoke_menu if the app has a menu item for it, instead of repeating the shortcut. Paste shortcuts are checked like typed text and refused into password fields. Session-level chords (lock screen, log out, sleep) are refused with HOTKEY_BLOCKED.',
     inputShape: {
       pid: z.number().int().positive(),
       keys: z.array(z.string()).min(2),
@@ -422,7 +421,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'invoke_menu',
     description:
-      'Invoke an application menu bar item by exact path (e.g. ["File", "Save"] or ["Edit", "Find", "Find..."]) without stealing focus or moving the real pointer. Always include pid and window_id.',
+      'Invoke an application menu bar item by exact path (e.g. ["File", "Save"] or ["Edit", "Find", "Find..."]) without moving the real pointer. For an app in the background the menu runs without raising it; when the app is already frontmost, macOS brings this window to the front and opens the menus visibly. Always include pid and window_id.',
     inputShape: {
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),
@@ -489,7 +488,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       observe: z
         .object({
           ...WINDOW_READ_SCOPE,
-          include_screenshot: z.boolean().optional(),
+          ...WINDOW_CAPTURE_OPTIONS,
         })
         .strict()
         .optional()
@@ -502,7 +501,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'zoom',
     description:
-      'Capture a zoomed region from a window screenshot for pixel-level targeting. Use screenshot pixel bounds x1,y1,x2,y2.',
+      'First call get_window_state with include_screenshot:true on this window. Zoom a region of that screenshot using pixel bounds x1,y1,x2,y2. Refresh the screenshot if the window or session changes.',
     readOnly: true,
     inputShape: {
       pid: z.number().int().positive().optional(),
@@ -528,7 +527,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'move_cursor',
     description:
-      'Move the visible agent cursor overlay to screen coordinates without moving the real mouse pointer.',
+      'Move the managed cursor overlay to screen coordinates without moving the real pointer. Omit cursor_id.',
     inputShape: {
       x: z.number(),
       y: z.number(),
@@ -538,7 +537,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
   {
     name: 'get_agent_cursor_state',
-    description: 'Return the current agent cursor overlay state for this session or cursor id.',
+    description: 'Return the cursor overlay state for this managed session. Omit cursor_id.',
     readOnly: true,
     inputShape: {
       cursor_id: z.string().optional(),
@@ -573,7 +572,6 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
 ];
 
-/** Name the whole computer-use objective once; the host owns stable routing. */
 export const COMPUTER_TOOLS: readonly ComputerToolDef[] =
   COMPUTER_TOOL_DEFINITIONS.map((tool) => ({
     ...tool,
@@ -589,7 +587,7 @@ export const COMPUTER_TOOLS: readonly ComputerToolDef[] =
                 ),
                 observe: z.object({
                   ...WINDOW_READ_SCOPE,
-                  include_screenshot: z.boolean().optional(),
+                  ...WINDOW_CAPTURE_OPTIONS,
                 }).strict().optional().describe(
                   'Read the same window once after delivery, returning observation with a fresh usable snapshot. Use {} for text; include_screenshot:true for visual evidence. Omitted query/max_elements/max_depth inherit the last explicit read. Mutually exclusive with postcondition. Does not replay actions or prove the goal succeeded.',
                 ),
@@ -602,7 +600,7 @@ export const COMPUTER_TOOLS: readonly ComputerToolDef[] =
             .max(80)
             .optional()
             .describe(
-              'On your FIRST computer-use call, provide a short English name for the overall goal of this run (e.g. "Submit expense report" or "Configure notifications"), not the current click or typing step. Use English because the native cursor font does not support CJK text. The host sets the driver session name once and keeps it for the run; omit this field on later calls. Never include credentials or internal IDs.',
+              'After status and check_permissions, give the overall goal on the first call that accepts session_goal. Use English for the cursor label, up to 80 characters (e.g. "Submit expense report"). Omit on later calls. Never include credentials or internal IDs.',
             ),
         }
       : tool.inputShape,

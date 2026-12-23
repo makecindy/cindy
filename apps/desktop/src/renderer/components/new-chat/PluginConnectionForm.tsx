@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 
-/** Input is ephemeral and local to the current target/card/revision. Never a chat draft. */
 export function PluginConnectionForm({
   busy,
   disabled,
@@ -16,7 +15,6 @@ export function PluginConnectionForm({
   busy: boolean;
   disabled: boolean;
   onSubmit(host: string, token: string): void;
-  /** Keep the submit action beside Cancel, outside the card's scrolling body. */
   actionsContainer?: HTMLElement | null;
 }) {
   const { t } = useTranslation();

@@ -18,7 +18,6 @@ import { ContentHeaderSlot } from '../../../src/renderer/components/layout/Conte
 import { FeatureSidebarSlotProvider } from '../../../src/renderer/features/feature-context';
 import { ctx, mountPage } from '../../ui-page/harness';
 
-// The isolated HTTP fixture needs local correlation IDs for attachment/provider calls.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -33,7 +32,6 @@ const session = { id: 'fixture-task', title: '示例任务', status: 'active', m
 const noOp = () => {};
 
 if (ctx.case === 'sidebar-section') {
-  // Exercise the real host presenter with a local stand-in for the sandbox document.
   const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src')!;
   Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
     ...src,
@@ -43,7 +41,6 @@ if (ctx.case === 'sidebar-section') {
         return;
       }
       this.addEventListener('load', () => {
-        // The local stand-in receives the same host theme hint as the Electron wrapper.
         this.contentWindow!.postMessage = message => {
           if (message?.type === 'cindy:sandbox-color-scheme') this.contentDocument!.documentElement.style.colorScheme = message.scheme;
         };

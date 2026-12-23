@@ -1,27 +1,3 @@
-/**
- * Regression coverage for plugin task `setModel`, `readSession`, and shared IM project route
- * admission across plugin-engine (`acp`) boundaries.
- *
- * Test value:
- * - Production entrypoints: `applyPluginTaskModelRoute` (called by `pluginTaskService.setModel`),
- *   `resolvePluginTaskReadRoute` (called by `pluginTaskService.readSession`),
- *   `resolveSharedImProjectPluginRoute` (called by `register.ts`'s `resolveImProject`), and
- *   `normalizeImProjectPermissionMode`.
- * - Observable results: same-engine ACP model/effort changes apply directly instead of hitting
- *   `performSessionAgentSwitch`'s same-engine no-op; cross-engine ACP transitions stage via
- *   `performSessionAgentSwitch`; `readSession` projects agent-staged ACP pending intents so
- *   `setModel` and the first `tasks.send` agree on route and revision before and after landing;
- *   shared IM projects configured with local or remote/shared ACP engines are admitted with
- *   normalized effort and `'default' -> 'ask'` permission mapping instead of failing with
- *   `ROUTE_UNAVAILABLE`, while unavailable/disabled/disallowed ACP routes and stale settings
- *   fail closed with the exact public error code.
- * - Minimal failure inputs: (1) ACP task changing model/effort within the same engine, (2)
- *   built-in <-> ACP cross-engine switch followed by read before and after send, (3) returning
- *   to a built-in harness while an ACP switch is staged, (4) shared IM project on local ACP
- *   with unset effort or `'default'` permission, (5) unavailable/disabled local & remote ACP
- *   engines, disallowed wire peers, and stale settings during remote catalog lookup.
- * - Tier: unit.
- */
 import { describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
@@ -29,6 +5,7 @@ import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.j
 import {
   applyPluginTaskModelRoute,
   normalizeImProjectPermissionMode,
+  resolveRemotePluginTaskRoute,
   resolvePluginTaskReadRoute,
   resolveSharedImProjectPluginRoute,
   type PluginTaskModelRouteWriterDeps,
@@ -38,8 +15,42 @@ import {
 import { PluginTaskError } from '../pluginTaskService.js';
 import type { PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler.js';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => scope === 'maker-ipc:plugin-task-model-route'
+      ? { ...actual.createLogger(scope), warn }
+      : actual.createLogger(scope),
+  };
+});
+
 const ACP_ENGINE_A = 'acp-plugin:antigravity:agy';
 const ACP_ENGINE_B = 'acp-plugin:dsh-acp:dsh';
+
+describe('resolveRemotePluginTaskRoute', () => {
+  it.each([
+    ['acp', 'read-engines', '远程插件引擎不可用，请恢复连接或重新选择模型'],
+    ['codex', 'read-providers', '远程模型来源不可用，请恢复连接或重新选择模型'],
+  ] as const)('logs only the stage and transport code for a failed %s catalog read', async (agentKind, stage, message) => {
+    warn.mockClear();
+    const cause = Object.assign(new Error('private credential diagnostic'), { code: 'ECONNRESET' });
+    const failure = new SyntaxError('private response body', { cause });
+    const readCatalog = vi.fn().mockRejectedValue(failure);
+    const result = resolveRemotePluginTaskRoute({
+      agentDeviceId: 'another-device', agentKind, providerId: ACP_ENGINE_A,
+      model: 'model', effort: '', fastMode: false,
+    }, {
+      assertCurrent: () => {},
+      readProviders: readCatalog,
+      readPluginEngines: readCatalog,
+    });
+    await expect(result).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE', message });
+    await expect(result).rejects.not.toHaveProperty('cause');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('remote plugin task model route read failed %j', { stage, code: 'ECONNRESET' });
+  });
+});
 
 function makeWriterDeps(
   overrides: Partial<PluginTaskModelRouteWriterDeps> = {},
@@ -213,10 +224,6 @@ describe('applyPluginTaskModelRoute', () => {
     }));
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：applyPluginTaskModelRoute 在同引擎或跨引擎 ACP 路径上提交权限模式遇到 NotSupportedError 时，返回 UNSUPPORTED_CAPABILITY 而不是误报为 ROUTE_UNAVAILABLE。
-  // - 规则依据：2026-12-04 故障复盘（权限不支持被吞成 ROUTE_UNAVAILABLE 导致微信插件向群与主人误报「当前模型暂不可用」）。
-  // - 最小失败输入与 tier：unit，commitPermissionMode 抛 name='NotSupportedError' 错误。
   it.each(['same-acp', 'cross-acp'] as const)(
     'maps NotSupportedError from commitPermissionMode to UNSUPPORTED_CAPABILITY instead of ROUTE_UNAVAILABLE (%s)',
     async (mode) => {
@@ -256,6 +263,26 @@ describe('applyPluginTaskModelRoute', () => {
 });
 
 describe('resolvePluginTaskReadRoute', () => {
+  it('accepts the first plugin message after a user switches from shared Claude to local Codex', () => {
+    const previous = {
+      providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'high',
+      fastMode: false, agentDeviceId: 'share:team',
+    } as const;
+    const next = { providerId: 'openai', model: 'gpt-6.3-astra', effort: 'max', fastMode: false } as const;
+    const before = resolvePluginTaskReadRoute({
+      row: { ...previous, agentKind: 'cc' },
+      runtime: { effective: { ...previous, agentKind: 'claude-code' }, pendingMutation: null },
+      pendingSwitch: { ...next, targetAgentKind: 'codex', targetAgentDeviceId: null },
+    });
+    const landed = { ...next, agentKind: 'codex', agentDeviceId: null } as const;
+    const after = resolvePluginTaskReadRoute({
+      row: landed, runtime: { effective: landed, pendingMutation: null }, pendingSwitch: undefined,
+    });
+
+    expect(before).toEqual({ hasPendingRoute: true, resolvedConfig: { ...next, agentKind: 'codex' } });
+    expect(after).toEqual({ hasPendingRoute: false, resolvedConfig: before.resolvedConfig });
+  });
+
   it('projects a staged built-in -> ACP switch so readSession matches the route that lands on send', () => {
     const beforeSend = resolvePluginTaskReadRoute({
       row: {
@@ -493,7 +520,6 @@ describe('resolveSharedImProjectPluginRoute', () => {
     'admits remote/shared ACP shared IM project on %s through live remote engine catalog',
     async (agentDeviceId) => {
       const deps = makeImProjectDeps([makePluginEngineView()], {
-        // Shares are not checked against same-account remote disable keys.
         isRemotePluginEngineDisabled: vi.fn(() => agentDeviceId === 'share:friend-1'),
       });
 
@@ -520,7 +546,7 @@ describe('resolveSharedImProjectPluginRoute', () => {
           agentDeviceId,
         },
       });
-      expect(deps.readPluginEngines).toHaveBeenCalledExactlyOnceWith(agentDeviceId);
+      expect(deps.readPluginEngines).toHaveBeenCalledExactlyOnceWith(agentDeviceId, { forAdmission: true });
     },
   );
 
@@ -635,6 +661,69 @@ describe('resolveSharedImProjectPluginRoute', () => {
     await expect(
       resolveSharedImProjectPluginRoute({ ...builtin, permissionMode: 'unknown' }, deps),
     ).rejects.toMatchObject({ name: 'PluginTaskError', code: 'ROUTE_UNAVAILABLE' });
+  });
+
+  it('preserves modelGroup for built-in, local ACP, and remote ACP shared IM project routes', async () => {
+    const remoteEngine = makePluginEngineView({
+      providerId: ACP_ENGINE_A,
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+    });
+    const deps = makeImProjectDeps([remoteEngine], {
+      admitLocalPluginEngine: (selection) => ({
+        agentKind: 'acp',
+        providerId: selection.providerId,
+        model: selection.model,
+        effort: selection.effort,
+        fastMode: false,
+      }),
+    });
+    await expect(
+      resolveSharedImProjectPluginRoute(
+        {
+          agentKind: 'claude-code',
+          providerId: 'anthropic',
+          model: 'claude-opus-5-5',
+          effort: 'high',
+          permissionMode: 'bypassPermissions',
+          agentDeviceId: 'share:s1',
+          modelGroup: 'src:opus',
+        },
+        deps,
+      ),
+    ).resolves.toMatchObject({
+      route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: 'share:s1', modelGroup: 'src:opus' },
+    });
+    await expect(
+      resolveSharedImProjectPluginRoute(
+        {
+          agentKind: 'acp',
+          providerId: ACP_ENGINE_A,
+          model: 'gemini-4-neon',
+          effort: 'high',
+          permissionMode: 'bypassPermissions',
+          modelGroup: 'route:custom',
+        },
+        deps,
+      ),
+    ).resolves.toMatchObject({
+      route: { agentKind: 'acp', providerId: ACP_ENGINE_A, model: 'gemini-4-neon', modelGroup: 'route:custom' },
+    });
+    await expect(
+      resolveSharedImProjectPluginRoute(
+        {
+          agentKind: 'acp',
+          providerId: ACP_ENGINE_A,
+          model: 'gemini-4-neon',
+          effort: 'high',
+          permissionMode: 'bypassPermissions',
+          agentDeviceId: 'mac-mini',
+          modelGroup: 'src:gemini',
+        },
+        deps,
+      ),
+    ).resolves.toMatchObject({
+      route: { agentKind: 'acp', providerId: ACP_ENGINE_A, model: 'gemini-4-neon', agentDeviceId: 'mac-mini', modelGroup: 'src:gemini' },
+    });
   });
 });
 

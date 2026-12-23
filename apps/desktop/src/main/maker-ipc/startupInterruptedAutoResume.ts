@@ -1,15 +1,3 @@
-/**
- * 启动期无人值守中断任务自动恢复 —— 应用重启后，自动找出上次运行中被打断的任务
- * (`activeTurnStartedAt > lastTurnEndedAt`，复用 `listInterruptedResumeCandidateRows`)：
- *
- * - 若当前网络已连通：按固定步长（1.5s，最大 30s）错峰自动继续每个符合条件的任务，
- *   不卡在弹窗等待人工逐条点击，并返回 `{ mode: 'resumed', count }` 给 renderer 弹轻量提示。
- * - 若启动时仍处于断网／代理不可达：把每个符合条件的任务挂入持久化 `networkRecoveryAutoResume`
- *   （24 小时上限，跨重启保留），网络恢复后自动错峰继续，并返回 `{ mode: 'waiting-network', count }`。
- * - 若用户显式关闭了 `interruptedTurnAutoResume` 总开关：不自动继续，返回 `{ mode: 'disabled', count: 0 }`，
- *   回退保留弹窗与单会话横幅。
- */
-
 import {
   NETWORK_RECOVERY_STAGGER_MAX_MS,
   NETWORK_RECOVERY_STAGGER_STEP_MS,
@@ -28,32 +16,63 @@ export interface StartupInterruptedCandidate {
 export interface StartupInterruptedAutoResumeDeps {
   isAutoResumeEnabled(): boolean;
   listCandidates(): Promise<readonly StartupInterruptedCandidate[]>;
-  /** Filter out sessions already running, paused, shared, Goal-owned, or already waiting. */
   isEligible(sessionId: string): Promise<boolean>;
-  /** A previous startup wait expired and must not be re-armed by this scan. */
   isAutoResumeStopped(sessionId: string): Promise<boolean>;
   probeConnectivity(): Promise<boolean>;
-  /** Re-verify immediately before staggered dispatch in case the user took over. */
   isStillEligible(sessionId: string): Promise<boolean>;
   resumeSessionNow(sessionId: string): Promise<boolean>;
   parkForNetworkRecovery(sessionId: string): Promise<boolean>;
+  onBatchScheduled?(sessionIds: readonly string[]): void;
+  onDispatchSettled?(sessionId: string, continued: boolean): void;
   setTimer(fn: () => void, delayMs: number): unknown;
   clearTimer(handle: unknown): void;
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
 export class StartupInterruptedAutoResumeRunner {
-  private readonly timers = new Set<unknown>();
+  private readonly timers = new Map<string, unknown>();
+  private readonly stopped = new Set<string>();
+  private readonly covering = new Set<string>();
+  private pendingDispatches = 0;
+  private settledWaiters: Array<() => void> = [];
   private cancelled = false;
 
   constructor(private readonly deps: StartupInterruptedAutoResumeDeps) {}
 
   cancel(): void {
     this.cancelled = true;
-    for (const handle of this.timers) {
+    for (const handle of this.timers.values()) {
       this.deps.clearTimer(handle);
     }
     this.timers.clear();
+    this.pendingDispatches = 0;
+    this.flushSettledWaiters();
+  }
+
+  cancelSession(sessionId: string): void {
+    this.stopped.add(sessionId);
+    this.covering.delete(sessionId);
+    if (!this.timers.has(sessionId)) return;
+    this.deps.clearTimer(this.timers.get(sessionId));
+    this.timers.delete(sessionId);
+    this.settle(sessionId, false);
+  }
+
+  isCovering(sessionId: string): boolean {
+    return this.covering.has(sessionId);
+  }
+
+  whenDispatchesSettled(): Promise<void> {
+    if (this.cancelled || this.pendingDispatches === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.settledWaiters.push(resolve);
+    });
+  }
+
+  private flushSettledWaiters(): void {
+    const waiters = this.settledWaiters;
+    this.settledWaiters = [];
+    for (const resolve of waiters) resolve();
   }
 
   async run(): Promise<StartupInterruptedAutoResumeSummary> {
@@ -66,34 +85,35 @@ export class StartupInterruptedAutoResumeRunner {
     if (this.cancelled) return { mode: 'none', count: 0 };
     if (rawCandidates.length === 0) return { mode: 'none', count: 0 };
 
-    // Most recently active tasks resume first.
     const ordered = [...rawCandidates].sort((a, b) => b.interruptedAt - a.interruptedAt);
-    const eligible: string[] = [];
-    for (const candidate of ordered) {
-      if (this.cancelled) return { mode: 'none', count: 0 };
-      const ok = await this.deps.isEligible(candidate.sessionId).catch(() => false);
-      if (ok && !(await this.deps.isAutoResumeStopped(candidate.sessionId).catch(() => false))) {
-        eligible.push(candidate.sessionId);
-      }
-    }
-    if (this.cancelled || eligible.length === 0) {
+    const verdicts = await Promise.all(ordered.map(async ({ sessionId }) => (
+      await this.deps.isEligible(sessionId).catch(() => false)
+      && !(await this.deps.isAutoResumeStopped(sessionId).catch(() => false))
+    )));
+    const candidates = ordered.filter((_, index) => verdicts[index]).map(({ sessionId }) => sessionId);
+    if (this.cancelled || candidates.length === 0) {
       return { mode: 'none', count: 0 };
     }
 
     const online = await this.deps.probeConnectivity().catch(() => false);
-    if (this.cancelled) return { mode: 'none', count: 0 };
+    const eligible = candidates.filter(id => !this.stopped.has(id));
+    if (this.cancelled || !eligible.length) return { mode: 'none', count: 0 };
 
     if (online) {
+      this.pendingDispatches = eligible.length;
+      this.deps.onBatchScheduled?.(eligible);
       eligible.forEach((sessionId, index) => {
+        if (this.stopped.has(sessionId)) { this.settle(sessionId, false); return; }
+        this.covering.add(sessionId);
         const delayMs = Math.min(
           index * NETWORK_RECOVERY_STAGGER_STEP_MS,
           NETWORK_RECOVERY_STAGGER_MAX_MS,
         );
         const handle = this.deps.setTimer(() => {
-          this.timers.delete(handle);
+          if (!this.timers.delete(sessionId)) return;
           void this.dispatchStaggeredResume(sessionId);
         }, delayMs);
-        this.timers.add(handle);
+        this.timers.set(sessionId, handle);
       });
       this.deps.log('startup interrupted auto-resume scheduled (online)', {
         count: eligible.length,
@@ -104,6 +124,7 @@ export class StartupInterruptedAutoResumeRunner {
     let parked = 0;
     for (const sessionId of eligible) {
       if (this.cancelled) break;
+      if (this.stopped.has(sessionId)) continue;
       const ok = await this.deps.parkForNetworkRecovery(sessionId).catch((error) => {
         this.deps.log('startup interrupted auto-resume park failed', {
           sessionId,
@@ -111,7 +132,10 @@ export class StartupInterruptedAutoResumeRunner {
         });
         return false;
       });
-      if (ok) parked += 1;
+      if (ok && !this.stopped.has(sessionId)) {
+        parked += 1;
+        this.covering.add(sessionId);
+      }
     }
     this.deps.log('startup interrupted auto-resume parked for network recovery (offline)', {
       eligible: eligible.length,
@@ -121,16 +145,26 @@ export class StartupInterruptedAutoResumeRunner {
   }
 
   private async dispatchStaggeredResume(sessionId: string): Promise<void> {
-    if (this.cancelled) return;
+    let continued = false;
     try {
+      if (this.cancelled || this.stopped.has(sessionId)) return;
       if (!(await this.deps.isStillEligible(sessionId))) return;
-      if (this.cancelled) return;
-      await this.deps.resumeSessionNow(sessionId);
+      if (this.cancelled || this.stopped.has(sessionId)) return;
+      continued = await this.deps.resumeSessionNow(sessionId);
     } catch (error) {
       this.deps.log('startup interrupted auto-resume dispatch failed', {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
       });
+    } finally {
+      this.settle(sessionId, continued && !this.stopped.has(sessionId));
     }
+  }
+
+  private settle(sessionId: string, continued: boolean): void {
+    if (!continued) this.covering.delete(sessionId);
+    if (this.cancelled) return;
+    this.deps.onDispatchSettled?.(sessionId, continued);
+    if (--this.pendingDispatches === 0) this.flushSettledWaiters();
   }
 }

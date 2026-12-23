@@ -25,7 +25,6 @@ export const MAKER_SESSION_BACKGROUND_ACTIVITY_RESULT_FIELDS = {
   },
 } as const satisfies HostIpcResultFields;
 
-/** Registry family `maker-session-background-activity`. */
 export function makerSessionBackgroundActivityIpcBindings(): Record<string, HostIpcBinding> {
   return {
     'maker:session-background-activity': ([sessionId]) => ({

@@ -1,33 +1,15 @@
-/**
- * Electron-free enterprise period quota parser and state machine.
- *
- * Shared by Desktop (`claudeAccountUsage.ts` / `organizationAccountUsage.ts`) and
- * the Node Host (`apps/host/src/agent/enterprise-quota.ts`) per architecture-invariants.md §5:
- * both runtimes enforce identical response validation, 10s throttling, in-flight deduplication,
- * and authoritative `unlimited` vs `invalidated` clear semantics while injecting their own
- * auth/owner identity, transport, profile-hold gate, and broadcast ports.
- */
-
 import type { ClaudeQuotaClear } from '../../shared/claudeQuotaState.js';
 import type { MoneyCurrency } from '../../shared/regionalMoney.js';
 
-/** IPC channel: main → renderer / Device Link push for enterprise period quota changes. */
 export const USAGE_CLAUDE_ACCOUNT_CHANGED = 'usage:claude-account-changed';
 
 export interface ClaudeAccountUsageSnapshot {
-  /** 当前周期跨客户端累计消费，保持服务端账号口径。 */
   spend: number;
-  /** 周期预算上限，保持服务端原值。 */
   maxBudget: number;
-  /** 服务端账号金额的原生币种。 */
   currency: MoneyCurrency;
-  /** 下次周期重置时间 ISO8601。 */
   budgetResetAt?: string | null;
-  /** 服务端统计口径的当天跨客户端累计；日额度未启用或明细不可用时为 null。 */
   todaySpend: number | null;
-  /** 企业日额度开关；false 隐藏日额度和读取失败提示，旧主机可能不设置。 */
   dailyLimitEnabled?: boolean;
-  /** 拉取时戳 (Date.now)。 */
   fetchedAt: number;
 }
 
@@ -35,11 +17,6 @@ export type OrganizationQuotaFetchResult = ClaudeAccountUsageSnapshot | 'unlimit
 
 const THROTTLE_MS = 10_000;
 
-/**
- * Pure parser for Model Access `GET /api/model-access/quota`.
- * Rejects malformed/negative/non-finite fields, maps `maxBudget: null` to `'unlimited'`,
- * and suppresses `todaySpend` whenever `dailyLimitEnabled !== true`.
- */
 export function parseOrganizationQuotaResponse(
   data: unknown,
   nowMs: number = Date.now(),
@@ -74,33 +51,29 @@ export function parseOrganizationQuotaResponse(
 }
 
 export interface OrganizationQuotaOwner {
-  /** Logical owner key scoped to account / session generation. */
   ownerKey: string;
-  /** Optional endpoint / source key; changing it for the same owner triggers invalidation. */
   sourceKey?: string;
 }
 
+export interface OrganizationQuotaPersistence {
+  read(owner: OrganizationQuotaOwner): Promise<ClaudeAccountUsageSnapshot | null>;
+  write(
+    owner: OrganizationQuotaOwner,
+    snapshot: ClaudeAccountUsageSnapshot | null,
+    isCurrent: () => boolean,
+  ): Promise<void>;
+}
+
 export interface OrganizationQuotaReaderPorts {
-  /** Returns the eligible cloud org owner, or null when unauthenticated / personal / disabled. */
   currentOwner(): OrganizationQuotaOwner | null;
-  /** Fetch and parse Model Access quota for the captured owner. */
   readQuota(owner: OrganizationQuotaOwner): Promise<OrganizationQuotaFetchResult>;
-  /** Broadcast snapshot (or null on authoritative clear / invalidation). */
   broadcast(payload: ClaudeAccountUsageSnapshot | null): void;
-  /** Optional guard (e.g. Host coexistence `profileHold`): skip network refreshes while held. */
+  persistence: OrganizationQuotaPersistence;
   canRefresh?: () => boolean;
-  /** Optional credential-source generation counter (Desktop `quotaCredentialGeneration`). */
   readCredentialGeneration?: () => number;
-  /** Optional hook called right before fetching for `ownerKey` (Desktop `refreshQuotaCredentialOwner`). */
   beforeFetch?: (ownerKey: string) => void;
-  /** Optional idle polling interval in ms (Desktop uses 5 min; omitted/0 disables idle poll). */
   idlePollIntervalMs?: number;
-  /**
-   * When true, keep enforcing the 10s cooldown after a failed attempt even if `force=true`
-   * (prevents warm-start loops from hammering an unavailable endpoint).
-   */
   throttleForceAfterFailure?: boolean;
-  /** When true, queue a follow-up refresh if a different owner requests while a fetch is in flight. */
   queueOnOwnerMismatch?: boolean;
   now?: () => number;
 }
@@ -116,7 +89,6 @@ export interface OrganizationQuotaReader {
 export function createOrganizationQuotaReader(
   ports: OrganizationQuotaReaderPorts,
 ): OrganizationQuotaReader {
-  // Always read Date.now dynamically when no custom clock is injected so test fake timers work.
   const now = () => (ports.now ? ports.now() : Date.now());
   let snapshot: ClaudeAccountUsageSnapshot | null = null;
   let snapshotOwnerKey: string | null = null;
@@ -131,12 +103,50 @@ export function createOrganizationQuotaReader(
   let lastAttemptFailed = false;
   let internalGeneration = 0;
   let idlePollTimer: NodeJS.Timeout | null = null;
+  let hydratedIdentity: string | null = null;
+  let hydrationInFlightIdentity: string | null = null;
 
   const ownerIdentity = (owner: OrganizationQuotaOwner): string =>
     owner.sourceKey !== undefined ? `${owner.ownerKey}|${owner.sourceKey}` : owner.ownerKey;
 
   const matchesSnapshotOwner = (owner: OrganizationQuotaOwner): boolean =>
     snapshotOwnerKey === owner.ownerKey && snapshotSourceKey === owner.sourceKey;
+
+  const isOwnerStillCurrent = (identity: string, expectedGen: number, credGen: number | undefined): boolean => {
+    if (expectedGen !== internalGeneration) return false;
+    if (credGen !== undefined && ports.readCredentialGeneration?.() !== credGen) return false;
+    const latest = ports.currentOwner();
+    return Boolean(latest && ownerIdentity(latest) === identity);
+  };
+
+  function ensureHydrated(owner: OrganizationQuotaOwner): void {
+    const identity = ownerIdentity(owner);
+    if (
+      hydratedIdentity === identity
+      || hydrationInFlightIdentity === identity
+      || (matchesSnapshotOwner(owner) && (snapshot !== null || clearReason === 'unlimited'))
+    ) {
+      return;
+    }
+    hydrationInFlightIdentity = identity;
+    const myGen = internalGeneration;
+    const credGen = ports.readCredentialGeneration?.();
+    void ports.persistence.read(owner)
+      .then((persisted) => {
+        if (hydrationInFlightIdentity === identity) hydrationInFlightIdentity = null;
+        if (!isOwnerStillCurrent(identity, myGen, credGen)) return;
+        hydratedIdentity = identity;
+        if (matchesSnapshotOwner(owner) && (snapshot !== null || clearReason === 'unlimited')) return;
+        if (!persisted) return;
+        snapshot = persisted;
+        snapshotOwnerKey = owner.ownerKey;
+        snapshotSourceKey = owner.sourceKey;
+        ports.broadcast(persisted);
+      })
+      .catch(() => {
+        if (hydrationInFlightIdentity === identity) hydrationInFlightIdentity = null;
+      });
+  }
 
   function maybeInvalidateForSourceChange(owner: OrganizationQuotaOwner): void {
     if (
@@ -168,6 +178,7 @@ export function createOrganizationQuotaReader(
     const owner = ports.currentOwner();
     if (!owner) return;
     maybeInvalidateForSourceChange(owner);
+    ensureHydrated(owner);
     if (ports.canRefresh && !ports.canRefresh()) return;
 
     const identity = ownerIdentity(owner);
@@ -219,20 +230,24 @@ export function createOrganizationQuotaReader(
 
         if (next === 'unlimited') {
           lastAttemptFailed = false;
+          hydratedIdentity = identity;
           const changed = !matchesSnapshotOwner(owner) || snapshot !== null || clearReason !== 'unlimited';
           clearReason = 'unlimited';
           snapshot = null;
           snapshotOwnerKey = owner.ownerKey;
           snapshotSourceKey = owner.sourceKey;
+          void ports.persistence.write(owner, null, () => isOwnerStillCurrent(identity, myInternalGen, credGen));
           if (changed) ports.broadcast(null);
           ensureIdlePoll();
           return;
         }
         if (!next) return;
         lastAttemptFailed = false;
+        hydratedIdentity = identity;
         snapshot = next;
         snapshotOwnerKey = owner.ownerKey;
         snapshotSourceKey = owner.sourceKey;
+        void ports.persistence.write(owner, next, () => isOwnerStillCurrent(identity, myInternalGen, credGen));
         ports.broadcast(next);
         ensureIdlePoll();
       } finally {
@@ -253,6 +268,7 @@ export function createOrganizationQuotaReader(
     const owner = ports.currentOwner();
     if (!owner) return null;
     maybeInvalidateForSourceChange(owner);
+    if (!matchesSnapshotOwner(owner) || snapshot === null) ensureHydrated(owner);
     return matchesSnapshotOwner(owner) ? snapshot : null;
   }
 
@@ -271,14 +287,19 @@ export function createOrganizationQuotaReader(
       return;
     }
     internalGeneration += 1;
+    hydratedIdentity = null;
+    hydrationInFlightIdentity = null;
     lastFetchAt = 0;
     lastFetchIdentity = null;
     lastAttemptFailed = false;
     if (owner) {
+      const identity = ownerIdentity(owner);
+      const myGen = internalGeneration;
       snapshot = null;
       snapshotOwnerKey = owner.ownerKey;
       snapshotSourceKey = owner.sourceKey;
       clearReason = 'invalidated';
+      void ports.persistence.write(owner, null, () => isOwnerStillCurrent(identity, myGen, undefined));
       ports.broadcast(null);
       if (options?.refreshAfter) {
         if (fetchInFlight) refreshQueued = true;
@@ -306,6 +327,8 @@ export function createOrganizationQuotaReader(
     lastFetchIdentity = null;
     lastAttemptFailed = false;
     internalGeneration = 0;
+    hydratedIdentity = null;
+    hydrationInFlightIdentity = null;
   }
 
   return { triggerRefresh, readSnapshot, readQuotaClear, invalidate, reset };

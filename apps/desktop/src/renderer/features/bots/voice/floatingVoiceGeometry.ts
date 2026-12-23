@@ -1,6 +1,5 @@
 import { CONTENT_HEADER_HEIGHT_PX } from '@/components/layout/ContentHeader';
 
-/** Keep the floating bar clear of the 46px Electron titlebar / traffic lights / Windows controls. */
 export const FLOATING_VOICE_TOP_CHROME_INSET_PX = CONTENT_HEADER_HEIGHT_PX + 8;
 export const FLOATING_VOICE_EDGE_MARGIN_PX = 12;
 export const FLOATING_VOICE_DEFAULT_EDGE_OFFSET_PX = 16;
@@ -41,7 +40,6 @@ export interface FloatingVoiceDragEligibility {
   thresholdPx: number;
 }
 
-/** Routes rendered inside SettingsSidebar's full-window frame (including top-left Back button). */
 export function isVoiceSettingsOverlayRoute(pathname: string): boolean {
   return (
     pathname === '/settings' ||
@@ -50,13 +48,6 @@ export function isVoiceSettingsOverlayRoute(pathname: string): boolean {
   );
 }
 
-/**
- * Default resting anchor when the user has not manually moved the floating bar:
- * - Settings routes: bottom-right, staying clear of the top-left exit button, sidebar,
- *   window controls, bottom-left update banner, and the top settings cards.
- * - Other routes (chats, inbox, bots): top-center below the 46px titlebar, staying clear
- *   of the bottom composer and left sidebar.
- */
 export function resolveDefaultFloatingAnchor(pathname: string): FloatingVoiceAnchor {
   return isVoiceSettingsOverlayRoute(pathname) ? 'bottom-right' : 'top-center';
 }
@@ -137,7 +128,6 @@ export function resolveDefaultFloatingVoicePoint(
   return clampFloatingVoicePoint(raw, viewport, effective);
 }
 
-/** Open the transcript popover downward when the bar sits in the upper half, upward in the lower half. */
 export function resolveFloatingPopoverSide(
   point: FloatingVoicePoint,
   viewport: FloatingVoiceViewport,
@@ -149,12 +139,6 @@ export function resolveFloatingPopoverSide(
   return point.y + effective.height / 2 > vh / 2 ? 'top' : 'bottom';
 }
 
-/**
- * Decide whether a pointerdown target inside the floating voice slot may initiate dragging.
- * - Grip handle starts dragging almost immediately (2px jitter guard preserves double-click reset).
- * - Action buttons, error alerts, and form inputs never start dragging.
- * - Identity area & bar background drag after moving >= 6px so normal clicks still toggle details.
- */
 export function canStartFloatingVoiceDrag(target: EventTarget | null): FloatingVoiceDragEligibility {
   if (!target || typeof (target as Element).closest !== 'function') {
     return { allowed: false, thresholdPx: FLOATING_VOICE_DRAG_THRESHOLD_PX };

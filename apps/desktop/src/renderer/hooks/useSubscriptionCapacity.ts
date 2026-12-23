@@ -1,9 +1,3 @@
-/**
- * Local subscription capacity hook and popover card annotation helpers.
- *
- * Queries `maker:usage:subscription-capacity` only when the hover card is open for a local
- * single-account subscription, avoiding background IPC chatter while idle.
- */
 import { useEffect, useState } from 'react';
 import type { TFunction } from 'i18next';
 import {
@@ -16,7 +10,16 @@ import {
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
 import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+} from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import type { UsageCardAccount, UsageCardWindow } from '../components/status/usageCardModel';
+
+const EMPTY_ESTIMATES: readonly SubscriptionCapacityEstimate[] = [];
+const capacityCache = createOwnerScopedLruCache<string, readonly SubscriptionCapacityEstimate[]>(128);
 
 export function useSubscriptionCapacity(options: {
   providerId: string | null | undefined;
@@ -24,34 +27,55 @@ export function useSubscriptionCapacity(options: {
   enabled: boolean;
 }): readonly SubscriptionCapacityEstimate[] {
   const { providerId, sessionId, enabled } = options;
-  const [estimates, setEstimates] = useState<readonly SubscriptionCapacityEstimate[]>([]);
+  const cacheKey = enabled && providerId ? JSON.stringify([providerId, sessionId ?? null]) : null;
+  const ownerForCache = getDataOwnerGeneration();
+  const [state, setState] = useState<{
+    key: string | null;
+    estimates: readonly SubscriptionCapacityEstimate[];
+  }>(() => ({
+    key: cacheKey,
+    estimates: (cacheKey ? capacityCache.get(cacheKey, ownerForCache) : undefined) ?? EMPTY_ESTIMATES,
+  }));
 
   useEffect(() => {
     const read = window.electronAPI?.maker?.usage?.getSubscriptionCapacity;
-    if (!enabled || !providerId || !read) {
-      setEstimates([]);
+    if (!enabled || !providerId || !cacheKey || !read) {
+      setState({ key: cacheKey, estimates: EMPTY_ESTIMATES });
       return;
     }
+    const owner = getDataOwnerGeneration();
     let cancelled = false;
-    void read({ providerId, sessionId: sessionId ?? null })
-      .then((rows) => {
-        if (!cancelled) setEstimates(Array.isArray(rows) ? rows : []);
-      })
-      .catch(() => {
-        if (!cancelled) setEstimates([]);
-      });
+    const fetchCapacity = () => {
+      void read({ providerId, sessionId: sessionId ?? null })
+        .then((rows) => {
+          if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+          const next = Array.isArray(rows) ? rows : EMPTY_ESTIMATES;
+          capacityCache.set(cacheKey, next, owner);
+          setState({ key: cacheKey, estimates: next });
+        })
+        .catch(() => {
+          if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+          const cached = capacityCache.get(cacheKey, owner);
+          setState({ key: cacheKey, estimates: cached ?? EMPTY_ESTIMATES });
+        });
+    };
+    fetchCapacity();
+    const offTurnCost = window.electronAPI?.onUsageMessageTurnCost?.((_payload, ownerStamp) => {
+      if (!isDataOwnerPushCurrent(ownerStamp)) return;
+      capacityCache.delete(cacheKey, owner);
+      fetchCapacity();
+    });
     return () => {
       cancelled = true;
+      offTurnCost?.();
     };
-  }, [enabled, providerId, sessionId]);
+  }, [enabled, providerId, sessionId, cacheKey]);
 
-  return estimates;
+  if (!enabled || !cacheKey) return EMPTY_ESTIMATES;
+  if (state.key === cacheKey) return state.estimates;
+  return capacityCache.get(cacheKey, ownerForCache) ?? EMPTY_ESTIMATES;
 }
 
-/**
- * Formats one quiet secondary line under a hover-card window.
- * Strictly returns `undefined` unless the estimate is `ready`, keeping warming accounts quiet.
- */
 export function formatCapacityHoverNote(
   estimate: SubscriptionCapacityEstimate,
   liveRemainingPercent: number,
@@ -128,8 +152,6 @@ function resolveWindowGroupPoolKey(
     const key = capacityGroupPoolKey(parsed.groupName);
     return knownPoolKeys.has(key) ? key : null;
   }
-  // `pluginEngineUsageAccount` localizes the period suffix (`Gemini Models · 周限`),
-  // so fall back to the prefix before ` · ` when it maps to an existing pool estimate.
   const sep = title.lastIndexOf(' · ');
   if (sep > 0) {
     const prefix = title.slice(0, sep).trim();
@@ -141,10 +163,6 @@ function resolveWindowGroupPoolKey(
   return null;
 }
 
-/**
- * Annotates matching windows on a single-account `UsageCardAccount` with ready-only capacity notes.
- * Returns the original object untouched when no ready estimates match.
- */
 export function attachCapacityNotesToCard(
   account: UsageCardAccount,
   estimates: readonly SubscriptionCapacityEstimate[],
@@ -166,7 +184,6 @@ export function attachCapacityNotesToCard(
       if (target) estimate = ready.find(item => item.poolKey === target.poolKey
         && item.windowMinutes === target.windowMinutes && !matchedPools.has(item.poolKey));
     } else if (groupPoolKey) {
-      // Multi-pool plugin engine card: attach only to that group's weekly (or longest) window.
       const candidate = ready.find((item) => item.poolKey === groupPoolKey);
       if (candidate && !matchedPools.has(candidate.poolKey)) {
         const sameGroupWindows = account.windows.filter(

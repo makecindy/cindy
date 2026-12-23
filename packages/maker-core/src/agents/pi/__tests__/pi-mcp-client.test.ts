@@ -4,8 +4,6 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CINDY_BRIDGE_EXTENSION_SOURCE } from '../cindy-bridge-source.js';
 
-// Execute the generated extension's actual client and registered gateway. Pi
-// loads this standalone source, so importing a parallel client would miss bugs.
 const source = CINDY_BRIDGE_EXTENSION_SOURCE;
 const hookStart = source.indexOf("  pi.on('tool_call', async");
 const hookEnd = source.indexOf('\n  });', hookStart) + '\n  });'.length;
@@ -19,8 +17,6 @@ const compiled = ts.transpileModule(
 function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask', serverName = 'cindy') {
   const context: Record<string, any> = {
     fetch: fetchImpl, URL, Headers, AbortController, TextDecoder, process: { env: {} },
-    // 沙箱没有模块系统：bridge 顶部的 node:crypto import 在切片后丢失，
-    // 指纹计算用的 createHash 必须由宿主注入。
     Date, setTimeout, clearTimeout, createHash,
     guestToolGate: null, toolsDisabledForTurn: () => false,
     currentPermissionState: () => ({ mode: permissionMode }),
@@ -31,8 +27,6 @@ function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask', serve
     PERMISSION_TITLE: 'permission', PERMISSION_ALLOW: 'allow',
   };
   runInNewContext(compiled, context);
-  // These unit cases inject fetch to verify response and cancellation semantics
-  // on the HTTPS path. Loopback uses a direct socket and is covered by real Pi integration.
   const client = new context.Client({ name: serverName, url: 'https://example.test/mcp' }, 'fake-token');
   client.finishStartup();
   const gateway = new context.Gateway();
@@ -71,8 +65,6 @@ function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask', serve
 
 afterEach(() => vi.useRealTimers());
 
-// Native registration boundary: an unselected/isolated task installs no plugin
-// listeners and cannot serialize tool data or send an extension UI request.
 describe('Pi native plugin hook opt-in', () => {
   it.each([
     { points: '', guest: false, review: false, events: [] },
@@ -106,8 +98,6 @@ describe('Pi native plugin hook opt-in', () => {
   });
 });
 
-// Security regression: JSON __proto__ must remain an enumerable own property,
-// rather than introducing an inherited path that later scanners cannot see.
 it('keeps transformed Pi input as own JSON data without invoking prototype setters', async () => {
   const start = source.indexOf('  // Native plugin hooks run before');
   const end = source.indexOf('  // ── 权限门', start);
@@ -129,9 +119,6 @@ it('keeps transformed Pi input as own JSON data without invoking prototype sette
 });
 
 describe('Pi MCP request lifecycle', () => {
-  // #6393, unit: exercise the generated gateway, not a copied classifier.
-  // Existing discovery tests miss Ghost recovery and connected zero-tool servers.
-  // Minimal failure: list {server: 'example-ghost'} with the real Ghost entry registered.
   it.each([undefined, 'ghost_info'])('guides a mistaken Ghost server through inspect and approval (%s)', async tool => {
     const fetchImpl = vi.fn(async (_url: unknown, _options?: RequestInit) =>
       Response.json({ result: { content: [{ type: 'text', text: 'plugin details' }] } }));
@@ -151,7 +138,6 @@ describe('Pi MCP request lifecycle', () => {
     const discovery = (await h.list()).details;
     expect(discovery.hint).toContain('Ghost plugin IDs are not MCP server names');
     expect(discovery.hint).toContain('ghost_info');
-    // A recovery suggestion is not schema disclosure and must not request approval or HTTP.
     await h.approveInput(failure.details.suggested, 'uninspected');
     expect(h.approvals).toEqual([]);
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -170,7 +156,6 @@ describe('Pi MCP request lifecycle', () => {
   it('distinguishes an empty connected MCP without suggesting an unavailable Ghost entry', async () => {
     const fetchImpl = vi.fn();
     const h = gatewayWithFetch(fetchImpl);
-    // Only ghost_call is registered; do not invent a ghost_info endpoint.
     const unknown = (await h.list({ server: 'example-ghost' })).details;
     expect(unknown.errorCode).toBe('UNKNOWN_SERVER');
     expect(unknown.suggested).toBeUndefined();
@@ -195,8 +180,6 @@ describe('Pi MCP request lifecycle', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  // #6393 review: a hidden canonical Bot MCP is not a Ghost ID. Unit tier;
-  // previous recovery tests never enabled the production memory facade.
   it('keeps hidden canonical Bot memory out of Ghost recovery suggestions', async () => {
     const fetchImpl = vi.fn();
     const h = gatewayWithFetch(fetchImpl);
@@ -219,8 +202,6 @@ describe('Pi MCP request lifecycle', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  // #8053, unit: connectServer used to discard the handshake phase on abort.
-  // A shorter request limit distinguishes measured elapsed time from the startup budget.
   it.each(['initialize', 'tools/list'])('diagnoses a stalled custom HTTP %s at startup', async phase => {
     vi.useFakeTimers();
     const h = gatewayWithFetch(async (_url, options) => {
@@ -244,8 +225,6 @@ describe('Pi MCP request lifecycle', () => {
     await result;
   });
 
-  // #14295, unit: connectServer used to blame an unsent tools/list when
-  // notifications/initialized consumed the remaining startup budget.
   it.each([30, 50])('handles a stalled initialized notification with a %ims startup budget', async startupTimeoutMs => {
     vi.useFakeTimers();
     const methods: string[] = [];
@@ -276,9 +255,6 @@ describe('Pi MCP request lifecycle', () => {
       : ['initialize', 'notifications/initialized', 'tools/list']);
   });
 
-  // #10691: the registered gateway and real approval hook must reject missing
-  // ghost_id, including an extra args wrapper, before approval/HTTP. Previously
-  // only generic call_tool envelopes were checked. Unit tier, injected fetch.
   it.each([
     { server: 'cindy', tool: 'ghost_info' },
     { server: 'cindy', tool: 'ghost_info', args: {} },
@@ -356,9 +332,6 @@ describe('Pi MCP request lifecycle', () => {
     expect(resolved.tool.serverName).toBe('4de87c18-f95d-4460-aeef-47aed2160c77');
   });
 
-  // #10529: named aliases were covered, but an unnamed UUID still leaked into
-  // discovery. Unit tier: real initialization, gateway tools and approval hook;
-  // only HTTP is injected. Missing and whitespace-only metadata are both valid.
   it.each([undefined, '   '])('discovers and calls an unnamed UUID MCP with %j names', async emptyName => {
     const id = '4de87c18-f95d-4460-aeef-47aed2160c77';
     const displayName = '未命名 MCP (4de87c18)';
@@ -384,7 +357,6 @@ describe('Pi MCP request lifecycle', () => {
     expect((await h.list({ server: displayName, tool: 'probe' })).details.tools[0].inputSchema).toEqual(inputSchema);
     await h.approveInput(input, 'alias');
     await expect(h.invoke(input, 'alias')).resolves.toMatchObject({ content: [{ text: 'ok' }] });
-    // The alias and original ID share disclosure and the canonical approval identity.
     const byId = { ...input, server: id };
     await h.approveInput(byId, 'id');
     await h.invoke(byId, 'id');
@@ -398,11 +370,9 @@ describe('Pi MCP request lifecycle', () => {
     expect((await h.list({ server: displayName })).details.tools).toEqual([
       expect.objectContaining({ server: displayName, serverId: id, name: 'probe' }),
     ]);
-    expect(calls).toHaveLength(2); // Reconnecting must not replay a tool call.
+    expect(calls).toHaveLength(2);
   });
 
-  // A first-call receipt must not insert a large third-party definition into context.
-  // Unit: use the registered Pi gateway. An exact lookup must still return that same definition in full.
   it('leaves oversized first-use definitions behind a named lookup', async () => {
     const fetchImpl = vi.fn();
     const h = gatewayWithFetch(fetchImpl);
@@ -473,9 +443,6 @@ describe('Pi MCP request lifecycle', () => {
     ]);
   });
 
-  // 测试价值：Pi 重连替换真实 MCP client 时，旧 Streamable HTTP 会话必须收到 DELETE，
-  // 否则真实 bridge 会把每次重连都保留到任务结束。最小失败输入是一次 initialize 后的
-  // tools/list 失败或 client 替换，tier unit，使用生成扩展的真实 HTTP client。
   it('deletes replaced sessions and sessions whose discovery fails', async () => {
     let initializeCount = 0;
     let failDiscovery = false;
@@ -514,9 +481,6 @@ describe('Pi MCP request lifecycle', () => {
     ]);
   });
 
-  // 测试价值：客户端替换不能截断仍在途的 MCP 工具调用。最小失败输入是旧客户端
-  // 在 tools/call 等待响应时被新连接替换。Tier unit，真实扩展客户端 + 注入 fetch，
-  // 用虚拟时钟越过旧清理期限，覆盖之前只验证短调用的缺口。
   it('waits for a long in-flight call before deleting a replaced session', async () => {
     vi.useFakeTimers();
     let finishCall!: (response: Response) => void;
@@ -562,8 +526,6 @@ describe('Pi MCP request lifecycle', () => {
     expect(beta.tool.serverName).toBe('beta');
   });
 
-  // r4411121969: previous recovery tests changed definitions inside execute;
-  // this unit drives the real approval hook before a preceding discovery replaces it.
   it('rejects a changed definition discovered after approval and permits a freshly approved call', async () => {
     const fetchImpl = vi.fn(async () => Response.json({ result: { content: [{ type: 'text', text: 'ok' }] } }));
     const h = gatewayWithFetch(fetchImpl);
@@ -581,8 +543,6 @@ describe('Pi MCP request lifecycle', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  // r4411121974: a clean SSE EOF without this request's response must invalidate
-  // the connection, unlike a completed matching response on an open stream.
   it('recovers on discovery immediately after an SSE stream ends without its response', async () => {
     const h = gatewayWithFetch(vi.fn(async () => new Response('data: {"method":"notifications/progress"}\n\n',
       { headers: { 'content-type': 'text/event-stream' } })));
@@ -594,8 +554,6 @@ describe('Pi MCP request lifecycle', () => {
     expect(connect).toHaveBeenCalledTimes(1);
   });
 
-  // A transport failure can follow a successful write. Recover the connection
-  // for a later explicit request, without replaying that ambiguous operation.
   it('recovers a lost response on the next call with one handshake and no replay', async () => {
     const methods: string[] = [];
     let calls = 0;
@@ -692,9 +650,6 @@ describe('Pi MCP request lifecycle', () => {
     expect(exact.tools[0].inputSchema.properties.value.type).toBe('string');
   });
 
-  // #10721: the registered discovery tool should not describe an empty catalog
-  // as a failed filter. Existing pagination coverage uses only nonempty catalogs.
-  // Unit tier: refresh the only server to an empty list, then pass a query.
   it('does not suggest query recovery when the catalog has no tools', async () => {
     const h = gatewayWithFetch(vi.fn());
     h.gateway.add('cindy', h.client, []);
@@ -736,10 +691,8 @@ describe('Pi MCP request lifecycle', () => {
       content: [{ type: 'text', text: 'same content' }], isError: calls++ === 0,
     } })));
     const [failed, succeeded] = await Promise.all([call(), call()]);
-    // Old Pi ignores execute-result isError; earlier result hooks may copy content.
     expect(resultHook({ content: [...failed.content], details: failed.details, isError: false }))
       .toEqual({ isError: true });
-    // A native wrapper may handle the inner failure and return those same blocks.
     expect(resultHook({ content: failed.content, details: failed.details, isError: false }))
       .toBeUndefined();
     expect(resultHook({ content: succeeded.content, details: succeeded.details, isError: false }))
@@ -780,8 +733,6 @@ describe('Pi MCP request lifecycle', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // #15184: exercise the generated Pi client's actual request timer. Only
-  // the local repository import needs to outlive the normal ten-minute wait.
   it.each([['https://example.test/repo.git', 62], [undefined, 10]] as const)(
     'bounds create_project with repository URL %s at %i minutes', async (repository_url, minutes) => {
       vi.useFakeTimers();
@@ -809,7 +760,6 @@ describe('Pi MCP request lifecycle', () => {
       const message = JSON.parse(options!.body as string);
       sent.push(message);
       if (message.method === 'notifications/cancelled') return new Response(null, { status: 202 });
-      // Response headers arrived; body is still waiting for the tool.
       return { headers: new Headers(), ok: true, json: () => new Promise((_resolve, reject) => {
         options!.signal!.addEventListener('abort', () => reject(new Error('secret URL')), { once: true });
         bodyStarted();

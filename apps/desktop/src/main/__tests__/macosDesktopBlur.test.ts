@@ -4,13 +4,14 @@ import {
   applyMacWindowBackdrop,
   configureMacPrivacyMask,
   inspectMacWindowFullscreen,
+  openMacAwaySignal,
   refreshMacSidebarGeometry,
   setMacSidebarWidth,
 } from '../macosDesktopBlur';
 
-// Unit regression for the nonzero -> nonzero slider bug: exercise the production
-// dispatcher, preserving radius and window identity. The existing resolver tests
-// do not invoke native application. Real CGS behavior belongs to desktop-blur.verify.mjs.
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../logger', () => ({ createLogger: () => ({ warn }) }));
+
 const windowFixture = () => {
   const handle = Buffer.alloc(8);
   return {
@@ -23,9 +24,6 @@ const windowFixture = () => {
   };
 };
 describe('Mac desktop blur application', () => {
-  // Performance contract: identical updates and radius-only changes must preserve
-  // the existing native sidebar, mask and rounded-window backing. Unit tier;
-  // earlier tests checked radius routing but could not catch material recreation.
   it('updates only changed native properties and retains the sidebar through radius changes', () => {
     const first = windowFixture();
     const win = first as unknown as BrowserWindow;
@@ -83,8 +81,6 @@ describe('Mac desktop blur application', () => {
     expect(native.apply).toHaveBeenCalledTimes(2);
   });
 
-  // Unit: reviewer-reported main-window path (addon missing + expanded sidebar) ended with no
-  // material at all; the documented system fallback must remain. Earlier tests set no sidebar width.
   it('keeps the system material fallback when the native addon is unavailable and the sidebar is expanded', () => {
     const win = windowFixture();
     const config = { vibrancy: 'under-window', backgroundColor: '#00000000', desktopBlurRadius: 5,
@@ -94,8 +90,6 @@ describe('Mac desktop blur application', () => {
     expect(win.setVibrancy.mock.lastCall).toEqual(['under-window']);
   });
 
-  // Unit: addon loads but the radius call fails. The whole-window fallback stays and no masked
-  // sidebar replaces it; page zoom must reach the native mask without a CSS width change.
   it('keeps the whole-window fallback when only the radius fails, and follows page zoom', () => {
     const win = windowFixture();
     const bw = win as unknown as BrowserWindow;
@@ -130,9 +124,6 @@ describe('Mac desktop blur application', () => {
     expect(native.setSidebar).toHaveBeenLastCalledWith(first.getNativeWindowHandle(), 0, false);
   });
 
-  // Unit: the retained sidebar must survive radius zero, follow only its own
-  // window geometry/zoom, and release the native view under an in-app wallpaper.
-  // The previous radius-only regression could not detect any of these outcomes.
   it('keeps sidebar material independent of radius and releases it on collapse or wallpaper', () => {
     const first = windowFixture(), second = windowFixture();
     const win = first as unknown as BrowserWindow;
@@ -142,7 +133,7 @@ describe('Mac desktop blur application', () => {
     const config = { vibrancy: null, backgroundColor: '#00000000', desktopBlurRadius: 0,
       sidebarMaterial: 'light' as const };
     setMacSidebarWidth(win, 260, load);
-    expect(native.setSidebar).not.toHaveBeenCalled(); // theme snapshot not ready
+    expect(native.setSidebar).not.toHaveBeenCalled();
     applyMacWindowBackdrop(win, config, load);
     expect(native.setSidebar).toHaveBeenLastCalledWith(first.getNativeWindowHandle(), 260, false);
     first.webContents.getZoomFactor.mockReturnValue(1.25);
@@ -200,6 +191,44 @@ describe('Mac desktop blur application', () => {
 
     first.isDestroyed.mockReturnValue(true);
     expect(inspectMacWindowFullscreen(win, () => native, 'darwin')).toBeNull();
+  });
+
+  it.each([
+    ['EMFILE', 'EMFILE'],
+    ['private-diagnostic', 'NATIVE_CALL_FAILED'],
+  ])('retains only a safe diagnostic when the native away signal throws %s', (code, expectedCode) => {
+    warn.mockClear();
+    const native = {
+      apply: vi.fn(),
+      setSidebar: vi.fn(),
+      openAwaySignal: vi.fn(() => {
+        throw Object.assign(new Error('cannot open /Users/private-name/fixture'), { code });
+      }),
+    };
+
+    expect(openMacAwaySignal(() => native, 'darwin')).toBeNull();
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Native away lock signal unavailable', {
+      stage: 'openAwaySignal',
+      code: expectedCode,
+    });
+  });
+
+  it('distinguishes an unavailable native away signal method from an empty result', () => {
+    warn.mockClear();
+    const native = { apply: vi.fn(), setSidebar: vi.fn() };
+
+    expect(openMacAwaySignal(() => native, 'darwin')).toBeNull();
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Native away lock signal unavailable', {
+      stage: 'openAwaySignal',
+      code: 'API_UNAVAILABLE',
+    });
+
+    warn.mockClear();
+    expect(openMacAwaySignal(() => ({ ...native, openAwaySignal: () => null }), 'darwin')).toBeNull();
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Native away lock signal unavailable', {
+      stage: 'openAwaySignal',
+      code: 'NO_SIGNAL',
+    });
   });
 
   it('forwards native handle for privacy mask configuration and fails closed when unavailable', () => {

@@ -1,14 +1,3 @@
-/**
- * DeviceManagementCards —— 统一的同账号设备卡片网格与详情抽屉（双壳复用主体）。
- * ---------------------------------------------------------------------------
- * 同时服务：
- *   1. 主界面「状态与设备管理」居中弹窗（presentation="modal"）：3 列卡片网格，点卡片右侧滑入
- *      in-flow 详情抽屉，网格平滑收敛为 2 列不遮挡；
- *   2. 设置 → 远程控制 → 我的设备（presentation="settings"）：与弹窗完全同一套卡片，点卡片弹出
- *      只含这台设备详情的居中弹窗（与右侧抽屉同一份内容），不再接在整个列表下方。
- * 每张卡片右上角的「⋯」、右键卡片与详情标题栏打开同一份操作菜单（DeviceActionsMenu）。
- */
-
 import {
   Fragment,
   useCallback,
@@ -40,6 +29,7 @@ import {
   Power,
   RefreshCw,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   SquareTerminal,
   Trash2,
@@ -61,6 +51,8 @@ import { useDeviceWol } from './useDeviceWol';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { deviceDisplayName } from '@/lib/deviceName';
+import { deviceInstanceSuffixes, formatDeviceInstanceName, isDevelopmentDevice } from '@/features/device-link/deviceInstanceIdentity';
+import { DeviceInstanceLabel } from './DeviceInstanceLabel';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import type {
   DeviceMenuPlace,
@@ -83,6 +75,7 @@ import {
 import { compareDevicesByName } from '@/features/device-link/deviceSort';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import {
   deviceSettingsPath,
   remoteControlReturnPath,
@@ -120,7 +113,6 @@ function memoryLabel(memoryGb: number | null | undefined): string | null {
   return `${formatted} GB`;
 }
 
-/** 4 格信号强度指示条，颜色仅使用已登记的语义色 token。 */
 function SignalMeter({ rttMs, online }: { rttMs: number | null; online: boolean }) {
   if (!online) return null;
   const bars =
@@ -163,7 +155,6 @@ function SignalMeter({ rttMs, online }: { rttMs: number | null; online: boolean 
   );
 }
 
-/** 统一授权胶囊（与 DESIGN.md §4「Device access pills」严格一致）。 */
 function AccessPill({
   label,
   ariaLabel,
@@ -238,27 +229,18 @@ export interface DeviceManagementCardsProps {
   peerLinks: PeerLinksState;
   relayName: string;
   presentation: 'modal' | 'settings';
-  /** 云主机 / 云实例运维槽位（与 MyDevicesPanel 同源）。 */
   cloud?: MyDevicesCloudSlot;
-  /** 本机维护的其它设备 SSH 入口（设置页透传）。 */
   sshHosts?: {
     hosts: ReadonlyMap<string, SshDeviceHostView>;
     restore: (deviceId: string) => Promise<void>;
   };
-  /** 仅展示非云托管设备（设置页把云主机/云实例置顶在折叠区外时传 true）。 */
   excludeManagedCloud?: boolean;
-  /** 「我的设备」折叠态，供设置页进入远程设备设置后返回保留展开态。 */
   devicesOpen?: boolean;
-  /** 跳转到远程设备设置页前的回调（例如弹窗先收起再跳转）。 */
   onBeforeNavigate?: () => void;
-  /** 深链或新设备提醒聚焦目标。 */
   focusDeviceId?: string | null;
   focusRequestKey?: string | null;
-  /** 本轮刚到达的新设备 ID 集合（展示温和的「新设备」标签）。 */
   newlyArrivedIds?: ReadonlySet<string>;
-  /** 弹窗内顶部「连接新设备」引导回调（空状态时用）。 */
   onOpenPair?: () => void;
-  /** 成功移除设备后的回调（例如清理 seenDeviceIds 基线）。 */
   onDeviceRemoved?: (deviceId: string) => void;
 }
 
@@ -289,9 +271,7 @@ export function DeviceManagementCards({
   const [iconEditorTarget, setIconEditorTarget] = useState<DeviceIconEditorTarget | null>(null);
   const [sleepConfirmTarget, setSleepConfirmTarget] = useState<{ deviceId: string; name: string } | null>(null);
   const wol = useDeviceWol(s.devices, selectedId);
-  /** 当前打开的「⋯」菜单：`card:<id>` 为卡片（含右键），`drawer:<id>` 为详情标题栏。 */
   const [menuFor, setMenuFor] = useState<string | null>(null);
-  /** 设置页详情弹窗因「重命名」关闭时，不把焦点还给卡片（卡片里的输入框要拿着焦点）。 */
   const keepFocusOnDialogClose = useRef(false);
 
   const handleRemove = useCallback(
@@ -317,6 +297,11 @@ export function DeviceManagementCards({
     unresponsiveDevicesStore.subscribe,
     unresponsiveDevicesStore.getSnapshot,
     unresponsiveDevicesStore.getSnapshot,
+  );
+  const untrustedTransport = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    untrustedTransportDevicesStore.getSnapshot,
+    untrustedTransportDevicesStore.getSnapshot,
   );
   const peerUpdateSnapshot = useSyncExternalStore(
     peerUpdateStore.subscribe,
@@ -366,8 +351,6 @@ export function DeviceManagementCards({
     | { kind: 'device'; deviceId: string; device: DeviceLinkDeviceView }
     | { kind: 'standalone'; deviceId: string; card: MyDevicesStandaloneCloudCard };
 
-  // 所有设备（含官方云主机、自建服务器、用户电脑、手机及未入网的云主机）统一进入同一套
-  // 「在线」与「离线」等尺寸卡片网格；云主机仅以 Cindy AI 模型图标作为轻彩蛋区分。
   const { onlineItems, offlineItems, nodeById, standaloneById } = useMemo(() => {
     const map = new Map<string, TopologyNode>();
     const standaloneMap = new Map<string, MyDevicesStandaloneCloudCard>();
@@ -380,6 +363,7 @@ export function DeviceManagementCards({
         routeById.get(d.deviceId),
         controllingIds.has(d.deviceId),
         unresponsive.has(d.deviceId),
+        untrustedTransport.has(d.deviceId),
       );
       map.set(d.deviceId, node);
       const cloudStatus = cloud?.status(d.deviceId) ?? null;
@@ -410,7 +394,7 @@ export function DeviceManagementCards({
       nodeById: map,
       standaloneById: standaloneMap,
     };
-  }, [allOthers, cloud, controllingIds, excludeManagedCloud, linkById, newlyArrivedIds, routeById, unresponsive]);
+  }, [allOthers, cloud, controllingIds, excludeManagedCloud, linkById, newlyArrivedIds, routeById, unresponsive, untrustedTransport]);
 
   const cardRefs = useRef(new Map<string, HTMLElement>());
   const bindCard = (deviceId: string) => (node: HTMLElement | null) => {
@@ -418,7 +402,6 @@ export function DeviceManagementCards({
     else cardRefs.current.delete(deviceId);
   };
 
-  // 深链或「新设备查看」聚焦目标设备：若在折叠离线里则先展开、自动选中展开详情，并滚入视野。
   const handledFocusKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!focusDeviceId || !focusRequestKey) return;
@@ -445,7 +428,6 @@ export function DeviceManagementCards({
     };
   }, [focusDeviceId, focusRequestKey, allOthers, offlineItems, standaloneById]);
 
-  // 选中设备若已被移除则自动收起抽屉
   useEffect(() => {
     if (
       selectedId &&
@@ -456,15 +438,16 @@ export function DeviceManagementCards({
     }
   }, [selectedId, allOthers, standaloneById]);
 
-  const titleOf = useCallback(
-    (d: DeviceLinkDeviceView) =>
-      cloud?.displayName?.(d) ??
-      deviceLabel(
-        { ...d, name: deviceDisplayName(d.deviceId, d.name, s.devices ?? []) },
-        t,
-      ),
-    [cloud, s.devices, t],
-  );
+  const instanceSuffixes = useMemo(() => deviceInstanceSuffixes(s.devices ?? []), [s.devices]);
+  const instanceOf = (d: DeviceLinkDeviceView) => {
+    const suffix = instanceSuffixes.get(d.deviceId);
+    const development = isDevelopmentDevice(d);
+    const title = cloud?.displayName?.(d) ?? deviceLabel(
+      { ...d, name: deviceDisplayName(d.deviceId, d.name, suffix ? [] : s.devices ?? []) },
+      t,
+    );
+    return { title, suffix, development, actionName: formatDeviceInstanceName(title, suffix, development) };
+  };
 
   const handleRename = useCallback(
     async (deviceId: string) => {
@@ -500,7 +483,6 @@ export function DeviceManagementCards({
     [t],
   );
 
-  // 设置页点卡片弹出这台设备的详情弹窗；「状态与设备管理」弹窗里点卡片开合右侧详情。
   const activateCard = (deviceId: string) => {
     if (presentation === 'settings') {
       setSelectedId(deviceId);
@@ -510,7 +492,6 @@ export function DeviceManagementCards({
   };
 
   const startRename = (d: DeviceLinkDeviceView) => {
-    // 名字在卡片上就地改：设置页的详情弹窗先收起，露出卡片里的输入框。
     if (presentation === 'settings' && selectedId !== null) {
       keepFocusOnDialogClose.current = true;
       setSelectedId(null);
@@ -525,7 +506,6 @@ export function DeviceManagementCards({
       .catch(() => toast.error(t('remoteDesktop.connectionError')));
   };
 
-  /** 新开一扇终端窗口，用本机的 ssh 连上这台设备（别名由 main 按设备查）。 */
   const openDeviceTerminal = (deviceId: string, name: string) => {
     void window.electronAPI
       .openDeviceTerminal({ deviceId, name })
@@ -541,7 +521,6 @@ export function DeviceManagementCards({
     }
   };
 
-  /** 菜单与详情抽屉共用的可用性判断，两处口径一致。 */
   const deviceActionState = (d: DeviceLinkDeviceView) => {
     const peerRevoked = revokedByPeer.has(d.deviceId);
     const controllable = canBeControlledPlatform(d.platform, d.app) && !peerRevoked;
@@ -564,7 +543,6 @@ export function DeviceManagementCards({
     const sshCommand =
       sshView?.alias && sshView.state === 'ready' && sshView.hostId !== null ? `ssh ${sshView.alias}` : null;
     return {
-      /** 详情里 SSH 一行可用（同一个别名）且设备在线：「终端」直接替用户跑这条命令。 */
       canTerminal: sshCommand !== null && d.online,
       peerRevoked,
       controllable,
@@ -577,13 +555,9 @@ export function DeviceManagementCards({
     };
   };
 
-  /**
-   * 设备「⋯」菜单的内容，按设备状态只列用得上的项：在线可控时的远程操作 → 云主机自己的操作 →
-   * 重命名 / 复制 SSH 命令 → 删除。权限开关、线路选择和状态信息留在详情里，不进菜单。
-   */
   const renderDeviceMenuItems = (
     d: DeviceLinkDeviceView,
-    title: string,
+    actionName: string,
     place: DeviceMenuPlace,
     handOffFocus: () => void,
   ) => {
@@ -601,13 +575,13 @@ export function DeviceManagementCards({
             label={t('remoteDesktop.title')}
             disabled={!a.canRemoteDesktop}
             reason={desktopReason}
-            onSelect={() => openRemoteDesktop(d.deviceId, title)}
+            onSelect={() => openRemoteDesktop(d.deviceId, actionName)}
           />
           {a.canTerminal && (
             <DeviceMenuRow
               icon={SquareTerminal}
               label={t('deviceTerminal.title')}
-              onSelect={() => openDeviceTerminal(d.deviceId, title)}
+              onSelect={() => openDeviceTerminal(d.deviceId, actionName)}
             />
           )}
           {a.showUniversalActions && (
@@ -616,7 +590,6 @@ export function DeviceManagementCards({
                 icon={Settings}
                 label={t('settings.devices.actions.settings')}
                 disabled={!a.remoteActionsReady}
-                // 与上一行同一原因时只说一次。
                 reason={a.remoteActionDisabledReason !== desktopReason ? a.remoteActionDisabledReason : null}
                 onSelect={() => openDeviceSettings(d.deviceId)}
               />
@@ -636,9 +609,10 @@ export function DeviceManagementCards({
                   handOffFocus();
                   setUpdateDialogTarget({
                     deviceId: d.deviceId,
-                    deviceName: title,
+                    deviceName: actionName,
                     appVersion: d.appVersion,
                     platform: d.platform,
+                    cloudComputerId: cloud?.hostUpdateComputerId?.(d.deviceId) ?? null,
                   });
                 }}
               />
@@ -668,7 +642,6 @@ export function DeviceManagementCards({
         )}
       </>,
     );
-    // 云主机的目录档案不在这里直接删除：走它自己菜单里的「删除云主机」。服务端也不接受删除在线设备。
     if (!a.isManagedCloud) {
       groups.push(
         <DeviceMenuRow
@@ -680,7 +653,7 @@ export function DeviceManagementCards({
           onSelect={() => {
             handOffFocus();
             requestDelete(
-              { deviceId: d.deviceId, name: title },
+              { deviceId: d.deviceId, name: actionName },
               () => cardRefs.current.get(d.deviceId) ?? null,
             );
           }}
@@ -704,7 +677,7 @@ export function DeviceManagementCards({
 
   const renderCard = (d: DeviceLinkDeviceView, isOnlineGroup: boolean) => {
     const node = nodeById.get(d.deviceId);
-    const title = titleOf(d);
+    const { title, suffix, development, actionName } = instanceOf(d);
     const controlActivity = controlActivityById.get(d.deviceId);
     const isExecuting = controlActivity === 'executing';
     const isViewing = controlActivity === 'viewing';
@@ -723,18 +696,16 @@ export function DeviceManagementCards({
     const showOfflineWakeAction = Boolean(wolTarget?.canWake) || wakePhase !== 'idle';
     const effectiveOnline = isOnlineGroup;
 
-    // 顶部协议 / 路由标识
     const isEncrypted = node?.encrypted === true;
     const path = node?.path ?? null;
 
-    // 卡片描边色：仅用语义色 token 做克制微边（color-mix 跨深浅主题自适应）
     let borderColor: string | undefined;
     if (isSelected) {
       borderColor = 'var(--focus-ring)';
     } else if (isNew) {
       borderColor = 'color-mix(in srgb, var(--status-success) 48%, var(--border-default))';
     } else if (effectiveOnline) {
-      if (isRevoked || node?.attention === 'unresponsive') {
+      if (isRevoked || node?.attention === 'identity-untrusted' || node?.attention === 'unresponsive') {
         borderColor = 'color-mix(in srgb, var(--error-fg) 38%, var(--border-default))';
       } else if (isExecuting || isViewing || d.busy || cloudStatus?.progress || (!isMobile && !d.remoteControlEnabled)) {
         borderColor = 'color-mix(in srgb, var(--warning-accent) 34%, var(--border-default))';
@@ -743,7 +714,6 @@ export function DeviceManagementCards({
       }
     }
 
-    // 底部实时状态词与颜色
     let stateDotColor = 'var(--remote-status-ready)';
     let stateTextClass = 'text-[var(--status-success)]';
     let StateIcon = Wifi;
@@ -766,6 +736,11 @@ export function DeviceManagementCards({
       stateTextClass = 'text-[var(--error-fg)]';
       StateIcon = Ban;
       stateLabel = t('remoteDevice.statusModal.card.revoked');
+    } else if (node?.attention === 'identity-untrusted') {
+      stateDotColor = 'var(--error-fg)';
+      stateTextClass = 'text-[var(--error-fg)]';
+      StateIcon = ShieldAlert;
+      stateLabel = t('settings.remoteControl.v2.attention.identityUntrusted');
     } else if (node?.attention === 'unresponsive') {
       stateDotColor = 'var(--error-fg)';
       stateTextClass = 'text-[var(--error-fg)]';
@@ -830,7 +805,6 @@ export function DeviceManagementCards({
           !isOnlineGroup && 'opacity-75 hover:opacity-100',
         )}
       >
-        {/* 顶行：全设备统一协议/路径 + 更新圆点/新设备标签 + 内联重命名 */}
         <div className="flex min-h-[18px] items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5 text-11 font-medium text-[var(--text-secondary)]">
             {isOnlineGroup ? (
@@ -897,17 +871,16 @@ export function DeviceManagementCards({
 
             {!isEditing && (
               <DeviceActionsMenu
-                label={t('settings.devices.actions.menuAria', { name: title })}
+                label={t('settings.devices.actions.menuAria', { name: actionName })}
                 open={menuFor === `card:${d.deviceId}`}
                 onOpenChange={(next) => setMenuFor(next ? `card:${d.deviceId}` : null)}
               >
-                {(handOffFocus) => renderDeviceMenuItems(d, title, 'card', handOffFocus)}
+                {(handOffFocus) => renderDeviceMenuItems(d, actionName, 'card', handOffFocus)}
               </DeviceActionsMenu>
             )}
           </div>
         </div>
 
-        {/* 中行：自定义图标优先；默认官方云主机用 Cindy 图标，其余设备用 OS 平台矢量标 */}
         <div className="flex min-h-[24px] min-w-0 items-center gap-2">
           <span className="flex h-[17px] w-[17px] shrink-0 items-center justify-center text-[var(--text-primary)]">
             <DeviceIcon
@@ -957,16 +930,15 @@ export function DeviceManagementCards({
               </button>
             </div>
           ) : (
-            <span
-              className="min-w-0 flex-1 truncate text-14 font-medium leading-[1.35] text-[var(--text-primary)]"
-              title={title}
-            >
-              {title}
-            </span>
+            <DeviceInstanceLabel
+              name={title}
+              suffix={suffix}
+              development={development}
+              className="flex-1 text-14 font-medium leading-[1.35] text-[var(--text-primary)]"
+            />
           )}
         </div>
 
-        {/* 底行：在线态显示状态+信号格+延迟；离线态显示状态/最后在线+版本号 */}
         <div className="flex items-center justify-between gap-2 text-11 tabular-nums">
           {isOnlineGroup ? (
             <>
@@ -1007,10 +979,10 @@ export function DeviceManagementCards({
                   type="button"
                   data-testid={`device-card-wol-wake-${d.deviceId}`}
                   disabled={wakePhase !== 'idle'}
-                  aria-label={t('settings.devices.wol.wakeAria', { name: title })}
+                  aria-label={t('settings.devices.wol.wakeAria', { name: actionName })}
                   onClick={(e) => {
                     e.stopPropagation();
-                    void wol.wake(d.deviceId, title);
+                    void wol.wake(d.deviceId, actionName);
                   }}
                   className={cn(
                     'inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-2 text-11 font-medium text-[var(--text-primary)] transition-colors',
@@ -1043,7 +1015,6 @@ export function DeviceManagementCards({
     );
   };
 
-  /** 尚未进入 Device Link 目录的云主机（开通中/已关机/待注册）：与普通设备卡尺寸和结构完全一致。 */
   const renderStandaloneCard = (card: MyDevicesStandaloneCloudCard, isOnlineGroup: boolean) => {
     const isSelected = selectedId === card.deviceId;
     const borderColor = isSelected
@@ -1058,7 +1029,6 @@ export function DeviceManagementCards({
       : card.live
         ? 'var(--remote-status-ready)'
         : 'var(--remote-status-disconnected)';
-    // A cloud computer in transition (e.g. starting) can have nothing to offer on its card: no 「⋯」 then.
     const menuRows = card.menuItems?.('card') || null;
 
     return (
@@ -1151,7 +1121,7 @@ export function DeviceManagementCards({
 
   const renderDetailPanel = (d: DeviceLinkDeviceView) => {
     const node = nodeById.get(d.deviceId);
-    const title = titleOf(d);
+    const { title, suffix, development, actionName } = instanceOf(d);
     const isMobile = isMobilePlatform(d.platform);
     const peerRevoked = revokedByPeer.has(d.deviceId);
     const control = controlToggleState(d);
@@ -1212,15 +1182,17 @@ export function DeviceManagementCards({
       : cloudStatus?.label ??
         (revokedControllers.has(d.deviceId)
           ? t('remoteDevice.statusModal.card.revoked')
-          : isExecuting
-            ? t('remoteDevice.statusModal.drawer.executingThisMac')
-            : isViewing
-              ? t('remoteDevice.statusModal.drawer.viewingThisMac')
-              : d.busy
-                ? t('settings.devices.status.busy')
-                : !isMobile && !d.remoteControlEnabled
-                  ? t('settings.remoteControl.myDevices.peerControlOff')
-                  : t('settings.devices.status.online'));
+          : node?.attention === 'identity-untrusted'
+            ? t('settings.remoteControl.v2.attention.identityUntrusted')
+            : isExecuting
+              ? t('remoteDevice.statusModal.drawer.executingThisMac')
+              : isViewing
+                ? t('remoteDevice.statusModal.drawer.viewingThisMac')
+                : d.busy
+                  ? t('settings.devices.status.busy')
+                  : !isMobile && !d.remoteControlEnabled
+                    ? t('settings.remoteControl.myDevices.peerControlOff')
+                    : t('settings.devices.status.online'));
 
     const { canRemoteDesktop, canTerminal, showUniversalActions, remoteActionsReady, remoteActionDisabledReason } =
       deviceActionState(d);
@@ -1244,7 +1216,7 @@ export function DeviceManagementCards({
 
     return (
       <aside
-        aria-label={t('remoteDevice.statusModal.drawer.ariaLabel', { name: title })}
+        aria-label={t('remoteDevice.statusModal.drawer.ariaLabel', { name: actionName })}
         className={cn(
           'flex flex-col gap-4 bg-[var(--surface-elevated)]',
           presentation === 'modal'
@@ -1294,9 +1266,12 @@ export function DeviceManagementCards({
             </Tip>
             <div className="min-w-0">
               <div className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate text-14 font-medium text-[var(--text-primary)]" title={title}>
-                  {title}
-                </span>
+                <DeviceInstanceLabel
+                  name={title}
+                  suffix={suffix}
+                  development={development}
+                  className="text-14 font-medium text-[var(--text-primary)]"
+                />
                 {cloudBadge}
               </div>
               {headerSub ? (
@@ -1307,15 +1282,14 @@ export function DeviceManagementCards({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            {/* 云电脑的操作已并入下面的「⋯」；只提供独立按钮的云实例（CIS）仍保留它自己的入口。 */}
             {cloud?.menuItems?.(d, 'details') ? null : cloud?.headerActions?.(d)}
             <DeviceActionsMenu
               size="header"
-              label={t('settings.devices.actions.menuAria', { name: title })}
+              label={t('settings.devices.actions.menuAria', { name: actionName })}
               open={menuFor === `drawer:${d.deviceId}`}
               onOpenChange={(next) => setMenuFor(next ? `drawer:${d.deviceId}` : null)}
             >
-              {(handOffFocus) => renderDeviceMenuItems(d, title, 'details', handOffFocus)}
+              {(handOffFocus) => renderDeviceMenuItems(d, actionName, 'details', handOffFocus)}
             </DeviceActionsMenu>
             <button
               type="button"
@@ -1343,6 +1317,12 @@ export function DeviceManagementCards({
           ) : null}
         </div>
 
+        {node?.attention === 'identity-untrusted' ? (
+          <p className="rounded-lg border border-[color-mix(in_srgb,var(--error-fg)_28%,var(--border-default))] bg-[var(--surface-chip)] px-3 py-2 text-12 leading-[1.5] text-[var(--error-fg)]">
+            {t('settings.remoteControl.myDevices.identityUntrustedHint')}
+          </p>
+        ) : null}
+
         {cloud?.extras(d) ?? null}
 
         {showUniversalActions && (
@@ -1361,7 +1341,7 @@ export function DeviceManagementCards({
                 compact
                 type="button"
                 disabled={!remoteActionsReady}
-                aria-label={t('settings.devices.actions.settingsAria', { name: title })}
+                aria-label={t('settings.devices.actions.settingsAria', { name: actionName })}
                 onClick={() => openDeviceSettings(d.deviceId)}
               >
                 <Settings size={13} aria-hidden />
@@ -1382,13 +1362,14 @@ export function DeviceManagementCards({
                 compact
                 type="button"
                 disabled={!remoteActionsReady}
-                aria-label={t('settings.devices.actions.updateAria', { name: title })}
+                aria-label={t('settings.devices.actions.updateAria', { name: actionName })}
                 onClick={() =>
                   setUpdateDialogTarget({
                     deviceId: d.deviceId,
-                    deviceName: title,
+                    deviceName: actionName,
                     appVersion: d.appVersion,
                     platform: d.platform,
+                    cloudComputerId: cloud?.hostUpdateComputerId?.(d.deviceId) ?? null,
                   })
                 }
               >
@@ -1412,8 +1393,8 @@ export function DeviceManagementCards({
                 compact
                 type="button"
                 disabled={drawerWakePhase !== 'idle'}
-                aria-label={t('settings.devices.wol.wakeAria', { name: title })}
-                onClick={() => void wol.wake(d.deviceId, title)}
+                aria-label={t('settings.devices.wol.wakeAria', { name: actionName })}
+                onClick={() => void wol.wake(d.deviceId, actionName)}
               >
                 {drawerWakePhase === 'idle' ? (
                   <Power size={13} aria-hidden />
@@ -1435,8 +1416,8 @@ export function DeviceManagementCards({
                 compact
                 type="button"
                 disabled={powerBusy}
-                aria-label={t('settings.devices.wol.sleepAria', { name: title })}
-                onClick={() => setSleepConfirmTarget({ deviceId: d.deviceId, name: title })}
+                aria-label={t('settings.devices.wol.sleepAria', { name: actionName })}
+                onClick={() => setSleepConfirmTarget({ deviceId: d.deviceId, name: actionName })}
               >
                 {powerBusy ? <Spinner size={11} className="shrink-0" /> : <Moon size={13} aria-hidden />}
                 {t('settings.devices.wol.sleepButton')}
@@ -1459,7 +1440,7 @@ export function DeviceManagementCards({
               <AccessRow label={t('settings.remoteControl.myDevices.iCan')} reason={controlReason}>
                 <AccessPill
                   label={t('settings.remoteControl.myDevices.controlIt')}
-                  ariaLabel={t('settings.remoteControl.deviceControlToggleAria', { name: title })}
+                  ariaLabel={t('settings.remoteControl.deviceControlToggleAria', { name: actionName })}
                   pressed={control.checked}
                   onToggle={(v) => void s.setDeviceControlEnabled(d.deviceId, v)}
                 />
@@ -1472,7 +1453,7 @@ export function DeviceManagementCards({
               <div className="flex flex-wrap items-center gap-1.5">
                 <AccessPill
                   label={t('settings.remoteControl.myDevices.controlThisDevice')}
-                  ariaLabel={t('settings.remoteControl.myDevices.allowInboundAria', { name: title })}
+                  ariaLabel={t('settings.remoteControl.myDevices.allowInboundAria', { name: actionName })}
                   pressed={inbound.checked}
                   disabled={inbound.disabled}
                   onToggle={(v) => void onInboundChange(d.deviceId, v)}
@@ -1480,7 +1461,7 @@ export function DeviceManagementCards({
                 {!isMobile && !isManagedCloud && (
                   <AccessPill
                     label={t('settings.devices.wol.trustedProxy')}
-                    ariaLabel={t('settings.devices.wol.trustedProxyAria', { name: title })}
+                    ariaLabel={t('settings.devices.wol.trustedProxyAria', { name: actionName })}
                     pressed={wol.trustedProxyIds.has(d.deviceId)}
                     disabled={inbound.disabled || !inbound.checked}
                     onToggle={(v) => void wol.setTrustedProxy(d.deviceId, v)}
@@ -1490,7 +1471,7 @@ export function DeviceManagementCards({
             </AccessRow>
             {sshView && sshHosts && (
               <AccessRow label={t('settings.remoteControl.sshAccess.device.rowName')}>
-                <SshDeviceHostRow view={sshView} name={title} onRestore={sshHosts.restore} />
+                <SshDeviceHostRow view={sshView} name={actionName} onRestore={sshHosts.restore} />
               </AccessRow>
             )}
           </div>
@@ -1509,7 +1490,6 @@ export function DeviceManagementCards({
 
         {cloud?.footer?.(d) ?? null}
 
-        {/* 重命名、删除等收在标题栏的「⋯」里；底部只留最常用的远程桌面与终端。 */}
         {(canRemoteDesktop || canTerminal) && (
           <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-[var(--border-default)] pt-3">
             {canRemoteDesktop && (
@@ -1518,7 +1498,7 @@ export function DeviceManagementCards({
                 size="sm"
                 compact
                 type="button"
-                onClick={() => openRemoteDesktop(d.deviceId, title)}
+                onClick={() => openRemoteDesktop(d.deviceId, actionName)}
               >
                 <Monitor size={13} aria-hidden />
                 {t('remoteDesktop.title')}
@@ -1530,7 +1510,7 @@ export function DeviceManagementCards({
                 size="sm"
                 compact
                 type="button"
-                onClick={() => openDeviceTerminal(d.deviceId, title)}
+                onClick={() => openDeviceTerminal(d.deviceId, actionName)}
               >
                 <SquareTerminal size={13} aria-hidden />
                 {t('deviceTerminal.title')}
@@ -1742,7 +1722,6 @@ export function DeviceManagementCards({
       ) : null}
       {hasAnyItems ? (
         <>
-          {/* 在线设备分组（含在线云主机，统一等宽卡片网格） */}
           <section className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-12 font-medium text-[var(--text-secondary)]">
@@ -1767,7 +1746,6 @@ export function DeviceManagementCards({
             )}
           </section>
 
-          {/* 离线设备分组（含已关机云主机，统一等宽卡片网格） */}
           {offlineItems.length > 0 && (
             <section className="flex flex-col gap-2.5">
               <div className="flex items-center gap-2 text-12 font-medium text-[var(--text-secondary)]">
@@ -1865,9 +1843,8 @@ export function DeviceManagementCards({
     );
   }
 
-  // 设置页不在列表下方展开详情：选中的设备（点卡片或深链定位）在居中弹窗里展示同一份详情。
   const detailTitle = selectedDevice
-    ? titleOf(selectedDevice)
+    ? instanceOf(selectedDevice).actionName
     : (selectedStandalone?.name ?? '');
   return (
     <div className="flex flex-col">
@@ -1886,7 +1863,6 @@ export function DeviceManagementCards({
               style={WINDOW_NO_DRAG_STYLE}
               onPointerDownOutside={(event) => event.preventDefault()}
               onInteractOutside={(event) => event.preventDefault()}
-              // 打开时聚焦弹窗本身：默认会落到标题栏的「⋯」上，一打开就弹出它的悬停提示。
               onOpenAutoFocus={(event) => {
                 event.preventDefault();
                 (event.currentTarget as HTMLElement | null)?.focus();

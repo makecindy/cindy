@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`@cindy/maker-shared/botTimeline` 的 `collectBotGroupTimelineMarks`、
- *   `formatBotTimelineDate` 与 `formatBotTimelineInlineTime` 被桌面端与手机端群聊共用，决定居中日期分隔、
- *   低频稀疏日行内日期折叠、未读线防叠放、话题跨日以及 Hermes 无 `Intl.RelativeTimeFormat` 时的降级输出。
- * - Bug／规则依据：解决手机端 5 分钟时间组频繁切断消息、低频群「一天一两条消息」逐条插日期线、多日入群通知
- *   堆叠日期线、`NEW` 与日期线上下叠放，以及 Hermes 无 `Intl.RelativeTimeFormat` 报错问题。
- * - 现有覆盖缺口：原有单测仅覆盖简单自然日首条分隔与桌面 V8 默认格式，未覆盖稀疏日折叠、系统通知过滤、
- *   `unreadBoundaryId` 防叠放、话题首日抑制与 Hermes 降级路径。
- * - 最小失败输入：连续 5 天每天 1 条消息；多日纯系统通知；同日 3 条消息且首条带 `NEW`；缺失 `Intl.RelativeTimeFormat`。
- * - tier：unit（纯函数，无 IO/DOM）。
- */
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   BOT_TIMELINE_DATE_DIVIDER_MIN_MESSAGES,
@@ -98,7 +86,6 @@ describe('botTimeline group marks and formatting', () => {
     expect(marks.has('join-1')).toBe(false);
     expect(marks.has('join-2')).toBe(false);
     expect(marks.has('join-3')).toBe(false);
-    // Because NEW lands on u1, fold Today inline on u1 instead of stacking Today + NEW.
     expect(marks.get('u1')).toEqual({ dateDivider: null, inlineDate: true });
     expect(marks.has('u2')).toBe(false);
     expect(marks.has('u3')).toBe(false);
@@ -134,7 +121,6 @@ describe('botTimeline group marks and formatting', () => {
     );
     expect(marks.size).toBe(0);
 
-    // A single-message group from an earlier day still shows its inline date.
     const past = new Date(2026, 10, 28, 14, 20, 0).getTime();
     const pastMarks = collectBotGroupTimelineMarks(
       [{ clientId: 'p1', createdAt: past }],
@@ -161,7 +147,6 @@ describe('botTimeline group marks and formatting', () => {
     expect(formatBotTimelineInlineTime(yesterday, 'zh-CN', today, { today: '今天', yesterday: '昨天' })).toBe('昨天 18:00');
     expect(formatBotTimelineInlineTime(earlier, 'en', today)).toContain('28');
     expect(formatBotTimelineInlineTime(prevYear, 'en', today)).toContain('2025');
-    // Without explicit labels or Intl.RelativeTimeFormat, falls back to Intl.DateTimeFormat without throwing.
     expect(formatBotTimelineDate(today, 'en', today + 60_000)).toContain('3');
     expect(formatBotTimelineInlineTime(yesterday, 'en', today)).toContain('2');
   });

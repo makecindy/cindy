@@ -1,16 +1,23 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { clearComposerDraft } from './composerDraftStore';
 import { createNewSessionId } from './newSessionCreation';
 import { remoteSessionStore } from './remoteSessionStore';
+import {
+  captureSideChatsCacheScope,
+  isSideChatsCacheScopeCurrent,
+  removeCachedSideChatRow,
+  upsertCachedSideChatRow,
+} from './sideChatsCache';
 import type { RemoteSession } from './types';
 
 type Device = { deviceId: string; deviceName: string };
 type Maker = Pick<MobileMakerTransport, 'createSideChat'>;
 type SavedChild = { id: string; createdAt: string };
 export interface RunSideChatCreationOptions {
-  /** Best-effort host cleanup if the user discarded this draft while its fork RPC was in flight. */
   cleanupDiscarded?: (childId: string) => Promise<void>;
 }
 const writes = new Map<string, Promise<void>>();
@@ -44,9 +51,6 @@ async function readSaved(key: string): Promise<SavedChild[]> {
     typeof row?.id === 'string' && typeof row.createdAt === 'string') : [];
 }
 
-// Serialize only mutations to this parent's list. The editor and network fork
-// each have their own lifetime. Store identities only; normal composer/outbox
-// storage owns the user's text and attachment bytes.
 function updateSaved(key: string, update: (rows: SavedChild[]) => SavedChild[]): Promise<void> {
   const next = (writes.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
     const before = await readSaved(key);
@@ -72,9 +76,16 @@ function preview(parent: RemoteSession, saved: SavedChild): RemoteSession {
   };
 }
 
-export function sideChatErrorKey(error: unknown) {
-  if (/CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|No handler/.test(String(error))) return 'session.sideChat.unsupported';
-  if (/NO_PRIOR_ASSISTANT/.test(String(error))) return 'session.sideChat.waitForReply';
+export function sideChatErrorKey(error: unknown): NonNullable<RemoteSession['sideChatCreationError']> {
+  const raw = String(error);
+  if (/CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|No handler/.test(raw)) return 'session.sideChat.unsupported';
+  if (/NO_PRIOR_ASSISTANT/.test(raw)) return 'session.sideChat.waitForReply';
+  if (/CODEX_FORK_STATE_UNAVAILABLE/.test(raw)) {
+    return isCodexResumeNotReadyProjectionError(raw)
+      ? 'message.queue.codexResumeNotReady'
+      : 'session.sideChat.unavailable';
+  }
+  if (/FORK_UNSUPPORTED_HISTORY/.test(raw)) return 'session.sideChat.unavailable';
   return 'session.sideChat.createFailed';
 }
 
@@ -92,6 +103,37 @@ export function startSideChatCreation(
 export function readSideChatCreationSession(childId: string, deviceIds: readonly string[]): RemoteSession | undefined {
   return remoteSessionStore.getSessions().find(row => row.id === childId
     && deviceIds.some(deviceId => row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId));
+}
+
+function cacheDeviceIdsForSideChat(
+  deviceId: string,
+  parentId: string,
+  row?: RemoteSession | null,
+): string[] {
+  const storedParent = readSideChatCreationSession(parentId, [deviceId]);
+  const ids = new Set<string>();
+  for (const candidate of [
+    deviceId,
+    row?.canonicalDeviceId,
+    row?.deviceLinkDeviceId,
+    storedParent?.canonicalDeviceId,
+    storedParent?.deviceLinkDeviceId,
+  ]) {
+    const trimmed = candidate?.trim();
+    if (trimmed) ids.add(trimmed);
+  }
+  return [...ids];
+}
+
+function captureCacheTargets(deviceId: string, parentId: string, row?: RemoteSession) {
+  const ids = cacheDeviceIdsForSideChat(deviceId, parentId, row);
+  const source = captureSideChatsCacheScope(deviceId.trim());
+  const authorized = revokedDevicesStore.captureRevocationCheck();
+  return (confirmed?: RemoteSession) => {
+    if (!isSideChatsCacheScopeCurrent(source)) return [];
+    const targets = confirmed ? cacheDeviceIdsForSideChat(deviceId, parentId, confirmed) : ids;
+    return targets.filter(authorized).map(captureSideChatsCacheScope).filter(scope => scope !== null);
+  };
 }
 
 export async function retrySideChatCreation(
@@ -115,6 +157,7 @@ async function runSideChatCreation(
   const parentId = child.parentSessionId;
   const owner = getMobileAuthOwner();
   const { deviceId, deviceName } = device;
+  const cacheTargets = captureCacheTargets(deviceId, parentId, child);
   const key = storageKey(owner, deviceId, parentId);
   const operation = operationKey(key, owner, child.id);
   if (running.has(operation) || discarded.has(operation)) return;
@@ -143,19 +186,24 @@ async function runSideChatCreation(
       throw new Error('Unexpected side chat identity');
     }
     remoteSessionStore.upsertDeviceSession(deviceId, deviceName, ready);
+    const confirmed = readSideChatCreationSession(child.id, [deviceId]) ?? ready;
+    for (const cacheScope of cacheTargets(confirmed)) {
+      upsertCachedSideChatRow(cacheScope.deviceId, parentId, confirmed, cacheScope);
+    }
   } catch (error) {
     if (!isMobileAuthOwnerCurrent(owner) || discarded.has(operation)) return;
-    // The host list may already have confirmed this child while its creation reply was in transit.
     const mirrored = readSideChatCreationSession(child.id, [deviceId]);
     if (!mirrored || mirrored.pendingLocalCreation) {
       remoteSessionStore.upsertDeviceSession(deviceId, deviceName, { ...pending, sideChatCreationError: sideChatErrorKey(error) });
       return;
     }
+    for (const cacheScope of cacheTargets(mirrored)) {
+      upsertCachedSideChatRow(cacheScope.deviceId, parentId, mirrored, cacheScope);
+    }
   } finally {
     running.delete(operation);
     discarded.delete(operation);
   }
-  // A missed cleanup is reconciled against the host list when the picker opens.
   await updateSaved(key, rows => rows.filter(row => row.id !== child.id)).catch(() => {});
 }
 
@@ -169,7 +217,6 @@ export async function removePendingSideChatId(
   await updateSaved(key, rows => rows.filter(row => row.id !== childId)).catch(() => {});
 }
 
-/** Discard an unconfirmed local side-chat draft, fencing any in-flight creation RPC. */
 export async function discardPendingSideChat(
   child: Pick<RemoteSession, 'id' | 'parentSessionId'>,
   deviceId: string,
@@ -178,12 +225,17 @@ export async function discardPendingSideChat(
   const parentId = child.parentSessionId;
   if (!parentId) return;
   const owner = getMobileAuthOwner();
+  const stored = readSideChatCreationSession(child.id, [deviceId]);
+  const cacheTargets = captureCacheTargets(deviceId, parentId, stored);
   const key = storageKey(owner, deviceId, parentId);
   const operation = operationKey(key, owner, child.id);
   if (running.has(operation)) discarded.add(operation);
   clearComposerDraft(child.id);
   await updateSaved(key, rows => rows.filter(row => row.id !== child.id)).catch(() => {});
   if (!isMobileAuthOwnerCurrent(owner)) return;
+  for (const cacheScope of cacheTargets()) {
+    removeCachedSideChatRow(cacheScope.deviceId, parentId, child.id, cacheScope);
+  }
   if (options?.applyStoreRemoval !== false) {
     remoteSessionStore.applySessionPatch(deviceId, child.id, { status: 'deleted' });
   }
@@ -195,13 +247,6 @@ export interface PendingSideChatMenuState {
   pending: boolean;
 }
 
-/**
- * Resolve what tapping the session menu's side-chat entry should do:
- * - Active main tasks jump straight into a new side chat; existing follow-ups
- *   already have their own summary bar above the composer.
- * - Inside a side chat or on a non-active task, open the picker so the user
- *   can switch between sibling follow-ups or inspect archived history.
- */
 export function resolveSideChatMenuAction(
   session: Pick<RemoteSession, 'source' | 'status'> | null | undefined,
 ): SideChatMenuAction {
@@ -210,12 +255,6 @@ export function resolveSideChatMenuAction(
     : 'picker';
 }
 
-/**
- * Consume a pending side-chat menu tap once the menu sheet finishes dismissing.
- * Clearing the flag atomically prevents duplicate native dismissal callbacks
- * from creating two follow-ups, while re-evaluating against live task state
- * avoids starting a doomed fork if the task became archived or ineligible.
- */
 export function consumePendingSideChatMenuAction(
   state: PendingSideChatMenuState,
   input: {
@@ -231,7 +270,6 @@ export function consumePendingSideChatMenuAction(
   return resolveSideChatMenuAction(input.session);
 }
 
-/** Read unfinished draft IDs saved for this parent so the summary bar stays discoverable after restart. */
 export async function readPendingSideChatIds(
   deviceId: string,
   parentId: string,
@@ -250,8 +288,6 @@ export async function readPendingSideChatIds(
     .map(row => row.id);
 }
 
-/** Restore unfinished drafts to the picker, including after an app restart.
- * Merely looking at the list must never start another fork. */
 export async function readPendingSideChats(parent: RemoteSession, deviceId: string, hostIds: ReadonlySet<string>): Promise<RemoteSession[]> {
   const owner = getMobileAuthOwner();
   const key = storageKey(owner, deviceId, parent.id);

@@ -1,19 +1,7 @@
-/**
- * Applies the Main-owned part of a new-computer setup plan: custom marketplaces, plugins,
- * skills and settings files (docs/product-rules/new-device-setup-migration.md).
- *
- * Every write goes through this computer's existing installer or store, so their locks,
- * verification, permission confirmation and normalization still apply. One failing item
- * never stops the others; each returns its own outcome.
- *
- * Plugin permissions: the plan shows Main-computed install facts for each market plugin, and
- * the user confirms them once in the setup window. The install prompt answers `true` only
- * when the real package yields exactly those facts; anything else (a release changed, a
- * custom market read during apply) falls back to the ordinary per-plugin confirmation.
- */
 import type { SetupSnapshot, SetupSnapshotMarketSource } from '@cindy/device-link';
 
 import type { GhostManifest } from '../../shared/ghost.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import {
   ghostInstallConsentKey,
   type GhostInstallConsentFacts,
@@ -26,6 +14,8 @@ import type {
 } from '../../shared/setupMigration.js';
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
+import type { SetupExecution, SetupWriter } from './setupExecutionCore.js';
+import { reconcileSetupSelection } from './setupReconciliationCore.js';
 import { splitSettingsValues } from './plan.js';
 import {
   finalizeSetupTransferStep,
@@ -36,12 +26,22 @@ import {
 
 export interface InstalledGhostRef {
   instanceKey: string;
+  version?: string;
+  pluginId?: string;
   enabled: boolean;
-  /** Receipt-derived approval token for enable/disable concurrency checks. */
   approval: string;
 }
 
+export function hostSetupPluginEnable(client: { request(path: string, body: unknown): Promise<unknown> }) {
+  return async (ghost: InstalledGhostRef, enabled: boolean) => {
+    await client.request('/api/ghosts/set-enabled', {
+      id: ghost.instanceKey, enabled, expectedInstalledApproval: ghost.approval,
+    });
+  };
+}
+
 export interface SetupApplyDeps {
+  execution?: SetupExecution;
   marketNames(): Promise<Set<string>>;
   addMarketSource(source: SetupSnapshotMarketSource): Promise<void>;
   pluginDetail(pluginId: string): Promise<{ releaseId: string; manifest: GhostManifest }>;
@@ -49,22 +49,19 @@ export interface SetupApplyDeps {
     pluginId: string,
     options: { expectedReleaseId: string; expectedManifest?: GhostManifest },
     prompt: GhostInstallConsentPrompt,
+    writer?: SetupWriter,
   ): Promise<InstalledGhostRef>;
   findGhost(ghostId: string, namespace: string | null): InstalledGhostRef | null;
   setPluginEnabled(ghost: InstalledGhostRef, enabled: boolean): Promise<void>;
-  /** The ordinary per-plugin confirmation in the window that started setup. */
   windowPrompt: GhostInstallConsentPrompt;
-  /** Installs into the default global skill folder; returns where it landed. */
-  installSkill(name: string, catalogScope: 'market' | 'team' | null): Promise<{ absolutePath: string }>;
-  setSkillEnabled(absolutePath: string, enabled: boolean): Promise<void>;
-  /** The global skill already installed here under this name, if any. */
-  findSkill(name: string): Promise<{ absolutePath: string; enabled: boolean } | null>;
+  installSkill(name: string, catalogScope: 'market' | 'team' | null, writer?: SetupWriter): Promise<{ absolutePath: string }>;
+  setSkillEnabled(absolutePath: string, enabled: boolean, writer?: SetupWriter): Promise<void>;
+  findSkill(name: string): Promise<{
+    absolutePath: string; enabled: boolean; version?: string | null; catalogScope?: string | null;
+  } | null>;
   settingsGroup(id: string): PortableOverrideSettings | null;
-  /** Missing account/key labels for an installed plugin; null when ready or unknown. */
   pluginSetupMissing(instanceKey: string): string[] | null;
-  /** Owner/account still the one that previewed this plan. */
   assertCurrent(): void;
-  /** Keys and SSH step; absent when this run cannot reach the other computer. */
   transfer?: SetupTransferApplyDeps;
 }
 
@@ -76,7 +73,6 @@ export interface SetupApplyInput {
   emit(progress: SetupMigrationProgress): void;
 }
 
-/** Plan keys applied by the renderer through existing settings APIs. */
 export function isRendererOwnedKey(key: string): boolean {
   return (
     key === 'renderer-prefs' ||
@@ -87,7 +83,6 @@ export function isRendererOwnedKey(key: string): boolean {
   );
 }
 
-/** Same facts → same fingerprint; package bytes and receiver are bound later by the installer. */
 export function consentFingerprint(facts: GhostInstallConsentFacts): string {
   return ghostInstallConsentKey(facts, '', null);
 }
@@ -105,7 +100,9 @@ export async function applySetupPlan(
   input: SetupApplyInput,
   deps: SetupApplyDeps,
 ): Promise<{ results: SetupMigrationResult[]; checklist: SetupMigrationChecklistItem[]; handledKeys: string[] }> {
-  const { plan, snapshot, keys } = input;
+  const { plan, snapshot } = input;
+  const { keys, results, targets, resumedSettings } = await reconcileSetupSelection(input, deps);
+  const handled = results.filter(item => isRendererOwnedKey(item.key)).map(item => item.key);
   const plugins = plan.plugins.filter((item) => keys.has(item.key) && item.state === 'ready');
   const skills = plan.skills.filter(
     (item) => keys.has(item.key) && item.state === 'ready' && item.localTransfer !== true,
@@ -113,9 +110,12 @@ export async function applySetupPlan(
   const settings = plan.settings.filter((item) => keys.has(item.key) && item.state === 'ready');
   const total =
     plugins.length + skills.length + settings.length + (deps.transfer ? setupTransferKeys(plan, keys).length : 0);
-  const results: SetupMigrationResult[] = [];
+  const { execution } = deps;
+  const effect = <T>(key: string, work: (...writer: [] | [SetupWriter]) => Promise<T>) =>
+    execution ? execution.effect(key, work, targets.get(key)) : work();
   let completed = 0;
   const run = async (key: string, task: () => Promise<'done' | 'skipped'>, recordResult = true) => {
+    await execution?.check();
     input.emit({ planId: plan.planId, key, phase: 'running', completed, total });
     let result: SetupMigrationResult;
     try {
@@ -124,6 +124,7 @@ export async function applySetupPlan(
     } catch (error) {
       result = { key, outcome: 'failed', code: errorCode(error) };
     }
+    await execution?.check();
     completed += 1;
     if (recordResult) results.push(result);
     input.emit({ planId: plan.planId, key, phase: result.outcome, completed, total });
@@ -131,10 +132,8 @@ export async function applySetupPlan(
   };
 
   const SKILL_INSTALL_CONCURRENCY = 3;
-  // Ask the other computer for keys / SSH / local-skills confirmation FIRST, while the user is
-  // right in front of both screens, before slow plugin/skill downloads start. Secrets are written
-  // after plugins finish installing so newly installed plugins receive their copied keys.
-  const preparedTransfer = deps.transfer
+  const transferDeps = deps.transfer && { ...deps.transfer, execution, assertCurrent: () => deps.assertCurrent() };
+  const preparedTransfer = transferDeps
     ? await prepareSetupTransferStep(
         {
           plan,
@@ -145,12 +144,11 @@ export async function applySetupPlan(
           onCodeCleared: (key) =>
             input.emit({ planId: plan.planId, key, phase: 'running', completed, total }),
         },
-        deps.transfer,
+        transferDeps,
         (key, task) => run(key, task),
       )
     : null;
 
-  // Custom marketplaces first: their plugins can only be read after the source is added.
   const neededMarkets = new Set(
     plugins.filter((item) => item.source === 'custom-market' && item.marketName).map((item) => item.marketName!),
   );
@@ -166,7 +164,7 @@ export async function applySetupPlan(
       }
       try {
         deps.assertCurrent();
-        await deps.addMarketSource(source);
+        await effect('market:' + name, () => deps.addMarketSource(source));
       } catch (error) {
         marketErrors.set(name, errorCode(error));
       }
@@ -185,30 +183,37 @@ export async function applySetupPlan(
       const existing = deps.findGhost(item.ghostId, item.namespace);
       if (existing) {
         if (existing.enabled === item.enabledOnSource) return 'skipped';
-        await deps.setPluginEnabled(existing, item.enabledOnSource);
+        await effect(item.key, () => deps.setPluginEnabled(existing, item.enabledOnSource));
         return 'done';
       }
       if (!item.pluginId) return 'skipped';
       const marketError = item.marketName ? marketErrors.get(item.marketName) : undefined;
       if (marketError) throw Object.assign(new Error(marketError), { code: marketError });
-      const detail = await deps.pluginDetail(item.pluginId);
+      const pluginId = item.pluginId;
+      const detail = await deps.pluginDetail(pluginId);
+      await execution?.check();
       const expected = approved.get(item.key);
       const prompt: GhostInstallConsentPrompt = async (request) => {
+        await execution?.check();
         if (expected && request.purpose === undefined && !request.runningEngineTurnCount && consentFingerprint(request.facts) === expected) {
           return true;
         }
-        return deps.windowPrompt(request);
+        const allowed = await deps.windowPrompt(request);
+        await execution?.check();
+        return allowed;
       };
-      const installed = await deps.installPlugin(
-        item.pluginId,
+      deps.assertCurrent();
+      const installed = await effect(item.key, (...writer) => deps.installPlugin(
+        pluginId,
         {
           expectedReleaseId: detail.releaseId,
           ...(item.source === 'custom-market' ? { expectedManifest: detail.manifest } : {}),
         },
-        prompt,
-      );
+        prompt, ...writer,
+      ));
       if (!item.enabledOnSource && installed.enabled) {
-        await deps.setPluginEnabled(installed, false);
+        deps.assertCurrent();
+        await effect('disable:' + item.key, () => deps.setPluginEnabled(installed, false));
       }
       return 'done';
     });
@@ -216,8 +221,8 @@ export async function applySetupPlan(
 
   let nextSkill = 0;
   const skillResults = new Array<SetupMigrationResult>(skills.length);
-  await Promise.all(
-    Array.from({ length: Math.min(SKILL_INSTALL_CONCURRENCY, skills.length) }, async () => {
+  const workers = await Promise.allSettled(
+    Array.from({ length: Math.min(execution ? 1 : SKILL_INSTALL_CONCURRENCY, skills.length) }, async () => {
       while (nextSkill < skills.length) {
         const idx = nextSkill++;
         const item = skills[idx];
@@ -225,14 +230,18 @@ export async function applySetupPlan(
           item.key,
           async () => {
             const local = await deps.findSkill(item.name);
+            await execution?.check();
+            deps.assertCurrent();
             if (local) {
-              // Already here: copy only the on/off choice.
               if (local.enabled === item.enabledOnSource) return 'skipped';
-              await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource);
+              await effect(item.key, (...writer) => deps.setSkillEnabled(local.absolutePath, item.enabledOnSource, ...writer));
               return 'done';
             }
-            const installed = await deps.installSkill(item.name, item.catalogScope);
-            if (!item.enabledOnSource) await deps.setSkillEnabled(installed.absolutePath, false);
+            const installed = await effect(item.key, (...writer) => deps.installSkill(item.name, item.catalogScope, ...writer));
+            deps.assertCurrent();
+            if (!item.enabledOnSource) {
+              await effect('disable:' + item.key, (...writer) => deps.setSkillEnabled(installed.absolutePath, false, ...writer));
+            }
             return 'done';
           },
           false,
@@ -240,6 +249,9 @@ export async function applySetupPlan(
       }
     }),
   );
+  for (const worker of workers) {
+    if (worker.status === 'rejected') throw worker.reason;
+  }
   results.push(...skillResults);
 
   for (const item of settings) {
@@ -247,19 +259,34 @@ export async function applySetupPlan(
       const group = deps.settingsGroup(item.id);
       const values = snapshot.settings.find((candidate) => candidate.id === item.id)?.values;
       if (!group || !values) return 'skipped';
-      // Decided inside the store's write lock: a value changed here since the preview, by the
-      // user or another process, is still kept.
-      const written = await group.applyPatch((customizedHere) => splitSettingsValues(values, customizedHere).apply);
+      const readBack = resumedSettings.get(item.key);
+      const previous = Object.keys(readBack ?? {});
+      const written = await effect(item.key, async (...writer) => {
+        let accepted: readonly string[] | undefined;
+        let changedSinceReadback = false;
+        const changed = await group.applyPatch(customizedHere => {
+          if (readBack) {
+            const { apply, kept } = splitSettingsValues(readBack, customizedHere);
+            changedSinceReadback = Object.keys(apply).length > 0 || kept.length > 0;
+            if (changedSinceReadback) return {};
+          }
+          const { apply } = splitSettingsValues(values, customizedHere);
+          writer[0]?.recordWritten([...previous, ...Object.keys(apply)]);
+          return apply;
+        }, deps.assertCurrent, writer[0]?.publishLocked, names => { accepted = names; });
+        if (changedSinceReadback) throw createIpcError('PRECONDITION_FAILED', 'Previously migrated setting changed');
+        if (accepted) writer[0]?.recordWritten([...previous, ...accepted]);
+        return changed;
+      });
       return written ? 'done' : 'skipped';
     });
   }
 
-  // After plugins: their keys can now be written into the freshly installed plugin instances.
-  const transfer = deps.transfer
+  const transfer = transferDeps
     ? await finalizeSetupTransferStep(
         preparedTransfer,
         { snapshot },
-        deps.transfer,
+        transferDeps,
         (key, task) => run(key, task),
       )
     : {
@@ -289,15 +316,10 @@ export async function applySetupPlan(
   return {
     results,
     checklist: mergedChecklist,
-    handledKeys: transfer.handledKeys,
+    handledKeys: [...handled, ...transfer.handledKeys],
   };
 }
 
-/**
- * The plan's checklist, minus items for providers/MCP the user did not select, plus one
- * entry per plugin that had accounts or keys set up on the other computer and still needs
- * them here.
- */
 export function buildApplyChecklist(
   input: Pick<SetupApplyInput, 'plan' | 'snapshot' | 'keys'>,
   deps: Pick<SetupApplyDeps, 'findGhost' | 'pluginSetupMissing'>,
@@ -307,8 +329,6 @@ export function buildApplyChecklist(
   const planMcpIds = new Set(plan.mcpServers.map((item) => item.server.id));
   const checklist = plan.checklist.filter((item) => {
     if (item.kind === 'provider-key' || item.kind === 'provider-connection' || item.kind === 'provider-sign-in') {
-      // Built-in OAuth sign-in hints (e.g. anthropic/openai/xai) are not selectable rows in
-      // `plan.providers`; keep them on the checklist unconditionally.
       return !item.ref || !planProviderIds.has(item.ref) || keys.has(`provider:${item.ref}`);
     }
     if (item.kind === 'mcp-token') {

@@ -323,7 +323,6 @@ it("does not start authentication when the screen loses focus during host prepar
     finish({ version: 1, ready: true, descriptor: "test-descriptor" });
     await pending;
   });
-  // Identity preparation started in parallel, but cancellation still prevents the prompt.
   expect(fixture.configure).toHaveBeenCalledOnce();
   expect(fixture.ensure).not.toHaveBeenCalled();
 });

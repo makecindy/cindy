@@ -7,6 +7,8 @@ import remarkParse from 'remark-parse';
 
 export const CODEX_GLOBAL_RULES_FILE_NAME = 'AGENTS.md';
 export const CODEX_GLOBAL_RULES_MARKER_FILE_NAME = 'AGENTS.md.xdt-managed';
+export const CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME = 'AGENTS.override.md';
+export const CODEX_GLOBAL_RULES_OVERRIDE_MARKER_FILE_NAME = 'AGENTS.override.md.xdt-managed';
 
 export type CodexGlobalRulesStatus =
   | 'missing'
@@ -31,6 +33,7 @@ export interface CodexGlobalRulesPrepareResult {
 
 interface PrepareOptions {
   homeDir?: string;
+  sourceCodexHome?: string;
 }
 
 interface PathState {
@@ -41,7 +44,6 @@ interface PathState {
 }
 
 const VERIFIED_RULES_CACHE_MAX = 8;
-/** Bounded stat-validated fast path: skips re-reading/parsing AGENTS.md when unchanged. */
 const verifiedRulesStamps = new Map<string, string>();
 
 function rememberVerifiedRulesStamp(cacheKey: string, stamp: string): void {
@@ -52,19 +54,25 @@ function rememberVerifiedRulesStamp(cacheKey: string, stamp: string): void {
   }
 }
 
-export function codexGlobalRulesPaths(codexHome: string, homeDir = os.homedir()) {
+export function codexGlobalRulesPaths(
+  codexHome: string,
+  homeDir = os.homedir(),
+  sourceCodexHome = path.join(homeDir, '.codex'),
+  fileName: typeof CODEX_GLOBAL_RULES_FILE_NAME | typeof CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME = CODEX_GLOBAL_RULES_FILE_NAME,
+) {
+  const markerFileName = fileName === CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME
+    ? CODEX_GLOBAL_RULES_OVERRIDE_MARKER_FILE_NAME
+    : CODEX_GLOBAL_RULES_MARKER_FILE_NAME;
   return {
     codexHome,
-    sourceRulesFile: path.join(homeDir, '.codex', CODEX_GLOBAL_RULES_FILE_NAME),
-    managedRulesFile: path.join(codexHome, CODEX_GLOBAL_RULES_FILE_NAME),
-    markerFile: path.join(codexHome, CODEX_GLOBAL_RULES_MARKER_FILE_NAME),
+    sourceRulesFile: path.join(sourceCodexHome, fileName),
+    managedRulesFile: path.join(codexHome, fileName),
+    markerFile: path.join(codexHome, markerFileName),
   };
 }
 
-/** Keep document references anchored to the source without copying its directory. */
 function managedRulesContent(source: Buffer, sourceRulesFile: string): Buffer {
   const original = source.toString('utf8');
-  // remark removes a leading BOM before assigning offsets; keep it outside edits.
   const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
   const text = original.slice(bom.length);
   const base = pathToFileURL(sourceRulesFile);
@@ -77,9 +85,6 @@ function managedRulesContent(source: Buffer, sourceRulesFile: string): Buffer {
     const url = node.url;
     if (!url || /^(?:[a-z][a-z0-9+.-]*:|[/\\#?]|~(?:[/\\]|$))/i.test(url)) return;
 
-    // Markdown destinations use URL semantics: preserve existing escapes and
-    // suffixes; encode literal percent signs and parentheses for bare links.
-    // Escape ampersands for Markdown without changing URL query separators.
     const value = new URL(url.replace(/%(?![\da-f]{2})/gi, '%25'), base).href
       .replace(/&/g, '&amp;').replace(/\(/g, '%28').replace(/\)/g, '%29');
     const enclosed = text[token.start.offset] === '<';
@@ -90,8 +95,6 @@ function managedRulesContent(source: Buffer, sourceRulesFile: string): Buffer {
     });
   };
 
-  // Destination tokens retain exact source offsets. Hook their enclosing exit
-  // after remark has decoded the URL, leaving labels, titles and examples intact.
   unified().use(remarkParse).data('fromMarkdownExtensions', [{
     exit: {
       resourceDestination(token) { capture(this.stack.at(-1), token); },
@@ -111,7 +114,6 @@ async function writeManagedRules(
   paths: ReturnType<typeof codexGlobalRulesPaths>,
   content: Buffer,
 ): Promise<void> {
-  // copyFile used to preserve source permissions, including on existing copies.
   const mode = (await fsp.stat(paths.sourceRulesFile)).mode & 0o777;
   const file = await fsp.open(paths.managedRulesFile, 'w', mode);
   try {
@@ -304,7 +306,6 @@ async function prepareCodexGlobalRulesCopyInner(
         statFile(paths.markerFile, false),
         statFile(paths.managedRulesFile, false),
       ]);
-      // Only cache when source did not change between pre-read stat and post-write stat.
       if (
         source.stamp
         && postSource.stamp === source.stamp
@@ -326,15 +327,40 @@ async function prepareCodexGlobalRulesCopyInner(
   }
 }
 
-export async function prepareCodexGlobalRulesCopy(
-  codexHome: string,
-  opts: PrepareOptions = {},
+async function prepareCodexGlobalRulesFile(
+  paths: ReturnType<typeof codexGlobalRulesPaths>,
 ): Promise<CodexGlobalRulesPrepareResult> {
-  const paths = codexGlobalRulesPaths(codexHome, opts.homeDir);
   try {
     return await prepareCodexGlobalRulesCopyInner(paths);
   } catch (err) {
     const warning = `prepare Codex global rules failed: ${(err as Error).message}`;
     return makeResult(paths, 'error', false, [warning], warning);
   }
+}
+
+export async function prepareCodexGlobalRulesCopy(
+  codexHome: string,
+  opts: PrepareOptions = {},
+): Promise<CodexGlobalRulesPrepareResult> {
+  const overridePaths = codexGlobalRulesPaths(
+    codexHome,
+    opts.homeDir,
+    opts.sourceCodexHome,
+    CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME,
+  );
+  const primaryPaths = codexGlobalRulesPaths(codexHome, opts.homeDir, opts.sourceCodexHome);
+  const [overrideResult, primaryResult] = await Promise.all([
+    prepareCodexGlobalRulesFile(overridePaths),
+    prepareCodexGlobalRulesFile(primaryPaths),
+  ]);
+  if (overrideResult.status === 'missing') return primaryResult;
+  const warnings = [...overrideResult.warnings, ...primaryResult.warnings];
+  const changed = overrideResult.changed || primaryResult.changed;
+  if (
+    (overrideResult.status === 'removed' || overrideResult.status === 'marker-removed')
+    && primaryResult.status !== 'missing'
+  ) {
+    return { ...primaryResult, changed, warnings };
+  }
+  return { ...overrideResult, changed, warnings };
 }

@@ -10,10 +10,6 @@ const sessionState = vi.hoisted(() => ({
   dataOwnerId: null as string | null,
 }));
 
-// providerSecretStore 顶层 `import { app, safeStorage } from 'electron'` —— 这些测试
-// 注入自己的 SecretStorageIo,不会走默认 electronSecretIo,因此 electron mock 只为
-// 让 import 链在 node 测试环境下可加载(app.getPath 给个 tmp 目录即可)。
-// 严格快照用例走真实 fs + safeStorage 分支,通过 electronState 切换目录与解密结果。
 const electronState = vi.hoisted(() => ({
   userData: '/tmp/xdt-provider-secret-test',
   encryptionAvailable: false,
@@ -78,7 +74,6 @@ import {
   REMOTE_MCP_BRIDGE_TOKEN_STORAGE_KEY,
 } from '../../../shared/providerSecrets';
 
-/** 内存版 SecretStorageIo:按"存储键名"读写一个 Map,模拟 safeStorage 文件层。 */
 function createMemoryIo(): SecretStorageIo & { store: Map<string, string> } {
   const store = new Map<string, string>();
   return {
@@ -97,9 +92,6 @@ function createMemoryIo(): SecretStorageIo & { store: Map<string, string> } {
   };
 }
 
-// #10130 lifecycle cleanup must include references orphaned by manifest edits.
-// Unit: the production encrypted-store adapter lists this owner's derived names
-// once, without reading/decrypting values or exposing another owner's entries.
 it('enumerates only current-owner account reference names without opening records', () => {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-reference-names-'));
   const previousSession = { ...sessionState }, previousElectron = { ...electronState };
@@ -128,9 +120,6 @@ it('enumerates only current-owner account reference names without opening record
   }
 });
 
-// Unit coverage for uninstall recovery: an unreadable OAuth manifest must
-// stay unreachable even if decryption later works, while temporary failure
-// and unrelated credentials must leave their original active files intact.
 it('quarantines only the unreadable OAuth manifest during uninstall', () => {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-unreadable-oauth-'));
   const previousSession = { ...sessionState }, previousElectron = { ...electronState };
@@ -304,7 +293,6 @@ describe('providerSecrets registry', () => {
   it('意识凭证尾指纹:键名独立前缀(ghost_hint_)+ 短值不产指纹', () => {
     expect(ghostSecretHintStorageKey('my-ghost', 'api_key')).toBe('ghost_hint_my-ghost_api_key');
     expect(() => ghostSecretHintStorageKey('x/../evil', 'k')).toThrow(/illegal characters/);
-    // 指纹永远走 ghost_hint_ 命名空间,官方别名(密文键)不牵连它。
     expect(ghostSecretHintStorageKey('xd-mivo', 'mivo_api_key')).toBe('ghost_hint_xd-mivo_mivo_api_key');
 
     expect(deriveGhostSecretTail('mivo_abcdefgh1234')).toBe('1234');
@@ -314,7 +302,6 @@ describe('providerSecrets registry', () => {
   });
 
   it('every registered storage key is a valid safe-storage key name', () => {
-    // 与 bootstrap-electron 的 isValidKey 同正则;新增供应商若键名非法这里会红。
     const valid = /^[a-zA-Z0-9_-]+$/;
     for (const id of PROVIDER_SECRET_IDS) {
       expect(providerSecretStorageKey(id)).toMatch(valid);
@@ -363,19 +350,16 @@ describe('providerSecrets registry', () => {
         fs.writeFileSync(path.join(secretDir, `${scopedKey}.enc`), garbage, 'utf-8');
       }
 
-      // 密文存在但解不开:第三态,而不是抛错(#3821)。
       expect(readCustomProviderKeyForMutation(providerId, 'codex')).toBe(
         UNRECOVERABLE_PROVIDER_CREDENTIAL,
       );
       expect(readCustomProviderHeadersForMutation(providerId, 'codex')).toBe(
         UNRECOVERABLE_PROVIDER_CREDENTIAL,
       );
-      // 解得开但不是合法头 map:同样是内容层面的永久损坏。
       electronState.decryptString = () => '["not","an","object"]';
       expect(readCustomProviderHeadersForMutation(providerId, 'codex')).toBe(
         UNRECOVERABLE_PROVIDER_CREDENTIAL,
       );
-      // 文件在、但 safeStorage 暂时不可用:仍然抛错,不能当成可覆盖。
       electronState.encryptionAvailable = false;
       expect(() => readCustomProviderKeyForMutation(providerId, 'codex')).toThrow(
         /encryption is unavailable/,
@@ -419,7 +403,6 @@ describe('providerSecretStore', () => {
     const store = createProviderSecretStore(io);
     expect(store.set('xd', 'sk-test')).toBe(true);
     expect(store.get('xd')).toBe('sk-test');
-    // 落盘用的是 registry 解析出的"存储键名",而非 provider id 本身。
     expect(io.store.get('api_key')).toBe('sk-test');
     expect(io.store.has('xd')).toBe(false);
   });
@@ -441,7 +424,6 @@ describe('providerSecretStore', () => {
     store.set('xd', 'sk-x');
     expect(store.remove('xd')).toEqual({ success: true });
     expect(store.get('xd')).toBeNull();
-    // 再删一次(已不存在)仍成功(幂等)。
     expect(store.remove('xd')).toEqual({ success: true });
   });
 
@@ -486,7 +468,6 @@ describe('readGhostSecretTailFromIo(尾指纹读取 + 老键懒回填)', () => {
   it('老键无指纹但密文存在 → 懒回填:补截落库并返回', () => {
     io.store.set(ghostSecretStorageKey('my-ghost', 'api_key'), 'mivo_abcdefgh5678');
     expect(readGhostSecretTailFromIo(io, 'my-ghost', 'api_key')).toBe('5678');
-    // 回填已落库,下次直接命中预截值。
     expect(io.store.get(ghostSecretHintStorageKey('my-ghost', 'api_key'))).toBe('5678');
   });
 
@@ -550,13 +531,12 @@ describe('providerSecretStore account boundary (clearAll + reconcileOwner)', () 
     expect(res).toEqual({ cleared: true });
     expect(io.store.has('provider_oauth_acme')).toBe(false);
     expect(io.store.has('provider_key_myor_claude-code')).toBe(false);
-    expect(io.store.get('unrelated_key')).toBe('keep-me'); // 前缀外的键不受影响
+    expect(io.store.get('unrelated_key')).toBe('keep-me');
   });
 
   it('clearAll also sweeps dynamic custom MCP bearer tokens (mcp_token_*)', () => {
     const store = createProviderSecretStore(io);
     store.set('xd', 'sk-x');
-    // 自定义 MCP token 键是动态的,不走 provider 枚举,直接写进底层 IO 模拟 safeStorage 落盘。
     io.store.set(customMcpSecretStorageKey('dida365'), 'mcp-secret-1');
     io.store.set(customMcpSecretStorageKey('slack'), 'mcp-secret-2');
     store.clearAll();
@@ -589,10 +569,10 @@ describe('providerSecretStore account boundary (clearAll + reconcileOwner)', () 
 
   it('reconcileOwner on first login (no prior owner) keeps keys and records owner', () => {
     const store = createProviderSecretStore(io);
-    store.set('xd', 'sk-x'); // 模拟升级前本机已有 key
+    store.set('xd', 'sk-x');
     const res = store.reconcileOwner('user-A');
     expect(res).toEqual({ cleared: false });
-    expect(store.get('xd')).toBe('sk-x'); // 升级后首次登录不丢 key
+    expect(store.get('xd')).toBe('sk-x');
     expect(store.getOwnerUserId()).toBe('user-A');
   });
 
@@ -675,10 +655,6 @@ it('checks companion environment presence without decrypting or unlocking the va
   }
 });
 
-// Regression #6473: builtin has() opened safeStorage while preparing source consent.
-// Existing injected-IO tests did not cover a presence-only lookup of the real owner slot.
-// Tier: unit, temporary fake files only; corrupt owner-A slot plus absent owner-B slot.
-// Timing: not run in the edit-only window; measure during the authorized targeted run.
 describe('setup builtin secret presence', () => {
   it('uses only the current owner standard slot and propagates IO failures without decrypting', () => {
     const previousSession = { ...sessionState };
@@ -718,11 +694,6 @@ describe('setup builtin secret presence', () => {
   });
 });
 
-// Regression #6473 B1: the shared direct writer can truncate an existing MCP token.
-// Existing injected-IO tests do not exercise replacement failures on the real filesystem.
-// Unit tier: public storeCustomMcpToken, fake ciphertext in mkdtemp, no real keychain.
-// Minimal input: one old owner slot, then encryption / partial write / rename failure.
-// Execution and timing pending the separately authorized test window.
 describe('custom MCP token replacement', () => {
   it.each(['encrypt', 'write', 'rename'] as const)(
     'preserves old ciphertext and cleans its temporary file after %s failure', (failure) => {
@@ -814,8 +785,6 @@ describe('custom MCP token replacement', () => {
   });
 });
 
-// Unit regression: a crash can leave only a resource directory, without an
-// environment blob. Presence/cleanup must see it and remain account-scoped.
 it('detects and removes orphaned resource archives only for the current owner', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-resource-cleanup-'));
   const previous = { ...electronState }, previousSession = { ...sessionState };

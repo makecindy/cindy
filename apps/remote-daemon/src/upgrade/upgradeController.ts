@@ -20,7 +20,6 @@ export interface RemoteDaemonUpgradeControllerDeps {
   runningVersion: string;
   store: VersionedDaemonStore;
   probes: UpgradeBusyProbes;
-  /** Invoked once `current` has been atomically switched and zero sessions are active. */
   requestRestart: (targetVersion: string, activeDir: string) => Promise<void> | void;
   disconnectGraceMs?: number;
   pollIntervalMs?: number;
@@ -28,16 +27,6 @@ export interface RemoteDaemonUpgradeControllerDeps {
   onStateChange?: (snapshot: UpgradeStateSnapshot) => void;
 }
 
-/**
- * Controls self-upgrades of the independent Cindy Remote Daemon.
- *
- * Core invariant: NEVER disconnect an active remote desktop session.
- * A staged update waits until:
- *   1. Zero remote desktop leases are active,
- *   2. The post-disconnect grace period has elapsed (protecting transient reconnects),
- *   3. No active media/file transfers, away privacy cover, or critical remote ops exist,
- *   4. All busy probes succeed (fail-closed on any probe exception).
- */
 export class RemoteDaemonUpgradeController {
   private readonly runningVersion: string;
   private readonly store: VersionedDaemonStore;
@@ -55,6 +44,8 @@ export class RemoteDaemonUpgradeController {
   private lastBusyAt: number | null = null;
   private wasBusy = false;
   private applying = false;
+  private reservedUntil = 0;
+  private pendingStages = 0;
   private disposed = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private graceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -97,9 +88,6 @@ export class RemoteDaemonUpgradeController {
     }
   }
 
-  /**
-   * Synchronously read every busy probe in fail-closed mode.
-   */
   private sampleBusyReasons(): UpgradeBlockReason[] {
     const reasons: UpgradeBlockReason[] = [];
     const check = (
@@ -150,20 +138,27 @@ export class RemoteDaemonUpgradeController {
   }
 
   evaluateBlockReasons(): UpgradeBlockReason[] {
-    if (this.applying) return ['already-applying'];
+    if (this.isApplying) return ['already-applying'];
     if (!this.stagedVersion) return ['no-staged-update'];
 
     return this.sampleActivityBlockReasons();
   }
 
+  reserveIdleRestart(): boolean {
+    if (this.disposed || this.pendingStages > 0 || this.stagedVersion || this.isApplying ||
+        this.sampleActivityBlockReasons().length > 0) return false;
+    this.reservedUntil = this.now() + 15000;
+    return true;
+  }
+
   get isApplying(): boolean {
-    return this.applying;
+    return this.applying || this.now() < this.reservedUntil;
   }
 
   getSnapshot(): UpgradeStateSnapshot {
     const reasons = this.evaluateBlockReasons();
     let status: DaemonUpgradeStatus = 'idle';
-    if (this.applying) {
+    if (this.isApplying) {
       status = 'applying';
     } else if (this.stagedVersion) {
       status = 'staged-waiting-idle';
@@ -173,7 +168,7 @@ export class RemoteDaemonUpgradeController {
       stagedVersion: this.stagedVersion,
       previousVersion: this.previousVersion,
       status,
-      blockReasons: this.stagedVersion || this.applying ? reasons : [],
+      blockReasons: this.stagedVersion || this.isApplying ? reasons : [],
       stagedAt: this.stagedAt,
       lastBusyAt: this.lastBusyAt,
       disconnectGraceMs: this.disconnectGraceMs,
@@ -181,15 +176,10 @@ export class RemoteDaemonUpgradeController {
     };
   }
 
-  /**
-   * Stage a verified release without interrupting active remote desktop connections.
-   * If the daemon is currently completely idle (including grace period), applies right away.
-   */
   async stageUpgrade(request: StageUpgradeRequest): Promise<UpgradeStateSnapshot> {
     const run = async (): Promise<UpgradeStateSnapshot> => {
-      if (this.applying) {
-        return this.getSnapshot();
-      }
+      if (this.applying) return this.getSnapshot();
+      if (this.isApplying) throw new Error('CINDY_DAEMON_UPGRADING');
       const nowMs = this.now();
       this.sampleBusyReasons();
       const record = await this.store.stageVersion({
@@ -209,15 +199,12 @@ export class RemoteDaemonUpgradeController {
       await this.tryApplyIfIdle();
       return this.getSnapshot();
     };
-    const next = this.stageChain.then(run, run);
+    this.pendingStages++;
+    const next = this.stageChain.then(run, run).finally(() => { this.pendingStages--; });
     this.stageChain = next.catch(() => {});
     return next;
   }
 
-  /**
-   * Called whenever a remote desktop lease starts, ends, or privacy cover state changes.
-   * Samples the activity transition and schedules a wakeup at grace expiry.
-   */
   notifyActivityChanged(): void {
     if (this.disposed) return;
     const busy = this.sampleBusyReasons();
@@ -246,7 +233,6 @@ export class RemoteDaemonUpgradeController {
     this.emitState();
   }
 
-  /** Wait for any timer-triggered upgrade apply pass currently in flight. */
   async waitForPendingApply(): Promise<void> {
     if (this.inflightApply) {
       await this.inflightApply.catch(() => {});
@@ -262,10 +248,6 @@ export class RemoteDaemonUpgradeController {
     void p.catch(() => {});
   }
 
-  /**
-   * Attempt to apply a staged upgrade if and only if the daemon is genuinely idle.
-   * Performs a double-sample race check around activation before restarting.
-   */
   async tryApplyIfIdle(): Promise<{ applied: boolean; reasons: UpgradeBlockReason[] }> {
     if (this.disposed) return { applied: false, reasons: ['already-applying'] };
     const firstReasons = this.evaluateBlockReasons();
@@ -276,8 +258,6 @@ export class RemoteDaemonUpgradeController {
     this.applying = true;
     this.emitState();
     try {
-      // Re-sample busy probes synchronously right before flipping `current` so a
-      // viewer arriving on the same event-loop turn is never dropped mid-handshake.
       const raceBusy = this.sampleActivityBlockReasons();
       if (raceBusy.length > 0) {
         this.applying = false;
@@ -301,9 +281,6 @@ export class RemoteDaemonUpgradeController {
         throw err;
       }
 
-      // Final check before shutting down the current process: if a viewer somehow
-      // slipped in during symlink swap, revert `current` & upgrade state cleanly so
-      // `previous` rollback pointers and `applyAttempts` remain intact for retry.
       const finalBusy = this.sampleActivityBlockReasons();
       if (finalBusy.length > 0) {
         await this.store.revertPendingActivation(this.runningVersion).catch(() => {});

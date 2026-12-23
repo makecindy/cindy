@@ -1,15 +1,4 @@
 // @vitest-environment jsdom
-/**
- * SpreadsheetPreview.test.tsx
- *
- * - 被测生产入口：
- *     - lib/csvParser.ts (`parseDelimitedPreview`)
- *     - lib/spreadsheetExt.ts (`isXlsxPath`, `isCsvPath`, `delimiterForSpreadsheetPath`)
- *     - FileBodyView.tsx (CSV 默认表格预览 + 原文切换，XLSX 工作表预览与切换、失败回退占位)
- * - 覆盖缺口：此前右栏文件预览中 CSV 只能看纯文本、XLSX 恒落不支持占位卡，无表格与切表测试
- * - 最小失败输入：含引号逗号和换行的 CSV（`"上海,浦东",2`）、双工作表 XLSX（`一月`/`二月`）、损坏回退
- * - tier：unit（jsdom + 注入 `window.electronAPI.readSpreadsheetPreview` stub）
- */
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
@@ -100,7 +89,6 @@ describe('spreadsheetExt & csvParser', () => {
     ]);
   });
 
-  // PR #15715: dimension limits alone did not bound a long quoted field.
   it('clips long fields without losing following cells or counting quoted newlines as rows', () => {
     const text = 'x'.repeat(5000);
     const data = parseDelimitedPreview(`Name,Notes,Count\nReport,"${text}\nContinued",2\nNext,OK,1`);
@@ -186,8 +174,6 @@ describe('FileBodyView spreadsheet integration', () => {
     expect(screen.queryByRole('table')).toBeNull();
     expect((screen.getByTestId('mock-plaintext-editor') as HTMLTextAreaElement).value).toContain('"上海,浦东",2');
 
-    // PR #15715: source input must not run the real parser synchronously;
-    // switching to Table still shows the unsaved value.
     vi.mocked(parseDelimitedPreview).mockClear();
     fireEvent.change(screen.getByTestId('mock-plaintext-editor'), { target: { value: '地点,数量\n成都,3' } });
     expect(parseDelimitedPreview).not.toHaveBeenCalled();
@@ -196,8 +182,6 @@ describe('FileBodyView spreadsheet integration', () => {
     expect(writeFileMock).not.toHaveBeenCalled();
   });
 
-  // PR #15715: a mounted hidden tab retains its scroll container and must
-  // not parse an updated CSV until the user returns to it.
   it('keeps the CSV preview mounted and defers hidden text changes', () => {
     const view = (visible: boolean, text: string) => (
       <FileBodyView
@@ -221,9 +205,6 @@ describe('FileBodyView spreadsheet integration', () => {
     expect(screen.getByRole('cell', { name: 'Updated' })).toBeTruthy();
   });
 
-  // PR #15715 round 2. The old last-result guard protected rendering, but
-  // every click still sent IPC. A pending tab behind another unfinished tab
-  // must be replaced by the final selection, which is the only result shown.
   it.each(['succeeds', 'fails'])('loads only the latest pending sheet when a superseded read %s', async (outcome) => {
     const data = (sheetIndex: number) => ({
       sheetNames: ['一月', '二月', '三月', '四月'],
@@ -265,8 +246,6 @@ describe('FileBodyView spreadsheet integration', () => {
     expect(readSpreadsheetPreviewMock.mock.calls.map(([request]) => request.sheetIndex)).toEqual([0, 1, 3]);
   });
 
-  // PR #15715: the sidebar hides tabs without unmounting them. A completed
-  // old IPC must not launch the queued sheet until this view is visible again.
   it('pauses worksheet reads while the sidebar tab is hidden', async () => {
     const data = (sheetIndex: number) => ({
       sheetNames: ['一月', '二月', '三月'],
@@ -298,7 +277,6 @@ describe('FileBodyView spreadsheet integration', () => {
       />
     );
     const { rerender } = render(view(false));
-    // A mounted but initially hidden view can neither start nor queue a read.
     const initialCalls = readSpreadsheetPreviewMock.mock.calls.length;
     rerender(view(true));
     await screen.findByRole('cell', { name: '内容 0' });
@@ -364,7 +342,6 @@ describe('FileBodyView spreadsheet integration', () => {
     });
     expect(screen.getByRole('tab', { name: '一月' }).getAttribute('aria-selected')).toBe('true');
 
-    // Switch to sheet 2 ("二月")
     fireEvent.click(screen.getByRole('tab', { name: '二月' }));
     await waitFor(() => {
       expect(screen.getByRole('cell', { name: '键盘' })).toBeTruthy();
@@ -372,8 +349,6 @@ describe('FileBodyView spreadsheet integration', () => {
     expect(screen.getByRole('tab', { name: '二月' }).getAttribute('aria-selected')).toBe('true');
     expect(readSpreadsheetPreviewMock).toHaveBeenCalledTimes(2);
 
-    // PR #15715: a late third-sheet response must not undo a cached selection.
-    // The previous unit case only switched after each request had finished.
     fireEvent.click(screen.getByRole('tab', { name: '三月' }));
     fireEvent.click(screen.getByRole('tab', { name: '四月' }));
     fireEvent.click(screen.getByRole('tab', { name: '一月' }));
@@ -397,7 +372,6 @@ describe('FileBodyView spreadsheet integration', () => {
     expect(screen.getByRole('cell', { name: '华东' })).toBeTruthy();
     expect(readSpreadsheetPreviewMock).toHaveBeenCalledTimes(3);
 
-    // Corrupt workbook falls back cleanly to UnrenderablePlaceholder
     readSpreadsheetPreviewMock.mockRejectedValueOnce(new Error('[INVALID_PARAMS] invalid archive'));
     rerender(
       <FileBodyView

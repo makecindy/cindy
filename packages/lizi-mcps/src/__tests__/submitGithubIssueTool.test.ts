@@ -1,8 +1,3 @@
-/**
- * submit_github_issue 工具单测 —— schema 校验 + payload 整形(host 回调 mock 掉)。
- * 验证工具层契约: 参数边界、NO_SESSION_CONTEXT 短路、ok/错误码透传、trim。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 import type { z } from 'zod';
 

@@ -32,17 +32,19 @@ it('projects only catalog models and four nonnegative counters before storage', 
   queue.add(policy, [row]);
   expect(readFileSync(file, 'utf8')).not.toMatch(/sessionId|sensitive|prompt|private|costUsd/);
 });
-// Unit, enterprise allowlist contract: the old exact-only lookup rejected provider wire variants.
 it.each([
   ['global.anthropic.claude-opus-5-5-20261101-v1:0[1m]', 'claude-opus-5-5'],
   ['claude-opus-5.5', 'claude-opus-5-5'],
   ['google/gemini-4-neon-xhigh', 'gemini-4-neon'],
   ['accounts/fireworks/models/deepseek-v4p1-flash-1017', 'deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4.1-flash-promo', 'deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4.1-flash-promo-60', 'deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4.1-flash:discount', 'deepseek-v4.1-flash'],
   ['x-ai/grok-4.7-fast', 'grok-4.7-fast'],
-  // The base edition previously won even when the qualified Max edition was explicitly allowed.
   ['openai/gpt-5.1-codex-max', 'openai/gpt-5.1-codex-max'],
   ['OPENAI/GPT-5.1-CODEX-MAX[1m]', 'openai/gpt-5.1-codex-max'],
   ['byok-private/claude-opus-5.5', null],
+  ['byok-private/deepseek-v4.1-flash-promo', null],
   ['private-provider/gemini-4-neon', null],
 ] as const)('projects %s to the allowed wire model %s', (raw, canonical) => {
   const policy = new Set(['claude-opus-5-5', 'anthropic/claude-opus-5-5', 'gemini-4-neon',
@@ -51,7 +53,6 @@ it.each([
   expect(projectUsage(policy, day, raw, counts)?.model ?? null).toBe(canonical);
 });
 
-// Unit: older enterprise allowlists only listed the base model for suffixed receipts.
 it('projects Codex Max to the base model when the allowlist only contains the base model', () => {
   const policy = new Set(['gpt-5.1-codex']);
   expect(projectUsage(policy, day, 'openai/gpt-5.1-codex-max', counts)?.model).toBe('gpt-5.1-codex');

@@ -24,22 +24,10 @@ export interface LocalAsrDecodeEngine {
   transcribe(samples: Float32Array, sampleRate: number, language?: string): Promise<string>;
 }
 
-/** Stop the idle inference worker after 10 minutes to free model RAM. */
 const IDLE_SHUTDOWN_MS = 10 * 60_000;
-/** Loading the 240 MB model from a slow disk can take a while on first use. */
 const INIT_TIMEOUT_MS = 60_000;
-/**
- * Final decodes cover the whole recording. Allow half the audio length on top
- * of the base timeout: far above the model's real-time factor even on slow
- * CPUs, while a hung worker is still restarted.
- */
 const TRANSCRIBE_TIMEOUT_PER_AUDIO_SECOND_MS = 500;
 
-/**
- * Owns the dedicated sherpa-onnx offline ASR utility process.
- * Mirrors SpeakerEngineHost: lazy start, idle memory reclamation, clean crash
- * recovery, and automatic reload when the model files or language change.
- */
 export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
   private worker: UtilityProcess | null = null;
   private stopping: Promise<void> | null = null;
@@ -93,7 +81,6 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
     const terminate = () => {
       const pid = worker.pid;
       if (pid === undefined) return;
-      // A suspended or wedged native operation must not delay the next dictation.
       forceKill = setTimeout(() => {
         if (worker.pid === pid) {
           try { process.kill(pid, 'SIGKILL'); } catch (error) {
@@ -118,8 +105,6 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
     if (this.readyPromise && this.requestedModel?.key === key) {
       return this.readyPromise;
     }
-    // Init messages run in order on the same worker, including language changes
-    // requested while the initial background warm is still loading the model.
     const model = { key, worker: null as UtilityProcess | null };
     this.requestedModel = model;
     const previous = this.readyPromise ?? this.stopping;
@@ -130,7 +115,6 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
       model.worker = this.worker;
       return initialized.then(() => undefined);
     };
-    // A slow background warm must not consume the next model's load timeout.
     const ready = previous ? previous.then(initialize, initialize) : initialize();
     this.readyPromise = ready;
     ready.catch(() => {
@@ -184,8 +168,6 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
       else pending.reject(new Error(response.error));
       if (this.pending.size === 0) this.scheduleIdleShutdown();
     });
-    // Electron emits exit after a fatal error. Recover there so queued model
-    // requests never attach to a dying process or get cancelled as a shutdown.
     let exitReason = 'exited';
     worker.on('error', () => { exitReason = 'failed'; });
     worker.on('exit', (code) => {

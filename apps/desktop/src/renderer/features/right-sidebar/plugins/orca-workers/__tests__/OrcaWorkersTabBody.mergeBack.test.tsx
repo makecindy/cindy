@@ -1,10 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 分离侧栏窗口「在主窗口查看」Worker：意图写进协同 tab 状态后再合并回主窗，
- * 主窗靠这份状态选中该 Worker。用真实 store 验证交接内容与先后顺序。
- */
-
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,12 +17,19 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/sessionService', () => ({ get: mocks.getSession }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => true }));
-vi.mock('@/hooks/useCCSessions', () => ({
-  useCCSessions: () => ({ sessions: mocks.sessions, isLoading: false }),
+vi.mock('@/lib/sessionsStore', () => ({
+  sessionsStore: {
+    getByFilter: () => mocks.sessions,
+    ensureByFilter: async () => undefined,
+    subscribe: () => () => undefined,
+  },
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  useRemoteProjectSessions: () => [],
   getSessionDeviceId: () => undefined,
+  remoteProjectsStore: {
+    getVisibleMergedRemoteSessions: () => [],
+    subscribe: () => () => undefined,
+  },
 }));
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({
   getStickySessionDeviceId: () => undefined,
@@ -120,6 +122,20 @@ describe('OrcaWorkersTabBody', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
+  it('uses the Lead model from the host snapshot after the managed route is detached', () => {
+    const lead = { id: ctx.sessionId, orcaRole: 'lead', agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai' };
+    const routedLead = { ...lead, modelGroupBinding: { selection: { type: 'route', id: 'lead-route' } } };
+    mocks.sessions = [routedLead];
+    const view = render(<OrcaWorkersTabBody ctx={ctx} state={{}} active />);
+    expect(panelProp('leadModel')).toMatchObject({ model: 'gpt-5.4', modelGroup: 'lead-route' });
+
+    const detachedLead = { ...lead, modelGroupBinding: null };
+    mocks.sessions = [detachedLead];
+    view.rerender(<OrcaWorkersTabBody ctx={ctx} state={{}} active />);
+    expect(panelProp('leadModel')).toMatchObject({ model: 'gpt-5.4', providerId: 'openai' });
+    expect(panelProp('leadModel')).not.toHaveProperty('modelGroup', 'lead-route');
+  });
+
   it('honors the stop confirmation when a local Buddy Lead is absent from the task list (#14955)', async () => {
     importTabSnapshot({
       sessionId: 'lead-1',
@@ -200,8 +216,6 @@ describe('OrcaWorkersTabBody', () => {
     }
   });
 
-  // Unit: the real tab close path must preserve the newly revealed Buddy tab while
-  // enable owns the lifecycle lock (#14955). Reconcile coverage never clicks Close.
   it('keeps the Buddy tab when closed during first Worker creation', async () => {
     mocks.sessions = [];
     mocks.getSession.mockResolvedValue({ id: ctx.sessionId, source: 'bot', orcaRole: null });
@@ -261,12 +275,12 @@ describe('OrcaWorkersTabBody', () => {
 
     act(() => {
       panelProp<(sessionId: string) => void>('onViewWorkerInMainWindow')('worker-s1');
-      // 本窗的选择 hook 会在同一时刻看到新意图并尝试消费；合并期间不能把它清掉。
       panelProp<(revision: number) => void>('onFocusWorkerSessionIdConsumed')(1);
     });
 
-    await waitFor(() => expect(setDetached).toHaveBeenCalledOnce());
-    expect(setDetached).toHaveBeenCalledWith(false, {
+    await waitFor(() => expect(setDetached).toHaveBeenCalledTimes(2));
+    expect(setDetached).toHaveBeenNthCalledWith(1, false, undefined, 'prepare');
+    expect(setDetached).toHaveBeenNthCalledWith(2, false, {
       snapshots: [
         {
           sessionId: 'lead-1',
@@ -323,16 +337,16 @@ describe('OrcaWorkersTabBody', () => {
       activeTabId: 'orca-tab',
       persistable: false,
     });
-    setDetached.mockRejectedValueOnce(new Error('merge failed'));
+    setDetached.mockImplementationOnce(async () => ({ detached: true, lastOpen: true, open: true }))
+      .mockRejectedValueOnce(new Error('merge failed'));
     render(<OrcaWorkersTabBody ctx={ctx} state={{}} active />);
 
     act(() => {
       panelProp<(sessionId: string) => void>('onViewWorkerInMainWindow')('worker-s1');
-      // 选择 hook 对这个 revision 只回调这一次，合并期间被跳过。
       panelProp<(revision: number) => void>('onFocusWorkerSessionIdConsumed')(1);
     });
-    await waitFor(() => expect(setDetached).toHaveBeenCalledTimes(1));
-    // 合并失败后不再有人回调消费，意图必须由失败路径自己清掉。
+    await waitFor(() => expect(setDetached).toHaveBeenCalledTimes(3));
+    expect(setDetached).toHaveBeenNthCalledWith(3, false, undefined, 'cancel');
     await waitFor(() =>
       expect(orcaTabState()).toMatchObject({
         focusWorkerSessionId: null,
@@ -343,7 +357,7 @@ describe('OrcaWorkersTabBody', () => {
     act(() => {
       panelProp<(sessionId: string) => void>('onViewWorkerInMainWindow')('worker-s1');
     });
-    await waitFor(() => expect(setDetached).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(setDetached).toHaveBeenCalledTimes(5));
     expect(orcaTabState()).toMatchObject({
       focusWorkerSessionId: 'worker-s1',
       focusWorkerHintRevision: 2,

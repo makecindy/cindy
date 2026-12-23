@@ -1,10 +1,3 @@
-/**
- * sshMedia.test.ts — SSH 聊天媒体管线单测(依赖全注入,不触 SSH / electron)。
- *   - toWorkdirRelPosix:内 / 外 / `..` 逃逸 / workdir 自身 / 尾斜杠
- *   - makeSshChunkExecutor:分片循环写盘、空片防死循环
- *   - serveSshRemoteMedia:400(无路径语义)/ 403(workdir 外)/ 415(非媒体扩展名)
- *     / 404(目录)/ 200 全量 / 206 range / 416 / 502(上游失败)
- */
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +8,6 @@ vi.mock('electron', () => ({
   protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
   app: { getPath: () => os.tmpdir(), getAppPath: () => os.tmpdir() },
 }));
-// 切断 remote-deps 的 SSH pool / 安装器依赖链(生产默认依赖;本测试全部走注入)。
 vi.mock('../remote-deps.js', () => ({ getRemoteFileBrowser: vi.fn() }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -317,11 +309,6 @@ describe('serveSshRemoteMedia', () => {
   });
 });
 
-/**
- * HTML 资源透传的两项约束(mediaFetch 透传下来)。两项都必须在**拉取之前**生效:
- * 本函数 stat 完就会把整份文件分片拉进 Desktop 磁盘缓存,拉完再判等于 SSH 流量
- * 与磁盘已经花掉(review P2)。
- */
 describe('materializeSshRemoteMedia — baseDir / maxBytes 约束', () => {
   const origin = { remoteHostId: 'host-1', workdir: '/home/u/proj' };
   const urlFor = (p: string): string => `xdt-file://open?path=${encodeURIComponent(p)}`;
@@ -442,5 +429,51 @@ describe('materializeSshRemoteMedia — baseDir / maxBytes 约束', () => {
     const { deps } = makeDeps(5_000_000);
     const r = await materializeSshRemoteMedia(origin, urlFor('/home/u/proj/out/big.css'), deps);
     expect(r.ok).toBe(true);
+  });
+
+  it('percent-encoded bare path falls back on 404 and workdir-with-spaces containment, while rejecting encoded traversal', async () => {
+    const fetchToCache = vi.fn(async () => {
+      const p = path.join(tmpDir, 'ssh-fallback.png');
+      await writeFile(p, 'PNG');
+      return p;
+    });
+    const request = vi.fn(async (_hostId: string, method: string, params: Record<string, unknown>) => {
+      if (method === 'stat' && params.relPath === 'My%20Folder/shot.png') {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }
+      if (method === 'stat' && params.relPath === 'My Folder/shot.png') {
+        return { type: 'file', size: 3, mtimeMs: 1 };
+      }
+      if (method === 'stat' && params.workdir === '/home/u/My Project' && params.relPath === 'shot.png') {
+        return { type: 'file', size: 3, mtimeMs: 1 };
+      }
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    }) as unknown as SshMediaDeps['request'];
+    const deps: SshMediaDeps = {
+      request,
+      fetchToCache: fetchToCache as unknown as SshMediaDeps['fetchToCache'],
+    };
+
+    const hit = await materializeSshRemoteMedia(origin, urlFor('/home/u/proj/My%20Folder/shot.png'), deps);
+    expect(hit.ok).toBe(true);
+    expect(hit.ok && hit.relPath).toBe('My Folder/shot.png');
+
+    const spaceWorkdirHit = await materializeSshRemoteMedia(
+      { remoteHostId: 'host-1', workdir: '/home/u/My Project' },
+      urlFor('/home/u/My%20Project/shot.png'),
+      deps,
+      { allowOutsideWorkdir: false },
+    );
+    expect(spaceWorkdirHit.ok).toBe(true);
+    expect(spaceWorkdirHit.ok && spaceWorkdirHit.relPath).toBe('shot.png');
+
+    const traversal = await materializeSshRemoteMedia(
+      origin,
+      urlFor('/home/u/proj/%2e%2e/secret.png'),
+      deps,
+      { allowOutsideWorkdir: false },
+    );
+    expect(traversal.ok).toBe(false);
+    expect(traversal.ok === false && traversal.status).toBe(404);
   });
 });

@@ -11,7 +11,6 @@ import { __testing as relayRoutingTesting, setActiveSelfHostedRelay } from '@/de
 const nativeMedia = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock('@/device-link/agentNetMediaApi', () => ({ mobileAgentNetMediaRequest: nativeMedia.request }));
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -42,8 +41,6 @@ describe('apiFetchRaw', () => {
     current = false; finish({ handled: true, value: {} }); await rejected;
   });
 
-  // Unit: invitation shares carry account authorization and may not follow
-  // redirects. Existing API coverage checked headers/cache, not redirect policy.
   it('passes an explicit redirect refusal to the native transport', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetch);
@@ -92,8 +89,6 @@ describe('apiFetchRaw', () => {
     expect(fetch.mock.calls[0]![1].headers).toMatchObject({ 'X-Chat-Actor': 'actor-1', Authorization: 'Bearer tok', 'Content-Type': 'application/json' });
   });
 
-  // #4841 (unit): the Expo 58 wrapper extends Error, so the RN case alone
-  // misses Android DNS failures at the real API boundary.
   it.each([
     ['RN', new TypeError('Network request failed')],
     ['Expo Android DNS', new Error('fetch failed: java.net.UnknownHostException: Unable to resolve host "relay.example.invalid": No address associated with hostname')],
@@ -120,7 +115,6 @@ describe('apiFetchRaw', () => {
 
   it('turns browser fetch failures into an actionable local-dev message', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
-    // Web 预览环境(存在 document)才附加 CORS 排查提示
     vi.stubGlobal('document', {});
 
     const err = await apiFetchRaw('/api/auth/login', { baseUrl: 'https://auth.example.invalid' }).catch((e: unknown) => e);
@@ -176,8 +170,6 @@ describe('apiFetchRaw', () => {
     );
   });
 
-  // PR #7145 r4371434693: caller cancellation must reach native fetch and
-  // settle promptly even if transport ignores abort; existing tests only timed out.
   it.each([0, 100])('aborts caller-owned requests without a timeout/auth side effect (timeout=%s)', async timeoutMs => {
     vi.useFakeTimers();
     let nativeSignal: AbortSignal | null | undefined;
@@ -342,8 +334,6 @@ describe('apiFetchRaw', () => {
       });
   });
 
-  // Foreground send diagnostics (unit): 429/408/5xx HTTP errors previously threw ApiError
-  // silently with zero debug logs. Gap: prior tests verified ApiError fields, not redacted logging.
   it('logs redacted http error diagnostics for 429 and 503 without leaking ids, queries, or response bodies', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-26T04:00:00Z'));
@@ -386,9 +376,6 @@ describe('apiFetchRaw', () => {
   });
 });
 
-// Self-hosted relay (docs/self-hosted-relay-plan.md §5.3, §8): every device-link REST consumer goes
-// through apiFetchRaw, so this is where the account token must never reach a self-hosted relay and
-// where a relay 401 must lose any meaning for the Cindy account (no refresh code, no sign-out).
 describe('apiFetchRaw with a self-hosted relay', () => {
   const RELAY = 'https://relay.home.example';
   afterEach(() => {
@@ -417,11 +404,9 @@ describe('apiFetchRaw with a self-hosted relay', () => {
   it('never sends the account token to a known relay without a usable credential', async () => {
     const fetchMock = vi.fn(async () => new Response('{}'));
     vi.stubGlobal('fetch', fetchMock);
-    // Credential missing on this phone (e.g. restored backup without THIS_DEVICE_ONLY keychain items).
     setActiveSelfHostedRelay({ relayId: 'relay-1', name: 'Home', baseUrl: RELAY, credential: null, signing: null });
     await expect(apiFetchRaw('/api/device-link/devices', { baseUrl: RELAY, token: 'account-token' }))
       .rejects.toMatchObject({ code: 'RELAY_CREDENTIAL_UNAVAILABLE' });
-    // Switched back to the official relay: a late request still holding the relay address stays blocked.
     setActiveSelfHostedRelay(null);
     await expect(apiFetchRaw('/api/device-link/media', { baseUrl: 'https://RELAY.home.example/', token: 'account-token' }))
       .rejects.toMatchObject({ code: 'RELAY_CREDENTIAL_UNAVAILABLE' });

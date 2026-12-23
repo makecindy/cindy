@@ -1,15 +1,3 @@
-/**
- * 两条容易互相打架的恢复路径。
- *
- * - **降级回收**:老客户端直接改了词典文件。投影是刚写下的新证据,即使某个键上只剩
- *   墓碑也要重建 —— 否则用户在老客户端加的词升级后凭空消失。
- * - **sidecar 恢复**:本机丢了同步状态、投影还在。此时本机没有任何身份历史,重建
- *   出来的化身自带新 tag,别的设备上「删掉这个词」的墓碑盖不住它 —— 越过墓碑重建
- *   就是让删掉的词复活。
- *
- * 同一个 `seedTerm` 要同时满足这两条,靠的就是 `allowTombstonedRevival`。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -41,7 +29,6 @@ describe('墓碑与重建', () => {
   });
 
   it('sidecar 恢复不越过墓碑 —— 别的设备删掉的词不会复活', () => {
-    // 设备 B 删掉了这个词。
     const added = addManualEntry(createEmptySyncState(), createHlcClock('b', 1_000), {
       text: 'Cindy',
       nowMs: 1_000,
@@ -51,8 +38,6 @@ describe('墓碑与重建', () => {
       nowMs: 2_000,
     });
 
-    // 设备 A 丢了 sidecar,只剩一份还写着这个词的投影文件。先合并对端(墓碑到齐),
-    // 再按恢复语义认领 —— 这正是延迟恢复要保证的顺序。
     const merged = mergeSyncStates(createEmptySyncState(), peerAfterDelete.state);
     const recovered = reconcileFromLocalSnapshot(merged, createHlcClock('a', 5_000), {
       snapshot: { entries: [{ text: 'Cindy', source: 'manual', frequency: 9 }], suppressedTexts: [] },
@@ -62,7 +47,6 @@ describe('墓碑与重建', () => {
     });
 
     expect(materializeDictionary(recovered.state).entries).toEqual([]);
-    // 再与对端合并一次也不会复活(幂等,且没造出新化身)。
     expect(materializeDictionary(mergeSyncStates(recovered.state, peerAfterDelete.state)).entries)
       .toEqual([]);
   });
@@ -92,7 +76,6 @@ describe('墓碑与重建', () => {
   });
 
   it('降级期间老客户端把候选词转正,回收要认下这次转正', () => {
-    // 状态里是候选。
     const seeded = reconcileFromLocalSnapshot(createEmptySyncState(), createHlcClock('a', 1_000), {
       snapshot: {
         entries: [],
@@ -104,7 +87,6 @@ describe('墓碑与重建', () => {
     });
     expect(materializeDictionary(seeded.state).candidates.map((item) => item.text)).toEqual(['Cindy']);
 
-    // 老客户端把它转正:文件里现在是正式词条,而这个键从没进过 lastMaterializedKeys。
     const promoted = reconcileFromLocalSnapshot(seeded.state, seeded.clock, {
       snapshot: {
         entries: [{ text: 'Cindy', source: 'automatic', frequency: 2 }],
@@ -117,7 +99,6 @@ describe('墓碑与重建', () => {
     const materialized = materializeDictionary(promoted.state);
     expect(materialized.entries.map((entry) => entry.text)).toEqual(['Cindy']);
     expect(materialized.candidates).toEqual([]);
-    // 只提升阶段,不补记证据。
     expect(materialized.entries[0].frequency).toBe(2);
   });
 });
@@ -126,7 +107,6 @@ describe('上限裁决', () => {
   it('手动词条不会被高频自动词条挤出上限,展示顺序仍按频次', () => {
     let state = createEmptySyncState();
     let clock = createHlcClock('a', 1_000);
-    // 先塞满 automatic 高频词。
     for (let index = 0; index < 5; index += 1) {
       const result = reconcileFromLocalSnapshot(state, clock, {
         snapshot: {
@@ -139,7 +119,6 @@ describe('上限裁决', () => {
       state = result.state;
       clock = result.clock;
     }
-    // 一条低频手动词。
     const manual = addManualEntry(state, clock, { text: '内部代号', nowMs: 2_000 });
     state = manual.state;
 
@@ -147,7 +126,6 @@ describe('上限裁决', () => {
     const texts = materialized.entries.map((entry) => entry.text);
     expect(texts).toContain('内部代号');
     expect(texts).toHaveLength(3);
-    // 展示顺序仍是频次降序:手动优先只决定谁被裁掉。
     const frequencies = materialized.entries.map((entry) => entry.frequency);
     expect([...frequencies].sort((a, b) => b - a)).toEqual(frequencies);
   });

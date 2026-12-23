@@ -83,7 +83,6 @@ describe('DiscordChannelAccessSection (personal bot)', () => {
     await open();
     expect(await screen.findByText('Guild One')).toBeTruthy();
     expect(screen.getByText(`${T}.summary.off`)).toBeTruthy();
-    // 频道不在主列表里，更多入口也只在开启后出现。
     expect(screen.queryByText('#general')).toBeNull();
     expect(screen.queryByText(`${T}.guild.more`)).toBeNull();
 

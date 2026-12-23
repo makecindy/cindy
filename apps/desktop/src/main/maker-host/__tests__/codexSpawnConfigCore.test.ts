@@ -39,7 +39,6 @@ vi.mock('../codex-browser-companion.js', () => ({
 const localMcpArgs = ['-c', 'mcp_servers.local_slow.url="http://127.0.0.1:9/mcp"'];
 const browserArgs = ['-c', 'mcp_servers.node_repl.command="local-browser"'];
 
-// The launch factory now provisions native rules in its managed runtime home.
 let scratch: string;
 beforeEach(async () => { scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-spawn-')); });
 afterEach(async () => { await fs.rm(scratch, { recursive: true, force: true }); });
@@ -87,10 +86,6 @@ const guest = {
   deviceHostedGuestProviderId: 'openai', deviceHostedGuestSessionId: 'guest-session',
 };
 
-// Production entry: shared Desktop / Node Host spawn factory. The hosted adapter
-// tests stub this factory and missed process-level local MCP initialization before
-// the thread isolation gate. A single slow local MCP can block mcpServerStatus/list
-// even though the guest will only use its controller's tunnel. Unit tier: no IO.
 describe('Codex spawn MCP ownership', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -122,13 +117,9 @@ describe('Codex spawn MCP ownership', () => {
     expect(result.extraEnv).toHaveProperty('LOCAL_MCP_TOKEN', 'fixture-only');
     expect(result.buildSessionMcpConfig).toBe(f.buildSessionMcpConfig);
     expect(result.codexBrowserUseAvailable).toBe(true);
-    // The per-host preparation must not mutate the shared bridge snapshot.
     expect(localMcpArgs).not.toContain(browserArgs[1]);
   });
 
-  // Startup perf regression: MCP bridge prep, browser companion prep, and OAuth login check
-  // are independent after input-rules preparation and must start concurrently, while keeping
-  // MCP bridge failure degradation intact. Unit tier, temp fixture dir.
   it('runs MCP bridge, browser companion, and OAuth checks concurrently and tolerates MCP prep failure', async () => {
     let releaseMcp!: () => void;
     let releaseBrowser!: () => void;
@@ -189,6 +180,14 @@ describe('Codex spawn MCP ownership', () => {
     expect(f.release).toHaveBeenCalledWith('account');
   });
 
+  it('skips MCP bridge setup for control-plane hosts', async () => {
+    const f = fixture();
+    const result = await f.prepare([], { hostPurpose: 'control-plane' });
+    expect(f.getCodexExtraSpawnConfig).not.toHaveBeenCalled();
+    expect(result.buildSessionMcpConfig).toBeUndefined();
+    expect(result.extraArgs).not.toEqual(expect.arrayContaining(localMcpArgs));
+  });
+
   it('places desktop input rules in the resumed runtime home and leaves external profiles alone', async () => {
     const historyHome = path.join(scratch, 'codex-accounts', 'a'.repeat(64), 'openai-fixture');
     const f = fixture();
@@ -204,6 +203,31 @@ describe('Codex spawn MCP ownership', () => {
     expect(await fs.readFile(rules, 'utf8')).toBe('# owner policy');
   });
 
+  it('forwards runtimeCodexHome as outputCodexHome for custom context catalogs so external codexHome stays untouched', async () => {
+    const external = path.join(scratch, '.codex');
+    const runtimeHome = fixtureHome();
+    await fs.mkdir(external, { recursive: true });
+    vi.mocked(prepareCodexCustomContextCatalog).mockResolvedValueOnce({
+      catalogPath: path.join(runtimeHome, 'cindy-runtime', 'model-catalogs', 'cat.json'),
+      extraArgs: ['-c', 'model_catalog_json="cat.json"'],
+    });
+    const f = fixture();
+    await f.prepare([], {
+      codexHome: external,
+      runtimeCodexHome: runtimeHome,
+      hostPurpose: 'custom-context',
+      customContextHostKey: 'scope-1',
+      customContextModel: 'gpt-5.4',
+      customContextWindow: 500_000,
+      customContextProviderId: 'openai',
+    });
+    expect(prepareCodexCustomContextCatalog).toHaveBeenCalledWith(expect.objectContaining({
+      codexHome: external,
+      outputCodexHome: runtimeHome,
+    }));
+    expect(await fs.readdir(external)).toEqual([]);
+  });
+
   it('leaves an external directory behind a linked account parent untouched', async () => {
     const external = path.join(scratch, 'external');
     await fs.mkdir(external);
@@ -213,10 +237,6 @@ describe('Codex spawn MCP ownership', () => {
     expect(await fs.readdir(external)).toEqual([]);
   });
 
-  // 测试价值：依据 issue #14065（Windows 将 codex-home 设为 NTFS Junction 后启动 Codex 报
-  // Could not prepare Codex desktop input rules）；现有测试只覆盖 codex-accounts 联接拒写，未覆盖
-  // codex-home 自身为迁移后的目录联接/软链以及联接到独立 ~/.codex 的场景；
-  // 生产入口 createCodexSpawnConfig；最小失败输入为 appHome 为指向真实目录的 junction/dir 软链；tier: unit。
   it('installs rules inside a linked codex-home while still rejecting an escaped rules directory', async () => {
     const migratedHome = path.join(scratch, 'migrated-codex-home');
     await fs.mkdir(migratedHome);
@@ -227,11 +247,9 @@ describe('Codex spawn MCP ownership', () => {
     const rulesFile = path.join(migratedHome, 'rules', 'cindy-computer-use.rules');
     expect(await fs.readFile(rulesFile, 'utf8')).toContain('SHELL_DESKTOP_INPUT_NOT_ALLOWED');
 
-    // Second run with rules directory already present inside the linked codex-home must also succeed.
     await f.prepare([], {});
     expect(await fs.readFile(rulesFile, 'utf8')).toContain('SHELL_DESKTOP_INPUT_NOT_ALLOWED');
 
-    // Replacing rules itself with a link outside codex-home must still fail closed.
     const outsideRules = path.join(scratch, 'outside-rules');
     await fs.mkdir(outsideRules);
     await fs.rm(path.join(migratedHome, 'rules'), { recursive: true, force: true });
@@ -239,7 +257,6 @@ describe('Codex spawn MCP ownership', () => {
     await expect(f.prepare([], {})).rejects.toMatchObject({ codexSpawnConfigFatal: true });
     expect(await fs.readdir(outsideRules)).toEqual([]);
 
-    // Non-Cindy rule files inside a linked codex-home must be preserved without overwriting.
     await fs.rm(path.join(migratedHome, 'rules'), { recursive: true, force: true });
     await fs.mkdir(path.join(migratedHome, 'rules'));
     await fs.writeFile(rulesFile, '# custom user policy');
@@ -299,9 +316,6 @@ describe('Codex spawn MCP ownership', () => {
     expect(f.release).toHaveBeenCalledOnce();
   });
 
-  // 测试价值：依据未装 ChatGPT.app 重复 WARN 1550 次事故；此前 codexSpawnConfigCore.test.ts 只 mock ready 状态，
-  // 漏测 unavailable 时的日志级别与重复准备去重；失效后果是每次会话准备都向主进程日志刷重复 WARN；
-  // 生产入口 createCodexSpawnConfig；最小失败输入为连续返回 provider_not_installed 与重复 provider_untrusted；tier: unit。
   it('never warns when ChatGPT.app is not installed and deduplicates unchanged unavailable warnings until state changes', async () => {
     const f = fixture();
     vi.mocked(prepareCodexBrowserCompanion)
@@ -359,8 +373,6 @@ describe('Codex spawn MCP ownership', () => {
   });
 });
 
-// #10523 unit: the real spawn factory must wait for routing or fail before a
-// fallback endpoint is frozen. Listener-only tests missed this config boundary.
 type Ports = Parameters<typeof createCodexSpawnConfig>[0];
 type Context = Parameters<ReturnType<typeof createCodexSpawnConfig>>[1];
 const provider = buildUserProvider({ id: 'fixture-provider', name: 'Fixture', runtimes: { codex: {
@@ -445,8 +457,6 @@ describe('Codex launch requires its local route', () => {
     expect(config.codexCustomProviderRoutes).toEqual(expect.arrayContaining([expect.objectContaining({ providerId: provider.id })]));
   });
 
-  // #13314: the native fixture supplies routes directly. Check that a real local fork
-  // receives the same provider identity from Desktop's isolated control-plane proxy.
   it('declares the custom Responses identity on the local fork host', async () => {
     const f = routeFixture();
     f.ready();
@@ -477,11 +487,12 @@ describe('Codex launch requires its local route', () => {
       customContextModel: 'fixture-model', customContextWindow: 272_000,
     });
     expect(config.contextProviderModels).toEqual(['fixture-model']);
+    expect(prepareCodexCustomContextCatalog).toHaveBeenCalledWith(expect.objectContaining({
+      allowFallbackApplyPatch: false,
+    }));
     await config.onHostRetired?.();
   });
 
-  // #12423 unit: verify the shared Desktop/Host launch boundary propagates
-  // Fast for the selected official connection, including a guest whose grant covers it.
   it.each([
     { official: true, expected: true },
     { official: false, expected: false },

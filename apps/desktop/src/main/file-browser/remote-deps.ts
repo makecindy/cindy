@@ -1,11 +1,3 @@
-/**
- * remote-deps — RemoteFileBrowserManager 的生产依赖装配。
- *
- * 单独成文件的原因:remote.ts 保持纯逻辑(注入依赖,单测内存 fake 可驱动),
- * 这里才 import 真实的 SSH pool / 安装器 / Electron app 路径。IPC 层通过
- * `getRemoteFileBrowser()` 拿单例。
- */
-
 import * as fsSync from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
@@ -24,10 +16,6 @@ import { RemoteFileBrowserManager } from './remote.js';
 
 const log = createLogger('file-browser/remote-deps');
 
-/**
- * 定位本地 file-service.mjs bundle。搜索顺序与 resolveCcManagerBundlePath
- * 完全一致(dev 源码 dist → forge extraResource → asar.unpacked)。
- */
 export function resolveFileServiceBundlePath(): string {
   const appPath = app.getAppPath();
   const candidates = [
@@ -40,7 +28,6 @@ export function resolveFileServiceBundlePath(): string {
       const st = fsSync.statSync(candidate);
       if (st.isFile() && st.size > 0) return candidate;
     } catch {
-      // try next
     }
   }
   throw new Error(
@@ -55,7 +42,6 @@ setRemoteFileBrowserEndpointInvalidator(async (hostId) => {
   if (manager) await manager.disposeHost(hostId);
 });
 
-/** 生产单例。首次调用装配真实依赖。 */
 export function getRemoteFileBrowser(): RemoteFileBrowserManager {
   if (manager) return manager;
   manager = new RemoteFileBrowserManager({
@@ -81,7 +67,6 @@ export function getRemoteFileBrowser(): RemoteFileBrowserManager {
   return manager;
 }
 
-/** 应用退出清理(bootstrap 的 will-quit 钩子调用)。 */
 export async function disposeRemoteFileBrowser(): Promise<void> {
   if (!manager) return;
   await manager.disposeAll();

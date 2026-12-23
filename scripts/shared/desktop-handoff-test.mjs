@@ -9,7 +9,6 @@ export const HANDOFF_ISOLATED_ARG = '--isolated=host-handoff';
 export const HANDOFF_INSTANCE_ARG = '--host-handoff-instance=';
 export const HANDOFF_CLEANUP_ENV = 'CINDY_TEST_HANDOFF_CLEANUP';
 
-// Keep these adjacent so ps's flat command line can match the exact path, including spaces.
 export function handoffElectronArgs(profile, launchId) {
   return ['--use-mock-keychain', '--user-data-dir=' + profile, HANDOFF_INSTANCE_ARG + launchId];
 }
@@ -57,8 +56,6 @@ export function isHandoffCheckout(checkout) {
     && path.basename(path.dirname(checkout)).startsWith('cindy-host-handoff-checkout-');
 }
 
-// Source Forge builds have checkout-wide state. Give the fixture its own
-// checkout and serialize coordinators before any build or log write.
 export function reserveHandoffCheckout(checkout, { cleanup = false } = {}) {
   const parent = path.dirname(checkout);
   assert.ok(isHandoffCheckout(checkout) && realpathSync(checkout) === checkout,
@@ -73,8 +70,6 @@ export function reserveHandoffCheckout(checkout, { cleanup = false } = {}) {
     assert.ok(realpathSync(location).startsWith(checkout + path.sep),
       'Desktop handoff build paths must stay inside its dedicated checkout');
   }
-  // Cleanup is scoped by launch ID and only signals its app; it must be able to
-  // run while the launcher is still supervising the borrowed PTY.
   if (cleanup) return;
   const reservation = path.join(parent, 'launch-in-progress');
   try {
@@ -99,7 +94,6 @@ export function assertHandoffGuiAllowed(env = process.env) {
 
 export function handoffDesktopProfile(env = process.env) {
   assertHandoffGuiAllowed(env);
-  // The native E2E and its generated scenarios create this owned root via mkdtemp.
   const home = env.HOME;
   assert.ok(home && path.isAbsolute(home), 'Desktop handoff requires a temporary HOME');
   const root = path.dirname(home);

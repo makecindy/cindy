@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Tests for Surfaces 2, 3, and Windows/Linux Tray (Surfaces 1 & 4A):
- * - Surface 2: SubscriptionCapacityStrip (Settings -> Subscription Accounts)
- * - Surface 3: attachCapacityNotesToCard + QuotaHoverCard (ready-only in popover, omitted in warming & embedded)
- * - Tray parity: expandable FactCard detail and Usage Plans 3rd tab
- */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -84,12 +78,10 @@ describe('Subscription capacity UI surfaces', () => {
       t,
     );
 
-    // Warming -> completely omitted in popover
     const warmingCard = attachCapacityNotesToCard(base, [WARMING], 'en-US', t);
     const { rerender } = render(<QuotaHoverCard account={warmingCard} nowMs={NOW} />);
     expect(screen.queryByTestId('quota-capacity')).toBeNull();
 
-    // Ready -> shown once under weekly window in popover
     const readyCard = attachCapacityNotesToCard(base, [READY], 'en-US', t);
     rerender(<QuotaHoverCard account={readyCard} nowMs={NOW} />);
     const lines = screen.getAllByTestId('quota-capacity');
@@ -98,7 +90,6 @@ describe('Subscription capacity UI surfaces', () => {
     expect(lines[0]!.textContent).toContain('~$200');
     expect(lines[0]!.textContent).toContain('40M');
 
-    // Embedded variant (Settings) -> omitted inside window rows (Settings renders SubscriptionCapacityStrip instead)
     rerender(<QuotaHoverCard variant="embedded" account={readyCard} nowMs={NOW} />);
     expect(screen.queryByTestId('quota-capacity')).toBeNull();
   });
@@ -128,6 +119,8 @@ describe('Subscription capacity UI surfaces', () => {
     const strip = screen.getByTestId('subscription-account-capacity');
     expect(strip.textContent).toContain('~$200');
     expect(strip.textContent).toContain('~$100');
+    expect(screen.getByText('subscriptionAccounts.capacity.remainingAmount:{"remaining":"~$100"}')).toBeTruthy();
+    expect(screen.getByText('subscriptionAccounts.capacity.totalWithTokens:{"full":"~$200","tokens":"40M"}')).toBeTruthy();
 
     rerender(
       <SubscriptionCapacityStrip
@@ -140,6 +133,23 @@ describe('Subscription capacity UI surfaces', () => {
     );
     expect(screen.getByText('Gemini')).toBeTruthy();
     expect(screen.getByText('Claude & GPT')).toBeTruthy();
+    expect(screen.getByText('subscriptionAccounts.capacity.remainingAmount:{"remaining":"~$126"}')).toBeTruthy();
+    expect(screen.getByText('subscriptionAccounts.capacity.totalWithTokens:{"full":"~$140","tokens":"40M"}')).toBeTruthy();
+    expect(screen.getByText('subscriptionAccounts.capacity.warmingProgress:{"current":4,"target":10}')).toBeTruthy();
+  });
+
+  it('labels a standalone total and distinguishes an exhausted quota from an unknown balance', () => {
+    const monthly = { ...READY, poolKey: CAPACITY_MONTHLY_POOL_KEY, windowMinutes: 43_200, fullTokens: null, remainingTokens: null };
+    const { rerender } = render(
+      <SubscriptionCapacityStrip estimates={[{ ...monthly, remainingPercent: null, remainingUsd: null }]} locale="en-US" />,
+    );
+    expect(screen.getByText('subscriptionAccounts.capacity.monthlyLabel')).toBeTruthy();
+    expect(screen.getByText('subscriptionAccounts.capacity.totalAmount:{"full":"~$200"}')).toBeTruthy();
+    expect(screen.queryByText(/subscriptionAccounts\.capacity\.remainingAmount/)).toBeNull();
+
+    rerender(<SubscriptionCapacityStrip estimates={[{ ...monthly, remainingPercent: 0, remainingUsd: 0 }]} locale="en-US" />);
+    expect(screen.getByText('subscriptionAccounts.capacity.remainingAmount:{"remaining":"~$0"}')).toBeTruthy();
+    expect(screen.getByText('subscriptionAccounts.capacity.totalAmount:{"full":"~$200"}')).toBeTruthy();
   });
 
   it('Windows/Linux Tray parity: Detail expands fact provenance and Usage renders Plans 3rd tab', () => {

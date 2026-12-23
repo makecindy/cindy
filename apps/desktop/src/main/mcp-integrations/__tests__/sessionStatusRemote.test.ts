@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
-import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from '../sessionStatusRemote.js';
+import { createRemoteSessionsCompleter, createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from '../sessionStatusRemote.js';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../localDb/archiveBusyGuard.js';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker.js';
 import { admitTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
@@ -16,8 +16,6 @@ function setup(outcome: InvokeResultPayload | Error) {
 }
 
 describe('remote session archive status', () => {
-  // #6399, unit: invocation admission precedes transport queue/connection waits.
-  // Exercise its actual preSend callback, preserving earlier receipts on rejection.
   it.each(['active', 'archived', 'deleted'] as const)('rechecks %s action at the final transport send', async status => {
     let current = true;
     const check = () => { if (!current) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED'); };
@@ -31,7 +29,7 @@ describe('remote session archive status', () => {
       captureAccess: () => () => {},
       invoke: async (_device, channel, args, options) => {
         if (channel === 'local-db:sessions:get') return { ok: true, result: { id: args[0] } };
-        if (args[0] === 's2') current = false; // connection wait completed after input replacement
+        if (args[0] === 's2') current = false;
         options?.preSend?.();
         send(args[0]);
         return { ok: true, result: { id: args[0], status, title: 'private title' } };
@@ -45,8 +43,6 @@ describe('remote session archive status', () => {
     expect(send.mock.calls).toEqual([['s1']]);
   });
 
-  // #6399, unit: account-only guards missed input replacement between remote
-  // batch items. Preserve the first receipt while refusing later invocations.
   it('stops a batch when input authorization expires after the first receipt', async () => {
     let current = true;
     const decision = await admitTaskAction(
@@ -66,8 +62,6 @@ describe('remote session archive status', () => {
     expect(s.invoke).toHaveBeenCalledOnce();
   });
 
-  // Unit: the remote delete tool must distinguish a promoted task while older
-  // hosts, which omit the flag, keep receiving the original deletion payload.
   it.each([true, undefined])('deletes the inspected remote task (promotion=%s)', async promoted => {
     const s = setup({ ok: true, result: { id: 's1', status: 'deleted' } });
     s.invoke.mockResolvedValueOnce({ ok: true, result: { id: 's1', sideChatPromoted: promoted } });
@@ -182,8 +176,6 @@ describe('remote session archive status', () => {
   });
 });
 
-// Agent snooze_sessions on another computer (2026-11-22): the same patch-meta call the
-// inbox makes there, accepted only when the returned row carries the requested wake time.
 describe('remote task snooze', () => {
   const until = '2026-12-01T01:00:00.000Z';
   it('patches only snoozedUntil and treats a mismatched receipt as unknown', async () => {
@@ -204,8 +196,6 @@ describe('remote task snooze', () => {
   });
 });
 
-// #12464, unit: an older remote host replaces the timestamp on every write.
-// Retrying a batch must skip its existing pin and stop on an unconfirmed write.
 it('preserves a remote pin and reports a missing mutation receipt', async () => {
   const pinnedAt = '2026-11-24T00:00:00.000Z';
   const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]) => ({
@@ -223,9 +213,6 @@ it('preserves a remote pin and reports a missing mutation receipt', async () => 
   ]);
 });
 
-// Unit: the Agent uses the same exact receipt as the desktop/mobile flows.
-// Its prior GET only picks the side-chat intent; a missing or foreign receipt
-// cannot confirm the delete after the tunnel acknowledges an in-flight error.
 it.each(['exact', 'foreign', 'owner changed'] as const)('handles an uncertain delete with %s evidence', async outcome => {
   let current = true;
   const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
@@ -249,7 +236,6 @@ it.each(['exact', 'foreign', 'owner changed'] as const)('handles an uncertain de
   ]);
 });
 
-// #13953: retain a definite pre-transaction refusal after the shared check.
 it.each(['', '[PRECONDITION_FAILED] '])('reports a pending follow-up close as a definite refusal (%j)', async prefix => {
   const reason = 'Finish closing the follow-up before deleting it.';
   const s = setup({ ok: false, error: { code: 'IPC_ERROR', message: prefix + reason } });
@@ -258,4 +244,38 @@ it.each(['', '[PRECONDITION_FAILED] '])('reports a pending follow-up close as a 
     ok: false, errorCode: 'PRECONDITION_FAILED', message: reason, changed: [],
   });
   expect(s.invoke).toHaveBeenCalledTimes(2);
+});
+
+describe('createRemoteSessionsCompleter', () => {
+  it('uses only the target-side completion operation and returns its ordered receipts', async () => {
+    const handledAt = '2026-12-11T04:00:00.000Z';
+    const items = [
+      { sessionId: 'pinned', title: 'Pinned', workingDir: '/repo', mode: 'handled', inboxHandledAt: handledAt },
+      { sessionId: 'ordinary', title: 'Ordinary', workingDir: '/repo', mode: 'archived' },
+    ];
+    const invoke = vi.fn().mockResolvedValueOnce({ ok: true, result: { ok: true, changed: [items[0]] } })
+      .mockResolvedValueOnce({ ok: true, result: { ok: true, changed: [items[1]] } });
+    const complete = createRemoteSessionsCompleter({ invoke, captureAccess: () => () => {} });
+
+    expect(await complete('studio', ['pinned', 'ordinary'])).toEqual({ ok: true, changed: items });
+    expect(invoke.mock.calls).toEqual(['pinned', 'ordinary'].map((id) => [
+      'studio', 'local-db:sessions:patch-meta', [id, { completeInbox: true }], { preSend: expect.any(Function) },
+    ]));
+  });
+
+  it.each([
+    ['an older target', { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] field not allowed in patch-meta: completeInbox' } }, 'REMOTE_UNSUPPORTED'],
+    ['a target precondition failure', { ok: true, result: { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'Inbox activity changed before completion', changed: [], failedSessionId: 'pinned' } }, 'PRECONDITION_FAILED'],
+    ['a confirmed refusal before the write', { ok: false, error: { code: 'IPC_ERROR', message: '[OWNER_CHANGED] Host account changed before inbox completion' } }, 'OWNER_CHANGED'],
+    ['a sanitized unknown write outcome', { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_RESULT_UNKNOWN] Inbox completion result cannot be confirmed' } }, 'REMOTE_RESULT_UNKNOWN'],
+    ['a discarded reply with no proof of refusal', { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Host account changed' } }, 'REMOTE_RESULT_UNKNOWN'],
+    ['an invalid receipt', { ok: true, result: { id: 'pinned', status: 'archived' } }, 'REMOTE_RESULT_UNKNOWN'],
+  ])('stops without falling back to archive on %s', async (_scenario, reply, errorCode) => {
+    const invoke = vi.fn().mockResolvedValue(reply);
+    const complete = createRemoteSessionsCompleter({ invoke, captureAccess: () => () => {} });
+    expect(await complete('studio', ['pinned', 'next'])).toMatchObject({
+      ok: false, errorCode, failedSessionId: 'pinned', remainingSessionIds: ['next'], changed: [],
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
 });

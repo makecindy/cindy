@@ -1,11 +1,9 @@
-// The desktop's sessionAcpTurnUsage: its core (sessionAcpTurnUsageCore.ts, shared with the Node Host),
-// with the desktop functions it imported before bound to its ports (turnUsagePorts.ts), each resolved
-// when called.
 import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { pluginTokenAttribution } from '../product-token-usage/pluginAttribution.js';
-import { recordTurnUsageOnMessage } from '../turnCostBroadcaster.js';
+import { recordSessionTurnTokens } from '../sessionSpendBroadcaster.js';
+import { recordSchedulerTurnCost, recordTurnUsageOnMessage } from '../turnCostBroadcaster.js';
 import { recordSubscriptionCapacityTurn } from '../usage/subscriptionCapacityRuntime.js';
 import { rebroadcastTodaySpend, recordModelTurnUsage } from '../usageBroadcaster.js';
 import { bindTurnUsagePorts } from './turnUsagePorts.js';
@@ -13,7 +11,9 @@ import { recordSessionAcpTurnUsage as recordUsage } from './sessionAcpTurnUsageC
 
 bindTurnUsagePorts({
   recordModelTurnUsage: (...args) => recordModelTurnUsage(...args),
+  recordSessionTurnTokens: (...args) => recordSessionTurnTokens(...args),
   rebroadcastTodaySpend: (...args) => rebroadcastTodaySpend(...args),
+  recordSchedulerTurnCost: (...args) => recordSchedulerTurnCost(...args),
   recordTurnUsageOnMessage: (...args) => recordTurnUsageOnMessage(...args),
   recordSubscriptionCapacityTurn: (...args) => recordSubscriptionCapacityTurn(...args),
 });
@@ -23,7 +23,7 @@ export function recordSessionAcpTurnUsage(
   event: Parameters<typeof recordUsage>[1],
   turnAssistantPersistId?: string,
 ) {
-  if (session.agentKind !== 'acp') return;
+  if (session.agentKind !== 'acp' || event.type === 'text' || event.type === 'thinking') return;
   const providerId = getSessionProvider(session.id);
   const key = acpHarnessKeyFromProviderId(providerId);
   recordUsage(session, event, turnAssistantPersistId, model => pluginTokenAttribution(providerId, model),

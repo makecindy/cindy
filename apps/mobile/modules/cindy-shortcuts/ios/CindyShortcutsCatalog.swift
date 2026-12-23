@@ -1,11 +1,6 @@
 import Foundation
 import UniformTypeIdentifiers
 
-// MARK: - App Group Catalog Models
-
-/// Non-sensitive catalog synced from the signed-in app into the shared App Group so
-/// Apple Shortcuts, Siri, and iOS 18+ Controls can list computers/buddies and answer
-/// cached status/quota queries instantaneously without touching credentials or messages.
 public struct CindyShortcutComputer: Codable, Sendable, Hashable {
   public let id: String
   public let name: String
@@ -123,8 +118,6 @@ public struct CindyShortcutStagedAttachment: Codable, Sendable {
   }
 }
 
-// MARK: - Usage Widget Snapshot Reader (Read-Only Mirror)
-
 public struct CindyShortcutQuotaItem: Sendable {
   public let name: String
   public let kind: String
@@ -167,6 +160,15 @@ private struct StoredUsageState: Decodable {
 }
 
 private struct StoredUsageSnapshot: Decodable {
+  struct Routing: Decodable {
+    struct Scope: Decodable {
+      let id: String
+      let sources: [StoredUsageSource]
+    }
+    let defaultScope: String
+    let scopes: [Scope]
+  }
+  let routing: Routing?
   let sources: [StoredUsageSource]
   let usage: StoredUsageDaily?
 }
@@ -190,8 +192,6 @@ private struct StoredUsageDaily: Decodable {
 private struct StoredUsageDay: Decodable {
   let tokens: [Double]
 }
-
-// MARK: - App Group Store
 
 public enum CindyShortcutsStore {
   public enum AttachmentError: Error {
@@ -224,7 +224,6 @@ public enum CindyShortcutsStore {
     return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
   }
 
-  /// Resolves the active regional Cindy URL scheme (`cindy`, `cindycn`, `cindydev`).
   public static func appURLScheme() -> String {
     if let explicit = Bundle.main.object(forInfoDictionaryKey: "CindyURLScheme") as? String, !explicit.isEmpty {
       return explicit
@@ -278,8 +277,6 @@ public enum CindyShortcutsStore {
     try? FileManager.default.removeItem(at: url)
   }
 
-  /// Computers known to Shortcuts: prefers the richer shortcuts catalog, falls back to the
-  /// usage widget store so existing signed-in users immediately see their computers.
   public static func knownComputers() -> [CindyShortcutComputer] {
     if let catalog = loadCatalog(), !catalog.computers.isEmpty {
       return catalog.computers
@@ -320,7 +317,10 @@ public enum CindyShortcutsStore {
       )
     }
     guard state.kind == "snapshot", let snapshot = state.snapshot else { return nil }
-    let items = snapshot.sources.map {
+    let overview = snapshot.routing.flatMap { routing in
+      routing.scopes.first(where: { $0.id == routing.defaultScope && !$0.sources.isEmpty })?.sources
+    }
+    let items = (overview ?? snapshot.sources).map {
       CindyShortcutQuotaItem(
         name: $0.name,
         kind: $0.kind,
@@ -360,8 +360,6 @@ public enum CindyShortcutsStore {
     return try? JSONDecoder().decode(StoredUsageWidgetEnvelope.self, from: data)
   }
 
-  // MARK: - Attachment Staging
-
   public static func sanitizeFilename(_ raw: String, fallbackExtension: String?) -> String {
     let base = (raw as NSString).lastPathComponent
       .replacingOccurrences(of: "/", with: "_")
@@ -384,8 +382,6 @@ public enum CindyShortcutsStore {
     return name
   }
 
-  /// Stages binary data from Shortcuts `IntentFile` inputs into a per-request folder inside the
-  /// App Group so the JS uploader can read them cleanly and delete the folder once uploaded.
   public static func stageAttachments(
     requestId: String,
     items: [(filename: String, mimeType: String, utType: UTType?, data: Data)]
@@ -449,8 +445,6 @@ public enum CindyShortcutsStore {
       }
     }
   }
-
-  // MARK: - Pure Formatting Helpers (Used for Instant Cached Siri / Shortcuts Responses)
 
   public static func formatCompactTokens(_ tokens: Double) -> String {
     guard tokens.isFinite, tokens > 0 else { return "0" }

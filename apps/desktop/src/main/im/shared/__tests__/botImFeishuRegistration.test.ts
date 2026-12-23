@@ -51,7 +51,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // 先作废在途轮次, 再把已排的延时跑掉, 避免结算跑到下一个用例里。
   cancelFeishuConnectionRegistration();
   await vi.runOnlyPendingTimersAsync();
   vi.useRealTimers();
@@ -119,7 +118,6 @@ describe('伙伴飞书扫码授权会话', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(poll).toHaveBeenCalledTimes(1);
 
-    // 第二轮开始会作废第一轮; 第一轮此时才完成授权也不能落库。
     const second = setup(vi.fn(async () => ({ status: 'pending' as const })));
     await expect(second.started).resolves.toMatchObject({ ok: true });
 
@@ -142,7 +140,6 @@ describe('伙伴飞书扫码授权会话', () => {
       .fn()
       .mockResolvedValueOnce({ status: 'pending', tenantBrand: 'lark' })
       .mockResolvedValue({ status: 'pending' });
-    // 即使用户选的是 Lark, 首轮也必须先问飞书端点(device_code 由飞书签发)。
     const { started } = setup(
       poll,
       vi.fn(async () => undefined),

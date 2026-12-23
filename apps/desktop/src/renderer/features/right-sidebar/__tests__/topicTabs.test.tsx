@@ -1,23 +1,12 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：调用 `openGroupThreadTab`、`openGroupThreadListTab`、`toggleGroupThreadListTab`、
- *   `openDmThreadTab`、`useTabCreationMenu` 与 `ThreadPanel(embedded)`，验证群聊话题、群聊话题列表和
- *   伙伴私聊话题作为原生 `RightSidebar` 页签打开、去重、聚焦已弹出独立窗口、切换关闭以及群聊菜单过滤。
- * - Bug／规则依据：伙伴与群聊话题统一走主窗口右侧边栏页签体系，支持扩缩窗、多页签并存和弹出独立窗口。
- * - 现有覆盖缺口：既有 `RightSidebar` 测试不含 `group-thread` / `group-thread-list` / `dm-thread` 三类页签与
- *   `bot-group:` 虚拟桶的菜单过滤与弹出窗口聚焦分支。
- * - 最小失败输入：向群聊桶连续打开同一 `rootId` 话题、对已弹出 tab 再次打开、在群聊桶与任务桶下分别拉取创建菜单。
- * - #15651：用已保存的私聊话题挂载独立窗口的实际页签体和任务工作树读取，
- *   验证在没有工作树上下文和读权限时仍能显示回复框。
- * - tier：unit（jsdom，纯内存 store 与 mock IPC，无真实等待）。
- */
-import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createIpcError } from '../../../../shared/ipc-errors';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  useTranslation: () => ({ t: mocks.t }),
+  useTranslation: () => ({ t: mocks.t, i18n: { language: 'en' } }),
 }));
 
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
@@ -38,9 +27,13 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
 vi.mock('@/features/bots/ChatThreadPanel', async () => {
   const { useNavigate } = await import('react-router-dom');
   return {
-    ChatThreadPanel: ({ group, rootId }: { group: { id: string }; rootId: string }) => {
-      // Mirrors BotGroupSingleProgressStrip calling useNavigate() inside ChatThreadPanel.
+    ChatThreadPanel: ({ group, rootId, sharedReplies }: {
+      group: { id: string };
+      rootId: string;
+      sharedReplies?: ReadonlyMap<string, { messageId: string; bySelf: boolean }>;
+    }) => {
       if (mocks.inSidebarWindow) useNavigate();
+      mocks.sharedReplies.set(rootId, sharedReplies);
       return <div data-testid="mock-chat-thread-panel">{`${group.id}:${rootId}`}</div>;
     },
   };
@@ -54,12 +47,13 @@ vi.mock('@/features/bots/botDmThreads', async (importOriginal) => ({
 vi.mock('@/features/cc-agent/CCAgentSessionView', async () => {
   const { useTaskInfoWorktree } = await import('@/features/cc-agent/sidebar/sessionWorktreeInfo');
   return {
-    CCAgentSessionView: ({ sessionIdProp, messageStreamHeader }: {
+    CCAgentSessionView: ({ sessionIdProp, messageStreamHeader, sidebarTargetSessionId }: {
       sessionIdProp: string;
+      sidebarTargetSessionId?: string;
       messageStreamHeader: import('react').ReactNode;
     }) => {
       useTaskInfoWorktree({ id: sessionIdProp, workingDir: null }, true, { observeTelemetry: true });
-      return <>{messageStreamHeader}<textarea aria-label="Topic reply" /></>;
+      return <>{messageStreamHeader}<textarea data-sidebar-target={sidebarTargetSessionId} aria-label="Topic reply" /></>;
     },
   };
 });
@@ -85,6 +79,7 @@ const mocks = vi.hoisted(() => ({
   visibilityRequests: [] as Array<{ visibility: string; sessionId?: string }>,
   inSidebarWindow: false,
   inSidebarTabWindow: false,
+  sharedReplies: new Map<string, ReadonlyMap<string, { messageId: string; bySelf: boolean }> | undefined>(),
 }));
 
 vi.mock('@/lib/sidebarWindow', () => ({
@@ -103,7 +98,7 @@ vi.mock('@/lib/sidebarTabWindowState', () => ({
 }));
 
 import '../plugins';
-import { _resetStore, getBucket } from '../store';
+import { _resetStore, ensureHydrated, getBucket } from '../store';
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
@@ -121,19 +116,26 @@ import { useTabCreationMenu } from '../lib/useTabCreationMenu';
 import {
   botGroupSidebarSessionId,
   dmThreadTopicKey,
+  formatGroupThreadTabTitle,
+  formatTopicTabTitle,
   groupThreadListTopicKey,
   groupThreadTopicKey,
   hydrateDmThreadTabState,
   hydrateGroupThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
+import type { BotGroupMemberView, BotGroupMessageView, BotGroupThreadSummary } from '../../../../shared/botGroupChat';
+import type { TFunction } from 'i18next';
 import { ThreadPanel } from '@/features/bots/ThreadPanel';
+import { beginBotGroupDetailRead, clearBotGroupDetails, preloadBotGroupDetail } from '@/features/bots/botGroupDetailCache';
 import { __resetTabHostingForTest } from '../lib/tabHosting';
 import {
   __testing as dataOwnerTesting,
+  getDataOwnerGeneration,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
 import { DmThreadTabBody } from '../plugins/dm-thread/DmThreadTabBody';
-import { GroupThreadTabBody } from '../plugins/group-thread/GroupThreadTabBody';
+import { GroupThreadListTabBody, GroupThreadTabBody } from '../plugins/group-thread/GroupThreadTabBody';
 
 let offVisibility: (() => void) | null = null;
 
@@ -149,6 +151,7 @@ beforeEach(() => {
   mocks.visibilityRequests = [];
   mocks.inSidebarWindow = false;
   mocks.inSidebarTabWindow = false;
+  mocks.sharedReplies.clear();
   offVisibility = onRequestRightSidebarVisibility((visibility, opts) => {
     mocks.visibilityRequests.push({ visibility, sessionId: opts.sessionId });
   });
@@ -180,7 +183,21 @@ afterEach(() => {
 });
 
 describe('RightSidebar topic tabs (group & companion DM)', () => {
-  // #15651: a persisted private topic opens directly in a detached renderer with no worktree IPC.
+  it('explains an unavailable topic in a detached sidebar without offering retry', async () => {
+    mocks.inSidebarWindow = true;
+    mocks.inSidebarTabWindow = true;
+    const ensure = vi.fn().mockRejectedValue(createIpcError('UNSUPPORTED_CAPABILITY', 'open topic'));
+    Object.assign(window.electronAPI.localDb, { bots: { dmThread: { ensure } } });
+    render(<DmThreadTabBody
+      state={{ botId: 'companion', rootSessionId: 'dm', rootClientId: 'root' }}
+      ctx={{ sessionId: 'dm', tabId: 'topic-tab', workdir: '', remoteHostId: null,
+        patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} }}
+    />);
+    await screen.findByText('bots.dmThread.clientUnavailable');
+    expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+    expect(ensure).toHaveBeenCalledTimes(1);
+  });
+
   it('shows the companion topic reply box in a detached sidebar window', () => {
     mocks.inSidebarWindow = true;
     mocks.inSidebarTabWindow = true;
@@ -227,7 +244,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     const tabId = await openGroupThreadTab({ groupId: 'g-stale', rootId: 'root-stale', focusMessageId: 'reply' });
     expect(mocks.focusTabWindow).toHaveBeenCalledWith(tabId, {
       userInitiated: true,
-      statePatch: { focusMessageId: 'reply', focusNonce: expect.any(Number) },
+      statePatch: { focusMessageId: 'reply', focusNonce: expect.any(Number), focusReadingIntent: expect.any(Number) },
     });
   });
 
@@ -250,7 +267,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       <GroupThreadTabBody state={{ groupId, rootId: 'alpha' }} ctx={{ ...ctx, tabId: 'alpha' }} />
       <GroupThreadTabBody state={{ groupId, rootId: 'bravo' }} ctx={{ ...ctx, tabId: 'bravo' }} />
       <GroupThreadTabBody active={false} state={{ groupId, rootId: 'charlie' }} ctx={{ ...ctx, tabId: 'charlie' }} />
-    </>);
+    </>, { wrapper: ConfirmDialogProvider });
     expect(getBotGroup).toHaveBeenCalledTimes(1);
     expect(onBotGroupChanged).toHaveBeenCalledTimes(1);
     const notify = onBotGroupChanged.mock.calls[0]![0];
@@ -264,6 +281,44 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
     await act(async () => pending[1]!({ ok: false }));
     expect(getBotGroup).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the reader\'s own share of a thread reply when another member shares the same reply', async () => {
+    const groupId = 'g-shared';
+    const share = (overrides: Record<string, unknown> = {}) => ({
+      messageId: 'reply-u1', threadRootId: 'u1', status: 'available', authorKind: 'user', authorBotId: null,
+      authorName: '我', sharedByAuthor: true, content: '原话', attachments: [], createdAt: 1, edited: false, ...overrides,
+    });
+    const getBotGroup = vi.fn(async () => ({
+      ok: true,
+      group: {
+        id: groupId, serverBacked: true, members: [], round: { status: 'idle', speakers: [] },
+        messages: [
+          { id: 's-own', isSelf: true, authorKind: 'user', threadShare: share() },
+          { id: 's-other', isSelf: false, authorKind: 'user', threadShare: share() },
+          { id: 's-loading', isSelf: true, authorKind: 'user', threadShare: share({ messageId: 'reply-u2', status: 'loading' }) },
+          { id: 's-bot', authorKind: 'bot', threadShare: share({ messageId: 'reply-u3', authorKind: 'bot' }) },
+          { id: 's-elsewhere', isSelf: true, authorKind: 'user', threadShare: share({ messageId: 'reply-u4', threadRootId: 'other' }) },
+        ],
+      },
+    }));
+    Object.assign(window.electronAPI, { maker: { getBotGroup, listBotGroups: vi.fn() } });
+    const ctx = {
+      sessionId: botGroupSidebarSessionId(groupId),
+      tabId: 'shared-tab',
+      workdir: '',
+      remoteHostId: null,
+      patchState: vi.fn(),
+      onVisibilityChange: () => () => {},
+      setCloseInterceptor: () => () => {},
+    };
+    render(<GroupThreadTabBody state={{ groupId, rootId: 'u1' }} ctx={ctx} />, { wrapper: ConfirmDialogProvider });
+    await waitFor(() => expect(screen.getByTestId('mock-chat-thread-panel')).toBeTruthy());
+    const shared = mocks.sharedReplies.get('u1');
+    expect(shared?.get('reply-u1')).toEqual({ messageId: 's-own', bySelf: true });
+    expect(shared?.has('reply-u2')).toBe(false);
+    expect(shared?.get('reply-u3')).toEqual({ messageId: 's-bot', bySelf: false });
+    expect(shared?.has('reply-u4')).toBe(false);
   });
   it('opens, deduplicates, updates focus, and focuses popped-out windows for group topic tabs', async () => {
     const sid = botGroupSidebarSessionId('g1');
@@ -282,7 +337,6 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     });
     expect(mocks.visibilityRequests.at(-1)).toEqual({ visibility: 'open', sessionId: sid });
 
-    // Reopening the same rootId reuses the tab and updates focusMessageId instead of duplicating.
     const sameId = await openGroupThreadTab({
       groupId: 'g1',
       rootId: 'root-1',
@@ -292,13 +346,11 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(getBucket(sid).tabs).toHaveLength(1);
     expect(hydrateGroupThreadTabState(getBucket(sid).tabs[0]!.state).focusMessageId).toBe('reply-9');
 
-    // A second root opens a sibling tab so multiple group topics coexist in the tab strip.
     const secondId = await openGroupThreadTab({ groupId: 'g1', rootId: 'root-2' });
     expect(secondId).not.toBe(tabId);
     expect(getBucket(sid).tabs).toHaveLength(2);
     expect(getBucket(sid).activeTabId).toBe(secondId);
 
-    // If the first topic tab was popped out into its own window, opening it focuses that window.
     mocks.poppedOutIds.add(tabId);
     await openGroupThreadTab({ groupId: 'g1', rootId: 'root-1' });
     expect(mocks.focusTabWindow).toHaveBeenCalledWith(tabId, { userInitiated: true });
@@ -312,13 +364,79 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(getBucket(sid).tabs[0]!.kind).toBe('group-thread-list');
     expect(getBucket(sid).activeTabId).toBe(listId);
 
-    // Toggling while visible & active closes the list tab.
     await toggleGroupThreadListTab('g2', false);
     expect(getBucket(sid).tabs).toHaveLength(0);
 
-    // Toggling again reopens it.
     await toggleGroupThreadListTab('g2', true);
     expect(getBucket(sid).tabs).toHaveLength(1);
+  });
+
+  it('loads, paginates, and searches the server index from the native topic-list tab with an empty local index', async () => {
+    const groupId = 'g-indexed';
+    const getBotGroup = vi.fn(async () => ({
+      ok: true,
+      group: { id: groupId, serverBacked: true, supportsGroupThreadIndex: true, members: [], threads: [] },
+    }));
+    const thread = (rootId: string, rootText: string, lastReplySeq: string) => ({
+      rootId, rootText, lastReplySeq, rootAuthorName: 'Alice', rootAuthorBotId: null,
+      rootCreatedAt: Date.now(), replyCount: 1, lastReply: null, unread: { count: 0, mentioned: false },
+    });
+    const listThreads = vi.fn<NonNullable<Window['electronAPI']['maker']['chatServer']['listThreads']>>()
+      .mockResolvedValueOnce({
+        ok: true, threads: [thread('recent', 'Recent server topic', '20')], hasMore: true, nextBefore: '20',
+      })
+      .mockResolvedValueOnce({
+        ok: true, threads: [thread('older', 'Older server topic', '10')], hasMore: false, nextBefore: null,
+      })
+      .mockResolvedValueOnce({
+        ok: true, threads: [thread('match', 'Unloaded archive match', '5')], hasMore: false, nextBefore: null,
+      });
+    Object.assign(window.electronAPI, { maker: { getBotGroup, listBotGroups: vi.fn(), chatServer: { listThreads } } });
+    setDataOwnerGeneration('indexed-topic-owner', 1);
+    await preloadBotGroupDetail(groupId, false);
+    getBotGroup.mockClear();
+    const state = { groupId, filter: 'all' as const };
+    const ctx = {
+      sessionId: botGroupSidebarSessionId(groupId),
+      tabId: 'topic-list',
+      workdir: '',
+      remoteHostId: null,
+      patchState: vi.fn(),
+      onVisibilityChange: () => () => {},
+      setCloseInterceptor: () => () => {},
+    };
+    const view = render(<GroupThreadListTabBody active={false} state={state} ctx={ctx} />);
+    expect(screen.getByTestId('bot-group-thread-list-panel')).toBeTruthy();
+    expect(getBotGroup).not.toHaveBeenCalled();
+    expect(listThreads).not.toHaveBeenCalled();
+    await act(async () => {
+      view.rerender(<GroupThreadListTabBody state={state} ctx={ctx} />);
+    });
+    expect(getBotGroup).toHaveBeenCalledExactlyOnceWith(groupId, { includeHistoricalThreads: true });
+    expect(listThreads).toHaveBeenCalledExactlyOnceWith({ groupId, scope: 'all', limit: 20 });
+    expect(screen.getByText('Recent server topic')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.thread.loadMore' }));
+    });
+    expect(screen.getByText('Older server topic')).toBeTruthy();
+    expect(listThreads).toHaveBeenNthCalledWith(2, { groupId, scope: 'all', before: '20', limit: 20 });
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(screen.getByTestId('bot-group-thread-search'), { target: { value: 'archive' } });
+      view.rerender(<GroupThreadListTabBody state={state} ctx={ctx} shellVisible={false} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      expect(listThreads).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        view.rerender(<GroupThreadListTabBody state={state} ctx={ctx} />);
+      });
+      expect(screen.getByText('Unloaded archive match')).toBeTruthy();
+      expect(listThreads).toHaveBeenLastCalledWith({ groupId, scope: 'all', query: 'archive', limit: 20 });
+      expect(listThreads).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('opens, deduplicates, and focuses popped-out windows for companion DM topic tabs', async () => {
@@ -485,15 +603,14 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
           setCloseInterceptor: () => () => {},
         }}
       />,
+      { wrapper: ConfirmDialogProvider },
     );
 
     await waitFor(() => expect(getBotGroup).toHaveBeenCalledTimes(1));
 
-    // AuthProvider finishes initialize() in the newly opened SidebarTabWindow, bumping generation 0 -> 1.
     act(() => {
       setDataOwnerGeneration('user-1', 1);
     });
-    // Even if the stale generation-0 response resolves now, the generation-1 reload must succeed and render.
     await act(async () => {
       resolveStale({ ok: true, group: { id: 'g-popout', members: [], messages: [], round: { status: 'idle', speakers: [] } } });
     });
@@ -504,6 +621,45 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(getBotGroup).toHaveBeenCalledTimes(2);
   });
 
+  it('restores a saved old topic in the new main chat and reads its cold root on activation', async () => {
+    const tabs = window.electronAPI.localDb.rightSidebarTabs;
+    const tabId = await openDmThreadTab({ botId: 'companion', sidebarSessionId: 'current', rootSessionId: 'previous',
+      rootClientId: 'same-opening', threadSessionId: 'old-topic' });
+    const [saved] = vi.mocked(tabs.upsert).mock.calls[0]!;
+    expect(saved.sessionId).toBe('current');
+    const ctx = { sessionId: 'current', tabId, workdir: '', remoteHostId: null,
+      patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} };
+    const panel = (active: boolean) => <UnavailableWorktreeProvider><DmThreadTabBody active={active} ctx={ctx}
+      state={hydrateDmThreadTabState(getBucket('current').tabs[0]!.state)} /></UnavailableWorktreeProvider>;
+    render(panel(false)).unmount();
+    _resetStore();
+    vi.mocked(tabs.list).mockResolvedValue({ activeTabId: tabId,
+      tabs: [{ ...saved, state: saved.state, isActive: true, createdAt: 1, updatedAt: 1 }] });
+    await ensureHydrated('current');
+    expect(getBucket('current').activeTabId).toBe(tabId);
+    const pending = Promise.withResolvers<{ id: string; clientId: string; role: string; content: string; createdAt: string }[]>();
+    const around = vi.fn(() => pending.promise);
+    Object.assign(window.electronAPI.localDb, { messages: { aroundClientId: around } });
+    const restored = render(panel(false));
+    expect(around).not.toHaveBeenCalled();
+    restored.rerender(panel(true));
+    await waitFor(() => expect(around).toHaveBeenCalledWith('previous', 'same-opening', { radius: 0 }));
+    expect(screen.queryByText('bots.dmThread.rootNotLoaded')).toBeNull();
+    await act(async () => pending.resolve([{ id: 'm1', clientId: 'same-opening', role: 'user', content: 'original after restore',
+      createdAt: '2026-12-13T12:00:00Z' }]));
+    expect(await screen.findByText('original after restore')).toBeTruthy();
+    expect(screen.getByLabelText('Topic reply').getAttribute('data-sidebar-target')).toBe('current');
+  });
+
+  it('distinguishes identical message IDs from two main chats inside the current sidebar', async () => {
+    const shared = { botId: 'bot', sidebarSessionId: 'current', rootClientId: 'same-message' };
+    const current = await openDmThreadTab({ ...shared, rootSessionId: 'current', threadSessionId: 'current-topic' });
+    const previous = await openDmThreadTab({ ...shared, rootSessionId: 'previous', threadSessionId: 'previous-topic' });
+    expect(previous).not.toBe(current);
+    expect(getBucket('current').activeTabId).toBe(previous);
+    expect(await openDmThreadTab({ ...shared, rootSessionId: 'current', threadSessionId: 'current-topic' })).toBe(current);
+  });
+
   it('focuses an already popped-out topic window via topicKey even when the tab is absent from the local bucket', async () => {
     const groupId = 'g-cross';
     const sid = botGroupSidebarSessionId(groupId);
@@ -511,8 +667,6 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     mocks.poppedOutByTopicKey.set(groupThreadListTopicKey(groupId), 'tab-pop-list');
     mocks.poppedOutByTopicKey.set(dmThreadTopicKey('dm-cross', 'client-remote'), 'tab-pop-dm');
 
-    // Group topic opened inside a popped-out window (absent from main window bucket):
-    // clicking it again in main chat must focus that window and forward focusMessageId, not duplicate.
     const focusedGroupId = await openGroupThreadTab({
       groupId,
       rootId: 'root-remote',
@@ -528,13 +682,11 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       }),
     });
 
-    // Toggling the header topic-list button while the list lives in a popped-out window focuses it.
     mocks.focusTabWindow.mockClear();
     await toggleGroupThreadListTab(groupId, false);
     expect(getBucket(sid).tabs).toHaveLength(0);
     expect(mocks.focusTabWindow).toHaveBeenCalledWith('tab-pop-list', { userInitiated: true });
 
-    // DM topic popped out in another window focuses that window without duplicating locally.
     mocks.focusTabWindow.mockClear();
     const focusedDmId = await openDmThreadTab({
       botId: 'bot-cross',
@@ -554,15 +706,12 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     await openGroupThreadListTab({ groupId });
     expect(getBucket(sid).activeTabId).toBe(listId);
 
-    // When a global tab covers the topic list, toggling the header Topics button reveals the list instead of closing it.
     const globalTab = addGlobalPluginTab('demo')!;
     setActiveGlobalTabId(globalTab.id);
     await toggleGroupThreadListTab(groupId, false);
     expect(getBucket(sid).tabs.some((tab) => tab.id === listId)).toBe(true);
     expect(getActiveGlobalTabId()).toBeNull();
 
-    // Inside a popped-out window, clicking an existing main-window topic (present in handoff bucket but not hosted here)
-    // adopts it into the popped-out window instead of dropping the click.
     mocks.inSidebarTabWindow = true;
     const adoptedId = await openGroupThreadTab({ groupId, rootId: 'root-main' });
     expect(adoptedId).toBe(topicId);
@@ -573,5 +722,247 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
         topicKey: groupThreadTopicKey(groupId, 'root-main'),
       }),
     );
+  });
+
+  it('formats group thread tab titles as author + mention-stripped content with clean fallbacks', () => {
+    const zhT = ((key: string, params?: Record<string, unknown>) => {
+      if (key === 'bots.groupChat.sidebar.preview') return `${params?.name}：${params?.text}`;
+      if (key === 'bots.groupChat.server.thread.rootKind.image') return '图片';
+      if (key === 'bots.groupChat.server.thread.rootKind.file') return '文件';
+      if (key === 'bots.groupChat.server.thread.rootKind.task') return '任务';
+      if (key === 'bots.dmThread.you') return '你';
+      return key;
+    }) as unknown as TFunction;
+
+    const members: BotGroupMemberView[] = [
+      {
+        botId: 'ask-cindy',
+        actorId: 'ask-cindy',
+        actorKind: 'bot',
+        isOwned: false,
+        ownerName: 'Kai',
+        name: 'Ask Cindy (Kai)',
+        displayName: 'Ask Cindy',
+        avatar: '',
+        avatarColor: '',
+        status: 'active',
+      },
+      {
+        botId: 'u-self',
+        actorId: 'u-self',
+        actorKind: 'human',
+        isSelf: true,
+        name: '林溪',
+        orgName: '示例团队',
+        showOrgName: true,
+        avatar: '',
+        avatarColor: '',
+        status: 'active',
+      },
+    ];
+
+    const root = (overrides: Partial<BotGroupMessageView>): BotGroupMessageView => ({
+      id: 'm1',
+      sequence: 1,
+      kind: 'message',
+      authorKind: 'user',
+      isSelf: true,
+      authorBotId: 'u-self',
+      authorName: '林溪',
+      content: '',
+      mentions: { all: false, botIds: ['ask-cindy'] },
+      noticeCode: null,
+      planId: null,
+      files: [],
+      attachments: [],
+      createdAt: 1000,
+      ...overrides,
+    });
+
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ content: '@Ask Cindy (Kai) 伙伴列表状态不对' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('林溪：伙伴列表状态不对');
+
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ content: '@Ask Cindy (Kai) @所有人 **# [需求文档](https://example.com) 评审**' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('林溪：需求文档 评审');
+
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ title: '话题模式一期评审', content: '@Ask Cindy (Kai) 详细说明' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('林溪：话题模式一期评审');
+
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ content: '@cindy/maker-shared 排查 @Ask Cindy' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('林溪：@cindy/maker-shared 排查 @Ask Cindy');
+
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ authorKind: 'bot', isSelf: false, authorBotId: 'ask-cindy', authorName: 'Ask Cindy (Kai)', content: '已完成排查' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('Ask Cindy：已完成排查');
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ authorBotId: null, isSelf: false, authorName: 'Christopher Alexander', content: '检查发布脚本' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('Christoph…：检查发布脚本');
+
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({
+          content: '@Ask Cindy (Kai)',
+          attachments: [{ id: 'a1', name: 'screen.png', category: 'image', mimeType: 'image/png', size: 10, url: null, path: null }],
+        }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('林溪：[图片]');
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ content: '@Ask Cindy (Kai)' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('林溪：@Ask Cindy (Kai)');
+
+    expect(formatGroupThreadTabTitle({ root: root({ deleted: true, content: '已删除' }), members, t: zhT })).toBeUndefined();
+
+    expect(formatTopicTabTitle('# [发布清单](https://example.com) **最终版**')).toBe('发布清单 最终版');
+  });
+
+  it('opens a server-indexed group thread from the list tab with author + mention-stripped tab title', async () => {
+    const groupId = 'g-thread-title';
+    const members: BotGroupMemberView[] = [
+      {
+        botId: 'ask-cindy',
+        actorId: 'ask-cindy',
+        actorKind: 'bot',
+        isOwned: false,
+        ownerName: 'Kai',
+        name: 'Ask Cindy (Kai)',
+        displayName: 'Ask Cindy',
+        avatar: '',
+        avatarColor: '',
+        status: 'active',
+      },
+    ];
+    const indexedSummary: BotGroupThreadSummary = {
+      rootId: 'root-indexed',
+      rootText: '@Ask Cindy (Kai) Cindy 侧边栏优化',
+      rootAuthorName: 'Kai',
+      rootAuthorBotId: null,
+      rootCreatedAt: Date.now(),
+      replyCount: 2,
+      lastReply: null,
+      unread: { count: 0, mentioned: false },
+    };
+    const getBotGroup = vi.fn(async () => ({
+      ok: true,
+      group: { id: groupId, serverBacked: true, supportsGroupThreadIndex: true, members, threads: [] },
+    }));
+    const listThreads = vi.fn(async () => ({
+      ok: true,
+      threads: [indexedSummary],
+      hasMore: false,
+      nextBefore: null,
+    }));
+    Object.assign(window.electronAPI, { maker: { getBotGroup, listBotGroups: vi.fn(), chatServer: { listThreads } } });
+    setDataOwnerGeneration('thread-title-owner', 1);
+
+    const ctx = {
+      sessionId: botGroupSidebarSessionId(groupId),
+      tabId: 'topic-list-title',
+      workdir: '',
+      remoteHostId: null,
+      patchState: vi.fn(),
+      onVisibilityChange: () => () => {},
+      setCloseInterceptor: () => () => {},
+    };
+    render(<GroupThreadListTabBody state={{ groupId, filter: 'all' }} ctx={ctx} />);
+    const rowButton = await screen.findByText('@Ask Cindy (Kai) Cindy 侧边栏优化');
+    await act(async () => {
+      fireEvent.click(rowButton);
+    });
+
+    const opened = getBucket(botGroupSidebarSessionId(groupId)).tabs.find((tab) => tab.kind === 'group-thread');
+    expect(opened).toBeTruthy();
+    expect(hydrateGroupThreadTabState(opened!.state).title).toBe('Kai: Cindy 侧边栏优化');
+  });
+
+  it('reuses a live cached group detail in GroupThreadTabBody without an immediate getBotGroup reload', async () => {
+    clearBotGroupDetails();
+    setDataOwnerGeneration('user-cached', 1);
+    const getBotGroup = vi.fn(async () => ({ ok: true, group: { id: 'g-cached', members: [], messages: [], round: { status: 'idle', speakers: [] } } }));
+    let onChanged: ((payload: { groupId?: string; change?: string }, stamp?: unknown) => void) | undefined;
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      ...(window as unknown as { electronAPI: Record<string, unknown> }).electronAPI,
+      maker: {
+        listBotGroups: vi.fn(async () => ({ ok: true, groups: [] })),
+        getBotGroup,
+        onBotGroupChanged: vi.fn((cb) => {
+          onChanged = cb;
+          return () => {};
+        }),
+        chatServer: {
+          mask: vi.fn(async () => ({ ok: true, masked: false })),
+          mentions: vi.fn(async () => ({ ok: true, mentions: [] })),
+        },
+      },
+    };
+    const commit = beginBotGroupDetailRead(getDataOwnerGeneration(), 'g-cached', false);
+    commit({
+      id: 'g-cached',
+      name: 'Cached Group',
+      serverBacked: true,
+      members: [],
+      messages: [],
+      round: { status: 'idle', speakers: [] },
+    } as never);
+
+    render(
+      <GroupThreadTabBody
+        state={{ groupId: 'g-cached', rootId: 'root-cached', title: 'Topic' }}
+        ctx={{
+          tabId: 't-cached',
+          sessionId: botGroupSidebarSessionId('g-cached'),
+          workdir: '',
+          remoteHostId: null,
+          patchState: vi.fn(),
+          onVisibilityChange: () => () => {},
+          setCloseInterceptor: () => () => {},
+        }}
+      />,
+      { wrapper: ConfirmDialogProvider },
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-chat-thread-panel').textContent).toBe('g-cached:root-cached');
+    });
+    expect(getBotGroup).not.toHaveBeenCalled();
+
+    act(() => {
+      onChanged?.({ groupId: 'g-cached', change: 'messages' }, { dataOwnerId: 'user-cached', generation: 1 });
+    });
+    expect(getBotGroup).not.toHaveBeenCalled();
+    clearBotGroupDetails();
   });
 });

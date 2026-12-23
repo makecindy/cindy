@@ -15,7 +15,6 @@ import {
   writeGuardFields,
 } from '@/session/swipeRowRegistry';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -42,7 +41,6 @@ describe('createSwipeRowRegistry', () => {
     let closedB = 0;
     registry.onRowOpen('a', () => undefined);
     registry.onRowOpen('b', () => { closedB += 1; });
-    // A 的关闭动画回调此刻才到:不应清掉 B 的记录。
     registry.onRowClose('a');
     expect(registry.closeOpenRow()).toBe(true);
     expect(closedB).toBe(1);
@@ -105,10 +103,8 @@ describe('createLatestWriteGuard', () => {
 
   it('序号单调不回收:新笔终结后再开一笔,不与仍在途的旧笔撞号(review P2 场景)', () => {
     const guard = createLatestWriteGuard();
-    // slow pin(seq 1)在途 → unpin(seq 2)成功终结 → archive 开始:
-    // archive 必须是最新,pin 绝不能因序号重用被误判为最新(否则迟到回滚复活旧置顶态)。
     const pin = guard.begin('s1', ['pinnedAt']);
-    guard.begin('s1', ['pinnedAt']); // unpin,成功并终结(不存在显式清理,登记常驻)
+    guard.begin('s1', ['pinnedAt']);
     const archive = guard.begin('s1', ['status', 'pinnedAt']);
     expect(archive.isLatest()).toBe(true);
     expect(pin.isLatest()).toBe(false);
@@ -193,7 +189,6 @@ describe('createSessionWriteQueue', () => {
     const order: string[] = [];
     const pRename = queue.enqueue('s1', ['title'], async () => { await blocked; order.push('rename'); });
     const pArchive = queue.enqueue('s1', ['status', 'pinnedAt'], async () => { order.push('archive'); });
-    // 归档(status+pinnedAt)与重命名(title)无交集:不等重命名,立即执行
     await pArchive;
     expect(order).toEqual(['archive']);
     releaseRename();
@@ -219,23 +214,19 @@ describe('createSessionWriteQueue', () => {
     const guard = createLatestWriteGuard();
     const queue = createSessionWriteQueue();
     const sent: string[] = [];
-    // 置顶 A:首发失败进退避
     const pin = guard.begin('s1', ['pinnedAt']);
     const sendPin = vi.fn().mockImplementation(() => {
       sent.push('pin');
       return Promise.reject(Object.assign(new Error('not connected'), { code: 'NOT_CONNECTED' }));
     });
     const pA = queue.enqueue('s1', ['pinnedAt'], () => retryPatchWhileLatest(pin.isLatest, sendPin));
-    // 等 A 的首发真实出网(用户点击当刻队列为空,首发立即发生)
     await vi.waitFor(() => expect(sendPin).toHaveBeenCalledTimes(1));
-    // 用户随即取消置顶 B:同字段新写登记(A 过期),排到 A 之后
     const unpin = guard.begin('s1', ['pinnedAt']);
     const sendUnpin = vi.fn().mockImplementation(() => {
       sent.push('unpin');
       return Promise.resolve('ok');
     });
     const pB = queue.enqueue('s1', ['pinnedAt'], () => retryPatchWhileLatest(unpin.isLatest, sendUnpin));
-    // A 在下一次重发前因 isLatest 屏障让位;B 等 A settle 后出网并成功
     await expect(pA).resolves.toBeNull();
     await expect(pB).resolves.toBe('ok');
     expect(sent).toEqual(['pin', 'unpin']);
@@ -246,7 +237,6 @@ describe('createSessionWriteQueue', () => {
     const guard = createLatestWriteGuard();
     const queue = createSessionWriteQueue();
     const sent: string[] = [];
-    // 重命名 A:首发失败进退避,随后重试成功
     const rename = guard.begin('s1', ['title']);
     const sendRename = vi.fn()
       .mockImplementationOnce(() => {
@@ -259,7 +249,6 @@ describe('createSessionWriteQueue', () => {
       });
     const pA = queue.enqueue('s1', ['title'], () => retryPatchWhileLatest(rename.isLatest, sendRename));
     await vi.waitFor(() => expect(sendRename).toHaveBeenCalledTimes(1));
-    // 用户在重命名退避期间置顶:字段无交集,重命名不得被丢弃;置顶并行出网不等重命名
     const pin = guard.begin('s1', ['pinnedAt']);
     const sendPin = vi.fn().mockImplementation(() => {
       sent.push('pin');
@@ -268,7 +257,6 @@ describe('createSessionWriteQueue', () => {
     const pB = queue.enqueue('s1', ['pinnedAt'], () => retryPatchWhileLatest(pin.isLatest, sendPin));
     await expect(pB).resolves.toBe('pinned');
     await expect(pA).resolves.toBe('renamed');
-    // 分道后置顶不等重命名的退避,先出网;重命名随后重试成功,两笔都落地
     expect(sent).toEqual(['rename-1', 'pin', 'rename-2']);
   });
 
@@ -276,7 +264,6 @@ describe('createSessionWriteQueue', () => {
     const guard = createLatestWriteGuard();
     const queue = createSessionWriteQueue();
     const sent: string[] = [];
-    // 重命名 A:首发失败进退避
     const rename = guard.begin('s1', writeGuardFields({ title: '新名' }));
     const sendRename = vi.fn().mockImplementation(() => {
       sent.push('rename');
@@ -284,7 +271,6 @@ describe('createSessionWriteQueue', () => {
     });
     const pA = queue.enqueue('s1', ['title'], () => retryPatchWhileLatest(rename.isLatest, sendRename));
     await vi.waitFor(() => expect(sendRename).toHaveBeenCalledTimes(1));
-    // 用户删除该会话:终态取代全字段,重命名立即过期;删除走 status 道并行出网
     const del = guard.begin('s1', writeGuardFields({ status: 'deleted' }));
     const sendDelete = vi.fn().mockImplementation(() => {
       sent.push('delete');
@@ -292,7 +278,6 @@ describe('createSessionWriteQueue', () => {
     });
     const pB = queue.enqueue('s1', ['status'], () => retryPatchWhileLatest(del.isLatest, sendDelete));
     await expect(pB).resolves.toBe('deleted');
-    // 重命名在下一次重发前发现已被终态取代,让位返回 null,不再重发、不弹「重命名失败」
     await expect(pA).resolves.toBeNull();
     expect(sendRename).toHaveBeenCalledTimes(1);
     expect(sent).toEqual(['rename', 'delete']);
@@ -303,10 +288,8 @@ describe('createPendingWriteTracker', () => {
   it('在途字段的 push 回流被遮蔽,release 后恢复透传(review P2:pin 在途时 unpin,旧 push 不滚回)', () => {
     const tracker = createPendingWriteTracker();
     const release = tracker.track('s1', ['pinnedAt']);
-    // 旧写(pin)的 push 回流:pinnedAt 在途 → 被遮;无关字段照常透传
     expect(tracker.filterPatch('s1', { pinnedAt: '2026-01-01T00:00:00Z', title: 'x' }))
       .toEqual({ title: 'x' });
-    // 全部字段都在途 → 空对象(调用方跳过应用)
     expect(tracker.filterPatch('s1', { pinnedAt: null })).toEqual({});
     release();
     expect(tracker.filterPatch('s1', { pinnedAt: null })).toEqual({ pinnedAt: null });
@@ -315,9 +298,7 @@ describe('createPendingWriteTracker', () => {
   it('被遮蔽的外部 push 留痕:失败回滚方可 consume 判定 reseed(review P1 场景)', () => {
     const tracker = createPendingWriteTracker();
     const release = tracker.track('s1', ['title']);
-    // 手机重命名在途,桌面端并发改名的 push 被遮
     expect(tracker.filterPatch('s1', { title: 'B' })).toEqual({});
-    // 本机写失败回滚:consume 命中 → 调用方 reseed;读后即清,不重复触发
     expect(tracker.consumeMaskedPush('s1', ['title'])).toBe(true);
     expect(tracker.consumeMaskedPush('s1', ['title'])).toBe(false);
     release();
@@ -326,10 +307,8 @@ describe('createPendingWriteTracker', () => {
   it('echo push(值与本机乐观值相同)遮蔽但不留痕:成功写不误触发 reseed(review P2)', () => {
     const tracker = createPendingWriteTracker();
     const release = tracker.track('s1', ['title']);
-    // 本笔自己的 echo push 先于回包到达:值 = 本机乐观值 → 遮蔽但零信息
     expect(tracker.filterPatch('s1', { title: '新名' }, { title: '新名' })).toEqual({});
     expect(tracker.consumeMaskedPush('s1', ['title'])).toBe(false);
-    // 外部并发写(不同值)→ 留痕
     expect(tracker.filterPatch('s1', { title: '外部改名' }, { title: '新名' })).toEqual({});
     expect(tracker.consumeMaskedPush('s1', ['title'])).toBe(true);
     release();
@@ -349,7 +328,7 @@ describe('createPendingWriteTracker', () => {
     const tracker = createPendingWriteTracker();
     const r1 = tracker.track('s1', ['title']);
     tracker.filterPatch('s1', { title: 'B' });
-    r1(); // 成功分支不 consume,release 归零清残留
+    r1();
     const r2 = tracker.track('s1', ['title']);
     expect(tracker.consumeMaskedPush('s1', ['title'])).toBe(false);
     r2();
@@ -360,7 +339,7 @@ describe('createPendingWriteTracker', () => {
     const r1 = tracker.track('s1', ['pinnedAt']);
     const r2 = tracker.track('s1', ['pinnedAt']);
     r1();
-    r1(); // 幂等:重复调用不把 r2 的登记也放掉
+    r1();
     expect(tracker.filterPatch('s1', { pinnedAt: null })).toEqual({});
     expect(tracker.filterPatch('s2', { pinnedAt: null })).toEqual({ pinnedAt: null });
     r2();
@@ -395,7 +374,6 @@ describe('retryPatchWhileLatest', () => {
     const guard = createLatestWriteGuard();
     const pin = guard.begin('s1', ['pinnedAt']);
     const send = vi.fn().mockImplementation(() => {
-      // 首发失败;失败后用户在同会话执行了取消置顶(同字段新写登记,旧笔过期)
       guard.begin('s1', ['pinnedAt']);
       return Promise.reject(Object.assign(new Error('not connected'), { code: 'NOT_CONNECTED' }));
     });
@@ -419,11 +397,10 @@ describe('retryPatchWhileLatest', () => {
     const guard = createLatestWriteGuard();
     const pin = guard.begin('s1', ['pinnedAt']);
     let reallySent = 0;
-    // 模拟 sendInvoke:先经历重连等待(此期间同字段新写登记),再到发送点调用断言
     const send = vi.fn().mockImplementation(async (assertStillLatest: () => void) => {
-      await new Promise((resolve) => setTimeout(resolve, 10)); // ensureOnlineForRequest 等待
-      guard.begin('s1', ['pinnedAt']); // 等待期间用户取消置顶
-      assertStillLatest(); // preSend:应在此抛让位哨兵
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      guard.begin('s1', ['pinnedAt']);
+      assertStillLatest();
       reallySent += 1;
       return 'ok';
     });
@@ -512,17 +489,13 @@ describe('会话元数据写的设备解析(首页与会话页同口径)', () =>
     expect(block).toContain('remoteSessionStore.upsertDeviceSession(shardId, shardName, session);');
     expect(block).toContain('remoteSessionStore.requestReseed(shardId);');
     expect(block).toMatch(/invoke<RemoteSession>\(\s*rpcDeviceId,/);
-    // 路由 id 不再直接当 shard 用。
     expect(block).not.toMatch(/applySessionPatch\(\s*deviceId,/);
     expect(block).not.toContain('upsertDeviceSession(deviceId,');
-    // 整行回滚前先释放本笔在途登记,否则会被 upsertDeviceSession 的在途保护挡掉。
     expect(block.indexOf('releasePending();')).toBeLessThan(block.indexOf('upsertDeviceSession(shardId'));
   });
 
   it('首页 / 设备页写路径共用同一解析,回滚同样先释放在途登记', () => {
     const source = read('src/session/useSessionListActions.ts');
-    // PR #6863：详情归档也复用此入口，必须保留路由 RPC 设备覆盖，
-    // 乐观写与回滚仍使用解析出的物理 shard（跨文件设备路由 guard）。
     expect(source).toContain('resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId)');
     expect(source.indexOf('releasePending();')).toBeLessThan(source.indexOf('upsertDeviceSession(shardId'));
   });

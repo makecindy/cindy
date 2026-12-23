@@ -2,11 +2,6 @@ import { useId, type CSSProperties } from 'react';
 import { MODEL_SPECTRUM_COLORS } from '@cindy/model-providers/branding';
 import { OPENAI_MARK_PATH } from '../../../shared/brandMarkPaths';
 
-/** Adds spectrum color to the OpenAI blossom only for XD's byok-openai-codex
- * provider. Temporary stand-in: remove when administrators can upload provider
- * icons in the backend. Never reuse for other brands or as a general UI gradient.
- * Do not add data-ink-icon: it would dim the colored artwork as well.
- */
 export function OpenAISpectrumMark({ size = 14, className }: { size?: number; className?: string }) {
   const gradientId = `openai-spectrum-${useId()}`;
   return (

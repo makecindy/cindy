@@ -265,9 +265,6 @@ function CodeContent({
     })
     : null;
   const renderedHtml = inlineHtml || html;
-  // React can rewrite innerHTML when this prop object changes, even if its
-  // content is identical. Keep highlighted nodes (and selection) stable across
-  // review refreshes to avoid flooding Windows with accessibility hide events.
   const htmlContent = useMemo(
     () => renderedHtml ? { __html: renderedHtml } : undefined,
     [renderedHtml],
@@ -279,8 +276,6 @@ function CodeContent({
       wordWrap ? 'flex-1 whitespace-pre-wrap break-words' : !splitScrollable && 'whitespace-pre',
       compact ? 'pr-3' : 'pr-4',
     )}>
-      {/* Keep code semantics in the AX tree: an ignored span promotes every
-          syntax token to the row and fans out Windows node-show events. */}
       {htmlContent ? (
         <code className="font-mono" dangerouslySetInnerHTML={htmlContent} />
       ) : (
@@ -437,6 +432,7 @@ export function PlainUnifiedDiff({
       <div
         ref={parentRef}
         data-virtualized-diff="true"
+        data-wallpaper-opaque="true"
         className={cn(
           'max-h-[70vh] max-w-full min-w-0 select-text rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)]',
           wordWrap || viewMode === 'split' ? 'overflow-y-auto overflow-x-hidden' : 'overflow-auto',
@@ -468,6 +464,7 @@ export function PlainUnifiedDiff({
   return (
     <div
       ref={parentRef}
+      data-wallpaper-opaque="true"
       className={cn(
         'max-w-full min-w-0 select-text rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)]',
         wordWrap || viewMode === 'split' ? 'overflow-x-hidden' : 'overflow-x-auto',

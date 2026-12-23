@@ -1,12 +1,3 @@
-/**
- * chatDownload.test.ts — 远程「下载到本地」编排(chat-download.ts)。
- * 锁:
- *  1. 文件复用取回链路后落到下载文件夹,重名加编号,不覆盖已有文件;
- *  2. 文件夹(device):旧被控端不声明 dirExport → REMOTE_UNSUPPORTED;新被控端轮询到
- *     done 后取回分段、解包,最终改名进下载文件夹,暂存目录不残留;
- *  3. 文件夹(ssh):远端 tar 流直接解包;tar 非零退出且一个字节都没收到 → 失败;
- *  4. 取回链路的失败 code 原样透传。
- */
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -98,6 +89,54 @@ describe('downloadChatEntry', () => {
     expect(await fsp.readFile(path.join(downloads, 'report (1).txt'), 'utf8')).toBe('data');
   });
 
+  it.each([
+    ['报'.repeat(83) + '.pdf', '报'.repeat(82) + ' (1).pdf'],
+    ['文'.repeat(84) + '.md', '文'.repeat(82) + ' (1).md'],
+    ['文'.repeat(83) + '📄', '文'.repeat(83) + ' (1)'],
+    ['文'.repeat(83) + '.txt', '文'.repeat(82) + ' (1).txt'],
+    ['文'.repeat(82) + '📄.txt', '文'.repeat(82) + ' (1).txt'],
+    ['文'.repeat(85), '文'.repeat(83) + ' (1)'],
+    ['a.' + '文'.repeat(84), 'a.' + '文'.repeat(83) + ' (1)'],
+    ['报'.repeat(90) + '.pdf', '报'.repeat(82) + ' (1).pdf', '报'.repeat(83) + '.pdf'],
+    ['a.' + '文'.repeat(85), 'download (1)', 'download'],
+  ])('文件:首次保存和重名时按完整字符为编号留出空间 (%#)', async (name, numbered, first = name) => {
+    const cache = path.join(tmp, 'cache.bin');
+    const deps = makeDeps({
+      fetchFile: async () => ({ ok: true, cachePath: cache, stale: false, size: 3 }),
+    });
+    const args = { origin: device, workdir: '/w', absPath: `/w/${name}` };
+    await fsp.writeFile(cache, 'old');
+    expect(await downloadChatEntry(args, () => undefined, deps)).toMatchObject({
+      ok: true, path: path.join(downloads, first),
+    });
+    await fsp.writeFile(cache, 'new');
+    expect(await downloadChatEntry(args, () => undefined, deps)).toMatchObject({
+      ok: true, path: path.join(downloads, numbered),
+    });
+    expect(await fsp.readFile(path.join(downloads, first), 'utf8')).toBe('old');
+    expect(await fsp.readFile(path.join(downloads, numbered), 'utf8')).toBe('new');
+    expect(await fsp.readdir(downloads)).toHaveLength(2);
+  });
+
+  it('文件:同名编号从 9 到 10 时只缩短多出的一个字节', async () => {
+    const cache = path.join(tmp, 'cache.bin');
+    await fsp.writeFile(cache, 'data');
+    const deps = makeDeps({
+      fetchFile: async () => ({ ok: true, cachePath: cache, stale: false, size: 4 }),
+    });
+    const stem = '文'.repeat(82);
+    const args = { origin: ssh, workdir: '/w', absPath: `/w/${stem}a.txt` };
+    for (let n = 0; n <= 10; n++) {
+      const suffix = n === 0 ? '' : ` (${n})`;
+      const name = `${stem}${n < 10 ? 'a' : ''}${suffix}.txt`;
+      expect(await downloadChatEntry(args, () => undefined, deps)).toMatchObject({
+        ok: true, path: path.join(downloads, name),
+      });
+      expect(Buffer.byteLength(name)).toBeLessThanOrEqual(255);
+    }
+    expect(await fsp.readdir(downloads)).toHaveLength(11);
+  });
+
   it('文件:取回链路的失败 code 原样返回', async () => {
     const deps = makeDeps({
       deviceStat: vi.fn().mockRejectedValue(new Error('ENOENT')),
@@ -155,7 +194,6 @@ describe('downloadChatEntry', () => {
       deviceOp: deviceOp as ChatDownloadDeps['deviceOp'],
       receivePart,
     });
-    // 已有同名文件夹 → 编号避让。
     await fsp.mkdir(path.join(downloads, 'Game.app'), { recursive: true });
 
     const res = await downloadChatEntry(
@@ -233,9 +271,6 @@ describe('downloadChatEntry', () => {
     expect(deps.fetchFile).not.toHaveBeenCalled();
   });
 
-  // Outside-workdir folder downloads: SSH verifies via statAbs (enforcing the
-  // sensitive blocklist before running remote tar); device stats parent+base
-  // and passes absDir with relPath='' to exportDirStart.
   it('workdir 外目录下载:SSH 先经 statAbs(命中黑名单返回 FORBIDDEN),合法目录走 sshTar', async () => {
     const archive = await buildTar();
     const sshTar = vi.fn(async () => {
@@ -359,6 +394,53 @@ describe('downloadChatEntry', () => {
     });
     expect(await fsp.readdir(downloads)).toEqual([]);
   });
+
+  it.each(['directory', 'file'] as const)(
+    'keeps a directory name reserved during a concurrent %s download',
+    async (kind) => {
+      const archive = await buildTar();
+      const cache = path.join(tmp, 'cache.bin');
+      await fsp.writeFile(cache, 'second');
+      const deps = makeDeps({
+        sshStat: async () => ({ type: 'directory', size: 0, mtimeMs: 1 }),
+        sshTar: async () => {
+          const stream = new PassThrough();
+          stream.end(archive);
+          return { stream, done: Promise.resolve(0), stderr: () => '', kill: vi.fn() };
+        },
+      });
+      const secondName = process.platform === 'win32' ? '数据 a' : '数据 A';
+      const secondPath = path.join(downloads, `${secondName} (1)`);
+      const rename = fsp.rename;
+      let second: Awaited<ReturnType<typeof downloadChatEntry>> | undefined;
+      const publish = vi.spyOn(fsp, 'rename').mockImplementationOnce(async (from, to) => {
+        second = await downloadChatEntry(
+          { origin: ssh, workdir: '/work', absPath: `/work/${secondName}` },
+          () => undefined,
+          {
+            ...deps,
+            sshStat: async () => ({ type: kind, size: 6, mtimeMs: 1 }),
+            fetchFile: async () => ({ ok: true, cachePath: cache, stale: false, size: 6 }),
+          },
+        );
+        await rename(from, to);
+      });
+      try {
+        const first = await downloadChatEntry(
+          { origin: ssh, workdir: '/work', absPath: '/work/数据 A' }, () => undefined, deps,
+        );
+        const firstPath = path.join(downloads, '数据 A');
+        expect(first).toMatchObject({ ok: true, path: firstPath });
+        expect(second).toMatchObject({ ok: true, path: secondPath });
+        expect(await fsp.readFile(path.join(firstPath, 'Contents', 'a.txt'), 'utf8')).toBe('hello');
+        if (kind === 'file') expect(await fsp.readFile(secondPath, 'utf8')).toBe('second');
+        else expect(await fsp.readFile(path.join(secondPath, 'Contents', 'a.txt'), 'utf8')).toBe('hello');
+        expect(await fsp.readdir(downloads)).toHaveLength(2);
+      } finally {
+        publish.mockRestore();
+      }
+    },
+  );
 
   it('文件夹(ssh):远端 tar 流直接解包', async () => {
     const archive = await buildTar();

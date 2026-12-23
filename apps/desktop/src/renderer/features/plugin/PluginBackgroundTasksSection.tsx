@@ -1,16 +1,4 @@
-/**
- * PluginBackgroundTasksSection — 插件详情页「后台任务」区块(2026-10)。
- * ---------------------------------------------------------------------------
- * 声明 `agent.hiddenTasks` 的插件可以把自己创建的任务放到后台(不进任务列表、搜索与
- * 通知)。这里是透明性兜底:列出本插件当前在后台的任务,每行可「打开任务」或
- * 「显示到任务列表」(与插件 `cindy.tasks.setHidden` 共用宿主写入口)。
- *
- * - 声明了 hiddenTasks 时总是渲染(空状态说明);其它已安装插件仅在确有后台任务时渲染
- *   (更新移除 hiddenTasks 甚至 tasks 声明后,已在后台的任务仍须可见可接手);
- * - 数据走 Desktop 专用 IPC `ghosts:background-tasks:*`,不进 device-link;
- * - 颜色只用语义 token,Light / Dark 由主题变量自动适配。
- */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useInRouterContext, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw } from 'lucide-react';
@@ -29,15 +17,13 @@ const HEADING_CLASS = 'text-18 font-medium leading-[1.444] text-[var(--text-prim
 
 export interface PluginBackgroundTasksSectionProps {
   ghostId: string;
-  /** 插件已安装(纯市场视图没有本机任务,不发起任何查询)。 */
   installed: boolean;
-  /** manifest 同时声明了 agent.hiddenTasks;声明时空列表也渲染空状态。 */
   hiddenTasksDeclared: boolean;
 }
 
 export function PluginBackgroundTasksSection(props: PluginBackgroundTasksSectionProps) {
   if (!props.installed) return null;
-  return <PluginBackgroundTasksSectionInner {...props} />;
+  return <PluginBackgroundTasksSectionInner key={props.ghostId} {...props} />;
 }
 
 function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: PluginBackgroundTasksSectionProps) {
@@ -47,22 +33,28 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
   const [loadFailed, setLoadFailed] = useState(false);
   const [revealing, setRevealing] = useState<string | null>(null);
 
+  const latestRefresh = useRef(0);
   const refresh = useCallback(async () => {
+    const request = ++latestRefresh.current;
     try {
       const result = await window.electronAPI.ghosts.listBackgroundTasks(ghostId);
+      if (request !== latestRefresh.current) return;
       setItems(Array.isArray(result?.items) ? result.items : []);
       setLoadFailed(false);
     } catch {
-      setLoadFailed(true);
+      if (request === latestRefresh.current) setLoadFailed(true);
     }
   }, [ghostId]);
 
   useEffect(() => {
     void refresh();
-    // 插件转入后台 / 显示到任务列表都会广播 hiddenAt patch;据此刷新,不轮询。
-    return sessionsStore.subscribePatches((_id, patch) => {
+    const unsubscribe = sessionsStore.subscribePatches((_id, patch) => {
       if (Object.prototype.hasOwnProperty.call(patch, 'hiddenAt')) void refresh();
     });
+    return () => {
+      latestRefresh.current++;
+      unsubscribe();
+    };
   }, [refresh]);
 
   const reveal = async (task: PluginBackgroundTask) => {
@@ -79,7 +71,6 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
     }
   };
 
-  // 未声明 hiddenTasks:没有(或读不到)后台任务时整个区块不出现,不给其它插件多一块空区。
   if (!hiddenTasksDeclared && (items === null || items.length === 0)) return null;
 
   return (
@@ -102,10 +93,10 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
           </Button>
         </Tip>
       </div>
-      <p className="mt-1 text-13 leading-5 text-[var(--text-secondary)]">
-        {t('settings.ghosts.backgroundTasks.description')}
-      </p>
       <SettingsCard className="mt-4">
+        <p className="plugin-wallpaper-note px-5 pt-4 text-13 leading-5 text-[var(--text-secondary)]">
+          {t('settings.ghosts.backgroundTasks.description')}
+        </p>
         {loadFailed ? (
           <p className="px-5 py-4 text-13 leading-5 text-[var(--warning-fg)]">
             {t('settings.ghosts.backgroundTasks.loadFailed')}
@@ -164,7 +155,6 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
   );
 }
 
-/** 与 /review 审查卡片「打开任务」同一路由;任务不在列表里也能按 id 打开。 */
 function OpenTaskButton({ taskId }: { taskId: string }) {
   const { t } = useTranslation();
   const navigate = useNavigate();

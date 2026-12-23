@@ -1,8 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useIsFocused } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { MOBILE_MAX_ATTACHMENTS } from './attachments';
+import { composerDocumentHasContent } from './composerDocument';
+import type { ComposerDraftSource } from './composerDraftSource';
 import {
   abandonIncomingShareBatch,
   consumeIncomingShareBatch,
@@ -11,16 +13,34 @@ import {
   selectIncomingShareUploadCandidates,
   useIncomingShareBatchForDestination,
   type IncomingShareBatch,
+  type useIncomingShareRouteHandoff,
 } from './incomingShare';
 import type { useMobileLocalAttachments } from './useMobileLocalAttachments';
 import type { NewSessionDeviceOption } from './newSession';
 import { useTranslation } from 'react-i18next';
 
-/** Shares enter the real composer: its existing upload, retry and send pipeline owns delivery. */
+interface PendingShare {
+  batch: IncomingShareBatch;
+  handoff?: ReturnType<typeof useIncomingShareRouteHandoff>;
+}
+
+function releasePendingShare({ batch, handoff }: PendingShare) {
+  if (handoff?.mounted) handoff.retain(batch);
+  else abandonIncomingShareBatch(batch.id, batch.payloads, batch.destination);
+}
+
 export function useIncomingShareComposer(options: {
   destination: string | readonly string[];
   ready: boolean;
-  /** The stable resource destination being handed over to a replacement task. */
+  shareRouteHandoff?: ReturnType<typeof useIncomingShareRouteHandoff>;
+  sessionTarget?: {
+    deviceId: string;
+    sessionId: string;
+    draftSource: ComposerDraftSource;
+    hasAttachmentInput(): boolean;
+    hasPendingAction(): boolean;
+    resumeHomeMove?: () => void;
+  };
   canonicalRedirect?: Readonly<{ current: string | null }>;
   deviceSelection?: { selectedId: string; select(option: NewSessionDeviceOption): void };
   attachmentsSupported?: boolean;
@@ -41,27 +61,52 @@ export function useIncomingShareComposer(options: {
   const pendingCount = options.getPendingUploadCount();
   const selectedDeviceId = options.deviceSelection?.selectedId;
   const selectDevice = options.deviceSelection?.select;
-  const pendingBatch = useRef<IncomingShareBatch | null>(null);
+  const pendingBatch = useRef<PendingShare | null>(null);
+  const handoff = options.shareRouteHandoff;
+
+  const targetDeviceId = options.sessionTarget?.deviceId;
+  const targetSessionId = options.sessionTarget?.sessionId;
+  const hasUnsentWork = useCallback(() => {
+    const target = latest.current.sessionTarget;
+    return !!target && (target.hasAttachmentInput()
+      || target.hasPendingAction()
+      || composerDocumentHasContent(target.draftSource.getSnapshot().document));
+  }, []);
+  useLayoutEffect(() => {
+    if (!handoff || !targetDeviceId || !targetSessionId) return;
+    handoff.composer = { deviceId: targetDeviceId, sessionId: targetSessionId, hasUnsentWork };
+    return () => { handoff.composer = null; };
+  }, [handoff, targetDeviceId, targetSessionId, hasUnsentWork]);
+  const resumeHomeMove = options.sessionTarget?.resumeHomeMove;
+  const draftSource = options.sessionTarget?.draftSource;
+  const resumeHomeMoveIfIdle = useCallback(() => {
+    const { sessionTarget, shareRouteHandoff } = latest.current;
+    if (sessionTarget?.resumeHomeMove && shareRouteHandoff?.composer?.hasUnsentWork === hasUnsentWork
+      && !hasUnsentWork()) sessionTarget.resumeHomeMove();
+  }, [hasUnsentWork]);
+  const busy = !!resumeHomeMove && hasUnsentWork();
+  useLayoutEffect(() => {
+    if (!resumeHomeMove) return;
+    if (!busy) return resumeHomeMoveIfIdle();
+    return draftSource?.subscribe(resumeHomeMoveIfIdle);
+  }, [busy, draftSource, resumeHomeMoveIfIdle, resumeHomeMove]);
 
   useEffect(() => {
     const previous = pendingBatch.current;
-    const currentDestinations = typeof latest.current.destination === 'string'
-      ? [latest.current.destination]
-      : latest.current.destination;
-    if (previous?.destination && !currentDestinations.includes(previous.destination)) {
+    const current = latest.current.destination;
+    if (previous?.batch.destination && !(typeof current === 'string' ? [current] : current).includes(previous.batch.destination)) {
       pendingBatch.current = null;
-      abandonIncomingShareBatch(previous.id, previous.payloads);
+      releasePendingShare(previous);
     }
-    // A background route can observe the same batch, but did not receive the handoff.
-    if (focused) pendingBatch.current = batch;
-  }, [batch, destinationKey, focused]);
+    if (!focused) return;
+    pendingBatch.current = batch ? { batch, handoff } : null;
+    if (batch) handoff?.claim(batch);
+  }, [batch, destinationKey, focused, handoff]);
 
   useEffect(() => () => {
-    const abandoned = pendingBatch.current;
+    const previous = pendingBatch.current;
     pendingBatch.current = null;
-    if (abandoned && abandoned.destination !== latest.current.canonicalRedirect?.current) {
-      abandonIncomingShareBatch(abandoned.id, abandoned.payloads);
-    }
+    if (previous && previous.batch.destination !== latest.current.canonicalRedirect?.current) releasePendingShare(previous);
   }, []);
 
   useEffect(() => {
@@ -80,7 +125,6 @@ export function useIncomingShareComposer(options: {
       return;
     }
     if (selection.candidates.length + target.attachmentCount + target.getPendingUploadCount() > MOBILE_MAX_ATTACHMENTS) {
-      // Retain the complete batch until the user frees space. Never silently drop files.
       target.onError(translate('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
       return;
     }
@@ -91,15 +135,13 @@ export function useIncomingShareComposer(options: {
         break;
       } catch {
         if (attempt === 1) {
-          // Keep the native snapshot recoverable. An asynchronous clear could
-          // succeed after this editor stops accepting shares or is suspended.
           target.onError(translate('composer.upload.shareReceiveFailed'));
           return;
         }
       }
     }
     if (!consumed) return;
-    if (pendingBatch.current === batch) pendingBatch.current = null;
+    if (pendingBatch.current?.batch === batch) pendingBatch.current = null;
     const text = incomingShareText(batch.payloads);
     if (text) target.appendText(text);
     if (selection.candidates.length) target.enqueueUploads(selection.candidates.map((candidate, index) => ({
@@ -108,4 +150,6 @@ export function useIncomingShareComposer(options: {
     if (selection.rejectedUris.length) void deleteIncomingSharedFiles(selection.rejectedUris).catch(() => undefined);
     target.onError(selection.rejectedUris.length ? translate('composer.upload.noFileRead') : null);
   }, [auth, batch, destinationKey, focused, options.ready, options.attachmentsSupported, options.attachmentCount, pendingCount, selectedDeviceId, selectDevice]);
+
+  return resumeHomeMoveIfIdle;
 }

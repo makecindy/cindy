@@ -59,8 +59,6 @@ describe('installSessionTurnObserver provider precheck', () => {
     h.provider.mockReturnValue('magpie-2e446a11');
   });
 
-  // The common observer covers direct Desktop, IM and internal Session.send;
-  // preparation success cannot suppress its final permission authorization.
   it('checks captured Bot permissions again at the synchronous provider boundary', async () => {
     let current = true;
     h.preparePermission.mockResolvedValue(() => { if (!current) throw new Error('permission changed'); });
@@ -112,8 +110,6 @@ describe('installSessionTurnObserver provider precheck', () => {
   });
 
   it('keeps the paid-model gate for an Agent on your own other computer', async () => {
-    // 同账号另一台电脑仍由同一账号付费：本机 requires_payment 的记账主体就是这个账号，
-    // 门禁照常执行，不能借远端 Agent 绕开本账号的付费裁决。
     h.verdict.mockResolvedValue({ kind: 'reject', reason: 'payment-required' });
     const rejected = setup({ agentDeviceId: 'device-2' });
     await expect(rejected.start()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
@@ -123,9 +119,6 @@ describe('installSessionTurnObserver provider precheck', () => {
     await expect(rerouted.start()).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   });
 
-  // BYOK v3 (docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md): a task already bound to a
-  // supplier model that the upstream has since locked is stopped at send with apply-upstream wording,
-  // not the payment wording, before any turn starts.
   it('stops a send to a supplier model that requires an upstream application', async () => {
     h.verdict.mockResolvedValue({ kind: 'reject', reason: 'upstream-application-required' });
     const rejected = setup({});
@@ -137,8 +130,6 @@ describe('installSessionTurnObserver provider precheck', () => {
   });
 
   it('lets a shared-provider run send even when this account marks the model requires_payment', async () => {
-    // 回归（PR #5689 review）：受邀者（免费账号）使用分享者的付费订阅供应商时，受邀者本机目录
-    // 把同名模型标为 requires_payment；请求记在分享者账上，不得用受邀者自己的标记拦发送。
     for (const verdict of [
       { kind: 'reject', reason: 'payment-required' },
       { kind: 'reroute', providerId: 'paid', reason: 'payment-required' },
@@ -164,8 +155,6 @@ describe('installSessionTurnObserver provider precheck', () => {
   });
 
   it('starts the managed Ollama sidecar for an existing local session turn', async () => {
-    // 既有 ollama 会话在 sidecar 停止（如系统升级重启）后，发送必须先过就绪边界，
-    // 与新建会话的 admitLocalRoute 同一契约。
     h.provider.mockReturnValue(MANAGED_OLLAMA_PROVIDER_ID);
     h.verdict.mockResolvedValue({ kind: 'pass' });
     const { deps, start } = setup({});
@@ -184,7 +173,6 @@ describe('installSessionTurnObserver provider precheck', () => {
   });
 
   it('does not touch the managed sidecar for an unrelated provider', async () => {
-    // beforeEach 默认 provider 是非托管的 magpie-…；托管守卫不得越界触发。
     h.verdict.mockResolvedValue({ kind: 'pass' });
     const { start } = setup({});
     await start();

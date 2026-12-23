@@ -6,6 +6,7 @@ import {
   type RemoteDesktopVideoSettings,
 } from '@cindy/device-link';
 import { isStrictBase64Chars } from '@cindy/maker-shared';
+import { desktopVideoProfile } from '../../../desktop/src/shared/remoteDesktopQuality.js';
 import {
   resolveDefaultNativeMediaBinary,
   type NativeVideoSource,
@@ -22,11 +23,6 @@ export interface WindowsNativeDisplay extends NativeInputDisplayBounds {
 
 const VALID_WIN_DISPLAY_ID = /^[A-Za-z0-9:._-]{1,64}$/;
 
-/**
- * Strictly parse and validate physical Windows monitor bounds emitted by
- * `cindy-remote-media.exe --list-displays` (PerMonitorV2 `EnumDisplayMonitors`).
- * Rejects missing, non-finite, or zero/negative dimensions — never guesses 1920x1080.
- */
 export function parseWindowsDisplaysJson(raw: string): WindowsNativeDisplay[] {
   let parsed: unknown;
   try {
@@ -105,7 +101,7 @@ export function buildWindowsVideoSource(
   context?: ResolveVideoSourceContext,
 ): Extract<NativeVideoSource, { kind: 'windows-display' }> {
   const fps = settings?.fps === 60 ? 60 : 30;
-  const maxEdge = settings?.quality === 'saver' ? 1600 : 2560;
+  const maxEdge = settings?.quality === 'saver' ? 1600 : desktopVideoProfile(settings).captureMaxEdge;
   return {
     kind: 'windows-display',
     x: display.x,

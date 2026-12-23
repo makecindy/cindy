@@ -33,11 +33,18 @@ describe('buildSessionActionMenu', () => {
     expect(buildSessionActionMenu('2026-01-01T00:00:00.000Z', 'active', snooze).map((item) => item.action))
       .toEqual(['rename', 'unpin', 'snooze', 'archive', 'delete']);
   });
+
+  it('includes markUnread only on active sessions when eligible', () => {
+    expect(
+      buildSessionActionMenu(null, 'active', undefined, false, false, true).map((item) => item.action),
+    ).toEqual(['rename', 'pin', 'markUnread', 'archive', 'delete']);
+    expect(
+      buildSessionActionMenu(null, 'archived', undefined, false, false, true).map((item) => item.action),
+    ).toEqual(['rename', 'pin', 'restore', 'delete']);
+  });
 });
 
 describe('sessionOptionsInboxMode', () => {
-  // Unit (docs/product-rules/task-inbox.md, 2026-11-25 & 2026-12-03):
-  // Pinned shortcut rows and Inbox Working rows omit snooze/wake; Pending/Snoozed/shared/search keep it.
   it('drops inbox actions for pinned and working sections while other rows keep the list mode', () => {
     expect(sessionOptionsInboxMode(true, { pinnedSection: true })).toBe(false);
     expect(sessionOptionsInboxMode(true, { workingSection: true })).toBe(false);

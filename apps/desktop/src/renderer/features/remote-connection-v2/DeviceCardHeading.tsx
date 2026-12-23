@@ -16,12 +16,10 @@ export function DeviceCardHeading({
   subAccessory?: ReactNode;
   platform: string | null;
   isMobile: boolean;
-  /** 替换方块里的平台标志，例如这台电脑自己的设备图标（硬件形态 / 自定义 / 云主机）。 */
   icon?: ReactNode;
 }) {
   return (
     <div className="flex min-w-0 items-start gap-2.5">
-      {/* 与拓扑同一套外形:电脑方块,手机带「灵动岛」的竖条 */}
       <span className="flex size-8 shrink-0 items-center justify-center" aria-hidden>
         <span
           className={cn(

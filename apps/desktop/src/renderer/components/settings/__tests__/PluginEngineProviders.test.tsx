@@ -1,21 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Providers that a plugin offers, in Settings → Model providers
- * (docs/dev-rules/protocol-compatibility/plugin-harnesses.md「插件引擎进入模型供应商列表」).
- *
- * 测试价值
- * - 生产入口与可观察结果：ProvidersSection 左栏与右栏用的 PluginEngineProviderRows / PluginEngineProviderDetail，
- *   确认弹窗、路由与下拉菜单都是真实组件，预加载接口用内存替身。用户看到的是：哪一行带「插件」标识、能不能点、
- *   菜单和说明条里有哪些动作；点了以后写给主进程的是哪个引擎和什么值。
- * - 规则依据：用户要求(2026-11-22)插件供应商出现在供应商列表里、带单独标识、功能与普通供应商一致，
- *   「允许被远程调用」在供应商页也能操作并与插件页同步；provider-settings.md 的菜单与重命名约定；
- *   configuration-and-overrides.md「隐藏与停用是两根轴」。
- * - 现有覆盖缺口：新组件；PluginEngineRemoteUse.test 只覆盖插件详情页那张卡片。
- * - 最小失败输入：行上没有「插件」标识；隐藏写成停用；「改为隐藏」没有同时恢复启用；关一个模型写成别的模型或
- *   别的引擎；改回插件原名仍记一个显示名；停用后还列着模型和远程开关；本机没开远程控制时开关还能点；
- *   插件不上报用量也去读用量。
- * - tier：unit(jsdom，渲染真实组件)。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
@@ -39,7 +22,6 @@ import { PluginEngineProviderDetail, PluginEngineProviderRows, pluginEngineRailG
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 let engineIndex = 0;
-/** A fresh key per engine: the usage reader shares a read per engine for a minute. */
 const engine = (extra: Partial<PluginEngineView> = {}): PluginEngineView => {
   const key = extra.key ?? `dsh-plugin-${engineIndex += 1}:dsh`;
   return {
@@ -111,7 +93,6 @@ afterEach(() => {
 });
 
 describe('plugin providers in the provider list', () => {
-  // Unit: the real drawer saves only offered reasoning levels and shares the row visibility action.
   it('manages reasoning and visibility in the Antigravity model settings', async () => {
     const api = stubApi();
     const engineView = engine({ name: 'Antigravity', models: [{ id: 'gemini', displayName: 'Gemini', efforts: ['low', 'high'], defaultEffort: 'high' }],
@@ -145,7 +126,6 @@ describe('plugin providers in the provider list', () => {
     await waitFor(() => expect(document.activeElement).toBe(movedTrigger));
   });
 
-  // Unit: opening a model without metadata retains the expected fields and makes no preference writes.
   it('shows missing advanced fields as dashes for a plugin model', async () => {
     const api = stubApi();
     renderDetail(engine({ models: [{ id: 'plugin-model', displayName: 'Plugin model' }] }));
@@ -182,7 +162,6 @@ describe('plugin providers in the provider list', () => {
     expect(api.setPluginEnginePrefs).not.toHaveBeenCalled();
   });
 
-  // Regression: the ACP report fills two rows without inferring model specifications or price.
   it('shows reported Anti context and image support in the open model details', async () => {
     stubApi();
     const anti = engine({
@@ -204,7 +183,6 @@ describe('plugin providers in the provider list', () => {
     expect(dialog.queryByText(/524,288/)).toBeNull();
   });
 
-  // Unit: a renamed, suspended provider must still confirm uninstall of its exact plugin instance.
   it.each(['market', 'local'] as const)('confirms the plugin name before uninstalling a %s provider', async source => {
     const { __resetInstalledGhostsStoreForTest } = await import('@/cindy-brain/useInstalledGhosts');
     __resetInstalledGhostsStoreForTest();
@@ -255,10 +233,8 @@ describe('plugin providers in the provider list', () => {
     ]);
     fireEvent.click(rows[0]!);
     expect(onSelect).toHaveBeenCalledWith(ready.key);
-    // Like an ordinary provider's row: double-click renames.
     fireEvent.doubleClick(rows[1]!);
     expect((within(await screen.findByRole('alertdialog')).getByRole('textbox') as HTMLInputElement).value).toBe('Gemini CLI');
-    // The left rail files a provider under one group: turned off wins over hidden.
     expect([engine(), engine({ hidden: true }), engine({ hidden: true, suspended: true })].map(pluginEngineRailGroup))
       .toEqual(['active', 'hidden', 'suspended']);
   });
@@ -273,7 +249,6 @@ describe('plugin providers in the provider list', () => {
     expect(api.setPluginEnginePrefs).toHaveBeenLastCalledWith({ key: shown.key, suspended: true });
     view.unmount();
 
-    // Hidden: says so, keeps its models, and offers to show it again from the note and the menu.
     const hidden = engine({ hidden: true });
     renderDetail(hidden);
     expect(screen.getByRole('status').textContent).toBe('settings.providers.pill.hidden');
@@ -296,11 +271,9 @@ describe('plugin providers in the provider list', () => {
 
     const banner = within(screen.getByTestId('plugin-engine-suspended'));
     fireEvent.click(banner.getByRole('button', { name: 'settings.providers.button.hideInstead' }));
-    // One change: out of the picker and usable again.
     expect(api.setPluginEnginePrefs).toHaveBeenLastCalledWith({ key: suspended.key, hidden: true, suspended: false });
     fireEvent.click(banner.getByRole('button', { name: 'settings.providers.button.enableProvider' }));
     expect(api.setPluginEnginePrefs).toHaveBeenLastCalledWith({ key: suspended.key, suspended: false });
-    // A failed save is reported; nothing is shown as changed until main pushes a new list.
     await waitFor(() => expect(toastError).toHaveBeenCalledWith('settings.providers.models.accessWriteFailed'));
     expect(screen.getByRole('status').textContent).toBe('settings.providers.pill.suspended');
   });
@@ -339,7 +312,6 @@ describe('plugin providers in the provider list', () => {
 
     const renamed = engine({ name: 'Work DeepSeek', declaredName: 'DeepSeek Harness' });
     renderDetail(renamed);
-    // The header tells which plugin name is behind the user's own.
     expect(screen.getByText('settings.providers.plugin.declaredName:{"name":"DeepSeek Harness"}')).toBeTruthy();
     await chooseFromMenu('settings.providers.pill.rename');
     const again = await screen.findByRole('alertdialog');
@@ -351,7 +323,6 @@ describe('plugin providers in the provider list', () => {
     expect(api.setPluginEnginePrefs).toHaveBeenLastCalledWith({ key: renamed.key, name: null });
   });
 
-  // Owner-scoped writes must drop a pending dialog after an account switch (unit, real dialog).
   it('drops a rename confirmed after switching accounts', async () => {
     const originalOwner = getDataOwnerGeneration();
     const api = stubApi();
@@ -382,20 +353,17 @@ describe('plugin providers in the provider list', () => {
     expect(onManageShare).toHaveBeenCalledTimes(1);
     view.unmount();
 
-    // This computer does not allow remote control: the switch stays visible, cannot be used and says why.
     const blocked = renderDetail(engine(), { remoteControlEnabled: false });
     expect((row().getByRole('switch') as HTMLButtonElement).disabled).toBe(true);
     expect(row().getByText(/settings\.ghosts\.detail\.engineRemoteUse\.remoteControlOff/)).toBeTruthy();
     blocked.unmount();
 
-    // The plugin does not offer the mode: no share entry, and the reason is the plugin's.
     const unsupported = renderDetail(engine({ remoteUse: { supported: false, enabled: false } }));
     expect((row().getByRole('switch') as HTMLButtonElement).disabled).toBe(true);
     expect(row().getByText('settings.ghosts.detail.engineRemoteUse.unsupported')).toBeTruthy();
     expect(row().queryByRole('button', { name: /providerShare\.entry/ })).toBeNull();
     unsupported.unmount();
 
-    // Not read yet: nothing rather than a flash of "remote control is off".
     renderDetail(engine(), { remoteControlEnabled: null });
     expect(screen.queryByTestId('plugin-engine-remote-access')).toBeNull();
   });
@@ -413,7 +381,6 @@ describe('plugin providers in the provider list', () => {
     expect(screen.getByRole('status').textContent).toBe('newChat.pluginEngines.unavailable');
     expect(screen.getByTestId('plugin-engine-unavailable').textContent)
       .toBe('settings.providers.plugin.unavailableBannerReason:{"reason":"Sign in with gemini auth"}');
-    // No model listed yet is a normal state with an explanation, not an empty list.
     expect(screen.getByText('settings.providers.plugin.modelsEmpty')).toBeTruthy();
     expect(screen.queryByTestId('plugin-engine-models')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.plugin.openPlugin' }));

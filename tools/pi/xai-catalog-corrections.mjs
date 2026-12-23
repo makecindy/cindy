@@ -1,12 +1,3 @@
-// Official xAI Grok 4.6 reasoning ladder, retrieved 2026-08-16 from
-// https://docs.x.ai/developers/model-capabilities/text/reasoning
-// and https://docs.x.ai/developers/grok-4-6:
-//   low | medium | high (default) | xhigh
-// "xhigh is available on grok-4.6 and later. On models that do not support
-// it, such as grok-4.5, requests with xhigh are treated as high."
-// Pi's public catalog still ships grok-4.6 as supportsReasoningEffort:false
-// with no thinkingLevelMap; re-sync must keep this overlay.
-
 export const XAI_THINKING_CORRECTIONS = {
   "grok-4.6": {
     thinkingLevelMap: {
@@ -48,13 +39,6 @@ export function preferredDefaultEffort(
   return fallbackDefaultEffort(efforts);
 }
 
-// Official contract verified 2026-09-22:
-// https://docs.x.ai/developers/grok-4-7
-// https://docs.x.ai/developers/pricing
-// No separate text output limit; Pi's finite maxTokens is bounded by the shared
-// 500k context, and its serializer reserves space for the input on each request.
-// Add only when absent; upstream capabilities and explicit defaults remain authoritative.
-// Pi rows may omit Cindy's defaultEffort extension, so keep the official default then.
 export function applyGrok47CatalogAddition(providers) {
   const existing = providers.xai?.find((row) => row.id === "grok-4.7");
   if (existing) {
@@ -107,7 +91,6 @@ export function applyGrok47CatalogAddition(providers) {
   return providers;
 }
 
-// Preserve Cindy's already shipped model addition when importing its older pinned binary.
 export function applyPinnedXaiAdditions(providers, version) {
   if (
     version !== "0.85.1" ||

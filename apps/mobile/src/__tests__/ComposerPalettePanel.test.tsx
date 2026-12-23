@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
+import { readSlashCommandCache } from '@/session/composerPaletteCache';
+import { loadSlashPalette, startSlashPaletteLoad } from '@/session/loadSlashPalette';
+
+vi.mock('react-native', async () => {
+  const { createElement } = await import('react');
+  const view = (tag: string) => ({ children, onPress }: { children?: ReactNode; onPress?: () => void }) =>
+    createElement(tag, { onClick: onPress }, children);
+  return { View: view('div'), ScrollView: view('div'), Text: view('span'), Pressable: view('button'),
+    ActivityIndicator: () => null, StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
+});
+vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
+vi.mock('react-i18next', async (original) => ({
+  ...await original<typeof import('react-i18next')>(), useTranslation: () => ({ t: (key: string) => key }),
+}));
+vi.mock('@/theme', async () => {
+  const tokens = await import('@/theme/tokens');
+  return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }),
+    useThemedStyles: (make: (colors: typeof tokens.lightColors) => unknown) => make(tokens.lightColors) };
+});
+
+let root: Root;
+let host: HTMLDivElement;
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  host = document.createElement('div');
+  root = createRoot(host);
+});
+afterEach(() => act(() => root.unmount()));
+
+it('keeps working commands usable when other sources fail and removes the notice on recovery', async () => {
+  const retry = vi.fn();
+  const select = vi.fn();
+  const show = async (failed: boolean) => {
+    const { items, incomplete } = await loadSlashPalette({
+      commands: async () => ({ success: true, commands: [{ kind: 'agent-builtin', name: 'help', description: 'Help' }] }),
+      skills: async () => failed ? { success: false, error: 'internal error' }
+        : { success: true, skills: [{ kind: 'agent-skill', name: 'review', source: 'skill' }] },
+      desktop: async () => {
+        if (failed) throw new Error('private diagnostic');
+        return { success: true, commands: [] };
+      },
+    });
+    await act(async () => root.render(<ComposerPalettePanel failed={incomplete} loading={false} onRetry={retry} testID="slash" emptyText="empty">
+      {items.map(item => <button key={item.name} onClick={() => select(item.name)}>{item.name}</button>)}
+    </ComposerPalettePanel>));
+  };
+  await show(true);
+  expect(host.textContent).toContain('session.recovery.partial');
+  expect(host.textContent).not.toMatch(/empty|private diagnostic|internal error/);
+  const [retryButton, command] = host.querySelectorAll('button');
+  command.click();
+  expect(select).toHaveBeenCalledWith('help');
+  retryButton.click();
+  expect(retry).toHaveBeenCalledTimes(1);
+  await show(false);
+  expect(Array.from(host.querySelectorAll('button'), button => button.textContent)).toEqual(['review', 'help']);
+  expect(host.textContent).not.toContain('session.recovery.partial');
+});
+
+it('distinguishes a failed lookup from a successful empty result and hides retry while loading', async () => {
+  const show = (loading: boolean, failed: boolean) => act(async () => root.render(
+    <ComposerPalettePanel testID="at" emptyText="empty" onRetry={vi.fn()} loading={loading} failed={failed}>{[]}</ComposerPalettePanel>,
+  ));
+  await show(false, true);
+  expect(host.textContent).toContain('session.recovery.listFailed');
+  expect(host.textContent).not.toContain('empty');
+  await show(true, true);
+  expect(host.querySelector('button')).toBeNull();
+  await show(false, false);
+  expect(host.textContent).toBe('empty');
+});
+
+it('updates successful sources while keeping only the failed source from the same list', async () => {
+  const result = await loadSlashPalette({
+    previous: [
+      { kind: 'agent-builtin', name: 'old', description: 'old' },
+      { kind: 'agent-skill', name: 'review', source: 'skill' },
+      { kind: 'desktop', name: 'unsupported', description: 'ignored' },
+    ],
+    commands: async () => ({ success: true, commands: [{ kind: 'agent-builtin', name: 'new', description: 'new' }] }),
+    skills: async () => ({ success: false }),
+  });
+  expect(result.incomplete).toBe(true);
+  expect(result.items.map(item => item.name)).toEqual(['review', 'new']);
+});
+
+it('does not mix workspaces or write a late reply to the cache after dismissal', async () => {
+  const partial = { current: { key: 'other-project', items: [{ kind: 'agent-builtin' as const, name: 'private', description: 'other' }] } };
+  const setItems = vi.fn();
+  const setLoading = vi.fn();
+  const setFailed = vi.fn();
+  const commands = vi.fn(async () => ({ success: true, commands: [] }));
+  const cancel = startSlashPaletteLoad({
+    key: 'current-project', partial, connect: async () => {}, sources: { commands }, setItems, setLoading, setFailed,
+  });
+  expect(setItems).toHaveBeenCalledExactlyOnceWith([]);
+  expect(partial.current).toBeNull();
+  cancel?.();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(commands).not.toHaveBeenCalled();
+  expect(setItems).toHaveBeenCalledTimes(1);
+  expect(readSlashCommandCache('current-project')).toBeNull();
+});

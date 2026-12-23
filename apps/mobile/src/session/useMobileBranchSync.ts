@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isWorktreeChannelNotAllowedError } from './newSessionWorktree';
+import {
+  captureWorktreeRepoCacheScope,
+  getCachedBranchSyncStatus,
+  invalidateWorktreeRepoCache,
+  putCachedBranchSyncStatus,
+} from './worktreeRepoCache';
 
 export const BRANCH_SYNC_ERROR_PREFIX = 'branch-sync:';
 
@@ -55,32 +61,25 @@ export interface MobileBranchSyncState {
   busy: boolean;
   unsupported: boolean;
   disabled: boolean;
-  /** Compact status line shown under branch name (ahead/behind/dirty). */
   details: string;
-  /** Action hint or live result/error message. */
   hint: string;
-  /** Non-empty when last sync produced an error or blocked notice. */
   error?: string;
-  /** Non-empty briefly after a successful sync. */
   resultNotice?: string;
   refresh: () => Promise<void>;
   sync: () => Promise<void>;
 }
 
-/**
- * Mobile branch sync hook (`worktree:branch-sync-status` + `worktree:sync-branch`),
- * matching desktop's bounded waitForResult + operationId continuation contract.
- */
 export function useMobileBranchSync(input: {
   invoke: DeviceInvoke;
   deviceId: string;
   baseRepo: string | null;
   branch: string;
   enabled: boolean;
-  /** Reconnect/presence generation token; changing it allows re-probing a host that previously rejected branch-sync channels. */
   connectionEpoch?: string | number;
 }): MobileBranchSyncState {
-  const { invoke, deviceId, baseRepo, branch, enabled, connectionEpoch } = input;
+  const { invoke, deviceId, baseRepo, branch, connectionEpoch } = input;
+  const unsupportedRemote = branch.startsWith('refs/remotes/') && !branch.startsWith('refs/remotes/origin/');
+  const enabled = input.enabled && !unsupportedRemote;
   const { t } = useTranslation();
   const key = JSON.stringify([deviceId, baseRepo, branch]);
   const unsupportedScope = JSON.stringify([deviceId, connectionEpoch ?? '']);
@@ -95,7 +94,10 @@ export function useMobileBranchSync(input: {
     error?: string;
     missingRemote?: boolean;
     unsupported?: boolean;
-  }>({ key });
+  }>(() => ({
+    key,
+    status: getCachedBranchSyncStatus(deviceId, baseRepo, branch) ?? undefined,
+  }));
 
   const requestRef = useRef(0);
   const busyRef = useRef(false);
@@ -126,8 +128,10 @@ export function useMobileBranchSync(input: {
       return;
     }
     const id = ++requestRef.current;
+    const cacheScope = captureWorktreeRepoCacheScope();
     try {
       const status = (await call(false)) as MobileBranchSyncStatus;
+      if (id === requestRef.current) putCachedBranchSyncStatus(cacheScope, deviceId, baseRepo, branch, status);
       if (currentKey.current === key && id === requestRef.current) {
         unsupportedScopeRef.current = null;
         setSnapshot((old) => ({
@@ -161,7 +165,11 @@ export function useMobileBranchSync(input: {
     if (continuationRef.current && continuationRef.current.key !== key) {
       continuationRef.current = undefined;
     }
-    setSnapshot((old) => (old.key === key ? { ...old, busy: false } : { key }));
+    setSnapshot((old) => (
+      old.key === key
+        ? { ...old, busy: false }
+        : { key, status: getCachedBranchSyncStatus(deviceId, baseRepo, branch) ?? undefined }
+    ));
     if (enabled && deviceId && baseRepo && branch) {
       void refresh();
     }
@@ -185,6 +193,7 @@ export function useMobileBranchSync(input: {
     if (!enabled || !deviceId || !baseRepo || !branch || busyRef.current) return;
     busyRef.current = true;
     const id = ++requestRef.current;
+    const cacheScope = captureWorktreeRepoCacheScope();
     setSnapshot((old) => ({ ...old, key, busy: true, error: undefined, result: undefined }));
     try {
       let reply = (await call(
@@ -196,6 +205,8 @@ export function useMobileBranchSync(input: {
         continuationRef.current = { key, operationId: reply.operationId };
         reply = (await call(true, reply.operationId)) as MobileBranchSyncReply;
       }
+      invalidateWorktreeRepoCache(deviceId, baseRepo);
+      putCachedBranchSyncStatus(cacheScope, deviceId, baseRepo, branch, reply.status);
       if (currentKey.current !== key || id !== requestRef.current) return;
       continuationRef.current = undefined;
       setSnapshot({
@@ -230,7 +241,9 @@ export function useMobileBranchSync(input: {
     }
   }, [baseRepo, branch, call, deviceId, enabled, key, unsupportedScope]);
 
-  const state = snapshot.key === key ? snapshot : { key };
+  const state = snapshot.key === key
+    ? snapshot
+    : { key, status: getCachedBranchSyncStatus(deviceId, baseRepo, branch) ?? undefined };
   const status = state.status;
   const vars = {
     branch,
@@ -307,7 +320,7 @@ export function useMobileBranchSync(input: {
   return {
     status,
     busy: Boolean(state.busy),
-    unsupported: Boolean(state.unsupported),
+    unsupported: unsupportedRemote || Boolean(state.unsupported),
     disabled,
     details,
     hint,

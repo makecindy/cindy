@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useEffect, useState } from "react";
 import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import {
@@ -7,7 +8,6 @@ import {
 import type { RemoteSession } from "@/session/types";
 import { PluginTaskPickerView } from "./PluginTaskPickerView";
 
-/** Host task chooser. Its list is never exposed to plugin JavaScript or cindy.tasks. */
 export function PluginTaskPicker({
   deviceId,
   visible,
@@ -54,7 +54,7 @@ export function PluginTaskPicker({
                     typeof row.id === "string" &&
                     typeof row.title === "string" &&
                     row.status === "active" &&
-                    row.orcaRole !== "worker",
+                    isTaskListSession(row),
                 )
               : [],
           );

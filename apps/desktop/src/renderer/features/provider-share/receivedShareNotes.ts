@@ -36,8 +36,6 @@ function refresh(invalidated = false): Promise<void> {
   const read = { owner, dirty: false, done: Promise.resolve() };
   pending = read;
   read.done = (async () => {
-    // A notification during the read can describe a later commit. Read once more
-    // after the current request settles, even if that superseded request failed.
     try {
       do {
         read.dirty = false;
@@ -88,8 +86,11 @@ function getSnapshot() {
   return snapshot && isDataOwnerGenerationCurrent(snapshot.owner) ? snapshot.notes : empty;
 }
 
-export function useReceivedShareNotes() {
-  return useSyncExternalStore(subscribe, getSnapshot, () => empty);
+const unusedSubscription = () => () => {};
+const emptySnapshot = () => empty;
+
+export function useReceivedShareNotes(active = true) {
+  return useSyncExternalStore(active ? subscribe : unusedSubscription, active ? getSnapshot : emptySnapshot, emptySnapshot);
 }
 
 export function useReceivedShareNoteOwner() {
@@ -107,5 +108,4 @@ export async function loadReceivedShareNote(owner: DataOwnerGeneration, shareId:
 export async function saveReceivedShareNote(owner: DataOwnerGeneration, shareId: string, value: string) {
   if (!owner.dataOwnerId || !isDataOwnerGenerationCurrent(owner)) throw new Error('Account changed');
   await window.electronAPI.providerShare.setReceivedNote(stamp(owner), shareId, value);
-  // Main notifies every subscribed window, including the writer.
 }

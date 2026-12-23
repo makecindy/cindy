@@ -1,52 +1,4 @@
 #!/usr/bin/env node
-// =============================================================================
-// build-ios.mjs —— iOS 纯构建(本机出签名 .ipa,不含任何上传 / 分发 / 发布)
-//
-// 流程(--execute):git 闸门 → expo prebuild → pod install → xcodebuild archive/export
-//       → .ipa + 同名 .dSYMs.zip(崩溃日志符号化用,须与该包一起留存)
-//       → 从 .ipa 回读内嵌 runtimeVersion(EXUpdates.bundle/fingerprint,仅报告)
-//       → 产物留在导出目录并打印路径(--out 可另拷一份)。
-// dry-run 纯本地:校验配置 + 打印计划,git 闸门(含 origin/main 远端比对)只在
-// --execute 时执行,分支/离线环境也能直接看计划。
-//
-// 与发布无关:不读写任何远端(无版本基线拉取、无 OSS/CDN、无分发平台),
-// 版本号(app.json 的 expo.version / expo.ios.buildNumber)按仓内现值烤入,
-// 需要变更请先改 app.json。
-//
-// 用法:
-//   node scripts/build-ios.mjs --region cn                 # dry-run:校验 + 打印计划
-//   node scripts/build-ios.mjs --region cn --execute       # 真正构建(需 macOS + Xcode)
-//
-// 参数:
-//   --region cn|global|dev     必填。从 scripts/self-host-regions.json 取应用身份
-//                              (iosBundleId)与签名描述符(iosSigning)。该文件不入仓
-//                              (gitignore),按 self-host-regions.json.example 复制填写;
-//                              构建必填 authRegion / iosBundleId / iosSigning,以及
-//                              selfhost 包烘焙必填的 tapdb 两字段(global 另需 google
-//                              三字段)——prebuild 期 app.config.js 硬校验,本脚本
-//                              dry-run 预告缺失、--execute 前置拦截;商店 ID / OSS /
-//                              npkgExpectBundle 等纯发布字段可留空。dev 区域还需先按
-//                              config/endpoint.dev.json.example 复制出
-//                              config/endpoint.dev.json(同样 gitignore),并把
-//                              cdnBaseUrl 换成实际的无凭据 HTTPS 基址
-//                              (example 里的 localhost 占位过不了加载校验)。
-//   --execute                  真正构建;缺省 dry-run 只打印计划。
-//   --desktop-version x.y.z    可选。配对的桌面产品线版本号(设置页展示用),
-//                              不传则不注入、设置页不显示该行。
-//   --out <dir>                可选。构建完把 .ipa 与 .dSYMs.zip 另拷到该目录。
-//   --skip-git-gate            跳过 --execute 的 main/clean/HEAD 校验(仅本地迭代用;
-//                              dry-run 本就不校验)。
-//
-// 签名配置(全部本地,仓内零敏感值):
-//   self-host-regions.json 的 <region>.iosSigning:
-//     teamId / profileName / signIdentity   必填(--execute 时校验)
-//     profilePath                           可选;有值时自动安装描述文件到系统目录
-//     exportMethod                          可选;development / ad-hoc / enterprise /
-//                                           app-store,留空默认 development(与旧发布
-//                                           线一致,产物交发布方重签;描述文件为分发
-//                                           类型时填对应值直接出分发签名 .ipa)
-//   证书 p12 / 描述文件本体在仓库外目录,须预先装入本机钥匙串。
-// =============================================================================
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, readdirSync, copyFileSync } from 'node:fs';
@@ -87,7 +39,6 @@ const IOS_BUILD_FAILURE_STAGE = Object.freeze({
 
 let iosBuildFailureStage = IOS_BUILD_FAILURE_STAGE.arguments;
 
-// 只按脚本控制的阶段输出固定诊断，不打印异常消息或环境变量值。
 function reportIosBuildFailure() {
   switch (iosBuildFailureStage) {
     case IOS_BUILD_FAILURE_STAGE.arguments:
@@ -116,22 +67,16 @@ function reportIosBuildFailure() {
   }
 }
 
-// self-host 变体的构建环境(与原发布线同源:prebuild/fingerprint 与安装包一致)。
 function selfhostEnv(region, desktopVersion) {
   const env = {
     ...mobileClientBundleProcessEnv({ authRegion: region.authRegion }),
     EXPO_PUBLIC_XDT_OTA_SELFHOST: '1',
   };
-  // 防止本机 shell / 旧 .env 残留变量混入构建;真实地址只认 config/endpoint*.json。
   delete env.EXPO_PUBLIC_XDT_OTA_URL;
-  // 二级版本号:仅显式传入时注入(空则设置页不显示该行);构建脚本不做任何远端解析。
   if (desktopVersion) env.EXPO_PUBLIC_DESKTOP_VERSION = desktopVersion;
   return stripSelfHostRegionEnv(env);
 }
 
-// 供 dry-run 展示的「本脚本注入的 baked 变量」——只从非 process.env 来源(region
-// JSON / endpoint 文件 / 字面量 / CLI 参数)构造,不把打包机 process.env(含 keystore
-// 口令等机密)引入日志(与 selfhostEnv 注入的同名值一致)。
 function bakedDisplayEnv(region, desktopVersion) {
   return {
     ...mobileClientBundleEnv({ authRegion: region.authRegion }),
@@ -171,9 +116,7 @@ function run(cmd, args, opts = {}) {
 }
 
 async function buildIpa(env, region) {
-  // 签名参数(非机密描述符)由 region JSON 提供,构建时强制解析。
   const sign = resolveIosSigningEnv(region);
-  // prebuild 会调用 cargo(agent-net-native) 且也可能调用 pod，两步都要用补全后的 PATH。
   const podEnv = withUserCargoOnPath({ env: withUserGemPodOnPath({ env }) });
   run(NPX, ['--yes', 'expo', 'prebuild', '--platform', 'ios', '--clean', '--no-install'], { env: podEnv });
   await podInstallBounded({ iosDir: join(MOBILE_DIR, 'ios'), env: podEnv });
@@ -190,15 +133,10 @@ async function buildIpa(env, region) {
     teamId: sign.teamId,
     bundleId: region.iosBundleId,
     profileName: sign.profileName,
-    // 与 archive 的 CODE_SIGN_IDENTITY 同一张证书:避免钥匙串多证书时 export 自选到 profile 外的那张。
     signingCertificate: sign.identity,
-    // 分发方式来自 iosSigning.exportMethod(缺省 development,与旧发布线一致);
-    // 描述文件为 ad-hoc / enterprise / app-store 时须填对应值,export 才能出分发签名 .ipa。
     method: sign.exportMethod,
   }));
 
-  // xcodebuild 的 RN embed 阶段内部触发 expo export:embed 打 JS bundle,无法透传 --clear;
-  // 构建前清 Metro/Babel 缓存,确保 EXPO_PUBLIC_ 变更被重新内联,不吃旧缓存。
   clearBundlerCache({ mobileDir: MOBILE_DIR, log });
 
   ensureProfileInstalled(sign);
@@ -207,9 +145,6 @@ async function buildIpa(env, region) {
     '-archivePath', archivePath, '-sdk', 'iphoneos', 'archive',
     'CODE_SIGN_STYLE=Manual', `DEVELOPMENT_TEAM=${sign.teamId}`,
     `PROVISIONING_PROFILE_SPECIFIER=${sign.profileName}`, `CODE_SIGN_IDENTITY=${sign.identity}`,
-    // Xcode 26 默认开 Explicitly Built Modules,冷构建下 Swift 预扫描解析不到
-    // WechatOpenSDK(post_install 临时落位的手写 modulemap),报 unable to resolve
-    // module dependency。回退隐式模块构建规避(命令行 override,不进包/不影响 fingerprint)。
     'SWIFT_ENABLE_EXPLICIT_MODULES=NO', 'CLANG_ENABLE_EXPLICIT_MODULES=NO',
   ], { env });
   run('xcodebuild', ['-exportArchive', '-archivePath', archivePath, '-exportOptionsPlist', plistPath, '-exportPath', exportDir], { env });
@@ -217,7 +152,6 @@ async function buildIpa(env, region) {
   const ipa = readdirSync(exportDir).find((f) => f.endsWith('.ipa'));
   if (!ipa) throw new Error(`export 未产出 .ipa:${exportDir}`);
   const ipaPath = join(exportDir, ipa);
-  // archive 建在临时目录里:符号必须随 .ipa 一起留下,否则这个版本的线上崩溃日志读不出函数名。
   const symbolsPath = archiveIosSymbols({
     archivePath,
     ipaPath,
@@ -230,11 +164,6 @@ async function buildIpa(env, region) {
 async function main() {
   iosBuildFailureStage = IOS_BUILD_FAILURE_STAGE.arguments;
   const args = parseArgs(process.argv.slice(2));
-  // --region 必填(cn|global|dev):选出本次出包身份 + 签名描述符(见 lib/self-host-region.mjs)。
-  // 不走 resolveSelfHostRegion:它对 dev 强校验发布专用的 npkgExpectBundle,与纯构建
-  // 契约不符。这里等价解析 region,装载用 mode 'local'(纯发布字段——商店 ID / OSS /
-  // npkgExpectBundle——允许留空);构建面身份与 selfhost 烘焙必填字段(tapdb,global
-  // 另有 google)由本脚本自查,口径同 prebuild 期 app.config.js 的硬校验。
   const rawRegion = typeof args.region === 'string' ? args.region.trim() : '';
   if (!rawRegion) {
     throw new Error('必须显式指定 --region cn|global|dev(不提供默认值);例:pnpm mobile:build:ios -- --region global');
@@ -254,11 +183,8 @@ async function main() {
   const version = appJson?.expo?.version ?? '';
   const buildNumber = appJson?.expo?.ios?.buildNumber ?? '';
 
-  // selfhost 烘焙必填字段(prebuild 期 app.config.js 硬校验)提前自查:dry-run 只预告,
-  // --execute 在 prebuild 白跑数分钟之前 fail-fast。
   const missingBake = missingSelfHostBakeFields(region);
 
-  // git 闸门只管真构建:dry-run 纯本地(不做 origin/main 远端比对,分支/离线可跑)。
   if (args.execute) {
     iosBuildFailureStage = IOS_BUILD_FAILURE_STAGE.preflight;
     if (!args.skipGitGate) assertProductionGitGate();
@@ -269,11 +195,9 @@ async function main() {
           '(prebuild 期 app.config.js 硬校验; tapdb 为包内统计防漏填, global 的 google 为 Google 登录配置)',
       );
     }
-    // 签名描述符预检:提前暴露缺配置(取用值在 buildIpa 内再解析一次)。
     resolveIosSigningEnv(region);
   }
 
-  // 计划打印
   console.log('');
   console.log(`target: iOS 纯构建(region=${region.authRegion}, ${region.iosBundleId})`);
   console.log(`version / buildNumber: ${version} / ${buildNumber || '(app.json 未填)'}(取 app.json 现值,构建脚本不做版本决策)`);
@@ -286,8 +210,6 @@ async function main() {
   }
   const display = bakedDisplayEnv(region, desktopVersion);
   for (const line of formatBakedEnvLines(display)) console.log(line);
-  // 实际构建 env 从打包机 process.env 起步(微信 AppId 等公开配置本就由打包机 env 注入),
-  // 计划里如实列出将一并烤入的继承键——只列键名不打值,不引机密入日志。
   const injectedKeys = new Set(Object.keys(display));
   const inheritedPublicKeys = Object.keys(env).filter((k) => k.startsWith('EXPO_PUBLIC_') && !injectedKeys.has(k)).sort();
   console.log(`打包机 env 继承的 EXPO_PUBLIC_*(将随构建一并烤入,仅列键名): ${inheritedPublicKeys.join(', ') || '(无)'}`);
@@ -299,7 +221,6 @@ async function main() {
   iosBuildFailureStage = IOS_BUILD_FAILURE_STAGE.preflight;
   if (process.platform !== 'darwin') throw new Error('--execute 需在 macOS 上运行(xcodebuild)');
 
-  // region / endpoint manifest 自举基址必须齐全(读仓内 config/endpoint*.json,离线可用)。
   assertPublicEnv(env, { variant: 'production', requiredKeys: SELF_HOST_PUBLIC_ENV_KEYS });
 
   iosBuildFailureStage = IOS_BUILD_FAILURE_STAGE.toolchain;
@@ -310,7 +231,6 @@ async function main() {
     : '  warn: archive 未包含 dSYM;这个包的线上崩溃日志将无法还原成函数名');
 
   iosBuildFailureStage = IOS_BUILD_FAILURE_STAGE.artifactValidation;
-  // 权威 runtimeVersion = 真正烤进 .ipa 的 EXUpdates.bundle/fingerprint(仅报告,供发布侧比对)。
   const runtimeVersion = readEmbeddedRuntimeVersionFromIpa(ipaPath);
   log(`  ✓ runtimeVersion(读自 .ipa 内嵌 fingerprint): ${runtimeVersion}`);
 

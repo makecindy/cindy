@@ -1,11 +1,3 @@
-/**
- * Claude 子代理 usage 桥。
- *
- * Claude Code 2.1.199 在并发外部模型子代理场景中会把 task_notification usage 写成 0，
- * 但 loopback proxy 仍能看到每条真实响应的 usage。本模块用 Agent 启动回执中的 prompt
- * 匹配子代理请求，并把真实统计留在 host 内存中供 maker-core 同步读取。
- */
-
 import type { RequestTransform, ResponseObserver } from '@cindy/anthropic-compat-proxy';
 import type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage } from '@cindy/maker-core';
 import { Buffer } from 'node:buffer';
@@ -19,7 +11,6 @@ import {
 
 const MAX_TRACKED_TASKS = 200;
 const MAX_PENDING_REQUESTS = 1_000;
-// Reclaim orphaned receipts if an interrupted session never reaches settlement.
 const ORPHAN_RETENTION_MS = 24 * 60 * 60 * 1_000;
 const MAX_SEGMENTS_PER_TASK = 1_000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -73,7 +64,11 @@ function requestUserTexts(body: Record<string, unknown>): string[] {
   return texts;
 }
 
-const COUNT_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const;
+const PROMPT_COUNT_FIELDS = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const;
+const COUNT_FIELDS = ['output_tokens', ...PROMPT_COUNT_FIELDS] as const;
+type ConfirmedPromptUsage = Partial<Record<typeof PROMPT_COUNT_FIELDS[number], number>> & {
+  cacheCreate1hTokens?: number;
+};
 type BillingUsage = Partial<Record<typeof COUNT_FIELDS[number], number>> & {
   cacheCreate1hTokens?: number;
   speed?: unknown;
@@ -84,8 +79,17 @@ function validCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** Provider usage frames are cumulative snapshots. An omitted field carries no new evidence. */
-function mergeBillingUsage(total: BillingUsage, usage: Record<string, unknown>): boolean {
+function hasFinalPromptSnapshot(usage: Record<string, unknown>): boolean {
+  return validCount(usage.input_tokens)
+    && validCount(usage.output_tokens)
+    && validCount(usage.cache_read_input_tokens);
+}
+
+function mergeBillingUsage(
+  total: BillingUsage,
+  usage: Record<string, unknown>,
+  confirmedPrompt?: ConfirmedPromptUsage,
+): boolean {
   for (const key of COUNT_FIELDS) {
     const count = usage[key];
     if (count === undefined) continue;
@@ -100,9 +104,39 @@ function mergeBillingUsage(total: BillingUsage, usage: Record<string, unknown>):
       total.cacheCreate1hTokens = Math.max(total.cacheCreate1hTokens ?? 0, count);
     }
   }
+  if (confirmedPrompt) {
+    for (const key of PROMPT_COUNT_FIELDS) {
+      const count = usage[key];
+      if (validCount(count)) confirmedPrompt[key] = Math.max(confirmedPrompt[key] ?? 0, count);
+    }
+    if (isPlainObject(usage.cache_creation)) {
+      const count = usage.cache_creation.ephemeral_1h_input_tokens;
+      if (validCount(count)) {
+        confirmedPrompt.cacheCreate1hTokens = Math.max(confirmedPrompt.cacheCreate1hTokens ?? 0, count);
+      }
+    }
+  }
   total.speed = usage.speed ?? total.speed;
   total.tier = usage.service_tier ?? total.tier;
   return true;
+}
+
+function resolveBillingUsage(
+  total: BillingUsage,
+  confirmedPrompt: ConfirmedPromptUsage,
+): BillingUsage {
+  const resolved: BillingUsage = { ...total, ...confirmedPrompt };
+  if (
+    confirmedPrompt.cacheCreate1hTokens === undefined &&
+    confirmedPrompt.cache_creation_input_tokens !== undefined &&
+    resolved.cacheCreate1hTokens !== undefined
+  ) {
+    resolved.cacheCreate1hTokens = Math.min(
+      resolved.cacheCreate1hTokens,
+      confirmedPrompt.cache_creation_input_tokens,
+    );
+  }
+  return resolved;
 }
 
 type BillingReceipt = NonNullable<ClaudeSubagentTaskUsage['billing']>['segments'][number];
@@ -130,8 +164,6 @@ function recordBillingSegment(
   const cache1h = usage.cacheCreate1hTokens ?? 0;
   if (cache1h > cacheCreate) return;
   const id = message.id;
-  // Deduplicate after invocation matching: a stale receipt may share both the
-  // provider ID and the last observed parent with a newly reserved request.
   if (segments.length >= MAX_SEGMENTS_PER_TASK) return;
   segments.push({
     reservedAt, parentToolUseId, id, model: message.model, modelConfirmed: true,
@@ -143,7 +175,6 @@ function recordBillingSegment(
   });
 }
 
-/** In-memory bridge shared by the Claude agent host and loopback proxy observer. */
 export class ClaudeSubagentUsageBridge {
   private readonly tasks = new Map<string, TrackedTask>();
   private readonly reservations = new Map<number, {
@@ -151,7 +182,6 @@ export class ClaudeSubagentUsageBridge {
     billing?: BillingReservation;
   }>();
   private readonly activeResponseCountByTaskId = new Map<string, number>();
-  // A background request can complete before the SDK sends its async launch receipt.
   private readonly segmentsByOwner = new Map<string, {
     taskId: string;
     registered: boolean;
@@ -160,7 +190,6 @@ export class ClaudeSubagentUsageBridge {
   }>();
   private nextRegistrationOrder = 0;
 
-  /** Enforces the task cap without evicting entries still referenced by in-flight responses. */
   private trimTasks(): void {
     const reservedTaskIds = new Set(this.activeResponseCountByTaskId.keys());
     for (const { taskId } of this.reservations.values()) reservedTaskIds.add(taskId);
@@ -215,12 +244,9 @@ export class ClaudeSubagentUsageBridge {
     return candidates[0] ?? null;
   }
 
-  /** Reserves a task while the proxy is handling the request, before responses can reorder. */
   reserveRequest(reqId: number, body: Record<string, unknown>, sdkSessionId?: string, agentId?: string): string | null {
     const reserved = this.reservations.get(reqId);
     if (reserved) return reserved.taskId;
-    // Never evict an in-flight reservation to make room: doing so would also
-    // remove its task from trimTasks() protection before the response is recorded.
     if (this.reservations.size >= MAX_PENDING_REQUESTS) return null;
 
     const selected = agentId ? this.tasks.get(agentId) : this.selectTask(body);
@@ -235,8 +261,6 @@ export class ClaudeSubagentUsageBridge {
       segments = current?.segments;
       if (!segments) {
         if (this.segmentsByOwner.size >= MAX_TRACKED_TASKS) {
-          // Only reclaim abandoned, unregistered owners. An observer may still be writing
-          // through its reservation, or the launched task may be awaiting settlement.
           const protectedTasks = new Set(this.activeResponseCountByTaskId.keys());
           for (const reservation of this.reservations.values()) protectedTasks.add(reservation.taskId);
           for (const [key, entry] of this.segmentsByOwner) {
@@ -266,7 +290,6 @@ export class ClaudeSubagentUsageBridge {
     return this.reservations.get(reqId)?.billing;
   }
 
-  /** Transfers request protection to a compact per-task counter once the response starts. */
   activateReservedTask(reqId: number): string | null {
     const taskId = this.reservations.get(reqId)?.taskId;
     if (!taskId) return null;
@@ -278,12 +301,10 @@ export class ClaudeSubagentUsageBridge {
     return taskId;
   }
 
-  /** Ends the in-flight protection after the response is fully handled. */
   releaseReservedTask(reqId: number): void {
     this.reservations.delete(reqId);
   }
 
-  /** Ends task protection after an active response has committed or been abandoned. */
   releaseActiveTask(taskId: string): void {
     const count = this.activeResponseCountByTaskId.get(taskId);
     if (!count) return;
@@ -305,7 +326,6 @@ export class ClaudeSubagentUsageBridge {
     const task = this.tasks.get(taskId);
     const totalTokens = task ? task.latestInputTokens + task.cumulativeOutputTokens : 0;
     if (sdkSessionId) {
-      // Only billing settlement supplies the SDK session. Notifications read the card total.
       const owner = JSON.stringify([sdkSessionId, taskId]);
       const segments = this.segmentsByOwner.get(owner)?.segments;
       this.segmentsByOwner.delete(owner);
@@ -329,7 +349,6 @@ function numberField(value: Record<string, unknown>, key: string): number {
 
 export const claudeSubagentUsageBridge = new ClaudeSubagentUsageBridge();
 
-/** Reserves a subagent task at request time without changing the outbound body. */
 export function createClaudeSubagentUsageRequestTransform(
   bridge: ClaudeSubagentUsageBridge = claudeSubagentUsageBridge,
 ): RequestTransform {
@@ -344,7 +363,6 @@ export function createClaudeSubagentUsageRequestTransform(
   };
 }
 
-/** Creates a read-only response observer that records only matched subagent responses. */
 export function createClaudeSubagentUsageResponseObserver(
   bridge: ClaudeSubagentUsageBridge = claudeSubagentUsageBridge,
 ): ResponseObserver {
@@ -372,6 +390,7 @@ export function createClaudeSubagentUsageResponseObserver(
 
     let message: Record<string, unknown> | null = null;
     let billingUsage: BillingUsage = {};
+    let confirmedPrompt: ConfirmedPromptUsage = {};
     let sawInputStart = false;
     let sawOutputUpdate = false;
     let responseError = false;
@@ -409,6 +428,7 @@ export function createClaudeSubagentUsageResponseObserver(
         if (!message || message.id !== start?.id) {
           message = start;
           billingUsage = {};
+          confirmedPrompt = {};
           sawInputStart = false;
           sawOutputUpdate = false;
         } else if (!message.model && start?.model) {
@@ -423,7 +443,11 @@ export function createClaudeSubagentUsageResponseObserver(
           : null;
       if (usage) {
         if (billing && (data.type === 'message_start' || data.type === 'message_delta')) {
-          if (!mergeBillingUsage(billingUsage, usage)) responseError = true;
+          const finalPrompt = data.type === 'message_delta' && hasFinalPromptSnapshot(usage);
+          if (!mergeBillingUsage(billingUsage, usage, finalPrompt ? confirmedPrompt : undefined)) {
+            responseError = true;
+          }
+          if (finalPrompt && message) sawInputStart = true;
           if (data.type === 'message_delta' && validCount(usage.output_tokens)) sawOutputUpdate = true;
         }
         const inputTokens = numberField(usage, 'input_tokens')
@@ -474,10 +498,8 @@ export function createClaudeSubagentUsageResponseObserver(
         }
       }
       commitCardUsage();
-      // One HTTP response may carry several SSE cycles for the same message.
-      // Only its clean end and the last cycle's stop establish the billing boundary.
       if (billing && (isJson || cycleStopped) && sawInputStart && sawOutputUpdate && !responseError) {
-        recordBillingSegment(billing, message, billingUsage);
+        recordBillingSegment(billing, message, resolveBillingUsage(billingUsage, confirmedPrompt));
       }
       done = true;
       bridge.releaseActiveTask(taskId);

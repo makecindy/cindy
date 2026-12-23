@@ -1,4 +1,4 @@
-import { useId, type ReactNode, type Ref } from 'react';
+import { useId, type DragEventHandler, type FocusEventHandler, type ReactNode, type Ref } from 'react';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -7,8 +7,7 @@ import { cn } from '@/lib/utils';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import './ThreadPanel.css';
 
-/** Shared chrome for group and private topics. Each keeps its existing reply runtime. */
-export function ThreadPanel({ children, leading, title, actions, onClose, panelRef, resize, rootClientId, inlineActions = true, embedded = false }: {
+export function ThreadPanel({ children, leading, title, actions, onClose, panelRef, resize, rootClientId, inlineActions = true, embedded = false, onFocusCapture, onDragEnter, onDragOver, onDragLeave, onDrop }: {
   children: ReactNode;
   leading?: ReactNode;
   title?: string;
@@ -17,16 +16,19 @@ export function ThreadPanel({ children, leading, title, actions, onClose, panelR
   panelRef?: Ref<HTMLElement>;
   resize?: ThreadPanelResize;
   rootClientId?: string;
-  /** Private topics keep controls in flow; group topics use the main timeline layout. */
   inlineActions?: boolean;
-  /** True when hosted inside a RightSidebar tab body (tab strip owns title, close, popout & resize). */
   embedded?: boolean;
+  onFocusCapture?: FocusEventHandler<HTMLElement>;
+  onDragEnter?: DragEventHandler<HTMLElement>;
+  onDragOver?: DragEventHandler<HTMLElement>;
+  onDragLeave?: DragEventHandler<HTMLElement>;
+  onDrop?: DragEventHandler<HTMLElement>;
 }) {
   const { t } = useTranslation();
   const titleId = useId();
   const activeResize = embedded ? undefined : resize;
   const hasEmbeddedToolbar = embedded && Boolean(leading || actions);
-  return <aside ref={panelRef} aria-labelledby={embedded ? undefined : titleId}
+  return <aside ref={panelRef} onFocusCapture={onFocusCapture} onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} aria-labelledby={embedded ? undefined : titleId}
     aria-label={embedded ? (title ?? t('bots.groupChat.server.topic')) : undefined}
     data-dm-thread-panel={rootClientId}
     data-thread-panel-embedded={embedded ? '' : undefined}
@@ -49,7 +51,7 @@ export function ThreadPanel({ children, leading, title, actions, onClose, panelR
           {actions}
           <Tip text={t('bots.close')}>
             <Button variant="secondary" tone="quiet" size="md"
-              className="w-8 rounded-none px-0 [&::before]:rounded-full"
+              className="w-8 rounded-none px-0 [&.cindy-button::before]:rounded-full enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)]"
               aria-label={t('bots.close')} onClick={onClose}><X size={17} aria-hidden /></Button>
           </Tip>
         </div>
@@ -61,25 +63,25 @@ export function ThreadPanel({ children, leading, title, actions, onClose, panelR
       </div>
     ) : null}
     {children}
-    {/* Keep the Shift+Tab route from Close back into the parent chat. */}
     {activeResize && <div role="separator" aria-orientation="vertical" aria-label={t('diffPanel.shell.resizeHandleAria')}
       tabIndex={0} {...activeResize.handleProps}
       className="absolute inset-y-0 left-0 z-raised w-2 touch-none cursor-col-resize hover:border-l hover:border-[var(--text-tertiary)] focus-visible:border-l focus-visible:border-[var(--focus-ring)] focus-visible:outline-none" />}
   </aside>;
 }
 
-/** Lives inside the reply scroller: the root never gets a separate height cap or scrollbar. */
-export function ThreadPanelRoot({ children, replyCount, testId }: {
+export function ThreadPanelRoot({ children, replyCount, testId, action }: {
   children: ReactNode;
   replyCount?: number;
   testId?: string;
+  action?: ReactNode;
 }) {
   const { t } = useTranslation();
   return <>
     {children}
-    <div data-testid={testId} data-thread-replies="" className="mt-4 flex select-none items-center gap-3 text-12 text-[var(--text-tertiary)]">
+    <div data-testid={testId} data-thread-replies="" className="mt-4 flex min-h-6 select-none items-center gap-3 text-12 text-[var(--text-tertiary)]">
       <span className="shrink-0">{replyCount ? t('bots.groupChat.server.replyCount', { count: replyCount }) : t('bots.groupChat.server.replies')}</span>
       <span aria-hidden className="h-px flex-1 bg-[var(--border-default)]" />
+      {action ? <span className="shrink-0">{action}</span> : null}
     </div>
   </>;
 }

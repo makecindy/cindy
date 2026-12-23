@@ -1,27 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DesktopLocalState } from '../../../shared/remoteDesktop';
-import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import * as Dialog from '@radix-ui/react-dialog';
+import { X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { useHeldWhileBlockingPrompt } from '@/components/ui/blocking-prompt-hold';
+import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { RemoteDesktopPermissions } from '@/components/settings/RemoteDesktopPermissions';
 
-/** Main-window permission guide; it has no capture or media bridge. The
- * controlled-desktop notice is the on-screen overlay alone (controlledOverlay.ts):
- * the main window is part of what the viewer receives. */
 export function RemoteDesktopHost() {
   const { t } = useTranslation();
   const [state, setState] = useState<DesktopLocalState | null>(null);
   const stateRevision = useRef(0);
+  const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const api = window.electronAPI?.remoteDesktop;
     if (!api) return;
     let disposed = false;
     let readingState = false;
-    // A change that lands while a read is in flight gets exactly one follow-up
-    // read: the last open/close is never lost and reads never pile up.
     let rereadPending = false;
-    // Main pushes GUIDE_CHANGED whenever the guide opens or closes; reading only
-    // then replaces the old unconditional 1s state() poll, which cost one IPC per
-    // second for the whole life of the main window.
     const refresh = () => {
       if (disposed) return;
       if (readingState) {
@@ -30,8 +27,6 @@ export function RemoteDesktopHost() {
       }
       readingState = true;
       rereadPending = false;
-      // A read sent before a local dismiss may still report the open guide.
-      // Main handles invokes in order, so a read sent after it is current.
       const revision = stateRevision.current;
       void api
         .state()
@@ -44,7 +39,6 @@ export function RemoteDesktopHost() {
           if (rereadPending) refresh();
         });
     };
-    // Subscribe before the first read so a guide opened in between still arrives.
     const unsubscribe = api.onPermissionGuideChanged(refresh);
     refresh();
     return () => {
@@ -52,23 +46,54 @@ export function RemoteDesktopHost() {
       unsubscribe();
     };
   }, []);
-  if (!state) return null;
+  const open = useHeldWhileBlockingPrompt(Boolean(state?.permissionGuide));
   return (
-    <ConfirmDialog
-      open={Boolean(state.permissionGuide)}
-      onOpenChange={(open) => {
-        if (!open) {
-          stateRevision.current++;
-          setState((previous) => (previous ? { ...previous, permissionGuide: false } : previous));
-          void window.electronAPI.remoteDesktop.dismissPermissionGuide().catch(() => {});
-        }
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (next) return;
+        stateRevision.current++;
+        setState((previous) => (previous ? { ...previous, permissionGuide: false } : previous));
+        void window.electronAPI.remoteDesktop.dismissPermissionGuide().catch(() => {});
       }}
-      title={t('remoteDesktop.permissionsTitle')}
-      describeContent
-      content={state.permissionGuide ? <RemoteDesktopPermissions /> : null}
-      confirmText={t('remoteDesktop.closePermissionGuide')}
-      showCancel={false}
-      maxWidth={460}
-    />
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" style={WINDOW_DRAG_STYLE} />
+        <Dialog.Content
+          className="modal-panel fixed inset-0 z-modal m-auto flex h-fit max-h-[90vh] w-[min(470px,calc(100vw-24px))] flex-col gap-3 p-4"
+          style={WINDOW_NO_DRAG_STYLE}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            heading.current?.focus();
+          }}
+          onPointerDownOutside={(event) => event.preventDefault()}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <Dialog.Title
+              ref={heading}
+              tabIndex={-1}
+              className="text-lg font-medium text-[var(--confirm-title)] outline-none"
+            >
+              {t('remoteDesktop.permissionsTitle')}
+            </Dialog.Title>
+            <Dialog.Close asChild>
+              <Button
+                variant="secondary"
+                tone="quiet"
+                className="w-8 px-0"
+                aria-label={t('remoteDesktop.closePermissionGuide')}
+              >
+                <X size={16} aria-hidden />
+              </Button>
+            </Dialog.Close>
+          </div>
+          <Dialog.Description asChild>
+            <div className="min-h-0 overflow-y-auto overscroll-contain">
+              <RemoteDesktopPermissions />
+            </div>
+          </Dialog.Description>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

@@ -8,6 +8,7 @@ import {
   hydrateGroupThreadListTabState,
   hydrateGroupThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
+import { captureGroupMentionReadingIntent } from '@/features/bots/useGroupMentionPaneFocus';
 import {
   ensureSidebarTabWindowsStateReady,
   findPoppedOutTabIdByTopicKey,
@@ -66,20 +67,18 @@ async function focusPoppedOutTopicTab(
   });
 }
 
-/**
- * Opens or focuses a group topic tab inside the group's RightSidebar bucket.
- * If that topic tab is already popped out in its own window, focuses that window instead.
- */
 export async function openGroupThreadTab(opts: {
   groupId: string;
   rootId: string;
   title?: string;
   focusMessageId?: string;
+  focusPersonalMention?: boolean;
 }): Promise<string> {
   const sessionId = botGroupSidebarSessionId(opts.groupId);
   const topicKey = groupThreadTopicKey(opts.groupId, opts.rootId);
-  const focusPatch = opts.focusMessageId
-    ? { focusMessageId: opts.focusMessageId, focusNonce: nextFocusNonce() }
+  const focusNonce = opts.focusMessageId ? nextFocusNonce() : undefined;
+  const focusPatch = opts.focusMessageId && focusNonce !== undefined
+    ? { focusMessageId: opts.focusMessageId, focusNonce, focusReadingIntent: captureGroupMentionReadingIntent(), ...(opts.focusPersonalMention ? { focusMentionNonce: focusNonce } : {}) }
     : undefined;
 
   await ensureSidebarTabWindowsStateReady();
@@ -169,7 +168,6 @@ export async function openGroupThreadTab(opts: {
   return tab.id;
 }
 
-/** Opens or focuses the singleton topic-index tab for a group chat. */
 export async function openGroupThreadListTab(opts: {
   groupId: string;
   filter?: BotGroupThreadFilter;
@@ -257,7 +255,6 @@ export async function openGroupThreadListTab(opts: {
   return tab.id;
 }
 
-/** Toggles the group's topic-index tab in the RightSidebar (closes if already active & visible). */
 export async function toggleGroupThreadListTab(
   groupId: string,
   sidebarCollapsed: boolean,
@@ -291,18 +288,15 @@ export async function toggleGroupThreadListTab(
   await openGroupThreadListTab({ groupId });
 }
 
-/**
- * Opens or focuses a companion private-chat topic tab inside the companion's RightSidebar bucket.
- * If already popped out in an independent window, focuses that window instead.
- */
 export async function openDmThreadTab(opts: {
   botId: string;
+  sidebarSessionId?: string;
   rootSessionId: string;
   rootClientId: string;
   threadSessionId?: string | null;
   title?: string;
 }): Promise<string> {
-  const sessionId = opts.rootSessionId;
+  const sessionId = opts.sidebarSessionId ?? opts.rootSessionId;
   const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId);
 
   await ensureSidebarTabWindowsStateReady();
@@ -321,7 +315,7 @@ export async function openDmThreadTab(opts: {
   const existing = bucket.tabs.find((tab) => {
     if (tab.kind !== 'dm-thread') return false;
     const state = hydrateDmThreadTabState(tab.state);
-    return state.rootClientId === opts.rootClientId;
+    return (state.rootSessionId || sessionId) === opts.rootSessionId && state.rootClientId === opts.rootClientId;
   });
 
   if (existing) {

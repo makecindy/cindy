@@ -12,10 +12,14 @@ export interface SessionModelSelection {
 type Selection = SessionModelSelection;
 type Admission = Parameters<typeof resolveSendToSessionExecutionConfig>[0];
 
-/** Opening was refused before any task was written. A caller can opt in to its own fallback. */
-export class SessionModelUnavailableError extends Error {}
+export class SessionModelUnavailableError extends Error {
+  override readonly name = 'SessionModelUnavailableError';
+}
 
-/** Shared Session model selection. Callers supply authorized defaults; no caller-specific lifecycle or permissions. */
+export class SessionEffortUnsupportedError extends Error {
+  override readonly name = 'SessionEffortUnsupportedError';
+}
+
 export function resolveSessionExecutionSelection(params: {
   selection: Selection;
   source?: SessionExecutionSelection;
@@ -24,6 +28,7 @@ export function resolveSessionExecutionSelection(params: {
   providerRouting: Admission['providerRouting'];
   hasCindyAiApiKey: boolean;
   locationChanged?: boolean;
+  omitUnsupportedEffort?: boolean;
 }): SessionExecutionSelection {
   const { selection, source, providerRouting } = params;
   if (selection.agentKind === 'acp') throw new Error('插件引擎任务不经内置模型目录选路');
@@ -32,15 +37,19 @@ export function resolveSessionExecutionSelection(params: {
   const recover = '请在任务中重新选择模型，或在「设置 → 模型供应商」修复连接后重试。';
   if (!agentKind || !model) throw new SessionModelUnavailableError(`尚未选择任务模型。请先选择新任务模型，或${recover}`);
   if (!params.availableAgents.includes(agentKind)) throw new SessionModelUnavailableError(`Agent ${agentKind} 当前不可用。${recover}`);
-  // An old partial override may change engines/models. Never borrow the previous
-  // model's provider or tuning; choose only a route for this exact requested model.
   const sameIdentity = source?.agentKind === agentKind && source.model === model;
   const providerId = selection.providerId ?? (sameIdentity ? source?.providerId : undefined)
     ?? providerRouting.resolveDefaultProviderIdForModel(agentKind, model);
-  const routeModel = providerRouting.availability[agentKind]?.find(p => p.id === providerId)?.effortMetaByModel?.[model];
+  const resolvedProviderId = providerId || providerRouting.resolveDefaultProviderIdForModel(agentKind, model);
+  const routeModel = providerRouting.availability[agentKind]?.find(p => p.id === resolvedProviderId)?.effortMetaByModel?.[model];
   const metadata = routeModel ?? params.availableModels.find(m => m.id === model);
   const defaultEffort = metadata?.defaultEffort;
-  const effort = selection.effort ?? (sameIdentity ? source?.effort : undefined)
+  const requestedEffort = selection.effort ?? (sameIdentity ? source?.effort : undefined);
+  const effortSupported = !requestedEffort
+    || metadata?.effortsUnknown === true
+    || metadata?.efforts?.includes(requestedEffort) === true;
+  const effectiveEffort = params.omitUnsupportedEffort && !effortSupported ? undefined : requestedEffort;
+  const effort = effectiveEffort
     ?? (defaultEffort && metadata?.efforts?.includes(defaultEffort) ? defaultEffort : undefined);
   const candidate: SessionExecutionSelection = {
     agentKind, model, providerId, effort: (effort || undefined) as Effort | undefined,
@@ -53,8 +62,17 @@ export function resolveSessionExecutionSelection(params: {
   });
   if (!result.ok) {
     const message = `${result.message} ${recover}不会自动更换模型或供应商。`;
+    const isUnsupportedEffort = !result.modelMissing
+      && result.errorCode === 'INVALID_ARGS'
+      && candidate.effort !== undefined
+      && metadata !== undefined
+      && metadata.effortsUnknown !== true
+      && !metadata.efforts?.includes(candidate.effort);
     const error = result.modelMissing || result.errorCode === 'PROVIDER_ROUTE_UNAVAILABLE'
-      ? new SessionModelUnavailableError(message) : new Error(message);
+      ? new SessionModelUnavailableError(message)
+      : isUnsupportedEffort
+        ? new SessionEffortUnsupportedError(message)
+        : new Error(message);
     throw Object.assign(error, { code: result.errorCode });
   }
   return result.config;
@@ -67,15 +85,10 @@ export interface SessionExecutionResolverDeps {
   availableAgents(): readonly AgentKind[];
   availableModels(agent: AgentKind): Admission['availableModels'];
   readProviderRouting(): Promise<Admission['providerRouting']>;
-  /** Optional non-blocking snapshot reader tried first when providerId is already explicit. */
   readFastProviderRouting?: () => Promise<Admission['providerRouting']>;
   hasCindyAiApiKey(): boolean;
 }
 
-/**
- * Only the Host supplies a caller's session ID. Without one, undefined permits the
- * new-task draft and null resolves the selection from the model catalog alone.
- */
 export function createSessionExecutionResolver(deps: SessionExecutionResolverDeps) {
   return async (selection: Selection, sourceSessionId?: string | null,
     existing?: { agentKind: string; model: string; providerId?: string | null; effort?: string | null; fastMode?: boolean | 'ultrafast' },
@@ -106,11 +119,6 @@ export function createSessionExecutionResolver(deps: SessionExecutionResolverDep
         availableModels: agent ? deps.availableModels(agent) : [],
         hasCindyAiApiKey: deps.hasCindyAiApiKey(),
       });
-    // When the caller already pins an explicit providerId (ordinary New Task / caller reuse),
-    // try the in-memory snapshot first so opening a Codex or warm session never blocks on
-    // unrelated CLI probes (`claude auth status`) or subscription pool refreshes. If the
-    // snapshot cannot admit the selection (e.g. cold first claim/discovery), fall through to
-    // the full post-claim reader so behavior and error messages remain identical.
     if (explicitProviderId && deps.readFastProviderRouting) {
       try {
         const fastRouting = await deps.readFastProviderRouting();

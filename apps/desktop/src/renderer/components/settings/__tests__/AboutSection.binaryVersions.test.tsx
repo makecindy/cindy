@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     i18n: { language: 'zh-CN' },
-    // Append the product name so each harness row's actions stay distinguishable.
     t: (key: string, values?: { name?: string }) => (values?.name ? `${key} ${values.name}` : key),
   }),
+}));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuthUser: () => null,
 }));
 
 import { AgentVersionsRows } from '../AboutSection';
@@ -37,7 +39,7 @@ function mockOnline(byKind: Partial<Record<'claude-code' | 'codex', Online>>) {
   );
 }
 
-async function openMenu(name: 'Claude Code' | 'Codex') {
+async function openMenu(name: 'Claude Code' | 'Codex' | 'Pi') {
   await waitFor(() => expect(screen.queryByText('settings.about.harnessChecking')).toBeNull());
   fireEvent.keyDown(screen.getByRole('button', { name: `settings.about.harnessManage ${name}` }), { key: 'ArrowDown' });
   await screen.findByRole('menu');
@@ -105,6 +107,37 @@ describe('AboutSection agent binary versions', () => {
     });
   });
 
+  it('reads Host versions without checking for updates until requested and never offers a local update', async () => {
+    Object.assign(window.electronAPI, { hostClientMode: true, appDisplayVersion: '7.8.9' });
+    getBinaryVersion.mockImplementation((kind: string, options?: { checkLatest?: boolean }) =>
+      Promise.resolve({ ...versionResult(kind, options, CODEX_UPDATE),
+        version: { 'claude-code': '1.0.1', codex: '1.0.2', pi: '1.0.3' }[kind] }),
+    );
+    renderRows();
+
+    expect(screen.getByText('settings.about.desktopClientVersionLabel')).toBeTruthy();
+    expect(screen.getByText('7.8.9')).toBeTruthy();
+    await screen.findByText('1.0.3');
+    expect(getBinaryVersion.mock.calls).toEqual([['claude-code'], ['codex'], ['pi']]);
+    for (const [name, version] of [['Claude Code', '1.0.1'], ['Codex', '1.0.2'], ['Pi', '1.0.3']]) {
+      expect(screen.getByText(`settings.about.hostVersionLabel ${name}`)).toBeTruthy();
+      expect(screen.getByText(version)).toBeTruthy();
+    }
+    expect(getState).not.toHaveBeenCalled();
+    await openMenu('Pi');
+    const update = screen.getByRole('menuitem', { name: /harnessUpdateButton Pi/ });
+    expect(update.getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByText('settings.about.hostHarnessUpdateUnavailable')).toBeTruthy();
+    fireEvent.click(update);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessCheck' }));
+    expect(getBinaryVersion).toHaveBeenCalledTimes(4);
+    expect(getBinaryVersion).toHaveBeenLastCalledWith('pi', { checkLatest: true });
+    await openMenu('Pi');
+    expect(screen.getByRole('menuitem', { name: /harnessUpdateButton Pi.*1\.1\.0/ }).getAttribute('aria-disabled')).toBe('true');
+    expect(prepareHarnessUpdate).not.toHaveBeenCalled();
+    expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
+  });
+
   it('shows the existing not-ready state when Pi is unavailable', async () => {
     getState.mockResolvedValue({ currentVersion: null, restartRequired: false, official: { release: null }, upstream: { release: null }, operation: null });
     mockOnline({});
@@ -127,7 +160,6 @@ describe('AboutSection agent binary versions', () => {
   });
 
   it('keeps Pi-style collapsed rows and marks only the harness Main reports as newer', async () => {
-    // A local build newer than the channel manifest differs but is not an update.
     mockOnline({ 'claude-code': { latestVersion: '0.9.0', updateAvailable: false }, codex: CODEX_UPDATE });
 
     renderRows();
@@ -226,6 +258,34 @@ describe('AboutSection agent binary versions', () => {
     expect(screen.getByRole('menuitem', { name: /harnessUpdateButton Codex.*1\.1\.0/ }).getAttribute('aria-disabled')).toBe('true');
   });
 
+  it('applies a hot-updated harness in place without opening a restart confirmation', async () => {
+    let codexVersion = '1.0.0';
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      const local = { kind, binaryPath: `/${kind}/${codexVersion}`, version: kind === 'codex' ? codexVersion : '1.0.0', latestCheckFailed: false };
+      if (!options?.checkLatest || kind !== 'codex') return Promise.resolve({ ...local, latestVersion: null, updateAvailable: false });
+      return Promise.resolve({
+        ...local,
+        latestVersion: '1.1.0',
+        updateAvailable: codexVersion !== '1.1.0',
+      });
+    });
+    prepareHarnessUpdate.mockImplementationOnce(async () => {
+      codexVersion = '1.1.0';
+      return { ready: true, applied: true };
+    });
+
+    renderRows();
+    await screen.findByText('settings.about.harnessUpdateAvailable');
+    await openMenu('Codex');
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /harnessUpdateButton Codex/ }));
+    await waitFor(() => expect(screen.getByText('1.1.0')).toBeTruthy());
+    expect(prepareHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', '1.1.0');
+    expect(screen.queryByText('settings.about.harnessUpdateDescription Codex')).toBeNull();
+    expect(anyActivityBlockingRelaunch).not.toHaveBeenCalled();
+    expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
+  });
+
   it('requires confirmation and relaunches only for the confirmed harness', async () => {
     mockOnline({ codex: { ...CODEX_UPDATE, latestVersion: 'v1.1.0' } });
     relaunchForHarnessUpdate.mockResolvedValue({ accepted: true });
@@ -241,8 +301,6 @@ describe('AboutSection agent binary versions', () => {
     await waitFor(() => expect(relaunchForHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', 'v1.1.0'));
   });
 
-  // Manual updates now prepare outside Splash. Keep restart confirmation after
-  // the transfer, and leave failed or abandoned requests safe to retry. Tier: unit.
   it('shows preparation before asking to restart and permits a retry after download failure', async () => {
     mockOnline({ codex: CODEX_UPDATE });
     const preparation = Promise.withResolvers<{ ready: true }>();
@@ -293,6 +351,57 @@ describe('AboutSection agent binary versions', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'settings.about.harnessUpdateConfirm Codex' }));
     await waitFor(() => expect(relaunchForHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', '1.1.0'));
+  });
+
+  it('preserves a previously known version when a later checkLatest re-probe fails transiently', async () => {
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      if (kind === 'claude-code' && options?.checkLatest) {
+        return Promise.resolve({
+          kind,
+          binaryPath: '/claude-code',
+          version: null,
+          error: '/claude-code --version timed out after 20000ms (SIGTERM)',
+          latestVersion: '2.2.0',
+          updateAvailable: false,
+          latestCheckFailed: false,
+        });
+      }
+      return Promise.resolve({
+        ...versionResult(kind, options, null),
+        version: kind === 'claude-code' ? '2.1.337 (Claude Code)' : 'codex-cli 0.174.0',
+      });
+    });
+
+    renderRows();
+
+    await screen.findByText('settings.about.harnessCheckFailed');
+    expect(screen.getByText('2.1.337')).toBeTruthy();
+    expect(screen.queryByText('settings.about.version.unknown')).toBeNull();
+  });
+
+  it('transitions to notReady when checkLatest reports binary_not_ready', async () => {
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      if (kind === 'claude-code' && options?.checkLatest) {
+        return Promise.resolve({
+          kind,
+          binaryPath: null,
+          version: null,
+          error: 'binary_not_ready',
+          latestVersion: null,
+          updateAvailable: false,
+          latestCheckFailed: false,
+        });
+      }
+      return Promise.resolve({
+        ...versionResult(kind, options, null),
+        version: kind === 'claude-code' ? '2.1.337 (Claude Code)' : 'codex-cli 0.174.0',
+      });
+    });
+
+    renderRows();
+
+    await screen.findByText('settings.about.version.notReady');
+    expect(screen.queryByText('2.1.337')).toBeNull();
   });
 
   it('does not relaunch when the busy probe fails and the interruption warning is declined', async () => {

@@ -1,10 +1,3 @@
-/**
- * MobilePermissionPickerList —— 权限模式选择的行列表(新建会话页 + 会话内 composer 共用;
- * iOS 见 MobilePermissionPickerList.ios.tsx)。
- *
- * 每行 = 权限图标(`permissionPresentation`,与桌面 PermissionSelector 对齐)+ 文案 + 选中勾号。
- * 所有模式保持中性，以勾号标记当前选择，每项直接显示说明。
- */
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
@@ -67,8 +60,6 @@ export function MobilePermissionPickerList({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  // 计划模式已迁移到 + 号 Context 面板的专属入口(点击即进入),权限下拉不再展示 plan;
-  // 当前模式为 plan 时列表无高亮行,从这里选任意模式即退出计划模式。
   const visibleOptions = permissionOptionsForDisplay(options, activeMode);
   return (
     <>

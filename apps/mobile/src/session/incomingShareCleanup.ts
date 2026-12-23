@@ -4,12 +4,6 @@ import { deleteAsync } from 'expo-file-system/legacy';
 const SHARE_COPY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const SHARE_DIRECTORY = /^cindy-share-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 
-/** Reclaim copies orphaned by native-slot replacement or process termination.
- * Only our direct UUID directories expire, never the user's original files.
- * Age is the directory's creation time (or modification time when unavailable on
- * Android filesystems), not the imported file's timestamp.
- * An expired pending share must be shared again; normal uploads clean up sooner.
- */
 export async function cleanupExpiredIncomingShares(now = Date.now()): Promise<void> {
   const roots: Directory[] = [];
   const seen = new Set<string>();
@@ -23,14 +17,12 @@ export async function cleanupExpiredIncomingShares(now = Date.now()): Promise<vo
   try {
     for (const root of Object.values(Paths.appleSharedContainers ?? {})) addRoot(root);
   } catch {
-    // Non-Apple platforms or older binaries without App Group container access.
   }
   try {
     const { getShareContainerUri } = await import('@/session/incomingShareNative');
     const containerUri = getShareContainerUri();
     if (containerUri) addRoot(new Directory(containerUri));
   } catch {
-    // Older binaries or test environments without the native incoming-share module.
   }
   for (const root of roots) {
     let entries;
@@ -44,7 +36,6 @@ export async function cleanupExpiredIncomingShares(now = Date.now()): Promise<vo
           || now - created < SHARE_COPY_RETENTION_MS) continue;
         await deleteAsync(entry.uri, { idempotent: true });
       } catch {
-        // Best effort: inaccessible or concurrently removed entries retry on foreground.
       }
     }
   }

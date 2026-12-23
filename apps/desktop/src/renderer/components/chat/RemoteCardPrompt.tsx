@@ -8,13 +8,8 @@ import {
 } from '@/cindy-brain/ghostCardActions';
 import { GhostCardModelSelect } from './GhostCardModelSelect';
 
-/**
- * A request the remote plugin made while handling this card's click. One view answers it:
- * confirmations use the app's dialog here; a model request is returned for the caller to show.
- */
 export function useRemoteCardPromptFor(callId: string): Extract<RemoteCardPrompt, { kind: 'model' }> | undefined {
   const prompt = useSyncExternalStore(subscribeRemoteCardPrompts, () => getRemoteCardPrompt(callId));
-  // Some card views (the detached mail editor) have no app dialog; another view of the card answers.
   const confirm = useOptionalConfirmDialog()?.confirm;
   const [owned, setOwned] = useState<RemoteCardPrompt>();
   useEffect(() => {
@@ -37,7 +32,6 @@ export function useRemoteCardPromptFor(callId: string): Extract<RemoteCardPrompt
   return owned?.kind === 'model' && owned === prompt ? owned : undefined;
 }
 
-/** The plugin asked for a model; the menu opens at the card's top edge. */
 export function RemoteCardModelRequest({ prompt }: { prompt: Extract<RemoteCardPrompt, { kind: 'model' }> }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(true);

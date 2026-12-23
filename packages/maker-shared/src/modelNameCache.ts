@@ -1,19 +1,3 @@
-/**
- * 模型展示名缓存:冷启动、新建远端任务或目录尚未返回的首帧,用上次权威目录查到的
- * 可读名代替原始模型 ID(slug)。Desktop(localStorage)与 Mobile(AsyncStorage)
- * 各自注入存储,共用这里的隔离、上限与失效规则。
- *
- * - 按账号(scope)分存储键,按执行设备 + 来源 + Agent + 模型 ID 分条目。
- * - 显式来源(providerId / pluginId)只精确命中,绝不借用其它供应商的同名模型。
- * - 条目与序列化体积都有上限,超出时按最近写入顺序淘汰最旧的条目。
- * - 存储读写失败(含 QuotaExceededError)只退化为内存态,不抛错;读失败时不回写,
- *   避免用残缺内容覆盖读不出来的旧数据。
- * - 换账号/登出时代次递增:旧代次的写入一律丢弃,在途的异步读取也不会回填。
- *
- * 只是展示缓存:路由、能力、可用性与失败态仍以实时目录为准,调用方只能在目录
- * 尚未就绪时读取,并且只能把权威目录真正查到的名字写进来。
- */
-
 export interface ModelNameCacheStorage {
   getItem(key: string): string | null | Promise<string | null>;
   setItem(key: string, value: string): void | Promise<void>;
@@ -21,11 +5,8 @@ export interface ModelNameCacheStorage {
 }
 
 export interface ModelNameCacheKey {
-  /** 执行设备;缺省 = 本机。 */
   deviceId?: string | null;
-  /** 显式选定的供应商;缺省 = 跟随默认路由。 */
   providerId?: string | null;
-  /** 插件引擎的模型按插件归属,与 providerId 互斥(同时给出时以插件为准)。 */
   pluginId?: string | null;
   agentKind?: string | null;
   modelId: string;
@@ -33,31 +14,20 @@ export interface ModelNameCacheKey {
 
 export interface ModelNameCacheOptions {
   storage?: ModelNameCacheStorage | null;
-  /** 存储键前缀,账号 scope 经 encodeURIComponent 后拼在后面。 */
   keyPrefix: string;
   maxEntries?: number;
   maxBytes?: number;
 }
 
 export interface ModelNameCache {
-  /** 切换账号作用域(null = 未登录,不读不写)。同一 scope 重复调用不做任何事。 */
   setScope(scope: string | null): void;
   getScope(): string | null;
-  /** 每次切换作用域或清理时递增;调用方在发起写入时捕获,用于丢弃旧代次的回写。 */
   getGeneration(): number;
-  /** 订阅缓存内容变化(读取完成、写入、清理)。 */
   subscribe(listener: () => void): () => void;
-  /** 变化计数,供 useSyncExternalStore 一类的快照比较。 */
   getVersion(): number;
   get(key: ModelNameCacheKey): string | undefined;
-  /**
-   * 记录权威目录查到的名字。传入 generation 时,只有与当前代次一致才写入。
-   * 返回是否真的改变了缓存。
-   */
   record(key: ModelNameCacheKey, name: string, generation?: number): boolean;
-  /** 删除某账号的持久数据;若正是当前作用域,同时清空内存并递增代次。 */
   clearScope(scope: string): Promise<void>;
-  /** 等待已排队的读写完成(测试与退到后台前使用)。 */
   flush(): Promise<void>;
 }
 
@@ -85,7 +55,6 @@ function source(key: ModelNameCacheKey): [kind: '' | 'p' | 'g', id: string] | nu
   return ['', ''];
 }
 
-/** 条目键:[设备, 来源类型, 来源 id, Agent, 模型 id]。非法输入返回 null(不读不写)。 */
 function entryParts(key: ModelNameCacheKey): string[] | null {
   const modelId = cleanId(key.modelId);
   const origin = source(key);
@@ -122,7 +91,6 @@ interface Scope {
   readonly id: string;
   readonly storageKey: string;
   readonly generation: number;
-  /** 插入顺序 = 写入先后,第一个最旧。Map 不受 `__proto__` / `constructor` 一类键影响。 */
   readonly entries: Map<string, string>;
   readFailed: boolean;
   dirty: boolean;
@@ -143,7 +111,7 @@ export function createModelNameCache(options: ModelNameCacheOptions): ModelNameC
   const notify = () => {
     version += 1;
     for (const listener of [...listeners]) {
-      try { listener(); } catch { /* 一个订阅者出错不影响其它订阅者。 */ }
+      try { listener(); } catch { }
     }
   };
   const enqueue = (work: () => void | Promise<void>) => {
@@ -151,7 +119,6 @@ export function createModelNameCache(options: ModelNameCacheOptions): ModelNameC
     return queue;
   };
 
-  /** 从最旧开始淘汰,直到条目数与序列化体积都在上限内。返回要写入的文本。 */
   function bounded(scope: Scope): string {
     while (scope.entries.size > maxEntries) {
       scope.entries.delete(scope.entries.keys().next().value as string);
@@ -169,14 +136,12 @@ export function createModelNameCache(options: ModelNameCacheOptions): ModelNameC
     scope.writeQueued = true;
     void enqueue(async () => {
       scope.writeQueued = false;
-      // 作用域已切走(换账号/登出)或内容未变:旧代次的内容不能落到任何账号下。
       if (active !== scope || !scope.dirty || scope.readFailed) return;
       scope.dirty = false;
       try {
         if (scope.entries.size === 0) await storage.removeItem(scope.storageKey);
         else await storage.setItem(scope.storageKey, bounded(scope));
       } catch {
-        // QuotaExceededError 等:保留内存里的名字,下次写入时再试。
         scope.dirty = true;
       }
     });
@@ -185,7 +150,6 @@ export function createModelNameCache(options: ModelNameCacheOptions): ModelNameC
   function hydrate(scope: Scope, raw: string | null): void {
     if (active !== scope) return;
     let rewrite = false;
-    // 读取完成前已经写入的名字更新,排在已保存条目之后、且不被旧值覆盖。
     const newer = [...scope.entries];
     if (raw) {
       try {
@@ -203,7 +167,6 @@ export function createModelNameCache(options: ModelNameCacheOptions): ModelNameC
         }
         if (newer.length > 0) rewrite = true;
       } catch {
-        // 损坏或格式不认识:当作空缓存,下次写入覆盖。
         rewrite = true;
       }
       for (const [key, name] of newer) {
@@ -244,7 +207,6 @@ export function createModelNameCache(options: ModelNameCacheOptions): ModelNameC
       return;
     }
     if (!isPromise(raw)) {
-      // localStorage 同步可读:首帧就能拿到名字。
       hydrate(scope, raw);
       return;
     }
@@ -267,8 +229,6 @@ export function createModelNameCache(options: ModelNameCacheOptions): ModelNameC
 
   function lookup(scope: Scope, parts: string[]): string | undefined {
     if (parts[1] !== '') return scope.entries.get(JSON.stringify(parts));
-    // 跟随默认路由时,同设备、同 Agent、同模型的所有来源名字一致才采用;
-    // 有分歧就不猜(显式来源从不走这里)。
     let agreed: string | undefined;
     for (const [key, name] of scope.entries) {
       const other = JSON.parse(key) as string[];
@@ -298,12 +258,10 @@ export function createModelNameCache(options: ModelNameCacheOptions): ModelNameC
       if (!scope || (expectedGeneration !== undefined && expectedGeneration !== scope.generation)) return false;
       const parts = entryParts(key);
       const clean = cleanName(name);
-      // 名字就是模型 ID 时没有可读信息,不占位置。
       if (!parts || !clean || clean === parts[4]) return false;
       const entryKey = JSON.stringify(parts);
       const previous = scope.entries.get(entryKey);
       if (previous === clean) {
-        // 同名重复写入不落盘;只有快被淘汰(位于较旧的一半)时才挪到最新,限制写入次数。
         let index = 0;
         for (const key of scope.entries.keys()) {
           if (key === entryKey) break;
@@ -329,7 +287,7 @@ export function createModelNameCache(options: ModelNameCacheOptions): ModelNameC
       if (!storage) return queue;
       const key = storageKeyOf(id);
       return enqueue(async () => {
-        try { await storage.removeItem(key); } catch { /* 清不掉时保留,账号隔离仍然有效。 */ }
+        try { await storage.removeItem(key); } catch { }
       });
     },
     flush: () => queue,

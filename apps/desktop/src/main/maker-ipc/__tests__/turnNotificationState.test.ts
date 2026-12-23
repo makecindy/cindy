@@ -1,12 +1,6 @@
-/**
- * Production entry & observable result: `createTurnNotificationRegistry`, `isEventMarkedSilentCompletion`,
- * `isSilencedTurnEvent`, and `buildSilentTurnWireNote` (turn-level silent notification core shared by Desktop
- * Main and Node Host). Verifies preset silence, dynamic silence/notify toggles, fail-safe error/abort
- * restoration, human intervention cancellation, auto-resume preservation, generation fencing, and wire notes.
- * Tier: unit (pure in-memory state, no I/O, no timers).
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
   buildSilentTurnWireNote,
   createTurnNotificationRegistry,
@@ -106,7 +100,6 @@ describe('createTurnNotificationRegistry', () => {
       turnToken: 'tok-2',
     });
 
-    // Dynamic silence on an ordinary turn.
     reg.beginTurn('s-3', { mode: 'notify', presetSilent: false });
     expect(reg.isSilenced('s-3')).toBe(false);
     reg.setMode('s-3', 'silent');
@@ -175,11 +168,9 @@ describe('createTurnNotificationRegistry', () => {
       isProjectKeyMuted: (key) => mutedProjects.has(key),
     });
 
-    // Normal turn inside a muted project is silenced dynamically.
     reg.beginTurn('s-proj', { mode: 'notify', presetSilent: false, projectKey: 'local:/quiet' });
     expect(reg.isSilenced('s-proj')).toBe(true);
 
-    // Toggling project DND off mid-turn immediately un-silences the turn; toggling back on re-silences.
     mutedProjects.delete('local:/quiet');
     expect(reg.isSilenced('s-proj')).toBe(false);
     mutedProjects.add('local:/quiet');
@@ -190,7 +181,6 @@ describe('createTurnNotificationRegistry', () => {
       turnToken: 'tok-proj',
     });
 
-    // Error / abort fail-safe: NEVER silenced even when project DND is enabled.
     reg.beginTurn('s-proj-err', { mode: 'notify', projectKey: 'local:/quiet' });
     expect(reg.settleTurn('s-proj-err', 'error')).toEqual({
       silenced: false,
@@ -204,7 +194,6 @@ describe('createTurnNotificationRegistry', () => {
       turnToken: 'tok-proj',
     });
 
-    // Explicit `notify_current_turn` overrides project DND for that single turn.
     reg.beginTurn('s-proj-notify', { mode: 'notify', projectKey: 'local:/quiet' });
     reg.setMode('s-proj-notify', 'notify');
     expect(reg.isSilenced('s-proj-notify')).toBe(false);
@@ -214,7 +203,6 @@ describe('createTurnNotificationRegistry', () => {
       turnToken: 'tok-proj',
     });
 
-    // Human takeover cancels quietArchive on a preset-silent task, but project DND still silences normal completion.
     reg.beginTurn('s-proj-human', {
       mode: 'silent',
       presetSilent: true,
@@ -229,6 +217,179 @@ describe('createTurnNotificationRegistry', () => {
       presetSilent: true,
       turnToken: 'tok-proj',
     });
+  });
+});
+
+describe('quiet archive deferred by Orca collaboration', () => {
+  const lead = 'lead';
+  const silentHandoff = {
+    mode: 'silent', presetSilent: true,
+    queuedInput: { origin: { kind: 'session', senderSessionId: 'dispatcher', displayText: 'quiet handoff' } },
+  } as const;
+  const policy = { startedAtMs: 1000, createdForSilentDispatch: true };
+  type Queued = Pick<AgentInputQueuedMessage, 'clientId' | 'silent' | 'origin' | 'orcaReportDelivery'>;
+  const trustedReport = {
+    clientId: 'report-1',
+    origin: { kind: 'orca', senderLabel: 'worker', senderSessionId: 'worker-session' },
+    orcaReportDelivery: { workerId: 'worker' },
+  } satisfies Queued;
+  const workerReportInput = {
+    origin: trustedReport.origin,
+    orcaReportDelivery: trustedReport.orcaReportDelivery,
+  };
+
+  it('reuses the original clock after a Worker report and successive ordinary handoffs', () => {
+    const registry = createTurnNotificationRegistry();
+    registry.beginTurn(lead, { ...silentHandoff, quietArchive: policy });
+    const first = registry.settleTurn(lead, 'done').quietArchiveAttempt!;
+    expect(first.isCurrent()).toBe(true);
+    first.finish('collaboration');
+
+    const report = registry.beginTurn(lead, {
+      mode: 'notify',
+      queuedInput: { origin: { kind: 'orca', senderLabel: 'worker' }, orcaReportDelivery: { workerId: 'worker' } },
+    });
+    expect(report.quietArchive).toBeUndefined();
+    expect(registry.settleTurn(lead, 'done').quietArchiveAttempt).toBeUndefined();
+
+    registry.beginTurn(lead, silentHandoff);
+    const deferred = registry.settleTurn(lead, 'done');
+    expect(deferred.quietArchive).toEqual(policy);
+    deferred.quietArchiveAttempt!.finish();
+    registry.beginTurn(lead, silentHandoff);
+    const archived = registry.settleTurn(lead, 'done');
+    expect(archived.quietArchive).toEqual(policy);
+    archived.quietArchiveAttempt!.finish('archived');
+    expect(registry.beginTurn(lead, silentHandoff).quietArchive).toBeUndefined();
+  });
+
+  it.each(['user', 'interaction', 'notify', 'visible handoff', 'terminal status', 'owner switch', 'failed turn'])(
+    'discards original eligibility on %s',
+    reason => {
+      const registry = createTurnNotificationRegistry();
+      registry.beginTurn(lead, { ...silentHandoff, quietArchive: policy });
+      const first = registry.settleTurn(lead, 'done').quietArchiveAttempt!;
+      first.finish('collaboration');
+      if (reason === 'user') registry.onUserAction(lead);
+      if (reason === 'interaction') registry.noteUserInteraction(lead);
+      if (reason === 'notify') registry.setMode(lead, 'notify');
+      if (reason === 'visible handoff') registry.beginTurn(lead, { ...silentHandoff, mode: 'notify' });
+      if (reason === 'terminal status') registry.cancelDeferredQuietArchive(lead);
+      if (reason === 'owner switch') registry.clearAll();
+      if (reason === 'failed turn') {
+        registry.beginTurn(lead, silentHandoff);
+        registry.settleTurn(lead, 'error');
+      }
+      expect(first.isCurrent()).toBe(false);
+      first.finish('collaboration');
+      expect(registry.beginTurn(lead, silentHandoff).quietArchive).toBeUndefined();
+    },
+  );
+
+  it('preserves a confirmed deferral across a transient runtime close while fencing the previous attempt', () => {
+    const registry = createTurnNotificationRegistry();
+    registry.beginTurn(lead, { ...silentHandoff, quietArchive: policy });
+    const initialAttempt = registry.settleTurn(lead, 'done').quietArchiveAttempt!;
+    initialAttempt.finish('collaboration');
+    registry.clearSession(lead, { preserveDeferredQuietArchive: true });
+    expect(initialAttempt.isCurrent()).toBe(false);
+    initialAttempt.finish('archived');
+    expect(registry.beginTurn(lead, silentHandoff).quietArchive).toEqual(policy);
+
+    const secondAttempt = registry.settleTurn(lead, 'done').quietArchiveAttempt!;
+    expect(secondAttempt.afterCollaboration).toBe(true);
+    registry.clearSession(lead, { preserveDeferredQuietArchive: true });
+    expect(secondAttempt.isCurrent()).toBe(false);
+  });
+
+  it('keeps the deferral when a trusted Worker report is already queued at the first silent settle', () => {
+    const queue: Queued[] = [trustedReport];
+    const registry = createTurnNotificationRegistry({ pendingQueue: () => queue });
+    registry.beginTurn(lead, { ...silentHandoff, quietArchive: policy });
+    const first = registry.settleTurn(lead, 'done');
+    expect(first.quietArchive).toBeUndefined();
+    expect(first.quietArchiveAttempt).toBeUndefined();
+
+    queue.length = 0;
+    const report = registry.beginTurn(lead, { mode: 'notify', queuedInput: workerReportInput });
+    expect(report.quietArchive).toBeUndefined();
+    expect(registry.settleTurn(lead, 'done').quietArchiveAttempt).toBeUndefined();
+
+    registry.beginTurn(lead, silentHandoff);
+    const deferred = registry.settleTurn(lead, 'done');
+    expect(deferred.quietArchive).toEqual(policy);
+    expect(deferred.quietArchiveAttempt?.afterCollaboration).toBe(true);
+    deferred.quietArchiveAttempt!.finish();
+
+    registry.beginTurn(lead, silentHandoff);
+    const archived = registry.settleTurn(lead, 'done');
+    expect(archived.quietArchive).toEqual(policy);
+    archived.quietArchiveAttempt!.finish('archived');
+    expect(registry.beginTurn(lead, silentHandoff).quietArchive).toBeUndefined();
+  });
+
+  it('preserves the original user-action baseline when a trusted Worker report is queued', () => {
+    const baseline = () => true;
+    const guardedPolicy = { ...policy, userActionsUnchanged: baseline };
+    const queue: Queued[] = [trustedReport];
+    const registry = createTurnNotificationRegistry({ pendingQueue: () => queue });
+    registry.beginTurn(lead, { ...silentHandoff, quietArchive: guardedPolicy });
+    expect(registry.settleTurn(lead, 'done').quietArchive).toBeUndefined();
+
+    queue.length = 0;
+    registry.beginTurn(lead, { mode: 'notify', queuedInput: workerReportInput });
+    registry.settleTurn(lead, 'done');
+    registry.beginTurn(lead, silentHandoff);
+    const deferred = registry.settleTurn(lead, 'done');
+    expect(deferred.quietArchive).toEqual(guardedPolicy);
+    expect(deferred.quietArchiveAttempt?.userActionsUnchanged).toBe(baseline);
+  });
+
+  it.each([
+    ['an Orca message without Worker report delivery', {
+      clientId: 'orca-other',
+      origin: { kind: 'orca', senderLabel: 'lead', senderSessionId: 'other-session' },
+    } satisfies Queued],
+    ['a Worker report without sender session', {
+      clientId: 'report-no-sender',
+      origin: { kind: 'orca', senderLabel: 'worker' },
+      orcaReportDelivery: { workerId: 'worker' },
+    } satisfies Queued],
+    ['a mixed queue with an ordinary message', {
+      clientId: 'user-follow-up',
+    } satisfies Queued],
+  ])('does not carry the deferral when the first queue holds %s', (_label, queued) => {
+    const queue: Queued[] = [trustedReport, queued];
+    const registry = createTurnNotificationRegistry({ pendingQueue: () => queue });
+    registry.beginTurn(lead, { ...silentHandoff, quietArchive: policy });
+    expect(registry.settleTurn(lead, 'done').quietArchive).toBeUndefined();
+    queue.length = 0;
+    registry.beginTurn(lead, silentHandoff);
+    const settled = registry.settleTurn(lead, 'done');
+    expect(settled.quietArchive).toBeUndefined();
+    expect(settled.quietArchiveAttempt).toBeUndefined();
+  });
+
+  it('requires confirmation on the original turn and never reconstructs it from a restored input', () => {
+    const registry = createTurnNotificationRegistry();
+    registry.beginTurn(lead, { ...silentHandoff, quietArchive: policy });
+    const pending = registry.settleTurn(lead, 'done').quietArchiveAttempt!;
+    expect(registry.beginTurn(lead, silentHandoff).quietArchive).toBeUndefined();
+    expect(pending.isCurrent()).toBe(false);
+    pending.finish('collaboration');
+    expect(registry.settleTurn(lead, 'done').quietArchive).toBeUndefined();
+
+    registry.beginTurn(lead, { ...silentHandoff, quietArchive: policy });
+    const beforeClose = registry.settleTurn(lead, 'done').quietArchiveAttempt!;
+    registry.clearSession(lead, { preserveDeferredQuietArchive: true });
+    expect(beforeClose.isCurrent()).toBe(false);
+    beforeClose.finish('collaboration');
+    expect(registry.beginTurn(lead, silentHandoff).quietArchive).toBeUndefined();
+
+    const restarted = createTurnNotificationRegistry();
+    restarted.beginTurn(lead, { ...silentHandoff, queuedInput: undefined, quietArchive: policy });
+    expect(restarted.settleTurn(lead, 'done').quietArchiveAttempt).toBeUndefined();
+    expect(restarted.beginTurn(lead, silentHandoff).quietArchive).toBeUndefined();
   });
 });
 
@@ -254,5 +415,41 @@ describe('turn silence probes and wire note', () => {
     expect(piNote).toContain('[静默轮次]');
     expect(piNote).toContain('cindy_mcp_call_tool');
     expect(piNote).toContain('notify_current_turn');
+  });
+});
+
+describe('queued silent script delivery', () => {
+  const silent = { mode: 'silent', presetSilent: true } as const;
+  const origin = { kind: 'scheduler', scheduleId: 'weekly', scheduleName: 'Weekly' } as const;
+  const next = { clientId: 'second', silent: true, origin } as const;
+  const policy = { startedAtMs: 100, createdForSilentDispatch: false, priorArchivedAt: 50 };
+
+  it.each([policy, { startedAtMs: 100, createdForSilentDispatch: true }])('archives once after the last successful dispatch with %o', quietArchive => {
+    const queue = [next, { ...next, clientId: 'third' }];
+    const registry = createTurnNotificationRegistry({ pendingQueue: () => queue });
+    registry.beginTurn('task', { ...silent, quietArchive });
+    while (queue.length) {
+      expect(registry.settleTurn('task', 'done').quietArchive).toBeUndefined();
+      registry.cancelDeferredQuietArchive('task');
+      registry.beginTurn('task', { ...silent, clientId: queue.shift()!.clientId });
+      expect(registry.hasQuietArchivePending('task')).toBe(true);
+    }
+    expect(registry.settleTurn('task', 'done').quietArchive).toEqual(quietArchive);
+  });
+
+  it.each(['error', 'aborted', 'interaction', 'user', 'notify', 'mixed', 'replaced', 'clear', 'between'])('keeps the task open on %s', reason => {
+    const queue: { clientId: string; silent?: true; origin: typeof origin }[] = [next];
+    if (reason === 'mixed') queue.push({ ...next, silent: undefined, clientId: 'visible' });
+    const registry = createTurnNotificationRegistry({ pendingQueue: () => queue });
+    registry.beginTurn('task', { ...silent, quietArchive: policy });
+    if (reason === 'interaction') registry.noteUserInteraction('task');
+    if (reason === 'user') registry.onUserAction('task');
+    if (reason === 'notify') registry.setMode('task', 'notify');
+    expect(registry.settleTurn('task', reason === 'error' || reason === 'aborted' ? reason : 'done').quietArchive).toBeUndefined();
+    if (reason === 'clear') registry.clearAll();
+    if (reason === 'between') registry.onUserAction('task');
+    queue.length = 0;
+    registry.beginTurn('task', { ...silent, clientId: reason === 'replaced' ? 'replacement' : next.clientId });
+    expect(registry.settleTurn('task', 'done').quietArchive).toBeUndefined();
   });
 });

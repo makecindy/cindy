@@ -1,4 +1,3 @@
-// Standard tier: pure startup interrupted auto-resume orchestrator (online stagger, offline park, kill-switch, cancellation).
 import { describe, expect, it, vi } from 'vitest';
 import {
   StartupInterruptedAutoResumeRunner,
@@ -60,6 +59,58 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     expect(h.deps.listCandidates).not.toHaveBeenCalled();
   });
 
+  it('reports the decided online batch and each dispatch outcome for the waiting presentation', async () => {
+    const onBatchScheduled = vi.fn();
+    const onDispatchSettled = vi.fn();
+    const h = createHarness({
+      listCandidates: vi.fn(async () => [
+        { sessionId: 'continued', interruptedAt: 300 },
+        { sessionId: 'taken-over', interruptedAt: 200 },
+        { sessionId: 'failed', interruptedAt: 100 },
+      ]),
+      isStillEligible: vi.fn(async (id) => id !== 'taken-over'),
+      resumeSessionNow: vi.fn(async (id) => {
+        if (id === 'failed') throw new Error('dispatch failed');
+        return true;
+      }),
+      onBatchScheduled,
+      onDispatchSettled,
+    });
+
+    expect(await h.runner.run()).toEqual({ mode: 'resumed', count: 3 });
+    expect(onBatchScheduled).toHaveBeenCalledWith(['continued', 'taken-over', 'failed']);
+    expect(onDispatchSettled).not.toHaveBeenCalled();
+
+    await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS * 2);
+    expect(onDispatchSettled.mock.calls).toEqual([
+      ['continued', true],
+      ['taken-over', false],
+      ['failed', false],
+    ]);
+  });
+
+  it('does not report a batch when offline or cancelled before dispatch', async () => {
+    const onBatchScheduled = vi.fn();
+    const onDispatchSettled = vi.fn();
+    const offline = createHarness({
+      listCandidates: vi.fn(async () => [{ sessionId: 'a', interruptedAt: 1 }]),
+      probeConnectivity: vi.fn(async () => false),
+      onBatchScheduled,
+      onDispatchSettled,
+    });
+    expect(await offline.runner.run()).toEqual({ mode: 'waiting-network', count: 1 });
+    expect(onBatchScheduled).not.toHaveBeenCalled();
+
+    const cancelled = createHarness({
+      listCandidates: vi.fn(async () => [{ sessionId: 'a', interruptedAt: 1 }]),
+      onDispatchSettled,
+    });
+    await cancelled.runner.run();
+    cancelled.runner.cancel();
+    await cancelled.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
+    expect(onDispatchSettled).not.toHaveBeenCalled();
+  });
+
   it('stagger-resumes eligible interrupted sessions in most-recent order when online', async () => {
     const h = createHarness({
       listCandidates: vi.fn(async () => [
@@ -79,6 +130,30 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
     expect(h.deps.resumeSessionNow).toHaveBeenCalledTimes(2);
     expect(h.deps.resumeSessionNow).toHaveBeenNthCalledWith(2, 'older');
+  });
+
+  it('checks every candidate at once so one slow eligibility probe does not delay the others', async () => {
+    const pending = new Map<string, (eligible: boolean) => void>();
+    const onBatchScheduled = vi.fn();
+    const h = createHarness({
+      listCandidates: vi.fn(async () => [
+        { sessionId: 'older', interruptedAt: 100 },
+        { sessionId: 'slow-ineligible', interruptedAt: 150 },
+        { sessionId: 'newest', interruptedAt: 200 },
+      ]),
+      isEligible: vi.fn((id: string) => new Promise<boolean>((resolve) => pending.set(id, resolve))),
+      onBatchScheduled,
+    });
+
+    const run = h.runner.run();
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    expect(h.deps.isEligible).toHaveBeenCalledTimes(3);
+    pending.get('older')!(true);
+    pending.get('newest')!(true);
+    pending.get('slow-ineligible')!(false);
+
+    expect(await run).toEqual({ mode: 'resumed', count: 2 });
+    expect(onBatchScheduled).toHaveBeenCalledExactlyOnceWith(['newest', 'older']);
   });
 
   it('parks interrupted sessions into durable network recovery when offline at startup', async () => {
@@ -121,12 +196,56 @@ describe('StartupInterruptedAutoResumeRunner', () => {
 
     expect(await h.runner.run()).toEqual({ mode: 'resumed', count: 2 });
     await h.advanceBy(0);
-    // s1 was superseded before dispatch.
     expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
 
-    // Owner switch cancels s2 before its stagger timer fires.
     h.runner.cancel();
     await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS * 2);
     expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
+  });
+
+  it('covers only tasks it actually continued or parked, once every staggered dispatch settled', async () => {
+    const h = createHarness({
+      listCandidates: vi.fn(async () => [
+        { sessionId: 'resumed', interruptedAt: 500 },
+        { sessionId: 'orca-worker', interruptedAt: 400 },
+        { sessionId: 'superseded', interruptedAt: 300 },
+        { sessionId: 'not-dispatched', interruptedAt: 200 },
+        { sessionId: 'dispatch-threw', interruptedAt: 100 },
+      ]),
+      isEligible: vi.fn(async (id) => id !== 'orca-worker'),
+      isStillEligible: vi.fn(async (id) => id !== 'superseded'),
+      resumeSessionNow: vi.fn(async (id) => {
+        if (id === 'dispatch-threw') throw new Error('Startup continuation was superseded');
+        return id !== 'not-dispatched';
+      }),
+    });
+
+    expect(await h.runner.run()).toEqual({ mode: 'resumed', count: 4 });
+    let settled = false;
+    void h.runner.whenDispatchesSettled().then(() => { settled = true; });
+    await h.advanceBy(0);
+    expect(h.runner.isCovering('dispatch-threw')).toBe(true);
+    expect(settled).toBe(false);
+
+    await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS * 3);
+    expect(settled).toBe(true);
+    expect(['resumed', 'orca-worker', 'superseded', 'not-dispatched', 'dispatch-threw']
+      .filter((id) => h.runner.isCovering(id))).toEqual(['resumed']);
+  });
+
+  it('covers only tasks actually parked for network recovery and settles immediately offline', async () => {
+    const h = createHarness({
+      listCandidates: vi.fn(async () => [
+        { sessionId: 'parked', interruptedAt: 200 },
+        { sessionId: 'park-failed', interruptedAt: 100 },
+      ]),
+      probeConnectivity: vi.fn(async () => false),
+      parkForNetworkRecovery: vi.fn(async (id) => id === 'parked'),
+    });
+
+    expect(await h.runner.run()).toEqual({ mode: 'waiting-network', count: 1 });
+    await h.runner.whenDispatchesSettled();
+    expect(h.runner.isCovering('parked')).toBe(true);
+    expect(h.runner.isCovering('park-failed')).toBe(false);
   });
 });

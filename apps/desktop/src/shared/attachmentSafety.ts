@@ -1,12 +1,4 @@
-/**
- * Desktop attachment safety policy shared by renderer and main.
- *
- * These extensions can execute code, install software, or redirect to another
- * executable when opened by the operating system. They must stay download-only
- * in chat and are staged under an inert `.bin` cache name before sending.
- */
 const DANGEROUS_ATTACHMENT_EXTS = new Set([
-  // Windows executables / installers / control-panel payloads.
   '.exe',
   '.msi',
   '.msp',
@@ -30,12 +22,10 @@ const DANGEROUS_ATTACHMENT_EXTS = new Set([
   '.application',
   '.appref-ms',
   '.gadget',
-  // macOS installers / application bundles and executable command files.
   '.dmg',
   '.pkg',
   '.app',
   '.command',
-  // Script launchers commonly associated with direct execution.
   '.bat',
   '.cmd',
   '.ps1',
@@ -53,7 +43,6 @@ const DANGEROUS_ATTACHMENT_EXTS = new Set([
   '.deb',
   '.rpm',
   '.apk',
-  // Runtime packages and shortcuts that may launch code or another target.
   '.jar',
   '.jnlp',
   '.lnk',
@@ -70,6 +59,14 @@ export function attachmentExtension(value: string): string {
 
 export function isDangerousAttachmentName(name: string): boolean {
   return DANGEROUS_ATTACHMENT_EXTS.has(attachmentExtension(name));
+}
+
+export function safeAttachmentDisplayName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const name = value.trim();
+  return name.length > 0 && name.length <= 120 && !/[/:\\\p{Cc}\p{Cf}]/u.test(name)
+    ? name
+    : undefined;
 }
 
 export const __attachmentSafetyTesting = { DANGEROUS_ATTACHMENT_EXTS };

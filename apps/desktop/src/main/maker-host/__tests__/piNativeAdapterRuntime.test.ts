@@ -9,8 +9,6 @@ import { it, expect } from 'vitest';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from '../../../../../../packages/maker-core/src/agents/pi/native-provider-adapter-source.js';
 
 const binary = resolve('../../apps/pi-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'pi.exe' : 'pi');
-// #6454: the existing keyed cases missed host-authenticated aliases without keyEnv.
-// This runtime smoke checks an actual request/reply and proxy header forwarding, not source text.
 it.skipIf(!existsSync(binary)).each(['github-copilot', 'cloudflare-ai-gateway', 'minimax-cn'])('uses %s native auth with an independent connection ID in the actual Pi runtime', async adapterProvider => {
   const proxyAuthenticated = adapterProvider === 'minimax-cn';
   const directory = await mkdtemp(join(tmpdir(), 'cindy-pi-provider-test-'));

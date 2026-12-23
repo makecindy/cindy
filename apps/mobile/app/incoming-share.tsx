@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -52,6 +53,7 @@ import { useHomeRosterReader } from '@/session/HomeRosterContext';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from '@/session/BotGroupAvatars';
+import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { OFFLINE_AVATAR_OPACITY } from '@/session/BotGroupList';
 import { botGroupMemberLinks, orderedBotGroups } from '@/session/botGroupRemote';
 import { botGroupRoute } from '@/session/botGroupNavigation';
@@ -143,14 +145,13 @@ function IncomingShareGroupTile({
       ]}
       onPress={onPress}
     >
-      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} variant="row" />
+      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} variant="row" picture={{ name, url: botGroupPictureFromAvatar(row.item.display.avatar) }} />
       <Text numberOfLines={1} style={styles.companionName}>{name}</Text>
       <Text numberOfLines={1} style={styles.metadata}>{subtitle}</Text>
     </Pressable>
   );
 }
 
-/** A destination chooser, not a second sending pipeline. Nothing is sent by selecting a row. */
 export default function IncomingShareScreen() {
   const unassignedBatches = useUnassignedIncomingShareBatches();
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
@@ -229,7 +230,7 @@ export default function IncomingShareScreen() {
           .filter((session) =>
             (session.deviceLinkDeviceId === device.deviceId || (session.source !== 'plugin-page' && session.canonicalDeviceId === device.deviceId))
             && session.status === 'active'
-            && session.source !== 'bot' && session.orcaRole !== 'worker')
+            && session.source !== 'bot' && isTaskListSession(session))
           .map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }))
         : []));
       const publishDirectory = () => {
@@ -240,7 +241,7 @@ export default function IncomingShareScreen() {
       await Promise.all(listed.map(async ({ device, canOpen }, index) => {
         const publish = (sessions: RemoteSession[]) => {
           taskGroups[index] = sessions.filter((session) => session.status === 'active' && session.source !== 'bot'
-            && session.orcaRole !== 'worker').map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }));
+            && isTaskListSession(session)).map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }));
           publishDirectory();
         };
         if (!current()) return;
@@ -338,8 +339,6 @@ export default function IncomingShareScreen() {
 
   const [leaving, setLeaving] = useState(false);
   const [releaseError, setReleaseError] = useState(false);
-  // Explicit cancel releases this screen's batch before popping. Guard against
-  // discarding a different queued share if the mailbox advances during removal.
   const cancelReleasedRef = useRef(false);
   useEffect(() => {
     if (focused) {
@@ -365,11 +364,7 @@ export default function IncomingShareScreen() {
     }
   };
 
-  // Removing the chooser during a handoff retains the batch for its composer.
-  // Header/gesture cancellation releases owned copies through the native tombstone.
   usePreventRemove(!!activeBatch && !leaving, ({ repeat }) => {
-    // repeat releases this screen's prevention before replaying the action.
-    // The batch deliberately survives handoff or a failed native cancellation.
     setLeaving(true);
     leaveIncomingShareChooser(
       isChooserClosing() ? null : (activeBatch?.id ?? null),
@@ -611,7 +606,6 @@ export default function IncomingShareScreen() {
                   if (!selectedDevice) return;
                   const explicitDevice = pickedDeviceId === selectedDevice.deviceId ? selectedDevice : undefined;
                   const state = navigation.getState?.();
-                  // Match POP_TO's nearest active route, not an earlier draft on another computer.
                   let existingNewRoute;
                   if (state) {
                     for (let index = state.index; index >= 0; index -= 1) {
@@ -622,8 +616,6 @@ export default function IncomingShareScreen() {
                     }
                   }
                   const existingParams = existingNewRoute?.params as Record<string, string | undefined> | undefined;
-                  // Preserve existing params on an already-open /sessions/new route:
-                  // StackRouter POP_TO without merge replaces params with {}.
                   const nextRoute = existingNewRoute && !explicitDevice
                     ? existingParams && Object.keys(existingParams).length > 0
                       ? { pathname: '/sessions/new' as const, params: existingParams }

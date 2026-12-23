@@ -5,9 +5,6 @@ vi.mock('../preferences.js', () => ({ manageAppPreferences }));
 
 import { configureModelSettingsActions, manageAppModels } from '../models.js';
 
-// #12181: a provider that left the catalog keeps its per-model visibility
-// overrides. value=null is documented as "delete the override and follow the
-// default", so removing an orphan entry must not require re-adding the provider.
 const orphan = { providerId: 'magpie-bac7deb4', agent: 'pi' as const, modelId: 'old-model' };
 const live = { providerId: 'relay', agent: 'pi' as const, modelId: 'kept' };
 
@@ -32,9 +29,6 @@ describe('model visibility override cleanup', () => {
     expect(result).toMatchObject({ setting: 'visible', result: { customized: false } });
   });
 
-  // Codex P2: a reset for a key that was never in the catalog or in the overrides is not a
-  // no-op — the renderer records it in followCatalogKeys and nothing removes it again, so a
-  // mistyped target would pile up permanently. Only a stored orphan override may be cleared.
   it('refuses to reset a key that has neither a catalog entry nor an override', async () => {
     const mistyped = { providerId: 'magpie-bac7deb4', agent: 'pi' as const, modelId: 'old-modle' };
 
@@ -43,9 +37,6 @@ describe('model visibility override cleanup', () => {
     expect(manageAppPreferences).not.toHaveBeenCalled();
   });
 
-  // Codex P1: media entries are not in the chat selector and are read through their own
-  // source agent. This tool only owns the selector switch, so it never edits them —
-  // refusing beats reporting a reset that cleaned a key nobody reads.
   it('never edits a media-only model through the selector switch', async () => {
     configureModelSettingsActions({
       owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
@@ -62,9 +53,6 @@ describe('model visibility override cleanup', () => {
     expect(manageAppPreferences).not.toHaveBeenCalled();
   });
 
-  // Codex P1: the override map joins its parts with `:`, and provider/model ids may contain
-  // `:` too (`custom:xai`). A stored `pi:custom:xai:foo` is also spelled by the different
-  // target `(pi, custom, xai:foo)`, so "the key exists" cannot prove ownership.
   it('refuses an orphan key another catalog entry spells the same way', async () => {
     configureModelSettingsActions({
       owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
@@ -72,7 +60,6 @@ describe('model visibility override cleanup', () => {
         modelVisibilityOverrides: { 'pi:custom:xai:foo': false } }),
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
 
-    // (pi, custom, xai:foo) reads the same key but is not the model that owns it.
     await expect(manageAppModels({ operation: 'set',
       target: { providerId: 'custom', agent: 'pi', modelId: 'xai:foo' },
       change: { setting: 'visible', value: null } }, async () => {})).rejects.toThrow('MODEL_NOT_IN_CATALOG');
@@ -93,7 +80,6 @@ describe('model visibility override cleanup', () => {
         modelVisibilityOverrides: { 'pi:custom:xai:foo': false } }),
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
 
-    // (pi, custom, xai:foo) spells the media route's key but the selector switch never owns it.
     await expect(manageAppModels({ operation: 'set',
       target: { providerId: 'custom', agent: 'pi', modelId: 'xai:foo' },
       change: { setting: 'visible', value: null } }, async () => {})).rejects.toThrow('MODEL_NOT_IN_CATALOG');
@@ -108,8 +94,6 @@ describe('model visibility override cleanup', () => {
         modelVisibilityOverrides: { 'codex:custom:xai:foo': false } }),
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
 
-    // The legacy snapshot projects media under the first agent (codex), so that key belongs
-    // to the media route even though the viewer reads it through `pi`.
     await expect(manageAppModels({ operation: 'set',
       target: { providerId: 'custom', agent: 'codex', modelId: 'xai:foo' },
       change: { setting: 'visible', value: null } }, async () => {})).rejects.toThrow('MODEL_NOT_IN_CATALOG');
@@ -123,7 +107,6 @@ describe('model visibility override cleanup', () => {
         modelVisibilityOverrides: { 'pi:custom:xai:foo': false } }),
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
 
-    // `custom:xai` still exists but `foo` was retired, so no entry scan can see the key.
     await expect(manageAppModels({ operation: 'set',
       target: { providerId: 'custom', agent: 'pi', modelId: 'xai:foo' },
       change: { setting: 'visible', value: null } }, async () => {})).rejects.toThrow('MODEL_NOT_IN_CATALOG');
@@ -165,11 +148,6 @@ describe('model visibility override cleanup', () => {
   });
 });
 
-// Unit, through manageAppModels (what list_model_providers and configure_model_provider call).
-// 2026-11-28: list_model_providers({}) returned 319,743 characters, the settings page's whole
-// catalog; an Agent running on another computer could not read the file its harness spilled it
-// into. Gap: no test read the list result at all. Minimal failing input: any catalog with many
-// providers; here 24 providers × 3 engines × 60 models with settings-page metadata.
 describe('provider catalog read by an Agent', () => {
   const heavy = (id: string, index: number) => ({ id, name: `Model ${index}`, contextWindow: 200_000,
     efforts: ['low', 'high'], defaultEffort: 'high', mode: index === 0 ? 'image_generation' : 'chat',
@@ -220,7 +198,6 @@ describe('provider catalog read by an Agent', () => {
       { kind: 'chat', agent: 'pi', id: 'm-0', name: 'Model 0', mode: 'image_generation', modalities: { input: ['text'], output: ['image'] },
         contextWindow: 200_000, efforts: ['low', 'high'], defaultEffort: 'high', visible: true },
       expect.objectContaining({ id: 'm-1', disabled: true, visible: true }),
-      // Hidden by default, shown by this provider's own override; relay-1's override stays out.
       expect.objectContaining({ id: 'm-2', visible: true, visibilityCustomized: true }),
       expect.objectContaining({ id: 'm-3', visible: true }),
     ]);
@@ -229,7 +206,6 @@ describe('provider catalog read by an Agent', () => {
     const named = await manageAppModels({ operation: 'list', providerId: 'relay-0', query: 'IMG' }, async () => {}) as Record<string, any>;
     expect(named).toMatchObject({ total: 1, nextOffset: null, models: [{ kind: 'image', id: 'img', agents: ['pi'], mode: 'image_generation' }] });
 
-    // A page never exceeds the character budget, whatever limit asks for.
     const widest = await manageAppModels({ operation: 'list', providerId: 'relay-0', limit: 200 }, async () => {}) as Record<string, any>;
     expect(widest.total).toBe(181);
     expect(size(widest)).toBeLessThan(32_000);
@@ -250,7 +226,6 @@ describe('provider catalog read by an Agent', () => {
     expect(size(result)).toBeLessThan(32_000);
   });
 
-  // Compatibility: a plugin's own code was written against the settings-page catalog shape.
   it('keeps the original catalog shape for plugin code', async () => {
     const result = await manageAppModels({ operation: 'list', providerId: 'relay-0', catalog: 'full' }, async () => {}) as Record<string, any>;
 

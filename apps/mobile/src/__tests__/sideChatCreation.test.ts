@@ -1,8 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { flushComposerDraftWrites, readComposerDraftSync, saveComposerDraft } from '@/session/composerDraftStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import {
+  captureSideChatsCacheScope,
+  putCachedSideChats,
+  clearSideChatsCache,
+  getCachedSideChats,
+  upsertCachedSideChatRow,
+} from '@/session/sideChatsCache';
 import {
   consumePendingSideChatMenuAction,
   discardPendingSideChat,
@@ -10,6 +19,7 @@ import {
   readPendingSideChats,
   resolveSideChatMenuAction,
   retrySideChatCreation,
+  sideChatErrorKey,
   startSideChatCreation,
   subscribePendingSideChats,
 } from '@/session/sideChatCreation';
@@ -37,13 +47,13 @@ function slowFork() {
   return { createSideChat, acknowledge: (id: string) => finish({ ...parent, id, parentSessionId: parent.id, source: 'side-chat' }) };
 }
 beforeEach(() => {
+  revokedDevicesStore.clearAll();
   storage.clear();
   setMobileAuthOwner(parent.userId);
+  clearSideChatsCache();
   remoteSessionStore.clear();
 });
 
-// Unit, mobile counterpart of #12799. A normal task snapshot cannot exercise
-// editing before a host fork, losing its receipt, or restoring its identity.
 it('opens a writable child before the fork replies, retains the draft and binds the same session', async () => {
   const maker = slowFork();
   const preview = startSideChatCreation(parent, device, maker);
@@ -90,9 +100,6 @@ it('ignores an old account’s late reply and keeps its unfinished IDs private',
   expect(remoteSessionStore.getSessions()).toEqual([]);
 });
 
-// Unit: active main-task menu entry skips the picker and jumps straight into a new
-// side chat, while side-chat/non-active contexts retain the picker and duplicate
-// native dismissal callbacks never create two follow-ups.
 it.each([
   [{ source: undefined, status: 'active' as const }, 'create'],
   [{ source: 'desktop', status: 'active' as const }, 'create'],
@@ -115,14 +122,12 @@ it('consumes a pending menu tap once and re-evaluates live task state at dismiss
   pending.pending = true;
   expect(consumePendingSideChatMenuAction(pending, { ...input, usePickerFallback: true })).toBe('picker');
 
-  // Task archived while the menu sheet is dismissing falls back to the picker.
   pending.pending = true;
   expect(consumePendingSideChatMenuAction(pending, {
     ...input,
     session: { ...parent, status: 'archived' },
   })).toBe('picker');
 
-  // Task becoming ineligible before dismissal cancels the pending action.
   pending.pending = true;
   expect(consumePendingSideChatMenuAction(pending, { ...input, canUseSideChats: false })).toBeNull();
   expect(pending.pending).toBe(false);
@@ -135,7 +140,6 @@ it('exposes persisted draft IDs for summary counts across restart and reconciles
   remoteSessionStore.clear();
 
   expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([preview.id]);
-  // Reconciles once the host confirms that child so a later deletion leaves no ghost draft.
   expect(await readPendingSideChatIds(device.deviceId, parent.id, new Set([preview.id]))).toEqual([]);
   expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([]);
 });
@@ -176,4 +180,59 @@ it('fences an in-flight fork when discarded and cleans up the late host child in
   await vi.waitFor(() => expect(cleanupDiscarded).toHaveBeenCalledExactlyOnceWith(preview.id));
   expect(remoteSessionStore.getSessions()).toEqual([]);
   expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([]);
+});
+
+it('upgrades sideChatsCache when optimistic creation succeeds and removes it on discard', async () => {
+  const maker = slowFork();
+  const preview = startSideChatCreation(parent, device, maker);
+  upsertCachedSideChatRow(device.deviceId, parent.id, preview);
+  expect(getCachedSideChats(device.deviceId, parent.id)?.rows[0]?.pendingLocalCreation).toBe(true);
+
+  await vi.waitFor(() => expect(maker.createSideChat).toHaveBeenCalledExactlyOnceWith(parent.id, preview.id));
+  maker.acknowledge(preview.id);
+  await vi.waitFor(() => expect(getCachedSideChats(device.deviceId, parent.id)?.rows[0]?.pendingLocalCreation).toBeUndefined());
+  expect(getCachedSideChats(device.deviceId, parent.id)?.rows.map(row => row.id)).toEqual([preview.id]);
+
+  const failed = { createSideChat: vi.fn().mockRejectedValue(new Error('OFFLINE')) };
+  const draft = startSideChatCreation(parent, device, failed);
+  upsertCachedSideChatRow(device.deviceId, parent.id, draft);
+  await vi.waitFor(() => expect(remoteSessionStore.getSessions().some(row => row.id === draft.id && row.sideChatCreationError)).toBe(true));
+  expect(getCachedSideChats(device.deviceId, parent.id)?.rows.map(row => row.id)).toEqual([preview.id, draft.id]);
+
+  await discardPendingSideChat(draft, device.deviceId);
+  expect(getCachedSideChats(device.deviceId, parent.id)?.rows.map(row => row.id)).toEqual([preview.id]);
+});
+
+it.each(['confirm', 'discard', 'late'] as const)('fences cache writes across device reauthorization: %s', async action => {
+  const relink = () => {
+    revokedDevicesStore.markRevoked(device.deviceId);
+    revokedDevicesStore.clearRevoked(device.deviceId);
+  };
+  relink();
+  const maker = slowFork();
+  const child = startSideChatCreation(parent, device, maker);
+  await vi.waitFor(() => expect(maker.createSideChat).toHaveBeenCalled());
+  if (action === 'late') relink();
+  const sibling = { ...child, id: 'sibling', pendingLocalCreation: undefined };
+  putCachedSideChats(captureSideChatsCacheScope(device.deviceId), device.deviceId, parent.id, { rows: [sibling] });
+  if (action === 'discard') {
+    upsertCachedSideChatRow(device.deviceId, parent.id, child);
+    await discardPendingSideChat(child, device.deviceId);
+  }
+  maker.acknowledge(child.id);
+  await vi.waitFor(async () => expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([]));
+  remoteSessionStore.clear();
+  expect(getCachedSideChats(device.deviceId, parent.id)?.rows.map(row => row.id))
+    .toEqual(action === 'confirm' ? [sibling.id, child.id] : [sibling.id]);
+});
+
+it('maps actionable side chat history errors without collapsing them into generic failures', () => {
+  expect(sideChatErrorKey(new Error('[FORK_UNSUPPORTED_HISTORY] Could not create a side chat from this history')))
+    .toBe('session.sideChat.unavailable');
+  expect(sideChatErrorKey(new Error('[CODEX_FORK_STATE_UNAVAILABLE] Native history state is unavailable')))
+    .toBe('session.sideChat.unavailable');
+  expect(sideChatErrorKey(new Error(`[CODEX_FORK_STATE_UNAVAILABLE] ${CODEX_RESUME_NOT_READY_WIRE_MESSAGE}`)))
+    .toBe('message.queue.codexResumeNotReady');
+  expect(sideChatErrorKey(new Error('[PRECONDITION_FAILED] Could not create a side chat from this history')))
+    .toBe('session.sideChat.createFailed');
 });

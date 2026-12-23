@@ -5,7 +5,6 @@ import {
 } from '../../../shared/appShortcuts';
 import { defineSettings, type SettingsSearchContext, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const keyboardShortcutsSettings = defineSettings({
   shortcuts: {
     id: 'shortcuts',
@@ -42,6 +41,16 @@ export const keyboardShortcutsSettings = defineSettings({
     sectionKey: 'settings.shortcuts.compatibility.title',
     descriptionKey: 'settings.shortcuts.compatibility.terminalPreferCtrl.description',
   },
+  vimMode: {
+    id: 'settings.shortcuts.compatibility.vimMode',
+    fallbackTargetId: 'settings-panel-shortcuts',
+    tab: 'shortcuts',
+    targetId: 'settings-shortcut-vim-mode',
+    titleKey: 'settings.shortcuts.compatibility.vimMode.label',
+    sectionKey: 'settings.shortcuts.compatibility.title',
+    descriptionKey: 'settings.shortcuts.compatibility.vimMode.description',
+    aliases: ['vim', 'vimium', 'normal mode', 'hint'],
+  },
   relatedVoiceInputShortcut: {
     id: 'settings.shortcuts.compatibility.voiceInput',
     fallbackTargetId: 'settings-panel-shortcuts',
@@ -70,10 +79,17 @@ export const appShortcutSettings = defineSettings(Object.fromEntries(
     fallbackTargetId: 'settings-panel-shortcuts',
     titleKey: definition.labelKey,
     descriptionKey: definition.descriptionKey,
+    descriptionKeyForContext: definition.id === 'region-screenshot'
+      ? ({ platform, linuxX11, waylandGlobalShortcuts }: SettingsSearchContext) =>
+          platform === 'linux' && !linuxX11 && waylandGlobalShortcuts?.isWayland
+            ? 'settings.shortcuts.waylandScreenshotUnavailable'
+            : undefined
+      : undefined,
     aliases: definition.id === 'region-screenshot' ? ['screen capture'] : undefined,
     sectionKey: 'settings.tabs.shortcuts',
-    isVisible: ({ platform, linuxX11 }: SettingsSearchContext) =>
-      isAppShortcutAvailableOnPlatform(definition.id, platform, linuxX11),
+    isVisible: ({ platform, linuxX11, osRelease, waylandGlobalShortcuts }: SettingsSearchContext) =>
+      isAppShortcutAvailableOnPlatform(definition.id, platform, linuxX11, osRelease)
+      || (definition.id === 'region-screenshot' && platform === 'linux' && waylandGlobalShortcuts?.isWayland === true),
   }]),
 ));
 

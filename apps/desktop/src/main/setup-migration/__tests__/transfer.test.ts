@@ -1,10 +1,3 @@
-/**
- * Unit, keys/SSH step through the production request/answer pair
- * (docs/product-rules/new-device-setup-migration.md §3 invariant 1). The source handler is the one
- * dispatch calls; the target client talks to it through a fake invoke, so sealing and opening use
- * the real crypto. New step: no existing coverage. Minimal inputs: one provider key, one refusal,
- * one tampered reply, a second request while the first prompt is open.
- */
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -59,7 +52,6 @@ function client(handle: ReturnType<typeof source>['handle'], tamper?: (reply: Re
         if (typeof reply.sealed === 'string') tamper?.(reply);
         return reply;
       } catch (error) {
-        // dispatch turns handler errors into `[CODE] …` messages.
         throw Object.assign(new Error(`[${(error as Error).message}] setup transfer unavailable`), { code: 'IPC_ERROR' });
       }
     },
@@ -164,7 +156,6 @@ describe('setup transfer', () => {
     const downloaded = await outcome.fetchSkillArchive!('big-skill');
     expect(downloaded.equals(bigArchive)).toBe(true);
     expect(packSkill).toHaveBeenCalledTimes(1);
-    // Grant is consumed after final chunk; re-fetching the same skill is denied.
     await expect(outcome.fetchSkillArchive!('big-skill')).rejects.toThrow('SETUP_TRANSFER_DECLINED');
     await outcome.finishSkills?.();
   });
@@ -183,7 +174,6 @@ describe('setup transfer', () => {
           : { buffer: tiny, sha256: tinySha },
     });
 
-    // Oversized archive rejected cleanly without leaking past limit.
     const oversized = await requestSetupTransfer(client(handle), {
       deviceId: 'dev-old',
       secrets: null,
@@ -193,7 +183,6 @@ describe('setup transfer', () => {
     });
     await expect(oversized.fetchSkillArchive!('huge')).rejects.toThrow('SKILL_TOO_LARGE');
 
-    // Wrong requester device cannot use another device's grant.
     const box = new SetupTransferBox();
     await handle(
       { action: 'transfer', requestId: 'request-0002', publicKey: box.publicKey, secrets: null, ssh: null, skills: ['ok'] },
@@ -203,7 +192,6 @@ describe('setup transfer', () => {
       handle({ action: 'skill-chunk', requestId: 'request-0002', skillName: 'ok', chunkIndex: 0 }, 'dev-other'),
     ).rejects.toThrow('SETUP_TRANSFER_DECLINED');
 
-    // Domain separation: skill chunk cannot be opened as a secret bundle or for another skill name.
     const chunkReply = (await handle(
       { action: 'skill-chunk', requestId: 'request-0002', skillName: 'ok', chunkIndex: 0 },
       'dev-new',
@@ -211,7 +199,6 @@ describe('setup transfer', () => {
     expect(() => box.open(chunkReply.publicKey, 'request-0002', chunkReply.sealed)).toThrow('SETUP_TRANSFER_INVALID');
     expect(() => box.openSkillChunk(chunkReply.publicKey, 'request-0002', 'other-skill', 0, chunkReply.sealed)).toThrow('SETUP_TRANSFER_INVALID');
 
-    // Expired grant is denied.
     await handle(
       { action: 'transfer', requestId: 'request-0003', publicKey: box.publicKey, secrets: null, ssh: null, skills: ['ok'] },
       'dev-new',
@@ -223,7 +210,7 @@ describe('setup transfer', () => {
   });
 
   it('stays backwards-compatible with v1 sources that do not advertise skill transfer', async () => {
-    const { handle } = source(); // No describeSkills/packSkill => caps returns v1
+    const { handle } = source();
     const outcome = await requestSetupTransfer(client(handle), {
       deviceId: 'dev-old',
       secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
@@ -246,7 +233,6 @@ describe('setup transfer', () => {
       describeSkills: async (names) => [...names],
       packSkill: async () => ({ buffer: tiny, sha256: tinySha }),
       authorizeSsh: async (req) => {
-        // 4 minutes spent authorizing SSH hosts on the source computer must not consume the skill grant window.
         clock += 4 * 60_000;
         return req.hosts.map((host) => ({ host, outcome: 'added' as const }));
       },
@@ -258,12 +244,10 @@ describe('setup transfer', () => {
       skills: ['my-skill'],
       onCode: () => {},
     });
-    // 2 more minutes after transfer returned (6 min since confirm, but only 2 min since reply) still succeeds.
     clock += 2 * 60_000;
     const downloaded = await outcome.fetchSkillArchive!('my-skill');
     expect(downloaded.equals(tiny)).toBe(true);
 
-    // If owner switches while authorizeSsh is running, transfer fails and leaves no active skill grant.
     const box = new SetupTransferBox();
     const switched = source({
       now: () => clock,

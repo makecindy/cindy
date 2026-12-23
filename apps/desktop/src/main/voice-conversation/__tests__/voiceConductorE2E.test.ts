@@ -20,15 +20,6 @@ import {
   type VoiceVisibleSessionRow,
 } from '../../maker-ipc/voiceSessionController.js';
 
-/**
- * Full-stack Voice Conductor E2E test:
- * Wires REAL SQLite + REAL messageStore broadcast + REAL createVoiceSessionController
- * + REAL taskBridge + REAL CompanionCallDialogue + REAL RealtimeVoiceSession over
- * a loopback WebSocket server. Verifies multi-step Inbox triage -> cross-task read
- * -> desktop open_task, passive live chat sync + OpenAI stale snapshot pruning,
- * mid-turn steer + result deduplication, queue orchestration, security boundaries,
- * and protocol-tiered tool exposure (OpenAI 6 / Qwen 6 / GLM 4).
- */
 const h = vi.hoisted(() => ({
   owner: 'owner-e2e',
   boundaryPending: false,
@@ -107,15 +98,15 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: () => undefined,
   tapWindowBroadcast: h.broadcast,
 }));
-vi.mock('../semanticExit.js', () => ({
+vi.mock('../semanticExit.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../semanticExit.js')>(),
+  readVoiceCompanionBinding: async () => ({ providerId: 'xd', agentKind: 'codex', model: 'gpt-5' }),
   readVoiceCompanionRoute: async () => ({
     providerId: 'xd',
     agentKind: 'codex' as const,
     model: 'gpt-5',
   }),
   isVoiceCompanionBindingValid: async () => true,
-  readVoiceSessionRoute: async () => null,
-  isVoiceSessionBindingValid: async () => true,
 }));
 
 import * as messageStore from '../../localDb/ipc/messages.js';
@@ -200,6 +191,12 @@ beforeEach(() => {
       list_preview_role TEXT,
       list_message_count INTEGER,
       orca_role TEXT,
+      orca_remote_lead TEXT,
+      provider_id TEXT,
+      agent_kind TEXT,
+      model TEXT,
+      remote_host_id TEXT,
+      agent_device_id TEXT,
       pinned_at INTEGER,
       snoozed_until INTEGER,
       snoozed_at INTEGER,
@@ -208,8 +205,14 @@ beforeEach(() => {
       user_send_at INTEGER,
       last_activity_at INTEGER,
       inbox_handled_at INTEGER,
+      im_channel TEXT,
+      im_bot_context_id TEXT,
+      im_user_id TEXT,
+      feishu_bot_app_id TEXT,
+      feishu_open_id TEXT,
       active_turn_started_at INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       created_at INTEGER NOT NULL DEFAULT 1700000000000,
       updated_at INTEGER NOT NULL DEFAULT 1700000000000
     );
@@ -255,7 +258,6 @@ beforeEach(() => {
       user_send_at, last_activity_at, active_turn_started_at, last_turn_ended_at, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  // 1. Companion canonical session (currently running a turn)
   insertSession.run(
     'bot-main',
     'Cindy',
@@ -277,7 +279,6 @@ beforeEach(() => {
     now - 100_000,
     now - 5_000,
   );
-  // 2. Task in Inbox waiting for user interaction
   insertSession.run(
     'task-pr-voice',
     '修复语音模式 PR #14723',
@@ -299,7 +300,6 @@ beforeEach(() => {
     now - 80_000,
     now - 15_000,
   );
-  // 3. Task currently running
   insertSession.run(
     'task-ci-fix',
     '排查 Windows CI 单测失败',
@@ -321,7 +321,6 @@ beforeEach(() => {
     now - 70_000,
     now - 8_000,
   );
-  // 4. Snoozed task (must stay out of inbox view)
   insertSession.run(
     'task-snoozed',
     '下周重构日志归档',
@@ -343,7 +342,6 @@ beforeEach(() => {
     now - 90_000,
     now - 2_000,
   );
-  // 5. Hidden background task (must NEVER appear or be accessible)
   insertSession.run(
     'task-hidden',
     '内部隐身插件任务',
@@ -377,7 +375,6 @@ beforeEach(() => {
     .prepare(`INSERT INTO bot_session_links VALUES ('link-1', 'bot-cindy', 'bot-main', 'canonical')`)
     .run();
 
-  // Seed messages inside task-pr-voice (one before cleared_at that MUST be hidden, two after)
   const insertMsg = sqlite.prepare(`
     INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -442,7 +439,7 @@ afterEach(async () => {
   h.sqlite = null;
 });
 
-async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
+async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime', taskSessionId?: string) {
   const sqlite = h.sqlite!;
   const pendingBySession = new Map<string, AgentInputQueuedMessage[]>();
   const desktopCmd = stampTrustedDesktopQueuedOrigin(
@@ -542,7 +539,6 @@ async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
       makeQueuedItem(input.targetSessionId, input.clientId, input.message),
     steerControlInput: async (sid, item) => {
       steeredItems.push({ sessionId: sid, clientId: item.clientId, text: item.text });
-      // Persist steered user row just like production coordinator does.
       await messageStore.createMessage(sid, {
         clientId: item.clientId,
         role: 'user',
@@ -625,8 +621,7 @@ async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
   const realtimeRef: { current?: RealtimeVoiceSession } = {};
   const dialogue = new CompanionCallDialogue({
     callId: 'call-e2e',
-    botId: 'bot-cindy',
-    sessionId: 'bot-main',
+    ...(taskSessionId ? { sessionId: taskSessionId, allowProviderShare: true } : { botId: 'bot-cindy', sessionId: 'bot-main' }),
     mode: 'realtime',
     getLocale: () => 'zh-CN',
     emit: () => {},
@@ -705,6 +700,31 @@ async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
 }
 
 describe('Voice Conductor full-stack E2E', () => {
+  it('hands off a local realtime turn to a provider-share task and reads back its saved reply', async () => {
+    const sessionId = 'task-pr-voice';
+    h.sqlite!.prepare('UPDATE sessions SET provider_id = ?, agent_kind = ?, model = ?, agent_device_id = ? WHERE id = ?')
+      .run('openai', 'codex', 'test-model', 'share:received-model', sessionId);
+    const env = await bootConductor('openai-realtime', sessionId);
+    const request = '核对测试结果';
+    const receipt = await env.dialogue.nativeHandoffWithReceipt('shared-input', '', request, 'queue');
+    expect(receipt).toMatchObject({ accepted: true, delivery: 'queued' });
+    expect(env.pendingBySession.get(sessionId)).toEqual([
+      expect.objectContaining({ clientId: receipt.taskId, text: expect.stringContaining(request) }),
+    ]);
+
+    const clientId = receipt.taskId!;
+    await messageStore.createMessage(sessionId, { clientId, role: 'user', content: request });
+    await messageStore.createMessage(sessionId, {
+      clientId: 'shared-reply', role: 'assistant', content: '共享模型任务已完成核对。',
+      agentMeta: { replyToClientId: clientId, turnCompleted: true },
+    });
+    await vi.waitFor(() =>
+      expect(env.received.some(frame =>
+        (frame.item as { content?: Array<{ text?: string }> } | undefined)?.content?.[0]?.text?.includes('共享模型任务已完成核对'),
+      )).toBe(true),
+    );
+  });
+
   it('preserves the originating text turn through a GLM chat read and queue action', async () => {
     const env = await bootConductor('glm-realtime');
     expect(env.realtime.sendTextTurn('检查队列，把第一条排队消息取消')).toBeTruthy();
@@ -730,7 +750,6 @@ describe('Voice Conductor full-stack E2E', () => {
   it('chains Inbox list_tasks -> cross-task get_chat_state -> open_task in one user utterance and enforces hidden-task security', async () => {
     const env = await bootConductor('openai-realtime');
 
-    // Verify full 6-tool schema and initial liveSessionState snapshot in session.update.
     const sessionCfg = env.received[0].session as {
       instructions: string;
       tools: Array<{ name: string }>;
@@ -747,7 +766,6 @@ describe('Voice Conductor full-stack E2E', () => {
     expect(sessionCfg.instructions).toContain('正在汇总本周 PR 进展');
     expect(sessionCfg.instructions).toContain('id=q-desktop-1');
 
-    // User asks: "收件箱里有哪些待处理任务？帮我看下语音 PR 那个任务，并切过去。"
     env.send({ type: 'input_audio_buffer.committed', item_id: 'u-triage' });
     env.send({ type: 'response.created', response: { id: 'r-step1' } });
     env.send({
@@ -764,15 +782,12 @@ describe('Voice Conductor full-stack E2E', () => {
     expect(inboxOut.status).toBe('ok');
     expect(inboxOut.counts).toEqual({ inbox: 1, working: 2, needsAttention: 1 });
     expect(inboxOut.tasks.map((t: { id: string }) => t.id)).toEqual(['task-pr-voice']);
-    // Snoozed & hidden tasks MUST NOT appear in inbox.
     expect(inboxOut.tasks.some((t: { id: string }) => t.id === 'task-hidden')).toBe(false);
     expect(inboxOut.tasks.some((t: { id: string }) => t.id === 'task-snoozed')).toBe(false);
-    // Step 1 continuation keeps tools enabled!
     expect(env.received.filter((e) => e.type === 'response.create')[0]).toEqual({
       type: 'response.create',
     });
 
-    // Step 2 (chained): inspect task-pr-voice messages (respecting cleared_at!).
     env.send({ type: 'response.created', response: { id: 'r-step2' } });
     env.send({
       type: 'response.function_call_arguments.done',
@@ -789,17 +804,14 @@ describe('Voice Conductor full-stack E2E', () => {
     expect(prState.sessionId).toBe('task-pr-voice');
     expect(prState.title).toBe('修复语音模式 PR #14723');
     expect(prState.session.phase).toBe('waiting_interaction');
-    // Old message before cleared_at MUST be excluded; fresh messages included!
     expect(prState.recentMessages.map((m: { text: string }) => m.text)).toEqual([
       '帮我看下 PR #14723 的单测和 review 状态',
       '单测全绿，但还有一条关于移动端悬浮条间距的确认需要你拍板。',
     ]);
-    // Step 2 continuation still keeps tools enabled (depth 2 < 3)!
     expect(env.received.filter((e) => e.type === 'response.create')[1]).toEqual({
       type: 'response.create',
     });
 
-    // Step 3 (chained): open task-pr-voice on desktop screen.
     env.send({ type: 'response.created', response: { id: 'r-step3' } });
     env.send({
       type: 'response.function_call_arguments.done',
@@ -819,7 +831,6 @@ describe('Voice Conductor full-stack E2E', () => {
       callSessionUnchanged: true,
     });
     expect(env.openedWindows).toEqual(['task-pr-voice']);
-    // Step 3 mutating confirmation disables tools!
     expect(env.received.filter((e) => e.type === 'response.create')[2]).toEqual({
       type: 'response.create',
       response: { tool_choice: 'none' },
@@ -828,7 +839,6 @@ describe('Voice Conductor full-stack E2E', () => {
     env.send({ type: 'response.done', response: { id: 'r-step4-say', status: 'completed' } });
     await env.drain();
 
-    // Security check: hidden task MUST be rejected by both get_chat_state and open_task.
     env.send({ type: 'input_audio_buffer.committed', item_id: 'u-sec' });
     env.send({ type: 'response.created', response: { id: 'r-sec1' } });
     env.send({
@@ -909,7 +919,6 @@ describe('Voice Conductor full-stack E2E', () => {
         return e.type === 'conversation.item.create' && item?.content?.[0]?.text?.includes('liveChatUpdate');
       });
 
-    // Intermediate and failed assistant rows never become successful turn endings.
     for (let i = 0; i < 42; i += 1) {
       await messageStore.createMessage('bot-main', {
         clientId: 'unfinished-' + i,
@@ -919,7 +928,6 @@ describe('Voice Conductor full-stack E2E', () => {
       });
     }
 
-    // Emit 4 sequential non-voice user messages, waiting for each debounced liveChatUpdate frame.
     for (let i = 1; i <= 4; i += 1) {
       await messageStore.createMessage('bot-main', {
         clientId: `typed-msg-${i}`,
@@ -939,9 +947,7 @@ describe('Voice Conductor full-stack E2E', () => {
       expect(id.startsWith('cs_')).toBe(true);
       expect(id.length).toBeLessThanOrEqual(32);
     }
-    // Zero unsolicited response.create frames from passive chat sync!
     expect(env.received.filter((e) => e.type === 'response.create')).toHaveLength(0);
-    // Retaining a single authoritative rolling snapshot means the oldest 3 sync items were deleted!
     expect(syncDeletes).toHaveLength(3);
     expect(syncDeletes.map((e) => e.item_id)).toEqual([
       (syncCreates[0].item as { id: string }).id,
@@ -949,7 +955,6 @@ describe('Voice Conductor full-stack E2E', () => {
       (syncCreates[2].item as { id: string }).id,
     ]);
 
-    // Mid-turn steer into active turn + verify reply correlation via activeTurnClientId!
     env.send({ type: 'input_audio_buffer.committed', item_id: 'u-steer' });
     env.send({ type: 'response.created', response: { id: 'r-steer' } });
     env.send({
@@ -974,7 +979,6 @@ describe('Voice Conductor full-stack E2E', () => {
     env.send({ type: 'response.done', response: { id: 'r-steer-ack', status: 'completed' } });
     await env.drain();
 
-    // Final reply lands attributed to original active turn -> delivered as taskResult!
     await messageStore.createMessage('bot-main', {
       clientId: 'a-steered-final',
       role: 'assistant',
@@ -990,7 +994,6 @@ describe('Voice Conductor full-stack E2E', () => {
         ),
       ).toBe(true),
     );
-    // Complete taskResult narration response; also verify prompt-injection guard blocks open_task!
     env.send({ type: 'response.created', response: { id: 'r-result-narration' } });
     env.send({
       type: 'response.function_call_arguments.done',
@@ -1012,7 +1015,6 @@ describe('Voice Conductor full-stack E2E', () => {
     env.send({ type: 'response.done', response: { id: 'r-inject-ack', status: 'completed' } });
     await env.drain();
 
-    // Queue update revokes trusted desktop Pi privilege, then stop_chat stops the active turn.
     env.send({ type: 'input_audio_buffer.committed', item_id: 'u-q-update' });
     env.send({ type: 'response.created', response: { id: 'r-q-update' } });
     env.send({
@@ -1100,7 +1102,6 @@ describe('Voice Conductor full-stack E2E', () => {
     const readMs = performance.now() - t1;
     const crossTaskJson = JSON.stringify(crossTask);
 
-    // Push 10 live sync batches directly to measure exact pruning savings.
     for (let i = 0; i < 10; i += 1) {
       env.realtime.syncChatContext({
         messages: [{ role: 'user', text: `第 ${i + 1} 轮同步测试消息内容，验证上下文回收效果。` }],

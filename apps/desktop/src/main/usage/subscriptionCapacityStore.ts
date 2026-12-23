@@ -1,11 +1,4 @@
-/**
- * Owner-scoped local persistence for subscription capacity estimation.
- *
- * Mirrors `menubar/creditSamples.ts`: stores only non-PII, non-secret numeric aggregates
- * (`accountScopeKey`, `poolKey`, Δp/ΔV/Δtokens samples) in the signed-in Cindy owner's own
- * data directory, written atomically via temp file + rename. Switching owners automatically
- * isolates and reloads state without leaking samples across accounts.
- */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -15,10 +8,12 @@ import {
   observeCapacityQuota,
   parseSubscriptionCapacityFile,
   recordCapacityTurn,
+  type GoogleCapacityPlan,
   type ObserveCapacityQuotaInput,
   type RecordCapacityTurnInput,
   type SubscriptionCapacityEstimate,
   type SubscriptionCapacityFile,
+  type SubscriptionCapacityPendingCut,
   type SubscriptionCapacityPoolRecord,
 } from '@cindy/maker-shared/subscription-capacity';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
@@ -48,7 +43,6 @@ export class SubscriptionCapacityStore {
     };
   }
 
-  /** Attributes a local subscription turn to an already-bracketed quota pool. */
   recordTurn(input: RecordCapacityTurnInput): boolean {
     const target = this.filePath();
     const file = this.load(target);
@@ -61,23 +55,29 @@ export class SubscriptionCapacityStore {
     return true;
   }
 
-  /** Observes a live quota snapshot for one `(accountScopeKey, poolKey)` pool. */
   observeQuota(input: ObserveCapacityQuotaInput): { sampleEmitted: boolean } {
     const target = this.filePath();
     const file = this.load(target);
     const key = capacityRecordStorageKey(input.accountScopeKey, input.poolKey);
     const existing = file.pools[key];
-    const { record, sampleEmitted } = observeCapacityQuota(existing, input);
+    const { record, sampleEmitted, discardedSegment } = observeCapacityQuota(existing, input);
+    if (discardedSegment) {
+      log.info('subscription capacity segment restarted', {
+        family: input.accountScopeKey.split(':')[0],
+        poolKey: input.poolKey,
+        ...discardedSegment,
+        usd: Number(discardedSegment.usd.toFixed(2)),
+      });
+    }
     const changed = !existing || sampleEmitted || didRecordChange(existing, record);
     file.pools[key] = record;
     if (changed) {
       this.scheduleSave(target);
-      if (sampleEmitted) this.notify();
+      if (sampleEmitted || (existing && existing.samples.length !== record.samples.length)) this.notify();
     }
     return { sampleEmitted };
   }
 
-  /** Reads all persisted pool records for one local account scope key. */
   readPoolRecords(accountScopeKey: string): SubscriptionCapacityPoolRecord[] {
     const target = this.filePath();
     const file = this.load(target);
@@ -91,7 +91,6 @@ export class SubscriptionCapacityStore {
     return out;
   }
 
-  /** Reads a single pool's computed estimate (or null if never observed). */
   readEstimate(
     accountScopeKey: string,
     poolKey: string,
@@ -104,18 +103,62 @@ export class SubscriptionCapacityStore {
     return computeCapacityEstimate(record, options);
   }
 
-  /** Removes all stored records for an account (e.g. after explicit sign-out or account removal). */
-  clearAccount(accountScopeKey: string): boolean {
+  reconcileCodexAccount(accountScopeKey: string, accountId: string | null, cachedAccountId: string | null): boolean {
     const target = this.filePath();
     const file = this.load(target);
-    const prefix = `${accountScopeKey}|`;
-    let removed = false;
-    for (const key of Object.keys(file.pools)) {
-      if (key.startsWith(prefix) || file.pools[key]?.accountScopeKey === accountScopeKey) {
-        delete file.pools[key];
-        removed = true;
-      }
+    const previous = file.codexAccountFingerprints?.[accountScopeKey];
+    if (!accountId) {
+      if (previous) this.clearAccount(accountScopeKey, 'codex-account-changed');
+      return false;
     }
+    const fingerprint = createHash('sha256').update(accountId).digest('hex');
+    if (previous === fingerprint && (!cachedAccountId || cachedAccountId === accountId)) return true;
+    if (previous || accountId !== cachedAccountId) this.clearAccount(accountScopeKey, 'codex-account-changed');
+    (file.codexAccountFingerprints ??= {})[accountScopeKey] = fingerprint;
+    this.scheduleSave(target);
+    return true;
+  }
+
+  googlePlan(accountScopeKey: string): GoogleCapacityPlan | undefined {
+    return this.load(this.filePath()).googlePlans?.[accountScopeKey];
+  }
+
+  reconcileGooglePlan(accountScopeKey: string, email: string, tier: string, atMs: number): GoogleCapacityPlan {
+    const target = this.filePath();
+    const file = this.load(target);
+    const fingerprint = createHash('sha256').update(JSON.stringify([email.trim().toLowerCase(), tier])).digest('hex');
+    const previous = file.googlePlans?.[accountScopeKey];
+    if (previous?.fingerprint === fingerprint) return previous;
+    const plan = { fingerprint, changedAtMs: previous ? atMs : 0 };
+    (file.googlePlans ??= {})[accountScopeKey] = plan;
+    const removed = previous && removePools(file, accountScopeKey);
+    this.scheduleSave(target);
+    if (removed) this.notify();
+    return plan;
+  }
+
+  clearAccount(accountScopeKey: string, reason = 'unspecified'): boolean {
+    const target = this.filePath();
+    const file = this.load(target);
+    const cleared = this.readPoolRecords(accountScopeKey);
+    const turns = cleared.reduce(
+      (sum, record) => sum + (record.active?.segmentTurns ?? 0) + (record.active?.pendingCut?.segmentTurns ?? 0),
+      0,
+    );
+    const samples = cleared.reduce((sum, record) => sum + record.samples.length, 0);
+    if (turns > 0 || samples > 0) {
+      log.info('subscription capacity account cleared', {
+        family: accountScopeKey.split(':')[0],
+        reason,
+        pools: cleared.length,
+        turns,
+        samples,
+      });
+    }
+    const bound = Boolean(file.codexAccountFingerprints?.[accountScopeKey] || file.googlePlans?.[accountScopeKey]);
+    delete file.codexAccountFingerprints?.[accountScopeKey];
+    delete file.googlePlans?.[accountScopeKey];
+    const removed = removePools(file, accountScopeKey) || bound;
     if (removed) {
       this.scheduleSave(target);
       this.notify();
@@ -123,7 +166,6 @@ export class SubscriptionCapacityStore {
     return removed;
   }
 
-  /** Immediately flushes any pending write to disk. */
   flush(): void {
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
@@ -134,7 +176,6 @@ export class SubscriptionCapacityStore {
     this.saveSync(this.cachePath, this.cache);
   }
 
-  /** Resets in-memory cache (for tests or owner-session teardown). */
   resetMemoryCache(): void {
     this.flush();
     this.cache = null;
@@ -144,7 +185,6 @@ export class SubscriptionCapacityStore {
   private load(target: string): SubscriptionCapacityFile {
     const normalizedTarget = typeof target === 'string' ? target : '';
     if (this.cache && this.cachePath === normalizedTarget) return this.cache;
-    // Flush previous owner's pending write before switching files.
     if (this.dirty && this.cache && this.cachePath && this.cachePath !== normalizedTarget) {
       this.flush();
     }
@@ -194,7 +234,6 @@ export class SubscriptionCapacityStore {
       try {
         fs.rmSync(temp, { force: true });
       } catch {
-        // Nothing else to clean up.
       }
     }
   }
@@ -204,10 +243,21 @@ export class SubscriptionCapacityStore {
       try {
         listener();
       } catch {
-        // Listener errors must never break recording.
       }
     }
   }
+}
+
+function removePools(file: SubscriptionCapacityFile, accountScopeKey: string): boolean {
+  const prefix = `${accountScopeKey}|`;
+  let removed = false;
+  for (const [key, record] of Object.entries(file.pools)) {
+    if (key.startsWith(prefix) || record.accountScopeKey === accountScopeKey) {
+      delete file.pools[key];
+      removed = true;
+    }
+  }
+  return removed;
 }
 
 function didRecordChange(
@@ -216,12 +266,20 @@ function didRecordChange(
 ): boolean {
   if (prev.samples.length !== next.samples.length) return true;
   if (prev.poolLabel !== next.poolLabel) return true;
+  if (prev.percentPrecision !== next.percentPrecision) return true;
   if (!prev.active !== !next.active) return true;
   if (!prev.active || !next.active) return false;
   return (
+    prev.active.quotaSource !== next.active.quotaSource ||
     prev.active.baselineUsedPercent !== next.active.baselineUsedPercent ||
     prev.active.lastUsedPercent !== next.active.lastUsedPercent ||
     prev.active.resetsAtMs !== next.active.resetsAtMs ||
-    prev.active.segmentTurns !== next.active.segmentTurns
+    prev.active.segmentTurns !== next.active.segmentTurns ||
+    pendingCutIdentity(prev.active.pendingCut) !== pendingCutIdentity(next.active.pendingCut)
   );
+}
+
+function pendingCutIdentity(cut: SubscriptionCapacityPendingCut | undefined): string {
+  if (!cut) return '';
+  return [cut.atMs, cut.usedPercent, cut.turnTrackerId ?? '', cut.discard ? 'discard' : 'sample', cut.segmentTurns].join('|');
 }

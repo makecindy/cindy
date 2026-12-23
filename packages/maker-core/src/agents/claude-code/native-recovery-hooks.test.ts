@@ -1,9 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { claudeNativeRecoveryHooks } from './native-recovery-hooks.js';
 
-// Unit: exercise the real SDK callback configuration. Existing tool callback
-// tests do not cover compaction or stopping. An installed compact hook
-// must publish metadata without disclosing the native conversation summary.
 it('omits callbacks without a subscriber and drops cancelled callbacks', async () => {
   let subscribed = false;
   const publish = vi.fn();

@@ -38,9 +38,6 @@ const freshOrderReads = new Map<string, {
   expiresAt: number;
 }>();
 
-/** Home and its drawer can be mounted together. Share an outstanding read or a
- * short-lived settled read from the same owner and connection, until newer
- * order evidence arrives via push, write or reconnect. */
 export function fetchHostProjectOrder(
   invoke: ProjectOrderInvoke,
   deviceId: string,
@@ -85,7 +82,6 @@ async function readHostProjectOrder(invoke: ProjectOrderInvoke, deviceId: string
   }
 }
 
-/** One completion covers the existing bounded load, including retry backoff. */
 export function startHostProjectOrderLoad(loadAttempt: () => Promise<boolean>): {
   completion: Promise<void>;
   cancel: () => void;
@@ -120,7 +116,6 @@ const remoteProjectOrderListeners = new Set<RemoteProjectOrderListener>();
 const remoteProjectOrderStamps = new Map<string, SyncedProjectOrderOwnerStamp>();
 const stampedRemoteProjectOrderDevices = new Set<string>();
 
-/** peer 新连接代际 / 主机进程重启后 generation 可能从更小值重计,必须清掉旧水印。 */
 export function resetRemoteProjectOrderPushFence(deviceId?: string): void {
   if (deviceId) {
     pendingOrderReads.delete(deviceId);

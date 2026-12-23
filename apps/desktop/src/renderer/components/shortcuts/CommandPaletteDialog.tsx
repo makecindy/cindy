@@ -1,8 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import {
   Archive,
   BellOff,
+  Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Clock,
   Columns2,
@@ -19,6 +30,7 @@ import {
   Link2,
   ListChecks,
   MessageSquare,
+  Monitor,
   PanelLeft,
   PanelRight,
   Pencil,
@@ -53,8 +65,15 @@ import {
 import { dispatchDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { dispatchInputDeviceAction } from '@/lib/inputDeviceActions';
 import { useCCSessions } from '@/hooks/useCCSessions';
-import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
-import { isOrcaWorkerSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import {
+  useRemoteProjectSessions,
+  requestRemoteSessionStatus,
+} from '@/features/device-link/remoteProjectsStore';
+import { shouldShowMachineSwitcher, useSwitcherDevices } from '@/features/device-link/useMachineSwitcher';
+import { MACHINE_ALL, MACHINE_LOCAL } from '@/features/device-link/selectedMachineStore';
+import { searchDevicesFromSwitcher } from '@/lib/conversationSearchFanout';
+import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isTaskListSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { getSessionDisplayTitle } from '@/features/cc-agent/lib/sessionDisplayTitle';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
@@ -62,6 +81,7 @@ import { highlightSegments } from '@/features/cc-agent/lib/highlightSegments';
 import { useProjectAliases } from '@/features/cc-agent/hooks/useProjectAliases';
 import { useProjectGroups } from '@/features/cc-agent/hooks/useProjectGroups';
 import { buildPersistentLocalProjects } from '@/features/cc-agent/lib/projectGrouping';
+import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { requestProjectFocus } from '@/state/pendingProjectFocus';
@@ -70,6 +90,7 @@ import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
 import { Kbd } from '@/components/ui/kbd';
 import { SearchInput } from '@/components/ui/search-input';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
@@ -87,24 +108,38 @@ interface PaletteEntry {
   section: 'projects' | 'tasks' | 'commands';
   label: string;
   subtitle?: string;
-  /** 只展示、不参与搜索的补充信息（如活动时间） */
-  meta?: string;
+  activityAt?: string;
+  relativeTimeBase?: Date;
   keywords?: string;
   icon: LucideIcon;
   shortcutId?: AppShortcutId;
-  /** 项目条目：Tab / → 进入项目查看它的任务 */
   projectKey?: string;
+  deviceId?: string;
+  deviceName?: string;
+  archived?: boolean;
   run: () => void;
 }
 
-/** 进入的项目；label 在项目数据刷新时仍用于标签与输入框提示。 */
 interface PaletteProjectScope {
   projectKey: string;
   label: string;
 }
 
-/** 单个任务与项目最多列出的条数：面板只是跳转入口，完整列表在侧边栏。 */
 const MAX_LISTED_ENTRIES = 50;
+
+type PaletteStatusTab = 'active' | 'archived' | 'all';
+
+const PALETTE_STATUS_TABS: readonly PaletteStatusTab[] = ['active', 'archived', 'all'];
+
+const PALETTE_STATUS_LABEL_KEYS: Record<PaletteStatusTab, string> = {
+  active: 'ccAgent.sidebar.filterStatus.active',
+  archived: 'ccAgent.sidebar.filterStatus.archived',
+  all: 'ccAgent.sidebar.filterStatus.all',
+};
+
+function isPaletteArchived(session: Session, inboxMode: boolean): boolean {
+  return session.status === 'archived' || (inboxMode && isHandledImTask(session));
+}
 
 function directoryLeaf(workingDir?: string | null): string {
   if (!workingDir) return '';
@@ -119,10 +154,6 @@ function matchesQuery(entry: PaletteEntry, terms: string[], shortcutText: string
   return terms.every((term) => haystack.includes(term));
 }
 
-/**
- * 项目名以搜索词开头的排最前，名字包含的其次，只命中路径或设备名的最后；同档内保持最近活动顺序。
- * 例：搜 "work" 时 work-docs 要排在路径里带 worktree 的项目前面。
- */
 function projectMatchRank(entry: PaletteEntry, terms: string[]): number {
   const name = entry.label.toLowerCase();
   if (!terms.every((term) => name.includes(term))) return 2;
@@ -133,14 +164,11 @@ function sessionActivityTime(session: Session): number {
   return Date.parse(session.updatedAt ?? '') || 0;
 }
 
-/** 搜索词命中的高亮与侧边栏搜索结果同款（search-match Token）。 */
 const MATCH_MARK_CLASS = 'rounded-[2px] bg-search-match-bg text-search-match-fg font-semibold';
 
-/** 标题里每个搜索词出现的字符下标（升序），交给 highlightSegments 渲染。 */
 function termMatchIndices(text: string, terms: readonly string[]): number[] {
   if (terms.length === 0) return [];
   const lower = text.toLowerCase();
-  // 个别字符转小写后长度会变，下标对不上时宁可不高亮。
   if (lower.length !== text.length) return [];
   const marked = new Set<number>();
   for (const term of terms) {
@@ -165,7 +193,9 @@ function CommandPaletteContent({
   const location = useLocation();
   const { mode: taskListMode } = useTaskListMode();
   const { sessions: localSessions } = useCCSessions();
+  const { sessions: localArchivedSessions } = useCCSessions({ includeArchived: 'archived' });
   const remoteSessions = useRemoteProjectSessions();
+  const switcherDevices = useSwitcherDevices();
 
   const platform = getAppShortcutPlatform();
   const linuxX11 = getAppShortcutLinuxX11();
@@ -183,7 +213,11 @@ function CommandPaletteContent({
   const [query, setQuery] = useState(mode === 'commands' ? '>' : '');
   const [activeIndex, setActiveIndex] = useState(0);
   const [projectScope, setProjectScope] = useState<PaletteProjectScope | null>(null);
-  /** 进入项目前的搜索词；退出项目时恢复，并重新选中刚才那个项目。 */
+  const [statusTab, setStatusTab] = useState<PaletteStatusTab>('active');
+  const [selectedDeviceId, setSelectedDeviceId] = useState(MACHINE_ALL);
+  const [highlightedDeviceId, setHighlightedDeviceId] = useState<string | null>(null);
+  const deviceListId = useId();
+  const deviceFilterRef = useRef<HTMLDivElement>(null);
   const scopeOriginRef = useRef<{ query: string; projectKey: string } | null>(null);
   const restoreProjectKeyRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -197,6 +231,8 @@ function CommandPaletteContent({
     if (previousModeRef.current === mode) return;
     previousModeRef.current = mode;
     setProjectScope(null);
+    setStatusTab('active');
+    setHighlightedDeviceId(null);
     scopeOriginRef.current = null;
     setQuery(mode === 'commands' ? '>' : '');
     inputRef.current?.focus();
@@ -208,12 +244,9 @@ function CommandPaletteContent({
       const combo = getAppShortcutCombos(id)[0];
       return combo ? formatAppShortcutCombo(combo, platform) : '';
     },
-    // shortcutVersion triggers refresh when bindings change
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [linuxX11, platform, shortcutVersion],
   );
 
-  // 进入项目后只搜这个项目的任务，前缀不再生效；否则 > 只搜命令，@ 只搜项目。
   const commandsOnly = !projectScope && (mode === 'commands' || query.trimStart().startsWith('>'));
   const projectsOnly = !projectScope && !commandsOnly && query.trimStart().startsWith('@');
   const normalizedQuery = (
@@ -223,6 +256,51 @@ function CommandPaletteContent({
     () => (normalizedQuery ? normalizedQuery.split(/\s+/).filter(Boolean) : []),
     [normalizedQuery],
   );
+  const showStatusTabs = !commandsOnly && !projectsOnly;
+  const selectableDevices = useMemo(
+    () => switcherDevices.filter((device) => device.status !== 'rejected'),
+    [switcherDevices],
+  );
+  const showDeviceFilter =
+    !commandsOnly && !projectScope && shouldShowMachineSwitcher(MACHINE_ALL, selectableDevices);
+  const deviceChoices = [
+    { id: MACHINE_ALL, label: t('menubar.ui.scopeAll'), offline: false },
+    { id: MACHINE_LOCAL, label: t('ccAgent.sidebar.machineSwitcher.localMachine'), offline: false },
+    ...selectableDevices.map((device) => ({
+      id: device.deviceId,
+      label: device.name,
+      offline: !device.online,
+    })),
+  ];
+  const selectedDevice = deviceChoices.find((device) => device.id === selectedDeviceId) ?? deviceChoices[0];
+  const deviceFilterId = showDeviceFilter ? selectedDevice.id : MACHINE_ALL;
+  const deviceMenuOpen = showDeviceFilter && highlightedDeviceId !== null;
+  const offlineDeviceLabel = t('ccAgent.sidebar.deviceGroup.offline');
+  const highlightedIndex = Math.max(0, deviceChoices.findIndex(
+    (device) => device.id === highlightedDeviceId,
+  ));
+  const activeDeviceOptionId = deviceMenuOpen ? `${deviceListId}-${highlightedIndex}` : undefined;
+
+  useEffect(() => {
+    if (!showDeviceFilter) setHighlightedDeviceId(null);
+  }, [showDeviceFilter]);
+
+  useEffect(() => {
+    if (!deviceMenuOpen) return;
+    const dismissOnOutsidePress = (event: PointerEvent) => {
+      if (event.target instanceof Node && !deviceFilterRef.current?.contains(event.target)) {
+        setHighlightedDeviceId(null);
+      }
+    };
+    document.addEventListener('pointerdown', dismissOnOutsidePress, true);
+    return () => document.removeEventListener('pointerdown', dismissOnOutsidePress, true);
+  }, [deviceMenuOpen]);
+
+  useEffect(() => {
+    if (activeDeviceOptionId) {
+      document.getElementById(activeDeviceOptionId)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeDeviceOptionId]);
 
   const commandEntries = useMemo<PaletteEntry[]>(() => {
     const hasTask = Boolean(activeSessionId);
@@ -609,26 +687,43 @@ function CommandPaletteContent({
     return list;
   }, [activeSessionId, location.pathname, navigate, t, taskListMode]);
 
-  const paletteSessions = useMemo(() => {
+  const allSessions = useMemo(() => {
+    if (commandsOnly) return [];
     const merged = new Map<string, Session>();
-    for (const session of localSessions) {
-      if (session.status === 'deleted' || isOrcaWorkerSession(session)) continue;
-      merged.set(session.id, session);
+    const add = (session: Session) => {
+      if (session.status === 'deleted' || !isTaskListSession(session)) return;
+      if (!merged.has(session.id)) merged.set(session.id, session);
+    };
+    for (const session of localSessions) add(session);
+    for (const session of localArchivedSessions) add(session);
+    for (const session of remoteSessions) add(session);
+    return Array.from(merged.values(), (session) => ({ session, time: sessionActivityTime(session) }))
+      .sort((a, b) => b.time - a.time)
+      .map(({ session }) => session);
+  }, [commandsOnly, localSessions, localArchivedSessions, remoteSessions]);
+
+  const paletteSessions = useMemo(
+    () => allSessions.filter((session) => !isPaletteArchived(session, taskListMode === 'inbox')),
+    [allSessions, taskListMode],
+  );
+
+  useEffect(() => {
+    if (statusTab === 'active') return;
+    const deviceIds = new Set<string>();
+    for (const device of searchDevicesFromSwitcher(switcherDevices)) {
+      if (device.connected) deviceIds.add(device.deviceId);
     }
     for (const session of remoteSessions) {
-      if (session.status === 'deleted' || isOrcaWorkerSession(session)) continue;
-      if (!merged.has(session.id)) merged.set(session.id, session);
+      if (session.deviceLinkDeviceId) deviceIds.add(session.deviceLinkDeviceId);
     }
-    return [...merged.values()].sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
-  }, [localSessions, remoteSessions]);
+    for (const deviceId of deviceIds) requestRemoteSessionStatus(deviceId, 'archived');
+  }, [remoteSessions, statusTab, switcherDevices]);
 
-  // 项目分组与侧边栏同一套规则（别名、worktree、远程设备），面板里的项目名才和侧边栏一致；
-  // 最近用过、暂时没有任务的本机项目侧边栏也会列出，面板同样要能搜到。
   const { aliases: projectAliases } = useProjectAliases();
   const { entries: recentWorkdirs } = useRecentWorkdirs();
   const persistentLocalProjects = useMemo(
-    () => buildPersistentLocalProjects(recentWorkdirs, localSessions, window.electronAPI.platform),
-    [recentWorkdirs, localSessions],
+    () => commandsOnly ? [] : buildPersistentLocalProjects(recentWorkdirs, localSessions, window.electronAPI.platform),
+    [commandsOnly, recentWorkdirs, localSessions],
   );
   const projectGroups = useProjectGroups(
     paletteSessions,
@@ -649,8 +744,32 @@ function CommandPaletteContent({
     return map;
   }, [projectGroups.projects]);
 
+  const allProjectGroups = useProjectGroups(
+    allSessions,
+    projectAliases,
+    true,
+    persistentLocalProjects,
+    window.electronAPI.platform,
+    undefined,
+    allSessions,
+  );
+  const allProjectBySessionId = useMemo(() => {
+    const map = new Map<string, { projectKey: string; label: string }>();
+    for (const project of allProjectGroups.projects) {
+      for (const session of project.sessions) {
+        map.set(session.id, { projectKey: project.projectKey, label: project.displayName });
+      }
+    }
+    return map;
+  }, [allProjectGroups.projects]);
+  const activeProjectKeys = useMemo(
+    () => new Set(projectGroups.projects.map((project) => project.projectKey)),
+    [projectGroups.projects],
+  );
+
   const projectEntries = useMemo<PaletteEntry[]>(() => {
     if (commandsOnly || projectScope) return [];
+    const now = new Date();
     return [...projectGroups.projects]
       .sort((a, b) => (Date.parse(b.latestActivityAt) || 0) - (Date.parse(a.latestActivityAt) || 0))
       .map((project) => {
@@ -661,10 +780,14 @@ function CommandPaletteContent({
           section: 'projects',
           label: project.displayName,
           subtitle: machine ? `${machine} · ${taskCount}` : taskCount,
-          meta: project.latestActivityAt ? formatSidebarTime(project.latestActivityAt, t) : undefined,
+          activityAt: project.latestActivityAt,
+          relativeTimeBase: now,
           keywords: project.workingDir,
           icon: Folder,
           projectKey: project.projectKey,
+          deviceId: project.remoteMachineIdentity?.kind === 'device-link'
+            ? project.deviceLinkDeviceId ?? MACHINE_LOCAL
+            : MACHINE_LOCAL,
           run: () => {
             dispatchDesktopShortcutCommand({ type: 'reveal-project', projectKey: project.projectKey });
           },
@@ -672,36 +795,49 @@ function CommandPaletteContent({
       });
   }, [commandsOnly, projectGroups.projects, projectScope, t]);
 
-  const taskEntries = useMemo<PaletteEntry[]>(() => {
-    if (commandsOnly || projectsOnly) return [];
-    const scopedProject = projectScope
-      ? projectGroups.projects.find((project) => project.projectKey === projectScope.projectKey)
-      : undefined;
+  const sessionEntries = useMemo<PaletteEntry[]>(() => {
+    if (projectsOnly || commandsOnly) return [];
     const sessions = projectScope
-      ? [...(scopedProject?.sessions ?? [])].sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a))
-      : paletteSessions;
+      ? allSessions.filter((session) => {
+          const projectKey = projectScope.projectKey;
+          return (
+            projectBySessionId.get(session.id)?.projectKey === projectKey ||
+            allProjectBySessionId.get(session.id)?.projectKey === projectKey
+          );
+        })
+      : allSessions;
     const unnamed = t('ccAgent.common.unnamedSession');
+    const now = new Date();
     return sessions.map((session) => {
+      const archived = isPaletteArchived(session, taskListMode === 'inbox');
       const title = getSessionDisplayTitle(session, unnamed, t)?.trim() || unnamed;
-      const project = projectBySessionId.get(session.id);
+      const project = archived
+        ? allProjectBySessionId.get(session.id)
+        : projectBySessionId.get(session.id);
       const tags = session.tags?.join(' ') ?? '';
       return {
         id: `task:${session.id}`,
         section: 'tasks',
         label: title,
-        // 进入项目后每行都属于同一个项目，不再重复项目名。
         subtitle: projectScope
           ? undefined
           : project?.label || directoryLeaf(session.projectDir ?? session.workingDir) || undefined,
-        meta: session.updatedAt ? formatSidebarTime(session.updatedAt, t) : undefined,
+        activityAt: session.updatedAt,
+        relativeTimeBase: now,
         keywords: `${tags} ${session.workingDir ?? ''}`,
-        icon: MessageSquare,
+        deviceId: session.deviceLinkDeviceId ?? MACHINE_LOCAL,
+        deviceName: session.deviceLinkDeviceName ?? undefined,
+        icon: archived ? (taskListMode === 'inbox' ? CheckCircle2 : Archive) : MessageSquare,
+        archived,
         run: () => {
           void resolveSessionRoute(session.id, session).then((route) => {
             navigate(route);
-            // 侧边栏跟着切过去：展开任务所在项目，任务行成为当前任务后自己滚进视野。
-            // 收件箱视图没有项目这一层，任务行同样会自己定位。
-            if (project && taskListMode !== 'inbox') {
+            if (!project || taskListMode === 'inbox') return;
+            if (archived) {
+              if (activeProjectKeys.has(project.projectKey)) {
+                requestProjectFocus(project.projectKey, { onlyIfVisible: true });
+              }
+            } else {
               requestProjectFocus(project.projectKey, { sessionId: session.id });
             }
           });
@@ -709,57 +845,110 @@ function CommandPaletteContent({
       };
     });
   }, [
+    activeProjectKeys,
+    allProjectBySessionId,
+    allSessions,
     commandsOnly,
     navigate,
-    paletteSessions,
     projectBySessionId,
-    projectGroups.projects,
     projectScope,
     projectsOnly,
     t,
     taskListMode,
   ]);
 
+  const { statusCounts, deviceCounts, matchedTasks } = useMemo(() => {
+    const statusCounts = { active: 0, archived: 0, all: 0 };
+    const deviceCounts = new Map<string, number>();
+    const matchedTasks: PaletteEntry[] = [];
+    for (const entry of sessionEntries) {
+      if (!matchesQuery(entry, queryTerms, '')) continue;
+      const entryStatus = entry.archived ? 'archived' : 'active';
+      const matchesStatus = statusTab === 'all' || statusTab === entryStatus;
+      const entryDevice = entry.deviceId ?? MACHINE_LOCAL;
+      if (matchesStatus && queryTerms.length > 0) {
+        for (const id of [MACHINE_ALL, entryDevice]) {
+          deviceCounts.set(id, (deviceCounts.get(id) ?? 0) + 1);
+        }
+      }
+      if (deviceFilterId !== MACHINE_ALL && deviceFilterId !== entryDevice) continue;
+      statusCounts[entryStatus] += 1;
+      statusCounts.all += 1;
+      if (matchesStatus && matchedTasks.length < MAX_LISTED_ENTRIES) matchedTasks.push(entry);
+    }
+    return { statusCounts, deviceCounts, matchedTasks };
+  }, [deviceFilterId, queryTerms, sessionEntries, statusTab]);
+
+  const menuDeviceCounts = useMemo(() => {
+    if (!projectsOnly) return deviceCounts;
+    const counts = new Map<string, number>();
+    for (const entry of projectEntries) {
+      if (!matchesQuery(entry, queryTerms, '')) continue;
+      for (const id of [MACHINE_ALL, entry.deviceId ?? MACHINE_LOCAL]) {
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [deviceCounts, projectEntries, projectsOnly, queryTerms]);
+
   const filteredItems = useMemo(() => {
-    const matchTasks = () => taskEntries.filter((entry) => matchesQuery(entry, queryTerms, ''));
     const matchProjects = () =>
       projectEntries
-        .filter((entry) => matchesQuery(entry, queryTerms, ''))
+        .filter((entry) =>
+          (deviceFilterId === MACHINE_ALL || deviceFilterId === entry.deviceId) &&
+          matchesQuery(entry, queryTerms, ''),
+        )
         .map((entry, order) => ({ entry, order, rank: projectMatchRank(entry, queryTerms) }))
         .sort((a, b) => a.rank - b.rank || a.order - b.order)
         .map(({ entry }) => entry);
-    if (projectScope) return matchTasks().slice(0, MAX_LISTED_ENTRIES);
+    if (projectScope) return matchedTasks.slice(0, MAX_LISTED_ENTRIES);
     if (projectsOnly) return matchProjects().slice(0, MAX_LISTED_ENTRIES);
-    // 没输入时不列项目：空面板最常用的是跳回最近的任务。
-    const matchedProjects = commandsOnly || queryTerms.length === 0 ? [] : matchProjects().slice(0, 3);
-    const matchedTasks = commandsOnly ? [] : matchTasks().slice(0, queryTerms.length > 0 ? 12 : 6);
-    const matchedCommands = commandEntries
-      .filter((entry) => matchesQuery(entry, queryTerms, formatShortcut(entry.shortcutId)))
-      .slice(0, commandsOnly || queryTerms.length > 0 ? 30 : 8);
-    return [...matchedProjects, ...matchedTasks, ...matchedCommands];
+    const matchedProjects =
+      commandsOnly || statusTab === 'archived' || queryTerms.length === 0
+        ? []
+        : matchProjects().slice(0, 3);
+    const listedTasks = commandsOnly
+      ? []
+      : matchedTasks.slice(
+          0,
+          statusTab === 'archived' ? MAX_LISTED_ENTRIES : queryTerms.length > 0 ? 12 : 6,
+        );
+    const matchedCommands =
+      statusTab === 'archived' && !commandsOnly
+        ? []
+        : commandEntries
+            .filter((entry) => matchesQuery(entry, queryTerms, formatShortcut(entry.shortcutId)))
+            .slice(0, commandsOnly || queryTerms.length > 0 ? 30 : 8);
+    return [...matchedProjects, ...listedTasks, ...matchedCommands];
   }, [
     commandEntries,
     commandsOnly,
+    deviceFilterId,
     formatShortcut,
+    matchedTasks,
     projectEntries,
     projectScope,
     projectsOnly,
     queryTerms,
-    taskEntries,
+    statusTab,
   ]);
 
-  // 只在搜索词或范围变化时复位选中项；任务数据实时刷新不应打断当前选中项，所以列表经 ref 读取。
+  const listedTimes = useMemo(
+    () => filteredItems.map(({ activityAt, relativeTimeBase }) =>
+      activityAt ? formatSidebarTime(activityAt, t, relativeTimeBase) : undefined,
+    ),
+    [filteredItems, t],
+  );
   const filteredItemsRef = useRef(filteredItems);
   filteredItemsRef.current = filteredItems;
   useEffect(() => {
-    // 退出项目时停回刚才那个项目，其余情况（改搜索词、切换范围）回到第一项。
     const restoreKey = restoreProjectKeyRef.current;
     restoreProjectKeyRef.current = null;
     const restoredIndex = restoreKey
       ? filteredItemsRef.current.findIndex((item) => item.projectKey === restoreKey)
       : -1;
     setActiveIndex(Math.max(restoredIndex, 0));
-  }, [query, commandsOnly, projectScope]);
+  }, [query, commandsOnly, projectScope, statusTab, deviceFilterId]);
 
   const enterProject = useCallback(
     (entry: PaletteEntry) => {
@@ -797,14 +986,12 @@ function CommandPaletteContent({
   const executeEntry = useCallback(
     (entry: PaletteEntry | undefined) => {
       if (!entry) return;
-      // 收件箱视图没有项目分组，侧边栏无处可定位：回车改为在面板里进入项目，不改动用户的视图选择。
       if (entry.projectKey && taskListMode === 'inbox') {
         enterProject(entry);
         return;
       }
       restoreFocusRef.current = false;
       onClose();
-      // Run on next frame so the dialog unmounts before commands like focus-composer / rename run.
       requestAnimationFrame(() => {
         entry.run();
       });
@@ -831,6 +1018,65 @@ function CommandPaletteContent({
       ? t('shortcuts.palette.commandsPlaceholder')
       : t('shortcuts.palette.placeholder');
 
+  const pickDevice = (id: string) => {
+    setSelectedDeviceId(id);
+    setHighlightedDeviceId(null);
+    inputRef.current?.focus();
+  };
+
+  const handleFilterKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.nativeEvent.isComposing) {
+      if (event.key.startsWith('Arrow') || event.key === 'Enter') event.stopPropagation();
+      return;
+    }
+    const primaryModifier = platform === 'darwin'
+      ? event.metaKey && !event.ctrlKey
+      : event.ctrlKey && !event.metaKey;
+    const plainKey = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    const { key } = event;
+    if (
+      (showDeviceFilter || showStatusTabs) &&
+      primaryModifier && !event.altKey && !event.shiftKey &&
+      (key === 'ArrowLeft' || key === 'ArrowRight')
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      const stops = [
+        ...(showDeviceFilter ? ['device' as const] : []),
+        ...(showStatusTabs ? PALETTE_STATUS_TABS : []),
+      ];
+      const currentIndex = stops.indexOf(deviceMenuOpen || !showStatusTabs ? 'device' : statusTab);
+      const direction = key === 'ArrowRight' ? 1 : -1;
+      const next = stops[(currentIndex + direction + stops.length) % stops.length];
+      setHighlightedDeviceId(next === 'device' && !(deviceMenuOpen && stops.length === 1)
+        ? selectedDevice.id
+        : null);
+      if (next !== 'device') setStatusTab(next);
+      inputRef.current?.focus();
+      return;
+    }
+    if (!deviceMenuOpen) return;
+    if (key === 'Tab') {
+      setHighlightedDeviceId(null);
+      return;
+    }
+    if (key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (plainKey) pickDevice(deviceChoices[highlightedIndex].id);
+    }
+    if (
+      (key === 'ArrowDown' || key === 'ArrowUp') &&
+      (plainKey || (primaryModifier && !event.altKey && !event.shiftKey))
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      const direction = key === 'ArrowDown' ? 1 : -1;
+      const nextIndex = Math.max(0, Math.min(highlightedIndex + direction, deviceChoices.length - 1));
+      setHighlightedDeviceId(deviceChoices[nextIndex].id);
+    }
+  };
+
   return (
     <Dialog.Root
       open
@@ -844,15 +1090,23 @@ function CommandPaletteContent({
           aria-describedby={undefined}
           data-testid="command-palette-dialog"
           style={WINDOW_NO_DRAG_STYLE}
-          className="modal-panel fixed inset-x-4 top-[12vh] z-modal mx-auto flex max-h-[84vh] max-w-[560px] flex-col overflow-hidden"
+          className={cn(
+            'modal-panel fixed inset-x-4 top-[12vh] z-modal mx-auto flex max-h-[84vh] max-w-[560px] flex-col',
+            !deviceMenuOpen && 'overflow-hidden',
+          )}
           onPointerDownOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
             if (event.isComposing) {
               event.preventDefault();
               return;
             }
+            if (deviceMenuOpen) {
+              event.preventDefault();
+              setHighlightedDeviceId(null);
+            }
             event.stopPropagation();
           }}
+          onKeyDownCapture={handleFilterKeyDown}
           onKeyDown={(event) => {
             if (event.key === 'Enter') event.stopPropagation();
           }}
@@ -876,7 +1130,6 @@ function CommandPaletteContent({
             <SearchInput
               surface="panel"
               inputRef={inputRef}
-              // 进入项目后，项目名以 chip 的形式排在输入框里（与侧边栏搜索锁定项目的 chip 同款）。
               leadingAccessory={
                 projectScope ? (
                   <span className="flex min-w-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] py-0.5 pl-2 pr-0.5 text-12 font-medium text-[var(--cmd-palette-item-text)]">
@@ -885,7 +1138,6 @@ function CommandPaletteContent({
                     <Tip text={t('shortcuts.palette.exitProject', { project: projectScope.label })}>
                       <button
                         type="button"
-                        // 键盘用 ⌫ / ← / ⇧Tab 退出，这个按钮只给鼠标用，不进 Tab 顺序。
                         tabIndex={-1}
                         aria-label={t('shortcuts.palette.exitProject', { project: projectScope.label })}
                         onClick={exitProject}
@@ -901,6 +1153,10 @@ function CommandPaletteContent({
               onChange={setQuery}
               placeholder={placeholder}
               aria-label={t('shortcuts.palette.title')}
+              role={deviceMenuOpen ? 'combobox' : undefined}
+              aria-expanded={deviceMenuOpen ? true : undefined}
+              aria-controls={deviceMenuOpen ? deviceListId : undefined}
+              aria-activedescendant={activeDeviceOptionId}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing) return;
                 const hasModifier = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
@@ -909,7 +1165,6 @@ function CommandPaletteContent({
                   !!input &&
                   input.selectionStart === input.value.length &&
                   input.selectionEnd === input.value.length;
-                // Tab / 光标在末尾时的 → 进入选中的项目；其余时候 Tab 照常移动焦点，→ 照常移动光标。
                 if (
                   activeEntry?.projectKey &&
                   !hasModifier &&
@@ -919,7 +1174,6 @@ function CommandPaletteContent({
                   enterProject(activeEntry);
                   return;
                 }
-                // ⇧Tab 与 Tab 对称：在项目内时退出项目（不论有没有输入）。
                 if (
                   projectScope &&
                   event.key === 'Tab' &&
@@ -929,12 +1183,10 @@ function CommandPaletteContent({
                   !event.metaKey
                 ) {
                   event.preventDefault();
-                  // 输入框是面板里第一个可聚焦元素，不拦住的话弹窗的焦点循环会把 ⇧Tab 送到最后的「关闭」按钮。
                   event.stopPropagation();
                   exitProject();
                   return;
                 }
-                // 项目内搜索词为空时，⌫ / ← 退出项目。
                 if (
                   projectScope &&
                   query === '' &&
@@ -965,6 +1217,112 @@ function CommandPaletteContent({
                 }
               }}
             />
+            {(showDeviceFilter || showStatusTabs) && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {showDeviceFilter && (
+                  <div ref={deviceFilterRef} className="relative min-w-0 max-w-[40%]">
+                    <button
+                      type="button"
+                      aria-haspopup="listbox"
+                      aria-expanded={deviceMenuOpen}
+                      aria-controls={deviceMenuOpen ? deviceListId : undefined}
+                      className={cn(
+                        'inline-flex h-7 max-w-full items-center gap-1.5 rounded-full px-2.5 text-12',
+                        'hover:bg-[var(--surface-chip)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                        selectedDevice.id === MACHINE_ALL
+                          ? 'text-[var(--text-secondary)]'
+                          : 'bg-[var(--surface-chip)] font-medium text-[var(--text-primary)]',
+                        deviceMenuOpen && 'ring-2 ring-[var(--focus-ring)]',
+                      )}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        setHighlightedDeviceId(deviceMenuOpen ? null : selectedDevice.id);
+                        inputRef.current?.focus();
+                      }}
+                    >
+                      <Monitor size={14} className="shrink-0" aria-hidden />
+                      <span className="truncate">{selectedDevice.label}</span>
+                      <ChevronDown size={12} className="shrink-0" aria-hidden />
+                    </button>
+                    {deviceMenuOpen && (
+                      <div
+                        id={deviceListId}
+                        role="listbox"
+                        aria-label={t('newChat.deviceSwitcher.label')}
+                        className="absolute left-0 top-full z-dropdown mt-1 max-h-[min(18rem,calc(88vh_-_8rem))] w-56 overflow-y-auto rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 text-[var(--cmd-palette-item-text)] shadow-[shadow:var(--shadow-menu)]"
+                        onMouseDown={(event) => event.preventDefault()}
+                      >
+                        {deviceChoices.map((device, index) => (
+                          <div key={device.id} role="presentation">
+                            {index === 1 && (
+                              <div className="mx-0.5 my-1 border-t border-[var(--cmd-palette-border)]" aria-hidden />
+                            )}
+                            <div
+                              id={`${deviceListId}-${index}`}
+                              role="option"
+                              aria-label={[
+                                device.label,
+                                device.offline ? offlineDeviceLabel : undefined,
+                                queryTerms.length > 0 ? menuDeviceCounts.get(device.id) ?? 0 : undefined,
+                              ].filter((part) => part !== undefined).join(' ')}
+                              aria-selected={selectedDevice.id === device.id}
+                              className={cn(
+                                MENU_ITEM_CLASS,
+                                'flex cursor-pointer items-center rounded-lg px-2 text-13',
+                                highlightedIndex === index && 'bg-[var(--cmd-palette-item-hover)]',
+                                device.offline && 'text-[var(--text-tertiary)]',
+                              )}
+                              onMouseMove={() => setHighlightedDeviceId(device.id)}
+                              onClick={() => pickDevice(device.id)}
+                            >
+                              <span className="flex w-4 shrink-0" aria-hidden>
+                                {selectedDevice.id === device.id && <Check size={14} />}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate">{device.label}</span>
+                              {device.offline && (
+                                <span className="shrink-0 text-12">
+                                  {' '}{offlineDeviceLabel}
+                                </span>
+                              )}
+                              {queryTerms.length > 0 && (
+                                <span className="shrink-0 tabular-nums text-[var(--text-secondary)]">
+                                  {' '}{menuDeviceCounts.get(device.id) ?? 0}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {showStatusTabs && (
+                  <SegmentedControl
+                    role="tablist"
+                    density="sm"
+                    preserveMouseFocus
+                    value={statusTab}
+                    onValueChange={setStatusTab}
+                    aria-label={t('ccAgent.sidebar.filterStatusHeading')}
+                    options={PALETTE_STATUS_TABS.map((tab) => ({
+                      value: tab,
+                      label: (
+                        <>
+                          {tab === 'archived' && taskListMode === 'inbox'
+                            ? t('ccAgent.sidebar.inbox.archived')
+                            : t(PALETTE_STATUS_LABEL_KEYS[tab])}
+                          {queryTerms.length > 0 && (
+                            <span className="tabular-nums text-[var(--text-secondary)]">
+                              {statusCounts[tab]}
+                            </span>
+                          )}
+                        </>
+                      ),
+                    }))}
+                  />
+                )}
+              </div>
+            )}
           </div>
 
           <div ref={listRef} className="max-h-[380px] overflow-y-auto p-1.5" role="listbox">
@@ -977,6 +1335,11 @@ function CommandPaletteContent({
                 const Icon = item.icon;
                 const isSelected = index === activeIndex;
                 const shortcutText = formatShortcut(item.shortcutId);
+                const deviceName = item.section === 'tasks' && item.deviceId !== MACHINE_LOCAL &&
+                  deviceFilterId === MACHINE_ALL
+                  ? selectableDevices.find((device) => device.deviceId === item.deviceId)?.name
+                    ?? item.deviceName
+                  : undefined;
                 const startsSection = index === 0 || filteredItems[index - 1].section !== item.section;
                 return (
                   <div key={item.id}>
@@ -1000,8 +1363,6 @@ function CommandPaletteContent({
                         onFocus={() => setActiveIndex(index)}
                         onKeyDown={(event) => {
                           if (event.nativeEvent.isComposing) return;
-                          // 焦点在结果行上时，进入 / 退出项目的按键与输入框一致：项目行的 Tab / → 进入；
-                          // 项目内搜索词为空时 ⌫ / ← 返回。
                           const plainKey = !(event.altKey || event.ctrlKey || event.metaKey || event.shiftKey);
                           if (plainKey && item.projectKey && (event.key === 'Tab' || event.key === 'ArrowRight')) {
                             event.preventDefault();
@@ -1047,14 +1408,13 @@ function CommandPaletteContent({
                               highlightClassName: MATCH_MARK_CLASS,
                             })}
                           </span>
-                          {(item.subtitle || item.meta) && (
+                          {(item.subtitle || deviceName || listedTimes[index]) && (
                             <span className="truncate text-12 text-[var(--cmd-palette-item-meta)]">
-                              {[item.subtitle, item.meta].filter(Boolean).join(' · ')}
+                              {[item.subtitle, deviceName, listedTimes[index]].filter(Boolean).join(' · ')}
                             </span>
                           )}
                         </span>
                         {isSelected && item.projectKey && (
-                          // 选中的项目行直接提示怎么进入；底栏有同样的说明，读屏不重复读。
                           <span
                             aria-hidden
                             className="inline-flex shrink-0 items-center gap-1 text-11 text-[var(--cmd-palette-item-meta)]"
@@ -1066,7 +1426,6 @@ function CommandPaletteContent({
                         {shortcutText && <Kbd className="shrink-0">{shortcutText}</Kbd>}
                       </button>
                       {item.projectKey && (
-                        // 鼠标进入项目的入口；键盘用 Tab / →，所以不进 Tab 顺序。
                         <Button
                           type="button"
                           variant="secondary"
@@ -1116,6 +1475,13 @@ function CommandPaletteContent({
                   <Kbd>⌫</Kbd>
                   <Kbd>←</Kbd>
                   {t('shortcuts.palette.footerBack')}
+                </span>
+              )}
+              {(showStatusTabs || showDeviceFilter) && (
+                <span className="inline-flex items-center gap-1">
+                  <Kbd>{platform === 'darwin' ? '⌘←' : 'Ctrl+←'}</Kbd>
+                  <Kbd>{platform === 'darwin' ? '⌘→' : 'Ctrl+→'}</Kbd>
+                  {t('shortcuts.palette.footerSwitchStatus')}
                 </span>
               )}
               <Dialog.Close asChild>

@@ -1,5 +1,3 @@
-// Unit: exercise the production private-pipe monitor, not OS permission changes.
-// A dead/stale worker must never authorize foreground input as "idle".
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';

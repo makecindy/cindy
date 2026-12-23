@@ -1,7 +1,3 @@
-/**
- * scheduler/get.ts — schedule_get tool
- */
-
 import { z } from 'zod';
 
 import { readDeviceShape, readOnDevices } from './_devices.js';

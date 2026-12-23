@@ -2,11 +2,13 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
 } from 'react';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type {
@@ -45,6 +47,7 @@ import {
   notifyFloatingVoiceDragStart,
   publishVoiceCallStatus,
   registerVoiceCallSlot,
+  remoteVoiceCallLevelSource,
   sendVoiceCallCommand,
   setFloatingVoicePopoverSide,
   useFloatingVoiceCallSlot,
@@ -60,63 +63,97 @@ const LEVEL_PUBLISH_INTERVAL_MS = 100;
 const isOrdinarySessionCall = (bot: VoiceCallBot) => bot.kind === 'session' || !bot.id;
 const conversationPath = (bot: VoiceCallBot, sessionId: string) =>
   isOrdinarySessionCall(bot)
-    ? standardSessionRoute(sessionId)
-    : `/bots/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(sessionId)}`;
+    ? standardSessionRoute(sessionId, bot.deviceId)
+    : bot.deviceId
+      ? `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(sessionId)}`
+      : `/bots/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(sessionId)}`;
 const settingsPath = (bot: VoiceCallBot, sessionId: string) =>
-  isOrdinarySessionCall(bot)
+  isOrdinarySessionCall(bot) || bot.deviceId
     ? '/settings?tab=voice-input'
     : `${conversationPath(bot, sessionId)}?settings=1&settingsPage=voice`;
 
-function sameExceptLevel(a: VoiceCallStatus, b: VoiceCallStatus): boolean {
-  const { state: stateA, ...restA } = a;
-  const { state: stateB, ...restB } = b;
-  return (
-    (Object.keys(restA) as (keyof typeof restA)[]).every((key) => restA[key] === restB[key]) &&
-    (Object.keys(stateA) as (keyof typeof stateA)[]).every(
-      (key) => key === 'level' || stateA[key] === stateB[key],
-    )
-  );
-}
-
-/** Mirrors the host's call to the other windows, coalescing level-only updates. */
 function useVoiceCallPublisher() {
-  const last = useRef<VoiceCallStatus | null>(null);
+  const lastStatus = useRef<VoiceCallStatus | null>(null);
+  const activeInstance = useRef<number | null>(null);
+  const latestLevel = useRef(0);
+  const lastSentLevel = useRef(0);
   const levelTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  return useCallback((next: VoiceCallStatus | null) => {
-    const api = window.electronAPI.voiceConversation;
-    const previous = last.current;
-    last.current = next;
-    if (previous && next && sameExceptLevel(previous, next)) {
-      if (previous.state.level === next.state.level || levelTimer.current) return;
-      levelTimer.current = setTimeout(() => {
-        levelTimer.current = undefined;
-        if (last.current) api.publishCallStatus?.({ level: last.current.state.level });
-      }, LEVEL_PUBLISH_INTERVAL_MS);
-      return;
+
+  const clearTimer = useCallback(() => {
+    if (levelTimer.current !== undefined) {
+      clearTimeout(levelTimer.current);
+      levelTimer.current = undefined;
     }
-    clearTimeout(levelTimer.current);
-    levelTimer.current = undefined;
-    api.publishCallStatus?.({ status: next });
   }, []);
+
+  const publishStatus = useCallback(
+    (instanceId: number | null, next: VoiceCallStatus | null) => {
+      const api = window.electronAPI.voiceConversation;
+      clearTimer();
+      if (next === null || instanceId === null) {
+        activeInstance.current = null;
+        lastStatus.current = null;
+        latestLevel.current = 0;
+        lastSentLevel.current = 0;
+        api.publishCallStatus?.({ status: null });
+        return;
+      }
+      if (activeInstance.current !== instanceId) {
+        activeInstance.current = instanceId;
+        latestLevel.current = 0;
+        lastSentLevel.current = 0;
+      }
+      const attachedLevel = next.open ? latestLevel.current : 0;
+      if (!next.open) latestLevel.current = 0;
+      const payload: VoiceCallStatus = {
+        ...next,
+        state: { ...next.state, level: attachedLevel },
+      };
+      lastStatus.current = payload;
+      lastSentLevel.current = attachedLevel;
+      api.publishCallStatus?.({ status: payload });
+    },
+    [clearTimer],
+  );
+
+  const publishLevel = useCallback((instanceId: number, rawLevel: number) => {
+    if (activeInstance.current !== instanceId || !lastStatus.current?.open) return;
+    const level = Number.isFinite(rawLevel) ? Math.max(0, Math.min(1, rawLevel)) : 0;
+    latestLevel.current = level;
+    if (levelTimer.current !== undefined || Object.is(lastSentLevel.current, level)) return;
+    const api = window.electronAPI.voiceConversation;
+    levelTimer.current = setTimeout(() => {
+      levelTimer.current = undefined;
+      if (activeInstance.current !== instanceId || !lastStatus.current?.open) return;
+      if (Object.is(lastSentLevel.current, latestLevel.current)) return;
+      lastSentLevel.current = latestLevel.current;
+      api.publishCallStatus?.({ level: latestLevel.current });
+    }, LEVEL_PUBLISH_INTERVAL_MS);
+  }, []);
+
+  return useMemo(() => ({ publishStatus, publishLevel }), [publishStatus, publishLevel]);
 }
 
 type HostedCallProps = {
+  instanceId: number;
   bot: VoiceCallBot;
   sessionId: string;
   open: boolean;
   controlsRef: React.RefObject<VoiceCallControls | null>;
   onClose(): void;
-  onStatus(status: VoiceCallStatus): void;
+  onStatus(instanceId: number, status: VoiceCallStatus): void;
+  onLevel(instanceId: number, level: number): void;
 };
 
-/** Reads task state from the shared store, because the task page may not be mounted. */
 function HostedVoiceCall({
+  instanceId,
   bot,
   sessionId,
   open,
   controlsRef,
   onClose,
   onStatus,
+  onLevel,
 }: HostedCallProps) {
   const navigate = useNavigate();
   const light = useSyncExternalStore(
@@ -127,13 +164,17 @@ function HostedVoiceCall({
     (listener) => makerChatStore.subscribe(sessionId, listener),
     () => makerChatStore.getSnapshot(sessionId),
   );
-  const binding = useSessionBinding(sessionId);
+  const binding = useSessionBinding(bot.deviceId ? undefined : sessionId);
   const slot = useVoiceCallSlot(sessionId);
   const pageBlocked = useVoiceCallPageBlocked(sessionId);
   useEffect(() => () => clearVoiceCallPageBlocked(sessionId), [sessionId]);
   const floating = useFloatingVoiceCallSlot();
   const [callId, setCallId] = useState<string | null>(null);
-  const [frame, setFrame] = useState<VoicePresentation | null>(null);
+  const frameRef = useRef<VoicePresentation | null>(null);
+  const lastPublishedRef = useRef<{
+    onStatus: HostedCallProps['onStatus'];
+    status: VoiceCallStatus;
+  } | null>(null);
   const blocked = Boolean(
     light.pendingPermission ||
     light.pendingPlanReview ||
@@ -143,19 +184,79 @@ function HostedVoiceCall({
     light.pendingGhostGrantConfirm ||
     light.pendingRemoteDesktopConfirmation ||
     light.pendingInputHandoff ||
-    binding.attached ||
-    light.queuePaused ||
-    // Page-local reasons stay part of the live state, so Resume cannot outrun them.
+    binding.attached || binding.unavailable ||
+    isQueueEffectivelyPaused(light) ||
     pageBlocked,
   );
   const questionAsked = light.pendingAskUser !== null;
-  // Only a card visible in this window can take a voice answer; a settings
-  // drawer or another window covering it does not count.
   const questionVisible = !!slot?.questionBridge;
   const questionElsewhere = questionAsked && !questionVisible;
+  const metaRef = useRef({
+    instanceId,
+    open,
+    bot,
+    sessionId,
+    callId,
+    questionElsewhere,
+    onStatus,
+  });
+  useLayoutEffect(() => {
+    metaRef.current = {
+      instanceId,
+      open,
+      bot,
+      sessionId,
+      callId,
+      questionElsewhere,
+      onStatus,
+    };
+  });
+  const emitStatus = useCallback((frame: VoicePresentation) => {
+    const meta = metaRef.current;
+    const next: VoiceCallStatus = {
+      open: meta.open,
+      bot: meta.bot,
+      sessionId: meta.sessionId,
+      callId: meta.callId,
+      ...frame,
+      questionElsewhere: meta.questionElsewhere,
+    };
+    const prev = lastPublishedRef.current;
+    if (
+      prev &&
+      prev.onStatus === meta.onStatus &&
+      prev.status.open === next.open &&
+      prev.status.bot === next.bot &&
+      prev.status.sessionId === next.sessionId &&
+      prev.status.callId === next.callId &&
+      prev.status.state === next.state &&
+      prev.status.loading === next.loading &&
+      prev.status.blocked === next.blocked &&
+      prev.status.configurationError === next.configurationError &&
+      prev.status.questionPending === next.questionPending &&
+      prev.status.questionElsewhere === next.questionElsewhere
+    ) {
+      return;
+    }
+    lastPublishedRef.current = { onStatus: meta.onStatus, status: next };
+    meta.onStatus(meta.instanceId, next);
+  }, []);
+  const handlePresentation = useCallback(
+    (frame: VoicePresentation) => {
+      frameRef.current = frame;
+      emitStatus(frame);
+    },
+    [emitStatus],
+  );
+  const handleLevel = useCallback(
+    (level: number) => {
+      onLevel(instanceId, level);
+    },
+    [instanceId, onLevel],
+  );
   useEffect(() => {
-    if (frame) onStatus({ open, bot, sessionId, callId, ...frame, questionElsewhere });
-  }, [open, bot, sessionId, callId, frame, questionElsewhere, onStatus]);
+    if (frameRef.current) emitStatus(frameRef.current);
+  }, [instanceId, open, bot, sessionId, callId, questionElsewhere, onStatus, emitStatus]);
   const openConversation = useCallback(
     () => navigate(conversationPath(bot, sessionId)),
     [navigate, bot, sessionId],
@@ -174,7 +275,6 @@ function HostedVoiceCall({
       questionPending={questionAsked && questionVisible}
       questionElsewhere={questionElsewhere}
       questionBridge={slot?.questionBridge}
-      // Calls hand work over through submitTurn, which tracks its own activity.
       taskBusy={false}
       onSend={async () => false}
       onClose={onClose}
@@ -192,23 +292,26 @@ function HostedVoiceCall({
         }
       }}
       onCallIdChange={setCallId}
-      onPresentation={setFrame}
+      onPresentation={handlePresentation}
+      onLevel={handleLevel}
       controlsRef={controlsRef}
       surface={slot?.element ?? floating}
     />
   );
 }
 
-type Hosted = { bot: VoiceCallBot; sessionId: string; phase: 'mounting' | 'open' | 'closing' };
+type Hosted = {
+  instanceId: number;
+  bot: VoiceCallBot;
+  sessionId: string;
+  phase: 'mounting' | 'open' | 'closing';
+};
 
-/**
- * The one live call of this app. It stays mounted across every route, so moving between
- * tasks, pages and windows only changes where the toolbar is drawn.
- */
 export function GlobalVoiceCallHost() {
   const [hosted, setHosted] = useState<Hosted | null>(null);
   const hostedRef = useRef(hosted);
   hostedRef.current = hosted;
+  const nextInstanceIdRef = useRef(0);
   const controlsRef = useRef<VoiceCallControls | null>(null);
   const publishRemote = useVoiceCallPublisher();
   const close = useCallback(() => {
@@ -219,10 +322,13 @@ export function GlobalVoiceCallHost() {
     (command: VoiceCallCommand): boolean => {
       const current = hostedRef.current;
       if (command.type === 'start') {
-        // The call in progress keeps the line until the user ends it.
         if (current && current.phase !== 'closing') return false;
-        // Reserve before React renders, so a second batched start sees this one.
-        const next: Hosted = { bot: command.bot, sessionId: command.sessionId, phase: 'mounting' };
+        const next: Hosted = {
+          instanceId: ++nextInstanceIdRef.current,
+          bot: command.bot,
+          sessionId: command.sessionId,
+          phase: 'mounting',
+        };
         hostedRef.current = next;
         setHosted(next);
         return true;
@@ -243,48 +349,55 @@ export function GlobalVoiceCallHost() {
   useEffect(() => {
     const dispose = installVoiceCallHost(handleCommand);
     const removeCommands = window.electronAPI.voiceConversation.onCallCommand?.(handleCommand);
-    // Only now can Main hand this window a start without it being dropped.
     window.electronAPI.voiceConversation.publishCallStatus?.({ ready: true });
     return () => {
       removeCommands?.();
       window.electronAPI.voiceConversation.publishCallStatus?.({ ready: false });
       dispose();
-      publishRemote(null);
+      publishRemote.publishStatus(null, null);
     };
   }, [handleCommand, publishRemote]);
   const phase = hosted?.phase;
   useEffect(() => {
-    // Mount collapsed first, so the toolbar plays its normal entrance.
     if (phase === 'mounting') setHosted((value) => (value ? { ...value, phase: 'open' } : value));
     if (phase !== 'closing') return;
     const timer = setTimeout(() => {
       setHosted(null);
       publishVoiceCallStatus(null);
-      publishRemote(null);
+      publishRemote.publishStatus(null, null);
     }, sectionCollapseDurationMs() + 50);
     return () => clearTimeout(timer);
   }, [phase, publishRemote]);
   const onStatus = useCallback(
-    (status: VoiceCallStatus) => {
+    (instanceId: number, status: VoiceCallStatus) => {
+      if (hostedRef.current?.instanceId !== instanceId) return;
       publishVoiceCallStatus(status);
-      publishRemote(status);
+      publishRemote.publishStatus(instanceId, status);
+    },
+    [publishRemote],
+  );
+  const onLevel = useCallback(
+    (instanceId: number, level: number) => {
+      if (hostedRef.current?.instanceId !== instanceId) return;
+      publishRemote.publishLevel(instanceId, level);
     },
     [publishRemote],
   );
   return hosted ? (
     <HostedVoiceCall
-      key={`${hosted.bot.id}:${hosted.sessionId}`}
+      key={`${hosted.instanceId}:${hosted.bot.deviceId ?? 'local'}:${hosted.bot.id}:${hosted.sessionId}`}
+      instanceId={hosted.instanceId}
       bot={hosted.bot}
       sessionId={hosted.sessionId}
       open={hosted.phase === 'open'}
       controlsRef={controlsRef}
       onClose={close}
       onStatus={onStatus}
+      onLevel={onLevel}
     />
   ) : null;
 }
 
-/** A window without the call's capture draws the same toolbar and forwards its operations. */
 export function RemoteVoiceCallSurface() {
   const navigate = useNavigate();
   const status = useVoiceCallStatus();
@@ -308,6 +421,7 @@ export function RemoteVoiceCallSurface() {
         callOpen={status.open}
         bot={bot}
         state={status.state}
+        levelSource={remoteVoiceCallLevelSource}
         loading={status.loading}
         blocked={status.blocked}
         questionPending={status.questionPending}
@@ -337,11 +451,6 @@ export function RemoteVoiceCallSurface() {
 
 const FLOATING_TRANSITION_CLEAR_MS = 260;
 
-/**
- * Out-of-flow, draggable window overlay where the voice toolbar renders while its own task
- * is not on screen. Because it is fixed-positioned outside document flow, entering Settings
- * or switching routes never shifts page layout or the Settings back button.
- */
 export function VoiceCallFloatingSlot() {
   const summary = useVoiceCallSummary();
   const slot = useVoiceCallSlot(summary.sessionId);
@@ -358,7 +467,6 @@ export function VoiceCallFloatingSlot() {
   const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clickResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Reset custom drag offset whenever a call ends or a new session call starts.
   useEffect(() => {
     customPositionRef.current = null;
   }, [summary.sessionId]);
@@ -472,7 +580,6 @@ export function VoiceCallFloatingSlot() {
         try {
           if (node.hasPointerCapture?.(pointerId)) node.releasePointerCapture(pointerId);
         } catch {
-          // Ignore environments without active pointer capture.
         }
         clearClickResetTimer();
         clickResetTimerRef.current = setTimeout(() => {
@@ -499,7 +606,6 @@ export function VoiceCallFloatingSlot() {
         try {
           node.setPointerCapture?.(pointerId);
         } catch {
-          // Ignore synthetic pointer events in tests or unsupported environments.
         }
         notifyFloatingVoiceDragStart();
       }
@@ -622,7 +728,6 @@ export function VoiceCallFloatingSlot() {
   );
 }
 
-/** Marks this task page's composer as the place to draw the call of its task. */
 export function VoiceCallComposerSlot({
   sessionId,
   questionBridge,

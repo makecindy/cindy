@@ -30,9 +30,6 @@ vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn() }) }));
 import { handOffScreenshotToTask, registerScreenshotComposeIpc } from '../compose';
 import { REGION_SCREENSHOT_COMPOSE_CHANNEL as C } from '../../../shared/regionScreenshot';
 
-// 测试价值：真实 handOff/TAKE 入口不补发过期动作，不接受其他窗口，异步入库不颠倒动作顺序。
-// 原来只有 renderer bus 覆盖；最小失败为等待 30s 后 TAKE，以及两次入库逆序完成。
-// tier: unit，存储与窗口用内存 fake。
 describe('screenshot compose delivery', () => {
   const image = {
     toPNG: () => Buffer.alloc(16),
@@ -64,7 +61,6 @@ describe('screenshot compose delivery', () => {
     expect(take()).toMatchObject({ action: 'ask', url: 'media:a' });
     expect(take()).toBeNull();
   });
-  // Unit: the selected target must survive async media ingestion and TAKE unchanged.
   it('delivers the translation target with the screenshot', async () => {
     await handOffScreenshotToTask(image, 'translate', mocks.scope, 'fr');
     expect(take()).toMatchObject({ action: 'translate', translationLanguage: 'fr', url: 'media:a' });
@@ -82,7 +78,6 @@ describe('screenshot compose delivery', () => {
     await first;
     expect(take()).toMatchObject({ action: 'explain', url: 'media:a' });
   });
-  // Unit: owner changes at ingestion or delivery must never export an old account's image.
   it.each(['ingest', 'take', 'boundary', 'capture'] as const)('rejects stale ownership at %s', async (phase) => {
     if (phase === 'capture') {
       await handOffScreenshotToTask(image, 'ask', 'older-owner');
@@ -101,9 +96,6 @@ describe('screenshot compose delivery', () => {
     }
     expect(take()).toBeNull();
   });
-  // 输入框「+」截图：START 只认主窗口顶层 frame 与合法草稿键，目标随 attach 原样交回。
-  // 原来没有从页面发起截图的入口；最小失败输入为子 frame 发起、超长草稿键、attach 丢目标。
-  // tier: unit，窗口与发起截图用内存 fake。
   it('starts a composer screenshot only for the main frame and a valid input box', async () => {
     const start = (sender: unknown, payload: unknown) => mocks.handlers.get(C.START)!(sender, payload);
     expect(start({ ...event, senderFrame: {} }, { draftKey: 'task-a' })).toBe(false);

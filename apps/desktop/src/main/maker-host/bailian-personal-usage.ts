@@ -1,7 +1,3 @@
-/** Boundary for the official `bl usage token-plan --output json` reader.
- * This is a console account's personal subscription, never a model-Key balance.
- */
-
 export { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 
 export interface BailianPersonalQuota {
@@ -9,7 +5,6 @@ export interface BailianPersonalQuota {
   resetsAt: number | null;
 }
 
-/** The official CLI emits a fraction and an epoch-millisecond timestamp, not a percentage. */
 export function parseBailianPersonalQuota(value: unknown, now: number): BailianPersonalQuota | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
@@ -28,11 +23,6 @@ export type BailianPersonalQuotaRead =
   | { status: 'unavailable' }
   | { status: 'ready'; quota: BailianPersonalQuota };
 
-/**
- * The caller owns the local console connection and returns an opaque binding
- * revision covering Cindy owner, model connection and console identity. The
- * static CLI command uses that specific connection, never an ambient login.
- */
 export async function readBoundBailianPersonalQuota(deps: {
   bindingRevision: () => string | undefined;
   readOfficialCli: (revision: string) => Promise<unknown>;

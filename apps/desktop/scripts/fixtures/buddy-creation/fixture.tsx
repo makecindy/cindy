@@ -13,17 +13,27 @@ const provider: ProviderView = { ...BUNDLED_CATALOG.providers.find(p => p.id ===
 void mountPage({
   route: '/bots',
   host: () => {
-    // The isolated HTTP fixture lacks the desktop secure context's randomUUID.
     if (!crypto.randomUUID) crypto.randomUUID = () => '00000000-0000-4000-8000-000000000001';
-    Math.random = () => 0; // Keep the portrait identical in before/after captures.
+    Math.random = () => 0;
     const owner = getDataOwnerGeneration();
     commitProvidersSnapshot(beginProvidersRefresh(), { dataOwnerId: owner.dataOwnerId,
       ownerGeneration: owner.generation, providers: [provider], providerOrder: ['openai'] });
     return {
+      deviceLink: {
+        openLink: async () => ({}),
+        invoke: async (_deviceId: string, channel: string) => {
+          if (channel === 'maker:remote-resources:get') return {
+            ref: { collectionId: 'teammates', kind: 'bot', id: 'create' },
+            revision: '1', display: { title: 'Create' }, actions: [{ id: 'new-buddy', label: 'Create' }],
+            blocks: [{ id: 'create', primitive: 'form', fallbackMarkdown: 'Create', data: { actionId: 'new-buddy' } }],
+          };
+          if (channel === 'maker:remote-resources:invoke') throw new Error('[MODEL_VISIBILITY_NOT_READY] Model settings have not synced');
+          throw new Error('Unexpected buddy fixture request');
+        },
+      },
       localDb: { bots: {
         list: async () => [],
         getModelChainSettings: async () => ({ modelChain: [route], isCustomized: true }),
-        // Leave the real store's optimistic profile pending, without touching a database.
         create: () => {
           (window as unknown as { __buddyCreationPending: boolean }).__buddyCreationPending = true;
           return new Promise(() => {});

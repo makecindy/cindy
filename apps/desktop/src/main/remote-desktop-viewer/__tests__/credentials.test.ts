@@ -24,8 +24,6 @@ beforeEach(() => {
   vi.resetAllMocks();
 });
 const mac = it.runIf(process.platform === 'darwin');
-// Unit: successive windows used to cold-start the signed helper. The existing
-// close-during-authentication cases only cover a busy helper and its late replies.
 mac('reuses a clean helper across closed windows and releases it on application reset', async () => {
   native.call.mockResolvedValue({ autoUnlock: true });
   const request = vi.fn();

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-/** A new source turn or input intent permanently supersedes an in-flight recovery's navigation. */
 export function useHistoryRecoveryNavigation(input: {
   source: string;
   running: boolean;
@@ -24,7 +23,6 @@ export function useHistoryRecoveryNavigation(input: {
   const begin = useCallback(() => {
     const source = current.current;
     if (source.running || operationsRef.current.has(source.source)) return null;
-    // HashRouter can update browser history before React renders the new source.
     const href = window.location.href;
     const locationKey = window.history.state?.key;
     const token = Symbol();

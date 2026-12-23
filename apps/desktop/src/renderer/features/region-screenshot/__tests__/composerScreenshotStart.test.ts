@@ -2,10 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { startComposerScreenshot } from '../composerScreenshot';
 
-// 测试价值：输入框「+」截图要等建议面板收起再定格屏幕，但主窗被完全遮住时 rAF 会暂停，
-// 等待不能因此挂住。覆盖缺口：screenshotTaskHandoff 只测投递，不测发起；
-// 最小失败输入为 rAF 从不回调、推进 1000ms 后检查是否已向 main 发起截图。
-// tier: unit，调用生产 startComposerScreenshot，只替换 rAF、DOM 查询与 preload 接口。
 describe('composer screenshot start', () => {
   let frames: Array<() => void>;
   let panelOpen: boolean;

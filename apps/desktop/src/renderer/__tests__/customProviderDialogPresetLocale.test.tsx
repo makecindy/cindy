@@ -4,7 +4,8 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within }
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AgentKind, CustomProviderConfig, PiModelApi, ProviderPreset } from '@cindy/model-providers';
+import { buildUserProvider, isModelSelectableForNewRoute, type AgentKind, type CustomProviderConfig, type PiModelApi, type ProviderPreset } from '@cindy/model-providers';
+import { collectModelDiscoveryPagesWithStatus } from '../../main/maker-host/model-discovery-pages';
 
 const i18nState = vi.hoisted(() => ({ language: 'zh-TW' }));
 
@@ -132,8 +133,6 @@ async function findReadyPresetTrigger() {
   const trigger = await screen.findByRole('button', {
     name: 'settings.providers.custom.presets.label',
   });
-  // The dialog moves focus in rAF after mounting. Opening the Radix Popover before
-  // that focus settles can immediately dismiss it and leave tests using a stale node.
   await waitFor(() => {
     expect(document.activeElement).toBe(
       screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'),
@@ -142,8 +141,6 @@ async function findReadyPresetTrigger() {
   return trigger;
 }
 
-// jsdom exposes keyCode as read-only. Testing Library's keyDown helper can recreate
-// the event and lose 229 on Windows, so dispatch the exact native event we configure.
 function dispatchEscape(
   target: Document | Element,
   init: { isComposing?: boolean; keyCode?: number } = {},
@@ -428,9 +425,6 @@ describe('ProviderConnectionDialog preset locale ownership', () => {
       }),
     ).not.toBeNull();
 
-    // Radix Popover 的退场 DismissableLayer 会短暂保留 document-capture
-    // listener。显式模拟它消费 Escape，确保 window-capture 的当前层 owner
-    // 先结算 picker，而不是被一个已关闭的菜单吞掉。
     const staleLayerListener = vi.fn((event: KeyboardEvent) => event.preventDefault());
     document.addEventListener('keydown', staleLayerListener, true);
     try {
@@ -484,8 +478,6 @@ describe('ProviderConnectionDialog preset locale ownership', () => {
 
 
 describe('ProviderConnectionDialog name search', () => {
-  // PR #8065: unit regression through the real form; existing cases did not hold
-  // createCustomProvider pending while a supplier option could suspend the form.
   it('keeps the form mounted until an in-flight save completes instead of navigating to a supplier', async () => {
     let completeSave!: () => void;
     vi.mocked(createCustomProvider).mockImplementationOnce(() => new Promise<Awaited<ReturnType<typeof createCustomProvider>>>(resolve => { completeSave = () => resolve({ ok: true }); }));
@@ -539,11 +531,6 @@ describe('ProviderConnectionDialog name search', () => {
   });
 });
 
-// Test value: the real edit dialog must submit only the selected engines' keys through
-// its existing update entry, preserving URLs, protocols, headers and model selections.
-// Scheme A adds save-time selection, which preset/new-provider tests did not exercise.
-// Minimal input: an existing three-engine connection, one edited key, one different key.
-// Tier: unit (jsdom + in-memory credential/update fakes; no real accounts or network).
 describe('ProviderConnectionDialog key replacement scope', () => {
   const initial: CustomProviderConfig = {
     id: 'key-scope-fixture', name: 'Key scope fixture', auth: { method: 'apiKey' },
@@ -572,6 +559,68 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     return vi.mocked(updateCustomProvider).mock.calls[0];
   }
 
+  it.each(['timeout', 'empty'] as const)('saves the correct chat and image outputs after an editor refresh with an image catalog %s', async phase => {
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const row = (id: string, output: string[]) => ({ id, architecture: { input_modalities: ['text'], output_modalities: output } });
+    const listing = await collectModelDiscoveryPagesWithStatus({
+      data: [row('fixture/prism', ['text']), row('fixture/plain', ['text'])],
+    }, baseUrl + '/models', async url => {
+      if (phase === 'timeout' && url.endsWith('=image')) throw new Error('image catalog unavailable');
+      return { data: [] };
+    });
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true, models: listing.models!, complete: listing.complete,
+    });
+    await open('pi', { id: 'studio', name: 'Studio', runtimes: { pi: {
+      baseUrl, wireProtocol: 'openai-chat',
+      models: [
+        { id: 'fixture/prism', name: 'Prism', defaultEnabled: false, discoveredMetadata: {
+          mode: 'image_generation', modalities: { input: ['text'], output: ['text', 'image'] },
+        } },
+        { id: 'fixture/plain', name: 'Plain' },
+      ],
+    } } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+    await screen.findByRole('heading', { name: 'settings.providers.custom.fetch.pickerTitle' });
+    fireEvent.click(screen.getByRole('button', { name: /settings\.providers\.custom\.fetch\.confirm/ }));
+    save();
+    const [config] = await saved();
+    const provider = buildUserProvider(config);
+    expect(provider.models.pi!.filter(m => isModelSelectableForNewRoute(m, { userProvider: true })).map(m => m.id))
+      .toEqual(['fixture/prism', 'fixture/plain']);
+    expect((provider.imageModels ?? []).map(m => m.id)).toEqual(phase === 'timeout' ? ['fixture/prism'] : []);
+    const prism = config.runtimes.pi!.models.find(m => m.id === 'fixture/prism')!;
+    expect(prism.defaultEnabled).toBe(false);
+    expect(prism.discoveredMetadata?.mode).toBe(phase === 'timeout' ? 'image_generation' : undefined);
+    expect(prism.discoveredMetadata?.modalities?.output).toEqual(phase === 'timeout' ? ['text', 'image'] : ['text']);
+  });
+
+  it('keeps a late editor catalog from a closed connection out of the next saved connection', async () => {
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const config = (id: string): CustomProviderConfig => ({ id, name: id, runtimes: {
+      pi: { baseUrl, wireProtocol: 'openai-chat', models: [{ id: 'shared-id', name: id }] },
+    } });
+    let release!: () => void;
+    const fetch = vi.mocked(window.electronAPI.maker.fetchProviderModels);
+    fetch.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ok: true, models: [{ id: 'shared-id', name: 'Old discovery', discoveredMetadata: {
+        mode: 'image_generation', modalities: { input: ['text'], output: ['text', 'image'] },
+      } }] });
+    }));
+    await open('pi', config('studio-a'));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    cleanup();
+    await open('pi', config('studio-b'));
+    await act(async () => release());
+    expect(screen.queryByRole('heading', { name: 'settings.providers.custom.fetch.pickerTitle' })).toBeNull();
+    save();
+    const [updated] = await saved();
+    expect(updated.id).toBe('studio-b');
+    expect(updated.runtimes.pi?.models).toEqual([{ id: 'shared-id', name: 'studio-b' }]);
+    expect(buildUserProvider(updated).imageModels ?? []).toEqual([]);
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)('updates selected keys from %s without changing runtime configuration', async (source) => {
     await open(source);
     expect(screen.queryByRole('group', { name: scopeLabel })).toBeNull();
@@ -579,7 +628,6 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     const scope = screen.getByRole('group', { name: scopeLabel });
     const targets = within(scope).getAllByRole('checkbox') as HTMLInputElement[];
     expect(targets.map(input => input.checked)).toEqual(source === 'pi' ? [false, false] : [true, false]);
-    // Select the different-key engine explicitly, or both targets when Pi is the source.
     for (const input of targets) if (!input.checked) fireEvent.click(input);
     save();
     const [config, keys] = await saved();
@@ -608,8 +656,6 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     expect((await saved())[1]).toEqual({ 'claude-code': 'fake-replacement-key', codex: 'fake-codex-draft' });
   });
 
-  // PR #14952 P1: editing Pi after selecting CC -> Codex used to discard
-  // that earlier selection. The save payload must honor both independent edits.
   it.each([true, false])('retains an earlier sync selection (%s) while independently editing Pi', async (selected) => {
     await open();
     fireEvent.change(keyInput(), { target: { value: 'fake-cc-new-key' } });
@@ -651,8 +697,6 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     expect(keys).toEqual({});
   });
 
-  // PR #14952 P1: changing a source URL could copy its new credential to the
-  // old target endpoint. The removed-source case above only covers empty URLs.
   it.each(['before', 'after'] as const)('saves only the source key when its URL changes %s the key edit', async (order) => {
     await open();
     const changeSourceUrl = () => fireEvent.change(screen.getByLabelText('settings.providers.custom.fields.baseUrl'), {
@@ -770,5 +814,43 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     expect((within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')[0] as HTMLInputElement).checked).toBe(false);
     save();
     expect((await saved())[1]).toEqual({ 'claude-code': 'fake-cc-new-key', codex: 'fake-pi-new-key', pi: 'fake-pi-new-key' });
+  });
+});
+
+describe('ProviderConnectionDialog realtime voice URL guidance', () => {
+  const hint = 'settings.providers.connection.realtimeHttpsRequired';
+  const http = 'http://gateway.example/v1';
+  const modalities = { input: ['audio'], output: ['audio'] };
+
+  async function open(models: NonNullable<CustomProviderConfig['runtimes']['codex']>['models']) {
+    vi.mocked(readCustomProviderKey).mockResolvedValue('fixture-key');
+    await act(async () => {
+      render(<ProviderConnectionDialog
+        initial={{ id: 'gateway', name: 'Example Gateway', runtimes: { codex: { baseUrl: http, models } } }}
+        focusAgent="codex" onSaved={vi.fn()} onClose={vi.fn()}
+      />);
+    });
+    return screen.getByLabelText('settings.providers.custom.fields.baseUrl');
+  }
+
+  it('explains the non-loopback HTTP block and removes the hint for HTTPS and loopback HTTP', async () => {
+    const input = await open([{ id: 'voice', name: 'Voice', mode: 'realtime', modalities }]);
+    expect(input.getAttribute('aria-describedby')).toBe(screen.getByText(hint).id);
+    expect(input.getAttribute('aria-invalid')).toBeNull();
+    for (const url of ['https://gateway.example/v1', 'http://localhost:8080/v1', 'http://127.0.0.1:8080/v1', 'http://[::1]:8080/v1']) {
+      fireEvent.change(input, { target: { value: url } });
+      expect(screen.queryByText(hint)).toBeNull();
+    }
+    fireEvent.change(input, { target: { value: http } });
+    expect(screen.getByText(hint)).toBeTruthy();
+  });
+
+  it('does not show realtime voice guidance for unrelated models on the same HTTP connection', async () => {
+    await open([
+      { id: 'chat', name: 'Chat', mode: 'chat' },
+      { id: 'dictation', name: 'Dictation', mode: 'realtime', modalities: { input: ['audio'], output: ['text'] } },
+      { id: 'speech', name: 'Speech', mode: 'audio_speech' },
+    ]);
+    expect(screen.queryByText(hint)).toBeNull();
   });
 });

@@ -63,13 +63,12 @@ const discordMock = vi.hoisted(() => {
   return { loginResults, MockDiscordClient };
 });
 
-vi.mock('discord.js', async () => {
-  // Match Desktop's resolved undici v8 import before discord.js loads its nested v6.
+vi.mock('../sdk.js', async () => {
   const { createRequire } = await import('node:module');
   const desktopRequire = createRequire(new URL('../../../../../apps/desktop/package.json', import.meta.url));
   desktopRequire('undici');
   const actual = await vi.importActual<typeof import('discord.js')>('discord.js');
-  return {
+  const sdk = {
     DefaultRestOptions: actual.DefaultRestOptions,
     DefaultWebSocketManagerOptions: actual.DefaultWebSocketManagerOptions,
     SimpleShardingStrategy: actual.SimpleShardingStrategy,
@@ -98,6 +97,7 @@ vi.mock('discord.js', async () => {
     GatewayIntentBits: { DirectMessages: 4096, GuildMessages: 512, Guilds: 1 },
     Partials: { Channel: 1 },
   };
+  return { loadDiscord: () => sdk };
 });
 
 import { DefaultRestOptions } from 'discord.js';
@@ -125,6 +125,7 @@ import {
   mapDiscordLoginErrorToStatus,
 } from '../gateway.js';
 import type { DiscordGatewayOptions } from '../gateway.js';
+import { createIM } from '../../createIM.js';
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -169,11 +170,29 @@ beforeEach(() => {
   discordMock.MockDiscordClient.instances.length = 0;
 });
 
-// Test value: createDiscordGateway -> real Client.rest -> real SDK multipart builder.
-// undici #5520: prior gateway mocks never exercised native FormData crossing v6/v8.
-// Minimal input: one in-memory file; unit tier, no socket/credentials/production encoder copy.
-// Standalone wall time: 0.6s locally (25 tests, including existing gateway guards).
 describe('discord gateway SDK integration', () => {
+  it('checks the original caller before handshake I/O and releases it after activation', async () => {
+    const login = Promise.withResolvers<string>();
+    discordMock.loginResults.push(login.promise);
+    let active = true;
+    const check = () => { if (!active) throw Error('retired'); };
+    const request = vi.fn<NonNullable<DiscordGatewayOptions['makeRequest']>>().mockRejectedValue(Error('offline fixture'));
+    const { gateway } = createGatewayHarness({ makeRequest: request });
+    const connected = gateway.connect('fixture', undefined, check);
+    const options = discordMock.MockDiscordClient.instances[0].options as unknown as ClientOptions;
+    const send = () => options.rest!.makeRequest!('https://discord.invalid/', { method: 'GET' });
+    active = false;
+    await expect(send()).rejects.toThrow('retired');
+    expect(request).not.toHaveBeenCalled();
+    active = true;
+    login.resolve('fixture');
+    await connected;
+    active = false;
+    await expect(send()).rejects.toThrow('offline fixture');
+    expect(request).toHaveBeenCalledTimes(1);
+    await gateway.destroy();
+  });
+
   async function withClient(run: (
     client: InstanceType<typeof actualDiscord.Client>,
     request: MockInstance<RESTOptions['makeRequest']>,
@@ -181,7 +200,6 @@ describe('discord gateway SDK integration', () => {
     vi.spyOn(Socket.prototype, 'connect').mockImplementation(() => {
       throw new Error('Network is forbidden in the offline REST regression');
     });
-    // REST snapshots this function in its constructor. Install before the real Client.
     const request = vi.spyOn(DefaultRestOptions, 'makeRequest').mockImplementation(async () => {
       throw new Error('Offline recorder was not configured');
     });
@@ -202,9 +220,6 @@ describe('discord gateway SDK integration', () => {
     }
   }
 
-  // #14047 review: the CONNECT fixture exercises only in-process shards.
-  // Use the real SDK login with a worker strategy and a socket factory. It
-  // must reject the configuration before making a REST or socket request.
   it('rejects a worker strategy when the Host provides a Gateway socket factory', async () => {
     const createWebSocket = vi.fn<NonNullable<DiscordGatewayOptions['createWebSocket']>>();
     await withClient(async (client, request) => {
@@ -468,6 +483,27 @@ describe('discord gateway pure logic', () => {
     await gateway.destroy();
   });
 
+  it('retries the same SDK client close until it succeeds before confirming retirement', async () => {
+    const { gateway } = createGatewayHarness();
+    await gateway.connect('token');
+    const client = discordMock.MockDiscordClient.instances[0];
+    client.destroy.mockImplementationOnce(() => {
+      throw new Error('socket close failed');
+    });
+    const im = createIM([{ init: async () => {}, registerIpc() {}, dispose: () => gateway.destroy() }]);
+
+    await expect(im.dispose(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+    expect(client.destroyed).toBe(false);
+    expect(gateway.client).toBeNull();
+
+    await expect(im.dispose(true)).resolves.toBeUndefined();
+    expect(client.destroy).toHaveBeenCalledTimes(2);
+    expect(client.destroyed).toBe(true);
+
+    await expect(im.dispose(true)).resolves.toBeUndefined();
+    expect(client.destroy).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a newer client when an older login rejects after reconnect', async () => {
     const loginA = deferred<string>();
     const loginB = deferred<string>();
@@ -641,9 +677,6 @@ describe('discord gateway guild messages', () => {
   });
 });
 
-// Real SDK shard lifecycle. A failed proxy handshake can leave an idle shard
-// with recovery already scheduled when Client.login destroys its manager.
-// Drive that ordering without a socket or a real 500 ms wait.
 it('does not dial a destroyed SDK shard from scheduled recovery', async () => {
   const { DefaultWebSocketManagerOptions, WebSocketShard, WebSocketShardDestroyRecovery } =
     await import('@discordjs/ws');
@@ -702,8 +735,6 @@ it('does not dial a destroyed SDK shard from scheduled recovery', async () => {
 });
 
 
-// P2: a pending session lookup is idle from the SDK's point of view, but
-// the public connect call must still settle and release its listeners.
 it.each(['CJS', 'ESM'] as const)('cancels a pending public SDK connect in %s', async entry => {
   const { createRequire } = await import('node:module');
   const sdk: typeof import('@discordjs/ws') = entry === 'CJS'
@@ -760,8 +791,6 @@ it.each(['CJS', 'ESM'] as const)('cancels a pending public SDK connect in %s', a
     await shard.destroy();
     const result = await Promise.race([first, nextTurn()]);
     if (result === 'pending') {
-      // Let the old implementation finish the dial path before asserting the
-      // public promise and listeners. It correctly constructs no socket.
       previousSession.resolve(null);
       await nextTurn();
     }

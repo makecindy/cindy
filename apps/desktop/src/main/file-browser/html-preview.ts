@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { createFileReadQueue } from '@cindy/device-link';
+import { createFileReadQueue, isSharedTaskPeer } from '@cindy/device-link';
 import { HTML_SNAPSHOT_CSP, withSnapshotHtmlCsp } from '@cindy/maker-shared/file-preview';
 import type { DirEntry } from '@cindy/file-browser-core';
 
@@ -15,29 +15,24 @@ export interface HtmlPreviewArgs {
     | {
         kind: 'device';
         deviceId: string;
-        /** 二跳(Desktop A → Desktop B → SSH):被控端上的 SSH 会话上下文。 */
         ssh?: { sessionId: string; remoteHostId: string };
       }
     | { kind: 'ssh'; remoteHostId: string };
   workdir: string;
   absPath: string;
-  /** Viewer-local cancellation identity; never sent to the remote computer. */
   requestId?: string;
 }
 export interface PreviewSource {
   signal?: AbortSignal;
   isCurrent?(): boolean;
   onResourceError?(status: number): void;
-  /** Local, account-scoped lookup; must never wait for remote metadata. */
   cached?(root: string, rel: string): Promise<string | null>;
   stat(root: string, rel: string, signal?: AbortSignal): Promise<Omit<DirEntry, 'name'>>;
   read(root: string, entry: DirEntry, signal?: AbortSignal): Promise<string>;
-  /** Media goes through the existing managed store; other files are copied into staging. */
   materialize(source: string, destination: string, expectedSize: number): Promise<string>;
 }
 
 
-/** Copy a fixed-size ordinary file, refusing growth and symlink substitution. */
 export async function copyPreviewFile(
   source: string,
   destination: string,
@@ -134,9 +129,9 @@ export function previewLocation(args: HtmlPreviewArgs): { root: string; entry: s
   return { root: p.dirname(normalized), entry: p.basename(normalized) };
 }
 
-/** Fetch only requested resources. A failed resource never invalidates another page. */
 export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSource) {
   const { root, entry } = previewLocation(args);
+  const shared = args.origin.kind === 'device' && isSharedTaskPeer(args.origin.deviceId);
   const staging = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-html-preview-'));
   let server: Server | undefined;
   let closed = false;
@@ -156,14 +151,13 @@ export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSo
       server.closeAllConnections();
       await new Promise<void>((resolve) => server!.close(() => resolve()));
     }
-    // Shared cache fills may finish after cancellation; never delete their destination mid-write.
     void Promise.allSettled([...pending])
       .then(() => fs.rm(staging, { recursive: true, force: true }))
-      .catch(() => { /* Temporary storage can be reclaimed by the OS if cleanup fails. */ });
+      .catch(() => { });
   };
   try {
     if (!current()) throw new Error('PREVIEW_CANCELLED');
-    const cachedEntry = await source.cached?.(root, entry).catch(() => null);
+    const cachedEntry = shared ? null : await source.cached?.(root, entry).catch(() => null);
     if (!current()) throw new Error('PREVIEW_CANCELLED');
     if (!cachedEntry) {
       const initial = await source.stat(root, entry, source.signal ?? controller.signal);
@@ -182,7 +176,7 @@ export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSo
     const materialize = async (relPath: string, directory: string, signal: AbortSignal,
       fresh?: { path: string; size: number }): Promise<{ path: string; size: number }> => {
       if (!current() || signal.aborted) throw new Error('PREVIEW_CANCELLED');
-      const cached = fresh || updateApplied ? null : await source.cached?.(root, relPath).catch(() => null);
+      const cached = shared || fresh || updateApplied ? null : await source.cached?.(root, relPath).catch(() => null);
       const cachedStat = cached ? await fs.stat(cached).catch(() => null) : null;
       const hit = cached && cachedStat?.isFile() ? { path: cached, size: cachedStat.size } : null;
       const file = fresh ?? hit ?? await refresh(relPath, signal);
@@ -192,9 +186,6 @@ export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSo
       const dest = path.join(directory, 'asset');
       const copied = await source.materialize(file.path, dest, file.size);
       if ((await fs.stat(copied)).size !== file.size) throw new Error('PREVIEW_CHANGED');
-      // Guard HTML documents, including secondary pages, before publishing the snapshot.
-      // Copy guarded HTML into this snapshot even if materialize returned a shared cache path.
-      // XML documents retain their parser/MIME and use the response CSP, not an HTML prolog.
       let assetPath = copied;
       let assetSize = stat.size;
       let cachedHtml: Buffer | undefined;
@@ -204,9 +195,7 @@ export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSo
         try {
           html = new TextDecoder('utf-8', { fatal: true }).decode(original);
         } catch {
-          // Preserve legacy encodings; the response CSP still applies to these documents.
         }
-        // Do not reinterpret UTF-16 or a document declaring a different encoding as UTF-8.
         const charsets = html?.matchAll(/charset\s*=\s*["']?\s*([^\s"'/>;]+)/gi);
         if (
           html !== undefined &&
@@ -215,9 +204,6 @@ export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSo
         ) {
           const checkEntry = !!hit && relPath === entry;
           if (checkEntry) cachedHtml = original;
-          // One same-origin request observes this opening's existing background check.
-          // Fresh pages do not carry the script, so reload never starts a polling loop.
-          // JSON quoting alone does not escape an HTML script closing tag.
           const updateUrl = JSON.stringify(updatePath).replace(/</g, '\\u003c');
           const reload = checkEntry ? `<script>(()=>{const page=location.pathname;addEventListener('load',()=>{fetch(${updateUrl},{cache:'no-store'}).then(r=>r.ok?r.json():false).then(changed=>{if(changed&&location.pathname===page)location.reload();}).catch(()=>{});},{once:true});})();</script>` : '';
           const guarded = withSnapshotHtmlCsp(html.charCodeAt(0) === 0xfeff
@@ -238,7 +224,6 @@ export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSo
             return materialize(relPath, directory, controller.signal, next);
           }).catch(() => null);
         }
-        // An offline refresh must never invalidate the readable copy.
         const update = (entryUpdate && relPath === entry ? entryUpdate : fetched).then(() => {}, () => {});
         pending.add(update);
         void update.finally(() => pending.delete(update));
@@ -294,8 +279,6 @@ export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSo
           if (!current()) return deny(410);
           const changed = !!replacement && !updateApplied;
           if (changed) {
-            // Already displayed resources remain usable; the reloaded document gets
-            // fresh companions instead of inheriting the previous snapshot's files.
             updateApplied = true;
             materialized.clear();
             materialized.set(entry, replacement!);
@@ -320,22 +303,25 @@ export async function createHtmlPreview(args: HtmlPreviewArgs, source: PreviewSo
       const signal = AbortSignal.any([controller.signal, requestController.signal]);
       const work = queue('preview', async () => {
         const startedAfterUpdate = updateApplied;
-        let asset = materialized.get(relPath);
-        if (!asset) {
-          const directory = await fs.mkdtemp(path.join(staging, 'request-'));
-          try {
-            asset = await materialize(relPath, directory, signal);
-            if (startedAfterUpdate === updateApplied) materialized.set(relPath, asset);
-          } catch (error) {
-            await fs.rm(directory, { recursive: true, force: true });
-            throw error;
+        let temporary: string | undefined;
+        try {
+          let asset = shared ? undefined : materialized.get(relPath);
+          if (!asset) {
+            temporary = await fs.mkdtemp(path.join(staging, 'request-'));
+            asset = await materialize(relPath, temporary, signal);
+            if (!shared && startedAfterUpdate === updateApplied) {
+              materialized.set(relPath, asset);
+              temporary = undefined;
+            }
           }
+          if (res.destroyed || !current()) return;
+          res.setHeader('Content-Type', MIME[path.extname(pathname).toLowerCase()] ?? 'application/octet-stream');
+          res.setHeader('Content-Length', asset.size);
+          if (req.method === 'HEAD') { res.end(); return; }
+          await pipeline(createReadStream(asset.path), res);
+        } finally {
+          if (temporary) await fs.rm(temporary, { recursive: true, force: true });
         }
-        if (res.destroyed || !current()) return;
-        res.setHeader('Content-Type', MIME[path.extname(pathname).toLowerCase()] ?? 'application/octet-stream');
-        res.setHeader('Content-Length', asset.size);
-        if (req.method === 'HEAD') { res.end(); return; }
-        await pipeline(createReadStream(asset.path), res);
       }, signal);
       pending.add(work);
       void work.catch((error) => {

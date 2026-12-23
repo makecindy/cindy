@@ -94,7 +94,6 @@ describe('model defaults profile creation provenance', () => {
 
   it('persists eligibility before DB creation and keeps it across retries/restarts', () => {
     expect(readModelDefaultsProfileOrigin(database)).toBe('pending');
-    // The actual startup lease is already held at the profile-creation callsite.
     fs.mkdirSync(`${database}.schema-writer.lock`);
     prepareModelDefaultsProfile(database);
     expect(fs.existsSync(database)).toBe(false);

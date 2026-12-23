@@ -1,22 +1,9 @@
-//! Read the host cursor without hiding, moving, or changing the physical pointer.
-//! The local pipe negotiates cached PNG or legacy premultiplied BGRA.
 use base64::Engine;
 use std::{mem, ptr};
 use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
-struct Icon(ICONINFO);
-impl Drop for Icon {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.0.hbmMask.is_null() {
-                DeleteObject(self.0.hbmMask);
-            }
-            if !self.0.hbmColor.is_null() {
-                DeleteObject(self.0.hbmColor);
-            }
-        }
-    }
-}
+#[path = "../../windows-cursor.rs"]
+pub(crate) mod cursor_icon;
 
 struct Surface {
     dc: HDC,
@@ -73,8 +60,6 @@ impl Surface {
         height: i32,
         background: u8,
     ) -> Option<Vec<u8>> {
-        // Own the pixel buffer in Rust. CreateDIBSection's out-pointer starts
-        // null; CodeQL cannot prove the FFI write, so do not dereference it.
         let mut info: BITMAPINFO = mem::zeroed();
         info.bmiHeader = BITMAPINFOHEADER {
             biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -126,16 +111,12 @@ impl Surface {
     }
 }
 
-// Rendering against both backgrounds handles legacy AND/XOR masks as well as
-// alpha cursors. Output is premultiplied BGRA, as Electron's bitmap API expects.
 fn composite(black: &[u8], white: &[u8], width: usize) -> Vec<u8> {
     let mut result = black.to_vec();
     let mut inverted = Vec::new();
     for (i, (b, w)) in black.chunks_exact(4).zip(white.chunks_exact(4)).enumerate() {
         let out = &mut result[i * 4..i * 4 + 4];
         if (0..3).any(|c| w[c] < b[c]) {
-            // A PNG cannot XOR arbitrary remote content. Use an outlined solid
-            // silhouette for these pixels so legacy I-beams stay visible on both backgrounds.
             out.copy_from_slice(&[0, 0, 0, 255]);
             inverted.push(i);
         } else {
@@ -159,36 +140,8 @@ fn composite(black: &[u8], white: &[u8], width: usize) -> Vec<u8> {
 }
 
 unsafe fn raster(handle: HCURSOR) -> Option<(i32, i32, u32, u32, Vec<u8>)> {
-    let mut icon = Icon(mem::zeroed());
-    if GetIconInfo(handle, &mut icon.0) == 0 {
-        return None;
-    }
-    let monochrome = icon.0.hbmColor.is_null();
-    let bitmap = if monochrome {
-        icon.0.hbmMask
-    } else {
-        icon.0.hbmColor
-    };
-    let mut info: BITMAP = mem::zeroed();
-    if GetObjectW(
-        bitmap,
-        mem::size_of::<BITMAP>() as i32,
-        (&mut info as *mut BITMAP).cast(),
-    ) == 0
-    {
-        return None;
-    }
-    let width = info.bmWidth;
-    let height = if monochrome {
-        info.bmHeight / 2
-    } else {
-        info.bmHeight
-    };
-    if !(1..=256).contains(&width)
-        || !(1..=256).contains(&height)
-        || icon.0.xHotspot >= width as u32
-        || icon.0.yHotspot >= height as u32
-    {
+    let cursor_icon::Geometry { width, height, hot_x, hot_y } = cursor_icon::geometry(handle)?;
+    if width > 256 || height > 256 {
         return None;
     }
     let surface = Surface::new(width, height)?;
@@ -197,8 +150,8 @@ unsafe fn raster(handle: HCURSOR) -> Option<(i32, i32, u32, u32, Vec<u8>)> {
     Some((
         width,
         height,
-        icon.0.xHotspot,
-        icon.0.yHotspot,
+        hot_x,
+        hot_y,
         composite(&black, &white, width as usize),
     ))
 }

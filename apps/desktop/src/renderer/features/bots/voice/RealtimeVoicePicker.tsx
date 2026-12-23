@@ -42,7 +42,8 @@ export function RealtimeVoicePicker({
   const { t } = useTranslation();
   const fieldLabel = label ?? t('bots.voiceMode.realtime.callVoice');
   const { modelId, protocol, providerId, agent, voice } = selection;
-  const system = model?.systemVoices ?? realtimeSystemVoices(protocol, modelId);
+  const gateway = providerId === 'xd';
+  const system = gateway ? model?.realtimeVoice?.voices ?? [] : model?.systemVoices ?? realtimeSystemVoices(protocol, modelId);
   const list = model?.hasCustomVoiceCatalog
     ? window.electronAPI.voiceConversation.realtimeCustomVoices
     : undefined;
@@ -52,7 +53,7 @@ export function RealtimeVoicePicker({
   const catalog = list && result?.owner === owner ? result.catalog : undefined;
   const loading = !!list && (!catalog || result?.revision !== revision);
   const [manualDraft, setManualDraft] = useState<string>();
-  const manual = manualDraft !== undefined || (!inheritOption?.active && !voice);
+  const manual = !gateway && (manualDraft !== undefined || (!inheritOption?.active && !voice));
   useEffect(() => {
     if (!list) return;
     let active = true;
@@ -76,6 +77,8 @@ export function RealtimeVoicePicker({
     void preview.stop();
     setPreviewVoice(undefined);
   };
+  if (gateway && !model?.realtimeVoice) return null;
+  const effectiveVoice = gateway && !system.some(item => item.id === voice) ? model?.realtimeVoice?.defaultVoiceId ?? '' : voice;
   const publicIds = new Set(system.map((item) => item.id));
   const custom = catalog?.voices.filter((item) => !publicIds.has(item.id)) ?? [];
   const toOption = (item: SpeechVoice) => ({
@@ -95,12 +98,12 @@ export function RealtimeVoicePicker({
       ? [{ label: t('bots.voiceMode.realtime.myVoices'), options: custom.map(toOption) }]
       : []),
     ...(system.length ? [{ label: t('bots.voiceMode.realtime.systemVoices'), options: system.map(toOption) }] : []),
-    {
+    ...(!gateway ? [{
       options: [
         ...(unknown && !inheritOption?.active ? [toOption({ id: voice, name: voice })] : []),
         { value: 'manual', label: t('bots.voiceMode.manualVoice') },
       ],
-    },
+    }] : []),
   ];
   return (
     <div className="min-w-0 flex-[2] basis-48 space-y-2">
@@ -111,7 +114,7 @@ export function RealtimeVoicePicker({
               {...control}
               label={fieldLabel}
               groups={groups}
-              value={manual ? 'manual' : inheritOption?.active ? inheritOption.value : 'voice:' + voice}
+              value={manual ? 'manual' : inheritOption?.active ? inheritOption.value : 'voice:' + effectiveVoice}
               disabled={disabled}
               className="min-w-0 flex-1"
               previewVoice={previewVoice}

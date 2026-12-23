@@ -1,14 +1,3 @@
-/**
- * Registry entries for owner-scoped model & provider preference channels:
- * - `maker:model-disable:set`
- * - `maker:model-image-input:get` / `:set`
- * - `maker:model-price-override:get` / `:reset` / `:set`
- * - `maker:model-visibility:sync`
- * - `maker:provider:order:set` / `:presentation:set` / `:remote-access:set` / `:run-location:set`
- * - `maker:subagent-model-settings:get` / `:reset` / `:set`
- * Sorted by channel name.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const AGENT_KIND: HostIpcSchema = { type: 'string', enum: ['claude-code', 'codex', 'pi'] };
@@ -297,6 +286,15 @@ export const MAKER_MODEL_SETTINGS_IPC: readonly HostIpcEntry[] = [
     sender: 'trusted-app-renderer',
     params: [MODEL_TARGET, MODEL_PRICE_OVERRIDE_DESIRED],
     result: MODEL_PRICE_OVERRIDE_VIEW,
+  },
+  {
+    channel: 'maker:model-reasoning:set',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [IMAGE_INPUT_TARGET, { type: 'string', enum: ['low-high', 'low-medium-high', 'omit'], nullable: true }, OWNER_STAMP],
+    result: OK_TRUE,
   },
   {
     channel: 'maker:model-visibility:sync',

@@ -16,9 +16,6 @@ function createDeps(deviceLink: boolean) {
 }
 
 describe('agent skill list IPC boundary', () => {
-  // Unit: palette queries must share only same-owner, same-directory in-flight
-  // preparation; completed or failed work is not a cache. Earlier tests covered
-  // caller authorization only. Minimum input: two overlapping palette reads.
   it('shares preparation while pending and permits fresh attempts after success or failure', async () => {
     let finish!: (value: boolean) => void;
     const prepare = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));

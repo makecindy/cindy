@@ -25,30 +25,18 @@ export interface MobileNoticeBodyProps {
   status: NoticeLoadStatus;
   notice: MobileReleaseNotes | null;
   fallbackNotes?: string;
-  /** 仅在 `empty` / `error` 状态需要向用户展示明确空态或重试态时开启（如设置页更新日志）。 */
   showExplicitEmptyAndError?: boolean;
   onRetry?: () => void;
-  /** 历史版本切换列表（降序）；长度 > 1 时渲染横向版本切换胶囊。 */
   versions?: readonly string[];
   selectedVersion?: string;
   versionDates?: Readonly<Record<string, string>>;
   onSelectVersion?: (version: string) => void;
-  /** 下载/安装进行中时自动折叠为单行「更新内容 · 展开」，用户可随时点开阅读。 */
   collapsible?: boolean;
   collapsedByDefault?: boolean;
-  /** 限制滚动区高度，确保底部操作按钮始终可达。 */
   compactMaxHeight?: boolean;
-  /** 无结构化公告且无 fallbackNotes 时展示的简短说明（例如待更新弹窗默认文案）。 */
   defaultMessage?: string;
 }
 
-/**
- * 方案 A 共享移动端公告正文区域：
- * - 结构化渲染 `intro` + `topics` + `sections`；
- * - 支持历史版本切换（附带日期，提升可读性）；
- * - 支持 Android 下载态单行折叠/展开；
- * - 明确区分 loading / empty / error（带重试）与待更新纯文本降级。
- */
 export function MobileNoticeBody({
   status,
   notice,
@@ -78,7 +66,6 @@ export function MobileNoticeBody({
   const hasAnyRenderableNotes = hasStructuredContent || Boolean(cleanFallback);
   const showVersionSwitcher = Boolean(versions && versions.length > 1 && onSelectVersion);
 
-  // 下载中自动折叠：只有在存在公告内容时才显示 1 行折叠条，避免空内容占行。
   if (collapsible && collapsed) {
     if (!hasAnyRenderableNotes) return null;
     const summaryText = notice?.intro

@@ -37,10 +37,6 @@ interface EncodedPrepareHint {
   markValidated: () => void;
 }
 
-// Optional raw-base64 side-channel attached to prepare(input) objects created by
-// controlRequestSize. Preprocessors that cache by raw base64 can inspect this before
-// accessing the lazy `input.bytes` getter, avoiding base64 decode on cache hits while
-// keeping `prepare` as the sole entry point for wrappers and spies.
 const encodedPrepareHints = new WeakMap<object, EncodedPrepareHint>();
 export function readInlineImageBase64Hint(input: InlineImagePrepareInput): EncodedPrepareHint | undefined {
   return encodedPrepareHints.get(input);
@@ -62,12 +58,10 @@ export interface RequestSizePolicy {
   signal?: AbortSignal;
   reason?: string;
   allowRemoval?: boolean;
-  /** Optional already-parsed body matching `body`; never mutated in place. */
   parsedBody?: unknown;
 }
 
 export interface RequestSizeResult {
-  /** Parsed projection of the returned bytes, for downstream routing/transforms. */
   parsedBody?: unknown;
   body: Buffer;
   changed: boolean;
@@ -88,27 +82,24 @@ const YIELD_SLICE_MS = 8;
 const nativeSetImmediate = globalThis.setImmediate;
 
 const TYPE_KEY_BYTES = Buffer.from('"type"');
-const MEDIA_MARKER_VALUES = [
-  Buffer.from('"input_image"'),
-  Buffer.from('"input_file"'),
-  Buffer.from('"image"'),
-  Buffer.from('"document"'),
-  Buffer.from('"image_url"'),
-];
-const MEDIA_MARKER_RE = /"type"\s*:\s*"(?:input_image|input_file|image|document|image_url)"/;
+const MEDIA_TYPES = ['input_image', 'input_file', 'image', 'document', 'image_url'];
+function mediaMarkers(types: string[]) {
+  return {
+    values: types.map(type => Buffer.from(JSON.stringify(type))),
+    pattern: new RegExp(`"type"\\s*:\\s*"(?:${types.join('|')})"`),
+  };
+}
+const NON_AUDIO_MARKERS = mediaMarkers(MEDIA_TYPES);
+const ALL_MEDIA_MARKERS = mediaMarkers([...MEDIA_TYPES, 'input_audio']);
 const EMPTY_JSON_STRING = Buffer.from('""');
 
-// Precomputed lookup table for strict base64 characters [A-Za-z0-9+/].
 const STRICT_BASE64_LUT = new Uint8Array(256);
 for (let c = 0x41; c <= 0x5a; c++) STRICT_BASE64_LUT[c] = 1;
 for (let c = 0x61; c <= 0x7a; c++) STRICT_BASE64_LUT[c] = 1;
 for (let c = 0x30; c <= 0x39; c++) STRICT_BASE64_LUT[c] = 1;
-STRICT_BASE64_LUT[0x2b] = 1; // '+'
-STRICT_BASE64_LUT[0x2f] = 1; // '/'
+STRICT_BASE64_LUT[0x2b] = 1;
+STRICT_BASE64_LUT[0x2f] = 1;
 
-// Cache a single ASCII base64 Buffer per PreparedImage instance (whose 4/3-size
-// representation is charged to the preprocessor's 64 MiB byte budget); freed
-// automatically when the image is evicted from the preprocessor's LRU cache.
 const preparedBase64Cache = new WeakMap<PreparedImage, Buffer>();
 function getPreparedEncodedBuffer(item: PreparedImage): Buffer {
   let cached = preparedBase64Cache.get(item);
@@ -166,10 +157,8 @@ function bufferStartsWithAt(buf: Buffer, offset: number, needle: Buffer): boolea
   return true;
 }
 
-/** Cheap conservative hint; positive matches still go through the schema-aware scanner.
- * Keep legacy inline documents/files eligible for recovery as well as images.
- */
-export function hasRequestMediaMarkers(body: Buffer): boolean {
+export function hasRequestMediaMarkers(body: Buffer, includeAudio = true): boolean {
+  const markers = includeAudio ? ALL_MEDIA_MARKERS : NON_AUDIO_MARKERS;
   const len = body.length;
   let pos = 0;
   while (pos < len) {
@@ -178,20 +167,20 @@ export function hasRequestMediaMarkers(body: Buffer): boolean {
     let p = idx + TYPE_KEY_BYTES.length;
     while (p < len && isAsciiWhitespace(body[p])) p++;
     if (p < len && body[p] >= 0x80) {
-      if (MEDIA_MARKER_RE.test(body.toString('utf8', idx, Math.min(len, idx + 64)))) return true;
+      if (markers.pattern.test(body.toString('utf8', idx, Math.min(len, idx + 64)))) return true;
       pos = idx + TYPE_KEY_BYTES.length;
       continue;
     }
-    if (p < len && body[p] === 0x3a) { // ':'
+    if (p < len && body[p] === 0x3a) {
       p++;
       while (p < len && isAsciiWhitespace(body[p])) p++;
       if (p < len && body[p] >= 0x80) {
-        if (MEDIA_MARKER_RE.test(body.toString('utf8', idx, Math.min(len, idx + 64)))) return true;
+        if (markers.pattern.test(body.toString('utf8', idx, Math.min(len, idx + 64)))) return true;
         pos = idx + TYPE_KEY_BYTES.length;
         continue;
       }
-      if (p < len && body[p] === 0x22) { // '"'
-        for (const marker of MEDIA_MARKER_VALUES) {
+      if (p < len && body[p] === 0x22) {
+        for (const marker of markers.values) {
           if (bufferStartsWithAt(body, p, marker)) return true;
         }
       }
@@ -217,6 +206,7 @@ interface MediaCandidate {
   mimeType: string;
   textType: 'text' | 'input_text';
   assistantCount: number;
+  toolAudio: boolean;
   preserveDimensions?: boolean;
   path: Array<string | number>;
 }
@@ -252,13 +242,6 @@ function isStrictBase64Buffer(buf: Buffer, allowEmpty: boolean): boolean {
   return true;
 }
 
-/**
- * Validate and decode a non-empty multiple-of-4 strict base64 buffer in one native pass.
- * Returns null if any byte outside [A-Za-z0-9+/] (or misplaced '=') is present.
- * Node's base64 decoder accepts '-' and '_' (base64url) and ignores invalid bytes while
- * stopping at '=', so rejecting '-'/'_' via SIMD memchr and verifying exact decoded byte
- * length is mathematically equivalent to strict [A-Za-z0-9+/] validation.
- */
 function tryDecodeStrictBase64(buf: Buffer): Buffer | null {
   const len = buf.length;
   if (len === 0 || (len & 3) !== 0) return null;
@@ -309,7 +292,7 @@ function extractRawMediaCandidate(
   if (startsWithHttpPrefix(content)) return null;
   if (startsWithDataPrefix(content)) {
     const searchEnd = Math.min(content.length, 2049);
-    const comma = content.subarray(0, searchEnd).indexOf(0x2c); // ','
+    const comma = content.subarray(0, searchEnd).indexOf(0x2c);
     if (comma < 5 || comma > 2048) return null;
     const header = /^data:([\w.+/-]+);base64$/i.exec(content.toString('utf8', 0, comma));
     if (!header) return null;
@@ -328,10 +311,6 @@ function extractRawMediaCandidate(
   };
 }
 
-/**
- * Single-pass UTF-8 Buffer JSON scanner that validates JSON syntax and extracts only
- * media block byte ranges without materializing the full UTF-8 string or JSON AST.
- */
 class BufferJsonMediaScanner {
   private offset = 0;
   private readonly len: number;
@@ -358,7 +337,7 @@ class BufferJsonMediaScanner {
       return results;
     }
 
-    this.offset++; // '{'
+    this.offset++;
     this.ws();
     if (this.offset < this.len && this.buf[this.offset] === 0x7d) {
       this.offset++;
@@ -502,7 +481,7 @@ class BufferJsonMediaScanner {
     pathStack: Array<string | number>,
   ): void {
     const byteStart = this.offset;
-    this.offset++; // '{'
+    this.offset++;
     this.ws();
     if (this.offset < this.len && this.buf[this.offset] === 0x7d) {
       this.offset++;
@@ -516,6 +495,7 @@ class BufferJsonMediaScanner {
     let imageUrlStr: StringRange | undefined;
     let imageUrlNestedUrlStr: StringRange | undefined;
     let fileDataStr: StringRange | undefined;
+    let audioUrlStr: StringRange | undefined;
     let sourceType: string | undefined;
     let sourceDataStr: StringRange | undefined;
     let sourceMediaType: string | undefined;
@@ -550,14 +530,12 @@ class BufferJsonMediaScanner {
           imageUrlNestedUrlStr = undefined;
           this.skipValue();
         }
-      } else if (key === 'file_data' && format === 'responses') {
+      } else if ((key === 'file_data' || key === 'audio_url') && format === 'responses') {
         this.ws();
-        if (this.offset < this.len && this.buf[this.offset] === 0x22) {
-          fileDataStr = this.readStringRange();
-        } else {
-          fileDataStr = undefined;
-          this.skipValue();
-        }
+        const range = this.buf[this.offset] === 0x22 ? this.readStringRange() : undefined;
+        if (!range) this.skipValue();
+        if (key === 'file_data') fileDataStr = range;
+        else audioUrlStr = range;
       } else if (key === 'source' && format === 'anthropic') {
         this.ws();
         if (this.offset < this.len && this.buf[this.offset] === 0x7b) {
@@ -592,9 +570,15 @@ class BufferJsonMediaScanner {
       }
     }
 
-    // Tool-returned screenshots can carry a pixel-to-input coordinate mapping.
-    // Mark descendants after parsing so the order of type/role and content is irrelevant.
-    if (role === 'tool' || objectType === 'tool_result' || objectType === 'function_call_output' || objectType === 'custom_tool_call_output') {
+    const isResponsesToolOutput = objectType === 'function_call_output' || objectType === 'custom_tool_call_output';
+    if (format === 'responses' && pathStack.length === 2 && !isResponsesToolOutput) {
+      let kept = occurrenceStartIdx;
+      for (let i = occurrenceStartIdx; i < out.length; i++) {
+        if (!out[i].toolAudio) out[kept++] = out[i];
+      }
+      out.length = kept;
+    }
+    if (role === 'tool' || objectType === 'tool_result' || isResponsesToolOutput) {
       for (let i = occurrenceStartIdx; i < out.length; i++) out[i].preserveDimensions = true;
     }
 
@@ -605,6 +589,9 @@ class BufferJsonMediaScanner {
       sourceRange = imageUrlStr;
     } else if (format === 'responses' && objectType === 'input_file') {
       sourceRange = fileDataStr;
+    } else if (format === 'responses' && objectType === 'input_audio'
+      && pathStack.length === 4 && pathStack[2] === 'output' && typeof pathStack[3] === 'number') {
+      sourceRange = audioUrlStr;
     } else if (format === 'chat' && objectType === 'image_url') {
       sourceRange = imageUrlNestedUrlStr ?? imageUrlStr;
     } else if (format === 'anthropic' && (objectType === 'image' || objectType === 'document')) {
@@ -617,12 +604,16 @@ class BufferJsonMediaScanner {
     if (sourceRange) {
       const candidate = extractRawMediaCandidate(this.buf, sourceRange, defaultMimeType, textType);
       if (candidate) {
+        const toolAudio = objectType === 'input_audio';
+        if (toolAudio && (!/^audio\/[\w.+-]+$/i.test(candidate.mimeType)
+          || !candidate.rawBuf.length || candidate.rawBuf.length % 4 !== 0)) return;
         const entry: MediaCandidate = {
           byteStart,
           byteEnd,
           valueStart: sourceRange.start,
           valueEnd: sourceRange.end,
           ...candidate,
+          toolAudio,
           assistantCount: assistantCountBefore + (isAssistant ? 1 : 0),
           path: pathStack.slice(),
         };
@@ -633,7 +624,7 @@ class BufferJsonMediaScanner {
   }
 
   private readChatImageUrlObject(): StringRange | undefined {
-    this.offset++; // '{'
+    this.offset++;
     this.ws();
     if (this.offset < this.len && this.buf[this.offset] === 0x7d) {
       this.offset++;
@@ -667,7 +658,7 @@ class BufferJsonMediaScanner {
   }
 
   private readAnthropicSourceObject(): { type?: string; data?: StringRange; mediaType?: string } {
-    this.offset++; // '{'
+    this.offset++;
     this.ws();
     if (this.offset < this.len && this.buf[this.offset] === 0x7d) {
       this.offset++;
@@ -830,21 +821,21 @@ class BufferJsonMediaScanner {
   private skipPrimitive(): void {
     const o = this.offset;
     const ch = this.buf[o];
-    if (ch === 0x74) { // true
+    if (ch === 0x74) {
       if (o + 4 <= this.len && this.buf[o + 1] === 0x72 && this.buf[o + 2] === 0x75 && this.buf[o + 3] === 0x65) {
         this.offset = o + 4;
         return;
       }
       throw new Error('invalid JSON value');
     }
-    if (ch === 0x66) { // false
+    if (ch === 0x66) {
       if (o + 5 <= this.len && this.buf[o + 1] === 0x61 && this.buf[o + 2] === 0x6c && this.buf[o + 3] === 0x73 && this.buf[o + 4] === 0x65) {
         this.offset = o + 5;
         return;
       }
       throw new Error('invalid JSON value');
     }
-    if (ch === 0x6e) { // null
+    if (ch === 0x6e) {
       if (o + 4 <= this.len && this.buf[o + 1] === 0x75 && this.buf[o + 2] === 0x6c && this.buf[o + 3] === 0x6c) {
         this.offset = o + 4;
         return;
@@ -878,9 +869,8 @@ class BufferJsonMediaScanner {
   }
 }
 
-/** Count actual wire images (including translated protocols), without decoding their bytes. */
 export function countInlineRequestImages(body: Buffer, format?: WireFormat): number {
-  if (!hasRequestMediaMarkers(body)) return 0;
+  if (!hasRequestMediaMarkers(body, false)) return 0;
   try {
     const formats: WireFormat[] = format ? [format] : ['responses', 'anthropic', 'chat'];
     const scanned = new BufferJsonMediaScanner(body).scan(formats);
@@ -893,7 +883,7 @@ export function countInlineRequestImages(body: Buffer, format?: WireFormat): num
       }
     }
     return count;
-  } catch { return 0; } // A malformed body has no reliably identifiable image blocks.
+  } catch { return 0; }
 }
 
 function familyLimit(family: RequestSizePolicy['modelFamily']): { trigger: number; keep: number } | undefined {
@@ -910,7 +900,6 @@ export function requestSizeModelFamily(model = ''): NonNullable<RequestSizePolic
     ? 'gpt' : value.includes('claude') ? 'claude' : 'other';
 }
 
-/** Merge at completion too: concurrent successful retries cannot loosen a rule. */
 export function mergeRequestSizeBudgets(previous: RequestSizeBudget = {}, next: RequestSizeBudget): RequestSizeBudget {
   const merged = { ...previous };
   for (const key of ['triggerBytes', 'targetBytes', 'triggerImages', 'targetImages', 'singleImageMaxBytes'] as const) {
@@ -919,7 +908,6 @@ export function mergeRequestSizeBudgets(previous: RequestSizeBudget = {}, next: 
   return merged;
 }
 
-/** The retry and all later requests replay this same rule; there is no forced-cut mode. */
 export function requestSizeBudgetAfterRejection(
   previous: RequestSizeBudget | undefined, error: RequestSizeError,
   actual: { bytes: number; images: number }, modelFamily: RequestSizePolicy['modelFamily'],
@@ -929,9 +917,6 @@ export function requestSizeBudgetAfterRejection(
     if (error.limitBytes !== undefined) next.singleImageMaxBytes = error.limitBytes;
   } else {
     if (error.kind === 'request-too-large' || error.limitBytes !== undefined) {
-      // A gateway can advertise 100 MB while rejecting a 14 MiB request.
-      // Only a limit below the rejected quantity explains this rejection;
-      // otherwise derive the unknown-limit rule from the actual wire bytes.
       const limit = error.limitBytes !== undefined && error.limitBytes < actual.bytes
         ? error.limitBytes : Math.floor(actual.bytes * 0.44);
       next.triggerBytes = Math.max(1, Math.min(DEFAULT_REQUEST_SIZE_TRIGGER, previous?.triggerBytes ?? Infinity, limit));
@@ -948,8 +933,10 @@ export function requestSizeBudgetAfterRejection(
   return mergeRequestSizeBudgets(previous, next);
 }
 
-function replacementText(path: string, seenAssistant: boolean): string {
-  return `Media omitted from this request. ${seenAssistant ? 'An assistant response occurred before this media was removed.' : 'No assistant response occurred before this media was removed; it may be unseen.'} Preserved local file: ${JSON.stringify(path)}. Read that file with an image/file-reading tool when needed. Do not read all previously omitted media back into the request.`;
+function replacementText(path: string, seenAssistant: boolean, toolAudio: boolean): string {
+  const media = toolAudio ? 'Audio' : 'Media';
+  const tool = toolAudio ? 'audio' : 'image/file';
+  return `${media} omitted from this request. ${seenAssistant ? 'An assistant response occurred before this media was removed.' : 'No assistant response occurred before this media was removed; it may be unseen.'} Preserved local file: ${JSON.stringify(path)}. Read that file with an ${tool}-reading tool when needed. Do not read all previously omitted media back into the request.`;
 }
 
 function parseMediaBlockStub(body: Buffer, occurrence: MediaCandidate): Record<string, unknown> {
@@ -961,12 +948,6 @@ function parseMediaBlockStub(body: Buffer, occurrence: MediaCandidate): Record<s
   return JSON.parse(stub.toString('utf8')) as Record<string, unknown>;
 }
 
-/**
- * Apply rewritten block objects onto an existing parsedBody using shallow copy-on-write
- * along only the modified paths so the caller's object is never mutated and untouched
- * subtrees stay shared without re-parsing the full payload.
- * Returns undefined if the supplied parsedBody does not match the scanned paths.
- */
 function applyCowParsedBody(
   root: unknown,
   updates: ReadonlyArray<{ path: ReadonlyArray<string | number>; block: Record<string, unknown> }>,
@@ -1011,9 +992,6 @@ function applyCowParsedBody(
   return rootClone;
 }
 
-// Transient association between an inbound Buffer and its already-parsed JSON tree
-// so server.ts can pass parsedBody to controlRequestSize across host wrapper spreads
-// without changing the enumerable policy object shape or retaining parsedBody after return.
 const parsedBodyHints = new WeakMap<Buffer, unknown>();
 export async function withParsedBodyHint<T>(body: Buffer, parsed: unknown, run: () => Promise<T>): Promise<T> {
   if (parsed === undefined) return run();
@@ -1027,10 +1005,6 @@ export async function withParsedBodyHint<T>(body: Buffer, parsed: unknown, run: 
 
 const INVALID_BASE64_CANDIDATE = Symbol('INVALID_BASE64_CANDIDATE');
 
-/**
- * Apply the request budget while preserving every byte outside replaced image blocks.
- * The function intentionally returns null for a fast-path request.
- */
 export async function controlRequestSize(body: Buffer, format: WireFormat, policy: RequestSizePolicy = {}, preserve: (bytes: Buffer, mimeType: string, occurrence: number) => Promise<string>): Promise<RequestSizeResult | null> {
   const disableRemoval = policy.allowRemoval === false;
   const trigger = disableRemoval ? Number.MAX_SAFE_INTEGER : policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER;
@@ -1038,7 +1012,7 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
   const familyPolicy = disableRemoval ? undefined : policy.triggerImages === undefined ? familyLimit(policy.modelFamily)
     : { trigger: policy.triggerImages, keep: policy.targetImages ?? Math.floor(policy.triggerImages * 0.44) };
   const quickLimit = Math.min(trigger, DEFAULT_QUICK_PATH_BYTES);
-  if (body.length <= quickLimit && !hasRequestMediaMarkers(body)) return null;
+  if (body.length <= quickLimit && !hasRequestMediaMarkers(body, false)) return null;
 
   const scanned = new BufferJsonMediaScanner(body).scan([format]).get(format)!;
   const rawCandidates = scanned.candidates;
@@ -1072,8 +1046,6 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
   for (const candidate of rawCandidates) {
     policy.signal?.throwIfAborted();
     await maybeYield();
-    // Files still consume the wire budget, but only images may enter the image
-    // preprocessor. Decode non-images lazily if the replay actually removes them.
     if (!isImageMimeType(candidate.mimeType)) {
       if (!isStrictBase64Buffer(candidate.rawBuf, candidate.allowEmpty)) continue;
       occurrences.push(candidate);
@@ -1083,8 +1055,6 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
     const rawLen = candidate.rawBuf.length;
     if (rawLen === 0 || (rawLen & 3) !== 0) {
       if (!isStrictBase64Buffer(candidate.rawBuf, candidate.allowEmpty)) continue;
-      // Valid strict base64 characters with empty or non-multiple-of-4 length
-      // matches the historical decodeBase64 error behavior.
       throw new Error('invalid image base64');
     }
 
@@ -1124,7 +1094,6 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
 
     try {
       const output = await preprocessor.prepare(prepareInput);
-      // A rejected format must be replaced even when its compatible encoding grows.
       const formatRequired = output && route.deniedMimeTypes?.includes(candidate.mimeType)
         && output.mimeType !== candidate.mimeType && !route.deniedMimeTypes.includes(output.mimeType);
       if (output?.bytes?.length && (output.bytes.length < originalByteLength || formatRequired)) {
@@ -1138,7 +1107,6 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
       }
     } catch (err) {
       if (err === INVALID_BASE64_CANDIDATE) continue;
-      /* noop is deliberately fail-open */
     } finally {
       encodedPrepareHints.delete(prepareInput);
     }
@@ -1160,7 +1128,6 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
         }
       } catch (err) {
         if (err === INVALID_BASE64_CANDIDATE) continue;
-        /* noop is deliberately fail-open */
       }
     }
 
@@ -1171,8 +1138,6 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
 
   if (body.length > trigger && occurrences.length === 0) throw new Error('REQUEST_TEXT_TOO_LARGE');
 
-  // Serialize only prepared image blocks. All byte ledgers use these exact wire
-  // bytes (including MIME/JSON overhead), as if preprocessing ran before replay.
   const needParsedBlocks = policy.parsedBody !== undefined || parsedBodyHints.has(body);
   const rewrites = new Map<number, { start: number; end: number; bytes: Buffer; block: Record<string, unknown> }>();
   const inlineBytes: number[] = [];
@@ -1204,7 +1169,7 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
   let removedImages = 0;
   const removed = new Set<number>();
 
-  const omitImage = async (index: number, assistantCount: number) => {
+  const omitMedia = async (index: number, assistantCount: number) => {
     const occurrence = occurrences[index];
     const item = prepared.get(index);
     const bytesToPreserve = item?.bytes ?? decodeBase64Buffer(occurrence.rawBuf);
@@ -1212,7 +1177,7 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
     const localPath = await preserve(bytesToPreserve, mimeType, index);
     const replacement: Record<string, unknown> = {
       type: occurrence.textType,
-      text: replacementText(localPath, occurrence.assistantCount < assistantCount),
+      text: replacementText(localPath, occurrence.assistantCount < assistantCount, occurrence.toolAudio),
     };
     const replacementBytes = Buffer.from(JSON.stringify(replacement), 'utf8');
     prefixBytes += replacementBytes.length - inlineBytes[index];
@@ -1233,24 +1198,21 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
         if (oldest === retained.length) break;
         index = retained[oldest++];
       } else {
-        // A count-only crossing must not offload intervening PDFs/documents.
         while (oldestImage < retained.length && (removed.has(retained[oldestImage])
           || !isImageMimeType(occurrences[retained[oldestImage]].mimeType))) oldestImage++;
         if (oldestImage === retained.length) break;
         index = retained[oldestImage++];
       }
-      await omitImage(index, assistantCount);
+      await omitMedia(index, assistantCount);
     }
   };
-  // Both limits cross at their historical positions. Appending another image
-  // consumes the remaining window; it does not reapply a final-request count cap.
   for (const [index, occurrence] of occurrences.entries()) {
     prefixBytes += (occurrence.byteStart - prefixEnd) + inlineBytes[index];
     prefixEnd = occurrence.byteEnd;
     const image = prepared.get(index);
     if (image) retainedImageCount++;
     if (!disableRemoval && policy.singleImageMaxBytes !== undefined && image && image.byteLength > policy.singleImageMaxBytes) {
-      await omitImage(index, occurrence.assistantCount);
+      await omitMedia(index, occurrence.assistantCount);
     } else retained.push(index);
     await compactPrefix(occurrence.assistantCount);
   }

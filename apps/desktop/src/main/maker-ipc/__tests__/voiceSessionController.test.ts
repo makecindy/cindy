@@ -6,6 +6,7 @@ import {
   authorizeVoiceQueueItem,
   createVoiceSessionController,
   matchesVoiceTaskQuery,
+  summarizeInteractionRequestForVoice,
   type VoiceSessionControllerDeps,
 } from '../voiceSessionController.js';
 import {
@@ -313,8 +314,6 @@ describe('createVoiceSessionController', () => {
 
   it('reports started when an idle session drains immediately, and queued with position when busy', async () => {
     const h = createHarness();
-    // Idle session: dispatchBotSessionMessage returns wakeKind: 'queued' (autoReviewUserText path),
-    // and coordinator starts consuming immediately.
     const started = await h.controller.dispatch({
       targetSessionId: 'sess-1',
       clientId: 'voice-task:c1:u1',
@@ -327,7 +326,6 @@ describe('createVoiceSessionController', () => {
     expect(started.ok).toBe(true);
     expect(started.delivery).toBe('started');
 
-    // Busy session with existing queue item: reports queued + position + canSteer.
     h.live.running = true;
     h.pending.push(makeQueuedItem('other-1', 'first'));
     h.inspection.push(
@@ -520,5 +518,229 @@ describe('createVoiceSessionController', () => {
     expect(miss.queryMatched).toBe(false);
     expect(miss.recentInView).toHaveLength(1);
     expect(miss.recentInView?.[0]?.id).toBe('sess-billing');
+  });
+
+  it('aligns voice listTasks with Task Inbox following and projectMuted rules', async () => {
+    const now = 1_700_000_000_000;
+    const h = createHarness({
+      now: () => now,
+      queryFollowingSessionIds: vi.fn(async () => new Set(['sess-followed'])),
+      isProjectMuted: (row) => row.projectDir === '/code/muted-repo',
+      queryVisibleSessions: vi.fn(async () => [
+        {
+          id: 'sess-followed',
+          title: 'PR 跟进任务',
+          status: 'active',
+          source: 'desktop',
+          workspaceKind: 'code',
+          workingDir: '/code/cindy',
+          projectDir: '/code/cindy',
+          summary: null,
+          listPreview: null,
+          pinnedAt: null,
+          snoozedUntil: null,
+          snoozedAt: null,
+          userSendAt: now - 20_000,
+          lastActivityAt: now - 10_000,
+          inboxHandledAt: now - 5_000,
+          activeTurnStartedAt: null,
+          lastTurnEndedAt: now - 10_000,
+          clearedAt: null,
+          createdAt: now - 60_000,
+          companionRole: null,
+          companionName: null,
+        },
+        {
+          id: 'sess-muted',
+          title: '静音项目里的任务',
+          status: 'active',
+          source: 'desktop',
+          workspaceKind: 'code',
+          workingDir: '/code/muted-repo',
+          projectDir: '/code/muted-repo',
+          summary: null,
+          listPreview: null,
+          pinnedAt: null,
+          snoozedUntil: null,
+          snoozedAt: null,
+          userSendAt: now - 20_000,
+          lastActivityAt: now - 10_000,
+          inboxHandledAt: null,
+          activeTurnStartedAt: null,
+          lastTurnEndedAt: now - 10_000,
+          clearedAt: null,
+          createdAt: now - 60_000,
+          companionRole: null,
+          companionName: null,
+        },
+      ]),
+      getSessionActivity: vi.fn(async (sid) => makeActivity({ sessionId: sid, phase: 'idle', attention: false })),
+    });
+
+    const working = await h.controller.listTasks!({ view: 'working', limit: 10 });
+    expect(working.ok).toBe(true);
+    expect(working.counts).toEqual({ inbox: 0, working: 1, needsAttention: 0 });
+    expect(working.tasks.map((t) => t.id)).toEqual(['sess-followed']);
+  });
+
+  it('preserves unconfirmed stop statuses and projects redacted pendingInteraction summaries', async () => {
+    const h = createHarness({
+      stopSessionTurn: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: true as const, status: 'waiting-for-safe-point', reason: 'tool-active' })
+        .mockResolvedValueOnce({ ok: true as const, status: 'unconfirmed', reason: 'provider-did-not-confirm' })
+        .mockResolvedValueOnce({ ok: true as const, status: 'no-active-turn' }),
+      getPendingInteractionSummary: () => ({
+        requestId: 'perm-1',
+        kind: 'permission',
+        summary: '运行命令 git status',
+      }),
+    });
+
+    expect(
+      await h.controller.stopTurn({ targetSessionId: 'sess-1', authorizationGuard: guard() }),
+    ).toEqual({
+      ok: true,
+      status: 'waiting_for_safe_point',
+      confirmed: false,
+      reason: 'tool-active',
+    });
+    expect(
+      await h.controller.stopTurn({ targetSessionId: 'sess-1', authorizationGuard: guard() }),
+    ).toEqual({
+      ok: true,
+      status: 'unconfirmed',
+      confirmed: false,
+      reason: 'provider-did-not-confirm',
+    });
+    expect(
+      await h.controller.stopTurn({ targetSessionId: 'sess-1', authorizationGuard: guard() }),
+    ).toEqual({
+      ok: true,
+      status: 'no_active_turn',
+    });
+
+    h.live.running = true;
+    h.live.pendingInteractionCount = 1;
+    const state = await h.controller.getState('sess-1');
+    expect(state?.phase).toBe('waiting_interaction');
+    expect(state?.pendingInteraction).toEqual({
+      requestId: 'perm-1',
+      kind: 'permission',
+      summary: '运行命令 git status',
+    });
+
+    for (const input of [
+      { command: 'curl -uadmin:demo-password https://example.test', cwd: '/Users/alice/private-repo' },
+      { cmd: ['curl', '--user', 'demo:example with spaces', 'https://example.test'] },
+      { command: ['git', 'status'] },
+    ]) {
+      expect(summarizeInteractionRequestForVoice({
+        requestId: 'perm-command', kind: 'permission', toolName: 'Bash', input,
+      })).toEqual({
+        requestId: 'perm-command', kind: 'permission', summary: 'command execution approval',
+      });
+    }
+
+    const browserPerm = summarizeInteractionRequestForVoice({
+      requestId: 'perm-browser',
+      kind: 'permission',
+      toolName: 'mcp__cindy_browser__call_tool',
+      input: {
+        name: 'browser',
+        args: { action: 'type', text: 'MySecretPassword123', selector: '#pwd' },
+      },
+    });
+    expect(browserPerm).toEqual({
+      requestId: 'perm-browser',
+      kind: 'permission',
+      summary: 'browser type',
+    });
+
+    const fileEditPerm = summarizeInteractionRequestForVoice({
+      requestId: 'perm-edit',
+      kind: 'permission',
+      toolName: 'file_change',
+      input: {
+        changes: [
+          {
+            path: '/Users/alice/app/.env',
+            kind: 'update',
+            diff: '+DEBUG_NOTE=sensitive diff content',
+          },
+        ],
+      },
+    });
+    expect(fileEditPerm).toEqual({
+      requestId: 'perm-edit',
+      kind: 'permission',
+      summary: 'edit file: .env',
+    });
+
+    const pluginPerm = summarizeInteractionRequestForVoice({
+      requestId: 'perm-plugin',
+      kind: 'permission',
+      toolName: 'mcp__cindy__ghost_call',
+      input: {
+        ghost_id: 'cindy-github',
+        tool: 'create_pr',
+        args: { title: 'private title', body: 'sensitive body' },
+      },
+    });
+    expect(pluginPerm).toEqual({
+      requestId: 'perm-plugin',
+      kind: 'permission',
+      summary: 'cindy-github · create_pr',
+    });
+
+    const questionSummary = summarizeInteractionRequestForVoice({
+      requestId: 'q-sync-1',
+      kind: 'ask_user_question',
+      questions: [
+        {
+          question: '要继续部署到生产环境吗？',
+          options: [{ label: '立即部署' }, { label: '先取消' }],
+        },
+      ],
+    });
+    expect(questionSummary).toEqual({
+      requestId: 'q-sync-1',
+      kind: 'question',
+      summary: '要继续部署到生产环境吗？',
+      options: ['立即部署', '先取消'],
+    });
+
+    expect(
+      summarizeInteractionRequestForVoice({
+        requestId: 'q-async-1',
+        kind: 'ask_user_question',
+        delivery: 'async',
+        questions: [{ question: '后台顺便问一句' }],
+      }),
+    ).toBeNull();
+  });
+
+  it('keeps direct MCP argument values out of voice approval summaries', () => {
+    expect(summarizeInteractionRequestForVoice({
+      requestId: 'perm-mcp-direct',
+      kind: 'permission',
+      toolName: 'mcp__contacts__create_contact',
+      input: { name: 'Zelda Quixote-Private', email: 'zelda@example.test' },
+    })).toEqual({
+      requestId: 'perm-mcp-direct',
+      kind: 'permission',
+      summary: 'contacts · create_contact',
+    });
+
+    expect(summarizeInteractionRequestForVoice({
+      requestId: 'perm-mcp-dispatch',
+      kind: 'permission',
+      toolName: 'mcp__contacts__call_tool',
+      input: { name: 'create_contact', args: { name: 'Zelda Quixote-Private' } },
+    })).toEqual({
+      requestId: 'perm-mcp-dispatch',
+      kind: 'permission',
+      summary: 'contacts · create_contact',
+    });
   });
 });

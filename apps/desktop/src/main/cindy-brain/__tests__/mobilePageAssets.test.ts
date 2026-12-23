@@ -38,8 +38,6 @@ describe('mobile page package snapshot', () => {
     } catch (error) {
       if (process.platform !== 'win32' ||
         !['EPERM', 'EACCES', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-      // File symlinks require a privilege on Windows. Keep the file-link guard
-      // exercised there, alongside the real directory-junction case below.
       const lstat = fs.lstat;
       stat.isSymbolicLink = () => true;
       vi.spyOn(fs, 'lstat').mockImplementation((...args) => args[0] === entry

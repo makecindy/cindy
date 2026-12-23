@@ -4,6 +4,28 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SSHConfig from 'ssh-config';
 
+const agentUnavailableOverride = vi.hoisted(() => ({ enabled: false }));
+vi.mock('../sshAuthentication.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../sshAuthentication.js')>();
+  return {
+    ...actual,
+    resolveAgentEndpoint: async (identityAgent?: string) => {
+      if (agentUnavailableOverride.enabled && identityAgent === undefined) {
+        const error = new Error('SSH agent unavailable');
+        Object.assign(error, { code: actual.SSH_AGENT_UNAVAILABLE_CODE });
+        throw error;
+      }
+      return actual.resolveAgentEndpoint(identityAgent);
+    },
+  };
+});
+
+import { resolveAuth } from '../credentials.js';
+import { generateOpenSshEd25519KeyPair } from '../keyPair.js';
+import {
+  effectiveAuthenticationFingerprint,
+  SSH_AGENT_UNAVAILABLE_CODE,
+} from '../sshAuthentication.js';
 import {
   addManagedHost,
   addManagedHostWithInclude,
@@ -65,8 +87,6 @@ function parsedIncludeEntries(raw: string): Array<{ value: string; before: strin
   const visit = (nodes: ParsedNode[]): void => {
     for (const node of nodes) {
       if (node.param?.toLowerCase() === 'include') {
-        // ssh-config preserves escaped Windows backslashes in `value`; decode
-        // the serializer's one level of escaping before comparing path meaning.
         entries.push({
           value: path.normalize((node.value ?? '').replaceAll('\\\\', '\\')),
           before: node.before ?? '',
@@ -321,7 +341,6 @@ describe('OpenSSH config discovery', () => {
     const result = await readSshConfigDetailed(mainConfig);
     expect(result.hosts).toMatchObject([{
       id: 'prod',
-      // Ignored conditional values must never become a usable default endpoint.
       hostname: 'prod',
       user: os.userInfo().username,
       port: 22,
@@ -398,7 +417,6 @@ describe('OpenSSH config discovery', () => {
     const result = await readSshConfigDetailed(mainConfig);
     expect(result.hosts).toMatchObject([{
       id: 'target',
-      // The ignored Match values must never become a usable default endpoint.
       hostname: 'target',
       port: 22,
       user: os.userInfo().username,
@@ -1165,6 +1183,151 @@ describe('managed config writers', () => {
     }
   });
 
+  describe('replacing the config while Windows briefly holds it open', () => {
+    const lockedByReader = () => Object.assign(new Error('EPERM: operation not permitted, rename'), {
+      code: 'EPERM', syscall: 'rename',
+    });
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const asPlatform = (value: NodeJS.Platform) => Object.defineProperty(process, 'platform', { ...platform, value });
+    const leftovers = async () => (await fs.readdir(path.dirname(mainConfig))).filter((name) => name.includes('.cindy-'));
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', platform);
+    });
+
+    it('publishes once the reader lets go, keeping mode and leaving no staged file', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original, { mode: 0o640 });
+      await fs.chmod(mainConfig, 0o640);
+      const modeBefore = (await fs.stat(mainConfig)).mode & 0o777;
+      const rename = fs.rename.bind(fs);
+      let refused = 0;
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (to === mainConfig && refused < 2) {
+          refused += 1;
+          throw lockedByReader();
+        }
+        return rename(from, to);
+      });
+      asPlatform('win32');
+      try {
+        await ensureManagedConfigInclude(mainConfig, managedConfig);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      expect(refused).toBe(2);
+      expect(parsedIncludeEntries(await fs.readFile(mainConfig, 'utf8'))).toEqual([
+        { value: path.normalize(managedConfig), before: '' },
+      ]);
+      expect((await fs.stat(mainConfig)).mode & 0o777).toBe(modeBefore);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('gives up with the original error after a bounded number of attempts and leaves the config untouched', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValue(lockedByReader());
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig)).rejects.toMatchObject({ code: 'EPERM' });
+        expect(renameSpy).toHaveBeenCalledTimes(7);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('stops retrying and keeps an edit made by someone else while the config was locked', async () => {
+      const original = '# original\nHost existing\n';
+      const concurrent = '# edited externally\nHost existing\n  User external\n';
+      await fs.writeFile(mainConfig, original);
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async () => {
+        await fs.writeFile(mainConfig, concurrent);
+        throw lockedByReader();
+      });
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig))
+          .rejects.toMatchObject({ code: 'SSH_CONFIG_CONCURRENT_MODIFICATION' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(concurrent);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('stops retrying once the caller loses write authority', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      let authority = true;
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async () => {
+        authority = false;
+        throw lockedByReader();
+      });
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig, () => {
+          if (!authority) throw Object.assign(new Error('writer lost'), { code: 'WRITER_LOST' });
+        })).rejects.toMatchObject({ code: 'WRITER_LOST' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('does not publish when write authority is lost while the retry rereads the config', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      let authority = true;
+      let retrying = false;
+      const rename = fs.rename.bind(fs);
+      const readFile = fs.readFile.bind(fs);
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (!retrying) {
+          retrying = true;
+          throw lockedByReader();
+        }
+        return rename(from, to);
+      });
+      const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (file: Parameters<typeof fs.readFile>[0], options?: Parameters<typeof fs.readFile>[1]) => {
+        const content = await readFile(file, options);
+        if (retrying && file === mainConfig) authority = false;
+        return content;
+      }) as typeof fs.readFile);
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig, () => {
+          if (!authority) throw Object.assign(new Error('writer lost'), { code: 'WRITER_LOST' });
+        })).rejects.toMatchObject({ code: 'WRITER_LOST' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        readSpy.mockRestore();
+        renameSpy.mockRestore();
+      }
+      expect(authority).toBe(false);
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+
+    it('does not retry a refused rename outside Windows', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValue(lockedByReader());
+      asPlatform('linux');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig)).rejects.toMatchObject({ code: 'EPERM' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+  });
+
   it('writes through an existing symlink without replacing the link', async ({ skip }) => {
     const target = path.join(scratchDir, 'real-config');
     await fs.writeFile(target, 'Host foo\n');
@@ -1472,13 +1635,6 @@ describe('managed config writers', () => {
     await expect(fs.readFile(managedConfig, 'utf8')).resolves.toBe(external);
   });
 
-  /*
-   * Pinned hosts (SSH access to the person's own devices, decision 8, 2026-11-26). Entry points: the managed
-   * writers and readSshConfigDetailed, on real files in a scratch HOME. Observable: the terminal alias block holds
-   * HostKeyAlias / UserKnownHostsFile / StrictHostKeyChecking yes / IdentityFile + IdentitiesOnly, the person's own
-   * config bytes stay as they were apart from the one Include line, and only the host's own managed block makes
-   * Cindy's ssh2 path pin the key (a `Host *` or the person's own HostKeyAlias never does). Unit tier (scratch dir).
-   */
   it('writes a pinned device alias and honours its pin only from the managed block', async () => {
     const ownConfig = [
       '# my config',
@@ -1515,7 +1671,6 @@ describe('managed config writers', () => {
       'User ubuntu',
       'Port 22',
       '# xdt-maker:auth=key',
-      // The serializer quotes the path (it has a space) and escapes backslashes on Windows.
       `IdentityFile "${identityFile.replace(/\\/g, '\\\\')}"`,
       'IdentitiesOnly yes',
       'HostKeyAlias cindy-device-abc123',
@@ -1527,6 +1682,7 @@ describe('managed config writers', () => {
     const hosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
     expect(hosts.find((entry) => entry.id === 'cindy-studio')).toMatchObject({
       managedByCindy: true, authMethod: 'key', identityFile, hostKeyAlias: 'cindy-device-abc123', strictHostKeyChecking: true,
+      userKnownHostsFile: '~/.ssh/cindy_known_hosts',
     });
     for (const id of ['mine', 'plain']) {
       const entry = hosts.find((candidate) => candidate.id === id)!;
@@ -1542,7 +1698,6 @@ describe('managed config writers', () => {
       hostKeyAlias: 'cindy-device-abc123', userKnownHostsFile: '~/.ssh/cindy_known_hosts', strictHostKeyChecking: true,
     });
     await addManagedHost(pinned, managedConfig);
-    // A Settings edit never carries the pin.
     await updateManagedHostFields({ ...host({ id: 'cindy-studio', authMethod: 'key', identityFile: '/keys/id_ed25519' }), hostname: '198.51.100.2' },
       managedConfig, await managedWriteToken());
     let [entry] = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
@@ -1556,8 +1711,6 @@ describe('managed config writers', () => {
     expect(entry).toMatchObject({ hostname: '203.0.113.9', port: 2200, hostKeyAlias: 'cindy-device-abc123' });
   });
 
-  // Unit tier. A device renamed in the device list moves its terminal alias (sshAccessController.ts); the block must
-  // keep its place, its pin and the person's other directives, and never take an alias another block names.
   it('moves a pinned device block to a new alias in place and refuses an alias already in the file', async () => {
     await fs.writeFile(mainConfig, `Include ${managedConfig}\n`);
     const pinned = host({
@@ -1594,6 +1747,109 @@ describe('managed config writers', () => {
       managedConfig,
       undefined as unknown as ManagedConfigWriteToken,
     )).rejects.toMatchObject({ code: 'SSH_CONFIG_WRITE_TOKEN_REQUIRED' });
+  });
+
+  it('requires replacing any existing # xdt-maker:auth=agent marker with # xdt-maker:auth=key before switching an IdentityFile host from agent to direct key auth on reload', async () => {
+    const keyPath = path.join(scratchDir, 'ephemeral_ed25519');
+    const pair = await generateOpenSshEd25519KeyPair('cindy-opt-in-test');
+    await fs.writeFile(keyPath, pair.privateKey, { mode: 0o600 });
+    await fs.writeFile(`${keyPath}.pub`, `${pair.publicKey}\n`, { mode: 0o644 });
+
+    agentUnavailableOverride.enabled = true;
+    try {
+      await fs.writeFile(mainConfig, [
+        'Host st',
+        '  # xdt-maker:auth=agent',
+        '  HostName 127.0.0.1',
+        '  Port 2023',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '  IdentitiesOnly yes',
+        'Host other',
+        '  HostName 127.0.0.1',
+        '  Port 2024',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '  IdentitiesOnly yes',
+        '',
+      ].join('\n'));
+
+      const beforeHosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+      const stBefore = beforeHosts.find((entry) => entry.id === 'st');
+      const otherBefore = beforeHosts.find((entry) => entry.id === 'other');
+      expect(stBefore).toMatchObject({
+        id: 'st',
+        authMethod: 'agent',
+        sshAuthentication: { marker: 'agent', identitiesOnly: true, configuredIdentityFiles: [keyPath] },
+      });
+      expect(otherBefore).toMatchObject({
+        id: 'other',
+        authMethod: 'agent',
+        sshAuthentication: { identitiesOnly: true, configuredIdentityFiles: [keyPath] },
+      });
+      await expect(resolveAuth(stBefore!)).rejects.toMatchObject({ code: SSH_AGENT_UNAVAILABLE_CODE });
+      await expect(resolveAuth(otherBefore!)).rejects.toMatchObject({ code: SSH_AGENT_UNAVAILABLE_CODE });
+
+      await fs.writeFile(mainConfig, [
+        'Host st',
+        '  # xdt-maker:auth=agent',
+        '  # xdt-maker:auth=key',
+        '  HostName 127.0.0.1',
+        '  Port 2023',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '  IdentitiesOnly yes',
+        'Host other',
+        '  HostName 127.0.0.1',
+        '  Port 2024',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '  IdentitiesOnly yes',
+        '',
+      ].join('\n'));
+
+      const appendedHosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+      const stAppended = appendedHosts.find((entry) => entry.id === 'st');
+      expect(stAppended).toMatchObject({ id: 'st', authMethod: 'agent', sshAuthentication: { marker: 'agent' } });
+      await expect(resolveAuth(stAppended!)).rejects.toMatchObject({ code: SSH_AGENT_UNAVAILABLE_CODE });
+
+      await fs.writeFile(mainConfig, [
+        'Host st',
+        '  # xdt-maker:auth=key',
+        '  HostName 127.0.0.1',
+        '  Port 2023',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '  IdentitiesOnly yes',
+        'Host other',
+        '  HostName 127.0.0.1',
+        '  Port 2024',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '  IdentitiesOnly yes',
+        '',
+      ].join('\n'));
+
+      const afterHosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+      const stAfter = afterHosts.find((entry) => entry.id === 'st');
+      const otherAfter = afterHosts.find((entry) => entry.id === 'other');
+      expect(stAfter).toMatchObject({ id: 'st', authMethod: 'key', identityFile: keyPath });
+      expect(otherAfter).toMatchObject({
+        id: 'other',
+        authMethod: 'agent',
+        sshAuthentication: { identitiesOnly: true, configuredIdentityFiles: [keyPath] },
+      });
+      expect(effectiveAuthenticationFingerprint(stAfter!)).not.toBe(
+        effectiveAuthenticationFingerprint(stBefore!),
+      );
+
+      const resolved = await resolveAuth(stAfter!);
+      expect(Buffer.from(resolved.privateKey!).toString('utf8')).toBe(pair.privateKey);
+      expect(resolved.agent).toBeUndefined();
+      await expect(resolveAuth(otherAfter!)).rejects.toMatchObject({ code: SSH_AGENT_UNAVAILABLE_CODE });
+    } finally {
+      agentUnavailableOverride.enabled = false;
+    }
   });
 });
 

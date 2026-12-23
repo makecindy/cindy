@@ -5,6 +5,9 @@ import {
   parsePluginUsageAck,
   parsePluginUsageBucketAck,
   parsePluginUsageCapabilities,
+  parsePluginUsageOperationsAck,
+  PLUGIN_INSTALL_SOURCES,
+  PLUGIN_USAGE_OPERATIONS_FORMAT,
 } from "../usage.js";
 import {
   parsePluginDownloadStatistics,
@@ -12,7 +15,6 @@ import {
   PLUGIN_API_SCHEMA_VERSION,
 } from "../delivery.js";
 
-// Copied byte-for-byte from the server's frozen S1 fixture, not reconstructed from client types.
 const fixture = JSON.parse(
   readFileSync(
     new URL("../../../../docs/fixtures/plugin-usage.json", import.meta.url),
@@ -50,18 +52,33 @@ it("does not treat a storage error envelope as a committed ACK", () => {
   expect(() => parsePluginUsageAck(fixture.retryableError, eventIds)).toThrow();
 });
 
-// Same bytes as cindy-server docs/fixtures/plugin-usage-v2.json at commit
-// 4295b7de86e7b7902e92a17bf6ff85adf7ffbca1 (SHA-256
-// 439a6e4db8d4458906f537502782ca219aa115e09085841ea571e0954e14777f).
 const v2 = JSON.parse(readFileSync(
   new URL("../../../../docs/fixtures/plugin-usage-v2.json", import.meta.url),
   "utf8",
+));
+const operations = JSON.parse(readFileSync(
+  new URL("./fixtures/plugin-operations-contract-v1.json", import.meta.url), "utf8",
 ));
 
 it("enables usage features only on a supported capability response", () => {
   expect(parsePluginUsageCapabilities(v2.handshake.supported.body)).toEqual(v2.handshake.supported.body);
   expect(parsePluginUsageCapabilities(v2.handshake.oldServer.body)).toBeUndefined();
   expect(parsePluginUsageCapabilities(v2.handshake.probeUnavailable.body)).toBeUndefined();
+});
+
+it("matches the frozen operations enum, capability and acknowledgement from plugin-server", () => {
+  expect(PLUGIN_INSTALL_SOURCES).toEqual(operations.installSources);
+  expect(PLUGIN_USAGE_OPERATIONS_FORMAT).toBe(operations.operations.request.format);
+  const { capabilities, operations: { request, ack } } = operations;
+  const { operationsSchemaVersion, failedCountSchemaVersion, ...legacy } = capabilities;
+  expect(parsePluginUsageCapabilities(capabilities)).toEqual(capabilities);
+  expect(parsePluginUsageCapabilities({ ...capabilities, operationsSchemaVersion: 2 }))
+    .toStrictEqual({ ...legacy, failedCountSchemaVersion });
+  expect(parsePluginUsageCapabilities({ ...capabilities, failedCountSchemaVersion: 2 }))
+    .toStrictEqual({ ...legacy, operationsSchemaVersion });
+  expect(parsePluginUsageOperationsAck(ack, request.events)).toEqual(ack);
+  expect(() => parsePluginUsageOperationsAck({ ...ack, duplicate: [...ack.duplicate, ack.accepted[0]] }, request.events)).toThrow();
+  expect(() => parsePluginUsageOperationsAck({ ...ack, accepted: ["not-in-the-batch"] }, request.events)).toThrow();
 });
 
 it.each(["bucketV1", "bucketV2"])("validates accepted and retried %s buckets against their original format", (name) => {

@@ -29,9 +29,21 @@ import {
   type CindyRealtimeCurrency,
 } from '@cindy/maker-shared';
 import { useAuth } from '@/auth/AuthContext';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+  type MobileAuthOwnerGeneration,
+} from '@/auth/authOwnerGeneration';
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { Text, TextInput } from '@/components/AppText';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import {
   fontWeight,
   iconSize,
@@ -75,6 +87,144 @@ export interface MobileVoiceSettingsSheetProps {
   onOpenGlobalVoiceSettings?: () => void;
 }
 
+const MAX_VOICE_SETTINGS_CACHE = 32;
+
+interface VoiceSettingsCacheScope {
+  owner: MobileAuthOwnerGeneration;
+  relayKey: string;
+  relayGeneration: number;
+}
+
+const voiceSettingsCache = new Map<string, RemoteVoiceCallSettingsResult>();
+const speechVoicesCache = new Map<string, RemoteVoiceCallVoiceOption[]>();
+
+export function clearMobileVoiceSettingsCache(): void {
+  voiceSettingsCache.clear();
+  speechVoicesCache.clear();
+}
+
+function captureVoiceCacheScope(): VoiceSettingsCacheScope | null {
+  const owner = getMobileAuthOwner();
+  if (owner.switching || !owner.accountKey.trim()) return null;
+  return {
+    owner,
+    relayKey: coldStartRelayKey(getActiveSelfHostedRelay()),
+    relayGeneration: getSelfHostedRelayRouteGeneration(),
+  };
+}
+
+function isVoiceCacheScopeCurrent(scope: VoiceSettingsCacheScope | null): scope is VoiceSettingsCacheScope {
+  if (!scope) return false;
+  return (
+    isMobileAuthOwnerCurrent(scope.owner)
+    && coldStartRelayKey(getActiveSelfHostedRelay()) === scope.relayKey
+    && getSelfHostedRelayRouteGeneration() === scope.relayGeneration
+  );
+}
+
+function voiceSettingsCacheKey(
+  scope: VoiceSettingsCacheScope,
+  accountGeneration: number,
+  deviceId: string,
+  botId: string,
+): string {
+  return JSON.stringify([
+    scope.owner.accountKey,
+    scope.owner.generation,
+    scope.relayKey,
+    scope.relayGeneration,
+    accountGeneration,
+    deviceId,
+    botId,
+  ]);
+}
+
+function getCachedVoiceSettings(
+  accountGeneration: number,
+  deviceId: string,
+  botId: string,
+): RemoteVoiceCallSettingsResult | null {
+  const scope = captureVoiceCacheScope();
+  if (!scope || !deviceId || !botId) return null;
+  const key = voiceSettingsCacheKey(scope, accountGeneration, deviceId, botId);
+  const entry = voiceSettingsCache.get(key);
+  if (!entry) return null;
+  voiceSettingsCache.delete(key);
+  voiceSettingsCache.set(key, entry);
+  return entry;
+}
+
+function putCachedVoiceSettings(
+  scope: VoiceSettingsCacheScope | null,
+  accountGeneration: number,
+  deviceId: string,
+  botId: string,
+  value: RemoteVoiceCallSettingsResult,
+): void {
+  if (!isVoiceCacheScopeCurrent(scope) || !deviceId || !botId) return;
+  const key = voiceSettingsCacheKey(scope, accountGeneration, deviceId, botId);
+  voiceSettingsCache.delete(key);
+  voiceSettingsCache.set(key, value);
+  while (voiceSettingsCache.size > MAX_VOICE_SETTINGS_CACHE) {
+    const oldest = voiceSettingsCache.keys().next().value;
+    if (oldest === undefined) return;
+    voiceSettingsCache.delete(oldest);
+  }
+}
+
+function getCachedSpeechVoices(
+  accountGeneration: number,
+  catalogKey: string | null,
+): RemoteVoiceCallVoiceOption[] | null {
+  const scope = captureVoiceCacheScope();
+  if (!scope || !catalogKey) return null;
+  const key = JSON.stringify([
+    scope.owner.accountKey,
+    scope.owner.generation,
+    scope.relayKey,
+    scope.relayGeneration,
+    accountGeneration,
+    catalogKey,
+  ]);
+  const entry = speechVoicesCache.get(key);
+  if (!entry) return null;
+  speechVoicesCache.delete(key);
+  speechVoicesCache.set(key, entry);
+  return entry;
+}
+
+function putCachedSpeechVoices(
+  scope: VoiceSettingsCacheScope | null,
+  accountGeneration: number,
+  catalogKey: string | null,
+  voices: RemoteVoiceCallVoiceOption[],
+): void {
+  if (!isVoiceCacheScopeCurrent(scope) || !catalogKey) return;
+  const key = JSON.stringify([
+    scope.owner.accountKey,
+    scope.owner.generation,
+    scope.relayKey,
+    scope.relayGeneration,
+    accountGeneration,
+    catalogKey,
+  ]);
+  speechVoicesCache.delete(key);
+  speechVoicesCache.set(key, [...voices]);
+  while (speechVoicesCache.size > MAX_VOICE_SETTINGS_CACHE) {
+    const oldest = speechVoicesCache.keys().next().value;
+    if (oldest === undefined) return;
+    speechVoicesCache.delete(oldest);
+  }
+}
+
+subscribeMobileAuthOwner(() => {
+  clearMobileVoiceSettingsCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  clearMobileVoiceSettingsCache();
+});
+
 export function MobileVoiceSettingsSheet(props: MobileVoiceSettingsSheetProps) {
   const { accountGeneration } = useAuth();
   const key = JSON.stringify([accountGeneration, props.deviceId, props.botId]);
@@ -102,7 +252,9 @@ function MobileVoiceSettingsSheetContent({
   const billingCurrency: CindyRealtimeCurrency =
     accountGeneration >= 0 && getActiveMobileSessionRealm() === 'cn' ? 'CNY' : 'USD';
 
-  const [data, setData] = useState<RemoteVoiceCallSettingsResult | null>(null);
+  const [data, setData] = useState<RemoteVoiceCallSettingsResult | null>(() =>
+    getCachedVoiceSettings(accountGeneration, deviceId, botId),
+  );
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorKind, setErrorKind] = useState<'unsupported_host' | 'offline' | 'failed' | null>(null);
@@ -126,7 +278,14 @@ function MobileVoiceSettingsSheetContent({
       return;
     }
     const epoch = ++epochRef.current;
-    setLoading(true);
+    const cacheScope = captureVoiceCacheScope();
+    const cached = getCachedVoiceSettings(accountGeneration, deviceId, botId);
+    if (cached) {
+      setData((prev) => prev ?? cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setErrorKind(null);
     setSaveError(false);
     try {
@@ -138,6 +297,7 @@ function MobileVoiceSettingsSheetContent({
         setErrorKind('unsupported_host');
         return;
       }
+      putCachedVoiceSettings(cacheScope, accountGeneration, deviceId, botId, parsed);
       setData(parsed);
     } catch (cause) {
       if (epochRef.current !== epoch) return;
@@ -145,7 +305,7 @@ function MobileVoiceSettingsSheetContent({
     } finally {
       if (epochRef.current === epoch) setLoading(false);
     }
-  }, [botId, deviceId, invoke, online, openLink]);
+  }, [accountGeneration, botId, deviceId, invoke, online, openLink]);
 
   useEffect(() => {
     if (visible) {
@@ -167,6 +327,7 @@ function MobileVoiceSettingsSheetContent({
       setSaving(true);
       setSaveError(false);
       const epoch = epochRef.current;
+      const cacheScope = captureVoiceCacheScope();
       try {
         await openLink(deviceId);
         const raw = await invoke(deviceId, DL_VOICE_CALL_CHANNEL, [
@@ -175,6 +336,7 @@ function MobileVoiceSettingsSheetContent({
         if (epochRef.current !== epoch) return;
         const parsed = parseRemoteVoiceSettingsResult(raw);
         if (parsed) {
+          putCachedVoiceSettings(cacheScope, accountGeneration, deviceId, botId, parsed);
           setData(parsed);
           setManualOpen(false);
           setManualVoice('');
@@ -201,6 +363,7 @@ function MobileVoiceSettingsSheetContent({
       setSaving(true);
       setSaveError(false);
       const epoch = epochRef.current;
+      const cacheScope = captureVoiceCacheScope();
       try {
         await openLink(deviceId);
         const raw = await invoke(deviceId, DL_VOICE_CALL_CHANNEL, [
@@ -209,6 +372,7 @@ function MobileVoiceSettingsSheetContent({
         if (epochRef.current !== epoch) return;
         const parsed = parseRemoteVoiceSettingsResult(raw);
         if (parsed) {
+          putCachedVoiceSettings(cacheScope, accountGeneration, deviceId, botId, parsed);
           setData(parsed);
           setManualOpen(false);
           setManualVoice('');
@@ -257,22 +421,27 @@ function MobileVoiceSettingsSheetContent({
       !globalRealtimeModel && activeSpeechModel && activeSpeechProtocol
       ? 'speech'
       : preferredGlobalMode;
-  // Saving a voice clears any legacy mode, so edit against the inherited mode.
-  const effectiveV2Mode = companionOverride?.mode ?? globalMode;
+  const effectiveV2Mode = models.length === 0 ? 'speech' : companionOverride?.mode ?? globalMode;
   const speechCatalogKey = globalSpeechSelection && activeSpeechProtocol
     ? JSON.stringify([deviceId, remoteSpeechSelectionKey(globalSpeechSelection), activeSpeechProtocol])
     : null;
 
-  // Load voices only for the active device and speech protocol.
   useEffect(() => {
     if (!visible || !online || effectiveV2Mode !== 'speech' || !globalSpeechSelection || !speechCatalogKey) {
       setSpeechVoices(undefined);
       setSpeechVoicesLoading(false);
       return;
     }
-    setSpeechVoices(undefined);
+    const cacheScope = captureVoiceCacheScope();
+    const cachedVoices = getCachedSpeechVoices(accountGeneration, speechCatalogKey);
+    if (cachedVoices) {
+      setSpeechVoices({ key: speechCatalogKey, voices: cachedVoices });
+      setSpeechVoicesLoading(false);
+    } else {
+      setSpeechVoices(undefined);
+      setSpeechVoicesLoading(true);
+    }
     const epoch = ++voicesEpochRef.current;
-    setSpeechVoicesLoading(true);
     void openLink(deviceId)
       .then(() => {
         if (voicesEpochRef.current !== epoch) return;
@@ -289,14 +458,17 @@ function MobileVoiceSettingsSheetContent({
       .then((raw) => {
         if (voicesEpochRef.current !== epoch) return;
         const parsed = parseRemoteVoiceVoicesResult(raw);
-        if (parsed?.voices.length) setSpeechVoices({ key: speechCatalogKey, voices: parsed.voices });
+        if (parsed?.voices.length) {
+          putCachedSpeechVoices(cacheScope, accountGeneration, speechCatalogKey, parsed.voices);
+          setSpeechVoices({ key: speechCatalogKey, voices: parsed.voices });
+        }
       })
       .catch(() => undefined)
       .finally(() => {
         if (voicesEpochRef.current === epoch) setSpeechVoicesLoading(false);
       });
     return () => { ++voicesEpochRef.current; };
-  }, [activeSpeechProtocol, deviceId, effectiveV2Mode, globalSpeechSelection, invoke, online, openLink, speechCatalogKey, visible]);
+  }, [accountGeneration, activeSpeechProtocol, deviceId, effectiveV2Mode, globalSpeechSelection, invoke, online, openLink, speechCatalogKey, visible]);
 
   const visibleModels = useMemo(
     () => visibleRemoteVoiceModels(models, selection, previousSelection),
@@ -314,20 +486,32 @@ function MobileVoiceSettingsSheetContent({
 
   const formatModelTitle = useCallback(
     (model: Pick<RemoteVoiceCallModelOption, 'providerId' | 'providerName' | 'id' | 'name'>) => {
-      const alias = isCindyGatewayAlias(model.providerId, model.id);
-      if (alias === 'standard') return t('message.voiceCall.settings.cindyStandard');
-      if (alias === 'pro') return t('message.voiceCall.settings.cindyPro');
       const provider =
         model.providerId === 'xd'
           ? t('message.voiceCall.settings.cindyProvider')
           : model.providerName;
-      return [model.name, provider].filter(Boolean).join(' · ');
+      const trimmedName = model.name?.trim();
+      const alias = isCindyGatewayAlias(model.providerId, model.id);
+      const genericAliasName =
+        !trimmedName ||
+        /^(?:cindy(?:\/|\s+)realtime(?:-pro|\s+pro)?)$/i.test(trimmedName);
+      if (alias && genericAliasName) {
+        return alias === 'pro'
+          ? t('message.voiceCall.settings.cindyPro')
+          : t('message.voiceCall.settings.cindyStandard');
+      }
+      return [trimmedName || model.id, provider].filter(Boolean).join(' · ');
     },
     [t],
   );
 
   const formatModelSubtitle = useCallback(
     (model: RemoteVoiceCallModelOption): string | null => {
+      if (model.estimatedPerMinute?.rangeLabel) {
+        return t('message.voiceCall.settings.estimatedPerMinute', {
+          price: model.estimatedPerMinute.rangeLabel,
+        });
+      }
       const alias = isCindyGatewayAlias(model.providerId, model.id);
       if (alias === 'standard') {
         return t('message.voiceCall.settings.cindyStandardHint', {
@@ -393,7 +577,6 @@ function MobileVoiceSettingsSheetContent({
   const selectedKey = selection ? remoteVoiceSelectionKey(selection) : null;
   const controlsDisabled = loading || saving || !online;
 
-  // V2 simplified companion override helpers.
   const v2VoiceOptions = useMemo<RemoteVoiceCallVoiceOption[]>(() => {
     if (effectiveV2Mode === 'speech') {
       if (speechVoices?.key === speechCatalogKey) return speechVoices.voices;
@@ -442,6 +625,8 @@ function MobileVoiceSettingsSheetContent({
   const v2HasAnyOverride = Boolean(
     companionOverride?.mode || companionOverride?.realtimeVoice || companionOverride?.speechVoice,
   );
+  const guideManaged = effectiveV2Mode === 'realtime' && globalRealtimeModel?.realtimeVoice !== undefined;
+  const hideV2Voice = effectiveV2Mode === 'realtime' && globalRealtimeModel?.realtimeVoice === null;
   const v2HasEffectiveModel =
     effectiveV2Mode === 'speech'
       ? Boolean(activeSpeechModel && activeSpeechProtocol)
@@ -649,6 +834,15 @@ function MobileVoiceSettingsSheetContent({
                       </Text>
                       {effectiveV2Mode === 'realtime' &&
                       (() => {
+                        if (globalRealtimeModel?.estimatedPerMinute?.rangeLabel) {
+                          return (
+                            <Text style={styles.rowSubtitle}>
+                              {t('message.voiceCall.settings.estimatedPerMinute', {
+                                price: globalRealtimeModel.estimatedPerMinute.rangeLabel,
+                              })}
+                            </Text>
+                          );
+                        }
                         const tier = getCindyRealtimeTier(
                           globalRealtimeSelection?.providerId,
                           globalRealtimeSelection?.modelId,
@@ -734,8 +928,9 @@ function MobileVoiceSettingsSheetContent({
                         subtitle: t('message.voiceCall.settings.modeSpeechShort'),
                       },
                     ] as const
-                  ).map((option, index) => {
-                    const checked = companionOverride?.mode === option.value;
+                  ).filter(option => models.length > 0 || option.value !== 'realtime').map((option, index) => {
+                    const checked = (models.length === 0 && companionOverride?.mode === 'realtime'
+                      ? undefined : companionOverride?.mode) === option.value;
                     return (
                       <Pressable
                         key={option.key}
@@ -770,6 +965,7 @@ function MobileVoiceSettingsSheetContent({
               </View>
 
               <View style={styles.section} testID="voiceSettings.override.voiceSection">
+                {!hideV2Voice ? <>
                 <View style={styles.sectionHeaderRow}>
                   <Text accessibilityRole="header" style={styles.sectionLabel}>
                     {t('message.voiceCall.settings.companionVoiceSection')}
@@ -855,7 +1051,7 @@ function MobileVoiceSettingsSheetContent({
                         </View>
                       ) : null}
 
-                      <Pressable
+                      {!guideManaged ? <Pressable
                         accessibilityRole="button"
                         disabled={controlsDisabled}
                         onPress={() => {
@@ -874,10 +1070,10 @@ function MobileVoiceSettingsSheetContent({
                         <Text style={styles.rowSecondaryAction}>
                           {t('message.voiceCall.settings.manualVoice')}
                         </Text>
-                      </Pressable>
+                      </Pressable> : null}
                     </View>
 
-                    {manualOpen ? (
+                    {!guideManaged && manualOpen ? (
                       <View style={styles.manualRow}>
                         <TextInput
                           accessibilityLabel={t('message.voiceCall.settings.manualVoicePlaceholder')}
@@ -917,6 +1113,7 @@ function MobileVoiceSettingsSheetContent({
                   </View>
                 )}
 
+                </> : null}
                 {v2HasAnyOverride ? (
                   <Pressable
                     accessibilityRole="button"
@@ -1084,7 +1281,7 @@ function MobileVoiceSettingsSheetContent({
                 </View>
               ) : null}
 
-              {activeSelection ? (
+              {activeSelection && activeModel?.realtimeVoice !== null ? (
                 <View style={styles.section}>
                   <Text accessibilityRole="header" style={styles.sectionLabel}>
                     {t('message.voiceCall.settings.voiceSection')}

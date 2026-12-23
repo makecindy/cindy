@@ -1,14 +1,9 @@
-/**
- * 远程 Agent 宿主机的温和空闲驻留回收策略（LRU 驻留上限 + 低可用内存危险水位提前回收）。
- *
- * 与 Desktop Main 和 Node Host（apps/host）共用，不依赖 Electron。
- * 只提供策略常量、水位计算与跨平台可用内存采样；真正的忙闲判据与无感收回（idleReclaimed）
- * 留在 runHost.ts 中与主巡检保持同一套语义。
- */
 import { execFile } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import { promisify } from 'node:util';
+import v8 from 'node:v8';
+import { readV8CodeSpace, V8_CODE_RANGE_LIMIT_BYTES } from '../../process-monitor/v8-code-space.js';
 
 const execFileAsync = promisify(execFile);
 const GIB = 1024 * 1024 * 1024;
@@ -19,51 +14,34 @@ export type HostMemoryPressureLevel = 'normal' | 'warn' | 'critical';
 export interface HostMemorySnapshot {
   totalBytes: number;
   availableBytes: number;
-  /** 操作系统原生内存压力等级（如 macOS `kern.memorystatus_vm_pressure_level`）。 */
   pressureLevel?: HostMemoryPressureLevel;
-  /** 操作系统压缩器占用的物理内存字节数（如 macOS `vm_stat` 的 `Pages occupied by compressor`）。 */
   compressedBytes?: number;
+  v8HeapUsedBytes?: number;
+  v8HeapLimitBytes?: number;
+  v8CodeCommittedBytes?: number;
+  v8CodeLimitBytes?: number;
 }
 
 export type HostMemoryReader = () => HostMemorySnapshot | null | Promise<HostMemorySnapshot | null>;
 
-/**
- * 温和空闲驻留回收参数。
- * - 只作用于真正空闲（!busyForReclaim）、可无感续接、且无未答异步提问卡的本机驻留进程（不含中转 run）。
- * - 固定 idleMinutes === 0 时整套自动回收停用（尊重用户「不自动收回」的显式设置）。
- */
 export interface IdleResidentReclaimPolicy {
-  /** 本机空闲驻留进程的宽松高水位（超出后按最久未活跃顺序温和回收）；0 表示不启用数量上限。 */
   maxIdleResident: number;
-  /** LRU 触发后温和回落到的低水位（迟滞缓冲带，避免在上限附近反复回收与冷启）。 */
   targetIdleResident: number;
-  /** LRU 提前回收的最小空闲门槛（毫秒），近期交互过的会话绝不被提前回收。 */
   lruMinIdleMs: number;
-  /** 单次巡检经 LRU 最多回收的冷进程数，平滑释放避免瞬时批量杀进程抖动。 */
   lruMaxEvictPerSweep: number;
-  /** 是否启用低可用内存危险水位的温和提前回收。 */
   memoryPressureEnabled: boolean;
-  /** 进入内存危险水位的可用内存比例（与绝对上限取较小值，兼顾 8G–128G 宿主机）。 */
   memoryDangerEnterRatio: number;
-  /** 进入内存危险水位的可用内存绝对上限（字节）。 */
   memoryDangerEnterMaxBytes: number;
-  /** 退出内存危险水位的可用内存比例（迟滞恢复水位）。 */
   memoryDangerExitRatio: number;
-  /** 退出内存危险水位的可用内存绝对上限（字节）。 */
   memoryDangerExitMaxBytes: number;
-  /** 进入内存危险水位的压缩器物理占用比例（如 macOS 内存压缩抖动兜底）。 */
   memoryCompressedEnterRatio: number;
-  /** 退出内存危险水位的压缩器物理占用比例（迟滞恢复水位）。 */
   memoryCompressedExitRatio: number;
-  /** 内存危险水位提前回收的最小空闲门槛（毫秒）。 */
+  v8HeapDangerEnterRatio: number;
+  v8HeapDangerExitRatio: number;
   memoryPressureMinIdleMs: number;
-  /** 内存危险水位每轮最多温和回收的冷进程数。 */
   memoryPressureEvictBatch: number;
-  /** 内存危险水位两轮回收之间的冷却时间（毫秒），给操作系统回收进程 RSS 留出生效窗口。 */
   memoryPressureCooldownMs: number;
-  /** 异步内存采样（macOS vm_stat / Linux /proc/meminfo）的最小刷新间隔（毫秒）。 */
   memorySampleIntervalMs: number;
-  /** 缓存内存快照的最大有效时长（毫秒），过期样本按不可用处理、绝不误回收。 */
   memorySampleMaxAgeMs: number;
 }
 
@@ -79,6 +57,8 @@ export const DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY: Readonly<IdleResidentReclaimP
   memoryDangerExitMaxBytes: 6 * GIB,
   memoryCompressedEnterRatio: 0.25,
   memoryCompressedExitRatio: 0.15,
+  v8HeapDangerEnterRatio: 0.55,
+  v8HeapDangerExitRatio: 0.40,
   memoryPressureMinIdleMs: 5 * 60_000,
   memoryPressureEvictBatch: 2,
   memoryPressureCooldownMs: 15_000,
@@ -86,7 +66,6 @@ export const DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY: Readonly<IdleResidentReclaimP
   memorySampleMaxAgeMs: 60_000,
 };
 
-/** 16 GiB 及以下宿主机采用更温和的默认空闲驻留水位（12/8），避免大量空闲进程占满物理内存并触发压缩。 */
 export function defaultIdleResidentWatermarks(
   totalBytes: number = os.totalmem(),
 ): { maxIdleResident: number; targetIdleResident: number } {
@@ -154,6 +133,18 @@ export function resolveIdleResidentReclaimPolicy(
     0,
     memoryCompressedEnterRatio,
   );
+  const v8HeapDangerEnterRatio = clampFinite(
+    merged.v8HeapDangerEnterRatio,
+    DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerEnterRatio,
+    0,
+    1,
+  );
+  const v8HeapDangerExitRatio = clampFinite(
+    merged.v8HeapDangerExitRatio,
+    DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerExitRatio,
+    0,
+    v8HeapDangerEnterRatio,
+  );
   return {
     maxIdleResident,
     targetIdleResident,
@@ -166,6 +157,8 @@ export function resolveIdleResidentReclaimPolicy(
     memoryDangerExitMaxBytes,
     memoryCompressedEnterRatio,
     memoryCompressedExitRatio,
+    v8HeapDangerEnterRatio,
+    v8HeapDangerExitRatio,
     memoryPressureMinIdleMs: clampFinite(merged.memoryPressureMinIdleMs, DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.memoryPressureMinIdleMs, 0),
     memoryPressureEvictBatch: Math.floor(clampFinite(merged.memoryPressureEvictBatch, DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.memoryPressureEvictBatch, 1)),
     memoryPressureCooldownMs: clampFinite(merged.memoryPressureCooldownMs, DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.memoryPressureCooldownMs, 0),
@@ -192,11 +185,55 @@ export function memoryDangerThresholds(
   return { enterBytes, exitBytes };
 }
 
-/**
- * 带迟滞的内存压力状态转移：
- * - 任一危险信号触发（低可用内存 / OS 原生压力 warn|critical / 压缩器占物理内存过高）即进入压力态；
- * - 仅当全部信号均恢复至安全退出水位后才退出压力态，防止临界抖动。
- */
+type V8PressureSnapshot = Pick<
+  HostMemorySnapshot,
+  'v8HeapUsedBytes' | 'v8HeapLimitBytes' | 'v8CodeCommittedBytes' | 'v8CodeLimitBytes'
+>;
+
+function v8PressureRatio(snapshot: V8PressureSnapshot): number | undefined {
+  const heapRatio = snapshot.v8HeapUsedBytes !== undefined
+    && snapshot.v8HeapLimitBytes !== undefined
+    && snapshot.v8HeapLimitBytes > 0
+    ? snapshot.v8HeapUsedBytes / snapshot.v8HeapLimitBytes
+    : undefined;
+  const codeRatio = snapshot.v8CodeCommittedBytes !== undefined
+    && snapshot.v8CodeLimitBytes !== undefined
+    && snapshot.v8CodeLimitBytes > 0
+    ? snapshot.v8CodeCommittedBytes / snapshot.v8CodeLimitBytes
+    : undefined;
+  if (heapRatio === undefined) return codeRatio;
+  if (codeRatio === undefined) return heapRatio;
+  return Math.max(heapRatio, codeRatio);
+}
+
+export function evaluateV8HeapPressure(
+  snapshot: V8PressureSnapshot,
+  currentlyActive: boolean,
+  policy: Partial<Pick<IdleResidentReclaimPolicy, 'v8HeapDangerEnterRatio' | 'v8HeapDangerExitRatio'>> = DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY,
+): boolean {
+  const enterRatio = policy.v8HeapDangerEnterRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerEnterRatio;
+  const exitRatio = policy.v8HeapDangerExitRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerExitRatio;
+  const ratio = v8PressureRatio(snapshot);
+  if (enterRatio <= 0 || ratio === undefined) return false;
+  if (ratio >= enterRatio) return true;
+  if (ratio <= exitRatio) return false;
+  return currentlyActive;
+}
+
+export function readProcessV8HeapSnapshot(): V8PressureSnapshot | null {
+  const stats = v8.getHeapStatistics();
+  if (!Number.isFinite(stats.used_heap_size) || !Number.isFinite(stats.heap_size_limit) || stats.heap_size_limit <= 0) {
+    return null;
+  }
+  return {
+    v8HeapUsedBytes: stats.used_heap_size,
+    v8HeapLimitBytes: stats.heap_size_limit,
+    ...(V8_CODE_RANGE_LIMIT_BYTES !== undefined
+      ? { v8CodeCommittedBytes: readV8CodeSpace().committedBytes, v8CodeLimitBytes: V8_CODE_RANGE_LIMIT_BYTES }
+      : {}),
+  };
+}
+
 export function evaluateMemoryPressure(
   snapshot: HostMemorySnapshot,
   currentlyActive: boolean,
@@ -208,26 +245,34 @@ export function evaluateMemoryPressure(
     | 'memoryDangerExitMaxBytes'
     | 'memoryCompressedEnterRatio'
     | 'memoryCompressedExitRatio'
-  >,
+  > & Partial<Pick<IdleResidentReclaimPolicy, 'v8HeapDangerEnterRatio' | 'v8HeapDangerExitRatio'>>,
 ): { active: boolean; enterBytes: number; exitBytes: number } {
   const { enterBytes, exitBytes } = memoryDangerThresholds(snapshot.totalBytes, policy);
   const compressedEnabled = policy.memoryCompressedEnterRatio > 0 && snapshot.compressedBytes !== undefined;
   const compressedEnterBytes = Math.round(snapshot.totalBytes * policy.memoryCompressedEnterRatio);
   const compressedExitBytes = Math.round(snapshot.totalBytes * policy.memoryCompressedExitRatio);
+  const v8HeapActive = evaluateV8HeapPressure(snapshot, currentlyActive, policy);
+  const v8EnterRatio = policy.v8HeapDangerEnterRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerEnterRatio;
+  const v8ExitRatio = policy.v8HeapDangerExitRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerExitRatio;
+  const v8Ratio = v8PressureRatio(snapshot);
+  const v8HeapEnabled = v8EnterRatio > 0 && v8Ratio !== undefined;
+  const v8HeapRatio = v8Ratio ?? 0;
   const entering = snapshot.availableBytes < enterBytes
     || snapshot.pressureLevel === 'warn'
     || snapshot.pressureLevel === 'critical'
-    || (compressedEnabled && snapshot.compressedBytes! >= compressedEnterBytes);
+    || (compressedEnabled && snapshot.compressedBytes! >= compressedEnterBytes)
+    || (v8HeapEnabled && v8HeapRatio >= v8EnterRatio);
   if (entering) return { active: true, enterBytes, exitBytes };
   const recovered = snapshot.availableBytes >= exitBytes
     && (snapshot.pressureLevel === undefined || snapshot.pressureLevel === 'normal')
-    && (!compressedEnabled || snapshot.compressedBytes! <= compressedExitBytes);
-  return { active: recovered ? false : currentlyActive, enterBytes, exitBytes };
+    && (!compressedEnabled || snapshot.compressedBytes! <= compressedExitBytes)
+    && (!v8HeapEnabled || v8HeapRatio <= v8ExitRatio);
+  return { active: recovered ? false : (currentlyActive || v8HeapActive), enterBytes, exitBytes };
 }
 
 export function normalizeMemorySnapshot(sample: HostMemorySnapshot | null | undefined): HostMemorySnapshot | null {
   if (!sample) return null;
-  const { totalBytes, availableBytes, pressureLevel, compressedBytes } = sample;
+  const { totalBytes, availableBytes, pressureLevel, compressedBytes, v8HeapUsedBytes, v8HeapLimitBytes, v8CodeCommittedBytes, v8CodeLimitBytes } = sample;
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
   if (!Number.isFinite(availableBytes) || availableBytes < 0 || availableBytes > totalBytes) return null;
   const validPressure = pressureLevel === 'normal' || pressureLevel === 'warn' || pressureLevel === 'critical'
@@ -239,15 +284,32 @@ export function normalizeMemorySnapshot(sample: HostMemorySnapshot | null | unde
     && compressedBytes <= totalBytes
     ? compressedBytes
     : undefined;
+  const validV8Heap = v8HeapUsedBytes !== undefined
+    && v8HeapLimitBytes !== undefined
+    && Number.isFinite(v8HeapUsedBytes)
+    && Number.isFinite(v8HeapLimitBytes)
+    && v8HeapUsedBytes >= 0
+    && v8HeapLimitBytes > 0
+    ? { v8HeapUsedBytes, v8HeapLimitBytes }
+    : undefined;
+  const validV8Code = v8CodeCommittedBytes !== undefined
+    && v8CodeLimitBytes !== undefined
+    && Number.isFinite(v8CodeCommittedBytes)
+    && Number.isFinite(v8CodeLimitBytes)
+    && v8CodeCommittedBytes >= 0
+    && v8CodeLimitBytes > 0
+    ? { v8CodeCommittedBytes, v8CodeLimitBytes }
+    : undefined;
   return {
     totalBytes,
     availableBytes,
     ...(validPressure !== undefined ? { pressureLevel: validPressure } : {}),
     ...(validCompressed !== undefined ? { compressedBytes: validCompressed } : {}),
+    ...(validV8Heap ?? {}),
+    ...(validV8Code ?? {}),
   };
 }
 
-/** 解析 macOS `sysctl -n kern.memorystatus_vm_pressure_level`（1=normal, 2=warn, 4=critical）。 */
 export function parseDarwinMemoryPressureLevel(output: string): HostMemoryPressureLevel | undefined {
   const parsed = Number(output.trim());
   if (!Number.isInteger(parsed)) return undefined;
@@ -257,12 +319,6 @@ export function parseDarwinMemoryPressureLevel(output: string): HostMemoryPressu
   return undefined;
 }
 
-/**
- * 解析 macOS `vm_stat` 输出，解决仅用 `free + inactive + speculative` 在内存压缩场景下失真的问题：
- * - `Pages inactive` 同时包含文件缓存页和脏匿名页；当 `File-backed pages` 存在时，将可立即回收的
- *   inactive 页限制在 `min(inactive, fileBacked)`，避免把待压缩/换出的匿名页误算为可用内存；
- * - 同步提取 `Pages occupied by compressor` 作为 `compressedBytes`，兜底重度内存压缩场景。
- */
 export function parseDarwinVmStatSnapshot(
   output: string,
   totalBytes: number,
@@ -294,7 +350,6 @@ export function parseDarwinVmStatSnapshot(
   });
 }
 
-/** Linux 的 os.freemem() 只看 MemFree，忽略可回收页缓存；优先读 /proc/meminfo 的 MemAvailable。 */
 export function parseLinuxMemInfoAvailableBytes(content: string): number | null {
   const readKb = (field: string): number | null => {
     const match = new RegExp(`^${field}:\\s+(\\d+)\\s+kB`, 'm').exec(content);
@@ -310,18 +365,17 @@ export function parseLinuxMemInfoAvailableBytes(content: string): number | null 
   return Number.isFinite(sum) ? sum : null;
 }
 
-/**
- * 跨平台读取本机可用物理内存与压力状态：
- * - Windows：os.freemem() 底层即 GlobalMemoryStatusEx().ullAvailPhys，同步无开销；
- * - macOS：异步读取 /usr/bin/vm_stat（按 File-backed 修正 inactive 并读取压缩器占用）叠加
- *   /usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level，兼顾内存压缩与原生内核压力；
- * - Linux：优先异步读 /proc/meminfo 的 MemAvailable，读不到再回退 os.freemem()。
- */
+function withProcessV8Heap(snapshot: HostMemorySnapshot | null): HostMemorySnapshot | null {
+  if (!snapshot) return null;
+  const v8Heap = readProcessV8HeapSnapshot();
+  return v8Heap ? normalizeMemorySnapshot({ ...snapshot, ...v8Heap }) : snapshot;
+}
+
 export function readDefaultHostMemory(): HostMemorySnapshot | null | Promise<HostMemorySnapshot | null> {
   const totalBytes = os.totalmem();
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
   if (process.platform === 'win32') {
-    return normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() });
+    return withProcessV8Heap(normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() }));
   }
   if (process.platform === 'darwin') {
     return Promise.allSettled([
@@ -332,40 +386,34 @@ export function readDefaultHostMemory(): HostMemorySnapshot | null | Promise<Hos
       const pressureLevel = pressureResult.status === 'fulfilled'
         ? parseDarwinMemoryPressureLevel(pressureResult.value.stdout)
         : undefined;
-      return parseDarwinVmStatSnapshot(vmStatResult.value.stdout, totalBytes, pressureLevel);
+      return withProcessV8Heap(parseDarwinVmStatSnapshot(vmStatResult.value.stdout, totalBytes, pressureLevel));
     });
   }
   if (process.platform === 'linux') {
     return fsp.readFile('/proc/meminfo', 'utf8')
       .then((content) => {
         const availableBytes = parseLinuxMemInfoAvailableBytes(content) ?? os.freemem();
-        return normalizeMemorySnapshot({ totalBytes, availableBytes });
+        return withProcessV8Heap(normalizeMemorySnapshot({ totalBytes, availableBytes }));
       })
-      .catch(() => normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() }));
+      .catch(() => withProcessV8Heap(normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() })));
   }
-  return normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() });
+  return withProcessV8Heap(normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() }));
 }
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
   return typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function';
 }
 
-/**
- * 宿主机可用内存采样器：
- * - 同步读取器（Windows 默认实现或单测桩）按需即时读取，不引入人为滞后；
- * - 异步读取器（macOS vm_stat / Linux /proc/meminfo）按 sampleIntervalMs 节流且单飞，
- *   结果缓存并在超过 maxAgeMs 后失效，避免陈旧样本误触发回收。
- */
 export function createHostMemorySampler(
   reader: HostMemoryReader = readDefaultHostMemory,
   options: { now: () => number; sampleIntervalMs: number; maxAgeMs: number },
 ) {
   let disposed = false;
   let asyncMode = false;
-  let inFlight = false;
+  let inFlight: Promise<void> | null = null;
   let generation = 0;
   let lastAttemptAt = -Infinity;
-  let cached: { sample: HostMemorySnapshot; at: number } | null = null;
+  let cached: { sample: HostMemorySnapshot; at: number; startedAt: number } | null = null;
 
   const readCached = (at: number): HostMemorySnapshot | null => {
     if (!cached) return null;
@@ -378,17 +426,16 @@ export function createHostMemorySampler(
 
   const trackAsync = (pending: Promise<HostMemorySnapshot | null>, at: number): void => {
     const sampleGeneration = generation;
-    inFlight = true;
     lastAttemptAt = at;
-    void pending
+    inFlight = pending
       .then((raw) => {
         if (disposed || sampleGeneration !== generation) return;
         const normalized = normalizeMemorySnapshot(raw);
-        if (normalized) cached = { sample: normalized, at: options.now() };
+        if (normalized) cached = { sample: normalized, at: options.now(), startedAt: at };
       })
       .catch(() => undefined)
       .finally(() => {
-        if (sampleGeneration === generation) inFlight = false;
+        if (sampleGeneration === generation) inFlight = null;
       });
   };
 
@@ -400,7 +447,7 @@ export function createHostMemorySampler(
           try {
             trackAsync(Promise.resolve(reader()), at);
           } catch {
-            inFlight = false;
+            lastAttemptAt = at;
           }
         }
         return readCached(at);
@@ -418,17 +465,42 @@ export function createHostMemorySampler(
       }
       return normalizeMemorySnapshot(result);
     },
-    /** 回收批次完成后作废旧缓存与在途旧采样，确保下一批在冷却后依据回收后的新鲜内存重估。 */
+    async sampleFresh(at: number, timeoutMs: number): Promise<HostMemorySnapshot | null> {
+      const sample = this.sample(at);
+      if (!asyncMode) return sample;
+      const sampleGeneration = generation;
+      const startedAt = lastAttemptAt;
+      if (inFlight) {
+        const remaining = timeoutMs - (at - startedAt);
+        if (remaining <= 0) return null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([inFlight, new Promise<void>(resolve => {
+            timer = setTimeout(resolve, remaining);
+            timer.unref?.();
+          })]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      if (sampleGeneration !== generation || inFlight || !cached || cached.startedAt !== startedAt
+        || cached.at < startedAt || cached.at - startedAt > timeoutMs) return null;
+      return readCached(options.now());
+    },
+    isCurrent(sample: HostMemorySnapshot, at: number): boolean {
+      if (disposed || inFlight) return false;
+      return !asyncMode || (cached?.startedAt === lastAttemptAt && readCached(at) === sample);
+    },
     invalidate(): void {
       generation += 1;
-      inFlight = false;
+      inFlight = null;
       cached = null;
       lastAttemptAt = -Infinity;
     },
     dispose(): void {
       disposed = true;
       generation += 1;
-      inFlight = false;
+      inFlight = null;
       cached = null;
     },
   };

@@ -6,7 +6,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 const runtime = vi.hoisted(() => ({ resolveScope: vi.fn(), captured: null as unknown }));
 vi.mock('electron-store', () => ({ default: class {} }));
-// This fixture is local-only; no SSH transport or agent process is started.
 vi.mock('../../git-review/sshReviewBackend.js', () => ({
   withSessionReviewExecution: (_id: string, task: () => unknown) => task(),
   createSshPreviewReaderDeps: vi.fn(),
@@ -39,7 +38,7 @@ import { readGitHead } from '../../git-context/headReader.js';
 import { collectTouchedDirs, resolveSessionGitDir } from '../../git-context/sessionDirResolver.js';
 import { runGit } from '../../git-review/gitRunner.js';
 import { resolveReviewScope, withSessionReviewWorkspace } from '../../git-review/scopeResolver.js';
-import { loadReviewEvidence, reviewWorkspaceFingerprintIsCurrent } from '../reviewEvidence.js';
+import { desktopReviewEvidence, loadReviewEvidence, reviewWorkspaceFingerprintIsCurrent } from '../reviewEvidence.desktop.js';
 import { usableReviewChangeSet } from '../reviewEvidenceSafety.js';
 import {
   additionalReviewRepositoriesAreCurrent,
@@ -111,7 +110,6 @@ it('reviews real committed and dirty code in the Bash worktree despite an empty 
     expect(prompt).toContain('历史改动记录不完整');
     expect(evidence.workspaceFingerprint).toBeTruthy();
 
-    // Later task telemetry may point back to main; this Review keeps its tree.
     commands = [JSON.stringify({ toolName: 'exec', input: { cwd: main } })];
     expect(await reviewWorkspaceFingerprintIsCurrent('source', evidence.workspaceFingerprint)).toBe(true);
     await fs.writeFile(path.join(actual, 'dirty.ts'), 'export const current = 2;\n');
@@ -161,7 +159,6 @@ it('reviews every repository a task changed, skipping checkouts it only read', a
   await initFixtureRepo(commandOnly);
   await initFixtureRepo(readOnly);
 
-  // Someone else's edit, made before the task ever looked at this checkout.
   const taskStartedAt = Date.now();
   await fs.writeFile(path.join(readOnly, 'app.ts'), 'export const unrelated = true;\n');
   const before = new Date(taskStartedAt - 60_000);
@@ -174,7 +171,6 @@ it('reviews every repository a task changed, skipping checkouts it only read', a
   await serverGit(['commit', '--no-gpg-sign', '-s', '-m', 'server change']);
   await fs.writeFile(path.join(server, 'app.ts'), 'export const value = 3;\n');
   await fs.writeFile(path.join(piRepo, 'app.ts'), 'export const value = 5;\n');
-  // Changed by a shell command while the task worked there; no edit tool event.
   await fs.writeFile(path.join(commandOnly, 'app.ts'), 'export const value = 6;\n');
 
   useClientScope(client);
@@ -187,6 +183,7 @@ it('reviews every repository a task changed, skipping checkouts it only read', a
   ]);
 
   const { repos, skipped, uncheckedDirs } = await loadAdditionalReviewRepositories({
+    evidence: desktopReviewEvidence,
     sourceSessionId: 'source',
     primaryRoot: client,
     touchedDirs,
@@ -212,9 +209,9 @@ it('reviews every repository a task changed, skipping checkouts it only read', a
   expect(prompt).not.toContain(readOnly);
   expect(prompt).not.toContain('unrelated');
 
-  expect(await additionalReviewRepositoriesAreCurrent('source', repos)).toBe(true);
+  expect(await additionalReviewRepositoriesAreCurrent('source', repos, desktopReviewEvidence)).toBe(true);
   await fs.writeFile(path.join(server, 'app.ts'), 'export const value = 4;\n');
-  expect(await additionalReviewRepositoriesAreCurrent('source', repos)).toBe(false);
+  expect(await additionalReviewRepositoriesAreCurrent('source', repos, desktopReviewEvidence)).toBe(false);
 }, 30_000);
 
 it('reports repositories over the cap as coverage gaps instead of dropping them silently', async () => {
@@ -229,6 +226,7 @@ it('reports repositories over the cap as coverage gaps instead of dropping them 
   useClientScope(client);
   const now = Date.now();
   const result = await loadAdditionalReviewRepositories({
+    evidence: desktopReviewEvidence,
     sourceSessionId: 'source',
     primaryRoot: client,
     touchedDirs: collectTouchedDirs(

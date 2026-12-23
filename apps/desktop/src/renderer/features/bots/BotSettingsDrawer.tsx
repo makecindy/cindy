@@ -15,7 +15,6 @@ import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useRemoteBots } from './useRemoteBots';
 import { RemoteTeammateSettings } from './RemoteTeammateSettings';
 
-/** Route-owned compact drawer that keeps the current teammate chat mounted below it. */
 export function BotSettingsDrawer() {
   const { t } = useBotTranslation();
   const location = useLocation();
@@ -24,37 +23,34 @@ export function BotSettingsDrawer() {
   const bots = useBotProfiles();
   const cloud = useCompanionCloud();
   const devices = useDeviceLinkDeviceList();
-  // Resolve the same rows as the list, including companions whose home was never discovered.
   const remoteBots = cloudRemoteBots(cloud, useRemoteBots());
   const remoteMatch = matchPath('/bots/remote/:deviceId/:botId', location.pathname);
+  const groupMatch = matchPath('/bots/groups/:groupId', location.pathname);
+  const settingsBotId = groupMatch ? searchParams.get('settingsBot') : null;
+  const settingsDeviceId = groupMatch ? searchParams.get('settingsDevice') : null;
   const remoteBot = remoteBots.find(
     (item) =>
-      item.id === remoteMatch?.params.botId && item.deviceId === remoteMatch?.params.deviceId,
+      (remoteMatch && item.id === remoteMatch.params.botId && item.deviceId === remoteMatch.params.deviceId) ||
+      (groupMatch && settingsDeviceId && settingsBotId && item.id === settingsBotId && item.deviceId === settingsDeviceId),
   );
-  // Group routes stay on /bots/groups/:id. A generic /bots/:botId match would
-  // treat "groups" as a teammate and replace the chat with a private route.
-  const groupMatch = matchPath('/bots/groups/:groupId', location.pathname);
   const match =
     remoteMatch || groupMatch
       ? null
       : (matchPath('/bots/:botId/*', location.pathname) ??
         matchPath('/bots/:botId', location.pathname));
-  const settingsBotId = groupMatch ? searchParams.get('settingsBot') : null;
-  const localBot = remoteMatch
+  const localBot = remoteMatch || settingsDeviceId
     ? null
     : (bots.find((candidate) => candidate.id === (settingsBotId ?? match?.params.botId)) ?? null);
-  // A demoted copy (the companion runs on another computer) is read-only: edits here would never
-  // reach the companion. Its settings live on the main computer (the banner on its task links there).
   const bot = localBot && cloud.demotedBotIds.includes(localBot.id) ? null : localBot;
   const open = searchParams.get('settings') === '1' && (bot !== null || !!remoteBot);
 
   const requestedPage = searchParams.get('settingsPage');
   const initialPage = requestedPage === 'memory' || requestedPage === 'capabilities' ? requestedPage : 'home';
-  // 「模型」「语音」「消息平台」「壁纸」可直接深链；远程伙伴同样，所在电脑不支持的页会回到设置首页。
   const localInitialPage =
     requestedPage === 'model' ||
     requestedPage === 'voice' ||
     requestedPage === 'channels' ||
+    requestedPage === 'automations' ||
     requestedPage === 'wallpaper'
       ? requestedPage
       : initialPage;
@@ -106,16 +102,14 @@ export function BotSettingsDrawer() {
         next.delete('settings');
         next.delete('settingsPage');
         next.delete('settingsBot');
+        next.delete('settingsDevice');
         return next;
       },
       { replace: true },
     );
   };
   const performClose = (alreadyChecked = true) => {
-    // These callers already passed BotSettings' async save/draft guard.
     allowNavigation.current = alreadyChecked;
-    // Opened over a group: the chat underneath is the group, not this teammate's
-    // private page. Closing must not follow the paused/archived redirects.
     if (groupMatch) {
       clearSettingsParams();
       return;
@@ -124,8 +118,6 @@ export function BotSettingsDrawer() {
       navigate('/bots', { replace: true });
       return;
     }
-    // A paused or failed teammate has no chat behind the drawer: its page reopens
-    // settings, so dropping the query alone would bounce straight back. Close to the list.
     if (bot && bot.status !== 'active') {
       navigate('/bots/list', { replace: true });
       return;
@@ -133,8 +125,6 @@ export function BotSettingsDrawer() {
     clearSettingsParams();
   };
 
-  // Header, Escape and overlay dismissal take the same route guard as Back
-  // and sidebar navigation. BotSettings' own Back action already checked it.
   const close = () => performClose(false);
 
   if (!bot && !remoteBot) return null;
@@ -142,20 +132,16 @@ export function BotSettingsDrawer() {
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !next && close()}>
       <Dialog.Portal>
-        {/* Keep portaled controls inside the overlay’s React tree so its scroll lock allows them. */}
         <Dialog.Overlay
           className="fixed inset-0 z-modal modal-scrim"
           data-wallpaper-preview={wallpaperPreviewOpen || undefined}
         >
           <Dialog.Content
             aria-describedby={undefined}
-            // CJK IME: Escape during composition only cancels the candidate.
             onEscapeKeyDown={(event) => {
               if (event.isComposing || event.keyCode === 229) event.preventDefault();
             }}
             className="fixed inset-y-0 right-0 z-float flex w-full max-w-md flex-col border-l border-[var(--border-default)] bg-[var(--surface)] outline-none"
-            // The header shares the window title strip; without no-drag the page's drag
-            // regions underneath swallow the close button's clicks (see windowDrag.tsx).
             style={WINDOW_NO_DRAG_STYLE}
           >
             <header className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border-default)] px-5">
@@ -169,9 +155,9 @@ export function BotSettingsDrawer() {
                 <X size={17} />
               </Dialog.Close>
             </header>
-            {groupMatch && bot ? (
+            {groupMatch && (bot || remoteBot) ? (
               <p className="shrink-0 border-b border-[var(--border-default)] px-5 py-3 text-12 leading-5 text-[var(--text-secondary)]">
-                {t('bots.groupChat.server.settings.capabilityScope', { name: bot.name })}
+                {t('bots.groupChat.server.settings.capabilityScope', { name: (bot ?? remoteBot)!.name })}
               </p>
             ) : null}
             {remoteBot ? (
@@ -179,7 +165,7 @@ export function BotSettingsDrawer() {
                 key={`${remoteBot.deviceId}:${remoteBot.id}:${open}:${localInitialPage}`}
                 bot={remoteBot}
                 controlOff={homeControlOff(cloudCompanionAt(cloud, remoteBot.deviceId, remoteBot.id) ?? undefined, devices)}
-                initialPage={localInitialPage}
+                initialPage={localInitialPage === 'automations' ? 'home' : localInitialPage}
                 beforeCloseRef={beforeCloseRef}
                 onWallpaperPageChange={setWallpaperPreviewOpen}
                 onBack={performClose}

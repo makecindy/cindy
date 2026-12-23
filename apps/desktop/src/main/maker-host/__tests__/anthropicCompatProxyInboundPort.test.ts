@@ -1,12 +1,3 @@
-/**
- * 测试价值（放行表第 24 行，24a）
- * - 可观察结果：共用代理核心交给代理包的选项。不传入站检查端口时，
- *   选项里没有 authorizeInbound；传了（Node Host）时只多这一项，且就是传入的那个函数，
- *   其余选项的键逐项相同。
- * - 规则依据：Host 的回环代理要求入站凭据；这个端口是可选的，不传时行为不变。
- * - 最小失败输入：不传时也带上一个检查；传了却没交给代理包；顺带改动了其它选项。
- * - tier：unit（代理包的创建函数换成记录选项的桩，不起端口）。
- */
 import { describe, expect, it, vi } from 'vitest';
 import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
 
@@ -56,8 +47,6 @@ describe('the optional inbound check port', () => {
   });
 });
 
-// Unit: exercise the real Claude routing transform. An unregistered SDK session
-// must never enter the payload policy, and a previous mapping must stop qualifying.
 it('binds Claude payload scope to the current host session mapping', async () => {
   const eligible: Array<() => boolean> = [];
   const policy: NonNullable<AnthropicCompatProxyHostPorts['withRuntimeModelRequestPolicy']> = (decision, identity) => {
@@ -82,9 +71,6 @@ it('binds Claude payload scope to the current host session mapping', async () =>
   expect(eligible[0]!()).toBe(false);
 });
 
-// #10523, unit: the old initialized flag let concurrent ensure callers return
-// early and permanently disabled retries after a rejected creation. Inject only
-// the listener factory; exercise the production lifecycle and launch endpoint.
 describe('proxy startup and launch endpoint', () => {
   const handle = () => ({ url: 'http://127.0.0.1:12345', dispose: vi.fn(async () => {}) });
   type Handle = Awaited<ReturnType<typeof createAnthropicCompatProxy>>;

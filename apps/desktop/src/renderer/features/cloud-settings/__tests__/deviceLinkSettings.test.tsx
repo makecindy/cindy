@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：createDeviceLinkSettingsClient（全设备远程设置客户端）与
- *   RemoteSchedulesSection（远程定时任务管理页签，复用 maker:schedule:* 通道）。
- * - Bug/规则依据：2026-12-02 全设备远程设置摆脱 CIS 依赖，且对旧设备（CHANNEL_NOT_ALLOWED）
- *   静默降级为无设置域而不崩溃，同时支持对端定时任务的列表、启停与立即运行。
- * - tier：unit（jsdom + 内存 electronAPI mock，无真实网络）。
- */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEVICE_REMOTE_SETTINGS_CHANNEL, DEVICE_REMOTE_SETTINGS_VERSION } from '@cindy/device-link';
@@ -21,13 +13,20 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+const toastMock = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}));
+
 vi.mock('@/lib/toast', () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: toastMock,
 }));
 
 describe('createDeviceLinkSettingsClient & RemoteSchedulesSection', () => {
   afterEach(() => {
     cleanup();
+    vi.clearAllMocks();
     vi.restoreAllMocks();
   });
 
@@ -153,7 +152,6 @@ describe('createDeviceLinkSettingsClient & RemoteSchedulesSection', () => {
       expect(invoke).toHaveBeenCalledWith('dev-linux-1', 'maker:schedule:run-now', ['sched-1']);
     });
 
-    // When inflight > 0, pausing prompts confirmation before invoking maker:schedule:pause.
     inflightCount = 2;
     fireEvent.click(screen.getByRole('switch'));
     const confirmBtn = await screen.findByRole('button', { name: 'scheduler.confirm.pause.confirm' });
@@ -161,6 +159,47 @@ describe('createDeviceLinkSettingsClient & RemoteSchedulesSection', () => {
     fireEvent.click(confirmBtn);
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith('dev-linux-1', 'maker:schedule:pause', ['sched-1']);
+    });
+  });
+
+  it('shows runOutcomeUnknown info toast and reloads instead of actionFailed when remote run-now times out', async () => {
+    let listCalls = 0;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        listCalls += 1;
+        return [
+          {
+            id: 'sched-timeout',
+            name: '合并后巡检',
+            status: 'paused',
+            kind: 'cron',
+            cronExpr: '0 0 * * *',
+            nextFireAt: null,
+            lastFiredAt: null,
+          },
+        ];
+      }
+      if (channel === 'maker:schedule:run-now') {
+        throw new Error('[DEVICE_LINK_TIMEOUT] no invoke-result within 30000ms after first socket write');
+      }
+      return {};
+    });
+
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      deviceLink: { invoke },
+    };
+
+    render(<RemoteSchedulesSection deviceId="dev-win-1" name="Windows Box" online active />);
+    expect(await screen.findByText('合并后巡检')).toBeTruthy();
+    const listCallsBefore = listCalls;
+
+    fireEvent.click(screen.getByRole('button', { name: /remoteDevice\.schedules\.runNowAria/ }));
+    await waitFor(() => {
+      expect(toastMock.info).toHaveBeenCalledWith('scheduler.toast.runOutcomeUnknown');
+    });
+    expect(toastMock.error).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(listCalls).toBeGreaterThan(listCallsBefore);
     });
   });
 });
