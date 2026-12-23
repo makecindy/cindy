@@ -23269,7 +23269,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     },
     steerControlInput: (sessionId, item, expectedTurn) =>
-      inputCoordinator.steerControlInput(sessionId, { item }, expectedTurn),
+      inputCoordinator.steerControlInput(sessionId, { item, touchUserSend: true }, expectedTurn),
     dispatchBotSessionMessage,
     stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
     updateQueuedMessageText: (sessionId, expected, text, finalize) => {

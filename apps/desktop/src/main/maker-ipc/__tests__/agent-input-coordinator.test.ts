@@ -3669,8 +3669,9 @@ describe('agent-chosen control steering', () => {
       revoked = true;
       await sendOpts.beforeProviderStart?.();
     });
-    await expect(h.coordinator.steerControlInput(sid, { item: makeItem('report', 'context') },
+    await expect(h.coordinator.steerControlInput(sid, { item: makeItem('report', 'context'), touchUserSend: true },
       { ...expected(h), beforeMutation })).rejects.toThrow('PERMISSION_DENIED');
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     expect(h.coordinator.hasPendingQueueItem(sid, 'report')).toBe(false);
     expect(h.onSteerAccepted).not.toHaveBeenCalled();
     expect(h.sendToAgent).not.toHaveBeenCalled();
@@ -3717,6 +3718,18 @@ describe('agent-chosen control steering', () => {
       expect(h.coordinator.hasPendingQueueItem(sid, item.clientId)).toBe(source === 'queued');
     },
   );
+  it.each(['voice-task:c1:u2', 'question-reply:answered:q1:digest'])(
+    'records one user send for a persisted control steer %s',
+    async (clientId) => {
+      const h = createHarness();
+      h.setRunning(true);
+      const item = makeItem(clientId, 'more');
+      expect(await h.coordinator.steerControlInput(sid, { item, touchUserSend: true }, expected(h))).toBe('steered');
+      expect(mocks.touchUserSendInDb).toHaveBeenCalledOnce();
+      expect(mocks.touchUserSendInDb).toHaveBeenCalledWith(sid, undefined);
+      expect(h.coordinator.getLastUserActionAt(sid)).toBeNull();
+    },
+  );
   it('joins a running turn even though ordinary new turns must queue', async () => {
     const h = createHarness();
     h.setRunning(true);
@@ -3726,6 +3739,7 @@ describe('agent-chosen control steering', () => {
     expect(h.steerToAgent).toHaveBeenCalledOnce();
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(h.coordinator.hasPendingQueueItem(sid, 'report')).toBe(false);
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     expect(h.onSteerAccepted).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'report' }));
   });
   it('persists channelGuestInput provenance when steerControlInput accepts a guest steer', async () => {
@@ -3862,8 +3876,10 @@ describe('agent-chosen control steering', () => {
     await h.coordinator.ensureQueueRestored(sid);
     h.coordinator.enqueue(sid, makeItem('human', 'user instruction'));
     h.coordinator.enqueue(sid, makeItem('report', 'worker result'));
+    mocks.touchUserSendInDb.mockClear();
     expect(await h.coordinator.steerControlInput(sid, { queuedClientId: 'report' }, expected(h)))
       .toBe('steered');
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     expect(h.steerToAgent).toHaveBeenCalledOnce();
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map((item) => item.clientId))
       .toEqual(['human']);
