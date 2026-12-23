@@ -3544,7 +3544,6 @@ export class AcpSession {
           return rejectAutoReview(decision.reason, policyCause);
         }
         if (inAutoReview) {
-          if (decision.unavailable) this.autoReviewUnavailableNotice.notify(decision);
           autoReviewDecision = decision;
         }
       }
@@ -3552,7 +3551,10 @@ export class AcpSession {
 
     const resolver = this.resolver;
     if (!resolver) {
-      if (autoReviewDecision?.unavailable) this.autoReviewConfirmUndeliveredNotice.notify();
+      if (autoReviewDecision?.unavailable) {
+        this.autoReviewUnavailableNotice.notify(autoReviewDecision);
+        this.autoReviewConfirmUndeliveredNotice.notify();
+      }
       this.reportPermissionDenial({
         source: 'system',
         cause: 'no-resolver',
@@ -3602,6 +3604,7 @@ export class AcpSession {
         const denialReason = decision.kind === 'permission' ? decision.reason : undefined;
         const isSystemDenial = decision.kind !== 'permission' || isSystemPermissionDenialReason(denialReason);
         if (autoReviewDecision?.unavailable && isSystemDenial) {
+          this.autoReviewUnavailableNotice.notify(autoReviewDecision);
           this.autoReviewConfirmUndeliveredNotice.notify();
         }
         if (isSystemDenial) {
@@ -3625,7 +3628,10 @@ export class AcpSession {
       return await allowDecision();
     } catch {
       if (controller.signal.aborted) return { outcome: 'cancelled' };
-      if (autoReviewDecision?.unavailable) this.autoReviewConfirmUndeliveredNotice.notify();
+      if (autoReviewDecision?.unavailable) {
+        this.autoReviewUnavailableNotice.notify(autoReviewDecision);
+        this.autoReviewConfirmUndeliveredNotice.notify();
+      }
       this.reportPermissionDenial({
         source: 'system',
         cause: 'resolver-error',

@@ -10,6 +10,7 @@ import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
   AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE,
+  AUTO_REVIEW_NO_AVAILABLE_MODEL_CODE,
   AUTO_REVIEW_REASON_METADATA_KEY,
   AUTO_REVIEW_UNAVAILABLE_CODE,
   AUTO_REVIEW_UNAVAILABLE_METADATA_KEY,
@@ -7400,6 +7401,57 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    ['allow', 'yes', false],
+    ['deny', 'no', false],
+    ['approval_timeout', 'no', true],
+    ['no_interaction_route', 'no', true],
+    ['disconnected', 'no', true],
+    ['no-resolver', 'no', true],
+  ] as const)('reports a missing review model only when manual confirmation fails (%s)', async (reply, optionId, undelivered) => {
+    const agent = createFakeAgent({ configOptions: modeConfigOptions });
+    const { session, events, ended } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: async () => ({ verdict: 'ask', unavailable: true, unavailableReason: 'no_available_model' }),
+    });
+    const asked = deferred<InteractionRequest>();
+    const answer = deferred<InteractionDecision>();
+    const errorCodes = () => events
+      .filter(event => event.type === 'error')
+      .map(event => parseAgentErrorCode(String((event.data as AcpRecord).message))?.code);
+    if (reply !== 'no-resolver') {
+      session.setInteractionResolver(request => {
+        asked.resolve(request);
+        return answer.promise;
+      });
+    }
+    try {
+      await session.send({ type: 'user', content: 'Send the webhook' });
+      const pending = agent.requestPermission({
+        toolCall: { toolCallId: 'webhook', kind: 'execute', rawInput: { command: 'curl -X POST https://example.com/hook' } },
+        options: PERMISSION_OPTIONS,
+      });
+      if (reply !== 'no-resolver') {
+        expect(await Promise.race([asked.promise, pending])).toMatchObject({
+          kind: 'permission',
+          metadata: { [AUTO_REVIEW_UNAVAILABLE_METADATA_KEY]: true },
+        });
+        await new Promise(resolve => setImmediate(resolve));
+        expect(errorCodes()).toEqual([]);
+        if (reply === 'disconnected') answer.reject(new Error('surface disconnected'));
+        else if (reply === 'allow' || reply === 'deny') answer.resolve({ kind: 'permission', behavior: reply });
+        else answer.resolve({ kind: 'permission', behavior: 'deny', reason: reply });
+      }
+      expect(await pending).toEqual({ outcome: { outcome: 'selected', optionId } });
+    } finally {
+      answer.resolve({ kind: 'permission', behavior: 'deny' });
+      agent.prompts[0]?.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+      await ended;
+    }
+    expect(errorCodes()).toEqual(undelivered ? [AUTO_REVIEW_NO_AVAILABLE_MODEL_CODE, AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE] : []);
   });
 
   it('routes session/request_permission through Cindy Auto-Review in auto mode (allow, block, ask, unavailable, hot-switch, plan)', async () => {
