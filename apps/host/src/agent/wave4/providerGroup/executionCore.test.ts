@@ -123,7 +123,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false) {
   host.setDb(ownerId);
   const db = host.db.drizzle;
   const state = {
-    subscriptions: 0, held: false, generation: 0, writer: true, peerEpoch: 0, authorized: true, active: true, lease: true,
+    subscriptions: 0, held: false, generation: 0, writer: true, peerEpoch: 0, authorized: true, sources: [] as unknown[], active: true, lease: true,
     releases: 0, accounts: 0, failures: 0, successes: 0, usage: 0, ready: true, running: 0,
     beforeReserve: () => {}, reply: () => false as boolean,
   };
@@ -163,7 +163,8 @@ async function fixture(t: TestContext, mixed = false, withGuest = false) {
   const ports: ProviderExecutionPorts = {
     profileDir: host.profile, admission: () => state.lease ? host.lease : null, held: () => state.held,
     holdGeneration: () => state.generation, assertExclusiveWriter: () => { if (!state.writer) throw new Error('writer lost'); },
-    assertDeviceAuthorized(peer, command, sessionId) {
+    assertDeviceAuthorized(peer, command, sessionId, source) {
+      state.sources.push(source);
       if (!state.authorized || peer !== 'controller' || command !== channel || sessionId !== id) throw new Error('device revoked');
     },
     subscriptions: {
@@ -362,6 +363,20 @@ test('device source preserves authorization, rejects stale callbacks and never g
   await assert.rejects(runDeviceLinkInvokeContext(device, () => core.execute({ ...turn, source: getDeviceLinkInvokeContext() }, async (_, send) => {
     state.peerEpoch++; send(); return accepted('invalid');
   })));
+});
+
+test('every device authorization of a turn, including the reply check after the invoke scope ends, carries that invoke object', async t => {
+  const { core, state, turn } = await fixture(t);
+  let invoked: ReturnType<typeof getDeviceLinkInvokeContext> = null;
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel }, () => {
+    invoked = getDeviceLinkInvokeContext();
+    return core.execute({ ...turn, source: invoked }, async (_, send) => { send(); return accepted('reply'); });
+  });
+  const during = state.sources.length;
+  assert.ok(during > 0);
+  assert.equal(state.reply(), true);
+  assert.ok(state.sources.length > during);
+  assert.ok(invoked && state.sources.every(source => source === invoked));
 });
 
 for (const lost of ['hold', 'writer', 'lease', 'session', 'database', 'document', 'target'] as const) {
