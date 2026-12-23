@@ -42,9 +42,10 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
   latest.current = history;
   const foreground = useRef(false);
   const shown = useRef<Omit<VisibleHistory, 'snapshot' | 'messageCount'> & {
-    itemCount: number; clearSeenAt: number | null; seenClearedAtMs: number | null; seenResets: number;
+    itemCount: number; clearSeenAt: number | null; seenClearedAtMs: number | null;
   } | null>(null);
   const confirmation = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hiddenAt = useRef<number | null>(null);
 
   const stopConfirming = useCallback(() => {
     if (confirmation.current) clearTimeout(confirmation.current);
@@ -67,26 +68,25 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
         clearedAtMs: stillShown ? before.clearedAtMs : clearedAtMs,
         resets: stillShown && !snapshot.items.length ? before.resets : resets,
       };
-      const advanced = (clearedAtMs ?? 0) > (baseline.clearedAtMs ?? 0) || resets > baseline.resets;
+      const advanced = (clearedAtMs ?? 0) > (baseline.clearedAtMs ?? 0);
       shown.current = {
         identity,
         itemCount,
         ...baseline,
         clearSeenAt: stillShown ? before.clearSeenAt ?? (advanced ? performance.now() : null) : null,
         seenClearedAtMs: clearedAtMs,
-        seenResets: resets,
       };
       return;
     }
     if (!before || confirmation.current) return;
     const emptiedAt = performance.now();
     const lingered = before.clearSeenAt !== null && emptiedAt - before.clearSeenAt > HISTORY_CLEARED_CONFIRM_MS;
-    const baseline = lingered ? { clearedAtMs: before.seenClearedAtMs, resets: before.seenResets } : before;
+    const seenClearedAtMs = lingered ? before.seenClearedAtMs : before.clearedAtMs;
     confirmation.current = setTimeout(() => {
       confirmation.current = null;
       shown.current = null;
       const current = latest.current;
-      if (current.resets !== baseline.resets || (current.clearedAtMs ?? 0) > (baseline.clearedAtMs ?? 0)) return;
+      if (current.resets !== before.resets || (current.clearedAtMs ?? 0) > (seenClearedAtMs ?? 0)) return;
       recordMobileHealth({
         code: 'MOBILE_HISTORY_CLEARED', action: emptyReason(current.snapshot),
         previousItemCount: before.itemCount, durationMs: performance.now() - emptiedAt,
@@ -106,10 +106,15 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
       stopConfirming();
       shown.current = null;
     };
+    if (hiddenAt.current !== null && shown.current?.clearSeenAt != null) {
+      shown.current.clearSeenAt += performance.now() - hiddenAt.current;
+    }
+    hiddenAt.current = null;
     sync(AppState.currentState);
     const subscription = AppState.addEventListener('change', sync);
     return () => {
       foreground.current = false;
+      hiddenAt.current = performance.now();
       stopConfirming();
       subscription.remove();
     };

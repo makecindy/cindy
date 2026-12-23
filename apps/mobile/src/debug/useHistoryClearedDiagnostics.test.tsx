@@ -257,3 +257,24 @@ it('stops excusing a disappearance with a clear that has been on screen for long
   vi.advanceTimersByTime(60_000);
   expect(native.health).toHaveBeenCalledTimes(1);
 });
+
+it('keeps excusing a rewind or deletion whose replacement read is slow to come back empty', () => {
+  show();
+  show({ resets: 2 });
+  vi.advanceTimersByTime(10_000);
+  show({ resets: 2, messageCount: 0 });
+  vi.advanceTimersByTime(60_000);
+  expect(native.health).not.toHaveBeenCalled();
+});
+
+it('does not count the time the page was covered by another page against a clear', () => {
+  show();
+  show({ clearedAtMs: 200 });
+  native.focused = false;
+  show({ clearedAtMs: 200, messageCount: 12 });
+  vi.advanceTimersByTime(60_000);
+  native.focused = true;
+  show({ clearedAtMs: 200, messageCount: 0 });
+  vi.advanceTimersByTime(60_000);
+  expect(native.health).not.toHaveBeenCalled();
+});
