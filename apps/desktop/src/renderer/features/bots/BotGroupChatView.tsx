@@ -1135,7 +1135,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     [accessRefused, pendingShareEntries],
   );
   const rows = useStableRows(useMemo<BotGroupTimelineMessage[]>(
-    () => [...interleaveBotGroupOutbox(realMessages, separate ? [] : pending).map((row) => {
+    () => [...interleaveBotGroupOutbox(realMessages, separate || accessRefused ? [] : pending).map((row) => {
       if (row.entry) {
         const entry = row.entry;
         return { ...pendingBotGroupMessage({
@@ -1149,7 +1149,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         ? { ...row.message, attachments: mergeBotGroupLocalAttachments(row.message.attachments, local) }
         : row.message;
     }), ...(separate ? [] : activePendingShares.map(item => item.row))],
-    [realMessages, pending, blockedIds, localAttachments, activePendingShares, separate],
+    [realMessages, pending, blockedIds, localAttachments, activePendingShares, separate, accessRefused],
   ));
   const unreadReceipts = pending.flatMap((entry) => entry.status === 'sent' && entry.messageId ? [entry.messageId] : []).join(',');
   useEffect(() => { if (unreadReceipts) loadRef.current(); }, [unreadReceipts]);

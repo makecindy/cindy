@@ -11079,6 +11079,59 @@ describe('sidebar topic reply navigation', () => {
           expect(screen.getByText('Earlier 1100')).toBeTruthy();
         });
 
+        it.each(['FORBIDDEN', 'REQUEST_TIMEOUT'] as const)('keeps local failed sends while respecting history read visibility for %s', async code => {
+          const noUnread = latest({ serverUnread: { count: 0, mentioned: false } });
+          const readLatest = (): ForwardReply => ({ ok: true, group: noUnread });
+          live = readLatest;
+          forward = () => failure('REQUEST_TIMEOUT');
+          await openWithEarlier(noUnread);
+          expect(screen.getByText('Latest 1101')).toBeTruthy();
+          const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+          const send = Promise.withResolvers<{ ok: false; errorCode: string; message: string }>();
+          mocks.sendBotGroupMessage.mockReturnValueOnce(send.promise);
+          fireEvent.change(input, { target: { value: 'Unsent local draft' } });
+          fireEvent.keyDown(input, { key: 'Enter' });
+          await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+          fireEvent.change(input, { target: { value: 'Unrelated draft' } });
+          await act(async () => {
+            send.resolve({ ok: false, errorCode: 'INTERNAL', message: '' });
+            await send.promise;
+          });
+          expect(input.value).toBe('Unrelated draft');
+          await waitFor(() => expect(screen.getByTestId('bot-group-outbox').getAttribute('data-status')).toBe('failed'));
+          const saved = getBotGroupOutbox('g1')[0]!;
+          const calls = mocks.sendBotGroupMessage.mock.calls.length;
+          expect(saved).toMatchObject({ status: 'failed', input: { text: 'Unsent local draft' } });
+
+          live = timedOut;
+          earlier = () => failure(code);
+          await loadEarlier();
+          if (code === 'FORBIDDEN') {
+            expectHidden();
+            expect(screen.queryByTestId('bot-group-outbox')).toBeNull();
+            expect(screen.queryByRole('button', { name: 'bots.groupChat.outbox.edit' })).toBeNull();
+            await retry();
+            expect(screen.queryByTestId('bot-group-outbox')).toBeNull();
+          } else {
+            expect(screen.getByText('Latest 1101')).toBeTruthy();
+            expect(screen.getByTestId('bot-group-outbox').textContent).toContain('Unsent local draft');
+          }
+          expect(getBotGroupOutbox('g1')[0]).toEqual(saved);
+          expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Unrelated draft');
+          expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(calls);
+
+          if (code === 'FORBIDDEN') {
+            live = readLatest;
+            await retry();
+            expect(screen.getByText('Latest 1101')).toBeTruthy();
+          }
+          expect(screen.getByTestId('bot-group-outbox').getAttribute('data-status')).toBe('failed');
+          expect(screen.getByTestId('bot-group-outbox').textContent).toContain('Unsent local draft');
+          expect(getBotGroupOutbox('g1')[0]).toEqual(saved);
+          expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Unrelated draft');
+          expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(calls);
+        });
+
         it('hides earlier messages that were already loaded and recovers through the unread window', async () => {
           await showFallback();
           earlier = earlierPage;
