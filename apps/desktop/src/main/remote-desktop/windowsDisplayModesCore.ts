@@ -321,7 +321,7 @@ export class WindowsDisplayModesManager {
           }
           if (parsed && saved.device.toLowerCase() !== parsed.device.toLowerCase()) {
             this.savedRestore.delete(displayId);
-            throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+            throw new Error('DESKTOP_DISPLAY_CHANGED');
           }
           if (encodeWindowsModeId(saved.width, saved.height) === modeId) {
             beforeChange();
@@ -379,7 +379,7 @@ export class WindowsDisplayModesManager {
           try {
             const afterFailure = await this.readParsed(rect);
             if (
-              afterFailure.device.toLowerCase() !== parsed.device.toLowerCase() ||
+              afterFailure.device.toLowerCase() === parsed.device.toLowerCase() &&
               sameWindowsDisplayRestoreState(afterFailure.restore, parsed.restore)
             ) {
               this.savedRestore.delete(displayId);
