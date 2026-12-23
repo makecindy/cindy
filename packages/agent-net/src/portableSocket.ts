@@ -14,7 +14,7 @@ import { SessionPeer, type SessionConfig, type SessionRole } from './session/pee
 export type { SessionHandlers } from './session/peer.js';
 
 interface Peer { deviceId: string; key: string; channel: PeerChannel; outbound: boolean; since: number; connection: number; info?: PresenceSnapshot;
-  presenceWait?: ReturnType<typeof setTimeout>; presenceFrames?: boolean; }
+  presenceWait?: ReturnType<typeof setTimeout>; presenceFrames?: boolean; confirmedLinkOpen?: boolean; }
 
 const REDIAL_TAKEOVER_MS = 10_000;
 const REDIAL_FIRST_MS = 1_000;
@@ -1363,7 +1363,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.write(peer, item.frame, item.resend, item.wireGuard, item.handoffOnClose);
     }
     this.pending.delete(deviceId);
-    if (previous && !outbound && (peerRedialed || !previous.outbound)) {
+    if (previous && !outbound && (peerRedialed || !previous.outbound || previous.confirmedLinkOpen)) {
       this.reportLostLinkOpen(deviceId, (connection) => connection === previous.connection);
     } else if (!previous) {
       this.reportLostLinkOpen(deviceId, (connection) => connection !== peer.connection);
@@ -1527,6 +1527,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.route({ v: PROTOCOL_VERSION, kind: 'relay-error', id: frame.id, dst: peer.deviceId, payload: {
         code: 'REMOTE_DISABLED', message: 'REMOTE_DISABLED', dst: this.deviceId,
       } } as Envelope); return;
+    }
+    if (frame.id && frame.kind === 'link-accept') {
+      const open = this.lastLinkOpens.get(peer.deviceId);
+      if (open?.id === frame.id && open.via === peer.connection && this.sentRequests.has(frame.id)) {
+        peer.confirmedLinkOpen = true;
+      }
     }
     if (frame.id && ['invoke-result', 'link-accept'].includes(frame.kind)) this.sentRequests.delete(frame.id);
     this.deliver({ ...frame, src: peer.deviceId });

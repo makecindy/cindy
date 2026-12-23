@@ -2865,8 +2865,13 @@ export class DeviceLinkClient {
         linkOpenRetryTimer = setTimeout(() => {
           linkOpenRetryTimer = null;
           if (this.pending.get(id) !== pendingRequest) return;
-          if (shortWindow && (this.peerOfflineGate.isGated(dst) || pendingRequest.linkOpenRetry?.resends
-            || pendingRequest.lostLinkOpen?.resent)) return;
+          if (shortWindow) {
+            if (this.peerOfflineGate.isGated(dst) || pendingRequest.linkOpenRetry?.resends) return;
+            if (pendingRequest.lostLinkOpen?.resent) {
+              const peer = this.peerTransport.get(dst);
+              if (!peer?.linkOpenedOutbound || peer.linkGeneration !== pendingRequest.linkGeneration) return;
+            }
+          }
           this.resendPendingLinkOpen(id, dst, 'retry');
           if (this.pending.get(id) === pendingRequest) scheduleLinkOpenRetry(stepIndex + 1);
         }, delayMs);

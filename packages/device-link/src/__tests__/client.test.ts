@@ -14092,6 +14092,31 @@ describe('link-open lost with a replaced connection', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it('keeps the timed retry when a reopened link moves off its previous connection and the new reply is lost', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 4_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack();
+      const accept = (id: string) => h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id, src: 'desktop',
+        payload: { appVersion: '1', allowlistHash: 'hash' } });
+      const initial = h.client.openLink('desktop', payload);
+      const first = opens(h)[0]!;
+      accept(first);
+      await initial;
+      const reopened = h.client.openLink('desktop', payload).catch((error: unknown) => error);
+      const next = opens(h)[1]!;
+      await vi.advanceTimersByTimeAsync(75);
+      lost(h, next);
+      expect(opens(h)).toEqual([first, next, next]);
+      await vi.advanceTimersByTimeAsync(1_925);
+      expect(opens(h)).toEqual([first, next, next, next]);
+      accept(next);
+      await expect(reopened).resolves.toMatchObject({ appVersion: '1' });
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(opens(h)).toHaveLength(4);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it('skips a short-window retry when offline or already resent and rechecks authorization', async () => {
     vi.useFakeTimers();
     const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 4_000 } });
