@@ -347,11 +347,17 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
       source: 'sdk',
     });
   });
-  it.each([0, 100_000])('adds concrete settlements with %i backfilled output tokens to the Auto request', outputTokensDelta => {
+  it.each([
+    { autoCost: 1, concreteCost: 2, outputTokensDelta: 0, unpriced: false },
+    { autoCost: 1, concreteCost: 2, outputTokensDelta: 100_000, unpriced: false },
+    { autoCost: 0, concreteCost: 2, outputTokensDelta: 100_000, unpriced: true },
+    { autoCost: 1, concreteCost: 0, outputTokensDelta: 100_000, unpriced: true },
+    { autoCost: 0, concreteCost: 2, outputTokensDelta: 0, unpriced: true },
+  ])('tracks SDK coverage for Auto and concrete backfills %#', ({ autoCost, concreteCost, outputTokensDelta, unpriced }) => {
     const result = resolveClaudeTurnCostSinks(
       [
-        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000, costUsdDelta: 1 }),
-        delta({ model: 'group/auto-deepseek-v4-1-flash', outputTokensDelta, costUsdDelta: 2 }),
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000, costUsdDelta: autoCost }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', outputTokensDelta, costUsdDelta: concreteCost }),
       ],
       null,
       {
@@ -380,9 +386,15 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
     expect(result.perModel[0]).toMatchObject({
       model: 'auto/deepseek-v4.1-flash',
       deltas: { inputTokens: 1_000_000, outputTokens: 0 },
-      money: { amount: 3, kind: 'actual-cost' },
+      money: { amount: autoCost + concreteCost, kind: 'actual-cost' },
       source: 'sdk',
     });
+    expect(result.perModel.some(item => item.unpriced)).toBe(unpriced);
+    const details = buildClaudeTurnUsageDetails(
+      { input_tokens: 1_000_000, output_tokens: outputTokensDelta }, undefined, 'auto', result.perModel,
+    );
+    expect(details?.totalTokens).toBe(1_000_000 + outputTokensDelta);
+    expect(Boolean(details?.hasUnpricedUsage)).toBe(unpriced);
   });
 
   it('does not mark a residual unpriced when SDK cost covers the cumulative target', () => {

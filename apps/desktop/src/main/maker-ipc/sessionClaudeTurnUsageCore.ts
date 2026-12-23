@@ -378,7 +378,7 @@ export function recordSessionClaudeTurnUsage(
           }
           if (
             !m.money &&
-            (m.unpriced || hasNonStandardObservedSegmentForTurn) &&
+            hasNonStandardObservedSegmentForTurn &&
             m.deltas.inputTokens + m.deltas.outputTokens + m.deltas.cacheReadTokens + m.deltas.cacheCreateTokens > 0
           ) {
             hasUnpricedNonStandardUsage = true;
