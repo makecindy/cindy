@@ -1016,6 +1016,27 @@ export function getBotGroupOutbox(groupId: string): readonly BotGroupOutboxEntry
   return groups.get(groupId)?.entries ?? EMPTY;
 }
 
+export function getBotGroupOutboxBlockedIds(groupId: string): ReadonlySet<string> {
+  const blocked = new Set<string>();
+  const entries = getBotGroupOutbox(groupId);
+  const head = entries.find(waitingForSend);
+  if (!coordinator() || !head || head.input.conversationKind !== undefined || head.status !== 'failed' || head.retryable !== false
+    || head.retryAt !== undefined || !head.errorKey || head.queueOrdinal === undefined) return blocked;
+  const ordinals = new Set<number>();
+  for (const entry of entries) {
+    if (entry.input.conversationKind !== undefined) continue;
+    if (entry.coordinated && (!Number.isSafeInteger(entry.entryRevision) || entry.entryRevision! <= 0)) return new Set();
+    const ordinal = entry.queueOrdinal;
+    if (ordinal === undefined) continue;
+    if (!Number.isSafeInteger(ordinal) || ordinal <= 0 || ordinals.has(ordinal)) return new Set();
+    ordinals.add(ordinal);
+    if (ordinal > head.queueOrdinal && entry.status === 'sending' && entry.retryAt === undefined && waitingForSend(entry)) {
+      blocked.add(entry.input.clientId);
+    }
+  }
+  return blocked;
+}
+
 export function getBotGroupOutboxClaims(groupId: string): readonly string[] {
   ensureOwner();
   return groups.get(groupId)?.claimed ?? [];

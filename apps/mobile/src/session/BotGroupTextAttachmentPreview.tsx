@@ -8,7 +8,7 @@ import {
   useContext, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ExternalLink } from 'lucide-react-native';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView,
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
@@ -229,13 +229,13 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
             ]}
           />
           {state.status === 'loading' ? (
-            <View style={styles.messageState} testID="groupChat.server.attachmentPreviewLoading">
+            <View style={[styles.fill, styles.messageState]} testID="groupChat.server.attachmentPreviewLoading">
               <ActivityIndicator color={colors.textSecondary} />
               <Text style={[textStyles.footnote, { color: colors.textSecondary }]}>{t('groupChat.server.attachmentPreviewLoading')}</Text>
             </View>
           ) : null}
           {state.status === 'failed' || state.status === 'too-large' || state.status === 'binary' || state.status === 'empty' ? (
-            <View style={styles.messageState} testID={'groupChat.server.attachmentPreview.' + state.status}>
+            <ScrollView style={styles.fill} contentContainerStyle={styles.messageState} testID={'groupChat.server.attachmentPreview.' + state.status}>
               <Text style={[textStyles.footnote, styles.stateCopy, { color: colors.textSecondary }]}>{state.status === 'failed' && state.reason ? t(state.reason) : message}</Text>
               {state.status === 'failed' || state.status === 'too-large' ? (
                 <Pressable accessibilityRole="button" onPress={() => { void load(true); }} style={[styles.action, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]} testID="groupChat.server.attachmentPreviewRetry">
@@ -249,7 +249,7 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
                   <Text style={[textStyles.body, { color: colors.textPrimary }]}>{t('groupChat.server.attachmentPreviewOpenOutside')}</Text>
                 </Pressable>
               ) : null}
-            </View>
+            </ScrollView>
           ) : null}
           {state.status === 'ready' && !source && kind === "diagram" ? (
             <DiagramDocumentPreview source={state.text} name={fileName} />
@@ -290,7 +290,7 @@ function isLikelyBinaryText(value: string): boolean {
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  messageState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md, padding: spacing.xl },
+  messageState: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md, padding: spacing.xl },
   stateCopy: { textAlign: 'center' },
   action: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.xs, paddingHorizontal: spacing.lg, borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth },
 });

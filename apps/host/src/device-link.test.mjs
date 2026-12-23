@@ -2053,9 +2053,45 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const worktree = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-worktree-pref', args: [{ worktreeEnabled: true }] });
   assert.equal(worktree.ok, true, JSON.stringify(worktree));
   assert.equal(worktree.result.pi.worktreeEnabled, true);
-  const branch = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-worktree-branch-pref', args: [{ baseRepo: '/project', sourceBranch: 'main' }] });
-  assert.equal(branch.ok, true, JSON.stringify(branch));
-  assert.equal(branch.result.sourceBranch, 'main');
+  const branchEvents = [];
+  const remoteBranchPushes = [];
+  let branchFenceSeen = false;
+  const offBranchHub = hub.subscribe(event => {
+    if (event?.type === 'new_maker_worktree_branch_changed') branchEvents.push(event);
+  });
+  const offRemoteBranch = clients[2].onFrame(frame => {
+    if (frame.kind === 'push' && frame.src === 'host' && frame.payload?.channel === 'maker:new-maker-worktree-branch:changed') {
+      remoteBranchPushes.push(frame.payload.payload);
+    }
+    if (frame.kind === 'push' && frame.src === 'host' && frame.payload?.channel === 'local-db:session:error-persisted'
+      && frame.payload?.payload?.persistId === 'branch-owner-fence') {
+      branchFenceSeen = true;
+    }
+  });
+  let branch;
+  try {
+    const expectedBranchOwner = broadcastTap.captureDataOwnerBroadcastScope().ownerStamp;
+    assert.ok(expectedBranchOwner?.dataOwnerId);
+    branch = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-worktree-branch-pref', args: [{ baseRepo: '/project', sourceBranch: 'main' }] });
+    assert.equal(branch.ok, true, JSON.stringify(branch));
+    assert.equal(branch.result.sourceBranch, 'main');
+    await waitFor(() => remoteBranchPushes.length >= 1);
+    assert.deepEqual(remoteBranchPushes, [branch.result]);
+    assert.equal(branchEvents.length, 1);
+    assert.deepEqual(branchEvents[0].snapshot, branch.result);
+    assert.deepEqual(branchEvents[0].ownerStamp, expectedBranchOwner);
+    hub.publish({
+      type: 'new_maker_worktree_branch_changed',
+      snapshot: { baseRepo: '/project', sourceBranch: 'stale-owner-branch', revision: 99 },
+      ownerStamp: { ...expectedBranchOwner, ownerGeneration: expectedBranchOwner.ownerGeneration + 99 },
+    });
+    hub.publish({ type: 'error_persisted', sessionId: 'task', persistId: 'branch-owner-fence' });
+    await waitFor(() => branchFenceSeen);
+    assert.deepEqual(remoteBranchPushes, [branch.result]);
+  } finally {
+    offBranchHub();
+    offRemoteBranch();
+  }
   const branchRead = await clients[0].invoke('host', { channel: 'maker:get-new-maker-worktree-branch-pref', args: [{ baseRepo: '/project' }] });
   assert.equal(branchRead.ok, true, JSON.stringify(branchRead));
   assert.equal(branchRead.result.sourceBranch, 'main');
