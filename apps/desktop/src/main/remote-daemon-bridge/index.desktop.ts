@@ -8,7 +8,6 @@ import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../../../remote-daemon/src
 import {
   assertDaemonRootOutsideAppInstall,
   isPathInsideDirectory,
-  isSafeVersionString,
   resolveRemoteDaemonRoot,
 } from '../../../../remote-daemon/src/paths.js';
 import {
@@ -36,14 +35,18 @@ import {
 } from '../../../../remote-daemon/src/upgrade/versionedStore.js';
 import { readDaemonRelease, type DaemonRelease } from '../../../../remote-daemon/src/service/release.js';
 import {
+  type InstallServiceOptions,
   installDaemonSupervisor,
   installPlatformService,
   installSupervisorRuntime,
+  migrateWindowsDaemonTask,
   spawnDetachedCurrentDaemon,
 } from '../../../../remote-daemon/src/service/serviceManager.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
+import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
+import { developmentReleaseCandidates } from './developmentRelease.js';
 import {
   consumeViewerUpgradeResumeHint,
   saveViewerUpgradeResumeHint,
@@ -189,23 +192,13 @@ export async function resolveBundledRemoteDaemonRelease(options: {
     ).catch(() => null);
   }
 
-  const candidates: string[] = [];
-  if (options.devDir) {
-    candidates.push(options.devDir);
-  } else {
-    const devReleaseBase = path.resolve(app.getAppPath(), '../remote-daemon/dist/release');
-    try {
-      const entries = await fs.readdir(devReleaseBase, { withFileTypes: true });
-      const versions = entries
-        .filter((e) => e.isDirectory() && isSafeVersionString(e.name))
-        .map((e) => e.name)
-        .sort((a, b) => compareSemver(b, a));
-      for (const ver of versions) {
-        candidates.push(path.join(devReleaseBase, ver));
-      }
-    } catch {
-    }
-  }
+  const candidates = options.devDir
+    ? [options.devDir]
+    : await developmentReleaseCandidates(
+        path.resolve(app.getAppPath(), '../remote-daemon/dist/release'),
+        target,
+        CURRENT_CINDY_REGION,
+      );
 
   for (const dir of candidates) {
     const manifest = path.join(path.dirname(dir), path.basename(dir) + '.manifest.json');
@@ -405,6 +398,7 @@ async function connectDesktopBridge(
 export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBridgeOptions & {
   autoStart?: boolean;
   registerService?: boolean;
+  macStandby?: InstallServiceOptions['macStandby'];
   nodeExecutable?: string;
 }): Promise<boolean> {
   if (!options.rootDir && !isIndependentRemoteDaemonOptIn()) {
@@ -418,9 +412,16 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
       : await resolveBundledRemoteDaemonRelease();
 
   const bridgeOptions = { ...options, rootDir, bundledRelease: bundled };
-  if (await attachToIndependentRemoteDaemon(bridgeOptions)) {
+  const attachExisting = async () => {
+    if (!await attachToIndependentRemoteDaemon(bridgeOptions)) return false;
+    if (process.platform === 'win32' && options.registerService && bundled && options.authorized) {
+      await migrateWindowsDaemonTask({
+        daemonRoot: rootDir, brandSlug: options.serviceName, release: bundled, authorized: options.authorized,
+      }).catch(() => log.warn('could not update the Windows remote desktop task action'));
+    }
     return true;
-  }
+  };
+  if (await attachExisting()) return true;
 
   if (options.autoStart === false || !bundled) {
     return false;
@@ -438,10 +439,11 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
       { label: 'remote-daemon desktop bootstrap', waitMs: 0 },
       async (status) => {
         if (!status.held) return status.reason === 'busy' ? attachAfterStart() : false;
-        if (await attachToIndependentRemoteDaemon(bridgeOptions)) return true;
+        if (await attachExisting()) return true;
 
         if (options.authorized && !options.authorized()) return false;
-        await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options.registerService, options.serviceName);
+        const ready = await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options);
+        if (!ready) return false;
         return attachAfterStart();
       },
     );
@@ -457,11 +459,10 @@ async function bootstrapIndependentRemoteDaemon(
   store: VersionedDaemonStore,
   bundled: BundledRemoteDaemonRelease,
   nodeExecutable: string | undefined,
-  registerService?: boolean,
-  brandSlug?: string,
-): Promise<void> {
-  if (registerService) {
-    await installPlatformService({
+  options: { registerService?: boolean; serviceName?: string; macStandby?: InstallServiceOptions['macStandby'] },
+): Promise<boolean> {
+  if (options.registerService) {
+    const result = await installPlatformService({
       daemonRoot: store.paths.root,
       nodeExecutable,
       release: {
@@ -470,12 +471,13 @@ async function bootstrapIndependentRemoteDaemon(
         sha256: bundled.sha256,
       },
       registerWithOs: true,
-      brandSlug,
+      brandSlug: options.serviceName,
+      macStandby: options.macStandby,
       ...(process.platform === 'darwin' ? {
         appBundleExecutable: path.join(store.paths.currentLink, 'CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon'),
       } : {}),
     });
-    return;
+    return !result.deferred;
   }
 
   await store.ensureLayout();
@@ -490,6 +492,7 @@ async function bootstrapIndependentRemoteDaemon(
   }
   await installDaemonSupervisor(store);
   spawnDetachedCurrentDaemon({ daemonRoot: store.paths.root, nodeExecutable: nodeExecutable ?? await installSupervisorRuntime(store) });
+  return true;
 }
 
 export function syncSettingsToRemoteDaemon(): void {

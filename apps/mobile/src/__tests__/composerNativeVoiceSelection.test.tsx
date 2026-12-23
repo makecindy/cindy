@@ -128,3 +128,25 @@ it('hands native the dictation insertion point so it can scroll to new text', ()
   render('别的草稿');
   expect(bridge.props.document.caret).toBeUndefined();
 });
+
+it('ignores late selection events from before a document edit', () => {
+  const { input, render } = mount('hello');
+  const document = render('hello!');
+  act(() => bridge.props.onDocumentChange({ nativeEvent: { document, revision: 2 } }));
+  bridge.props.onSelectionChange({ nativeEvent: { start: 2, end: 4, revision: 2 } });
+  bridge.props.onSelectionChange({ nativeEvent: { start: 1, end: 1, revision: 1 } });
+  expect(input.current!.getSelection('hello!')).toEqual({ start: 2, end: 4, atomRange: { start: 0, end: 0 } });
+});
+
+it('reuses the native payload for a height-only change but updates its revision on edits', () => {
+  const { render } = mount('sample');
+  const document: ComposerDocument = { version: 1, nodes: [{ type: 'text', text: 'sample' }] };
+  render('', [], { document });
+  const previous = bridge.props.document;
+  render('', [], { document, height: 65 });
+  expect(bridge.props.document).toBe(previous);
+  act(() => bridge.props.onDocumentChange({ nativeEvent: { revision: 2, document } }));
+  render('', [], { document, height: 75 });
+  expect(bridge.props.document.ack).toBe(2);
+  expect(bridge.props.document.nodes[0].node.text).toBe('sample');
+});

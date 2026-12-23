@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { resolveBusinessUserDataDir } from '../attachedClientDataCore.js';
 import { createBlobStore } from './blobStore';
 export type { BlobScope, WrittenBlob, BlobSource, BlobFileEntry, BlobDirListing } from './blobStore';
 
@@ -24,4 +25,4 @@ export const {
   deleteBlobFile,
   listStaleTmpFiles,
   cleanupTmpFiles,
-} = createBlobStore({ getUserDataDir: () => app.getPath('userData') });
+} = createBlobStore({ getUserDataDir: () => resolveBusinessUserDataDir(app.getPath('userData')) });

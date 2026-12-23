@@ -1,11 +1,30 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { createId } from '@paralleldrive/cuid2';
+import { and, eq, inArray } from 'drizzle-orm';
 import { extractIpcError } from '../../../shared/ipcError.js';
+import type { AgentHandoffPendingRegistry } from '../../maker-ipc/agentHandoff.js';
+import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
+import { resolveBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionRegistry.js';
+import { isSessionClearInProgress } from '../../maker-ipc/clearSessionBoundary.js';
+import { captureScheduleOrigins, replayScheduleOriginMoves, type ScheduleOriginRestorePorts } from './botScheduleOriginRestoreCore.js';
 import type { DbClient } from '../client/DbClient.js';
-import { botDelegations, botProfiles, botSessionLinks, messages, sessions } from '../schema.js';
+import { runAsBackgroundDbRpc } from '../client/rpcAdmission.js';
 import type {
-  CreateBotCanonicalSessionInput,
-  CreateBotCanonicalSessionResult,
-} from './botCanonicalSessionCore.js';
+  BotsRestoreRotatedCanonicalSessionPatch,
+  BotsRestoreRotatedCanonicalSessionResult,
+  ContextRebuildArgs,
+} from '../client/tx/types.js';
+import { commitContextRebuildWithPorts } from '../contextRebuildPersistence.js';
+import { projectSessionRuntimeFields } from '../mapper.js';
+import { botDelegations, sessions } from '../schema.js';
+import {
+  noteSessionHidden,
+  noteSessionNotificationsMuted,
+} from '../sessionFlagRegistry.js';
+import {
+  buildBotNativeRotationHandoff,
+  syncPostCanonicalRotationRuntime,
+} from './botCanonicalRotationHandoff.js';
+import { maintainBotSessionsSlimming } from './botSessionSlimmingCore.js';
 
 export const BOT_CANONICAL_ROTATE_SOFT_MESSAGES = 800;
 export const BOT_CANONICAL_ROTATE_HARD_MESSAGES = 2_000;
@@ -14,6 +33,7 @@ export const BOT_CANONICAL_ROTATE_HARD_BYTES = 16 * 1024 * 1024;
 export const BOT_CANONICAL_ROTATE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export const BOT_CANONICAL_ROTATE_AGE_MIN_MESSAGES = 40;
 export const BOT_CANONICAL_ROTATE_IDLE_MS = 30 * 60 * 1000;
+export const BOT_CANONICAL_RESTORE_INITIAL_DELAY_MS = 5_000;
 export const BOT_CANONICAL_ROTATE_INITIAL_DELAY_MS = 90_000;
 export const BOT_CANONICAL_ROTATE_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -84,10 +104,22 @@ export function evaluateBotCanonicalRotation(
   return { shouldRotate: false };
 }
 
+export type BotCanonicalRotationSessionPatch = BotsRestoreRotatedCanonicalSessionPatch & {
+  status?: 'active' | 'archived';
+  sdkSessionId?: null;
+  contextTokens?: 0;
+  archivedAt?: string | null;
+  updatedAt: string;
+  [key: string]: unknown;
+};
+
 export interface BotCanonicalRotationPorts {
   client: DbClient;
   assertCurrent(): void;
-  rotate(input: CreateBotCanonicalSessionInput): Promise<CreateBotCanonicalSessionResult>;
+  assertWritable?: () => void;
+  closeSession(sessionId: string): Promise<unknown>;
+  onSessionPatched?(sessionId: string, patch: BotCanonicalRotationSessionPatch): void;
+  onBotProfileChanged?(botId: string): void;
   hasDraft?(sessionId: string): Promise<boolean> | boolean;
   now?: () => number;
   policy?: BotCanonicalRotationPolicy;
@@ -97,13 +129,24 @@ export interface BotCanonicalRotationPorts {
   };
 }
 
+type NativeRotationPorts = BotCanonicalRotationPorts & {
+  pendingHandoff: Pick<AgentHandoffPendingRegistry, 'readGeneration' | 'set' | 'clear'>;
+};
+
 export interface BotCanonicalRotationOutcome {
   botId: string;
-  previousSessionId: string;
-  nextSessionId: string;
+  sessionId: string;
+  previousSdkSessionId: string;
   reason: BotCanonicalRotationReason;
   messageCount: number;
   contentBytes: number;
+}
+
+export interface BotCanonicalRestoreOutcome {
+  botId: string;
+  previousCanonicalSessionId: string;
+  restoredCanonicalSessionId: string;
+  restoredMessageCount: number;
 }
 
 function isHardRotationReason(reason: BotCanonicalRotationReason): boolean {
@@ -132,105 +175,591 @@ async function hasActiveBotDelegation(client: DbClient, sessionId: string): Prom
 
 function isSkippableRotationError(error: unknown): boolean {
   const code = extractIpcError(error)?.code
-    ?? (error && typeof error === 'object' && 'code' in error
-      ? String((error as { code?: unknown }).code ?? '')
-      : '');
-  return code === 'SESSION_RUNNING' || code === 'PRECONDITION_FAILED';
+    ?? (error
+      && typeof error === 'object'
+      && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : undefined);
+  return code === 'SESSION_RUNNING' || code === 'PRECONDITION_FAILED' || code === 'NOT_FOUND';
+}
+
+function parsePreviousCanonicalSessionId(payloadJson: string): string | null {
+  try {
+    const parsed = JSON.parse(payloadJson) as { previousCanonicalSessionId?: unknown } | null;
+    if (
+      parsed
+      && typeof parsed.previousCanonicalSessionId === 'string'
+      && parsed.previousCanonicalSessionId.trim()
+    ) {
+      return parsed.previousCanonicalSessionId.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export const BOT_CANONICAL_ROTATION_CANDIDATES_SQL = `SELECT bp.id AS botId,
+       s.id AS sessionId
+  FROM bot_profiles bp
+  INNER JOIN bot_session_links bsl
+    ON bsl.bot_id = bp.id AND bsl.role = 'canonical'
+  INNER JOIN sessions s
+    ON s.id = bsl.session_id
+ WHERE bp.status = 'active'
+   AND s.status = 'active'
+   AND s.source = 'bot'
+   AND s.sdk_session_id IS NOT NULL
+   AND TRIM(s.sdk_session_id) != ''
+ ORDER BY bp.id ASC, s.id ASC`;
+
+export const BOT_CANONICAL_ROTATION_STATS_SQL = `WITH session_snapshot AS MATERIALIZED (
+  SELECT id AS sessionId,
+         sdk_session_id AS sdkSessionId,
+         cleared_at AS clearedAt,
+         MAX(0, COALESCE(cleared_at, 0)) AS clearedBoundary,
+         created_at AS createdAt,
+         updated_at AS updatedAt,
+         last_activity_at AS lastActivityAt
+    FROM sessions
+   WHERE id = ?
+     AND status = 'active'
+     AND source = 'bot'
+     AND sdk_session_id IS NOT NULL
+     AND TRIM(sdk_session_id) != ''
+), latest_boundary AS MATERIALIZED (
+  SELECT COALESCE(MAX(created_at), (SELECT clearedBoundary FROM session_snapshot)) AS boundaryAt
+    FROM messages
+   WHERE session_id = (SELECT sessionId FROM session_snapshot)
+     AND created_at > (SELECT clearedBoundary FROM session_snapshot)
+     AND role IN ('context_rebuild', 'agent_switch')
+     AND (role = 'context_rebuild' OR rewind_at IS NULL)
+)
+SELECT s.sdkSessionId,
+       s.clearedAt,
+       s.createdAt,
+       s.updatedAt,
+       s.lastActivityAt,
+       b.boundaryAt,
+       COUNT(m.created_at) AS messageCount,
+       COALESCE(SUM(octet_length(m.content)), 0) AS contentBytes,
+       MIN(m.created_at) AS firstMessageAt,
+       MAX(m.created_at) AS lastMessageAt
+  FROM session_snapshot s
+ CROSS JOIN latest_boundary b
+  LEFT JOIN messages m
+    ON m.session_id = s.sessionId
+   AND m.rewind_at IS NULL
+   AND m.created_at > b.boundaryAt
+ HAVING COUNT(s.sessionId) > 0`;
+
+interface NativeRotationCandidateRow {
+  botId: string;
+  sessionId: string;
+}
+
+interface NativeRotationStatsRow {
+  sdkSessionId: string;
+  clearedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  lastActivityAt: number | null;
+  boundaryAt: number;
+  messageCount: number;
+  contentBytes: number;
+  firstMessageAt: number | null;
+  lastMessageAt: number | null;
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+interface RotatedBotCandidateRow {
+  botId: string;
+  currentSessionId: string;
+  payloadJson: string;
+}
+
+interface RotatedEventRow {
+  sessionId: string;
+  payloadJson: string;
+}
+
+async function resolveRestoreChain(
+  client: DbClient,
+  botId: string,
+  currentSessionId: string,
+  initialPayloadJson: string,
+): Promise<{ targetSessionId: string; transientSessionIds: string[] } | null> {
+  const firstPrevious = parsePreviousCanonicalSessionId(initialPayloadJson);
+  if (!firstPrevious || firstPrevious === currentSessionId) return null;
+
+  const events = await client.query<RotatedEventRow>(
+    `SELECT session_id AS sessionId, payload_json AS payloadJson
+       FROM bot_lifecycle_events
+      WHERE bot_id = ? AND event_type = 'canonical-rotated' AND session_id IS NOT NULL
+      ORDER BY created_at DESC`,
+    [botId],
+  );
+  const previousBySession = new Map<string, string>();
+  for (const row of events) {
+    if (!previousBySession.has(row.sessionId)) {
+      const prev = parsePreviousCanonicalSessionId(row.payloadJson);
+      if (prev) previousBySession.set(row.sessionId, prev);
+    }
+  }
+  if (!previousBySession.has(currentSessionId)) {
+    previousBySession.set(currentSessionId, firstPrevious);
+  }
+
+  const transientNewestFirst: string[] = [];
+  const visited = new Set<string>();
+  let cursor = currentSessionId;
+  while (true) {
+    if (visited.has(cursor)) break;
+    visited.add(cursor);
+    const prev = previousBySession.get(cursor);
+    if (!prev || visited.has(prev)) break;
+    transientNewestFirst.push(cursor);
+    cursor = prev;
+  }
+
+  if (transientNewestFirst.length === 0 || cursor === currentSessionId) return null;
+  return {
+    targetSessionId: cursor,
+    transientSessionIds: transientNewestFirst.reverse(),
+  };
+}
+
+type BotCanonicalRestorePorts = BotCanonicalRotationPorts & ScheduleOriginRestorePorts & {
+  ensureQueueRestored(sessionId: string): Promise<boolean>;
+  hasPendingInput(sessionId: string): boolean;
+};
+
+async function hasAnySessionDraft(
+  ports: BotCanonicalRotationPorts,
+  sessionIds: readonly string[],
+): Promise<boolean> {
+  if (!ports.hasDraft) return false;
+  for (const sessionId of sessionIds) {
+    if (await ports.hasDraft(sessionId)) return true;
+    ports.assertCurrent();
+  }
+  return false;
+}
+
+export async function restoreRotatedBotCanonicalSessions(
+  ports: BotCanonicalRestorePorts,
+): Promise<BotCanonicalRestoreOutcome[]> {
+  ports.assertCurrent();
+  const now = (ports.now ?? Date.now)();
+
+  let candidates: RotatedBotCandidateRow[];
+  try {
+    candidates = await ports.client.query<RotatedBotCandidateRow>(
+      `SELECT bp.id AS botId,
+              bp.canonical_session_id AS currentSessionId,
+              e.payload_json AS payloadJson
+         FROM bot_profiles bp
+         INNER JOIN bot_session_links bsl
+           ON bsl.bot_id = bp.id
+          AND bsl.role = 'canonical'
+          AND bsl.session_id = bp.canonical_session_id
+         INNER JOIN bot_lifecycle_events e
+           ON e.bot_id = bp.id
+          AND e.session_id = bp.canonical_session_id
+          AND e.event_type = 'canonical-rotated'
+        WHERE bp.status = 'active'
+        ORDER BY e.created_at DESC`,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table/i.test(message)) return [];
+    throw error;
+  }
+
+  const seenBots = new Set<string>();
+  const restored: BotCanonicalRestoreOutcome[] = [];
+  const changedSchedules = new Set<string>();
+
+  for (let index = 0; index < candidates.length; index += 1) {
+    if (index > 0) {
+      await yieldToEventLoop();
+    }
+    const candidate = candidates[index];
+    if (seenBots.has(candidate.botId)) continue;
+    seenBots.add(candidate.botId);
+    ports.assertCurrent();
+
+    const chain = await resolveRestoreChain(
+      ports.client,
+      candidate.botId,
+      candidate.currentSessionId,
+      candidate.payloadJson,
+    );
+    if (!chain) continue;
+
+    if (await hasAnySessionDraft(ports, chain.transientSessionIds)) continue;
+    ports.assertCurrent();
+
+    try {
+      if (!await ports.ensureQueueRestored(candidate.currentSessionId)) continue;
+      ports.assertCurrent();
+      const outcome = await coordinateBotCanonicalReplacement(
+        candidate.currentSessionId,
+        async () => {
+          ports.assertCurrent();
+          if (ports.hasPendingInput(candidate.currentSessionId)) return null;
+          const [targetRow] = await ports.client.drizzle
+            .select({
+              id: sessions.id,
+              source: sessions.source,
+              status: sessions.status,
+              agentKind: sessions.agentKind,
+              model: sessions.model,
+              providerId: sessions.providerId,
+            })
+            .from(sessions)
+            .where(eq(sessions.id, chain.targetSessionId))
+            .limit(1);
+          const [currentRow] = await ports.client.drizzle
+            .select({
+              id: sessions.id,
+              source: sessions.source,
+              status: sessions.status,
+              agentKind: sessions.agentKind,
+              model: sessions.model,
+              providerId: sessions.providerId,
+            })
+            .from(sessions)
+            .where(eq(sessions.id, candidate.currentSessionId))
+            .limit(1);
+          if (
+            !targetRow
+            || targetRow.source !== 'bot'
+            || targetRow.status !== 'archived'
+            || !currentRow
+            || currentRow.source !== 'bot'
+            || currentRow.status === 'deleted'
+          ) {
+            return null;
+          }
+
+          let handoffMarker = null;
+          try {
+            const built = await buildBotNativeRotationHandoff({
+              client: ports.client,
+              botId: candidate.botId,
+              sessionId: chain.targetSessionId,
+              extraSourceSessionIds: chain.transientSessionIds,
+              agentKind: currentRow.agentKind,
+              model: currentRow.model,
+              providerId: currentRow.providerId,
+            });
+            handoffMarker = built?.marker ?? null;
+          } catch (error) {
+            ports.log?.warn?.('Skipped restore carry-over handoff after read error', {
+              botId: candidate.botId,
+              targetSessionId: chain.targetSessionId,
+              error: String(error),
+            });
+          }
+          ports.assertCurrent();
+
+          const scheduleOrigins = await captureScheduleOrigins(ports, chain.transientSessionIds);
+          ports.assertCurrent();
+          for (const sessionIdToClose of [...chain.transientSessionIds, chain.targetSessionId]) {
+            await ports.closeSession(sessionIdToClose).catch(() => undefined);
+          }
+          ports.assertCurrent();
+          if (await hasAnySessionDraft(ports, chain.transientSessionIds)) return null;
+
+          if (ports.hasPendingInput(candidate.currentSessionId)) return null;
+          const txResult = await ports.client.tx<BotsRestoreRotatedCanonicalSessionResult>(
+            'bots.restoreRotatedCanonicalSession',
+            {
+              botId: candidate.botId,
+              currentCanonicalSessionId: candidate.currentSessionId,
+              targetCanonicalSessionId: chain.targetSessionId,
+              transientSessionIds: chain.transientSessionIds,
+              scheduleOrigins,
+              handoffMarker,
+              now,
+            },
+            undefined,
+            ports.assertWritable,
+          );
+          if (!txResult.restored || !txResult.canonicalSessionId) return null;
+          for (const id of txResult.retargetedScheduleIds ?? []) changedSchedules.add(id);
+
+          ports.assertCurrent();
+          const effectiveUpdatedIso = new Date(txResult.updatedAt ?? now).toISOString();
+          const baseRestoredPatch = txResult.restoredPatch ?? {};
+          try {
+            type RuntimeProjectionInput = Parameters<typeof projectSessionRuntimeFields>[0];
+            const projectedRuntime =
+              typeof baseRestoredPatch.agentKind === 'string' && typeof baseRestoredPatch.model === 'string'
+                ? projectSessionRuntimeFields({
+                    id: txResult.canonicalSessionId,
+                    agentKind: baseRestoredPatch.agentKind as RuntimeProjectionInput['agentKind'],
+                    agentDeviceId: baseRestoredPatch.agentDeviceId ?? null,
+                    model: baseRestoredPatch.model,
+                    providerId: baseRestoredPatch.providerId ?? null,
+                    effort: (baseRestoredPatch.effort ?? 'high') as RuntimeProjectionInput['effort'],
+                    fastMode: baseRestoredPatch.fastMode ?? false,
+                    scheduledModelBaseline: txResult.restoredRuntimeInputs?.scheduledModelBaseline ?? null,
+                    pendingModelChoice: txResult.restoredRuntimeInputs?.pendingModelChoice ?? null,
+                  })
+                : {};
+            if ('hiddenAt' in baseRestoredPatch) {
+              noteSessionHidden(
+                txResult.canonicalSessionId,
+                baseRestoredPatch.hiddenAt != null,
+                ports.client,
+              );
+            }
+            if ('notificationsMuted' in baseRestoredPatch) {
+              noteSessionNotificationsMuted(
+                txResult.canonicalSessionId,
+                baseRestoredPatch.notificationsMuted === true,
+                ports.client,
+              );
+            }
+            for (const transientId of chain.transientSessionIds) {
+              noteSessionHidden(transientId, false, ports.client);
+              noteSessionNotificationsMuted(transientId, false, ports.client);
+            }
+            ports.onSessionPatched?.(txResult.canonicalSessionId, {
+              ...baseRestoredPatch,
+              ...projectedRuntime,
+              status: 'active',
+              sdkSessionId: null,
+              contextTokens: 0,
+              updatedAt: effectiveUpdatedIso,
+            });
+            ports.onBotProfileChanged?.(candidate.botId);
+          } catch (error) {
+            ports.log?.warn?.('Post-restore UI notification failed', {
+              botId: candidate.botId,
+              restoredCanonicalSessionId: txResult.canonicalSessionId,
+              error: String(error),
+            });
+          }
+
+          await syncPostCanonicalRotationRuntime({
+            botId: candidate.botId,
+            previousSessionIds: chain.transientSessionIds,
+            nextSessionId: txResult.canonicalSessionId,
+            retargetedScheduleIds: txResult.retargetedScheduleIds ?? [],
+            retargetedImBindings: txResult.retargetedImBindings ?? 0,
+            retargetedDelegations: txResult.retargetedDelegations ?? 0,
+            assertCurrent: ports.assertCurrent,
+            assertWritable: ports.assertWritable,
+            warn: (msg, fields) => ports.log?.warn?.(msg, fields),
+          }).catch((error) => {
+            ports.log?.warn?.('Post-restore runtime synchronization failed', {
+              botId: candidate.botId,
+              restoredCanonicalSessionId: txResult.canonicalSessionId,
+              error: String(error),
+            });
+          });
+
+          return {
+            botId: candidate.botId,
+            previousCanonicalSessionId: candidate.currentSessionId,
+            restoredCanonicalSessionId: txResult.canonicalSessionId,
+            restoredMessageCount: txResult.restoredMessageCount,
+          } satisfies BotCanonicalRestoreOutcome;
+        },
+      );
+
+      if (!outcome) continue;
+      restored.push(outcome);
+      ports.log?.info?.('Restored companion canonical session rotated by legacy canonical swap', {
+        botId: outcome.botId,
+        previousCanonicalSessionId: outcome.previousCanonicalSessionId,
+        restoredCanonicalSessionId: outcome.restoredCanonicalSessionId,
+        restoredMessageCount: outcome.restoredMessageCount,
+      });
+    } catch (error) {
+      ports.assertCurrent();
+      if (isSkippableRotationError(error)) continue;
+      ports.log?.warn?.('Skipped companion canonical session restore after unexpected error', {
+        botId: candidate.botId,
+        currentSessionId: candidate.currentSessionId,
+        targetSessionId: chain.targetSessionId,
+        error: String(error),
+      });
+    }
+  }
+
+  await replayScheduleOriginMoves(ports, changedSchedules);
+  return restored;
 }
 
 export async function rotateOversizedBotCanonicalSessions(
-  ports: BotCanonicalRotationPorts,
+  ports: NativeRotationPorts,
 ): Promise<BotCanonicalRotationOutcome[]> {
+  ports.assertCurrent();
   const now = (ports.now ?? Date.now)();
   const policy = ports.policy ?? DEFAULT_BOT_CANONICAL_ROTATION_POLICY;
+
+  const candidates = await ports.client.query<NativeRotationCandidateRow>(
+    BOT_CANONICAL_ROTATION_CANDIDATES_SQL,
+  );
   ports.assertCurrent();
 
-  const rows = await ports.client.drizzle
-    .select({
-      botId: botProfiles.id,
-      currentVersion: botProfiles.currentVersion,
-      sessionId: sessions.id,
-      createdAt: sessions.createdAt,
-      updatedAt: sessions.updatedAt,
-      lastActivityAt: sessions.lastActivityAt,
-      messageCount: sql<number>`count(${messages.id})`,
-      contentBytes: sql<number>`coalesce(sum(length(cast(${messages.content} as blob))), 0)`,
-      lastMessageAt: sql<number | null>`max(${messages.createdAt})`,
-    })
-    .from(botProfiles)
-    .innerJoin(
-      botSessionLinks,
-      and(
-        eq(botSessionLinks.botId, botProfiles.id),
-        eq(botSessionLinks.role, 'canonical'),
-      ),
-    )
-    .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
-    .leftJoin(messages, eq(messages.sessionId, sessions.id))
-    .where(
-      and(
-        eq(botProfiles.status, 'active'),
-        eq(sessions.status, 'active'),
-        eq(sessions.source, 'bot'),
-      ),
-    )
-    .groupBy(
-      botProfiles.id,
-      botProfiles.currentVersion,
-      sessions.id,
-      sessions.createdAt,
-      sessions.updatedAt,
-      sessions.lastActivityAt,
-    );
-
   const rotated: BotCanonicalRotationOutcome[] = [];
-  for (const row of rows) {
+  for (let index = 0; index < candidates.length; index += 1) {
+    if (index > 0) {
+      await yieldToEventLoop();
+    }
     ports.assertCurrent();
-    const messageCount = Number(row.messageCount ?? 0);
-    const contentBytes = Number(row.contentBytes ?? 0);
+    const row = candidates[index];
+    const stats = await ports.client.queryOne<NativeRotationStatsRow>(
+      BOT_CANONICAL_ROTATION_STATS_SQL,
+      [row.sessionId],
+    );
+    ports.assertCurrent();
+    if (!stats) continue;
+
+    const { boundaryAt, contentBytes, firstMessageAt, messageCount } = stats;
+    const epochStartedAt =
+      firstMessageAt !== null && Number(firstMessageAt) > 0
+        ? Number(firstMessageAt)
+        : boundaryAt > 0
+          ? boundaryAt
+          : Number(stats.createdAt ?? 0);
     const lastActivityAt = Math.max(
-      Number(row.lastMessageAt ?? 0),
-      Number(row.lastActivityAt ?? 0),
-      Number(row.updatedAt ?? 0),
-      Number(row.createdAt ?? 0),
+      Number(stats.lastMessageAt ?? 0),
+      Number(stats.lastActivityAt ?? 0),
+      Number(stats.updatedAt ?? 0),
+      Number(stats.createdAt ?? 0),
     );
     const decision = evaluateBotCanonicalRotation(
       {
         messageCount,
         contentBytes,
-        createdAt: Number(row.createdAt ?? 0),
+        createdAt: epochStartedAt,
         lastActivityAt,
       },
       now,
       policy,
     );
     if (!decision.shouldRotate) continue;
-    if (ports.hasDraft && await ports.hasDraft(row.sessionId)) continue;
-    if (!isHardRotationReason(decision.reason) && await hasActiveBotDelegation(ports.client, row.sessionId)) {
-      continue;
-    }
+    const hard = isHardRotationReason(decision.reason);
+    if (!hard && ports.hasDraft && await ports.hasDraft(row.sessionId)) continue;
+    if (!hard && await hasActiveBotDelegation(ports.client, row.sessionId)) continue;
     ports.assertCurrent();
+
     try {
-      const result = await ports.rotate({
-        botId: row.botId,
-        expectedCanonicalSessionId: row.sessionId,
-        expectedProfileVersion: row.currentVersion,
-        allowRotateActive: true,
+      const outcome = await coordinateBotCanonicalReplacement(row.sessionId, async () => {
+        ports.assertCurrent();
+        if (isSessionClearInProgress(row.sessionId)) return null;
+        const generation = ports.pendingHandoff.readGeneration(row.sessionId);
+        const handoffCurrent = () => !isSessionClearInProgress(row.sessionId)
+          && ports.pendingHandoff.readGeneration(row.sessionId) === generation;
+        const [current] = await ports.client.drizzle
+          .select({
+            id: sessions.id,
+            status: sessions.status,
+            source: sessions.source,
+            sdkSessionId: sessions.sdkSessionId,
+            clearedAt: sessions.clearedAt,
+            agentKind: sessions.agentKind,
+            model: sessions.model,
+            providerId: sessions.providerId,
+          })
+          .from(sessions)
+          .where(eq(sessions.id, row.sessionId))
+          .limit(1);
+        if (
+          !current
+          || current.status !== 'active'
+          || current.source !== 'bot'
+          || current.clearedAt !== stats.clearedAt
+          || current.sdkSessionId !== stats.sdkSessionId
+        ) {
+          return null;
+        }
+
+        const built = await buildBotNativeRotationHandoff({
+          client: ports.client,
+          sessionId: row.sessionId,
+          agentKind: current.agentKind,
+          model: current.model,
+          providerId: current.providerId,
+          sdkSessionId: current.sdkSessionId,
+        });
+        if (!built) return null;
+        ports.assertCurrent();
+        if (!handoffCurrent()) return null;
+
+        await ports.closeSession(row.sessionId);
+        ports.assertCurrent();
+        if (!handoffCurrent()) return null;
+
+        const { updatedAt } = await commitContextRebuildWithPorts(
+          {
+            now: ports.now ?? Date.now,
+            createId,
+            tx: (name: 'context.rebuild', args: ContextRebuildArgs) =>
+              ports.client.tx(name, args, undefined, ports.assertWritable),
+          },
+          row.sessionId,
+          built.handoff,
+          {
+            reason: 'canonical-rotation',
+            sourceUserClientId: built.sourceUserClientId,
+            handoffCoverage: built.handoffCoverage,
+            sourceAgentKind: built.sourceAgentKind,
+            sourceModel: built.sourceModel,
+            sourceProviderId: built.sourceProviderId,
+            expectedClearedAt: current.clearedAt ?? null,
+            expectedSdkSessionId: current.sdkSessionId,
+          },
+        );
+        ports.assertCurrent();
+
+        const canonical = await resolveBotCanonicalSession(row.botId, ports.client).catch((error: unknown) => {
+          ports.log?.warn?.('Canonical lookup failed after rotation, deferring handoff to the next read', {
+            botId: row.botId,
+            sessionId: row.sessionId,
+            code: extractIpcError(error)?.code,
+          });
+          return null;
+        });
+        ports.assertCurrent();
+        if (!handoffCurrent()) return null;
+        if (canonical === null) {
+          ports.pendingHandoff.clear(row.sessionId);
+        } else {
+          if (canonical.sessionId !== row.sessionId) return null;
+          ports.pendingHandoff.set(row.sessionId, built.handoff, generation);
+        }
+        ports.onSessionPatched?.(row.sessionId, {
+          sdkSessionId: null,
+          contextTokens: 0,
+          updatedAt: new Date(updatedAt).toISOString(),
+        });
+
+        return {
+          botId: row.botId,
+          sessionId: row.sessionId,
+          previousSdkSessionId: current.sdkSessionId,
+          reason: decision.reason,
+          messageCount,
+          contentBytes,
+        } satisfies BotCanonicalRotationOutcome;
       });
-      if (!result.created || result.canonicalSessionId === row.sessionId) continue;
-      const outcome: BotCanonicalRotationOutcome = {
-        botId: row.botId,
-        previousSessionId: row.sessionId,
-        nextSessionId: result.canonicalSessionId,
-        reason: decision.reason,
-        messageCount,
-        contentBytes,
-      };
+
+      if (!outcome) continue;
       rotated.push(outcome);
-      ports.log?.info?.('Rotated oversized companion canonical session', {
+      ports.log?.info?.('Rotated oversized companion backing native session', {
         botId: outcome.botId,
-        previousSessionId: outcome.previousSessionId,
-        nextSessionId: outcome.nextSessionId,
+        sessionId: outcome.sessionId,
+        previousSdkSessionId: outcome.previousSdkSessionId,
         reason: outcome.reason,
         messageCount: outcome.messageCount,
         contentBytes: outcome.contentBytes,
@@ -238,7 +767,7 @@ export async function rotateOversizedBotCanonicalSessions(
     } catch (error) {
       ports.assertCurrent();
       if (isSkippableRotationError(error)) continue;
-      ports.log?.warn?.('Skipped companion canonical session rotation after unexpected error', {
+      ports.log?.warn?.('Skipped companion backing native session rotation after unexpected error', {
         botId: row.botId,
         sessionId: row.sessionId,
         reason: decision.reason,
@@ -250,17 +779,69 @@ export async function rotateOversizedBotCanonicalSessions(
 }
 
 export function startBotCanonicalRotationMaintenance(
-  read: () => BotCanonicalRotationPorts | null,
+  read: () => (BotCanonicalRestorePorts & NativeRotationPorts) | null,
   options?: {
+    restoreInitialDelayMs?: number;
     initialDelayMs?: number;
     intervalMs?: number;
     log?: { warn?(message: string, fields?: Record<string, unknown>): void };
   },
 ): () => void {
   const initialDelayMs = options?.initialDelayMs ?? BOT_CANONICAL_ROTATE_INITIAL_DELAY_MS;
+  const restoreInitialDelayMs =
+    options?.restoreInitialDelayMs ?? Math.min(BOT_CANONICAL_RESTORE_INITIAL_DELAY_MS, initialDelayMs);
   const intervalMs = options?.intervalMs ?? BOT_CANONICAL_ROTATE_INTERVAL_MS;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let restoreTimer: ReturnType<typeof setTimeout> | undefined;
+  let restoreInFlight: {
+    client: DbClient;
+    promise: Promise<BotCanonicalRestoreOutcome[]>;
+  } | null = null;
+  let watermarkClient: DbClient | null = null;
+  const compactedPrefixWatermarks = new Map<string, import('./botSessionSlimmingCore.js').BotActivePrefixCompactionWatermark>();
+
+  const guardedPorts = () => {
+    const ports = read();
+    if (!ports || stopped) return null;
+    return {
+      ...ports,
+      assertCurrent() {
+        if (stopped) throw new Error('Companion canonical rotation stopped');
+        ports.assertCurrent();
+      },
+    };
+  };
+
+  const runRestore = (ports: BotCanonicalRestorePorts): Promise<BotCanonicalRestoreOutcome[]> => {
+    if (restoreInFlight?.client === ports.client) {
+      return restoreInFlight.promise;
+    }
+    const promise = runAsBackgroundDbRpc(() => restoreRotatedBotCanonicalSessions(ports));
+    restoreInFlight = { client: ports.client, promise };
+    void promise.then(
+      () => {
+        if (restoreInFlight?.promise === promise) restoreInFlight = null;
+      },
+      () => {
+        if (restoreInFlight?.promise === promise) restoreInFlight = null;
+      },
+    );
+    return promise;
+  };
+
+  const runRestoreOnly = async () => {
+    try {
+      const ports = guardedPorts();
+      if (ports) {
+        await runRestore(ports);
+      }
+    } catch (error) {
+      options?.log?.warn?.('Companion canonical restore sweep postponed', {
+        error: String(error),
+      });
+    }
+  };
 
   const schedule = (delayMs: number) => {
     if (stopped) return;
@@ -272,15 +853,15 @@ export function startBotCanonicalRotationMaintenance(
 
   const scan = async () => {
     try {
-      const ports = read();
-      if (ports && !stopped) {
-        await rotateOversizedBotCanonicalSessions({
-          ...ports,
-          assertCurrent() {
-            if (stopped) throw new Error('Companion canonical rotation stopped');
-            ports.assertCurrent();
-          },
-        });
+      const ports = guardedPorts();
+      if (ports) {
+        if (watermarkClient !== ports.client) {
+          watermarkClient = ports.client;
+          compactedPrefixWatermarks.clear();
+        }
+        await runRestore(ports);
+        await runAsBackgroundDbRpc(() => rotateOversizedBotCanonicalSessions(ports));
+        await runAsBackgroundDbRpc(() => maintainBotSessionsSlimming(ports, compactedPrefixWatermarks));
       }
     } catch (error) {
       options?.log?.warn?.('Companion canonical rotation sweep postponed', {
@@ -291,9 +872,18 @@ export function startBotCanonicalRotationMaintenance(
     }
   };
 
+  if (restoreInitialDelayMs < initialDelayMs) {
+    restoreTimer = setTimeout(() => {
+      restoreTimer = undefined;
+      void runRestoreOnly();
+    }, restoreInitialDelayMs);
+    restoreTimer.unref?.();
+  }
   schedule(initialDelayMs);
   return () => {
     stopped = true;
+    if (restoreTimer !== undefined) clearTimeout(restoreTimer);
+    restoreTimer = undefined;
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
   };

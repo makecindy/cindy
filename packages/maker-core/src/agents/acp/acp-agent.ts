@@ -39,6 +39,7 @@ import { buildReviewReadGrants, type ReviewReadGrant } from '../shared/review-re
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import {
   AcpAccountError,
+  AcpActionRequiredError,
   AcpAuthRequiredError,
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
@@ -126,6 +127,7 @@ export interface AcpEndpointConnectOptions {
   guestWorkspace?: boolean;
   hostToolsOnly?: boolean;
   accountDir?: string;
+  workingDir?: string;
   hostModelRoute?: { providerId: string; model?: string; effort?: Effort };
   sessionId?: string;
 }
@@ -516,11 +518,15 @@ export class AcpAgent extends BaseAgent {
     const libraryRoot = reviewMode || hosted ? undefined : opts[LIBRARY_READ_ROOT];
     const account = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     const accountDir = account && !account.defaultProfile && account.configDir ? account.configDir : undefined;
+    const localWorkingDir = !hosted && !application && !reviewMode && opts.workingDir && opts.workingDir.trim().length > 0
+      ? opts.workingDir
+      : undefined;
     const connectOptions: AcpEndpointConnectOptions = {
       ...(hosted ? { remoteWorkspace: true } : {}),
       ...(hosted?.guest ? { guestWorkspace: true } : {}),
       ...(application ? { hostToolsOnly: true } : {}),
       ...(accountDir ? { accountDir } : {}),
+      ...(localWorkingDir ? { workingDir: localWorkingDir } : {}),
       ...(hostProviderId ? { hostModelRoute: {
         providerId: hostProviderId,
         ...(opts.model ? { model: opts.model } : {}),
@@ -653,7 +659,7 @@ export class AcpAgent extends BaseAgent {
           onEnded: disposeBridge,
         });
       } catch (error) {
-        if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError
+        if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError || error instanceof AcpActionRequiredError
           || error instanceof AcpNetworkError || error instanceof AcpModelCatalogUnavailableError)) {
           await tracked.transport.close().catch(() => {});
         }

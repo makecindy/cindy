@@ -5,6 +5,7 @@ import { createIpcError } from '../../../shared/ipc-errors';
 import { MAX_STATE_JSON_BYTES } from '../../../shared/rightSidebarTabState';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { getTabKind } from './registry';
+import { clearAllBrowserTabNavigations, clearBrowserTabNavigation } from './lib/browserTabNavigation';
 import { browserWebviewPool } from './lib/browserWebviewPool';
 import { unmarkPopupSpawnedTab } from './lib/popupTabs';
 import { closeNativePopupForTab } from './lib/nativePopupTabs';
@@ -283,29 +284,15 @@ function enqueueTabStateWrite(
   return promise;
 }
 
-async function settleTabStateWrites(sessionId: string, tabId: string): Promise<void> {
-  const key = tabStateWriteKey(sessionId, tabId);
+export async function settleTabStateWrites(sessionId?: string, tabId?: string): Promise<void> {
   while (true) {
-    const writes = [
-      activeStateWrites.get(key)?.promise,
-      pendingStateWrites.get(key)?.promise,
-    ].filter((promise): promise is Promise<void> => promise != null);
+    const writes = [...activeStateWrites.values(), ...pendingStateWrites.values()]
+      .filter(({ input }) => (sessionId === undefined || sessionId === input.sessionId) &&
+        (tabId === undefined || tabId === input.id))
+      .map(({ promise }) => promise);
     if (writes.length === 0) return;
     await Promise.allSettled(writes);
   }
-}
-
-async function settleCurrentSessionStateWrites(sessionId: string): Promise<void> {
-  const prefix = `${sessionId}\0`;
-  const writes = [
-    ...[...activeStateWrites.entries()]
-      .filter(([key]) => key.startsWith(prefix))
-      .map(([, item]) => item.promise),
-    ...[...pendingStateWrites.entries()]
-      .filter(([key]) => key.startsWith(prefix))
-      .map(([, item]) => item.promise),
-  ];
-  await Promise.allSettled(writes);
 }
 
 function setBucket(sessionId: string, next: Partial<TabBucket>): TabBucket {
@@ -355,10 +342,9 @@ function validateTabStateSize(state: unknown): void {
 function sanitizeHydratedTabState(kind: string, raw: unknown): unknown {
   if (kind !== 'web-browser' || !raw || typeof raw !== 'object') return raw;
   const state = raw as Record<string, unknown>;
-  if (typeof state.favicon !== 'string') return raw;
-  const normalized = normalizePersistableFavicon(state.favicon);
-  if (normalized === state.favicon) return raw;
-  return { ...state, favicon: normalized };
+  const favicon = typeof state.favicon === 'string' ? normalizePersistableFavicon(state.favicon) : state.favicon;
+  if (favicon === state.favicon && state.isAudible !== true) return raw;
+  return { ...state, favicon, ...(state.isAudible === true ? { isAudible: false } : {}) };
 }
 
 export function getBucket(sessionId: string | null | undefined): TabBucket {
@@ -477,7 +463,7 @@ function tabsEqual(a: readonly TabState[], b: readonly TabState[]): boolean {
 
 export async function refreshSessionFromDb(
   sessionId: string,
-  opts: { forceTabIds?: readonly string[] } = {},
+  opts: { forceTabIds?: readonly string[] | (() => readonly string[]) } = {},
 ): Promise<void> {
   const ipc = ipcApi();
   if (!ipc || !shouldPersist(sessionId)) return;
@@ -498,7 +484,7 @@ export async function refreshSessionFromDb(
     markMemoryOnlySession(sessionId);
     return;
   }
-  const force = new Set(opts.forceTabIds ?? []);
+  const force = new Set(typeof opts.forceTabIds === 'function' ? opts.forceTabIds() : opts.forceTabIds);
   const keepLocal = (tabId: string) => !force.has(tabId) && isTabHostedHere(tabId);
   const localById = new Map(current.tabs.map((tab) => [tab.id, tab]));
   const dbTabs: TabState[] = result.tabs.map((row) => ({
@@ -832,6 +818,7 @@ function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): voi
   persistedStateBaselines.delete(key);
   clearTabGroup(tabId);
   if (kind === 'web-browser' || kind === 'file-browser') browserWebviewPool.release(tabId);
+  clearBrowserTabNavigation(tabId);
   unmarkPopupSpawnedTab(tabId);
   closeNativePopupForTab(tabId);
   if (!isSidebarTabWindow() && isTabPoppedOut(tabId)) {
@@ -1051,7 +1038,7 @@ export async function reorderTabs(sessionId: string, orderedIds: string[]): Prom
   }
   setBucket(sessionId, { tabs: nextTabs });
   try {
-    await settleCurrentSessionStateWrites(sessionId);
+    await settleTabStateWrites(sessionId);
     const ipc = ipcApi();
     if (ipc && shouldPersist(sessionId)) await ipc.reorder({ sessionId, orderedIds });
   } catch (err) {
@@ -1066,6 +1053,7 @@ export async function reorderTabs(sessionId: string, orderedIds: string[]): Prom
 }
 
 export function invalidateSessionCaches(): void {
+  clearAllBrowserTabNavigations();
   const sessionIds = [...cache.keys()];
   cacheGeneration += 1;
   cache.clear();
@@ -1082,10 +1070,8 @@ export function subscribe(listener: Listener): () => void {
 }
 
 export function _resetStore(): void {
-  cacheGeneration += 1;
-  cache.clear();
-  inflight.clear();
-  singletonInflight.clear();
+  listeners.clear();
+  invalidateSessionCaches();
   memoryOnlySessions.clear();
   pendingHandoffBuckets.clear();
   closeInterceptors.clear();
@@ -1096,5 +1082,4 @@ export function _resetStore(): void {
   refreshTimers.clear();
   tabsChangeSubscribed = false;
   resetStateWriteQueue();
-  listeners.clear();
 }

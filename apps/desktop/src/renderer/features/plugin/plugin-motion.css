@@ -625,7 +625,7 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .plugi
     pointer-events: none;
   }
 
-  .plugin-installed-row[data-fixed-actions='false']:has(.plugin-installed-row-hover-actions):not(:focus-within, :hover:not([data-plugin-list-scrolling] *)) .plugin-installed-row-description {
+  .plugin-installed-row[data-fixed-actions='false']:has(.plugin-installed-row-hover-actions):not(:focus-within, :hover:not([data-plugin-list-scrolling] *)) :is(.plugin-installed-row-identity, .plugin-installed-row-description) {
     grid-column-end: -1;
   }
   .plugin-installed-row[data-fixed-actions='true']:not(:focus-within, :hover:not([data-plugin-list-scrolling] *)) .plugin-installed-row-description {
@@ -642,6 +642,11 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .plugi
     flex-direction: column;
     align-items: flex-start;
     gap: var(--space-1);
+  }
+  .plugin-installed-row-badges {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
   }
   .plugin-installed-name {
     display: -webkit-box;

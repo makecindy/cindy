@@ -8,6 +8,7 @@ import {
   countHostedAutomationsByStatus,
   createInitialAutomationFormState,
   deriveAutomationCadenceState,
+  isAutomationFormDirty,
   isHydratedScheduleFresh,
   mergeHydratedSchedule,
   selectHostedAutomations,
@@ -46,7 +47,7 @@ function makeHostedItem(
 }
 
 describe('automationsModel', () => {
-  it('filters by computer, status, and query while sorting active/expired above paused by lastFiredAt desc', () => {
+  it('filters by computer, status, and query with expired history last and excluded from active counts', () => {
     const items: HostedAutomationItem[] = [
       makeHostedItem('mac', 'MacBook', makeSchedule({ id: 'paused-recent', name: 'Nightly', status: 'paused', lastFiredAt: 9_000 })),
       makeHostedItem('mac', 'MacBook', makeSchedule({ id: 'active-old', name: 'Morning PR', status: 'active', lastFiredAt: 2_000 })),
@@ -57,12 +58,14 @@ describe('automationsModel', () => {
     const allSorted = selectHostedAutomations({ items, deviceId: '', statusFilter: 'all', query: '' });
     expect(allSorted.map((item) => item.schedule.id)).toEqual([
       'active-new',
-      'expired-mid',
       'active-old',
       'paused-recent',
+      'expired-mid',
     ]);
 
-    expect(countHostedAutomationsByStatus(items, '')).toEqual({ all: 4, active: 3, paused: 1 });
+    expect(countHostedAutomationsByStatus(items, '')).toEqual({ all: 4, active: 2, paused: 1 });
+    const active = selectHostedAutomations({ items, deviceId: '', statusFilter: 'active', query: '' });
+    expect(active.map(item => item.schedule.id)).toEqual(['active-new', 'active-old']);
     expect(countHostedAutomationsByStatus(items, 'mac')).toEqual({ all: 2, active: 1, paused: 1 });
 
     const pausedOnly = selectHostedAutomations({ items, deviceId: '', statusFilter: 'paused', query: '' });
@@ -154,6 +157,39 @@ describe('automationsModel', () => {
       true,
     );
     expect(manualDraft.runMode).toBe('manual');
+  });
+
+  it('treats only real user input as dirt in the automation form', () => {
+    const pristineCreate = createInitialAutomationFormState(null);
+    expect(isAutomationFormDirty(null, pristineCreate.draft, pristineCreate.cadence, false)).toBe(false);
+    expect(
+      isAutomationFormDirty(null, { ...pristineCreate.draft, name: '   ' }, pristineCreate.cadence, false),
+    ).toBe(false);
+    expect(
+      isAutomationFormDirty(null, { ...pristineCreate.draft, prompt: 'Check CI' }, pristineCreate.cadence, false),
+    ).toBe(true);
+    expect(
+      isAutomationFormDirty(null, { ...pristineCreate.draft, workingDir: '/repo' }, pristineCreate.cadence, false),
+    ).toBe(true);
+    expect(
+      isAutomationFormDirty(null, { ...pristineCreate.draft, model: 'gpt-5.5' }, pristineCreate.cadence, false),
+    ).toBe(true);
+    expect(isAutomationFormDirty(null, pristineCreate.draft, pristineCreate.cadence, true)).toBe(true);
+
+    const editInitial = createInitialAutomationFormState(makeSchedule({ id: 'edit-1' }));
+    expect(isAutomationFormDirty(editInitial, editInitial.draft, editInitial.cadence, false)).toBe(false);
+    expect(
+      isAutomationFormDirty(editInitial, { ...editInitial.draft, name: 'Renamed' }, editInitial.cadence, false),
+    ).toBe(true);
+    expect(
+      isAutomationFormDirty(
+        editInitial,
+        editInitial.draft,
+        { ...editInitial.cadence, clock: '07:45' },
+        false,
+      ),
+    ).toBe(true);
+    expect(isAutomationFormDirty(editInitial, editInitial.draft, editInitial.cadence, true)).toBe(true);
   });
 
   it('ranks 2,000 cross-computer automations accurately and merges hydrated detail with live status/timings', () => {

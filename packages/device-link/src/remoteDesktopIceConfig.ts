@@ -338,6 +338,9 @@ async function resolve<T>(
           Number.isInteger(value) && value >= 400 && value <= 599,
       );
     }
+    if (!validating && status === 404) {
+      outcome = "empty";
+    }
   } finally {
     clearTimeout(timer);
   }

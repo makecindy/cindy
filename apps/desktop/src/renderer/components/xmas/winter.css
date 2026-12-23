@@ -32,6 +32,7 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .winte
 }
 .winter-mascot { left: var(--winter-perch-left, 142px); bottom: 100%; width: 38px; height: 37px; overflow: visible; z-index: 1; --winter-ease-soft: cubic-bezier(.35,0,.24,1); --winter-ease-flick: cubic-bezier(.16,.68,.24,1); }
 .winter-cat-art :is(.winter-eye-rest, .winter-eye-smile) { fill: none; stroke: #fbf9f4; stroke-width: 1.8; stroke-linecap: round; }
+.winter-mascot[data-motion-paused], .winter-mascot[data-motion-paused] * { animation-name: none !important; }
 .winter-mascot[data-no-room] { visibility: hidden; opacity: 0; }
 html[data-winter-dragging], html[data-winter-dragging] * { cursor: grabbing !important; user-select: none; }
 .winter-mascot[data-carry] { z-index: 30; will-change: translate, rotate; }
@@ -99,8 +100,7 @@ html[data-winter-dragging], html[data-winter-dragging] * { cursor: grabbing !imp
 @media (prefers-reduced-motion: no-preference) {
   .winter-lid { transition: d .16s ease-out; }
   .winter-cat-ear { transition: --winter-pose .26s ease-out; }
-  .winter-eye-expression { animation: winter-blink 4.7s step-end infinite; }
-  @keyframes winter-blink { 91% { --winter-open: hidden; --winter-rest: visible; } 94% { --winter-open: visible; --winter-rest: hidden; } }
+  .winter-mascot[data-blinking] .winter-eye-expression { --winter-open: hidden; --winter-rest: visible; }
   .winter-mascot[data-bored] .winter-iris { animation: winter-bored-glance 6s ease-in-out; }
   @keyframes winter-bored-glance { 28%, 49% { --winter-pose: translateX(-1.1px); } 62%, 83% { --winter-pose: translateX(1.1px); } }
   .winter-mascot[data-bored] .winter-tail-sweep { animation: winter-lazy-tail 2.4s ease-in-out .6s; }

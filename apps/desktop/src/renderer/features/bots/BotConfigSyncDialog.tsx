@@ -43,6 +43,8 @@ function errorKeyFor(code: BotConfigSyncErrorCode): string {
       return 'bots.configSync.errors.remoteOffline';
     case 'REMOTE_CONTROL_OFF':
       return 'bots.configSync.errors.remoteControlOff';
+    case 'REMOTE_MAIN_TASK_UNAVAILABLE':
+      return 'bots.configSync.errors.remoteMainTaskUnavailable';
     case 'REMOTE_MODEL_UNAVAILABLE':
       return 'bots.configSync.errors.remoteModelUnavailable';
     case 'DUPLICATE_NAME':
@@ -295,7 +297,11 @@ function BotConfigSyncDialogContent({
           }));
           return;
         }
-        setError(t(errorKeyFor(cause.code), { name: source.bot.name, device: selectedDevice.deviceName }));
+        setError(t(errorKeyFor(cause.code), {
+          name: source.bot.name,
+          device: selectedDevice.deviceName,
+          target: selectedTargetBot?.name,
+        }));
       } else {
         setError(t('bots.configSync.errors.failed', { name: source.bot.name, device: selectedDevice.deviceName }));
       }

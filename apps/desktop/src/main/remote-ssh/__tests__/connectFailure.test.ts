@@ -5,6 +5,9 @@ import {
   PINNED_AGENT_FAILED_CODE,
   SSH_AGENT_UNAVAILABLE_CODE,
   SSH_CONFIG_AUTH_UNSUPPORTED_CODE,
+  SSH_AUTH_TIMEOUT_CODE,
+  SSH_CONNECT_TIMEOUT_CODE,
+  SSH_HANDSHAKE_TIMEOUT_CODE,
 } from '@cindy/maker-remote-ssh';
 
 import { classifyConnectFailure } from '../connect-failure.js';
@@ -49,6 +52,24 @@ describe('classifyConnectFailure', () => {
   it('still classifies auth-shaped failures as SSH_AUTH_FAILED', () => {
     expect(classifyConnectFailure(new Error('Permission denied (publickey)')).code).toBe('SSH_AUTH_FAILED');
     expect(classifyConnectFailure(new Error('All configured authentication methods failed')).code).toBe('SSH_AUTH_FAILED');
+  });
+
+  it('keeps the dial stage of a timeout instead of collapsing it into SSH_CONNECT_FAILED', () => {
+    const noTcp = Object.assign(new Error('SSH connection to 203.0.113.10:2222 timed out before the TCP connection was established.'), {
+      code: SSH_CONNECT_TIMEOUT_CODE,
+    });
+    expect(classifyConnectFailure(noTcp)).toMatchObject({
+      code: 'SSH_CONNECT_TIMEOUT',
+      msg: expect.stringContaining('203.0.113.10:2222'),
+    });
+    const afterTcp = Object.assign(new Error('SSH handshake with 203.0.113.10:2222 timed out after the TCP connection opened'), {
+      code: SSH_HANDSHAKE_TIMEOUT_CODE,
+    });
+    expect(classifyConnectFailure(afterTcp).code).toBe('SSH_HANDSHAKE_TIMEOUT');
+    const afterHandshake = Object.assign(new Error('SSH authentication with 203.0.113.10:2222 timed out after the handshake completed'), {
+      code: SSH_AUTH_TIMEOUT_CODE,
+    });
+    expect(classifyConnectFailure(afterHandshake).code).toBe('SSH_AUTH_TIMEOUT');
   });
 
   it('falls back to SSH_CONNECT_FAILED for network/handshake errors', () => {

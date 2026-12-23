@@ -267,6 +267,8 @@ export interface BotImRuntimePorts {
   readWechatChannelSettings: typeof import('../wechat/channelSettings').readWechatChannelSettings;
   writeWechatBinding(botId: string | null, check: () => void): WechatChannelSettingsState;
   updateRoutingIdentity(id: string, botContextId: string, check: () => void): Promise<BotImConnectionRecord | null>;
+  pluginConnectionViews?(botId?: string): Pick<BotImConnectionListPayload, 'pluginConnections' | 'pluginPairingCandidates' | 'pluginGroupToolsSupported'>;
+  unbindPluginConnectionsForBot?(botId: string): Promise<void>;
   onConnectionsChanged(payload: BotImConnectionListPayload): void;
   onWechatSettingsChanged(settings: WechatChannelSettingsState): void;
   log: { warn(message: string): void; error(message: string): void; info(message: string): void };
@@ -325,6 +327,7 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     return {
       connections: records.map(toView),
       ...(reply ? { personalFeishuReply: reply } : {}),
+      ...ports.pluginConnectionViews?.(botId),
     };
   }
 
@@ -727,6 +730,10 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
 
   async function removeBotImConnectionsForBot(botId: string): Promise<void> {
     const check = captureBinding();
+    if (ports.unbindPluginConnectionsForBot) {
+      await ports.unbindPluginConnectionsForBot(botId);
+      check();
+    }
     await removeDelegatedIMessageGroups(botId);
     check();
     if (readWechatChannelSettings().companionBotId === botId) {

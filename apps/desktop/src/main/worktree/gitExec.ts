@@ -106,6 +106,7 @@ export class GitExecError extends Error {
 
 export interface GitExecOpts {
   disableAutoMaintenance?: boolean;
+  enableLongPaths?: boolean;
   disableFsMonitor?: boolean;
   reuseBuiltinFsMonitor?: boolean;
   repairSafeDirectory?: boolean;
@@ -415,10 +416,9 @@ function execFileOnce(
         },
       );
       if (child.pid !== undefined) {
-        const finishMetric = startWorktreeProbeMetric(args.includes('rev-parse') ? 'rev-parse'
+        child.once('close', startWorktreeProbeMetric(args.includes('rev-parse') ? 'rev-parse'
           : args.includes('worktree') && args.includes('list') ? 'worktree list'
-            : args.includes('status') ? 'status' : 'git other');
-        if (finishMetric) child.once('close', finishMetric);
+            : args.includes('status') ? 'status' : 'git other'));
         if (lowPriority) {
           try {
             os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
@@ -762,6 +762,9 @@ export async function gitExec(
   const prefixArgs: string[] = [];
   if (opts?.disableAutoMaintenance) {
     prefixArgs.push('-c', 'gc.auto=0', '-c', 'maintenance.auto=false');
+  }
+  if (opts?.enableLongPaths && process.platform === 'win32') {
+    prefixArgs.push('-c', 'core.longpaths=true');
   }
   if (opts?.disableFsMonitor) {
     prefixArgs.push('-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false');

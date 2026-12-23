@@ -5,6 +5,7 @@ const MEDIA_CAPABILITY_REQUIREMENTS: Record<MediaCapability, { input: string[]; 
   'image.edit': { input: ['text', 'image'], output: 'image' },
   'video.generate': { input: ['text'], output: 'video' },
   'video.image_to_video': { input: ['text', 'image'], output: 'video' },
+  'audio.generate': { input: ['text'], output: 'audio' },
 };
 
 export function supportsMediaCapability(

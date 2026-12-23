@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -8,6 +9,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { listResumableQueuedSessionIds, loadAgentInputQueueSnapshotState } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { managedBinding, managedRoute, runManagedCoordinator } from '../../../desktop/src/main/profileHandoverLauncher.js';
 import { enterLegacyWriter, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { admitHostProfile } from './handover-admission.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
@@ -356,3 +363,133 @@ for (const change of ['replacement', 'symlink', 'permissions'] as const) {
     }
   });
 }
+
+test('managed Linux handover resumes an unsealed pending ledger with accepted input still in WAL', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async t => {
+  const { paths, clock, registry } = fixture(t, false);
+  const appData = dirname(paths.source);
+  const input = { source: paths.source, appData, platform: 'linux', region: 'global', version: '1.0.0',
+    packaged: true, managed: true, boot: 'linux:' + randomUUID(), machine: 'a'.repeat(64) } as const;
+  const original = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = appData;
+  t.after(() => {
+    if (original === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = original;
+  });
+  const migrations = join(appData, 'drizzle');
+  mkdirSync(migrations);
+  writeFileSync(join(migrations, '0000_test.sql'), 'SELECT 1');
+  const name = 'cindy-fixture.db';
+  const source = join(paths.source, name);
+  const db = new DatabaseSync(source);
+  try {
+    db.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER,
+        active_turn_started_at INTEGER, last_turn_ended_at INTEGER);
+      INSERT INTO sessions(id,status) VALUES ('chat','active');
+      CREATE TABLE messages(session_id TEXT, created_at INTEGER, role TEXT, rewind_at INTEGER, content TEXT);
+      INSERT INTO messages VALUES ('chat',1,'user',NULL,'saved');
+      CREATE TABLE agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER)`);
+  } finally { db.close(); }
+  const main = readFileSync(source);
+  const queue = ['first', 'second'].map((text, i) => ({
+    clientId: 'queued-' + i, text, hostAcceptedAtMs: 100 + i, persistedContent: JSON.stringify({ text }),
+    chatMessage: { role: 'user', content: text }, createOpts: { id: 'chat', agentKind: 'codex' },
+  }));
+  const child = spawnSync(process.execPath, ['-e', `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.exec('PRAGMA wal_autocheckpoint=0');
+    db.prepare("INSERT INTO agent_input_queue_snapshots VALUES ('chat',?,102)").run(process.argv[2]);
+    process.kill(process.pid, 'SIGKILL');
+  `, source, JSON.stringify(queue)], { timeout: 10_000 });
+  assert.equal(child.signal, 'SIGKILL', child.stderr.toString());
+  const wal = readFileSync(source + '-wal');
+  assert.ok(wal.length > 32);
+  const unchanged = () => {
+    assert.deepEqual(readFileSync(source), main);
+    assert.deepEqual(readFileSync(source + '-wal'), wal);
+    assert.equal(readFileSync(join(paths.source, 'settings.json'), 'utf8'), '{"enabled":true}');
+  };
+  unchanged();
+  const control = join(appData, 'control.db');
+  writeFileSync(control, main);
+  writeFileSync(control + '-wal', wal);
+  await checkQueue(control);
+  assert.equal(await managedRoute(input), 'retire');
+  publishLinuxRetirement(paths, paths.source, 'linux:' + randomUUID(), 'fixture', 7);
+  assert.equal(await managedRoute(input), 'coordinate');
+  const binding = managedBinding(input);
+  const first = await openLinuxCutover(paths, clock);
+  let interrupted = false;
+  try {
+    await assert.rejects(admitHostProfile(paths.target, migrations, { ...first.cutover, async prepareProfile() {
+      interrupted = true;
+      throw new Error('stop after pending');
+    } }), { code: 'HANDOVER_UNVERIFIED' });
+  } finally { first.release(); }
+  assert.ok(interrupted);
+  unchanged();
+  const unsealed = { code: 'WRITER_RESTART_REQUIRED' };
+  assert.throws(() => linuxDesktopTarget(paths, paths.source), unsealed);
+  await assert.rejects(managedRoute(input, 'CLIENT'), unsealed);
+  const endpointFile = join(paths.target, 'host-endpoint.json');
+  writeFileSync(endpointFile, '{}');
+  await assert.rejects(managedRoute(input), unsealed);
+  rmSync(endpointFile);
+  const ledger = new DatabaseSync(join(paths.target, WRITER_ADMISSION_LEDGER_FILE));
+  try {
+    assert.equal(ledger.prepare('SELECT state FROM handover').get()?.state, 'pending');
+    ledger.exec("UPDATE handover SET state='host'");
+    await assert.rejects(managedRoute(input), unsealed);
+    ledger.exec("UPDATE handover SET state='pending'");
+  } finally { ledger.close(); }
+  assert.equal(await managedRoute(input), 'coordinate');
+  let starts = 0;
+  const coordinate = (start: Parameters<typeof runManagedCoordinator>[3]['start']) =>
+    runManagedCoordinator(input, child.pid, binding, { async preflight() { return assert.fail('unexpected preflight'); }, start });
+  assert.equal(await coordinate(async () => { starts++; throw new Error('start interrupted'); }), 'VERIFY');
+  assert.equal(starts, 1);
+  unchanged();
+
+  await t.test('restores both queued inputs, blocks the old Desktop and reattaches at the target', {
+    skip: process.platform !== 'linux',
+  }, async () => {
+    const live = await openLinuxCutover(paths, clock);
+    const admit = () => admitHostProfile(paths.target, migrations, live.cutover);
+    let host: Awaited<ReturnType<typeof admit>> | undefined;
+    let close: (() => Promise<void>) | undefined;
+    try {
+      const endpoint = { instanceId: randomUUID(), baseUrl: 'http://127.0.0.1:18080', pid: process.pid };
+      const result = await coordinate(async () => {
+        host = await admit();
+        const token = randomUUID();
+        writeFileSync(join(paths.target, 'host-api-token'), token, { mode: 0o600 });
+        close = await listenForCutoverClient(host.admission!, endpoint, token, async () => live.clientBarrier);
+        writeFileSync(endpointFile, JSON.stringify(endpoint));
+        return { pid: process.pid, exitCode: null, signalCode: null };
+      });
+      assert.equal(result, 'CLIENT');
+      assert.equal(await managedRoute(input, result), 'attach');
+      await assert.rejects(admit(), { code: 'WRITER_STILL_RUNNING' });
+      await assert.rejects(registerDesktop(paths.source), { code: 'EACCES' });
+      assert.deepEqual(readdirSync(registry), []);
+      assert.equal(await managedRoute(input), 'attach');
+      await checkQueue(join(paths.target, name));
+      unchanged();
+    } finally {
+      try { await close?.(); } finally { host?.release(); live.release(); }
+    }
+  });
+
+  async function checkQueue(file: string) {
+    const copy = new Database(file, { readonly: true });
+    const client = createDbClientForHandle({ db: copy, drizzle: drizzle(copy) });
+    try {
+      setCurrentDbClient(client, 'fixture');
+      assert.deepEqual(copy.prepare('SELECT content FROM messages').pluck().all(), ['saved']);
+      assert.deepEqual(await listResumableQueuedSessionIds(), ['chat']);
+      assert.deepEqual((await loadAgentInputQueueSnapshotState('chat', { repair: false })).items, queue);
+    } finally { clearCurrentDbClient(client); copy.close(); }
+  }
+});

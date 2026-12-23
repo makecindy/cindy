@@ -5,7 +5,7 @@ import type { AgentEvent, Session } from '@cindy/maker-core';
 
 import { createLogger } from '../logger.js';
 import { readClaudeApiKey } from './turnUsagePorts.js';
-import { recordSessionTurnSpend } from './turnUsagePorts.js';
+import { recordSessionTurnSpend, recordSessionTurnTokens } from './turnUsagePorts.js';
 import { recordSchedulerTurnCost, recordTurnUsageOnMessage } from './turnUsagePorts.js';
 import { recordModelMismatchOnMessage } from './turnUsagePorts.js';
 import {
@@ -20,6 +20,7 @@ import { getReferenceModelPricing, getCodexProviderSubscriptionValuePrice } from
 import {
   ClaudeOutputLagTimingGuard,
   computeModelUsageDeltas,
+  modelUsageTokenCount,
   type ModelUsageCumulative,
   type ModelUsageDeltaEntry,
 } from '../usage/modelUsageDelta.js';
@@ -335,6 +336,8 @@ export function recordSessionClaudeTurnUsage(
           cacheReadTokensDelta: item.deltas.cacheReadTokens,
           cacheCreateTokensDelta: item.deltas.cacheCreateTokens,
         }));
+        const tokenDelta = resolvedUsageDeltas.reduce((sum, delta) => sum + modelUsageTokenCount(delta), 0);
+        if (tokenDelta > 0) void recordSessionTurnTokens(session.id, tokenDelta);
         const modelUsageWrites: Promise<unknown>[] = [];
         let hasSubscriptionValueRow = false;
         let hasUnpricedNonStandardUsage = false;

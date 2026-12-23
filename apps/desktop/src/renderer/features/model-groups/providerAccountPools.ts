@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import type { TFunction } from 'i18next';
 
@@ -109,6 +110,31 @@ export function accountResetSoon(
 type AccountPoolSource = { api: Window['electronAPI']['subscriptionAccounts'] };
 
 const emptyAccountPools: ReadonlyMap<string, SubscriptionPoolView> = new Map();
+const accountPoolsCache = createOwnerScopedLruCache<string, SubscriptionPoolView>(128);
+
+function readCachedAccountPools(
+  ids: readonly string[],
+  source: AccountPoolSource | undefined,
+): ReadonlyMap<string, SubscriptionPoolView> {
+  if (ids.length === 0) return emptyAccountPools;
+  const out = new Map<string, SubscriptionPoolView>();
+  const owner = getDataOwnerGeneration();
+  for (const id of ids) {
+    const value = accountPoolsCache.get(id, owner, source);
+    if (value) out.set(id, value);
+  }
+  return out.size > 0 ? out : emptyAccountPools;
+}
+
+function writeCachedAccountPool(
+  providerId: string,
+  value: SubscriptionPoolView | null,
+  source: AccountPoolSource | undefined,
+  owner: ReturnType<typeof getDataOwnerGeneration>,
+): void {
+  if (value) accountPoolsCache.set(providerId, value, owner, undefined, source);
+  else accountPoolsCache.delete(providerId, owner, source);
+}
 
 export function useProviderAccountPools(
   providerIds: readonly string[],
@@ -118,12 +144,18 @@ export function useProviderAccountPools(
 ): ReadonlyMap<string, SubscriptionPoolView> {
   const key = [...new Set(providerIds)].sort().join('\n');
   const ids = useMemo(() => (key ? key.split('\n') : []), [key]);
-  const [snapshot, setSnapshot] = useState<{ source?: AccountPoolSource; pools: ReadonlyMap<string, SubscriptionPoolView> }>();
-  const pools = snapshot?.source === source ? snapshot?.pools ?? emptyAccountPools : emptyAccountPools;
+  const [snapshot, setSnapshot] = useState<{ source?: AccountPoolSource; pools: ReadonlyMap<string, SubscriptionPoolView> }>(() => ({
+    source,
+    pools: readCachedAccountPools(ids, source),
+  }));
+  const pools = snapshot?.source === source
+    ? snapshot.pools
+    : readCachedAccountPools(ids, source);
   useEffect(() => {
     const api = source ? source.api : window.electronAPI?.subscriptionAccounts;
+    const owner = getDataOwnerGeneration();
     const setPools = (update: (previous: ReadonlyMap<string, SubscriptionPoolView>) => ReadonlyMap<string, SubscriptionPoolView>) => {
-      setSnapshot(current => ({ source, pools: update(current?.source === source ? current?.pools ?? emptyAccountPools : emptyAccountPools) }));
+      setSnapshot(current => ({ source, pools: update(current?.source === source ? current?.pools ?? emptyAccountPools : readCachedAccountPools(ids, source)) }));
     };
     if (!api || ids.length === 0) {
       setPools(() => emptyAccountPools);
@@ -149,10 +181,12 @@ export function useProviderAccountPools(
           } catch (error) {
             log.warn('provider accounts unavailable for the routing map', error);
           }
-          if (cancelled) return;
+          if (cancelled || (!source && !isDataOwnerGenerationCurrent(owner))) return;
+          const valid = next && Array.isArray(next.accounts) ? next : null;
+          writeCachedAccountPool(providerId, valid, source, owner);
           setPools((previous) => {
             const merged = new Map(previous);
-            if (next && Array.isArray(next.accounts)) merged.set(providerId, next);
+            if (valid) merged.set(providerId, valid);
             else merged.delete(providerId);
             return merged;
           });
@@ -161,7 +195,13 @@ export function useProviderAccountPools(
         reading.delete(providerId);
       }
     };
-    setPools((previous) => new Map([...previous].filter(([id]) => ids.includes(id))));
+    setPools((previous) => {
+      const merged = new Map([...previous].filter(([id]) => ids.includes(id)));
+      for (const [id, value] of readCachedAccountPools(ids, source)) {
+        if (!merged.has(id)) merged.set(id, value);
+      }
+      return merged;
+    });
     for (const providerId of ids) void read(providerId);
     const off = api.onChanged((event) => { if (ids.includes(event.providerId)) void read(event.providerId); });
     return () => {
@@ -176,7 +216,7 @@ export interface RemoteAccountPoolTarget { deviceId: string; providerId: string 
 export const remoteAccountPoolKey = (target: RemoteAccountPoolTarget): string => `${target.deviceId}\u0000${target.providerId}`;
 const REMOTE_POOL_MIN_GAP_MS = 15_000;
 const REMOTE_POOL_TARGET_LIMIT = 12;
-interface SharedRead<T> { at: number; flight: Promise<T | null>; dirty: boolean }
+interface SharedRead<T> { at: number; flight: Promise<T | null>; dirty: boolean; hasValue?: boolean; value?: T | null }
 const sharedRemotePoolReads = new Map<string, SharedRead<SubscriptionPoolView>>();
 const sharedShareQuotaReads = new Map<string, SharedRead<ShareQuotaView>>();
 const SHARE_QUOTA_MIN_GAP_MS = 30_000;
@@ -187,6 +227,19 @@ function rememberSharedRead<T>(reads: Map<string, SharedRead<T>>, key: string, r
 export function resetSharedQuotaReadsForTest(): void {
   sharedRemotePoolReads.clear();
   sharedShareQuotaReads.clear();
+  accountPoolsCache.clear();
+}
+
+function hydrateRemotePools(list: readonly RemoteAccountPoolTarget[]): ReadonlyMap<string, SubscriptionPoolView> {
+  const owner = getDataOwnerGeneration();
+  const out = new Map<string, SubscriptionPoolView>();
+  for (const target of list) {
+    const shared = sharedRemotePoolReads.get(JSON.stringify([owner, target.deviceId, target.providerId]));
+    if (shared && !shared.dirty && shared.hasValue && shared.value) {
+      out.set(remoteAccountPoolKey(target), shared.value);
+    }
+  }
+  return out;
 }
 
 export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoolTarget[], active = true): ReadonlyMap<string, SubscriptionPoolView> {
@@ -196,10 +249,21 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
     return { deviceId: deviceId!, providerId: providerId! };
   }) : []), [key]);
   const foreground = useLiveQuotaForeground(active && list.length > 0);
-  const [pools, setPools] = useState<ReadonlyMap<string, SubscriptionPoolView>>(() => new Map());
+  const [pools, setPools] = useState<ReadonlyMap<string, SubscriptionPoolView>>(() => hydrateRemotePools(list));
   useEffect(() => {
     const wanted = new Set(list.map(remoteAccountPoolKey));
-    setPools((previous) => ([...previous.keys()].every((id) => wanted.has(id)) ? previous : new Map([...previous].filter(([id]) => wanted.has(id)))));
+    const hydrated = hydrateRemotePools(list);
+    setPools((previous) => {
+      const next = new Map([...previous].filter(([id]) => wanted.has(id)));
+      let changed = next.size !== previous.size;
+      for (const [id, value] of hydrated) {
+        if (!next.has(id)) {
+          next.set(id, value);
+          changed = true;
+        }
+      }
+      return changed ? next : previous;
+    });
   }, [list]);
   useEffect(() => {
     const link = window.electronAPI?.deviceLink;
@@ -223,12 +287,20 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
       }
       if (!shared || wait <= 0) {
         const { deviceId, providerId } = entry.target;
-        shared = {
+        const previousValue = shared && !shared.dirty && shared.hasValue ? shared.value : undefined;
+        const nextShared: SharedRead<SubscriptionPoolView> = {
           at: Date.now(),
           dirty: false,
+          ...(previousValue !== undefined ? { hasValue: true, value: previousValue } : {}),
           flight: (link.invoke(deviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{ action: 'read', providerId }], { background: true }) as Promise<SubscriptionPoolView | null>)
-            .then((result) => (result?.providerId === providerId && Array.isArray(result.accounts) ? result : null)),
+            .then((result) => {
+              const valid = result?.providerId === providerId && Array.isArray(result.accounts) ? result : null;
+              nextShared.hasValue = true;
+              nextShared.value = valid;
+              return valid;
+            }),
         };
+        shared = nextShared;
         rememberSharedRead(sharedRemotePoolReads, key, shared);
       }
       entry.reading = true;
@@ -273,7 +345,11 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
           entry.online = false;
           offline.add(key);
           const shared = sharedRemotePoolReads.get(key);
-          if (shared) shared.dirty = true;
+          if (shared) {
+            shared.dirty = true;
+            shared.hasValue = false;
+            shared.value = null;
+          }
           const id = remoteAccountPoolKey(entry.target);
           setPools((previous) => {
             if (!previous.has(id)) return previous;
@@ -302,13 +378,36 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
 export interface ShareQuotaView { group: boolean; partial?: boolean; accounts: ProviderShareQuotaAccount[] }
 const SHARE_QUOTA_LIMIT = 12;
 
+function hydrateShareQuotas(ids: readonly string[]): ReadonlyMap<string, ShareQuotaView> {
+  const owner = getDataOwnerGeneration();
+  const out = new Map<string, ShareQuotaView>();
+  for (const shareId of ids) {
+    const shared = sharedShareQuotaReads.get(JSON.stringify([owner, shareId]));
+    if (shared && !shared.dirty && shared.hasValue && shared.value) {
+      out.set(shareId, shared.value);
+    }
+  }
+  return out;
+}
+
 export function useShareQuotaAccounts(shareIds: readonly string[], active = true): ReadonlyMap<string, ShareQuotaView> {
   const key = [...new Set(shareIds)].sort().slice(0, SHARE_QUOTA_LIMIT).join('\n');
   const ids = useMemo(() => (key ? key.split('\n') : []), [key]);
   const foreground = useLiveQuotaForeground(active && ids.length > 0);
-  const [quota, setQuota] = useState<ReadonlyMap<string, ShareQuotaView>>(() => new Map());
+  const [quota, setQuota] = useState<ReadonlyMap<string, ShareQuotaView>>(() => hydrateShareQuotas(ids));
   useEffect(() => {
-    setQuota((previous) => ([...previous.keys()].every((id) => ids.includes(id)) ? previous : new Map([...previous].filter(([id]) => ids.includes(id)))));
+    const hydrated = hydrateShareQuotas(ids);
+    setQuota((previous) => {
+      const next = new Map([...previous].filter(([id]) => ids.includes(id)));
+      let changed = next.size !== previous.size;
+      for (const [id, value] of hydrated) {
+        if (!next.has(id)) {
+          next.set(id, value);
+          changed = true;
+        }
+      }
+      return changed ? next : previous;
+    });
   }, [ids]);
   useEffect(() => {
     const api = window.electronAPI?.providerShare;
@@ -319,13 +418,21 @@ export function useShareQuotaAccounts(shareIds: readonly string[], active = true
       const key = JSON.stringify([owner, shareId]);
       let shared = sharedShareQuotaReads.get(key);
       if (!shared || Date.now() - shared.at >= SHARE_QUOTA_MIN_GAP_MS) {
-        shared = {
+        const previousValue = shared && !shared.dirty && shared.hasValue ? shared.value : undefined;
+        const nextShared: SharedRead<ShareQuotaView> = {
           at: Date.now(),
           dirty: false,
+          ...(previousValue !== undefined ? { hasValue: true, value: previousValue } : {}),
           flight: api.command({ action: 'insights', shareId, includeUsage: false })
-            .then((view): ShareQuotaView | null => (view?.status?.quota === 'ready' && view.quota && Array.isArray(view.quota.accounts)
-              ? { group: view.quota.group === true, partial: view.quota.partial === true, accounts: view.quota.accounts } : null)),
+            .then((view): ShareQuotaView | null => {
+              const valid = view?.status?.quota === 'ready' && view.quota && Array.isArray(view.quota.accounts)
+                ? { group: view.quota.group === true, partial: view.quota.partial === true, accounts: view.quota.accounts } : null;
+              nextShared.hasValue = true;
+              nextShared.value = valid;
+              return valid;
+            }),
         };
+        shared = nextShared;
         rememberSharedRead(sharedShareQuotaReads, key, shared);
       }
       void shared.flight

@@ -45,6 +45,8 @@
     "alwaysAllow": "このタスクで常に許可",
     "alwaysAllowAccessibility": "このタスクで権限リクエストを常に許可",
     "alwaysAllowConfirm": "このタスクで許可を確認",
+    "alwaysAllowForgePlugin": "常に許可",
+    "alwaysAllowForgePluginAccessibility": "このローカル開発プラグインのインストールと更新を常に許可",
     "allowOnce": "1回だけ許可",
     "allowOnceAccessibility": "権限リクエストを1回だけ許可",
     "allowOnceConfirm": "1回だけ許可を確認",

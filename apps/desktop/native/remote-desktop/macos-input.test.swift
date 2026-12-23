@@ -1,3 +1,67 @@
+do {
+  let app = AXUIElementCreateApplication(getpid())
+  let field = AXUIElementCreateApplication(getppid())
+  let leaf = AXUIElementCreateApplication(1)
+  func hit(_ role: String, focused: AXUIElement? = nil, enabled: Bool = true,
+           writable: Bool = true, child: String? = nil) -> Bool? {
+    desktopEditableHit(child == nil ? field : leaf, in: app, read: { node, key in
+      switch key {
+      case kAXRoleAttribute: return (CFEqual(node, leaf) ? child! : role) as CFString
+      case kAXEnabledAttribute: return enabled as CFBoolean
+      case kAXFocusedUIElementAttribute: return focused
+      case kAXParentAttribute: return CFEqual(node, leaf) ? field : nil
+      case kAXSubroleAttribute, kAXFocusedAttribute: return nil
+      default: preconditionFailure("Unexpected field attribute")
+      }
+    }, writable: { _ in writable })
+  }
+  precondition(hit(kAXScrollAreaRole) == nil)
+  precondition(hit("AXWebArea") == nil)
+  for role in ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"] {
+    precondition(hit(role, focused: field) == true)
+    precondition(hit(role, focused: field, child: "AXStaticText") == true)
+    precondition(hit(role, focused: field, child: "AXButton") == false)
+    precondition(hit(role, focused: field, child: "AXLink") == false)
+    precondition(hit(role, focused: app) == false)
+    precondition(hit(role, focused: field, enabled: false) == false)
+    precondition(hit(role, focused: field, writable: false) == false)
+  }
+  precondition(hit("AXButton", focused: field) == false)
+  precondition(hit("AXCheckBox", focused: field) == false)
+}
+
+do {
+  let child = AXUIElementCreateApplication(getpid())
+  let parent = AXUIElementCreateApplication(getppid())
+  precondition(handoffSecureResult(nil)["error"] as? String == "unavailable")
+  for failure in [AXError.cannotComplete, .apiDisabled, .invalidUIElement] {
+    let failed = handoffSecureResult(child) { _, _ in (failure, nil) }
+    precondition(failed["error"] as? String == "unavailable")
+    let failedParent = handoffSecureResult(child) { _, key in
+      key == kAXSubroleAttribute ? (.attributeUnsupported, nil) : (failure, nil)
+    }
+    precondition(failedParent["error"] as? String == "unavailable")
+  }
+  let ordinary = handoffSecureResult(child) { _, key in
+    key == kAXSubroleAttribute ? (.attributeUnsupported, nil) : (.noValue, nil)
+  }
+  precondition(ordinary["secure"] as? Bool == false)
+  let protected = handoffSecureResult(child) { target, key in
+    if key == kAXParentAttribute { return (.success, parent) }
+    return CFEqual(target, parent) ? (.success, "AXSecureTextField" as CFString) : (.noValue, nil)
+  }
+  precondition(protected["secure"] as? Bool == true)
+  precondition(handoffSecureTarget(["pid": Int(getpid()), "point": [1.0]])["error"] as? String == "unavailable")
+}
+
+do {
+  let initialLocation = location
+  let initialClickTime = lastClickAt
+  prewarmMouseEventCreation()
+  precondition(buttons.isEmpty && keys.isEmpty && location == initialLocation)
+  precondition(clickCount == 0 && lastClickButton == -1 && lastClickAt == initialClickTime)
+}
+
 for down in [true, false] {
   keys = []
   let desktop = makeKeyEvent(103, down)!
@@ -21,8 +85,44 @@ for down in [true, false] {
   precondition(letter.flags.intersection([.maskSecondaryFn, .maskNumericPad, .maskControl, .maskCommand, .maskShift]).isEmpty,
                "Previous shortcut flags must not leak into ordinary typing")
   let control = makeKeyEvent(59, down)!
+  precondition(control.type == .flagsChanged, "Modifier keys must emit flagsChanged")
   precondition(!control.flags.contains(.maskSecondaryFn), "Control must not inherit F11's Fn state")
+
+  keys = [60]
+  let rightShift = makeKeyEvent(60, down)!
+  precondition(rightShift.type == .flagsChanged && rightShift.flags.contains(.maskShift))
+  precondition((rightShift.flags.rawValue & 0x000004) != 0, "Right Shift must set right-side mask")
+
+  keys = [54]
+  let rightCmd = makeKeyEvent(54, down)!
+  precondition(rightCmd.type == .flagsChanged && rightCmd.flags.contains(.maskCommand))
+  precondition((rightCmd.flags.rawValue & 0x000010) != 0, "Right Command must set right-side mask")
+
+  keys = []
+  capsLockActive = true
+  let caps = makeKeyEvent(57, down)!
+  precondition(caps.type == .flagsChanged && caps.flags.contains(.maskAlphaShift))
+  let upperLetter = makeKeyEvent(0, down)!
+  precondition(upperLetter.type == (down ? .keyDown : .keyUp))
+  precondition(upperLetter.flags.contains(.maskAlphaShift))
+  capsLockActive = false
 }
+precondition(keyCodes["CapsLock"] == 57 && keyCodes["ShiftRight"] == 60 && keyCodes["ControlRight"] == 62 && keyCodes["AltRight"] == 61 && keyCodes["MetaRight"] == 54)
+keys = []
+capsLockActive = false
+precondition(applyCapsLockState(true) && capsLockActive)
+precondition(!applyCapsLockState(true) && capsLockActive)
+precondition(!applyCapsLockState(false) && capsLockActive)
+keys = [57]
+releaseAll()
+precondition(keys.isEmpty && capsLockActive, "releaseAll must clear held keys without resetting latched Caps Lock")
+precondition(applyCapsLockState(true) && !capsLockActive)
+precondition(!applyCapsLockState(false) && !capsLockActive)
+precondition(nextInputSourceIndex(ids: [], currentId: nil) == nil)
+precondition(nextInputSourceIndex(ids: ["abc"], currentId: "abc") == nil)
+precondition(nextInputSourceIndex(ids: ["abc", "pinyin"], currentId: "abc") == 1)
+precondition(nextInputSourceIndex(ids: ["abc", "pinyin"], currentId: "pinyin") == 0)
+precondition(nextInputSourceIndex(ids: ["abc", "pinyin"], currentId: "other") == 0)
 print("native keyboard flags passed")
 
 for press: Int64 in [36, 100000] {
@@ -48,11 +148,24 @@ for phase in [0, 1, 2, 0] {
 }
 
 do {
+  let target = HandoffConfine(window: 71, pid: 20)
+  let point = CGPoint(x: -80, y: -50)
+  precondition(confineHit(target, point, primaryHeight: 900) { hit in
+    hit == CGPoint(x: -80, y: 950) ? 71 : 0
+  })
+  precondition(!confineHit(target, point, primaryHeight: 900) { _ in 72 }, "Another window of the same app must block input")
+  precondition(!confineHit(target, point, primaryHeight: 900) { _ in 0 }, "An unknown recipient must block input")
+}
+do {
   let absent = HandoffConfine(window: 0xFFFF_FFF0, pid: 99_999_999)
   keys = []; buttons = []; location = CGPoint(x: 40, y: 50)
   precondition(confined(["kind": "move", "x": 0.5, "y": 0.5], absent) == nil, "No window, no pointer")
   precondition(confined(["kind": "button", "button": 0, "down": true, "x": 0.5, "y": 0.5], absent) == nil)
-  let up = confined(["kind": "button", "button": 0, "down": false, "x": 0.9, "y": 0.9], absent)
+  let release: [String: Any] = ["kind": "button", "button": 0, "down": false, "x": 0.9, "y": 0.9]
+  precondition(confined(release, absent) == nil, "A blocked press must not send a stray release")
+  buttons = [0]
+  let up = confined(release, absent)
+  buttons = []
   precondition(up?["x"] as? Double == 40 && up?["y"] as? Double == 50, "A release always lands where the pointer is")
   precondition(confined(["kind": "scroll", "dx": 0.0, "dy": 3.0], absent) == nil)
   precondition(confined(["kind": "text", "text": "a"], absent) == nil, "Typing only while the app is focused")
@@ -205,6 +318,18 @@ do {
   let fallbackExit = LockKeys { results.append(($0, $1)) }
   fallbackExit.finish(code: 0, fallback: true)
   precondition(results.count == 1 && results[0] == (true, 0))
+}
+do {
+  var health = AwayGuardHealth(lastPing: 10)
+  precondition(health.lockReason(now: 39.99, callerAlive: true) == nil)
+  health.lastPing = 39
+  precondition(health.lockReason(now: 40, callerAlive: true) == nil)
+  precondition(health.lockReason(now: 40, callerAlive: false) == "main-gone")
+  precondition(health.lockReason(now: 69, callerAlive: true) == "main-timeout")
+  precondition(health.needsRetry(now: 69, callerAlive: true))
+  precondition(!health.needsRetry(now: 69, callerAlive: false))
+  health.lastPing = 70
+  precondition(!health.needsRetry(now: 71, callerAlive: true))
 }
 print("native away input gate passed")
 
@@ -369,17 +494,56 @@ do {
     if let match = match { precondition(match.serial == 5) }
     return match?.intent
   }
-  for cancel in [true, false] {
-    precondition(stroke("MetaLeft", true) == nil)
+  for command in ["MetaLeft", "MetaRight"] {
+    for cancel in [true, false] {
+      precondition(stroke(command, true) == nil)
+      precondition(stroke("Tab", true) == nil)
+      precondition(stroke("Tab", false) == nil)
+      if cancel {
+        precondition(stroke("Escape", true) == nil)
+        precondition(stroke("Escape", false) == nil)
+        precondition(stroke(command, false) == nil)
+      } else {
+        guard case .switched(42)? = stroke(command, false) else { fatalError() }
+      }
+    }
+  }
+  for (command, shift) in [("MetaLeft", "ShiftRight"), ("MetaRight", "ShiftLeft"), ("MetaRight", "ShiftRight")] {
+    precondition(stroke(command, true) == nil)
     precondition(stroke("Tab", true) == nil)
     precondition(stroke("Tab", false) == nil)
-    if cancel {
-      precondition(stroke("Escape", true) == nil)
-      precondition(stroke("Escape", false) == nil)
-      precondition(stroke("MetaLeft", false) == nil)
-    } else {
-      guard case .switched(42)? = stroke("MetaLeft", false) else { fatalError() }
-    }
+    precondition(stroke(shift, true) == nil)
+    precondition(stroke("Tab", true) == nil)
+    precondition(stroke("Tab", false) == nil)
+    precondition(stroke(shift, false) == nil)
+    guard case .switched(42)? = stroke(command, false) else { fatalError() }
   }
 }
 print("native privacy gesture guard passed")
+
+do {
+  var gate = ViewerShortcutGate()
+  precondition(gate.handle(keyCode: 0, down: true, flags: [], frontmostMatchesCaller: true) == .pass)
+  precondition(gate.handle(keyCode: 8, down: true, flags: [.maskCommand], frontmostMatchesCaller: true) == .pass)
+  precondition(gate.handle(keyCode: 48, down: true, flags: [.maskCommand], frontmostMatchesCaller: false) == .pass)
+  precondition(gate.handle(keyCode: 48, down: true, flags: [.maskCommand], frontmostMatchesCaller: true) == .forward(code: "Tab", down: true))
+  precondition(gate.handle(keyCode: 48, down: false, flags: [], frontmostMatchesCaller: false) == .forward(code: "Tab", down: false))
+  precondition(gate.handle(keyCode: 49, down: true, flags: [.maskCommand], frontmostMatchesCaller: true) == .forward(code: "Space", down: true))
+  precondition(gate.handle(keyCode: 49, down: false, flags: [.maskCommand], frontmostMatchesCaller: true) == .forward(code: "Space", down: false))
+  precondition(gate.handle(keyCode: 49, down: true, flags: [.maskControl], frontmostMatchesCaller: true) == .forward(code: "Space", down: true))
+  precondition(gate.handle(keyCode: 49, down: false, flags: [.maskControl], frontmostMatchesCaller: true) == .forward(code: "Space", down: false))
+  precondition(gate.handle(keyCode: 126, down: true, flags: [.maskControl], frontmostMatchesCaller: true) == .forward(code: "ArrowUp", down: true))
+  precondition(gate.handle(keyCode: 126, down: false, flags: [.maskControl], frontmostMatchesCaller: true) == .forward(code: "ArrowUp", down: false))
+  precondition(gate.handle(keyCode: 4, down: true, flags: [.maskCommand], frontmostMatchesCaller: true) == .forward(code: "KeyH", down: true))
+  precondition(gate.handle(keyCode: 4, down: false, flags: [.maskCommand], frontmostMatchesCaller: true) == .forward(code: "KeyH", down: false))
+  precondition(gate.handle(keyCode: 53, down: true, flags: [.maskCommand, .maskAlternate], frontmostMatchesCaller: true) == .forward(code: "Escape", down: true))
+  precondition(gate.handle(keyCode: 53, down: false, flags: [.maskCommand, .maskAlternate], frontmostMatchesCaller: true) == .forward(code: "Escape", down: false))
+  precondition(gate.handle(keyCode: 103, down: true, flags: [], frontmostMatchesCaller: true) == .forward(code: "F11", down: true))
+  precondition(gate.handle(keyCode: 103, down: false, flags: [], frontmostMatchesCaller: true) == .forward(code: "F11", down: false))
+  precondition(gate.handle(keyCode: 53, down: true, flags: [.maskControl, .maskAlternate], frontmostMatchesCaller: true) == .escape)
+  precondition(!gate.active)
+  precondition(gate.handle(keyCode: 48, down: true, flags: [.maskCommand], frontmostMatchesCaller: true) == .pass)
+  let encoded = viewerShortcutLine(code: "Tab", down: true, flags: [.maskCommand, .maskShift], isRepeat: false)
+  precondition(encoded != nil && encoded!.contains("\"Tab\"") && encoded!.contains("\"meta\":true") && encoded!.contains("\"shift\":true"))
+}
+print("native viewer shortcut gate passed")

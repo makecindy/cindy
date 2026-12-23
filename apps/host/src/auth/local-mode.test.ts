@@ -252,7 +252,7 @@ test('account switch can await nested invalidation and finish shutdown without a
     assert.deepEqual(f.prepared, []);
   } finally { finishSwitch.resolve(); }
   assert.deepEqual((await outer).errors, []);
-  await finishHostShutdown(f.boundary, { stopAccepting: handoff => handoff, closeAllConnections: noop }, {
+  await finishHostShutdown(f.boundary, { stopAccepting: async handoff => { await handoff; return { drained: true }; }, closeAllConnections: noop }, {
     handoff: async () => {}, prepare: async () => {}, dispose: async () => { order.push('shutdown'); },
     stopProxy: async () => {}, closeResources: noop, releaseService: noop,
   });

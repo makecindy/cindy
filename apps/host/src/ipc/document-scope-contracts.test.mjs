@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { createHostIpcDocumentPolicy, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.ts';
 import { createHostServer } from '../server.mjs';
@@ -36,7 +36,8 @@ class FakeSender extends EventEmitter {
   }
 }
 
-async function setup(t) {
+async function setup(t, extraBindings = {}) {
+  const registered = [...entries, ...Object.keys(extraBindings).map(channel => findHostIpcEntry(channel))];
   let active = owner;
   const writes = [], seen = [], settled = new Map();
   let gate;
@@ -85,7 +86,8 @@ async function setup(t) {
       } finally { finished(entry.channel + ':' + value).resolve(); }
     };
   }
-  const route = createHostIpcRoute({ instanceId: 'host', entries, readOwnerStamp: () => active, assertWritable() {}, bindings });
+  const route = createHostIpcRoute({ instanceId: 'host', entries: registered, readOwnerStamp: () => active, assertWritable() {},
+    bindings: { ...bindings, ...extraBindings } });
   const token = randomUUID(), streams = [], handles = new Map();
   const server = createHostServer({ instanceId: 'host', token, ipcRoute: route, events: createEventHub(),
     readSessionOwnerStamp: () => active, isOwnerReady: () => true,
@@ -135,9 +137,9 @@ async function setup(t) {
     on(channel, listener) { listeners.set(channel, listener); },
   };
   const admit = { 'trusted-app-renderer': () => {}, 'trusted-main-shell-renderer': () => {}, 'trusted-main-window-main-frame': () => {} };
-  assert.deepEqual(registerHostIpcProxies({ ipcMain, proxy, admit, entries }).sort(), entries.map(entry => entry.channel).sort());
-  const send = (sender, entry, value) => {
-    if (!isEvent(entry)) return handlers.get(entry.channel)({ sender }, value);
+  assert.deepEqual(registerHostIpcProxies({ ipcMain, proxy, admit, entries: registered }).sort(), registered.map(entry => entry.channel).sort());
+  const send = (sender, entry, value, ...args) => {
+    if (!isEvent(entry)) return handlers.get(entry.channel)({ sender }, value, ...args);
     listeners.get(entry.channel)({ sender }, value);
     return finished(entry.channel + ':' + value).promise;
   };
@@ -274,4 +276,31 @@ test('contracts without a document scope keep their previous route behaviour and
   assert.equal(await f.forge(fixtures.plainInvoke, 'forged-document', { headers: { origin: f.baseUrl } }), 403);
   assert.equal(f.route.authenticatedDocument(f.connection.current.id, forged.callerDocument, f.owner()), null);
   assert.deepEqual(f.controls, []);
+});
+
+test('provider refresh saves share the discovery window while manual saves need no live stream', { timeout: 20000 }, async t => {
+  const discovery = findHostIpcEntry('maker:provider:models-fetch');
+  const update = findHostIpcEntry('maker:provider:custom:update');
+  let discoveryLifetime;
+  const f = await setup(t, {
+    [discovery.channel]: (_, ctx) => {
+      discoveryLifetime = getHostDocumentLifetime(ctx);
+      return { ok: true, models: [], listingReceipt: 'fixture-receipt' };
+    },
+    [update.channel]: ([, , options], ctx) => {
+      if (options?.listingReceipts?.codex) assert.equal(getHostDocumentLifetime(ctx), discoveryLifetime);
+      return { ok: true };
+    },
+  });
+  const sender = new FakeSender();
+  const fetched = await f.send(sender, discovery, { agent: 'codex', authMethod: 'none', baseUrl: 'http://localhost' });
+  assert.deepEqual(await f.send(sender, update, { name: 'Fixture' }, {}, { listingReceipts: { codex: fetched.listingReceipt } }),
+    { ok: true });
+  assert.equal(f.sentBody(update.channel).documentTicket, f.sentBody(discovery.channel).documentTicket);
+  f.connection.current.stop();
+  f.connection.current = undefined;
+  for (const args of [[], [{}, { listingReceipts: {} }]]) {
+    assert.deepEqual(await f.send(sender, update, { name: 'Renamed' }, ...args), { ok: true });
+    assert.equal('documentTicket' in f.sentBody(update.channel), false);
+  }
 });

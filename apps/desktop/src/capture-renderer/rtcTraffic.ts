@@ -41,7 +41,8 @@ export function createRtcTrafficObserver(report: (sent: number, received: number
           pc.close();
         });
         closing.add(read);
-        void read.finally(() => closing.delete(read));
+        void read.then(() => closing.delete(read), () => closing.delete(read));
+        return read;
       };
     },
     async finish(dispose: () => void) {

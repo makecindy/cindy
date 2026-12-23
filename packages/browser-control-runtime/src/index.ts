@@ -33,8 +33,12 @@ export {
 } from './runtime.js';
 export type { WindowsChromeProcessControl } from './shim/chrome-startup.js';
 export { ManagedChromeOwnershipError, type WindowsChromeProxyGuard } from './shim/managed-chrome-ownership.js';
-export { createWindowsChromeProxyGuard } from './_generated/extension/src/browser/local-dispatch.runtime.js';
+export { createWindowsChromeProxyGuard } from './shim/windows-chrome-handoff.js';
 export { setBrowserRuntimeConfig as setBrowserControlRuntimeConfig } from './shim/runtime-config-snapshot.js';
+export {
+  setBrowserLaunchDisplayEnvProvider,
+  type BrowserLaunchDisplayEnv,
+} from './shim/chrome-launch-env.js';
 export { refreshBrowserRuntimeConfigDir } from './shim/_local/text-utils.js';
 export { isPublicHttpResourceUrl } from './resource-url-policy.js';
 export {
@@ -50,7 +54,9 @@ export { assertRecipeCommand } from './recipe-command.js';
 export { RecipeBrowserSessions, type RecipeTransport } from './recipe-sessions.js';
 export { DEFAULT_UPLOAD_DIR as browserUploadDirectory } from './_generated/extension/src/browser/paths.js';
 export {
+  managedCommandHasExactArg,
   managedProfilePidOwnsCdpPort,
+  parseLinuxProcCmdline,
   pidIsManagedChromeForProfile,
   readManagedProfileOwnerPid,
 } from './_generated/extension/src/browser/chrome.js';

@@ -1,4 +1,5 @@
 mod capture_protocol;
+mod gpu_capture;
 mod naming;
 mod pipe;
 mod win;

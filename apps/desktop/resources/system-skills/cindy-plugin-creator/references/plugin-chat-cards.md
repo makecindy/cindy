@@ -45,6 +45,13 @@ cindy.onHostMessage(async function (msg) {
   声明,点击链路由主机独占,你写不了 onclick、也伪造不了点击。动作 id 限
   `[A-Za-z0-9_:-]` ≤128 字符(含 `:`,可直接用第三方 customId);不合法的值主机只丢该属性
   (按钮还在但点不动)。发交互卡时把 `card-update` 的 `v` 标 `2`(可选,声明意图);
+- **手机任务快捷入口**：给当前任务可重复打开的预览按钮加上
+  `<button data-ghost-action="open_phone" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="星际旅行">试玩</button>`。
+  图标可选 `gamepad`、`globe` 或 `panel`，可选标题最多 80 字，默认沿用按钮文字。每张卡只取第一个有效入口，
+  由手机按使用情况放在任务右上角或「更多」里。只标记普通的打开操作，保留卡片原按钮供旧版使用。
+  点击仍走同一条 `card-action` 回调，使用当次 `mobilePageId` 打开预览，不保存临时网址。
+  停止预览时更新原卡移除标记。禁用、表单、输入、链接、开关和模型选择等按钮不能作为快捷入口。
+  不要把发送、发布、删除等有副作用的操作标成入口。
 - **点击后的「处理中」反馈**(新版 Cindy):要等网络或交给 Agent 的按钮再加
   `data-ghost-pending-label="正在发…"`(纯文字 ≤32 字)。用户点击后,主机让这颗按钮转圈并显示这段文字、
   其他按钮锁定,一直保持到你答复——不要自己在卡里画「发送中」去掩盖,也不必靠快速重画卡片来顶住状态。
