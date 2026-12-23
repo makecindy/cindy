@@ -2482,7 +2482,12 @@ describe('plugin engine automatic compaction through the production event pipeli
       agentUpdate({ sessionUpdate: 'usage_update', used: 45_177, size: 1_048_576 });
       await vi.waitFor(() => expect(forwarded().some(value => value.type === 'compact_boundary')).toBe(true));
       const boundary = forwarded().find(value => value.type === 'compact_boundary')!;
-      expect(boundary.data).toEqual({ trigger: 'auto', preTokens: 486_723, postTokens: 45_177 });
+      expect(boundary.data).toEqual({
+        boundaryId: expect.stringMatching(/^acp-compact:/),
+        trigger: 'auto',
+        preTokens: 486_723,
+        postTokens: 45_177,
+      });
       expect(boundary.turnScope).toBeUndefined();
       expect(h.deps.wireNoteMemory.compact).toHaveBeenCalledWith('task');
       expect(h.activity.isSessionInTurn('task')).toBe(true);
