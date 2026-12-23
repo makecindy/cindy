@@ -11,7 +11,7 @@ import androidx.annotation.RequiresApi
 internal object Api30ExitReasonReader {
   private const val TAG = "CindyCrashDiag"
   private const val MAX_EXIT_REASONS = CrashDiagnosticsLogic.MAX_STORED_RECORDS
-  private const val MAX_ANR_TRACE_BYTES = 192 * 1024
+  private const val MAX_ANR_SCAN_BYTES = 1024 * 1024
 
   fun publishScene(context: Context, value: String?) {
     try {
@@ -45,7 +45,7 @@ internal object Api30ExitReasonReader {
       if (cached != null) continue
       val description = try { info.description } catch (_: RuntimeException) { null }
       val anr = if (info.reason == ApplicationExitInfo.REASON_ANR) {
-        AnrReader.extract(AnrReader.read(MAX_ANR_TRACE_BYTES) { info.traceInputStream }, description, info.pid)
+        AnrReader.readAndExtract(MAX_ANR_SCAN_BYTES, description, info.pid) { info.traceInputStream }
       } else null
       val summary = when {
         anr != null -> anr.trace

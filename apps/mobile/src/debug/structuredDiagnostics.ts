@@ -18,6 +18,7 @@ import {
   type StructuredDiagnosticSendResult,
   type StructuredDiagnosticsStatus,
 } from '@cindy/maker-shared/diagnostic-events';
+import { safeCrashId } from './androidCrashEvidence';
 import {
   readAutoDiagnosticsPreference,
   resolveMobileAutoDiagnosticsDefault,
@@ -36,6 +37,7 @@ import type { StoredCrashDiagnosticsSnapshot } from './nativeCrashDiagnostics';
 export const STRUCTURED_DIAGNOSTIC_FETCH_TIMEOUT_MS = 20_000;
 const MAX_REMEMBERED_UPLOAD_CODES = 8;
 const MAX_SNAPSHOT_FLUSH_ATTEMPTS = 4;
+const MAX_KNOWN_AUTO_REPORTED_KEYS = 128;
 
 export interface DiagnosticFetchResponse {
   status: number;
@@ -247,7 +249,18 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
   let crashSyncInFlight: Promise<void> | null = null;
   let oneShotInFlight = false;
   const pendingCrashAckByEventKey = new Map<string, { kind: 'native' | 'js'; id: string }>();
+  const knownAutoReportedKeys = new Set<string>();
   let state: AutoDiagnosticsState = snapshotState();
+
+  function rememberAutoReportedKey(key: string): void {
+    knownAutoReportedKeys.delete(key);
+    knownAutoReportedKeys.add(key);
+    while (knownAutoReportedKeys.size > MAX_KNOWN_AUTO_REPORTED_KEYS) {
+      const oldest = knownAutoReportedKeys.keys().next().value;
+      if (oldest === undefined) break;
+      knownAutoReportedKeys.delete(oldest);
+    }
+  }
 
   function crashEventKey({ code, ts, meta }: StructuredDiagnosticEventInput): string {
     const id = (meta as { code?: unknown } | undefined)?.code;
@@ -255,8 +268,9 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     return `${typeof code === 'string' ? code : ''}:${typeof ts === 'number' ? ts : ''}`;
   }
 
-  function resetInSessionCrashTracking(): void {
+  function resetInSessionCrashTracking(clearKnown = false): void {
     pendingCrashAckByEventKey.clear();
+    if (clearKnown) knownAutoReportedKeys.clear();
   }
 
   const rememberUploadCode = (batchId: string, uploadCode: string) => {
@@ -285,21 +299,34 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
 
   const sendBatch = baseSendBatch
     ? async (batch: StructuredDiagnosticBatch): Promise<StructuredDiagnosticSendResult> => {
+      const epoch = crashEpoch;
       const result = await baseSendBatch(batch);
-      if (result.ok && pendingCrashAckByEventKey.size > 0) {
-        const nativeIds: string[] = [];
-        const jsIds: string[] = [];
+      if (result.ok && epoch === crashEpoch && !disposed) {
+        const nativeIds = new Set<string>();
+        const jsIds = new Set<string>();
         for (const event of batch.events) {
           const key = crashEventKey(event);
           const tracked = pendingCrashAckByEventKey.get(key);
-          if (!tracked) continue;
-          pendingCrashAckByEventKey.delete(key);
-          if (tracked.kind === 'native') nativeIds.push(tracked.id);
-          else jsIds.push(tracked.id);
+          if (tracked) {
+            pendingCrashAckByEventKey.delete(key);
+            rememberAutoReportedKey(key);
+            if (tracked.kind === 'native') nativeIds.add(tracked.id);
+            else jsIds.add(tracked.id);
+            continue;
+          }
+          if (typeof event.code === 'string' && event.code.startsWith('NATIVE_')) {
+            const nativeId = safeCrashId((event.meta as { code?: unknown } | undefined)?.code);
+            if (nativeId && !knownAutoReportedKeys.has(nativeId)) {
+              rememberAutoReportedKey(nativeId);
+              nativeIds.add(nativeId);
+            }
+          } else if (typeof event.code === 'string' && event.code.startsWith('JS_LAUNCH_')) {
+            rememberAutoReportedKey(key);
+          }
         }
-        if ((nativeIds.length > 0 || jsIds.length > 0) && deps.acknowledgeStoredCrashes) {
+        if ((nativeIds.size > 0 || jsIds.size > 0) && deps.acknowledgeStoredCrashes) {
           try {
-            await deps.acknowledgeStoredCrashes({ nativeIds, jsIds });
+            await deps.acknowledgeStoredCrashes({ nativeIds: [...nativeIds], jsIds: [...jsIds] });
           } catch {
           }
         }
@@ -470,18 +497,26 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
         reporter.peekQueue().map((entry) => crashEventKey(entry.event)),
       );
       for (const record of stored.nativeCrashes) {
-        if (record.autoReported) continue;
         const input = buildNativeCrashDiagnostic(record, now);
         const key = crashEventKey(input);
+        if (record.autoReported) {
+          rememberAutoReportedKey(key);
+          continue;
+        }
+        if (knownAutoReportedKeys.has(key)) continue;
         if (queuedKeys.has(key) || reporter.record(input)) {
           pendingCrashAckByEventKey.set(key, { kind: 'native', id: record.id });
           queuedKeys.add(key);
         }
       }
       for (const record of stored.launchJsCrashes) {
-        if (record.autoReported) continue;
         const input = buildLaunchJsCrashDiagnostic(record, now);
         const key = crashEventKey(input);
+        if (record.autoReported) {
+          rememberAutoReportedKey(key);
+          continue;
+        }
+        if (knownAutoReportedKeys.has(key)) continue;
         if (queuedKeys.has(key) || reporter.record(input)) {
           pendingCrashAckByEventKey.set(key, { kind: 'js', id: record.id });
           queuedKeys.add(key);
@@ -502,7 +537,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     if (!enabled) {
       invalidateCrashReads();
       resetMobileHealthThrottle();
-      resetInSessionCrashTracking();
+      resetInSessionCrashTracking(true);
     }
     if (current && !enabled) abortInFlight();
     current?.setEnabled(enabled);
@@ -527,7 +562,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
   }
 
   async function uploadOneShot(): Promise<DiagnosticActionResult> {
-    if (!target || !sendBatch) return { kind: 'unconfigured' };
+    if (!target || !baseSendBatch) return { kind: 'unconfigured' };
     if (oneShotInFlight) return { kind: 'busy' };
     const epoch = crashEpoch;
     oneShotInFlight = true;
@@ -580,7 +615,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       if (confirmed === 'denied') return { kind: 'consent-required' };
       if (confirmed !== 'allowed') return { kind: 'consent-unknown' };
       if (disposed || epoch !== crashEpoch) return { kind: 'failed' };
-      const result = await sendBatch(batch);
+      const result = await baseSendBatch(batch);
       if (!result.ok) return { kind: 'failed' };
       return { kind: 'uploaded', uploadCode: uploadCodes.get(batchId) ?? null };
     } finally {
@@ -608,8 +643,16 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
         current.peekQueue().map((entry) => crashEventKey(entry.event)),
       );
       const inputs = [
-        ...stored.nativeCrashes.map((record) => buildNativeCrashDiagnostic(record, now)),
-        ...stored.launchJsCrashes.map((record) => buildLaunchJsCrashDiagnostic(record, now)),
+        ...stored.nativeCrashes.map((record) => {
+          const input = buildNativeCrashDiagnostic(record, now);
+          if (record.autoReported) rememberAutoReportedKey(crashEventKey(input));
+          return input;
+        }),
+        ...stored.launchJsCrashes.map((record) => {
+          const input = buildLaunchJsCrashDiagnostic(record, now);
+          if (record.autoReported) rememberAutoReportedKey(crashEventKey(input));
+          return input;
+        }),
       ];
       for (const input of inputs) {
         const key = crashEventKey(input);
@@ -708,7 +751,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       if (previous !== undefined) invalidateCrashReads();
       if (typeof previous === 'string') {
         abortInFlight();
-        resetInSessionCrashTracking();
+        resetInSessionCrashTracking(true);
         reporter?.clearOnSignOut();
         return;
       }
@@ -751,6 +794,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      resetInSessionCrashTracking(true);
       abortInFlight();
       syncStallMonitor(false);
       unsubscribeReporter?.();

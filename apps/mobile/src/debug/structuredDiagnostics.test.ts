@@ -989,3 +989,96 @@ it('discards a crash read started under a previous account without queuing or ac
   expect(acknowledge).not.toHaveBeenCalled();
   expect(env.fetchMock).not.toHaveBeenCalled();
 });
+
+it('acknowledges hydrated native crashes flushed before crash sync finishes and prevents stale re-queue', async () => {
+  const timestampMs = 1_700_000_000_000 - 10_000;
+  const record: StoredCrashDiagnosticsSnapshot['nativeCrashes'][number] = {
+    id: `exit:${timestampMs}:20882`,
+    source: 'exit_info',
+    timestampMs,
+    pid: 20882,
+    reason: 'anr',
+    status: 0,
+    foreground: false,
+    anr: 'trace=available|timeout=service|wait=idle|owner=unknown|state=native',
+    detailTrace: 'at android.os.MessageQueue.nativePollOnce(Native method)',
+    autoReported: false,
+  };
+  const first = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({ nativeCrashes: [record], launchJsCrashes: [] }),
+  });
+  first.diagnostics.setAuthScope('acct-1');
+  await first.diagnostics.start();
+  await flushPromises();
+  first.fetchMock.mockResolvedValueOnce(response(503));
+  await first.scheduler.advance(2000);
+  const queue = first.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+  first.diagnostics.dispose();
+
+  let resolveSlowRead!: (value: StoredCrashDiagnosticsSnapshot) => void;
+  const acknowledge = vi.fn(async () => undefined);
+  const second = setup({
+    platform: 'android',
+    preference: true,
+    queue,
+    readStoredCrashes: () => new Promise(resolve => { resolveSlowRead = resolve; }),
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  second.diagnostics.setAuthScope('acct-1');
+  await second.diagnostics.start();
+  await flushPromises();
+  second.diagnostics.handleAppStateChange('background');
+  await flushPromises();
+  expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ nativeIds: [record.id], jsIds: [] });
+  resolveSlowRead({ nativeCrashes: [{ ...record, autoReported: false }], launchJsCrashes: [] });
+  await flushPromises();
+  expect(second.diagnostics.getState().pendingCount).toBe(0);
+  expect(second.bodies().flatMap(body => body.__logs__).filter(log => log.code === 'NATIVE_ANR')).toHaveLength(1);
+  second.diagnostics.dispose();
+});
+
+it('does not acknowledge stored crashes on one-shot upload or after disable/sign-out races', async () => {
+  const timestampMs = 1_700_000_000_000 - 5_000;
+  const record: StoredCrashDiagnosticsSnapshot['nativeCrashes'][number] = {
+    id: `exit:${timestampMs}:30001`,
+    source: 'exit_info',
+    timestampMs,
+    pid: 30001,
+    reason: 'anr',
+    status: 0,
+    foreground: false,
+    autoReported: false,
+  };
+  const oneShotAck = vi.fn(async () => undefined);
+  const disabled = setup({
+    platform: 'android',
+    preference: false,
+    readStoredCrashes: async () => ({ nativeCrashes: [record], launchJsCrashes: [] }),
+    acknowledgeStoredCrashes: oneShotAck,
+  });
+  await disabled.diagnostics.start();
+  expect((await disabled.diagnostics.uploadRecord()).kind).toBe('uploaded');
+  expect(oneShotAck).not.toHaveBeenCalled();
+  disabled.diagnostics.dispose();
+
+  let resolveFetch!: (res: DiagnosticFetchResponse) => void;
+  const raceAck = vi.fn(async () => undefined);
+  const racing = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({ nativeCrashes: [record], launchJsCrashes: [] }),
+    acknowledgeStoredCrashes: raceAck,
+  });
+  racing.fetchMock.mockImplementationOnce(() => new Promise(resolve => { resolveFetch = resolve; }));
+  racing.diagnostics.setAuthScope('acct-1');
+  await racing.diagnostics.start();
+  await flushPromises();
+  await racing.scheduler.advance(2000);
+  racing.diagnostics.setAuthScope(null);
+  resolveFetch(response(200));
+  await flushPromises();
+  expect(raceAck).not.toHaveBeenCalled();
+  racing.diagnostics.dispose();
+});
