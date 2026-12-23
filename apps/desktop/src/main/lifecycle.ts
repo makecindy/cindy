@@ -1,4 +1,4 @@
-﻿import { spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -100,7 +100,7 @@ export async function runQuitDisposers(timeoutMs = 2000): Promise<void> {
       const ret = d.fn();
       if (ret && typeof (ret as Promise<unknown>).then === 'function') {
         quitObserver?.fault();
-        log.warn(`sync disposer "${d.name}" returned a promise 鈥?not awaited`);
+        log.warn(`sync disposer "${d.name}" returned a promise — not awaited`);
       }
     } catch (err) {
       quitObserver?.fault();
@@ -133,7 +133,7 @@ export async function runQuitDisposers(timeoutMs = 2000): Promise<void> {
     ]);
     if (timedOut) {
       quitObserver?.fault();
-      log.warn(`async disposers timed out after ${timeoutMs}ms 鈥?proceeding to post-async`);
+      log.warn(`async disposers timed out after ${timeoutMs}ms — proceeding to post-async`);
     }
   }
 
@@ -159,7 +159,7 @@ export async function runQuitDisposers(timeoutMs = 2000): Promise<void> {
         clearTimeout(timer);
         if (timedOut) {
           quitObserver?.fault();
-          log.warn(`post-async disposer "${d.name}" timed out after ${timeoutMs}ms 鈥?continuing`);
+          log.warn(`post-async disposer "${d.name}" timed out after ${timeoutMs}ms — continuing`);
         }
       }
     } catch (err) {
@@ -256,7 +256,7 @@ function noteWatchdogSpawnFailure(err: unknown, options: Parameters<typeof armSh
     return;
   }
   log.error(
-    `shutdown hard-kill watchdog UNAVAILABLE after ${_watchdogSpawnAttempts} spawn attempts 鈥?` +
+    `shutdown hard-kill watchdog UNAVAILABLE after ${_watchdogSpawnAttempts} spawn attempts — ` +
       'external kill backstop ABSENT for this shutdown (continuing without it)',
     err,
   );
@@ -422,7 +422,7 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
 function shutDownAfterMainRendererOomRecoveryFailure(): void {
   if (_isDisposing) return;
   armShutdownHardKillWatchdog();
-  log.error('main renderer OOM safe view did not recover 鈥?shutting down reason=oom');
+  log.error('main renderer OOM safe view did not recover — shutting down reason=oom');
   void beginShutdown(_quitTimeoutMs, 'render-process-gone:oom').finally(() => {
     flushMainLogSync({ enterSyncMode: true });
     app.exit(1);
@@ -489,7 +489,7 @@ function recoverMainRendererAfterOom(
 function shutDownAfterMainRendererRecoveryFailure(): void {
   if (_isDisposing) return;
   armShutdownHardKillWatchdog();
-  log.error('main renderer did not recover after external kill 鈥?shutting down');
+  log.error('main renderer did not recover after external kill — shutting down');
   void beginShutdown(_quitTimeoutMs, 'render-process-gone:killed').finally(() => {
     flushMainLogSync({ enterSyncMode: true });
     app.exit(1);
@@ -708,7 +708,7 @@ export function installQuitHandler(timeoutMs = 2000): void {
       return;
     }
     armShutdownHardKillWatchdog();
-    log.error('uncaughtException 鈥?shutting down', err);
+    log.error('uncaughtException — shutting down', err);
     if (_isDisposing) {
       flushMainLogSync({ enterSyncMode: true });
       if (beforeQuitExitCode === 0) {
@@ -788,7 +788,7 @@ export function installQuitHandler(timeoutMs = 2000): void {
             });
             if (armed) {
               log.warn(
-                `GPU process crashed ${crashStatus.crashCount} times within window 鈥?` +
+                `GPU process crashed ${crashStatus.crashCount} times within window — ` +
                   'armed software-rendering fallback for next restart ' +
                   '(set XDT_DISABLE_HARDWARE_ACCELERATION=0 to bypass)',
               );
