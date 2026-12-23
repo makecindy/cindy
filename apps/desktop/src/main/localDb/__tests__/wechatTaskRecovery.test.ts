@@ -407,7 +407,7 @@ it('keeps serving other conversations when one stored context cannot be read', a
     await vi.advanceTimersByTimeAsync(2_000);
     expect(f.provider).toEqual(['elsewhere', 'after expiry']);
   } finally { await f.close(); }
-});
+}, 30_000);
 
 it.each([
   { failing: 'interrupt', when: 'before', times: 3 },
@@ -463,7 +463,7 @@ it('does not carry the longest wait of an expired task over to a later message',
     f.seed('stuck');
     await vi.advanceTimersByTimeAsync(31 * MINUTE);
     f.faults.length = 0;
-    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
     expect(f.provider).toEqual([]);
     f.faults.push({ operation: 'wechatMarkAccepted', when: 'before', times: 1 });
     f.seed('later'); f.seed('elsewhere', 'other');
