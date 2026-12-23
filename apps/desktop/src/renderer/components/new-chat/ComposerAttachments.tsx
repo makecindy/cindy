@@ -3,13 +3,19 @@ import {
   type AttachmentCollectionItem,
 } from '@/components/chat/AttachmentCollection';
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import {
+  annotationCropMark,
+  annotationInkMarks,
+  type AnnotationBox,
+} from '@cindy/maker-shared/image-annotation-marks';
+import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { Pen, TriangleAlert, X } from 'lucide-react';
+import { Crop, Pen, TriangleAlert, X } from 'lucide-react';
 
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import { AnnotationStrokesSvg } from '@/components/chat/AnnotationStrokesSvg';
+import { cropBox, type ImageSize } from '@/components/chat/annotationMarks';
 import { ImageHoverPreview } from '@/components/chat/ImageHoverPreview';
 import { formatBytes } from '@/components/chat/formatBytes';
 import { TextLightbox } from '@/components/chat/lazyPreviewLightboxes';
@@ -70,6 +76,17 @@ function applyAnnotationEdit(
   } else {
     onUpdate(file.id, { annotationStrokes: result.strokes });
   }
+}
+
+function croppedThumbStyle(crop: AnnotationBox, size: ImageSize): CSSProperties {
+  const edge = Math.min(crop.width, crop.height);
+  const percent = (value: number) => `${(value / edge) * 100}%`;
+  return {
+    width: percent(size.width),
+    height: percent(size.height),
+    left: percent(edge / 2 - crop.x - crop.width / 2),
+    top: percent(edge / 2 - crop.y - crop.height / 2),
+  };
 }
 
 export function ThumbnailStrip({
@@ -167,6 +184,12 @@ function ThumbnailItem({
 
   const isImageThumb = file.category === 'image' && Boolean(file.url || file.base64);
   const thumbSrc = file.url ?? `data:${file.mimeType};base64,${file.base64}`;
+  const thumbSize =
+    thumbNaturalSize?.src === thumbSrc && thumbNaturalSize.width > 0 && thumbNaturalSize.height > 0
+      ? thumbNaturalSize
+      : null;
+  const thumbCrop =
+    thumbSize && file.annotationStrokes ? cropBox(file.annotationStrokes, thumbSize) : null;
   const extLabel = file.ext.replace('.', '').toUpperCase();
   const [liveByteSize, setLiveByteSize] = useState<number | null>(null);
   const shownSize = liveByteSize ?? file.size;
@@ -177,138 +200,142 @@ function ThumbnailItem({
     .join(' · ');
 
   return (
-    <div
-      ref={thumbRef}
-      className="group relative shrink-0"
-      style={isImageThumb ? { width: 56, height: 56 } : { height: 56, maxWidth: 220 }}
-      onPointerEnter={() => setIsHovered(true)}
-      onPointerLeave={() => setIsHovered(false)}
-    >
-      <button
-        type="button"
-        className={cn(
-          'h-full w-full border-0 bg-transparent p-0 text-left',
-          isDownloadOnly ? 'cursor-default' : 'cursor-pointer',
-        )}
-        onClick={handleOpenPreview}
-        disabled={isDownloadOnly}
-        aria-label={
-          isDownloadOnly
-            ? t('chat.userMessage.attachmentAttachedAria', { name: file.name })
-            : `Preview ${file.name}`
-        }
+    <>
+      <div
+        ref={thumbRef}
+        className="group relative shrink-0"
+        style={isImageThumb ? { width: 56, height: 56 } : { height: 56, maxWidth: 220 }}
+        onPointerEnter={() => setIsHovered(true)}
+        onPointerLeave={() => setIsHovered(false)}
       >
-        {file.category === 'image' && (file.url || file.base64) ? (
-          <span className="relative block h-full w-full">
-            <img
-              src={thumbSrc}
-              alt={file.name}
-              className="h-full w-full rounded-lg object-cover"
-              draggable={false}
-              onLoad={(event) => {
-                setThumbNaturalSize({
-                  src: thumbSrc,
-                  width: event.currentTarget.naturalWidth,
-                  height: event.currentTarget.naturalHeight,
-                });
-              }}
-            />
-            {file.annotationStrokes?.length &&
-            thumbNaturalSize?.src === thumbSrc &&
-            thumbNaturalSize.width > 0 &&
-            thumbNaturalSize.height > 0 ? (
+        <button
+          type="button"
+          className={cn(
+            'h-full w-full border-0 bg-transparent p-0 text-left',
+            isDownloadOnly ? 'cursor-default' : 'cursor-pointer',
+          )}
+          onClick={handleOpenPreview}
+          disabled={isDownloadOnly}
+          aria-label={
+            isDownloadOnly
+              ? t('chat.userMessage.attachmentAttachedAria', { name: file.name })
+              : `Preview ${file.name}`
+          }
+        >
+          {file.category === 'image' && (file.url || file.base64) ? (
+            <span className="relative block h-full w-full overflow-hidden rounded-lg">
               <span
-                className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg"
-                aria-hidden
+                className="absolute left-0 top-0 block h-full w-full"
+                style={thumbCrop && thumbSize ? croppedThumbStyle(thumbCrop, thumbSize) : undefined}
               >
-                <AnnotationStrokesSvg
-                  strokes={file.annotationStrokes}
-                  naturalWidth={thumbNaturalSize.width}
-                  naturalHeight={thumbNaturalSize.height}
-                  preserveAspectRatio="xMidYMid slice"
-                  className="block h-full w-full"
+                <img
+                  src={thumbSrc}
+                  alt={file.name}
+                  className="h-full w-full object-cover"
+                  draggable={false}
+                  onLoad={(event) => {
+                    setThumbNaturalSize({
+                      src: thumbSrc,
+                      width: event.currentTarget.naturalWidth,
+                      height: event.currentTarget.naturalHeight,
+                    });
+                  }}
                 />
+                {file.annotationStrokes?.length && thumbSize ? (
+                  <span className="pointer-events-none absolute inset-0" aria-hidden>
+                    <AnnotationStrokesSvg
+                      strokes={thumbCrop ? annotationInkMarks(file.annotationStrokes) : file.annotationStrokes}
+                      naturalWidth={thumbSize.width}
+                      naturalHeight={thumbSize.height}
+                      preserveAspectRatio="xMidYMid slice"
+                      className="block h-full w-full"
+                    />
+                  </span>
+                ) : null}
               </span>
-            ) : null}
-            {file.annotationStrokes && file.annotationStrokes.length > 0 ? (
-              <span
-                className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full"
-                style={{ backgroundColor: 'var(--annotation-accent)' }}
-                aria-hidden
-              >
-                <Pen className="h-2.5 w-2.5 text-white" />
-              </span>
-            ) : null}
-          </span>
-        ) : (
-          <div
-            className="flex h-full w-full items-center gap-2 rounded-xl px-2"
-            style={{ backgroundColor: 'var(--surface-chip)' }}
-          >
-            <span
-              className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg"
-              style={{ backgroundColor: 'var(--surface-elevated)' }}
-            >
-              <AttachmentTypeThumb file={file} onByteSize={setLiveByteSize} />
-            </span>
-            <span className="flex min-w-0 flex-col gap-0.5">
-              <span className="truncate text-xs" style={{ color: 'var(--text-primary)' }}>
-                {file.name}
-              </span>
-              {metaLine ? (
-                <span className="truncate text-11" style={{ color: 'var(--text-secondary)' }}>
-                  {metaLine}
+              {file.annotationStrokes && file.annotationStrokes.length > 0 ? (
+                <span
+                  className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full"
+                  style={{ backgroundColor: 'var(--annotation-accent)' }}
+                  aria-hidden
+                >
+                  {annotationCropMark(file.annotationStrokes) ? (
+                    <Crop className="h-2.5 w-2.5 text-white" />
+                  ) : (
+                    <Pen className="h-2.5 w-2.5 text-white" />
+                  )}
                 </span>
               ) : null}
             </span>
-          </div>
-        )}
-      </button>
+          ) : (
+            <div
+              className="flex h-full w-full items-center gap-2 rounded-xl px-2"
+              style={{ backgroundColor: 'var(--surface-chip)' }}
+            >
+              <span
+                className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg"
+                style={{ backgroundColor: 'var(--surface-elevated)' }}
+              >
+                <AttachmentTypeThumb file={file} onByteSize={setLiveByteSize} />
+              </span>
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="truncate text-xs" style={{ color: 'var(--text-primary)' }}>
+                  {file.name}
+                </span>
+                {metaLine ? (
+                  <span className="truncate text-11" style={{ color: 'var(--text-secondary)' }}>
+                    {metaLine}
+                  </span>
+                ) : null}
+              </span>
+            </div>
+          )}
+        </button>
 
-      <button
-        type="button"
-        className={cn(
-          'absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full text-10 text-white',
-          'opacity-0 transition-opacity group-hover:opacity-100',
-        )}
-        style={{ backgroundColor: 'var(--file-remove-bg)' }}
-        onClick={(e) => {
-          e.stopPropagation();
-          onRemove(file.id);
-        }}
-        aria-label={`Remove ${file.name}`}
-      >
-        &times;
-      </button>
+        <button
+          type="button"
+          className={cn(
+            'absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full text-10 text-white',
+            'opacity-0 transition-opacity group-hover:opacity-100',
+          )}
+          style={{ backgroundColor: 'var(--file-remove-bg)' }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove(file.id);
+          }}
+          aria-label={`Remove ${file.name}`}
+        >
+          &times;
+        </button>
 
-      {file.category === 'image' && (file.url || file.base64) ? (
-        <ImageHoverPreview
-          open={isHovered}
-          anchorRef={thumbRef}
-          src={thumbSrc}
-          alt={file.name}
-          annotationStrokes={file.annotationStrokes}
-        />
-      ) : null}
-      {isHovered &&
-        popoverPos &&
-        file.category !== 'image' &&
-        createPortal(
-          <div
-            className="pointer-events-none fixed z-50 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs"
-            style={{
-              top: popoverPos.top - 10,
-              left: popoverPos.left,
-              transform: 'translate(-50%, -100%)',
-              backgroundColor: 'var(--tooltip-bg)',
-              color: 'var(--tooltip-text)',
-            }}
-          >
-            {file.path}
-          </div>,
-          document.body,
-        )}
-
+        {file.category === 'image' && (file.url || file.base64) ? (
+          <ImageHoverPreview
+            open={isHovered}
+            anchorRef={thumbRef}
+            src={thumbSrc}
+            alt={file.name}
+            annotationStrokes={file.annotationStrokes}
+          />
+        ) : null}
+        {isHovered &&
+          popoverPos &&
+          file.category !== 'image' &&
+          createPortal(
+            <div
+              className="pointer-events-none fixed z-50 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs"
+              style={{
+                top: popoverPos.top - 10,
+                left: popoverPos.left,
+                transform: 'translate(-50%, -100%)',
+                backgroundColor: 'var(--tooltip-bg)',
+                color: 'var(--tooltip-text)',
+              }}
+            >
+              {file.path}
+            </div>,
+            document.body,
+          )}
+      </div>
       {lightboxSrc && (
         <ImageLightbox
           src={lightboxSrc}
@@ -330,6 +357,6 @@ function ThumbnailItem({
           onClose={() => setTextLightboxOpen(false)}
         />
       )}
-    </div>
+    </>
   );
 }
