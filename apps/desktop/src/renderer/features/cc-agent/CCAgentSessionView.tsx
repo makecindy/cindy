@@ -1067,6 +1067,7 @@ function useSubagentRunsPresent(
         }),
       registerTab: () => openSubagentsTab(sessionId, SUBAGENT_TAB_REGISTER_ONLY),
       isRequestOwnerCurrent: () => isDataOwnerGenerationCurrent(requestOwner),
+      deferInitialDiscovery: true,
       onPresenceChange: (present) => setSessionOwningSubagentRuns(present ? sessionId : null),
     });
   }, [awaitingCreation, ownsWindowRoute, remoteDeviceId, sessionId, viewVisible]);
@@ -1808,12 +1809,18 @@ function CCAgentSessionContent({
     [canNavigateSession, session?.createdAt, session?.forkedAtMessageId, session?.parentSessionId],
   );
 
-  const [allCommands, setAllCommands] = useState<UnifiedCommand[]>([]);
-  const allCommandsRef = useRef(allCommands);
-  allCommandsRef.current = allCommands;
+  const allCommandsRef = useRef<UnifiedCommand[]>([]);
+  const allCommandsReuseKeyRef = useRef('');
+  const allCommandsSessionIdRef = useRef(session?.id);
   const isRemoteSession = !!session?.remoteHostId;
   const reviewPageRef = useRef({ connected: true });
   const [commandConnection, setCommandConnection] = useState<number>();
+  useLayoutEffect(() => {
+    if (allCommandsSessionIdRef.current === session?.id) return;
+    allCommandsSessionIdRef.current = session?.id;
+    allCommandsRef.current = [];
+    allCommandsReuseKeyRef.current = '';
+  }, [session?.id]);
   useLayoutEffect(() => {
     reviewPageRef.current = { connected: reviewPageRef.current.connected };
   }, [sessionId, dataOwnerGeneration]);
@@ -1830,11 +1837,27 @@ function CCAgentSessionContent({
   }, [remoteDeviceId]);
   useEffect(() => {
     let cancelled = false;
+    const expectedSessionId = session?.id;
     const agentKind = dbToMakerAgentKind(session?.agentKind);
     const wd = session?.workingDir;
-    setAllCommands([]);
-    if (awaitingCreation || (!remoteDeviceId && commandConnection === -1)) return;
     const pluginEngineCommands = isPluginEngineKind(session?.agentKind);
+    const reuseKey =
+      !window.electronAPI?.hostClientMode && !!session && !awaitingCreation
+        ? JSON.stringify([
+            dataOwnerId ?? null,
+            dataOwnerGeneration,
+            remoteDeviceId ?? null,
+            agentKind,
+            wd ?? null,
+            isRemoteSession,
+            pluginEngineCommands,
+          ])
+        : '';
+    if (!reuseKey || allCommandsReuseKeyRef.current !== reuseKey) {
+      allCommandsRef.current = [];
+      allCommandsReuseKeyRef.current = reuseKey;
+    }
+    if (awaitingCreation || (!remoteDeviceId && commandConnection === -1)) return;
     loadAllCommands(
       agentKind,
       wd,
@@ -1843,19 +1866,26 @@ function CCAgentSessionContent({
         skipAgentSkills: isRemoteSession,
         ...(pluginEngineCommands ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
         sessionId: session?.id,
+        allowManagedPiPackagePreview: !isRemoteSession,
       },
       remoteDeviceId,
     )
       .then((cmds) => {
-        if (!cancelled) setAllCommands(cmds);
+        if (!cancelled && allCommandsSessionIdRef.current === expectedSessionId) {
+          allCommandsRef.current = cmds;
+          allCommandsReuseKeyRef.current = reuseKey;
+        }
       })
       .catch(() => {
-        if (!cancelled) setAllCommands([]);
+        if (!cancelled && allCommandsSessionIdRef.current === expectedSessionId) {
+          allCommandsRef.current = [];
+          allCommandsReuseKeyRef.current = '';
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId, commandConnection, dataOwnerGeneration]);
+  }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId, commandConnection, dataOwnerId, dataOwnerGeneration]);
 
   useLastLocalWorkingDir(ownsRoute, session, remoteDeviceId);
 
@@ -3543,12 +3573,12 @@ function CCAgentSessionContent({
   }, [sessionId, setAskUserViewerState, setPluginSetupViewerState]);
 
   const getHelpCommandsSnapshot = useCallback(async (forceReload = false): Promise<UnifiedCommand[]> => {
-    const cached = allCommandsRef.current;
+    const cached = allCommandsSessionIdRef.current === session?.id ? allCommandsRef.current : [];
     if (!forceReload && cached.length > 0) return cached;
     const agentKind = dbToMakerAgentKind(session?.agentKind);
     const pluginEngineCommands = isPluginEngineKind(session?.agentKind);
     try {
-      return await loadAllCommands(
+      const commands = await loadAllCommands(
         agentKind,
         session?.workingDir,
         {
@@ -3559,6 +3589,7 @@ function CCAgentSessionContent({
         },
         remoteDeviceId,
       );
+      return allCommandsSessionIdRef.current === session?.id ? commands : [];
     } catch {
       return [];
     }
@@ -4517,7 +4548,7 @@ function CCAgentSessionContent({
       const args = slashMatch?.[2] ?? '';
       const allowDesktopDispatch = options?.allowDesktopDispatch ?? true;
       const workingDir = options?.workingDirOverride ?? session?.workingDir;
-      const cached = allCommandsRef.current;
+      const cached = allCommandsSessionIdRef.current === sessionId ? allCommandsRef.current : [];
       const review = cmdName === 'review' && allowDesktopDispatch && window.electronAPI?.hostClientMode && !remoteDeviceId && !isRemoteSession
         ? { owner: getDataOwnerGeneration(), page: reviewPageRef.current } : null;
       const commands = review
@@ -4571,9 +4602,9 @@ function CCAgentSessionContent({
           })
         : await reconcilePiRuntimeCommandForDispatch(reconcileParams);
       if (review && (review.page !== reviewPageRef.current || !isDataOwnerGenerationCurrent(review.owner))) return { handled: true, accepted: false, message };
-      if (!options?.pendingRoute && (review || reconciled.commands !== commands)) {
+      if (!options?.pendingRoute && (review || reconciled.commands !== commands)
+        && allCommandsSessionIdRef.current === sessionId) {
         allCommandsRef.current = reconciled.commands;
-        setAllCommands(reconciled.commands);
       }
       const hit = reconciled.command;
       if (hit?.kind !== 'desktop') {
@@ -6742,6 +6773,9 @@ function CCAgentSessionContent({
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue, queueHoldPerMessage);
+  const missingWorkdirClientId = !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
+    ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
+    : undefined;
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
   const pendingAskUserRequestIds = useMemo(() => {
     if (!pendingAskUserQueue || pendingAskUserQueue.length === 0) return undefined;
@@ -6790,6 +6824,7 @@ function CCAgentSessionContent({
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
       retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery}
+      missingWorkdirClientId={missingWorkdirClientId}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
       onMove={(clientId, visibleTargetIndex) => {
