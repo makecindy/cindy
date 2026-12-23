@@ -889,6 +889,21 @@ export function hostDraftRuntimeFromDefaults(
   return { agentKind, model, effort, providerId };
 }
 
+export type RememberedEffortLookup = (
+  agentKind: NewSessionAgentKind,
+  providerId: string | null,
+  model: string,
+) => string | undefined;
+
+function preferRememberedEffort(
+  model: { efforts: readonly string[] } | undefined,
+  remembered: string | undefined,
+  fallback: string,
+): string {
+  if (!remembered || !model) return remembered ?? fallback;
+  return model.efforts.includes(remembered) ? remembered : fallback;
+}
+
 export function pickAgentDefaultRuntime(args: {
   agentKind: NewSessionAgentKind;
   hostRuntime: NewSessionRuntime | null;
@@ -898,6 +913,7 @@ export function pickAgentDefaultRuntime(args: {
   catalogReady: boolean;
   visibilityOverrides?: Record<string, boolean> | null;
   flatModels?: readonly MobileModelOption[];
+  getRememberedEffort?: RememberedEffortLookup;
 }): NewSessionRuntime {
   const { agentKind, modelRows, currentEffort, catalogReady } = args;
   let flatModel: MobileModelOption | undefined;
@@ -927,11 +943,14 @@ export function pickAgentDefaultRuntime(args: {
     providerId = null;
   }
   const sectionModel = catalogReady ? findSectionModelRow(modelRows, model, providerId)?.model : undefined;
+  const rememberedEffort = model ? args.getRememberedEffort?.(agentKind, providerId, model) : undefined;
   const effort = sectionModel
-    ? reconcileEffortForModel(sectionModel, baseEffort)
+    ? reconcileEffortForModel(sectionModel, preferRememberedEffort(sectionModel, rememberedEffort, baseEffort))
     : flatModel
-      ? reconcileEffortForModel(flatModel, baseEffort)
-      : catalogReady && !modelNeedsReselection(args.visibilityOverrides, agentKind, model, providerId) ? '' : baseEffort;
+      ? reconcileEffortForModel(flatModel, preferRememberedEffort(flatModel, rememberedEffort, baseEffort))
+      : catalogReady && !modelNeedsReselection(args.visibilityOverrides, agentKind, model, providerId)
+        ? ''
+        : (rememberedEffort ?? baseEffort);
   return { agentKind, model, effort, providerId };
 }
 
@@ -1004,6 +1023,7 @@ export function resolveNewSessionAutoDefault(input: {
   providersUnsupported?: boolean;
   availableModels?: readonly MobileModelOption[];
   currentEffort: string;
+  getRememberedEffort?: RememberedEffortLookup;
 }): { patch: Partial<NewSessionDraft>; appliedDeviceId: string; source: 'host-default' | 'catalog-default' } | null {
   const {
     userTouched,
@@ -1032,14 +1052,16 @@ export function resolveNewSessionAutoDefault(input: {
       input.visibilityOverrides,
     );
     const sectionModel = findSectionModelRow(modelRows, model, providerId)?.model;
+    const rememberedEffort = input.getRememberedEffort?.(rowsAgentKind, providerId, model);
+    const fallbackEffort = recent.effort || currentEffort;
     return {
       appliedDeviceId: selectedDeviceId,
       source: 'host-default',
       patch: {
         model,
         effort: sectionModel
-          ? reconcileEffortForModel(sectionModel, recent.effort || currentEffort)
-          : recent.effort || currentEffort,
+          ? reconcileEffortForModel(sectionModel, preferRememberedEffort(sectionModel, rememberedEffort, fallbackEffort))
+          : (rememberedEffort ?? fallbackEffort),
         providerId,
       },
     };
@@ -1051,13 +1073,15 @@ export function resolveNewSessionAutoDefault(input: {
     : providersUnsupported ? pickRegionalNewSessionDefault(availableModels, rowsAgentKind) : undefined;
   const defaultModel = providerRow?.model ?? flatDefault;
   if (!defaultModel) return null;
+  const providerId = providerRow ? providerRow.provider.id : null;
+  const rememberedEffort = input.getRememberedEffort?.(rowsAgentKind, providerId, defaultModel.id);
   return {
     appliedDeviceId: selectedDeviceId,
     source: 'catalog-default',
     patch: {
       model: defaultModel.id,
-      effort: reconcileEffortForModel(defaultModel, currentEffort),
-      providerId: providerRow ? providerRow.provider.id : null,
+      effort: reconcileEffortForModel(defaultModel, preferRememberedEffort(defaultModel, rememberedEffort, currentEffort)),
+      providerId,
     },
   };
 }

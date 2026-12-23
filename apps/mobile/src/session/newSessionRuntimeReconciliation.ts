@@ -14,6 +14,7 @@ import {
   buildMobileModelSections,
   flattenProviderSections,
   isFastRestorable,
+  reconcileEffortForModel,
   type ProviderModelRow,
 } from "./providerModelSections";
 import type { draftModelMemoryFor } from "./draftModelMemory";
@@ -266,6 +267,54 @@ export function restoreNewSessionFastPreference({
     current.model === draft.model &&
     current.providerId === draft.providerId
       ? { ...current, fastMode: rememberedFast }
+      : current,
+  );
+}
+
+export function restoreNewSessionEffortPreference({
+  selectedDeviceId,
+  draft,
+  activeSourceId,
+  modelRows,
+  draftMemory,
+  getRememberedEffort,
+  userTouched,
+  setDraft,
+}: {
+  selectedDeviceId: string;
+  draft: NewSessionDraft;
+  activeSourceId: string | null;
+  modelRows: readonly ProviderModelRow[];
+  draftMemory: Pick<ReturnType<typeof draftModelMemoryFor>, "getEffort">;
+  getRememberedEffort?: (
+    agentKind: NewSessionDraft["agentKind"],
+    providerId: string | null,
+    model: string,
+  ) => string | undefined;
+  userTouched: boolean;
+  setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
+}): void {
+  if (!selectedDeviceId || userTouched) return;
+  if (draft.modelGroup?.id || draft.pluginEngine) return;
+  const pid = draft.providerId ?? activeSourceId;
+  if (!pid || !draft.model) return;
+  const remembered =
+    getRememberedEffort?.(draft.agentKind, pid, draft.model) ??
+    draftMemory.getEffort(draft.agentKind, pid, draft.model);
+  if (!remembered) return;
+  const row =
+    modelRows.find((entry) => entry.provider.id === pid && entry.model.id === draft.model) ??
+    modelRows.find((entry) => entry.model.id === draft.model);
+  const effort = row ? reconcileEffortForModel(row.model, remembered) : remembered;
+  if (!effort || effort !== remembered || effort === draft.effort) return;
+  setDraft((current) =>
+    current.agentKind === draft.agentKind &&
+    current.model === draft.model &&
+    (current.providerId ?? activeSourceId) === pid &&
+    !current.modelGroup?.id &&
+    !current.pluginEngine &&
+    current.effort !== effort
+      ? { ...current, effort }
       : current,
   );
 }
