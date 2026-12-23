@@ -20,6 +20,7 @@ import { createLogger } from '@/lib/logger';
 import { useFileTree, type DirEntry } from './hooks/useFileTree';
 import { fileBrowserApiFor } from '@/lib/fileBrowserTransport';
 import { useConfirmSwitchAwayIfDirty } from './hooks/useConfirmSwitchAwayIfDirty';
+import { documentFileBodyRefFor, documentFileBodyScope } from './lib/activeFileBodyHandle';
 import { useProjectFileList } from './hooks/useProjectFileList';
 import { useFileBrowserPreference } from '@/hooks/useFileBrowserPreference';
 import { FileTreeView, type FileTreeViewHandle, type PendingCreate } from './FileTreeView';
@@ -172,7 +173,11 @@ export function WorkdirBrowseSidebar({
     storeAddTab(workdir, remembered);
   }, [selectedPath, setSearchParams, workdir]);
 
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const documentFileBodyRef = useMemo(
+    () => documentFileBodyRefFor(documentFileBodyScope(sessionId, workdir, remoteHostId, deviceId)),
+    [sessionId, workdir, remoteHostId, deviceId],
+  );
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(documentFileBodyRef);
   const currentSelectedFile = searchParams.get('file');
   const canSwitchProject = hasSwitchableDocModeProject(
     switchProjects,
