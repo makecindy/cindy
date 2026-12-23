@@ -250,6 +250,54 @@ describe('win32NativeProbe native machine detection', () => {
     expect(throwing.readNativeMachine()).toBeNull();
     expect(createWin32NativeProbe({ platform: 'darwin' }).readNativeMachine()).toBeNull();
   });
+
+  it('reports unexpected native call failures once each with sanitized fields', () => {
+    const reportAmd64 = (_processMachine: Buffer, nativeMachine: Buffer) => {
+      nativeMachine.writeUInt16LE(0x8664, 0);
+      return 1;
+    };
+    const failures: unknown[] = [];
+    const throwing = fakeKernel32({
+      isWow64Process2: reportAmd64,
+      getMachineTypeAttributes: () => {
+        throw Object.assign(new Error('C:\\Users\\someone\\koffi call failed'), { code: 'ERR_FFI_CALL' });
+      },
+    });
+    expect(throwing.readNativeMachine((failure) => failures.push(failure))).toBe(0x8664);
+    expect(failures).toEqual([{ call: 'GetMachineTypeAttributes', code: 'ERR_FFI_CALL' }]);
+
+    failures.length = 0;
+    const bothThrow = fakeKernel32({
+      isWow64Process2: () => {
+        throw new Error('native failure at C:\\Users\\someone');
+      },
+      getMachineTypeAttributes: () => -2147024809,
+    });
+    expect(bothThrow.readNativeMachine((failure) => failures.push(failure))).toBeNull();
+    expect(failures).toEqual([
+      { call: 'IsWow64Process2', code: 'UNKNOWN' },
+      { call: 'GetMachineTypeAttributes', hresult: '0x80070057' },
+    ]);
+    expect(JSON.stringify(failures)).not.toMatch(/someone|Users/);
+  });
+
+  it('stays quiet when the optional exports are missing or ARM64 is reported directly', () => {
+    const report = vi.fn();
+    expect(
+      fakeKernel32({ isWow64Process2: 'missing', getMachineTypeAttributes: 'missing' }).readNativeMachine(report),
+    ).toBeNull();
+    expect(
+      fakeKernel32({
+        isWow64Process2: (_processMachine, nativeMachine) => {
+          nativeMachine.writeUInt16LE(0xaa64, 0);
+          return 1;
+        },
+        getMachineTypeAttributes: 'missing',
+      }).readNativeMachine(report),
+    ).toBe(0xaa64);
+    expect(createWin32NativeProbe({ platform: 'darwin' }).readNativeMachine(report)).toBeNull();
+    expect(report).not.toHaveBeenCalled();
+  });
 });
 
 describe('createWindowsDriveRootLister native-first behavior', () => {

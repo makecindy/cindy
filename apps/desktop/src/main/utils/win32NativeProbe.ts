@@ -80,11 +80,22 @@ export type Win32NativeProcessIdentityResult =
   | { status: 'missing' }
   | { status: 'fallback' };
 
+export interface Win32NativeMachineFailure {
+  call: 'IsWow64Process2' | 'GetMachineTypeAttributes';
+  code?: string;
+  hresult?: string;
+}
+
 export interface Win32NativeProbe {
   listLogicalDriveRoots(): string[] | null;
   listProcesses(options?: ListWin32ProcessesOptions): Win32NativeProcessInfo[] | null;
   readProcessIdentity(pid: number): Win32NativeProcessIdentityResult;
-  readNativeMachine(): number | null;
+  readNativeMachine(onFailure?: (failure: Win32NativeMachineFailure) => void): number | null;
+}
+
+function nativeCallFailureCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? code : 'UNKNOWN';
 }
 
 interface LoadedWin32Api {
@@ -640,7 +651,7 @@ export function createWin32NativeProbe(
       }
     },
 
-    readNativeMachine(): number | null {
+    readNativeMachine(onFailure?: (failure: Win32NativeMachineFailure) => void): number | null {
       const native = getApi();
       if (!native) return null;
       let reported: number | null = null;
@@ -655,7 +666,8 @@ export function createWin32NativeProbe(
           ) {
             reported = nativeMachine.readUInt16LE(0) || null;
           }
-        } catch {
+        } catch (error) {
+          onFailure?.({ call: 'IsWow64Process2', code: nativeCallFailureCode(error) });
           reported = null;
         }
       }
@@ -666,8 +678,14 @@ export function createWin32NativeProbe(
         if (status === 0 && (attributes.readUInt32LE(0) & MACHINE_ATTRIBUTES_USER_ENABLED) !== 0) {
           return IMAGE_FILE_MACHINE_ARM64;
         }
-      } catch {
-        return reported;
+        if (status !== 0) {
+          onFailure?.({
+            call: 'GetMachineTypeAttributes',
+            hresult: `0x${(status >>> 0).toString(16).padStart(8, '0')}`,
+          });
+        }
+      } catch (error) {
+        onFailure?.({ call: 'GetMachineTypeAttributes', code: nativeCallFailureCode(error) });
       }
       return reported;
     },
@@ -690,6 +708,8 @@ export function readWin32ProcessIdentityNative(pid: number): Win32NativeProcessI
   return defaultWin32NativeProbe.readProcessIdentity(pid);
 }
 
-export function readWin32NativeMachine(): number | null {
-  return defaultWin32NativeProbe.readNativeMachine();
+export function readWin32NativeMachine(
+  onFailure?: (failure: Win32NativeMachineFailure) => void,
+): number | null {
+  return defaultWin32NativeProbe.readNativeMachine(onFailure);
 }
