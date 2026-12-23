@@ -31,6 +31,7 @@ import { isGithubPluginWriteInvoke } from '../../shared/githubReadInvoke.js';
 import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
 import { currentOauthIdentityScope, trustOauthPeer } from '../plugin-oauth/desktopIdentity.js';
 import { RemotePluginOauthUnsupportedError, resolveOauthPeerIdentity } from '../plugin-oauth/identityResolver.js';
+import { deviceRejoinHints } from './rejoinHints.js';
 import { getDeviceId } from '../authManager.js';
 import { markStartupMilestone } from '../startupTimeline.js';
 import { copyPrivateDeviceCode } from '../plugin-oauth/deviceCodeClipboard.js';
@@ -90,7 +91,7 @@ import {
   type WolAccountDirectorySnapshot,
 } from './wolService.desktop';
 import { resolveWolExplicitlyDisabledOnline } from './controllerPresenceDirectory.js';
-import type { AgentNetRejoinOutcome } from './deviceRejoin.js';
+import { AgentNetRejoinError, type AgentNetRejoinOutcome } from './deviceRejoin.js';
 import {
   getDeviceLinkStatus,
   getDirectDataDeviceIds,
@@ -596,6 +597,9 @@ export async function handleRejoin(deps: DeviceLinkIpcDeps): Promise<{ agentNet:
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     if (message === 'DEVICE_REJOIN_UNSUPPORTED') throwIpcError('NOT_FOUND', message);
+    if (error instanceof AgentNetRejoinError && error.outcome === 'requires-approval') {
+      throwIpcError('AGENT_NET_REJOIN_REQUIRES_APPROVAL', message);
+    }
     if (message === 'AGENT_NET_REJOIN_FAILED') throwIpcError('PRECONDITION_FAILED', message);
     log.warn('rejoin failed', error);
     throwIpcError('INTERNAL', 'rejoin failed');
@@ -629,6 +633,7 @@ export async function handleSetDeviceControlEnabled(
 }
 
 type DeviceListResult = {
+  rejoinHints?: import('../../shared/deviceLinkIpc.js').DeviceRejoinHints;
   devices: DeviceLinkDeviceView[];
   accountDirectory?: true;
   stale?: true;
@@ -808,7 +813,7 @@ export function handleListDevices(
       const wolDirectoryScope = wolRowAuthoritative ? result.wolDirectoryScope : undefined;
       const wolPruneAuthoritative = Boolean(wolDirectoryScope);
       const wolDevices: WolAccountDevice[] = [];
-      const projected = {
+      const projected: DeviceListResult = {
         devices: reconciled.devices.map(device => {
           const deviceId = device.deviceId;
           const nonMobile = !isMobilePlatform(device.platform);
@@ -915,6 +920,10 @@ export function handleListDevices(
         displayBudget: { remainingMs: Math.max(0, remainingMs) },
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
+      if (authoritative && isLatestDirectorySnapshot && result.accountDirectory && remainingMs > 0
+        && projected.devices.some(row => row.isSelf) && activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending()) {
+        projected.rejoinHints = deviceRejoinHints(result.devices, projected.devices);
+      }
       wolDevicesByListResult.set(projected, {
         devices: wolDevices,
         authoritative: wolAccountAuthoritative,

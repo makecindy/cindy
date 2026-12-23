@@ -134,6 +134,95 @@ describe('Codex app-server stdout framing', () => {
   });
 });
 
+describe('Codex app-server stdout line limit', () => {
+  it.each([1, 7, 4096])('keeps only both ends of an oversized frame in %i-byte chunks and delivers its neighbours', (size) => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const transport = createStdioTransport({ binaryPath: 'codex', exclusiveReader: true });
+    const onLine = vi.fn();
+    transport.readBoundedLines!(onLine, { maxLength: 32, peekChars: 8 });
+    const frame = 'HEAD:\u2028\u{1f642}' + '\u4e2d\u2029'.repeat(2_000) + '\u{1f642}\u2028:TAIL';
+    const bytes = Buffer.from('before\r\n' + frame + '\r\nafter\n');
+    for (let i = 0; i < bytes.length; i += size) child.stdout.write(bytes.subarray(i, i + size));
+    expect(onLine).toHaveBeenCalledTimes(3);
+    expect(onLine.mock.calls[0]).toEqual(['before']);
+    expect(onLine.mock.calls[2]).toEqual(['after']);
+    const [sample, length] = onLine.mock.calls[1]!;
+    expect(length).toBe(frame.length);
+    expect(sample.length).toBeLessThanOrEqual(33);
+    expect(sample.slice(0, 8)).toBe(frame.slice(0, 8));
+    expect(sample.slice(-8)).toBe(frame.slice(-8));
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+  });
+
+  it('rejects only the oversized response and still accepts a multibyte response at the limit', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+    const text = '\u4e2d'.repeat(9_000);
+    const exact = JSON.stringify({ id: 1, result: text });
+    const client = new AppServerClient({
+      createTransport: () => createStdioTransport({ binaryPath: 'codex', exclusiveReader: true }), logger, maxLineBytes: exact.length,
+    });
+    client.start();
+    const first = client.request('thread/read');
+    const second = client.request('thread/resume');
+    const third = client.request('model/list');
+    const large = JSON.stringify({ id: 2, result: text + '\u4e2d' });
+    const rejected = expect(second).rejects.toMatchObject({
+      name: 'AppServerMessageTooLargeError', method: 'thread/resume', length: large.length, limit: exact.length,
+    });
+    const bytes = Buffer.from([exact, large, '{"id":3,"result":[]}', ''].join('\r\n'));
+    for (let i = 0; i < bytes.length; i += 101) child.stdout.write(bytes.subarray(i, i + 101));
+    await expect(first).resolves.toBe(text);
+    await rejected;
+    await expect(third).resolves.toEqual([]);
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+  });
+
+  it('refuses to share an exclusive reader', () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const transport = createStdioTransport({ binaryPath: 'codex', exclusiveReader: true });
+    const reader = vi.fn();
+    transport.readBoundedLines!(reader, { maxLength: 32, peekChars: 8 });
+    expect(() => transport.onLine(() => {})).toThrow('exclusive reader');
+    expect(() => transport.readBoundedLines!(() => {}, { maxLength: 8, peekChars: 2 })).toThrow('exclusive reader');
+    child.stdout.write('next\n');
+    expect(reader).toHaveBeenCalledExactlyOnceWith('next');
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+  });
+
+  it.each(['beside', 'after', 'midline'])('delivers whole lines to shared listeners %s a limited client', async (scenario) => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+    const inner = createStdioTransport({ binaryPath: 'codex' });
+    let detach = (): void => {};
+    const client = new AppServerClient({
+      createTransport: () => ({ ...inner, onLine: (...args: Parameters<typeof inner.onLine>) => (detach = inner.onLine(...args)) }),
+      logger, maxLineBytes: 64,
+    });
+    client.start();
+    const frame = JSON.stringify({ id: 9, result: '\u4e2d'.repeat(20_000) });
+    const shared = vi.fn();
+    if (scenario === 'after') detach();
+    if (scenario !== 'midline') inner.onLine(shared);
+    child.stdout.write(frame.slice(0, 15_000));
+    if (scenario === 'midline') {
+      detach();
+      inner.onLine(shared);
+    }
+    child.stdout.write(frame.slice(15_000) + '\r\nnext\n');
+    expect(shared.mock.calls).toEqual([[frame], ['next']]);
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+  });
+});
+
 describe('createStdioTransport process observer', () => {
   it.each(['exit', 'pending', 'stdout', 'signal', 'other-error', 'different-path'])('classifies only a confirmed pre-protocol SQLite exit (%s)', (scenario) => {
     const child = makeChild();

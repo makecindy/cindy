@@ -78,6 +78,7 @@ import {
   buildPreRunHook,
   canSubmitSessionBinding,
   isExplicitScheduleModelUnavailable,
+  keepsUnconfirmedSchedulePluginModel,
   missingRequiredTemplateParamLabel,
   needsBoundSessionGenerationRouteResolution,
   parsePreRunHookTimeoutMs,
@@ -527,7 +528,8 @@ export function ScheduleFormDialog({
   const pluginEngineUnavailable = !!pluginEngineChoice
     && !hostPluginCatalogueUnknown
     && !remotePluginCatalogueUnknown
-    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers);
+    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers)
+    && (isRemoteHost || !keepsUnconfirmedSchedulePluginModel(initial, pluginEngineChoice, pluginEngineChoices));
   const schedulePluginEngines = useMemo(
     () => pluginEnginesAllowed && (pluginEngineChoices.length > 0 || remotePluginCatalogueKeys.length > 0 || !!pluginEngineChoice)
       ? {

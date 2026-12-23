@@ -2,7 +2,7 @@ import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
-import { cacheConfirmedHomeSessionStatus } from './mobileHomeListCache';
+import { cacheConfirmedHomeSessionStatus, getHomeDeviceDirectoryScopeKey } from './mobileHomeListCache';
 import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
@@ -64,7 +64,7 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import { EMPTY_INPUT_PROJECTION, normalizeInputProjection } from '@/session/inputProjection';
 import { sortPendingInteractions } from '@/session/interactionModel';
 import { clearAskUserDraft, clearIssueConfirmDraft, clearAllInteractionDrafts, clearPluginPublishDraft, prunePluginPublishDrafts } from '@/session/interactionDraftStore';
-import { applySessionModelPrefPush } from '@/session/sessionModelMirror';
+import { applySessionModelPrefPush } from '@/session/sessionModelMemory';
 import { applyNewSessionHostModelGroupPush } from '@/session/newSessionHostDefaultsCache';
 import {
   createLatestWriteGuard,
@@ -93,6 +93,7 @@ import {
 } from '@/session/sessionMessageLifecycle';
 import { classifySessionRetention, type SessionRetentionKind } from '@/session/sessionRetention';
 import { clearRemoteHistoryViews, findRemoteHistoryView, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
+import { observeMessageDeletion, trackMessageDeletion, type MessageDeletionReceipt } from '@/session/messageDeletionReceipt';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { contentToPreview } from '@/utils/contentPreview';
@@ -1055,6 +1056,13 @@ setRemoteSessionStoreSizeSource(() => {
     previewSubscriberCount: previewSubscribers,
   };
 });
+export function countRemoteSessionStoreSubscribers(): number {
+  let count = subs.size + homeStatusSubs.size + sessionCatalogSubs.size;
+  for (const perSession of [sessionMessageSubs, sessionRunningSubs, sessionUsageSubs, sessionMessagePreviewSubs]) {
+    for (const listeners of perSession.values()) count += listeners.size;
+  }
+  return count;
+}
 const pendingMessagePreviewSessionIds = new Set<string>();
 const pendingRunningSubSessionIds = new Set<string>();
 const pendingUsageSubSessionIds = new Set<string>();
@@ -5413,7 +5421,22 @@ export const remoteSessionStore = {
     noteLiveStreamInterrupted(sessionId);
   },
 
-  removeMessages(sessionId: string, clientIds: readonly string[], deviceId?: string): void {
+  trackMessageDeletion(deviceId: string, sessionId: string, clientId: string): MessageDeletionReceipt {
+    const authority = sessionMessageLifecycle.capture(sessionId);
+    return trackMessageDeletion({
+      deviceId, sessionId, clientId,
+      isPageCurrent: () => sessionMessageLifecycle.canCommit(authority),
+      getMessages: () => messages.get(sessionId) ?? emptyMessages,
+      subscribeMessages: listener => this.subscribeSessionMessages(sessionId, listener),
+    });
+  },
+
+  removeMessages(
+    sessionId: string,
+    clientIds: readonly string[],
+    deviceId?: string,
+    options?: { keepReadingPosition: boolean },
+  ): void {
     const deletedClientIds = new Set(clientIds.filter(Boolean));
     if (!sessionId || deletedClientIds.size === 0) return;
     void clearHistoryDisk(deviceId, sessionId);
@@ -5479,7 +5502,7 @@ export const remoteSessionStore = {
     if (messagesChanged) {
       applyMessageWriteRetention(sessionId);
     }
-    resetRemoteHistoryViews(deviceId, sessionId);
+    resetRemoteHistoryViews(deviceId, sessionId, options);
     if (!messagesChanged && !tasksChanged && !projectionSettled && !syncMarkerChanged) return;
     bumpMessageVersion(sessionId);
     emit();
@@ -6023,7 +6046,7 @@ export const remoteSessionStore = {
       return;
     }
     if (channel === 'maker:session-model-pref:changed') {
-      applySessionModelPrefPush(payload);
+      applySessionModelPrefPush(deviceId, payload);
       return;
     }
     if (channel === 'local-db:task-tags:changed' && isRecord(payload)) {
@@ -6062,8 +6085,9 @@ export const remoteSessionStore = {
           this.applySessionPatch(deviceId, sessionId, filtered as Partial<RemoteSession>);
           if (filtered.status === 'archived' || filtered.status === 'active') {
             const owner = getMobileAuthOwner();
+            const scopeKey = owner.accountKey ? getHomeDeviceDirectoryScopeKey(owner.accountKey) : owner.accountId;
             void cacheConfirmedHomeSessionStatus(owner.accountId, deviceId, sessionId, filtered,
-              () => isMobileAuthOwnerCurrent(owner));
+              () => isMobileAuthOwnerCurrent(owner), scopeKey);
           }
         }
       }
@@ -6097,6 +6121,7 @@ export const remoteSessionStore = {
           : [];
       if (sessionId && clientIds.length > 0) {
         this.removeMessages(sessionId, clientIds, deviceId);
+        observeMessageDeletion(deviceId, sessionId, payload);
       }
       return;
     }

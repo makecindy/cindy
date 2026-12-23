@@ -129,7 +129,7 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createPeerInboxTurnPermissionPolicy, observePeerInboxReply } from '../peer-inbox/peerInboxTurn.js';
-import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
+import { resolveSharedTaskGuestTurnPermissionPolicy } from '../policy/executionPolicyBridgeCore.js';
 import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
 import { withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
 import {
@@ -2471,22 +2471,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             const guestDispatch = withSharedGuestTurn(sess, dispatch);
             const tpCap = sess.capabilities?.turnPermissionPolicy;
             const currentMode = sess.stablePermissionModeState?.mode;
-            const canDowngradeBypass = currentMode === 'bypassPermissions'
-              && sess.capabilities?.setPermissionModeMidSession?.supported === true
-              && sess.capabilities?.permissionModes?.some(m => m.id === 'auto') === true
-              && !tpCap?.unsupportedPermissionModes?.includes('auto');
-            const modeSupported = !currentMode
-              || !tpCap?.unsupportedPermissionModes?.includes(currentMode)
-              || canDowngradeBypass;
             if (
               tpCap?.supported?.supported === true
-              && modeSupported
-              && typeof (sess as Partial<Session>).onEvent === 'function'
+              && (!currentMode || !tpCap.unsupportedPermissionModes?.includes(currentMode))
             ) {
-              return withImTurnPermissions(
-                { session: sess as unknown as Session, policy: createSharedTaskGuestMemoryTurnPolicy() },
-                guestDispatch,
-              );
+              return guestDispatch({ turnPermissionPolicy: resolveSharedTaskGuestTurnPermissionPolicy() });
             }
             return withBlockedSharedGuestMemory(sess, guestDispatch);
           }

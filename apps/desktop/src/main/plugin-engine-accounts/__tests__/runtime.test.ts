@@ -7,6 +7,7 @@ import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  AcpAgent,
   AcpAccountError,
   AcpActionRequiredError,
   AgentStartupStoppedError,
@@ -14,11 +15,13 @@ import {
   type AgentEvent,
   type AgentSessionHandle,
   type BaseAgent,
+  type Logger,
   type StartSessionOptions,
 } from '@cindy/maker-core';
 
 const h = vi.hoisted(() => ({
   root: '',
+  lifetime: 0,
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
   status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
@@ -32,6 +35,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'owner-a:1',
+  getDataOwnerLifetime: () => h.lifetime,
   isAppSessionBoundaryPending: () => false,
   getActiveAppSession: () => ({ dataOwnerId: 'owner-a' }),
   ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, ...parts),
@@ -68,7 +72,7 @@ vi.mock('../../provider-group/coolingStore.js', () => ({
   clearPluginEngineAccountCooling: h.clearCooling,
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
-  getPluginHarnessRegistry: () => ({ list: () => h.harnesses }),
+  getPluginHarnessRegistry: () => ({ list: () => h.harnesses, onChange: () => () => {} }),
   readPluginHarnessAccountStatus: vi.fn(async (_key: string, dir?: string) => h.status.get(dir ? path.basename(dir) : 'default') ?? null),
   readPluginHarnessUsage: async (_key: string, dir?: string, options?: { onProbeResult?(usage: GhostHarnessUsage | null, startedAtMs: number): void }) => {
     const id = dir ? path.basename(dir) : 'default';
@@ -92,6 +96,8 @@ const {
   bindSessionPluginEngineAccount,
   clearSessionPluginEngineAccount,
   listPluginEnginePoolSources,
+  listPluginEngineSeparateProviders,
+  readPluginEnginePoolModels,
   probeLocalPluginEngineCandidateAvailable,
   readLocalPluginAccountQuotaModels,
   readPluginEnginePoolAccountUsages,
@@ -107,6 +113,7 @@ const {
   warmPluginEnginePoolAccounts,
 } = await import('../runtime.js');
 const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
+const { decideProviderGroupFailure } = await import('../../provider-group/failurePolicy.js');
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
@@ -121,12 +128,14 @@ const OWNER_PREFIX = createHash('sha256').update('owner-a').digest('hex').slice(
 const A = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000a`;
 const B = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000b`;
 
+let suiteRoot = '';
 afterAll(() => {
-  if (h.root) rmSync(h.root, { recursive: true, force: true });
+  if (suiteRoot) rmSync(suiteRoot, { recursive: true, force: true });
 });
 
 beforeEach(async () => {
-  if (!h.root) h.root = mkdtempSync(path.join(tmpdir(), 'plugin-engine-accounts-'));
+  if (!suiteRoot) suiteRoot = mkdtempSync(path.join(tmpdir(), 'plugin-engine-accounts-'));
+  h.root = path.join(suiteRoot, String(++h.lifetime));
   h.files.clear();
   h.cooling = {};
   h.status.clear();
@@ -148,6 +157,530 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it('waits for expired remote account models before admission and rejects a model disabled during refresh', async () => {
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { admitPluginEngineSwitchTarget } = await import('../../maker-ipc/pluginEngineSessionAdmission.js');
+    const { readRemotePluginEngines } = await import('../../remote-agent/controller/deviceCatalog.desktop.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    let list!: (...args: unknown[]) => unknown;
+    const disabledModels = ['other'];
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = (...args) => listener({} as never, ...args);
+      },
+      isDeviceLinkInvoke: () => true,
+      assertTrusted: () => {},
+      broadcast: () => {},
+      remoteUse: {
+        read: () => ({ supported: true, enabled: true }),
+        set: async () => ({ supported: true, enabled: true }),
+        onChange: () => () => {},
+      },
+      settings: { read: () => ({ disabledModels }), update: async () => {}, onChange: () => () => {} },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {},
+      },
+    });
+    vi.doMock('../../device-link', () => ({
+      remoteBackgroundInvoke: async (deviceId: string, channel: string, args: unknown[]) => {
+        expect(deviceId).toBe('device-b');
+        expect(channel).toBe(PLUGIN_ENGINES_INVOKE.LIST);
+        return { ok: true, result: await list(...args) };
+      },
+    }));
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'extra', efforts: ['high'] }]);
+      lease!.release();
+      const target = { providerId: PROVIDER, model: 'extra', effort: 'high' };
+      const admit = async () => admitPluginEngineSwitchTarget(
+        target, await readRemotePluginEngines('device-b', { forAdmission: true }),
+      );
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      await expect(admit()).resolves.toMatchObject({ model: 'extra', effort: 'high' });
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockImplementationOnce(async () => {
+        disabledModels.push('extra');
+        return h.status.get(A)!;
+      });
+      await expect(admit()).rejects.toMatchObject({ name: 'SessionModelUnavailableError' });
+    } finally {
+      vi.useRealTimers();
+      vi.doUnmock('../../device-link');
+      dispose();
+    }
+  });
+
+  it('revalidates the account catalog for task dispatch and session switches before enforcing model settings', async () => {
+    const { admitLocalPluginEngineSwitchTarget } = await import('../../maker-ipc/pluginEngineLocalAdmission.js');
+    const { registerPluginEnginesIpc, listPluginEngineViewsForAdmission } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    const { admitDispatchedPluginEngineTarget } = await import('../../maker-ipc/pluginEngineSessionAdmission.js');
+    const { readPluginHarnessAccountStatus } = await import('../../cindy-brain/pluginHarnesses.js');
+    const disabledModels: string[] = [];
+    let readRemote!: () => unknown;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.LIST) readRemote = () => listener({} as never, { includeIcons: false });
+      },
+      isDeviceLinkInvoke: () => true,
+      assertTrusted: () => {},
+      broadcast: () => {},
+      settings: { read: () => ({ disabledModels }), update: async () => {}, onChange: () => () => {} },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: () => () => {},
+      },
+    });
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'extra', efforts: ['high'] }]);
+      lease!.release();
+      const target = { providerId: PROVIDER, model: 'extra', effort: 'high' };
+      const admit = async () => admitDispatchedPluginEngineTarget(target, await listPluginEngineViewsForAdmission(PROVIDER));
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.mocked(readPluginHarnessAccountStatus).mockClear();
+      vi.setSystemTime(Date.now() + 60_001);
+      const [first, second, catalog] = await Promise.all([admit(), admit(), listPluginEngineViewsForAdmission()]);
+      expect([first.effort, second.effort]).toEqual(['high', 'high']);
+      expect(catalog).toMatchObject([{ models: [{ id: 'extra', efforts: ['high'] }] }]);
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 60_001);
+      expect(await readRemote()).toMatchObject([{ models: [{ id: 'extra', efforts: ['high'] }] }]);
+      disabledModels.push('other');
+      vi.setSystemTime(Date.now() + 60_001);
+      await expect(admitLocalPluginEngineSwitchTarget(target)).resolves.toMatchObject({ model: 'extra', effort: 'high' });
+      const { createPluginEngineLearnSession } = await import('../../learn-host/pluginEngineLearnSession.js');
+      const createSession = vi.fn(async () => ({ id: 'learn' }) as never);
+      const setSessionProvider = vi.fn();
+      const learn = () => createPluginEngineLearnSession({
+        maker: { createSession }, setSessionProvider, admitPluginEngine: admitLocalPluginEngineSwitchTarget,
+        assertCurrent: () => {},
+      }, { id: 'learn', workingDir: h.root, title: 'Learn' }, target, PROVIDER);
+      vi.setSystemTime(Date.now() + 60_001);
+      const creation = learn();
+      expect(setSessionProvider).not.toHaveBeenCalled();
+      await creation;
+      expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ model: 'extra', effort: 'high' }));
+      vi.setSystemTime(Date.now() + 60_001);
+      const blocked = learn();
+      disabledModels.push('extra');
+      await expect(blocked).rejects.toThrow();
+      expect(setSessionProvider).toHaveBeenCalledTimes(1);
+      expect(createSession).toHaveBeenCalledTimes(1);
+      disabledModels.pop();
+      disabledModels.pop();
+      vi.setSystemTime(Date.now() + 60_001);
+      const pending = admit();
+      disabledModels.push('extra');
+      await expect(pending).rejects.toThrow('does not offer');
+      disabledModels.pop();
+      vi.setSystemTime(Date.now() + 60_001);
+      h.status.get(A)!.models = [];
+      await expect(admit()).rejects.toThrow('does not offer');
+      vi.setSystemTime(Date.now() + 60_001);
+      h.status.get(A)!.models = ['extra'];
+      const oldOwner = admit();
+      h.lifetime++;
+      await expect(oldOwner).rejects.toThrow('PERMISSION_DENIED');
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
+  it('revalidates expired account models before writing preferences and rejects revocation or owner changes', async () => {
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    const update = vi.fn(async () => {});
+    let set!: (patch: object) => unknown;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.SET_PREFS) set = patch => listener({} as never, { key: ENGINE, ...patch });
+      },
+      assertTrusted: () => {},
+      isCurrentOwner: stamp => stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
+      broadcast: () => {},
+      settings: { read: () => ({}), update, onChange: () => () => {} },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: () => () => {},
+      },
+    });
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'extra', efforts: ['high'] }]);
+      lease!.release();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const disable = { models: { ids: ['extra'], disabled: true } };
+      const effort = { modelEffort: { id: 'extra', effort: 'high' } };
+      const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+      vi.setSystemTime(Date.now() + 60_001);
+      await set(disable);
+      expect(update).toHaveBeenLastCalledWith(ENGINE, disable);
+      vi.setSystemTime(Date.now() + 60_001);
+      expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+      await set({ ...effort, ownerStamp });
+      expect(update).toHaveBeenLastCalledWith(ENGINE, effort);
+      vi.setSystemTime(Date.now() + 60_001);
+      h.status.get(A)!.models = [];
+      await expect(set(disable)).rejects.toThrow('INVALID_PARAMS');
+      vi.setSystemTime(Date.now() + 60_001);
+      h.status.get(A)!.models = ['extra'];
+      const pending = set({ ...effort, ownerStamp });
+      h.lifetime++;
+      await expect(pending).rejects.toThrow('PERMISSION_DENIED');
+      expect(update).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
+  it('revalidates expired account models before setting effort on published models that omit efforts', async () => {
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { readPluginHarnessAccountStatus } = await import('../../cindy-brain/pluginHarnesses.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    h.harnesses = [{
+      ...h.harnesses[0]!,
+      models: [
+        { id: 'fixed', name: 'Fixed', efforts: ['low'], defaultEffort: 'low' },
+        { id: 'extra', name: 'Extra' },
+      ],
+    }];
+    let prefs: { modelEfforts?: Record<string, string> } = {};
+    const update = vi.fn(async (_key: string, patch: { modelEffort?: { id: string; effort: string | null } }) => {
+      if (patch.modelEffort?.effort) {
+        prefs = { modelEfforts: { ...prefs.modelEfforts, [patch.modelEffort.id]: patch.modelEffort.effort } };
+      }
+    });
+    let set!: (patch: object) => unknown;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.SET_PREFS) set = patch => listener({} as never, { key: ENGINE, ...patch });
+      },
+      assertTrusted: () => {},
+      isCurrentOwner: stamp => stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
+      broadcast: () => {},
+      settings: { read: () => prefs as never, update: update as never, onChange: () => () => {} },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: () => () => {},
+      },
+    });
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'extra', efforts: ['high'], defaultEffort: 'high' }]);
+      lease!.release();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+      const effort = { modelEffort: { id: 'extra', effort: 'high' } };
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(readPluginHarnessAccountStatus).mockClear();
+      expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+      await expect(set({ ...effort, ownerStamp })).resolves.toMatchObject({
+        models: [
+          { id: 'fixed', efforts: ['low'], defaultEffort: 'low' },
+          { id: 'extra', efforts: ['high'], defaultEffort: 'high', declaredDefaultEffort: 'high' },
+        ],
+      });
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+      expect(update).toHaveBeenLastCalledWith(ENGINE, effort);
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(readPluginHarnessAccountStatus).mockClear();
+      h.status.get(A)!.models = [];
+      await expect(set({ ...effort, ownerStamp })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+      expect(update).toHaveBeenCalledTimes(1);
+      h.harnesses = [{
+        ...h.harnesses[0]!,
+        models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'], defaultEffort: 'low' }],
+      }];
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(readPluginHarnessAccountStatus).mockClear();
+      await expect(set({ modelEffort: { id: 'fixed', effort: 'low' }, ownerStamp })).resolves.toMatchObject({
+        models: [{ id: 'fixed', efforts: ['low'], defaultEffort: 'low', declaredDefaultEffort: 'low' }],
+      });
+      expect(readPluginHarnessAccountStatus).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
+  it('forgets anonymous account models after the first signed-out status following a restart', async () => {
+    const { resetPluginHarnessModelCacheForTests } = await import('../../maker-host/pluginEngineModelCache.js');
+    h.status.set(A, { state: 'signed-in' });
+    const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+    lease!.observeModels([{ id: 'previous-login' }]);
+    lease!.release();
+    expect(readPluginEnginePoolModels(PROVIDER)).toHaveLength(1);
+    resetPluginEngineAccountsRuntimeForTests();
+    resetPluginHarnessModelCacheForTests();
+    h.status.set(A, { state: 'signed-out' });
+    await warmPluginEnginePoolAccounts(PROVIDER);
+    h.status.set(A, { state: 'signed-in' });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+  });
+
+  it('republishes the same model list after a reader sees an expired account snapshot', async () => {
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { PLUGIN_ENGINES_INVOKE, PLUGIN_ENGINES_PUSH } = await import('../../../shared/pluginEngines.js');
+    const broadcast = vi.fn();
+    const notifyRemoteChanged = vi.fn();
+    let remote = false;
+    let list!: () => unknown;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = () => listener({} as never);
+      },
+      assertTrusted: () => {},
+      isDeviceLinkInvoke: () => remote,
+      broadcast,
+      notifyRemoteChanged,
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
+      },
+    });
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'extra' }]);
+      lease!.release();
+      const initial = list();
+      expect(initial).toMatchObject([{ models: [{ id: 'extra' }] }]);
+      expect(broadcast).toHaveBeenLastCalledWith(PLUGIN_ENGINES_PUSH.CHANGED, initial);
+      broadcast.mockClear();
+      notifyRemoteChanged.mockClear();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      expect(list()).toMatchObject([{ models: [] }]);
+      remote = true;
+      expect(list()).toMatchObject([{ models: [] }]);
+      await warmPluginEnginePoolAccounts(PROVIDER);
+      expect(broadcast).toHaveBeenCalledExactlyOnceWith(PLUGIN_ENGINES_PUSH.CHANGED, initial);
+      expect(notifyRemoteChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
+  it('rechecks a persisted catalog on restart and never reuses it under a different login', async () => {
+    const { resetPluginHarnessModelCacheForTests } = await import('../../maker-host/pluginEngineModelCache.js');
+    const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+    lease!.observeModels([{ id: 'extra', displayName: 'Extra', efforts: ['high'] }]);
+    lease!.release();
+    resetPluginEngineAccountsRuntimeForTests();
+    resetPluginHarnessModelCacheForTests();
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+    await warmPluginEnginePoolAccounts(PROVIDER);
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual([{ id: 'extra', displayName: 'Extra', efforts: ['high'] }]);
+    h.status.set(A, { state: 'signed-in', fingerprint: 'different' });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+  });
+
+  it.each(['before', 'after'])('keeps a cold default lease report %s initial account confirmation', async order => {
+    vi.useFakeTimers();
+    try {
+      let confirm!: (status: { state: 'signed-in'; identity: { email: string } }) => void;
+      vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockImplementationOnce(
+        () => new Promise(resolve => { confirm = resolve; }),
+      );
+      const acquiring = acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: 'default' });
+      await vi.advanceTimersByTimeAsync(2_100);
+      const lease = await acquiring;
+      const read = () => readPluginEnginePoolModels(PROVIDER).map(model => model.id);
+      const report = () => lease!.observeModels([{ id: 'cold' }]);
+      if (order === 'before') {
+        lease!.observeModels([{ id: 'superseded' }]);
+        report();
+        expect(read()).toEqual([]);
+      }
+      confirm({ state: 'signed-in', identity: { email: 'first@example.com' } });
+      await vi.advanceTimersByTimeAsync(0);
+      if (order === 'after') report();
+      expect(read()).toEqual(['cold']);
+      lease!.observeModels([]);
+      expect(read()).toEqual([]);
+      const refresh = () => runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: 'default' });
+      await refresh();
+      h.status.set('default', { state: 'signed-in', identity: { email: 'first@example.com' } });
+      await refresh();
+      report();
+      expect(read()).toEqual([]);
+      lease!.release();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['signed-out', 'verification'])('discards an unconfirmed catalog on %s before the next login', async boundary => {
+    h.status.delete('default');
+    const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: 'default' });
+    const refresh = () => runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: 'default' });
+    lease!.observeModels([{ id: 'unconfirmed' }]);
+    h.status.set('default', boundary === 'signed-out' ? { state: 'signed-out' }
+      : { state: 'signed-in', verification: { url: 'https://example.com/check' } });
+    await refresh();
+    h.status.set('default', { state: 'signed-in' });
+    await refresh();
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+    lease!.observeModels([{ id: 'late' }]);
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+    lease!.release();
+  });
+
+  it('retains the old single-profile catalog until the first replacement, including an empty report', async () => {
+    const { rememberPluginHarnessModels } = await import('../../maker-host/pluginEngineModelCache.js');
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: [pool.accounts[0]!] }));
+    h.status.set('default', { state: 'signed-in' });
+    rememberPluginHarnessModels(ENGINE, [{ id: 'old' }]);
+    const read = () => readPluginEnginePoolModels(PROVIDER).map(model => model.id);
+    expect(read()).toEqual(['old']);
+    const lease = await acquirePluginEngineAccount(PROVIDER, undefined, []);
+    expect(read()).toEqual(['old']);
+    lease!.observeModels([{ id: 'new' }]);
+    expect(read()).toEqual(['new']);
+    lease!.observeModels([]);
+    expect(read()).toEqual([]);
+    lease!.release();
+    lease!.observeModels([{ id: 'late' }]);
+    expect(read()).toEqual([]);
+  });
+
+  it.each([[A, B], [B, A]])('keeps the task and settings catalog independent of the last ACP account (%s then %s)', async (first, second) => {
+    const { registerPluginEnginesIpc, listPluginEngineViews } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { admitDispatchedPluginEngineTarget } = await import('../../maker-ipc/pluginEngineSessionAdmission.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>();
+    const disabled = new Set<string>();
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, input?: unknown) => unknown); },
+      assertTrusted: () => {},
+      broadcast: () => {},
+      settings: {
+        read: key => key === ENGINE ? { disabledModels: [...disabled] } : {},
+        update: async (_key, patch) => { for (const id of patch.models?.ids ?? []) disabled.add(id); },
+        onChange: () => () => {},
+      },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
+      },
+    });
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+    const update = new Map<string, (ids: string[]) => void>();
+    const agent = withPluginEngineAccounts(new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect: async (_key, options) => {
+        const account = path.basename(options!.accountDir!);
+        const sessionId = `native-${account}`;
+        const config = (ids: string[]) => ids.length ? [{
+          id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: ids[0],
+          options: ids.map(value => ({ value, name: value === 'extra' ? 'Extra model' : 'Shared' })),
+        }] : [];
+        const configOptions = config(h.status.get(account)!.models!);
+        const lines = new Set<(line: string) => void>();
+        const emit = (event: object) => lines.forEach(listener => listener(JSON.stringify({ jsonrpc: '2.0', ...event })));
+        update.set(account, ids => emit({ method: 'session/update', params: {
+          sessionId, update: { sessionUpdate: 'config_option_update', configOptions: config(ids) },
+        } }));
+        return {
+          onLine(listener) { lines.add(listener); return () => lines.delete(listener); },
+          onClose: () => () => {},
+          close: async () => {},
+          write(line) {
+            const { id, method } = JSON.parse(line);
+            if (id === undefined) return;
+            const result = method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} } : { sessionId, configOptions };
+            queueMicrotask(() => emit({ id, result }));
+          },
+        };
+      } },
+    }));
+    const handles: AgentSessionHandle[] = [];
+    try {
+      h.status.get(A)!.models = ['shared', 'extra'];
+      h.status.get(B)!.models = ['shared'];
+      for (const id of [first, second]) {
+        await writePluginEngineBindings(ENGINE, [`task:${id}`], id, PROVIDER);
+        handles.push(await agent.startSession({ providerId: PROVIDER, sessionId: id, workingDir: h.root, model: 'shared' }));
+      }
+      const list = () => handlers.get(PLUGIN_ENGINES_INVOKE.LIST)!({}) as ReturnType<typeof listPluginEngineViews>;
+      expect(list()[0]!.models).toEqual([{ id: 'shared', displayName: 'Shared' }, { id: 'extra', displayName: 'Extra model' }]);
+      const target = { providerId: PROVIDER, model: 'extra' };
+      expect(admitDispatchedPluginEngineTarget(target, listPluginEngineViews()).model).toBe('extra');
+      const lease = await acquirePluginEngineAccount(PROVIDER, 'extra', []);
+      expect(lease?.accountId).toBe(A);
+      lease?.release();
+      update.get(A)!(['shared']);
+      expect(list()[0]!.models.map(model => model.id)).toEqual(['shared']);
+      update.get(A)!(['shared', 'extra']);
+      await handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!({}, { key: ENGINE, models: { ids: ['extra'], disabled: true } });
+      expect(list()[0]!.disabledModels?.map(model => model.id)).toEqual(['extra']);
+      expect(() => admitDispatchedPluginEngineTarget(target, listPluginEngineViews())).toThrow();
+      await runPluginEngineAccountCommand({ action: 'place', providerId: PROVIDER, accountId: A, target: null });
+      expect(list().map(view => view.models.map(model => model.id))).toEqual([['shared'], ['shared', 'extra']]);
+      expect(list()[0]!.disabledModels).toBeUndefined();
+    } finally {
+      await Promise.all(handles.map(handle => handle.close()));
+      dispose();
+    }
+  });
+
+  it('removes stale, withdrawn, paused and disconnected model sources and ignores late reports from a previous login', async () => {
+    const read = () => readPluginEnginePoolModels(PROVIDER).map(model => model.id);
+    const refresh = () => runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+    const report = () => lease!.observeModels([{ id: 'shared' }, { id: 'extra' }]);
+    try {
+      report();
+      expect(read()).toEqual(['shared', 'extra']);
+      lease!.observeModels([]);
+      expect(read()).toEqual([]);
+      report();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      h.status.set(A, { ...h.status.get(A)!, models: [] });
+      expect(read()).toEqual([]);
+      await refresh();
+      expect(read()).toEqual([]);
+      h.status.set(A, { ...h.status.get(A)!, models: ['extra'] });
+      await refresh();
+      expect(read()).toEqual(['extra']);
+      await runPluginEngineAccountCommand({ action: 'configure', providerId: PROVIDER, accountId: A, paused: true });
+      expect(read()).toEqual([]);
+      await runPluginEngineAccountCommand({ action: 'configure', providerId: PROVIDER, accountId: A, paused: false });
+      expect(read()).toEqual(['extra']);
+      h.status.set(A, { state: 'signed-out' });
+      await refresh();
+      h.status.set(A, { state: 'signed-in', identity: { email: 'other@example.com' } });
+      await refresh();
+      report();
+      expect(read()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      lease?.release();
+    }
+    const other = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+    other!.observeModels([{ id: 'replacement' }]);
+    other!.release();
+    expect(read()).toEqual(['replacement']);
+    await runPluginEngineAccountCommand({ action: 'remove', providerId: PROVIDER, accountId: A });
+    expect(read()).toEqual([]);
+  });
+
   describe('switch to a reviewed Antigravity sign-in', () => {
     const engine = '_root__cindy-antigravity-acp:agy';
     const providerId = `acp-plugin:${engine}`;
@@ -1628,6 +2161,94 @@ describe('plugin engine account pool', () => {
         .rejects.toMatchObject({ name: 'AgentStartupStoppedError', message });
       expect(start).not.toHaveBeenCalled();
     });
+
+  describe('startup reasons around the hidden signed-out default account', () => {
+    const model = 'gemini-synthetic-helium';
+    const generic = 'No subscription account is available';
+    const arrange = async (ids: string[], reasons: Record<string, 'cooling' | 'verification' | 'quota' | 'login'>, paused: string[] = []) => {
+      const until = Date.now() + 120_000;
+      h.harnesses[0]!.reportsUsage = true;
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool, accounts: pool.accounts.filter(account => ids.includes(account.id))
+          .map(account => ({ ...account, paused: paused.includes(account.id) })),
+      }));
+      for (const [id, reason] of Object.entries(reasons)) {
+        h.usage.set(id, { updatedAt: Date.now(), windows: [{ label: 'weekly', models: [model], remainingPercent: reason === 'quota' ? 0 : 100, resetsAt: until }] });
+        if (reason === 'cooling') (h.cooling[ENGINE] ??= {})[id] = { [`model:${model}`]: until };
+        if (reason === 'login') h.status.set(id, { state: 'signed-out' });
+        if (reason === 'verification') h.status.set(id, {
+          state: 'signed-in', identity: { email: `${reason}@example.test` }, verification: { url: 'https://example.test/verify' },
+        });
+      }
+      resetPluginEngineAccountsRuntimeForTests();
+      const explained = (reason: string) => `[PLUGIN_ENGINE_POOL_UNAVAILABLE] ${reason}`
+        + (reason === 'cooling' || reason === 'quota' ? `\nresetAtMs=${until}` : '') + `\nCause: Error: ${generic}`;
+      return { explained };
+    };
+    const startMessage = async () => {
+      const start = vi.fn();
+      const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+      const error = await agent.startSession({ providerId: PROVIDER, sessionId: 'hidden-default', model, workingDir: '/w' })
+        .then(() => { throw new Error('unexpected start'); }, (failure: Error) => failure);
+      expect(error).toBeInstanceOf(AgentStartupStoppedError);
+      expect(start).not.toHaveBeenCalled();
+      expect(readPluginEngineBinding(ENGINE, 'task:hidden-default')).toBeUndefined();
+      expect(error.message).not.toMatch(/example\.|https?:|cindy-|default/);
+      return error.message;
+    };
+    const visible = async () => (await readPluginEnginePoolView(PROVIDER)).accounts.map(account => account.id);
+
+    it.each(['cooling', 'verification', 'login'] as const)('explains %s on the only visible account', async reason => {
+      const { explained } = await arrange(['default', A], { [A]: reason });
+      expect(await startMessage()).toBe(explained(reason));
+      expect(await visible()).toEqual([A]);
+    });
+
+    it('leaves a quota failure generic so provider groups do not cool the computer', async () => {
+      await arrange(['default', A], { [A]: 'quota' });
+      const message = await startMessage();
+      expect(message).toBe(generic);
+      expect(decideProviderGroupFailure({ message }, 'start')).toMatchObject({ action: 'switch', cool: false });
+    });
+
+    it('explains a reason shared by every visible account', async () => {
+      const { explained } = await arrange(['default', A, B], { [A]: 'cooling', [B]: 'cooling' });
+      expect(await startMessage()).toBe(explained('cooling'));
+    });
+
+    it('stays generic when visible accounts have different reasons', async () => {
+      await arrange(['default', A, B], { [A]: 'cooling', [B]: 'verification' });
+      expect(await startMessage()).toBe(generic);
+      expect(await visible()).toEqual([A, B]);
+    });
+
+    it('still asks for login when the hidden account is the only candidate left', async () => {
+      const { explained } = await arrange(['default', A], {}, [A]);
+      expect(await startMessage()).toBe(explained('login'));
+    });
+
+    it.each(['known identity', 'task binding'] as const)('counts a signed-out default account kept visible by its %s', async evidence => {
+      await arrange(['default', A], { [A]: 'cooling' });
+      if (evidence === 'task binding') await writePluginEngineBindings(ENGINE, ['task:other'], 'default', PROVIDER);
+      else await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool, accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, lastConfirmedIdentity: 'old@example.test' } : account),
+      }));
+      expect(await startMessage()).toBe(generic);
+      expect(await visible()).toEqual(['default', A]);
+    });
+
+    it('keeps the explanation without a default account', async () => {
+      const { explained } = await arrange([A], { [A]: 'verification' });
+      expect(await startMessage()).toBe(explained('verification'));
+    });
+
+    it('leaves a lone cooling account selectable without a default account', async () => {
+      await arrange([A], { [A]: 'cooling' });
+      const lease = await acquirePluginEngineAccount(PROVIDER, model, ['task:single']);
+      expect(lease?.accountId).toBe(A);
+      lease?.release();
+    });
+  });
 
   it('keeps the original login taking tasks when the plugin cannot report it', async () => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === 'default') }));

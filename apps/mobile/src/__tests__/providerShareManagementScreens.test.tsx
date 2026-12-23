@@ -45,6 +45,8 @@ vi.mock('react-native', () => {
     RefreshControl: ({ onRefresh }: { onRefresh?: () => void }) => <button data-testid="pullToRefresh" onClick={onRefresh} />,
     Share: { share: mocks.share },
     StyleSheet: { create: (value: unknown) => value },
+    Platform: { OS: 'ios' },
+    AccessibilityInfo: { announceForAccessibility: vi.fn(), announceForAccessibilityWithOptions: vi.fn() },
     AppState: {
       get currentState() { return mocks.appState.current; },
       addEventListener: (_type: string, listener: (state: string) => void) => {

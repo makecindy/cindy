@@ -82,7 +82,7 @@ export function DeviceStatusModal() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const { mode, dataOwnerId } = useAuth();
+  const { mode, dataOwnerId, isAuthenticated, ownerBoundaryPending } = useAuth();
   const modal = useDeviceStatusModalState();
   const { pendingNewDevices } = useNewDeviceArrival();
   const [pairDialogOpen, setPairDialogOpen] = useState(false);
@@ -91,13 +91,13 @@ export function DeviceStatusModal() {
   const active = modal.open && mode === 'cloud';
   const accountKey = mode === 'cloud' && dataOwnerId ? dataOwnerId : null;
 
-  const s = useDeviceLinkSettings(active);
+  const relay = useSelfHostedRelayState(active);
+  const s = useDeviceLinkSettings(active, isAuthenticated === true && !ownerBoundaryPending && relay.state?.mode !== 'self-hosted');
   const deviceCardsSettings = useMemo(
     () => (mode === 'cloud' ? s : { ...s, devices: [] }),
     [mode, s],
   );
   const peerLinks = usePeerLinks(active);
-  const relay = useSelfHostedRelayState(active);
   const recent = useRecentPresence(active);
   const v2 = useRemoteConnectionV2();
   const sshHosts = useSshDeviceHosts(active);
@@ -631,7 +631,7 @@ export function DeviceStatusModal() {
                       </SettingsCard>
                     </SettingsSection>
 
-                    <NetworkProtocolCard v2={v2} />
+                    <NetworkProtocolCard guidance={s.rejoinGuidance} v2={v2} />
                   </div>
                 </div>
               )}
@@ -648,7 +648,7 @@ export function DeviceStatusModal() {
                       showRecentActivity={false}
                     />
                   ) : (
-                    <NetworkProtocolCard v2={v2} />
+                    <NetworkProtocolCard guidance={s.rejoinGuidance} v2={v2} />
                   )}
                 </div>
               )}

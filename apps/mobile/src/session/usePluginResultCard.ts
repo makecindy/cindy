@@ -476,6 +476,7 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
       : () => undefined;
     const offTopic = startFocusedTopicSubscription({ deviceId, owner: `${collectionId}:${id}:${subscriberId}`, topic: 'sessions', subscribe, unsubscribe });
     const listener = AppState.addEventListener('change', (next) => {
+      if (next === 'active' && !missed) return;
       generation += 1;
       if (next !== 'active') {
         if (next !== 'inactive' || activeInFlightPushes) missed = true;
@@ -534,5 +535,6 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
     !deviceId ||
     status !== 'online' ||
     (localError?.binding === binding ? localError.error : resolved?.error === true);
-  return { callId: resolved?.callId, title: resolved?.title, blocks: resolved?.blocks, error, retry };
+  const offline = !deviceId || status !== 'online';
+  return { callId: resolved?.callId, title: resolved?.title, blocks: resolved?.blocks, error, offline, retry };
 }

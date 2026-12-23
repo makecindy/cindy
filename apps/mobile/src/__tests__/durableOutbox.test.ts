@@ -45,6 +45,7 @@ import {
   createDurableOutboxDelivery,
   type DeliveryProjection,
 } from "../session/durableOutboxDelivery";
+import { trackLateVoiceRefinement } from '../session/lateVoiceRefinement';
 import type { QueuedRemoteMessage, RemoteMessage, RemoteSession } from "../session/types";
 import { remoteSessionStore } from "../session/remoteSessionStore";
 import { appendOptimisticUserMessage, confirmedHistoryUserClientIds, projectOptimisticUserMessages, repliedHistoryUserClientIds, type OptimisticUserMessage } from '../session/optimisticUserMessages';
@@ -2043,6 +2044,43 @@ describe("app-owned delivery and reconciliation", () => {
     }).run();
     expect(downgraded.store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', historyConfirmed: true });
   });
+  it('retires a pruned host-owned send when v1 receipts are unknown and history explicitly returns NOT_FOUND', async () => {
+    const { store, deps, runner } = await setup();
+    await store.add({ ...message('pruned'), state: 'host-owned', retrySafe: true, historyConfirmed: true });
+    deps.projection.mockResolvedValue(projection('pruned', 'unknown'));
+    deps.history.mockRejectedValue(Object.assign(new Error('Message 不存在'), { code: 'NOT_FOUND' }));
+    await createDurableOutboxDelivery({ ...deps, cacheHistory: async () => false }).run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledOnce();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+
+    await store.add({ ...message('still-pending'), state: 'host-owned', retrySafe: true });
+    deps.projection.mockResolvedValue(projection('still-pending', 'pending'));
+    deps.history.mockRejectedValue(Object.assign(new Error('Message 不存在'), { code: 'NOT_FOUND' }));
+    await runner.run();
+    expect(store.getSnapshot()[0]?.item.clientId).toBe('still-pending');
+  });
+  it('backfills historyAnchor for legacy retrySafe=false historyConfirmed rows from observedHistory without extra remote reads', async () => {
+    const anchor = { createdAt: '2026-12-05T07:44:36.000Z', rowid: 3929971 };
+    const { store, deps } = await setup();
+    await store.add({ ...message('legacy-aged'), state: 'host-owned', retrySafe: false, historyConfirmed: true });
+    let observed: boolean | typeof anchor = false;
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: () => observed,
+      cacheHistory: async (record, passedAnchor) => (passedAnchor ?? record.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(store.getSnapshot()[0]?.item.clientId).toBe('legacy-aged');
+    expect(deps.history).not.toHaveBeenCalled();
+
+    observed = anchor;
+    runner.wake();
+    await runner.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.cleanup).toHaveBeenCalledOnce();
+  });
   it('skips a ledger row with a corrupt persisted historyAnchor', async () => {
     const first = await setup();
     await first.store.add({
@@ -3754,5 +3792,155 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     expect(attempt).toBe(3);
     expect(store.getSnapshot()[0]?.sendAtMs).toEqual(expect.any(Number));
     expect(getProjection).not.toHaveBeenCalled();
+  });
+});
+
+describe('voice text polished after release', () => {
+  const spoken = message().item.text;
+  const polishReturns = async (record: DurableOutboxRecord, text: string | undefined) => {
+    const refinedText = Promise.resolve(text);
+    trackLateVoiceRefinement(record.item, { submittedText: spoken, refinedText });
+    await refinedText;
+  };
+
+  it('replaces the words of a message that is still waiting on the phone', async () => {
+    const { store, deps } = await setup();
+    let connected = false;
+    const runner = createDurableOutboxDelivery({ ...deps, canRun: () => connected });
+    const record = message('voice-waiting');
+    await store.add(record);
+    const polished = deferred<string | undefined>();
+    trackLateVoiceRefinement(record.item, { submittedText: spoken, refinedText: polished.promise });
+    await runner.run();
+    polished.resolve(' Keep this message. ');
+    await polished.promise;
+    connected = true;
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ clientId: 'voice-waiting', text: 'Keep this message.' }),
+      prepared: expect.objectContaining({ clientId: 'voice-waiting', text: 'Keep this message.' }),
+    }));
+  });
+
+  it.each([
+    ['nothing better came back', undefined, spoken],
+    ['the message was edited meanwhile', 'Keep this message.', 'my own words'],
+  ])('sends the saved words when %s', async (reason, polished, saved) => {
+    const { store, deps, runner } = await setup();
+    const record = message(reason);
+    await store.add(record);
+    await polishReturns(record, polished);
+    await store.update(record, { item: { ...record.item, text: saved } });
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: saved }), prepared: expect.objectContaining({ text: saved }),
+    }));
+  });
+
+  it('re-prepares a waiting message that already saved its raw text', async () => {
+    const { store, deps, runner } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('voice-prepared'),
+      prepared: { clientId: 'voice-prepared', text: spoken } as QueuedRemoteMessage,
+      enqueueStarted: false,
+    };
+    await store.add(record);
+    await polishReturns(record, 'Keep this message.');
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: 'Keep this message.' }),
+      prepared: expect.objectContaining({ text: 'Keep this message.' }),
+    }));
+  });
+
+  it('keeps the polished words when the first attempt to save them failed', async () => {
+    const { store, deps, runner } = await setup();
+    const record = message('voice-retry');
+    await store.add(record);
+    await polishReturns(record, 'Keep this message.');
+    const update = vi.spyOn(store, 'update').mockRejectedValueOnce(new Error('OUTBOX_STALE_WRITE'));
+    await runner.run();
+    update.mockRestore();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    runner.wake();
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: 'Keep this message.' }),
+    }));
+  });
+
+  it('uses polished words that arrive while the message is being prepared', async () => {
+    const { store, deps, runner } = await setup();
+    const record = message('voice-preparing');
+    await store.add(record);
+    const preparing = deferred<void>();
+    const started = deferred<void>();
+    deps.prepare.mockImplementationOnce(async (r: DurableOutboxRecord) => {
+      started.resolve();
+      await preparing.promise;
+      return { clientId: r.item.clientId, text: r.item.text } as QueuedRemoteMessage;
+    });
+    const running = runner.run();
+    await started.promise;
+    await polishReturns(record, 'Keep this message.');
+    preparing.resolve();
+    await running;
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: 'Keep this message.' }),
+      prepared: expect.objectContaining({ text: 'Keep this message.' }),
+    }));
+  });
+
+  it('leaves a message alone once its send has started even if it is prepared again', async () => {
+    const { store, deps, runner } = await setup();
+    const record: DurableOutboxRecord = { ...message('voice-refreshed'), enqueueStarted: true, sendAtMs: 5 };
+    await store.add(record);
+    await polishReturns(record, 'Keep this message.');
+    await runner.run();
+    for (const [sent] of deps.enqueue.mock.calls) {
+      expect(sent.item.text).toBe(spoken);
+      expect(sent.prepared?.text).toBe(spoken);
+    }
+  });
+
+  it('never changes a message that may already have reached the computer', async () => {
+    const { store, deps, runner } = await setup();
+    const record = message('voice-handed-over');
+    await store.add(record);
+    deps.enqueue.mockRejectedValueOnce(new Error('response lost'));
+    await runner.run();
+    await polishReturns(record, 'Keep this message.');
+    runner.wake();
+    await runner.run();
+    expect(deps.enqueue.mock.calls.map(([sent]) => [sent.item.text, sent.prepared?.text])).toEqual([[spoken, spoken], [spoken, spoken]]);
+  });
+
+  it('creates the task from the polished words when the first request never got through', async () => {
+    const { store, deps } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('voice-new-task'),
+      creation: {
+        draft: { workspaceKind: 'dialogue', firstMessage: spoken } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+        deviceName: 'Mac', needsHostCreation: true, planModeArm: false, restorePermissionMode: null,
+      },
+    };
+    const attempts: Array<Array<string | undefined>> = [];
+    const createSessionAndEnqueue = vi.fn(async (sent: DurableOutboxRecord, first: QueuedRemoteMessage) => {
+      attempts.push([sent.item.text, sent.creation?.draft.firstMessage, first.text]);
+      if (attempts.length === 1) throw new DeviceLinkError('BACKPRESSURE', 'queue busy');
+      return { kind: 'accepted' as const, projection: { ...projection(), inputDeliveryVersion: 1 as const, accepted: true } };
+    });
+    const runner = createDurableOutboxDelivery({
+      ...deps, createSessionAndEnqueue, session: async () => null, retryable: isAutoRecoveringRemoteError,
+    });
+    await store.add(record);
+    await runner.run();
+    await polishReturns(record, 'Keep this message.');
+    runner.wake();
+    await runner.run();
+    expect(attempts).toEqual([
+      [spoken, spoken, spoken],
+      ['Keep this message.', 'Keep this message.', 'Keep this message.'],
+    ]);
   });
 });

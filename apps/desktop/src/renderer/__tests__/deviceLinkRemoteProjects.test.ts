@@ -6,6 +6,7 @@ import {
   nextArchivedSessionRetryDelay,
   nextSessionListTokenRetryDelay,
   resolveIneligibleRemoteProjectAction,
+  limitReconcilerScope,
   startRemoteSessionsReconciler,
   startSessionListTokenRefresh,
 } from '@/features/device-link/useDeviceLinkRemoteProjects';
@@ -167,6 +168,20 @@ describe('startRemoteSessionsReconciler', () => {
     wake();
     expect(refresh).toHaveBeenCalledTimes(2);
     stop();
+  });
+
+  it('a targeted wake refreshes only the requested devices', () => {
+    vi.useFakeTimers();
+    const refresh = vi.fn(async () => 'ok');
+    const reconciler = startRemoteSessionsReconciler(
+      () => new Map([['dev-a', 'Mac A'], ['dev-b', 'Mac B']]),
+      refresh,
+      60_000,
+    );
+    limitReconcilerScope(reconciler, () => (deviceId) => deviceId === 'dev-b');
+    reconciler.wake();
+    expect(refresh.mock.calls).toEqual([['dev-b', 'Mac B']]);
+    reconciler.stop();
   });
 
   it('pauses hidden window polling without duplicating pending requests on resume', async () => {

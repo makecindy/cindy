@@ -8,6 +8,7 @@ import {
 } from '@cindy/maker-shared/diagnostic-events';
 import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
+import type { HeapContext, JsStallContext } from './runtimePressure';
 import { isSyncErrorCode } from './syncErrorCode';
 import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
 import { JS_ERROR_NAMES } from './diagnosticEvents';
@@ -90,7 +91,7 @@ export function buildNativeCrashDiagnostic(
   now?: number,
 ): StructuredDiagnosticEventInput {
   const scene = safeCrashScene(record.scene);
-  const { origin, work, anr, summaryMs } = safeProcessEvidence(record);
+  const { origin, work, anr, summaryMs, resource } = safeProcessEvidence(record);
   const evidence = crashEvidence(record.reason, record.detailTrace, anr, record.status);
   const signal = record.reason === 'signaled'
     ? record.status === 11 ? 'SIGSEGV' : record.status === 9 ? 'SIGKILL' : undefined
@@ -113,7 +114,7 @@ export function buildNativeCrashDiagnostic(
       action: scene,
       component: enhanced ? `${origin ?? 'unknown'}|summary=${summaryMs ?? 'u'}` : undefined,
       phase: work,
-      stage: anr ?? signal,
+      stage: anr ?? signal ?? resource,
       errorName: safeCrashClass(record.exceptionClass),
       sizeBucket: record.pssBucket,
       source: record.source,
@@ -368,24 +369,70 @@ export function mobileDiagnosticRoute(route: string): string {
   return MOBILE_ROUTES.has(route) ? route : 'other';
 }
 
-export function buildJsStallDiagnostic(stalledMs: number, context?: { route?: string | null; foregroundElapsedMs?: number }): StructuredDiagnosticEventInput {
+const HEALTH_MEASUREMENTS = [
+  'durationMs', 'connectMs', 'subscribeMs', 'contentMs', 'foregroundElapsedMs', 'stallCount', 'previousItemCount',
+  'heapMiBTotal', 'heapGrowthMiBTotal', 'heapSizeMiBTotal', 'externalMiBTotal', 'gcCount', 'messageCacheMiBTotal',
+  'evictedCount', 'historyMessageCount', 'historyConsumerCount', 'detachedCount', 'storeSubscriberCount',
+  'mountedWebViewCount', 'openedTaskCount',
+];
+
+function healthMeasurements(fields: Record<string, unknown>): Record<string, number | undefined> {
+  return Object.fromEntries(HEALTH_MEASUREMENTS.map((key) => [key, boundedCount(fields[key])]));
+}
+
+export function buildJsStallDiagnostic(
+  stalledMs: number,
+  context?: { route?: string | null; foregroundElapsedMs?: number } & Partial<JsStallContext>,
+): StructuredDiagnosticEventInput {
   return {
     level: 'warn',
     category: 'runtime-error',
     code: 'JS_STALL_SEVERE',
     message: 'js thread stalled',
     ...(context?.route ? { route: mobileDiagnosticRoute(context.route) } : {}),
-    meta: compactMeta({
-      durationMs: boundedCount(stalledMs),
-      foregroundElapsedMs: boundedCount(context?.foregroundElapsedMs),
-      appState: 'active',
-    }),
+    meta: compactMeta({ ...healthMeasurements({ ...context, durationMs: stalledMs }), appState: 'active' }),
   };
 }
 
-type MobileHealthSignal = RuntimeHealthSignal
-  | { code: 'MOBILE_HEAP_HIGH'; heapMiBTotal: number; foregroundElapsedMs: number; messageCacheMiBTotal: number; evictedCount: number }
-  | { code: 'MOBILE_RECOVERY_SLOW' | 'MOBILE_LINK_TIMEOUT' | 'MOBILE_VIDEO_START_SLOW'; durationMs: number };
+type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
+  | ({
+    code: 'MOBILE_HEAP_HIGH'; heapMiBTotal: number; foregroundElapsedMs: number; messageCacheMiBTotal: number;
+    evictedCount: number;
+  } & HeapContext)
+  | ({
+    code: 'MOBILE_HEAP_GROWTH'; heapGrowthMiBTotal: number; heapMiBTotal: number; foregroundElapsedMs: number;
+    openedTaskCount: number;
+  } & HeapContext)
+  | {
+    code: 'MOBILE_RECOVERY_SLOW'; action: string; durationMs: number;
+    connectMs: number; subscribeMs: number; contentMs: number;
+  }
+  | { code: 'MOBILE_HISTORY_FALLBACK'; action: string; previousItemCount: number }
+  | { code: 'MOBILE_HISTORY_CLEARED'; action: string; previousItemCount: number; durationMs: number }
+  | {
+    code: 'MOBILE_VOICE_CALL_DROPPED' | 'MOBILE_VOICE_INPUT_FAILED' | 'MOBILE_VOICE_RESULT_LOST';
+    action: string; phase: string; durationMs: number;
+  }
+  | { code: 'MOBILE_LINK_TIMEOUT' | 'MOBILE_VIDEO_START_SLOW'; durationMs: number };
+
+const HEALTH_EVENTS: Record<MobileHealthSignal['code'], { category: 'runtime-error' | 'sync-error'; message: string }> = {
+  JS_STALL_BURST: { category: 'runtime-error', message: 'foreground runtime pressure' },
+  MOBILE_HEAP_HIGH: { category: 'runtime-error', message: 'foreground runtime pressure' },
+  MOBILE_HEAP_GROWTH: { category: 'runtime-error', message: 'foreground heap floor kept growing' },
+  MOBILE_VIDEO_START_SLOW: { category: 'runtime-error', message: 'video start delayed' },
+  MOBILE_VOICE_CALL_DROPPED: { category: 'runtime-error', message: 'voice call dropped' },
+  MOBILE_VOICE_INPUT_FAILED: { category: 'runtime-error', message: 'voice input failed' },
+  MOBILE_VOICE_RESULT_LOST: { category: 'runtime-error', message: 'voice input produced no text' },
+  MOBILE_RECOVERY_SLOW: { category: 'sync-error', message: 'foreground sync delayed' },
+  MOBILE_LINK_TIMEOUT: { category: 'sync-error', message: 'foreground sync delayed' },
+  MOBILE_HISTORY_FALLBACK: { category: 'sync-error', message: 'loaded history window discarded' },
+  MOBILE_HISTORY_CLEARED: { category: 'sync-error', message: 'visible message list became empty' },
+};
+
+function healthLabel(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  return typeof value === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(value) ? value : 'other';
+}
 
 const healthThrottle = new Map<string, number>();
 
@@ -393,30 +440,26 @@ export function resetMobileHealthThrottle(): void {
   healthThrottle.clear();
 }
 
-export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now()): void {
+export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now()): boolean {
   const { code } = signal;
   const last = healthThrottle.get(code);
-  if (last !== undefined && now >= last && now - last < 60_000) return;
+  if (last !== undefined && now >= last && now - last < 60_000) return false;
   const accepted = emit(() => {
-    const sync = code === 'MOBILE_RECOVERY_SLOW' || code === 'MOBILE_LINK_TIMEOUT';
+    const fields: Record<string, unknown> = { ...signal };
     return {
       level: 'warn',
-      category: sync ? 'sync-error' : 'runtime-error',
+      ...HEALTH_EVENTS[code],
       code,
-      message: code === 'MOBILE_VIDEO_START_SLOW' ? 'video start delayed'
-        : sync ? 'foreground sync delayed' : 'foreground runtime pressure',
       meta: compactMeta({
-        appState: 'active',
-        durationMs: 'durationMs' in signal ? boundedCount(signal.durationMs) : undefined,
-        foregroundElapsedMs: 'foregroundElapsedMs' in signal ? boundedCount(signal.foregroundElapsedMs) : undefined,
-        heapMiBTotal: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.heapMiBTotal) : undefined,
-        messageCacheMiBTotal: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.messageCacheMiBTotal) : undefined,
-        evictedCount: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.evictedCount) : undefined,
-        stallCount: code === 'JS_STALL_BURST' ? boundedCount(signal.stallCount) : undefined,
+        appState: code.startsWith('MOBILE_VOICE_') ? undefined : 'active',
+        action: healthLabel(fields.action),
+        phase: healthLabel(fields.phase),
+        ...healthMeasurements(fields),
       }),
     };
   });
   if (accepted) healthThrottle.set(code, now);
+  return accepted;
 }
 
 export function recordJsStallDiagnostic(stalledMs: number): void {
