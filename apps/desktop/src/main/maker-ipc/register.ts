@@ -24295,9 +24295,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
     maker, runtimePluginControl, readSessionRuntimeProfiles, isPluginModelRouteAvailableNow, log,
     readClaudeApiKey,
+    readPendingSelection: sessionId => agentSwitchPending.get(sessionId),
     managedAcpRequestSupported: async sessionId => {
-      const profiles = await readAcpSessionRuntimeProfiles(sessionId, id => maker.getSession(id));
-      const route = profiles?.pendingMutation?.profile ?? profiles?.effective;
+      const profiles = await readSessionRuntimeProfiles(sessionId);
+      const pendingAcp = profiles?.pendingMutation?.profile.agentKind === 'acp'
+        ? profiles.pendingMutation.profile : null;
+      const acpProfiles = pendingAcp ? null : await readAcpSessionRuntimeProfiles(sessionId, id => maker.getSession(id));
+      const route = pendingAcp ?? acpProfiles?.pendingMutation?.profile ?? acpProfiles?.effective;
       if (route?.agentKind !== 'acp' || route.agentDeviceId || maker.getSession(sessionId)?.remoteHostId) return false;
       const provider = pluginEngineHostProviderIdFromProviderId(route.providerId);
       if (!provider || provider.startsWith('byok-')) return false;
