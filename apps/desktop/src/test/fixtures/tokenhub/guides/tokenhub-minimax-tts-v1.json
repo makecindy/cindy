@@ -1,0 +1,164 @@
+{
+  "schemaVersion": 1,
+  "guideId": "tokenhub-minimax-tts-v1",
+  "revision": "2026-12-23.1",
+  "operations": [
+    {
+      "capability": "audio.generate",
+      "requires": [
+        "strictInput",
+        "errorPath"
+      ],
+      "strictInput": true,
+      "request": {
+        "method": "POST",
+        "path": "/v1/wand/minimax-tts/sync_tts",
+        "bodyEncoding": "json",
+        "bodyModelPath": [
+          "model"
+        ],
+        "timeoutMs": 60000,
+        "maxRequestBytes": 33554432,
+        "maxResponseBytes": 1048576
+      },
+      "response": {
+        "mode": "sync",
+        "errorPath": {
+          "path": [
+            "base_resp",
+            "status_code"
+          ],
+          "notEquals": 0,
+          "messagePath": [
+            "base_resp",
+            "status_msg"
+          ]
+        },
+        "media": [
+          {
+            "path": [
+              "data",
+              "audio"
+            ],
+            "encoding": "url",
+            "kind": "audio",
+            "allowedUrlHosts": [
+              "speech-1300828900.cos.accelerate.myqcloud.com"
+            ]
+          }
+        ],
+        "usageTokensPath": [
+          "usage",
+          "total_tokens"
+        ]
+      },
+      "instructions": "按腾讯云 TokenHub minimax-tts 同步接口生成配音文件。只允许这几个字段：text（必填，要朗读的文本，最多 5000 字；约 35 tokens/字）；stream（必填，固定 false）；output_format（必填，固定 url，结果是 mp3 链接）；voice_setting（必填：voice_id 必填，已实测 male-qn-qingse；可选 speed 0.5–2、vol 0–10、pitch -12–12）；audio_setting（可选：sample_rate、bitrate、format 只能是 mp3 或 wav、channel 1 或 2；不传时上游默认 32000Hz、128kbps、mp3、单声道）。上游用 HTTP 200 加 base_resp.status_code 不为 0 表示失败，Cindy 会按失败处理并返回 base_resp.status_msg。model 由 Cindy 注入，不要在 body 里写 model，也不要设置 endpoint、headers 或凭证。提交接口不幂等：遇到“结果未知”的错误不要自动重提。计费：按上游返回的 token 数计费，企业连接按企业单价计入企业预算，个人连接记在自己的腾讯账单上。鉴权、欠费、未开通类错误：请检查 Key、后付费与模型开通状态，企业连接请联系管理员；企业连接看到的是 HTTP 424，个人连接看到的是 TokenHub 原始状态码，例如 401（401002）、402（401007）、400（400004）。",
+      "exampleBody": {
+        "text": "你好，这是一次接口测试。",
+        "stream": false,
+        "output_format": "url",
+        "voice_setting": {
+          "voice_id": "male-qn-qingse",
+          "speed": 1,
+          "vol": 1,
+          "pitch": 0
+        },
+        "audio_setting": {
+          "sample_rate": 32000,
+          "bitrate": 128000,
+          "format": "mp3",
+          "channel": 1
+        }
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "text",
+          "stream",
+          "output_format",
+          "voice_setting"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000
+          },
+          "stream": {
+            "const": false
+          },
+          "output_format": {
+            "const": "url"
+          },
+          "voice_setting": {
+            "type": "object",
+            "required": [
+              "voice_id"
+            ],
+            "properties": {
+              "voice_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "speed": {
+                "type": "number",
+                "minimum": 0.5,
+                "maximum": 2
+              },
+              "vol": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 10
+              },
+              "pitch": {
+                "type": "integer",
+                "minimum": -12,
+                "maximum": 12
+              }
+            },
+            "additionalProperties": false
+          },
+          "audio_setting": {
+            "type": "object",
+            "properties": {
+              "sample_rate": {
+                "enum": [
+                  8000,
+                  16000,
+                  22050,
+                  24000,
+                  32000,
+                  44100
+                ]
+              },
+              "bitrate": {
+                "enum": [
+                  32000,
+                  64000,
+                  128000,
+                  256000
+                ]
+              },
+              "format": {
+                "enum": [
+                  "mp3",
+                  "wav"
+                ]
+              },
+              "channel": {
+                "enum": [
+                  1,
+                  2
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "officialDocs": "https://cloud.tencent.com/document/product/1823"
+    }
+  ]
+}
