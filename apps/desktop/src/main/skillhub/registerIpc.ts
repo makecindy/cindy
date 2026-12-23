@@ -11,6 +11,7 @@ import { t } from '../i18n.desktop.js';
 import { confirmInWindow } from '../mainConfirmation.js';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isCindyLearnSkillEnabledForListing, setCindySkillEnabled } from './activationPreferences';
+import { invalidateAgentSkillListCache } from '../maker-ipc/agentSkillListCacheCore.js';
 import { isLocalSkillTargetCurrent, isPluginManagedSkillPath, type LocalSkillTarget } from './localSkillTarget';
 import { tryAcquireSkillInstallLock } from './installLock';
 import { randomUUID } from 'node:crypto';
@@ -116,6 +117,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     physicalIdentity: string;
   }>>();
   const broadcastLocalChange = () => {
+    invalidateAgentSkillListCache();
     if (options.remoteIsRelayOnline && !isAppSessionBoundaryPending()) tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'skills' }, getSafeDataOwnerPushStamp());
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {

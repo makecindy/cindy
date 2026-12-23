@@ -1067,6 +1067,7 @@ function useSubagentRunsPresent(
         }),
       registerTab: () => openSubagentsTab(sessionId, SUBAGENT_TAB_REGISTER_ONLY),
       isRequestOwnerCurrent: () => isDataOwnerGenerationCurrent(requestOwner),
+      deferInitialDiscovery: true,
       onPresenceChange: (present) => setSessionOwningSubagentRuns(present ? sessionId : null),
     });
   }, [awaitingCreation, ownsWindowRoute, remoteDeviceId, sessionId, viewVisible]);
@@ -1808,9 +1809,8 @@ function CCAgentSessionContent({
     [canNavigateSession, session?.createdAt, session?.forkedAtMessageId, session?.parentSessionId],
   );
 
-  const [allCommands, setAllCommands] = useState<UnifiedCommand[]>([]);
-  const allCommandsRef = useRef(allCommands);
-  allCommandsRef.current = allCommands;
+  const allCommandsRef = useRef<UnifiedCommand[]>([]);
+  const allCommandsReuseKeyRef = useRef('');
   const isRemoteSession = !!session?.remoteHostId;
   const reviewPageRef = useRef({ connected: true });
   const [commandConnection, setCommandConnection] = useState<number>();
@@ -1832,9 +1832,24 @@ function CCAgentSessionContent({
     let cancelled = false;
     const agentKind = dbToMakerAgentKind(session?.agentKind);
     const wd = session?.workingDir;
-    setAllCommands([]);
-    if (awaitingCreation || (!remoteDeviceId && commandConnection === -1)) return;
     const pluginEngineCommands = isPluginEngineKind(session?.agentKind);
+    const reuseKey =
+      !window.electronAPI?.hostClientMode && !!session && !awaitingCreation
+        ? JSON.stringify([
+            dataOwnerId ?? null,
+            dataOwnerGeneration,
+            remoteDeviceId ?? null,
+            agentKind,
+            wd ?? null,
+            isRemoteSession,
+            pluginEngineCommands,
+          ])
+        : '';
+    if (!reuseKey || allCommandsReuseKeyRef.current !== reuseKey) {
+      allCommandsRef.current = [];
+      allCommandsReuseKeyRef.current = reuseKey;
+    }
+    if (awaitingCreation || (!remoteDeviceId && commandConnection === -1)) return;
     loadAllCommands(
       agentKind,
       wd,
@@ -1843,19 +1858,26 @@ function CCAgentSessionContent({
         skipAgentSkills: isRemoteSession,
         ...(pluginEngineCommands ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
         sessionId: session?.id,
+        allowManagedPiPackagePreview: !isRemoteSession,
       },
       remoteDeviceId,
     )
       .then((cmds) => {
-        if (!cancelled) setAllCommands(cmds);
+        if (!cancelled) {
+          allCommandsRef.current = cmds;
+          allCommandsReuseKeyRef.current = reuseKey;
+        }
       })
       .catch(() => {
-        if (!cancelled) setAllCommands([]);
+        if (!cancelled) {
+          allCommandsRef.current = [];
+          allCommandsReuseKeyRef.current = '';
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId, commandConnection, dataOwnerGeneration]);
+  }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId, commandConnection, dataOwnerId, dataOwnerGeneration]);
 
   useLastLocalWorkingDir(ownsRoute, session, remoteDeviceId);
 
@@ -4572,7 +4594,6 @@ function CCAgentSessionContent({
       if (review && (review.page !== reviewPageRef.current || !isDataOwnerGenerationCurrent(review.owner))) return { handled: true, accepted: false, message };
       if (!options?.pendingRoute && (review || reconciled.commands !== commands)) {
         allCommandsRef.current = reconciled.commands;
-        setAllCommands(reconciled.commands);
       }
       const hit = reconciled.command;
       if (hit?.kind !== 'desktop') {

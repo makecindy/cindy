@@ -1,6 +1,7 @@
 import { createElement, useEffect } from 'react';
 import type { TFunction } from 'i18next';
 import { toast } from '@/lib/toast';
+import { scheduleAfterNextPaint } from '@/lib/afterNextPaint';
 import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import { SessionRebalanceChoices, type RebalanceChoice } from './SessionRebalanceChoices';
 import {
@@ -77,11 +78,16 @@ export function useSessionRebalancePrefetch(sessionId: string | undefined, hostD
   useEffect(() => {
     if (!sessionId || !idle) return;
     const existing = prefetched.get(cacheKey(sessionId, hostDeviceId));
-    if (!existing || Date.now() - existing.at >= SESSION_REBALANCE_REFRESH_MS) {
-      void prefetchSessionRebalance(sessionId, hostDeviceId);
-    }
+    const cancelInitial = !existing || Date.now() - existing.at >= SESSION_REBALANCE_REFRESH_MS
+      ? scheduleAfterNextPaint(() => {
+          void prefetchSessionRebalance(sessionId, hostDeviceId);
+        })
+      : null;
     const timer = setInterval(() => void prefetchSessionRebalance(sessionId, hostDeviceId), SESSION_REBALANCE_REFRESH_MS);
-    return () => clearInterval(timer);
+    return () => {
+      cancelInitial?.();
+      clearInterval(timer);
+    };
   }, [sessionId, hostDeviceId, idle]);
 }
 

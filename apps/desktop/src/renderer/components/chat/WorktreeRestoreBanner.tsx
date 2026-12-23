@@ -7,6 +7,7 @@ import { FolderX, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { extractIpcError } from '../../../shared/ipcError';
 import { toast } from '@/lib/toast';
+import { scheduleAfterNextPaint } from '@/lib/afterNextPaint';
 import { cn } from '@/lib/utils';
 import { useRefreshWorktreeForSession } from '@/contexts/WorktreeContext';
 import { addSessionAttention } from '@/lib/sessionAttentionStore';
@@ -75,6 +76,7 @@ export function WorktreeRestoreBanner({
   const [worktreePath, setWorktreePath] = useState('');
   const [autoRestoreFailure, setAutoRestoreFailure] = useState<AutoRestoreFailureReason | null>(null);
   const markedSessionRef = useRef<string | null>(null);
+  const lastStatusTargetRef = useRef<string | null>(null);
   const restoreGeneration = useRef(0);
   useLayoutEffect(() => () => {
     restoreGeneration.current += 1;
@@ -90,47 +92,56 @@ export function WorktreeRestoreBanner({
   useEffect(() => {
     let cancelled = false;
     setPhase('hidden');
+    const targetKey = sessionId ? JSON.stringify([deviceId ?? null, sessionId]) : null;
+    const isSameTargetRecheck = targetKey !== null && lastStatusTargetRef.current === targetKey;
+    if (targetKey !== null) lastStatusTargetRef.current = targetKey;
     if (!sessionId || !online || isSharedTaskPeer(deviceId)) return;
-    void (async () => {
-      try {
-        const api = window.electronAPI;
-        const status = deviceId
-          ? await api.deviceLink.invoke(deviceId, 'worktree:restore-status', [sessionId]) as Awaited<ReturnType<typeof api.worktreeRestoreStatus>>
-          : await api.worktreeRestoreStatus(sessionId);
-        if (cancelled) return;
-        let nextVariant: BannerVariant;
-        let failure: typeof autoRestoreFailure = null;
-        if (status?.state === 'restorable') {
-          if (status.autoRestoreFailed === false) return;
-          nextVariant = 'missing';
-          if (status.autoRestoreFailed) failure = status.autoRestoreFailureReason ?? 'git-error';
-        } else if (status?.state === 'present' && status.hasSnapshot) {
-          nextVariant = 'pending';
-        } else {
-          if (status?.state === 'present') clearWorktreeRestoreBannerDismissal(sessionId);
-          return;
+    const runCheck = () => {
+      if (cancelled) return;
+      void (async () => {
+        try {
+          const api = window.electronAPI;
+          const status = deviceId
+            ? await api.deviceLink.invoke(deviceId, 'worktree:restore-status', [sessionId]) as Awaited<ReturnType<typeof api.worktreeRestoreStatus>>
+            : await api.worktreeRestoreStatus(sessionId);
+          if (cancelled) return;
+          let nextVariant: BannerVariant;
+          let failure: typeof autoRestoreFailure = null;
+          if (status?.state === 'restorable') {
+            if (status.autoRestoreFailed === false) return;
+            nextVariant = 'missing';
+            if (status.autoRestoreFailed) failure = status.autoRestoreFailureReason ?? 'git-error';
+          } else if (status?.state === 'present' && status.hasSnapshot) {
+            nextVariant = 'pending';
+          } else {
+            if (status?.state === 'present') clearWorktreeRestoreBannerDismissal(sessionId);
+            return;
+          }
+          const nextPath = status.worktreePath ?? '';
+          if (
+            !failure &&
+            isWorktreeRestoreBannerDismissed(
+              sessionId,
+              worktreeRestoreBannerSignature(nextVariant, nextPath),
+            )
+          ) {
+            return;
+          }
+          setWorktreePath(nextPath);
+          setVariant(nextVariant);
+          setAutoRestoreFailure(failure);
+          setPhase('restorable');
+          markedSessionRef.current = sessionId;
+          addSessionAttention(sessionId, 'error');
+        } catch {
         }
-        const nextPath = status.worktreePath ?? '';
-        if (
-          !failure &&
-          isWorktreeRestoreBannerDismissed(
-            sessionId,
-            worktreeRestoreBannerSignature(nextVariant, nextPath),
-          )
-        ) {
-          return;
-        }
-        setWorktreePath(nextPath);
-        setVariant(nextVariant);
-        setAutoRestoreFailure(failure);
-        setPhase('restorable');
-        markedSessionRef.current = sessionId;
-        addSessionAttention(sessionId, 'error');
-      } catch {
-      }
-    })();
+      })();
+    };
+    const cancelDeferred = isSameTargetRecheck ? null : scheduleAfterNextPaint(runCheck);
+    if (isSameTargetRecheck) runCheck();
     return () => {
       cancelled = true;
+      cancelDeferred?.();
       const marked = markedSessionRef.current;
       if (marked) {
         markedSessionRef.current = null;

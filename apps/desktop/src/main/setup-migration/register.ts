@@ -91,6 +91,7 @@ import {
 } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { setCindySkillEnabled } from '../skillhub/activationPreferences.js';
+import { invalidateAgentSkillListCache } from '../maker-ipc/agentSkillListCacheCore.js';
 import { currentLocalSkillImportIdentity, importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.desktop.js';
 import * as skillInstallService from '../skillhub/installService.desktop.js';
 import { getSkillInstallLockOwner, tryAcquireSkillInstallLock } from '../skillhub/installLock.js';
@@ -264,6 +265,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 function broadcastSkillsChanged(): void {
+  invalidateAgentSkillListCache();
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     try {

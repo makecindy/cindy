@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   beginSlashCommandRosterLoad,
+  canReuseSlashCommandRoster,
+  completeSlashCommandRosterLoad,
   EMPTY_SLASH_COMMANDS,
   failSlashCommandRosterLoad,
   isSlashCommandRosterReady,
@@ -15,8 +17,22 @@ const help: UnifiedCommand = {
   description: 'Open help',
 };
 
-function ready(contextKey = 'local'): SlashCommandRosterState {
-  return { contextKey, status: 'ready', commands: [help] };
+const deploySkill: UnifiedCommand = {
+  kind: 'agent-skill',
+  name: 'deploy',
+  description: 'Deploy project',
+  source: 'skill',
+  scope: 'project',
+  enabled: true,
+};
+
+function ready(contextKey = 'local', reuseKey?: string): SlashCommandRosterState {
+  return {
+    contextKey,
+    ...(reuseKey !== undefined ? { reuseKey } : {}),
+    status: 'ready',
+    commands: [help],
+  };
 }
 
 describe('slash command roster refresh state', () => {
@@ -48,6 +64,69 @@ describe('slash command roster refresh state', () => {
     expect(isSlashCommandRosterReady(loading, 'remote')).toBe(false);
     expect(failSlashCommandRosterLoad(loading, 'remote')).toEqual({
       contextKey: 'remote',
+      status: 'error',
+      commands: EMPTY_SLASH_COMMANDS,
+    });
+  });
+
+  it('reuses the command list without clearing across same-directory same-engine session switches and preserves reference when unchanged', () => {
+    const initial = completeSlashCommandRosterLoad(
+      { contextKey: '', status: 'loading', commands: EMPTY_SLASH_COMMANDS },
+      'owner1|dirA|claude|session1',
+      [help, deploySkill],
+      'owner1|dirA|claude',
+    );
+    expect(canReuseSlashCommandRoster(initial, 'owner1|dirA|claude')).toBe(true);
+
+    const refreshing = beginSlashCommandRosterLoad(
+      initial,
+      'owner1|dirA|claude|session2',
+      'owner1|dirA|claude',
+    );
+    expect(refreshing.status).toBe('refreshing');
+    expect(refreshing.commands).toBe(initial.commands);
+
+    const completedSame = completeSlashCommandRosterLoad(
+      refreshing,
+      'owner1|dirA|claude|session2',
+      [{ ...help }, { ...deploySkill }],
+      'owner1|dirA|claude',
+    );
+    expect(completedSame.status).toBe('ready');
+    expect(completedSame.commands).toBe(initial.commands);
+
+    const completedDifferent = completeSlashCommandRosterLoad(
+      completedSame,
+      'owner1|dirA|claude|session3',
+      [help],
+      'owner1|dirA|claude',
+    );
+    expect(completedDifferent.commands).toEqual([help]);
+    expect(completedDifferent.commands).not.toBe(initial.commands);
+  });
+
+  it('clears immediately when directory, engine, owner, or hostClientMode reuse key changes, and clears reused commands if the new session load fails', () => {
+    const initial = ready('owner1|dirA|claude|session1', 'owner1|dirA|claude');
+    expect(canReuseSlashCommandRoster(initial, 'owner1|dirB|claude')).toBe(false);
+    expect(canReuseSlashCommandRoster(initial, 'owner1|dirA|codex')).toBe(false);
+    expect(canReuseSlashCommandRoster(initial, 'owner2|dirA|claude')).toBe(false);
+    expect(canReuseSlashCommandRoster(initial, undefined)).toBe(false);
+
+    const crossDir = beginSlashCommandRosterLoad(
+      initial,
+      'owner1|dirB|claude|session2',
+      'owner1|dirB|claude',
+    );
+    expect(crossDir.status).toBe('loading');
+    expect(crossDir.commands).toBe(EMPTY_SLASH_COMMANDS);
+
+    const reusedRefreshing = beginSlashCommandRosterLoad(
+      initial,
+      'owner1|dirA|claude|session2',
+      'owner1|dirA|claude',
+    );
+    expect(failSlashCommandRosterLoad(reusedRefreshing, 'owner1|dirA|claude|session2')).toEqual({
+      contextKey: 'owner1|dirA|claude|session2',
       status: 'error',
       commands: EMPTY_SLASH_COMMANDS,
     });

@@ -1,4 +1,5 @@
 import { builtInSkillsRoot, sharedBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
+import { invalidateAgentSkillListCache } from '../maker-ipc/agentSkillListCacheCore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -141,6 +142,7 @@ export async function clearSkillActivationSnapshot(snapshot: SkillActivationSnap
     delete revisions[key];
     return { disabledPaths: value.disabledPaths.filter((item) => item !== key), discoveryPaths, revisions };
   }, skillMutationWriteOptions(canMutate));
+  invalidateAgentSkillListCache();
 }
 
 export async function setCindySkillEnabled(source: string, enabled: boolean, canMutate: () => boolean = () => true,
@@ -159,6 +161,7 @@ export async function setCindySkillEnabled(source: string, enabled: boolean, can
       : [...new Set([...value.disabledPaths, key])].sort(),
     };
   }, { ...skillMutationWriteOptions(canMutate), publishLocked });
+  invalidateAgentSkillListCache();
 }
 
 export async function renameSkillWithActivation(
@@ -183,4 +186,5 @@ export async function renameSkillWithActivation(
     if (value.disabledPaths.includes(oldKey)) discoveryPaths[newKey] = [destination];
     return { disabledPaths: [...new Set(disabledPaths)].sort(), discoveryPaths, revisions };
   }, skillMutationWriteOptions(canMutate));
+  invalidateAgentSkillListCache();
 }

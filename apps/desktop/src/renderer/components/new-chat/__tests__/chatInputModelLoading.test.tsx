@@ -72,6 +72,7 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   processing: null as 'submitting' | 'refining' | null,
   ghosts: [] as InstalledGhost[],
   showPluginChoices: false,
+  hostClientMode: false,
   atEntries: [] as ComposerSuggestionEntry[],
   providerCall: vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ updates: [] })),
   subscriptionAccounts: undefined as undefined | { sessionAccount: ReturnType<typeof vi.fn>; onChanged: () => () => void },
@@ -80,11 +81,15 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => h
 const roster = vi.hoisted(() => ({
   commands: null as null | readonly unknown[],
   onLoad: null as null | ((...args: unknown[]) => void),
+  loader: null as null | ((...args: unknown[]) => Promise<unknown[]>),
+  paletteCommands: [] as UnifiedCommand[],
+  paletteHistory: [] as string[][],
 }));
 vi.mock('@/lib/slashCommands', async (original) => {
   const actual = await original<typeof import('@/lib/slashCommands')>();
   return { ...actual, loadAllCommands: (...args: Parameters<typeof actual.loadAllCommands>) => {
     roster.onLoad?.(...args);
+    if (roster.loader) return roster.loader(...args) as ReturnType<typeof actual.loadAllCommands>;
     return roster.commands ? Promise.resolve([...roster.commands] as Awaited<ReturnType<typeof actual.loadAllCommands>>) : actual.loadAllCommands(...args);
   } };
 });
@@ -181,8 +186,12 @@ vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: ({ entries, onSelect }: { 
     ? <>{entries.filter(entry => entry.kind === 'action' && entry.action.id.startsWith('plugin-completion:')).map(entry =>
       <button key={entry.kind === 'action' ? entry.action.id : ''} onClick={() => onSelect(entry)}>Reference</button>)}</> : null;
 } }));
-vi.mock('../SlashCommandPalette', () => ({ SlashCommandPalette: ({ additionalCommands, onSelect }: { additionalCommands?: UnifiedCommand[]; onSelect(command: UnifiedCommand): void }) => h.showPluginChoices
-  ? <>{additionalCommands?.map(command => <button key={command.name} onClick={() => onSelect(command)}>Reference</button>)}</> : null }));
+vi.mock('../SlashCommandPalette', () => ({ SlashCommandPalette: ({ commands = [], additionalCommands, onSelect }: { commands?: UnifiedCommand[]; additionalCommands?: UnifiedCommand[]; onSelect(command: UnifiedCommand): void }) => {
+  roster.paletteCommands = commands;
+  roster.paletteHistory.push(commands.map((command) => command.name));
+  return h.showPluginChoices
+    ? <>{additionalCommands?.map(command => <button key={command.name} onClick={() => onSelect(command)}>Reference</button>)}</> : null;
+} }));
 vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHintLayer: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/voice-input/VoiceInputStatusNotice', () => ({ VoiceInputStatusNotice: () => null }));
 vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor | null) => {
@@ -228,7 +237,7 @@ const api: typeof window.electronAPI = new Proxy({} as typeof window.electronAPI
   if (key === 'getDataSnapshot') return () => { throw new Error('test bridge unavailable'); };
   if (key === 'setGlobalShortcut') return () => Promise.resolve({ ok: true });
   if (key === 'platform') return h.platform;
-  if (key === 'hostClientMode') return false;
+  if (key === 'hostClientMode') return h.hostClientMode;
   if (key === 'then') return undefined;
   if (String(key).startsWith('on')) return () => noOp;
   return new Proxy(() => Promise.resolve(undefined), { get: (_fn, nested) => Reflect.get(api, nested) });
@@ -3779,5 +3788,113 @@ describe('plan mode composer entries', () => {
     expect(h.setPlanMode).not.toHaveBeenCalled();
     expect(errorToasts()).toEqual([]);
     expect(unhandled).toEqual([]);
+  });
+});
+
+describe('ChatInput real component slash command switch reuse and isolation', () => {
+  const makeSkill = (name: string): UnifiedCommand => ({
+    kind: 'agent-skill',
+    name,
+    description: `${name} desc`,
+    source: 'skill',
+    scope: 'project',
+    enabled: true,
+  });
+
+  const openSlashPalette = async () => {
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+  };
+
+  afterEach(() => {
+    roster.loader = null;
+    roster.onLoad = null;
+    roster.commands = null;
+    roster.paletteCommands = [];
+    roster.paletteHistory = [];
+    setDataOwnerGeneration(null);
+    h.hostClientMode = false;
+  });
+
+  it('reuses roster without clearing on same-dir same-engine switch, updates when active session differs, and clears on cross-dir, cross-engine, owner switch, or hostClientMode', async () => {
+    setDataOwnerGeneration('owner-alpha', 1);
+    const pending: Array<{ sessionId?: string; resolve: (cmds: UnifiedCommand[]) => void }> = [];
+    roster.loader = (...args: unknown[]) => new Promise((resolve) => {
+      const opts = args[2] as { sessionId?: string } | undefined;
+      pending.push({ sessionId: opts?.sessionId, resolve });
+    });
+
+    const base = {
+      ...props,
+      deviceLinkDeviceId: null,
+      initialWorkingDir: '/project-a',
+      runtimeAgentKind: 'claude-code' as const,
+      vendorKey: 'cc' as const,
+      onSend: vi.fn().mockResolvedValue(true),
+    };
+
+    const view = render(<ChatInput {...base} sessionId="same-dir-s1" />);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('project-a-deploy')]));
+    });
+    await openSlashPalette();
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toContain('project-a-deploy'));
+
+    roster.paletteHistory = [];
+    view.rerender(<ChatInput {...base} sessionId="same-dir-s2" />);
+    await openSlashPalette();
+    expect(roster.paletteCommands.map((c) => c.name)).toContain('project-a-deploy');
+    expect(roster.paletteHistory.every((snapshot) => snapshot.includes('project-a-deploy'))).toBe(true);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('active-frozen-only')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['active-frozen-only']));
+
+    roster.paletteCommands = [];
+    view.rerender(<ChatInput {...base} sessionId="cross-dir-s3" initialWorkingDir="/project-b" />);
+    await openSlashPalette();
+    expect(roster.paletteCommands).toEqual([]);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('project-b-lint')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['project-b-lint']));
+
+    roster.paletteCommands = [];
+    view.rerender(<ChatInput {...base} sessionId="cross-engine-s4" initialWorkingDir="/project-b" runtimeAgentKind="codex" vendorKey="codex" />);
+    await openSlashPalette();
+    expect(roster.paletteCommands).toEqual([]);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('codex-skill')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['codex-skill']));
+
+    roster.paletteCommands = [];
+    await act(async () => {
+      setDataOwnerGeneration('owner-beta', 2);
+    });
+    await openSlashPalette();
+    expect(roster.paletteCommands).toEqual([]);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('owner-beta-skill')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['owner-beta-skill']));
+
+    roster.paletteCommands = [];
+    h.hostClientMode = true;
+    view.rerender(<ChatInput {...base} sessionId="host-client-s5" initialWorkingDir="/project-b" runtimeAgentKind="codex" vendorKey="codex" />);
+    await openSlashPalette();
+    expect(roster.paletteCommands).toEqual([]);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('host-fresh-skill')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['host-fresh-skill']));
   });
 });
