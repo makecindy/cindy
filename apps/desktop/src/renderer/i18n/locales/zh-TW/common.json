@@ -28172,6 +28172,7 @@
     "boundUnavailable": "帳號已無法使用",
     "codexLoginUnconfirmed": "無法確認 Codex 的 ChatGPT 登入狀態。請檢查 Codex 是否使用 ChatGPT 帳號登入，然後重試。",
     "providerManagedAuth": "Codex 目前的供應商未提供 ChatGPT 帳號資訊。請在新增供應商時選擇「$t(subscriptionAccounts.signIn.anotherAccount)」，使用獨立目錄。",
+    "providerManagedAuthRow": "Codex 目前的供應商未提供 ChatGPT 帳號資訊。恢復使用 ChatGPT 登入的設定後，即可重新登入。",
     "signIn": {
       "checking": "正在偵測本機帳號…",
       "useAccount": "使用這台電腦上的 {{cli}} 帳號",

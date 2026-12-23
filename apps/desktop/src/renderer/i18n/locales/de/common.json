@@ -28335,6 +28335,7 @@
     "boundUnavailable": "Konto nicht verfügbar",
     "codexLoginUnconfirmed": "Die ChatGPT-Anmeldung in Codex konnte nicht bestätigt werden. Prüfe, ob du bei Codex mit einem ChatGPT-Konto angemeldet bist, und versuche es erneut.",
     "providerManagedAuth": "Der aktuelle Codex-Anbieter stellt keine ChatGPT-Kontoinformationen bereit. Wähle beim Hinzufügen des Anbieters „$t(subscriptionAccounts.signIn.anotherAccount)“, um einen separaten Ordner zu verwenden.",
+    "providerManagedAuthRow": "Der aktuelle Codex-Anbieter stellt keine ChatGPT-Kontoinformationen bereit. Wechsle zurück zu einer Konfiguration mit ChatGPT-Anmeldung und melde dich dann erneut an.",
     "signIn": {
       "checking": "Lokales Konto wird geprüft…",
       "useAccount": "{{cli}}-Konto auf diesem Computer verwenden",

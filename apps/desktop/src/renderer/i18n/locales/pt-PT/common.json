@@ -28664,6 +28664,7 @@
     "boundUnavailable": "Conta indisponível",
     "codexLoginUnconfirmed": "Não foi possível confirmar o início de sessão do ChatGPT no Codex. Verifique se iniciou sessão no Codex com uma conta do ChatGPT e tente novamente.",
     "providerManagedAuth": "O fornecedor atual do Codex não disponibiliza informações da conta ChatGPT. Ao adicionar o fornecedor, selecione «$t(subscriptionAccounts.signIn.anotherAccount)» para usar uma pasta separada.",
+    "providerManagedAuthRow": "O fornecedor atual do Codex não disponibiliza informações da conta ChatGPT. Depois de voltar a uma configuração que inicia sessão com o ChatGPT, pode iniciar sessão novamente.",
     "signIn": {
       "checking": "A verificar a conta local…",
       "useAccount": "Usar a conta do {{cli}} neste computador",
