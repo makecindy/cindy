@@ -476,6 +476,103 @@ describe('HistoryViewController scoped fresh-key coalescing', () => {
     }
   });
 
+  it('backs off transient invalidated latest failures and stops after the retry budget', async () => {
+    vi.useFakeTimers();
+    let view: HistoryViewController<HistoryMessageSource> | undefined;
+    try {
+      const pages = Array.from({ length: 5 }, () => deferred<HistoryViewPage<HistoryMessageSource>>());
+      const page = vi.fn<(_before?: string) => Promise<HistoryViewPage<HistoryMessageSource>>>()
+        .mockImplementationOnce(() => pages[0].promise)
+        .mockImplementationOnce(() => pages[1].promise)
+        .mockImplementationOnce(() => pages[2].promise)
+        .mockImplementationOnce(() => pages[3].promise)
+        .mockImplementationOnce(() => pages[4].promise);
+      view = new HistoryViewController({
+        page,
+        details: vi.fn(),
+        expanded: vi.fn(async () => undefined),
+        refreshOnResume: false,
+      });
+      const key = 'owner:1:d1:s1:epoch1:sub10';
+
+      const initial = view.refreshLatest(key);
+      pages[0].resolve(makeMessagePage([1]));
+      await initial;
+
+      view.invalidate();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(page).toHaveBeenCalledTimes(2);
+
+      const firstFailure = new Error('[INVOKE_TIMEOUT] first replacement timed out');
+      pages[1].reject(firstFailure);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(view.getSnapshot().error).toBe(firstFailure);
+
+      await vi.advanceTimersByTimeAsync(499);
+      expect(page).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(page).toHaveBeenCalledTimes(3);
+
+      const secondFailure = new Error('[INVOKE_TIMEOUT] second replacement timed out');
+      pages[2].reject(secondFailure);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(page).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(page).toHaveBeenCalledTimes(4);
+
+      const thirdFailure = new Error('[INVOKE_TIMEOUT] third replacement timed out');
+      pages[3].reject(thirdFailure);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(page).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(page).toHaveBeenCalledTimes(5);
+
+      pages[4].reject(new Error('[INVOKE_TIMEOUT] retry budget exhausted'));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(page).toHaveBeenCalledTimes(5);
+    } finally {
+      view?.setActive(false);
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not automatically retry an invalidated latest read after a terminal error', async () => {
+    vi.useFakeTimers();
+    let view: HistoryViewController<HistoryMessageSource> | undefined;
+    try {
+      const first = deferred<HistoryViewPage<HistoryMessageSource>>();
+      const second = deferred<HistoryViewPage<HistoryMessageSource>>();
+      const page = vi.fn<(_before?: string) => Promise<HistoryViewPage<HistoryMessageSource>>>()
+        .mockImplementationOnce(() => first.promise)
+        .mockImplementationOnce(() => second.promise);
+      view = new HistoryViewController({
+        page,
+        details: vi.fn(),
+        expanded: vi.fn(async () => undefined),
+        refreshOnResume: false,
+      });
+      const initial = view.refreshLatest('owner:1:d1:s1:epoch1:sub10');
+      first.resolve(makeMessagePage([1]));
+      await initial;
+
+      view.invalidate();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(page).toHaveBeenCalledTimes(2);
+      const terminalFailure = Object.assign(new Error('[INTERNAL] history storage failed'), { code: 'INTERNAL' });
+      second.reject(terminalFailure);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(page).toHaveBeenCalledTimes(2);
+      expect(view.getSnapshot().error).toBe(terminalFailure);
+    } finally {
+      view?.setActive(false);
+      vi.useRealTimers();
+    }
+  });
+
   it('does not retry an invalidated latest read after an unavailable error', async () => {
     vi.useFakeTimers();
     const first = deferred<HistoryViewPage<HistoryMessageSource>>();

@@ -66,6 +66,12 @@ export interface HistoryViewExpansionLoop {
 const EXPANSION_LOOP_RELEASES = 3;
 const HISTORY_GAP_BRIDGE_MAX_RETRIES = 3;
 const HISTORY_GAP_BRIDGE_RETRY_BASE_MS = 800;
+const HISTORY_REFRESH_RETRY_BASE_MS = 500;
+const HISTORY_REFRESH_RETRY_MAX_ATTEMPTS = 3;
+const HISTORY_REFRESH_TERMINAL_ERROR_CODES = new Set([
+  'AUTHORIZATION_REQUIRED', 'INTERNAL', 'INVALID_ARGUMENT', 'INVALID_PARAMS',
+  'METHOD_NOT_FOUND', 'NOT_FOUND', 'PERMISSION_DENIED',
+]);
 
 export interface HistoryViewFailure { read: 'latest' | 'older'; code: string; reason?: HistoryViewLimit }
 
@@ -172,6 +178,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
   private lastCommittedInvalidationEpoch = 0;
   private intentVersion = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshRetryEpoch = 0;
+  private refreshRetryAttempts = 0;
   private latestReadStartedAtMs = 0;
   private latestReadOkStartedAtMs = 0;
 
@@ -185,8 +193,26 @@ export class HistoryViewController<T extends HistoryMessageSource> {
   private hasPendingInvalidation(): boolean {
     return this.invalidationEpoch > this.lastCommittedInvalidationEpoch;
   }
-  private scheduleRefresh(): void {
-    if (!this.isActive() || this.refreshTimer || isHistoryViewUnavailable(this.state.error)) return;
+  private resetRefreshRetry(): void {
+    this.refreshRetryEpoch = this.invalidationEpoch;
+    this.refreshRetryAttempts = 0;
+  }
+  private canAutoRetryLatest(error: unknown): boolean {
+    return !isHistoryViewUnavailable(error)
+      && !HISTORY_REFRESH_TERMINAL_ERROR_CODES.has(historyViewErrorCode(error));
+  }
+  private scheduleRefresh(retry = false): void {
+    if (!this.isActive() || isHistoryViewUnavailable(this.state.error)) return;
+    if (this.refreshRetryEpoch !== this.invalidationEpoch) this.resetRefreshRetry();
+    if (!retry && this.refreshRetryAttempts >= HISTORY_REFRESH_RETRY_MAX_ATTEMPTS) return;
+    if (retry) {
+      if (this.refreshRetryAttempts >= HISTORY_REFRESH_RETRY_MAX_ATTEMPTS) return;
+      this.refreshRetryAttempts++;
+    }
+    if (this.refreshTimer) return;
+    const delayMs = retry
+      ? HISTORY_REFRESH_RETRY_BASE_MS * 2 ** (this.refreshRetryAttempts - 1)
+      : HISTORY_REFRESH_RETRY_BASE_MS;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
       const inFlight = this.pagePromise;
@@ -197,7 +223,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       } else if (this.hasPendingInvalidation() && !isHistoryViewUnavailable(this.state.error)) {
         void this.refresh();
       }
-    }, 500);
+    }, delayMs);
   }
   noteRemoteChange(): void {
     this.invalidationEpoch++;
@@ -211,6 +237,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.generation++;
     this.pageFreshKey = null;
     this.clearFreshCommit();
+    this.resetRefreshRetry();
     this.cancelGapBridge();
     this.detailRuns.clear();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
@@ -442,7 +469,10 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const items = [...this.state.items];
     items[index] = patch.item;
     this.publish({ items });
-    if (!hadPendingInvalidation) this.lastCommittedInvalidationEpoch = this.invalidationEpoch;
+    if (!hadPendingInvalidation) {
+      this.lastCommittedInvalidationEpoch = this.invalidationEpoch;
+      this.resetRefreshRetry();
+    }
     else this.scheduleRefresh();
     for (const summary of historyWorkSummaries([patch.item])) {
       if (this.state.expanded.has(summary.key)) void this.loadDetails(summary);
@@ -454,6 +484,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.cacheGeneration++;
     this.pageFreshKey = null;
     this.clearFreshCommit();
+    this.resetRefreshRetry();
     this.cancelGapBridge();
     this.pendingGap = null;
     this.detailRuns.clear();
@@ -658,6 +689,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         result.receipt = readReceipt;
         if (startedInvalidationEpoch === this.invalidationEpoch) {
           this.lastCommittedInvalidationEpoch = startedInvalidationEpoch;
+          this.resetRefreshRetry();
           if (freshKey !== null) {
             this.lastCommittedFreshKey = freshKey;
             this.lastCommittedGeneration = generation;
@@ -681,7 +713,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
           this.pageErrorOlder = older;
           this.publish({ loading: false, ...(unavailable ? {} : { error }) }, 'failed', historyViewFailure(read, error));
           if (older && this.pendingGap) this.scheduleGapRetry(generation, this.pendingGap);
-          else if (!older && this.hasPendingInvalidation()) this.scheduleRefresh();
+          else if (!older && this.hasPendingInvalidation() && this.canAutoRetryLatest(error)) this.scheduleRefresh(true);
         }
       }
     }
@@ -1158,6 +1190,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.generation++;
     this.pageFreshKey = null;
     this.clearFreshCommit();
+    this.resetRefreshRetry();
     this.cancelGapBridge();
     if (!active) {
       this.cacheGeneration++;
@@ -1172,6 +1205,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.cacheGeneration++;
     this.pageFreshKey = null;
     this.clearFreshCommit();
+    this.resetRefreshRetry();
     this.cancelGapBridge();
     this.pendingGap = null;
     this.detailRuns.clear();
