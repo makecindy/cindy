@@ -132,7 +132,21 @@ export function createClaudeProviderBridge(options: {
       if (!data) return;
       if (data.trim() === '[DONE]') { translator.markTerminal(); emit(translator.finish(true)); ended = true; return; }
       const value = JSON.parse(data);
-      if (value.error) { emit(translator.fail('Upstream chat stream failed')); ended = true; return; }
+      if (value.error) {
+        const code = value.error.code;
+        const message = code === 'invalid_tool_call' ? 'The model returned an invalid tool call.'
+          : code === 'incomplete_tool_call' ? 'The model did not finish a tool call.' : undefined;
+        const failed = translator.fail(message
+          ? message + ' Check which actions finished before retrying; do not repeat completed actions.'
+          : 'Upstream chat stream failed');
+        const terminal = failed.at(-1) as { type?: string; response?: { error?: { code: string } } } | undefined;
+        if (message && terminal?.type === 'response.failed' && terminal.response?.error) {
+          terminal.response.error.code = code;
+        }
+        emit(failed);
+        ended = true;
+        return;
+      }
       emit(translator.push(value));
     };
     const stream = new ReadableStream<Uint8Array>({
