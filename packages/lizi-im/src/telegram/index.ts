@@ -1253,10 +1253,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     let firstFrameReply: LeasedReplyTarget | null = null;
     const sendFinalInRound = async <T extends string | null>(
       reuseReplyTarget: boolean | undefined,
-      send: (reuse: boolean) => Promise<T>,
+      send: (replyTargetId: string | null | undefined) => Promise<T>,
     ): Promise<T> => {
       const unsentReply = reuseReplyTarget ? null : firstFrameReply;
-      const sent = await send(reuseReplyTarget === true || unsentReply !== null);
+      const unsentTargetId = unsentReply ? (unsentReply.lease?.messageId ?? null) : undefined;
+      const sent = await send(reuseReplyTarget ? round.replyTargetId : unsentTargetId);
       if (sent !== null && unsentReply) this.commitReplyTarget(unsentReply.lease);
       return sent;
     };
@@ -1278,12 +1279,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         sendFinalChunk: async (markdown, part, reuseReplyTarget) => {
           this.assertRoundStillLive(round);
           if (part > 0) return (await this.sendRenderedChunk(userId, markdown)).messageId;
-          return sendFinalInRound(reuseReplyTarget, async (reuse) => {
-            const { messageId } = await this.sendRenderedChunk(
-              userId,
-              markdown,
-              reuse ? round.replyTargetId : undefined,
-            );
+          return sendFinalInRound(reuseReplyTarget, async (replyTargetId) => {
+            const { messageId } = await this.sendRenderedChunk(userId, markdown, replyTargetId);
             return messageId;
           });
         },
@@ -1306,11 +1303,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         extractImageUrls: (markdown) => markdownToTelegramHtml(markdown).imageUrls,
         sendFinal: async (markdown, reuseReplyTarget) => {
           this.assertRoundStillLive(round);
-          return sendFinalInRound(reuseReplyTarget, (reuse) =>
+          return sendFinalInRound(reuseReplyTarget, (replyTargetId) =>
             this.sendRichFinal(
               userId,
               markdown,
-              detached ? null : turnScoped || reuse ? round.replyTargetId : undefined,
+              detached ? null : turnScoped ? round.replyTargetId : replyTargetId,
             ),
           );
         },

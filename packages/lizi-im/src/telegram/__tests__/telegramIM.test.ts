@@ -2118,6 +2118,37 @@ describe('TelegramIM', () => {
       a.close();
     });
 
+    it.each([
+      { scope: '无归属令牌', turnScoped: false, richAvailable: true },
+      { scope: '无归属令牌', turnScoped: false, richAvailable: false },
+      { scope: '带归属令牌', turnScoped: true, richAvailable: false },
+    ])(
+      '引用已被同轮用掉($scope, Rich 可用=$richAvailable): 冷却期终稿不重新挂回旧引用',
+      async ({ turnScoped, richAvailable }) => {
+        const lane = await twoAskers();
+        if (!richAvailable) {
+          const originalCall = api.call.bind(api);
+          api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+            if (method === 'sendRichMessage') throw new TelegramApiError(method, 404, 'Not Found');
+            return originalCall(method, params, signal);
+          }) as FakeApi['call'];
+        }
+        const turn = im.beginOutboundTurn(lane);
+        if (!turnScoped) im.endOutboundTurn(turn);
+        const a = await im.startStreamingText(lane, undefined, turnScoped ? { turn } : undefined);
+        await im.sendText(lane, 'A 的提示');
+        const mark = api.calls.length;
+        api.failNextCall('sendMessage', flood());
+        a.replace('A 首帧');
+        await vi.waitFor(() => expect(quotedSince(mark)).toHaveLength(1), { timeout: 4_000 });
+        await a.finalize('A 的答案');
+        expect(quotedSince(mark)).toEqual([
+          ['sendMessage', undefined],
+          [richAvailable ? 'sendRichMessage' : 'sendMessage', undefined],
+        ]);
+      },
+    );
+
     it('引用已被同轮用掉: 重发不再引用, 也不借用另一轮', async () => {
       const lane = await twoAskers();
       const turnA = im.beginOutboundTurn(lane);
