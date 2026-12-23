@@ -26,6 +26,23 @@ export function contextWindowBudgetSettledElsewhere(opts: {
   return typeof opts.agentDeviceId === 'string' && opts.agentDeviceId.length > 0 && !opts.remoteHostId;
 }
 
+export function resolveProviderShareClientBudget(input: {
+  agentDeviceId: string | null | undefined;
+  agentKind: AgentKind;
+  providerId: string | null | undefined;
+  model: string;
+  sessionBudget?: number | null;
+  workingBudget?: number | null;
+}): number | null {
+  if (!isProviderShareAgentDeviceId(input.agentDeviceId) || !input.providerId) return null;
+  const explicit = normalizeContextWindowBudget(input.workingBudget)
+    ?? normalizeContextWindowBudget(input.sessionBudget);
+  if (explicit !== null) return explicit;
+  return normalizeContextWindowBudget(
+    readModelContextLimit(input.agentKind, input.providerId, input.model, input.agentDeviceId),
+  );
+}
+
 export interface SessionContextBudgetPorts {
   resolveContextProviderId: ModelContextProviderResolver;
   readSessionContextWindowBudget(sessionId: string): number | null;
@@ -74,10 +91,15 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
       ?? normalizeContextWindowBudget(await readStoredSessionContextWindowBudget(sessionId));
     if (contextWindowBudgetSettledElsewhere(opts)) {
       const remoteScope = isProviderShareAgentDeviceId(opts.agentDeviceId) ? opts.agentDeviceId : null;
-      const clientModelLimit = remoteScope && opts.providerId
-        ? readModelContextLimit(opts.agentKind, opts.providerId, opts.model, remoteScope)
-        : null;
-      const effectiveBudget = requestedBudget ?? clientModelLimit;
+      const effectiveBudget = remoteScope
+        ? (resolveProviderShareClientBudget({
+            agentDeviceId: remoteScope,
+            agentKind: opts.agentKind,
+            providerId: opts.providerId,
+            model: opts.model,
+            sessionBudget: requestedBudget,
+          }) ?? requestedBudget)
+        : requestedBudget;
       if (effectiveBudget !== null) opts.contextWindowBudget = effectiveBudget;
       else delete opts.contextWindowBudget;
       if (remoteScope && opts.compactionPolicy === undefined && opts.providerId) {
