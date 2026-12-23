@@ -189,6 +189,10 @@ export function InlineQueueSection({
     : usageLimitResumeAt && !minuteLimit && onChangeModel
       ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
       : undefined;
+  const windowRefusalChangeModel = !autoContinue && !modelGroupSwitchOffer && !pluginLoginMessage && !localizedAgentError
+    && projectionErrorKey === 'message.queue.targetModelWindowUnverified' && onChangeModel
+    ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
+    : undefined;
   const suggestion = usageLimitResumeAt && onChangeModel && !modelGroupSwitchOffer && retryable
     && projection.errorRetryText && thirdPartyLimitKind(projection.error ?? '', projection.errorReason) === 'gemini-suggested'
     ? t('session.tail.geminiSwitchSuggestion') : undefined;
@@ -208,6 +212,15 @@ export function InlineQueueSection({
       onPress={modelGroupSwitchOffer.onPress}
       testID="queue.inline.modelGroupSwitchButton"
     /> : null}
+    {windowRefusalChangeModel ? <ErrorNoticeAction
+      primary
+      disabled={!!errorDisabledReason}
+      busy={busy}
+      hint={errorDisabledReason ?? undefined}
+      label={windowRefusalChangeModel.label}
+      onPress={windowRefusalChangeModel.onPress}
+      testID={windowRefusalChangeModel.testID}
+    /> : null}
     {showSwitchModelAndRetry && onSwitchModelAndRetry ? <ErrorNoticeAction
       primary={!modelGroupSwitchOffer}
       disabled={!!errorDisabledReason}
@@ -218,7 +231,7 @@ export function InlineQueueSection({
       testID="queue.inline.switchModelAndRetryButton"
     /> : null}
     {retryable ? <ErrorNoticeAction
-      primary={!autoContinue && !modelGroupSwitchOffer}
+      primary={!autoContinue && !modelGroupSwitchOffer && !windowRefusalChangeModel}
       disabled={!!retryDisabledReason}
       busy={busy}
       hint={retryDisabledReason ?? undefined}

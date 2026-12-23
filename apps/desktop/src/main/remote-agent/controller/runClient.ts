@@ -557,6 +557,10 @@ export class RemoteAgentRunClient implements PolledRun {
     return !this.closed && this.handlers.holdsRemote?.() === true;
   }
 
+  get awaitingStart(): boolean {
+    return this.started !== null;
+  }
+
   get hasPendingWork(): boolean {
     return this.pendingCalls.size > 0 || this.answering > 0 || this.pushing > 0 || this.started !== null;
   }

@@ -1047,3 +1047,23 @@ it('retries failed uncreated-session outbox records in place without navigating 
     remoteSessionStore.clear();
   }
 });
+
+it('labels another member queued message with the visible name only', () => {
+  const queuedItem = {
+    clientId: 'a', text: 'hello', persistedContent: 'hello', model: 'm', effort: '', permissionMode: 'ask', workingDir: '/repo',
+    createOpts: { agentKind: 'codex', workingDir: '/repo' },
+    chatMessage: { clientId: 'a', role: 'user', content: 'hello', isStreaming: false, createdAt: '2026-07-30T00:00:00.000Z' },
+  } as unknown as QueuedRemoteMessage;
+  const sharedTaskAuthor = { sharedTaskId: 'task', sessionId: 's', memberId: 'synthetic-member',
+    accountId: 'synthetic-account', displayName: 'Synthetic Member' };
+  const render = (message: QueuedRemoteMessage) => show(buildPendingSendItems({
+    outbox: [], queue: [message], settling: [], editingClientId: null, hiddenClientIds: new Set(),
+    sendingClientIds: new Set(), steeringClientIds: new Set(), presentationByClientId: new Map(),
+  })[0], 'a');
+  const label = () => host.querySelector('[data-testid="pendingSend.sharedAuthor.a"]');
+  render({ ...queuedItem, sharedTaskAuthor } as unknown as QueuedRemoteMessage);
+  expect(label()?.textContent).toBe('Synthetic Member');
+  expect(host.innerHTML).not.toMatch(/synthetic-member|synthetic-account/);
+  render(queuedItem);
+  expect(label()).toBeNull();
+});

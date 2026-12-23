@@ -184,6 +184,7 @@ struct SourceColumn: View {
   var coarseWhen = false
   var creditHeader = false
   var expandable = false
+  var hidden: HiddenNote? = nil
 
   @ViewBuilder private var chevron: some View {
     if expandable {
@@ -196,6 +197,19 @@ struct SourceColumn: View {
     if let label = source.countLabel {
       Text(label).font(.system(size: 10, weight: .medium)).monospacedDigit()
         .foregroundStyle(WidgetPalette.ink2).lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
+    }
+  }
+
+  @ViewBuilder private var hiddenLine: some View {
+    if let hidden {
+      ViewThatFits(in: .horizontal) {
+        HiddenMark(note: hidden, format: format, style: .short)
+        HiddenMark(note: hidden, format: format, style: .icon)
+      }
+      .font(.system(size: 9.5, weight: .medium))
+      .padding(.top, 2)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(hidden.text(format))
     }
   }
 
@@ -232,8 +246,33 @@ struct SourceColumn: View {
       .padding(.top, stacked ? 8 : 6)
       SourceWhen(text: format.when(source, coarse: coarseWhen), level: format.resetLevel(source), size: whenSize)
         .padding(.top, stacked ? 3 : 1)
+      hiddenLine
     }
     .frame(maxWidth: .infinity)
+  }
+}
+
+struct HiddenMark: View {
+  enum Style { case full, short, icon }
+
+  let note: HiddenNote
+  let format: WidgetFormat
+  let style: Style
+  var lead = false
+
+  var body: some View {
+    HStack(spacing: 2) {
+      if lead { Text("·") }
+      if style == .icon {
+        Image(systemName: "eye.slash")
+        if let hidden = note.hidden { Text("\(hidden)") }
+      } else {
+        Text(note.text(format, short: style == .short))
+      }
+    }
+    .monospacedDigit()
+    .foregroundStyle(WidgetPalette.ink3)
+    .lineLimit(1)
   }
 }
 
@@ -271,33 +310,82 @@ struct QuotaWidgetView: View {
   var scope = ""
   var path: [String] = []
   var parent: WidgetSource? = nil
+  var page = 0
   @Environment(\.widgetFamily) private var family
 
+  private func paged(_ sources: [WidgetSource], capacity: Int) -> WidgetPage {
+    WidgetPage(sources, capacity: capacity, page: parent == nil ? 0 : page)
+  }
+
+  private func noted(_ column: SourceColumn, _ note: HiddenNote?) -> SourceColumn {
+    var column = column
+    column.hidden = note
+    return column
+  }
+
+  private func noteRoom(_ list: [WidgetSource], format: WidgetFormat) -> CGFloat {
+    list.contains { format.snapshot?.hiddenNote($0) != nil } ? 13 : 0
+  }
+
   @ViewBuilder
-  private func column(_ source: WidgetSource, _ build: (Bool) -> SourceColumn) -> some View {
+  private func column(_ source: WidgetSource, format: WidgetFormat, _ build: (Bool) -> SourceColumn) -> some View {
+    let note = format.snapshot?.hiddenNote(source)
     if source.expandable {
       Button(intent: ToggleQuotaGroupIntent(scope: scope, path: path + [source.id])) {
-        build(true).contentShape(Rectangle())
+        noted(build(true), note).contentShape(Rectangle())
       }
       .buttonStyle(.plain)
     } else {
-      build(false)
+      noted(build(false), note)
     }
   }
 
   @ViewBuilder
-  private func header(_ parent: WidgetSource, trailing: String?, warn: Bool) -> some View {
+  private func header(_ parent: WidgetSource, pages: WidgetPage, format: WidgetFormat, trailing: String?, warn: Bool,
+                      below: String? = nil, adaptive: Bool = false) -> some View {
+    VStack(spacing: 2) {
+      if let note = format.snapshot?.hiddenNote(parent) {
+        ViewThatFits(in: .horizontal) {
+          headerRow(parent, pages: pages, format: format, trailing: trailing, warn: warn, note: note, mark: .full)
+          headerRow(parent, pages: pages, format: format, trailing: trailing, warn: warn, note: note)
+          headerRow(parent, pages: pages, format: format, trailing: trailing, warn: warn, value: false, note: note)
+          headerRow(parent, pages: pages, format: format, trailing: trailing, warn: warn, value: false, logo: false, note: note)
+          headerRow(parent, pages: pages, format: format, trailing: trailing, warn: warn, value: false, note: note, mark: .icon)
+          headerRow(parent, pages: pages, format: format, trailing: trailing, warn: warn, value: false, logo: false, note: note, mark: .icon)
+        }
+      } else if adaptive {
+        ViewThatFits(in: .horizontal) {
+          headerRow(parent, pages: pages, format: format, trailing: trailing, warn: warn)
+          headerRow(parent, pages: pages, format: format, trailing: trailing, warn: warn, value: false)
+          headerRow(parent, pages: pages, format: format, trailing: trailing, warn: warn, value: false, logo: false)
+        }
+      } else {
+        headerRow(parent, pages: pages, format: format, trailing: trailing, warn: warn)
+      }
+      if let below {
+        StaleLine(text: below).padding(.leading, 2)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func headerRow(_ parent: WidgetSource, pages: WidgetPage, format: WidgetFormat, trailing: String?, warn: Bool,
+                         value: Bool = true, logo: Bool = true, note: HiddenNote? = nil, mark: HiddenMark.Style = .short) -> some View {
     HStack(spacing: 6) {
       Button(intent: ToggleQuotaGroupIntent(scope: scope, path: Array(path.dropLast()))) {
         HStack(spacing: 4) {
           Image(systemName: "chevron.left").font(.system(size: 9.5, weight: .semibold))
             .foregroundStyle(WidgetPalette.ink3)
-          LogoMark(source: parent, size: 11).foregroundStyle(WidgetPalette.ink)
+          if logo { LogoMark(source: parent, size: 11).foregroundStyle(WidgetPalette.ink) }
           Text(parent.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(WidgetPalette.ink)
             .lineLimit(1).minimumScaleFactor(0.8)
-          if let value = parent.value {
-            Text(value + (parent.unit ?? "")).font(.system(size: 11, weight: .medium)).monospacedDigit()
+          if value, let amount = parent.value {
+            Text(amount + (parent.unit ?? "")).font(.system(size: 11, weight: .medium)).monospacedDigit()
               .foregroundStyle(WidgetPalette.ink3).lineLimit(1)
+          }
+          if let note {
+            HiddenMark(note: note, format: format, style: mark, lead: value && parent.value != nil)
+              .font(.system(size: 11, weight: .medium)).fixedSize().layoutPriority(1)
           }
         }
         .padding(.horizontal, 8)
@@ -307,6 +395,29 @@ struct QuotaWidgetView: View {
         .contentShape(Capsule())
       }
       .buttonStyle(.plain)
+      .layoutPriority(trailing == nil ? 1 : 0)
+      .accessibilityLabel(format.s("pageBack"))
+      .accessibilityValue(parent.name + (parent.value.map { " \($0)\(parent.unit ?? "")" } ?? "")
+                          + (note.map { ", " + $0.text(format) } ?? ""))
+      if let next = pages.next, let label = pages.label {
+        Button(intent: ToggleQuotaGroupIntent(scope: scope, path: path, page: next)) {
+          HStack(spacing: 3) {
+            Text(label).font(.system(size: 11, weight: .medium)).monospacedDigit()
+              .foregroundStyle(WidgetPalette.ink2).lineLimit(1)
+            Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold))
+              .foregroundStyle(WidgetPalette.ink3)
+          }
+          .padding(.horizontal, 8)
+          .frame(height: 20)
+          .background(Capsule().fill(WidgetPalette.tile))
+          .overlay(Capsule().strokeBorder(WidgetPalette.line, lineWidth: 0.5))
+          .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel(pages.action(format))
+        .accessibilityValue(pages.progress(format))
+      }
       Spacer(minLength: 4)
       if let trailing {
         Text(trailing).font(.system(size: 10.5, weight: warn ? .medium : .regular))
@@ -345,20 +456,23 @@ struct QuotaWidgetView: View {
     case .systemSmall:
       let rest = Array(sources.dropFirst(pinnedCount))
       let subscriptions = rest.filter { $0.kind == "subscription" }
-      let list = Array((sources.prefix(pinnedCount) + (subscriptions.isEmpty ? rest : subscriptions)).prefix(4))
+      let pages = paged(sources.prefix(pinnedCount) + (subscriptions.isEmpty ? rest : subscriptions), capacity: QuotaColumns.small)
+      let list = pages.rows
       let stale = format.staleLabel(minimumHours: 6)
       let credit = list.contains { $0.reserve && $0.value != nil && $0.unit != nil }
       VStack(spacing: 0) {
         if let parent {
-          header(parent, trailing: stale, warn: stale != nil).padding(.bottom, 4)
+          header(parent, pages: pages, format: format, trailing: nil, warn: false, below: stale,
+                 adaptive: pages.next != nil || stale != nil).padding(.bottom, 4)
         } else if let stale {
           StaleLine(text: stale).padding(.bottom, 4)
         }
         Spacer(minLength: 0)
         HStack(alignment: .top, spacing: 0) {
           ForEach(list) { source in
-            column(source) { expandable in
-              SourceColumn(source: source, format: format, tubeWidth: 22, tubeHeight: stale == nil && parent == nil ? 62 : 44,
+            column(source, format: format) { expandable in
+              SourceColumn(source: source, format: format, tubeWidth: 22,
+                           tubeHeight: (stale == nil && parent == nil ? 62 : stale != nil && parent != nil ? 28 : 44) - noteRoom(list, format: format),
                            valueSize: 16, unitSize: 9.5, nameSize: 10, whenSize: 10, stacked: true, coarseWhen: true,
                            creditHeader: credit, expandable: expandable)
             }
@@ -367,12 +481,13 @@ struct QuotaWidgetView: View {
       }
       .padding(EdgeInsets(top: 13, leading: 8, bottom: 12, trailing: 8))
     case .systemLarge:
-      let list = Array(sources.prefix(7))
+      let pages = paged(sources, capacity: QuotaColumns.large)
+      let list = pages.rows
       let credit = list.contains { $0.reserve && $0.value != nil && $0.unit != nil }
       VStack(spacing: 0) {
         let stale = format.staleLabel(minimumHours: 6) != nil
         if let parent {
-          header(parent, trailing: format.updatedLabel(), warn: stale)
+          header(parent, pages: pages, format: format, trailing: format.updatedLabel(), warn: stale)
         } else {
           Text(format.updatedLabel())
             .font(.system(size: 11, weight: stale ? .medium : .regular))
@@ -381,8 +496,8 @@ struct QuotaWidgetView: View {
         }
         HStack(alignment: .top, spacing: list.count > 6 ? 2 : 4) {
           ForEach(list) { source in
-            column(source) { expandable in
-              SourceColumn(source: source, format: format, tubeWidth: 38, tubeHeight: parent == nil ? 140 : 130,
+            column(source, format: format) { expandable in
+              SourceColumn(source: source, format: format, tubeWidth: 38, tubeHeight: (parent == nil ? 140 : 130) - noteRoom(list, format: format),
                            valueSize: 20, unitSize: 12, nameSize: 10.5, whenSize: 10.5, stacked: true,
                            creditHeader: credit, expandable: expandable)
             }
@@ -394,22 +509,23 @@ struct QuotaWidgetView: View {
       }
       .padding(EdgeInsets(top: 16, leading: 14, bottom: 14, trailing: 14))
     default:
-      let list = Array(sources.prefix(6))
+      let pages = paged(sources, capacity: QuotaColumns.medium)
+      let list = pages.rows
       let stacked = list.count > 4 && list.contains { $0.countLabel != nil || $0.expandable }
       let stale = format.staleLabel(minimumHours: 6)
       let credit = list.contains { $0.reserve && $0.value != nil && $0.unit != nil }
       VStack(spacing: 0) {
         if let parent {
-          header(parent, trailing: stale, warn: true).padding(.horizontal, 2).padding(.bottom, 4)
+          header(parent, pages: pages, format: format, trailing: stale, warn: true).padding(.horizontal, 2).padding(.bottom, 4)
         } else if let stale {
           StaleLine(text: stale).padding(.horizontal, 4).padding(.bottom, 4)
         }
         Spacer(minLength: 0)
         HStack(alignment: .top, spacing: 0) {
           ForEach(list) { source in
-            column(source) { expandable in
+            column(source, format: format) { expandable in
               SourceColumn(source: source, format: format, tubeWidth: 28,
-                           tubeHeight: (stale == nil && parent == nil ? 72 : 54) - (stacked ? 20 : 0),
+                           tubeHeight: (stale == nil && parent == nil ? 72 : 54) - (stacked ? 20 : 0) - noteRoom(list, format: format),
                            valueSize: 18, unitSize: 11, stacked: stacked, creditHeader: credit, expandable: expandable)
             }
           }
