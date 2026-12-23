@@ -9,6 +9,8 @@ export const DEFAULT_VIMIUM_HINT_ALPHABET = 'sadfjklewcmpgh';
 
 export const VIMIUM_OVERLAY_ATTR = 'data-vim-hints-overlay';
 
+const COMPOSER_COMMAND_MODE_SELECTOR = `[${VIM_MODE_DOM_ATTR}="normal"], [${VIM_MODE_DOM_ATTR}="visual"]`;
+
 export interface VimiumHintTarget {
   element: HTMLElement;
   label: string;
@@ -108,7 +110,7 @@ export function canTriggerVimiumHintsFromTarget(target: EventTarget | null): boo
   if (!isEditableKeyboardTarget(effectiveTarget) && !isContentEditableOrEditor(effectiveTarget)) {
     return true;
   }
-  return effectiveTarget.closest(`[${VIM_MODE_DOM_ATTR}="normal"]`) !== null;
+  return effectiveTarget.closest(COMPOSER_COMMAND_MODE_SELECTOR) !== null;
 }
 
 function isElementVisible(el: HTMLElement, win: Window): boolean {
@@ -286,7 +288,7 @@ export function activateHintTarget(element: HTMLElement): void {
 
 export const VIM_STEP_SCROLL_PX = 96;
 
-export function isTargetInComposerNormalMode(target: EventTarget | null): boolean {
+export function isTargetInComposerCommandMode(target: EventTarget | null): boolean {
   const effectiveTarget =
     target instanceof HTMLElement
       ? target
@@ -294,7 +296,7 @@ export function isTargetInComposerNormalMode(target: EventTarget | null): boolea
         ? document.activeElement
         : null;
   if (!effectiveTarget) return false;
-  return effectiveTarget.closest(`[${VIM_MODE_DOM_ATTR}="normal"]`) !== null;
+  return effectiveTarget.closest(COMPOSER_COMMAND_MODE_SELECTOR) !== null;
 }
 
 function isVerticallyScrollableElement(el: HTMLElement, win: Window): boolean {
@@ -433,7 +435,7 @@ export function shouldYieldAppShortcutToVim(event: KeyboardEvent): boolean {
   const lowerKey = event.key.toLowerCase();
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
     if (lowerKey === 'd' || lowerKey === 'u') return true;
-    if (lowerKey === 'r' && isTargetInComposerNormalMode(event.target)) return true;
+    if (lowerKey === 'r' && isTargetInComposerCommandMode(event.target)) return true;
   }
   if (
     event.altKey &&

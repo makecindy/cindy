@@ -16,7 +16,7 @@ import {
   activateHintTarget,
   canTriggerVimiumHintsFromTarget,
   collectClickableHintTargets,
-  isTargetInComposerNormalMode,
+  isTargetInComposerCommandMode,
   scrollLeftSidebar,
   scrollMainPane,
   type VimiumHintTarget,
@@ -175,7 +175,7 @@ export function VimiumHintOverlay() {
         !event.altKey &&
         !event.shiftKey &&
         (key === 'j' || key === 'k') &&
-        !isTargetInComposerNormalMode(event.target)
+        !isTargetInComposerCommandMode(event.target)
       ) {
         event.preventDefault();
         event.stopImmediatePropagation();
