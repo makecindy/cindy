@@ -9673,6 +9673,282 @@ test('real send transaction: unknown handle.send failure cancelled by shutdown k
   assert.equal(await task.restartContinuations(), 1);
 });
 
+test('real send transaction: stop-time marker end write failure retries cleanly during quit suppression', async t => {
+  const id = 'real-tx-stop-end-fail-then-quit';
+  let markEndedCalls = 0;
+  const task = await undispatchedMarkerTask(id, {
+    markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+      markEndedCalls += 1;
+      if (markEndedCalls === 1) throw new Error('SQLITE_FULL: transient stop-time end write failure');
+      return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+    },
+  });
+  const entered = Promise.withResolvers();
+  const releaseSend = Promise.withResolvers();
+  const sendSettled = Promise.withResolvers();
+  const { maker } = createRealMarkerMaker(t, {
+    send: async () => {
+      entered.resolve();
+      try {
+        await releaseSend.promise;
+        throw new Error('transport interrupted after user stop');
+      } finally {
+        sendSettled.resolve();
+      }
+    },
+  });
+  const h = createHarness({ ...task.deps, getMaker: () => maker });
+  await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+  await entered.promise;
+  await h.queue.stop(id);
+  const quitting = beginSessionTurnEndedSuppression();
+  try {
+    const disposed = h.queue.dispose();
+    releaseSend.resolve();
+    await sendSettled.promise;
+    await disposed;
+  } finally {
+    quitting();
+  }
+  await settle();
+  assert.ok(markEndedCalls >= 2, `expected close() retry after initial write failure, got markEndedCalls=${markEndedCalls}`);
+  assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+  assert.equal(await task.restartContinuations(), 0);
+  assert.equal(h.persisted.filter(row => row.role === 'error').length, 0, 'explicit user stop must not write a shutdown failure row');
+});
+
+test('real send transaction: shutdown undispatched rejection writes visible error row before closing marker, and keeps marker open if error write fails or profile is held', async t => {
+  for (const mode of ['persisted', 'error-write-fails', 'interrupted-turn', 'desktop-hold']) {
+    const id = `real-tx-shutdown-error-row-${mode}`;
+    const order = [];
+    let markEndedCalls = 0;
+    const task = await undispatchedMarkerTask(id, {
+      previousStart: mode === 'interrupted-turn' ? Date.now() - 60_000 : null,
+      markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+        markEndedCalls += 1;
+        order.push('markEnded');
+        return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+      },
+    });
+    const entered = Promise.withResolvers();
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async (_handle, _msg, sendOpts) => {
+        entered.resolve();
+        await new Promise((_resolve, reject) => {
+          sendOpts.signal.addEventListener('abort', () => {
+            if (mode === 'desktop-hold') h.queue.holdForDesktop('Desktop is using the profile');
+            reject(new TurnDispatchRejectedError('pi send cancelled before acceptance'));
+          }, { once: true });
+        });
+      },
+    });
+    const h = createHarness({
+      ...task.deps,
+      getMaker: () => maker,
+      persistMessage: async (sessionId, input, options) => {
+        if (input.role === 'error') {
+          options?.assertCommit?.();
+          if (mode === 'error-write-fails') throw new Error('SQLITE_FULL: error row failed');
+          order.push('error-row');
+        }
+        h.persisted.push({ sessionId, ...input });
+        return { id: `msg-${h.persisted.length}`, sessionId, ...input };
+      },
+    });
+    await h.queue.enqueue(id, { clientId: 'a', text: 'important message' });
+    await entered.promise;
+    const quitting = beginSessionTurnEndedSuppression();
+    try {
+      await h.queue.dispose();
+    } finally {
+      quitting();
+    }
+    await settle();
+    assert.equal(handles[0]?.sent.length ?? 0, 0);
+    const userRows = h.persisted.filter(row => row.role === 'user');
+    const errorRows = h.persisted.filter(row => row.role === 'error');
+    assert.equal(userRows.length, 1, `mode=${mode}`);
+    if (mode === 'persisted') {
+      assert.equal(errorRows.length, 1, `mode=${mode}`);
+      assert.equal(errorRows[0].content?.message, 'pi send cancelled before acceptance');
+      assert.deepEqual(order, ['error-row', 'markEnded'], 'failure row must be persisted before closing the marker');
+      assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+      assert.equal(await task.restartContinuations(), 0);
+    } else {
+      assert.equal(errorRows.length, 0, `mode=${mode} errorRows=${JSON.stringify(errorRows)}`);
+      assert.equal(markEndedCalls, 0, `mode=${mode} must not close marker`);
+      assert.equal(isMarkerOpen(await task.marker()), true, `mode=${mode} ${JSON.stringify(await task.marker())}`);
+      assert.equal(await task.restartContinuations(), 1, `mode=${mode}`);
+    }
+  }
+});
+
+test('real send transaction: settleUndispatchedMarker still closes marker when prior finish settlement rejected', async t => {
+  const id = 'real-tx-settlement-chain-rejected';
+  const task = await undispatchedMarkerTask(id);
+  let markEndedCalls = 0;
+  let stopping = false;
+  const entered = Promise.withResolvers();
+  const abortFinished = Promise.withResolvers();
+  const { maker } = createRealMarkerMaker(t, {
+    abort: async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    },
+    send: async (_handle, _msg, sendOpts) => {
+      entered.resolve();
+      await new Promise((_resolve, reject) => {
+        sendOpts.signal.addEventListener('abort', () => {
+          reject(new TurnDispatchRejectedError('rejected during shutdown after finish rejected'));
+        }, { once: true });
+      });
+    },
+  });
+  const origCreate = maker.createSession.bind(maker);
+  maker.createSession = async opts => {
+    const session = await origCreate(opts);
+    const origSend = session.send.bind(session);
+    session.send = async (...args) => {
+      const res = await origSend(...args);
+      await abortFinished.promise;
+      return res;
+    };
+    return session;
+  };
+  const executor = createTurnExecutor({
+    ...task.deps,
+    markEnded: async (sessionId, at, admission, assertUndispatched) => {
+      markEndedCalls += 1;
+      return task.deps.markEnded(sessionId, at, admission, assertUndispatched);
+    },
+    getMaker: () => maker,
+    hub: createEventHub(),
+    isCurrent: () => true,
+    assertCurrent() {},
+    isStoppingRuntime: () => stopping,
+    isCoordinatorErrorCurrent: () => true,
+    publishCoordinatorProjection() {},
+    statDirectory: async () => ({ isDirectory: () => true }),
+    admitLocalRoute: async () => {},
+    persistMessage: async () => {},
+    onPersistenceError() {},
+    onTurnDone() {},
+    onTerminal: () => {
+      throw new Error('simulated onTerminal failure inside finish settlement');
+    },
+  });
+  let sendEarlyError = null;
+  const sendPromise = executor.send(id, 'hello', { agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp', providerId: 'xd', permissionMode: 'ask', planMode: false }, {}).catch(err => {
+    sendEarlyError = err;
+    entered.resolve();
+  });
+  await entered.promise;
+  assert.equal(sendEarlyError, null, `send failed before handle.send: ${sendEarlyError?.stack ?? sendEarlyError}`);
+  stopping = true;
+  await executor.abort(id).catch(() => {});
+  abortFinished.resolve();
+  await sendPromise;
+  await settle();
+  assert.ok(markEndedCalls > 0, 'settleUndispatchedMarker must run markOrdinaryTurnEnded before close()');
+  assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+  await executor.close(id, () => true);
+  assert.equal(await task.restartContinuations(), 0);
+});
+
+test('real send transaction: stop-time marker pre-close waits through Desktop hold and closes after release', async t => {
+  const id = 'real-tx-stop-preclose-desktop-hold';
+  let markEndedCalls = 0;
+  const task = await undispatchedMarkerTask(id, {
+    markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+      markEndedCalls += 1;
+      return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+    },
+  });
+  const entered = Promise.withResolvers();
+  const releaseSend = Promise.withResolvers();
+  const sendSettled = Promise.withResolvers();
+  let holdOnAbort = null;
+  const { maker } = createRealMarkerMaker(t, {
+    abort: async () => {
+      const fn = holdOnAbort;
+      holdOnAbort = null;
+      fn?.();
+    },
+    send: async () => {
+      entered.resolve();
+      try {
+        await releaseSend.promise;
+        throw new Error('transport interrupted after user stop under hold');
+      } finally {
+        sendSettled.resolve();
+      }
+    },
+  });
+  const h = createHarness({ ...task.deps, getMaker: () => maker });
+  t.after(() => h.queue.dispose());
+  holdOnAbort = () => h.queue.holdForDesktop('Desktop is using the profile');
+  await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+  await entered.promise;
+  await h.queue.stop(id);
+  await settle();
+  assert.equal(markEndedCalls, 0, 'abort pre-close must not write SQLite while Desktop holds the profile');
+  assert.equal(isMarkerOpen(await task.marker()), true, JSON.stringify(await task.marker()));
+  releaseSend.resolve();
+  await sendSettled.promise;
+  await settle();
+  assert.equal(markEndedCalls, 0, 'finish after stop must also stay silent while Desktop holds the profile');
+  assert.equal(isMarkerOpen(await task.marker()), true, JSON.stringify(await task.marker()));
+  const released = await h.queue.releaseDesktopHold();
+  assert.equal(released, true, `isTurnRunning=${h.queue.isTurnRunning(id)} isTurnRecovering=${h.queue.isTurnRecovering(id)} held=${h.queue.isHeldForDesktop()} projection=${JSON.stringify(h.queue.projection(id))}`);
+  await settle();
+  assert.equal(markEndedCalls, 1, 'releaseDesktopHold must flush the deferred stop marker end once');
+  assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+  assert.equal(await task.restartContinuations(), 0);
+});
+
+test('real send transaction: stop-time marker pre-close refuses writes after owner change', async t => {
+  const id = 'real-tx-stop-preclose-owner-change';
+  let markEndedCalls = 0;
+  const task = await undispatchedMarkerTask(id, {
+    markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+      markEndedCalls += 1;
+      return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+    },
+  });
+  const entered = Promise.withResolvers();
+  const releaseSend = Promise.withResolvers();
+  const sendSettled = Promise.withResolvers();
+  const { maker } = createRealMarkerMaker(t, {
+    abort: async () => {
+      configureHostOwner({ userDataDir: unitProfile, ownerId: 'other-owner-stop-race' });
+      clearCurrentDbClient();
+    },
+    send: async () => {
+      entered.resolve();
+      try {
+        await releaseSend.promise;
+        throw new Error('transport interrupted after owner switch');
+      } finally {
+        sendSettled.resolve();
+      }
+    },
+  });
+  const h = createHarness({ ...task.deps, getOwner: getCurrentDbClientSnapshot, getMaker: () => maker });
+  t.after(() => {
+    signInUnitOwner();
+    setCurrentDbClient(unitDatabase, 'input-queue-unit');
+  });
+  await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+  await entered.promise;
+  await h.queue.stop(id);
+  releaseSend.resolve();
+  await sendSettled.promise;
+  await settle();
+  assert.equal(markEndedCalls, 0, 'stop pre-close must not write after owner change');
+  assert.equal(isMarkerOpen(await task.marker()), true, JSON.stringify(await task.marker()));
+  await assertOwnerChangedDisposal(h.queue.dispose());
+});
+
 test('real send transaction: replay settles undispatched failures, preserves unknown/interrupted markers, and closes after delivery', async t => {
   for (const mode of ['undispatched', 'rejected', 'interrupted-rejected', 'cancelled-rejected', 'interrupted-cancelled-rejected', 'unknown', 'shutdown-unknown', 'delivered', 'interrupted-undispatched']) {
     const id = `real-tx-replay-${mode}`;

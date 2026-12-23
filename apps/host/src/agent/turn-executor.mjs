@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.ts';
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
@@ -274,6 +275,24 @@ export function createTurnExecutor(deps) {
     const written = await deps.markEnded?.(id, turn.endedAt, undefined, assertUndispatchedCurrent);
     turn.endDurable = Boolean(deps.markEnded) && written !== false;
     if (turn.endDurable) turn.learnEnd?.resolve(true);
+  }
+
+  function closeOrdinaryMarkerWithoutFinish(id, turn, onFailure, beforeClose) {
+    if (!beforeClose) {
+      turn.undispatchedMarkerCleanup = true;
+      turn.endedAt ??= Date.now();
+    }
+    const run = async () => {
+      if (beforeClose) {
+        if (!(await beforeClose())) return;
+        turn.undispatchedMarkerCleanup = true;
+        turn.endedAt ??= Date.now();
+      }
+      await markOrdinaryTurnEnded(id, turn);
+    };
+    const next = Promise.resolve(turn.settlement).then(run, run).catch(onFailure);
+    turn.settlement = next;
+    return next;
   }
 
   function matchesLearnRevision(session, event, turn) {
@@ -1227,7 +1246,11 @@ export function createTurnExecutor(deps) {
       turn?.check();
       const autoResume = deps.getAutoResume?.();
       if (!autoResume) throw new Error('user row write requires the auto-resume runtime (input-queue.mjs)');
-      return autoResume.createUserMessage(id, { ...message, agentKind: turn?.dbKind }, options);
+      const created = await autoResume.createUserMessage(id, { ...message, agentKind: turn?.dbKind }, options);
+      if (turn && message?.role === 'user' && turn.sendOpts?.persistUserMessage?.autoResume !== true) {
+        turn.userMessagePersisted = true;
+      }
+      return created;
     },
     isSessionRunningError,
     reconcileCreateOptsWithDb,
@@ -1273,11 +1296,15 @@ export function createTurnExecutor(deps) {
       if (turn?.running) {
         turn.vendorDispatchStarted = true;
         turn.providerDispatchRejected = false;
+        turn.providerDispatchRejectionMessage = undefined;
       }
     },
-    onProviderDispatchRejected: id => {
+    onProviderDispatchRejected: (id, message) => {
       const turn = turns.get(id);
-      if (turn?.vendorDispatchStarted) turn.providerDispatchRejected = true;
+      if (turn?.vendorDispatchStarted) {
+        turn.providerDispatchRejected = true;
+        if (typeof message === 'string' && message.trim()) turn.providerDispatchRejectionMessage = message.trim();
+      }
     },
     ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
     peekPendingHandoff: deps.pendingHandoff
@@ -1285,7 +1312,13 @@ export function createTurnExecutor(deps) {
       : undefined,
     consumePendingHandoff: deps.pendingHandoff ? id => deps.pendingHandoff.consume(id) : undefined,
     isClearBoundaryCurrent: deps.isClearBoundaryCurrent,
-    rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear,
+    rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear
+      ? async (id, clientId) => {
+        await deps.rewindPersistedUserMessageAfterClear(id, clientId);
+        const turn = turns.get(id);
+        if (turn && (!turn.clientId || turn.clientId === clientId)) turn.userMessagePersisted = false;
+      }
+      : undefined,
     readPiUserEntry: deps.readPiUserEntry ? async (id, clientId) => {
       deps.assertCurrent();
       const entry = await deps.readPiUserEntry(id, clientId);
@@ -1435,6 +1468,7 @@ export function createTurnExecutor(deps) {
         onUndispatchedRetry: () => {
           turn.vendorDispatchStarted = false;
           turn.providerDispatchRejected = false;
+          turn.providerDispatchRejectionMessage = undefined;
           turn.sendOpts.onUndispatchedRetry?.();
         },
         onVendorTurnReserved: generation => {
@@ -1466,13 +1500,44 @@ export function createTurnExecutor(deps) {
       || isUndispatchedRemoteInput(error);
     if (turns.get(sessionId) !== turn || (turn.terminal && !turn.interruptedByShutdown) || !turn.markerWritten || !confirmedUndispatched
       || error instanceof TurnDispatchUnconfirmedError || turn.reopensInterruptedTurn) return;
-    turn.undispatchedMarkerCleanup = true;
-    turn.endedAt = Date.now();
-    const previous = turn.settlement;
-    turn.settlement = Promise.resolve(previous).then(() => markOrdinaryTurnEnded(sessionId, turn)).catch(failure => {
+    const needsShutdownFailureRow = (deps.isStoppingRuntime() || turn.interruptedByShutdown)
+      && turn.userMessagePersisted && !turn.userAbortSettled && !turn.shutdownFailurePersisted;
+    const persistShutdownFailureRow = needsShutdownFailureRow ? async () => {
+      const canWriteFailure = () => deps.isCurrent() && turns.get(sessionId) === turn && !deps.isProfileHeld?.();
+      if (!deps.persistMessage || !canWriteFailure()) return false;
+      const rawMessage = error
+        ? errorText(error)
+        : (turn.providerDispatchRejectionMessage
+          || (rejectedBeforeDispatch ? 'Provider rejected message before dispatch' : 'Message was cancelled before dispatch'));
+      const message = rawMessage.trim() || 'Message was cancelled before dispatch';
+      const providerId = getSessionProvider(sessionId);
+      const row = {
+        clientId: `shutdown-send-error:${turn.clientId || randomUUID()}`,
+        role: 'error',
+        content: { message, ...(providerId ? { providerId } : {}) },
+        agentKind: turn.dbKind,
+      };
+      try {
+        await behindDurableWrites(sessionId, `shutdown-undispatched-error:${sessionId}`, () => {
+          if (!canWriteFailure()) throw new Error('Shutdown send failure row is no longer writable');
+          return deps.persistMessage(sessionId, row, {
+            assertCommit: () => {
+              if (!canWriteFailure()) throw new Error('Shutdown send failure row is no longer writable');
+            },
+          });
+        });
+        turn.shutdownFailurePersisted = true;
+        return true;
+      } catch (failure) {
+        log.warn('shutdown undispatched failure row persist failed; keeping turn marker open', {
+          sessionId, error: errorText(failure),
+        });
+        return false;
+      }
+    } : undefined;
+    await closeOrdinaryMarkerWithoutFinish(sessionId, turn, failure => {
       log.warn('undispatched turn marker end failed', { sessionId, error: errorText(failure) });
-    });
-    await turn.settlement;
+    }, persistShutdownFailureRow);
   }
 
   function send(sessionId, message, createOpts, sendOpts, lockSignal, checkNew) {
@@ -1728,13 +1793,10 @@ export function createTurnExecutor(deps) {
         else if (turns.get(id) === turn) {
           releaseUndispatched();
           if (ordinaryMarkerCommitted) {
-            turn.undispatchedMarkerCleanup = true;
-            turn.endedAt = Date.now();
-            turn.settlement = markOrdinaryTurnEnded(id, turn).catch(failure => {
+            await closeOrdinaryMarkerWithoutFinish(id, turn, failure => {
               turn.persistenceError = errorText(failure);
               if (deps.isCurrent()) deps.onPersistenceError(id, failure);
             });
-            await turn.settlement;
           }
         }
         throw error;
@@ -1803,6 +1865,7 @@ export function createTurnExecutor(deps) {
         (deps.isCoordinatorErrorCurrent(id, instance) ? errorReceipts.read(histories.get(id), instance) : undefined);
     },
     persistTerminalSendError(id, message, inputClientId, actionRequired) {
+      if (turns.get(id)?.shutdownFailurePersisted) return;
       const history = historyFor(id);
       const data = actionRequired
         ? { message, reason: ACP_ACTION_REQUIRED_REASON, actionRequired }
@@ -1908,9 +1971,9 @@ export function createTurnExecutor(deps) {
             !(turn.exclusiveKind === 'Learn' && session?.hasStartedClosing?.())) await finish(id, turn);
         else if (turn?.userAbortSettled && turn.markerWritten && !turn.terminal && !turn.endDurable
           && !turn.assertMarkerCurrent && turns.get(id) === turn && deps.isCurrent()) {
-          turn.endedAt ??= Date.now();
-          try { await markOrdinaryTurnEnded(id, turn); }
-          catch (failure) { log.warn('stopped turn marker end failed', { sessionId: id, error: errorText(failure) }); }
+          await closeOrdinaryMarkerWithoutFinish(id, turn, failure => {
+            log.warn('stopped turn marker end failed', { sessionId: id, error: errorText(failure) });
+          });
         }
         if (session) confirmLearnDrain(turn, session, histories.get(id));
       };

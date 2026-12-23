@@ -486,7 +486,7 @@ export interface MakerSendTransactionDeps {
   prepareProductTurn?: (sessionId: string) => (() => void) | undefined;
   assertBeforeVendorDispatch?: (sessionId: string, sendOpts: unknown, scheduled: boolean) => void;
   onProviderDispatch?: (sessionId: string) => void;
-  onProviderDispatchRejected?: (sessionId: string) => void;
+  onProviderDispatchRejected?: (sessionId: string, message?: string) => void;
   beforeProviderStart?: (sessionId: string, sendOpts: unknown) => Promise<void>;
   assertQuotaContinuation?: (sessionId: string, sendOpts: unknown) => Promise<void>;
   onUndispatchedDirectUserTurn?: (sessionId: string) => void;
@@ -2756,9 +2756,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             providerDispatchRejected = false;
             deps.onProviderDispatch?.(sessionId);
           },
-          onProviderDispatchRejected: () => {
+          onProviderDispatchRejected: (message?: string) => {
             providerDispatchRejected = true;
-            deps.onProviderDispatchRejected?.(sessionId);
+            deps.onProviderDispatchRejected?.(sessionId, message);
           },
         }));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
