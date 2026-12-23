@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { Maker } from '@cindy/maker-core';
-import { botGroupLiveTaskStateOfPhase } from '@cindy/maker-shared/botGroupChat';
+import { resolveLocalGroupTaskStatus } from '../../../desktop/src/main/maker-ipc/groupTaskStatusCore.js';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { listPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
@@ -150,13 +150,23 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
       }
     },
     async readGroupTaskStatus(id, options) {
+      if (options?.deviceId && options.deviceId !== scope.deviceId) return undefined;
       const row = await readTask(id);
-      if (!row || row.status === 'deleted' || row.remoteHostId || row.agentDeviceId) return null;
+      if (!row || row.status === 'deleted') return null;
       const [activity, refs] = await Promise.all([ports.readLocalActivity(id), listPrRefs(id).catch(() => [])]);
       assertCurrent();
       const phase = ports.pendingInteraction(id) ? 'needs-interaction' : activity.phase;
       const prUrl = refs.find(ref => /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(ref.url))?.url;
-      return { title: row.title, state: botGroupLiveTaskStateOfPhase(phase), ...(prUrl ? { prUrl } : {}), ...(options?.model ? { model: row.model } : {}) };
+      const activeOrQueued = phase === 'running' || phase === 'provisioning' || phase === 'needs-interaction'
+        || ports.maker()?.getSession(id)?.isTurnRunning() === true;
+      return resolveLocalGroupTaskStatus({
+        title: row.title,
+        status: row.status,
+        phase,
+        activeOrQueued,
+        prUrl,
+        ...(options?.model ? { model: row.model } : {}),
+      });
     },
   };
   return { local, runtime, decidePlan: ports.decidePlan, prepareAttachments: attachments.prepare,

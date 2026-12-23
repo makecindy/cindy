@@ -2561,6 +2561,52 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/lock`, 'PATCH', { locked: false, operationId: 'op-lk-2' }, undefined);
   });
 
+  it('marks only unmasked human threadShare sources with revision > 1 as edited', () => {
+    const root = message(20);
+    const botReply: ChatMessage = {
+      ...message(21),
+      threadRootId: root.id,
+      authorId: id(10),
+      author: { kind: 'bot', name: 'Bot' },
+      revision: 3,
+      content: [{ type: 'text', text: 'Bot reply with synced card' }],
+    };
+    const maskedReply: ChatMessage = {
+      ...message(22),
+      threadRootId: root.id,
+      authorId: id(11),
+      author: { kind: 'human', name: 'Owner' },
+      maskAttribution: {
+        self: { id: id(11), name: 'Owner', avatarUrl: null },
+        companion: { id: id(10), name: 'Bot', avatarUrl: null },
+        sourceMessageId: root.id,
+      },
+      revision: 2,
+      content: [{ type: 'text', text: 'Masked reply' }],
+    };
+    const humanReply: ChatMessage = {
+      ...message(23),
+      threadRootId: root.id,
+      authorId: id(11),
+      author: { kind: 'human', name: 'Owner' },
+      revision: 2,
+      content: [{ type: 'text', text: 'Edited human reply' }],
+    };
+    const shareOf = (num: number, sourceId: string): ChatMessage => ({
+      ...message(num),
+      content: [{ type: 'card', namespace: 'cindy.thread-share', schemaRevision: 1, data: { messageId: sourceId, threadRootId: root.id }, fallback: '' }],
+    });
+    const botShare = shareOf(24, botReply.id);
+    const maskedShare = shareOf(25, maskedReply.id);
+    const humanShare = shareOf(26, humanReply.id);
+    const s = { ...snapshot(), messages: [humanShare, maskedShare, botShare, humanReply, maskedReply, botReply, root], reads: [] };
+    const view = chatGroupView({ snapshot: s, messages: [botShare, maskedShare, humanShare], before: null }, id(11));
+    const byId = new Map(view.messages.map(m => [m.id, m]));
+    expect(byId.get(botShare.id)?.threadShare).toMatchObject({ status: 'available', edited: false });
+    expect(byId.get(maskedShare.id)?.threadShare).toMatchObject({ status: 'available', edited: false });
+    expect(byId.get(humanShare.id)?.threadShare).toMatchObject({ status: 'available', edited: true });
+  });
+
   it('supports join control capabilities, request-to-join, join request management, and canInviteBots gating', async () => {
     const adminId = id(10);
     const extId = id(12);

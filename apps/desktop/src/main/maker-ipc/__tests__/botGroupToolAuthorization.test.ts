@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { authorizeGroupTool, registerGroupToolAuthority, GroupToolAuthorizationError } from '../botGroupToolAuthorization.js';
+import { authorizeGroupTool, captureGroupTaskReportToken, readGroupToolSource, registerGroupToolAuthority, GroupToolAuthorizationError } from '../botGroupToolAuthorization.js';
 import { setMainLocale } from '../../i18n.desktop.js';
 
 const releases: Array<() => void> = [];
@@ -77,6 +77,59 @@ describe('live group tool authority', () => {
     await expect(authorizeGroupTool('unregistered', 'bot', 'owner-action')).rejects.toMatchObject({
       code: 'GROUP_AUTHORIZATION_REQUIRED', message: expect.not.stringContaining('groupTools.'),
     });
+  });
+
+  it('captures a reporting-only token for owner and tools modes while keeping readGroupToolSource owner-only', () => {
+    const ownerSource = { groupId: 'group-1', name: 'Group' };
+    const onOwnerTask = vi.fn();
+    releases.push(registerGroupToolAuthority('owner-lane', {
+      botId: 'bot', mode: 'owner', sourceGroup: ownerSource, validate: async () => {}, isCurrent: () => true,
+      onTaskCreated: onOwnerTask,
+    }));
+    expect(readGroupToolSource('owner-lane')).toEqual(ownerSource);
+    const ownerToken = captureGroupTaskReportToken('owner-lane');
+    expect(ownerToken?.isCurrent()).toBe(true);
+    ownerToken?.report({ taskId: 't-owner', deviceId: null, title: 'Owner', resumed: true });
+    expect(onOwnerTask).toHaveBeenCalledWith({ taskId: 't-owner', deviceId: null, title: 'Owner', resumed: true });
+
+    let toolsLive = true;
+    const onToolsTask = vi.fn();
+    const releaseTools = registerGroupToolAuthority('tools-lane', {
+      botId: 'bot', mode: 'tools', sourceGroup: ownerSource, validate: async () => {}, isCurrent: () => toolsLive,
+      onTaskCreated: onToolsTask,
+    });
+    releases.push(releaseTools);
+    expect(readGroupToolSource('tools-lane')).toBeUndefined();
+    const toolsToken = captureGroupTaskReportToken('tools-lane');
+    expect(toolsToken?.isCurrent()).toBe(true);
+    toolsToken?.report({ taskId: 't-tools', deviceId: null, title: 'Guest resumed', resumed: true });
+    expect(onToolsTask).toHaveBeenCalledWith({ taskId: 't-tools', deviceId: null, title: 'Guest resumed', resumed: true });
+
+    toolsLive = false;
+    expect(toolsToken?.isCurrent()).toBe(false);
+    toolsToken?.report({ taskId: 't-stale', deviceId: null, title: 'Stale', resumed: true });
+    expect(onToolsTask).toHaveBeenCalledTimes(1);
+
+    releases.push(registerGroupToolAuthority('chat-lane', {
+      botId: 'bot', mode: 'chat', sourceGroup: ownerSource, validate: async () => {}, isCurrent: () => true,
+    }));
+    expect(captureGroupTaskReportToken('chat-lane')).toBeNull();
+  });
+
+  it('invalidates a captured reporting token once a replacement execution registers on the same lane', () => {
+    const onFirst = vi.fn();
+    const onSecond = vi.fn();
+    releases.push(registerGroupToolAuthority('shared-lane', {
+      botId: 'bot', mode: 'tools', validate: async () => {}, isCurrent: () => true, onTaskCreated: onFirst,
+    }));
+    const firstToken = captureGroupTaskReportToken('shared-lane');
+    releases.push(registerGroupToolAuthority('shared-lane', {
+      botId: 'bot', mode: 'tools', validate: async () => {}, isCurrent: () => true, onTaskCreated: onSecond,
+    }));
+    expect(firstToken?.isCurrent()).toBe(false);
+    firstToken?.report({ taskId: 'late', deviceId: null, title: 'Late', resumed: true });
+    expect(onFirst).not.toHaveBeenCalled();
+    expect(onSecond).not.toHaveBeenCalled();
   });
 });
 

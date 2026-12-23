@@ -88,6 +88,9 @@ const liveTaskCard = z.object({
   allowsTaskReturn: z.boolean().optional(),
   roomId: z.string().uuid(), botId: z.string().uuid(), threadRootId: z.string().uuid().nullable(),
   taskId: z.string(), deviceId: z.string().nullable(), title: z.string(), requesterName: z.string(), botName: z.string(),
+  presentation: z.enum(['compact']).optional(),
+  statusOnly: z.boolean().optional(),
+  retireOnIdle: z.boolean().optional(),
   state: z.enum(['running', 'waiting', 'idle', 'failed']), prUrl: z.string().optional(), summary: z.string().optional(),
   revision: z.number().int().positive(), createdAt: z.number(),
   quote: quote.optional(),
@@ -113,11 +116,13 @@ export type ChatPrivateTaskReturnRecord = z.infer<typeof privateTaskReturns>[str
 const pendingTaskTerminal = z.object({
   sessionId: z.string(), activeInputClientId: z.string().nullable(), outcome: z.enum(['done', 'error']),
   resultText: z.string(), resultMessageClientId: z.string().nullable().optional(),
+  silent: z.boolean().optional(),
 });
 const pendingTaskCards = z.record(z.string(), z.object({
   taskId: z.string().optional(), openerTaskId: z.string(), deviceId: z.string().nullable(), createdAt: z.number(),
   target: privateTaskReturns.valueType.shape.target.nullable(),
   reply: liveTaskCard.pick({ taskId: true, title: true, deviceId: true, requesterName: true, botName: true, state: true,
+    presentation: true, statusOnly: true,
     roomId: true, botId: true, requesterId: true, threadRootId: true }).extend({
     executionId: z.string(), epoch: z.number().int(), contextSeq: z.string().regex(/^\d+$/).optional(),
   }).optional(),
