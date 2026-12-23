@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { flushComposerDraftWrites, readComposerDraftSync, saveComposerDraft } from '@/session/composerDraftStore';
@@ -18,6 +19,7 @@ import {
   readPendingSideChats,
   resolveSideChatMenuAction,
   retrySideChatCreation,
+  sideChatErrorKey,
   startSideChatCreation,
   subscribePendingSideChats,
 } from '@/session/sideChatCreation';
@@ -222,4 +224,15 @@ it.each(['confirm', 'discard', 'late'] as const)('fences cache writes across dev
   remoteSessionStore.clear();
   expect(getCachedSideChats(device.deviceId, parent.id)?.rows.map(row => row.id))
     .toEqual(action === 'confirm' ? [sibling.id, child.id] : [sibling.id]);
+});
+
+it('maps actionable side chat history errors without collapsing them into generic failures', () => {
+  expect(sideChatErrorKey(new Error('[FORK_UNSUPPORTED_HISTORY] Could not create a side chat from this history')))
+    .toBe('session.sideChat.unavailable');
+  expect(sideChatErrorKey(new Error('[CODEX_FORK_STATE_UNAVAILABLE] Native history state is unavailable')))
+    .toBe('session.sideChat.unavailable');
+  expect(sideChatErrorKey(new Error(`[CODEX_FORK_STATE_UNAVAILABLE] ${CODEX_RESUME_NOT_READY_WIRE_MESSAGE}`)))
+    .toBe('message.queue.codexResumeNotReady');
+  expect(sideChatErrorKey(new Error('[PRECONDITION_FAILED] Could not create a side chat from this history')))
+    .toBe('session.sideChat.createFailed');
 });

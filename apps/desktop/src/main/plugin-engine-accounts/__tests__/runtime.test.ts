@@ -113,6 +113,7 @@ const {
   warmPluginEnginePoolAccounts,
 } = await import('../runtime.js');
 const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
+const { decideProviderGroupFailure } = await import('../../provider-group/failurePolicy.js');
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
@@ -2088,6 +2089,94 @@ describe('plugin engine account pool', () => {
         .rejects.toMatchObject({ name: 'AgentStartupStoppedError', message });
       expect(start).not.toHaveBeenCalled();
     });
+
+  describe('startup reasons around the hidden signed-out default account', () => {
+    const model = 'gemini-synthetic-helium';
+    const generic = 'No subscription account is available';
+    const arrange = async (ids: string[], reasons: Record<string, 'cooling' | 'verification' | 'quota' | 'login'>, paused: string[] = []) => {
+      const until = Date.now() + 120_000;
+      h.harnesses[0]!.reportsUsage = true;
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool, accounts: pool.accounts.filter(account => ids.includes(account.id))
+          .map(account => ({ ...account, paused: paused.includes(account.id) })),
+      }));
+      for (const [id, reason] of Object.entries(reasons)) {
+        h.usage.set(id, { updatedAt: Date.now(), windows: [{ label: 'weekly', models: [model], remainingPercent: reason === 'quota' ? 0 : 100, resetsAt: until }] });
+        if (reason === 'cooling') (h.cooling[ENGINE] ??= {})[id] = { [`model:${model}`]: until };
+        if (reason === 'login') h.status.set(id, { state: 'signed-out' });
+        if (reason === 'verification') h.status.set(id, {
+          state: 'signed-in', identity: { email: `${reason}@example.test` }, verification: { url: 'https://example.test/verify' },
+        });
+      }
+      resetPluginEngineAccountsRuntimeForTests();
+      const explained = (reason: string) => `[PLUGIN_ENGINE_POOL_UNAVAILABLE] ${reason}`
+        + (reason === 'cooling' || reason === 'quota' ? `\nresetAtMs=${until}` : '') + `\nCause: Error: ${generic}`;
+      return { explained };
+    };
+    const startMessage = async () => {
+      const start = vi.fn();
+      const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+      const error = await agent.startSession({ providerId: PROVIDER, sessionId: 'hidden-default', model, workingDir: '/w' })
+        .then(() => { throw new Error('unexpected start'); }, (failure: Error) => failure);
+      expect(error).toBeInstanceOf(AgentStartupStoppedError);
+      expect(start).not.toHaveBeenCalled();
+      expect(readPluginEngineBinding(ENGINE, 'task:hidden-default')).toBeUndefined();
+      expect(error.message).not.toMatch(/example\.|https?:|cindy-|default/);
+      return error.message;
+    };
+    const visible = async () => (await readPluginEnginePoolView(PROVIDER)).accounts.map(account => account.id);
+
+    it.each(['cooling', 'verification', 'login'] as const)('explains %s on the only visible account', async reason => {
+      const { explained } = await arrange(['default', A], { [A]: reason });
+      expect(await startMessage()).toBe(explained(reason));
+      expect(await visible()).toEqual([A]);
+    });
+
+    it('leaves a quota failure generic so provider groups do not cool the computer', async () => {
+      await arrange(['default', A], { [A]: 'quota' });
+      const message = await startMessage();
+      expect(message).toBe(generic);
+      expect(decideProviderGroupFailure({ message }, 'start')).toMatchObject({ action: 'switch', cool: false });
+    });
+
+    it('explains a reason shared by every visible account', async () => {
+      const { explained } = await arrange(['default', A, B], { [A]: 'cooling', [B]: 'cooling' });
+      expect(await startMessage()).toBe(explained('cooling'));
+    });
+
+    it('stays generic when visible accounts have different reasons', async () => {
+      await arrange(['default', A, B], { [A]: 'cooling', [B]: 'verification' });
+      expect(await startMessage()).toBe(generic);
+      expect(await visible()).toEqual([A, B]);
+    });
+
+    it('still asks for login when the hidden account is the only candidate left', async () => {
+      const { explained } = await arrange(['default', A], {}, [A]);
+      expect(await startMessage()).toBe(explained('login'));
+    });
+
+    it.each(['known identity', 'task binding'] as const)('counts a signed-out default account kept visible by its %s', async evidence => {
+      await arrange(['default', A], { [A]: 'cooling' });
+      if (evidence === 'task binding') await writePluginEngineBindings(ENGINE, ['task:other'], 'default', PROVIDER);
+      else await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool, accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, lastConfirmedIdentity: 'old@example.test' } : account),
+      }));
+      expect(await startMessage()).toBe(generic);
+      expect(await visible()).toEqual(['default', A]);
+    });
+
+    it('keeps the explanation without a default account', async () => {
+      const { explained } = await arrange([A], { [A]: 'verification' });
+      expect(await startMessage()).toBe(explained('verification'));
+    });
+
+    it('leaves a lone cooling account selectable without a default account', async () => {
+      await arrange([A], { [A]: 'cooling' });
+      const lease = await acquirePluginEngineAccount(PROVIDER, model, ['task:single']);
+      expect(lease?.accountId).toBe(A);
+      lease?.release();
+    });
+  });
 
   it('keeps the original login taking tasks when the plugin cannot report it', async () => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === 'default') }));
