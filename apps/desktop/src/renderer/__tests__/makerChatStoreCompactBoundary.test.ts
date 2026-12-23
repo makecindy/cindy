@@ -142,6 +142,23 @@ describe('handleStreamEvent compact boundary identity', () => {
       replayedSecondCycle.messages.find((m) => m.clientId === 'next-turn-stream'),
     ).toMatchObject({ isStreaming: false });
     expect(replayedSecondCycle.streamingClientId).toBeNull();
+
+    const afterTrimmingFirstDivider = {
+      ...replayedSecondCycle,
+      messages: [
+        ...replayedSecondCycle.messages.slice(1),
+        {
+          clientId: 'third-turn-msg',
+          role: 'assistant' as const,
+          content: '下一轮',
+          isStreaming: false,
+        },
+      ],
+    };
+    const thirdCycle = handleStreamEvent(afterTrimmingFirstDivider, payload);
+    const retainedDividers = thirdCycle.messages.filter((m) => m.systemCardType === 'compact');
+    expect(retainedDividers).toHaveLength(2);
+    expect(new Set(retainedDividers.map((m) => m.clientId)).size).toBe(2);
   });
 
   it('clears stuck Compacting status on compact_boundary and foreground output events', () => {

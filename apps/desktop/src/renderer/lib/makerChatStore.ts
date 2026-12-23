@@ -7383,11 +7383,7 @@ export function handleStreamEvent(
         if (hasTrailingFallbackCompactBoundary(stateWithoutCompacting.messages, fallbackPrefix)) {
           return stateWithoutCompacting;
         }
-        const priorCount = countFallbackCompactBoundaries(
-          stateWithoutCompacting.messages,
-          fallbackPrefix,
-        );
-        clientId = priorCount === 0 ? fallbackPrefix : `${fallbackPrefix}:${priorCount + 1}`;
+        clientId = `${fallbackPrefix}:${crypto.randomUUID()}`;
       }
       const nextState =
         event.turnScope === 'background'
@@ -7430,22 +7426,6 @@ function hasTrailingFallbackCompactBoundary(
     if (matchesFallbackCompactClientId(message.clientId, fallbackPrefix)) return true;
   }
   return false;
-}
-
-function countFallbackCompactBoundaries(
-  messages: readonly ChatMessage[],
-  fallbackPrefix: string,
-): number {
-  let count = 0;
-  for (const message of messages) {
-    if (
-      message.systemCardType === 'compact' &&
-      matchesFallbackCompactClientId(message.clientId, fallbackPrefix)
-    ) {
-      count += 1;
-    }
-  }
-  return count;
 }
 
 function clearCompactingAgentStatus(
