@@ -13,7 +13,8 @@ import { rewriteToRemoteMedia } from '../../../shared/remoteMediaUrl';
 function sameSubmittedAttachment(file: AttachedFile, current: AttachedFile): boolean {
   if (file === current) return true;
   if (file.mcpAppResourceKey !== current.mcpAppResourceKey ||
-      JSON.stringify(file.annotationRegions) !== JSON.stringify(current.annotationRegions)) return false;
+      JSON.stringify([file.annotationRegions, file.annotationCrop]) !==
+        JSON.stringify([current.annotationRegions, current.annotationCrop])) return false;
   if (areAttachedFileSnapshotsEqual(file, current)) return true;
   if (!file.url || !current.remoteTargetDeviceId || current.remoteMediaUrl !== file.url ||
       current.url !== rewriteToRemoteMedia(file.url, current.remoteTargetDeviceId)) return false;

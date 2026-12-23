@@ -24,8 +24,6 @@ export function buildWechatAdapter(
     companionLane: (userId) => wechatIm.isOwner(userId)
       ? { kind: 'owner-dm' }
       : { kind: 'guest-dm', userId },
-    turnPolicyOptionalForMode: (mode, policy) =>
-      mode === 'bypassPermissions' && policy.autoReviewContext?.requesterAuthority === 'owner',
     sessions: {
       source: 'wechat',
       sessionIdFor,

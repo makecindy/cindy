@@ -259,14 +259,18 @@ export async function applySetupPlan(
       const group = deps.settingsGroup(item.id);
       const values = snapshot.settings.find((candidate) => candidate.id === item.id)?.values;
       if (!group || !values) return 'skipped';
-      const previous = resumedSettings.get(item.key) ?? [];
+      const readBack = resumedSettings.get(item.key);
+      const previous = Object.keys(readBack ?? {});
       const written = await effect(item.key, async (...writer) => {
         let accepted: readonly string[] | undefined;
         let changedSinceReadback = false;
         const changed = await group.applyPatch(customizedHere => {
-          const { apply, kept } = splitSettingsValues(values, customizedHere);
-          changedSinceReadback = previous.some(name => Object.hasOwn(apply, name) || kept.includes(name));
-          if (changedSinceReadback) return {};
+          if (readBack) {
+            const { apply, kept } = splitSettingsValues(readBack, customizedHere);
+            changedSinceReadback = Object.keys(apply).length > 0 || kept.length > 0;
+            if (changedSinceReadback) return {};
+          }
+          const { apply } = splitSettingsValues(values, customizedHere);
           writer[0]?.recordWritten([...previous, ...Object.keys(apply)]);
           return apply;
         }, deps.assertCurrent, writer[0]?.publishLocked, names => { accepted = names; });
