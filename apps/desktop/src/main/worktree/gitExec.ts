@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { assertGitDirectoryReady, currentOperationBudget, quarantineGitDirectory } from '../utils/operationBudget';
+import { ensureGitDirectoryReady, currentOperationBudget, quarantineGitDirectory } from '../utils/operationBudget';
 
 import { killProcessTree } from '../scheduler-host/proc-util';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
@@ -778,7 +778,7 @@ export async function gitExec(
   const operation = currentOperationBudget();
   operation?.check();
   if (operation) {
-    if (cwd) await assertGitDirectoryReady(cwd);
+    if (cwd) await ensureGitDirectoryReady(cwd);
     opts = {
       ...opts,
       signal: opts?.signal ? AbortSignal.any([opts.signal, operation.signal]) : operation.signal,

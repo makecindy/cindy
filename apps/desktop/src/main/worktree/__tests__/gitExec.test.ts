@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
-import { assertGitDirectoryReady, OperationBudget, quarantineGitDirectory } from '../../utils/operationBudget';
+import { assertGitDirectoryReady, ensureGitDirectoryReady, OperationBudget, quarantineGitDirectory } from '../../utils/operationBudget';
 import { enqueueGitRepoWrite } from '../../git-snapshot/gitRepoWriteQueue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -295,6 +295,12 @@ describe('gitExec timeoutMs', () => {
     expect(write).toHaveBeenCalledOnce();
   });
 
+  it('blocks synchronous checkout callers before they acquire a lease when cleanup is unconfirmed', () => {
+    const dir = '/unconfirmed-checkout';
+    quarantineGitDirectory(dir);
+    expect(() => assertGitDirectoryReady(dir)).toThrow('cleanup unconfirmed');
+  });
+
   it('keeps a new quarantine when a concurrent check finishes against an older probe set', async () => {
     const dir = '/renewed-quarantine';
     let recovered = false;
@@ -306,15 +312,15 @@ describe('gitExec timeoutMs', () => {
         return true;
       });
     quarantineGitDirectory(dir, cleanup);
-    const first = assertGitDirectoryReady(dir);
-    const second = assertGitDirectoryReady(dir);
+    const first = ensureGitDirectoryReady(dir);
+    const second = ensureGitDirectoryReady(dir);
     try {
       await first;
       await expect(second).rejects.toThrow('cleanup unconfirmed');
-      await expect(assertGitDirectoryReady(dir)).rejects.toThrow('cleanup unconfirmed');
+      await expect(ensureGitDirectoryReady(dir)).rejects.toThrow('cleanup unconfirmed');
     } finally {
       recovered = true;
-      await assertGitDirectoryReady(dir);
+      await ensureGitDirectoryReady(dir);
     }
   });
 

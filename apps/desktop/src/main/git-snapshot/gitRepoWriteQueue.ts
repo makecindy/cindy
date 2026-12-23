@@ -1,4 +1,4 @@
-import { assertGitDirectoryReady, currentOperationBudget, operationCheckpoint, operationWait } from '../utils/operationBudget';
+import { ensureGitDirectoryReady, currentOperationBudget, operationCheckpoint, operationWait } from '../utils/operationBudget';
 
 const repoQueues = new Map<string, Promise<unknown>>();
 
@@ -6,7 +6,7 @@ export function enqueueGitRepoWrite<T>(repoRoot: string, task: () => Promise<T>)
   const prev = repoQueues.get(repoRoot) ?? Promise.resolve();
   const run = prev.catch(() => undefined).then(async () => {
     operationCheckpoint();
-    await assertGitDirectoryReady(repoRoot);
+    await ensureGitDirectoryReady(repoRoot);
     try {
       return await task();
     } finally {

@@ -15,7 +15,13 @@ export function quarantineGitDirectory(dir: string, cleanupProbe?: GitDirectoryC
   uncertainGitDirectories.set(key, probes);
 }
 
-export async function assertGitDirectoryReady(dir: string): Promise<void> {
+export function assertGitDirectoryReady(dir: string): void {
+  if (uncertainGitDirectories.has(directoryKey(dir))) {
+    throw new Error('Git process cleanup unconfirmed; repository writes disabled until cleanup is verified');
+  }
+}
+
+export async function ensureGitDirectoryReady(dir: string): Promise<void> {
   const key = directoryKey(dir);
   const probes = uncertainGitDirectories.get(key);
   if (probes) {
@@ -31,9 +37,7 @@ export async function assertGitDirectoryReady(dir: string): Promise<void> {
       uncertainGitDirectories.delete(key);
     }
   }
-  if (uncertainGitDirectories.has(key)) {
-    throw new Error('Git process cleanup unconfirmed; repository writes disabled until cleanup is verified');
-  }
+  assertGitDirectoryReady(dir);
 }
 
 export class SnapshotOperationDeadlineError extends Error {
