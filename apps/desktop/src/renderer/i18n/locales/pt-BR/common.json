@@ -12703,7 +12703,7 @@
     "confirm": "Continuar",
     "migrating": "Migrando dados, aguarde…",
     "failedTitle": "Migração incompleta",
-    "failedDescription": "Não foi possível concluir a migração de dados desta vez. Você pode continuar usando o {{appName}} — ele tentará novamente de forma automática na próxima vez que você entrar.",
+    "failedDescription": "Não foi possível concluir a migração de dados desta vez. Você pode continuar usando o {{appName}}.",
     "continueUsing": "Continuar usando",
     "stage": {
       "db": "Migrando o banco de dados…",
@@ -28665,6 +28665,7 @@
     "boundUnavailable": "Conta indisponível",
     "codexLoginUnconfirmed": "Não foi possível confirmar o login do ChatGPT no Codex. Verifique se você entrou no Codex com uma conta do ChatGPT e tente novamente.",
     "providerManagedAuth": "O provedor atual do Codex não disponibiliza informações da conta do ChatGPT. Ao adicionar o provedor, selecione “$t(subscriptionAccounts.signIn.anotherAccount)” para usar uma pasta separada.",
+    "providerManagedAuthRow": "O provedor atual do Codex não disponibiliza informações da conta do ChatGPT. Depois de voltar a uma configuração que entra com o ChatGPT, você poderá entrar novamente.",
     "signIn": {
       "checking": "Verificando a conta local…",
       "useAccount": "Usar a conta do {{cli}} neste computador",
