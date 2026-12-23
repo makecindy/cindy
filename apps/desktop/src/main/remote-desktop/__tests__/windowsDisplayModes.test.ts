@@ -305,7 +305,7 @@ describe('windowsDisplayModesCore', () => {
     });
   });
 
-  it('clears the snapshot when the helper rejects before changing the display', async () => {
+  it('keeps the snapshot when the helper rejects before changing the display', async () => {
     let currentRect: WindowsDisplayRect = { x: 0, y: 0, width: 3840, height: 2160 };
     const calls: string[][] = [];
     const run = vi.fn<WindowsDisplayModesExec>(async (_file, args) => {
@@ -316,6 +316,7 @@ describe('windowsDisplayModesCore', () => {
       if (args[0] === '--display-mode' && args[2] === '192001080') {
         throw new Error('helper rejected before driver change');
       }
+      if (args[0] === '--display-mode-restore') return { stdout: 'ready\n' };
       if (args[0] === '--display-mode') return { stdout: 'ready\n' };
       throw new Error(`unexpected args: ${args.join(' ')}`);
     });
@@ -326,8 +327,18 @@ describe('windowsDisplayModesCore', () => {
     ).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
     await manager.set('disp-1', currentRect, '384002160', vi.fn(), { restoringOriginal: true });
 
-    expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(0);
-    expect(calls.at(-1)).toEqual(['--display-mode', '\\\\.\\DISPLAY1', '384002160']);
+    expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(1);
+    expect(calls.at(-1)).toEqual([
+      '--display-mode-restore',
+      '\\\\.\\DISPLAY1',
+      '3840',
+      '2160',
+      '144',
+      '32',
+      '0',
+      '0',
+      '0',
+    ]);
   });
 
   it('does not apply a saved snapshot to a different helper device or a later lease', async () => {
@@ -381,8 +392,11 @@ describe('windowsDisplayModesCore', () => {
     await manager.set('disp-1', currentRect, '192001080', vi.fn(), { temporary: true });
     await manager.set('disp-1', currentRect, '384002160', vi.fn(), { restoringOriginal: true });
     manager.clearSaved('disp-1');
-    await manager.set('disp-1', currentRect, '384002160', vi.fn(), { restoringOriginal: true });
+    await expect(
+      manager.set('disp-1', currentRect, '384002160', vi.fn(), { restoringOriginal: true }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_CHANGED');
     expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(1);
+    expect(calls.filter((args) => args[0] === '--display-mode')).toHaveLength(2);
   });
 
   it.each([
@@ -422,7 +436,7 @@ describe('windowsDisplayModesCore', () => {
     manager.clearSaved('disp-1');
     await expect(
       manager.set('disp-1', null, '384002160', vi.fn(), { restoringOriginal: true }),
-    ).rejects.toThrow('DESKTOP_DISPLAY_MODE_MISSING');
+    ).rejects.toThrow('DESKTOP_DISPLAY_CHANGED');
     expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(1);
   });
 
@@ -452,7 +466,7 @@ describe('windowsDisplayModesCore', () => {
     expect(calls.filter((args) => args[0] === '--display-mode')).toHaveLength(1);
     await expect(
       manager.set('disp-1', null, '384002160', vi.fn(), { restoringOriginal: true }),
-    ).rejects.toThrow('DESKTOP_DISPLAY_MODE_MISSING');
+    ).rejects.toThrow('DESKTOP_DISPLAY_CHANGED');
   });
 
   it('ends a cross-device restore and allows a new session without changing the replacement device', async () => {
@@ -530,6 +544,121 @@ describe('windowsDisplayModesCore', () => {
     expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(0);
     expect(calls.filter((args) => args[0] === '--display-mode' && args[1] === currentDevice)).toHaveLength(0);
   });
+
+  it.each(['at the presence check', 'after a failed restore read'])(
+    'does not write the old mode when a rejected first switch is followed by replacement %s',
+    async (replacementTiming) => {
+      let rect: WindowsDisplayRect = { x: 0, y: 0, width: 3840, height: 2160 };
+      let device = '\\\\.\\DISPLAY1';
+      const replacementDevice = '\\\\.\\DISPLAY2';
+      let failRead = false;
+      const writes: string[][] = [];
+      const replaceDisplay = () => {
+        device = replacementDevice;
+        rect = { ...rect, width: 1920, height: 1080 };
+        failRead = false;
+      };
+      const run = vi.fn<WindowsDisplayModesExec>(async (_file, args) => {
+        if (args[0] === '--display-modes') {
+          if (failRead) throw new Error('display read failed during automatic restore');
+          const value = JSON.parse(modesJson(rect.width, rect.height)) as Record<string, unknown>;
+          return { stdout: JSON.stringify({ ...value, device }) };
+        }
+        writes.push(args);
+        if (args[0] === '--display-mode' && args[1] === '\\\\.\\DISPLAY1') {
+          throw new Error('helper rejected before driver change');
+        }
+        if (args[0] === '--display-mode' && args[2] === '384002160') {
+          rect = { ...rect, width: 3840, height: 2160 };
+          return { stdout: 'ready\n' };
+        }
+        throw new Error('unexpected display write');
+      });
+      const manager = new WindowsDisplayModesManager(() => 'C:\\win-input.exe', run);
+      const restoreResolution = vi.fn(
+        async (id: string, modeId: string, beforeChange: () => void, expected?: {
+          width: number;
+          height: number;
+        }) => {
+          await manager.set(id, rect, modeId, beforeChange, { restoringOriginal: true });
+          await waitForWindowsDisplayRect(() => rect, expected, beforeChange, { attempts: 1 });
+          manager.clearSaved(id);
+        },
+      );
+      const displayPresent = vi.fn().mockResolvedValue(true).mockImplementationOnce(async () => {
+        if (replacementTiming === 'at the presence check') replaceDisplay();
+        else failRead = true;
+        return true;
+      });
+      const controller = new RemoteDesktopController({
+        authorized: () => true,
+        capabilities: async () => ({
+          version: 1,
+          enabled: true,
+          canControl: true,
+          platform: 'win32',
+          displayModes: true,
+          displays: [{ id: '1', name: device, width: rect.width, height: rect.height }],
+        }),
+        frame: async () => null,
+        startInput: async () => {},
+        input: async () => true,
+        stopInput: () => {},
+        stopVideo: () => {},
+        offer: async () => 'answer',
+        changed: () => {},
+        displayModes: (id) => manager.read(id, rect),
+        displayPresent,
+        resolution: (id, modeId, beforeChange) =>
+          manager.set(id, rect, modeId, beforeChange, { temporary: true }),
+        restoreResolution,
+      });
+
+      const started = (await controller.request('peer', {
+        op: 'start',
+        displayId: '1',
+        control: true,
+      })) as { lease: string };
+      await expect(
+        controller.request('peer', {
+          op: 'resolution',
+          lease: started.lease,
+          modeId: '192001080',
+          temporary: true,
+          control: true,
+        }),
+      ).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+
+      await vi.waitFor(() => expect(restoreResolution).toHaveBeenCalledOnce());
+      const [firstRestore] = await Promise.allSettled([restoreResolution.mock.results[0].value]);
+      if (replacementTiming === 'after a failed restore read') replaceDisplay();
+      const restarted = await controller.request('peer', {
+        op: 'start',
+        displayId: '1',
+        control: true,
+      });
+
+      expect(writes.filter((args) => args[0] === '--display-mode')).toEqual([
+        ['--display-mode', '\\\\.\\DISPLAY1', '192001080'],
+      ]);
+      expect(writes.filter((args) => args[1] === replacementDevice)).toHaveLength(0);
+      expect(firstRestore).toMatchObject({
+        status: 'rejected',
+        reason: {
+          message:
+            replacementTiming === 'at the presence check'
+              ? 'DESKTOP_DISPLAY_CHANGED'
+              : 'DESKTOP_DISPLAY_MODES_UNAVAILABLE',
+        },
+      });
+      expect(restoreResolution).toHaveBeenCalledTimes(
+        replacementTiming === 'at the presence check' ? 1 : 2,
+      );
+      expect(restarted).toMatchObject({
+        display: { name: replacementDevice, width: 1920, height: 1080 },
+      });
+    },
+  );
 
   it('keeps the restore snapshot until post-validation and terminates a replacement device retry', async () => {
     let rect: WindowsDisplayRect = { x: 0, y: 0, width: 3840, height: 2160 };
@@ -748,7 +877,7 @@ describe('windowsDisplayModesCore', () => {
     await manager.set('disp-1', rect, '192001080', vi.fn(), { temporary: true });
     await expect(
       manager.set('disp-1', null, '192001080', vi.fn(), { restoringOriginal: true }),
-    ).rejects.toThrow('DESKTOP_DISPLAY_MODE_MISSING');
+    ).rejects.toThrow('DESKTOP_DISPLAY_CHANGED');
     expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(0);
   });
 

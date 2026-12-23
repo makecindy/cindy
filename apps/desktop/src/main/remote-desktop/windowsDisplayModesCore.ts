@@ -209,22 +209,6 @@ function restoreArgs(saved: WindowsDisplayRestoreState): string[] {
   ];
 }
 
-function sameWindowsDisplayRestoreState(
-  left: WindowsDisplayRestoreState,
-  right: WindowsDisplayRestoreState,
-): boolean {
-  return (
-    left.device.toLowerCase() === right.device.toLowerCase() &&
-    left.width === right.width &&
-    left.height === right.height &&
-    left.hz === right.hz &&
-    left.bpp === right.bpp &&
-    left.orientation === right.orientation &&
-    left.displayFlags === right.displayFlags &&
-    left.fixedOutput === right.fixedOutput
-  );
-}
-
 export class WindowsDisplayModesManager {
   private readonly savedRestore = new Map<string, WindowsDisplayRestoreState>();
   private changing = false;
@@ -329,19 +313,9 @@ export class WindowsDisplayModesManager {
             return;
           }
           this.savedRestore.delete(displayId);
-          saved = undefined;
+          throw new Error('DESKTOP_DISPLAY_CHANGED');
         }
-        if (!parsed) {
-          if (!rect) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
-          parsed = await this.readParsed(rect);
-        }
-        if (!parsed.modes.some((mode) => mode.id === modeId)) {
-          throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
-        }
-        beforeChange();
-        await this.execChange(binary, ['--display-mode', parsed.device, modeId]);
-        this.savedRestore.delete(displayId);
-        return;
+        throw new Error('DESKTOP_DISPLAY_CHANGED');
       }
 
       if (!rect) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
@@ -375,13 +349,7 @@ export class WindowsDisplayModesManager {
       } catch (error) {
         if (options.temporary && !saved && changeIssued) {
           try {
-            const afterFailure = await this.readParsed(rect);
-            if (
-              afterFailure.device.toLowerCase() === parsed.device.toLowerCase() &&
-              sameWindowsDisplayRestoreState(afterFailure.restore, parsed.restore)
-            ) {
-              this.savedRestore.delete(displayId);
-            }
+            await this.readParsed(rect);
           } catch {
           }
         } else if (options.temporary && !saved) {
