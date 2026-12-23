@@ -1912,6 +1912,23 @@ describe("image viewer actions", () => {
     expect(runtime.savePreviewImage).toHaveBeenCalledWith(props.initialUrl, undefined, "Image");
   });
 
+  it.each(['replace', 'close'])('does not alert for a pending share after the image has left (%s)', async mode => {
+    let reject!: (error: Error) => void;
+    const onShareImage = vi.fn(() => new Promise<void>((_, fail) => { reject = fail; }));
+    const { props, render } = mount({ onShareImage });
+    press('message.imageLightboxShareButton');
+    await act(async () => { await Promise.resolve(); });
+    expect(onShareImage).toHaveBeenCalledOnce();
+    if (mode === 'close') {
+      act(() => root.render(null));
+    } else {
+      props.images = [props.images[1]];
+      render();
+    }
+    await act(async () => { reject(new Error('share failed')); });
+    expect(runtime.alerts).toHaveLength(0);
+  });
+
   it("deduplicates sharing and restores its button after rejection", async () => {
     let reject!: (error: Error) => void;
     const onShareImage = vi.fn(

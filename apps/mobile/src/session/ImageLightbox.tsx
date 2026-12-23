@@ -265,6 +265,8 @@ export const ImageLightbox = memo(function ImageLightbox({
   const [annotationSubmitting, setAnnotationSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const sharingRef = useRef(false);
+  const sharePageEpoch = useRef(0);
+  useLayoutEffect(() => () => { sharePageEpoch.current += 1; }, [activePageKey, activePageUrl]);
   const [sharing, setSharing] = useState(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -626,6 +628,7 @@ export const ImageLightbox = memo(function ImageLightbox({
       ?? activeImage.payload.media.mimeType;
     const sizeBytes = state?.status === 'ready' ? state.media.size : undefined;
     const releaseFile = retainProtectedRemoteMediaFile(activeUri);
+    const page = sharePageEpoch.current;
     sharingRef.current = true;
     setSharing(true);
     void Promise.resolve()
@@ -633,13 +636,14 @@ export const ImageLightbox = memo(function ImageLightbox({
         onShareImage(activeImage.payload.media, activeUri, mimeType, sizeBytes),
       )
       .catch(() => {
+        if (sharePageEpoch.current === page) Alert.alert(t('files.browser.shareFailed'));
       })
       .finally(() => {
         releaseFile?.();
         sharingRef.current = false;
         setSharing(false);
       });
-  }, [activeImage, activeUri, activeActionsReady, onShareImage, resolveMap]);
+  }, [activeImage, activeUri, activeActionsReady, onShareImage, resolveMap, t]);
 
   const activeMimeType = ((activeResolveState?.status === 'ready'
     ? activeResolveState.media.mimeType

@@ -221,6 +221,30 @@ const click = (element: Element | null | undefined) => act(async () => { (elemen
 const loadFailedKey = 'message.lightbox.loadFailed';
 
 describe('Chat Server group image attachments (#5875)', () => {
+  it.each(['prepare', 'share'])('reports an image %s failure once and leaves the group image available to retry', async stageName => {
+    const { downloadRemoteMediaShareTemp } = await import('@/session/remoteMediaDiskCacheExpo');
+    const { shareAsync } = await import('expo-sharing');
+    const stage = vi.mocked(downloadRemoteMediaShareTemp).mockReset().mockResolvedValue('file:///cache/share/1.png');
+    const share = vi.mocked(shareAsync).mockReset().mockResolvedValue(undefined);
+    if (stageName === 'prepare') stage.mockResolvedValueOnce(null);
+    else share.mockRejectedValueOnce(new Error('system share unavailable'));
+    const resolveServerMedia = vi.fn(async () => ({ ...serverAttachment, category: 'image' as const, url: signedImageUrl }));
+    const container = await render({ resolveServerMedia });
+    await click(container.querySelector('[data-testid="message.mediaPreviewButton"]'));
+    act(() => runtime.imageEvents.get(signedImageUrl)!.onLoad?.({ source: { width: 1200, height: 900 } }));
+    const button = container.querySelector('[data-testid="message.imageLightboxShareButton"]');
+    await click(button);
+    expect(stage).toHaveBeenCalledOnce();
+    expect(share).toHaveBeenCalledTimes(stageName === 'prepare' ? 0 : 1);
+    expect(runtime.alerts).toHaveLength(1);
+    expect(runtime.alerts[0][0]).toBe('files.browser.shareFailed');
+    await click(button);
+    expect(stage).toHaveBeenCalledTimes(2);
+    expect(share).toHaveBeenCalledTimes(stageName === 'prepare' ? 1 : 2);
+    expect(runtime.alerts).toHaveLength(1);
+    expect(container.querySelector('[data-testid="message.imageLightbox"]')).not.toBeNull();
+  });
+
   it('loads only visible messages and preserves loaded previews when scrolling back', async () => {
     const visibility = new MessageListVisibility();
     const resolveServerMedia = vi.fn(async () => ({ ...serverAttachment, category: 'image' as const, url: signedImageUrl }));
