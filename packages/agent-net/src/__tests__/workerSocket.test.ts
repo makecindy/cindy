@@ -4,7 +4,7 @@ import net from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AgentNetClient } from '@cindy/agent-net-relay/client';
 import type { Delegation } from '@cindy/agent-net-protocol';
-import { AgentNetWorkerSocket } from '../workerSocket.js';
+import { AgentNetWorkerSocket, workerClient } from '../workerSocket.js';
 
 const fakeWorker = new URL('data:text/javascript,' + encodeURIComponent(`
 import { parentPort } from 'node:worker_threads';
@@ -827,3 +827,80 @@ parentPort.once('message', () => parentPort.postMessage({ type: 'failed', code: 
     });
   },
 );
+
+it('forwards clockOffsetMs to worker and propagates Date headers from WS 401 and /api/agent-net/info control requests', async () => {
+  const serverDate = 'Wed, 23 Dec 2026 09:00:00 GMT';
+  const syncedDates: string[] = [];
+  let wsObservedDate: string | undefined;
+  let infoObservedDate: string | undefined;
+  let initClockOffset: number | undefined;
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', (message) => {
+  if (message.type === 'init') {
+    parentPort.postMessage({ type: 'log', level: 'info', message: 'offset:' + String(message.client.clockOffsetMs) });
+    parentPort.postMessage({ type: 'ready' });
+    parentPort.postMessage({ type: 'ws-open', id: 1, url: message.client.base.replace(/^http/, 'ws') + '/api/agent-net/ws', headers: {} });
+    parentPort.postMessage({ type: 'http-request', id: 2, method: 'GET', url: message.client.base + '/api/agent-net/info', headers: {} });
+  } else if (message.type === 'ws-event' && message.event === 'unexpected-response') {
+    parentPort.postMessage({ type: 'log', level: 'info', message: 'ws-date:' + String(message.date ?? '') });
+  } else if (message.type === 'http-result' && message.id === 2) {
+    parentPort.postMessage({ type: 'log', level: 'info', message: 'info-date:' + String(message.date ?? '') });
+  }
+});
+`));
+  const client = {
+    base: 'https://worker-clock.example.test',
+    path: (value: string) => '/api/agent-net' + value,
+    delegation: undefined,
+    rootPublicKey: 'root',
+    identity: { deviceId: 'unit-device' },
+    certificate: { subject: 'unit-user' },
+    clockOffsetMs: () => -135_000,
+    syncClockOffsetFromDate: (rawDate: string | null | undefined) => {
+      if (rawDate) syncedDates.push(rawDate);
+      return true;
+    },
+    transport: {
+      ownerPinnedHttp: false,
+      fetch: vi.fn(async () => new Response(JSON.stringify({ protocolVersion: 2 }), { status: 200, headers: { date: serverDate } })),
+      createWebSocket: () => {
+        const ws = Object.assign(new EventEmitter(), {
+          readyState: WebSocket.CONNECTING,
+          bufferedAmount: 0,
+          send() {},
+          close() {},
+          terminate() {},
+        });
+        ws.on('newListener', (event) => {
+          if (event !== 'unexpected-response') return;
+          queueMicrotask(() => ws.emit('unexpected-response', {}, { statusCode: 401, headers: { date: serverDate }, resume() {} }));
+        });
+        return ws as unknown as WebSocket;
+      },
+    },
+  } as unknown as AgentNetClient;
+
+  expect(workerClient(client).clockOffsetMs).toBe(-135_000);
+  const socket = await AgentNetWorkerSocket.open({
+    workerFile,
+    client,
+    userId: 'unit-user',
+    log: {
+      info(line) {
+        if (line.startsWith('offset:')) initClockOffset = Number(line.slice('offset:'.length));
+        if (line.startsWith('ws-date:')) wsObservedDate = line.slice('ws-date:'.length);
+        if (line.startsWith('info-date:')) infoObservedDate = line.slice('info-date:'.length);
+      },
+      warn() {},
+    },
+  });
+  cleanup.push(() => socket.terminate());
+
+  await vi.waitFor(() => {
+    expect(initClockOffset).toBe(-135_000);
+    expect(wsObservedDate).toBe(serverDate);
+    expect(infoObservedDate).toBe(serverDate);
+  });
+  expect(syncedDates).toEqual([serverDate, serverDate]);
+});

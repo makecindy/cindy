@@ -4,7 +4,7 @@ import { identityFromSeed, publicBytes, verifyCertificate, type DeviceCertificat
 import { AgentNetClient, acceptEnrollment, createDelegationApprover, createEnrollmentRequest, createTransportModeProof } from '@cindy/agent-net-relay/client';
 import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { evaluateTransportStatement } from './agentNetTransportStatement.js';
-import { DirectMediaRouteState, agentNetStunServer, stripTrailingSlashes } from '@cindy/agent-net-protocol';
+import { DirectMediaRouteState, agentNetStunServer, extractDateHeader, stripTrailingSlashes } from '@cindy/agent-net-protocol';
 import { AgentNetMembership } from '@cindy/agent-net';
 import { normalizeAgentNetReportedName } from '@cindy/device-link';
 import { readAgentNetDirectoryCache, writeAgentNetDirectoryCache } from './agentNetDirectoryCache.js';
@@ -246,7 +246,8 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     let relayUdpServer: string | undefined;
     let answered = false;
     try {
-      const response = await ports.fetch(api.base + '/api/agent-net/info', { signal: AbortSignal.timeout(5000) });
+      const response = await ports.fetch(api.base + '/api/agent-net/info', { redirect: 'error', signal: AbortSignal.timeout(5000) });
+      if (!response.redirected) api.syncClockOffsetFromDate(extractDateHeader(response.headers));
       const info: unknown = response.ok ? await response.json() : null;
       const server = response.ok ? agentNetStunServer(api.base, info) : null;
       answered = response.ok;
@@ -341,7 +342,8 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
         running.probe = (async () => {
           await Promise.resolve();
           try {
-            const response = await ports.fetch(api.base + '/api/agent-net/info', { signal: AbortSignal.timeout(3_000) });
+            const response = await ports.fetch(api.base + '/api/agent-net/info', { redirect: 'error', signal: AbortSignal.timeout(3_000) });
+            if (!response.redirected) api.syncClockOffsetFromDate(extractDateHeader(response.headers));
             const info: unknown = await response.json();
             if (!response.ok) { lastNoUdpInfoAt.set(api.base, Date.now()); return; }
             if (info && typeof info === 'object') lastRelayMode.set(api.base, (info as { mode?: unknown }).mode);
