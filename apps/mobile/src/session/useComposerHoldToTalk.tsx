@@ -9,7 +9,6 @@ import { playHaptic } from '@/platform/haptics';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { parseRemoteVoiceSettingsResult } from '@/voice-call/mobileVoiceSettingsModel';
 import { isMobileRealtimeAudioAvailable } from '@/session/mobileRealtimeAudio';
-import { setMobileVoiceInteractionSound } from '@/session/mobileVoiceInteractionSoundStore';
 import {
   resolveHoldToTalkAction,
   type HoldToTalkAction,
@@ -106,11 +105,7 @@ export function useComposerHoldToTalk({
     const raw = await invoke(deviceId, DL_VOICE_CALL_CHANNEL, [{ op: 'get-settings' }], {
       noResultCache: true,
     });
-    const enabled = parseRemoteVoiceSettingsResult(raw)?.playInteractionSound;
-    if (typeof enabled === 'boolean') {
-      void setMobileVoiceInteractionSound(deviceId, enabled);
-    }
-    return enabled;
+    return parseRemoteVoiceSettingsResult(raw)?.playInteractionSound;
   }, [invoke]);
   const callActive = useSyncExternalStore(mobileVoiceCallStore.subscribe, voiceCallActive, voiceCallActive);
   const { pendingSend, capture, release, clear, released } = useVoiceSendPreview();

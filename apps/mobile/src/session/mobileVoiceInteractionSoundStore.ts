@@ -32,6 +32,10 @@ export function readCachedMobileVoiceInteractionSound(hostDeviceId: string): boo
   return memoryCache.get(host);
 }
 
+export function getMobileVoiceInteractionSoundScopeEpoch(): number {
+  return cacheEpoch;
+}
+
 export function resolveMobileVoiceInteractionSound(hostDeviceId: string): boolean {
   return readCachedMobileVoiceInteractionSound(hostDeviceId) ?? true;
 }

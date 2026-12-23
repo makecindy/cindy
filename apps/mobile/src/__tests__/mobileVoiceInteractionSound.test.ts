@@ -287,5 +287,17 @@ describe('mobileVoiceInteractionSound', () => {
     await Promise.resolve();
     expect(mockPlayEndCue).toHaveBeenCalledTimes(1);
     expect(store.resolveMobileVoiceInteractionSound('quiet-host')).toBe(false);
+
+    let resolveAfterAccountSwitch!: (value: boolean) => void;
+    const pendingAcrossAccounts = new Promise<boolean>((resolve) => {
+      resolveAfterAccountSwitch = resolve;
+    });
+    expect(await driver.start({ update: vi.fn(), dismiss: vi.fn() }, () => pendingAcrossAccounts)).toBeNull();
+    store.setMobileVoiceInteractionSoundAccountScope('user-b');
+    await store.hydrateMobileVoiceInteractionSounds();
+    resolveAfterAccountSwitch(false);
+    await Promise.resolve();
+    expect(store.resolveMobileVoiceInteractionSound('quiet-host')).toBe(true);
+    await driver.cancel();
   });
 });

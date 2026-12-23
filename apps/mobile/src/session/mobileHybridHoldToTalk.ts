@@ -34,6 +34,7 @@ import {
 } from '@/session/mobileVoiceHistoryStore';
 import {
   applyMobileVoiceInteractionSoundToCredential,
+  getMobileVoiceInteractionSoundScopeEpoch,
   hydrateMobileVoiceInteractionSounds,
   setMobileVoiceInteractionSound,
 } from '@/session/mobileVoiceInteractionSoundStore';
@@ -164,6 +165,7 @@ export function createMobileHybridHoldToTalkDriver(
     limitSeconds: options.limitSeconds ?? 180,
     start(overlay, readInteractionSound): Promise<HoldToTalkOutcome | null> {
       const seq = ++runSeq;
+      const soundScopeEpoch = getMobileVoiceInteractionSoundScopeEpoch();
       permissionAbort?.abort();
       permissionAbort = new AbortController();
       const abortSignal = permissionAbort.signal;
@@ -264,6 +266,7 @@ export function createMobileHybridHoldToTalkDriver(
         if (readInteractionSound) {
           void readInteractionSound(deviceId).then(
             (enabled) => {
+              if (soundScopeEpoch !== getMobileVoiceInteractionSoundScopeEpoch()) return;
               if (typeof enabled === 'boolean') {
                 endCueEnabled = enabled;
                 void setMobileVoiceInteractionSound(deviceId, enabled);

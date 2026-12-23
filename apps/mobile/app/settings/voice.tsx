@@ -41,6 +41,7 @@ import {
   subscribeMobileVoiceDictionaryCache,
 } from '@/session/mobileVoiceDictionaryCache';
 import {
+  getMobileVoiceInteractionSoundScopeEpoch,
   hydrateMobileVoiceInteractionSounds,
   setMobileVoiceInteractionSound,
 } from '@/session/mobileVoiceInteractionSoundStore';
@@ -231,6 +232,7 @@ export default function VoiceSettingsScreen() {
       return;
     }
     const epoch = ++epochRef.current;
+    const soundScopeEpoch = getMobileVoiceInteractionSoundScopeEpoch();
     setLoading(true);
     setErrorKind(null);
     setSaveError(false);
@@ -239,7 +241,7 @@ export default function VoiceSettingsScreen() {
       const raw = await invoke(activeDevice.deviceId, DL_VOICE_CALL_CHANNEL, [
         { op: 'get-settings' },
       ]);
-      if (epochRef.current !== epoch) return;
+      if (epochRef.current !== epoch || soundScopeEpoch !== getMobileVoiceInteractionSoundScopeEpoch()) return;
       const parsed = parseRemoteVoiceSettingsResult(raw);
       if (parsed && typeof parsed.playInteractionSound === 'boolean') {
         void setMobileVoiceInteractionSound(activeDevice.deviceId, parsed.playInteractionSound);
@@ -289,12 +291,13 @@ export default function VoiceSettingsScreen() {
       setSaving(true);
       setSaveError(false);
       const epoch = epochRef.current;
+      const soundScopeEpoch = getMobileVoiceInteractionSoundScopeEpoch();
       try {
         await openLink(activeDevice.deviceId);
         const raw = await invoke(activeDevice.deviceId, DL_VOICE_CALL_CHANNEL, [
           { op: 'set-settings', scope: 'global', ...patch },
         ]);
-        if (epochRef.current !== epoch) return;
+        if (epochRef.current !== epoch || soundScopeEpoch !== getMobileVoiceInteractionSoundScopeEpoch()) return;
         const parsed = parseRemoteVoiceSettingsResult(raw);
         if (parsed && typeof parsed.playInteractionSound === 'boolean') {
           void setMobileVoiceInteractionSound(activeDevice.deviceId, parsed.playInteractionSound);
