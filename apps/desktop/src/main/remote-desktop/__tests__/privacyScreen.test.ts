@@ -35,6 +35,7 @@ vi.mock('../awayGuardShortcut', () => ({
 }));
 vi.mock('../awayGuardLockKeys', () => ({ installAwayGuardLockKeys: () => ({ sync: () => {}, stop: () => {} }) }));
 vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), release: vi.fn(() => '24.0.0') }));
+vi.mock('../../app-icon.js', () => ({ restoreDockIconAfterShow: vi.fn() }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 const { logWarn, logInfo } = vi.hoisted(() => ({ logWarn: vi.fn(), logInfo: vi.fn() }));
 vi.mock('../../logger', () => ({
@@ -64,7 +65,11 @@ vi.mock('../privacyInput', () => ({
   },
 }));
 vi.mock('electron', () => ({
-  app: { focus: vi.fn() },
+  app: {
+    focus: vi.fn(),
+    setActivationPolicy: vi.fn(),
+    dock: { isVisible: vi.fn(() => false), show: vi.fn(async () => {}) },
+  },
   nativeTheme: { shouldUseDarkColors: false },
   powerMonitor: new EventEmitter(),
   powerSaveBlocker: { start: () => 1, stop: vi.fn(), isStarted: () => true },

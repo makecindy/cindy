@@ -75,7 +75,7 @@ describe('cindy_im caller authorization policy', () => {
           channelScope: null,
           accountScopedInput: true,
         }),
-      ).toEqual({ allowed: true });
+      ).toEqual({ allowed: true, scope: 'full' });
     }
 
     for (const chatKind of ['direct', 'group'] as const) {
@@ -85,11 +85,29 @@ describe('cindy_im caller authorization policy', () => {
           channelScope: { companion: false, chatKind, requesterIsOwner: true },
           accountScopedInput: false,
         }),
-      ).toEqual({ allowed: true });
+      ).toEqual({ allowed: true, scope: 'full' });
     }
+
+    for (const source of ['desktop', 'bot', 'scheduler']) {
+      expect(
+        evaluateImOutboundCallerPolicy({
+          sessionRow: { source, status: 'active', botId: 'bot-companion' },
+          channelScope: null,
+          accountScopedInput: true,
+        }),
+      ).toEqual({ allowed: true, scope: 'full' });
+    }
+
+    expect(
+      evaluateImOutboundCallerPolicy({
+        sessionRow: { source: 'telegram', status: 'active', botId: null },
+        channelScope: { companion: true, chatKind: 'direct', requesterIsOwner: true },
+        accountScopedInput: false,
+      }),
+    ).toEqual({ allowed: true, scope: 'full' });
   });
 
-  it('fails closed on non-users, companions, shared guests, unscoped non-channel turns, and X/shared/bot sessions', () => {
+  it('fails closed on non-users, guest companion turns, shared guests, unscoped non-channel turns, and X/shared/bot sessions', () => {
     for (const chatKind of ['direct', 'group'] as const) {
       expect(
         evaluateImOutboundCallerPolicy({
@@ -102,17 +120,26 @@ describe('cindy_im caller authorization policy', () => {
 
     expect(
       evaluateImOutboundCallerPolicy({
-        sessionRow: { source: 'desktop', status: 'active', botId: 'bot-companion' },
-        channelScope: null,
-        accountScopedInput: true,
+        sessionRow: { source: 'telegram', status: 'active', botId: 'bot-companion' },
+        channelScope: { companion: true, chatKind: 'direct', requesterIsOwner: false },
+        accountScopedInput: false,
       }),
     ).toMatchObject({ allowed: false, code: 'PERMISSION_DENIED' });
 
     expect(
       evaluateImOutboundCallerPolicy({
-        sessionRow: { source: 'telegram', status: 'active', botId: null },
-        channelScope: { companion: true, chatKind: 'direct', requesterIsOwner: true },
+        sessionRow: { source: 'bot', status: 'active', botId: 'bot-companion' },
+        channelScope: null,
         accountScopedInput: false,
+      }),
+    ).toMatchObject({ allowed: false, code: 'PERMISSION_DENIED' });
+
+    expect(
+      evaluateImOutboundCallerPolicy({
+        sessionRow: { source: 'bot', status: 'active', botId: 'bot-companion' },
+        channelScope: null,
+        sharedGuestTurnActive: true,
+        accountScopedInput: true,
       }),
     ).toMatchObject({ allowed: false, code: 'PERMISSION_DENIED' });
 
@@ -148,7 +175,7 @@ describe('cindy_im caller authorization policy', () => {
       }),
     ).toMatchObject({ allowed: false, code: 'PERMISSION_DENIED' });
 
-    for (const source of ['shared', 'x', 'bot']) {
+    for (const source of ['shared', 'x']) {
       expect(
         evaluateImOutboundCallerPolicy({
           sessionRow: { source, status: 'active', botId: null },
@@ -165,6 +192,42 @@ describe('cindy_im caller authorization policy', () => {
         accountScopedInput: true,
       }),
     ).toMatchObject({ allowed: false, code: 'CALLER_UNAVAILABLE' });
+
+    const pluginHash = 'e'.repeat(64);
+    for (const deniedRow of [
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'group', botRouteKey: 'group:g1:access:chat:1' },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'group', botRouteKey: 'group:g1:access:tools:1:policy:ro' },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'group', botRouteKey: 'group:g1:access:tools:1:mask:u1:policy:auto' },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'channel', botRouteKey: `im:plugin:abcdef123456:guest:${pluginHash}` },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'canonical', botRouteKey: null, botArchivedAt: 1700000000000 },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'canonical', botRouteKey: null, botArchivedAt: null, botStatus: 'paused' },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'canonical', botRouteKey: null, botArchivedAt: null, botStatus: 'deleted' },
+      { source: 'future-external-source', status: 'active', botId: null },
+      { source: 'review', status: 'active', botId: null },
+      { source: 'cindy-make-merge', status: 'active', botId: null },
+    ]) {
+      expect(
+        evaluateImOutboundCallerPolicy({
+          sessionRow: deniedRow,
+          channelScope: null,
+          accountScopedInput: true,
+        }),
+      ).toMatchObject({ allowed: false, code: 'PERMISSION_DENIED' });
+    }
+
+    for (const allowedRow of [
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'canonical', botRouteKey: null, botArchivedAt: null },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'group', botRouteKey: 'group:g1:access:owner:2:thread:t1', botArchivedAt: null },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'channel', botRouteKey: `im:plugin:abcdef123456:owner:${pluginHash}`, botArchivedAt: null },
+    ]) {
+      expect(
+        evaluateImOutboundCallerPolicy({
+          sessionRow: allowedRow,
+          channelScope: null,
+          accountScopedInput: true,
+        }),
+      ).toEqual({ allowed: true, scope: 'full' });
+    }
   });
 });
 
@@ -355,7 +418,14 @@ describe('cindy_im caller authorizer lifecycle', () => {
       channelScope: { companion: true, chatKind: 'direct', requesterIsOwner: true },
       accountScopedInput: false,
     });
-    await expect(companionTurn.authorize()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(companionTurn.authorize()).resolves.toMatchObject({ scope: 'full' });
+
+    const companionGuestTurn = createAuthorizerHarness({
+      source: 'wechat',
+      channelScope: { companion: true, chatKind: 'direct', requesterIsOwner: false },
+      accountScopedInput: false,
+    });
+    await expect(companionGuestTurn.authorize()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
 
     const sharedGuest = createAuthorizerHarness({
       source: 'desktop',
@@ -389,6 +459,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     authorizeFile?: (ctx: unknown, file: string) => Promise<boolean>;
     adapter?: Partial<ImOutboundAdapter>;
     peer?: PeerOutboundPort;
+    scope?: 'full' | 'peer_only';
     feishuPlacement?: FeishuOutboundPlacement;
   } = {}) {
     let valid = true;
@@ -508,6 +579,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
         assertCurrent: () => {
           if (!valid) throw new ImOutboundError('CALLER_CHANGED', 'Account changed');
         },
+        ...(options.scope ? { scope: options.scope } : {}),
         ...(options.feishuPlacement ? { feishuPlacement: options.feishuPlacement } : {}),
       }),
       authorizeFile,
@@ -871,6 +943,24 @@ describe('cindy_im MCP server (v2 full surface)', () => {
       send: vi.fn(async () => ({
         ok: true as const, deliveryState: 'sent' as const, messageId: 'm-1', target_id: peerTarget, channel: 'cindy' as const, transport: 'personal' as const, note: 'reply comes back',
       })),
+      readMessages: vi.fn(async () => ({
+        ok: true as const,
+        messages: [{
+          messageId: 'm-1',
+          senderId: '00000000-0000-4000-8000-000000000002',
+          senderName: 'Lin',
+          isBot: false,
+          text: 'Shipped on Friday.',
+          createdAt: 1766304000000,
+          replyToMessageId: null,
+          threadId: 't-1',
+        }],
+        source: 'live_api' as const,
+        nextCursor: null,
+        target_id: peerTarget,
+        channel: 'cindy' as const,
+        transport: 'personal' as const,
+      })),
     };
     const h = await createHarness({ peer });
 
@@ -893,14 +983,101 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect(peer.send).toHaveBeenCalledWith({ targetId: peerTarget, text: 'when is the release?', sessionId: 'sess-1', idempotencyKey: 'release-check' }, expect.any(Function));
     expect(h.adapter.sendMessage).not.toHaveBeenCalled();
 
-    const read = await h.call('read_messages', { target_id: peerTarget });
-    expect(read.isError).toBe(true);
-    expect(read.body.errorCode).toBe('UNSUPPORTED_ON_CHANNEL');
+    const read = await h.call('read_messages', { target_id: peerTarget, limit: 10 });
+    expect(read.isError).toBe(false);
+    expect(read.body).toMatchObject({ ok: true, channel: 'cindy', source: 'live_api' });
+    expect(peer.readMessages).toHaveBeenCalledWith({ targetId: peerTarget, limit: 10 }, expect.any(Function));
 
     const bare = await createHarness();
     const missing = await bare.call('send_message', { target_id: peerTarget, text: 'hi' });
     expect(missing.isError).toBe(true);
     expect(missing.body.errorCode).toBe('CHANNEL_UNAVAILABLE');
+  });
+
+  it('restricts peer_only companion callers to Cindy messages and blocks external IM channels', async () => {
+    const peerTarget = 'cindy:00000000-0000-4000-8000-000000000002';
+    const peer: PeerOutboundPort = {
+      list: vi.fn(async () => ({
+        targets: [{
+          target_id: peerTarget, channel: 'cindy' as const, transport: 'personal' as const, kind: 'dm' as const, name: 'Lin',
+          chat_id: '00000000-0000-4000-8000-000000000002', thread_id: null, scope_id: 'cindy' as const, scope_name: 'Studio',
+          can_send_text: true as const, can_send_file: false as const,
+          capabilities: {
+            sendText: true as const,
+            sendFile: false as const,
+            editMessage: false as const,
+            deleteMessage: false as const,
+            replyMessage: true as const,
+            reactions: false as const,
+            pinMessage: false as const,
+            readMessages: true as const,
+            sendPoll: false as const,
+          },
+        }],
+        channel: {
+          channel: 'cindy' as const, transport: 'personal' as const, available: true,
+          formatting: {
+            format: 'plain_text' as const,
+            supports_tables: false as const,
+            max_chars_per_message: 8000 as const,
+            max_file_mb: 0 as const,
+            guidance: 'Cindy messages work like a built-in cloud IM channel between Cindy accounts. Call list_targets(channel="cindy") to find colleagues or friends, read_messages to inspect recent conversation history, and send_message (optionally with reply_to_message_id) to send plain text. Replies return to the sending computer and session automatically.' as const,
+          },
+        },
+      })),
+      send: vi.fn(async ({ targetId }) => ({
+        ok: true as const, deliveryState: 'sent' as const, messageId: 'm-peer', target_id: targetId, channel: 'cindy' as const, transport: 'personal' as const, note: 'Delivered.',
+      })),
+      readMessages: vi.fn(async ({ targetId }) => ({
+        ok: true as const,
+        messages: [{
+          messageId: 'm-prev',
+          senderId: '00000000-0000-4000-8000-000000000002',
+          senderName: 'Lin',
+          isBot: false,
+          text: 'Previous note',
+          createdAt: 1766304000000,
+          replyToMessageId: null,
+          threadId: 't-prev',
+        }],
+        source: 'live_api' as const,
+        nextCursor: null,
+        target_id: targetId,
+        channel: 'cindy' as const,
+        transport: 'personal' as const,
+      })),
+    };
+    const h = await createHarness({ peer, scope: 'peer_only' });
+
+    const listed = await h.call('list_targets', { query: 'lin' });
+    expect(listed.isError).toBe(false);
+    expect(listed.body.targets.map((target: { target_id: string }) => target.target_id)).toEqual([peerTarget]);
+    expect(h.adapter.listTargets).not.toHaveBeenCalled();
+
+    const blockedChannel = await h.call('list_targets', { channel: 'telegram' });
+    expect(blockedChannel.isError).toBe(true);
+    expect(blockedChannel.body.errorCode).toBe('PERMISSION_DENIED');
+
+    const sentPeer = await h.call('send_message', { target_id: peerTarget, text: 'check status', reply_to_message_id: '10000000-0000-4000-8000-000000000001' });
+    expect(sentPeer.isError).toBe(false);
+    expect(peer.send).toHaveBeenCalledWith(
+      expect.objectContaining({ targetId: peerTarget, text: 'check status', replyToMessageId: '10000000-0000-4000-8000-000000000001' }),
+      expect.any(Function),
+    );
+
+    const readPeer = await h.call('read_messages', { target_id: peerTarget, limit: 5 });
+    expect(readPeer.isError).toBe(false);
+    expect(readPeer.body.messages).toHaveLength(1);
+    expect(peer.readMessages).toHaveBeenCalledWith({ targetId: peerTarget, limit: 5 }, expect.any(Function));
+
+    const blockedExternal = await h.call('send_message', { target_id: 'official:telegram:bind-1:group:-100888', text: 'hi' });
+    expect(blockedExternal.isError).toBe(true);
+    expect(blockedExternal.body.errorCode).toBe('PERMISSION_DENIED');
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+
+    const blockedRead = await h.call('read_messages', { target_id: 'official:telegram:bind-1:group:-100888' });
+    expect(blockedRead.isError).toBe(true);
+    expect(blockedRead.body.errorCode).toBe('PERMISSION_DENIED');
   });
 
   it('preserves the source media type across renames and filename truncation', async () => {

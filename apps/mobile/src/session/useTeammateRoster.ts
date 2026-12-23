@@ -1,6 +1,5 @@
 import { REMOTE_DISPLAY_REUSE_MS } from '@/device-link/remoteResourceAvailability';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
@@ -69,7 +68,7 @@ export function useTeammateRoster(enabled = true) {
     validatedDiscovery.current = null;
     const expected = ++generation.current;
     const signal = focusController.current.signal;
-    const current = () => !run.isStale() && !signal.aborted && active.current && AppState.currentState === 'active'
+    const current = () => !run.isStale() && !signal.aborted && active.current && getEffectiveAppState() === 'active'
       && ownerRef.current === binding && generation.current === expected;
     setDiscovery((old) => ({ ...old, loading: true }));
     const { value: snapshot } = await startBoundedStartupRead(readRemoteResourceSnapshot(user?.id ?? ''), { home: [], items: {}, read: {} }).initial;
@@ -222,16 +221,16 @@ export function useTeammateRoster(enabled = true) {
   useFocusEffect(useCallback(() => {
     if (!enabled) return;
     const start = () => {
-      active.current = AppState.currentState === 'active';
+      active.current = getEffectiveAppState() === 'active';
       focusController.current = new AbortController();
       recovery.current = createRemoteReadRecovery(() => { void requestDiscover({ reason: 'retry' }); },
-        () => active.current && status === 'online' && AppState.currentState === 'active');
+        () => active.current && status === 'online' && getEffectiveAppState() === 'active');
       if (active.current && (validatedDiscovery.current !== discoveryKey || Date.now() - validatedAt.current >= REMOTE_DISPLAY_REUSE_MS)) void requestDiscover({ reason: 'focus' });
     };
     const stop = () => { active.current = false; generation.current += 1;
       focusController.current.abort(); recovery.current?.dispose(); };
     start();
-    const foreground = AppState.addEventListener('change', (value) => { stop(); if (value === 'active') start(); });
+    const foreground = subscribeAppForegroundState((value) => { stop(); if (value === 'active') start(); });
     return () => { stop(); foreground.remove(); };
   }, [connectionEpoch, discover, discoveryKey, discoveryPresenceVersion, enabled, requestDiscover, status]));
   const ready = discovery.binding === binding && discovery.ready;

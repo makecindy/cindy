@@ -5,7 +5,7 @@ import { createHostShareDirectory, type HostShareDirectoryDeps } from '../agent/
 
 export interface HostShareSnapshotSources {
   lists: HostReceivedSharesDeps;
-  owned: Pick<HostOwnedSharesDeps, 'profileHoldGeneration' | 'selfDeviceId' | 'remoteControlEnabled' | 'providerRemote' | 'memberReady'>;
+  owned: Pick<HostOwnedSharesDeps, 'profileHoldGeneration' | 'selfDeviceId' | 'remoteControlEnabled' | 'providerRemote' | 'memberReady' | 'lifecycle'>;
   directory: Pick<HostShareDirectoryDeps, 'revocation' | 'read'>;
 }
 
@@ -23,7 +23,7 @@ export function createHostShareSnapshot(sources: HostShareSnapshotSources) {
     holdGeneration: sources.owned.profileHoldGeneration, shares: receivedShares,
   });
   return {
-    receivedShares, owned, shareDirectory,
+    receivedShares, owned, shareDirectory, captureMemberCommit: authority.captureMemberCommit, ownedListSource: authority.ownedListSource,
     stop() {
       receivedShares.stop();
       owned.stop();

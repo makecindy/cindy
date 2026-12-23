@@ -104,9 +104,18 @@ export interface TurnNotificationRegistry {
 }
 
 export interface TurnNotificationRegistryOptions {
-  pendingQueue?: (sessionId: string) => readonly Pick<AgentInputQueuedMessage, 'clientId' | 'silent' | 'origin'>[];
+  pendingQueue?: (sessionId: string) => readonly Pick<AgentInputQueuedMessage, 'clientId' | 'silent' | 'origin' | 'orcaReportDelivery'>[];
   createToken?: () => string;
   isProjectKeyMuted?: (projectKey: string) => boolean;
+}
+
+function isTrustedOrcaWorkerReport(
+  item: Pick<AgentInputQueuedMessage, 'origin' | 'orcaReportDelivery'>,
+): boolean {
+  const senderSessionId = item.origin?.kind === 'orca' ? item.origin.senderSessionId : undefined;
+  const workerId = item.orcaReportDelivery?.workerId;
+  return typeof senderSessionId === 'string' && senderSessionId.length > 0
+    && typeof workerId === 'string' && workerId.length > 0;
 }
 
 export function createTurnNotificationRegistry(
@@ -325,6 +334,8 @@ export function createTurnNotificationRegistry(
       if (quietArchive && queue?.length) {
         if (!confirmed && !quietArchive.userActionsUnchanged && queue.every(item => item.silent && isIndependentSchedulerOrigin(item.origin))) {
           continuations.set(sessionId, { kind: 'scheduler', clientId: queue[0].clientId, policy: quietArchive });
+        } else if (!confirmed && record.canDeferQuietArchive && queue.every(isTrustedOrcaWorkerReport)) {
+          continuations.set(sessionId, { kind: 'collaboration', confirmed: true, policy: quietArchive });
         }
         quietArchive = undefined;
       }
