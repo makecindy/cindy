@@ -1840,9 +1840,13 @@ function parseLooseTableBlock(
   };
 }
 
+const TABLE_BLOCK_INTERRUPT_RE = /^(?:#{1,6}\s+\S|[ \t]*(?:>|(?:[-*]|1[.)])\s+\S))/;
+
 function isTableDataRow(line: string): boolean {
   const trimmed = line.trim();
-  return trimmed.includes('|') && !isTableSeparator(trimmed);
+  return trimmed.includes('|')
+    && !TABLE_BLOCK_INTERRUPT_RE.test(line)
+    && !isTableSeparator(trimmed);
 }
 
 function isLooseTableDataRow(line: string): boolean {
