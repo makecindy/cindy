@@ -371,8 +371,9 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
       const start = nextEditStart?.start ?? (compositionAt === undefined ? 0 : compositionStartOffset);
       editStarts.push({ start, at: compositionAt ?? nextEditStart?.at ?? Date.now(), before });
       lastSignature = signature;
-      if (config.platform === 'ios' || detachedDraftId) {
-        post(Object.assign(value, config.platform === 'ios' ? { editRevision } : {},
+      const versionedChange = config.platform === 'ios' || config.platform === 'android';
+      if (versionedChange || detachedDraftId) {
+        post(Object.assign(value, versionedChange ? { editRevision } : {},
           detachedDraftId ? { detachedRequestId: detachedDraftId } : {}));
       } else {
         post(value, signature);

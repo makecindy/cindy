@@ -4,7 +4,7 @@ import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { useMobileReplyReadAloud } from '@/voice-call/useMobileReplyReadAloud';
 import { isProviderSafetyRefusalError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
-import { useNavigationState, useRoute } from 'expo-router/react-navigation';
+import { CommonActions, useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
 import { companionWallpaperKey, useWallpaper } from '@/theme/wallpaper';
@@ -159,7 +159,7 @@ import {
   requestRecordingPermissionsAsync,
 } from 'expo-audio';
 import { renderConversationShareHtmlToPng } from 'xdt-screenshot-monitor';
-import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useNavigation, useNavigationContainerRef, useRouter } from 'expo-router';
 import { useTaskLiveScreens } from '@/remote-desktop/useTaskLiveScreens';
 import { liveScreenParam } from '@/remote-desktop/liveScreen';
 import { memo, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject, type SetStateAction } from 'react';
@@ -1595,6 +1595,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const appliedRouteDraftRef = useRef<string | null>(null);
   const draftRef = useRef(composerDraftSource.getSnapshot().draft);
   const composerDocumentRef = useRef<ComposerDocument>(composerDraftSource.getSnapshot().document);
+  const lastRichComposerChangeRef = useRef<ComposerDocument | null>(null);
   if (composerDraftStateKey !== activeComposerDraftScopeKey) {
     const nextScope = readImmediateComposerDraftScope(sessionId, routeDraft);
     const nextDraft = composerDocumentProjectedText(nextScope.document);
@@ -3521,17 +3522,49 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const deferredGoBackToHome = useCallback(() => {
     if (!deferSendNavigation(goBackToHome)) goBackToHome();
   }, [deferSendNavigation, goBackToHome]);
+  const rootNavigation = useNavigationContainerRef();
+  const androidDraftBackScopeKey = JSON.stringify([auth.accountGeneration, deviceId, activeComposerDraftScopeKey]);
+  const androidDraftBackScopeRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    androidDraftBackScopeRef.current = androidDraftBackScopeKey;
+    return () => { androidDraftBackScopeRef.current = null; };
+  }, [androidDraftBackScopeKey]);
   useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return;
+    let active = true;
+    let waitingForDraft = false;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (returnsToTaskList) {
-        deferredGoBackToHome();
-        return true;
+      if (waitingForDraft || deferSendNavigation(returnsToTaskList ? goBackToHome : goBackOneLevel)) return true;
+      if (!returnsToTaskList && !rootNavigation.current?.canGoBack()) return false;
+      const input = composerInputRef.current;
+      const document = composerDocumentRef.current;
+      const isOrdinaryDraft = () => !queueEditingRef.current && !messageEditingRef.current
+        && !sendInFlightRef.current && voiceStateTransitionRef.current === 'idle';
+      if (!canUseComposer || companionChat || isScheduleDetail || shareSelectionActive || !input?.flushDraftBeforeBack
+        || !document.nodes.length || !navigation.isFocused() || Keyboard.isVisible() || !isOrdinaryDraft()) {
+        if (returnsToTaskList) goBackToHome();
+        return returnsToTaskList;
       }
-      return deferSendNavigation(goBackOneLevel);
+      const owner = getMobileAuthOwner();
+      const canReplay = () => active && androidDraftBackScopeRef.current === androidDraftBackScopeKey
+        && navigation.isFocused() && isMobileAuthOwnerCurrent(owner) && !Keyboard.isVisible();
+      waitingForDraft = true;
+      const finish = () => {
+        waitingForDraft = false;
+        if (!canReplay()) return;
+        if (returnsToTaskList) deferredGoBackToHome();
+        else if (!deferSendNavigation(goBackOneLevel) && rootNavigation.current?.canGoBack()) {
+          rootNavigation.current.dispatchSync(CommonActions.goBack());
+        }
+      };
+      void input.flushDraftBeforeBack(() => canReplay() && isOrdinaryDraft()
+        && composerInputRef.current === input && (composerDocumentRef.current === document
+          || composerDocumentRef.current === lastRichComposerChangeRef.current)).then(finish, finish);
+      return true;
     });
-    return () => sub.remove();
-  }, [deferredGoBackToHome, deferSendNavigation, goBackOneLevel, returnsToTaskList]));
+    return () => { active = false; sub.remove(); };
+  }, [androidDraftBackScopeKey, canUseComposer, companionChat, deferredGoBackToHome, deferSendNavigation, goBackOneLevel,
+    goBackToHome, isScheduleDetail, navigation, returnsToTaskList, rootNavigation, shareSelectionActive]));
   const deferredGoBackOneLevel = useCallback(() => {
     if (!deferSendNavigation(goBackOneLevel)) goBackOneLevel();
   }, [deferSendNavigation, goBackOneLevel]);
@@ -3718,6 +3751,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [applyComposerDocument]);
 
   const applyRichComposerChange = useCallback((value: ComposerDocument) => {
+    lastRichComposerChangeRef.current = value;
     applyComposerDocument(value, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
   }, [applyComposerDocument]);
 

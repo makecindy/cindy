@@ -456,7 +456,9 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     sendInFlightRef: { current: false }, syncedComposerDraftRef: { current: null },
     ...voiceDictationBindings(),
   });
-  onChangeDocument.mockImplementation(pageCallback('applyRichComposerChange', { applyComposerDocument, queueEditingRef, messageEditingRef: { current: null } }));
+  onChangeDocument.mockImplementation(pageCallback('applyRichComposerChange', {
+    applyComposerDocument, queueEditingRef, messageEditingRef: { current: null }, lastRichComposerChangeRef: { current: null },
+  }));
   const exitQueueEdit = pageCallback('exitQueueEdit', {
     ...voiceDictationBindings(),
     queueEditingRef, composerInputRef: ref, composerDocumentRef, composerDocumentProjectedText,

@@ -911,10 +911,11 @@ describe('mobile composer rich input HTML', () => {
       { type: 'height', height: 80 },
       { type: 'scroll-edge', atTop: true, atBottom: true },
     ]);
+    let editRevision = 0;
     children[0].nodeValue = 'hello world';
     listeners.get('input')?.();
     expect(messages).toContainEqual({
-      type: 'change',
+      type: 'change', editRevision: ++editRevision,
       document: { version: 1, nodes: [{ type: 'text', text: 'hello world' }] },
     });
 
@@ -922,7 +923,7 @@ describe('mobile composer rich input HTML', () => {
     children[0].nodeValue = 'hello world composing';
     listeners.get('input')?.();
     expect(messages).toContainEqual({
-      type: 'change',
+      type: 'change', editRevision: ++editRevision,
       document: { version: 1, nodes: [{ type: 'text', text: 'hello world composing' }] },
     });
     windowStub.cindyComposer?.applyDocument({
@@ -932,7 +933,7 @@ describe('mobile composer rich input HTML', () => {
     children[0].nodeValue = 'hello world after chip';
     listeners.get('input')?.();
     expect(messages).toContainEqual({
-      type: 'change',
+      type: 'change', editRevision: ++editRevision,
       document: { version: 1, nodes: [{ type: 'text', text: 'hello world after chip' }] },
     });
     windowStub.cindyComposer?.applyDocument({
@@ -945,7 +946,7 @@ describe('mobile composer rich input HTML', () => {
     listeners.get('blur')?.();
     expect(messages.slice(beforeBlur)).toEqual([
       {
-        type: 'change',
+        type: 'change', editRevision: ++editRevision,
         document: { version: 1, nodes: [{ type: 'text', text: 'draft flushed on blur' }] },
       },
       { type: 'blur' },
@@ -955,11 +956,11 @@ describe('mobile composer rich input HTML', () => {
     children[0].nodeValue = '자동완성 껐';
     windowStub.cindyComposer?.snapshot(77);
     expect(messages.at(-1)).toMatchObject({ type: 'snapshot', requestId: 77, documentId: 0,
-      document: textComposerDocument('자동완성 껐'), pendingPaste: false });
+      document: textComposerDocument('자동완성 껐'), pendingPaste: false, editRevision });
     expect(children[0].nodeValue).toBe('자동완성 껐');
     children[0].nodeValue = '자동완성 껐는데';
     listeners.get('input')?.();
-    expect(messages.at(-1)).toEqual({ type: 'change', document: textComposerDocument('자동완성 껐는데') });
+    expect(messages.at(-1)).toEqual({ type: 'change', editRevision: ++editRevision, document: textComposerDocument('자동완성 껐는데') });
 
     for (const completion of ['compositionend', 'compositioncancel']) {
       for (const blurFirst of [false, true]) {
@@ -971,7 +972,7 @@ describe('mobile composer rich input HTML', () => {
         listeners.get('compositionstart')?.();
         children[0].nodeValue = '草稿候选';
         listeners.get('input')?.();
-        const preedit = { type: 'change', document: textComposerDocument('草稿候选') };
+        const preedit = { type: 'change', editRevision: ++editRevision, document: textComposerDocument('草稿候选') };
         expect(messages.slice(beforeComposition)).toEqual([preedit]);
         if (blurFirst) {
           listeners.get('blur')?.();
@@ -985,7 +986,7 @@ describe('mobile composer rich input HTML', () => {
         listeners.get('input')?.();
         if (!blurFirst) listeners.get('blur')?.();
         const changes = [{
-          type: 'change',
+          type: 'change', editRevision: ++editRevision,
           document: { version: 1, nodes: [{ type: 'text', text: finalText }] },
         }];
         expect(messages.slice(beforeComposition)).toEqual(blurFirst
@@ -996,7 +997,7 @@ describe('mobile composer rich input HTML', () => {
         children[0].nodeValue = `${finalText}继续编辑`;
         listeners.get('input')?.();
         expect(messages.at(-1)).toEqual({
-          type: 'change',
+          type: 'change', editRevision: ++editRevision,
           document: { version: 1, nodes: [{ type: 'text', text: `${finalText}继续编辑` }] },
         });
       }
@@ -1032,7 +1033,7 @@ describe('mobile composer rich input HTML', () => {
     expect(selection.anchorNode).toBe(children[3]);
     expect(selection.anchorOffset).toBe(1);
     expect(messages).toContainEqual({
-      type: 'change',
+      type: 'change', editRevision: ++editRevision,
       document: {
         version: 1,
         nodes: [
@@ -1068,7 +1069,7 @@ describe('mobile composer rich input HTML', () => {
           pasteRequest,
           { type: 'blur' },
           {
-            type: 'change',
+            type: 'change', editRevision: ++editRevision,
             document: { version: 1, nodes: [{ type: 'text', text: 'hello replacement' }] },
           },
         ]);
@@ -1082,7 +1083,7 @@ describe('mobile composer rich input HTML', () => {
         listeners.get('blur')?.();
         expect(messages.slice(beforeNewBlur)).toEqual([
           {
-            type: 'change',
+            type: 'change', editRevision: ++editRevision,
             document: { version: 1, nodes: [{ type: 'text', text: 'new draft edited' }] },
           },
           { type: 'blur' },
