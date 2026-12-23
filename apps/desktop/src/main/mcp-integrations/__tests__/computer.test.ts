@@ -48,7 +48,7 @@ const {
   mcpListToolsMock: vi.fn(),
   transportCloseMock: vi.fn(),
   transportCtorMock: vi.fn(),
-  resolveCuaMcpArgsMock: vi.fn(async () => ['mcp']),
+  resolveCuaMcpArgsMock: vi.fn<typeof import('../computer-mcp-args.js').resolveCuaMcpArgs>(async () => ['mcp']),
   resolveDesktopOutboundProxyMock: vi.fn(),
 }));
 
@@ -3080,6 +3080,106 @@ describe('computer mcp integration', () => {
       expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([
         ['mcp'], ['mcp', '--legacy-mcp'],
       ]);
+    });
+  });
+
+  describe('Windows packed MCP probe fallback', () => {
+    const context = { sessionId: 'windows-packed-probe' };
+    const packedTools = ['apps', 'computer'].map((name) => ({
+      name, inputSchema: { type: 'object', additionalProperties: true },
+    }));
+
+    function respondToHelpProbe(error: Error | null, help = '') {
+      vi.mocked(execFile).mockImplementationOnce(((_file: unknown, args: unknown, _options: unknown,
+        callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+        expect(args).toEqual(['mcp', '--help']);
+        queueMicrotask(() => callback(error, help, ''));
+        return { kill: vi.fn() };
+      }) as unknown as typeof execFile);
+    }
+
+    beforeEach(async () => {
+      setPlatform('win32');
+      spawnMock.mockImplementation(() => { throw new Error('Unexpected process spawn'); });
+      const actual = await vi.importActual<typeof import('../computer-mcp-args.js')>('../computer-mcp-args.js');
+      resolveCuaMcpArgsMock.mockReset().mockImplementation(actual.resolveCuaMcpArgs);
+      vi.mocked(execFile).mockReset().mockImplementation(() => { throw new Error('Unexpected help probe'); });
+      mcpCallToolMock.mockResolvedValue({ structuredContent: { windows: [] } });
+    });
+
+    afterEach(async () => {
+      try {
+        await cleanupComputerDriverSession(context.sessionId);
+      } finally {
+        resolveCuaMcpArgsMock.mockReset();
+        vi.mocked(execFile).mockReset();
+        setPlatform(originalPlatform);
+      }
+    });
+
+    it.each(['timed out', 'failed'])('reprobes on the next call after help probing %s and a packed-only catalog', async (message) => {
+      respondToHelpProbe(new Error(message));
+      respondToHelpProbe(null, 'Options:\n  --legacy-mcp    Serve individual tools\n');
+      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools });
+
+      await expect(callComputerDriverTool('list_windows', {}, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([['mcp']]);
+      expect(execFile).toHaveBeenCalledTimes(1);
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([
+        ['mcp'], ['mcp', '--legacy-mcp'],
+      ]);
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name)).toEqual(['list_windows', 'list_windows']);
+    });
+
+    it('keeps a working legacy connection when help probing fails', async () => {
+      respondToHelpProbe(new Error('timed out'));
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      expect(execFile).toHaveBeenCalledTimes(1);
+      expect(mcpCloseMock).not.toHaveBeenCalled();
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([['mcp']]);
+    });
+
+    it('does not reject a mixed tool catalog with a traditional tool on a later page', async () => {
+      respondToHelpProbe(new Error('timed out'));
+      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools, nextCursor: 'legacy' });
+      mcpListToolsMock.mockResolvedValueOnce({ tools: [{
+        name: 'list_windows', inputSchema: { type: 'object', additionalProperties: true },
+      }] });
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      await expect(callComputerDriverTool('get_screen_size', {}, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      expect(execFile).toHaveBeenCalledTimes(1);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+      expect(mcpCloseMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { help: 'Options:\n  --direct    Own the runtime\n', args: ['mcp'] },
+      { help: 'Options:\n  --legacy-mcp    Serve individual tools\n', args: ['mcp', '--legacy-mcp'] },
+    ])('preserves incompatibility handling when help probing succeeds ($args)', async ({ help, args }) => {
+      respondToHelpProbe(null, help);
+      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools });
+
+      await expect(callComputerDriverTool('list_windows', {}, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      await expect(callComputerDriverTool('list_windows', {}, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(execFile).toHaveBeenCalledTimes(1);
+      expect(mcpCloseMock).not.toHaveBeenCalled();
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([args]);
     });
   });
 

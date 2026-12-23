@@ -2423,7 +2423,8 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
   const capabilities = cuaMcpSessionCursorCapabilities.get(sessionId);
   async function start(): Promise<void> {
     const invocation = resolveDriverInvocation(['mcp']);
-    const probe = resolveCuaMcpArgs(invocation.command);
+    let probeFailed = false;
+    const probe = resolveCuaMcpArgs(invocation.command, () => { probeFailed = true; });
     function connect(args: string[]): Promise<void> {
       if (cuaMcpSessions.get(sessionId) !== entry) {
         throw new ComputerDriverError('Computer Use session closed during startup.', 'REQUEST_CANCELLED');
@@ -2465,6 +2466,11 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
             throw new ComputerDriverError('Driver tools/list pagination did not terminate.');
           if (cursor) seen.add(cursor);
         } while (cursor);
+        if (process.platform === 'win32' && probeFailed
+          && entry.toolSchemas.has('apps') && entry.toolSchemas.has('computer')
+          && !Array.from(entry.toolSchemas.keys()).some((name) => getComputerTool(name))) {
+          throw new ComputerContractError('Installed driver advertises only packed MCP tools after its help probe failed. Check the driver installation/version.');
+        }
       }),
       MCP_STARTUP_TIMEOUT_MS,
       startupLabel,
