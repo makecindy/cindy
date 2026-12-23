@@ -237,7 +237,7 @@ export async function runLoginCommand(argv, io = {}) {
   const output = io.stdoutStream ?? process.stdout;
   const result = await runHostLogin({
     phoneLogin: method === 'phone' || (input.isTTY && output.isTTY)
-      ? () => signInByPhone(realm.createPhoneClient(), region, input, output)
+      ? () => signInByPhone(realm.createPhoneClient(), region, input, output, err)
       : undefined,
     cloudGuest,
     organization,

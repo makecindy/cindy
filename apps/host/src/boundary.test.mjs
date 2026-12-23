@@ -413,13 +413,16 @@ test('CLI selects SMS in a terminal and commits the verified Host identity witho
   const { CindyAuthClient, SIGNUP_CONFIRMATION_CAPABILITY } = await import('@cindy/auth-client');
   const { AUTH_SESSION_KEY, AUTH_ACCOUNT_VAULT_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
   const requests = [];
+  let invalidSmsResponse = true;
   const membership = { id: 'member-sms', kind: 'personal', role: 'owner', displayName: 'Fixture', email: null, orgId: null, orgName: null };
   const createAuthClient = options => new CindyAuthClient({ ...options, fetch: async (url, init) => {
     const route = new URL(url).pathname;
     requests.push([route, init.body && JSON.parse(init.body)]);
     if (route === '/api/auth/providers') return Response.json({ region: options.region, attribution: 'phone',
       phone: true, social: ['wechat'], email: false });
-    if (route === '/api/auth/phone/request-code') return Response.json({ status: 'sent' });
+    if (route === '/api/auth/phone/request-code') {
+      return Response.json(invalidSmsResponse ? { status: '13800000000' } : { status: 'sent' });
+    }
     if (route === '/api/auth/phone/verify-code') return Response.json({ status: 'ok', accessToken: 'sms-access',
       refreshToken: 'sms-refresh', membership });
     throw new Error('Unexpected request');
@@ -444,6 +447,12 @@ test('CLI selects SMS in a terminal and commits the verified Host identity witho
     });
   }
   assert.equal(requests.length, 0);
+  await assert.rejects(login({ createAuthClient }, undefined, ['--method=phone'], { stdin, stdoutStream }), /Phone sign-in failed/);
+  assert.deepEqual(diagnostics, ['cindy-host login: SMS request failed [INVALID_RESPONSE]']);
+  assert.equal(records.has(AUTH_SESSION_KEY), false);
+  assert.equal(records.has(AUTH_ACCOUNT_VAULT_KEY), false);
+  invalidSmsResponse = false;
+  requests.length = 0;
   for (const args of [[], ['--method=phone']]) {
     const result = await login({ createAuthClient }, line => lines.push(line), args, { stdin, stdoutStream });
     assert.equal(result.method, 'phone');

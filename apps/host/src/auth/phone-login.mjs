@@ -32,7 +32,9 @@ async function withHiddenInput(input, output, read) {
         output.write('\n');
       }
     };
-    return await read(ask, signal);
+    const credentials = await read(ask, signal);
+    signal.throwIfAborted();
+    return credentials;
   } finally {
     terminal.off('close', cancel);
     terminal.close();
@@ -40,8 +42,17 @@ async function withHiddenInput(input, output, read) {
   }
 }
 
-function phoneError(error) {
-  switch (error?.code) {
+const SMS_DIAGNOSTICS = new Set([
+  'INVALID_RESPONSE', 'NETWORK_ERROR', 'REQUEST_TIMEOUT', 'AUTH_SERVICE_UNAVAILABLE', 'REGION_MISMATCH',
+  'CAPTCHA_REQUIRED', 'CAPTCHA_INVALID', 'CAPTCHA_UNAVAILABLE', 'INVALID_CODE', 'RATE_LIMITED',
+  'CODE_ATTEMPTS_EXCEEDED', 'SSO_LOGIN_REQUIRED',
+]);
+
+function phoneError(error, stage, warn) {
+  const code = error?.code;
+  const diagnostic = SMS_DIAGNOSTICS.has(code) ? code : 'AUTH_REQUEST_FAILED';
+  warn(`cindy-host login: SMS ${stage} failed [${diagnostic}]`);
+  switch (diagnostic) {
     case 'CAPTCHA_REQUIRED':
     case 'CAPTCHA_INVALID':
     case 'CAPTCHA_UNAVAILABLE':
@@ -58,24 +69,25 @@ function phoneError(error) {
   }
 }
 
-export async function signInByPhone(client, region, input, output) {
+export async function signInByPhone(client, region, input, output, warn = console.warn) {
   const links = legalLinksForRegion(region);
   const { phone, code } = await withHiddenInput(input, output, async (ask, signal) => {
     const phone = await ask(
       `By requesting an SMS you agree to the terms (${links.termsOfService}) and privacy policy (${links.privacyPolicy}).\n`
       + 'Phone number (hidden, Enter to request SMS, Ctrl+C to cancel): ');
-    if (!/^\+?[0-9]{7,15}$/.test(phone)) throw new Error('Enter a valid phone number using digits and an optional leading +.');
     signal.throwIfAborted();
+    if (!/^\+?[0-9]{7,15}$/.test(phone)) throw new Error('Enter a valid phone number using digits and an optional leading +.');
     const cancelled = new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
     try { await Promise.race([client.requestCode('phone', phone, { signal }), cancelled]); }
     catch (error) {
       signal.throwIfAborted();
-      throw phoneError(error);
+      throw phoneError(error, 'request', warn);
     }
     const code = await ask('SMS code (hidden): ');
+    signal.throwIfAborted();
     if (!/^[0-9]{6}$/.test(code)) throw new Error('Enter a six-digit SMS code.');
     return { phone, code };
   });
   try { return await client.verifyCode('phone', phone, code); }
-  catch (error) { throw phoneError(error); }
+  catch (error) { throw phoneError(error, 'verification', warn); }
 }

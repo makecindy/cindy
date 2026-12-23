@@ -11,6 +11,7 @@ function fixture(answers = [number, digits]) {
   const input = new PassThrough();
   const output = new PassThrough();
   const calls = [];
+  const warnings = [];
   let transcript = '';
   input.isTTY = output.isTTY = true;
   input.setRawMode = enabled => { input.isRaw = enabled; };
@@ -31,11 +32,11 @@ function fixture(answers = [number, digits]) {
   const saved = new Map();
   const login = (options = {}) => runHostLogin({
     region: 'cn', packageRegion: 'cn', deviceId: 'test-host', method: 'phone', client,
-    phoneLogin: () => signInByPhone(client, 'cn', input, output),
+    phoneLogin: () => signInByPhone(client, 'cn', input, output, line => warnings.push(line)),
     store: { write: (key, value) => saved.set(key, value) },
     ...options,
   });
-  return { input, output, client, login, saved, calls, transcript: () => transcript };
+  return { input, output, client, login, saved, calls, warnings, transcript: () => transcript };
 }
 
 test('SMS preserves leading zeros, avoids browser authorization and restores terminal echo', async () => {
@@ -87,6 +88,19 @@ test('SMS refuses pipes and aborts cleanly on EOF, interrupt or invalid input', 
   }
 });
 
+test('Ctrl+C in the same read as Enter cancels before sending or verifying a code', async () => {
+  for (const answers of [[number + '\r\x03'], [number, digits + '\r\x03']]) {
+    const expectedCalls = answers.length - 1;
+    const f = fixture(answers);
+    await assert.rejects(f.login(), /cancelled/);
+    assert.equal(f.calls.length, expectedCalls);
+    assert.equal(f.saved.size, 0);
+    assert.equal(f.input.isRaw, false);
+    assert.deepEqual(f.warnings, []);
+    assert.doesNotMatch(f.transcript(), /13800000000|038429/);
+  }
+});
+
 test('Ctrl+C restores echo before a pending SMS request settles and ignores its late reply', async () => {
   const f = fixture();
   const started = Promise.withResolvers();
@@ -106,6 +120,7 @@ test('Ctrl+C restores echo before a pending SMS request settles and ignores its 
   await pending.promise;
   assert.doesNotMatch(f.transcript(), /SMS code|13800000000/);
   assert.equal(f.saved.size + f.calls.length, 0);
+  assert.deepEqual(f.warnings, []);
 });
 
 test('provider discovery warns once with a controlled code and never exposes the cause', async () => {
@@ -121,6 +136,29 @@ test('provider discovery warns once with a controlled code and never exposes the
     });
     const expected = code.startsWith('untrusted') ? 'AUTH_REQUEST_FAILED' : code;
     assert.deepEqual(warnings, [`cindy-host login: provider discovery failed [${expected}]`]);
+  }
+});
+
+test('SMS failures report only a fixed stage and controlled diagnostic once', async () => {
+  for (const [method, stage] of [['requestCode', 'request'], ['verifyCode', 'verification']]) {
+    for (const [code, expected] of [
+      ['INVALID_RESPONSE', 'INVALID_RESPONSE'], ['REQUEST_TIMEOUT', 'REQUEST_TIMEOUT'],
+      ['NETWORK_ERROR', 'NETWORK_ERROR'], ['RATE_LIMITED', 'RATE_LIMITED'],
+      ['INVALID_RESPONSE\n' + number, 'AUTH_REQUEST_FAILED'], [undefined, 'AUTH_REQUEST_FAILED'],
+    ]) {
+      const f = fixture();
+      f.client[method] = async () => {
+        throw Object.assign(new Error(number + digits), { code, cause: new Error('fixture-token') });
+      };
+      await assert.rejects(f.login(), error => {
+        assert.equal(error.cause, undefined);
+        assert.doesNotMatch(error.message + f.transcript(), /13800000000|038429|fixture-token/);
+        return true;
+      });
+      assert.deepEqual(f.warnings, ['cindy-host login: SMS ' + stage + ' failed [' + expected + ']']);
+      assert.equal(f.input.isRaw, false);
+      assert.equal(f.saved.size, 0);
+    }
   }
 });
 
