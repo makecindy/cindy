@@ -448,3 +448,8 @@ iOS 消息内播放可在 `mediaStart: 'video'` 时请求 `playbackPreview`，�
 ## Host 间任务移动交接计划与 Goal
 
 - 沿用 `maker:task-copy`，只在 `preflight`、工作区清单 `move` 与 `receipt` 追加可选字段。旧对端在上传前以 `MIGRATION_UNSUPPORTED` 拒绝。约定见[任务移动交接计划与 Goal](protocol-compatibility/task-copy-bindings.md)。
+
+## 远程桌面远端输入法、扩展键位与输入源切换
+
+- `RemoteDesktopCapabilities` 追加可选 append-only 字段 `extendedKeys?: boolean` 与 `switchInputSource?: boolean`；`DESKTOP_KEY_CODES` 追加 `DESKTOP_EXTENDED_KEY_CODES`（`CapsLock`、`ShiftRight`、`ControlRight`、`AltRight`、`MetaRight`）；`RemoteDesktopRequest` 与 `REMOTE_DESKTOP_CHANNEL_OPS` 追加 `{ op: "switchInputSource", lease }`（归入既有 `device-link:remote-desktop:v1` 通道与数据通道，不进入原始 `DesktopInput` 事件联合类型，不新增 relay 帧）。`handoffWindowCapabilities` 透传两项能力，`liveScreenCapabilities` 不声明这两项。
+- 新控制端连接旧被控端（未声明 `extendedKeys: true`）时：桌面物理键直通仅发送原有基础键位，仍将 `*Right` 折叠为 `*Left` 且不发送 `CapsLock`；未声明 `switchInputSource: true` 时，「切换远端输入法」动作按被控端平台回退发送标准快捷键（Windows 为 `MetaLeft+Space`，macOS/Linux 为 `ControlLeft+Space`），不发新 op。旧控制端安全忽略新增能力字段，行为不变。

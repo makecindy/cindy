@@ -157,6 +157,7 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
         return confirmed.get(source)!;
       };
     },
+    ownedListSource: (shareId: string) => lists.sourceRoute(false, shareId),
     listReceived: () => readListing(true, () => listingApi.listReceived()),
     listOwned: () => readListing(false, () => listingApi.listOwned()),
     forgetMember: lists.forgetMember,
@@ -208,6 +209,7 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     list: (options?: { retainUnavailable: true }) => options?.retainUnavailable ? guest.getReceivedShares(options)
       : unconfirmedByPolicy() ? [] : (hidden => guest.getReceivedShares().filter(share => !hidden(share.shareId)))(visibility()),
     accessEpoch: (shareId: string) => guest.providerShareAccessEpoch(shareId) + authority.policyEpoch(),
+    confirmedIds: (): ReadonlySet<string> | null => unconfirmedByPolicy() ? null : guest.getConfirmedReceivedShareIds(),
     onChanged: guest.onProviderShareReceivedChanged,
     requests: {
       notifies: () => deps.guestEvents !== undefined,

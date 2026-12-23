@@ -626,6 +626,9 @@ it.each([true, false])(
         clipboardSync: false,
         lockOnExit: true,
         connectionRoute: 'auto',
+        localIme: false,
+        smartKeyMapping: true,
+        captureSystemShortcuts: true,
       }),
       credentials: { dispose, run: vi.fn() },
     });
@@ -1147,6 +1150,48 @@ describe('代输入 window view', () => {
     const safety = await connection.safety(generation);
     expect(safety.privacyActive).toBe(false);
     expect(request.mock.calls.map(([, message]) => message.op)).not.toContain('clipboardSync');
+  });
+
+  it('tracks isControlling and notifies onControlChanged across view-only, grant, heartbeat loss, and deactivate', async () => {
+    let heartbeatControlling = true;
+    const onControlChanged = vi.fn();
+    const request = vi.fn(async (_target: string, message: RemoteDesktopRequest) => {
+      if (message.op === 'start') return { lease: 'lease-1', controlling: false };
+      if (message.op === 'control') return { lease: 'lease-1', controlling: message.enabled };
+      if (message.op === 'heartbeat') return { lease: 'lease-1', controlling: heartbeatControlling };
+      return {};
+    });
+    const connection = new RemoteViewerConnection({
+      owner: () => 'account-a:1',
+      request,
+      readClipboard: () => '',
+      writeClipboard: () => {},
+      onControlChanged,
+    });
+    connection.bind({ deviceId: 'computer-a', name: 'Computer' });
+    connection.setActive(true);
+    const { generation } = connection.snapshot();
+
+    await connection.request(generation, { op: 'start', displayId: '1' });
+    expect(connection.isControlling).toBe(false);
+    expect(onControlChanged).not.toHaveBeenCalled();
+
+    await connection.request(generation, { op: 'control', lease: 'lease-1', enabled: true });
+    expect(connection.isControlling).toBe(true);
+    expect(onControlChanged).toHaveBeenCalledTimes(1);
+
+    heartbeatControlling = false;
+    await connection.request(generation, { op: 'heartbeat', lease: 'lease-1' });
+    expect(connection.isControlling).toBe(false);
+    expect(onControlChanged).toHaveBeenCalledTimes(2);
+
+    await connection.request(generation, { op: 'control', lease: 'lease-1', enabled: true });
+    expect(connection.isControlling).toBe(true);
+    expect(onControlChanged).toHaveBeenCalledTimes(3);
+
+    await connection.deactivate();
+    expect(connection.isControlling).toBe(false);
+    expect(onControlChanged).toHaveBeenCalledTimes(4);
   });
 });
 

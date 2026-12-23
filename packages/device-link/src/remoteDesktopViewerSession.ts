@@ -106,6 +106,7 @@ export class RemoteDesktopViewerSession {
   private generation = 0;
   private active: RemoteDesktopLease | null = null;
   private windowDisplays: Set<string> | null = null;
+  private canSwitchInputSource = false;
   private switchableDisplays: Set<string> | null = null;
   private lastWindowSerial = -1;
   private controlPending: Promise<unknown> | null = null;
@@ -319,6 +320,7 @@ export class RemoteDesktopViewerSession {
     this.windowDisplays = caps.windowDisplay === true ? displayIds : null;
     this.switchableDisplays =
       caps.windowDisplay === true || caps.multiDisplay === true ? displayIds : null;
+    this.canSwitchInputSource = caps.switchInputSource === true && !lease.screen;
     this.lastWindowSerial = -1;
     return { caps, lease };
   }
@@ -447,6 +449,22 @@ export class RemoteDesktopViewerSession {
     return result?.moved === true;
   }
 
+  async switchInputSource(): Promise<boolean> {
+    const lease = this.active;
+    if (!lease?.controlling || !this.canSwitchInputSource || this.controlPending)
+      return false;
+    const check = () => {
+      if (this.active !== lease || !lease.controlling || this.controlPending)
+        throw new Error("DESKTOP_LEASE_EXPIRED");
+    };
+    const result = await this.request<{ switched: boolean }>(
+      { op: "switchInputSource", lease: lease.lease },
+      check,
+    );
+    check();
+    return result?.switched === true;
+  }
+
   async fitDisplay(
     width: number,
     height: number,
@@ -541,6 +559,7 @@ export class RemoteDesktopViewerSession {
     this.active = null;
     this.windowDisplays = null;
     this.switchableDisplays = null;
+    this.canSwitchInputSource = false;
     this.controlPending = null;
     this.controlGeneration++;
     this.releaseUnconfirmed = false;
@@ -576,6 +595,8 @@ export function handoffWindowCapabilities(
     ...(caps.backgroundViewing ? { backgroundViewing: true } : {}),
     ...(caps.cursorOverlay ? { cursorOverlay: true } : {}),
     ...(caps.viewerHidden ? { viewerHidden: true } : {}),
+    ...(caps.extendedKeys ? { extendedKeys: true } : {}),
+    ...(caps.switchInputSource ? { switchInputSource: true } : {}),
     handoffWindow: true,
   };
 }
