@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import * as schema from '../../localDb/schema';
 
 import type { Schedule, ScheduleResidentConfig } from '@cindy/maker-scheduler';
 
-import type { ResidentLease, ResidentLeaseStore } from '../resident-lease-store';
+import { DrizzleResidentLeaseStore, type ResidentLease, type ResidentLeaseStore } from '../resident-lease-store';
 import { ResidentSupervisor, backoffDelayMs } from '../resident-supervisor';
 import type { ResidentExecutorOptions, ResidentScriptExecutor } from '../resident-script-runner';
 
@@ -330,5 +333,78 @@ describe('ResidentSupervisor', () => {
     await expect(
       supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: new AbortController().signal }),
     ).rejects.toMatchObject({ code: 'RESIDENT_CIRCUIT_OPEN' });
+  });
+});
+
+describe('ResidentSupervisor after a Desktop restart', () => {
+  const boot = async () => 'same-boot';
+
+  async function restartedDesktop(options: { pidAlive: (pid: number) => boolean }) {
+    const sqlite = new Database(':memory:');
+    sqlite.exec('CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT)');
+    const orphan = {
+      scheduleId: 'sched-1', generation: 3, state: 'ready', pid: 4242, startedAt: 1_000, lastActiveAt: 1_000,
+      restartCount: 0, restartTimestamps: [], lastError: null, updatedAt: 1_000, bootIdentity: 'same-boot',
+    };
+    sqlite.prepare('INSERT INTO schedules VALUES (?, ?)').run('sched-1', JSON.stringify(orphan));
+    const leaseStore = new DrizzleResidentLeaseStore(() => drizzle(sqlite, { schema }), boot, options.pidAlive);
+    const created: number[] = [];
+    const supervisor = new ResidentSupervisor({
+      leaseStore,
+      callCapability: async () => null,
+      admitGeneration: async () => null,
+      createExecutor: deps => {
+        created.push(1);
+        const fake = fakeExecutor({ onOptions: () => {} });
+        fake.setOptions(deps);
+        return fake.executor;
+      },
+    });
+    return { sqlite, leaseStore, created, supervisor };
+  }
+
+  async function persisted(sqlite: Database.Database) {
+    return JSON.parse((sqlite.prepare('SELECT resident_lease FROM schedules').get() as { resident_lease: string }).resident_lease);
+  }
+
+  it('rebuilds an executor whose previous process died with the old Desktop', async () => {
+    const { sqlite, created, supervisor } = await restartedDesktop({ pidAlive: () => false });
+    const input = schedule();
+    try {
+      await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: new AbortController().signal });
+      expect(created).toHaveLength(1);
+      expect(await persisted(sqlite)).toMatchObject({ generation: 4 });
+      expect((await persisted(sqlite)).state).not.toBe('stopped');
+    } finally {
+      await supervisor.shutdown(2_000);
+      sqlite.close();
+    }
+  });
+
+  it('lets pause release a lease left behind by a dead process instead of locking the schedule', async () => {
+    const { sqlite, supervisor } = await restartedDesktop({ pidAlive: () => false });
+    const input = schedule();
+    try {
+      await expect(supervisor.release({ schedule: input, signal: new AbortController().signal })).resolves.toBeUndefined();
+      expect(await persisted(sqlite)).toMatchObject({ state: 'stopped', pid: null });
+    } finally {
+      await supervisor.shutdown(2_000);
+      sqlite.close();
+    }
+  });
+
+  it('still refuses to take over a lease whose process is alive in the same boot', async () => {
+    const { sqlite, created, supervisor } = await restartedDesktop({ pidAlive: () => true });
+    const input = schedule();
+    try {
+      await expect(
+        supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: new AbortController().signal }),
+      ).rejects.toMatchObject({ code: 'RESIDENT_STOP_UNCONFIRMED' });
+      expect(created).toHaveLength(0);
+      expect(await persisted(sqlite)).toMatchObject({ state: 'ready', pid: 4242, generation: 3 });
+    } finally {
+      await supervisor.shutdown(2_000);
+      sqlite.close();
+    }
   });
 });

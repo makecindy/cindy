@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import * as schema from '../../localDb/schema';
 
-import { DrizzleResidentLeaseStore } from '../resident-lease-store';
+import { canTakeoverLease, DrizzleResidentLeaseStore } from '../resident-lease-store';
 
 type Row = {
   scheduleId: string;
@@ -40,11 +40,11 @@ describe('DrizzleResidentLeaseStore takeover', () => {
     { ...row(5), state: 'stopping' },
     { ...row(5), state: 'stopped' },
     { ...row(5), state: 'failed', pid: null },
-  ])('rejects an unconfirmed lease ($state, $pid)', async current => {
+  ])('rejects a lease whose live process never confirmed the stop ($state, $pid)', async current => {
     const store = new DrizzleResidentLeaseStore(() => ({
       select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ lease: JSON.stringify(current) }] }) }) }),
       update: () => { throw new Error('must not update unresolved lease'); },
-    }) as never);
+    }) as never, undefined, () => true);
     expect(await store.takeover('sched-lease', 10_000)).toBeNull();
   });
 
@@ -115,8 +115,8 @@ it.each([
       ...(state === 'starting' ? { pid: null, startedAt: null } : {}) };
     sqlite.prepare('INSERT INTO schedules VALUES (?, ?)').run(historical.scheduleId, JSON.stringify(historical));
     const db = drizzle(sqlite, { schema });
-    const first = new DrizzleResidentLeaseStore(() => db, async () => observed);
-    const second = new DrizzleResidentLeaseStore(() => db, async () => observed);
+    const first = new DrizzleResidentLeaseStore(() => db, async () => observed, () => true);
+    const second = new DrizzleResidentLeaseStore(() => db, async () => observed, () => true);
     const lease = await first.read(historical.scheduleId);
     expect(lease?.state).toBe(recover ? 'stopped' : state);
     expect(await first.list()).toEqual([lease]);
@@ -138,8 +138,8 @@ it('preserves lease CAS, partial updates and schedule isolation in SQLite', asyn
     sqlite.exec(`CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_config TEXT, resident_lease TEXT);
       INSERT INTO schedules VALUES ('sched-lease', '{"heartbeatIntervalMs":2000}', NULL);`);
     const db = drizzle(sqlite, { schema });
-    const first = new DrizzleResidentLeaseStore(() => db);
-    const second = new DrizzleResidentLeaseStore(() => db);
+    const first = new DrizzleResidentLeaseStore(() => db, undefined, () => true);
+    const second = new DrizzleResidentLeaseStore(() => db, undefined, () => true);
     const results = await Promise.all([first.takeover('sched-lease', 100), second.takeover('sched-lease', 200)]);
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(await first.read('sched-lease')).toMatchObject({ generation: 1, state: 'starting' });
@@ -164,4 +164,80 @@ it('preserves lease CAS, partial updates and schedule isolation in SQLite', asyn
   } finally {
     sqlite.close();
   }
+});
+
+describe('DrizzleResidentLeaseStore process death', () => {
+  const machine = 'a'.repeat(64);
+  const boot = `${machine}:win32:22222222-2222-2222-2222-222222222222`;
+  const sameBoot = async () => boot;
+
+  it.each(['ready', 'starting', 'busy', 'backoff'] as const)('releases a %s lease whose recorded process died in the same boot', async state => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec('CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT)');
+      const stale = { ...row(5), state, bootIdentity: boot, pid: 4242 };
+      sqlite.prepare('INSERT INTO schedules VALUES (?, ?)').run(stale.scheduleId, JSON.stringify(stale));
+      const db = drizzle(sqlite, { schema });
+      const store = new DrizzleResidentLeaseStore(() => db, sameBoot, () => false);
+      const lease = await store.read(stale.scheduleId);
+      expect(lease).toMatchObject({ generation: 5, state: 'stopped', pid: null, startedAt: null });
+      expect((await store.list())[0]).toMatchObject({ state: 'stopped', pid: null });
+      expect(await store.takeover(stale.scheduleId, 100)).toMatchObject({ generation: 6, state: 'starting' });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('keeps a lease whose process is still alive', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec('CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT)');
+      const live = { ...row(5), bootIdentity: boot, pid: 4242 };
+      sqlite.prepare('INSERT INTO schedules VALUES (?, ?)').run(live.scheduleId, JSON.stringify(live));
+      const db = drizzle(sqlite, { schema });
+      const store = new DrizzleResidentLeaseStore(() => db, sameBoot, () => true);
+      expect(await store.read(live.scheduleId)).toMatchObject({ state: 'ready', pid: 4242 });
+      expect(await store.takeover(live.scheduleId, 100)).toBeNull();
+    } finally {
+      sqlite.close();
+    }
+  });
+
+
+  function open(isPidAlive: (pid: number) => boolean) {
+    const sqlite = new Database(':memory:');
+    sqlite.exec('CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT)');
+    const db = drizzle(sqlite, { schema });
+    return { sqlite, store: new DrizzleResidentLeaseStore(() => db, sameBoot, isPidAlive) };
+  }
+
+  it('leaves a stopping lease to the graceful stop that owns its confirmation window', async () => {
+    const { sqlite, store } = open(() => false);
+    try {
+      const stopping = { ...row(5), state: 'stopping', pid: 4242 };
+      sqlite.prepare('INSERT INTO schedules VALUES (?, ?)').run(stopping.scheduleId, JSON.stringify(stopping));
+      expect(await store.read(stopping.scheduleId)).toMatchObject({ state: 'stopping', pid: 4242 });
+      expect(canTakeoverLease((await store.read(stopping.scheduleId))!)).toBe(false);
+      expect(await store.takeover(stopping.scheduleId, 100)).toBeNull();
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('does not release a newer generation whose live process reused the dead pid', async () => {
+    const live = new Set<number>();
+    const { sqlite, store } = open(pid => live.has(pid));
+    try {
+      const stale = { ...row(5), state: 'ready', pid: 4242 };
+      sqlite.prepare('INSERT INTO schedules VALUES (?, ?)').run(stale.scheduleId, JSON.stringify(stale));
+      expect(await store.read(stale.scheduleId)).toMatchObject({ state: 'stopped' });
+      live.add(4242);
+      expect(await store.takeover(stale.scheduleId, 100)).toMatchObject({ generation: 6, state: 'starting' });
+      await store.update(stale.scheduleId, 6, { state: 'ready', pid: 4242, startedAt: 5_000 });
+      expect(await store.read(stale.scheduleId)).toMatchObject({ generation: 6, state: 'ready', pid: 4242 });
+      expect(canTakeoverLease((await store.read(stale.scheduleId))!)).toBe(false);
+    } finally {
+      sqlite.close();
+    }
+  });
 });

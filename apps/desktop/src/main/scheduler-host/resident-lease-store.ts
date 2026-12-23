@@ -3,6 +3,7 @@ import machineIdentity from 'node-machine-id';
 import { readSchemaMigrationBootIdentity } from '../localDb/schemaMigrationBootIdentity.js';
 import { schedules } from '../localDb/schema.js';
 import type { SchedulerDrizzleDb } from './storage.js';
+import { isPidAlive as defaultIsPidAlive } from './process-liveness.js';
 
 export type ResidentLeaseState =
   | 'starting'
@@ -74,8 +75,16 @@ function releasedAfterReboot(lease: ResidentLease, boot: string | null): Residen
   return lease;
 }
 
+const ACTIVE_PROCESS_LEASE_STATES: ReadonlySet<ResidentLeaseState> = new Set<ResidentLeaseState>([
+  'starting', 'ready', 'busy', 'backoff', 'circuit_open', 'stopping',
+]);
+
 export class DrizzleResidentLeaseStore implements ResidentLeaseStore {
-  constructor(private readonly getDb: () => SchedulerDrizzleDb, private readonly readBoot = readLocalBoot) {}
+  constructor(
+    private readonly getDb: () => SchedulerDrizzleDb,
+    private readonly readBoot = readLocalBoot,
+    private readonly isPidAlive: (pid: number) => boolean = defaultIsPidAlive,
+  ) {}
 
   private async readRaw(scheduleId: string): Promise<string | null> {
     const [row] = await this.getDb()
@@ -88,7 +97,7 @@ export class DrizzleResidentLeaseStore implements ResidentLeaseStore {
 
   async read(scheduleId: string): Promise<ResidentLease | null> {
     const raw = await this.readRaw(scheduleId);
-    return raw === null ? null : releasedAfterReboot(decodeLease(raw), await this.readBoot());
+    return raw === null ? null : this.releaseIfProcessGone(releasedAfterReboot(decodeLease(raw), await this.readBoot()));
   }
 
   async takeover(scheduleId: string, _now: number): Promise<ResidentLease | null> {
@@ -96,7 +105,7 @@ export class DrizzleResidentLeaseStore implements ResidentLeaseStore {
     const bootIdentity = await this.readBoot();
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const raw = await this.readRaw(scheduleId);
-      const current = raw === null ? null : releasedAfterReboot(decodeLease(raw), bootIdentity);
+      const current = raw === null ? null : await this.releaseIfProcessGone(releasedAfterReboot(decodeLease(raw), bootIdentity));
       if (current && !canTakeoverLease(current)) return null;
       const next: ResidentLease = {
         scheduleId,
@@ -133,7 +142,26 @@ export class DrizzleResidentLeaseStore implements ResidentLeaseStore {
     const rows = await this.getDb().select({ lease: schedules.residentLease }).from(schedules)
       .where(isNotNull(schedules.residentLease));
     const boot = await this.readBoot();
-    return rows.map(row => releasedAfterReboot(decodeLease(row.lease!), boot));
+    const released: ResidentLease[] = [];
+    for (const row of rows) {
+      released.push(await this.releaseIfProcessGone(releasedAfterReboot(decodeLease(row.lease!), boot)));
+    }
+    return released;
+  }
+
+  private async releaseIfProcessGone(lease: ResidentLease): Promise<ResidentLease> {
+    if (lease.pid === null || lease.state === 'stopping' || !ACTIVE_PROCESS_LEASE_STATES.has(lease.state) || this.isPidAlive(lease.pid)) return lease;
+    const released: ResidentLease = { ...lease, state: 'stopped', pid: null, startedAt: null };
+    const leaseJson = sql`json_remove(${schedules.residentLease}, '$.lastActiveAt', '$.lastError', '$.updatedAt')`;
+    const result = await this.getDb().update(schedules)
+      .set({ residentLease: sql`json_set(${leaseJson}, '$.state', 'stopped', '$.pid', json('null'), '$.startedAt', json('null'))` })
+      .where(and(
+        eq(schedules.id, lease.scheduleId),
+        sql`json_extract(${schedules.residentLease}, '$.generation') = ${lease.generation}`,
+        sql`json_extract(${schedules.residentLease}, '$.pid') = ${lease.pid}`,
+      ))
+      .run();
+    return (result as unknown as { changes?: number }).changes === 1 ? released : lease;
   }
 
   async deleteForSchedule(scheduleId: string): Promise<void> {

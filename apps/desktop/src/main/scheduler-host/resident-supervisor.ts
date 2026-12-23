@@ -23,6 +23,9 @@ import {
   type ResidentLeaseStore,
 } from './resident-lease-store.js';
 import { scanOsProcesses } from '../process-monitor/agent-scan.js';
+import { isPidAlive } from './process-liveness.js';
+
+export { isPidAlive };
 import { SCRIPT_RESULT_CAP } from './script-protocol.js';
 import {
   ResidentScriptExecutor,
@@ -377,7 +380,7 @@ export class ResidentSupervisor {
         try {
           const alive = this.deps.isPidAlive ? this.deps.isPidAlive(lease.pid) : isPidAlive(lease.pid);
           if (!alive) {
-            this.deps.logger?.warn?.('[resident-supervisor] orphan exit unconfirmed: root PID absent', {
+            this.deps.logger?.info?.('[resident-supervisor] orphan lease released: root PID absent', {
               scheduleId: lease.scheduleId,
               pid: lease.pid,
             });
@@ -1255,15 +1258,6 @@ export function backoffDelayMs(attempt: number, random: () => number = Math.rand
   const base = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (safeAttempt - 1));
   const jitter = base * BACKOFF_JITTER_RATIO * Math.min(1, Math.max(0, random()));
   return Math.round(base + jitter);
-}
-
-export function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
 }
 
 async function readProcessStartTime(pid: number): Promise<number | null> {
