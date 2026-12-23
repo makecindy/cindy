@@ -2529,14 +2529,16 @@ export class Scheduler extends EventEmitter {
 
   async updateFromCurrent(
     id: string,
-    buildPatch: (current: Schedule) => Promise<UpdateScheduleInput>,
+    buildPatch: (current: Schedule) => Promise<UpdateScheduleInput | null>,
     expected?: ScheduleMutationGuard,
   ): Promise<Schedule> {
     return this.serializeScheduleMutation(id, async () => {
       const current = await this.get(id);
       if (!current) throw new Error(`Schedule not found: ${id}`);
       assertScheduleMutationGuard(expected, current);
-      return this.updateUnlocked(id, await buildPatch(current), expected);
+      const patch = await buildPatch(current);
+      if (patch === null) return current;
+      return this.updateUnlocked(id, patch, expected);
     });
   }
 
@@ -2635,6 +2637,17 @@ export class Scheduler extends EventEmitter {
       && patch.agentKind === undefined && !hasRoutePatch
       && (existing.modelAgentKind || (!existing.model && !existing.providerId))) {
       updates.agentKind = existing.modelAgentKind ?? 'claude-code';
+    }
+    const nextCandidate: Schedule = { ...existing, ...updates };
+    if (
+      patch.workspaceKind === undefined &&
+      nextCandidate.workspaceKind !== 'dialogue' &&
+      (nextCandidate.executionMode ?? 'agent') !== 'script' &&
+      !nextCandidate.targetSessionId &&
+      !nextCandidate.useWorktree &&
+      !(nextCandidate.workingDir ?? '').trim()
+    ) {
+      updates.workspaceKind = 'dialogue';
     }
     const candidate: Schedule = { ...existing, ...updates };
     validateScheduleExecutionShape(

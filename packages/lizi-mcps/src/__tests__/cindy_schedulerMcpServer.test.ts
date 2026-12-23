@@ -1760,6 +1760,30 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
     expect(plain.updated.patch?.workspaceKind).toBe('dialogue');
   });
 
+  it('targetSessionId: null 且无 workingDir 时归一化 workspaceKind 为 dialogue;有目录保留 project', async () => {
+    const noDir = setup({ targetSessionId: 'sess-1', workspaceKind: 'project', useWorktree: false });
+    const env1 = await callUpdate(noDir.registry, { targetSessionId: null });
+    expect(env1.ok).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(noDir.updated.patch ?? {}, 'targetSessionId')).toBe(true);
+    expect(noDir.updated.patch?.targetSessionId).toBeUndefined();
+    expect(noDir.updated.patch?.workspaceKind).toBe('dialogue');
+
+    const withDir = setup({
+      targetSessionId: 'sess-1',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      useWorktree: false,
+    });
+    const env2 = await callUpdate(withDir.registry, { targetSessionId: null });
+    expect(env2.ok).toBe(true);
+    expect(withDir.updated.patch?.workspaceKind).toBeUndefined();
+
+    const legacyUnbound = setup({ workspaceKind: 'project', useWorktree: false });
+    const env3 = await callUpdate(legacyUnbound.registry, { prompt: 'refresh prompt' });
+    expect(env3.ok).toBe(true);
+    expect(legacyUnbound.updated.patch?.workspaceKind).toBe('dialogue');
+  });
+
   it('省略 model / providerId → patch 不带 key(真 partial);非法 effort 仍被拒', async () => {
     const { updated, registry } = setup({ model: 'gpt-6-astra', providerId: 'openai' });
     const env = await callUpdate(registry, { prompt: 'only prompt' });

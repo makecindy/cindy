@@ -663,7 +663,7 @@ describe('scheduled Cindy group delivery', () => {
       schedule, 'first', new AbortController().signal, async () => next, () => service,
     );
     planRow = { revision: 2, updatedAt: 101, target: 'new-task' };
-    await delivery.advancePersistentBinding(schedule, next);
+    await delivery.advanceHostScheduleUpdate(schedule, next);
     await delivery.finish('first result');
     const later = await beginScheduledCindyGroupDelivery(
       next, 'second', new AbortController().signal, async () => next, () => service,
@@ -672,6 +672,120 @@ describe('scheduled Cindy group delivery', () => {
     expect(readGroupRunDeliveries()('first')).toEqual({ text: edited ? 'CONFIRM' : 'sent' });
     expect(readGroupRunDeliveries()('second')).toEqual({ text: edited ? 'CONFIRM' : 'sent' });
     expect(postScheduledGroupMessage).toHaveBeenCalledTimes(edited ? 0 : 2);
+  });
+
+  it.each([false, true])('preserves an explicit grant only for host dialogue workspaceKind normalization (edited: %s)', async edited => {
+    const schedule = baseSchedule({
+      targetSessionId: undefined,
+      workingDir: undefined,
+      useWorktree: false,
+      workspaceKind: 'project',
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    const next = {
+      ...schedule,
+      workspaceKind: 'dialogue' as const,
+      scheduleRevision: 2,
+      updatedAt: 101,
+      prompt: edited ? 'Unapproved new prompt' : schedule.prompt,
+    };
+    const service = mockService();
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+    const delivery = await beginScheduledCindyGroupDelivery(
+      schedule, 'dialogue-first', new AbortController().signal, async () => next, () => service,
+    );
+    planRow = { revision: 2, updatedAt: 101, target: null };
+    await delivery.advanceHostScheduleUpdate(schedule, next);
+    const firstOutcome = await delivery.finish('first result');
+    const later = await beginScheduledCindyGroupDelivery(
+      next, 'dialogue-second', new AbortController().signal, async () => next, () => service,
+    );
+    await later.finish('second result');
+    expect(firstOutcome).toEqual(edited ? { needsConfirmation: true } : undefined);
+    expect(readGroupRunDeliveries()('dialogue-first')).toEqual({ text: edited ? 'CONFIRM' : 'sent' });
+    expect(readGroupRunDeliveries()('dialogue-second')).toEqual({ text: edited ? 'CONFIRM' : 'sent' });
+    expect(postScheduledGroupMessage).toHaveBeenCalledTimes(edited ? 0 : 2);
+  });
+
+  it('rejects dialogue workspaceKind advancement when unauthorized, project-dir bound, or switching to project', async () => {
+    const service = mockService();
+
+    const unapproved = baseSchedule({
+      targetSessionId: undefined,
+      workingDir: undefined,
+      workspaceKind: 'project',
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    const unapprovedNext = { ...unapproved, workspaceKind: 'dialogue' as const, updatedAt: 101 };
+    const unapprovedDelivery = await beginScheduledCindyGroupDelivery(
+      unapproved, 'unapproved-dialogue', new AbortController().signal, async () => unapprovedNext, () => service,
+    );
+    planRow = { revision: 1, updatedAt: 101, target: null };
+    await unapprovedDelivery.advanceHostScheduleUpdate(unapproved, unapprovedNext);
+    expect(await unapprovedDelivery.finish('blocked')).toEqual({ needsConfirmation: true });
+    expect(readGroupScheduleGrant(unapproved.id)).toBeUndefined();
+
+    const withDir = baseSchedule({
+      id: 'sch-with-dir',
+      targetSessionId: undefined,
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    livePlanIds = ['sch-1', 'sch-with-dir', 'sch-reverse'];
+    await authorizeSavedCindyGroupSchedule(withDir, 'desktop', () => service);
+    const withDirNext = { ...withDir, workspaceKind: 'dialogue' as const, updatedAt: 102 };
+    const withDirDelivery = await beginScheduledCindyGroupDelivery(
+      withDir, 'with-dir-dialogue', new AbortController().signal, async () => withDirNext, () => service,
+    );
+    planRow = { revision: 1, updatedAt: 102, target: null };
+    await withDirDelivery.advanceHostScheduleUpdate(withDir, withDirNext);
+    expect(await withDirDelivery.finish('blocked')).toEqual({ needsConfirmation: true });
+
+    const reverse = baseSchedule({
+      id: 'sch-reverse',
+      targetSessionId: undefined,
+      workingDir: undefined,
+      workspaceKind: 'dialogue',
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    await authorizeSavedCindyGroupSchedule(reverse, 'desktop', () => service);
+    const reverseNext = { ...reverse, workspaceKind: 'project' as const, updatedAt: 103 };
+    const reverseDelivery = await beginScheduledCindyGroupDelivery(
+      reverse, 'reverse-dialogue', new AbortController().signal, async () => reverseNext, () => service,
+    );
+    planRow = { revision: 1, updatedAt: 103, target: null };
+    await reverseDelivery.advanceHostScheduleUpdate(reverse, reverseNext);
+    expect(await reverseDelivery.finish('blocked')).toEqual({ needsConfirmation: true });
+    expect(postScheduledGroupMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('preserves grant on combined persistent unbind + dialogue normalization only when persistent (%s)', async persistentSession => {
+    const schedule = baseSchedule({
+      targetSessionId: 'old-task',
+      persistentSession,
+      workingDir: undefined,
+      useWorktree: false,
+      workspaceKind: 'project',
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    const next = {
+      ...schedule,
+      targetSessionId: undefined,
+      workspaceKind: 'dialogue' as const,
+      scheduleRevision: 2,
+      updatedAt: 105,
+    };
+    const service = mockService();
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+    const delivery = await beginScheduledCindyGroupDelivery(
+      schedule, 'combined-unbind', new AbortController().signal, async () => next, () => service,
+    );
+    planRow = { revision: 2, updatedAt: 105, target: null };
+    await delivery.advanceHostScheduleUpdate(schedule, next);
+    await delivery.finish('combined result');
+    expect(readGroupRunDeliveries()('combined-unbind')).toEqual({ text: persistentSession ? 'sent' : 'CONFIRM' });
+    expect(postScheduledGroupMessage).toHaveBeenCalledTimes(persistentSession ? 1 : 0);
   });
 
   it('skips posting on silent runs and NO_REPLY responses', async () => {
