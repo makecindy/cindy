@@ -14,6 +14,10 @@ export default {
     'plugin-quotas': { about: 'ACP account quotas beside its reported context window', data: { usage: 'quotas' }, viewport: { width: 320, height: 420 } },
     'plugin-balance': { about: 'Zero available balance', data: { usage: 'balance' } },
     'plugin-missing': { about: 'Engine provides neither account nor context data', data: { usage: 'missing' } },
+    'plugin-neon-compaction': {
+      about: 'Antigravity Gemini 4 Neon near its estimated 512K auto-compaction threshold inside a 1M window',
+      data: { pluginNeon: true },
+    },
     default: { about: 'One ring opens usage, manual compaction and window choices' },
     'claude-400k': { about: 'Claude 1M model defaults to 400K with 400K / 700K / 1M choices', data: { claude: true } },
     high: { about: 'Context nearly full', data: { high: true } },
@@ -45,6 +49,22 @@ export default {
     await page.getByTestId('context-footer').waitFor();
   },
   async check(page, ui) {
+    if (ui.data.pluginNeon) {
+      const footer = page.getByTestId('context-footer');
+      assert.equal(await footer.locator('[data-context-window-budget-chip]').count(), 0);
+      const ring = footer.getByTestId('context-capacity-ring-trigger');
+      await ring.waitFor();
+      assert.equal(await ring.textContent(), '46%');
+      assert.equal(await ring.locator('[data-compaction-threshold-tick="50"]').count(), 1);
+      await ui.capture('entry', { locator: footer });
+      await ring.hover();
+      const card = page.getByRole('dialog');
+      await card.waitFor();
+      assert.equal(await card.locator('[data-compaction-threshold-marker="50"]').count(), 1);
+      await card.getByTestId('plugin-compaction-section').waitFor();
+      await ui.capture('details', { locator: card });
+      return;
+    }
     if (ui.data.usage) {
       const footer = page.getByTestId('context-footer');
       assert.equal(await footer.locator('[data-context-window-budget-chip]').count(), 0);
@@ -52,7 +72,7 @@ export default {
         assert.equal(await footer.innerText(), '—');
         return;
       }
-      const trigger = footer.getByRole('button');
+      const trigger = footer.getByTestId('task-usage-trigger');
       await trigger.waitFor();
       assert.match(await footer.innerText(), /12%/);
       if (ui.data.usage === 'remote') {

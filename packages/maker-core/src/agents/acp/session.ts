@@ -113,6 +113,7 @@ import {
   JSONRPC_METHOD_NOT_FOUND,
   acpCindyErrorSignals,
   asNonEmptyString,
+  readAcpCindyAutoCompactThreshold,
   readAcpCindyError,
   readAcpCindyRequestUsage,
   type AcpCindyActionRequired,
@@ -1729,7 +1730,7 @@ export class AcpSession {
   }
 
   async getContextUsage(): Promise<ContextUsageData> {
-    const { contextTokens, contextWindow } = this.usage;
+    const { contextTokens, contextWindow, autoCompactThreshold } = this.usage;
     if (contextWindow <= 0) {
       throw new NotSupportedError('contextUsage', {
         supported: false,
@@ -1749,6 +1750,9 @@ export class AcpSession {
       memoryFiles: [],
       mcpTools: [],
       agents: [],
+      ...(autoCompactThreshold !== undefined && autoCompactThreshold > 0 && autoCompactThreshold < contextWindow
+        ? { autoCompactThreshold }
+        : {}),
       isAutoCompactEnabled: true,
       apiUsage: this.lastTurnUsage
         ? {
@@ -1935,7 +1939,7 @@ export class AcpSession {
   }
 
   private compactionStatus(running: boolean): AgentEvent {
-    const { contextTokens, contextWindow } = this.usage;
+    const { contextTokens, contextWindow, autoCompactThreshold } = this.usage;
     return {
       type: 'status',
       turnScope: 'background',
@@ -1944,6 +1948,9 @@ export class AcpSession {
         isRunning: running,
         ...(running ? { manualCompact: true } : {}),
         ...(contextWindow > 0 && contextTokens > 0 ? { contextTokens, contextWindow } : {}),
+        ...(autoCompactThreshold !== undefined && contextWindow > 0 && autoCompactThreshold < contextWindow
+          ? { autoCompactThreshold }
+          : {}),
       },
     };
   }
@@ -2607,7 +2614,17 @@ export class AcpSession {
     const snapshot = 'stopReason' in outcome ? outcome.contextSnapshot : undefined;
     const correctLiveReading = snapshot && (snapshot.contextTokens !== this.usage.contextTokens
       || snapshot.contextWindow !== this.usage.contextWindow || snapshot.contextTokens === 0);
-    if (snapshot) this.usage = { ...this.usage, ...snapshot };
+    if (snapshot) {
+      const keepThreshold = snapshot.contextWindow === this.usage.contextWindow
+        && this.usage.autoCompactThreshold !== undefined
+        && this.usage.autoCompactThreshold < snapshot.contextWindow;
+      const { autoCompactThreshold: _previousThreshold, ...usageWithoutThreshold } = this.usage;
+      this.usage = {
+        ...usageWithoutThreshold,
+        ...snapshot,
+        ...(keepThreshold ? { autoCompactThreshold: this.usage.autoCompactThreshold } : {}),
+      };
+    }
     if (publishFinalStatus || correctLiveReading) {
       const finalStatus: AgentEvent = {
         type: 'status',
@@ -2938,10 +2955,20 @@ export class AcpSession {
     const cost = asRecord(update.cost);
     const compaction = this.turn?.compaction;
     if (compaction) compaction.reportedUsed = used;
+    const reportedThreshold = readAcpCindyAutoCompactThreshold(update, size);
+    const nextAutoCompactThreshold = reportedThreshold.present
+      ? reportedThreshold.value
+      : (selectionStable && size === this.usage.contextWindow
+        && this.usage.autoCompactThreshold !== undefined
+        && this.usage.autoCompactThreshold < size
+          ? this.usage.autoCompactThreshold
+          : undefined);
+    const { autoCompactThreshold: _previousThreshold, ...usageWithoutThreshold } = this.usage;
     this.usage = {
-      ...this.usage,
+      ...usageWithoutThreshold,
       contextTokens: compaction ? this.usage.contextTokens : used,
       contextWindow: size,
+      ...(nextAutoCompactThreshold !== undefined ? { autoCompactThreshold: nextAutoCompactThreshold } : {}),
       ...(cost.currency === 'USD' && typeof cost.amount === 'number' ? { costUsd: cost.amount } : {}),
     };
     if (this.turn && !this.turn.compaction) this.emitRunningStatus(now);

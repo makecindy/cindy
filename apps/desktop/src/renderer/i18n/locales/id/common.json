@@ -20983,7 +20983,21 @@
       "breakdownCategoryUnattributed": "Belum teratribusi",
       "breakdownJumpHint": "Lompat ke pesan terkait dalam percakapan",
       "breakdownTruncatedBadge": "Sebagian",
-      "breakdownTruncatedNote": "Beberapa hasil alat tidak lengkap. Penggunaan terkait merupakan estimasi."
+      "breakdownTruncatedNote": "Beberapa hasil alat tidak lengkap. Penggunaan terkait merupakan estimasi.",
+      "nearCompaction": "Mendekati pemadatan otomatis",
+      "imminentCompaction": "Segera dipadatkan otomatis",
+      "compactionEstimatedBadge": "Estimasi",
+      "compactionObservedBadge": "Teramati",
+      "pluginAutoThresholdApprox": "~{{threshold}} ({{percent}}%)",
+      "pluginAutoThresholdExact": "{{threshold}} ({{percent}}%)",
+      "pluginAutoEstimatedHelp": "Engine plugin ini biasanya memadatkan konteks otomatis sekitar {{threshold}} ({{percent}}%), sebelum jendela {{window}} penuh. Padatkan lebih awal atau mulai tugas baru agar tidak terpotong di tengah giliran.",
+      "pluginAutoObservedHelp": "Tugas ini sebelumnya dipadatkan otomatis sekitar {{threshold}} ({{percent}}%) dan dapat dipadatkan lagi di kisaran tersebut.",
+      "pluginAutoReportedHelp": "Engine plugin ini memadatkan konteks otomatis sekitar {{threshold}} ({{percent}}%).",
+      "pluginAutoUnknownHelp": "Pemadatan otomatis dikelola sendiri oleh engine plugin dan dapat terjadi sebelum mencapai 100%.",
+      "pluginTriggerLabel": "Konteks, {{pct}}% terpakai",
+      "pluginTriggerUnknownLabel": "Konteks, belum ada data",
+      "tooltipBasic": "Konteks — {{used}} / {{total}} ({{pct}}%)",
+      "tooltipWithThreshold": "Konteks — {{used}} / {{total}} ({{pct}}%) · pemadatan otomatis sekitar {{threshold}} ({{thresholdPct}}%)"
     },
     "contextWindowBudget": {
       "menuTitle": "Jendela konteks tugas",

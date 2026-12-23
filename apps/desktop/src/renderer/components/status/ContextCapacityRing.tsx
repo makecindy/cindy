@@ -3,8 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { Tip } from '@/components/ui/tooltip';
 import { useCodexContextWindow } from '@/hooks/useCodexContextWindow';
 import { getModelsForVendor } from '@/lib/modelDefinitions';
-import { resolveDisplayContextWindow } from '@/lib/contextWindow';
+import {
+  computeContextRingMetrics,
+  resolveDisplayContextWindow,
+  resolvePluginCompactionThreshold,
+  type ObservedCompactionReading,
+} from '@/lib/contextWindow';
 import { resolveRouteContextWindowBounds } from '../../../shared/sessionContextWindow';
+import { ContextRingPopover } from './ContextRingPopover';
 import { ContextWindowBudgetChip } from './ContextWindowBudgetChip';
 import { ContextBreakdownSection } from './ContextBreakdownSection';
 import appI18n from 'i18next';
@@ -40,6 +46,8 @@ export function ContextCapacityRing({
   vendorKey,
   sdkContextWindow,
   reportedOnly = false,
+  autoCompactThreshold,
+  observedAutoCompactThreshold,
   verifiedContextWindow,
   deviceId,
   agentDeviceId,
@@ -57,6 +65,8 @@ export function ContextCapacityRing({
   vendorKey: 'cc' | 'codex' | 'pi';
   sdkContextWindow: number;
   reportedOnly?: boolean;
+  autoCompactThreshold?: number | null;
+  observedAutoCompactThreshold?: ObservedCompactionReading | null;
   verifiedContextWindow?: number | null;
   deviceId?: string;
   agentDeviceId?: string;
@@ -92,29 +102,65 @@ export function ContextCapacityRing({
   });
   const hasUsage = contextWindow > 0 && Number.isFinite(contextTokens)
     && (contextTokens > 0 || (reportedOnly && contextTokens === 0));
-  const pct =
-    hasUsage
-      ? Math.min(Math.max(Math.round((contextTokens / contextWindow) * 100), 0), 100)
-      : 0;
+  const usedTokens = Math.max(0, Number.isFinite(contextTokens) ? contextTokens : 0);
+  const compactionThreshold = useMemo(
+    () => resolvePluginCompactionThreshold({
+      reportedOnly,
+      providerId,
+      model,
+      contextWindow,
+      contextTokens: usedTokens,
+      reportedThreshold: autoCompactThreshold,
+      observedThreshold: observedAutoCompactThreshold,
+    }),
+    [reportedOnly, providerId, model, contextWindow, usedTokens, autoCompactThreshold, observedAutoCompactThreshold],
+  );
+  const { pct, warningPct, fillColor, statusKey } = computeContextRingMetrics({
+    hasUsage,
+    usedTokens,
+    contextWindow,
+    compactionThreshold,
+  });
 
   const size = 20;
   const strokeWidth = 2.5;
+  const center = size / 2;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference - (circumference * pct) / 100;
+  const thresholdColor = warningPct > 90 ? 'var(--error-flat)' : 'var(--warning-fg)';
+  const thresholdTick = hasUsage && compactionThreshold
+    ? (() => {
+        const angleRad = ((compactionThreshold.percentOfWindow / 100) * 360 - 90) * (Math.PI / 180);
+        const innerRadius = radius - strokeWidth * 0.7;
+        const outerRadius = radius + strokeWidth * 0.45;
+        return {
+          x1: center + innerRadius * Math.cos(angleRad),
+          y1: center + innerRadius * Math.sin(angleRad),
+          x2: center + outerRadius * Math.cos(angleRad),
+          y2: center + outerRadius * Math.sin(angleRad),
+        };
+      })()
+    : null;
 
-  const fillColor =
-    pct > 90
-      ? 'var(--error-flat)'
-      : pct > 70
-        ? 'var(--warning-fg)'
-        : 'var(--msg-tool-card-chevron)';
-
-  const usedTokens = Math.max(0, contextTokens);
-  const tooltipText =
-    hasUsage
-      ? `Context — ${formatTokenCount(usedTokens)} / ${formatTokenCount(contextWindow)} (${pct}%)`
-      : 'No context data yet';
+  const thresholdDisplayTokens = compactionThreshold
+    ? formatTokenCount(compactionThreshold.tokens)
+    : null;
+  const tooltipText = !hasUsage
+    ? t('ccAgent.contextRingPanel.unknown')
+    : compactionThreshold && thresholdDisplayTokens
+      ? t('ccAgent.contextRingPanel.tooltipWithThreshold', {
+          used: formatTokenCount(usedTokens),
+          total: formatTokenCount(contextWindow),
+          pct,
+          threshold: thresholdDisplayTokens,
+          thresholdPct: compactionThreshold.percentOfWindow,
+        })
+      : t('ccAgent.contextRingPanel.tooltipBasic', {
+          used: formatTokenCount(usedTokens),
+          total: formatTokenCount(contextWindow),
+          pct,
+        });
 
   const ringContent = (
     <>
@@ -127,16 +173,16 @@ export function ContextCapacityRing({
         focusable="false"
       >
         <circle
-          cx={size / 2}
-          cy={size / 2}
+          cx={center}
+          cy={center}
           r={radius}
           fill="none"
           stroke="var(--msg-tool-card-border)"
           strokeWidth={strokeWidth}
         />
         <circle
-          cx={size / 2}
-          cy={size / 2}
+          cx={center}
+          cy={center}
           r={radius}
           fill="none"
           stroke={fillColor}
@@ -144,8 +190,20 @@ export function ContextCapacityRing({
           strokeDasharray={circumference}
           strokeDashoffset={dashOffset}
           strokeLinecap="round"
-          transform={`rotate(-90 ${size / 2} ${size / 2})`}
+          transform={`rotate(-90 ${center} ${center})`}
         />
+        {thresholdTick && compactionThreshold && (
+          <line
+            data-compaction-threshold-tick={compactionThreshold.percentOfWindow}
+            x1={thresholdTick.x1}
+            y1={thresholdTick.y1}
+            x2={thresholdTick.x2}
+            y2={thresholdTick.y2}
+            stroke={thresholdColor}
+            strokeWidth={1.5}
+            strokeLinecap="round"
+          />
+        )}
       </svg>
       <span className="text-12 font-medium leading-none" style={{ color: fillColor }}>
         {hasUsage ? `${pct}%` : '—'}
@@ -153,8 +211,6 @@ export function ContextCapacityRing({
     </>
   );
 
-  const statusKey =
-    !hasUsage ? 'unknown' : pct > 90 ? 'nearLimit' : pct > 70 ? 'elevated' : 'available';
   const details = (
     <div className="space-y-4">
       <div>
@@ -183,18 +239,31 @@ export function ContextCapacityRing({
         </div>
         {hasUsage && (
           <>
-            <div
-              role="progressbar"
-              aria-label={t('ccAgent.contextRingPanel.used')}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={pct}
-              className="mt-3 h-1.5 overflow-hidden rounded-full bg-[var(--msg-tool-card-border)]"
-            >
+            <div className="relative mt-3">
               <div
-                className="h-full rounded-full"
-                style={{ width: `${pct}%`, backgroundColor: fillColor }}
-              />
+                role="progressbar"
+                aria-label={t('ccAgent.contextRingPanel.used')}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={pct}
+                className="h-1.5 overflow-hidden rounded-full bg-[var(--msg-tool-card-border)]"
+              >
+                <div
+                  className="h-full rounded-full"
+                  style={{ width: `${pct}%`, backgroundColor: fillColor }}
+                />
+              </div>
+              {compactionThreshold && (
+                <span
+                  aria-hidden="true"
+                  data-compaction-threshold-marker={compactionThreshold.percentOfWindow}
+                  className="pointer-events-none absolute top-1/2 h-3 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
+                  style={{
+                    left: `${compactionThreshold.percentOfWindow}%`,
+                    backgroundColor: thresholdColor,
+                  }}
+                />
+              )}
             </div>
             <p className="mt-2 text-11 tabular-nums text-[var(--text-secondary)]">
               {t('ccAgent.contextRingPanel.tokens', {
@@ -205,13 +274,71 @@ export function ContextCapacityRing({
             </p>
           </>
         )}
-        {(!hasUsage || pct <= 70) && (
+        {(!hasUsage || warningPct <= 70) && (
           <p className="mt-2 text-12 leading-relaxed text-[var(--text-secondary)]">
             {t(`ccAgent.contextRingPanel.${!hasUsage ? 'unknownHint' : 'continueHint'}`)}
           </p>
         )}
       </div>
-      {vendorKey === 'codex' && (
+      {reportedOnly && (
+        <div
+          className="border-t border-[var(--border-default)] pt-3"
+          data-testid="plugin-compaction-section"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <p className="text-12 font-medium text-[var(--text-primary)]">
+                {t('ccAgent.contextRingPanel.auto')}
+              </p>
+              {compactionThreshold && compactionThreshold.source !== 'reported' && (
+                <span className="rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-10 font-medium text-[var(--text-tertiary)]">
+                  {t(
+                    compactionThreshold.source === 'observed'
+                      ? 'ccAgent.contextRingPanel.compactionObservedBadge'
+                      : 'ccAgent.contextRingPanel.compactionEstimatedBadge',
+                  )}
+                </span>
+              )}
+            </div>
+            {compactionThreshold && thresholdDisplayTokens && (
+              <span
+                className="text-11 font-medium tabular-nums"
+                style={{ color: warningPct > 70 ? thresholdColor : 'var(--text-secondary)' }}
+              >
+                {t(
+                  compactionThreshold.source === 'reported'
+                    ? 'ccAgent.contextRingPanel.pluginAutoThresholdExact'
+                    : 'ccAgent.contextRingPanel.pluginAutoThresholdApprox',
+                  {
+                    threshold: thresholdDisplayTokens,
+                    percent: compactionThreshold.percentOfWindow,
+                  },
+                )}
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-12 leading-relaxed text-[var(--text-secondary)]">
+            {compactionThreshold && thresholdDisplayTokens
+              ? compactionThreshold.source === 'estimated'
+                ? t('ccAgent.contextRingPanel.pluginAutoEstimatedHelp', {
+                    threshold: thresholdDisplayTokens,
+                    percent: compactionThreshold.percentOfWindow,
+                    window: formatTokenCount(contextWindow),
+                  })
+                : compactionThreshold.source === 'observed'
+                  ? t('ccAgent.contextRingPanel.pluginAutoObservedHelp', {
+                      threshold: thresholdDisplayTokens,
+                      percent: compactionThreshold.percentOfWindow,
+                    })
+                  : t('ccAgent.contextRingPanel.pluginAutoReportedHelp', {
+                      threshold: thresholdDisplayTokens,
+                      percent: compactionThreshold.percentOfWindow,
+                    })
+              : t('ccAgent.contextRingPanel.pluginAutoUnknownHelp')}
+          </p>
+        </div>
+      )}
+      {!reportedOnly && vendorKey === 'codex' && (
         <div className="border-t border-[var(--border-default)] pt-3">
           <p className="text-12 font-medium text-[var(--text-primary)]">
             {t('ccAgent.contextRingPanel.auto')}
@@ -269,6 +396,23 @@ export function ContextCapacityRing({
       >
         {ringContent}
       </ContextWindowBudgetChip>
+    );
+  }
+
+  if (sessionId && reportedOnly) {
+    return (
+      <ContextRingPopover
+        details={details}
+        onCompact={onCompact}
+        triggerDataAttribute="capacity-ring"
+        ariaLabel={
+          hasUsage
+            ? t('ccAgent.contextRingPanel.pluginTriggerLabel', { pct })
+            : t('ccAgent.contextRingPanel.pluginTriggerUnknownLabel')
+        }
+      >
+        {ringContent}
+      </ContextRingPopover>
     );
   }
 

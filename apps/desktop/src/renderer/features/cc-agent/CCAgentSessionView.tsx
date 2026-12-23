@@ -8154,6 +8154,8 @@ function CCAgentSessionContent({
                     <ContextCapacityRing
                       visible={viewVisible}
                       reportedOnly={pluginEngineTask}
+                      autoCompactThreshold={agentStatus.autoCompactThreshold}
+                      observedAutoCompactThreshold={agentStatus.observedAutoCompactThreshold}
                       isRunning={agentStatus.isRunning}
                       sessionId={confirmedSessionId}
                       providerId={agentSwitchIntent ? agentSwitchIntent.providerId : session?.providerId}

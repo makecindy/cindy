@@ -182,9 +182,9 @@ mountPage({
           name={ctx.data.usage === 'balance' ? 'DeepSeek Harness' : 'Antigravity'}
           deviceId={ctx.data.usage === 'remote' ? 'quota-host' : null} sessionId="fixture-session" running={false} />}
         <ContextCapacityRing
-          reportedOnly={Boolean(ctx.data.usage)}
+          reportedOnly={Boolean(ctx.data.usage || ctx.data.pluginNeon)}
           sessionId="fixture-session"
-          providerId="xd"
+          providerId={ctx.data.pluginNeon ? 'acp-plugin:_root__cindy-antigravity-acp:agy' : 'xd'}
           agentDeviceId={ctx.data.shared ? 'share:team' : undefined}
           providers={ctx.data.shared ? { providers: [{
             id: 'xd', name: 'Shared', source: 'user', agents: ['codex'], auth: { method: 'apiKey' }, routing: {},
@@ -193,10 +193,10 @@ mountPage({
               contextWindowOverride: 536_000, contextWindowVerified: true, efforts: [], defaultEffort: null,
             }] },
           }] } : undefined}
-          model={ctx.data.unknown ? 'unknown' : ctx.data.claude ? 'claude-opus-4-6' : 'fixture-model'}
+          model={ctx.data.pluginNeon ? 'gemini-4-neon' : ctx.data.unknown ? 'unknown' : ctx.data.claude ? 'claude-opus-4-6' : 'fixture-model'}
           vendorKey={ctx.data.codex ? 'codex' : 'cc'}
-          contextTokens={ctx.data.shared ? 64_320 : ctx.data.claude ? 160_000 : ctx.data.high ? 250_240 : 32_640}
-          sdkContextWindow={ctx.data.usage === 'missing' ? 0 : ctx.data.shared ? 509_200 : ctx.data.claude ? 400_000 : 272_000}
+          contextTokens={ctx.data.pluginNeon ? 480_000 : ctx.data.shared ? 64_320 : ctx.data.claude ? 160_000 : ctx.data.high ? 250_240 : 32_640}
+          sdkContextWindow={ctx.data.pluginNeon ? 1_048_576 : ctx.data.usage === 'missing' ? 0 : ctx.data.shared ? 509_200 : ctx.data.claude ? 400_000 : 272_000}
           disabled={ctx.data.readOnly === true}
           onCompact={!ctx.data.usage && !ctx.data.codex && !ctx.data.readOnly ? forbid('compact') : undefined}
         />

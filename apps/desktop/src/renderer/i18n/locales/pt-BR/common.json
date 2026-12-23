@@ -21225,7 +21225,21 @@
       "breakdownCategoryUnattributed": "Não atribuído",
       "breakdownTruncatedBadge": "Parcial",
       "breakdownTruncatedNote": "Alguns resultados de ferramentas estão incompletos. O uso correspondente é estimado.",
-      "breakdownJumpHint": "Ir para a mensagem no chat"
+      "breakdownJumpHint": "Ir para a mensagem no chat",
+      "nearCompaction": "Perto da compactação automática",
+      "imminentCompaction": "Compactação automática em breve",
+      "compactionEstimatedBadge": "Estimado",
+      "compactionObservedBadge": "Observado",
+      "pluginAutoThresholdApprox": "~{{threshold}} ({{percent}}%)",
+      "pluginAutoThresholdExact": "{{threshold}} ({{percent}}%)",
+      "pluginAutoEstimatedHelp": "Este motor de plugin costuma compactar automaticamente por volta de {{threshold}} ({{percent}}%), antes de encher a janela de {{window}}. Compacte antes ou inicie uma nova tarefa para evitar compactação no meio do turno.",
+      "pluginAutoObservedHelp": "Esta tarefa já foi compactada automaticamente por volta de {{threshold}} ({{percent}}%) e pode compactar novamente perto desse nível.",
+      "pluginAutoReportedHelp": "Este motor de plugin compacta o contexto automaticamente por volta de {{threshold}} ({{percent}}%).",
+      "pluginAutoUnknownHelp": "A compactação automática é gerenciada pelo próprio motor de plugin e pode ocorrer antes de atingir 100%.",
+      "pluginTriggerLabel": "Contexto, {{pct}}% usado",
+      "pluginTriggerUnknownLabel": "Contexto, ainda sem dados",
+      "tooltipBasic": "Contexto — {{used}} / {{total}} ({{pct}}%)",
+      "tooltipWithThreshold": "Contexto — {{used}} / {{total}} ({{pct}}%) · compactação automática perto de {{threshold}} ({{thresholdPct}}%)"
     },
     "contextWindowBudget": {
       "menuTitle": "Janela de contexto da tarefa",
