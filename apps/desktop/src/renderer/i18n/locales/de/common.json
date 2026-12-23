@@ -4450,6 +4450,8 @@
         "modelFilterAll": "Alle Modelle",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Nächster Zug → {{target}}",
+        "nextTurnDisabledSource": "Quelle deaktiviert · Automatischer Wechsel beim nächsten Durchlauf",
+        "nextTurnDisabledModel": "Modell deaktiviert · Automatischer Wechsel beim nächsten Durchlauf",
         "count": {
           "running_one": "{{count}} aktiv",
           "running_other": "{{count}} aktiv",
@@ -28947,8 +28949,10 @@
     "turnSwitch": {
       "alignment": "Verteilung der Route angepasst, von {{from}} zu {{to}} gewechselt",
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
-      "sourceDisabled": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt",
-      "sourceDisabledCredits": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
+      "sourceDisabled": "{{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt",
+      "sourceDisabledCredits": "{{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
+      "modelDisabled": "Das Modell {{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt",
+      "modelDisabledCredits": "Das Modell {{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
       "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
     },

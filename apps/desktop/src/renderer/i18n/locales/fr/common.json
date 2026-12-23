@@ -4509,6 +4509,8 @@
         "modelFilterAll": "Tous les modèles",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Prochain tour → {{target}}",
+        "nextTurnDisabledSource": "Source désactivée · Changement automatique au prochain tour",
+        "nextTurnDisabledModel": "Modèle désactivé · Changement automatique au prochain tour",
         "count": {
           "running_many": "{{count}} en cours",
           "running_one": "{{count}} en cours",
@@ -29294,8 +29296,10 @@
     "turnSwitch": {
       "alignment": "Passage de {{from}} à {{to}} pour ajuster la répartition de la route",
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
-      "sourceDisabled": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source",
-      "sourceDisabledCredits": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source. Cette fois, des crédits sont utilisés",
+      "sourceDisabled": "{{source}} est désactivée. Passage automatique à une autre source",
+      "sourceDisabledCredits": "{{source}} est désactivée. Passage automatique à une autre source. Cette fois, des crédits sont utilisés",
+      "modelDisabled": "Le modèle {{source}} est désactivé. Passage automatique à une autre source",
+      "modelDisabledCredits": "Le modèle {{source}} est désactivé. Passage automatique à une autre source. Cette fois, des crédits sont utilisés",
       "imageInput": "Le message contient des images ; bascule vers une source compatible vision",
       "cacheExpired": "Tâche reprise après une longue pause ; source réévaluée selon la route"
     },
