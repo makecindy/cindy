@@ -897,7 +897,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   async commitFinal(output: ImFinalOutput): Promise<void> {
     const active = this.#activeTasks.get(output.userId);
     if (!active) throw new Error('WECHAT_NO_ACTIVE_TASK');
-    const chunks = chunkWechatText(normalizeFinalOutputText(output.text));
+    const mediaAbsPaths = output.mediaAbsPaths ?? [];
+    const unsentImages = output.unsentImagesReported ? 0 : mediaAbsPaths.length - MAX_REPLY_IMAGES;
+    const text = unsentImages > 0
+      ? [output.text.trimEnd(), imText('imBot.text.shared.images.notSent', { count: unsentImages })].filter(Boolean).join('\n\n')
+      : output.text;
+    const chunks = chunkWechatText(normalizeFinalOutputText(text));
     if (chunks.length === 0) chunks.push('');
     const kind =
       output.terminal === 'done'
@@ -915,10 +920,10 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         kind,
         chunkIndex: index,
         text: chunk,
-        ...(index === 0 && output.mediaAbsPaths?.length
+        ...(index === 0 && mediaAbsPaths.length
           ? {
               mediaJson: JSON.stringify(
-                output.mediaAbsPaths.slice(0, 4).map((absPath) => ({
+                mediaAbsPaths.slice(0, MAX_REPLY_IMAGES).map((absPath) => ({
                   absPath,
                   clientId: randomUUID(),
                 })),
@@ -2400,6 +2405,8 @@ function acceptedPollTaskIds(
   const rejected = new Set(result.rejectedTaskIds);
   return new Set(result.insertedTaskIds.filter((taskId) => !rejected.has(taskId)));
 }
+
+export const MAX_REPLY_IMAGES = 4;
 
 const PERMANENT_OUTBOX_ERROR_CODES = new Set([
   'ENOENT',
