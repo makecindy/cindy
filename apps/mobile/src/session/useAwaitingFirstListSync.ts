@@ -23,7 +23,9 @@ export function useAwaitingFirstListSync({
     if (synced.current.scope !== scope) synced.current = { scope, deviceIds: new Set() };
     if (scopeChanging) return;
     for (const id of deviceIds) {
-      if (ownedDeviceIds.has(id) && connectionStates[id] === 'idle') synced.current.deviceIds.add(id);
+      // HomeSurface stores an idle computer by deleting its key, so idle reads as undefined.
+      const state = connectionStates[id];
+      if (ownedDeviceIds.has(id) && state !== 'syncing' && state !== 'failed') synced.current.deviceIds.add(id);
     }
   }, [scope, scopeChanging, deviceIds, ownedDeviceIds, connectionStates]);
 

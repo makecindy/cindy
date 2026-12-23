@@ -7,7 +7,7 @@ import { useAwaitingFirstListSync } from '@/session/useAwaitingFirstListSync';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-type State = 'idle' | 'syncing' | 'failed';
+type State = 'syncing' | 'failed';
 interface Home {
   scope: string;
   scopeChanging: boolean;
@@ -48,17 +48,16 @@ afterEach(() => act(() => root.unmount()));
 describe('inbox cleared artwork while task lists sync', () => {
   it('stays mounted when completing the last task makes the same computer sync again', () => {
     owned.add('mac');
-    expect(render({ states: { mac: 'idle' }, pendingCount: 1 })).toBeNull();
+    expect(render({ states: {}, pendingCount: 1 })).toBeNull();
     const artwork = render({ pendingCount: 0 });
     expect(artwork).not.toBeNull();
-    for (const mac of ['syncing', 'idle', 'syncing', 'failed', 'syncing'] as const) {
-      expect(render({ states: { mac } })).toBe(artwork);
-    }
+    const repeatSyncs: Record<string, State>[] = [{ mac: 'syncing' }, {}, { mac: 'syncing' }, { mac: 'failed' }, { mac: 'syncing' }];
+    for (const states of repeatSyncs) expect(render({ states })).toBe(artwork);
   });
 
   it('appears at once when the last task is completed during a repeat sync', () => {
     owned.add('mac');
-    render({ states: { mac: 'idle' }, pendingCount: 1 });
+    render({ states: {}, pendingCount: 1 });
     render({ states: { mac: 'syncing' } });
     expect(render({ pendingCount: 0 })).not.toBeNull();
   });
@@ -67,18 +66,18 @@ describe('inbox cleared artwork while task lists sync', () => {
     expect(render({})).toBeNull();
     owned.add('mac');
     expect(render({ states: { mac: 'syncing' } })).toBeNull();
-    expect(render({ states: { mac: 'idle' } })).not.toBeNull();
+    expect(render({ states: {} })).not.toBeNull();
     expect(render({ deviceIds: ['mac', 'studio'] })).toBeNull();
     owned.add('studio');
-    expect(render({ states: { mac: 'idle', studio: 'syncing' } })).toBeNull();
-    expect(render({ states: { mac: 'syncing', studio: 'idle' } })).not.toBeNull();
+    expect(render({ states: { studio: 'syncing' } })).toBeNull();
+    expect(render({ states: { mac: 'syncing' } })).not.toBeNull();
   });
 
-  it('waits again after switching the list scope even while the old states still read idle', () => {
+  it('waits again after switching the list scope even while the old states still read idle (no entry)', () => {
     owned.add('mac');
-    expect(render({ states: { mac: 'idle' } })).not.toBeNull();
+    expect(render({ states: {} })).not.toBeNull();
     expect(render({ scope: 'other', scopeChanging: true })).toBeNull();
     expect(render({ scopeChanging: false, states: { mac: 'syncing' } })).toBeNull();
-    expect(render({ states: { mac: 'idle' } })).not.toBeNull();
+    expect(render({ states: {} })).not.toBeNull();
   });
 });
