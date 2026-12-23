@@ -554,7 +554,7 @@ import {
 import { assertTaskAcceptsInput, readTaskMoveState } from '../moveFence';
 import { moveSessionProjectFromHost } from '../../mcp-integrations/moveSession';
 import { migrationScope } from '../journal';
-import { withCrossProcessLock } from '../../device-link/crossProcessLock';
+import * as crossProcessLock from '../../device-link/crossProcessLock';
 
 async function settled(sessionId = 'fork') {
   await vi.waitFor(
@@ -2030,7 +2030,7 @@ describe('resumable cross-computer copy', () => {
       expect(syncFs.existsSync(path.join(migrationScope().root, 'outgoing', record.id))).toBe(true);
     });
 
-    it('skips expired snapshot cleanup while the source lock is held and keeps a refreshed snapshot', async () => {
+    it('skips expired snapshot cleanup while the source lock is held and keeps a refreshed snapshot', async ({ onTestFinished }) => {
       state.uploadFailure = { after: 0, error: () => new TypeError('fetch failed', {
         cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
       }) };
@@ -2042,13 +2042,17 @@ describe('resumable cross-computer copy', () => {
       expect(syncFs.existsSync(directory)).toBe(true);
       migrationScope().save({ ...original, retainedUntil: Date.now() - 1 });
 
-      await withCrossProcessLock(
+      const locks = vi.spyOn(crossProcessLock, 'withCrossProcessLock');
+      onTestFinished(() => { locks.mockRestore(); });
+      await crossProcessLock.withCrossProcessLock(
         path.join(migrationScope().root, 'source-fork.lock'),
         { label: 'task-migration', waitMs: 0 },
         async (lock) => {
           expect(lock.held).toBe(true);
           await requestTaskMigration({ action: 'status', sessionId: 'fork' });
-          await new Promise((resolve) => setTimeout(resolve, 50));
+          expect(locks).toHaveBeenCalledTimes(2);
+          expect(locks.mock.calls[1][0]).toBe(locks.mock.calls[0][0]);
+          await expect(locks.mock.results[1].value).resolves.toBe(false);
           expect(syncFs.existsSync(directory)).toBe(true);
           const current = migrationScope().read('fork');
           expect(current).toMatchObject({ stage: 'transferring' });
@@ -2059,7 +2063,7 @@ describe('resumable cross-computer copy', () => {
       );
 
       await requestTaskMigration({ action: 'status', sessionId: 'fork' });
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(locks).toHaveBeenCalledTimes(2);
       expect(await fs.readFile(path.join(directory, 'refreshed'), 'utf8')).toBe('new snapshot');
       const current = migrationScope().read('fork');
       expect(current).toMatchObject({ stage: 'transferring' });
