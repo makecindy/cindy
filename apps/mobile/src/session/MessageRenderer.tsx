@@ -3296,7 +3296,8 @@ export function MessageRenderer({
     }
     const transaction = historyPrependTransactionRef.current;
     if (transaction?.userHandoffPending) scheduleHistoryPrependUserHandoffSettle();
-    else if (transaction?.pageCommitted && !transaction.anchorStable) {
+    else if (transaction?.pageCommitted && !transaction.anchorStable
+      && historyAnchorVerifyFrameRef.current === null) {
       transaction.verifyDeadlineAt = 0;
       scheduleHistoryAnchorRestore(transaction.generation);
     }
