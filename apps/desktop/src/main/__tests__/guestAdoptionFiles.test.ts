@@ -3,7 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { memoryScopeDirName } from '@cindy/maker-core';
+
 import { ownerScopedPath } from '../dataOwnerPath.js';
+import { guestAdoptionPathMapper } from '../guestAdoptionPaths.js';
 import {
   copyGuestOwnerFiles,
   countOwnerMemoryFiles,
@@ -340,6 +343,90 @@ describe('guest adoption files', () => {
 
     await discardGuestOwnerFileCopies(userData, 'owner-a');
     expect(fs.existsSync(owner)).toBe(false);
+  });
+
+  it('does not rewrite symlinked workspace paths or nested links inside a copied buddy folder', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    const external = path.join(userData, 'external-moved');
+    const nestedExternal = path.join(userData, 'external-nested');
+    fs.mkdirSync(external, { recursive: true });
+    fs.mkdirSync(nestedExternal, { recursive: true });
+    const movedWorkspace = guest('bots', 'bot-1', 'workspace');
+    const movedKey = `local:${movedWorkspace.replaceAll(path.sep, '/')}`;
+    const movedMemory = guest('maker-memory', memoryScopeDirName(movedWorkspace));
+    write(guest('bots', 'bot-1', 'SOUL.md'), 'soul-1');
+    fs.symlinkSync(external, movedWorkspace, 'junction');
+    write(guest('bots', 'bot-1', 'workbench.json'), JSON.stringify({
+      directories: [{ path: guest('bots', 'bot-1') }, { path: movedWorkspace }],
+    }));
+    write(guest('bots', 'bot-2', 'workspace', 'keep.txt'), 'kept');
+    fs.symlinkSync(nestedExternal, guest('bots', 'bot-2', 'workspace', 'linked'), 'junction');
+    write(guest('bots', 'bot-2', 'workbench.json'), JSON.stringify({
+      directories: [{ path: guest('bots', 'bot-2', 'workspace') }, { path: guest('bots', 'bot-2', 'workspace', 'linked') }],
+    }));
+    write(guest('bots', 'bot-3', 'workspace', 'source.txt'), 'source');
+    write(owner('bots', 'bot-3', 'workspace'), 'existing-file');
+    write(guest('project-icons.json'), JSON.stringify({
+      icons: {
+        [movedKey]: 'folder',
+        [`local:${guest('bots', 'bot-1').replaceAll(path.sep, '/')}`]: 'bot',
+      },
+    }));
+    write(guest('project-directories.json'), JSON.stringify({
+      directoryIdentities: {
+        [movedKey]: [{ path: movedWorkspace, ino: '1' }],
+        [`local:${guest('bots', 'bot-1').replaceAll(path.sep, '/')}`]: [{ path: guest('bots', 'bot-1'), ino: '2' }],
+      },
+    }));
+    write(path.join(movedMemory, 'meta.json'), JSON.stringify({ absPath: movedWorkspace }));
+    write(path.join(movedMemory, 'project_notes.md'), 'moved memory');
+
+    const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+      projects: true, memory: true, partners: true,
+    });
+    const map = guestAdoptionPathMapper(workspaces);
+
+    expect(fs.existsSync(owner('bots', 'bot-1', 'workspace'))).toBe(false);
+    expect(fs.existsSync(owner('bots', 'bot-2', 'workspace', 'linked'))).toBe(false);
+    expect(fs.readFileSync(owner('bots', 'bot-3', 'workspace'), 'utf8')).toBe('existing-file');
+    expect(map(movedWorkspace)).toBe(movedWorkspace);
+    expect(map(path.join(movedWorkspace, 'sub', 'file.ts'))).toBe(path.join(movedWorkspace, 'sub', 'file.ts'));
+    expect(map(movedKey)).toBe(movedKey);
+    expect(map(`project:${movedKey}`)).toBe(`project:${movedKey}`);
+    expect(map(guest('bots', 'bot-1'))).toBe(owner('bots', 'bot-1'));
+    expect(map(guest('bots', 'bot-1', 'SOUL.md'))).toBe(owner('bots', 'bot-1', 'SOUL.md'));
+    expect(map(guest('bots', 'bot-1', 'workspace2'))).toBe(owner('bots', 'bot-1', 'workspace2'));
+    expect(map(guest('bots', 'bot-2', 'workspace'))).toBe(owner('bots', 'bot-2', 'workspace'));
+    expect(map(guest('bots', 'bot-2', 'workspace', 'linked'))).toBe(guest('bots', 'bot-2', 'workspace', 'linked'));
+    expect(map(guest('bots', 'bot-2', 'workspace', 'linked', 'child.ts'))).toBe(
+      guest('bots', 'bot-2', 'workspace', 'linked', 'child.ts'),
+    );
+    expect(map(guest('bots', 'bot-3', 'workspace'))).toBe(guest('bots', 'bot-3', 'workspace'));
+    expect(JSON.parse(fs.readFileSync(owner('bots', 'bot-1', 'workbench.json'), 'utf8'))).toEqual({
+      directories: [{ path: owner('bots', 'bot-1') }, { path: movedWorkspace }],
+    });
+    expect(JSON.parse(fs.readFileSync(owner('bots', 'bot-2', 'workbench.json'), 'utf8'))).toEqual({
+      directories: [{ path: owner('bots', 'bot-2', 'workspace') }, { path: guest('bots', 'bot-2', 'workspace', 'linked') }],
+    });
+    expect(JSON.parse(fs.readFileSync(owner('project-icons.json'), 'utf8'))).toEqual({
+      icons: {
+        [movedKey]: 'folder',
+        [`local:${owner('bots', 'bot-1').replaceAll(path.sep, '/')}`]: 'bot',
+      },
+    });
+    expect(JSON.parse(fs.readFileSync(owner('project-directories.json'), 'utf8'))).toEqual({
+      directoryIdentities: {
+        [movedKey]: [{ path: movedWorkspace, ino: '1' }],
+      },
+    });
+    expect(JSON.parse(fs.readFileSync(owner('maker-memory', memoryScopeDirName(movedWorkspace), 'meta.json'), 'utf8'))).toEqual({
+      absPath: movedWorkspace,
+    });
+    expect(fs.readFileSync(owner('maker-memory', memoryScopeDirName(movedWorkspace), 'project_notes.md'), 'utf8')).toBe(
+      'moved memory',
+    );
   });
 
   it('keeps copied files once the adoption finishes', async () => {

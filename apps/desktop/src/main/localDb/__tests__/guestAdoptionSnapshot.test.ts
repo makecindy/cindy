@@ -225,20 +225,30 @@ describe('guest adoption snapshot', () => {
     const to = teammateWorkspaceDir(owner, 'bot-1');
     const external = path.join(userData, 'external');
     const moved = path.join(guest, 'bots', 'moved');
+    const movedBotDir = path.join(guest, 'bots', 'bot-moved');
+    const movedBotWorkspace = path.join(movedBotDir, 'workspace');
+    const movedBotWorkspaceSub = path.join(movedBotWorkspace, 'sub');
+    const movedBotKey = `local:${movedBotWorkspace.replaceAll(path.sep, '/')}`;
     const worktree = path.join(external, 'worktree');
     const oldMemory = path.join(guest, 'maker-memory', memoryScopeDirName(from));
     const newMemory = path.join(owner, 'maker-memory', memoryScopeDirName(to));
     const fromKey = `local:${from.replaceAll(path.sep, '/')}`;
     const toKey = `local:${to.replaceAll(path.sep, '/')}`;
     mkdirSync(path.join(from, '.git', 'refs'), { recursive: true });
+    mkdirSync(movedBotDir, { recursive: true });
     mkdirSync(oldMemory, { recursive: true });
     mkdirSync(external);
     symlinkSync(external, moved, 'junction');
+    symlinkSync(external, movedBotWorkspace, 'junction');
+    writeFileSync(path.join(movedBotDir, 'SOUL.md'), 'moved buddy soul');
+    writeFileSync(path.join(movedBotDir, 'workbench.json'), JSON.stringify({
+      directories: [{ path: movedBotDir }, { path: movedBotWorkspace }],
+    }));
     writeFileSync(path.join(from, 'Cargo.lock'), 'locked');
     writeFileSync(path.join(oldMemory, 'meta.json'), JSON.stringify({ absPath: from }));
     writeFileSync(path.join(oldMemory, 'project_notes.md'), 'guest memory');
-    writeFileSync(path.join(guest, 'project-icons.json'), JSON.stringify({ icons: { [fromKey]: 'folder' } }));
-    const identities = { [fromKey]: [{ path: from, ino: '1' }] };
+    writeFileSync(path.join(guest, 'project-icons.json'), JSON.stringify({ icons: { [fromKey]: 'folder', [movedBotKey]: 'link' } }));
+    const identities = { [fromKey]: [{ path: from, ino: '1' }], [movedBotKey]: [{ path: movedBotWorkspace, ino: '2' }] };
     writeFileSync(path.join(guest, 'project-directories.json'), JSON.stringify({ directoryIdentities: identities }));
 
     const source = freshDb();
@@ -249,15 +259,22 @@ describe('guest adoption snapshot', () => {
     try {
       guestDb.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run('{"projectMode":true}');
       guestDb.prepare("UPDATE sessions SET working_dir = ?, project_dir = ?, extra_dirs = ?, writable_dirs = ?, worktree_path = ?, workspace_kind = 'project' WHERE id = 's-bot'")
-        .run(from, from, JSON.stringify([moved, from]), JSON.stringify([external, from]), worktree);
+        .run(from, from, JSON.stringify([moved, movedBotWorkspace, from]), JSON.stringify([external, movedBotWorkspaceSub, from]), worktree);
+      guestDb.prepare("UPDATE sessions SET working_dir = ?, project_dir = ? WHERE id = 's-visible'")
+        .run(movedBotWorkspace, movedBotWorkspaceSub);
       guestDb.prepare("UPDATE schedules SET working_dir = ?, inherited_project_dir = ?, source = 'project' WHERE id = 'sch-1'").run(from, from);
       guestDb.prepare("UPDATE schedules SET working_dir = ?, inherited_project_dir = ? WHERE id = 'sch-bot'").run(from, from);
-      guestDb.prepare('INSERT INTO recent_workdirs VALUES (?, 1), (?, 2), (?, 3)').run(from, to, moved);
-      guestDb.prepare('INSERT INTO project_aliases VALUES (?, ?, 1)').run(fromKey, 'Buddy');
-      guestDb.prepare('INSERT INTO project_automation_consents VALUES (?, 1, ?)').run(from, 'config');
+      guestDb.prepare("INSERT INTO schedules (id, name, prompt, cron_expr, timezone, agent_kind, status, source, working_dir, inherited_project_dir, created_at, updated_at) VALUES ('sch-moved', 'moved', 'run', '0 9 * * *', 'UTC', 'claude', 'active', 'project', ?, ?, 1, 1)")
+        .run(movedBotWorkspace, movedBotWorkspaceSub);
+      guestDb.prepare('INSERT INTO recent_workdirs VALUES (?, 1), (?, 2), (?, 3), (?, 4)').run(from, to, moved, movedBotWorkspace);
+      guestDb.prepare('INSERT INTO project_aliases VALUES (?, ?, 1), (?, ?, 1)').run(fromKey, 'Buddy', movedBotKey, 'Moved Buddy');
+      guestDb.prepare('INSERT INTO project_automation_consents VALUES (?, 1, ?), (?, 1, ?)').run(from, 'config', movedBotWorkspace, 'moved-config');
       guestDb.prepare(`INSERT INTO bot_runtime_snapshots
         (id, bot_id, session_id, profile_version, agent_kind, working_dir, memory_scope_key, status)
         VALUES ('runtime', 'bot-1', 's-bot', 1, 'codex', ?, ?, 'applied')`).run(from, from);
+      guestDb.prepare(`INSERT INTO bot_runtime_snapshots
+        (id, bot_id, session_id, profile_version, agent_kind, working_dir, memory_scope_key, status)
+        VALUES ('runtime-moved', 'bot-1', 's-visible', 1, 'codex', ?, ?, 'applied')`).run(movedBotWorkspace, movedBotWorkspace);
       await guestDb.backup(target);
     } finally {
       guestDb.close();
@@ -273,14 +290,19 @@ describe('guest adoption snapshot', () => {
       active.root = owner;
       active.client = { drizzle: targetDrizzle };
       expect(targetDb.prepare("SELECT working_dir, project_dir, extra_dirs, writable_dirs, worktree_path FROM sessions WHERE id = 's-bot'").get()).toEqual({
-        working_dir: to, project_dir: to, extra_dirs: JSON.stringify([moved, to]),
-        writable_dirs: JSON.stringify([external, to]), worktree_path: worktree,
+        working_dir: to, project_dir: to, extra_dirs: JSON.stringify([moved, movedBotWorkspace, to]),
+        writable_dirs: JSON.stringify([external, movedBotWorkspaceSub, to]), worktree_path: worktree,
       });
-      expect(ids(target, 'SELECT path FROM recent_workdirs WHERE last_used_at <= 3 ORDER BY last_used_at')).toEqual([to, moved]);
-      expect(targetDb.prepare('SELECT working_dir, memory_scope_key FROM bot_runtime_snapshots').get())
+      expect(targetDb.prepare("SELECT working_dir, project_dir FROM sessions WHERE id = 's-visible'").get()).toEqual({
+        working_dir: movedBotWorkspace, project_dir: movedBotWorkspaceSub,
+      });
+      expect(ids(target, 'SELECT path FROM recent_workdirs WHERE last_used_at <= 4 ORDER BY last_used_at')).toEqual([to, moved, movedBotWorkspace]);
+      expect(targetDb.prepare("SELECT working_dir, memory_scope_key FROM bot_runtime_snapshots WHERE id = 'runtime'").get())
         .toEqual({ working_dir: to, memory_scope_key: to });
-      expect(ids(target, 'SELECT project_key FROM project_aliases')).toEqual([toKey]);
-      expect(ids(target, 'SELECT working_dir FROM project_automation_consents')).toEqual([to]);
+      expect(targetDb.prepare("SELECT working_dir, memory_scope_key FROM bot_runtime_snapshots WHERE id = 'runtime-moved'").get())
+        .toEqual({ working_dir: movedBotWorkspace, memory_scope_key: movedBotWorkspace });
+      expect(ids(target, 'SELECT project_key FROM project_aliases ORDER BY project_key')).toEqual([toKey, movedBotKey].sort());
+      expect(ids(target, 'SELECT working_dir FROM project_automation_consents ORDER BY working_dir')).toEqual([to, movedBotWorkspace].sort());
       const opts = { id: 's-bot', workingDir: to, workspaceKind: 'project' } as MakerSessionCreateOpts;
       await prepareBotWorkspaceRuntime(opts);
       expect(opts).toMatchObject({ workingDir: to, projectDir: to, workspaceKind: 'project' });
@@ -290,8 +312,11 @@ describe('guest adoption snapshot', () => {
       const runner = withTeammateHomeGuard({ fire }, () => [], ownTeammateProjectState,
         async () => ({ canDispatch: () => true, confirmDispatch: async () => true }));
       const adoptedSchedules = targetDrizzle.select().from(schedules).all().map(scheduleToCamel);
-      expect(adoptedSchedules.map(({ source }) => source).sort()).toEqual(['bot', 'project']);
-      for (const schedule of adoptedSchedules) {
+      const movedSchedule = adoptedSchedules.find(({ id }) => id === 'sch-moved');
+      expect(movedSchedule).toMatchObject({ workingDir: movedBotWorkspace, inheritedProjectDir: movedBotWorkspaceSub });
+      const activeSchedules = adoptedSchedules.filter(({ id }) => id !== 'sch-moved');
+      expect(activeSchedules.map(({ source }) => source).sort()).toEqual(['bot', 'project']);
+      for (const schedule of activeSchedules) {
         expect(schedule).toMatchObject({ workingDir: to, inheritedProjectDir: to });
         await expect(runner.fire(schedule, { runId: schedule.id, firedAt: 1, signal: new AbortController().signal }))
           .resolves.toEqual({ sessionId: 's-bot' });
@@ -300,8 +325,15 @@ describe('guest adoption snapshot', () => {
       expect(readFileSync(path.join(to, 'Cargo.lock'), 'utf8')).toBe('locked');
       expect(readFileSync(path.join(newMemory, 'project_notes.md'), 'utf8')).toBe('guest memory');
       expect(JSON.parse(readFileSync(path.join(newMemory, 'meta.json'), 'utf8'))).toEqual({ absPath: to });
-      expect(JSON.parse(readFileSync(path.join(owner, 'project-icons.json'), 'utf8'))).toEqual({ icons: { [toKey]: 'folder' } });
-      expect(JSON.parse(readFileSync(path.join(owner, 'project-directories.json'), 'utf8'))).toEqual({ directoryIdentities: {} });
+      expect(JSON.parse(readFileSync(path.join(owner, 'project-icons.json'), 'utf8'))).toEqual({ icons: { [toKey]: 'folder', [movedBotKey]: 'link' } });
+      expect(JSON.parse(readFileSync(path.join(owner, 'project-directories.json'), 'utf8'))).toEqual({
+        directoryIdentities: { [movedBotKey]: [{ path: movedBotWorkspace, ino: '2' }] },
+      });
+      expect(readFileSync(path.join(owner, 'bots', 'bot-moved', 'SOUL.md'), 'utf8')).toBe('moved buddy soul');
+      expect(JSON.parse(readFileSync(path.join(owner, 'bots', 'bot-moved', 'workbench.json'), 'utf8'))).toEqual({
+        directories: [{ path: path.join(owner, 'bots', 'bot-moved') }, { path: movedBotWorkspace }],
+      });
+      expect(() => readFileSync(path.join(owner, 'bots', 'bot-moved', 'workspace'))).toThrow(/ENOENT/);
       expect(() => readFileSync(path.join(owner, 'bots', 'moved'))).toThrow(/ENOENT/);
     } finally {
       active.client = null;

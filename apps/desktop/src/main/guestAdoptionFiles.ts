@@ -235,16 +235,27 @@ async function copyDirectoryIfPresent(
   journal: CopyJournal,
   workspace = false,
   metadata?: { name: string; rewrite: MetadataRewrite },
+  deferredMetadata?: Array<{ source: string; target: string }>,
+  excluded?: string[],
 ): Promise<void> {
   for (const entry of directoryEntries(source)) {
     if (isSkippedEntry(entry.name, workspace)) continue;
     const from = path.join(source, entry.name);
     const to = path.join(target, entry.name);
     if (entry.isDirectory()) {
-      if (workspace && !(await ensureCopyDirectory(to, journal))) continue;
-      await copyDirectoryIfPresent(from, to, journal, workspace);
+      if (workspace && !(await ensureCopyDirectory(to, journal))) {
+        excluded?.push(from);
+        continue;
+      }
+      await copyDirectoryIfPresent(from, to, journal, workspace, undefined, undefined, excluded);
     } else if (entry.isFile()) {
-      await copyFileIfAbsent(from, to, journal, entry.name === metadata?.name ? metadata.rewrite : undefined);
+      if (deferredMetadata && entry.name === 'workbench.json') {
+        deferredMetadata.push({ source: from, target: to });
+      } else {
+        await copyFileIfAbsent(from, to, journal, entry.name === metadata?.name ? metadata.rewrite : undefined);
+      }
+    } else {
+      excluded?.push(from);
     }
   }
 }
@@ -335,7 +346,7 @@ export async function copyGuestOwnerFiles(
   await discardGuestOwnerFileCopies(userDataDir, toOwnerId);
   const journal = await CopyJournal.open(userDataDir, toOwnerId);
   try {
-    const workspaces: GuestAdoptionWorkspace[] = [];
+    const workspaces: Array<{ source: string; target: string; excluded?: string[] }> = [];
     if (selection.partners) {
       for (const directory of GUEST_ADOPTION_PARTNER_DIRS) {
         const entries = directoryEntries(from(directory)).filter((entry) => !isSkippedEntry(entry.name));
@@ -348,11 +359,15 @@ export async function copyGuestOwnerFiles(
         }
       }
     }
+    const deferredMetadata: Array<{ source: string; target: string }> = [];
+    for (const workspace of workspaces) {
+      const excluded: string[] = [];
+      await copyDirectoryIfPresent(workspace.source, workspace.target, journal, true, undefined, deferredMetadata, excluded);
+      if (excluded.length) workspace.excluded = excluded;
+    }
     const map = guestAdoptionPathMapper(workspaces);
-    for (const { source, target } of workspaces) {
-      await copyDirectoryIfPresent(source, target, journal, true, {
-        name: 'workbench.json', rewrite: (raw) => rewriteWorkbench(raw, map),
-      });
+    for (const { source, target } of deferredMetadata) {
+      await copyFileIfAbsent(source, target, journal, (raw) => rewriteWorkbench(raw, map));
     }
     for (const file of GUEST_ADOPTION_SETTINGS_FILES) await copyFileIfAbsent(from(file), to(file), journal);
     if (selection.projects) {
