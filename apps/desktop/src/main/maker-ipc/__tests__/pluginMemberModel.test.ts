@@ -26,6 +26,7 @@ it('only accepts explicit local model fields and a scoped target', () => {
     { companionId: 'bot', route },
     { ...lead, project: undefined },
     { ...worker, workerSessionId: '' },
+    { ...lead, route: { ...route, model: 'next\u001fmodel' } },
     { ...lead, route: { ...route, permissionMode: 'auto' } },
     { ...worker, route: { ...route, agentDeviceId: 'another' } },
   ])

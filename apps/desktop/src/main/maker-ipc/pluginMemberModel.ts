@@ -46,7 +46,8 @@ const valid = (x: unknown): x is string =>
   typeof x === 'string' &&
   x.length <= 4096 &&
   !!x.trim() &&
-  !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(x);
+  !Array.from(x).some((character) => character.charCodeAt(0) < 32) &&
+  !/[\u007f\u202a-\u202e\u2066-\u2069]/u.test(x);
 
 export function parseMemberModel(value: unknown): Request | null {
   const r = value as Partial<Request> | null;
