@@ -886,6 +886,55 @@ describe('prosemirror-view composition ownership, MarkViewDesc.slice, DOMObserve
     host.remove();
   });
 
+  it('reuses the paragraph, enclosing mark, chip and composing text node across updates during an active composition', () => {
+    const schema = createPmSchema();
+    const doc = schema.node('doc', null, [
+      schema.node('paragraph', null, [
+        schema.text('ab', [schema.mark('em')]),
+        schema.node('chip', { label: 'chip' }),
+        schema.text('cd'),
+      ]),
+    ]);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const view = new EditorView(host, { state: EditorState.create({ schema, doc }) });
+    activeViews.push(view);
+
+    const paragraphEl = view.dom.querySelector('p')!;
+    const emEl = view.dom.querySelector('em')!;
+    const chipEl = view.dom.querySelector('[data-chip]')!;
+    const composingText = emEl.firstChild as Text;
+
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 3)));
+    view.dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    mutateTextAndFlush(view, composingText, 'abx');
+
+    const expectStable = (text: string) => {
+      expect(view.state.doc.textContent).toBe(text);
+      expect(view.dom.querySelector('p')).toBe(paragraphEl);
+      expect(view.dom.querySelector('em')).toBe(emEl);
+      expect(view.dom.querySelector('[data-chip]')).toBe(chipEl);
+      expect(emEl.firstChild).toBe(composingText);
+      expect(composingText.isConnected).toBe(true);
+    };
+    expectStable('abxcd');
+
+    view.dispatch(view.state.tr.setMeta('unrelated', true));
+    expectStable('abxcd');
+
+    view.dispatch(view.state.tr.insertText('e', view.state.doc.content.size - 1));
+    expectStable('abxcde');
+
+    mutateTextAndFlush(view, composingText, 'abxy');
+    expectStable('abxycde');
+
+    endComposition(view);
+    expect(view.state.doc.textContent).toBe('abxycde');
+    expect(view.dom.textContent).toBe('abxychipcde');
+    expect(view.dom.querySelectorAll('[data-chip]')).toHaveLength(1);
+    host.remove();
+  });
+
   it('rejects uneditable/widget upward escape, detached composition nodes, custom chrome, and empty text nodes', () => {
     const schema = createPmSchema();
     const doc = schema.node('doc', null, [
