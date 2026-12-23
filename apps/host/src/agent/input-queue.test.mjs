@@ -113,7 +113,7 @@ import { createHostRuntimePluginSettings, createHostTaskRuntimePlugins } from '.
 import { createRuntimePluginHost } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.ts';
 import { writeRuntimePluginSettings } from '../../../desktop/src/main/maker-host/runtime-plugin-settings.ts';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
-import { forgetSessionLastLiveUsage, hasSessionZeroUsageFailure } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
+import { forgetSessionLastLiveUsage } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
 import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
 import { ownerScopedPath as dataOwnerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
@@ -2787,35 +2787,6 @@ test('persists error message and updates projection when turn fails', async () =
   const errorMessages = h.persisted.filter((m) => m.role === 'error');
   assert.equal(errorMessages.length, 1);
   assert.match(errorMessages[0].content.message, /Auth failed: 403/);
-});
-
-test('terminal error usage invalidates an earlier zero-usage failure after progress', async t => {
-  const h = createHarness();
-  const id = 'terminal-usage-after-progress';
-  const nativeId = 'native-terminal-usage';
-  t.after(async () => {
-    await h.queue.dispose();
-    forgetSessionLastLiveUsage(id);
-  });
-  await enqueue(h, id, { clientId: 'first', text: 'first' });
-  const session = h.maker.getSession(id);
-  session.sdkSessionId = nativeId;
-  session.getUsageSnapshot = () => ({ contextTokens: 0, contextWindow: 250_000 });
-  session.emit({ type: 'error', data: { message: '403 Forbidden', isTerminal: true } });
-  await waitFor(() => !h.queue.projection(id).turnInProgress);
-  assert.equal(hasSessionZeroUsageFailure(id, nativeId), true);
-
-  await enqueue(h, id, { clientId: 'next', text: 'next' });
-  await h.queue.resume(id);
-  await waitFor(() => session.sent.length === 2);
-  session.emit({ type: 'text', data: { text: 'partial reply', isFinal: true } });
-  session.emit({ type: 'error', data: {
-    message: 'Provider failed after producing output',
-    isTerminal: true,
-    usage: { inputTokens: 120_000 },
-  } });
-  await waitFor(() => !h.queue.projection(id).turnInProgress);
-  assert.equal(hasSessionZeroUsageFailure(id, nativeId), false);
 });
 
 test('concurrent enqueue reserves the turn before asynchronous preparation', async () => {

@@ -70,10 +70,6 @@ import { uiText } from '../../../desktop/src/main/uiText.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { isGatewayProxyTokenRecoveryErrorEventForProvider } from '../../../desktop/src/main/maker-ipc/gatewayProxyTokenRecovery.ts';
 import { contextSnapshotForEvent } from '../../../desktop/src/main/maker-ipc/sessionContextSnapshot.ts';
-import {
-  forgetSessionZeroUsageFailure,
-  rememberSessionZeroUsageFailure,
-} from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
 import { recordHostContextSnapshot } from './context-usage.ts';
 import { readTerminalTurnErrorSignals } from '../../../desktop/src/main/maker-ipc/terminalTurnErrorSignals.ts';
 import { isForegroundRunningStatus, noteAutoResumeProgress, noteForegroundTurnStarted, settleAutoResumeAttemptOnDone,
@@ -718,31 +714,10 @@ export function createTurnExecutor(deps) {
           return;
         }
         receivedTerminalError = { generation, revision };
-        const hasRecoverableContext =
-          session.resumedFromNativeSession === true ||
-          autoResumeStepDeps()?.interruptedTurnAutoResumeGuard.hasObservedProgress?.(sessionId) === true;
-        if (!event.runtimeRecovery && event.data?.reason !== 'remote_daemon_closed') {
-          rememberSessionZeroUsageFailure(
-            sessionId,
-            session.sdkSessionId,
-            session.getUsageSnapshot?.(),
-            event.data?.usage,
-            !hasRecoverableContext,
-          );
-        }
         const data = typeof event.data === 'object' && event.data ? event.data : { message: event.message ?? event.data };
         event = { ...event, data: { ...data, errorInstanceId: errorReceipts.observe(session), hostProjectionVersion: nextHostProjectionVersion() } };
       } else if (prepared && currentGeneration && event.type === 'status' && isForegroundRunningStatus(event.data, event)) {
         errorReceipts.clear(session);
-      }
-      if (prepared && currentGeneration && event.type === 'done' && event.turnScope !== 'background'
-        && !isTurnContinuationBoundaryEvent(event) && !isTerminalTurnErrorEvent(event)
-        && event.data?.silentStop !== true && isSuccessfulAssistantReplyDoneData(event.data)) {
-        const generation = event.sessionTurnGeneration ?? learnTurn?.generation ?? learnTurn?.previousGeneration;
-        const revision = session.getProviderInitiatedTurnRevision?.() ?? 0;
-        if (!(receivedTerminalError?.generation === generation && receivedTerminalError?.revision === revision)) {
-          forgetSessionZeroUsageFailure(sessionId);
-        }
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
       const handedOver = prepared && handTerminalToCoordinator(sessionId, event, session);
@@ -756,9 +731,6 @@ export function createTurnExecutor(deps) {
       const turn = turns.get(sessionId);
       if (!turn || turn.session !== session || !deps.isCurrent()) return;
       const contextSnapshot = contextSnapshotForEvent(session, event);
-      if (contextSnapshot && contextSnapshot.contextTokens > 0) {
-        forgetSessionZeroUsageFailure(sessionId);
-      }
       const recordContextSnapshot = () => {
         if (contextSnapshot) void recordHostContextSnapshot(sessionId, contextSnapshot.contextTokens, contextSnapshot.contextWindow);
       };

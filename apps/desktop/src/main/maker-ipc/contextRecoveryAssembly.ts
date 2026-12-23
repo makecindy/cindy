@@ -1,6 +1,5 @@
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { handoffPreviewText } from './agentHandoff.js';
-import { forgetSessionLastLiveUsage } from './sessionLastLiveUsage.js';
 import type { ClaimedOversizedInput, ContextOverflowRolloverDeps } from './contextOverflowRollover.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
 import type { AgentMeta } from '../../renderer/lib/ccAgent.types';
@@ -330,7 +329,6 @@ export interface RecoveryCallbackPorts {
 export function contextRecoveryRebuilt(
   ports: RecoveryCallbackPorts, ...[sessionId, source]: Parameters<NonNullable<ContextOverflowRolloverDeps['onRebuilt']>>
 ): void {
-  forgetSessionLastLiveUsage(sessionId);
   const coordinator = ports.getCoordinator();
   if (source !== 'account-selection' && !coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
     coordinator?.clearError(sessionId);

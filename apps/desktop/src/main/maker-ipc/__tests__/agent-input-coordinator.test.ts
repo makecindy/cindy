@@ -1,3 +1,4 @@
+import { rebuildAndClearPendingSwitch, restartBotRuntime } from '../botRuntimeRestart.js';
 import { assertBotDmThreadInputAllowed } from '../botDmThreadInputGuard.js';
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
@@ -78,7 +79,7 @@ import {
 import { isBotCandidateUnavailable } from '../botCandidateRecovery.js';
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
 import { createSessionRuntimeFallback } from '../sessionRuntimeFallback.js';
-import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, performSessionAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
+import { applyPendingAgentSwitchIfIdle, capturePendingAgentSwitchForClear, clearPendingAgentSwitchIfUnchanged, createPendingAgentSwitchRegistry, performSessionAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
@@ -183,6 +184,68 @@ const mocks = vi.hoisted(() => {
     touchUserSendInDb: vi.fn(async () => {}),
     logger,
   };
+});
+
+it('dispatches a companion queue head once after restart clears a failed model choice', async () => {
+  const h = createHarness();
+  const sid = 'companion-restart-failed-choice';
+  const pending = createPendingAgentSwitchRegistry();
+  const row: AgentSwitchSessionRow = { id: sid, source: 'bot', status: 'active',
+    agentKind: 'pi', model: 'old', providerId: 'old-provider', sdkSessionId: 'old-native',
+    remoteHostId: null, orcaRole: null };
+  const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+    pendingSwitches: pending, getSessionRow: async () => row,
+    getLiveSession: () => ({ isTurnRunning: () => false }),
+    selectSameAgentModel: vi.fn(async () => {
+      throw Object.assign(new Error('current context usage is unknown'), { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    }),
+    closeSession: vi.fn(async () => {}), listMessagesForHandoff: async () => [],
+    applyAgentSwitchToDb: vi.fn(),
+    setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
+    applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(),
+    bootstrapSwitchedSession: vi.fn(), withCloseSuppressed: (_id, run) => run(),
+    log: { info: vi.fn(), warn: vi.fn() },
+  };
+  await pending.set(sid, {
+    sameAgentSelection: true, targetAgentKind: 'pi', model: 'chosen',
+    providerId: 'chosen-provider', rememberLocalSelection: true, targetAgentDeviceId: null,
+  });
+  const acceptedSend = h.sendToAgent.getMockImplementation()!;
+  const dispatched = vi.fn(acceptedSend);
+  h.sendToAgent.mockImplementation(async (...args) => {
+    await applyPendingAgentSwitchIfIdle(switchDeps, sid);
+    return dispatched(...args);
+  });
+  await h.coordinator.ensureQueueRestored(sid);
+  h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
+  await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head' }));
+  expect(pending.get(sid)).toMatchObject({
+    requiresModelReselection: true,
+    reselectionFailureCode: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+  });
+  expect(dispatched).not.toHaveBeenCalled();
+
+  await restartBotRuntime(sid, () => {}, {
+    stopInput: (id) => h.coordinator.stop(id, { keepQueue: true, pauseQueue: true, resumeOnUserInput: true }),
+    withSessionLock: (_id, run) => run(),
+    rebuild: (id, assertCurrent) => rebuildAndClearPendingSwitch(id, assertCurrent, {
+      capturePending: (targetId) => capturePendingAgentSwitchForClear(pending, targetId),
+      prepareRebuild: async (targetId, assertCanCommit) => {
+        assertCanCommit();
+        h.coordinator.clearError(targetId);
+      },
+      clearPendingIfUnchanged: (targetId, captured) =>
+        clearPendingAgentSwitchIfUnchanged(pending, targetId, captured),
+    }),
+    onClosed: (id) => h.coordinator.onSessionClosed(id),
+  });
+  h.coordinator.resume(sid);
+  await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+  await flush();
+  expect(dispatched).toHaveBeenCalledOnce();
+  expect(dispatched.mock.calls[0]?.[3].persistUserMessage?.clientId).toBe('original-client');
+  expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  expect(switchDeps.selectSameAgentModel).toHaveBeenCalledOnce();
 });
 
 it('retains a companion queue head when its explicit cross-engine target becomes unavailable', async () => {

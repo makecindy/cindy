@@ -27,11 +27,6 @@ import {
   createSelectSameAgentModel,
 } from '../sessionRuntimeSelectionLanding.js';
 import { createHandleSetModel, type SessionRuntimeSelectionPorts } from '../sessionRuntimeSelectionApply.js';
-import {
-  _resetSessionLastLiveUsageForTests,
-  rememberSessionLastLiveUsage,
-  rememberSessionZeroUsageFailure,
-} from '../sessionLastLiveUsage.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
@@ -53,7 +48,6 @@ afterEach(() => {
   clearSessionProvider('pi-pool-window');
   clearSessionRuntimeControlState('pi-pool-window');
   clearSessionRuntimeControlState('acp-busy-session');
-  _resetSessionLastLiveUsageForTests();
   setDiscoveredCodexModels([]);
   setActiveCatalog(BUNDLED_CATALOG);
   limits.target = 272_000;
@@ -102,7 +96,7 @@ async function selectPoolModel(
     setModel, setEffort: vi.fn(), setFastMode: vi.fn(),
   };
   let active = options.cold ? undefined : live;
-  const rehydrate = vi.fn(async () => { live.model = row.model; active = live; });
+  const rehydrate = vi.fn(async () => { active = live; });
   const prepareModelWindowSwitch = vi.fn(async () => 'not-needed' as const);
   const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
   const budget = createSessionContextBudget({
@@ -451,110 +445,6 @@ describe('Pi account-pool model window selection', () => {
     expect(getContextUsage).toHaveBeenCalledOnce();
     expect(f.live.setModel).not.toHaveBeenCalled();
     expect(f.closeSession).not.toHaveBeenCalled();
-  });
-
-  it('allows fallback to a smaller window when the current native session failed before producing any usage', async () => {
-    limits.target = 240_000;
-    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
-    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
-    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    rememberSessionZeroUsageFailure(f.row.id, f.row.sdkSessionId, { contextTokens: 0 });
-    await expect(f.select(f.row.id, target, 'openai', undefined, { effort: null, fastMode: false }, {
-      source: 'fallback',
-    })).resolves.toMatchObject({ deferred: false, superseded: false });
-    expect(f.live.setModel).toHaveBeenCalledOnce();
-    expect(f.row.model).toBe(target);
-  });
-
-  it('allows switching to an unverified catalog window after a zero-usage failure when Pi reports the target window', async () => {
-    limits.target = null;
-    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
-    const openai = f.catalog.providers.find(item => item.id === 'openai')!;
-    Object.assign(openai, { connected: true });
-    const pooledTarget = openai.models.pi!.find(item => item.id === target)!;
-    pooledTarget.contextWindowVerified = false;
-    delete (pooledTarget as { contextWindow?: number }).contextWindow;
-    delete pooledTarget.discoveredMetadata;
-    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    await expect(f.select(f.row.id, target, 'openai', undefined, { effort: null, fastMode: false }, {
-      source: 'fallback',
-    })).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
-    rememberSessionZeroUsageFailure(f.row.id, f.row.sdkSessionId, { contextTokens: 0 });
-    await expect(f.select(f.row.id, target, 'openai', undefined, { effort: null, fastMode: false }, {
-      source: 'fallback',
-    })).resolves.toMatchObject({ deferred: false, superseded: false });
-    expect(f.live.setModel).toHaveBeenCalledOnce();
-    expect(f.row.model).toBe(target);
-  });
-
-  it('prefers live Pi getContextUsage over a zero-usage failure marker', async () => {
-    limits.target = 240_000;
-    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
-    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    rememberSessionZeroUsageFailure(f.row.id, f.row.sdkSessionId, { contextTokens: 0 });
-    const zeroUsage = vi.fn(async () => ({ totalTokens: 0 }));
-    Object.assign(f.live, { getContextUsage: zeroUsage });
-    await expect(f.apply()).resolves.toMatchObject({ deferred: false });
-    expect(zeroUsage).toHaveBeenCalledOnce();
-
-    const oversized = await selectPoolModel('hot', 'local', { finalWindow: 100_000 });
-    Object.assign(oversized.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    rememberSessionZeroUsageFailure(oversized.row.id, oversized.row.sdkSessionId, { contextTokens: 0 });
-    Object.assign(oversized.live, { getContextUsage: vi.fn(async () => ({ totalTokens: 110_000 })) });
-    await expect(oversized.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
-    Object.assign(oversized.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
-    await expect(oversized.select(oversized.row.id, target, 'openai', undefined, { effort: null, fastMode: false }, {
-      source: 'fallback',
-    })).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
-
-    const oversizedBeforeApply = await selectPoolModel('hot', 'local', { finalWindow: 100_000 });
-    limits.target = 100_000;
-    Object.assign(oversizedBeforeApply.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    rememberSessionZeroUsageFailure(
-      oversizedBeforeApply.row.id,
-      oversizedBeforeApply.row.sdkSessionId,
-      { contextTokens: 0 },
-    );
-    Object.assign(oversizedBeforeApply.live, { getContextUsage: vi.fn(async () => ({ totalTokens: 110_000 })) });
-    await expect(oversizedBeforeApply.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
-    Object.assign(oversizedBeforeApply.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
-    await expect(oversizedBeforeApply.select(
-      oversizedBeforeApply.row.id,
-      target,
-      'openai',
-      undefined,
-      { effort: null, fastMode: false },
-      { source: 'fallback' },
-    )).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
-    limits.target = 240_000;
-
-    const timedOut = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
-    Object.assign(timedOut.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    rememberSessionZeroUsageFailure(timedOut.row.id, timedOut.row.sdkSessionId, { contextTokens: 0 });
-    Object.assign(timedOut.live, {
-      getContextUsage: vi.fn().mockRejectedValue(Object.assign(new Error('timeout'), { code: 'PI_RPC_TIMEOUT' })),
-    });
-    await expect(timedOut.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
-  });
-
-  it('keeps blocking when zero-usage failure is for another native session or prior live usage was positive', async () => {
-    limits.target = 240_000;
-    const otherNative = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
-    Object.assign(otherNative.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
-    Object.assign(otherNative.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    rememberSessionZeroUsageFailure(otherNative.row.id, 'different-native', { contextTokens: 0 });
-    await expect(otherNative.select(otherNative.row.id, target, 'openai', undefined, { effort: null, fastMode: false }, {
-      source: 'fallback',
-    })).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
-
-    const hadUsage = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
-    Object.assign(hadUsage.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
-    Object.assign(hadUsage.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    rememberSessionZeroUsageFailure(hadUsage.row.id, hadUsage.row.sdkSessionId, { contextTokens: 0 });
-    rememberSessionLastLiveUsage(hadUsage.row.id, { contextTokens: 80_000, contextWindow: 250_000 });
-    await expect(hadUsage.select(hadUsage.row.id, target, 'openai', undefined, { effort: null, fastMode: false }, {
-      source: 'fallback',
-    })).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
   });
 
   it('uses the account-pool row and its override before reporting a rebuild refusal', async () => {

@@ -2004,8 +2004,17 @@ describe('same-engine selection at send', () => {
     expect(pending.get('s1')?.requiresModelReselection).toBe(true);
     expect((await choices.read('s1'))?.choice.kind).toBe('manual');
 
+    const captured = pending.get('s1');
+    const saved = await choices.read('s1');
+    prepareNativeSessionRecovery.mockRejectedValueOnce(new Error('rebuild failed'));
+    await expect(restart()).rejects.toThrow('rebuild failed');
+    expect(pending.get('s1')).toBe(captured);
+    expect(await choices.read('s1')).toEqual(saved);
+    expect(onPendingCleared).not.toHaveBeenCalled();
+    expect(onClosed).not.toHaveBeenCalled();
+
     await restart();
-    expect(prepareNativeSessionRecovery).toHaveBeenCalledTimes(1);
+    expect(prepareNativeSessionRecovery).toHaveBeenCalledTimes(2);
     expect(onPendingCleared).toHaveBeenCalledTimes(1);
     expect(onPendingCleared).toHaveBeenCalledWith('s1');
     expect(onClosed).toHaveBeenCalledTimes(1);

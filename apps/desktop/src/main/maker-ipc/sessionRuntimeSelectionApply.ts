@@ -29,11 +29,7 @@ import { readSshCodexModelList, assertSshCodexModel } from '../remote-ssh/codex-
 import { projectPendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 import { assertStoredLocalModelAvailable } from './modelRouteAdmission.js';
 import { closeRejectedRuntimeAndRestoreControlStores, applyRuntimeSetModelChange } from './runtimeSetModel.js';
-import {
-  forgetSessionZeroUsageFailure,
-  getSessionLastLiveUsage,
-  hasSessionZeroUsageFailure,
-} from './sessionLastLiveUsage.js';
+import { getSessionLastLiveUsage } from './sessionLastLiveUsage.js';
 import { describeMissingColdPiConnection, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
 import { classifyColdPiRehydrationOutcome } from './coldPiRehydration.js';
 import { resolveVerifiedContextWindow } from '../maker-host/catalog-to-descriptors.js';
@@ -1316,14 +1312,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         if (runtimeRouteChanged && runtimeStatus.sdkSessionId && (runtimeStatus.lastTurnEndedAt ?? 0) > 0 && contextTokens <= 0 &&
             !modelSwitchPreservesContextWindow(budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow)) {
-          let piUsageProbeRan = false;
-          let piUsageProbeConfirmedZero = false;
           if (runtimeAgentKind === 'pi' && internalOptions.applyingUserSelectionOnSend &&
               (piPreview?.action === 'hot' || piPreview?.action === 'refresh') &&
               localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
               contextTokensKnown && liveContextTokens === 0 && verifiedTargetWindow &&
               liveSessionBeforeRouteChange?.getContextUsage) {
-            piUsageProbeRan = true;
             const usage = await liveSessionBeforeRouteChange.getContextUsage().catch((error: unknown) => {
               const diagnostic = error instanceof Error && 'code' in error && error.code === 'PI_RPC_TIMEOUT'
                 ? 'PI_RPC_TIMEOUT' : 'PI_USAGE_READ_FAILED';
@@ -1332,22 +1325,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             });
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
-            const isSameLiveSession = maker.getSession(sessionId) === liveSessionBeforeRouteChange;
-            if (isSameLiveSession && usage && Number.isFinite(usage.totalTokens) && usage.totalTokens > 0) {
-              forgetSessionZeroUsageFailure(sessionId);
-              if (shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
-                verifiedPiContextTokens = usage.totalTokens;
-              }
-            } else if (isSameLiveSession && usage && usage.totalTokens === 0) {
-              piUsageProbeConfirmedZero = true;
+            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage && usage.totalTokens > 0 &&
+                shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
+              verifiedPiContextTokens = usage.totalTokens;
             }
           }
-          const allowZeroUsageFailureSwitch =
-            contextTokensKnown &&
-            contextTokens === 0 &&
-            hasSessionZeroUsageFailure(sessionId, runtimeStatus.sdkSessionId) &&
-            (!piUsageProbeRan || piUsageProbeConfirmedZero);
-          if (verifiedPiContextTokens === undefined && !allowZeroUsageFailureSwitch) {
+          if (verifiedPiContextTokens === undefined) {
             throwContextUsageUnknownError(
               localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
               'current context usage is unknown and the target window cannot be verified to retain it',

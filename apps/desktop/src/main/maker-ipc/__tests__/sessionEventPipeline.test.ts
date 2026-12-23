@@ -18,10 +18,6 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import { newRuntimeState, translateSdkMessage } from '../../../../../../packages/maker-core/src/agents/claude-code/translator.js';
 import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker.js';
 import { resolveModelSwitchContextTokens } from '../modelSwitchGateInput.js';
-import {
-  _resetSessionLastLiveUsageForTests,
-  hasSessionZeroUsageFailure,
-} from '../sessionLastLiveUsage.js';
 import { createPiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import { openAcpSession } from '../../../../../../packages/maker-core/src/agents/acp/session.js';
 import type { AcpLineTransport } from '../../../../../../packages/maker-core/src/agents/acp/line-transport.js';
@@ -344,7 +340,6 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     close: vi.fn(async () => {
       ended.resolve();
     }),
-    getUsageSnapshot: () => ({ contextTokens: 0, contextWindow: 0, tokenUsage: 0, costUsd: 0 }),
     setInteractionResolver: vi.fn(),
     async *events() {
       await ended.promise;
@@ -1068,45 +1063,6 @@ describe('production Session event pipeline', () => {
         { reason: 'acp-request-failed', providerId: AGY_PROVIDER, hasRecoverableSessionContext: true },
       ]);
     } finally {
-      await h.dispose();
-    }
-  });
-
-  it.each([
-    { name: 'output without usage', progress: true, expected: false },
-    { name: 'positive error usage', usage: { inputTokens: 120_000 }, expected: false },
-    { name: 'successful completion', success: true, expected: false },
-    { name: 'another empty 403', expected: true },
-    { name: 'resumed native session', resumed: true, expected: false },
-    { name: 'positive context snapshot', contextTokens: 1200, expected: false },
-  ])('records a zero-usage failure after a first 403 and $name only when eligible', async ({
-    progress, usage, success, resumed, contextTokens, expected,
-  }) => {
-    _resetSessionLastLiveUsageForTests();
-    const h = harness();
-    h.deps.redactEventForRenderer.mockImplementation(value => value);
-    Object.defineProperty(h.session, 'sdkSessionId', { value: 'pi-native-403', configurable: true });
-    const forbidden = { message: '403 Forbidden', errorStatus: 403, isTerminal: true };
-    let snapshotTokens = 0;
-    let observedProgress = false;
-    h.session.getUsageSnapshot = () => ({
-      contextTokens: snapshotTokens, contextWindow: 250_000, tokenUsage: snapshotTokens, costUsd: 0,
-    });
-    h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => observedProgress);
-    try {
-      h.emit(event('error', forbidden, { source: 'pi' }));
-      expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(true);
-
-      observedProgress = progress ?? false;
-      snapshotTokens = contextTokens ?? 0;
-      Object.defineProperty(h.session, 'resumedFromNativeSession', { value: resumed ?? false, configurable: true });
-      h.emit(event('status', { isRunning: true }, { source: 'pi' }));
-      h.emit(success
-        ? event('done', {}, { source: 'pi' })
-        : event('error', { ...forbidden, usage }, { source: 'pi' }));
-      expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(expected);
-    } finally {
-      _resetSessionLastLiveUsageForTests();
       await h.dispose();
     }
   });
@@ -5748,7 +5704,6 @@ it('publishes a direct report terminal while the provider send is unresolved', a
   const h = harness({
     id: 'native', agentKind: 'claude-code', model: 'fixture',
     async send() { sendEntered.resolve(); await finishSend.promise; },
-    getUsageSnapshot: () => ({ contextTokens: 0, contextWindow: 0, tokenUsage: 0, costUsd: 0 }),
     isTurnRunning: () => false, setInteractionResolver() {},
     events: () => events, async close() { events.end(); },
   } as unknown as AgentSessionHandle, 'claude-code');
