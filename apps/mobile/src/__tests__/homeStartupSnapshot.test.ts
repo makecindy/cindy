@@ -66,6 +66,7 @@ it('prefetches Home with the active account and relay directory scope', () => {
 
 const user = 'test-owner';
 let key = '';
+let scopeKey = '';
 const row = (id: string, deviceId: string) => ({
   id, title: id, userId: user, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceId, status: 'active',
   workingDir: '', workspaceKind: 'dialogue', model: 'test', agentKind: 'cc',
@@ -82,6 +83,7 @@ async function boot(preferencesReady = true, savedList?: string) {
   const active: { current: unknown } = { current: null };
   setMobileAuthOwner(user);
   const homeDeviceDirectoryScopeKey = cache.getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+  scopeKey = homeDeviceDirectoryScopeKey;
   key = cache.__testing.storageKeyForUser(user, homeDeviceDirectoryScopeKey);
   await cache.cacheHomeListSnapshot(user, [row('old-a', 'a'), row('old-b', 'b')], homeDeviceDirectoryScopeKey);
   const snapshot = JSON.parse(disk.get(key)!);
@@ -390,7 +392,7 @@ it('keeps tasks created by other tasks hidden from launch until each computer re
     createdBySession: { kind: 'session', sessionId: 'own', deviceId: 'a', title: 'Own task' },
   }]);
   expect(before.inbox(true)['inbox-inbox']).toEqual(['old-b', 'own']);
-  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions());
+  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions(), scopeKey);
   before.cancel();
 
   const after = await relaunch(disk.get(key)!);
@@ -403,7 +405,7 @@ it('keeps running tasks in Working from launch until their computer reports', as
   before.deliver();
   await advance();
   before.showWork({ running: ['old-a', 'old-b'] });
-  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions());
+  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions(), scopeKey);
   before.cancel();
 
   const after = await relaunch(disk.get(key)!);
@@ -426,7 +428,7 @@ it('trusts a live result over the saved running state before the list arrives', 
   before.deliver();
   await advance();
   before.showWork({ running: ['old-a', 'old-b'] });
-  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions());
+  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions(), scopeKey);
   before.cancel();
 
   const after = await relaunch(disk.get(key)!);
@@ -440,7 +442,7 @@ it('does not save a running task that is waiting for an answer as Working', asyn
   before.deliver();
   await advance();
   before.showWork({ running: ['old-a', 'old-b'], waiting: ['old-a'] });
-  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions());
+  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions(), scopeKey);
   before.cancel();
   const after = await relaunch(disk.get(key)!);
   expect(after.inbox()).toMatchObject({ 'inbox-inbox': ['old-a'], 'inbox-working': ['old-b'] });
@@ -455,7 +457,7 @@ it('keeps a handled team lead in Working from launch while its members are follo
   } as RemoteSession);
   remoteSessionStore.setDeviceSessions('a', 'a', [lead('handled', '2026-10-01T01:00:00Z'), lead('new-result', null)]);
   before.showWork({ leadFollowing: ['handled', 'new-result'].map(id => orcaLeadSessionKey(id, 'a')) });
-  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions());
+  await cache.cacheHomeListSnapshot(user, remoteSessionStore.getSessions(), scopeKey);
   before.cancel();
   const after = await relaunch(disk.get(key)!);
   expect(after.inbox()).toMatchObject({ 'inbox-inbox': ['new-result', 'old-b'], 'inbox-working': ['handled'] });

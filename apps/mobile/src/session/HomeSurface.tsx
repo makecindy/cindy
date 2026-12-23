@@ -1450,7 +1450,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           applyRemoteScheduleTimingsToIndex(nextIndex, timings),
         ));
         if (followUps.changed) {
-          scheduleHomeListSnapshotPersist(homeCacheUserId, () => remoteSessionStore.getSessions());
+          scheduleHomeListSnapshotPersist(homeCacheUserId, () => remoteSessionStore.getSessions(), undefined, homeDeviceDirectoryScopeKey);
         }
         if (homeScheduleIndexDirtyRef.current.get(deviceId) === pendingSeq) {
           homeScheduleIndexDirtyRef.current.delete(deviceId);
