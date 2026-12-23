@@ -392,6 +392,99 @@ describe('runQuitDisposers', () => {
 
     expect(postRan).toBe(true);
   });
+
+  it('logs sync, async and post-async phases with disposer progress', async () => {
+    const { onQuit, runQuitDisposers } = await freshLifecycle();
+    onQuit('sync-one', () => {}, 'sync');
+    onQuit('async-one', async () => {}, 'async');
+    onQuit('post-one', () => {}, 'post-async');
+
+    await runQuitDisposers(1000);
+
+    const info = mocks.logger.info.mock.calls.map(([message]) => String(message));
+    expect(info).toEqual([
+      'quitDisposers sync phase start count=1',
+      'quitDisposers sync disposer "sync-one" begin',
+      'quitDisposers sync phase done completed=1/1',
+      'quitDisposers async phase start count=1 names=["async-one"]',
+      'quitDisposers async disposer "async-one" settled completed=1/1 pending=[]',
+      'quitDisposers async phase done completed=1/1',
+      'quitDisposers post-async phase start count=1',
+      'quitDisposers post-async disposer "post-one" begin',
+      'quitDisposers post-async disposer "post-one" done',
+      'quitDisposers post-async phase done completed=1/1',
+    ]);
+  });
+
+  it('lists only pending async disposers in the timeout warning and completion progress', async () => {
+    vi.useFakeTimers();
+    const { onQuit, runQuitDisposers } = await freshLifecycle();
+    onQuit('fast', async () => {}, 'async');
+    onQuit('slow', () => new Promise<void>(() => {}), 'async');
+    onQuit('slower', () => new Promise<void>(() => {}), 'async');
+
+    const quitting = runQuitDisposers(50);
+    await vi.advanceTimersByTimeAsync(50);
+    await quitting;
+
+    const info = mocks.logger.info.mock.calls.map(([message]) => String(message));
+    expect(info).toContain(
+      'quitDisposers async disposer "fast" settled completed=1/3 pending=["slow", "slower"]',
+    );
+    expect(info).toContain('quitDisposers async phase start count=3 names=["fast", "slow", "slower"]');
+    const warnings = mocks.logger.warn.mock.calls.map(([message]) => String(message));
+    expect(warnings).toEqual([
+      'async disposers timed out after 50ms — proceeding to post-async pending=["slow", "slower"]',
+    ]);
+  });
+
+  it('keeps logging later disposers and fault counts when disposers throw or time out', async () => {
+    vi.useFakeTimers();
+    const { onQuit, runQuitDisposers, observeQuitSteps } = await freshLifecycle();
+    const observer = { fault: vi.fn(), completed: vi.fn() };
+    observeQuitSteps(observer);
+    onQuit('sync-throw', () => { throw new Error('sync'); }, 'sync');
+    onQuit('sync-after', () => {}, 'sync');
+    onQuit('async-throw', async () => { throw new Error('async'); }, 'async');
+    onQuit('async-hang', () => new Promise<void>(() => {}), 'async');
+    onQuit('post-hang', () => new Promise<void>(() => {}), 'post-async');
+    onQuit('post-after', () => {}, 'post-async');
+
+    const quitting = runQuitDisposers(5);
+    await vi.advanceTimersByTimeAsync(5);
+    await vi.advanceTimersByTimeAsync(5);
+    await quitting;
+
+    expect(observer.fault).toHaveBeenCalledTimes(4);
+    const info = mocks.logger.info.mock.calls.map(([message]) => String(message));
+    expect(info).toContain('quitDisposers sync disposer "sync-after" begin');
+    expect(info).toContain('quitDisposers sync phase done completed=1/2');
+    expect(info).toContain(
+      'quitDisposers async disposer "async-throw" settled completed=1/2 pending=["async-hang"]',
+    );
+    expect(info).toContain('quitDisposers post-async disposer "post-after" begin');
+    expect(info).toContain('quitDisposers post-async disposer "post-after" done');
+    expect(info).toContain('quitDisposers post-async phase done completed=1/2');
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'post-async disposer "post-hang" timed out after 5ms — continuing',
+    );
+  });
+
+  it('sanitizes and redacts disposer names in progress logs', async () => {
+    const { onQuit, runQuitDisposers } = await freshLifecycle();
+    onQuit('svc\napi_key=sk-abcdefghijk\x07', () => {}, 'sync');
+    onQuit('', () => {}, 'post-async');
+
+    await runQuitDisposers(1000);
+
+    const info = mocks.logger.info.mock.calls.map(([message]) => String(message));
+    expect(info).toContain('quitDisposers sync disposer "svc api_key=[REDACTED_KEY]" begin');
+    expect(info).toContain('quitDisposers post-async disposer "unnamed" begin');
+    for (const line of info) {
+      expect(line).not.toMatch(/[\r\n\x00-\x1f\x7f]/);
+      expect(line).not.toContain('sk-abcdefghijk');
+    }
+  });
 });
 
 describe('armShutdownHardKillWatchdog', () => {

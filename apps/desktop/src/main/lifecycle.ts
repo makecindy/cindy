@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { app, BrowserWindow, session } from 'electron';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 
 import {
   createLogger,
@@ -94,34 +95,89 @@ export function observeQuitSteps(observer: QuitStepObserver): void {
   quitObserver = observer;
 }
 
+function quitDisposerLabel(name: string): string {
+  try {
+    const normalized = name
+      .replace(/\p{Bidi_Control}/gu, '')
+      .replace(/[\s\p{Cc}]+/gu, ' ')
+      .trim();
+    const label = Array.from(redactSensitiveText(normalized)).slice(0, 160).join('').trim();
+    return label || 'unnamed';
+  } catch {
+    return 'unnamed';
+  }
+}
+
+function safeQuitLogInfo(message: string): void {
+  try {
+    log.info(message);
+  } catch {
+    return;
+  }
+}
+
+function safeQuitLogWarn(message: string): void {
+  try {
+    log.warn(message);
+  } catch {
+    return;
+  }
+}
+
+function formatQuitLabelList(labels: Iterable<string>): string {
+  return `[${Array.from(labels, (label) => `"${label}"`).join(', ')}]`;
+}
+
 export async function runQuitDisposers(timeoutMs = 2000): Promise<void> {
-  for (const d of registry.filter((x) => x.phase === 'sync')) {
+  const syncs = registry.filter((x) => x.phase === 'sync');
+  const syncLabels = syncs.map((d) => quitDisposerLabel(d.name));
+  safeQuitLogInfo(`quitDisposers sync phase start count=${syncs.length}`);
+  let syncCompleted = 0;
+  for (const [index, d] of syncs.entries()) {
+    const label = syncLabels[index]!;
+    safeQuitLogInfo(`quitDisposers sync disposer "${label}" begin`);
     try {
       const ret = d.fn();
       if (ret && typeof (ret as Promise<unknown>).then === 'function') {
         quitObserver?.fault();
-        log.warn(`sync disposer "${d.name}" returned a promise — not awaited`);
+        log.warn(`sync disposer "${label}" returned a promise — not awaited`);
       }
+      syncCompleted += 1;
     } catch (err) {
       quitObserver?.fault();
-      log.error(`sync disposer "${d.name}" threw`, err);
+      log.error(`sync disposer "${label}" threw`, err);
     }
   }
+  safeQuitLogInfo(`quitDisposers sync phase done completed=${syncCompleted}/${syncs.length}`);
 
   const asyncs = registry.filter((x) => x.phase === 'async');
+  const asyncLabels = asyncs.map((d) => quitDisposerLabel(d.name));
+  safeQuitLogInfo(
+    `quitDisposers async phase start count=${asyncs.length} names=${formatQuitLabelList(asyncLabels)}`,
+  );
+  const pending = new Map<number, string>(asyncLabels.map((label, index) => [index, label]));
+  let asyncSettled = 0;
+  let timedOut = false;
   if (asyncs.length > 0) {
     const settled = Promise.allSettled(
-      asyncs.map((d) =>
-        Promise.resolve()
+      asyncs.map((d, index) => {
+        const label = asyncLabels[index]!;
+        return Promise.resolve()
           .then(() => d.fn())
           .catch((err) => {
             quitObserver?.fault();
-            log.error(`async disposer "${d.name}" threw`, err);
+            log.error(`async disposer "${label}" threw`, err);
             throw err;
-          }),
-      ),
+          })
+          .finally(() => {
+            pending.delete(index);
+            asyncSettled += 1;
+            safeQuitLogInfo(
+              `quitDisposers async disposer "${label}" settled completed=${asyncSettled}/${asyncs.length} pending=${formatQuitLabelList(pending.values())}`,
+            );
+          });
+      }),
     );
-    let timedOut = false;
     await Promise.race([
       settled,
       new Promise<void>((resolve) =>
@@ -133,40 +189,60 @@ export async function runQuitDisposers(timeoutMs = 2000): Promise<void> {
     ]);
     if (timedOut) {
       quitObserver?.fault();
-      log.warn(`async disposers timed out after ${timeoutMs}ms — proceeding to post-async`);
+      safeQuitLogWarn(
+        `async disposers timed out after ${timeoutMs}ms — proceeding to post-async pending=${formatQuitLabelList(pending.values())}`,
+      );
     }
   }
+  if (!timedOut) {
+    safeQuitLogInfo(`quitDisposers async phase done completed=${asyncSettled}/${asyncs.length}`);
+  }
 
-  for (const d of registry.filter((x) => x.phase === 'post-async')) {
+  const posts = registry.filter((x) => x.phase === 'post-async');
+  const postLabels = posts.map((d) => quitDisposerLabel(d.name));
+  safeQuitLogInfo(`quitDisposers post-async phase start count=${posts.length}`);
+  let postCompleted = 0;
+  for (const [index, d] of posts.entries()) {
+    const label = postLabels[index]!;
+    safeQuitLogInfo(`quitDisposers post-async disposer "${label}" begin`);
+    let completed = true;
     try {
       const ret = d.fn();
       if (ret && typeof (ret as Promise<unknown>).then === 'function') {
         const settled = (ret as Promise<unknown>).catch((err) => {
+          completed = false;
           quitObserver?.fault();
-          log.error(`post-async disposer "${d.name}" threw`, err);
+          log.error(`post-async disposer "${label}" threw`, err);
         });
         let timer: NodeJS.Timeout | undefined;
-        let timedOut = false;
+        let postTimedOut = false;
         await Promise.race([
           settled,
           new Promise<void>((resolve) => {
             timer = setTimeout(() => {
-              timedOut = true;
+              postTimedOut = true;
               resolve();
             }, timeoutMs);
           }),
         ]);
         clearTimeout(timer);
-        if (timedOut) {
+        if (postTimedOut) {
+          completed = false;
           quitObserver?.fault();
-          log.warn(`post-async disposer "${d.name}" timed out after ${timeoutMs}ms — continuing`);
+          log.warn(`post-async disposer "${label}" timed out after ${timeoutMs}ms — continuing`);
         }
       }
     } catch (err) {
+      completed = false;
       quitObserver?.fault();
-      log.error(`post-async disposer "${d.name}" threw`, err);
+      log.error(`post-async disposer "${label}" threw`, err);
+    }
+    if (completed) {
+      postCompleted += 1;
+      safeQuitLogInfo(`quitDisposers post-async disposer "${label}" done`);
     }
   }
+  safeQuitLogInfo(`quitDisposers post-async phase done completed=${postCompleted}/${posts.length}`);
 }
 
 export const SHUTDOWN_HARD_KILL_GRACE_SECONDS = 20;
