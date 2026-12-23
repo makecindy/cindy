@@ -66,12 +66,42 @@ export async function loginLegacyCodexProviderAccount(providerId: string, signal
 
 const UNREACHABLE_CLI_ERROR = /time(?:d)?\s*out|timeout|network|connect|dns|unreachable|sending request|tls|certificate|proxy|offline/i;
 
+function logCodexFailure(reason: string): void {
+  desktopMakerLogger.warn('Codex subscription account operation failed', { reason });
+}
+
+function codexFailure(reason: string): Error {
+  logCodexFailure(reason);
+  return reason === 'codex_unreachable'
+    ? new AccountServiceUnreachableError('Codex account request failed')
+    : new Error(reason);
+}
+
+function classifyCodexDiagnostic(message: string): string | undefined {
+  if (/error loading config|failed to (?:load|parse|read) (?:codex )?config|invalid (?:codex )?config|toml parse error/i.test(message))
+    return 'codex_config_invalid';
+  if (/\b(?:auth_mode\s*[:=]\s*["']?apikey|api[ _-]?key (?:authentication|mode|login)|requires chatgpt (?:login|authentication))\b/i.test(message))
+    return 'codex_auth_mode_apikey';
+  if (UNREACHABLE_CLI_ERROR.test(message)) return 'codex_unreachable';
+  return undefined;
+}
+
+function collectCodexDiagnostic(stderr: NodeJS.ReadableStream): () => string | undefined {
+  let reason: string | undefined;
+  let tail = '';
+  stderr.on('data', (chunk: Buffer) => {
+    const text = tail + chunk.subarray(0, 8192).toString('utf8');
+    const detected = classifyCodexDiagnostic(text);
+    if (detected && (!reason || reason === 'codex_unreachable')) reason = detected;
+    tail = chunk.length <= 8192 ? text.slice(-160) : chunk.subarray(-160).toString('utf8');
+  });
+  return () => reason;
+}
+
 function codexRequestError(error: unknown): Error {
   const message = typeof (error as { message?: unknown })?.message === 'string'
     ? (error as { message: string }).message : '';
-  return UNREACHABLE_CLI_ERROR.test(message)
-    ? new AccountServiceUnreachableError('Codex account request failed')
-    : new Error('Codex account request failed');
+  return codexFailure(classifyCodexDiagnostic(message) ?? 'codex_rpc_error');
 }
 
 function codexProfileEnv(directory: string): Record<string, string> {
@@ -136,14 +166,9 @@ export async function readNativeAccount(
         : {}),
     };
   }
-  try {
-    return parseNativeCodexAccount(await codexAccountRpc(directory, 'account/read', { refreshToken: false }, options?.codexCanDispatch));
-  } catch (error) {
-    if (error instanceof CodexAccountConnectionClosedError) {
-      throw new AccountServiceUnreachableError('Codex account connection closed', { cause: error });
-    }
-    throw error;
-  }
+  const state = parseNativeCodexAccount(await codexAccountRpc(directory, 'account/read', { refreshToken: false }, options?.codexCanDispatch));
+  if (state.errorReason === 'codex_auth_mode_apikey') logCodexFailure(state.errorReason);
+  return state;
 }
 
 export async function readExistingLogin(provider: SubscriptionProvider, directory: string) {
@@ -174,7 +199,7 @@ function parseNativeCodexAccount(value: unknown): AuthState & { plan?: string; p
     authSource: 'oauth',
     ...(result.account === null && result.requiresOpenaiAuth === false
       ? { errorReason: 'codex_provider_managed_auth' }
-      : {}),
+      : result.account?.type === 'apiKey' ? { errorReason: 'codex_auth_mode_apikey' } : {}),
   };
 }
 
@@ -356,8 +381,8 @@ export function codexAccountRpc(
 const CODEX_RPC_RETRY_DELAY_MS = 150;
 
 class CodexAccountConnectionClosedError extends Error {
-  constructor() {
-    super('Codex account connection closed');
+  constructor(readonly reason: string) {
+    super(reason);
     this.name = 'CodexAccountConnectionClosedError';
   }
 }
@@ -417,9 +442,10 @@ async function runCodexAccountRpcOnce(
     const child = spawn(binary, args, {
       cwd: homedir(),
       env: codexProfileEnv(directory),
-      stdio: ['pipe', 'pipe', 'ignore'],
+      stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    const diagnostic = collectCodexDiagnostic(child.stderr);
     if (refreshId) desktopMakerLogger.debug('Codex model/list probe started', { refreshId, pid: child.pid, attempt });
     let settled = false;
     let buffer = '';
@@ -434,7 +460,10 @@ async function runCodexAccountRpcOnce(
       else resolve(results);
     };
     const startTimeout = () => setTimeout(
-      () => finish(new AccountServiceUnreachableError('Codex account read timed out')), 15_000);
+      () => {
+        logCodexFailure('codex_unreachable');
+        finish(new AccountServiceUnreachableError('Codex account read timed out'));
+      }, 15_000);
     let timer = startTimeout();
     const send = (message: unknown) => child.stdin.write(JSON.stringify(message) + '\n');
     const dispatch = async () => {
@@ -455,6 +484,15 @@ async function runCodexAccountRpcOnce(
         finish(new Error('Codex account changed before dispatch'));
       }
     };
+    const finishClosed = () => {
+      const reason = diagnostic() ?? 'codex_cli_exited';
+      if (willRetryOnClose) {
+        logCodexFailure(reason);
+        finish(new CodexAccountConnectionClosedError(reason));
+      } else {
+        finish(codexFailure(reason));
+      }
+    };
     child.stdin.on('error', (error: NodeJS.ErrnoException) => {
       if (settled) return;
       desktopMakerLogger.warn('Codex account app-server stdin closed unexpectedly', {
@@ -464,9 +502,11 @@ async function runCodexAccountRpcOnce(
         attempt,
         willRetry: willRetryOnClose,
       });
-      finish(new CodexAccountConnectionClosedError());
+      finishClosed();
     });
-    child.on('error', () => finish(new Error('Codex CLI unavailable')));
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      if (!settled) finish(codexFailure(error.code === 'ENOENT' ? 'codex_binary_missing' : 'codex_cli_exited'));
+    });
     child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       desktopMakerLogger.warn('Codex account app-server exited before completing RPC', {
@@ -477,7 +517,7 @@ async function runCodexAccountRpcOnce(
         attempt,
         willRetry: willRetryOnClose,
       });
-      finish(new CodexAccountConnectionClosedError());
+      finishClosed();
     });
     child.stdout.on('data', (chunk: Buffer) => {
       buffer += chunk.toString('utf8');
@@ -492,8 +532,8 @@ async function runCodexAccountRpcOnce(
         } catch {
           continue;
         }
-        if (message.error) return finish(codexRequestError(message.error));
         if (expectedId === undefined || message.id !== expectedId) continue;
+        if (message.error) return finish(codexRequestError(message.error));
         expectedId = undefined;
         if (message.id === 1) {
           send({ method: 'initialized', params: {} });
@@ -530,7 +570,7 @@ function runCodexAccountRpc(
   },
 ): Promise<unknown[]> {
   const binary = getReadyBinaryPath('codex');
-  if (!binary) return Promise.reject(new Error('Codex CLI unavailable'));
+  if (!binary) return Promise.reject(codexFailure('codex_binary_missing'));
   const retryable = isReadOnlyCodexAccountRpc(requests);
   const firstAttempt = runCodexAccountRpcOnce(binary, directory, requests, options, 1, retryable);
   if (!retryable) return firstAttempt;
@@ -552,8 +592,14 @@ function runCodexAccountRpc(
       throw new Error('Codex account changed before dispatch');
     }
     const retryBinary = getReadyBinaryPath('codex');
-    if (!retryBinary) throw new Error('Codex CLI unavailable');
-    return runCodexAccountRpcOnce(retryBinary, directory, requests, options, 2, false);
+    if (!retryBinary) throw codexFailure('codex_binary_missing');
+    try {
+      return await runCodexAccountRpcOnce(retryBinary, directory, requests, options, 2, false);
+    } catch (retryError) {
+      if (retryError instanceof Error && retryError.message === 'codex_cli_exited'
+        && error.reason !== 'codex_cli_exited') throw codexFailure(error.reason);
+      throw retryError;
+    }
   });
 }
 
@@ -573,15 +619,16 @@ export async function loginNativeAccount(
     return;
   }
   const binary = getReadyBinaryPath('codex');
-  if (!binary) throw new Error('Codex CLI unavailable');
+  if (!binary) throw codexFailure('codex_binary_missing');
   if (signal.aborted) throw new Error('login_cancelled');
   await new Promise<void>((resolve, reject) => {
     const child = spawn(binary, ['login'], {
       cwd: homedir(),
       env: codexProfileEnv(directory),
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
     });
+    const diagnostic = collectCodexDiagnostic(child.stderr);
     const stop = () => child.kill();
     const timer = setTimeout(stop, 5 * 60_000);
     signal.addEventListener('abort', stop, { once: true });
@@ -590,14 +637,15 @@ export async function loginNativeAccount(
       clearTimeout(timer);
       signal.removeEventListener('abort', stop);
     };
-    child.once('error', () => {
+    child.once('error', (error: NodeJS.ErrnoException) => {
       cleanup();
-      reject(new Error('Codex CLI unavailable'));
+      reject(signal.aborted ? new Error('login_cancelled')
+        : codexFailure(error.code === 'ENOENT' ? 'codex_binary_missing' : 'codex_cli_exited'));
     });
     child.once('close', (code) => {
       cleanup();
       if (signal.aborted) reject(new Error('login_cancelled'));
-      else if (code !== 0) reject(new Error('login_failed'));
+      else if (code !== 0) reject(codexFailure(diagnostic() ?? 'login_failed'));
       else resolve();
     });
   });
@@ -610,8 +658,8 @@ export async function loginNativeAccount(
   }
   if (!state.authenticated)
     throw new Error(
-      state.errorReason === 'codex_provider_managed_auth'
-        ? 'codex_provider_managed_auth'
+      state.errorReason === 'codex_provider_managed_auth' || state.errorReason === 'codex_auth_mode_apikey'
+        ? state.errorReason
         : 'not_a_subscription',
     );
 }

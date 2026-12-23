@@ -9,6 +9,7 @@ import {
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
   isPluginEngineProviderIdShape,
   pluginLoginErrorKeys,
+  codexAccountErrorKeys,
   isSubscriptionPoolProviderIdShape,
   isSubscriptionProvider,
 } from '../../shared/subscriptionAccounts.js';
@@ -45,6 +46,7 @@ const log = desktopMakerLogger.child('subscription-accounts');
 
 const KNOWN_FAILURE_REASONS = new Set([
   ...pluginLoginErrorKeys.keys(),
+  ...codexAccountErrorKeys.keys(),
   'login_cancelled', 'login_failed', 'login_in_progress', 'not_a_subscription',
   'codex_provider_managed_auth', 'account_mismatch', 'account_identity_unknown', 'account_signed_in_elsewhere',
   'timeout', 'local_unavailable', 'not_signed_in', 'token_not_permitted', 'token_unsupported',
@@ -208,10 +210,13 @@ export function registerSubscriptionAccountsIpc(): void {
           'SUBSCRIPTION_ACCOUNT_UNREACHABLE',
           'The account service could not be reached; the sign-in could not be confirmed',
         );
+      if (!context && command.providerId === 'openai') {
+        if (reason === 'Codex CLI unavailable')
+          throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'codex_binary_missing');
+        if (codexAccountErrorKeys.has(reason)) throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', reason);
+      }
       if (!context && command.providerId === 'openai'
         && ['login', 'add', 'create', 'connect'].includes(command.action)) {
-        if (reason === 'Codex CLI unavailable' || reason === 'codex_binary_missing')
-          throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'codex_binary_missing');
         if (reason === 'Codex account request failed' || reason === 'not_a_subscription')
           throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'codex_login_unconfirmed');
         if (reason === 'login_failed')
