@@ -8667,7 +8667,7 @@
       "title": "设备互联",
       "description": "同一飞书账号登录的设备可以互相发现；开启「允许控制」后，你的其他设备可以远程控制本机的 {{appName}}。",
       "allowControl": "允许同账号设备控制本机",
-      "allowControlHint": "开启后，使用同一账号登录的其它设备无需逐次确认即可控制本机；本机会显示远程控制提示，可随时断开。",
+      "allowControlHint": "此设置保存在本机，切换账号后保持不变。开启时，当前账号的其他设备无需逐次确认即可控制本机。本机会显示远程控制提示，可随时断开。",
       "keepAwake": "保持电脑唤醒",
       "linkStatus": {
         "stopped": "未连接",
@@ -19944,6 +19944,7 @@
         "ghApiCall": "调用 GitHub API"
       },
       "status": {
+        "resultUnknown": "结果未知",
         "running": "运行中",
         "done": "已完成",
         "failed": "失败"
@@ -24802,6 +24803,7 @@
       "qrExpired": "二维码已过期，请重新开始",
       "registrationFailed": "创建失败，请稍后重试",
       "silentStopExhausted": "检测到空响应，自动续跑已暂停。",
+      "piToolResultUnknown": "Pi 在工具返回结果前退出，执行结果未知。",
       "executionResultUnavailable": "未能取回执行结果，已停止自动续接。可以让助手检查已有的执行结果。",
       "worktreeReservationConflict": "额外文件或文件夹阻止了检出，内容已全部保留。仅当本任务的预留工作区仍未检出时，请在执行电脑上检查隐藏项目，保留 .git，只移出确认多余的项目后重试。",
       "unexecutedToolMarkup": "模型把工具调用写成了文本，无法确认执行结果，本轮未完成。",

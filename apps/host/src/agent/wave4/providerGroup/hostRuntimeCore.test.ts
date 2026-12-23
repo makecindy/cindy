@@ -27,7 +27,7 @@ function harness(t: TestContext) {
     shareId: 'share-1', memberId: 'member-1', hostDeviceId: 'host-1', accessEpoch: 1, refusal: 0,
     revocation: {} as never, assertCurrent() {},
   };
-  const shares = { generation: 1 as number | null, directory: true, epoch: 7, list: [] as string[], refreshed: [] as string[], changed: [] as (string | undefined)[] };
+  const shares = { generation: 1 as number | null, directory: true, epoch: 7, list: [] as string[], removed: ['1:share-gone', '2:share-old'] as string[], refreshed: [] as string[], changed: [] as (string | undefined)[] };
   const shareListeners = new Set<() => void>();
   const expired = (generation: number) => { if (shares.generation !== generation) throw new Error('PRECONDITION_FAILED: Provider share scope changed'); };
   const received = (): ProviderGroupReceivedShareAccess | null => {
@@ -37,6 +37,7 @@ function harness(t: TestContext) {
       list: () => { expired(generation); return shares.list.map(shareId => ({ shareId, generation })) as never; },
       accessEpoch: () => { expired(generation); return shares.epoch; },
       state: () => (shares.generation === generation ? 'confirmed' : 'unavailable'),
+      removed: (shareId: string) => shares.generation === generation && shares.removed.includes(`${generation}:${shareId}`),
       requests: () => { expired(generation); return { refresh: async (reason: string) => { shares.refreshed.push(`${generation}:${reason}`); } }; },
     };
   };
@@ -146,6 +147,8 @@ test('share members, catalog reads and remote members handed to an owner are ref
   const member = remote.captureRemoteAccess('peer-1');
   assert.equal(deps.receivedShares!.accessEpoch('share-1'), 7);
   assert.deepEqual(deps.receivedShares!.list(), []);
+  assert.equal(deps.receivedShares!.removed!('share-gone'), true);
+  assert.equal(deps.receivedShares!.removed!('share-1'), false);
   assert.deepEqual(await deps.shareDirectory!.readCatalog('share-1', [], { signal: new AbortController().signal, assertCurrent() {} }), { ok: true, result: [1] });
   assert.equal(member(), true);
   assert.equal(remote.localDeviceId(), 'here');
@@ -167,6 +170,7 @@ test('share members, catalog reads and remote members handed to an owner are ref
   assert.deepEqual(h.shares.refreshed, []);
   await assert.rejects(deps.shareDirectory!.readCatalog('share-1', [], { signal: new AbortController().signal, assertCurrent() {} }), /PRECONDITION_FAILED/);
   assert.equal(deps.receivedShares!.state(), 'unavailable');
+  assert.equal(deps.receivedShares!.removed!('share-gone'), false, 'a retired owner never reports a share as removed');
   assert.equal(deps.isBoundaryPending(), true);
   assert.equal(command.admission(), null);
   assert.equal(command.isHeldForDesktop(), true);
@@ -219,6 +223,7 @@ test('share reads reach whichever share generation is live at the call, while a 
   h.shares.epoch = 9;
   assert.deepEqual(deps.receivedShares!.list(), [{ shareId: 'share-2', generation: 2 }]);
   assert.equal(deps.receivedShares!.accessEpoch('share-2'), 9);
+  assert.deepEqual([deps.receivedShares!.removed!('share-gone'), deps.receivedShares!.removed!('share-old')], [false, true]);
   assert.deepEqual(remote.shareGuest.list(), [{ shareId: 'share-2', generation: 2 }]);
   assert.equal(remote.shareGuest.accessEpoch('share-2'), 9);
   assert.deepEqual(await deps.shareDirectory!.readCatalog('share-2', [], guard), { ok: true, result: [2] });
