@@ -2038,6 +2038,7 @@ import {
   createProjectSkillPreparation,
   toAgentSkillListFailure,
 } from './agentSkillListIpcBoundary.js';
+import { agentSkillListCache, invalidateAgentSkillListCache } from './agentSkillListCacheCore.js';
 import { isPalettePreviewRead } from './palettePreviewRead.js';
 
 import {
@@ -9320,6 +9321,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   disposePiPackagesChangedBroadcast?.();
   disposePiPackagesChangedBroadcast = onPiPackagesChanged((origin) => {
+    invalidateAgentSkillListCache();
     void invalidateLocalPiPackageRuntimesForObservedChange(maker, origin)
       .then((invalidation) => {
         if (invalidation && invalidation.failedSessionIds.length > 0) {
@@ -10572,8 +10574,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
   );
 
-  const inFlightAgentSkillLists = new Map<string, Promise<unknown>>();
-
   ipcMain.handle(
     MAKER_INVOKE.LIST_AGENT_SKILLS,
     async (event, agentKind: unknown, params: unknown) => {
@@ -10593,22 +10593,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           sessionId?: string;
           palettePreview?: boolean;
         }) };
-        const coalesceKey =
-          skillParams.forceReload === true || isAppSessionBoundaryPending()
-            ? null
-            : JSON.stringify([
-                captureDataOwnerBroadcastScope(),
-                isDeviceLinkInvoke(),
-                kind,
-                skillParams.workingDir ?? null,
-                skillParams.remoteHostId ?? null,
-                skillParams.sessionId ?? null,
-              ]);
-        if (coalesceKey !== null) {
-          const existing = inFlightAgentSkillLists.get(coalesceKey);
-          if (existing) return await existing;
-        }
-        const runPromise = runWithManagedSkillsRequestScope(async () => {
+        const ownerScopeKey = JSON.stringify(captureDataOwnerBroadcastScope());
+        const palettePreview = !isDeviceLinkInvoke() && isPalettePreviewRead(skillParams.forceReload);
+        return await agentSkillListCache.getOrLoad(
+          {
+            ownerScopeKey,
+            kind,
+            workingDir: skillParams.workingDir,
+            remoteHostId: skillParams.remoteHostId,
+            sessionId: skillParams.sessionId,
+            forceReload: skillParams.forceReload,
+            isDeviceLinkInvoke: isDeviceLinkInvoke(),
+            isBoundaryPending: isAppSessionBoundaryPending(),
+            palettePreview,
+          },
+          {
+            currentOwnerScopeKey: () => JSON.stringify(captureDataOwnerBroadcastScope()),
+            isBoundaryPending: isAppSessionBoundaryPending,
+            isActiveSession: (id) => Boolean(maker.getSession(id)),
+            readSessionMeta: (id) => maker.getSessionMeta(id),
+            userDataDir: () => app.getPath('userData'),
+          },
+          () => runWithManagedSkillsRequestScope(async () => {
           const resolvedHomeDir = path.resolve(os.homedir());
           const resolvedWorkingDir =
             typeof skillParams.workingDir === 'string' && skillParams.workingDir.trim().length > 0
@@ -10674,19 +10680,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...result,
             skills: await markCindyOfficialSkills(activeSkills, skillParams.remoteHostId),
           };
-        });
-        const trackedPromise =
-          coalesceKey === null
-            ? runPromise
-            : runPromise.finally(() => {
-                if (inFlightAgentSkillLists.get(coalesceKey) === trackedPromise) {
-                  inFlightAgentSkillLists.delete(coalesceKey);
-                }
-              });
-        if (coalesceKey !== null) {
-          inFlightAgentSkillLists.set(coalesceKey, trackedPromise);
-        }
-        return await trackedPromise;
+        }));
       } catch (err) {
         return toAgentSkillListFailure(err, {
           reportError: (error) => {

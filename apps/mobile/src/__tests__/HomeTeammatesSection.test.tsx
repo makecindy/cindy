@@ -699,11 +699,39 @@ it('consistently claims visible teammate and group tasks even when collapsed or 
   expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-muted', 'host:group-snoozed', 'host:group-task']));
   await act(async () => byId('home.teammatesHeader')!.click());
   expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-muted', 'host:group-snoozed', 'host:group-task']));
-  const collapsedTasksToggle = byId('home.teammatesStripTasksToggle');
-  expect(collapsedTasksToggle).not.toBeNull();
-  expect(byId('home.teammatesStripTask.follow-up')).toBeNull();
-  await act(async () => collapsedTasksToggle!.click());
-  expect(byId('home.teammatesStripTask.follow-up')).not.toBeNull();
+});
+
+it.each([
+  { viewMode: 'list', showAvatars: true },
+  { viewMode: 'list', showAvatars: false },
+  { viewMode: 'icons', showAvatars: true },
+] as const)('folds teammate tasks with the section and keeps their attention visible ($viewMode, avatars=$showAvatars)', async ({ viewMode, showAvatars }) => {
+  h.showAvatars = showAvatars;
+  roster.error = null;
+  const options = {
+    viewMode,
+    onOpenTask: vi.fn(),
+    activeTasksByTeammate: new Map([[JSON.stringify(['host', 'bot']), {
+      sidebarTasks: [{ session: { id: 'waiting-task', status: 'active', deviceLinkDeviceId: 'host', title: 'Waiting task' }, status: 'awaiting' }],
+      inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
+      inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 1, errorCount: 0, unreadDoneCount: 0, unreadDoneKeys: [],
+    }]]),
+  } as unknown as Partial<Parameters<typeof HomeTeammatesSection>[0]>;
+  await render(0, options);
+  if (viewMode === 'icons') {
+    await act(async () => byId('home.teammatesStripTasksToggle')!.click());
+    expect(byId('home.teammatesStripTask.waiting-task')).not.toBeNull();
+  }
+
+  await act(async () => byId('home.teammatesHeader')!.click());
+  expect(byId('home.teammatesStripTasks')).toBeNull();
+  expect(node.textContent).not.toContain('Waiting task');
+  expect(byId('home.teammatesHeader')!.getAttribute('aria-label')).toContain('devices.companions.awaiting');
+  expect(byId('home.teammatesAttention')).not.toBeNull();
+
+  await act(async () => byId('home.teammatesHeader')!.click());
+  if (viewMode === 'icons') expect(byId('home.teammatesStripTask.waiting-task')).not.toBeNull();
+  else expect(byId('row.bot')).not.toBeNull();
 });
 
 it.each(['cloud', 'regular'] as const)('retains the %s partner dot until its navigation is accepted', async kind => {
