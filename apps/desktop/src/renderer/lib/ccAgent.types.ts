@@ -113,6 +113,7 @@ export interface CcMeta {
   agentTaskStatus?: AgentTaskTerminalStatus;
   observedThinking?: string | null;
   piToolResultUnconfirmed?: true;
+  toolResultIsError?: boolean;
 
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;

@@ -56,6 +56,7 @@ export function persistSessionStreamEventCore(
   const deferredProgressEngine = event.source === 'claude-code' || session.agentKind === 'acp';
   let persistId: string | undefined;
   let resolvedContent: string | undefined;
+  let toolResultIsError: boolean | undefined;
   let persistedOnly = false;
   if (event.type === 'error' && event.source === 'pi' && event.turnScope !== 'background'
       && isTerminalTurnErrorEvent(event)) {
@@ -156,6 +157,7 @@ export function persistSessionStreamEventCore(
     );
     persistId = r?.persistId;
     resolvedContent = r?.content;
+    toolResultIsError = r?.toolResultIsError;
   } else if (event.type === 'tool_result_full') {
     const r = onToolResultFullEvent(
       session.id,
@@ -165,6 +167,7 @@ export function persistSessionStreamEventCore(
     );
     persistId = r?.persistId;
     resolvedContent = r?.content;
+    toolResultIsError = r?.toolResultIsError;
     const processMedia = (event.data as { processMedia?: NativeToolMedia[] }).processMedia;
     if (r && Array.isArray(processMedia) && processMedia.length) {
       persistToolProcessMedia(
@@ -231,7 +234,12 @@ export function persistSessionStreamEventCore(
         });
       });
   }
-  return { persistId, resolvedContent, ...(persistedOnly ? { persistedOnly: true } : {}) };
+  return {
+    persistId,
+    resolvedContent,
+    ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
+    ...(persistedOnly ? { persistedOnly: true } : {}),
+  };
 }
 
 export type SessionStreamResult = ReturnType<typeof persistSessionStreamEventCore>;

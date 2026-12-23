@@ -128,6 +128,7 @@ export interface NormalizedRemoteMessage {
   agentReferences?: AgentInputReference[];
   replyQuote?: ChatReplyQuote;
   secondaryBody?: string;
+  toolResultIsError?: boolean;
   voiceCall?: VoiceCallRecord;
   authorization?: Record<string, unknown>;
   systemCardData?: MobileSystemCardData;
@@ -403,6 +404,7 @@ export function normalizeRemoteMessages(
         continue;
       }
       const secondaryBody = toolResultContentFor(message, tool, toolResultPairing);
+      const toolResultIsError = toolResultPairing.resultIsErrorFor(message, tool);
       const projection = projectToolResult(message, tool, secondaryBody, identity.mcpToolName ?? identity.toolName);
       result.push({
         key: messageNormalizeKey(message),
@@ -412,6 +414,7 @@ export function normalizeRemoteMessages(
         label: tool.toolName || 'tool_use',
         body: interactionTool ? contentToPreview(tool.input) : tool.summary,
         secondaryBody,
+        ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
         ...(orcaDispatchEvidence && { orcaDispatchEvidence }),
         media: projection.media,
         files: projection.files,

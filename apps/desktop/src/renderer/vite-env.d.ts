@@ -868,6 +868,8 @@ interface CCAgentStreamEvent {
    * 类型不下发。
    */
   resolvedContent?: string;
+  /** ACP 普通工具结果的明确成功/失败状态；缺省时沿用正文兼容判断。 */
+  toolResultIsError?: boolean;
 }
 
 /**

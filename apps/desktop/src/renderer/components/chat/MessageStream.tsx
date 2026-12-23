@@ -1636,11 +1636,14 @@ export function buildRenderItems(
   }
 
   const resultByToolUseId = new Map<string, string>();
+  const resultIsErrorByToolUseId = new Map<string, boolean>();
   const resultTsByToolUseId = new Map<string, number>();
   const settledCardIds = new Set<string>();
   for (const m of messages) {
     if (m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0) {
       resultByToolUseId.set(m.toolUseId, m.content);
+      if (typeof m.toolResultIsError === 'boolean') resultIsErrorByToolUseId.set(m.toolUseId, m.toolResultIsError);
+      else resultIsErrorByToolUseId.delete(m.toolUseId);
       const resultMs = Date.parse(m.createdAt ?? '');
       if (Number.isFinite(resultMs)) resultTsByToolUseId.set(m.toolUseId, resultMs);
       const cardId = extractGhostCardId(m.content);
@@ -1749,6 +1752,7 @@ export function buildRenderItems(
   const singleResultMap = new Map<string, string>();
   let pendingToolCalls: ChatMessage[] = [];
   let pendingResultMap = new Map<string, string>();
+  let pendingResultIsErrorMap = new Map<string, boolean>();
   let pendingResultTsMap = new Map<string, number>();
   let pendingSegmentEndMs: number | null = null;
   const notePendingSegmentEnd = (ms: number | null | undefined): void => {
@@ -1788,6 +1792,7 @@ export function buildRenderItems(
       key: segmentKey,
       toolCalls: pendingToolCalls,
       resultMap: pendingResultMap,
+      resultIsErrorMap: pendingResultIsErrorMap,
       resultTsMap: pendingResultTsMap,
       settledIds: pendingSettledIds,
     });
@@ -1807,6 +1812,7 @@ export function buildRenderItems(
     for (const gc of pendingSegmentGhostCards) items.push(gc);
     pendingToolCalls = [];
     pendingResultMap = new Map<string, string>();
+    pendingResultIsErrorMap = new Map<string, boolean>();
     pendingResultTsMap = new Map<string, number>();
     pendingSegmentEndMs = null;
     pendingSettledIds = new Set<string>();
@@ -2211,6 +2217,10 @@ export function buildRenderItems(
         typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
           ? resultByToolUseId.get(msg.toolUseId)
           : undefined;
+      const mainResultIsError =
+        typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
+          ? resultIsErrorByToolUseId.get(msg.toolUseId)
+          : undefined;
       maybeQueueGhostCard(mainResult);
 
       if (!hideRowForCard) {
@@ -2237,6 +2247,7 @@ export function buildRenderItems(
         }
         if (mainResult !== undefined && !shouldHideToolResult(toolName, mainResult)) {
           pendingResultMap.set(msg.clientId, mainResult);
+          if (mainResultIsError !== undefined) pendingResultIsErrorMap.set(msg.clientId, mainResultIsError);
           if (!suppressMediaForCard) {
             collectResultMedia(mainResult);
           }
@@ -2257,6 +2268,10 @@ export function buildRenderItems(
           const result = messages[j].content;
           if (!pendingResultMap.has(msg.clientId) && !shouldHideToolResult(toolName, result)) {
             pendingResultMap.set(msg.clientId, result);
+            const resultIsError = messages[j].toolResultIsError;
+            if (typeof resultIsError === 'boolean') {
+              pendingResultIsErrorMap.set(msg.clientId, resultIsError);
+            }
             if (!suppressMediaForCard) {
               collectResultMedia(result);
             }
@@ -2949,6 +2964,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
         key: child.key,
         toolCalls: child.toolCalls,
         resultMap: child.resultMap,
+        resultIsErrorMap: child.resultIsErrorMap,
         settledIds: child.settledIds,
       };
     }
@@ -7362,6 +7378,7 @@ export function MessageStream({
                           renderItemKey={item.key}
                           toolCalls={item.toolCalls}
                           resultMap={item.resultMap}
+                          resultIsErrorMap={item.resultIsErrorMap}
                           settledIds={item.settledIds}
                           isSessionStreaming={isSessionStreaming}
                         />

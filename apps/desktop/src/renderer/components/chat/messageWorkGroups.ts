@@ -40,6 +40,7 @@ export type ToolSegmentRenderItem = {
   key: string;
   toolCalls: ChatMessage[];
   resultMap: Map<string, string>;
+  resultIsErrorMap?: Map<string, boolean>;
   settledIds: Set<string>;
   resultTsMap: Map<string, number>;
 };
