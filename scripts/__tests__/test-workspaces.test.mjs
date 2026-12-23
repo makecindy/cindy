@@ -106,11 +106,20 @@ test("Host CI selects shared runtime and infrastructure but skips unrelated chan
 	assert.equal(needsHostTests([]), false);
 });
 
+test("GitHub READMEs do not expand the CI scope of other changes", () => {
+	const readme = ".github/codeql/README.md";
+	assert.deepEqual(classifyCiChanges([readme, ".github/workflows/codeql.yml"]), docsOnlyCiChanges());
+	for (const file of ["apps/host/src/main.ts", "apps/host/native/CindyBoot.swift", ".github/workflows/ci.yml"]) {
+		assert.deepEqual(classifyCiChanges([readme, file]), classifyCiChanges([file]), file);
+	}
+});
+
 test("CI classifies docs, mobile, desktop, packages, cross-app references, and root infra accurately", () => {
 	for (const file of [
 		"CONTRIBUTING.md", "CONTRIBUTING.en.md", "docs/dev-rules/repo-map.md",
 		"apps/docs/package.json", "apps/docs/src/content/docs/en/start/install.md",
 		".github/workflows/dependency-download-check.yml",
+		".github/assets/star-history/README.md",
 	]) assert.deepEqual(classifyCiChanges([file]), docsOnlyCiChanges(), file);
 
 	for (const file of ["docs/host/channel-coverage.md", "docs/host/channel-debt-baseline.json", "docs/host/debt-shards/im/event/key.json"]) {
@@ -330,7 +339,7 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		".github/workflows/ci.yml", "pnpm-lock.yaml", "patches/a.patch", "tools/pi/latest.json",
 		"apps/codex-package-bin/package.json", "unknown-top-level-dir/file.ts",
 	]) assert.deepEqual(classifyCiChanges([file]), fullCiChanges(), file);
-	assert.deepEqual(classifyCiChanges(["scripts/ci-changes.mjs"]), {
+	assert.deepEqual(classifyCiChanges(["scripts/test-workspaces.mjs"]), {
 		...fullCiChanges(),
 		host_matrix: hostMatrix({ macos: false }),
 	});
@@ -339,6 +348,28 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		classifyCiChanges(["apps/mobile/app/settings.tsx"], { workspaces: manifest.workspaces, packageJsonByCwd: {} }),
 		fullCiChanges(),
 	);
+});
+
+test("Host skips independent client tooling but keeps shared inputs in mixed PRs", () => {
+	const fixture = "apps/desktop/scripts/fixtures/agent-message/ui-page.mjs";
+	const ui = classifyCiChanges([fixture, "apps/desktop/scripts/ui-page/registry.mjs", "apps/desktop/src/renderer/lib/imageRef.ts"]);
+	assert.equal(ui.host, false);
+	assert.equal(ui.desktop_unit_mode, "full");
+	assert.equal(ui.runner_full, true);
+	assert.equal(ui.windows_runner_checks, true);
+
+	for (const file of ["apps/harmony/entry/src/main/ets/pages/Index.ets", "scripts/__tests__/check-dco.test.mjs"]) {
+		assert.deepEqual(classifyCiChanges([file]), { ...fullCiChanges(), host: false, host_matrix: hostMatrix({ macos: false }) });
+	}
+	const shared = [
+		"apps/desktop/scripts/mcp-apps-mock.mjs", "apps/desktop/scripts/mcp-apps-raw-fixture.mjs",
+		"apps/host/src/main.ts", "packages/maker-shared/src/index.ts", "docs/host/channel-coverage.md",
+	];
+	for (const file of shared) {
+		assert.equal(classifyCiChanges([file, fixture, "scripts/__tests__/check-dco.test.mjs"]).host, true, file);
+	}
+	assert.deepEqual(classifyCiChanges([fixture, "pnpm-lock.yaml"]), fullCiChanges());
+	assert.deepEqual(classifyCiChanges([fixture, "unknown/new.ts"]), fullCiChanges());
 });
 
 test("Pull requests run macOS Host shards only for macOS-specific or dependency changes", () => {
@@ -360,7 +391,36 @@ test("Pull requests run macOS Host shards only for macOS-specific or dependency 
 		"apps/host/src/main.ts", "apps/desktop/src/main/index.ts", "packages/maker-core/src/index.ts",
 		"apps/desktop/native/windows-process-job/src/lib.rs", "scripts/host-channel-coverage.mjs",
 	]) assert.equal(usesMacos(file), false, file);
+	assert.equal(usesMacos("apps/host/src/main.ts", "apps/desktop/scripts/benchmark-macos-live-capture.mjs"), false);
 	assert.equal(JSON.parse(fullCiChanges().host_matrix).include.some((leg) => leg.os === "macos-latest"), true);
+});
+
+test("CI selection changes keep runner tests and guards without scheduling unrelated app suites", () => {
+	const selector = "scripts/ci-changes.mjs";
+	const tests = [
+		"scripts/__tests__/test-workspaces.test.mjs",
+		"scripts/__tests__/dev-docs-contract.test.mjs",
+		"scripts/__tests__/hardcoded-color-audit.test.mjs",
+		"scripts/__tests__/host-regressions.test.mjs",
+		"scripts/__tests__/test-file-content-guards.test.mjs",
+	];
+	const runner = readRootScripts()["test:runner"].split(/\s+/);
+	for (const file of tests) assert.ok(runner.includes(file), file);
+	const expected = {
+		...docsOnlyCiChanges(), client: true, runner_full: true, windows_runner_checks: true, verify_guards: true,
+	};
+	for (const files of [[selector], [selector, ...tests], [".github/workflows/cancel-closed-pr-ci.yml", tests[2]], ...tests.map(file => [file])]) {
+		assert.deepEqual(classifyCiChanges(files), expected, files.join());
+	}
+	for (const file of ["apps/mobile/app/settings.tsx", "apps/host/native/CindyBoot.swift", "apps/desktop/src/main/index.ts", "packages/maker-core/src/index.ts"]) {
+		const mixed = { ...classifyCiChanges([file]), client: true, runner_full: true, windows_runner_checks: true, verify_guards: true, guard_workspaces: "" };
+		assert.deepEqual(classifyCiChanges([selector, file]), mixed, file);
+		assert.deepEqual(classifyCiChanges([file, tests[0]]), mixed, file);
+	}
+	for (const file of [".github/workflows/ci.yml", "pnpm-lock.yaml", "unknown/ci.mjs"]) {
+		assert.deepEqual(classifyCiChanges([selector, file]), fullCiChanges(), file);
+	}
+	assert.deepEqual(classifyCiChanges([selector], { deletedOrRenamedFiles: [selector] }), fullCiChanges());
 });
 
 test("CI ignores main commits merged after the PR event base and keeps the event base when the merge commit is unusable", async () => {
