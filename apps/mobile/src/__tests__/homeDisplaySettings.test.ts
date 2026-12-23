@@ -561,6 +561,23 @@ describe('task info and retained Home behavior', () => {
     expect(options.dialogueCount).toBe(5);
   });
 
+  it('names each computer once however many projects it has', async () => {
+    const { i18n } = await import('@/i18n');
+    const lookups = (projects: number) => {
+      const sessions = Array.from({ length: projects }, (_, i) => ({ ...item(String(i)).session, workingDir: `/p${i}`,
+        workspaceKind: 'project' as const, deviceLinkDeviceId: `d${i % 2}`, deviceLinkDeviceName: `Computer ${i % 2}` }));
+      const readLabel = vi.spyOn(i18n, 'getResource');
+      const names = buildMobileHomeFilterIndex({ sessions }).projects.map(project => project.deviceName);
+      const count = readLabel.mock.calls.length;
+      readLabel.mockRestore();
+      expect(names).toHaveLength(projects);
+      expect(new Set(names)).toEqual(new Set(['Computer 0', 'Computer 1']));
+      return count;
+    };
+    expect(lookups(2)).toBeGreaterThan(0);
+    expect(lookups(60)).toBe(lookups(2));
+  });
+
   it('keeps hidden project slots when applying the actual host-visible subset', () => {
     const visible = surfaceValue('visibleKeys', { visibleProjectKeys: ['A', 'C', 'read-only'], hostWritable: new Set(['A', 'B', 'C']) });
     expect(reorderVisibleProjectByDropIndex(['A', 'B', 'C'], visible, 'C', 0)).toEqual(['C', 'B', 'A']);

@@ -1,4 +1,4 @@
-import { collapseWorktreeDirForGrouping } from './worktreePaths.js';
+import { collapseWorktreeDirForGrouping, rememberByPath } from './worktreePaths.js';
 
 export type SyncedProjectOrderMode = 'activity' | 'custom';
 
@@ -243,13 +243,13 @@ function stripTrailingProjectSlashes(path: string): string {
   return path.slice(0, end);
 }
 
-export function normalizeProjectOrderPath(path: string): string {
+export const normalizeProjectOrderPath = rememberByPath((path: string): string => {
   const trimmed = path.trim();
   const windows = isWindowsStyleProjectPath(trimmed);
   const slashNormalized = windows ? trimmed.replaceAll('\\', '/') : trimmed;
   const collapsed = collapseWorktreeDirForGrouping(stripTrailingProjectSlashes(slashNormalized));
   return windows || isWindowsStyleProjectPath(collapsed) ? collapsed.toLowerCase() : collapsed;
-}
+});
 
 export function foldProjectOrderKey(key: string): string {
   const trimmed = key.trim();

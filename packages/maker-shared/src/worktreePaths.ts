@@ -111,13 +111,27 @@ function resolveWorktreeBase(
   return null;
 }
 
-export function managedWorktreeBaseRepo(value: string): string | null {
-  return resolveWorktreeBase(value, MANAGED_WORKTREE_CONTAINERS, 'exact');
+const REMEMBERED_PATH_LIMIT = 1024;
+
+export function rememberByPath<T extends string | null>(resolve: (path: string) => T): (path: string) => T {
+  const known = new Map<string, T>();
+  return (path) => {
+    const remembered = known.get(path);
+    if (remembered !== undefined) return remembered;
+    const resolved = resolve(path);
+    if (known.size >= REMEMBERED_PATH_LIMIT) known.clear();
+    known.set(path, resolved);
+    return resolved;
+  };
 }
 
-export function groupingWorktreeBaseRepo(value: string): string | null {
-  return resolveWorktreeBase(value, GROUPING_WORKTREE_CONTAINERS, 'windows-insensitive');
-}
+export const managedWorktreeBaseRepo = rememberByPath(
+  (path) => resolveWorktreeBase(path, MANAGED_WORKTREE_CONTAINERS, 'exact'),
+);
+
+export const groupingWorktreeBaseRepo = rememberByPath(
+  (path) => resolveWorktreeBase(path, GROUPING_WORKTREE_CONTAINERS, 'windows-insensitive'),
+);
 
 export function collapseWorktreeDirForGrouping(value: string): string {
   return groupingWorktreeBaseRepo(value) ?? value;
