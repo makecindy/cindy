@@ -43,6 +43,8 @@ let rows: Message[] = [];
 let linkUp = true;
 let sent: string[] = [];
 let aroundReads = 0;
+let deliveryProjection: Promise<unknown> | undefined;
+let remotePush: (push: unknown, stamp: typeof OWNER) => void;
 let around: (row: Message | undefined) => Promise<Message[]>;
 let statusChanged: (change: { status: string }, stamp: typeof OWNER) => void;
 let presenceChanged: (presence: { deviceId: string; online: boolean }, stamp: typeof OWNER) => void;
@@ -69,6 +71,7 @@ const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]): 
   if (!linkUp && (channel.startsWith('local-db:messages') || channel === 'maker:input:get-projection')) {
     throw new Error('[NOT_CONNECTED] offline');
   }
+  if (channel === 'maker:input:get-projection' && args[1] && deliveryProjection) return deliveryProjection;
   if (channel === 'maker:input:get-projection') return projection(sessionId);
   if (channel === 'local-db:messages:view') {
     const items = projectHistoryView(rows, false);
@@ -95,6 +98,7 @@ beforeEach(() => {
   linkUp = true;
   sent = [];
   aroundReads = 0;
+  deliveryProjection = undefined;
   around = async (row) => (row ? [row] : []);
   dataOwnerTesting.reset();
   setDataOwnerGeneration(OWNER.dataOwnerId, OWNER.ownerGeneration);
@@ -111,7 +115,7 @@ beforeEach(() => {
       onUsageMessageTurnCost: off(),
       deviceLink: {
         invoke,
-        onRemotePush: off(),
+        onRemotePush: (callback: typeof remotePush) => { remotePush = callback; return () => {}; },
         onStatusChanged: (callback: typeof statusChanged) => { statusChanged = callback; return () => {}; },
         onPresenceChanged: (callback: typeof presenceChanged) => { presenceChanged = callback; return () => {}; },
       },
@@ -406,6 +410,71 @@ describe('unconfirmed remote queue head confirmed by device history', () => {
     expect(t.queue()[0]).toMatchObject({ clientId: t.head, remoteDelivery: { state: 'unconfirmed' } });
     expect(t.queue()[0]?.remoteDelivery).toEqual({ state: 'unconfirmed' });
     expect(sent).toEqual([t.head]);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  async function holdManualReceipt() {
+    const t = await failedRead();
+    around = async () => { throw new Error('[TIMEOUT] exact read'); };
+    let release!: () => void;
+    deliveryProjection = new Promise((resolve) => {
+      release = () => resolve({
+        ...projection(t.sessionId), inputDeliveryVersion: 1,
+        deliveryReceipts: [{ clientId: t.head, state: 'accepted' }],
+      });
+    });
+    const retry = makerChatStore.retryRemotePendingMessage(t.sessionId, t.head);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith(
+      DEVICE, 'maker:input:get-projection', [t.sessionId, { deliveryClientIds: [t.head] }],
+    ));
+    expect(aroundReads).toBe(t.before + 2);
+    expect(t.queue()[0]?.remoteDelivery).toEqual({ state: 'unconfirmed', checking: true });
+    return { ...t, release: async () => { release(); await retry; await flush(); } };
+  }
+
+  it.each(['user', 'host'])('ignores a late accepted receipt after the %s deleted the head', async (source) => {
+    const t = await holdManualReceipt();
+    expect(shown(t.sessionId, t.head)).toHaveLength(1);
+    rows = rows.filter(row => row.clientId !== t.head);
+    if (source === 'user') makerChatStore.removeMessageByClientId(t.sessionId, t.head);
+    else remotePush({
+      deviceId: DEVICE, channel: 'local-db:messages:deleted',
+      payload: { sessionId: t.sessionId, clientIds: [t.head] },
+    }, OWNER);
+    expect(shown(t.sessionId, t.head)).toHaveLength(0);
+    await t.release();
+    expect(shown(t.sessionId, t.head)).toHaveLength(0);
+    expect(shown(t.sessionId, 'other-0')).toHaveLength(1);
+    expect(t.queue().map(item => item.clientId)).toEqual([t.head, t.follower]);
+    expect(t.queue()[0]?.remoteDelivery).toEqual({ state: 'unconfirmed' });
+    expect(aroundReads).toBe(t.before + 2);
+    expect(sent).toEqual([t.head]);
+
+    deliveryProjection = undefined;
+    await makerChatStore.retryRemotePendingMessage(t.sessionId, t.head);
+    expect(aroundReads).toBe(t.before + 3);
+    expect(t.queue()[0]?.remoteDelivery).toEqual({ state: 'unconfirmed' });
+    expect(shown(t.sessionId, t.head)).toHaveLength(0);
+    expect(sent).toEqual([t.head]);
+
+    rows.push({ ...userRow(t.sessionId, t.head), id: 'fresh-row', content: 'fresh text' });
+    around = async (row) => row ? [row] : [];
+    await makerChatStore.retryRemotePendingMessage(t.sessionId, t.head);
+    await vi.waitFor(() => expect(sent).toEqual([t.head, t.follower]));
+    expect(aroundReads).toBe(t.before + 4);
+    expect(shown(t.sessionId, t.head)).toMatchObject([{ id: 'fresh-row', content: 'fresh text' }]);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('accepts the receipt when only a different message was deleted', async () => {
+    const t = await holdManualReceipt();
+    rows = rows.filter(row => row.clientId !== 'other-0');
+    remove(t.sessionId, 'other-0');
+    await t.release();
+    await vi.waitFor(() => expect(sent).toEqual([t.head, t.follower]));
+    expect(shown(t.sessionId, t.head)).toHaveLength(1);
+    expect(shown(t.sessionId, 'other-0')).toHaveLength(0);
+    expect(aroundReads).toBe(t.before + 2);
     makerChatStore.purgeSession(t.sessionId);
   });
 
