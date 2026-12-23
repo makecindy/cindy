@@ -6,6 +6,7 @@ import {
   normalizeKimiToolHistory,
   normalizeStrictGatewayHistory,
 } from '../../providers/history';
+import { normalizeByteDanceSeedInput, stripEmptyResponseMessage } from '../../providers/seed';
 import type { CompatibilityRoute } from '../../profiles';
 
 describe('Kimi route-scoped tool history', () => {
@@ -240,5 +241,50 @@ describe('DeepSeek V4.1 interleaved tool results', () => {
     [call, developer, { ...output, call_id: 'other' }],
   ])('rejects an incomplete or ambiguous developer-interleaved batch', (...input) => {
     expect(normalizeDeepSeekV41ToolHistory({ input })).toEqual({ kind: 'invalid' });
+  });
+});
+
+describe('stripEmptyResponseMessage whitespace handling', () => {
+  it('drops whitespace-only string and output_text response messages while preserving non-empty siblings', () => {
+    expect(stripEmptyResponseMessage({ type: 'message', role: 'assistant', content: '\n  ' })).toBeNull();
+    expect(
+      stripEmptyResponseMessage({
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: '\n' }],
+      }),
+    ).toBeNull();
+    expect(
+      stripEmptyResponseMessage({
+        type: 'message',
+        role: 'assistant',
+        content: [
+          { type: 'output_text', text: '\n' },
+          { type: 'output_text', text: 'kept' },
+        ],
+      }),
+    ).toEqual({
+      item: {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'kept' }],
+      },
+      changed: true,
+    });
+  });
+
+  it('normalizes ByteDance Seed input containing whitespace-only assistant replies', () => {
+    const normalized = normalizeByteDanceSeedInput({
+      model: 'doubao-seed-2.0',
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '\n' }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'next' }] },
+      ],
+    });
+    expect(normalized?.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'next' }] },
+    ]);
   });
 });

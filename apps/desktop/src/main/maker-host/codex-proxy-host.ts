@@ -51,11 +51,14 @@ import {
   createAnthropicCompatProxy,
   recoverOversizedMessage,
   createActiveStripTransform,
+  createEmptyResponsesAssistantMessageRecoveryRule,
+  createEmptyResponsesAssistantOpaque500RecoveryRule,
   createEncryptedContentRecoveryRule,
   createMissingReasoningItemRecoveryRule,
   createResponsesReasoningContentRecoveryRule,
   createResponsesToolAudioRecoveryRule,
   createResponsesCumulativeAudioRecoveryRule,
+  stripEmptyResponsesAssistantMessagesFromBody,
   stripResponsesToolAudioFromBody,
   createThreadStripController,
   createImageGenerationIdRecoveryRule,
@@ -866,6 +869,7 @@ const httpRecoveryReasonByThread = new Map<string, string>();
 const pendingHttpRecoveryStripByThread = new Map<string, string>();
 let responsesToolAudioStripController = createThreadStripController();
 let responsesCallIdLengthStripController = createThreadStripController();
+let emptyResponsesAssistantStripController = createThreadStripController();
 
 const CODEX_AUTO_REVIEW_MODEL = 'codex-auto-review';
 const CODEX_GUARDIAN_SUBAGENT = 'guardian';
@@ -912,6 +916,12 @@ const responsesReasoningContentRecoveryRule = createResponsesReasoningContentRec
 const responsesToolAudioRecoveryRule = createResponsesToolAudioRecoveryRule({
   onRetry: (threadId, model, upstreamBase) => responsesToolAudioStripController.markActive(threadId, model, upstreamBase),
 });
+const emptyResponsesAssistantRecoveryRule = createEmptyResponsesAssistantMessageRecoveryRule({
+  onRetry: (threadId, model, upstreamBase) => emptyResponsesAssistantStripController.markActive(threadId, model, upstreamBase),
+});
+const emptyResponsesAssistantOpaque500RecoveryRule = createEmptyResponsesAssistantOpaque500RecoveryRule({
+  onRetry: (threadId, model, upstreamBase) => emptyResponsesAssistantStripController.markActive(threadId, model, upstreamBase),
+});
 const duplicateResponsesToolCallRecoveryRule: RecoveryRule = {
   id: 'duplicate_responses_tool_call',
   enabled: () => true,
@@ -940,6 +950,7 @@ const CODEX_BODY_RECOVERY_RULES = [
   },
   responsesReasoningContentRecoveryRule,
   responsesToolAudioRecoveryRule,
+  emptyResponsesAssistantRecoveryRule,
   duplicateResponsesToolCallRecoveryRule,
   xaiModelInputRecoveryRule,
   vllmResponsesCompatibilityRule,
@@ -4149,6 +4160,12 @@ function createTransformRequestChain(
       scopeByUpstream: true,
     }),
     createActiveStripTransform({
+      controller: emptyResponsesAssistantStripController,
+      enabled: () => true,
+      strip: stripEmptyResponsesAssistantMessagesFromBody,
+      scopeByUpstream: true,
+    }),
+    createActiveStripTransform({
       controller: responsesReasoningContentStripController,
       enabled: () => true,
       strip: stripResponsesReasoningContentFromBody,
@@ -5070,7 +5087,7 @@ async function createCodexProxyHandle(
     oversizedRequestRecovery: attachmentRecovery,
     requestSizeController,
     debugDumpRequestBody: process.env.XDT_PROXY_DUMP_REQUEST_BODY === '1',
-    recoveryRules: [...CODEX_BODY_RECOVERY_RULES, createResponsesCumulativeAudioRecoveryRule(), createCodexWebSearchDialectRecoveryRule()],
+    recoveryRules: [...CODEX_BODY_RECOVERY_RULES, emptyResponsesAssistantOpaque500RecoveryRule, createResponsesCumulativeAudioRecoveryRule(), createCodexWebSearchDialectRecoveryRule()],
     logger: log,
     resolveOutboundProxy: resolveDesktopOutboundProxy,
     retryProvenWebSocketUpgrades: true,
@@ -5447,6 +5464,7 @@ function clearCodexThreadState(threadId: string): void {
   responsesReasoningContentStripController.clear(threadId);
   responsesToolCallHistoryStripController.clear(threadId);
   responsesToolAudioStripController.clear(threadId);
+  emptyResponsesAssistantStripController.clear(threadId);
   responsesCallIdLengthStripController.clear(threadId);
 }
 
@@ -5521,6 +5539,7 @@ function clearSessionThreads(sessionId: string): string[] {
   pendingHttpRecoveryStripByThread.clear();
   responsesToolAudioStripController = createThreadStripController();
   responsesCallIdLengthStripController = createThreadStripController();
+  emptyResponsesAssistantStripController = createThreadStripController();
 
   if (_startPromise) {
     await _startPromise.catch(() => undefined);
