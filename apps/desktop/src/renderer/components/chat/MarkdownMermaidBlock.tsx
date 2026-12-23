@@ -9,6 +9,9 @@ import { renderMermaidDiagram } from '@/lib/mermaidDiagram';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { resolveExportBackground, svgToPngBlob } from '@/lib/rasterizeToImage';
+import { blobToDataUrl } from '@/lib/annotationBurnIn';
+import { useMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
+import { MediaSidebarAction } from './MediaSidebarAction';
 import { MermaidLightbox } from './lazyPreviewLightboxes';
 import { useCopyAsImage } from './useCopyAsImage';
 import {
@@ -94,6 +97,7 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
   onClose,
 }: MarkdownMermaidBlockProps) {
   const { t } = useTranslation();
+  const { preference: previewPreference } = useMediaPreviewOpenPreference();
   const reactId = useId();
   const renderId = `mmd-${reactId.replace(/[^a-zA-Z0-9]/g, '')}`;
 
@@ -102,7 +106,7 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
   const [error, setError] = useState<string | null>(null);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxMode, setLightboxMode] = useState<'default' | 'modal' | null>(null);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const blockRef = useRef<HTMLDivElement>(null);
@@ -241,7 +245,7 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
           data-chat-mermaid
           role="button"
           tabIndex={0}
-          onClick={() => setLightboxOpen(true)}
+          onClick={() => setLightboxMode('default')}
           onContextMenu={(event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -250,7 +254,7 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
-              setLightboxOpen(true);
+              setLightboxMode('default');
             }
           }}
           aria-label={t('chat.mermaid.clickToZoom')}
@@ -300,7 +304,7 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
         )}
       >
         {svg != null && !showSourceView ? (
-          <DiagramAction label={t('chat.mermaid.zoom')} onClick={() => setLightboxOpen(true)}>
+          <DiagramAction label={t('chat.mermaid.zoom')} onClick={() => setLightboxMode('modal')}>
             <Expand className="h-3.5 w-3.5" />
           </DiagramAction>
         ) : null}
@@ -338,6 +342,31 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
         >
           <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
           <DropdownMenuContent align="start" sideOffset={2}>
+            {previewPreference === 'sidebar' ? (
+              <DropdownMenuItem
+                onSelect={() => {
+                  setMenuPos(null);
+                  setLightboxMode('modal');
+                }}
+              >
+                <Expand className="mr-2 h-4 w-4" />
+                {t('chat.markdownRenderer.openInPopupPreview')}
+              </DropdownMenuItem>
+            ) : (
+              <MediaSidebarAction
+                menuItem
+                kind="image"
+                filename="Mermaid.png"
+                resolveSrc={async () => {
+                  const blob = await svgToPngBlob(svg, {
+                    background: resolveExportBackground(blockRef.current),
+                    fontFamily: window.getComputedStyle(blockRef.current ?? document.body).fontFamily,
+                  });
+                  return blobToDataUrl(blob);
+                }}
+                onOpened={() => setMenuPos(null)}
+              />
+            )}
             <DropdownMenuItem onClick={copyAsImage}>
               <Copy className="mr-2 h-4 w-4" />
               {t('chat.media.copyImage')}
@@ -345,19 +374,20 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-      {lightboxOpen && svg != null ? (
+      {lightboxMode !== null && svg != null ? (
         <MermaidLightbox
           svg={svg}
           source={raw}
+          forceModal={lightboxMode === 'modal'}
           onAnnotate={
             canAnnotate
               ? () => {
-                  setLightboxOpen(false);
+                  setLightboxMode(null);
                   openAnnotate();
                 }
               : undefined
           }
-          onClose={() => setLightboxOpen(false)}
+          onClose={() => setLightboxMode(null)}
         />
       ) : null}
       {annotateNode}

@@ -2,6 +2,14 @@ import { usePreviewFocusReturn } from './PreviewChrome';
 
 import { saveImageAs } from './DownloadImageMenuItem';
 import { useImageClipboard } from './useImageClipboard';
+import {
+  canOpenMediaInSidebar,
+  MediaSidebarAction,
+  mediaSidebarFallbackKey,
+  openMediaInSidebar,
+} from './MediaSidebarAction';
+import { useAutoOpenInSidebar, useAutoSidebarPreviewDisabled } from './SidebarPreviewAction';
+import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FocusScope } from '@radix-ui/react-focus-scope';
@@ -164,6 +172,7 @@ interface ImageLightboxProps {
   initialStrokes?: readonly AnnotationStroke[];
   annotationFallbackSrc?: string;
   autoAnnotate?: boolean;
+  forceModal?: boolean;
 }
 
 function xdtFileUrlToPath(url: string): string | null {
@@ -224,6 +233,36 @@ function useGalleryImageSrc(item: GalleryImage): { src: string; revision: number
 }
 
 export function ImageLightbox(props: ImageLightboxProps) {
+  const { t } = useTranslation();
+  const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
+  const file = useChatSessionFile();
+  const target = useSidebarTargetSessionId(file.disableFileSidebar ? undefined : props.sessionId ?? file.sessionId);
+  const hasAnnotatedFallback = Boolean(props.initialStrokes?.length && props.annotationFallbackSrc);
+  const autoSrc = hasAnnotatedFallback ? props.annotationFallbackSrc! : props.src;
+  const autoResolve = hasAnnotatedFallback ? undefined : props.resolveOpeningSource;
+  const suppressModal = useAutoOpenInSidebar({
+    enabled:
+      !props.forceModal &&
+      !props.autoAnnotate &&
+      !props.annotationEdit &&
+      !disabled &&
+      !collection &&
+      getMediaPreviewOpenPreference() === 'sidebar' &&
+      Boolean(target) &&
+      canOpenMediaInSidebar({ kind: 'image', src: autoSrc, resolveSrc: autoResolve }),
+    open: (isCurrent) =>
+      openMediaInSidebar({
+        target: target!,
+        kind: 'image',
+        src: autoSrc,
+        filename: props.filename,
+        resolveSrc: autoResolve,
+        isCurrent,
+        fallbackName: t(mediaSidebarFallbackKey('image')),
+      }),
+    onOpened: props.onClose,
+  });
   const items = useOpeningCollection(props.annotationFallbackSrc ?? props.src);
   const sessionImages = useContext(ImageGalleryContext);
   const scope = useContext(ImageGalleryScopeContext);
@@ -238,6 +277,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
         scope,
       }) >= 0,
   );
+  if (suppressModal) return null;
   return items && !browsesSession ? (
     <AttachmentCollectionPreview
       items={items}
@@ -1250,6 +1290,8 @@ function ImageLightboxContent({
     handleClose();
   };
 
+  const previewName = (index === gallery.start ? filename : undefined) ||
+    currentItem.name || previewSourceName(currentSrc, t('attachmentPreview.image'));
   const overlay = (
     <>
     <PreviewScrim onClose={closeFromBackdrop} />
@@ -1284,11 +1326,17 @@ function ImageLightboxContent({
       }}
     >
         <PreviewHeader
-          name={
-            (index === gallery.start ? filename : undefined) ||
-            currentItem.name ||
-            previewSourceName(currentSrc, t('attachmentPreview.image'))
-          }
+          name={previewName}
+          actions={!isAnnotating && !annotationEdit && (
+            <MediaSidebarAction
+              kind="image"
+              src={strokes.length && currentItem.annotationSourceUrl ? currentItem.src : currentSrc}
+              filename={previewName}
+              sessionId={chatSessionId}
+              resolveSrc={strokes.length ? undefined : resolveActionSrc}
+              onOpened={() => void requestClose()}
+            />
+          )}
           detail={
             currentNaturalSize ? `${currentNaturalSize.w} × ${currentNaturalSize.h}` : undefined
           }

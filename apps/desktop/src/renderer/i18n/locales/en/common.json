@@ -6775,6 +6775,15 @@
       "options": {
         "sidebar": "Built-In Browser",
         "external": "System Default Browser"
+      },
+      "preview": {
+        "label": "Media and files",
+        "description": "Default view for images, videos, audio, documents, spreadsheets, PDFs, diagrams, and 3D models.",
+        "ariaLabel": "Choose default view for media and files",
+        "options": {
+          "modal": "Popup preview",
+          "sidebar": "Sidebar"
+        }
       }
     },
     "streamFade": {
@@ -20294,6 +20303,7 @@
       "openLink": "Open link",
       "anchorNotFound": "Heading not found",
       "openInSidebarBrowser": "Open in sidebar",
+      "openInPopupPreview": "Open in popup",
       "openInSidebarFileBrowser": "Locate in file list",
       "openInSidebarFileBrowserFailed": "Failed to open in sidebar file browser",
       "openInSidebarFileBrowserOutsideWorkdir": "This file is outside the current session working directory and cannot be located in the sidebar file browser",

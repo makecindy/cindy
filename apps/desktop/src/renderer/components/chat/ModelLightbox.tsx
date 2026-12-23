@@ -1,4 +1,15 @@
 import { usePreviewFocusReturn } from './PreviewChrome';
+import { ActivePreviewCollection } from './AttachmentCollectionContext';
+import {
+  canOpenMediaInSidebar,
+  MediaSidebarAction,
+  mediaSidebarFallbackKey,
+  openMediaInSidebar,
+} from './MediaSidebarAction';
+import { useAutoOpenInSidebar, useAutoSidebarPreviewDisabled } from './SidebarPreviewAction';
+import { useChatSessionFile } from './ChatSessionFileContext';
+import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
 import {
   PREVIEW_PANEL_CLASS,
   PREVIEW_PANEL_STYLE,
@@ -10,7 +21,8 @@ import {
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useModelViewer } from './useModelViewer';
 import { createPortal } from 'react-dom';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import { Box, FolderOpen, RotateCcw, Minus, Plus } from 'lucide-react';
@@ -40,33 +52,53 @@ export type ModelLightboxSource =
     };
 
 interface ModelLightboxProps {
+  sessionId?: string;
   trackPresence?: boolean;
   source: ModelLightboxSource;
   onClose: () => void;
   filename?: string;
+  forceModal?: boolean;
 }
 
-let modelViewerModule: Promise<unknown> | null = null;
-
-function loadModelViewer(): Promise<unknown> {
-  modelViewerModule ??= import('@google/model-viewer').catch((err: unknown) => {
-    modelViewerModule = null;
-    throw err;
+export function ModelLightbox(props: ModelLightboxProps) {
+  const { t } = useTranslation();
+  const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
+  const file = useChatSessionFile();
+  const target = useSidebarTargetSessionId(file.disableFileSidebar ? undefined : props.sessionId ?? file.sessionId);
+  const modelUrl = props.source.kind === 'local' ? toLocalFileUrl(props.source.absPath) : props.source.url;
+  const poster = props.source.kind === 'blob' ? props.source.poster : undefined;
+  const suppressModal = useAutoOpenInSidebar({
+    enabled:
+      !props.forceModal &&
+      !disabled &&
+      !collection &&
+      getMediaPreviewOpenPreference() === 'sidebar' &&
+      Boolean(target) &&
+      canOpenMediaInSidebar({ kind: 'model', src: modelUrl }),
+    open: (isCurrent) =>
+      openMediaInSidebar({
+        target: target!,
+        kind: 'model',
+        src: modelUrl,
+        filename: props.filename,
+        poster,
+        isCurrent,
+        fallbackName: t(mediaSidebarFallbackKey('model')),
+      }),
+    onOpened: props.onClose,
   });
-  return modelViewerModule;
+  if (suppressModal) return null;
+  return <ModelLightboxContent {...props} />;
 }
 
-function isModelViewerDefined(): boolean {
-  return customElements.get('model-viewer') !== undefined;
-}
-
-export function ModelLightbox({ source, onClose, filename, trackPresence }: ModelLightboxProps) {
+function ModelLightboxContent({ source, onClose, filename, trackPresence, sessionId }: ModelLightboxProps) {
   const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [viewerReady, setViewerReady] = useState(isModelViewerDefined);
+  const { viewerReady, modelViewerRef } = useModelViewer(setFailed, retry);
   const isClosingRef = useRef(false);
   const onCloseRef = useRef(onClose);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -74,7 +106,6 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
   const [modelUrl] = useState<string | null>(
     source.kind === 'local' ? toLocalFileUrl(source.absPath) : source.url,
   );
-  const modelViewerRef = useRef<HTMLElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   useLightboxLayerPresence(trackPresence);
   const [modelPending, setModelPending] = useState<'open' | 'reveal' | null>(null);
@@ -141,32 +172,6 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
       if (container) container.style.overflowY = '';
     };
   }, []);
-
-  useLayoutEffect(() => {
-    const el = modelViewerRef.current;
-    if (!el) return;
-    const onError = () => {
-      setFailed(true);
-    };
-    el.addEventListener('error', onError);
-    return () => el.removeEventListener('error', onError);
-  }, [retry, viewerReady]);
-
-  useEffect(() => {
-    if (viewerReady) return;
-    let cancelled = false;
-    loadModelViewer().then(
-      () => {
-        if (!cancelled) setViewerReady(true);
-      },
-      () => {
-        if (!cancelled) setFailed(true);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [viewerReady, retry]);
 
   async function handleModelAction(action: 'open' | 'reveal'): Promise<void> {
     if (modelPending) return;
@@ -259,6 +264,9 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
         }}
       />
         <PreviewHeader
+          actions={modelUrl && (
+            <MediaSidebarAction kind="model" src={modelUrl} filename={filename} poster={poster} sessionId={sessionId} onOpened={handleClose} />
+          )}
           name={
             filename ??
             previewSourceName(

@@ -71,15 +71,18 @@ afterEach(() => {
 });
 
 describe('settings definition and navigation', () => {
-  it('gives the two link preferences distinct targets while retaining their selected defaults', () => {
+  it('gives the link and preview preferences distinct targets while retaining their selected defaults', () => {
     render(<LinkOpenSection />);
     const web = document.getElementById(personalizationDetailsSettings.linkOpenWebLabel.targetId)!;
     const local = document.getElementById(personalizationDetailsSettings.linkOpenLocalLabel.targetId)!;
+    const preview = document.getElementById(personalizationDetailsSettings.linkOpenPreviewLabel.targetId)!;
     expect(web).not.toBeNull();
     expect(local).not.toBeNull();
-    expect(web).not.toBe(local);
+    expect(preview).not.toBeNull();
+    expect(new Set([web, local, preview]).size).toBe(3);
     expect(web.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.options.external');
     expect(local.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.options.sidebar');
+    expect(preview.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.preview.options.modal');
   });
   it('follows late layout growth but yields immediately to user scrolling', () => {
     const view = render(<Page ready />);

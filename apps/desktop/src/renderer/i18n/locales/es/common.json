@@ -6855,6 +6855,15 @@
       "options": {
         "sidebar": "Navegador incorporado",
         "external": "Navegador predeterminado del sistema"
+      },
+      "preview": {
+        "label": "Archivos y medios",
+        "description": "Vista predeterminada para imágenes, videos, audio, documentos, hojas de cálculo, PDF, diagramas y modelos 3D.",
+        "ariaLabel": "Elegir vista predeterminada para archivos y medios",
+        "options": {
+          "modal": "Vista emergente",
+          "sidebar": "Barra lateral"
+        }
       }
     },
     "streamFade": {
@@ -20467,6 +20476,7 @@
       "openLink": "Abrir enlace",
       "anchorNotFound": "No se encontró el encabezado",
       "openInSidebarBrowser": "Abrir en la barra lateral",
+      "openInPopupPreview": "Abrir en vista emergente",
       "openInSidebarFileBrowser": "Localizar en la lista de archivos",
       "openInSidebarFileBrowserFailed": "No se pudo abrir en el explorador de archivos de la barra lateral",
       "openInSidebarFileBrowserOutsideWorkdir": "Este archivo está fuera del directorio de trabajo de la tarea actual y no se puede localizar en el explorador de archivos de la barra lateral",
