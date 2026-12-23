@@ -1,0 +1,323 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { eq } from 'drizzle-orm';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import {
+  getPersistedInputClientIds, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot,
+} from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
+import { NETWORK_RECOVERY_MAX_WAIT_MS } from '../../../desktop/src/main/maker-ipc/networkRecoveryAutoResume.js';
+import { createNetworkRecoveryStore } from '../../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createHostNetworkRecovery, type HostNetworkRecovery } from './hostNetworkRecoveryCore.js';
+
+const SID = 'session-1';
+const quiet = { info() {}, warn() {} };
+const NETWORK_ERROR = 'fetch failed: ECONNRESET';
+
+function item(clientId: string, text: string): AgentInputQueuedMessage {
+  return {
+    clientId, text, persistedContent: text, model: 'gpt-5', effort: 'medium', permissionMode: 'default',
+    workingDir: '/project', chatMessage: { role: 'user', content: text, clientId },
+    createOpts: { agentKind: 'codex', model: 'gpt-5', workingDir: '/project' },
+  };
+}
+
+function manualClock(start: number) {
+  let now = start;
+  let seq = 0;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  return {
+    now: () => now,
+    random: () => 0,
+    setTimer(fn: () => void, delayMs: number) {
+      const id = ++seq;
+      timers.set(id, { at: now + Math.max(0, delayMs), fn });
+      return id;
+    },
+    clearTimer(handle: unknown) { timers.delete(handle as number); },
+    pending: () => timers.size,
+    async advance(ms: number, settle: () => Promise<void>) {
+      const target = now + ms;
+      for (;;) {
+        const next = [...timers].filter(([, t]) => t.at <= target).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+        if (!next) break;
+        timers.delete(next[0]);
+        now = next[1].at;
+        next[1].fn();
+        await settle();
+      }
+      now = target;
+      await settle();
+    },
+  };
+}
+
+async function fixture(t: TestContext, options: { wireProjection?: boolean } = {}) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-network-recovery-')));
+  configureUserDataDir(root);
+  configureAppDataDir(path.join(root, 'app'));
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({
+    userDataDir: root, ownerId: 'owner', isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+  clearCurrentDbClient();
+  setCurrentDbClient(client, 'owner');
+  const clock = manualClock(1_000_000);
+  const waitsFile = (scope: string) => path.join(root, scope, 'network-waits.json');
+  const ownerStore = createNetworkRecoveryStore({ filePath: () => waitsFile('owner'), scopeKey: () => 'owner', log: quiet });
+  const store = createNetworkRecoveryStore({
+    filePath: () => waitsFile(state.scope ?? 'none'), scopeKey: () => state.scope ?? 'none', log: quiet,
+  });
+  const state = {
+    scope: 'owner' as string | null, held: false, online: false, probes: 0, sent: [] as string[], running: false,
+    autoResume: true, recovery: null as HostNetworkRecovery | null, failSends: 0,
+  };
+  client.drizzle.insert(sessions).values({
+    id: SID, source: 'desktop', status: 'active', title: SID, workingDir: '/project', agentKind: 'codex', model: 'gpt-5',
+    createdAt: 1, updatedAt: 1,
+  }).run();
+
+  const coordinator = (): AgentInputCoordinator => new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
+    emitProjection: projection => { if (options.wireProjection !== false) state.recovery?.noteProjection(projection.sessionId); },
+    isTurnRunning: () => state.running,
+    hasPendingInteraction: () => false,
+    getAgentKind: () => 'codex' as const,
+    getSdkSessionId: async () => undefined,
+    createUserMessage: async () => ({}) as never,
+    touchUserSend: async (sessionId: string) => {
+      client.drizzle.update(sessions).set({ userSendAt: clock.now() }).where(eq(sessions.id, sessionId)).run();
+    },
+    sendToAgent: async (_sessionId, wire, _create, sendOpts) => {
+      state.sent.push(JSON.stringify(wire));
+      if (state.failSends > 0) {
+        state.failSends--;
+        throw new Error(NETWORK_ERROR);
+      }
+      const persist = sendOpts.persistUserMessage as { onPersisting?: () => void; onPersisted?: () => unknown } | undefined;
+      persist?.onPersisting?.();
+      await persist?.onPersisted?.();
+      state.running = true;
+      return { kind: 'session-dispatch', source: 'test', dispatched: true };
+    },
+    steerToAgent: async () => {},
+    abortSession: async () => {},
+    onUserAction: id => state.recovery?.noteUserAction(id),
+    onNetworkRecoverableError: (...args) => state.recovery?.onNetworkRecoverableError(...args),
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadQueueSnapshot: sessionId => loadAgentInputQueueSnapshotState(sessionId),
+    getPersistedClientIds: getPersistedInputClientIds,
+  });
+  let live = coordinator();
+  const settle = async () => {
+    for (let turn = 0; turn < 6; turn += 1) {
+      for (let tick = 0; tick < 10; tick += 1) await new Promise(resolve => setImmediate(resolve));
+      await store.flush();
+    }
+  };
+  const recovery = () => createHostNetworkRecovery({
+    coordinator: () => live,
+    store: () => store,
+    scope: () => state.scope,
+    held: () => state.held,
+    readRow: getSessionRowSnapshot,
+    autoResumeEnabled: () => state.autoResume,
+    isSharedTaskActive: () => false,
+    goalOwnsProbe: async () => false,
+    companionShadow: () => null,
+    readCompanion: async () => null,
+    probeConnectivity: async () => { state.probes++; return state.online; },
+    clock,
+    newId: () => `wait-${state.probes}-${clock.now()}`,
+    log() {},
+  });
+  state.recovery = recovery();
+  t.after(async () => {
+    state.recovery?.dispose();
+    await store.flush();
+    clearCurrentDbClient();
+    await client.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  return {
+    state, store: ownerStore, clock, settle, waitsFile: waitsFile('owner'),
+    get coordinator() { return live; },
+    async send(text = 'build the report') {
+      live.enqueue(SID, item(`input-${state.sent.length}`, text), { manualUiSend: true });
+      await settle();
+    },
+    async dropSend(text = 'build the report') {
+      state.failSends = 1;
+      live.enqueue(SID, item(`input-${state.sent.length}`, text), { manualUiSend: true });
+      await settle();
+    },
+    async fail(message: string, signals: Record<string, unknown> = {}) {
+      live.onTurnEvent(SID, 'error', message, signals);
+      state.running = false;
+      live.onTurnEvent(SID, 'done');
+      await settle();
+    },
+    async restart() {
+      state.recovery?.dispose();
+      await store.flush();
+      state.running = false;
+      live = coordinator();
+      state.recovery = recovery();
+      await state.recovery.restore();
+      await settle();
+    },
+    advance: (ms: number) => clock.advance(ms, settle),
+    saved: () => ownerStore.readAll().filter(wait => wait.sessionId === SID),
+    waiting: () => live.hasNetworkRecoveryWait(SID),
+  };
+}
+
+test('a dropped network turn waits, probes with backoff while offline and continues exactly once when the network returns', async t => {
+  const f = await fixture(t);
+  await f.dropSend();
+  assert.equal(f.state.sent.length, 1);
+  assert.equal(f.waiting(), true, 'the coordinator holds a network recovery wait');
+  assert.equal(f.saved().length, 1, 'the wait is on disk before it counts, so startup resume skips this session');
+  assert.equal(f.store.blocksStartupQueueResume(SID), true);
+
+  await f.advance(20_000);
+  assert.ok(f.state.probes >= 1, 'offline probing started');
+  assert.equal(f.state.sent.length, 1, 'nothing is resent while offline');
+
+  f.state.online = true;
+  f.state.recovery!.notifyConnectivityConfirmed();
+  f.state.recovery!.notifyNetworkChanged();
+  await f.advance(5_000);
+  assert.equal(f.state.sent.length, 2, 'one continuation after the network returns');
+  assert.equal(f.saved().length, 0, 'the saved wait is taken before continuing');
+  assert.equal(f.state.recovery!.hasSavedOrActiveWait(SID), false);
+
+  f.state.recovery!.notifyNetworkChanged();
+  await f.advance(10 * 60_000);
+  assert.equal(f.state.sent.length, 2, 'repeated wake signals never continue twice');
+});
+
+test('after a restart the saved wait is restored and continues once, and a second restore does not resend', async t => {
+  const f = await fixture(t);
+  await f.dropSend();
+  assert.equal(f.saved().length, 1);
+
+  await f.restart();
+  assert.equal(f.waiting(), true, 'the new coordinator holds the restored wait');
+  assert.equal(f.store.blocksStartupQueueResume(SID), true, 'startup resume still sees the wait and stays out');
+  await f.state.recovery!.restore();
+
+  f.state.online = true;
+  await f.advance(5_000);
+  assert.equal(f.state.sent.length, 2, 'exactly one continuation after the restart');
+  assert.equal(f.saved().length, 0);
+  await f.state.recovery!.restore();
+  await f.advance(10 * 60_000);
+  assert.equal(f.state.sent.length, 2);
+});
+
+for (const wireProjection of [true, false]) test(`a manual send during the wait cancels the automatic continuation and only the user message goes out (projection hook ${wireProjection ? 'wired' : 'absent'})`, async t => {
+  const f = await fixture(t, { wireProjection });
+  await f.dropSend();
+  assert.equal(f.saved().length, 1);
+
+  await f.send('actually, do this instead');
+  assert.equal(f.saved().length, 0, 'the user action drops the saved wait');
+  assert.equal(f.state.recovery!.hasSavedOrActiveWait(SID), false);
+  const sentAfterManual = f.state.sent.length;
+  assert.ok(f.state.sent.at(-1)!.includes('actually, do this instead'));
+
+  f.state.online = true;
+  f.state.recovery!.notifyNetworkChanged();
+  await f.advance(10 * 60_000);
+  assert.equal(f.state.sent.length, sentAfterManual, 'no automatic continuation follows the manual send');
+});
+
+test('an owner switch suspends the wait without continuing the old owner session, and refuses new waits until resumed', async t => {
+  const f = await fixture(t);
+  await f.dropSend();
+  assert.equal(f.saved().length, 1);
+
+  f.state.scope = 'owner-2';
+  f.state.online = true;
+  f.state.recovery!.notifyNetworkChanged();
+  await f.advance(5_000);
+  assert.equal(f.state.sent.length, 1, 'a scope change seen before the suspend never continues');
+  assert.equal(f.waiting(), true, 'the old owner wait is left for the suspend, not cancelled as an error');
+  f.state.recovery!.suspend();
+  assert.equal(f.waiting(), false, 'the coordinator wait is unloaded');
+  assert.equal(f.saved().length, 1, 'the saved wait stays for the original owner');
+  assert.equal(await f.state.recovery!.onRecoverableError(SID, { message: NETWORK_ERROR }, 99), false,
+    'the D2 entry refuses while suspended');
+
+  f.state.online = true;
+  f.state.recovery!.notifyNetworkChanged();
+  await f.advance(10 * 60_000);
+  assert.equal(f.state.sent.length, 1, 'the old owner session is never continued');
+  await f.state.recovery!.resume();
+  await f.advance(10 * 60_000);
+  assert.equal(f.state.sent.length, 1, 'resuming under another owner does not pick up the old wait');
+});
+
+test('a hold pauses the wait, nothing runs or writes while held, and release judges the saved wait again', async t => {
+  const f = await fixture(t);
+  await f.dropSend();
+  const before = fs.readFileSync(f.waitsFile, 'utf8');
+
+  f.state.held = true;
+  f.state.recovery!.suspend();
+  f.state.online = true;
+  f.state.recovery!.notifyNetworkChanged();
+  await f.advance(10 * 60_000);
+  assert.equal(f.state.sent.length, 1, 'no continuation while held');
+  assert.equal(f.saved().length, 1, 'the saved wait survives the hold');
+  f.state.recovery!.noteUserAction(SID);
+  assert.equal(fs.readFileSync(f.waitsFile, 'utf8'), before, 'the waits file is not written while held');
+
+  f.state.held = false;
+  await f.state.recovery!.resume();
+  assert.equal(f.waiting(), true, 'release restores the wait from disk');
+  await f.advance(5_000);
+  assert.equal(f.state.sent.length, 2, 'one continuation after the hold is released');
+  assert.equal(f.saved().length, 0);
+});
+
+test('a remote turn that already ended is not resent: no wait is saved and the error stays visible', async t => {
+  const f = await fixture(t);
+  await f.send();
+  await f.fail('remote run ended', { reason: REMOTE_RUN_ENDED_REASON });
+  assert.equal(f.saved().length, 0);
+  assert.equal(f.waiting(), false);
+  assert.ok(f.coordinator.getProjection(SID).error, 'the error is shown');
+  f.state.online = true;
+  f.state.recovery!.notifyNetworkChanged();
+  await f.advance(10 * 60_000);
+  assert.equal(f.state.sent.length, 1);
+});
+
+for (const wireProjection of [true, false]) test(`after the maximum wait the recovery stops, drops the saved wait and leaves the error visible (projection hook ${wireProjection ? 'wired' : 'absent'})`, async t => {
+  const f = await fixture(t, { wireProjection });
+  await f.dropSend();
+  assert.equal(f.saved().length, 1);
+
+  await f.advance(NETWORK_RECOVERY_MAX_WAIT_MS + 10 * 60_000);
+  assert.equal(f.state.sent.length, 1, 'never resent while offline');
+  assert.equal(f.waiting(), false, 'the wait ended');
+  assert.equal(f.saved().length, 0, 'the saved wait is removed');
+  const projection = f.coordinator.getProjection(SID);
+  assert.ok(projection.error, 'the original error is shown');
+  assert.equal(projection.networkRecoveryWait ?? null, null);
+  assert.equal(f.clock.pending(), 0, 'no probe timer remains');
+});

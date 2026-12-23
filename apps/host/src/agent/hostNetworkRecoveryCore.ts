@@ -1,0 +1,350 @@
+import { REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
+import type { SessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
+import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import {
+  isStartupResumableBotSession,
+  type CompanionFailoverSnapshot,
+} from '../../../desktop/src/main/maker-ipc/automaticContinueEligibility.ts';
+import {
+  NetworkRecoveryAutoResume,
+  type NetworkRecoveryContinueOutcome,
+  type NetworkRecoveryErrorSignals,
+} from '../../../desktop/src/main/maker-ipc/networkRecoveryAutoResume.ts';
+import type { createNetworkRecoveryStore, SavedNetworkRecoveryWait } from '../../../desktop/src/main/maker-ipc/networkRecoveryStore.ts';
+import { OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS } from '../../../desktop/src/main/maker-ipc/startupResumeRules.ts';
+
+export const HOST_NETWORK_RECOVERY_NOTES = {
+  role: 'Host 的断网自动恢复只建一份桌面 NetworkRecoveryAutoResume；协调器每次现取（解除 hold 会重建），存储用 Host 已有的属主作用域那份，不另建。',
+  once: '等待先落盘再计入；续跑前先从存储取走记录，取不到就不续。启动续跑分发器只看存储文件，所以落盘的等待会挡住它，一个会话恰好续一次。',
+  boundary: '属主切换、hold 和关闭时 suspend：卸下协调器里的等待和内存计时，不删存储；解除或新属主就绪后由 resume 从存储重新判断。期间存储写入一律带可写检查。',
+  unsupported: '远端读取续接（remoteRead）、已结束远端轮次（endedRemoteRun）和启动中断的记录 Host 暂不能续，原样留在存储里；远端轮次已结束的新错误拒绝落盘，直接显示错误、不重发。调度来源的输入不在这里等待，交回协调器显示错误。',
+  signals: 'Host 没有系统网络变化、系统唤醒、设备上线和分享对端可达的公开事件；这些信号没接时靠退避探测（15 秒到 5 分钟）兜底，远端设备等待按普通联网探测，最多三次在线尝试。',
+} as const;
+
+export type HostNetworkRecoveryCoordinator = Pick<AgentInputCoordinator,
+  | 'armNetworkRecoveryWait' | 'isNetworkRecoveryWaitCurrent' | 'snapshotNetworkRecovery' | 'cancelNetworkRecoveryWait'
+  | 'restoreNetworkRecovery' | 'unloadNetworkRecovery' | 'continueAfterNetworkRecovery' | 'hasNetworkRecoveryCandidate'
+  | 'hasNetworkRecoveryWait' | 'isEndedRemoteRunWait' | 'getGeneration' | 'ensureQueueRestored' | 'isExecutionPaused'
+  | 'isSleepRecoveryPending'>;
+
+export type HostNetworkRecoveryStore = Pick<ReturnType<typeof createNetworkRecoveryStore>, 'readAll' | 'save' | 'take' | 'flush'>;
+
+export interface HostNetworkRecoveryClock {
+  now(): number;
+  random(): number;
+  setTimer(fn: () => void, delayMs: number): unknown;
+  clearTimer(handle: unknown): void;
+}
+
+export interface HostNetworkRecoveryPorts {
+  coordinator(): HostNetworkRecoveryCoordinator | null;
+  store(): HostNetworkRecoveryStore;
+  scope(): string | null;
+  held(): boolean;
+  readRow(sessionId: string): Promise<SessionRowSnapshot | null>;
+  autoResumeEnabled(): boolean;
+  isSharedTaskActive(sessionId: string): boolean;
+  goalOwnsProbe(sessionId: string): Promise<boolean>;
+  companionShadow(): ((botId: string) => boolean) | null;
+  readCompanion(sessionId: string, isShadowed: (botId: string) => boolean): Promise<CompanionFailoverSnapshot | null>;
+  probeConnectivity(): Promise<boolean>;
+  isLocallyOffline?(): boolean;
+  isRemoteDeviceReachable?(agentDeviceId: string): boolean;
+  surfaceSuppressedError?(sessionId: string): void;
+  clock: HostNetworkRecoveryClock;
+  newId(): string;
+  log(message: string, fields?: Record<string, unknown>): void;
+}
+
+export interface HostOutboundProbePorts {
+  probeUrl(): string | null;
+  fetch(url: string, init: { method: 'HEAD'; signal: AbortSignal; cache: 'no-store' }): Promise<{ status: number }>;
+}
+
+export function createHostOutboundProbe(ports: HostOutboundProbePorts): () => Promise<boolean> {
+  return async () => {
+    const url = ports.probeUrl();
+    if (!url) return true;
+    try {
+      const response = await ports.fetch(url, {
+        method: 'HEAD', signal: AbortSignal.timeout(OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS), cache: 'no-store',
+      });
+      return response.status !== 502 && response.status !== 503 && response.status !== 504;
+    } catch {
+      return false;
+    }
+  };
+}
+
+type Saved = { token: number; record: SavedNetworkRecoveryWait; scope: string };
+
+export function savedWaitRoute(row: SessionRowSnapshot | null | undefined): string {
+  return JSON.stringify([row?.agentKind, row?.providerId, row?.model, row?.agentDeviceId, row?.remoteHostId]);
+}
+
+function hostCannotContinue(record: SavedNetworkRecoveryWait): boolean {
+  return record.remoteRead !== undefined || record.endedRemoteRun !== undefined || record.startupInterruptedAt !== undefined
+    || record.errorReason === REMOTE_RUN_ENDED_REASON;
+}
+
+export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
+  const saved = new Map<string, Saved>();
+  let suspended = false;
+  let disposed = false;
+  let restoring: Promise<void> | null = null;
+  const reinstate = new Map<string, Saved>();
+
+  const live = (scope: string | null): scope is string =>
+    scope !== null && !disposed && !suspended && !ports.held() && ports.scope() === scope;
+  const waitScope = (sessionId: string, token: number) => {
+    const entry = saved.get(sessionId);
+    return entry && entry.token === token ? entry.scope : ports.scope();
+  };
+  const writable = (scope: string) => () => {
+    if (!live(scope)) throw new Error('Host network recovery is no longer writable');
+  };
+
+  async function take(sessionId: string, record: SavedNetworkRecoveryWait, scope: string): Promise<boolean> {
+    return ports.store().take(sessionId, record.id, writable(scope)).catch(() => false);
+  }
+
+  function forget(sessionId: string, token?: number): void {
+    const entry = saved.get(sessionId);
+    if (!entry || (token !== undefined && entry.token !== token)) return;
+    saved.delete(sessionId);
+    if (live(entry.scope)) void take(sessionId, entry.record, entry.scope);
+  }
+
+  async function valid(record: SavedNetworkRecoveryWait): Promise<boolean> {
+    if (!record.sleepHeld && ports.clock.now() >= record.expiresAt) return false;
+    const row = await ports.readRow(record.sessionId);
+    return !!row && row.status === 'active' && (row.clearedAt ?? 0) < record.savedAt
+      && (row.userSendAt ?? 0) <= record.savedAt && savedWaitRoute(row) === record.route;
+  }
+
+  async function eligible(sessionId: string, waitToken?: number, sleepHeld = false): Promise<boolean> {
+    const scope = ports.scope();
+    const coordinator = ports.coordinator();
+    if (sleepHeld || !coordinator || !live(scope) || !ports.autoResumeEnabled()) return false;
+    if (coordinator.isExecutionPaused(sessionId) || coordinator.isEndedRemoteRunWait(sessionId, waitToken)) return false;
+    const row = await ports.readRow(sessionId);
+    if (!row || row.status !== 'active') return false;
+    if (row.orcaRole === 'worker' || parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
+    if (ports.isSharedTaskActive(sessionId)) return false;
+    if (await ports.goalOwnsProbe(sessionId).catch(() => true)) return false;
+    if (row.source === 'bot') {
+      const isShadowed = ports.companionShadow();
+      if (!isShadowed || !isStartupResumableBotSession(await ports.readCompanion(sessionId, isShadowed))) return false;
+    }
+    return live(scope) && ports.coordinator() === coordinator && !coordinator.isExecutionPaused(sessionId);
+  }
+
+  const auto: NetworkRecoveryAutoResume = new NetworkRecoveryAutoResume({
+    now: () => ports.clock.now(),
+    random: () => ports.clock.random(),
+    setTimer: (fn, delayMs) => ports.clock.setTimer(fn, delayMs),
+    clearTimer: handle => ports.clock.clearTimer(handle),
+    isEligible: eligible,
+    getAgentDeviceId: async sessionId => (await ports.readRow(sessionId))?.agentDeviceId ?? null,
+    ...(ports.isLocallyOffline ? { isLocallyOffline: () => ports.isLocallyOffline!() } : {}),
+    probeConnectivity: () => ports.probeConnectivity(),
+    ...(ports.isRemoteDeviceReachable ? { isRemoteDeviceReachable: (id: string) => ports.isRemoteDeviceReachable!(id) } : {}),
+    arm: (sessionId, token, expiresAt, reason) =>
+      live(ports.scope()) && (ports.coordinator()?.armNetworkRecoveryWait(sessionId, token, expiresAt, reason) ?? false),
+    isCurrent: (sessionId, token) =>
+      live(waitScope(sessionId, token)) && ports.coordinator()?.isNetworkRecoveryWaitCurrent(sessionId, token) === true,
+    async saveWait(sessionId, token, entry) {
+      const scope = ports.scope();
+      const coordinator = ports.coordinator();
+      if (!coordinator || !live(scope)) return false;
+      const snapshot = coordinator.snapshotNetworkRecovery(sessionId, token);
+      if (!snapshot || snapshot.errorReason === REMOTE_RUN_ENDED_REASON) return false;
+      const current = () => live(scope) && ports.coordinator() === coordinator && coordinator.isNetworkRecoveryWaitCurrent(sessionId, token);
+      const row = await ports.readRow(sessionId);
+      if (!row || !current()) return false;
+      const prior = saved.get(sessionId);
+      const same = prior?.token === token && prior.scope === scope;
+      const record: SavedNetworkRecoveryWait = {
+        ...snapshot,
+        sessionId,
+        reason: entry.reason,
+        agentDeviceId: entry.agentDeviceId,
+        firstFailedAt: entry.firstFailedAt,
+        expiresAt: entry.expiresAt,
+        onlineAttempts: entry.onlineAttempts,
+        ...(entry.sleepHeld ? { sleepHeld: true } : {}),
+        id: same ? prior.record.id : ports.newId(),
+        savedAt: same ? prior.record.savedAt : ports.clock.now(),
+        route: savedWaitRoute(row),
+      };
+      const pending: Saved = { token, record, scope };
+      saved.set(sessionId, pending);
+      const stored = await ports.store().save(record, current).catch(() => false);
+      if (stored && current()) return true;
+      if (saved.get(sessionId) === pending) saved.delete(sessionId);
+      if (stored) await take(sessionId, record, scope);
+      return false;
+    },
+    cancel(sessionId, token) {
+      const coordinator = ports.coordinator();
+      const held = coordinator?.isSleepRecoveryPending(sessionId, token) === true;
+      coordinator?.cancelNetworkRecoveryWait(sessionId, token);
+      forget(sessionId, token);
+      if (held) ports.surfaceSuppressedError?.(sessionId);
+    },
+    async continueSession(sessionId, token, info): Promise<NetworkRecoveryContinueOutcome> {
+      const scope = waitScope(sessionId, token);
+      const coordinator = ports.coordinator();
+      const entry = saved.get(sessionId);
+      const current = () => live(scope) && ports.coordinator() === coordinator
+        && coordinator?.isNetworkRecoveryWaitCurrent(sessionId, token) === true;
+      if (!coordinator || !live(scope) || entry?.token !== token || entry.scope !== scope) return current() ? 'superseded' : 'capacity-wait';
+      if (!(await valid(entry.record))) return current() ? 'superseded' : 'capacity-wait';
+      if (!current()) return 'capacity-wait';
+      if (!(await take(sessionId, entry.record, scope))) return current() ? 'superseded' : 'capacity-wait';
+      if (saved.get(sessionId) === entry) saved.delete(sessionId);
+      if (!current()) {
+        if (live(scope)) return 'superseded';
+        reinstate.set(sessionId, entry);
+        return 'capacity-wait';
+      }
+      return coordinator.continueAfterNetworkRecovery(sessionId, token, info);
+    },
+    log: (message, fields) => ports.log(message, fields),
+  });
+
+  async function restoreOne(record: SavedNetworkRecoveryWait, scope: string, coordinator: HostNetworkRecoveryCoordinator): Promise<void> {
+    const sessionId = record.sessionId;
+    if (saved.has(sessionId) || record.autoResumeStoppedAt !== undefined || hostCannotContinue(record)) return;
+    const generation = coordinator.getGeneration(sessionId);
+    const ok = await valid(record);
+    if (!live(scope) || ports.coordinator() !== coordinator || saved.has(sessionId)) return;
+    if (!ok) {
+      await take(sessionId, record, scope);
+      return;
+    }
+    const pending: Saved = { token: 0, record, scope };
+    saved.set(sessionId, pending);
+    const token = coordinator.restoreNetworkRecovery(sessionId, record, generation);
+    if (token === null) {
+      forget(sessionId);
+      return;
+    }
+    pending.token = token;
+    if (!(await eligible(sessionId, token)) || !live(scope) || saved.get(sessionId) !== pending) {
+      if (live(scope) && ports.coordinator() === coordinator) {
+        coordinator.cancelNetworkRecoveryWait(sessionId, token);
+        forget(sessionId, token);
+      }
+      return;
+    }
+    const restored = auto.restore(sessionId, token, {
+      reason: record.reason, agentDeviceId: record.agentDeviceId, firstFailedAt: record.firstFailedAt,
+      expiresAt: record.expiresAt, onlineAttempts: record.onlineAttempts, sleepHeld: record.sleepHeld,
+    });
+    if (!restored) {
+      coordinator.cancelNetworkRecoveryWait(sessionId, token);
+      forget(sessionId, token);
+    }
+  }
+
+  async function restoreAll(): Promise<void> {
+    const scope = ports.scope();
+    const coordinator = ports.coordinator();
+    if (!coordinator || !live(scope)) return;
+    for (const [sessionId, entry] of [...reinstate]) {
+      reinstate.delete(sessionId);
+      if (entry.scope === scope) await ports.store().save(entry.record, () => live(scope)).catch(() => false);
+    }
+    for (const record of ports.store().readAll()) {
+      if (!live(scope) || ports.coordinator() !== coordinator) return;
+      await coordinator.ensureQueueRestored(record.sessionId);
+      if (!live(scope) || ports.coordinator() !== coordinator) return;
+      await restoreOne(record, scope, coordinator);
+    }
+  }
+
+  function suspendAll(): void {
+    suspended = true;
+    auto.suspend();
+    const coordinator = ports.coordinator();
+    for (const [sessionId, entry] of saved) coordinator?.unloadNetworkRecovery(sessionId, entry.token);
+    saved.clear();
+  }
+
+  return {
+    onRecoverableError(sessionId: string, signals: NetworkRecoveryErrorSignals, token: number): Promise<boolean> {
+      if (disposed || suspended || !live(ports.scope())) {
+        ports.coordinator()?.cancelNetworkRecoveryWait(sessionId, token);
+        return Promise.resolve(false);
+      }
+      return auto.onRecoverableError(sessionId, signals, token);
+    },
+    onNetworkRecoverableError: ((sessionId, signals, item, token, sleepHeld) => {
+      if (sleepHeld || item.origin?.kind === 'scheduler') {
+        ports.coordinator()?.cancelNetworkRecoveryWait(sessionId, token);
+        return;
+      }
+      void auto.onRecoverableError(sessionId, signals, token).catch(error => {
+        ports.log('network-recovery arming threw', { sessionId, error: error instanceof Error ? error.message : String(error) });
+      });
+    }) satisfies NonNullable<AgentInputCoordinatorDeps['onNetworkRecoverableError']>,
+    restore(): Promise<void> {
+      if (disposed || suspended) return Promise.resolve();
+      const run = (restoring ?? Promise.resolve()).then(restoreAll, restoreAll);
+      const tracked = run.finally(() => { if (restoring === tracked) restoring = null; });
+      restoring = tracked;
+      return tracked;
+    },
+    hasSavedOrActiveWait(sessionId: string): boolean {
+      return saved.has(sessionId) || auto.hasWaitingSession(sessionId)
+        || ports.coordinator()?.hasNetworkRecoveryWait(sessionId) === true;
+    },
+    noteProjection(sessionId: string): void {
+      const entry = saved.get(sessionId);
+      if (entry && entry.token > 0 && ports.coordinator()?.hasNetworkRecoveryCandidate(sessionId, entry.token) !== true) {
+        forget(sessionId, entry.token);
+      }
+    },
+    noteUserAction(sessionId: string): void {
+      auto.noteUserAction(sessionId);
+      forget(sessionId);
+    },
+    noteProgress(sessionId: string): void {
+      auto.noteProgress(sessionId);
+    },
+    noteSessionClosed(sessionId: string): void {
+      auto.noteSessionClosed(sessionId);
+      saved.delete(sessionId);
+    },
+    notifyNetworkChanged(source?: 'network-change' | 'system-resume' | 'device-link-connected'): void {
+      auto.notifyNetworkChanged(source);
+    },
+    notifyConnectivityConfirmed(): void {
+      auto.notifyConnectivityConfirmed();
+    },
+    notifyRemoteDeviceOnline(agentDeviceId: string): void {
+      auto.notifyRemoteDeviceOnline(agentDeviceId);
+    },
+    suspend(): void {
+      if (!disposed) suspendAll();
+    },
+    resume(): Promise<void> {
+      if (disposed) return Promise.resolve();
+      suspended = false;
+      return this.restore();
+    },
+    flush(): Promise<void> {
+      return ports.store().flush();
+    },
+    dispose(): void {
+      if (disposed) return;
+      suspendAll();
+      disposed = true;
+      auto.dispose();
+    },
+  };
+}
+
+export type HostNetworkRecovery = ReturnType<typeof createHostNetworkRecovery>;
