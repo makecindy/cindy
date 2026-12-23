@@ -27,6 +27,7 @@ import {
   createSelectSameAgentModel,
 } from '../sessionRuntimeSelectionLanding.js';
 import { createHandleSetModel, type SessionRuntimeSelectionPorts } from '../sessionRuntimeSelectionApply.js';
+import type { ModelWindowSwitchPreparationResult } from '../contextOverflowRollover.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
@@ -79,7 +80,7 @@ function pooledCatalog(): Catalog {
 async function selectPoolModel(
   action: 'hot' | 'rebuild',
   origin: 'owner' | 'local' = 'owner',
-  options: { cold?: boolean; finalWindow?: number; switchBoundary?: object } = {},
+  options: { cold?: boolean; finalWindow?: number; switchBoundary?: object; sessionBudget?: number } = {},
 ) {
   const catalog = pooledCatalog();
   const id = 'pi-pool-window';
@@ -97,7 +98,7 @@ async function selectPoolModel(
   };
   let active = options.cold ? undefined : live;
   const rehydrate = vi.fn(async () => { active = live; });
-  const prepareModelWindowSwitch = vi.fn(async () => 'not-needed' as const);
+  const prepareModelWindowSwitch = vi.fn(async (): Promise<ModelWindowSwitchPreparationResult> => 'not-needed');
   const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
   const budget = createSessionContextBudget({
     resolveContextProviderId: createModelContextProviderResolver({
@@ -126,7 +127,7 @@ async function selectPoolModel(
     captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
     getSessionDbAgentKind: () => row.agentKind, isSessionInTurn: () => false,
     getCodexProxyAuthInjectionState: () => null,
-    readStoredSessionContextWindowBudget: async () => null,
+    readStoredSessionContextWindowBudget: async () => options.sessionBudget ?? null,
     resolveConfiguredContextWindow: resolveWindow,
     getDesktopProviderService: () => ({ listProviders: async () => catalog.providers }),
     localModelWindowSwitchErrorCode: (code: string) => isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : code,
@@ -379,6 +380,46 @@ describe('automatic selection with unknown usage on a phone send', () => {
     await f.send();
     expect(f.pendingSwitches.get(f.id)).toBeUndefined();
     expect(f.row.model).toBe(target);
+  });
+});
+
+describe('Claude model window selection before the first turn', () => {
+  it.each([false, true])('sizes the pending handoff using target verification %s', async contextWindowVerified => {
+    const providerId = 'xd';
+    const previousModel = 'claude-wide-fixture';
+    const discoveredModel = 'claude-discovered-fixture';
+    const f = await selectPoolModel('hot', 'local', {
+      sessionBudget: 1_000_000,
+      switchBoundary: { role: 'agent_switch', content: JSON.stringify({
+        fromAgentKind: 'acp', toAgentKind: 'cc', resumed: false, consumed: false,
+      }) },
+    });
+    const catalog = structuredClone(BUNDLED_CATALOG);
+    const provider = catalog.providers.find(provider => provider.id === providerId)!;
+    provider.models['claude-code'] = [
+      { id: previousModel, name: 'Wide', contextWindow: 1_000_000, contextWindowVerified: true,
+        efforts: [], defaultEffort: null },
+      { id: discoveredModel, name: 'Discovered', contextWindow: contextWindowVerified ? 400_000 : 100_000,
+        contextWindowMax: 400_000, contextWindowVerified, efforts: [], defaultEffort: null },
+    ];
+    f.catalog.providers.splice(f.catalog.providers.findIndex(item => item.id === providerId), 1, provider);
+    const resolveWindow = f.resolveWindow.getMockImplementation()!;
+    f.resolveWindow.mockImplementation((_catalog, ...args) => resolveWindow(catalog, ...args));
+    f.prepareModelWindowSwitch.mockResolvedValue('rebuilt');
+    setSessionProvider(f.row.id, providerId);
+    Object.assign(f.row, { agentKind: 'cc', model: previousModel, providerId, contextWindow: 1_000_000,
+      contextTokens: 0, lastTurnEndedAt: 100 });
+    Object.assign(f.live, { agentKind: 'claude-code', model: previousModel });
+
+    const result = await f.select(f.row.id, discoveredModel, providerId, undefined, undefined,
+      { source: 'user', applyingUserSelectionOnSend: true });
+    expect(result).toMatchObject({ deferred: false });
+    expect(f.prepareModelWindowSwitch).toHaveBeenCalledExactlyOnceWith(f.row.id, expect.objectContaining({
+      contextWindow: 400_000,
+      verifiedHandoffWindow: contextWindowVerified ? 400_000 : null,
+      rebuildFreshSwitchHandoff: true,
+    }));
+    expect(f.row.model).toBe(discoveredModel);
   });
 });
 

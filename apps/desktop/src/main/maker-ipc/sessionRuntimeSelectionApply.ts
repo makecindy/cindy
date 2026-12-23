@@ -1377,7 +1377,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           try {
             preparation = await contextOverflowRolloverHolder.prepareModelWindowSwitch(sessionId, {
               contextWindow: targetContextWindow!,
-              verifiedHandoffWindow: rebuildFreshSwitchHandoff ? verifiedTargetWindow : resolveWindowForRoute(
+              verifiedHandoffWindow: resolveWindowForRoute(
                 runtimeAgentKind, model, targetRouteProviderId, 'required',
               ),
               nextInputChars: internalOptions.nextInputChars,
