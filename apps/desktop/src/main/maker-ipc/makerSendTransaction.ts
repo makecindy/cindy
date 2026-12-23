@@ -98,7 +98,12 @@ import {
 import { buildVoiceDictationInputNote, type MessageSourceDevice, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
-import { appendRuntimePluginContext, runtimePluginInputText } from './runtimePlugins.js';
+import {
+  appendRuntimePluginContext,
+  formatRuntimePluginControlFailureMessage,
+  logRuntimePluginSendRejection,
+  runtimePluginInputText,
+} from './runtimePlugins.js';
 import {
   buildClientEnvironmentNote,
   shouldPrependMobileClientPromptNote,
@@ -1505,9 +1510,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           await promptPreparation;
         }
       } catch (error) {
-        if (!(error instanceof RuntimePluginControlError) || requestedSendOpts.signal?.aborted) throw error;
-        return toCompatibleMakerSendResult(createHostSendFailure(error.action === 'skip' ? 'PLUGIN_TURN_SKIPPED' : 'PLUGIN_TURN_BLOCKED',
-          'The selected system prompt provider is unavailable.'));
+        if (requestedSendOpts.signal?.aborted) throw error;
+        logRuntimePluginSendRejection(deps.log, sessionId, 'prompt', error);
+        if (!(error instanceof RuntimePluginControlError)) throw error;
+        const code = error.action === 'skip' ? 'PLUGIN_TURN_SKIPPED' : 'PLUGIN_TURN_BLOCKED';
+        return toCompatibleMakerSendResult(createHostSendFailure(
+          code,
+          formatRuntimePluginControlFailureMessage('prompt', error),
+        ));
       }
       if (requestedSendOpts.signal?.aborted) {
         return toCompatibleMakerSendResult(
@@ -2142,9 +2152,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               { source: 'maker-ipc', context: `SEND/${sessionId}/runtime-context` },
             ));
           }
+          logRuntimePluginSendRejection(deps.log, sessionId, 'context', error);
           if (!(error instanceof RuntimePluginControlError)) throw error;
           const code = error.action === 'skip' ? 'PLUGIN_TURN_SKIPPED' : 'PLUGIN_TURN_BLOCKED';
-          return toCompatibleMakerSendResult(createHostSendFailure(code, 'The selected runtime plugin stopped this reply.'));
+          return toCompatibleMakerSendResult(createHostSendFailure(
+            code,
+            formatRuntimePluginControlFailureMessage('context', error),
+          ));
         }
       }
       if (sess.agentKind === 'acp') {

@@ -17,7 +17,11 @@ import { companionPayloadPlugins } from './companionPayloadPluginsCore.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { botProfiles } from '../localDb/schema.js';
 import { activeDataOwnerId, isOwnerBoundaryPending, ownerGeneration } from '../ownerContext.js';
-import { createTaskRuntimePlugins } from './runtimePlugins.js';
+import {
+  createTaskRuntimePlugins,
+  formatRuntimePluginControlFailureMessage,
+  logRuntimePluginSendRejection,
+} from './runtimePlugins.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
 import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelectionLanding.js';
 
@@ -25,7 +29,7 @@ type PluginHost = ReturnType<typeof createRuntimePluginHost>;
 type ReadProfiles = ReturnType<typeof createReadSessionRuntimeProfiles>;
 
 export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, readSessionRuntimeProfiles }: {
-  maker: Pick<Maker, 'createSession' | 'getSession' | 'closeSession'>;
+  maker: Pick<Maker, 'createSession' | 'getSession' | 'closeSession'> & Partial<Pick<Maker, 'getSessionMeta'>>;
   ghostTaskSystemPrompt: PluginHost['ghostTaskSystemPrompt'];
   readSessionRuntimeProfiles: ReadProfiles;
 }) {
@@ -52,8 +56,15 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
     const live = maker.getSession(sessionId);
     if (!live) {
       if (!readRuntimePluginSettings(sessionId)?.['system-prompt']?.length) return undefined;
-      return readSessionRuntimeProfiles(sessionId).then(profiles => {
-        if (!profiles) throw new RuntimePluginControlError('block', '', true, 'task-unavailable');
+      return readSessionRuntimeProfiles(sessionId).then(async profiles => {
+        if (!profiles) {
+          const meta = await maker.getSessionMeta?.(sessionId);
+          if (meta?.agentKind === 'acp') {
+            readTaskPrompt(sessionId, meta.agentKind);
+            return;
+          }
+          throw new RuntimePluginControlError('block', '', true, 'task-unavailable');
+        }
         readTaskPrompt(sessionId, profiles.effective.agentKind, profiles.effective.agentDeviceId);
       });
     }
@@ -78,7 +89,7 @@ export function createPrepareTaskRuntimePluginTurn({
   readSessionRuntimeProfiles: ReadProfiles;
   isPluginModelRouteAvailableNow: PluginHost['isPluginModelRouteAvailableNow'];
   applyRoute: Parameters<typeof createTaskRuntimePlugins>[0]['applyRoute'];
-  log: Pick<MakerSendTransactionDeps['log'], 'info'>;
+  log: Pick<MakerSendTransactionDeps['log'], 'info'> & Partial<Pick<MakerSendTransactionDeps['log'], 'warn'>>;
   readClaudeApiKey?(): string | null;
   hasClaudeNativeLogin?(): boolean;
   managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
@@ -120,15 +131,28 @@ export function createPrepareTaskRuntimePluginTurn({
     applyRoute,
     changed: (sessionId, pluginId, phase) => log.info('runtime plugin changed model request', { sessionId, pluginId, phase }),
     skipped: (sessionId, pluginId, reason) => log.info('runtime plugin skipped model request control', { sessionId, pluginId, reason }),
+    skippedTurn: (sessionId, pluginId, reason) => log.info('runtime plugin skipped turn control', { sessionId, pluginId, reason }),
   });
   return (sessionId, message, signal, onPreparation) => {
-    const prepared = taskRuntimePlugins.prepare(sessionId, message, signal, onPreparation);
-    return prepared?.then(options => ({ options })).catch(error => ({ failure: {
-      accepted: false as const,
-      reason: error instanceof RuntimePluginControlError && error.action === 'skip' ? 'PLUGIN_TURN_SKIPPED' as const : 'PLUGIN_TURN_BLOCKED' as const,
-      outcome: createHostSendFailure(error instanceof RuntimePluginControlError && error.action === 'skip' ? 'PLUGIN_TURN_SKIPPED' : 'PLUGIN_TURN_BLOCKED',
-        'The selected runtime plugin stopped this reply.'),
-    } }));
+    let prepared: ReturnType<typeof taskRuntimePlugins.prepare>;
+    try {
+      prepared = taskRuntimePlugins.prepare(sessionId, message, signal, onPreparation);
+    } catch (error) {
+      if (signal?.aborted) return Promise.resolve({});
+      logRuntimePluginSendRejection(log, sessionId, 'turn', error);
+      throw error;
+    }
+    return prepared?.then(options => ({ options })).catch(error => {
+      if (signal?.aborted) return {};
+      logRuntimePluginSendRejection(log, sessionId, 'turn', error);
+      if (!(error instanceof RuntimePluginControlError)) throw error;
+      const code = error.action === 'skip' ? 'PLUGIN_TURN_SKIPPED' as const : 'PLUGIN_TURN_BLOCKED' as const;
+      return { failure: {
+        accepted: false as const,
+        reason: code,
+        outcome: createHostSendFailure(code, formatRuntimePluginControlFailureMessage('turn', error)),
+      } };
+    });
   };
 }
 
