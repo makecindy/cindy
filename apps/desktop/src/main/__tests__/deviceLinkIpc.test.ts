@@ -2105,7 +2105,7 @@ describe('[New-D] retryUnsubscribeAfterWindowGone — 窗口销毁后退订有�
       unsubscribe: vi.fn().mockResolvedValue({ ok: true, result: null }),
     });
 
-    await expect(handleSubscribe(deps, 'dev-2', ['session:s1'], 1)).rejects.toThrowError(/DEVICE_LINK_INVOKE_TIMEOUT/);
+    await expect(handleSubscribe(deps, 'dev-2', ['session:s1'], 1)).rejects.toThrowError(/DEVICE_LINK_TIMEOUT/);
     await Promise.resolve();
     expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['session:s1']);
   });

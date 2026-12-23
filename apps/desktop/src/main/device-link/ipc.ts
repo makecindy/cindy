@@ -212,6 +212,7 @@ import {
   recordUnsubscribe,
   recordWindowGone,
   settleRetiredCleanup,
+  settleRetiredBatch,
   snapshotSubscriptions,
   topicsStillUnsubscribable,
   type WindowGoneSubscriptionBatch,
@@ -2212,7 +2213,10 @@ export async function retryUnsubscribeAfterWindowGone(
     if (eligibleTopics.length === 0) return;
     try {
       const r = await unsubscribe(deviceId, eligibleTopics);
-      if (r.ok) return;
+      if (r.ok) {
+        if (opts.batch) settleRetiredBatch(opts.batch, eligibleTopics);
+        return;
+      }
     } catch {
     }
     if (i < attempts - 1) await sleep(Math.min(500 * 2 ** i, 3000));

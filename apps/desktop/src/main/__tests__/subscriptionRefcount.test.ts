@@ -4,6 +4,7 @@ import {
   recordUnsubscribe,
   recordWindowGone,
   resetAll,
+  settleRetiredBatch,
   __testing,
 } from '../device-link/subscriptionRefcount';
 
@@ -93,5 +94,13 @@ describe('subscriptionRefcount', () => {
     resetAll();
     expect(__testing.refCount('devA', 'sessions')).toBe(0);
     expect(__testing.refCount('devB', 'session:s1')).toBe(0);
+  });
+
+  it('退订成功后回收 retired batch', () => {
+    recordSubscribe(1, 'devA', ['sessions']);
+    const [batch] = recordWindowGone(1);
+    expect(__testing.retiredBatchCount()).toBe(1);
+    settleRetiredBatch(batch);
+    expect(__testing.retiredBatchCount()).toBe(0);
   });
 });

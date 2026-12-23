@@ -138,6 +138,16 @@ export function topicsStillUnsubscribable(batch: WindowGoneSubscriptionBatch): s
   );
 }
 
+export function settleRetiredBatch(
+  batch: WindowGoneSubscriptionBatch,
+  topics: readonly string[] = batch.topics,
+): void {
+  const state = retiredBatches.get(batch.token);
+  if (!state) return;
+  for (const topic of topics) state.remaining.delete(topic);
+  if (state.remaining.size === 0) retiredBatches.delete(batch.token);
+}
+
 export function settleRetiredCleanup(
   windowId: number,
   deviceId: string,
@@ -192,4 +202,7 @@ export const __testing = {
     return registry.get(deviceId)?.get(topic)?.size ?? 0;
   },
   snapshotSubscriptions,
+  retiredBatchCount(): number {
+    return retiredBatches.size;
+  },
 };
