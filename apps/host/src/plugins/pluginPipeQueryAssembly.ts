@@ -717,6 +717,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         };
       },
       canCreate: () => Boolean(availableExecution()),
+      canAutoTitle: () => Boolean(availableExecution()?.scheduleAutoTitle),
       canDispatch: () => Boolean(availableExecution()?.tasks && unbind),
       dispatch(pluginId, request, assertWritable) {
         const execution = deps.execution();
@@ -731,6 +732,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           request, pluginId, client, check, queue: execution.tasks.queue(),
           readSession: id => readPluginTaskSession(client, id, check),
           readLiveSession: deps.getSession, modelRouteSources: deps.modelRouteSources,
+          getGhost: deps.getGhost, scheduleAutoTitle: execution.scheduleAutoTitle,
         });
         return serializeWrite(async () => {
           const result = await run();
@@ -755,6 +757,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           opened: request.callId ? permissions.begin(pluginId, request, check) : undefined,
           modelRouteSources: deps.modelRouteSources,
           readSession: id => readPluginTaskSession(client, id, check),
+          getGhost: deps.getGhost,
         });
         return serializeWrite(run);
       },
