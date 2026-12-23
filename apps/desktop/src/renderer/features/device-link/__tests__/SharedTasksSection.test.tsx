@@ -134,7 +134,11 @@ it.each(['list', 'text'] as const)('keeps joined tasks in view when new activity
     clientHeight: { value: 2 * rowHeight },
     scrollHeight: { value: 5 * rowHeight },
   });
+  let now = 50_000;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
   list.scrollTop = rowHeight;
+  fireEvent.scroll(list);
+  now += 150;
   const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function rect(this: HTMLElement) {
     if (this === list) return new DOMRect(0, 0, 300, list.clientHeight);
     const index = Array.from(list.querySelectorAll('[data-scroll-key]')).indexOf(this);
@@ -151,6 +155,7 @@ it.each(['list', 'text'] as const)('keeps joined tasks in view when new activity
     expect(readingRow.getBoundingClientRect().top).toBe(0);
   } finally {
     layout.mockRestore();
+    clock.mockRestore();
   }
 });
 it('uses the local session title and preview instead of device labels and follows the ordinary text mode', async () => {
