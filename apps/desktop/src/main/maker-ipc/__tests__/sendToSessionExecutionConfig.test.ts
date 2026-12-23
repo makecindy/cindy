@@ -976,6 +976,44 @@ describe('resolveSendToSessionCreateRoute', () => {
       expect(result).toMatchObject({ ok: false, errorCode });
     });
 
+    it.each([
+      ['grok-4', 'openai-responses', false, true],
+      ['x-ai/grok-4', 'openai-responses', false, true],
+      ['xai~second/grok-4', 'openai-responses', false, true],
+      ['default', 'openai-responses', false, false],
+      [undefined, 'openai-responses', false, false],
+      ['grok-4', 'anthropic-messages', false, false],
+      ['grok-4', 'openai-responses', true, false],
+    ] as const)('validates host-routed model %s with %s (disabled: %s)', async (model, protocol, disabled, ok) => {
+      const engine = agyEngine({ models: [], hostModelRouting: { protocols: [protocol] } });
+      const providerId = `${engine.providerId}@xai~second`;
+      const result = await resolveSendToSessionCreateRoute({
+        source: fableSource(),
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        overrides: { agentKind: 'acp', providerId, model },
+      }, {
+        ...pluginDeps({ local: [engine] }),
+        readLocalPluginHostCatalog: async () => ({
+          providers: [{
+            id: 'xai~second', name: 'xAI', source: 'builtin', connected: true,
+            auth: { method: 'oauth', native: 'xai' },
+            agents: ['pi'],
+            routing: { pi: { upstream: 'https://api.x.ai/v1', wireProtocol: 'openai-responses', authStrategy: 'oauth-passthrough' } },
+            models: { pi: [{
+              id: 'xai/grok-4', name: 'Grok 4', status: 'active',
+              mode: 'chat', contextWindow: 128000, defaultEnabled: true, efforts: ['high'], defaultEffort: 'high',
+              piApi: 'openai-responses',
+            }] },
+          }],
+          access: { disabledModels: { 'xai~second:grok-4': disabled } },
+        }),
+      });
+      expect(result).toMatchObject(ok
+        ? { ok, config: { agentKind: 'acp', providerId, model: 'xai/grok-4', effort: 'high' } }
+        : { ok });
+    });
+
     it('rejects empty/whitespace model in direct plugin-engine helper', () => {
       expect(resolveSendToSessionPluginEngineConfig({
         source: fableSource(),
