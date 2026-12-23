@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import * as React from 'react';
 import { act, createElement, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import ts from 'typescript';
 import { MermaidDiagramWebView, type MermaidDiagramWebViewHandle } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
 import { RichContentContext, useMessageRichContentLifecycle } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { VideoSitePreview } from '@/session/VideoSitePreview';
+import { InlinePreviewCovered, MessageHistoryActive } from '@/session/messageHistoryActivity';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
 import { buildMediaPlayerWebViewCommand } from '@/session/mediaPlayerWebViewHtml';
@@ -15,7 +20,7 @@ import type { ReadingScale } from '@/theme/tokens';
 
 const state = vi.hoisted(() => ({
   props: {} as any, image: null as any, layout: null as any, mounts: 0, live: 0, imageLive: 0, height: 0,
-  dark: false, inject: vi.fn(), play: null as any, openURL: vi.fn().mockResolvedValue(undefined),
+  dark: false, focused: true, inject: vi.fn(), play: null as any, openURL: vi.fn().mockResolvedValue(undefined),
   postMessage: vi.fn(), stopLoading: vi.fn(),
   appState: 'active' as 'active' | 'background',
   onAppStateChange: undefined as ((state: 'active' | 'background' | 'inactive') => void) | undefined,
@@ -59,7 +64,7 @@ vi.mock('react-native-webview', async () => {
   }) };
 });
 vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths: {} }));
-vi.mock('expo-router', () => ({ useIsFocused: () => true }));
+vi.mock('expo-router', () => ({ useIsFocused: () => state.focused }));
 vi.mock('react-i18next', async importOriginal => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key }),
@@ -87,9 +92,14 @@ function render(kind: 'mermaid' | 'math', source: string, active = true, reading
 }
 function tick(ms = 200) { act(() => vi.advanceTimersByTime(ms)); }
 function message(props: any, payload: unknown) { act(() => props.onMessage({ nativeEvent: { data: JSON.stringify(payload) } })); }
+const youtube = { src: 'https://youtu.be/E5wWVwe7-6E', title: 'Sound Burger' };
+function drawSitePreview(context: typeof InlinePreviewCovered | null, gate: boolean) {
+  const preview = createElement(VideoSitePreview, youtube);
+  act(() => root.render(context ? createElement(context.Provider, { value: gate }, preview) : preview));
+}
 beforeEach(() => {
   vi.useFakeTimers(); runtime = new RichContentRuntime();
-  state.appState = 'active';
+  state.appState = 'active'; state.focused = true;
   state.mounts = 0; state.live = 0; state.imageLive = 0; state.image = null; state.layout = null; state.dark = false;
   state.openURL.mockClear(); state.play = null;
   state.postMessage.mockClear(); state.stopLoading.mockClear();
@@ -228,6 +238,56 @@ it('keeps video login and return navigation inside the persistent native WebView
     expect(player.onShouldStartLoadWithRequest({ url, isTopFrame: true })).toBe(false);
   }
   expect(state.openURL).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['the route is blurred', () => { state.focused = false; drawSitePreview(null, false); }, () => { state.focused = true; drawSitePreview(null, false); }],
+  ['a lightbox covers the message list', () => drawSitePreview(InlinePreviewCovered, true), () => drawSitePreview(InlinePreviewCovered, false)],
+  ['the history is no longer the active one', () => drawSitePreview(MessageHistoryActive, false), () => drawSitePreview(MessageHistoryActive, true)],
+] as [string, () => void, () => void][])('returns to the poster when %s and waits for a new tap', (_case, block, unblock) => {
+  unblock();
+  act(() => state.play());
+  expect(state.live).toBe(1);
+  expect(getMobileMessageWebViewMetrics().mountedByKind.media).toBe(1);
+  block();
+  expect(state.live).toBe(0);
+  expect(state.imageLive).toBe(1);
+  expect(getMobileMessageWebViewMetrics().mountedByKind.media).toBe(0);
+  act(() => state.play());
+  expect(state.live).toBe(0);
+  unblock();
+  expect(state.live).toBe(0);
+  act(() => state.play());
+  expect(state.live).toBe(1);
+  expect(getMobileMessageWebViewMetrics().mountedByKind.media).toBe(1);
+});
+
+it('keeps a playing site video mounted when only the visibility of its row changes', () => {
+  const source = readFileSync(resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8');
+  const tree = ts.createSourceFile('renderer.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const found: ts.FunctionDeclaration[] = [];
+  function visit(node: ts.Node) {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'RichAnswerMedia') found.push(node);
+    else ts.forEachChild(node, visit);
+  }
+  visit(tree);
+  if (found.length !== 1) throw new Error('Missing RichAnswerMedia');
+  const code = ts.transpileModule(found[0].getText(tree), { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
+  let viewable = true;
+  const bindings = { React, useState: () => [0, () => {}], useContext: (context: unknown) => context === 'visibility' ? viewable : null,
+    useMessageReadingStyles: () => ({}), ChatFilePathContext: 'path', MarkdownRemoteMediaContext: 'resolver', MessageHeavyContentVisibilityContext: 'visibility',
+    richMediaSource: () => youtube.src, youtubeVideo: () => ({}), richString: () => youtube.title, VideoSitePreview };
+  const renderMedia = new Function(...Object.keys(bindings), code + '\nreturn RichAnswerMedia;')(...Object.values(bindings));
+  const draw = () => act(() => root.render(renderMedia({ node: { kind: 'video' }, body: {}, gallery: new Map() })));
+  draw();
+  act(() => state.play());
+  expect(state.live).toBe(1);
+  viewable = false;
+  draw();
+  expect(state.live).toBe(1);
+  expect(state.mounts).toBe(1);
+  expect(state.imageLive).toBe(0);
+  expect(getMobileMessageWebViewMetrics().mountedByKind.media).toBe(1);
 });
 
 it('cancels unseen work, keeps visible content during a drag and reuses a snapshot on revisit', () => {

@@ -1,6 +1,6 @@
 import { useIsFocused } from 'expo-router';
 import { typeScale, lineHeight } from '@/theme/tokens';
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { Image, Linking, Pressable, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { useWebViewLifetime } from '@/session/useWebViewLifetime';
@@ -10,6 +10,7 @@ import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { Text } from '@/components/AppText';
 import { useTheme } from '@/theme';
 import { allowWebsiteNavigation } from './browserAddress';
+import { InlinePreviewCovered, useMessageHistoryActive } from './messageHistoryActivity';
 import { registerMobileMessageWebView } from './mobileMessageWebViewMetrics';
 
 export function VideoSitePreview({ src, title }: { src: string; title: string }) {
@@ -20,6 +21,8 @@ function YoutubePreview({ video, title }: { video: NonNullable<ReturnType<typeof
   const { t } = useTranslation();
   const { colors } = useTheme();
   const focused = useIsFocused();
+  const historyActive = useMessageHistoryActive();
+  const covered = useContext(InlinePreviewCovered);
   const [active, setActive] = useState(false);
   const renderer = useWebViewLifetime(active);
   const leavePlayer = () => {
@@ -27,7 +30,7 @@ function YoutubePreview({ video, title }: { video: NonNullable<ReturnType<typeof
   };
   const [width, setWidth] = useState(0);
   useEffect(() => active ? registerMobileMessageWebView('media') : undefined, [active]);
-  useEffect(() => { if (!focused) setActive(false); }, [focused]);
+  useEffect(() => { if (!focused || covered || !historyActive) leavePlayer(); }, [covered, focused, historyActive, renderer]);
   const textStyle = { color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall };
   return <View onLayout={event => setWidth(event.nativeEvent.layout.width)}>
     {active ? <WebView
