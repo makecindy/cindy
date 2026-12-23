@@ -310,6 +310,25 @@ describe('openRemoteWorker', () => {
     } finally { workers.stop(); }
   });
 
+  it('sends the route default intent in the Lead data and preserves fallback effort', async () => {
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel, args) => {
+      if (channel === 'maker:orca:remote-worker:caps') return ok({ version: 1, modelGroup: true });
+      if (channel === 'maker:orca:remote-worker:open') return ok({
+        sessionId: (args[0] as { sessionId: string }).sessionId, agentKind: 'claude-code',
+        model: 'luna', effort: 'low', workingDir: '/worker',
+      });
+      return undefined;
+    } });
+    try {
+      await expect(workers.openRemoteWorker({
+        ...openInput, model: 'fallback', modelGroup: 'coding', effort: 'high', routeTaskEffort: null,
+      })).resolves.toMatchObject({ ok: true, model: 'luna', proxySession: { effort: 'low' } });
+      const open = remoteInvoke.mock.calls.find(([, channel]) => channel === 'maker:orca:remote-worker:open');
+      expect(open?.[2][0]).toMatchObject({ modelGroup: 'coding', effort: 'high', lead: { routeTaskEffort: null } });
+      expect(open?.[2][0]).not.toHaveProperty('routeTaskEffort');
+    } finally { workers.stop(); }
+  });
+
   it.each([false, true])('opens the plugin Worker on a compatible host only (%s)', async supported => {
     const route = { agent: 'acp' as const, model: 'plugin-model', agentDeviceId: 'provider-pc',
       providerId: 'acp-plugin:example:engine' };
@@ -972,6 +991,39 @@ describe('wrapTeamDeps', () => {
       expect(h.workers.runtime.isRemote('proxy-1')).toBe(true);
     } finally { restoreRunning(); h.workers.stop(); }
   });
+
+  it.each(['refused', 'retirement failed', 'unknown'] as const)(
+    'reconciles a missing remote session through the Lead queue when delivery is %s', async outcome => {
+      const h = await trackedTeam({ handle: (_device, channel) => {
+        if (channel === 'maker:list-active') return ok({ sessions: [] });
+        if (channel === 'maker:input:get-projection') return fail('IPC_ERROR', '[NOT_FOUND] Session remote-1 not found');
+      } });
+      try {
+        await h.service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'proxy-1', message: 'A' });
+        h.deps.sendAutoBridgeToLead.mockImplementationOnce(async () => {
+          if (outcome === 'retirement failed') {
+            store.saveWorkerRemoteReport.mockRejectedValueOnce(new Error('storage unavailable'));
+            return { accepted: true };
+          }
+          store.readInputDeliveryReceipts.mockResolvedValueOnce([]);
+          return { accepted: false, reportRejected: outcome === 'refused', deliveryUnknown: outcome === 'unknown' };
+        });
+        const { runtime } = h.workers;
+        await runtime.pollNow();
+        expect(h.deps.sendAutoBridgeToLead).toHaveBeenCalledWith('lead-1', expect.stringContaining('无法确认'),
+          'w-1', undefined, expect.any(String));
+        expect(runtime.hasPendingReport('proxy-1')).toBe(true);
+        expect(h.getWorker().status).toBe('error');
+        await runtime.pollNow();
+        await runtime.pollNow();
+        expect(h.deps.sendAutoBridgeToLead).toHaveBeenCalledTimes(outcome === 'refused' ? 2 : 1);
+        expect(store.saveWorkerRemoteReport).toHaveBeenLastCalledWith('w-1', null);
+        expect(runtime.hasPendingReport('proxy-1')).toBe(false);
+        expect(h.getWorker().status).toBe('error');
+        expect(h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+      } finally { h.workers.stop(); }
+    },
+  );
 
   it.each([true, false])('reconciles an automatic handoff without sending twice after retirement fails (visible input: %s)', async (visibleInput) => {
     const report = reportService();

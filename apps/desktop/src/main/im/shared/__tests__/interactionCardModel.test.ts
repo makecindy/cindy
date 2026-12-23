@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
 
 import { SESSION_PERMISSION_DESTINATION, type InteractionRequest } from '@cindy/maker-core';
+import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
 import {
   PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
@@ -15,6 +16,7 @@ import {
   buildAskAnswersDecision,
   encodeAskOptionAnswers,
   formatAskAnswersForDisplay,
+  isAlwaysAllowPermissionDecision,
   buildPermissionAllowAlwaysDecision,
   buildPermissionAllowOnceDecision,
   buildPermissionDenyDecision,
@@ -447,6 +449,48 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(hook?.card.buttons.map((button) => button.id)).toEqual(['perm:allow', 'perm:deny']);
     expect(hook?.decisions.has('perm:always')).toBe(false);
     expect(buildPermissionAllowAlwaysDecision(request)).toEqual({ kind: 'permission', behavior: 'allow' });
+  });
+
+  it('offers always-allow only for Forge plugin install requests carrying the Forge suggestion', () => {
+    const forgeRequest: PermissionRequest = {
+      kind: 'permission',
+      requestId: 'req-plugin-forge',
+      toolName: 'cindy.plugin.install',
+      input: { ghost_id: 'dev-tool', version: '1.1.0', operation: 'update', origin: 'forge' },
+      description: 'v1.1.0 · Locally developed plugin',
+      metadata: { hostOwnedConfirmation: 'plugin_install' },
+      suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+    };
+    expect(cards.buildPermissionCard(forgeRequest).buttons.map((button) => button.id))
+      .toEqual(['permission:allow:once', 'permission:allow:always', 'permission:deny']);
+    const forgeAlwaysDecision = buildPermissionAllowAlwaysDecision(forgeRequest);
+    expect(forgeAlwaysDecision).toEqual({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+    });
+    expect(isAlwaysAllowPermissionDecision(forgeAlwaysDecision)).toBe(true);
+    expect(isAlwaysAllowPermissionDecision(buildPermissionAllowOnceDecision())).toBe(false);
+    const forgeHook = composeInteractionCard(forgeRequest);
+    expect(forgeHook?.card.buttons.map((button) => button.id)).toEqual(['perm:allow', 'perm:always', 'perm:deny']);
+    expect(forgeHook?.decisions.get('perm:always')).toEqual({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+    });
+
+    const marketRequest: PermissionRequest = {
+      ...forgeRequest,
+      requestId: 'req-plugin-market',
+      input: { ghost_id: 'weather', version: '1.0.0', operation: 'install', origin: 'market' },
+      suggestions: undefined,
+    };
+    expect(cards.buildPermissionCard(marketRequest).buttons.map((button) => button.id))
+      .toEqual(['permission:allow:once', 'permission:deny']);
+    expect(buildPermissionAllowAlwaysDecision(marketRequest)).toEqual({ kind: 'permission', behavior: 'allow' });
+    const marketHook = composeInteractionCard(marketRequest);
+    expect(marketHook?.card.buttons.map((button) => button.id)).toEqual(['perm:allow', 'perm:deny']);
+    expect(marketHook?.decisions.has('perm:always')).toBe(false);
   });
 
   it('安全默认: IM cancelPending 与 hook defaultDecision 同形(只有 reason 由渠道给)', async () => {

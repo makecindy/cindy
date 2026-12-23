@@ -457,7 +457,31 @@ describe('BotGroupMessageEdit', () => {
     };
     render(<SelfAndPeer />);
     expect(screen.getAllByTestId('bot-group-edited-mark')).toHaveLength(2);
-    expect(screen.getByTestId('bot-group-self-bubble')).toBeTruthy();
+    expect(screen.getByTestId('bot-group-self-bubble').className).toContain('chat-own-bubble');
+    expect(screen.getByTestId('bot-group-bubble').className).not.toContain('chat-own-bubble');
+  });
+
+  it('respects explicit ownBubble=false on projected user bubbles', () => {
+    const projected = makeMessage({
+      id: '50000000-0000-4000-8000-000000000003',
+      content: 'Plugin-origin root',
+    });
+    render(
+      <BotGroupTimelineItem
+        pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+        message={projected}
+        continued={false}
+        authorName="Me"
+        members={MEMBERS}
+        mentionLabels={[]}
+        locale="en"
+        shareScope={DRAFT_KEY}
+        sharing={false}
+        ownBubble={false}
+        onChanged={() => {}}
+      />,
+    );
+    expect(screen.getByTestId('bot-group-self-bubble').className).not.toContain('chat-own-bubble');
   });
 
   it('re-checks remote edits and deletions that arrive while a save is in flight and then fails', async () => {

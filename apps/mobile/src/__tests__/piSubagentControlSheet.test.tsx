@@ -76,7 +76,8 @@ vi.mock('@/theme', () => {
   };
 });
 
-import { PiSubagentControlSheet } from '@/session/PiSubagentControlSheet';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { clearPiSubagentSheetCache, PiSubagentControlSheet } from '@/session/PiSubagentControlSheet';
 
 const run = {
   id: 'run-1', provider: 'pi', parentSessionId: 'parent', logicalAgentId: 'task-1',
@@ -99,7 +100,7 @@ beforeEach(() => {
   state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
     ? { supported: true, run } : { ok: true, controlled: 1 });
 });
-afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); });
+afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); clearPiSubagentSheetCache(); setMobileAuthOwner(null); });
 
 it('shows Codex tool progress as read-only activity', async () => {
   state.invoke.mockResolvedValue({ supported: true, run: {
@@ -133,6 +134,26 @@ it('expands command output and reads the next page of child dialogue', async () 
   expect(host.textContent).not.toContain('/bin/zsh');
   await press('devices.glance.showMore');
   expect(host.textContent).toContain('Verified 42');
+});
+
+it('reopens with the transcript page it already read, without waiting for another read', async () => {
+  setMobileAuthOwner('owner');
+  clearPiSubagentSheetCache();
+  const completed = { ...run, provider: 'codex', status: 'completed', children: [] };
+  state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
+    ? { supported: true, run: completed }
+    : { supported: true, tailCursor: '1', entries: [{ id: 'a', sequence: 1, role: 'subagent', content: 'Cached page text' }] });
+  const codexTarget = { ...target, provider: 'codex' as const, runIdOrAlias: 'cache-reopen' };
+  await act(async () => root.render(<PiSubagentControlSheet target={codexTarget}
+    visible parentIsPi={false} onClose={() => {}} onClosed={() => {}} />));
+  expect(host.textContent).toContain('Cached page text');
+  act(() => root.unmount());
+
+  state.invoke.mockImplementation(() => new Promise(() => {}));
+  root = createRoot(host);
+  await act(async () => root.render(<PiSubagentControlSheet target={codexTarget}
+    visible parentIsPi={false} onClose={() => {}} onClosed={() => {}} />));
+  expect(host.textContent).toContain('Cached page text');
 });
 
 it('keeps visible Claude history on a read failure and retries the revised transcript', async () => {

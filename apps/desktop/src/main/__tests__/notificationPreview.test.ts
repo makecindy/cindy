@@ -33,6 +33,12 @@ describe('notification plain text', () => {
     expect(notificationPreview('😀', 1)).toBe('');
     expect(notificationPreview('😀'.repeat(240))).toBe('😀'.repeat(120));
   });
+  it('bounds parsing work on oversized raw log replies', () => {
+    const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
+    const oversized = Array.from({ length: 6_000 }, (_, index) => `${line}_${index}`).join('\n');
+    const expected = `${line}_0 ${line}_1 ${line}_2 ${line}_3`.slice(0, 240);
+    expect(notificationPreview(oversized)).toBe(expected);
+  });
 });
 
 const row = (clientId: string, text: string, agentMeta: Record<string, unknown> = {}, createdAt = 20): NotificationMessage => ({ clientId, text, role: 'assistant', topLevel: true, agentMeta, createdAt });

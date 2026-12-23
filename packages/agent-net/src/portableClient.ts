@@ -6,7 +6,7 @@ import {
   DIRECT_READ_HEDGE_DELAY_MS, DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS, DIRECT_UPLOAD_FALLBACK_TIMEOUT_MS, DIRECT_UPLOAD_PROBE_CHUNK_BYTES, DIRECT_UPLOAD_PROBE_THRESHOLD_BYTES,
   DirectMediaRouteState, directUploadPrimaryCutoffMs, isSlowDirectUpload, parseDirectMediaGrant, type DirectMediaGrant, type DirectMediaRequest,
 } from '@cindy/agent-net-protocol';
-import { fromBase64Url, toBase64Url, utf8 } from './portableBytes.js';
+import { concatBytes, fromBase64Url, toBase64Url, utf8 } from './portableBytes.js';
 import { SocketEvents } from './socketEvents.js';
 import type { SocketClient, SocketUplink } from './socketPorts.js';
 
@@ -134,6 +134,64 @@ function readChunkWithSignal(
     );
   });
 }
+async function readStreamBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array<ArrayBuffer>> {
+  const reader = stream.getReader(), chunks: Uint8Array[] = [];
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) return concatBytes(chunks) as Uint8Array<ArrayBuffer>;
+    chunks.push(next.value);
+  }
+}
+type TrackedStream = { stream: ReadableStream<Uint8Array>; used: boolean };
+function trackStreamUse(source: ReadableStream<Uint8Array>): TrackedStream {
+  const reader = source.getReader();
+  const state: TrackedStream = {
+    used: false,
+    stream: new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        state.used = true;
+        const next = await reader.read();
+        if (next.done) controller.close();
+        else controller.enqueue(next.value);
+      },
+      cancel: (reason) => {
+        state.used = true;
+        void reader.cancel(reason).catch(() => undefined);
+      },
+    }, { highWaterMark: 0 }),
+  };
+  return state;
+}
+function responseWithStream(source: Response, stream: ReadableStream<Uint8Array>): Response {
+  const init = { status: source.status, statusText: source.statusText, headers: source.headers };
+  const native = new Response(stream, init);
+  if (typeof native.body?.getReader === 'function') return native;
+  const response = new Response(null, init);
+  let current = trackStreamUse(stream);
+  const assertUnused = () => {
+    if (current.used || current.stream.locked) throw new TypeError('Already read');
+  };
+  const read = async () => {
+    assertUnused();
+    current.used = true;
+    return readStreamBytes(current.stream);
+  };
+  const text = async () => new TextDecoder().decode(await read());
+  return Object.defineProperties(response, {
+    body: { get: () => current.stream },
+    bodyUsed: { get: () => current.used },
+    arrayBuffer: { value: async () => (await read()).buffer },
+    text: { value: text },
+    json: { value: async () => JSON.parse(await text()) },
+    blob: { value: async () => new Response(await read(), init).blob() },
+    clone: { value: () => {
+      assertUnused();
+      const [own, copy] = current.stream.tee();
+      current = trackStreamUse(own);
+      return responseWithStream(source, copy);
+    } },
+  });
+}
 function prependFirstChunkResponse(
   response: Response,
   firstChunk: Uint8Array,
@@ -169,7 +227,7 @@ function prependFirstChunkResponse(
       if (current) await current.cancel().catch(() => undefined);
     },
   });
-  return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
+  return responseWithStream(response, stream);
 }
 type DirectUploadAttempt =
   | { ok: true; elapsedMs: number }
@@ -347,6 +405,16 @@ export class PortableAgentNetClient implements SocketClient {
         throw requestError(response, errorBody, 'AGENT_NET_MEDIA_REQUEST_FAILED');
       }
       const result = await consume(response, onByteProgress); this.options.assertCurrent(); return result;
+    } catch (error) {
+      if (method !== 'PUT' || error instanceof PortableAgentNetClientError) throw error;
+      this.options.assertCurrent();
+      beforeSend?.();
+      if (signal?.aborted) throw new Error('MEDIA_CANCELLED');
+      if (controller.signal.aborted) throw new PortableAgentNetClientError(0, 'AGENT_NET_REQUEST_TIMEOUT');
+      if (error instanceof TypeError || (error as { name?: unknown } | null)?.name === 'AbortError') {
+        throw new PortableAgentNetClientError(0, 'AGENT_NET_NETWORK_ERROR');
+      }
+      throw error;
     } finally {
       clearTimeout(timer); signal?.removeEventListener('abort', abort);
       controller.abort();

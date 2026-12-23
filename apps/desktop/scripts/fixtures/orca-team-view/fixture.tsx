@@ -102,7 +102,7 @@ const extraCompanions = Array.from({ length: 14 }, (_, index) => {
 const roleChoices = ['developer', 'reviewer', 'tester', 'researcher'];
 
 function fixtureDevices(scenario: string): readonly WorkerTeamDevice[] {
-  if (scenario === 'lead-dialogue-local' || scenario === 'local-only' || scenario === 'many-companions' || scenario === 'favorites-local' || scenario === 'favorites-actions') return [];
+  if (scenario === 'route-effort' || scenario === 'lead-dialogue-local' || scenario === 'local-only' || scenario === 'many-companions' || scenario === 'favorites-local' || scenario === 'favorites-actions') return [];
   return scenario === 'many' || scenario === 'limit' || scenario === 'tall-canvas' ? [...remoteDevices, ...moreDevices] : remoteDevices;
 }
 
@@ -191,6 +191,7 @@ function Fixture({ scenario }: { scenario: string }) {
         id: `fixture-${index}`,
         values: {
           ...workerTeamMemberDraft({ kind: 'worker', ...seed }, restoreMember),
+          ...(scenario === 'route-effort' ? { modelGroup: 'src:fixture-route', routeTaskEffort: 'low' } : {}),
           ...(scenario === 'invalid' && index === 1 ? { model: 'missing-model' } : {}),
           ...(scenario === 'selected' && index === 0 ? { model: 'fixture-long' } : {}),
           ...(scenario === 'member-permissions' ? {
@@ -241,7 +242,9 @@ function Fixture({ scenario }: { scenario: string }) {
         existingMembers={scenario === 'single-append' ? existingLocalMembers.map((member) => ({
           ...member,
           projectLabel: t('orca.teamView.followLeadProject'),
-        })) : undefined}
+        })) : scenario === 'route-effort' ? [{
+          ...existingLocalMembers[0], modelGroupRouteName: 'Fixture Route', effort: 'high',
+        }] : undefined}
         title={scenario === 'single-append' ? t('orca.teamView.appendTitle') : undefined}
         draft={draft}
         onDraftChange={setDraft}

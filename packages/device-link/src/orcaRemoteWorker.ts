@@ -211,6 +211,7 @@ export interface OrcaRemoteWorkerOpenRequest {
     leadSessionId: string;
     leadTitle: string;
     workerLabel: string;
+    routeTaskEffort?: string | null;
   };
 }
 
@@ -382,6 +383,9 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
   if (raw.hidden !== undefined && typeof raw.hidden !== 'boolean') {
     throw new Error('[INVALID_PARAMS] hidden must be boolean');
   }
+  const rawRouteTaskEffort = raw.lead.routeTaskEffort;
+  const routeTaskEffort = rawRouteTaskEffort === undefined || rawRouteTaskEffort === null
+    || (typeof rawRouteTaskEffort === 'string' && rawRouteTaskEffort.length <= 32) ? rawRouteTaskEffort : '';
   return {
     sessionId: raw.sessionId,
     agentKind: agentKind as OrcaRemoteWorkerAgentKind,
@@ -401,6 +405,7 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
       leadSessionId,
       leadTitle: optString(raw.lead.leadTitle) ?? '',
       workerLabel: requiredString(raw.lead.workerLabel, 'lead.workerLabel', 32),
+      ...(modelGroup && routeTaskEffort !== undefined ? { routeTaskEffort } : {}),
     },
   };
 }

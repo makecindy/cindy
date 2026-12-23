@@ -21,8 +21,13 @@ export interface SessionStatusChangeItem {
   status: SessionStatus | 'deleted';
 }
 
+export interface SessionArchiveSkippedItem {
+  sessionId: string;
+  reason: string;
+}
+
 export type SetSessionsStatusResult = ControlResult<
-  { changed: SessionStatusChangeItem[] },
+  { changed: SessionStatusChangeItem[]; skipped?: SessionArchiveSkippedItem[] },
   'NOT_FOUND' | 'PRECONDITION_FAILED'
 >;
 
@@ -70,6 +75,7 @@ export interface ArchiveSessionsDeps {
   setSessionsStatus(params: {
     sessionIds: string[];
     status: SessionStatus;
+    onlyIfSafe?: boolean;
   }): Promise<SetSessionsStatusResult>;
   setRemoteSessionsStatus?(params: {
     deviceId: string;
@@ -89,6 +95,7 @@ const ARCHIVE_DESCRIPTION =
   `批量归档 ${BRAND_NAME} 历史对话/session(把 status 置为 archived,从侧栏 active 列表移出)。` +
   '归档可逆、不删数据,要恢复用 unarchive_sessions；已删除的 session 不能归档或恢复。' +
   '适合"清理已完成/过期会话"。' +
+  '可选 only_if_safe=true（仅本机）：逐条安全收口，自动跳过运行中、排队中、待交互、未处理出错、正在查看或有草稿、已置顶、带 worktree、绑定活跃自动化/目标、共享中，或派单后已被用户亲自发言接管的任务，并返回 skipped 原因而不中断整批。' +
   '建议先用 history/list_sessions 找到目标 session_id。' +
   BATCH_DESCRIPTION +
   '失败码: NOT_FOUND / PRECONDITION_FAILED(目标已删除、仍在运行或生命周期受限) / NO_SESSION_CONTEXT / HOST_NOT_READY / INVALID_ARGS。';
@@ -175,6 +182,7 @@ function registerSessionStatusTool(
     idsDescription: string;
   },
 ): void {
+  const supportsOnlyIfSafe = config.targetStatus === 'archived';
   registry.register({
     name: config.name,
     category: 'control',
@@ -182,14 +190,27 @@ function registerSessionStatusTool(
     inputShape: {
       session_ids: stringArrayParam(z.array(z.string().min(1)).min(1).max(MAX_BATCH_SIZE))
         .describe(config.idsDescription),
+      ...(supportsOnlyIfSafe
+        ? {
+            only_if_safe: z.boolean().optional()
+              .describe('仅本机：为 true 时安全收口，自动跳过仍在运行、待处理、已置顶、有草稿/查看中、带 worktree、绑着活跃自动化或被用户亲自接管的任务，返回 skipped 而不整批报错。'),
+          }
+        : {}),
     },
-    handler: async ({ session_ids }) => {
+    handler: async ({ session_ids, only_if_safe }: { session_ids: string[]; only_if_safe?: unknown }) => {
+      const safeOnly = supportsOnlyIfSafe && only_if_safe === true;
       const batch = resolveBatch(session_ids, deps.getSessionContext(), {
         rejectCurrent: config.targetStatus === 'archived',
       });
       if ('error' in batch) return batch.error;
       const { deviceId, ids } = batch;
       if (deviceId) {
+        if (safeOnly) {
+          return errorPayload(
+            'INVALID_ARGS',
+            'only_if_safe 仅支持本机任务；跨电脑任务请先用 get_task_digest 检查状态后再调用 archive_sessions。',
+          );
+        }
         if (!deps.setRemoteSessionsStatus) {
           return errorPayload('REMOTE_UNSUPPORTED', '当前宿主不支持跨电脑归档/取消归档；本次没有写入。');
         }
@@ -211,16 +232,25 @@ function registerSessionStatusTool(
         return okPayload({ status: config.targetStatus, count: changed.length, changed });
       }
 
-      const result = await deps.setSessionsStatus({ sessionIds: ids, status: config.targetStatus });
+      const result = await deps.setSessionsStatus(
+        safeOnly
+          ? { sessionIds: ids, status: config.targetStatus, onlyIfSafe: true }
+          : { sessionIds: ids, status: config.targetStatus },
+      );
       if (!result.ok) {
         if (result.errorCode === 'HOST_NOT_READY') return hostNotReady();
         return errorPayload(result.errorCode, result.message);
       }
 
+      const skipped = result.skipped?.map((item) => ({
+        session_id: item.sessionId,
+        reason: item.reason,
+      }));
       return okPayload({
         status: config.targetStatus,
         count: result.changed.length,
         changed: result.changed.map(toPayloadItem),
+        ...(safeOnly || (skipped && skipped.length > 0) ? { skipped: skipped ?? [] } : {}),
       });
     },
   });

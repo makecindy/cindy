@@ -3,7 +3,7 @@ import { ModelSpeedIcon } from "./ModelSpeedIcon";
 import { ModelQuotaBar } from "./ModelQuotaBar";
 import { QuotaLeftPie } from "./QuotaLeftPie";
 import { quickSpeedFast, quickSpeedOf, subtitleWithoutEffort } from "./modelQuickConfig";
-import { ErrorNotice } from "@/components/ErrorNotice";
+import { ErrorNotice, ErrorNoticeAction } from "@/components/ErrorNotice";
 import type { ReactNode } from "react";
 import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
@@ -64,6 +64,7 @@ import type {
   UnifiedMobileQuickOptions,
   UnifiedMobileQuota,
   UnifiedMobileRow,
+  UnifiedMobileRowFavorite,
   UnifiedMobileSubTab,
 } from "./UnifiedModelPickerSheet";
 import { MODEL_GROUPS_FILTER_ID } from "./sourceRouteProviders";
@@ -77,6 +78,20 @@ const EMPTY_MODEL_ITEMS: readonly never[] = [];
 const extractModelItemKey = (item: { key: string }) => item.key;
 
 type PickerStyles = ReturnType<typeof makeStyles>;
+
+const MORE_SETTINGS = "more-settings";
+const TOGGLE_FAVORITE = "toggle-favorite";
+
+function favoriteActions<Row>(
+  favorite: UnifiedMobileRowFavorite<Row> | undefined,
+  row: Row,
+  t: TFunction,
+): NativePullDownAction[] {
+  const saved = favorite?.savedOf(row) ?? null;
+  return saved === null
+    ? []
+    : [{ id: TOGGLE_FAVORITE, title: t(saved ? "models.unified.removeFavorite" : "models.unified.addFavorite") }];
+}
 
 const AndroidModelRow = memo(function AndroidModelRow({
   row,
@@ -155,6 +170,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
               })),
             }]
           : []),
+        ...favoriteActions(rowQuick?.favorite, row, t),
         { id: MORE_SETTINGS, title: t("models.unified.moreSettings") },
       ]
     : null;
@@ -162,6 +178,10 @@ const AndroidModelRow = memo(function AndroidModelRow({
     if (busy || !quick) return;
     if (id === MORE_SETTINGS) {
       onOptions(row);
+      return;
+    }
+    if (id === TOGGLE_FAVORITE) {
+      rowQuick?.favorite?.onToggle(row);
       return;
     }
     const [kind, value] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
@@ -310,8 +330,6 @@ type Page = "harness" | null;
 const ROW_END_CHIP = 30;
 const SOURCE_TILE = 44;
 const SOURCE_FILL = 40;
-const MORE_SETTINGS = "more-settings";
-const TOGGLE_FAVORITE = "toggle-favorite";
 
 function Group({
   title,
@@ -578,6 +596,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     if (p.query.length > 0) cancelInitialScroll();
     modelListRef.current?.scrollToOffset({ offset: 0, animated: false });
   }, [p.query, p.filter, activeSubTab]);
+  useEffect(() => {
+    if (!p.error || p.errorDisclosure?.expanded) return;
+    cancelInitialScroll();
+    modelListRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [p.error, p.errorDisclosure?.expanded]);
   const scrollToSelected = () => {
     const targetIndex = selectedIndexRef.current;
     const itemCount = modelItemsLengthRef.current;
@@ -1559,6 +1582,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                     keepPresented: true,
                   })),
                 },
+                ...favoriteActions(p.pluginEngines?.favorite, row, t),
                 ...(onPluginOptions ? [moreSettingsAction] : []),
               ]}
               disabled={disabled}
@@ -1566,6 +1590,10 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                 if (p.busy) return;
                 if (id === MORE_SETTINGS) {
                   onPluginOptions?.(row);
+                  return;
+                }
+                if (id === TOGGLE_FAVORITE) {
+                  p.pluginEngines?.favorite?.onToggle(row);
                   return;
                 }
                 const effort = row.efforts.find((item) => `effort:${item}` === id);
@@ -1656,6 +1684,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         keepPresented: true,
       })),
     }] : []),
+    ...favoriteActions(p.rowQuick?.favorite, row, t),
     moreSettingsAction,
   ];
   const quickLabel = (row: UnifiedMobileRow) => [
@@ -1668,6 +1697,10 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     if (p.busy) return;
     if (id === MORE_SETTINGS) {
       p.onOptions(row);
+      return;
+    }
+    if (id === TOGGLE_FAVORITE) {
+      p.rowQuick?.favorite?.onToggle(row);
       return;
     }
     const [kind, value] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
@@ -1973,6 +2006,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       />
     </Group>
   ) : null;
+  const failureNotice = p.error ? (
+    <ErrorNotice message={p.error} actions={p.errorDisclosure ? (
+      <ErrorNoticeAction label={p.errorDisclosure.label} onPress={p.errorDisclosure.onPress} testID="picker.errorDetails" />
+    ) : undefined} />
+  ) : null;
   const warningNoticeBanner = p.warningNotice ? (
     <Text style={styles.warningNoticeText} testID={`${p.testID}.warningNotice`}>
       {p.warningNotice}
@@ -2177,7 +2215,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                     ListHeaderComponent={
                       p.error || p.warningNotice ? (
                         <View>
-                          {p.error ? <ErrorNotice message={p.error} /> : null}
+                          {failureNotice}
                           {warningNoticeBanner}
                         </View>
                       ) : undefined
@@ -2196,7 +2234,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               : undefined
           }
         >
-          {!showSecondary && p.error ? <ErrorNotice message={p.error} /> : null}
+          {!showSecondary ? failureNotice : null}
           {listPage}
         </SheetSurface>
       </View>
@@ -2218,7 +2256,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             testID={p.testID}
             title={title}
           >
-            {p.error ? <ErrorNotice message={p.error} /> : null}
+            {failureNotice}
             {page === "harness" && options
                 ? harnessPage
                 : options

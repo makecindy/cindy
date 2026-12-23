@@ -458,14 +458,15 @@ export async function readPortableBotConfig(
     let skillsComplete = false;
     if (ops.has('capabilities.catalog') && ops.has('skills.read')) {
       const catalog = await invokeBotSettings<{
-        personal?: Array<{ slug: string; name?: string; enabled?: boolean }>;
-      }>(bot.deviceId, 'capabilities.catalog', bot.id);
+        personal?: Array<{ slug: string; name?: string; enabled?: boolean; unreadable?: boolean }>;
+        personalComplete?: boolean;
+      }>(bot.deviceId, 'capabilities.catalog', bot.id, { forConfigSync: true });
       assertCurrent();
       if (Array.isArray(catalog?.personal)) {
-        skillsComplete = true;
+        skillsComplete = catalog.personalComplete === true;
         for (const summary of catalog.personal) {
           try {
-            const detail = await invokeBotSettings<{
+            const detail = summary.unreadable ? null : await invokeBotSettings<{
               slug: string;
               name: string;
               description: string;

@@ -13,7 +13,10 @@ import { extractIpcError } from '@/utils/ipcError';
 import { turnChangeReadApiFor } from '@/lib/gitReviewTransport';
 import { buildCappedDiffData } from '../../../../../shared/gitReviewCapped';
 import type { ReviewSourceDescriptor } from '../../../../../shared/reviewSource';
-import type { TurnChangeSetDetail } from '../../../../../shared/turnChangeSet';
+import type {
+  TurnChangeIncompleteReason,
+  TurnChangeSetDetail,
+} from '../../../../../shared/turnChangeSet';
 import { useLastTurnFilter } from './useLastTurnFilter';
 import {
   useReviewBranchDiff,
@@ -32,6 +35,8 @@ export interface ReviewSourceData {
   error: string | null;
   refresh: () => void;
   isPartial: boolean;
+  partialReasons: TurnChangeIncompleteReason[];
+  lastTurnOutsideWorkspace: boolean;
   rawDiffCount: number;
   lastTurnCount: number;
   reviewData: ReviewData | null;
@@ -134,7 +139,14 @@ export function useReviewSource(
     workdir,
   );
   const currentBranchData = getCurrentBranchDiffData(branchState.data, branchBaseRef);
-  const lastTurnPaths = useLastTurnFilter(gitSessionId, gitState.data?.scope.repoRoot ?? null);
+  const lastTurnFilter = useLastTurnFilter(
+    gitSessionId,
+    gitState.data?.scope.repoRoot ?? null,
+    remoteHostId,
+    enabled && deviceLinkDeviceId !== undefined,
+    gitDeviceLinkDeviceId,
+  );
+  const { paths: lastTurnPaths, refresh: refreshLastTurn } = lastTurnFilter;
   const rawUnstaged = gitState.data?.diffs.unstaged ?? [];
   const rawStaged = gitState.data?.diffs.staged ?? [];
   const worktreeCapped = gitState.data?.diffs.capped ?? null;
@@ -297,8 +309,11 @@ export function useReviewSource(
     gitState.refresh();
     if (descriptor.kind === 'commit') commitState.refresh();
     if (descriptor.kind === 'branch') branchState.refresh();
-    if (descriptor.kind === 'last-turn') lastTurnHydratedState.refresh();
-  }, [branchState, commitState, descriptor.kind, gitState, lastTurnHydratedState]);
+    if (descriptor.kind === 'last-turn') {
+      lastTurnHydratedState.refresh();
+      if (lastTurnFilter.partial) refreshLastTurn();
+    }
+  }, [branchState, commitState, descriptor.kind, gitState, lastTurnHydratedState, lastTurnFilter.partial, refreshLastTurn]);
 
   if (descriptor.kind === 'turn-set') {
     const currentTurnState =
@@ -306,6 +321,13 @@ export function useReviewSource(
         ? turnState
         : { key: turnKey, changeSets: [], loading: enabled, error: null };
     const rawDiffs = currentTurnState.changeSets.flatMap((changeSet) => changeSet.diffs);
+    const partialReasons = Array.from(
+      new Set(
+        currentTurnState.changeSets.flatMap((changeSet) =>
+          Array.isArray(changeSet.incompleteReasons) ? changeSet.incompleteReasons : [],
+        ),
+      ),
+    );
     return {
       diffs: filterWhitespaceHiddenDiffs(rawDiffs, hideWhitespace),
       turnFileRoots: turnState.key === turnKey ? turnFileRoots : undefined,
@@ -314,6 +336,8 @@ export function useReviewSource(
       error: currentTurnState.error,
       refresh: refreshTurn,
       isPartial: currentTurnState.changeSets.some((changeSet) => changeSet.state === 'partial'),
+      partialReasons,
+      lastTurnOutsideWorkspace: false,
       rawDiffCount: rawDiffs.length,
       lastTurnCount: 0,
       reviewData: null,
@@ -353,7 +377,7 @@ export function useReviewSource(
       : descriptor.kind === 'branch'
         ? branchState.loading
         : descriptor.kind === 'last-turn'
-          ? lastTurnHydratedState.loading
+          ? lastTurnFilter.loading || lastTurnHydratedState.loading
           : gitState.loading;
   const error =
     descriptor.kind === 'commit'
@@ -380,7 +404,12 @@ export function useReviewSource(
     loading,
     error,
     refresh: refreshGitSource,
-    isPartial: false,
+    isPartial: descriptor.kind === 'last-turn' && lastTurnFilter.partial,
+    partialReasons: [],
+    lastTurnOutsideWorkspace:
+      descriptor.kind === 'last-turn' &&
+      lastTurnFilter.paths.size === 0 &&
+      Boolean(lastTurnFilter.outsideWorkspace),
     rawDiffCount,
     lastTurnCount:
       lastTurnCapped?.stats.fileCount ??

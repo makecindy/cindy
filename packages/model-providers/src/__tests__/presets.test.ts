@@ -630,6 +630,42 @@ describe('OpenCode bundled recommendations', () => {
 });
 
 describe('mergeWithBundled presets 兜底', () => {
+  it.each([['codex', false], ['pi', true]] as const)(
+    'applies the OpenCode Go Kimi K3 image capability for %s',
+    (agent, image) => {
+      const catalog = mergeWithBundled(minimalCatalog());
+      const preset = catalog.presets!.find(candidate => candidate.id === 'opencode-go')!;
+      const runtime = preset.runtimes[agent]!;
+      const model = runtime.models.find(candidate => candidate.id === 'kimi-k3')!;
+      const provider = buildUserProvider({
+        id: 'open-code-go', name: 'OpenCode Go',
+        runtimes: { [agent]: { ...runtime, catalogPresetId: preset.id, models: [model] } },
+      }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+      expect(provider.models[agent]?.[0]).toMatchObject({
+        id: 'kimi-k3', supportsImageInput: image, supportsToolCalls: true,
+      });
+    },
+  );
+
+  it.each([
+    ['opencode', 'amazon-ergo-1.0', 1_048_576, 131_072, false],
+    ['opencode-go', 'deepseek-v4-pro', 1_000_000, 384_000, false],
+    ['vercel-ai-gateway', 'anthropic/claude-sonnet-4.6', 1_000_000, 128_000, true],
+  ] as const)('keeps verified specs in the %s preset for %s', (id, modelId, context, output, image) => {
+    const catalog = mergeWithBundled(minimalCatalog());
+    const preset = catalog.presets!.find(candidate => candidate.id === id)!;
+    const runtime = preset.runtimes.pi!;
+    const model = runtime.models.find(candidate => candidate.id === modelId)!;
+    const provider = buildUserProvider({
+      id: 'custom-provider', name: 'Custom provider',
+      runtimes: { pi: { ...runtime, catalogPresetId: id, models: [model] } },
+    }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+    expect(provider.models.pi?.[0]).toMatchObject({
+      id: modelId, contextWindowMax: context, maxOutput: output,
+      supportsImageInput: image, supportsToolCalls: true,
+    });
+  });
+
   it('远端 xAI 目录缺少 Pi 时不在 bundled 合并层复活静态成员', () => {
     const bundledXai = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'xai')!;
     const remoteXai = {
@@ -1422,6 +1458,46 @@ describe('官方渠道预设契约', () => {
     },
   );
 
+  it.each([
+    ['zhipu-coding-plan-cn', 5], ['zhipu-coding-plan-cn', 6],
+    ['zai-coding-plan-global', 5], ['zai-coding-plan-global', 6],
+  ] as const)(
+    '%s 的 Claude Code 在 v%i 目录中按基础 ID 解析 GLM 型号',
+    (id, version) => {
+      const current = BUNDLED_CATALOG.modelRegistry!;
+      const modelRegistry = version === 5 ? projectRegistryV5(current) : current;
+      const plan = preset(id)!;
+      const claude = plan.runtimes['claude-code']!;
+      const models = claude.models.filter(model =>
+        ['glm-5.4[1m]', 'glm-5.3[1m]', 'glm-5.3-flash[1m]'].includes(model.id));
+      expect(models.map(model => model.id)).toEqual(['glm-5.4[1m]', 'glm-5.3[1m]', 'glm-5.3-flash[1m]']);
+      const project = (rows: typeof models) => buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+        'claude-code': { ...claude, catalogPresetId: id, models: rows },
+      } }, { presets: [plan], modelRegistry }).models['claude-code']!;
+      const bare = { id: 'glm-5.4', name: 'GLM-5.4' };
+      expect(project([bare])).toMatchObject([{
+        id: bare.id, contextWindow: 1_000_000, efforts: ['low', 'high', 'max'],
+      }]);
+      const resolved = project(models);
+      expect(resolved.map(model => model.id)).toEqual(models.map(model => model.id));
+      for (const model of resolved) {
+        expect(model, model.id).toMatchObject({
+          api: 'anthropic-messages',
+          route: { baseUrl: claude.baseUrl, wireProtocol: 'anthropic-messages' },
+          contextWindow: 1_000_000,
+          efforts: ['low', 'high', 'max'],
+        });
+      }
+      expect(project([{ ...models[1]!, contextWindow: 123_456, reasoning: false }])).toMatchObject([{
+        contextWindow: 123_456, efforts: [],
+      }]);
+      const customRoute = { baseUrl: claude.baseUrl, wireProtocol: 'anthropic-messages' as const, requestPath: '/custom' };
+      expect(project([{ ...models[1]!, route: customRoute }, { ...bare, route: customRoute }])[1]).toMatchObject({
+        id: bare.id, contextWindow: 500_000, efforts: [], route: customRoute,
+      });
+    },
+  );
+
   it('小米按量与 Token Plan 凭证不会混用端点', () => {
     expect(preset('xiaomi-mimo-api-cn')?.runtimes.codex?.baseUrl)
       .toBe('https://api.xiaomimimo.com/v1');
@@ -1496,6 +1572,7 @@ describe('官方渠道预设契约', () => {
         'gemini-4-neon',
         'gemini-4-carbon',
         'gemini-4-argon',
+        'gemini-helium',
         'gemini-4-hydrogen',
         'gemini-3.8-flash',
         'gemini-3.6-flash',
@@ -1504,6 +1581,10 @@ describe('官方渠道预设契约', () => {
       const models = gemini?.runtimes[agent]?.models;
       expect(models?.find(model => model.id === 'gemini-3.5-flash')?.defaultEnabled).toBe(false);
       expect(models?.find(model => model.id === 'gemini-4-argon')?.defaultEnabled).toBe(false);
+      const helium = models?.find(model => model.id === 'gemini-helium');
+      expect(helium).toBeDefined();
+      expect(helium?.defaultEnabled).not.toBe(false);
+      expect(models?.find(model => model.id === 'gemini-4-hydrogen')?.defaultEnabled).toBe(false);
       expect(models?.filter(model => model.defaultEnabled !== false).map(model => model.id))
         .toEqual(expect.arrayContaining(['gemini-4-carbon', 'gemini-3.6-flash']));
     }
