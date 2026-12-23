@@ -19440,6 +19440,8 @@
       "sharedTurnBusy": "此信未發：行 Agent 之機尚理前信。請稍候再試。",
       "sharedTurnStopped": "此信未發：行 Agent 之機於發前止之。",
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
+      "acpInlineMediaLimit": "所談圖像諸物，合計已逾引擎之限。",
+      "continueWithText": "僅以文字續行",
       "acpExecutorStepInterrupted": "法器引擎內部執行狀態有異，本輪回覆中斷。於此差事重試或續行，Cindy 自當重建引擎程序。",
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",

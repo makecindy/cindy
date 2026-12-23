@@ -19711,6 +19711,8 @@
       "sharedTurnBusy": "Tu mensaje no se envió. La computadora que ejecuta el Agent todavía está procesando el mensaje anterior. Vuelve a intentarlo en un momento.",
       "sharedTurnStopped": "Tu mensaje no se envió. La computadora que ejecuta el Agent lo detuvo antes de enviarlo.",
       "acpPluginUpdateInterrupted": "El complemento del motor se detuvo para actualizarse e interrumpió esta respuesta. Puedes continuar en esta tarea cuando se reinicie.",
+      "acpInlineMediaLimit": "Las imágenes y otros archivos multimedia de esta conversación superan el límite de tamaño del motor.",
+      "continueWithText": "Continuar solo con texto",
       "acpExecutorStepInterrupted": "El motor del complemento encontró un error interno de estado de ejecución e interrumpió esta respuesta. Vuelve a intentarlo o continúa en esta tarea para iniciar un nuevo proceso del motor.",
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
