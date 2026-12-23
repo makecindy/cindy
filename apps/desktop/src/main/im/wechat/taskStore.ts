@@ -467,9 +467,15 @@ export class WechatTaskStore {
        INNER JOIN wechat_inbox i
          ON i.binding_epoch = o.binding_epoch AND i.id = o.task_id
        WHERE o.binding_epoch = ? AND o.status = 'pending' AND o.next_retry_at <= ?
+         AND NOT EXISTS (
+           SELECT 1 FROM wechat_outbox earlier
+           WHERE earlier.binding_epoch = o.binding_epoch AND earlier.task_id = o.task_id
+             AND earlier.chunk_index < o.chunk_index
+             AND (earlier.status = 'sending' OR (earlier.status = 'pending' AND earlier.next_retry_at > ?))
+         )
        ORDER BY o.created_at ASC, o.chunk_index ASC
        LIMIT ?`,
-      [bindingEpoch, now, Math.max(1, Math.min(100, Math.floor(limit)))],
+      [bindingEpoch, now, now, Math.max(1, Math.min(100, Math.floor(limit)))],
     );
   }
 
@@ -491,6 +497,13 @@ export class WechatTaskStore {
       [bindingEpoch, outboxId], bindingEpoch,
     );
     return result.changes === 1;
+  }
+
+  async resetInterruptedOutbox(bindingEpoch: string): Promise<void> {
+    await this.#db.exec(
+      "UPDATE wechat_outbox SET status = 'pending' WHERE binding_epoch = ? AND status = 'sending'",
+      [bindingEpoch], bindingEpoch,
+    );
   }
 
   markOutboxDelivered(

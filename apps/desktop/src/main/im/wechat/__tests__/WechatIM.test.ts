@@ -1444,7 +1444,808 @@ describe('WechatIM host boundary', () => {
 
     await im.dispose();
   });
+
+  it('does not resend text when attachment upload keeps failing and keeps subsequent same-session task queued', async () => {
+    vi.useFakeTimers();
+    const Database = (await import('better-sqlite3')).default;
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const { tx } = await import('../../../localDb/worker/opHandlers/tx');
+    const sql = new Database(':memory:');
+    const dir = await mkdtemp(join(tmpdir(), 'wechat-stuck-'));
+    const attachmentPath = join(dir, 'report.txt');
+    await writeFile(attachmentPath, 'synthetic attachment');
+    let im: WechatIM | null = null;
+    try {
+      sql.pragma('foreign_keys = ON');
+      sql.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY NOT NULL, status TEXT DEFAULT 'active', cleared_at INTEGER,
+          list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
+        CREATE TABLE messages(id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
+        CREATE TABLE media_blobs(hash TEXT PRIMARY KEY, ext TEXT, mime_type TEXT, bytes INTEGER, is_cache INTEGER, created_at INTEGER, last_access_at INTEGER);
+        CREATE TABLE media_refs(id TEXT PRIMARY KEY, hash TEXT, ref_kind TEXT, ref_id TEXT, origin_session_id TEXT, origin_kind TEXT, origin_id TEXT, label TEXT, created_at INTEGER);
+        INSERT INTO sessions(id) VALUES('session-1');`);
+      sql.exec(
+        readFileSync(
+          path.resolve(process.cwd(), 'drizzle/0082_daffy_calypso.sql'),
+          'utf8',
+        ).replaceAll('--> statement-breakpoint', ''),
+      );
+      const db = fakeDb({
+        query: vi.fn(async (q, params = []) => sql.prepare(q).all(...params)) as DbClient['query'],
+        queryOne: vi.fn(async (q, params = []) => sql.prepare(q).get(...params)) as DbClient['queryOne'],
+        exec: vi.fn(async (q, params = []) => sql.prepare(q).run(...params)) as DbClient['exec'],
+        tx: vi.fn(async (name, args) => tx(sql, { name, args })) as DbClient['tx'],
+      });
+      const key = Buffer.alloc(32, 3);
+      const now = 1_000;
+      tx(sql, {
+        name: 'wechatActivateBindingEpoch',
+        args: { bindingEpoch: 'epoch', expectedActiveEpoch: null, initialCursor: '', now },
+      });
+      tx(sql, {
+        name: 'wechatCommitPollBatch',
+        args: {
+          bindingEpoch: 'epoch',
+          expectedCursor: '',
+          nextCursor: 'cursor-1',
+          now,
+          messages: [
+            {
+              id: 'task-1',
+              platformMessageId: 'msg-1',
+              platformSeq: 1,
+              peerId: 'owner',
+              receivedAt: now,
+              platformCreatedAt: now,
+              expiresAt: now + 1_800_000,
+              sessionId: 'session-1',
+              conversationEpoch: 0,
+              payloadJson: JSON.stringify({ text: 'first question', attachments: [], unsupportedMedia: [] }),
+              context: encryptWechatContextToken('ctx-1', key, 'epoch', 'task-1'),
+            },
+            {
+              id: 'task-2',
+              platformMessageId: 'msg-2',
+              platformSeq: 2,
+              peerId: 'owner',
+              receivedAt: now + 10,
+              platformCreatedAt: now + 10,
+              expiresAt: now + 1_800_010,
+              sessionId: 'session-1',
+              conversationEpoch: 0,
+              payloadJson: JSON.stringify({ text: 'second question', attachments: [], unsupportedMedia: [] }),
+              context: encryptWechatContextToken('ctx-2', key, 'epoch', 'task-2'),
+            },
+          ],
+          mediaBlobs: [],
+          mediaRefs: [],
+          fileAttachments: [],
+        },
+      });
+      const credentials = {
+        bindingEpoch: 'epoch',
+        botToken: 'synthetic-token',
+        ilinkBotId: 'wechat-bot',
+        userId: 'owner',
+        baseUrl: 'https://ilinkai.weixin.qq.com',
+        boundAt: now,
+      };
+      const transport = blockingLiveTransport();
+      const sentTexts: Array<{ text: string; clientId: string }> = [];
+      transport.sendMessage = vi.fn(async (input) => {
+        sentTexts.push({ text: input.text, clientId: input.clientId });
+        return { clientId: input.clientId };
+      });
+      transport.uploadMedia = vi.fn(async () => {
+        throw new WechatIlinkError('PROTOCOL_ERROR', 'iLink rejected the media upload request.', true);
+      });
+      transport.sendMedia = vi.fn(async ({ clientId }) => ({ clientId }));
+      im = new WechatIM(
+        deps({
+          host: host({
+            secretRead: (name) =>
+              name === 'wechat_data_key_v1'
+                ? key.toString('base64')
+                : name === 'wechat_credentials_epoch'
+                  ? JSON.stringify(credentials)
+                  : null,
+          }),
+          getDbClient: () => db,
+          createTransport: () => transport,
+          now: () => now,
+        }),
+      );
+      const dispatchedTaskIds: string[] = [];
+      im.attachTurnRuntime({
+        publishExpiry: vi.fn(),
+        repo: { findActiveSession: () => ({ id: 'session-1' }), prepareNewSession: vi.fn() },
+        runner: {
+          stopActiveTurn: vi.fn(),
+          dispatchAgentTurn: vi.fn(async (args: { userMessageId: string; beforeProviderStart(): Promise<void> }) => {
+            await args.beforeProviderStart();
+            dispatchedTaskIds.push(args.userMessageId);
+            await im!.commitFinal({
+              userId: 'owner',
+              terminal: 'done',
+              text: 'first reply',
+              mediaAbsPaths: [attachmentPath],
+            });
+            return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+          }),
+        },
+      } as never);
+      await im.init();
+      await vi.waitFor(() => expect(transport.uploadMedia).toHaveBeenCalledTimes(3), { timeout: 4000 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const firstReplySends = sentTexts.filter((item) => item.text === 'first reply');
+      expect(firstReplySends).toHaveLength(1);
+      expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id = 'task-1'").pluck().get()).toBe('delivery_pending');
+      expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id = 'task-2'").pluck().get()).toBe('pending');
+      expect(dispatchedTaskIds).toEqual(['task-1']);
+    } finally {
+      await im?.dispose();
+      sql.close();
+      await rm(dir, { recursive: true, force: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps attachment behind text during text retry backoff until text succeeds', async () => {
+    vi.useFakeTimers();
+    const dir = await mkdtemp(join(tmpdir(), 'wechat-split-order-'));
+    const file1 = join(dir, 'first.txt');
+    await writeFile(file1, 'first file');
+    const { sql, transport, im, setNow, getNow } = await setupSplitOutboxScenario(1_000);
+    const order: string[] = [];
+    let failText = true;
+    transport.sendMessage = vi.fn(async (input) => {
+      if (failText) throw new WechatIlinkError('NETWORK_ERROR', 'offline', true);
+      order.push('text:' + input.text);
+      return { clientId: input.clientId };
+    });
+    transport.uploadMedia = vi.fn<WechatTransport['uploadMedia']>(async (req) => {
+      order.push('upload:' + req.fileName);
+      return { fileName: req.fileName, ref: { kind: 'file' } };
+    });
+    transport.sendMedia = vi.fn(async ({ clientId, uploaded }) => {
+      order.push('media:' + uploaded.fileName);
+      return { clientId };
+    });
+    im.attachTurnRuntime({
+      publishExpiry: vi.fn(),
+      repo: { findActiveSession: () => ({ id: 'session-1' }), prepareNewSession: vi.fn() },
+      runner: {
+        stopActiveTurn: vi.fn(),
+        dispatchAgentTurn: vi.fn(async (args: { beforeProviderStart(): Promise<void> }) => {
+          await args.beforeProviderStart();
+          await im.commitFinal({ userId: 'owner', terminal: 'done', text: 'ordered text', mediaAbsPaths: [file1] });
+          return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+        }),
+      },
+    } as never);
+    try {
+      await im.init();
+      await vi.waitFor(() => expect(transport.sendMessage).toHaveBeenCalledTimes(3));
+      setNow(getNow() + 2_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(transport.uploadMedia).not.toHaveBeenCalled();
+      expect(transport.sendMedia).not.toHaveBeenCalled();
+      failText = false;
+      setNow(getNow() + 40_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id = 'task-1'").pluck().get()).toBe('completed'));
+      expect(order).toEqual(['text:ordered text', 'upload:first.txt', 'media:first.txt']);
+    } finally {
+      await im.dispose();
+      sql.close();
+      await rm(dir, { recursive: true, force: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it('delivers all text chunks before permanent attachment failure terminates the task', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wechat-split-multi-text-'));
+    const missingFile = join(dir, 'missing.txt');
+    const { sql, transport, im } = await setupSplitOutboxScenario(1_000);
+    const sentTexts: string[] = [];
+    transport.sendMessage = vi.fn(async (input) => {
+      sentTexts.push(input.text);
+      return { clientId: input.clientId };
+    });
+    transport.uploadMedia = vi.fn<WechatTransport['uploadMedia']>(async () => ({ fileName: 'missing.txt', ref: { kind: 'file' } }));
+    transport.sendMedia = vi.fn(async ({ clientId }) => ({ clientId }));
+    const longText = 'A'.repeat(3500) + ' ' + 'B'.repeat(500);
+    im.attachTurnRuntime({
+      publishExpiry: vi.fn(),
+      repo: { findActiveSession: () => ({ id: 'session-1' }), prepareNewSession: vi.fn() },
+      runner: {
+        stopActiveTurn: vi.fn(),
+        dispatchAgentTurn: vi.fn(async (args: { beforeProviderStart(): Promise<void> }) => {
+          await args.beforeProviderStart();
+          await im.commitFinal({ userId: 'owner', terminal: 'done', text: longText, mediaAbsPaths: [missingFile] });
+          return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+        }),
+      },
+    } as never);
+    try {
+      await im.init();
+      await vi.waitFor(() => expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id = 'task-1'").pluck().get()).toBe('failed_terminal'));
+      expect(sentTexts.length).toBeGreaterThanOrEqual(2);
+      expect(sentTexts.join('')).toBe(longText);
+    } finally {
+      await im.dispose();
+      sql.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not resend the first delivered attachment when the second attachment retries', async () => {
+    vi.useFakeTimers();
+    const dir = await mkdtemp(join(tmpdir(), 'wechat-split-two-files-'));
+    const file1 = join(dir, 'first.txt');
+    const file2 = join(dir, 'second.txt');
+    await writeFile(file1, 'first file');
+    await writeFile(file2, 'second file');
+    const { sql, transport, im, setNow, getNow } = await setupSplitOutboxScenario(1_000);
+    const sentTexts: string[] = [];
+    const sentFiles: string[] = [];
+    let secondFileFailures = 3;
+    transport.sendMessage = vi.fn(async (input) => {
+      sentTexts.push(input.text);
+      return { clientId: input.clientId };
+    });
+    transport.uploadMedia = vi.fn<WechatTransport['uploadMedia']>(async (req) => {
+      if (req.fileName === 'second.txt' && secondFileFailures > 0) {
+        secondFileFailures -= 1;
+        throw new WechatIlinkError('PROTOCOL_ERROR', 'retry second', true);
+      }
+      return { fileName: req.fileName, ref: { kind: 'file' } };
+    });
+    transport.sendMedia = vi.fn(async ({ clientId, uploaded }) => {
+      sentFiles.push(uploaded.fileName);
+      return { clientId };
+    });
+    im.attachTurnRuntime({
+      publishExpiry: vi.fn(),
+      repo: { findActiveSession: () => ({ id: 'session-1' }), prepareNewSession: vi.fn() },
+      runner: {
+        stopActiveTurn: vi.fn(),
+        dispatchAgentTurn: vi.fn(async (args: { beforeProviderStart(): Promise<void> }) => {
+          await args.beforeProviderStart();
+          await im.commitFinal({ userId: 'owner', terminal: 'done', text: 'two files', mediaAbsPaths: [file1, file2] });
+          return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+        }),
+      },
+    } as never);
+    try {
+      await im.init();
+      await vi.waitFor(() => expect(transport.uploadMedia).toHaveBeenCalledTimes(4));
+      setNow(getNow() + 60_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id = 'task-1'").pluck().get()).toBe('completed'));
+      expect(sentTexts).toEqual(['two files']);
+      expect(sentFiles).toEqual(['first.txt', 'second.txt']);
+    } finally {
+      await im.dispose();
+      sql.close();
+      await rm(dir, { recursive: true, force: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it('creates attachment-only outbox rows without a blank text row', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wechat-split-media-only-'));
+    const file1 = join(dir, 'first.txt');
+    const file2 = join(dir, 'second.txt');
+    await writeFile(file1, 'first file');
+    await writeFile(file2, 'second file');
+    const { sql, transport, im } = await setupSplitOutboxScenario(1_000);
+    transport.sendMessage = vi.fn(async ({ clientId }) => ({ clientId }));
+    transport.uploadMedia = vi.fn<WechatTransport['uploadMedia']>(async (req) => ({ fileName: req.fileName, ref: { kind: 'file' } }));
+    transport.sendMedia = vi.fn(async ({ clientId }) => ({ clientId }));
+    im.attachTurnRuntime({
+      publishExpiry: vi.fn(),
+      repo: { findActiveSession: () => ({ id: 'session-1' }), prepareNewSession: vi.fn() },
+      runner: {
+        stopActiveTurn: vi.fn(),
+        dispatchAgentTurn: vi.fn(async (args: { beforeProviderStart(): Promise<void> }) => {
+          await args.beforeProviderStart();
+          await im.commitFinal({ userId: 'owner', terminal: 'done', text: '', mediaAbsPaths: [file1, file2] });
+          return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+        }),
+      },
+    } as never);
+    try {
+      await im.init();
+      await vi.waitFor(() => expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id = 'task-1'").pluck().get()).toBe('completed'));
+      expect(transport.sendMessage).not.toHaveBeenCalled();
+      expect(transport.sendMedia).toHaveBeenCalledTimes(2);
+      const rows = sql.prepare("SELECT text, media_json AS mediaJson FROM wechat_outbox WHERE task_id = 'task-1' ORDER BY chunk_index").all() as Array<{ text: string; mediaJson: string }>;
+      expect(rows).toHaveLength(2);
+      expect(rows.every((row) => row.text === '' && JSON.parse(row.mediaJson).length === 1)).toBe(true);
+    } finally {
+      await im.dispose();
+      sql.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not repeat delayed reply notices across retry rounds when an attachment keeps failing upload', async () => {
+    vi.useFakeTimers();
+    const dir = await mkdtemp(join(tmpdir(), 'wechat-split-delayed-notice-'));
+    const file1 = join(dir, 'first.txt');
+    await writeFile(file1, 'first file');
+    const { sql, transport, im, setNow, getNow } = await setupSplitOutboxScenario(1_000);
+    const noticeTexts: string[] = [];
+    transport.sendMessage = vi.fn(async (input) => {
+      noticeTexts.push(input.text);
+      return { clientId: input.clientId };
+    });
+    transport.uploadMedia = vi.fn(async () => {
+      throw new WechatIlinkError('PROTOCOL_ERROR', 'persistent upload failure', true);
+    });
+    transport.sendMedia = vi.fn(async ({ clientId }) => ({ clientId }));
+    im.attachTurnRuntime({
+      publishExpiry: vi.fn(),
+      repo: { findActiveSession: () => ({ id: 'session-1' }), prepareNewSession: vi.fn() },
+      runner: {
+        stopActiveTurn: vi.fn(),
+        dispatchAgentTurn: vi.fn(async (args: { beforeProviderStart(): Promise<void> }) => {
+          await args.beforeProviderStart();
+          await im.commitFinal({ userId: 'owner', terminal: 'done', text: 'early text', mediaAbsPaths: [file1] });
+          return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+        }),
+      },
+    } as never);
+    try {
+      await im.init();
+      await vi.waitFor(() => expect(transport.uploadMedia).toHaveBeenCalledTimes(3));
+      setNow(getNow() + 31 * 60_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(transport.uploadMedia).toHaveBeenCalledTimes(6));
+      setNow(getNow() + 3 * 60_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(transport.uploadMedia).toHaveBeenCalledTimes(9));
+      setNow(getNow() + 31 * 60_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(transport.uploadMedia).toHaveBeenCalledTimes(12));
+      const delayedNotices = noticeTexts.filter((text) => text !== 'early text');
+      expect(delayedNotices.length).toBeLessThanOrEqual(1);
+    } finally {
+      await im.dispose();
+      sql.close();
+      await rm(dir, { recursive: true, force: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['stays connected', 'reconnects'])('finishes a reply once the database accepts its delivery results again (%s)', async (connection) => {
+    vi.useFakeTimers();
+    const dir = await mkdtemp(join(tmpdir(), 'wechat-split-unsaved-'));
+    const file = join(dir, 'first.txt');
+    await writeFile(file, 'first file');
+    const { sql, db, transport, im, setNow, getNow } = await setupSplitOutboxScenario(1_000);
+    const save = vi.mocked(db.tx).getMockImplementation()!;
+    let locked = true;
+    let refused = 0;
+    vi.mocked(db.tx).mockImplementation((async (name: string, args: never) => {
+      if (locked && ['wechatMarkOutboxDelivered', 'wechatRecordOutboxFailure'].includes(name)) {
+        refused += 1;
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+      }
+      return save(name as never, args);
+    }) as DbClient['tx']);
+    transport.sendMessage = vi.fn(async ({ clientId }) => ({ clientId }));
+    transport.uploadMedia = vi.fn<WechatTransport['uploadMedia']>(async (req) => ({ fileName: req.fileName, ref: { kind: 'file' } }));
+    transport.sendMedia = vi.fn(async ({ clientId }) => ({ clientId }));
+    im.attachTurnRuntime({
+      publishExpiry: vi.fn(),
+      repo: { findActiveSession: () => ({ id: 'session-1' }), prepareNewSession: vi.fn() },
+      runner: {
+        stopActiveTurn: vi.fn(),
+        dispatchAgentTurn: vi.fn(async (args: { beforeProviderStart(): Promise<void> }) => {
+          await args.beforeProviderStart();
+          await im.commitFinal({ userId: 'owner', terminal: 'done', text: 'reply', mediaAbsPaths: [file] });
+          return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+        }),
+      },
+    } as never);
+    const wait = async (seconds: number) => {
+      for (let second = 0; second < seconds; second += 1) {
+        setNow(getNow() + 1_000);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+    };
+    try {
+      await im.init();
+      await vi.waitFor(() => expect(transport.sendMedia).toHaveBeenCalledOnce());
+      await wait(60);
+      expect(transport.sendMessage).toHaveBeenCalledOnce();
+      expect(transport.sendMedia).toHaveBeenCalledOnce();
+      expect(refused).toBeLessThanOrEqual(30);
+      if (connection === 'reconnects') {
+        await im.setCompatibilityDisabled(true);
+        locked = false;
+        vi.mocked(db.tx).mockClear();
+        await wait(10);
+        expect(db.tx).not.toHaveBeenCalled();
+        await im.setCompatibilityDisabled(false);
+      }
+      locked = false;
+      await wait(10);
+      await vi.waitFor(() => expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id = 'task-1'").pluck().get()).toBe('completed'), { timeout: 4_000 });
+      expect(transport.sendMessage).toHaveBeenCalledTimes(connection === 'reconnects' ? 2 : 1);
+      expect(transport.sendMedia).toHaveBeenCalledTimes(connection === 'reconnects' ? 2 : 1);
+    } finally {
+      await im.dispose();
+      sql.close();
+      await rm(dir, { recursive: true, force: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['removed', 'replaced'])('forgets unsaved delivery results once the binding is %s', async (change) => {
+    vi.useFakeTimers();
+    const { sql, db, transport, im, setNow, getNow } = await setupSplitOutboxScenario(1_000);
+    const results = ['wechatMarkOutboxDelivered', 'wechatRecordOutboxFailure'];
+    const save = vi.mocked(db.tx).getMockImplementation()!;
+    let locked = true;
+    vi.mocked(db.tx).mockImplementation((async (name: string, args: never) => {
+      if (locked && results.includes(name)) throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+      return save(name as never, args);
+    }) as DbClient['tx']);
+    transport.sendMessage = vi.fn(async ({ clientId }) => ({ clientId }));
+    im.attachTurnRuntime({
+      publishExpiry: vi.fn(),
+      repo: { findActiveSession: () => ({ id: 'session-1' }), prepareNewSession: vi.fn() },
+      runner: {
+        stopActiveTurn: vi.fn(),
+        dispatchAgentTurn: vi.fn(async (args: { beforeProviderStart(): Promise<void> }) => {
+          await args.beforeProviderStart();
+          await im.commitFinal({ userId: 'owner', terminal: 'done', text: 'reply' });
+          return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+        }),
+      },
+    } as never);
+    try {
+      await im.init();
+      await vi.waitFor(() => expect(transport.sendMessage).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(10);
+      if (change === 'removed') await im.unbind();
+      else {
+        const authorization = authorizationTransportReturning({ token: 'new-token', botId: 'new-bot', userId: 'owner', baseUrl: 'https://ilinkai.weixin.qq.com' });
+        transport.beginAuthorization = authorization.beginAuthorization;
+        transport.waitAuthorization = authorization.waitAuthorization;
+        await im.authorize();
+        await vi.waitFor(() => expect(sql.prepare('SELECT binding_epoch FROM wechat_sync_state WHERE is_active = 1').pluck().get()).not.toBe('epoch'));
+        await vi.waitFor(() => expect(im.getState().phase).toBe('connected'));
+      }
+      locked = false;
+      vi.mocked(db.tx).mockClear();
+      for (let second = 0; second < 20; second += 1) {
+        setNow(getNow() + 1_000);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(vi.mocked(db.tx).mock.calls.filter(([name]) => results.includes(name))).toEqual([]);
+      expect(sql.prepare("SELECT COUNT(*) FROM wechat_outbox WHERE status = 'delivered'").pluck().get()).toBe(0);
+      expect(transport.sendMessage).toHaveBeenCalledOnce();
+    } finally {
+      await im.dispose();
+      sql.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['the reset', 'every write'])('resumes an interrupted reply after a reconnect while the database refuses %s', async (refused) => {
+    vi.useFakeTimers();
+    const dir = await mkdtemp(join(tmpdir(), 'wechat-split-reset-'));
+    const file = join(dir, 'first.txt');
+    await writeFile(file, 'first file');
+    const { sql, db, transport, im, setNow, getNow } = await setupSplitOutboxScenario(1_000);
+    sql.exec('DELETE FROM wechat_inbox');
+    addWaitingReply(sql, 'interrupted', ['reply', file]);
+    const runTx = vi.mocked(db.tx).getMockImplementation()!;
+    const runExec = vi.mocked(db.exec).getMockImplementation()!;
+    const busy = () => Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    let locked = true;
+    let resets = 0;
+    vi.mocked(db.tx).mockImplementation((async (name: string, args: never) => {
+      if (locked && (refused === 'every write' || name === 'wechatRecordOutboxFailure')) throw busy();
+      return runTx(name as never, args);
+    }) as DbClient['tx']);
+    vi.mocked(db.exec).mockImplementation((async (query: string, params: never, epoch: never) => {
+      const reset = query.includes("SET status = 'pending'");
+      if (reset) resets += 1;
+      if (locked && reset) throw busy();
+      return runExec(query, params, epoch);
+    }) as DbClient['exec']);
+    const sent: string[] = [];
+    transport.sendMessage = vi.fn(async ({ text, clientId }, signal) => {
+      if (vi.mocked(transport.sendMessage).mock.calls.length === 1) {
+        await new Promise((_resolve, reject) => signal.addEventListener('abort', () =>
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true }));
+      }
+      sent.push(text);
+      return { clientId };
+    });
+    transport.uploadMedia = vi.fn<WechatTransport['uploadMedia']>(async (req) => ({ fileName: req.fileName, ref: { kind: 'file' } }));
+    transport.sendMedia = vi.fn(async ({ clientId }) => { sent.push('file'); return { clientId }; });
+    const wait = async (seconds: number) => {
+      for (let second = 0; second < seconds; second += 1) {
+        setNow(getNow() + 1_000);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+    };
+    const statuses = () => sql.prepare('SELECT status FROM wechat_outbox ORDER BY task_id, chunk_index').pluck().all();
+    try {
+      locked = false;
+      await im.init();
+      await vi.waitFor(() => expect(transport.sendMessage).toHaveBeenCalledOnce());
+      locked = true;
+      await im.setCompatibilityDisabled(true);
+      expect(statuses()).toEqual(['sending', 'pending']);
+      addWaitingReply(sql, 'waiting', ['other reply']);
+      vi.mocked(transport.poll).mockClear();
+      resets = 0;
+
+      await im.setCompatibilityDisabled(false);
+      await wait(12);
+      expect(sent).toEqual([]);
+      expect(statuses()).toEqual(['sending', 'pending', 'pending']);
+      expect(resets).toBeLessThanOrEqual(3);
+      expect(transport.poll).toHaveBeenCalled();
+
+      locked = false;
+      await vi.waitFor(async () => {
+        await wait(1);
+        expect(statuses()).toEqual(['delivered', 'delivered', 'delivered']);
+      }, { timeout: 4_000 });
+      expect([...sent].sort()).toEqual(['file', 'other reply', 'reply']);
+      expect(sent.indexOf('reply')).toBeLessThan(sent.indexOf('file'));
+    } finally {
+      await im.dispose();
+      sql.close();
+      await rm(dir, { recursive: true, force: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops saving the remaining delivery results once the connection stops', async () => {
+    vi.useFakeTimers();
+    const { sql, db, transport, im, setNow, getNow } = await setupSplitOutboxScenario(1_000);
+    sql.exec('DELETE FROM wechat_inbox');
+    addWaitingReply(sql, 'first', ['first reply']);
+    addWaitingReply(sql, 'second', ['second reply']);
+    const runTx = vi.mocked(db.tx).getMockImplementation()!;
+    let locked = true;
+    const saved: string[] = [];
+    let stopped: Promise<void> | undefined;
+    vi.mocked(db.tx).mockImplementation((async (name: string, args: { outboxId: string }) => {
+      if (name === 'wechatMarkOutboxDelivered') {
+        if (locked) throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+        saved.push(args.outboxId);
+        stopped ??= im.setCompatibilityDisabled(true);
+      }
+      return runTx(name as never, args as never);
+    }) as DbClient['tx']);
+    transport.sendMessage = vi.fn(async ({ clientId }) => ({ clientId }));
+    try {
+      await im.init();
+      await vi.waitFor(() => expect(transport.sendMessage).toHaveBeenCalledTimes(2));
+      await vi.advanceTimersByTimeAsync(10);
+      locked = false;
+      for (let second = 0; second < 10 && !stopped; second += 1) {
+        setNow(getNow() + 1_000);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      await stopped;
+      expect(saved).toEqual(['first-0']);
+      expect(transport.sendMessage).toHaveBeenCalledTimes(2);
+    } finally {
+      await im.dispose();
+      sql.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('saves delivery results only to the original binding after sign-in expires and another account signs in', async () => {
+    vi.useFakeTimers();
+    const { sql, db, transport, im, setNow, getNow } = await setupSplitOutboxScenario(1_000);
+    sql.exec('DELETE FROM wechat_inbox');
+    addWaitingReply(sql, 'first', ['first reply']);
+    addWaitingReply(sql, 'second', ['second reply']);
+    const runTx = vi.mocked(db.tx).getMockImplementation()!;
+    const results = ['wechatMarkOutboxDelivered', 'wechatRecordOutboxFailure'];
+    let locked = true;
+    vi.mocked(db.tx).mockImplementation((async (name: string, args: never) => {
+      if (locked && results.includes(name)) throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+      return runTx(name as never, args);
+    }) as DbClient['tx']);
+    transport.sendMessage = vi.fn(async ({ text, clientId }) => {
+      if (text === 'second reply') throw new WechatIlinkError('AUTH_EXPIRED', 'expired', false);
+      return { clientId };
+    });
+    const wait = async (seconds: number) => {
+      for (let second = 0; second < seconds; second += 1) {
+        setNow(getNow() + 1_000);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+    };
+    try {
+      await im.init();
+      await vi.waitFor(() => expect(im.getState().phase).toBe('needs_reauth'));
+      locked = false;
+      vi.mocked(db.tx).mockClear();
+      await wait(10);
+      expect(sql.prepare('SELECT status FROM wechat_outbox ORDER BY id').pluck().all()).toEqual(['delivered', 'failed_terminal']);
+      const saves = vi.mocked(db.tx).mock.calls.filter(([name]) => results.includes(name));
+      expect(saves.map(([, args]) => (args as unknown as { bindingEpoch: string }).bindingEpoch)).toEqual(['epoch', 'epoch']);
+
+      const authorization = authorizationTransportReturning({ token: 'new-token', botId: 'new-bot', userId: 'other-owner', baseUrl: 'https://ilinkai.weixin.qq.com' });
+      transport.beginAuthorization = authorization.beginAuthorization;
+      transport.waitAuthorization = authorization.waitAuthorization;
+      vi.mocked(db.tx).mockClear();
+      await im.authorize();
+      await vi.waitFor(() => expect(im.getState().phase).toBe('connected'));
+      await wait(20);
+      expect(vi.mocked(db.tx).mock.calls.filter(([name]) => results.includes(name))).toEqual([]);
+      expect(sql.prepare('SELECT COUNT(*) FROM wechat_outbox').pluck().get()).toBe(0);
+      expect(transport.sendMessage).toHaveBeenCalledTimes(2);
+    } finally {
+      await im.dispose();
+      sql.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('attaches overflow media to the last text chunk when text chunks plus attachments exceed 100 rows', async () => {
+    vi.useFakeTimers();
+    const dir = await mkdtemp(join(tmpdir(), 'wechat-split-100-cap-'));
+    const file1 = join(dir, 'first.txt');
+    const file2 = join(dir, 'second.txt');
+    await writeFile(file1, 'first file');
+    await writeFile(file2, 'second file');
+    const { sql, transport, im } = await setupSplitOutboxScenario(1_000);
+    transport.sendMessage = vi.fn(async ({ clientId }) => ({ clientId }));
+    transport.uploadMedia = vi.fn<WechatTransport['uploadMedia']>(async (req) => ({ fileName: req.fileName, ref: { kind: 'file' } }));
+    transport.sendMedia = vi.fn(async ({ clientId }) => ({ clientId }));
+    const maxChunksText = Array.from({ length: 98 }, (_, i) => String(i % 10).repeat(3492)).join('');
+    im.attachTurnRuntime({
+      publishExpiry: vi.fn(),
+      repo: { findActiveSession: () => ({ id: 'session-1' }), prepareNewSession: vi.fn() },
+      runner: {
+        stopActiveTurn: vi.fn(),
+        dispatchAgentTurn: vi.fn(async (args: { beforeProviderStart(): Promise<void> }) => {
+          await args.beforeProviderStart();
+          await im.commitFinal({
+            userId: 'owner',
+            terminal: 'done',
+            text: maxChunksText,
+            mediaAbsPaths: [file1, file2, file1, file2],
+          });
+          return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+        }),
+      },
+    } as never);
+    try {
+      await im.init();
+      await vi.waitFor(() => expect(sql.prepare("SELECT COUNT(*) FROM wechat_outbox WHERE task_id = 'task-1'").pluck().get()).toBe(100));
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id = 'task-1'").pluck().get()).toBe('completed');
+      }, { timeout: 4_000 });
+      const rows = sql.prepare("SELECT chunk_index AS chunkIndex, text, media_json AS mediaJson FROM wechat_outbox WHERE task_id = 'task-1' ORDER BY chunk_index").all() as Array<{ chunkIndex: number; text: string; mediaJson: string }>;
+      expect(rows).toHaveLength(100);
+      const allMedia = rows.flatMap((row) => JSON.parse(row.mediaJson) as Array<{ absPath: string }>);
+      expect(allMedia.map((item) => item.absPath)).toEqual([file1, file2, file1, file2]);
+      const lastTextRow = [...rows].reverse().find((row) => row.text.length > 0)!;
+      expect(JSON.parse(lastTextRow.mediaJson)).toHaveLength(2);
+    } finally {
+      await im.dispose();
+      sql.close();
+      await rm(dir, { recursive: true, force: true });
+      vi.useRealTimers();
+    }
+  });
 });
+
+function addWaitingReply(sql: import('better-sqlite3').Database, id: string, items: string[]) {
+  const context = encryptWechatContextToken('ctx', Buffer.alloc(32, 3), 'epoch', id);
+  sql.prepare('INSERT INTO sessions(id) VALUES(?)').run(`session-${id}`);
+  sql.prepare(`INSERT INTO wechat_inbox(id, binding_epoch, platform_message_id, platform_seq, peer_id, received_at, platform_created_at,
+      expires_at, status, session_id, conversation_epoch, payload_json, context_nonce, context_ciphertext, context_tag)
+    VALUES(?, 'epoch', ?, 1, 'owner', 1000, 1000, 1801000, 'delivery_pending', ?, 0, '{"text":"question"}', ?, ?, ?)`)
+    .run(id, id, `session-${id}`, context.nonce, context.ciphertext, context.tag);
+  items.forEach((item, index) => {
+    const media = index > 0 ? [{ absPath: item, clientId: `${id}-media` }] : [];
+    sql.prepare(`INSERT INTO wechat_outbox(id, binding_epoch, task_id, client_id, kind, chunk_index, text, media_json, status, attempts, next_retry_at, created_at)
+      VALUES(?, 'epoch', ?, ?, 'final', ?, ?, ?, 'pending', 0, 1000, 1000)`)
+      .run(`${id}-${index}`, id, `${id}-client-${index}`, index, media.length ? '' : item, JSON.stringify(media));
+  });
+}
+
+async function setupSplitOutboxScenario(initialNow = 1_000) {
+  const Database = (await import('better-sqlite3')).default;
+  const { readFileSync } = await import('node:fs');
+  const path = await import('node:path');
+  const { tx } = await import('../../../localDb/worker/opHandlers/tx');
+  const sql = new Database(':memory:');
+  sql.pragma('foreign_keys = ON');
+  sql.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY NOT NULL, status TEXT DEFAULT 'active', cleared_at INTEGER,
+      list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
+    CREATE TABLE messages(id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
+    CREATE TABLE media_blobs(hash TEXT PRIMARY KEY, ext TEXT, mime_type TEXT, bytes INTEGER, is_cache INTEGER, created_at INTEGER, last_access_at INTEGER);
+    CREATE TABLE media_refs(id TEXT PRIMARY KEY, hash TEXT, ref_kind TEXT, ref_id TEXT, origin_session_id TEXT, origin_kind TEXT, origin_id TEXT, label TEXT, created_at INTEGER);
+    INSERT INTO sessions(id) VALUES('session-1');`);
+  sql.exec(
+    readFileSync(
+      path.resolve(process.cwd(), 'drizzle/0082_daffy_calypso.sql'),
+      'utf8',
+    ).replaceAll('--> statement-breakpoint', ''),
+  );
+  const db = fakeDb({
+    query: vi.fn(async (q, params = []) => sql.prepare(q).all(...params)) as DbClient['query'],
+    queryOne: vi.fn(async (q, params = []) => sql.prepare(q).get(...params)) as DbClient['queryOne'],
+    exec: vi.fn(async (q, params = []) => sql.prepare(q).run(...params)) as DbClient['exec'],
+    tx: vi.fn(async (name, args) => tx(sql, { name, args })) as DbClient['tx'],
+  });
+  const key = Buffer.alloc(32, 3);
+  let now = initialNow;
+  tx(sql, {
+    name: 'wechatActivateBindingEpoch',
+    args: { bindingEpoch: 'epoch', expectedActiveEpoch: null, initialCursor: '', now },
+  });
+  tx(sql, {
+    name: 'wechatCommitPollBatch',
+    args: {
+      bindingEpoch: 'epoch',
+      expectedCursor: '',
+      nextCursor: 'cursor-1',
+      now,
+      messages: [{
+        id: 'task-1',
+        platformMessageId: 'msg-1',
+        platformSeq: 1,
+        peerId: 'owner',
+        receivedAt: now,
+        platformCreatedAt: now,
+        expiresAt: now + 1_800_000,
+        sessionId: 'session-1',
+        conversationEpoch: 0,
+        payloadJson: JSON.stringify({ text: 'question', attachments: [], unsupportedMedia: [] }),
+        context: encryptWechatContextToken('ctx-1', key, 'epoch', 'task-1'),
+      }],
+      mediaBlobs: [],
+      mediaRefs: [],
+      fileAttachments: [],
+    },
+  });
+  const credentials = {
+    bindingEpoch: 'epoch',
+    botToken: 'synthetic-token',
+    ilinkBotId: 'wechat-bot',
+    userId: 'owner',
+    baseUrl: 'https://ilinkai.weixin.qq.com',
+    boundAt: now,
+  };
+  const transport = blockingLiveTransport();
+  const im = new WechatIM(
+    deps({
+      host: host({
+        secretRead: (name) =>
+          name === 'wechat_data_key_v1'
+            ? key.toString('base64')
+            : name === 'wechat_credentials_epoch'
+              ? JSON.stringify(credentials)
+              : null,
+      }),
+      getDbClient: () => db,
+      createTransport: () => transport,
+      now: () => now,
+    }),
+  );
+  return { sql, db, transport, im, setNow: (value: number) => { now = value; }, getNow: () => now };
+}
 
 function authorizationTransportReturning(credentials: WechatCredentials): WechatTransport {
   return {

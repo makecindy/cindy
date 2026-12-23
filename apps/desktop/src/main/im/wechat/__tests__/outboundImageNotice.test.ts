@@ -49,8 +49,8 @@ it.each([
     const committed = () => vi.mocked(db.tx).mock.calls.find(([name]) => name === 'wechatCommitTerminal');
     await vi.waitFor(() => expect(committed()).toBeDefined());
     const { outbox } = committed()![1] as { outbox: Array<{ text: string; mediaJson?: string }> };
-    expect(outbox.map((item) => item.text)).toEqual([expected]);
-    const media = JSON.parse(outbox[0]!.mediaJson!) as Array<{ absPath: string }>;
+    expect(outbox.map((item) => item.text).filter(Boolean)).toEqual([expected]);
+    const media = outbox.flatMap((item) => (item.mediaJson ? JSON.parse(item.mediaJson) as Array<{ absPath: string }> : []));
     expect(media.map((item) => item.absPath)).toEqual(images(Math.min(count, 4)));
   } finally {
     await im.dispose();
