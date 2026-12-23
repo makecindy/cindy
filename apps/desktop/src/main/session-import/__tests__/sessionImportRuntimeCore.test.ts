@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { setNewMakerDraftCache, type NewMakerDraftSnapshot } from '../../maker-host/newMakerDefaultsCache.js';
-import { createSessionImportRuntimeCore } from '../sessionImportRuntimeCore.js';
+import { createSessionImportRuntimeCore, readsHostImportHistory } from '../sessionImportRuntimeCore.js';
 import type { ImportJobView } from '../types.js';
 
 function draft(selectedRoute?: NewMakerDraftSnapshot['selectedRoute']) {
@@ -29,6 +29,7 @@ function fixture() {
     codex: () => codex, media: () => media, modelProvider: (provider, model) => provider + '/' + model,
     appPath: name => name === 'userData' ? '/profile' : null,
     dialogues: () => ['/workspace'],
+    readsHostHistory: () => true,
   });
   return { runtime, preferred, fallback, listPluginEngineViews, codex, media, sendProgress, sessionCreated };
 }
@@ -86,5 +87,13 @@ it('keeps progress, creation, scan roots, media and Codex bound to the original 
   expect(await f.runtime.codex()).toBe(f.codex);
   expect(await f.runtime.media()).toBe(f.media);
   expect(await f.runtime.modelProvider('provider', 'model')).toBe('provider/model');
-  expect(f.runtime.scanPaths()).toEqual({ userData: '/profile', appData: null, dialogues: ['/workspace'] });
+  expect(f.runtime.scanPaths()).toEqual({ userData: '/profile', appData: null, dialogues: ['/workspace'], readsHostHistory: true });
+});
+
+it('keeps isolated development sandboxes away from other tools’ local history unless explicitly allowed', () => {
+  expect(readsHostImportHistory({}, false)).toBe(true);
+  expect(readsHostImportHistory({ XDT_ISOLATED: '0' }, false)).toBe(true);
+  expect(readsHostImportHistory({ XDT_ISOLATED: '1' }, false)).toBe(false);
+  expect(readsHostImportHistory({ XDT_ISOLATED: '1', XDT_ISOLATED_HOST_HISTORY: '1' }, false)).toBe(true);
+  expect(readsHostImportHistory({ XDT_ISOLATED: '1' }, true)).toBe(true);
 });

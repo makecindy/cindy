@@ -7,6 +7,11 @@ import { AutomationFormSheet } from '@/scheduler/AutomationFormSheet';
 import AutomationsScreen, { SYNCING_NOTICE_DELAY_MS } from '@/scheduler/AutomationsScreen';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import { clearAutomationsMemoryCache, MAX_RUNS_LIMIT } from '@/scheduler/useAutomationsData';
+import {
+  commitAgentCapabilities,
+  getAgentCapabilitiesGeneration,
+  resetAgentCapabilitiesCache,
+} from '@/session/agentCapabilitiesCache';
 
 const foreground = vi.hoisted(() => ({
   state: 'active',
@@ -529,6 +534,7 @@ describe('AutomationsScreen', () => {
     h.presence.clear();
     remoteScheduleEventStore.clearAll();
     clearAutomationsMemoryCache();
+    resetAgentCapabilitiesCache();
     h.devices = [
       { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
       { deviceId: 'win-2', name: 'Workstation', platform: 'win32', remoteControlEnabled: true, online: true },
@@ -1643,6 +1649,290 @@ describe('AutomationsScreen', () => {
     const search = container.querySelector('[data-testid="automations.search"]');
     expect(search?.getAttribute('data-autocapitalize')).toBe('none');
     expect(search?.getAttribute('data-autocorrect')).toBe('false');
+  });
+
+  it('sends notify.desktop based on target supportsScheduleDesktopNotification on create and edit', async () => {
+    const submitNewAutomation = async (
+      name: string,
+      capabilitiesReply: (agentKind: unknown, opts?: { requestTimeoutMs?: number }) => Promise<unknown>,
+      options?: { seedCodexCache?: boolean; expectCreate?: boolean },
+    ): Promise<{
+      desktop: boolean | undefined;
+      sawCapabilitiesBeforeCreate: boolean;
+      probedAgents: unknown[];
+      probeTimeouts: Array<number | undefined>;
+      createCalls: number;
+      submitStillDisabled: boolean;
+    }> => {
+      resetAgentCapabilitiesCache();
+      clearAutomationsMemoryCache();
+      if (options?.seedCodexCache) {
+        commitAgentCapabilities(
+          'mac-1',
+          'codex',
+          getAgentCapabilitiesGeneration('mac-1'),
+          { supportsScheduleDesktopNotification: false } as never,
+          { supportsScheduleDesktopNotification: false },
+        );
+      }
+      h.invoke.mockReset();
+      const order: string[] = [];
+      const probedAgents: unknown[] = [];
+      const probeTimeouts: Array<number | undefined> = [];
+      h.invoke.mockImplementation(
+        async (
+          _deviceId: string,
+          channel: string,
+          args: unknown[] = [],
+          opts?: { requestTimeoutMs?: number },
+        ) => {
+          order.push(channel);
+          if (channel === 'maker:schedule:list') return [];
+          if (channel === 'maker:get-capabilities') {
+            probedAgents.push(args[0]);
+            probeTimeouts.push(opts?.requestTimeoutMs);
+            return capabilitiesReply(args[0], opts);
+          }
+          if (channel === 'maker:schedule:create') return { id: 'created-cap', ...(args[0] as object) };
+          return null;
+        },
+      );
+
+      await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" />));
+      await flush();
+
+      const createBtn = container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement;
+      await act(async () => createBtn.click());
+      await flush();
+
+      const nameInput = container.querySelector('[data-testid="automations.form.name"]') as HTMLInputElement;
+      const promptInput = container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement;
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(nameInput, name);
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+        setter.call(promptInput, 'Run standalone check');
+        promptInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+
+      const submitBtn = container.querySelector('[data-testid="automations.form.submit"]') as HTMLButtonElement;
+      await act(async () => submitBtn.click());
+      await flush();
+
+      const createCalls = h.invoke.mock.calls.filter((call) => call[1] === 'maker:schedule:create');
+      if (options?.expectCreate !== false) {
+        expect(createCalls.length).toBe(1);
+      }
+      const capIndex = order.indexOf('maker:get-capabilities');
+      const createIndex = order.indexOf('maker:schedule:create');
+      const payload = (createCalls[0]?.[2] as Array<{ notify?: { desktop?: boolean } }> | undefined)?.[0];
+      const submitStillDisabled =
+        (container.querySelector('[data-testid="automations.form.submit"]') as HTMLButtonElement | null)?.disabled
+        ?? false;
+
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      return {
+        desktop: payload?.notify?.desktop,
+        sawCapabilitiesBeforeCreate: capIndex !== -1 && capIndex < createIndex,
+        probedAgents,
+        probeTimeouts,
+        createCalls: createCalls.length,
+        submitStillDisabled,
+      };
+    };
+
+    const standalone = await submitNewAutomation('Standalone Host Job', async () => ({
+      supportsScheduleDesktopNotification: false,
+    }));
+    expect(standalone).toEqual({
+      desktop: false,
+      sawCapabilitiesBeforeCreate: true,
+      probedAgents: ['claude-code'],
+      probeTimeouts: [4_000],
+      createCalls: 1,
+      submitStillDisabled: false,
+    });
+
+    const codexOnly = await submitNewAutomation('Codex Only Host Job', async (agentKind) => {
+      if (agentKind === 'claude-code') throw new Error("Agent 'claude-code' is not registered");
+      if (agentKind === 'codex') return { supportsScheduleDesktopNotification: false };
+      throw new Error('unexpected agent');
+    });
+    expect(codexOnly.desktop).toBe(false);
+    expect(codexOnly.sawCapabilitiesBeforeCreate).toBe(true);
+    expect(codexOnly.probedAgents).toEqual(['claude-code', 'codex']);
+    expect(codexOnly.probeTimeouts.every((ms) => typeof ms === 'number' && ms > 0 && ms <= 4_000)).toBe(true);
+
+    const piOnly = await submitNewAutomation('Pi Only Host Job', async (agentKind) => {
+      if (agentKind === 'claude-code' || agentKind === 'codex') {
+        throw new Error(`Agent '${String(agentKind)}' is not registered`);
+      }
+      if (agentKind === 'pi') return { supportsScheduleDesktopNotification: false };
+      throw new Error('unexpected agent');
+    });
+    expect(piOnly.desktop).toBe(false);
+    expect(piOnly.sawCapabilitiesBeforeCreate).toBe(true);
+    expect(piOnly.probedAgents).toEqual(['claude-code', 'codex', 'pi']);
+    expect(piOnly.probeTimeouts.every((ms) => typeof ms === 'number' && ms > 0 && ms <= 4_000)).toBe(true);
+
+    let fakeNow = 10_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    try {
+      const budgetBounded = await submitNewAutomation('Budget Bounded Fallback Job', async (agentKind) => {
+        if (agentKind === 'claude-code') {
+          fakeNow += 3_200;
+          throw new Error("Agent 'claude-code' is not registered");
+        }
+        if (agentKind === 'codex') {
+          fakeNow += 2_000;
+          throw new Error("Agent 'codex' is not registered");
+        }
+        throw new Error('must not probe after 5s budget exhausted');
+      });
+      expect(budgetBounded.desktop).toBe(true);
+      expect(budgetBounded.probedAgents).toEqual(['claude-code', 'codex']);
+      expect(budgetBounded.probeTimeouts).toEqual([4_000, 1_800]);
+      expect(budgetBounded.createCalls).toBe(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    const cachedCodex = await submitNewAutomation(
+      'Cached Codex Host Job',
+      async () => {
+        throw new Error('should not probe when fresh cache exists');
+      },
+      { seedCodexCache: true },
+    );
+    expect(cachedCodex).toEqual({
+      desktop: false,
+      sawCapabilitiesBeforeCreate: false,
+      probedAgents: [],
+      probeTimeouts: [],
+      createCalls: 1,
+      submitStillDisabled: false,
+    });
+
+    const desktop = await submitNewAutomation('Desktop Embedded Job', async () => ({
+      supportsScheduleDesktopNotification: true,
+    }));
+    expect(desktop.desktop).toBe(true);
+    expect(desktop.sawCapabilitiesBeforeCreate).toBe(true);
+    expect(desktop.probeTimeouts).toEqual([4_000]);
+
+    const legacyChannel = await submitNewAutomation('Legacy Host Channel Job', async () => {
+      throw Object.assign(new Error("channel 'maker:get-capabilities' not allowed remotely"), {
+        code: 'CHANNEL_NOT_ALLOWED',
+      });
+    });
+    expect(legacyChannel).toEqual({
+      desktop: true,
+      sawCapabilitiesBeforeCreate: true,
+      probedAgents: ['claude-code'],
+      probeTimeouts: [4_000],
+      createCalls: 1,
+      submitStillDisabled: false,
+    });
+
+    const legacyMissingField = await submitNewAutomation('Legacy Host Missing Field Job', async () => ({}));
+    expect(legacyMissingField.desktop).toBe(true);
+    expect(legacyMissingField.createCalls).toBe(1);
+
+    const timedOut = await submitNewAutomation('Timed Out Probe Job', async () => {
+      throw Object.assign(new Error('timed out'), { code: 'INVOKE_TIMEOUT' });
+    });
+    expect(timedOut).toEqual({
+      desktop: true,
+      sawCapabilitiesBeforeCreate: true,
+      probedAgents: ['claude-code'],
+      probeTimeouts: [4_000],
+      createCalls: 1,
+      submitStillDisabled: false,
+    });
+
+    const offline = await submitNewAutomation(
+      'Offline Probe Job',
+      async () => {
+        throw Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' });
+      },
+      { expectCreate: false },
+    );
+    expect(offline).toEqual({
+      desktop: undefined,
+      sawCapabilitiesBeforeCreate: false,
+      probedAgents: ['claude-code'],
+      probeTimeouts: [4_000],
+      createCalls: 0,
+      submitStillDisabled: false,
+    });
+
+    const revoked = await submitNewAutomation(
+      'Revoked Probe Job',
+      async () => {
+        throw Object.assign(new Error('access revoked'), { code: 'ACCESS_REVOKED' });
+      },
+      { expectCreate: false },
+    );
+    expect(revoked).toEqual({
+      desktop: undefined,
+      sawCapabilitiesBeforeCreate: false,
+      probedAgents: ['claude-code'],
+      probeTimeouts: [4_000],
+      createCalls: 0,
+      submitStillDisabled: false,
+    });
+
+    resetAgentCapabilitiesCache();
+    clearAutomationsMemoryCache();
+    h.invoke.mockReset();
+    const existing: RemoteSchedule = {
+      id: 'host-edit-1',
+      name: 'Existing Host Job',
+      prompt: 'Old prompt',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      agentKind: 'codex',
+      status: 'active',
+    };
+    const editProbes: Array<[unknown, number | undefined]> = [];
+    h.invoke.mockImplementation(
+      async (
+        _deviceId: string,
+        channel: string,
+        args: unknown[] = [],
+        opts?: { requestTimeoutMs?: number },
+      ) => {
+        if (channel === 'maker:schedule:list') return [existing];
+        if (channel === 'maker:schedule:list-runs') return [];
+        if (channel === 'maker:get-capabilities') {
+          editProbes.push([args[0], opts?.requestTimeoutMs]);
+          return { supportsScheduleDesktopNotification: false };
+        }
+        if (channel === 'maker:schedule:update') return { ...existing, ...(args[1] as object) };
+        return null;
+      },
+    );
+
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" />));
+    await flush();
+
+    const row = container.querySelector('[data-testid="automations.row.host-edit-1"]') as HTMLDivElement;
+    await act(async () => row.click());
+    await flush();
+    const editBtn = container.querySelector('[data-testid="automations.detail.edit"]') as HTMLDivElement;
+    await act(async () => editBtn.click());
+    await flush();
+    const submitBtn = container.querySelector('[data-testid="automations.form.submit"]') as HTMLButtonElement;
+    await act(async () => submitBtn.click());
+    await flush();
+
+    const updateCall = h.invoke.mock.calls.find((call) => call[1] === 'maker:schedule:update');
+    expect(updateCall).toBeDefined();
+    expect((updateCall![2] as [string, { notify?: { desktop?: boolean } }])[1].notify?.desktop).toBe(false);
+    expect(editProbes).toEqual([['codex', 4_000]]);
   });
 
   describe('form computer selection', () => {

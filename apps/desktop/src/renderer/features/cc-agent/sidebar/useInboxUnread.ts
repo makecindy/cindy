@@ -4,7 +4,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { useRemoteSessionActivityRevision } from '@/features/device-link/remoteSessionActivityStore';
 import { sessionNaturalPriorityRank, type MainListPriorityContext } from '../lib/mainListModel';
 import { getStartingSessionIds } from '@/lib/sessionStartingStore';
-import { remoteInboxPhase, remoteSidebarPriorityRank } from '../lib/sidebarPriorityContext';
+import { remoteInboxPhase, remoteSidebarPriorityRank, useRemoteActiveWorkerLinks } from '../lib/sidebarPriorityContext';
 import { useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import type { InboxAutoRunReader } from '@/features/scheduler/lib/inboxAutoRuns';
 
@@ -32,6 +32,7 @@ export function useInboxUnread(
   autoRunsFor?: InboxAutoRunReader,
 ) {
   const runningScheduleRows = useRemoteRunningScheduleRows();
+  const remoteWorkerLinks = useRemoteActiveWorkerLinks();
   const remoteRevision = useRemoteSessionActivityRevision('phase');
   const now = useTaskInboxClock(sessions, autoRunsFor);
   const hasUnread = useMemo(() => {
@@ -48,6 +49,6 @@ export function useInboxUnread(
       }, now) === 'inbox';
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteRevision tracks the activity read above.
-  }, [sessions, priority, isTeammateTask, autoRunsFor, now, remoteRevision, runningScheduleRows]);
+  }, [sessions, priority, isTeammateTask, autoRunsFor, now, remoteRevision, runningScheduleRows, remoteWorkerLinks]);
   return { hasUnread, now };
 }

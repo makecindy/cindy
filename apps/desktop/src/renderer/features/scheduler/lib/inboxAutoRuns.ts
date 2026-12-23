@@ -13,11 +13,11 @@ export type InboxAutoRunReader = (
   session: { id: string; deviceLinkDeviceId?: string | null },
 ) => readonly AutoRunTiming[] | undefined;
 
-export function useInboxAutoRuns(): InboxAutoRunReader {
+export function useInboxAutoRuns(remote = true): InboxAutoRunReader {
   const snapshot = useSchedulesSnapshot();
   const localIndex = usePublishedAutomationScheduleSessionIndex();
-  const remoteIndex = useRemoteScheduleIndex();
-  const remoteBindingsRevision = useRemoteScheduleBindingsRevision();
+  const remoteIndex = useRemoteScheduleIndex(remote);
+  const remoteBindingsRevision = useRemoteScheduleBindingsRevision(remote);
   useEffect(() => {
     void schedulesStore.ensure().catch(() => {});
   }, []);

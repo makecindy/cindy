@@ -2045,11 +2045,13 @@ export function useRemoteSessionScheduleInfo(
   );
 }
 
-export function useRemoteScheduleIndex(): ReadonlyMap<string, AutomationScheduleSessionInfo> {
+const EMPTY_REMOTE_SCHEDULE_INDEX: ReadonlyMap<string, AutomationScheduleSessionInfo> = new Map();
+
+export function useRemoteScheduleIndex(enabled = true): ReadonlyMap<string, AutomationScheduleSessionInfo> {
   return useSyncExternalStore(
-    subscribe,
-    () => mergedScheduleIndex,
-    () => mergedScheduleIndex,
+    enabled ? subscribe : subscribeNeverRemoteSchedules,
+    enabled ? () => mergedScheduleIndex : () => EMPTY_REMOTE_SCHEDULE_INDEX,
+    enabled ? () => mergedScheduleIndex : () => EMPTY_REMOTE_SCHEDULE_INDEX,
   );
 }
 
@@ -2080,11 +2082,11 @@ export function useRemoteFailedScheduleRows(enabled = true): ReadonlySet<string>
   );
 }
 
-export function useRemoteScheduleBindingsRevision(): number {
+export function useRemoteScheduleBindingsRevision(enabled = true): number {
   return useSyncExternalStore(
-    subscribe,
-    () => scheduleBindingsRevision,
-    () => scheduleBindingsRevision,
+    enabled ? subscribe : subscribeNeverRemoteSchedules,
+    enabled ? () => scheduleBindingsRevision : () => 0,
+    enabled ? () => scheduleBindingsRevision : () => 0,
   );
 }
 
