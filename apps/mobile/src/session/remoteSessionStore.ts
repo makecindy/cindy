@@ -979,6 +979,7 @@ const pendingTextDeltaBatches = new Map<string, {
   chunks: string[];
   persistId?: string;
   deviceId?: string;
+  turnScope?: string;
   agentMeta: Record<string, unknown> | null;
   agentMessageId: string | null;
   source: string | null;
@@ -3518,28 +3519,7 @@ function mergeRemoteTextEvent(
 
   const authoritativeDeviceId = authoritativeSessionDeviceId(sessionId);
   const currentMessages = messages.get(sessionId) ?? [];
-  const hasAuthoritativePendingAssembly = authoritativeDeviceId !== undefined
-    && [...(streamingAssistantDeviceIds.get(sessionId) ?? [])].some(([ownedClientId, ownerDeviceId]) => {
-      if (ownerDeviceId !== authoritativeDeviceId) return false;
-      const ownedIndex = findMessageIndexByIdentity(currentMessages, ownedClientId);
-      const ownedMessage = ownedIndex >= 0 ? currentMessages[ownedIndex] : undefined;
-      if (!ownedMessage || !isPendingLiveAssistantMessage(sessionId, ownedMessage)) return false;
-      const ownedHostAnchorIdentity = pendingHostAnchorIdentity(
-        sessionId,
-        ownedMessage.id,
-        ownedMessage.clientId,
-        ownedClientId,
-      );
-      return !(
-        ownedHostAnchorIdentity?.bindOnMetadata === false
-        && ownedHostAnchorIdentity.deviceIds.has(ownerDeviceId)
-      );
-    });
-  const rejectsBeforeClientIdMutation = deviceId !== undefined
-    && authoritativeDeviceId !== undefined
-    && deviceId !== authoritativeDeviceId
-    && hasAuthoritativePendingAssembly;
-  if (rejectsBeforeClientIdMutation) return false;
+  if (isForeignDeviceBlockedByPendingAssembly(sessionId, deviceId, authoritativeDeviceId, currentMessages)) return false;
 
   const previousStreamingClientId = streamingAssistantClientIds.get(sessionId);
   const normalizedPersistId = persistId?.trim();
@@ -3756,7 +3736,42 @@ function mergeRemoteTextEvent(
   ) {
     rememberStreamingAssistantDeviceId(sessionId, clientId, deviceId);
   }
-  return changed || clientIdResolution.changed || itemBoundaryChanged;
+  const applied = changed || clientIdResolution.changed || itemBoundaryChanged;
+  if (
+    applied
+    && event.turnScope !== 'background'
+    && !readString(event.agentMeta, 'parentUuid')
+    && sessionStateWriteAllowed(sessionId, deviceId)
+  ) {
+    clearSessionCompactingStatus(sessionId, 'Generating...');
+  }
+  return applied;
+}
+
+function isForeignDeviceBlockedByPendingAssembly(
+  sessionId: string,
+  deviceId: string | undefined,
+  authoritativeDeviceId = authoritativeSessionDeviceId(sessionId),
+  currentMessages = messages.get(sessionId) ?? [],
+): boolean {
+  if (deviceId === undefined) return false;
+  if (authoritativeDeviceId === undefined || deviceId === authoritativeDeviceId) return false;
+  return [...(streamingAssistantDeviceIds.get(sessionId) ?? [])].some(([ownedClientId, ownerDeviceId]) => {
+    if (ownerDeviceId !== authoritativeDeviceId) return false;
+    const ownedIndex = findMessageIndexByIdentity(currentMessages, ownedClientId);
+    const ownedMessage = ownedIndex >= 0 ? currentMessages[ownedIndex] : undefined;
+    if (!ownedMessage || !isPendingLiveAssistantMessage(sessionId, ownedMessage)) return false;
+    const ownedHostAnchorIdentity = pendingHostAnchorIdentity(
+      sessionId,
+      ownedMessage.id,
+      ownedMessage.clientId,
+      ownedClientId,
+    );
+    return !(
+      ownedHostAnchorIdentity?.bindOnMetadata === false
+      && ownedHostAnchorIdentity.deviceIds.has(ownerDeviceId)
+    );
+  });
 }
 
 function isRemoteTextDeltaEvent(event: Record<string, unknown>): boolean {
@@ -3773,6 +3788,8 @@ function enqueueRemoteTextDelta(
   const text = typeof data?.text === 'string' ? data.text : '';
   if (!text) return false;
 
+  const incomingMeta = isRecord(event.agentMeta) ? event.agentMeta : null;
+  const incomingTurnScope = readString(event, 'turnScope') ?? undefined;
   let changed = false;
   const existing = pendingTextDeltaBatches.get(sessionId);
   if (
@@ -3780,12 +3797,13 @@ function enqueueRemoteTextDelta(
     && (
       (existing.persistId && persistId && existing.persistId !== persistId)
       || existing.deviceId !== deviceId
+      || existing.turnScope !== incomingTurnScope
+      || Boolean(readString(existing.agentMeta, 'parentUuid')) !== Boolean(readString(incomingMeta, 'parentUuid'))
     )
   ) {
     changed = flushPendingTextDelta(sessionId);
   }
   const current = pendingTextDeltaBatches.get(sessionId);
-  const incomingMeta = isRecord(event.agentMeta) ? event.agentMeta : null;
   const agentMessageId = data ? readString(data, 'agentMessageId') : null;
   const source = readString(event, 'source');
   if (current) {
@@ -3799,6 +3817,7 @@ function enqueueRemoteTextDelta(
       chunks: [text],
       persistId,
       deviceId,
+      turnScope: incomingTurnScope,
       agentMeta: incomingMeta,
       agentMessageId,
       source,
@@ -3818,6 +3837,7 @@ function flushPendingTextDelta(sessionId: string): boolean {
     {
       type: 'text',
       data: { text: batch.chunks.join(''), isFinal: false, agentMessageId: batch.agentMessageId },
+      ...(batch.turnScope ? { turnScope: batch.turnScope } : {}),
       ...(batch.source ? { source: batch.source } : {}),
       ...(batch.agentMeta ? { agentMeta: batch.agentMeta } : {}),
     },
@@ -6457,34 +6477,45 @@ export const remoteSessionStore = {
     );
     const reconnectCleared = !!hasRetryRecoveryOutput && clearSessionReconnectAttempt(sessionId);
     const isSubagentProgressEvent = Boolean(readString(event.agentMeta, 'parentUuid'));
-    const compactingFallbackStatus =
-      type === 'compact_boundary'
+    const stateSourceAllowed = sessionStateWriteAllowed(sessionId, deviceId);
+    const compactingFallbackStatus = !stateSourceAllowed
+      ? null
+      : type === 'compact_boundary'
         ? 'Thinking...'
         : event.turnScope === 'background' || isSubagentProgressEvent
           ? null
-          : type === 'text'
-            ? 'Generating...'
-            : type === 'thinking'
-              ? 'Thinking...'
-              : type === 'tool_use'
-                ? 'Working...'
-                : null;
+          : type === 'thinking'
+            ? 'Thinking...'
+            : type === 'tool_use'
+              ? 'Working...'
+              : null;
     const compactingCleared =
       compactingFallbackStatus !== null
       && clearSessionCompactingStatus(sessionId, compactingFallbackStatus);
     const fullMessageWriteAllowed = fromList || messageWriteAllowed(sessionId);
     if (type === 'text') {
       if (!fullMessageWriteAllowed) {
-        if (reconnectCleared || compactingCleared) emit();
+        const textData = isRecord(event.data) ? event.data : null;
+        const hasVisibleText = typeof textData?.text === 'string' && textData.text.length > 0;
+        const snapshotTruncated = readRemoteTextSnapshot(event)?.truncated === true;
+        const listTextCompactingCleared =
+          stateSourceAllowed
+          && event.turnScope !== 'background'
+          && !isSubagentProgressEvent
+          && hasVisibleText
+          && !snapshotTruncated
+          && !isForeignDeviceBlockedByPendingAssembly(sessionId, deviceId)
+          && clearSessionCompactingStatus(sessionId, 'Generating...');
+        if (reconnectCleared || listTextCompactingCleared) emit();
         return;
       }
       if (isRemoteTextDeltaEvent(event)) {
-        if (enqueueRemoteTextDelta(sessionId, event, persistId, deviceId) || reconnectCleared || compactingCleared) emit();
+        if (enqueueRemoteTextDelta(sessionId, event, persistId, deviceId) || reconnectCleared) emit();
         return;
       }
       let changed = flushPendingTextDelta(sessionId);
       changed = applyRemoteTextEvent(sessionId, event, persistId, deviceId) || changed;
-      changed = reconnectCleared || compactingCleared || changed;
+      changed = reconnectCleared || changed;
       if (changed) emit();
       return;
     }
