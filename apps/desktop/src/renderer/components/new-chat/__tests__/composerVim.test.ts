@@ -15,6 +15,7 @@ import {
 } from '../composerContentSerialization';
 import {
   ComposerVimExtension,
+  _resetComposerVimPasteFallbackLogForTests,
   _resetComposerVimYankBufferForTests,
   getComposerVimSnapshot,
   getComposerVimVisualRange,
@@ -122,6 +123,7 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
 
   beforeEach(() => {
     _resetComposerVimYankBufferForTests();
+    _resetComposerVimPasteFallbackLogForTests();
   });
 
   afterEach(() => {
@@ -1127,5 +1129,54 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
       type: 'doc',
       content: [{ type: 'paragraph', content: [{ type: 'text', text: '@app.tsother' }] }],
     });
+  });
+
+  it('records one throttled controlled diagnostic without content when a paste falls back', () => {
+    const logToMain = vi.fn();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    Object.defineProperty(window, 'electronAPI', {
+      value: { logToMain },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const source = track(createTestEditor({ type: 'doc', content: [mentionParagraph()] }, true));
+      const target = track(
+        new Editor({
+          extensions: [
+            Document,
+            Paragraph,
+            Text,
+            HardBreak,
+            History,
+            ComposerVimExtension.configure({ enabled: true }),
+          ],
+          content: '<p>other</p>',
+        }),
+      );
+
+      setCursor(source, 1);
+      pressKey(source, 'Escape');
+      pressKey(source, 'w');
+      pressKey(source, 'x');
+      setCursor(target, 1);
+      pressKey(target, 'Escape');
+      pressKey(target, 'P');
+      pressKey(target, 'P');
+
+      expect(logToMain).toHaveBeenCalledTimes(1);
+      const [level, scope, message] = logToMain.mock.calls[0] as [string, string, string];
+      expect(level).toBe('warn');
+      expect(scope).toBe('composer-vim');
+      expect(message).toContain('composer-vim-paste');
+      expect(message).toContain('clone-nodes');
+      expect(message).toContain('SCHEMA_CLONE_FAILED');
+      expect(message).not.toContain('@app.ts');
+      expect(message).not.toContain('/src/app.ts');
+    } finally {
+      warnSpy.mockRestore();
+      delete (window as { electronAPI?: unknown }).electronAPI;
+    }
   });
 });

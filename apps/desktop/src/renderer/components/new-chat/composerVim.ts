@@ -4,6 +4,7 @@ import type { Node as ProseMirrorNode, Schema } from '@tiptap/pm/model';
 import { Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 
+import { createLogger } from '@/lib/logger';
 import { isComposerVimImeKeyEvent, resolveComposerVimImeKey } from '@/lib/vimImeKeys';
 import { VIM_MODE_DOM_ATTR, registerComposerVimPendingClearer } from '@/lib/vimModePreference';
 
@@ -68,6 +69,26 @@ let sharedYankBuffer: YankBuffer = { text: '', nodes: [], list: null, linewise: 
 
 export function _resetComposerVimYankBufferForTests(): void {
   sharedYankBuffer = { text: '', nodes: [], list: null, linewise: false };
+}
+
+const log = createLogger('composer-vim');
+
+const PASTE_FALLBACK_LOG_THROTTLE_MS = 60_000;
+const pasteFallbackLoggedAt = new Map<string, number>();
+
+export function _resetComposerVimPasteFallbackLogForTests(): void {
+  pasteFallbackLoggedAt.clear();
+}
+
+function reportComposerVimPasteFallback(
+  stage: 'wrap-list' | 'clone-nodes',
+  code: 'SCHEMA_CLONE_FAILED' | 'LIST_PASTE_TARGET_UNAVAILABLE',
+): void {
+  const now = Date.now();
+  const lastLoggedAt = pasteFallbackLoggedAt.get(code);
+  if (lastLoggedAt !== undefined && now - lastLoggedAt < PASTE_FALLBACK_LOG_THROTTLE_MS) return;
+  pasteFallbackLoggedAt.set(code, now);
+  log.warn('composer vim paste fallback', { operation: 'composer-vim-paste', stage, code });
 }
 
 export function getComposerVimYankBuffer(): { text: string; linewise: boolean } {
@@ -1499,9 +1520,18 @@ function pasteFromYankBuffer(view: EditorView, where: 'before' | 'after'): void 
   const { lineIndex, unitIndex: rawUnitIdx } = locateCursor(lines, state.selection.head);
   const line = lines[lineIndex];
 
-  if (linewise && list && pasteLinewiseList(view, list, where, line)) return;
+  let listPasteFailed = false;
+  if (linewise && list) {
+    if (pasteLinewiseList(view, list, where, line)) return;
+    listPasteFailed = true;
+  }
 
   const preservedNodes = nodes.length > 0 ? cloneNodesForSchema(nodes, state.schema) : null;
+  if (listPasteFailed) {
+    reportComposerVimPasteFallback('wrap-list', 'LIST_PASTE_TARGET_UNAVAILABLE');
+  } else if (nodes.length > 0 && !preservedNodes) {
+    reportComposerVimPasteFallback('clone-nodes', 'SCHEMA_CLONE_FAILED');
+  }
   if (!preservedNodes && text.length === 0 && !linewise) return;
   const unitIdx = clampNormalUnitIndex(line, rawUnitIdx);
   const contentNodes = preservedNodes ?? buildTextFragmentNodes(state, text);
