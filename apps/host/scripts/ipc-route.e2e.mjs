@@ -334,14 +334,15 @@ try {
     assert.deepEqual(forwarded, []);
     assert.equal(sent.length, requestsBefore);
   }
-  const upgradedScheduleChannels = new Set([
+  const upgradedV2Channels = new Set([
+    'maker:model-price-override:get', 'maker:model-price-override:reset', 'maker:model-price-override:set',
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
     'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
   ]);
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
     ...forwardedEntries.map(entry => {
-      const channel = upgradedScheduleChannels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
+      const channel = upgradedV2Channels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
       return { path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)) };
     }),
   ]);
@@ -360,7 +361,7 @@ try {
   assert.equal(sent.length, requestsBeforeRefresh, 'provider refresh waits for a native window connection');
 
   sent.length = 0;
-  const legacyScheduleProxy = createHostIpcProxy({
+  const legacyV2Proxy = createHostIpcProxy({
     baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, readOwner: signedOut,
     applyAuthState: () => undefined,
     fetch: async (url, init) => {
@@ -369,19 +370,19 @@ try {
       const manifest = await response.json();
       return Response.json({
         ...manifest,
-        entries: manifest.entries.filter(entry => !upgradedScheduleChannels.has(entry.channel.replace(/:v2$/, ''))
+        entries: manifest.entries.filter(entry => !upgradedV2Channels.has(entry.channel.replace(/:v2$/, ''))
           || !entry.channel.endsWith(':v2')),
       });
     },
   });
-  for (const channel of upgradedScheduleChannels) {
-    await assert.rejects(legacyScheduleProxy.invoke(registry.get(channel), ['e2e-session']), {
+  for (const channel of upgradedV2Channels) {
+    await assert.rejects(legacyV2Proxy.invoke(registry.get(channel), ['e2e-session']), {
       code: 'PRECONDITION_FAILED',
     }, channel);
   }
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
-    ...[...upgradedScheduleChannels].map(channel => ({
+    ...[...upgradedV2Channels].map(channel => ({
       path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)),
     })),
   ]);

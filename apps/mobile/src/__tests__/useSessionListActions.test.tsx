@@ -26,6 +26,7 @@ import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 import { getMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
+import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -50,10 +51,10 @@ vi.mock('react-native', () => ({
   Alert: { alert: vi.fn() }, Platform: { OS: 'ios' },
   AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) },
 }));
-vi.mock('react-i18next', async (original) => ({
-  ...await original<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+vi.mock('react-i18next', async (original) => {
+  const translation = { t: (key: string) => key };
+  return { ...await original<typeof import('react-i18next')>(), useTranslation: () => translation };
+});
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
   invoke: mocks.invoke,
   status: 'online',
@@ -2435,4 +2436,31 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(remoteSessionStore.isManualUnreadHeld('unread-cold', 'host')).toBe(false);
     unregisterViewed();
   });
+});
+
+it('does not keep earlier renders of the list alive through the actions it returns', async () => {
+  const renders: WeakRef<object>[] = [];
+  let currentTask = '';
+  let animateListChange = (apply: () => void) => apply();
+  function List({ turn }: { turn: number }) {
+    const list = { turn };
+    renders.push(new WeakRef(list));
+    const listActions: ReturnType<typeof useSessionListActions> = useSessionListActions({
+      animateListChange,
+      forkNavigation: { scope: currentTask, open: () => undefined },
+      hasActiveAutomation: () => list.turn < 0 && listActions !== null,
+    });
+    actions = listActions;
+    return null;
+  }
+  const refreshOneInput = [
+    (turn: number) => { currentTask = `task-${turn}`; },
+    () => { animateListChange = (apply) => apply(); },
+  ];
+  for (let turn = 0; turn < 12; turn += 1) {
+    refreshOneInput[turn % refreshOneInput.length]!(turn);
+    act(() => root.render(createElement(List, { turn })));
+  }
+  await collectGarbage();
+  expect(countAlive(renders)).toBeLessThanOrEqual(3);
 });

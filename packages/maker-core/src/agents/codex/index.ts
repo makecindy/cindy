@@ -6477,6 +6477,7 @@ assertRouteCurrent();
                   : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                     ? 'priority'
                     : 'standard');
+              const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
               const childSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
                 id: nextCodexUsageReceiptId('codex-child'),
                 ...seg,
@@ -6486,6 +6487,9 @@ assertRouteCurrent();
                 } : {}),
                 ...(childModel ? { model: childModel } : {}),
                 ...(requestModel ? { requestModel } : {}),
+                ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                  ? { requestedAt: observedRequestedAt }
+                  : {}),
                 modelConfirmed: childModelConfirmed,
                 priceVariant,
               }));
@@ -9929,7 +9933,10 @@ assertRouteCurrent();
       const classifier = this.deps.getMcpToolApprovalPolicy;
       if (!classifier) return 'prompt' as const;
       try {
-        const policy = classifier(context);
+        const policy = classifier({
+          ...context,
+          ...(context.sessionId ? {} : opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        });
         if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
           return policy;
         }
@@ -12508,11 +12515,15 @@ assertRouteCurrent();
                 : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                   ? 'priority'
                   : 'standard');
+            const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
             const lateSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
               id: nextCodexUsageReceiptId('codex'),
               ...seg,
               ...(resolvedModel ? { model: resolvedModel } : {}),
               ...(requestModel ? { requestModel } : {}),
+              ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                ? { requestedAt: observedRequestedAt }
+                : {}),
               modelConfirmed,
               priceVariant,
             }));
@@ -12576,12 +12587,16 @@ assertRouteCurrent();
               : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                 ? 'priority'
                 : 'standard');
+          const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
           const acceptedSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
             [MODEL_REQUEST_SOURCE]: { agent: 'codex', threadId: params.threadId, turnId: params.turnId },
             id: nextCodexUsageReceiptId('codex'),
             ...seg,
             ...(resolvedModel ? { model: resolvedModel } : {}),
             ...(requestModel ? { requestModel } : {}),
+            ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+              ? { requestedAt: observedRequestedAt }
+              : {}),
             modelConfirmed,
             priceVariant,
           }));
