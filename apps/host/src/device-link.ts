@@ -1746,6 +1746,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await publishDefaults();
     return result;
   });
+  const branchPrefOwnerStamps = new WeakMap<object, ReturnType<typeof getActiveDataOwnerPushStamp>>();
   registerNewMakerWorktreeBranchPreferenceHandler(ipcRegistry, {
     isDeviceLinkInvoke,
     assertTrustedCaller: () => throwIpcError('PERMISSION_DENIED', 'Trusted Cindy caller required'),
@@ -1756,18 +1757,29 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return preference;
     },
     applyPreference: async input => {
+      const ownerStamp = getActiveDataOwnerPushStamp();
       const admission = captureHostTaskWriteAdmission({
         readOwnerStamp: getActiveDataOwnerPushStamp,
         isOwnerBoundaryPending: isAppSessionBoundaryPending,
         profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
         assertWritable: () => { assertCurrent(); refuseWhileHeld(); },
-      });
+      }, { owner: ownerStamp });
       admission();
       const snapshot = await applyNewMakerWorktreeBranchPreference(input, admission);
+      admission();
       assertCurrent();
+      branchPrefOwnerStamps.set(snapshot, ownerStamp);
       return snapshot;
     },
-    broadcast: (_channel, snapshot) => deps.publish?.({ type: 'new_maker_worktree_branch_changed', snapshot }),
+    broadcast: (_channel, snapshot) => {
+      const ownerStamp = branchPrefOwnerStamps.get(snapshot);
+      branchPrefOwnerStamps.delete(snapshot);
+      deps.publish?.({
+        type: 'new_maker_worktree_branch_changed',
+        snapshot,
+        ...(ownerStamp ? { ownerStamp } : {}),
+      });
+    },
   });
   registry.register(MAKER_INVOKE.GIT_SAFETY_GET, () => {
     assertCurrent();
@@ -3204,8 +3216,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     onClientOffline: subscribeTaskCopyClientOffline,
     ...(taskCopyPrivateRelay ? { privateRelay: taskCopyPrivateRelay } : {}),
   });
-  taskCopyPrivateRelay?.setInboundHandler((peer, raw, relayId, generation) =>
-    taskCopyPeerAttachments!.request(peer, raw, { kind: 'private-relay', relayId, generation }));
+  taskCopyPrivateRelay?.setInboundHandler((peer, raw, relayId, generation) => {
+    const action = raw && typeof raw === 'object' ? (raw as { action?: unknown }).action : undefined;
+    if (action !== 'close') deps.maintenance?.assertAccepting();
+    const work = taskCopyPeerAttachments!.request(peer, raw, { kind: 'private-relay', relayId, generation });
+    pending.add(work);
+    void work.then(() => pending.delete(work), () => pending.delete(work));
+    return work;
+  });
   const offEvents = deps.subscribe(event => {
     if (!current()) return;
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
@@ -3276,7 +3294,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         emit(MAKER_PUSH.NEW_MAKER_DRAFT_CHANGED, event.defaults);
         break;
       case 'new_maker_worktree_branch_changed':
-        emit('maker:new-maker-worktree-branch:changed', event.snapshot);
+        if (!event.ownerStamp || (scope.ownerStamp && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)))
+          emit('maker:new-maker-worktree-branch:changed', event.snapshot);
         break;
       case 'project_aliases_changed':
         emit('local-db:project-aliases:changed', {});
@@ -4262,6 +4281,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     resolveRemoteAgentClaudeSessionId(sdkSessionId: string): string | null {
       if (closed) return null;
       return remoteAgentHost?.resolveClaudeSessionId(sdkSessionId) ?? null;
+    },
+    remoteAgentTurnRunningProviders(): string[] {
+      if (closed) return [];
+      return remoteAgentHost?.turnRunningProviders() ?? [];
     },
     async sshAccess(action: string, body: { publicKey?: unknown; label?: unknown; fingerprint?: unknown }) {
       assertCurrent();
