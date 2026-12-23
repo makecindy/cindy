@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement as el, useEffect, useState } from 'react';
+import { act, createElement as el, useEffect, useMemo, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,16 +8,21 @@ type Listener = (payload: any) => void;
 const h = vi.hoisted(() => ({
   players: [] as any[],
   frame: () => {},
+  enterFullscreen: () => {},
+  leaveFullscreen: () => {},
   screenReader: false,
   dimensions: { width: 400, height: 800 },
   log: vi.fn(),
   health: vi.fn(),
   lifecycle: new Set<(state: string) => void>(),
   appState: 'active',
+  platform: 'ios',
+  speedAction: null as null | ((id: string) => void),
 }));
 
 function createPlayer() {
   const listeners = new Map<string, Set<Listener>>();
+  let rate = 1;
   const player = {
     status: 'idle',
     duration: 0,
@@ -25,6 +30,16 @@ function createPlayer() {
     playing: false,
     muted: false,
     bufferedPosition: -1,
+    preservesPitch: false,
+    rateWrites: vi.fn(),
+    nativePausedBeforeObservation: false,
+    get playbackRate() { return rate; },
+    set playbackRate(next: number) {
+      player.rateWrites(next);
+      if (h.platform === 'ios' && (!player.playing || player.nativePausedBeforeObservation)) player.play();
+      rate = next;
+      player.emit('playbackRateChange', { playbackRate: rate });
+    },
     pause: vi.fn(),
     play: vi.fn(),
     addListener(event: string, listener: Listener) {
@@ -32,9 +47,16 @@ function createPlayer() {
       listeners.get(event)!.add(listener);
       return { remove: () => listeners.get(event)?.delete(listener) };
     },
+    queued(event: string, payload: any) {
+      listeners.get(event)?.forEach((listener) => listener(payload));
+    },
     emit(event: string, payload: any) {
       if (event === 'statusChange') player.status = payload.status;
-      listeners.get(event)?.forEach((listener) => listener(payload));
+      if (event === 'playingChange') {
+        player.playing = payload.isPlaying;
+        player.nativePausedBeforeObservation = false;
+      }
+      player.queued(event, payload);
     },
   };
   return player;
@@ -52,11 +74,12 @@ vi.mock('react-native', () => {
         return { remove: () => h.lifecycle.delete(listener) };
       },
     },
-    Platform: { OS: 'ios' },
+    Platform: { get OS() { return h.platform; } },
     View: box,
     useWindowDimensions: () => h.dimensions,
-    Pressable: ({ onPress, accessibilityLabel, children, disabled }: any) =>
-      el('button', { onClick: onPress, 'aria-label': accessibilityLabel, disabled }, children),
+    Pressable: ({ onPress, accessibilityLabel, accessibilityState, children, disabled, testID }: any) =>
+      el('button', { onClick: onPress, 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded,
+        disabled, 'data-testid': testID }, children),
     ActivityIndicator: () => el('i', { 'data-testid': 'spinner' }),
     StyleSheet: { create: (value: unknown) => value, absoluteFill: {}, hairlineWidth: 1 },
   };
@@ -69,6 +92,18 @@ vi.mock('lucide-react-native', () => ({
 }));
 vi.mock('@/theme', () => ({ ThemeOverrideProvider: ({ children }: any) => children }));
 vi.mock('@/session/AudioPlayerScrubber', () => ({ AudioPlayerScrubber: () => null }));
+vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({
+  AnchoredPullDownMenu: ({ actions, children, open, onAction, onOpenChange, testID }: any) => {
+    h.speedAction = onAction;
+    return el('div', { 'data-testid': testID }, children, open && el('div', { role: 'menu' },
+      ...actions.map(({ id, title, state }: any) => el('button', {
+        key: id, role: 'menuitemradio', 'aria-checked': state === 'on',
+        onClick: () => { onOpenChange(false); onAction(id); },
+      }, title)),
+      el('button', { onClick: () => onOpenChange(false), 'aria-label': 'dismiss speed menu' }),
+    ));
+  },
+}));
 vi.mock('expo', () => ({
   useEvent: (player: any, event: string, initial: any) => {
     const [value, setValue] = useState(initial);
@@ -81,15 +116,20 @@ vi.mock('expo', () => ({
 }));
 vi.mock('expo-video', () => ({
   useVideoPlayer: (_url: string, setup?: (player: any) => void) => {
-    const [player] = useState(() => {
+    const player = useMemo(() => {
       const next = createPlayer();
       h.players.push(next);
       setup?.(next);
       return next;
-    });
+    }, [_url]);
     return player;
   },
-  VideoView: ({ onFirstFrameRender }: any) => { h.frame = onFirstFrameRender; return el('video'); },
+  VideoView: ({ onFirstFrameRender, onFullscreenEnter, onFullscreenExit }: any) => {
+    h.frame = onFirstFrameRender;
+    h.enterFullscreen = onFullscreenEnter;
+    h.leaveFullscreen = onFullscreenExit;
+    return el('video');
+  },
 }));
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => el('div', null, children) }));
 vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: () => false }));
@@ -137,6 +177,8 @@ beforeEach(() => {
   h.log.mockClear();
   h.health.mockClear();
   h.appState = 'active';
+  h.platform = 'ios';
+  h.speedAction = null;
   container = document.createElement('div');
   root = createRoot(container);
 });
@@ -189,6 +231,377 @@ describe('NativeVideoPlayer', () => {
     act(() => vi.advanceTimersByTime(5000));
     expect(onControlsVisible).toHaveBeenLastCalledWith(true);
     expect(container.querySelector('[aria-label="files.preview.pauseVideo"]')).not.toBeNull();
+  });
+
+  const rateButton = () => container.querySelector<HTMLButtonElement>('[data-testid="video.playbackRate"]')!;
+  const chooseRate = (label: string) => {
+    const item = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
+      .find(button => button.textContent === label)!;
+    act(() => item.click());
+  };
+  const activeMenuRate = () => container.querySelector('[role="menuitemradio"][aria-checked="true"]')?.textContent;
+  const openRates = () => act(() => rateButton().click());
+  const preview = { onControlsVisible: vi.fn() };
+  const ready = (player: ReturnType<typeof createPlayer>) => {
+    player.duration = 90;
+    act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+  };
+
+  it('queues speed while paused without waking the iOS player and applies it after real playback starts', () => {
+    const player = render({ visible: true, preview });
+    ready(player);
+    expect(rateButton().textContent).toBe('1×');
+    openRates();
+    expect(Array.from(container.querySelectorAll('[role="menuitemradio"]'), item => item.textContent)).toEqual(['1×', '1.25×', '1.5×', '2×']);
+    chooseRate('1.5×');
+    expect(player.play).not.toHaveBeenCalled();
+    expect(player.rateWrites).not.toHaveBeenCalled();
+    expect(rateButton().textContent).toBe('1×');
+    openRates();
+    expect(activeMenuRate()).toBe('1.5×');
+    expect(player.preservesPitch).toBe(false);
+    act(() => player.emit('playbackRateChange', { playbackRate: 1 }));
+    expect(activeMenuRate()).toBe('1.5×');
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    expect(player.rateWrites).toHaveBeenCalledExactlyOnceWith(1.5);
+    expect(player.preservesPitch).toBe(true);
+    expect(rateButton().textContent).toBe('1.5×');
+    act(() => player.emit('playingChange', { isPlaying: false }));
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    expect(player.rateWrites).toHaveBeenCalledOnce();
+  });
+
+  it.each(['transport pause', 'hidden preview', 'system fullscreen'])('does not restart iOS on a stale event after %s and keeps the pending rate for Play', (how) => {
+    const player = render({ visible: true, preview });
+    const press = (label: string) => act(() => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click());
+    ready(player);
+    openRates();
+    chooseRate('1.5×');
+    act(() => {
+      h.appState = 'background';
+      player.emit('playingChange', { isPlaying: true });
+    });
+    h.appState = 'active';
+    player.pause.mockImplementation(() => { player.nativePausedBeforeObservation = true; });
+    if (how === 'transport pause') {
+      press('files.preview.pauseVideo');
+    } else if (how === 'hidden preview') {
+      expect(render({ visible: false, preview })).toBe(player);
+      expect(render({ visible: true, preview })).toBe(player);
+    } else {
+      press('files.preview.fullscreenVideo');
+      player.nativePausedBeforeObservation = true;
+    }
+    expect(player.pause).toHaveBeenCalledTimes(how === 'system fullscreen' ? 0 : 1);
+    expect(player.playing).toBe(true);
+    expect(player.nativePausedBeforeObservation).toBe(true);
+    act(() => player.queued('playingChange', { isPlaying: true }));
+    expect(player.rateWrites).not.toHaveBeenCalled();
+    expect(player.play).not.toHaveBeenCalled();
+    expect(rateButton().textContent).toBe('1×');
+    if (how === 'system fullscreen') act(() => h.leaveFullscreen());
+    act(() => player.emit('playingChange', { isPlaying: false }));
+    openRates();
+    expect(activeMenuRate()).toBe('1.5×');
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="dismiss speed menu"]')!.click());
+    press('message.richAnswer.playVideo');
+    expect(player.play).toHaveBeenCalledOnce();
+    expect(player.rateWrites).not.toHaveBeenCalled();
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    expect(player.rateWrites).toHaveBeenCalledExactlyOnceWith(1.5);
+    expect(rateButton().textContent).toBe('1.5×');
+  });
+
+  it('unlocks rate adjustment after iOS fullscreen only after actual post-exit progression', () => {
+    const player = render({ visible: true, preview });
+    const press = (label: string) => act(() => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click());
+    ready(player);
+    player.currentTime = 22;
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    openRates();
+    chooseRate('2×');
+    expect(rateButton().textContent).toBe('2×');
+    press('files.preview.fullscreenVideo');
+    act(() => h.leaveFullscreen());
+    openRates();
+    chooseRate('1×');
+    expect(player.rateWrites.mock.calls).toEqual([[2]]);
+    act(() => { vi.advanceTimersByTime(130); player.emit('timeUpdate', { currentTime: 21.5 }); });
+    expect(player.rateWrites.mock.calls).toEqual([[2]]);
+    act(() => { vi.advanceTimersByTime(130); player.emit('timeUpdate', { currentTime: 21.98 }); });
+    press('message.attachmentPreview.audioForwardTen');
+    act(() => { vi.advanceTimersByTime(130); player.emit('timeUpdate', { currentTime: 31.98 }); });
+    expect(player.rateWrites.mock.calls).toEqual([[2]]);
+    act(() => {
+      vi.advanceTimersByTime(125);
+      player.currentTime = 32.25;
+      player.emit('timeUpdate', { currentTime: 32.22 });
+    });
+    expect(player.rateWrites.mock.calls).toEqual([[2], [1]]);
+    expect(rateButton().textContent).toBe('1×');
+    expect(player.play).not.toHaveBeenCalled();
+    expect(player.pause).not.toHaveBeenCalled();
+  });
+
+  it.each(['native resume', 'still paused', 'entry unconfirmed'])(
+    'resolves an explicit preview pause after iOS fullscreen only with confirmed SDK resume (%s)',
+    (mode) => {
+      const player = render({ visible: true, preview });
+      const press = (label: string) => act(() => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click());
+      ready(player);
+      player.currentTime = 22;
+      act(() => player.emit('playingChange', { isPlaying: true }));
+      press('files.preview.pauseVideo');
+      act(() => player.emit('playingChange', { isPlaying: false }));
+      press('files.preview.fullscreenVideo');
+      if (mode !== 'entry unconfirmed') act(() => h.enterFullscreen());
+      if (mode !== 'still paused') {
+        act(() => player.emit('playingChange', { isPlaying: true }));
+      } else {
+        player.playing = true;
+        player.nativePausedBeforeObservation = true;
+      }
+      act(() => h.leaveFullscreen());
+      openRates();
+      chooseRate('1.5×');
+      act(() => player.queued('playingChange', { isPlaying: true }));
+      act(() => player.emit('timeUpdate', { currentTime: 21.5 }));
+      expect(player.rateWrites).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(250); player.emit('timeUpdate', { currentTime: 22 }); });
+      expect(player.rateWrites).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(250);
+        if (mode !== 'still paused') player.currentTime = 22.25;
+        player.emit('timeUpdate', { currentTime: player.currentTime - 0.02 });
+      });
+      if (mode === 'native resume') {
+        expect(player.rateWrites).toHaveBeenCalledExactlyOnceWith(1.5);
+        expect(rateButton().textContent).toBe('1.5×');
+      } else {
+        expect(player.rateWrites).not.toHaveBeenCalled();
+        expect(rateButton().textContent).toBe('1×');
+      }
+      expect(player.pause).toHaveBeenCalledOnce();
+      expect(player.play).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['resume', 'hide preview', 'replace video', 'cancel preference'])(
+    'only samples a hidden pending iOS rate while verification can use it (%s)',
+    (outcome) => {
+      const player = render({ visible: true, preview });
+      const press = (label: string) => act(() => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click());
+      const appState = (state: string) => act(() => {
+        h.appState = state;
+        h.lifecycle.forEach(listener => listener(state));
+      });
+      const tick = (at: number) => act(() => {
+        vi.advanceTimersByTime(250);
+        player.currentTime = at;
+        player.emit('timeUpdate', { currentTime: at });
+      });
+      ready(player);
+      openRates();
+      chooseRate('1.5×');
+      press('files.preview.fullscreenVideo');
+      act(() => h.enterFullscreen());
+      act(() => player.emit('playingChange', { isPlaying: true }));
+      act(() => vi.advanceTimersByTime(3300));
+      expect(rateButton()).toBeNull();
+      expect(player.timeUpdateEventInterval).toBe(0);
+      tick(15);
+      expect(player.rateWrites).not.toHaveBeenCalled();
+      act(() => h.leaveFullscreen());
+      expect(rateButton()).toBeNull();
+      expect.soft(player.timeUpdateEventInterval).toBe(0.25);
+      appState('background');
+      expect(player.timeUpdateEventInterval).toBe(0);
+      tick(15.25);
+      expect(player.rateWrites).not.toHaveBeenCalled();
+      appState('active');
+      expect.soft(player.timeUpdateEventInterval).toBe(0.25);
+      tick(15.5);
+      tick(15.5);
+      expect(player.rateWrites).not.toHaveBeenCalled();
+      if (outcome === 'resume') {
+        tick(15.75);
+        expect.soft(player.rateWrites).toHaveBeenCalledExactlyOnceWith(1.5);
+        expect(rateButton()).toBeNull();
+      } else if (outcome === 'cancel preference') {
+        press('files.preview.videoControls');
+        openRates();
+        chooseRate('1×');
+        press('files.preview.videoControls');
+      } else {
+        render(outcome === 'hide preview' ? { visible: false, preview } : { visible: true, preview, url: 'other.mp4' });
+      }
+      expect(player.timeUpdateEventInterval).toBe(0);
+      tick(16);
+      expect(player.rateWrites).toHaveBeenCalledTimes(outcome === 'resume' ? 1 : 0);
+      expect(player.play).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['silent until buffering recovers', 'frozen until controls are shown'])(
+    'expires hidden iOS verification without dropping the selected rate: %s',
+    (mode) => {
+      const player = render({ visible: true, preview });
+      const press = (label: string) => act(() => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click());
+      ready(player);
+      player.currentTime = 12;
+      openRates();
+      chooseRate('1.5×');
+      press('files.preview.fullscreenVideo');
+      act(() => h.enterFullscreen());
+      act(() => player.emit('playingChange', { isPlaying: true }));
+      act(() => vi.advanceTimersByTime(3300));
+      act(() => h.leaveFullscreen());
+      expect(player.timeUpdateEventInterval).toBe(0.25);
+      act(() => {
+        for (let i = 0; i < 19; i++) {
+          vi.advanceTimersByTime(250);
+          if (mode.startsWith('frozen')) player.emit('timeUpdate', { currentTime: 12 });
+        }
+      });
+      expect(player.timeUpdateEventInterval).toBe(0.25);
+      act(() => vi.advanceTimersByTime(250));
+      expect.soft(player.timeUpdateEventInterval).toBe(0);
+      act(() => {
+        vi.advanceTimersByTime(120000);
+        player.emit('statusChange', { status: 'readyToPlay' });
+        player.emit('playingChange', { isPlaying: true });
+        player.emit('timeUpdate', { currentTime: 12 });
+      });
+      expect.soft(player.timeUpdateEventInterval).toBe(0);
+      expect(player.rateWrites).not.toHaveBeenCalled();
+      if (mode.startsWith('silent')) {
+        act(() => player.emit('statusChange', { status: 'loading' }));
+        expect.soft(player.timeUpdateEventInterval).toBe(0);
+        act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+      } else press('files.preview.videoControls');
+      expect(player.timeUpdateEventInterval).toBe(0.25);
+      act(() => { player.currentTime = 13; player.emit('timeUpdate', { currentTime: 13 }); });
+      expect.soft(player.rateWrites).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(250);
+        player.currentTime = 13.25;
+        player.emit('timeUpdate', { currentTime: 13.25 });
+      });
+      expect(player.rateWrites).toHaveBeenCalledExactlyOnceWith(1.5);
+      expect(player.timeUpdateEventInterval).toBe(mode.startsWith('silent') ? 0 : 0.25);
+      expect(player.play).not.toHaveBeenCalled();
+      expect(player.pause).not.toHaveBeenCalled();
+    },
+  );
+
+  it('fences stale iOS playback on foregrounding until live media starts advancing', () => {
+    const player = render({ visible: true, preview });
+    const appState = (state: string) => act(() => {
+      h.appState = state;
+      h.lifecycle.forEach(listener => listener(state));
+    });
+    ready(player);
+    player.currentTime = 22;
+    openRates();
+    chooseRate('1.5×');
+    appState('inactive');
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    player.nativePausedBeforeObservation = true;
+    appState('active');
+    act(() => player.queued('playingChange', { isPlaying: true }));
+    act(() => player.emit('timeUpdate', { currentTime: 22 }));
+    act(() => { vi.advanceTimersByTime(250); player.emit('timeUpdate', { currentTime: 22 }); });
+    expect(player.rateWrites).not.toHaveBeenCalled();
+    expect(player.play).not.toHaveBeenCalled();
+    act(() => {
+      player.emit('playingChange', { isPlaying: true });
+      vi.advanceTimersByTime(250);
+      player.currentTime = 22.25;
+      player.emit('timeUpdate', { currentTime: 22.23 });
+    });
+    expect(player.rateWrites).toHaveBeenCalledExactlyOnceWith(1.5);
+    expect(rateButton().textContent).toBe('1.5×');
+    expect(player.play).not.toHaveBeenCalled();
+  });
+
+  it('switches Android rate in place without playback or seek side effects and supports returning to 1×', () => {
+    h.platform = 'android';
+    const player = render({ visible: true, preview });
+    ready(player);
+    player.currentTime = 26;
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    openRates();
+    chooseRate('2×');
+    expect(player.playbackRate).toBe(2);
+    expect(player.preservesPitch).toBe(true);
+    expect(player.currentTime).toBe(26);
+    expect(player.play).not.toHaveBeenCalled();
+    expect(player.pause).not.toHaveBeenCalled();
+    openRates();
+    chooseRate('1×');
+    expect(player.playbackRate).toBe(1);
+    expect(rateButton().textContent).toBe('1×');
+    expect(player.rateWrites.mock.calls).toEqual([[2], [1]]);
+  });
+
+  it('cancels a paused preference by selecting the actual rate and ignores unknown values', () => {
+    const player = render({ visible: true, preview });
+    ready(player);
+    openRates();
+    chooseRate('2×');
+    openRates();
+    chooseRate('1×');
+    act(() => h.speedAction?.('9'));
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    act(() => player.emit('playbackRateChange', { playbackRate: Number.NaN }));
+    act(() => player.emit('playbackRateChange', { playbackRate: 9 }));
+    expect(rateButton().textContent).toBe('1×');
+    expect(player.rateWrites).not.toHaveBeenCalled();
+    expect(player.preservesPitch).toBe(false);
+  });
+
+  it('keeps the open menu past the auto-hide interval and resumes hiding when dismissed', () => {
+    const onControlsVisible = vi.fn();
+    const player = render({ visible: true, preview: { onControlsVisible } });
+    ready(player);
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    openRates();
+    act(() => vi.advanceTimersByTime(5000));
+    expect(container.querySelector('[role="menu"]')).not.toBeNull();
+    expect(onControlsVisible).toHaveBeenLastCalledWith(true);
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="dismiss speed menu"]')!.click());
+    act(() => vi.advanceTimersByTime(3300));
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+    expect(onControlsVisible).toHaveBeenLastCalledWith(false);
+  });
+
+  it('does not apply a waiting rate in background or carry it across source changes', () => {
+    const props = { visible: true, preview };
+    const player = render(props);
+    ready(player);
+    openRates();
+    chooseRate('2×');
+    h.appState = 'background';
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    expect(player.rateWrites).not.toHaveBeenCalled();
+    act(() => player.emit('playingChange', { isPlaying: false }));
+    const next = render({ ...props, url: 'https://fixture.invalid/another.mp4' });
+    ready(next);
+    h.appState = 'active';
+    act(() => next.emit('playingChange', { isPlaying: true }));
+    expect(next.rateWrites).not.toHaveBeenCalled();
+    expect(rateButton().textContent).toBe('1×');
+    render({ visible: true });
+    expect(rateButton()).toBeNull();
+  });
+
+  it('reflects an actual speed change made by native system controls', () => {
+    const player = render({ visible: true, preview });
+    ready(player);
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    act(() => { player.playbackRate = 0.5; });
+    expect(rateButton().textContent).toBe('0.5×');
+    expect(player.preservesPitch).toBe(false);
   });
 
   it.each(['ready', 'hidden', 'paused', 'seek', 'slow', 'playing', 'noFrame', 'short'])(
