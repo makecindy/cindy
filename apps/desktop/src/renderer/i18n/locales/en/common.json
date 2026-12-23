@@ -28545,7 +28545,7 @@
     "strategy": {
       "expiring": {
         "title": "Automatic",
-        "hint": "Uses subscription quota that is plentiful and about to reset first, so none is wasted. Sources without readable quota come after."
+        "hint": "Prefers subscriptions with more quota left and a reset coming up sooner, and also considers current load. Some groups may also pick sources whose quota is unknown."
       },
       "order": {
         "title": "In order",

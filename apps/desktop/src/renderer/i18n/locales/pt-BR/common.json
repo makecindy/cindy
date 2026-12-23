@@ -28886,7 +28886,7 @@
     "strategy": {
       "expiring": {
         "title": "Automático",
-        "hint": "Usa primeiro a cota de assinatura que está sobrando e prestes a ser redefinida, para que nada seja desperdiçado. As fontes sem cota legível vêm depois."
+        "hint": "Prioriza assinaturas com mais cota restante e redefinição mais próxima, considerando também a carga atual. Alguns grupos também podem escolher fontes com cota desconhecida."
       },
       "order": {
         "title": "Em ordem",
