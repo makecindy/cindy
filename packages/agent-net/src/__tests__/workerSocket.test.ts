@@ -827,3 +827,53 @@ parentPort.once('message', () => parentPort.postMessage({ type: 'failed', code: 
     });
   },
 );
+
+it('preserves AGENT_NET_UPGRADE_401 for pending replaceClient when worker closes before renewed arrives', async () => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', message => {
+  if (message.type === 'init') {
+    parentPort.postMessage({ type: 'ready' });
+    parentPort.postMessage({ type: 'ws-open', id: 1, url: message.client.base.replace(/^http/, 'ws') + '/ws', headers: {} });
+  }
+  if (message.type === 'renew') {
+    parentPort.postMessage({ type: 'ws-close', id: 1 });
+    parentPort.postMessage({ type: 'ws-open', id: 2, url: message.client.base.replace(/^http/, 'ws') + '/ws', headers: {}, grant: message.client.delegation });
+  }
+  if (message.type === 'ws-event' && message.id === 2 && message.event === 'unexpected-response') {
+    parentPort.postMessage({ type: 'closed', code: 1006 });
+  }
+});
+`));
+  let opened = 0;
+  const makeStub = (rejectStatus?: number) => {
+    const ws = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.CONNECTING as number,
+      bufferedAmount: 0,
+      close: vi.fn(() => { ws.readyState = WebSocket.CLOSED; ws.emit('close', 1000, Buffer.alloc(0)); }),
+      terminate: vi.fn(() => { ws.readyState = WebSocket.CLOSED; ws.emit('close', 1006, Buffer.alloc(0)); }),
+      send: vi.fn(),
+    });
+    setImmediate(() => {
+      if (rejectStatus) {
+        ws.emit('unexpected-response', {}, { statusCode: rejectStatus, resume: () => undefined });
+      } else {
+        ws.readyState = WebSocket.OPEN;
+        ws.emit('open');
+      }
+    });
+    return ws as unknown as WebSocket;
+  };
+  const futureGrant = { id: 'grant-1', expiresAt: Date.now() + 300_000 } as unknown as Delegation;
+  const client = {
+    base: 'http://relay.invalid', path: (value: string) => value, delegation: futureGrant, rootPublicKey: 'root',
+    identity: { deviceId: 'guest-ws' }, certificate: { subject: 'u1' },
+    transport: { ownerPinnedHttp: false, createWebSocket: () => makeStub(++opened === 2 ? 401 : undefined) },
+  } as unknown as AgentNetClient;
+  const socket = await AgentNetWorkerSocket.open({
+    workerFile, client, userId: 'u1', uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+  });
+  cleanup.push(() => socket.terminate());
+  await expect(socket.replaceClient({ ...client, delegation: { id: 'grant-2', expiresAt: Date.now() + 600_000 } } as unknown as AgentNetClient))
+    .rejects.toThrow('AGENT_NET_UPGRADE_401');
+});

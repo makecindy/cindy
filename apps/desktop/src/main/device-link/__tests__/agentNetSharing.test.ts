@@ -4025,3 +4025,311 @@ it('roots no-owner temp fallback vault reads under os.tmpdir() instead of getUse
   expect(readSpy).toHaveBeenCalledWith(tmpRoot, path.join(state.relayBase, 'agent-net', 'sharing-v2.enc'));
   expect(readSpy).toHaveBeenCalledWith(tmpRoot, path.join(state.relayBase, 'agent-net', 'sharing-v3.enc'));
 });
+
+it('invalidates cached guest delegation on upgrade 401 and relay-close 4408, self-heals on fresh grant, and parks after 3 consecutive auth rejections', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const owner = generateIdentity('auth-reject-host'), { bootstrap } = createPrivateNetwork('Auth reject net', owner);
+    const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'auth-reject-task', invitation: 'Q'.repeat(43),
+      networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: owner.deviceId, region: 'global' as const };
+    let transportCalls = 0;
+    state.http.mockImplementation(async (url: string, options: RequestInit) => {
+      if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'member', status: 'joined', created: true });
+      if (url.endsWith('/sharing/transport')) {
+        transportCalls += 1;
+        const body = JSON.parse(String(options.body));
+        const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof owner;
+        const delegation = createDelegation(owner, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: receipt.resourceId,
+          guest, scope: { memberId: 'member', guestSubject: agentNetSharingSubject('account-owner-a', 'global', 'global'), memberVersion: 1 } });
+        return Response.json({ id: delegation.id, status: 'ready', networkId: receipt.networkId, rootPublicKey: receipt.rootPublicKey,
+          certificate: bootstrap.ownerCertificate, delegation });
+      }
+      return Response.json({ sharedTasks: [] });
+    });
+    let openAttempts = 0;
+    let relayClosed: Parameters<typeof openScopedAgentNetAppSocket>[2];
+    const sockets: Array<EventEmitter & { readyState: number; close: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn> }> = [];
+    vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async (_api, _guard, onRelayClosed) => {
+      openAttempts += 1;
+      relayClosed = onRelayClosed;
+      if (openAttempts === 1 || openAttempts >= 3) throw new Error('AGENT_NET_UPGRADE_401');
+      const socket = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, replaceClient: vi.fn(async () => undefined),
+        send(raw: string) {
+          const frame = JSON.parse(raw);
+          if (frame.kind === 'hello') queueMicrotask(() => socket.emit('message', JSON.stringify({
+            v: 1, kind: 'hello-ack', payload: { serverProtocolVersion: 1, deviceId: 'self-device', userId: 'account-owner-a', capabilities: [] },
+          })));
+        },
+        close: vi.fn((code = 1000) => { socket.readyState = 3; socket.emit('close', code); }),
+        terminate: vi.fn(() => { socket.readyState = 3; socket.emit('close', 1006); }),
+      });
+      sockets.push(socket);
+      return socket as never;
+    });
+    await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindAgentNetSharing(primary, options);
+    primary.start();
+
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls).toBe(1);
+    expect(openAttempts).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(transportCalls).toBe(2);
+    expect(openAttempts).toBe(2);
+    expect(sockets).toHaveLength(1);
+
+    const activeGrant = (vi.mocked(openScopedAgentNetAppSocket).mock.calls[1][0] as AgentNetClient).delegation!;
+    relayClosed?.(4408, 'credential expired', undefined, { id: activeGrant.id, expiresAt: activeGrant.expiresAt });
+    sockets[0].emit('close', 1006);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(transportCalls).toBe(3);
+    expect(openAttempts).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(transportCalls).toBe(4);
+    expect(openAttempts).toBe(4);
+
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(openAttempts).toBe(4);
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(transportCalls).toBe(5);
+    expect(openAttempts).toBe(5);
+
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(transportCalls).toBe(5);
+    expect(openAttempts).toBe(5);
+  } finally {
+    primary?.stop();
+    stop?.();
+    vi.useRealTimers();
+  }
+});
+
+it('invalidates cached delegation and records auth rejection when renewal replaceClient fails with 401 after socket close', async () => {
+  const h = await runningSharedTaskGuest();
+  try {
+    h.socket.replaceClient.mockImplementationOnce(async () => {
+      h.socket.emit('close', 1006);
+      throw new Error('AGENT_NET_UPGRADE_401');
+    });
+    const renewAt = h.grants[0].expiresAt - 60_000;
+    await vi.advanceTimersByTimeAsync(renewAt - Date.now() + 50);
+    expect(h.socket.replaceClient).toHaveBeenCalledTimes(1);
+    expect(h.grants).toHaveLength(2);
+
+    const openCallsBefore = vi.mocked(openScopedAgentNetAppSocket).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(vi.mocked(openScopedAgentNetAppSocket).mock.calls.length).toBeGreaterThan(openCallsBefore);
+    expect(h.grants).toHaveLength(3);
+  } finally {
+    h.connection.stop();
+    h.stop();
+    vi.useRealTimers();
+  }
+});
+
+it('keeps unchanged parked provider-share routes parked across repeated list polls until half-open cooldown', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const admitted = await admitPrivateGuest('unchanged-parked-provider');
+    primary = admitted.primary;
+    stop = admitted.stop;
+    const transportCalls = () => state.http.mock.calls.filter(([url]) => String(url).endsWith('/sharing/transport')).length;
+
+    state.http.mockClear();
+    primary.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(1);
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(transportCalls()).toBe(2);
+    wakeAgentNetSharing();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(3);
+
+    for (let i = 0; i < 4; i++) {
+      await providerShareApi.listReceived();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+    }
+    expect(transportCalls()).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    await providerShareApi.listReceived();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(4);
+
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await providerShareApi.listReceived();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(4);
+  } finally {
+    primary?.stop();
+    stop?.();
+    vi.useRealTimers();
+  }
+});
+
+it('self-heals stale shared-task memberId via detail read when parked and keeps unchanged parked tasks quiet across list polls', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const owner = generateIdentity('heal-host'), { bootstrap } = createPrivateNetwork('Heal net', owner);
+    const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'heal-task', invitation: 'Q'.repeat(43),
+      networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: owner.deviceId, region: 'global' as const };
+    const guestSubject = agentNetSharingSubject('account-owner-a', 'global', 'global');
+    let activeMemberId = 'member-v1';
+    let transportCalls = 0;
+    let detailCalls = 0;
+    let transportAccepts = false;
+    state.http.mockImplementation(async (url: string, options: RequestInit) => {
+      if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'member-v1', status: 'joined', created: true });
+      if (url.endsWith('/sharing/transport')) {
+        transportCalls += 1;
+        const body = JSON.parse(String(options.body));
+        if (!transportAccepts || body.memberId !== activeMemberId) {
+          return Response.json({ error: { code: 'NOT_FOUND', reason: 'member_inactive' } }, { status: 404 });
+        }
+        const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof owner;
+        const delegation = createDelegation(owner, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: receipt.resourceId,
+          guest, scope: { memberId: activeMemberId, guestSubject, memberVersion: 2 } });
+        return Response.json({ id: delegation.id, status: 'ready', networkId: receipt.networkId, rootPublicKey: receipt.rootPublicKey,
+          certificate: bootstrap.ownerCertificate, delegation });
+      }
+      if (url.endsWith('/shared-tasks/' + receipt.resourceId)) {
+        detailCalls += 1;
+        return Response.json({ sharedTaskId: receipt.resourceId, status: 'active',
+          guests: [{ accountId: guestSubject, memberId: activeMemberId }] });
+      }
+      if (url.endsWith('/shared-tasks') && new URL(url).host === 'friend.example.test') {
+        return Response.json({ sharedTasks: [{ sharedTaskId: receipt.resourceId, sessionId: 's1', hostDeviceId: receipt.hostDeviceId,
+          ownerAccountId: 'remote-owner', title: 'Heal', revision: 1 }] });
+      }
+      return Response.json({ sharedTasks: [] });
+    });
+    vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async () => Object.assign(new EventEmitter(), {
+      readyState: 1, bufferedAmount: 0, replaceClient: vi.fn(async () => undefined),
+      send: vi.fn(), close: vi.fn(), terminate: vi.fn(),
+    }) as never);
+    await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindAgentNetSharing(primary, options);
+    primary.start();
+
+    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(65_000);
+    wakeAgentNetSharing();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls).toBe(3);
+
+    await listAgentNetSharedTasks(vi.fn());
+    await vi.advanceTimersByTimeAsync(10);
+    expect(detailCalls).toBe(1);
+    expect(transportCalls).toBe(3);
+
+    await listAgentNetSharedTasks(vi.fn());
+    await listAgentNetSharedTasks(vi.fn());
+    await vi.advanceTimersByTimeAsync(10);
+    expect(detailCalls).toBe(1);
+    expect(transportCalls).toBe(3);
+
+    activeMemberId = 'member-v2';
+    transportAccepts = true;
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    await listAgentNetSharedTasks(vi.fn());
+    await vi.advanceTimersByTimeAsync(10);
+    expect(detailCalls).toBe(2);
+    expect(agentNetSharingRoute('shared-task', receipt.resourceId)?.memberId).toBe('member-v2');
+    expect(transportCalls).toBe(4);
+  } finally {
+    primary?.stop();
+    stop?.();
+    vi.useRealTimers();
+  }
+});
+
+it('caps repeated open-then-immediate-4410 revivals across unchanged list polls until half-open cooldown', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const owner = generateIdentity('flap-host'), { bootstrap } = createPrivateNetwork('Flap net', owner);
+    const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'flap-task', invitation: 'Q'.repeat(43),
+      networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: owner.deviceId, region: 'global' as const };
+    const guestSubject = agentNetSharingSubject('account-owner-a', 'global', 'global');
+    let transportCalls = 0;
+    state.http.mockImplementation(async (url: string, options: RequestInit) => {
+      if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'member-1', status: 'joined', created: true });
+      if (url.endsWith('/sharing/transport')) {
+        transportCalls += 1;
+        const body = JSON.parse(String(options.body));
+        const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof owner;
+        const delegation = createDelegation(owner, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: receipt.resourceId,
+          guest, scope: { memberId: 'member-1', guestSubject, memberVersion: 1 } });
+        return Response.json({ id: delegation.id, status: 'ready', networkId: receipt.networkId, rootPublicKey: receipt.rootPublicKey,
+          certificate: bootstrap.ownerCertificate, delegation });
+      }
+      if (url.endsWith('/shared-tasks/' + receipt.resourceId)) {
+        return Response.json({ sharedTaskId: receipt.resourceId, status: 'active',
+          guests: [{ accountId: guestSubject, memberId: 'member-1' }] });
+      }
+      if (url.endsWith('/shared-tasks') && new URL(url).host === 'friend.example.test') {
+        return Response.json({ sharedTasks: [{ sharedTaskId: receipt.resourceId, sessionId: 's1', hostDeviceId: receipt.hostDeviceId,
+          ownerAccountId: 'remote-owner', title: 'Flap', revision: 1 }] });
+      }
+      return Response.json({ sharedTasks: [] });
+    });
+    const opened: Array<EventEmitter & { readyState: number; close: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn> }> = [];
+    vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async () => {
+      const socket = Object.assign(new EventEmitter(), {
+        readyState: 1, bufferedAmount: 0, replaceClient: vi.fn(async () => undefined),
+        send: vi.fn(), close: vi.fn(), terminate: vi.fn(),
+      });
+      opened.push(socket);
+      return socket as never;
+    });
+    await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindAgentNetSharing(primary, options);
+    primary.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(opened).toHaveLength(1);
+
+    for (let i = 0; i < 3; i++) {
+      opened[opened.length - 1]!.emit('close', 4410, 'device removed');
+      await vi.advanceTimersByTimeAsync(10);
+      await listAgentNetSharedTasks(vi.fn());
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(opened).toHaveLength(4);
+    expect(transportCalls).toBe(4);
+
+    opened[opened.length - 1]!.emit('close', 4410, 'device removed');
+    await vi.advanceTimersByTimeAsync(10);
+    for (let i = 0; i < 3; i++) {
+      await listAgentNetSharedTasks(vi.fn());
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    expect(opened).toHaveLength(4);
+    expect(transportCalls).toBe(4);
+  } finally {
+    primary?.stop();
+    stop?.();
+    vi.useRealTimers();
+  }
+});

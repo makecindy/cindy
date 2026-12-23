@@ -7,6 +7,7 @@ import {
   type DeviceLinkClientOptions, type InvokeResultPayload, type ProviderShareReceived, type RoutedDeviceLinkClient,
 } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingError, AgentNetSharingTransport,
+  isAgentNetDelegationExpired, isAgentNetGuestAuthRejection,
   type AgentNetAppSocket, type SharingExecutorInput } from '@cindy/agent-net';
 import { identityFromSeed, signature, verifyCertificate, verifyDelegation, type Identity } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
@@ -57,6 +58,7 @@ const UNSUPPORTED_COOLDOWN_MS = LINKED_JOIN_LIMITS.unsupportedCooldownMs;
 const TRANSIENT_BACKOFF_LADDER_MS = LINKED_JOIN_LIMITS.transientBackoffLadderMs;
 const HOST_RECONNECT_WAKE_FLOOR_MS = LINKED_JOIN_LIMITS.hostReconnectWakeFloorMs;
 const CONFIRMED_NOT_FOUND_LIMIT = 2;
+const AUTH_REJECT_LIMIT = 2;
 const RELINK_ON_HOST_UNAVAILABLE_STREAK = LINKED_JOIN_LIMITS.relinkOnHostUnavailableStreak;
 const RELINK_MIN_INTERVAL_MS = LINKED_JOIN_LIMITS.relinkMinIntervalMs;
 const LINK_NEXT_SHARE_PACING_MS = LINKED_JOIN_LIMITS.linkNextSharePacingMs;
@@ -95,6 +97,7 @@ interface Live {
   socket?: AgentNetAppSocket;
   transientFailures: number;
   notFoundFailures: number;
+  authRejectFailures: number;
   hostUnavailableStreak: number;
   serverRetryUntil: number;
   lastWakeAt: number;
@@ -1074,7 +1077,7 @@ function install(s: State, link: JoinedLink): void {
       rootPublicKey: route.rootPublicKey, hostDeviceId: route.hostDeviceId, memberId: link.memberId,
       guestSubject: agentNetSharingSubject(getCurrentUserId()!, getActiveAuthRealm(), route.region) } });
   const live: Live = {
-    link, lease, transientFailures: 0, notFoundFailures: 0, hostUnavailableStreak: 0,
+    link, lease, transientFailures: 0, notFoundFailures: 0, authRejectFailures: 0, hostUnavailableStreak: 0,
     serverRetryUntil: 0, lastWakeAt: 0, lastRelinkAt: 0, relinking: false, connecting: false,
     socketWaiters: new Set(),
   };
@@ -1106,12 +1109,30 @@ function install(s: State, link: JoinedLink): void {
         api = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, { fetch: outboundFetch,
           createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options),
           mediaRoute: desktopAgentNetMediaRoute(route.server) });
-        socket = await openScopedAgentNetAppSocket(api, guard); guard();
+        socket = await openScopedAgentNetAppSocket(api, guard, (closeCode, _serverReason, _localReason, grant) => {
+          if ([4401, 4403, 4408, 4410].includes(closeCode)) lease.invalidate(grant);
+        }); guard();
       } catch (error) {
         live.connecting = false;
         resolveSocketWaiters(live, null);
+        if (!ownerChanged(error) && (isAgentNetGuestAuthRejection(error) || isAgentNetDelegationExpired(error))) {
+          lease.invalidate(delegation);
+          if (s.live.get(link.shareId) === live) {
+            if (isAgentNetGuestAuthRejection(error)) {
+              live.authRejectFailures += 1;
+              if (live.authRejectFailures >= AUTH_REJECT_LIMIT) {
+                noteLeaseFailure(s, live, new AgentNetSharingError(403, 'GRANT_INVALID'));
+              } else {
+                live.transientFailures += 1;
+              }
+            } else {
+              live.transientFailures += 1;
+            }
+          }
+        }
         throw error;
       }
+      live.authRejectFailures = 0;
       live.connecting = false;
       live.api = api; live.socket = socket;
       resolveSocketWaiters(live, socket);
@@ -1128,15 +1149,34 @@ function install(s: State, link: JoinedLink): void {
         renewal.unref();
       };
       const renew = async () => {
+        let attemptedDelegation: Delegation | undefined;
         try {
           guard(); if (ended || live.socket !== socket) return;
           const next = await lease.acquire(); guard(); if (ended || live.socket !== socket) return;
+          attemptedDelegation = next;
           const nextClient = new AgentNetClient(route.server, identity, next.issuerCertificate, route.rootPublicKey, next, api.transport);
           await socket.replaceClient(nextClient); guard();
-          live.api = nextClient; live.transientFailures = 0; live.notFoundFailures = 0; live.hostUnavailableStreak = 0; live.serverRetryUntil = 0;
+          live.api = nextClient; live.transientFailures = 0; live.notFoundFailures = 0; live.authRejectFailures = 0; live.hostUnavailableStreak = 0; live.serverRetryUntil = 0;
           schedule(false);
         } catch (error) {
-          if (ended || live.socket !== socket || ownerChanged(error)) return;
+          if (ownerChanged(error)) return;
+          if (isAgentNetGuestAuthRejection(error) || isAgentNetDelegationExpired(error)) {
+            lease.invalidate(attemptedDelegation ?? live.api?.delegation);
+            if (s.live.get(link.shareId) !== live) return;
+            if (isAgentNetGuestAuthRejection(error)) {
+              live.authRejectFailures += 1;
+              if (live.authRejectFailures >= AUTH_REJECT_LIMIT) {
+                noteLeaseFailure(s, live, new AgentNetSharingError(403, 'GRANT_INVALID'));
+                return;
+              }
+            }
+            if (!ended && live.socket === socket) {
+              live.transientFailures += 1;
+              schedule(true);
+            }
+            return;
+          }
+          if (ended || live.socket !== socket) return;
           const outcome = noteLeaseFailure(s, live, error);
           if (outcome === 'transient' && s.live.get(link.shareId) === live) schedule(true);
         }

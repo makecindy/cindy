@@ -127,11 +127,13 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       const detail = await apiFor(route ?? null).get(id);
       check();
       if (route !== routeFor(id)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-      if (route?.guest && !route.memberId && detail.status === 'active') {
+      if (route?.guest && !route.retired && detail.status === 'active') {
         const subject = route.v === 3 ? 'guest:' + vault.identity(3).signingKey
           : agentNetSharingSubject(owner, net.realm, route.region);
         const member = detail.guests.find(g => g.accountId === subject);
-        if (member) remember({ ...route, memberId: member.memberId, seed: randomBytes(32).toString('base64url') });
+        if (member && member.memberId !== route.memberId) {
+          remember({ ...route, memberId: member.memberId, seed: randomBytes(32).toString('base64url') });
+        }
       }
       return detail;
     },

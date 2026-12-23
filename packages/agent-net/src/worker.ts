@@ -28,6 +28,8 @@ const hostFetch: typeof fetch = (input, init) => new Promise((resolve, reject) =
     headers, body: init?.body });
 });
 let socket: AgentNetSocket | undefined, timer: ReturnType<typeof setInterval> | undefined;
+let renewing = false;
+let deferredClose: number | null = null;
 let sessionMessage: ((message: unknown) => boolean) | undefined;
 let rtcBridge: ReturnType<typeof createAgentNetRtcBridge> | undefined;
 let detachRtcBridge: (() => void) | undefined;
@@ -141,7 +143,13 @@ port.on('message', (message) => {
         socket!.certificateFor(view.certificate.deviceId)?.signature === view.certificate.signature) });
       socket.on('message', (raw) => { send({ type: 'frame-in', frame: raw.toString() }); snapshot(); });
       socket.onDrain(reportBuffered);
-      socket.once('close', (status) => { if (timer) clearInterval(timer); detachRtcBridge?.(); detachRtcBridge = undefined; send({ type: 'closed', code: status }); });
+      socket.once('close', (status) => {
+        if (timer) clearInterval(timer);
+        detachRtcBridge?.();
+        detachRtcBridge = undefined;
+        if (renewing) { deferredClose = status; return; }
+        send({ type: 'closed', code: status });
+      });
       snapshot(); timer = setInterval(snapshot, 1000); timer.unref(); send({ type: 'ready' });
     }).catch((error) => send({ type: 'failed', code: code(error) }));
     return;
@@ -159,8 +167,21 @@ port.on('message', (message) => {
     socket.scrubUnauthorizedPending();
     snapshot();
   }
-  if (message.type === 'renew') void socket.replaceClient(client(message.client)).then(() => send({ type: 'renewed', id: message.id }),
-    (error) => send({ type: 'renewed', id: message.id, code: code(error) }));
+  if (message.type === 'renew') {
+    renewing = true;
+    deferredClose = null;
+    void socket.replaceClient(client(message.client)).then(
+      () => send({ type: 'renewed', id: message.id }),
+      (error) => send({ type: 'renewed', id: message.id, code: code(error) }),
+    ).finally(() => {
+      renewing = false;
+      if (deferredClose !== null) {
+        const status = deferredClose;
+        deferredClose = null;
+        send({ type: 'closed', code: status });
+      }
+    });
+  }
   if (message.type === 'restrict' && message.rule && typeof message.rule === 'object') { socket.restrictPeers(message.rule); snapshot(); }
   if (message.type === 'set-peer-path-preference' && typeof message.deviceId === 'string'
     && (message.preference === 'auto' || message.preference === 'direct' || message.preference === 'relay')) {

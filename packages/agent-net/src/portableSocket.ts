@@ -372,6 +372,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   async refreshDirectory(): Promise<void> {
     const client = this.options.client, revision = this.directoryRevision, generation = this.generation;
     if (this.closed || !this.uplink || this.refreshingDirectory || (!client.directorySnapshot && !client.directory)) return;
+    if (client.delegation && client.delegation.expiresAt <= Date.now()) {
+      this.close(1006);
+      return;
+    }
     this.refreshingDirectory = true;
     try {
       const snapshot = client.directorySnapshot
@@ -916,12 +920,21 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const connectStartedAt = performance.now();
     let uplink: SocketUplink;
     try {
+      const delegation = this.options.client.delegation;
+      if (delegation && delegation.expiresAt <= Date.now()) {
+        this.close(1006);
+        throw new Error('AGENT_NET_DELEGATION_EXPIRED');
+      }
       try { uplink = await this.connectUplink(this.options.client); }
       catch (error) {
         if (this.closed || generation !== this.generation) return;
         const message = error instanceof Error ? error.message : '';
         if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message)) {
           this.options.onRelayConnectFailed?.(message, attempt, 0);
+          if (delegation) {
+            this.close(1006);
+            throw error;
+          }
           if (this.options.verifyUpgradeRefusal) {
             const refusal = this.confirmRevocation();
             this.closeWithCode(refusal.then(code => {
@@ -971,7 +984,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         this.lastRelayConnectMs = null;
         this.clearRecoveryCheck();
         if (Date.now() - connectedAt >= RELAY_STABLE_MS) this.retryMs = 500;
-        this.options.onRelayClosed?.(code, serverReason, localReason);
+        const closedGrant = delegation ? { id: delegation.id, expiresAt: delegation.expiresAt } : undefined;
+        this.options.onRelayClosed?.(code, serverReason, localReason, closedGrant);
+        if (code === 4408 && delegation) { this.close(1006); return; }
         if ([4410, 4401, 4403].includes(code)) { this.closeOnIdentityRefusal('AGENT_NET_CLOSED_' + code); return; }
         if (code === 4409) {
           this.options.onRelayReplaced?.();

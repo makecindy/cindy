@@ -139,3 +139,70 @@ test('a copied encrypted invitation retains its guest identity across handoff an
     fs.rmSync(profile, { recursive: true, force: true });
   }
 });
+
+test('tasks.get refreshes a stale guest memberId and rotates the route seed when the server lists a replacement membership', async () => {
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-sharing-refresh-')));
+  const key = randomBytes(32);
+  const store = await createCredentialStore({ userDataDir: profile, codec: {
+    encrypt(value: string) {
+      const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, iv);
+      const data = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64');
+    },
+    decrypt(value: string) {
+      const data = Buffer.from(value, 'base64'), decrypt = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12));
+      decrypt.setAuthTag(data.subarray(12, 28));
+      return Buffer.concat([decrypt.update(data.subarray(28)), decrypt.final()]).toString('utf8');
+    },
+  } });
+  const root = generateIdentity('network-refresh'), host = generateIdentity('desktop-refresh');
+  const networkId = 'private:refresh', rootPublicKey = root.signingKey, resourceId = 'shared-refresh';
+  let activeMemberId = 'member-v1';
+  const server = createServer(async (req, res) => {
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const pathname = req.url!;
+      const { signingKey } = JSON.parse(Buffer.from(req.headers.authorization!.split(' ')[1], 'base64url').toString());
+      const guestSubject = 'guest:' + signingKey;
+      if (pathname.endsWith('/join')) {
+        res.end(JSON.stringify({ status: 'joined', created: true, sharedTaskId: resourceId, memberId: activeMemberId }));
+      } else if (pathname.endsWith('/shared-tasks/' + resourceId)) {
+        res.end(JSON.stringify({
+          sharedTaskId: resourceId, sessionId: 'remote-session', title: 'Refresh', status: 'active', revision: 2,
+          ownerAccountId: 'owner', hostDeviceId: host.deviceId,
+          guests: [{ accountId: guestSubject, memberId: activeMemberId, version: 2, deviceIds: [guestSubject], displayName: 'Guest', joinedAt: 2 }],
+        }));
+      } else {
+        res.writeHead(404); res.end('{}');
+      }
+    } catch { res.writeHead(400); res.end('{}'); }
+  });
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const serverRoot = 'http://127.0.0.1:' + addr.port;
+    const net: HostSharingNetwork = {
+      service: () => null, allowLegacy: () => false, encryptedActive: () => false, member: () => null, serverRoot, app: 'cindy', realm: 'global',
+      displayName: () => 'Guest', legacyRequest: async () => { throw Error('legacy'); },
+      fetch, identityCard: async () => { throw Error('private network'); }, createWebSocket: () => { throw Error('not connected'); },
+    };
+    const api = createHostSharedTaskApi(profile, 'guest', 'guest-device', store, net, () => {});
+    const link = buildAgentNetSharingInvitation({ kind: 'shared-task', v: 3, hostDeviceId: host.deviceId, region: 'global',
+      networkId, rootPublicKey, resourceId, invitation: 'A'.repeat(43) }, serverRoot);
+    await api.tasks.join(link, 'Guest');
+    const initial = api.routeFor(resourceId);
+    assert.equal(initial?.memberId, 'member-v1');
+
+    activeMemberId = 'member-v2';
+    await api.tasks.get(resourceId);
+    const refreshed = api.routeFor(resourceId);
+    assert.equal(refreshed?.memberId, 'member-v2');
+    assert.notEqual(refreshed?.seed, initial?.seed);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});

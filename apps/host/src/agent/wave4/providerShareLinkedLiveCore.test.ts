@@ -480,3 +480,86 @@ test('a cooldown longer than the delegation closes the socket when the delegatio
   f.leases[0]!.acquires.shift()!.reject(new AgentNetSharingError(500, 'X'));
   await assert.rejects(reopening);
 });
+
+test('invalidates cached lease on guest upgrade 401, relay-close 4408, and post-close renewal 401, leaving after 2 consecutive auth rejections', async () => {
+  const f = fixture();
+  const invalidated: unknown[] = [];
+  let openMode: 'ok' | '401' = 'ok';
+  let capturedOnRelayClosed: ((code: number, serverReason?: string, localReason?: string, grant?: { id: string; expiresAt: number }) => void) | undefined;
+  let replaceMode: 'ok' | '401-after-close' = 'ok';
+  const live = createLinkedLive({
+    binding: () => ({ scopedOptions: () => ({ timing: { pingIntervalMs: 15_000 } }) as Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> }),
+    node: () => ({
+      async openScopedSocket(_api: unknown, assertCurrent: () => void, opts?: { onRelayClosed?: typeof capturedOnRelayClosed }) {
+        assertCurrent();
+        capturedOnRelayClosed = opts?.onRelayClosed;
+        if (openMode === '401') throw new Error('AGENT_NET_UPGRADE_401');
+        const closeListeners: Array<() => void> = [];
+        return {
+          close() { for (const fn of closeListeners) fn(); },
+          once(event: string, listener: () => void) { if (event === 'close') closeListeners.push(listener); },
+          async replaceClient() {
+            if (replaceMode === '401-after-close') {
+              for (const fn of closeListeners) fn();
+              throw new Error('AGENT_NET_UPGRADE_401');
+            }
+          },
+          scopedPeerTarget: () => null,
+        } as never;
+      },
+    }),
+    current: () => undefined,
+    device: () => 'guest-device',
+    guestSubject: () => 'subject',
+    business: () => ({ close() {} }) as unknown as AgentNetSharingClient,
+    transport: { fetch: globalThis.fetch },
+    joined: () => [link()],
+    notedExecutor: () => false,
+    leave: (shareId) => { f.left.push(shareId); },
+    hostUnavailable: () => undefined,
+    timers: {
+      set: (run, delayMs) => { const t = { run, at: f.state.now + delayMs, handle: f.timers.length + 1, live: true }; f.timers.push(t); return t.handle; },
+      clear: (handle) => { const t = f.timers.find(x => x.handle === handle); if (t) t.live = false; },
+    },
+    now: () => f.state.now,
+    random: () => 1,
+    log: { info() {}, warn() {} },
+    createClient: (options) => {
+      const c = { options, started: 0, stopped: 0, calls: [] as string[], issue: null as { kind: string } | null,
+        issueListeners: new Set<(issue: { kind: string } | null) => void>() };
+      f.clients.push(c);
+      return {
+        start() {}, stop() {}, connectNow() {}, notifyNetworkChanged() {}, restartConnection() {},
+        getConnectionIssue: () => null, onConnectionIssue: () => () => undefined,
+      } as never;
+    },
+    createLease: () => {
+      let seq = 0;
+      return {
+        acquire: async () => ({ id: 'grant-' + (++seq), expiresAt: f.state.now + 10 * 60_000, issuerCertificate: {} }) as unknown as Delegation,
+        invalidate: (grant?: unknown) => { invalidated.push(grant); return true; },
+        close() {},
+      };
+    },
+    createApi: (_route, _identity, delegation) => ({ delegation, transport: {} }) as never,
+  });
+
+  live.port.install(link());
+  const createWs = f.clients[0]!.options.createWebSocket as () => Promise<unknown>;
+  await createWs();
+  capturedOnRelayClosed?.(4408, 'credential expired', undefined, { id: 'grant-1', expiresAt: f.state.now + 10 * 60_000 });
+  assert.equal(invalidated.length, 1);
+
+  replaceMode = '401-after-close';
+  f.fire();
+  await f.tick();
+  await f.tick();
+  assert.equal(invalidated.length, 2);
+  assert.deepEqual(f.left, []);
+
+  openMode = '401';
+  await assert.rejects(createWs(), /AGENT_NET_UPGRADE_401/);
+  await f.tick();
+  assert.equal(invalidated.length, 3);
+  assert.deepEqual(f.left, ['share-1']);
+});

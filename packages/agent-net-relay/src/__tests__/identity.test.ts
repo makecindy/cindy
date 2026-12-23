@@ -8,7 +8,7 @@ import { sharingAccountPayload, sharingIdentityPayload } from '@cindy/agent-net-
 import { AppError } from '@cindy/device-link-sharing/errors';
 import { createAgentNetSharingAuth } from '../sharingAuth.js';
 import { generateIdentity, createRequestProof, createJoinRequest, verifyJoinRequest, approveJoin, issueCertificate, publicBytes, verifyCertificate, createDelegation, verifyDelegation } from '../identity.js';
-import { encryptMedia, decryptMedia, AgentNetClient, AgentNetUplink, createTransportModeProof, verifyTransportModeProof } from '../client.js';
+import { encryptMedia, decryptMedia, AgentNetClient, AgentNetUplink, createDelegationApprover, createTransportModeProof, verifyTransportModeProof } from '../client.js';
 
 it('verifies scoped sharing identities without accepting access tokens, another root or changed request bytes', async () => {
   const pair = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -323,4 +323,89 @@ it('immediately rejects expired, clock-rolled-back, wrong-root, or tampered dele
   }
 
   expect(verifyDelegation(root.signingKey, delegation, now + 7_000)).toBe(true);
+});
+
+it('backs off non-retryable delegation rejections across expiresAt bumps while allowing new memberVersion and renewals', async () => {
+  vi.useFakeTimers();
+  try {
+    const baseNow = 1_780_000_000_000;
+    vi.setSystemTime(baseNow);
+    const root = generateIdentity('approver-root');
+    const host = generateIdentity('approver-host');
+    const guest = generateIdentity('approver-guest');
+    const cert = issueCertificate(root.signingPrivateKey, {
+      networkId: 'account:u1', subject: 'u1', identity: host, role: 'owner', now: baseNow, lifetimeMs: 7 * 24 * 60 * 60_000,
+    });
+    let grantStatus: 403 | 201 = 403;
+    const jsonResponse = (data: unknown, status: number) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      headers: new Headers(),
+      json: async () => data,
+    } as unknown as Response);
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (init?.method === 'GET' && url.includes('/api/agent-net/grants/')) {
+        return jsonResponse({ error: { code: 'NOT_FOUND' } }, 404);
+      }
+      if (init?.method === 'POST' && url.endsWith('/api/agent-net/grants')) {
+        if (grantStatus === 403) return jsonResponse({ error: { code: 'GRANT_INVALID' } }, 403);
+        return jsonResponse({ delegation: JSON.parse(String(init.body)).delegation, guestRelayId: 'guest:req-1' }, 201);
+      }
+      return jsonResponse({ error: { code: 'NOT_FOUND' } }, 404);
+    });
+    const client = new AgentNetClient('https://relay.example.test', host, cert, root.signingKey, undefined, { fetch: fetchMock });
+    const authorize = vi.fn(async () => true);
+    const onError = vi.fn();
+    const onIssued = vi.fn();
+    const approver = createDelegationApprover(client, () => undefined, authorize, onError, onIssued);
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    const makeReq = (requestedAt: number, memberVersion = 1) => ({
+      id: requestId, kind: 'shared-task' as const, resourceId: 'task-1', networkId: 'account:u1',
+      hostDeviceId: host.deviceId, guestDeviceId: guest.deviceId, guestSigningKey: guest.signingKey,
+      guestTransportKey: guest.transportKey, requestedAt, expiresAt: requestedAt + 30 * 60_000,
+      scope: { memberId: 'member-1', guestSubject: 'guest-u2', memberVersion },
+    });
+    const postGrantCalls = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST').length;
+    try {
+      approver.update([makeReq(baseNow)]);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(postGrantCalls()).toBe(1);
+      expect(onError).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(postGrantCalls()).toBe(1);
+
+      approver.update([makeReq(Date.now())]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      approver.update([makeReq(Date.now())]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(postGrantCalls()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(postGrantCalls()).toBe(2);
+      expect(onError).toHaveBeenCalledTimes(2);
+
+      grantStatus = 201;
+      approver.update([makeReq(Date.now(), 2)]);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(postGrantCalls()).toBe(3);
+      expect(onIssued).toHaveBeenCalledTimes(1);
+
+      const issuedExpiresAt = onIssued.mock.calls[0][1].expiresAt as number;
+      approver.update([makeReq(Date.now() + 5_000, 2)]);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(postGrantCalls()).toBe(3);
+
+      vi.setSystemTime(issuedExpiresAt - 30_000);
+      approver.update([makeReq(Date.now(), 2)]);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(postGrantCalls()).toBe(4);
+      expect(onIssued).toHaveBeenCalledTimes(2);
+    } finally {
+      approver.close();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });

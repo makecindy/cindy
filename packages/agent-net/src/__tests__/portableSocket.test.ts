@@ -2735,3 +2735,178 @@ it.each([
     }
   },
 );
+
+it('closes guest sockets with 1006 on 4408 expiry, skips expired reconnect/directory polls, and emits relay-close grant before translating', async () => {
+  vi.useFakeTimers();
+  const baseNow = 1_780_000_000_000;
+  vi.setSystemTime(baseNow);
+  try {
+    const owner = generateIdentity('guest-owner');
+    const guest = generateIdentity('guest-client');
+    const { bootstrap } = createPrivateNetwork('Guest Expiry Fixture', owner);
+    const { createDelegation } = await import('@cindy/agent-net-relay');
+    const delegation = createDelegation(owner, bootstrap.ownerCertificate, {
+      kind: 'shared-task', resourceId: 'task-exp', guest, now: baseNow, lifetimeMs: 120_000,
+      scope: { memberId: 'm1', guestSubject: 'guest-sub', memberVersion: 1 },
+    });
+    const makeUplink = () => Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      deviceId: 'guest:' + delegation.id,
+      devices: [{ certificate: bootstrap.ownerCertificate, name: 'Owner', online: true, remoteControlEnabled: true, capabilities: [] }],
+      delegations: [delegation],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+    const firstUplink = makeUplink();
+    const connect = vi.fn(async () => firstUplink);
+    const directory = vi.fn(async () => firstUplink.devices);
+    const onRelayClosed = vi.fn();
+    const socket = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: guest,
+        delegation,
+        connect,
+        directory,
+      },
+      userId: 'guest-sub',
+      scoped: true,
+      onRelayClosed,
+      bindings: {
+        verifyCertificate,
+        verifyDelegation,
+        createTransport: async () => ({
+          id: 'guest-local',
+          dial: {},
+          connect: async () => { throw new Error('unused'); },
+          close: async () => undefined,
+        }),
+      },
+    });
+    const closed: number[] = [];
+    socket.on('close', (code: number) => closed.push(code));
+    try {
+      firstUplink.emit('close', 4408, 'access unavailable');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(onRelayClosed).toHaveBeenCalledWith(4408, 'access unavailable', undefined, { id: delegation.id, expiresAt: delegation.expiresAt });
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(closed).toEqual([1006]);
+    } finally {
+      socket.close();
+    }
+
+    const secondUplink = makeUplink();
+    const connect2 = vi.fn(async () => secondUplink);
+    const directory2 = vi.fn(async () => secondUplink.devices);
+    const socket2 = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: guest,
+        delegation,
+        connect: connect2,
+        directory: directory2,
+      },
+      userId: 'guest-sub',
+      scoped: true,
+      bindings: {
+        verifyCertificate,
+        verifyDelegation,
+        createTransport: async () => ({
+          id: 'guest-local-2',
+          dial: {},
+          connect: async () => { throw new Error('unused'); },
+          close: async () => undefined,
+        }),
+      },
+    });
+    const closed2: number[] = [];
+    socket2.on('close', (code: number) => closed2.push(code));
+    try {
+      vi.setSystemTime(delegation.expiresAt + 1_000);
+      await socket2.refreshDirectory();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(directory2).not.toHaveBeenCalled();
+      expect(connect2).toHaveBeenCalledTimes(1);
+      expect(closed2).toEqual([1006]);
+    } finally {
+      socket2.close();
+    }
+
+    const connect3 = vi.fn(async () => { throw new Error('AGENT_NET_UPGRADE_401'); });
+    const onIdentityRefused = vi.fn(() => false);
+    const freshDelegation = createDelegation(owner, bootstrap.ownerCertificate, {
+      kind: 'shared-task', resourceId: 'task-1', guest,
+      scope: { memberId: 'member-1', guestSubject: 'guest-sub', memberVersion: 1 },
+      now: Date.now(), lifetimeMs: 120_000,
+    });
+    await expect(AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: guest,
+        delegation: freshDelegation,
+        connect: connect3,
+      },
+      userId: 'guest-sub',
+      scoped: true,
+      onIdentityRefused,
+      bindings: {
+        verifyCertificate,
+        verifyDelegation,
+        createTransport: async () => ({
+          id: 'guest-local-3',
+          dial: {},
+          connect: async () => { throw new Error('unused'); },
+          close: async () => undefined,
+        }),
+      },
+    })).rejects.toThrow('AGENT_NET_UPGRADE_401');
+    expect(onIdentityRefused).not.toHaveBeenCalled();
+
+    const connect4 = vi.fn(async () => makeUplink());
+    const socket4 = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: guest,
+        delegation: freshDelegation,
+        connect: connect4,
+      },
+      userId: 'guest-sub',
+      scoped: true,
+      bindings: {
+        verifyCertificate,
+        verifyDelegation,
+        createTransport: async () => ({
+          id: 'guest-local-4',
+          dial: {},
+          connect: async () => { throw new Error('unused'); },
+          close: async () => undefined,
+        }),
+      },
+    });
+    try {
+      await expect(socket4.replaceClient({
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: guest,
+        delegation,
+        connect: connect4,
+      })).rejects.toThrow('AGENT_NET_DELEGATION_EXPIRED');
+      expect(connect4).toHaveBeenCalledTimes(1);
+    } finally {
+      socket4.close();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});

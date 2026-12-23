@@ -7,7 +7,7 @@ import { syncAgentNetSharingOrigins } from '../sharingOrigins.js';
 import { createPrivateNetwork, createDelegation, generateIdentity, issueCertificate, signature, verifyCertificate, verifySignature, verifyDelegation } from '@cindy/agent-net-relay';
 import { sharingOriginsPayload, sharingOriginsPolicyValid } from '@cindy/agent-net-protocol';
 import { AgentNetSharingClient } from '../sharingClient.js';
-import { AgentNetSharingTransport } from '../sharingTransport.js';
+import { AgentNetSharingTransport, isAgentNetDelegationExpired, isAgentNetGuestAuthRejection } from '../sharingTransport.js';
 
 const receipt: AgentNetSharingInvitation = { v: 2, kind: 'shared-task', invitation: 'A'.repeat(43), networkId: 'private:unit-network',
   rootPublicKey: toBase64Url(new Uint8Array(32).fill(17)), resourceId: 'unit-resource', hostDeviceId: 'unit-host', region: 'global' };
@@ -227,4 +227,55 @@ it('rejects altered receipt shape, mismatched kind and insecure or ambiguous han
     link.replace('/shared-task/', '/provider-share/'), link + '&unexpected=1']) expect(parseAgentNetSharingInvitation(value)).toBeNull();
   expect(parseAgentNetSharingInvitation(link, 'provider-share')).toBeNull();
   expect(() => buildAgentNetSharingInvitation(receipt, 'http://192.168.10.2')).toThrow('SECURE_SHARING_INVITATION_REQUIRED');
+});
+it('invalidates cached delegations only when matching the rejected grant and classifies guest auth vs expiry errors', async () => {
+  const { identity: host, bootstrap } = createPrivateNetwork('Invalidate fixture'), guest = generateIdentity('guest');
+  const scope = { memberId: 'member', guestSubject: 'guest-account', memberVersion: 1 };
+  const first = createDelegation(host, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: 'task', guest, scope });
+  const second = createDelegation(host, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: 'task', guest, scope });
+  const signer = { identity: guest, sign: async (text: string) => signature(guest.signingPrivateKey, text), random: async () => toBase64Url(new Uint8Array(18).fill(5)) };
+  let calls = 0;
+  const client = new AgentNetSharingClient({ base: 'https://relay.example.test', networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey,
+    signer, assertCurrent() {}, hash: bytes => bytes, getIdentityCard: async () => issuedCard(),
+    fetch: async () => {
+      const delegation = ++calls === 1 ? first : second;
+      return Response.json({ id: delegation.id, status: 'ready', networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate, delegation });
+    } });
+  const lease = new AgentNetSharingTransport({ client, applicant: signer, assertCurrent() {}, verifyCertificate, verifyDelegation,
+    scope: { kind: first.kind, resourceId: first.resourceId, networkId: first.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: host.deviceId, memberId: scope.memberId, guestSubject: scope.guestSubject } });
+  try {
+    expect(await lease.acquire()).toEqual(first);
+    expect(await lease.acquire()).toEqual(first);
+    expect(calls).toBe(1);
+
+    expect(lease.invalidate({ id: 'other-id' })).toBe(false);
+    expect(lease.invalidate({ id: first.id, signature: 'wrong-sig' })).toBe(false);
+    expect(lease.invalidate({ id: first.id, expiresAt: first.expiresAt + 1 })).toBe(false);
+    expect(await lease.acquire()).toEqual(first);
+    expect(calls).toBe(1);
+
+    expect(lease.invalidate({ id: first.id, expiresAt: first.expiresAt })).toBe(true);
+    expect(lease.invalidate({ id: first.id, expiresAt: first.expiresAt })).toBe(false);
+    expect(await lease.acquire()).toEqual(second);
+    expect(calls).toBe(2);
+
+    expect(lease.invalidate()).toBe(true);
+    expect(await lease.acquire()).toEqual(second);
+    expect(calls).toBe(3);
+
+    expect(isAgentNetGuestAuthRejection(new Error('AGENT_NET_UPGRADE_401'))).toBe(true);
+    expect(isAgentNetGuestAuthRejection(new Error('AGENT_NET_UPGRADE_403'))).toBe(true);
+    expect(isAgentNetGuestAuthRejection(new Error('AGENT_NET_CLOSED_4401'))).toBe(true);
+    expect(isAgentNetGuestAuthRejection(new Error('AGENT_NET_CLOSED_4403'))).toBe(true);
+    expect(isAgentNetGuestAuthRejection(new Error('AGENT_NET_CLOSED_4410'))).toBe(true);
+    expect(isAgentNetGuestAuthRejection(Object.assign(new Error('x'), { code: 'GRANT_INVALID' }))).toBe(true);
+    expect(isAgentNetGuestAuthRejection(new Error('AGENT_NET_DELEGATION_EXPIRED'))).toBe(false);
+    expect(isAgentNetGuestAuthRejection(new Error('AGENT_NET_CLOSED_4408'))).toBe(false);
+    expect(isAgentNetGuestAuthRejection(new Error('AGENT_NET_UPGRADE_503'))).toBe(false);
+
+    expect(isAgentNetDelegationExpired(new Error('AGENT_NET_DELEGATION_EXPIRED'))).toBe(true);
+    expect(isAgentNetDelegationExpired(new Error('AGENT_NET_CLOSED_4408'))).toBe(true);
+    expect(isAgentNetDelegationExpired(new Error('AGENT_NET_UPGRADE_401'))).toBe(false);
+  } finally { lease.close(); client.close(); }
 });

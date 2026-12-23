@@ -189,6 +189,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private remoteQueued = 0;
   private closed = false;
   private closeTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastRenewalRefusal: string | null = null;
   private request = 0;
   private readonly renewals = new Map<number, { resolve(): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   private readonly loggedPaths = new Map<string, 'direct' | 'relay' | null>();
@@ -534,6 +535,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   replaceClient(next: AgentNetClient): Promise<void> {
     this.options.assertCurrent?.();
     if (this.closed || this.renewals.size) return Promise.reject(new Error('AGENT_NET_SOCKET_CLOSED'));
+    this.lastRenewalRefusal = null;
     const id = ++this.request;
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => { this.renewals.delete(id); reject(new Error('AGENT_NET_RENEW_TIMEOUT')); }, 15_000); timer.unref();
@@ -649,6 +651,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         let opened = false;
         ws.on('open', () => {
           opened = true;
+          this.lastRenewalRefusal = null;
           this.relayCounted(1);
           this.options.log?.info(`agent-net relay connection opened (${this.network.size} open)`);
           this.watchRelayConnection(ws);
@@ -658,6 +661,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         ws.on('error', () => relay('error'));
         ws.on('unexpected-response', (_req, response) => {
           response.resume();
+          if (response.statusCode === 401 || response.statusCode === 403) {
+            this.lastRenewalRefusal = 'AGENT_NET_UPGRADE_' + response.statusCode;
+          }
           this.options.log?.warn(`agent-net relay connection refused status=${response.statusCode}`);
           relay('unexpected-response', response.statusCode);
         });
@@ -666,6 +672,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
           if (current) this.network.delete(message.id);
           if (opened) this.relayCounted(-1);
           if (!this.closed && current) {
+            if ([4401, 4403, 4408, 4410].includes(code)) {
+              this.lastRenewalRefusal = 'AGENT_NET_CLOSED_' + code;
+            }
             const text = reason.toString();
             const category = ['access unavailable', 'access revoked', 'credential expired', 'network moved', 'service restart', 'heartbeat timeout'].includes(text)
               ? text : text ? 'other' : 'empty';
@@ -812,7 +821,8 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     this.stopRelayWatch();
     for (const request of this.http.values()) request.abort(); this.http.clear();
     for (const ws of this.network.values()) closeWebSocketGracefully(ws); this.network.clear();
-    for (const request of this.renewals.values()) { clearTimeout(request.timer); request.reject(new Error('AGENT_NET_SOCKET_CLOSED')); }
+    const renewalError = this.lastRenewalRefusal ?? 'AGENT_NET_SOCKET_CLOSED';
+    for (const request of this.renewals.values()) { clearTimeout(request.timer); request.reject(new Error(renewalError)); }
     this.renewals.clear(); this.status.clear(); this.delegations = []; this.verifiedDelegations = new WeakMap(); this.queued = 0; this.remoteQueued = 0;
     this.sessions.closeAll('DEVICE_OFFLINE');
     if (drainWorker) {

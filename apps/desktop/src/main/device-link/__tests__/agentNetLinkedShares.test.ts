@@ -1211,3 +1211,65 @@ it('uses bounded readDeviceLinkSettings maxAgeMs in scoped socket hot guard whil
     stop();
   }
 });
+
+it('invalidates cached linked-share delegation on upgrade 401 and relay-close 4408, retries once with a fresh grant, and falls back on 2nd 401', async () => {
+  vi.useFakeTimers();
+  const ownerNet = accountNetwork('host-401', 'owner-401');
+  const route = { server: OFFICIAL, networkId: 'account:owner-401', rootPublicKey: ownerNet.rootPublicKey, hostDeviceId: 'host-401', region: 'global' as const };
+  let transportCalls = 0;
+  let openCalls = 0;
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (!String(url).endsWith('/api/agent-net/sharing/transport')) return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+    transportCalls += 1;
+    const body = JSON.parse(String(init?.body));
+    const guestGrant = createDelegation(ownerNet.identity, ownerNet.certificate, {
+      kind: 'provider-share', resourceId: body.resourceId,
+      scope: { memberId: body.memberId, guestSubject: 'account-owner-a', memberVersion: 1 },
+      guest: { deviceId: state.selfDeviceId, signingKey: body.signingKey, transportKey: body.transportKey },
+    });
+    return Response.json({ id: guestGrant.id, status: 'ready', networkId: route.networkId, rootPublicKey: ownerNet.rootPublicKey,
+      certificate: ownerNet.certificate, delegation: guestGrant });
+  });
+  let relayClosed: ((code: number, serverReason?: string, localReason?: string, grant?: { id: string; expiresAt: number }) => void) | undefined;
+  let firstSocket: FakeSocket | undefined;
+  state.openSocket.mockImplementation(async (_api: unknown, _guard: () => void, onRelayClosed?: typeof relayClosed) => {
+    openCalls += 1;
+    relayClosed = onRelayClosed;
+    if (openCalls === 1) {
+      firstSocket = new FakeSocket();
+      return firstSocket;
+    }
+    throw new Error('AGENT_NET_UPGRADE_401');
+  });
+
+  const stop = bindGuest();
+  try {
+    linkReceivedProviderShares({
+      received: [share({ shareId: 'share-401', memberId: 'member-401', hostDeviceId: 'host-401' })],
+      confirmedShareIds: new Set(['share-401']),
+      isAgentNetShare: () => false,
+      invoke: async () => ({ ok: true as const, result: { route } }),
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(transportCalls).toBe(1);
+    expect(openCalls).toBe(1);
+    expect(hasLinkedProviderShareGuest('share-401')).toBe(true);
+
+    const firstGrant = (state.openSocket.mock.calls[0][0] as AgentNetClient).delegation!;
+    relayClosed?.(4408, 'credential expired', undefined, { id: firstGrant.id, expiresAt: firstGrant.expiresAt });
+    firstSocket!.emit('close', 1006);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(transportCalls).toBe(2);
+    expect(openCalls).toBe(2);
+    expect(hasLinkedProviderShareGuest('share-401')).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(transportCalls).toBe(3);
+    expect(openCalls).toBe(3);
+    expect(hasLinkedProviderShareGuest('share-401')).toBe(false);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});

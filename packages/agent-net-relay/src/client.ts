@@ -853,39 +853,109 @@ export class AgentNetClient {
     } finally { clearTimeout(timer); controller.abort(); }
   }
 }
+const DELEGATION_APPROVER_TRANSIENT_BACKOFF_MS = [1_000, 5_000, 15_000, 60_000] as const;
+const DELEGATION_APPROVER_REJECTED_BACKOFF_MS = [60_000, 120_000, 300_000, 900_000] as const;
+const DELEGATION_APPROVER_RENEW_WINDOW_MS = 60_000;
+const DELEGATION_APPROVER_MAX_RETRY_WAIT_MS = 600_000;
+const DELEGATION_APPROVER_MAX_TRACKED = 512;
 export function createDelegationApprover(client: AgentNetClient, assertCurrent: () => void,
   authorize: (request: DelegationRequest) => Promise<boolean>,
   onError: (code: string, request: DelegationRequest, error: unknown, phase: 'authorize' | 'issue') => void = () => undefined,
   onIssued: (request: DelegationRequest, delegation: Delegation) => void = () => undefined) {
   let closed = false;
   const latest = new Map<string, DelegationRequest>(), pending = new Map<string, DelegationRequest>();
-  const running = new Map<string, AbortController>(), attempted = new Set<string>(), retried = new Set<string>();
-  const timers = new Set<ReturnType<typeof setTimeout>>();
-  const version = (r: DelegationRequest) => r.id + ':' + r.expiresAt;
+  const running = new Map<string, AbortController>();
+  const issuedUntil = new Map<string, number>();
+  const failures = new Map<string, { count: number; retryAt: number }>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const identity = (r: DelegationRequest) => [
+    r.id, r.kind, r.resourceId, r.networkId, r.hostDeviceId, r.guestDeviceId,
+    r.guestSigningKey, r.guestTransportKey, r.scope.memberId, r.scope.guestSubject, String(r.scope.memberVersion),
+  ].join(':');
+  const setBounded = <V>(map: Map<string, V>, key: string, value: V) => {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > DELEGATION_APPROVER_MAX_TRACKED) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  };
+  const clearRetryTimer = (key: string) => {
+    const timer = timers.get(key);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timers.delete(key);
+    }
+  };
+  const scheduleRetry = (requestId: string, key: string, waitMs: number) => {
+    clearRetryTimer(key);
+    const delay = Math.max(0, waitMs);
+    const timer = setTimeout(() => {
+      timers.delete(key);
+      if (closed) return;
+      const current = latest.get(requestId);
+      if (!current || identity(current) !== key || running.has(key) || current.expiresAt <= Date.now()) return;
+      pending.set(key, current);
+      drain();
+    }, delay);
+    unrefTimer(timer);
+    timers.set(key, timer);
+  };
+  const isNonRetryableRejection = (error: unknown, code: string) =>
+    (error instanceof AgentNetClientError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)
+    || code === 'DELEGATION_REQUEST_EXPIRED'
+    || code === 'UNTRUSTED_DELEGATION_REQUEST';
   function drain() {
     while (!closed && running.size < 2 && pending.size) {
       const [key, request] = pending.entries().next().value!; pending.delete(key);
-      if (latest.get(request.id) !== request || attempted.has(key)) continue;
-      attempted.add(key); const controller = new AbortController(); running.set(key, controller);
+      const current = latest.get(request.id);
+      if (!current || identity(current) !== key || running.has(key) || current.expiresAt <= Date.now()) continue;
+      const controller = new AbortController(); running.set(key, controller);
       let phase: 'authorize' | 'issue' = 'authorize';
       void Promise.resolve().then(async () => {
-        if (!await authorize(request)) throw new Error('SHARING_AUTHORIZATION_DENIED');
+        if (!await authorize(current)) throw new Error('SHARING_AUTHORIZATION_DENIED');
         if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
         phase = 'issue';
-        const delegation = await client.acceptDelegationRequest(request, () => {
+        const delegation = await client.acceptDelegationRequest(current, () => {
           if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
         }, controller.signal);
-        onIssued(request, delegation);
+        failures.delete(key);
+        clearRetryTimer(key);
+        setBounded(issuedUntil, key, delegation.expiresAt);
+        onIssued(current, delegation);
         return delegation;
       }).catch(error => {
-        if (closed || latest.get(request.id) !== request) return;
-        if (!retried.has(key)) {
-          retried.add(key);
-          const timer = setTimeout(() => {
-            timers.delete(timer);
-            if (!closed && latest.get(request.id) === request) { attempted.delete(key); pending.set(key, request); drain(); }
-          }, 1000); unrefTimer(timer); timers.add(timer);
-        } else onError(error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'SHARING_AUTHORIZATION_FAILED', request, error, phase);
+        if (closed) return;
+        const code = error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'SHARING_AUTHORIZATION_FAILED';
+        if (code === 'AGENT_NET_OWNER_CHANGED') return;
+        const nextCount = (failures.get(key)?.count ?? 0) + 1;
+        const now = Date.now();
+        let waitMs: number;
+        let reportNow = false;
+        if (isNonRetryableRejection(error, code)) {
+          waitMs = DELEGATION_APPROVER_REJECTED_BACKOFF_MS[Math.min(nextCount - 1, DELEGATION_APPROVER_REJECTED_BACKOFF_MS.length - 1)]!;
+          reportNow = true;
+        } else if (phase === 'authorize' && code === 'SHARING_AUTHORIZATION_DENIED') {
+          if (nextCount === 1) {
+            waitMs = DELEGATION_APPROVER_TRANSIENT_BACKOFF_MS[0];
+          } else {
+            waitMs = DELEGATION_APPROVER_REJECTED_BACKOFF_MS[Math.min(nextCount - 2, DELEGATION_APPROVER_REJECTED_BACKOFF_MS.length - 1)]!;
+            reportNow = true;
+          }
+        } else {
+          const baseWait = DELEGATION_APPROVER_TRANSIENT_BACKOFF_MS[Math.min(nextCount - 1, DELEGATION_APPROVER_TRANSIENT_BACKOFF_MS.length - 1)]!;
+          const serverWait = error instanceof AgentNetClientError && error.retryAt !== undefined && Number.isFinite(error.retryAt)
+            ? Math.min(Math.max(0, error.retryAt - now), DELEGATION_APPROVER_MAX_RETRY_WAIT_MS)
+            : 0;
+          waitMs = Math.max(baseWait, serverWait);
+          reportNow = nextCount >= 2;
+        }
+        setBounded(failures, key, { count: nextCount, retryAt: now + waitMs });
+        const latestNow = latest.get(current.id);
+        const stillSameIdentity = !!latestNow && identity(latestNow) === key;
+        if (reportNow && stillSameIdentity) onError(code, latestNow, error, phase);
+        if (stillSameIdentity && latestNow.expiresAt > now) scheduleRetry(latestNow.id, key, waitMs);
       }).finally(() => { running.delete(key); drain(); });
     }
   }
@@ -893,20 +963,36 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
     update(requests: DelegationRequest[]) {
       if (closed) return;
       assertCurrent();
-      const previous = new Map(latest); latest.clear(); pending.clear();
+      const now = Date.now();
+      latest.clear(); pending.clear();
+      const liveKeys = new Set<string>();
       for (const request of requests.slice(0, MAX_ACCEPTED_DELEGATION_REQUESTS)) {
-        if (!delegationRequestPolicyValid(request, client.certificate)) continue;
-        const key = version(request), old = previous.get(request.id);
-        const current = old && version(old) === key ? old : request;
-        latest.set(current.id, current);
-        if (!attempted.has(key) && !running.has(key)) pending.set(key, current);
+        if (!delegationRequestPolicyValid(request, client.certificate, now)) continue;
+        const key = identity(request);
+        latest.set(request.id, request);
+        liveKeys.add(key);
+        if (running.has(key)) continue;
+        const issued = issuedUntil.get(key);
+        if (issued !== undefined) {
+          if (now < issued - DELEGATION_APPROVER_RENEW_WINDOW_MS) continue;
+          issuedUntil.delete(key);
+        }
+        const failed = failures.get(key);
+        if (failed !== undefined && now < failed.retryAt) {
+          if (!timers.has(key)) scheduleRetry(request.id, key, failed.retryAt - now);
+          continue;
+        }
+        clearRetryTimer(key);
+        pending.set(key, request);
       }
-      const live = new Set([...latest.values()].map(version));
-      for (const key of attempted) if (!live.has(key) && !running.has(key)) { attempted.delete(key); retried.delete(key); }
+      for (const key of [...timers.keys()]) {
+        if (!liveKeys.has(key)) clearRetryTimer(key);
+      }
       drain();
     },
-    close() { closed = true; latest.clear(); pending.clear();
-      for (const timer of timers) clearTimeout(timer); timers.clear();
+    close() {
+      closed = true; latest.clear(); pending.clear(); issuedUntil.clear(); failures.clear();
+      for (const timer of timers.values()) clearTimeout(timer); timers.clear();
       for (const controller of running.values()) controller.abort();
     },
   };
