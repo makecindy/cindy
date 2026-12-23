@@ -431,6 +431,7 @@ function maintenanceInputRefused(error: unknown): boolean {
 }
 
 export function remoteErrorMessageForBanner(error: unknown): string {
+  if (isAnnotationBurnInError(error)) return i18n.t('chat.media.annotateBurnFailedNotSent');
   const msg = error instanceof Error ? error.message : String(error);
   if (extractIpcError(error)?.code === 'ATTACHMENT_SOURCE_UNAVAILABLE') return msg;
   if (maintenanceInputRefused(error)) return i18n.t('newChat.remoteOutbox.maintenanceRetry');
@@ -910,6 +911,7 @@ interface RemoteOptimisticSendRecord {
   onRemoteAccepted?: SendMessageOpts['onRemoteAccepted'];
   onRemoteInputRejected?: SendMessageOpts['onRemoteInputRejected'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
+  recoveryFiles?: readonly AttachedFile[];
   attachmentUrls: string[];
   onMaterializationReady?: (queued: QueuedMessage) => void;
   composerResolvedOptimistically: boolean;
@@ -1454,6 +1456,7 @@ function registerRemoteOptimisticSend(
     onRemoteAccepted: opts?.onRemoteAccepted,
     onRemoteInputRejected: opts?.onRemoteInputRejected,
     onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
+    recoveryFiles: recoveryFiles ? [...recoveryFiles] : queued.chatMessage.retryFiles,
     attachmentUrls: [
       ...new Set([
         ...collectRemoteOptimisticAttachmentUrls(queued.files),
@@ -1492,6 +1495,9 @@ function registerRemoteOptimisticSend(
         permissionModeAtSend: queued.permissionMode,
         ...(typeof queued.createOpts.planMode === 'boolean'
           ? { planModeAtSend: queued.createOpts.planMode }
+          : {}),
+        ...(opts?.annotationBurnFailure === 'abort'
+          ? { annotationBurnFailure: 'abort' as const }
           : {}),
       },
     });
@@ -12269,12 +12275,22 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   if (record?.onRemoteInputRejected && !record.accepted && !record.needsDeliveryProof
     && isDataOwnerGenerationCurrent(record.dataOwner)
-    && extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED') {
+    && (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED'
+      || isAnnotationBurnInError(error))) {
     record.onRemoteInputRejected();
   }
   if (record?.composerResolvedOptimistically && isDataOwnerGenerationCurrent(record.dataOwner)) {
     try {
-      record.onRemoteOptimisticFailure?.(clientId, error);
+      const onFailure =
+        record.onRemoteOptimisticFailure ??
+        (isAnnotationBurnInError(error)
+          ? createRecoveredRemoteOptimisticFailureHandler(
+              sessionId,
+              record.queued.text,
+              record.recoveryFiles ?? record.queued.chatMessage.retryFiles,
+            )
+          : undefined);
+      onFailure?.(clientId, error);
     } catch (restoreError) {
       log.warn('remote optimistic composer restore failed:', restoreError);
     }
@@ -12388,6 +12404,9 @@ export function createRecoveredRemoteOptimisticFailureHandler(
   content: string,
   files: readonly AttachedFile[] | undefined,
   onAfterRestore?: () => void,
+  options?: {
+    builtInSkillIntent?: composerDraftStore.RemoteOptimisticDraftFragment['builtInSkillIntent'];
+  },
 ): (clientId: string, error?: unknown) => void {
   return (clientId: string, error?: unknown) => {
     if (
@@ -12401,7 +12420,8 @@ export function createRecoveredRemoteOptimisticFailureHandler(
         ? composerDraftStore.plainTextToTiptapDoc(content)
         : null;
     const attachments = files ? [...files] : [];
-    if (text || attachments.length > 0) {
+    const builtInSkillIntent = options?.builtInSkillIntent;
+    if (text || attachments.length > 0 || builtInSkillIntent) {
       if (typeof composerDraftStore.flushDraft === 'function') {
         composerDraftStore.flushDraft(sessionId);
       }
@@ -12409,12 +12429,14 @@ export function createRecoveredRemoteOptimisticFailureHandler(
         composerDraftStore.restoreRemoteOptimisticDraft(sessionId, {
           clientId,
           text,
+          ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
           attachments,
           browserComments: [],
         });
       } else {
         composerDraftStore.saveDraft(sessionId, {
           text,
+          ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
           attachments,
           browserComments: [],
         });
@@ -12527,6 +12549,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     let fellBack = false;
     void materializeAnnotatedAttachmentsForSend(files, sessionId, {
       stripAnnotationMeta,
+      burnFailure: record.queued.annotationBurnFailure === 'abort' ? 'abort' : 'fallback',
       onFallback: () => {
         fellBack = true;
       },
@@ -12553,14 +12576,24 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
         if (handedOff && fellBack) notifyAnnotationBurnFallback();
       })
       .catch((error) => {
-        const active = remoteOptimisticSendRecords(sessionId)?.get(queued.clientId);
-        if (active?.materializationPending) {
-          settleRemoteOptimisticFailure(sessionId, queued.clientId, error);
-        }
+        failRemoteOptimisticMaterialization(sessionId, queued.clientId, error);
       });
     return;
   }
   pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+}
+
+function failRemoteOptimisticMaterialization(
+  sessionId: string,
+  clientId: string,
+  error: unknown,
+): void {
+  const active = remoteOptimisticSendRecords(sessionId)?.get(clientId);
+  if (!active?.materializationPending) return;
+  settleRemoteOptimisticFailure(sessionId, clientId, error);
+  if (remoteOptimisticSendRecords(sessionId)?.size) {
+    pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+  }
 }
 
 function runAgentDispatchProjectionOperation(
@@ -15487,6 +15520,7 @@ function runLocalAnnotatedSend(
   files: AttachedFile[] | undefined,
   burnFailure: 'abort' | undefined,
   dispatch: (prepared: AttachedFile[] | undefined) => Promise<boolean>,
+  onRejected?: () => void,
 ): Promise<boolean> {
   let fellBack = false;
   return runRemoteOptimisticMaterialization(
@@ -15506,6 +15540,7 @@ function runLocalAnnotatedSend(
   ).catch((error: unknown) => {
     if (!isAnnotationBurnInError(error)) throw error;
     toast.error(i18n.t('chat.media.annotateBurnFailedNotSent'));
+    onRejected?.();
     return false;
   });
 }
@@ -15608,6 +15643,7 @@ function sendMessage(
             let fellBack = false;
             void materializeAnnotatedAttachmentsForSend(files, sessionId, {
               stripAnnotationMeta,
+              burnFailure: opts?.annotationBurnFailure === 'abort' ? 'abort' : 'fallback',
               onFallback: () => {
                 fellBack = true;
               },
@@ -15635,10 +15671,7 @@ function sendMessage(
                 if (handedOff && fellBack) notifyAnnotationBurnFallback();
               })
               .catch((error) => {
-                const record = remoteOptimisticSendRecords(sessionId)?.get(identity.clientId);
-                if (record?.materializationPending) {
-                  settleRemoteOptimisticFailure(sessionId, identity.clientId, error);
-                }
+                failRemoteOptimisticMaterialization(sessionId, identity.clientId, error);
               });
           },
           () => undefined,
@@ -15665,6 +15698,7 @@ function sendMessage(
             files,
             opts?.firstMessageIdentity,
           ),
+        opts?.onLocalInputRejected,
       );
     },
   ).then(
@@ -16030,6 +16064,7 @@ function steerMessage(
             let fellBack = false;
             void materializeAnnotatedAttachmentsForSend(files, sessionId, {
               stripAnnotationMeta,
+              burnFailure: opts?.annotationBurnFailure === 'abort' ? 'abort' : 'fallback',
               onFallback: () => {
                 fellBack = true;
               },
@@ -16057,10 +16092,7 @@ function steerMessage(
                 if (handedOff && fellBack) notifyAnnotationBurnFallback();
               })
               .catch((error) => {
-                const record = remoteOptimisticSendRecords(sessionId)?.get(identity.clientId);
-                if (record?.materializationPending) {
-                  settleRemoteOptimisticFailure(sessionId, identity.clientId, error);
-                }
+                failRemoteOptimisticMaterialization(sessionId, identity.clientId, error);
               });
           },
           () => undefined,
@@ -16111,6 +16143,7 @@ async function steerMessageCore(
     beforeEnqueue?: () => Promise<boolean>;
     onInputCreated?: (clientId: string) => void;
     onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+    annotationBurnFailure?: 'abort';
   },
   clearGenerationAtStart = 0,
   imageOwner: DataOwnerGeneration = getDataOwnerGeneration(),

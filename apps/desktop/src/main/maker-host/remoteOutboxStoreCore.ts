@@ -56,6 +56,7 @@ export interface DesktopRemoteOutboxMessagePayload {
   permissionModeAtSend?: string;
   planModeAtSend?: boolean;
   skipQueue?: boolean;
+  annotationBurnFailure?: 'abort';
 }
 
 export interface DesktopRemoteOutboxMessageRecord {
@@ -227,6 +228,7 @@ function sanitizeMessagePayload(raw: unknown): DesktopRemoteOutboxMessagePayload
       : {}),
     ...(typeof raw.planModeAtSend === 'boolean' ? { planModeAtSend: raw.planModeAtSend } : {}),
     ...(raw.skipQueue === true ? { skipQueue: true } : {}),
+    ...(raw.annotationBurnFailure === 'abort' ? { annotationBurnFailure: 'abort' as const } : {}),
   };
 }
 
