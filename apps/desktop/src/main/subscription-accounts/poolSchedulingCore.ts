@@ -1,0 +1,116 @@
+import { matchScopedWindowForModel } from '@cindy/maker-shared/subscription-usage';
+import { coolingScope, currentCooling, type ProviderGroupCooling } from '../provider-group/cooling.js';
+import { fiveHourTightFor, pickRouteMember, routeMembersFull, routeSchedulingCandidates,
+  type PickOptions, type SchedulableMember } from '../provider-group/scheduler.js';
+import { providerGroupMemberUsageState, providerGroupUsageSnapshot } from '../provider-group/usage.js';
+import type { RouteStrategy } from '../../shared/routeStrategy.js';
+import type { SubscriptionPoolScheduling, SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
+
+type UsageInput = Parameters<typeof providerGroupMemberUsageState>[0];
+
+export interface PoolSchedulingMember extends SchedulableMember {
+  id: string;
+  unavailable?: boolean;
+}
+
+export interface PoolSchedulingSummaryInput<T extends PoolSchedulingMember> {
+  candidates: readonly T[];
+  strategy: RouteStrategy;
+  grouped: PickOptions;
+  weightCounters?: PickOptions['weightCounters'];
+  pinned: boolean;
+  reservePercent?: number;
+  pending: boolean;
+  defaultAccountBound(): boolean;
+}
+
+export type PoolSchedulingSummary = { wait: true } | { wait: false; summary: SubscriptionPoolScheduling | null };
+
+export function summarizePoolScheduling<T extends PoolSchedulingMember>(input: PoolSchedulingSummaryInput<T>): PoolSchedulingSummary {
+  if (input.strategy === 'weighted' && !input.reservePercent) return { wait: false, summary: null };
+  const eligible = input.candidates.map(member => ({ ...member,
+    usable: member.usable && !member.unavailable && (member.id !== 'default' || input.defaultAccountBound()),
+  }));
+  const open = routeSchedulingCandidates(eligible, input.strategy, input.grouped);
+  const selected = pickRouteMember(eligible, input.strategy, { ...input.grouped, weightCounters: input.weightCounters }).key;
+  const next = open.find(member => member.key === selected);
+  if (!next && input.pending) return { wait: true };
+  return { wait: false, summary: {
+    version: 1, accounts: next && !input.pinned ? open.length : 0,
+    running: next?.running ?? 0,
+    totalRunning: input.candidates.reduce((sum, member) => sum + member.running, 0),
+    full: !input.pinned && routeMembersFull(eligible, input.grouped),
+    urgency: next?.urgency ?? null, fiveHourTight: next ? fiveHourTightFor(next) : false,
+    headroom: next?.headroom ?? null,
+    ...(next?.minWindowLeft !== undefined ? { minWindowLeft: next.minWindowLeft } : {}),
+  } };
+}
+
+export interface PoolAvailabilityFacts {
+  authenticated: boolean;
+  unavailable?: boolean;
+  usage?: UsageInput;
+}
+
+export interface PoolAccountAvailabilityInput {
+  provider: SubscriptionProvider;
+  model: string;
+  now: number;
+  paused?: boolean;
+  facts: PoolAvailabilityFacts | null | undefined;
+  cooled(): boolean;
+  signingIn(): boolean;
+  defaultUnbound(): boolean;
+  supportsModel(): boolean;
+  legacyAllowed(): boolean;
+}
+
+function nativeModel(provider: SubscriptionProvider, model: string): string {
+  return provider === 'openai' ? model.replace(/^chatgpt\//, '') : model;
+}
+
+export function poolAccountModelAvailable(input: PoolAccountAvailabilityInput): boolean {
+  const { facts, provider, model } = input;
+  if (input.paused || !facts?.authenticated || facts.unavailable
+    || input.cooled() || input.signingIn() || input.defaultUnbound()) return false;
+  if (provider === 'openai' && !input.supportsModel()) return false;
+  if (!input.legacyAllowed()) return false;
+  const now = input.now;
+  const usage = providerGroupMemberUsageState(facts.usage ?? {}, nativeModel(provider, model),
+    now, provider === 'openai' ? 'codex' : 'claude-code');
+  if (provider === 'openai') return usage.quota !== null;
+  if (usage.limited) return false;
+  if (usage.quota !== null) return true;
+  const snapshot = providerGroupUsageSnapshot(facts.usage?.claudeUsage, now);
+  const scoped = matchScopedWindowForModel(snapshot?.scoped, model);
+  return !!scoped && scoped.utilization < 100 && scoped.resetsAt != null && scoped.resetsAt * 1000 > now;
+}
+
+export function poolProfileGroups<T extends { id: string }>(
+  accounts: readonly T[], ownerOf: (account: T) => string, identityOf: (account: T) => string | undefined,
+): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const account of accounts) {
+    const identity = identityOf(account);
+    const key = JSON.stringify([ownerOf(account), identity ? 'identity' : 'profile', identity ?? account.id]);
+    groups.set(key, [...groups.get(key) ?? [], account]);
+  }
+  return [...groups.values()];
+}
+
+export function mergePoolCooling(entries: readonly (ProviderGroupCooling | undefined)[], now: number): Record<string, number> | undefined {
+  const merged: Record<string, number> = {};
+  for (const entry of entries) {
+    for (const [scope, until] of Object.entries(currentCooling(entry, now))) merged[scope] = Math.max(merged[scope] ?? 0, until);
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+export function poolCoolingFor(
+  provider: SubscriptionProvider, model: string | undefined, scopes: Record<string, number> | undefined,
+): { until: number; modelLimited: boolean } | undefined {
+  if (!scopes) return undefined;
+  const scope = coolingScope(model === undefined ? undefined : nativeModel(provider, model));
+  const until = Math.max(scopes[''] ?? 0, scopes[scope] ?? 0);
+  return until ? { until, modelLimited: Boolean(scope && scopes[scope]) } : undefined;
+}
