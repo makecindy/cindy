@@ -1,4 +1,4 @@
-import { admissionDiagnosticCode } from '@cindy/maker-core/handover-gate';
+import { admissionDiagnosticCode } from '@cindy/maker-core/handover-error';
 import type { StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { createHash } from 'node:crypto';
 import type fs from 'node:fs';

@@ -6,9 +6,9 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { AdmissionError } from './handover-error.js';
+import { AdmissionError, admissionDiagnosticCode, type AdmissionDiagnosticCode } from './handover-error.js';
 
-export { AdmissionError };
+export { AdmissionError, admissionDiagnosticCode, type AdmissionDiagnosticCode };
 
 export const WRITER_ADMISSION_LEDGER_FILE = 'writer-admission.sqlite';
 export const WRITER_ADMISSION_MARKER_FILE = 'writer-admission.adopted.json';
@@ -18,25 +18,6 @@ export type AdmissionCheck = 'profile-directory' | 'ledger-identity' | 'ledger-h
   'ledger-contents' | 'adoption-marker' | 'migration-manifest';
 
 export type AdmissionDiagnostic = (check: AdmissionCheck, code?: AdmissionDiagnosticCode) => void;
-
-const systemCodes = [
-  'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EIO', 'EMFILE', 'ENFILE', 'ENOSPC', 'EROFS',
-] as const;
-const sqliteResults = [
-  [1, 'SQLITE_ERROR'], [3, 'SQLITE_PERM'], [5, 'SQLITE_BUSY'], [6, 'SQLITE_LOCKED'],
-  [8, 'SQLITE_READONLY'], [10, 'SQLITE_IOERR'], [11, 'SQLITE_CORRUPT'],
-  [13, 'SQLITE_FULL'], [14, 'SQLITE_CANTOPEN'], [26, 'SQLITE_NOTADB'],
-] as const;
-const sqliteCodes = new Map<number, typeof sqliteResults[number][1]>(sqliteResults);
-
-export type AdmissionDiagnosticCode = typeof systemCodes[number] | typeof sqliteResults[number][1];
-
-export function admissionDiagnosticCode(error: unknown): AdmissionDiagnosticCode | undefined {
-  if (!(error instanceof Error)) return;
-  const { code, errcode } = error as NodeJS.ErrnoException & { errcode?: number };
-  if (code === 'ERR_SQLITE_ERROR' && typeof errcode === 'number' && Number.isInteger(errcode)) return sqliteCodes.get(errcode & 255);
-  return systemCodes.find(allowed => allowed === code);
-}
 
 const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
 const READ_ONLY_NOFOLLOW = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
