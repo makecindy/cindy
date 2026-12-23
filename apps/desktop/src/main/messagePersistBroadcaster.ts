@@ -25,6 +25,7 @@ import type {
 } from './assistantSamplingSettlement.js';
 
 import { readAcpPlanTerminal } from '@cindy/maker-shared/message-render';
+import { resolveHistoryToolName } from '@cindy/maker-shared/message-window';
 import { desc, eq } from 'drizzle-orm';
 
 import type {
@@ -945,7 +946,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   const MAX_TOOL_USE_INFO_PER_SESSION = 2000;
   const toolUseInfoBySession = new Map<
     string,
-    Map<string, { toolName: string; mcpToolName?: string; input?: unknown; isSnapshot?: boolean }>
+    Map<
+      string,
+      { toolName: string; historyToolName?: string; mcpToolName?: string; input?: unknown; isSnapshot?: boolean }
+    >
   >();
   const pendingPiToolUseRowsBySession = new Map<string, Map<string, string>>();
 
@@ -979,8 +983,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     mcpToolName?: string,
   ): void {
     const map = getOrCreateSessionMap(toolUseInfoBySession, sessionId);
+    const resolvedHistoryToolName = resolveHistoryToolName(toolName, input);
     map.set(toolUseId, {
       toolName,
+      ...(resolvedHistoryToolName !== toolName ? { historyToolName: resolvedHistoryToolName } : {}),
       ...(mcpToolName ? { mcpToolName } : {}),
       input: retainToolUseInputForTurn(toolName, input, mcpToolName),
       ...(isSnapshot ? { isSnapshot: true } : {}),
@@ -1005,7 +1011,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
   }
   function getHistoryToolName(sessionId: string, toolUseId: string): string {
-    return toolUseInfoBySession.get(sessionId)?.get(toolUseId)?.toolName ?? '';
+    const info = toolUseInfoBySession.get(sessionId)?.get(toolUseId);
+    return info?.historyToolName ?? info?.toolName ?? '';
   }
 
   const updatableToolUsePersistIdBySession = new Map<string, Map<string, string>>();
@@ -1454,8 +1461,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
       const tools = toolUseInfoBySession.get(sessionId);
       if (tools?.has(toolUseId)) {
+        const resolvedHistoryToolName = resolveHistoryToolName(toolName, persistedInput);
         tools.set(toolUseId, {
           toolName,
+          ...(resolvedHistoryToolName !== toolName ? { historyToolName: resolvedHistoryToolName } : {}),
           ...(mcpToolName ? { mcpToolName } : {}),
           input: retainToolUseInputForTurn(toolName, persistedInput, mcpToolName),
         });

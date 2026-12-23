@@ -303,6 +303,7 @@ import {
 } from '../mcp-integrations/mediaToolResultFallback.js';
 import {
   persistToolProcessMedia,
+  getHistoryToolName,
   onToolUseEvent,
   markPiToolResultsUnconfirmed,
   onAgentTaskUpdateEvent,
@@ -5589,4 +5590,101 @@ it('rechecks the writing lease after a restored image waits for the session medi
   await holding;
   await expect(pending).rejects.toThrow('retired image lease');
   expect(unused).not.toHaveBeenCalled();
+});
+
+it('preserves resolved cindy_orca call_tool history names across large payloads and result release while keeping malformed payloads raw', async () => {
+  const sessionId = 'orca-history-tool-name';
+  clearSessionPersistState(sessionId);
+
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-20kb',
+      toolName: 'mcp:cindy_orca:call_tool',
+      input: { name: 'create_worker', args: { prompt: 'a'.repeat(20 * 1024) } },
+    },
+    null,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-20kb')).toBe('mcp:cindy_orca:create_worker');
+  onToolResultFullEvent(sessionId, { toolUseId: 'orca-20kb', fullText: '{"ok":true}' }, null);
+  expect(getHistoryToolName(sessionId, 'orca-20kb')).toBe('mcp:cindy_orca:create_worker');
+
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-oversized',
+      toolName: 'mcp:cindy_orca:call_tool',
+      input: { name: 'create_worker', args: { prompt: 'b'.repeat(70 * 1024) } },
+    },
+    null,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-oversized')).toBe('mcp:cindy_orca:create_worker');
+  onToolResultEvent(sessionId, { toolUseIds: ['orca-oversized'], summary: 'done' }, null);
+  expect(getHistoryToolName(sessionId, 'orca-oversized')).toBe('mcp:cindy_orca:create_worker');
+
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-codex-send',
+      toolName: 'mcp__cindy_orca__call_tool',
+      input: { name: 'send_to_worker', args: { target: 'w1', message: 'go' } },
+    },
+    null,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-codex-send')).toBe('mcp:cindy_orca:send_to_worker');
+
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-malformed-extra',
+      toolName: 'mcp:cindy_orca:call_tool',
+      input: { name: 'create_worker', args: {}, extra: 1 },
+    },
+    null,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-malformed-extra')).toBe('mcp:cindy_orca:call_tool');
+
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-non-protected',
+      toolName: 'mcp:cindy_orca:call_tool',
+      input: { name: 'list_workers', args: {} },
+    },
+    null,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-non-protected')).toBe('mcp:cindy_orca:call_tool');
+
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-acp-patch',
+      toolName: 'mcp:cindy_orca:call_tool',
+      input: {},
+    },
+    null,
+    'turn',
+    undefined,
+    undefined,
+    true,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-acp-patch')).toBe('mcp:cindy_orca:call_tool');
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-acp-patch',
+      toolName: 'mcp:cindy_orca:call_tool',
+      input: { name: 'create_workers', args: { workers: [] } },
+      acpInputPatch: true,
+    },
+    null,
+    'turn',
+    undefined,
+    undefined,
+    true,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-acp-patch')).toBe('mcp:cindy_orca:create_workers');
+
+  await drainPersistQueue();
+  clearSessionPersistState(sessionId);
 });

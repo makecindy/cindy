@@ -59,7 +59,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function isProtectedOrcaCallTool(toolName: string, input: unknown): boolean {
+function isProtectedOrcaCallTool(
+  toolName: string,
+  input: unknown,
+): input is { name: string; args?: Record<string, unknown> } {
   const parsed = parseToolName(toolName);
   if (parsed.kind !== 'mcp' || parsed.server !== 'cindy_orca' || parsed.tool !== 'call_tool') return false;
   if (!isPlainObject(input)) return false;
@@ -68,12 +71,16 @@ function isProtectedOrcaCallTool(toolName: string, input: unknown): boolean {
   return input.args === undefined || isPlainObject(input.args);
 }
 
+export function resolveHistoryToolName(toolName: string, input?: unknown): string {
+  return isProtectedOrcaCallTool(toolName, input) ? `mcp:cindy_orca:${input.name}` : toolName;
+}
+
 export function isHistoryDetailTool(name: string, input?: unknown): boolean {
-  return !!name && !isAgentTaskToolName(name) && !isAgentPlanToolName(name)
-    && !isOrcaCommunicationTool(name)
-    && !['AskUserQuestion', 'ExitPlanMode', 'Workflow', 'Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(name)
-    && !/(?:^|:|__)(?:create_worker|create_workers|send_to_worker|ghost_call)$/.test(name)
-    && !isProtectedOrcaCallTool(name, input);
+  const resolved = resolveHistoryToolName(name, input);
+  return !!resolved && !isAgentTaskToolName(resolved) && !isAgentPlanToolName(resolved)
+    && !isOrcaCommunicationTool(resolved)
+    && !['AskUserQuestion', 'ExitPlanMode', 'Workflow', 'Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(resolved)
+    && !/(?:^|:|__)(?:create_worker|create_workers|send_to_worker|ghost_call)$/.test(resolved);
 }
 
 export function hasVisibleHistoryResult(content: unknown): boolean {

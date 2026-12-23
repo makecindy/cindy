@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
-import { hasVisibleHistoryResult, isHistoryDetailTool, projectHistoryView } from '../historyViewProjection.js';
+import { hasVisibleHistoryResult, isHistoryDetailTool, projectHistoryView, resolveHistoryToolName } from '../historyViewProjection.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../syntheticTrigger.js';
 import { withToolProcessMedia } from '../toolProcessMedia.js';
 import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type HistoryMessageSource } from '../historyView.js';
@@ -1671,6 +1671,8 @@ describe('history projection properties from fix history', () => {
   it('exempts strict cindy_orca call_tool create_worker, create_workers, and send_to_worker from detail-only folding while folding malformed payloads', () => {
     for (const toolName of ['mcp__cindy_orca__call_tool', 'mcp:cindy_orca:call_tool']) {
       for (const inner of ['create_worker', 'create_workers', 'send_to_worker']) {
+        expect(resolveHistoryToolName(toolName, { name: inner, args: { label: 'w1' } })).toBe(`mcp:cindy_orca:${inner}`);
+        expect(resolveHistoryToolName(toolName, { name: inner })).toBe(`mcp:cindy_orca:${inner}`);
         expect(isHistoryDetailTool(toolName, { name: inner, args: { label: 'w1' } })).toBe(false);
         expect(isHistoryDetailTool(toolName, { name: inner })).toBe(false);
 
@@ -1695,6 +1697,7 @@ describe('history projection properties from fix history', () => {
       ['mcp__other__call_tool', { name: 'create_worker', args: {} }],
     ];
     for (const [toolName, input] of malformedCases) {
+      expect(resolveHistoryToolName(toolName, input)).toBe(toolName);
       expect(isHistoryDetailTool(toolName, input)).toBe(true);
       const rows: HistoryMessageSource[] = [
         row(1, 'user', 'check'),
@@ -1705,5 +1708,7 @@ describe('history projection properties from fix history', () => {
       const projected = projectHistoryView(rows, false, true);
       expect(projected.some((item) => item.type === 'work')).toBe(true);
     }
+    expect(resolveHistoryToolName('mcp:other:call_tool', { name: 'create_worker', args: {} })).toBe('mcp:other:call_tool');
+    expect(resolveHistoryToolName('Read', { name: 'create_worker', args: {} })).toBe('Read');
   });
 });
