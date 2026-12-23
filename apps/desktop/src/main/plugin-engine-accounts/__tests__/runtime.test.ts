@@ -1653,6 +1653,26 @@ describe('plugin engine account pool', () => {
     expect(next!.accountId).toBe(B);
   });
 
+  it.each(['paused', 'removed'])('keeps a host-routed native session out of the pool with a %s default account', async reason => {
+    h.status.set(A, { state: 'signed-out' });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: reason === 'removed'
+        ? pool.accounts.filter(account => account.id === A)
+        : pool.accounts.map(account => ({ ...account, paused: true })),
+    }));
+    const rebuild = vi.fn();
+    const readSession = async () => ({
+      status: 'active', providerId: PROVIDER + '@company', agentKind: 'acp',
+      model: 'gemini-4-neon', sdkSessionId: 'native-host',
+    });
+    const deps = { readSession, isRunning: () => false, rebuild };
+    expect(await preparePluginEngineAccountForSend('host-task', deps)).toBe(false);
+    expect(await canSwitchPluginEngineTaskAccount('host-task', readSession)).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:host-task')).toBeUndefined();
+  });
+
   it('moves a new task to an account whose session offers the chosen model instead of starting it on another model', async () => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'base', name: 'Base' }, { id: 'pro-model', name: 'Pro' }] }];
