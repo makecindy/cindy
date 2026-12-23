@@ -3630,13 +3630,13 @@
         "remoteMediaClearTitle": "Vider le cache des images distantes ?",
         "remoteMediaClearDescription": "Libère {{size}} sur cet ordinateur. Les images seront à nouveau téléchargées à l'ouverture ; les fichiers d'origine et les pièces jointes enregistrées sont conservés.",
         "legacyImagesLabel": "Répertoire du cache d'images",
-        "legacyImagesDescription": "Cindy n'analyse ni ne nettoie ce répertoire automatiquement. Supprimer des fichiers peut rendre indisponibles des images de l'historique des messages ; vérifiez-les avant de les supprimer.",
+        "legacyImagesDescription": "Tout le répertoire est vidé seulement après un clic et une confirmation. Supprimer des tâches ou retirer des pièces jointes peut tout de même effacer certaines pièces jointes. Le vider concerne tous les comptes de cet ordinateur qui partagent le même répertoire de données. Il peut contenir des images, des fichiers et des dossiers joints. Cette action est irréversible. Les contenus associés risquent de ne plus pouvoir être ouverts. Sauvegardez d'abord les fichiers utiles.",
         "legacyImagesOpenButton": "Ouvrir le répertoire",
         "legacyImagesClearButton": "Vider le cache d'images",
         "legacyImagesDirectoryMissing": "Répertoire du cache d'images introuvable",
         "legacyImagesOpenFailed": "Impossible d'ouvrir le répertoire du cache d'images. Réessayez.",
         "legacyImagesClearConfirmTitle": "Nettoyer le cache d'images ?",
-        "legacyImagesClearConfirmDescription": "Seuls les fichiers du répertoire du cache d'images seront supprimés ; la base de données des messages ne sera pas interrogée. Des images de l'historique des messages pourront devenir indisponibles, et cette action est irréversible.",
+        "legacyImagesClearConfirmDescription": "Tout le répertoire du cache d'images sera vidé. Le vider concerne tous les comptes de cet ordinateur qui partagent le même répertoire de données. Il peut contenir des images, des fichiers et des dossiers joints. Cette action est irréversible. Les contenus associés risquent de ne plus pouvoir être ouverts. Sauvegardez d'abord les fichiers utiles. La base de données des messages ne sera pas interrogée.",
         "legacyImagesClearConfirmButton": "Vider le cache d'images",
         "legacyImagesCleared": "Cache d'images nettoyé",
         "legacyImagesClearFailed": "Impossible de nettoyer le cache d'images. Réessayez.",
@@ -3843,7 +3843,7 @@
           "failure": {
             "credentialsMissing": "Des identifiants requis sont manquants. Terminez d'abord la configuration.",
             "authenticationFailed": "Échec de l'authentification. Vérifiez les identifiants de ce service.",
-            "routeUnavailable": "La passerelle IA ne prend pas en charge ou n'a pas activé cette route ASR en temps réel.",
+            "routeUnavailable": "Le service vocal ne prend pas en charge ou n'a pas activé cette route ASR en temps réel.",
             "timeout": "Délai de connexion dépassé. Vérifiez le réseau et l'état du service, puis réessayez.",
             "network": "Connexion impossible. Vérifiez le réseau, l'adresse et les paramètres de certificat.",
             "serviceError": "Échec de la négociation avec le service. Réessayez plus tard ou vérifiez la configuration du service.",
@@ -3874,7 +3874,7 @@
             "label": "URL WebSocket",
             "hint": "Une URL wss:// complète. Les services en boucle locale peuvent utiliser ws://.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Saisissez une URL wss:// valide sans identifiants intégrés. Seuls les services en boucle locale peuvent utiliser ws://."
+            "invalid": "Saisissez une URL wss:// valide (ws:// uniquement en boucle locale), sans identifiants, #fragment ni paramètres de requête non pris en charge."
           },
           "model": {
             "label": "Modèle ASR",
@@ -8819,7 +8819,7 @@
       "title": "Liaison d'appareils",
       "description": "Les appareils connectés avec le même compte Feishu peuvent se détecter mutuellement. Une fois « Autoriser le contrôle » activé, vos autres appareils peuvent contrôler à distance {{appName}} sur cette machine.",
       "allowControl": "Autoriser les appareils du même compte à contrôler cette machine",
-      "allowControlHint": "Une fois activé, les autres appareils connectés avec le même compte peuvent contrôler cette machine sans approbation à chaque connexion. Un indicateur visible s'affiche pendant le contrôle, et vous pouvez vous déconnecter à tout moment.",
+      "allowControlHint": "Ce réglage est enregistré sur cette machine et reste le même après un changement de compte. Une fois activé, les autres appareils du compte actuel peuvent contrôler cette machine sans approbation à chaque connexion. Un indicateur visible s'affiche pendant le contrôle, et vous pouvez vous déconnecter à tout moment.",
       "keepAwake": "Empêcher la mise en veille",
       "linkStatus": {
         "stopped": "Non connecté",
@@ -14133,6 +14133,9 @@
     "backToSessions": "Retour aux tâches",
     "taskAttentionCount": "Tâches nécessitant votre attention : {{count}}",
     "teammateUnreadCount": "Conversations non lues : {{count}}",
+    "teammateUnreadMessageCount_one": "{{count}} message non lu",
+    "teammateUnreadMessageCount_other": "{{count}} messages non lus",
+    "teammateUnreadMessageCount_many": "{{count}} messages non lus",
     "vendorReadiness": {
       "loading": "Vérification de la disponibilité",
       "ready": "Prêt",
@@ -20213,6 +20216,7 @@
         "ghApiCall": "Appeler l'API GitHub"
       },
       "status": {
+        "resultUnknown": "Résultat inconnu",
         "running": "En cours d'exécution",
         "done": "Terminé",
         "failed": "Échec"
@@ -21188,8 +21192,8 @@
       "breakdownCategoryTools": "Outils",
       "breakdownCategoryMedia": "Médias",
       "breakdownCategoryUnattributed": "Non attribué",
-      "breakdownTruncatedBadge": "Tronqué",
-      "breakdownTruncatedNote": "Certaines sorties d'outils enregistrées ont été tronquées et sont partiellement estimées; l'utilisation restante à l'exécution est indiquée sous Non attribué.",
+      "breakdownTruncatedBadge": "Partiel",
+      "breakdownTruncatedNote": "Certains résultats d’outils sont incomplets. L’utilisation correspondante est estimée.",
       "breakdownJumpHint": "Aller au message dans la discussion"
     },
     "contextWindowBudget": {
@@ -25221,6 +25225,7 @@
       "qrExpired": "QR code expiré, veuillez recommencer",
       "registrationFailed": "Échec de la création, veuillez réessayer plus tard",
       "silentStopExhausted": "Une réponse vide a été détectée. La poursuite automatique est en pause.",
+      "piToolResultUnknown": "Pi s’est arrêté avant que l’outil renvoie un résultat. Le résultat est inconnu.",
       "executionResultUnavailable": "Impossible de récupérer le résultat de l'exécution. La poursuite automatique s'est arrêtée. Demandez à l'assistant de vérifier le résultat d'exécution existant.",
       "malformedToolMarkup": "Le modèle a renvoyé un appel d’outil mal formé : aucun outil n’a été exécuté pendant ce tour. Renvoyez votre message pour réessayer.",
       "worktreeReservationConflict": "Des fichiers ou dossiers supplémentaires ont bloqué l’extraction. Tout a été conservé. Si cet espace de travail attend toujours l’extraction, vérifiez aussi les éléments masqués sur l’ordinateur qui exécute la tâche. Laissez .git en place, déplacez uniquement les ajouts confirmés hors du dossier et réessayez.",

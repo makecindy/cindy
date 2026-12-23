@@ -3544,13 +3544,13 @@
         "remoteMediaClearTitle": "リモート画像キャッシュを削除しますか？",
         "remoteMediaClearDescription": "このコンピューターの {{size}} を解放します。次に開くと再ダウンロードします。元のファイルと保存済みの添付ファイルは保持されます。",
         "legacyImagesLabel": "画像キャッシュディレクトリ",
-        "legacyImagesDescription": "Cindy はこのディレクトリを自動でスキャンまたはクリーンアップしません。ファイルを削除するとメッセージ履歴の画像が表示できなくなる場合があるため、内容を確認してから操作してください。",
+        "legacyImagesDescription": "クリックして確認した場合にのみ、ディレクトリ全体が空になります。タスクの削除や添付の取り消しでは、個々の添付ファイルが削除される場合があります。空にすると、このコンピュータで同じデータディレクトリを共有するすべてのアカウントに影響します。画像、ファイル、フォルダ添付が含まれる場合があります。この操作は元に戻せません。関連する内容を開けなくなる場合があります。必要なファイルは先にバックアップしてください。",
         "legacyImagesOpenButton": "ディレクトリを開く",
         "legacyImagesClearButton": "画像キャッシュを削除",
         "legacyImagesDirectoryMissing": "画像キャッシュディレクトリが見つかりません",
         "legacyImagesOpenFailed": "画像キャッシュディレクトリを開けませんでした。もう一度お試しください。",
         "legacyImagesClearConfirmTitle": "画像キャッシュをクリーンアップしますか？",
-        "legacyImagesClearConfirmDescription": "画像キャッシュディレクトリ内のファイルだけを削除し、メッセージデータベースは参照しません。履歴内の画像が表示できなくなる場合があり、この操作は元に戻せません。",
+        "legacyImagesClearConfirmDescription": "画像キャッシュのディレクトリ全体を空にします。空にすると、このコンピュータで同じデータディレクトリを共有するすべてのアカウントに影響します。画像、ファイル、フォルダ添付が含まれる場合があります。この操作は元に戻せません。関連する内容を開けなくなる場合があります。必要なファイルは先にバックアップしてください。メッセージデータベースは参照しません。",
         "legacyImagesClearConfirmButton": "画像キャッシュを削除",
         "legacyImagesCleared": "画像キャッシュをクリーンアップしました",
         "legacyImagesClearFailed": "画像キャッシュをクリーンアップできませんでした。もう一度お試しください。",
@@ -3757,7 +3757,7 @@
           "failure": {
             "credentialsMissing": "必要な認証情報がありません。先に設定を完了してください。",
             "authenticationFailed": "認証に失敗しました。このサービスの認証情報を確認してください。",
-            "routeUnavailable": "AI ゲートウェイがこのリアルタイム ASR ルートをサポートしていないか、有効にしていません。",
+            "routeUnavailable": "音声サービスがこのリアルタイム ASR ルートをサポートしていないか、有効にしていません。",
             "timeout": "接続がタイムアウトしました。ネットワークとサービスの状態を確認して再試行してください。",
             "network": "サービスに接続できません。ネットワーク、アドレス、証明書の設定を確認してください。",
             "serviceError": "サービスとのハンドシェイクに失敗しました。後でもう一度試すか、サービス設定を確認してください。",
@@ -3788,7 +3788,7 @@
             "label": "WebSocket URL",
             "hint": "完全な wss:// URL。ローカルのループバックサービスでは ws:// も使用できます。",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "認証情報を含まない有効な wss:// URL を入力してください。ws:// はローカルのループバックサービスだけで使用できます。"
+            "invalid": "有効な wss:// URL を入力してください（ws:// はローカルループバックのみ）。認証情報、#フラグメント、未対応のクエリパラメーターは含められません。"
           },
           "model": {
             "label": "ASR モデル",
@@ -8667,7 +8667,7 @@
       "title": "デバイス連携",
       "description": "同じ Feishu アカウントでログインしたデバイス同士が相互に検出できます。「操作を許可」をオンにすると、他のデバイスからこのマシンの {{appName}} をリモート操作できます。",
       "allowControl": "同一アカウントのデバイスによる操作を許可",
-      "allowControlHint": "オンにすると、同じアカウントでログインした他のデバイスは毎回の承認なしでこのマシンを操作できます。被操作中はインジケーターが表示され、いつでも切断できます。",
+      "allowControlHint": "この設定はこのマシンに保存され、アカウントを切り替えても変わりません。オンにすると、現在のアカウントの他のデバイスは毎回の承認なしでこのマシンを操作できます。被操作中はインジケーターが表示され、いつでも切断できます。",
       "keepAwake": "パソコンをスリープさせない",
       "linkStatus": {
         "stopped": "未接続",
@@ -13948,6 +13948,7 @@
     "backToSessions": "タスクに戻る",
     "taskAttentionCount": "確認が必要なタスク：{{count}}",
     "teammateUnreadCount": "未読のチャット：{{count}}",
+    "teammateUnreadMessageCount_other": "未読メッセージ {{count}} 件",
     "vendorReadiness": {
       "loading": "利用可否を確認中",
       "ready": "準備完了",
@@ -19943,6 +19944,7 @@
         "ghApiCall": "GitHub API を呼び出し"
       },
       "status": {
+        "resultUnknown": "結果不明",
         "running": "実行中",
         "done": "完了",
         "failed": "失敗"
@@ -20855,8 +20857,8 @@
       "breakdownCategoryTools": "ツール",
       "breakdownCategoryMedia": "メディア",
       "breakdownCategoryUnattributed": "未分類",
-      "breakdownTruncatedBadge": "切り詰め済み",
-      "breakdownTruncatedNote": "保存時に一部のツール出力が切り詰められたため、保存された断片のみで推定されています。未計上分は「未分類」に含まれます。",
+      "breakdownTruncatedBadge": "一部の内容",
+      "breakdownTruncatedNote": "一部のツール結果は不完全です。該当する使用量は推定値です。",
       "breakdownJumpHint": "チャット内のメッセージへ移動"
     },
     "contextWindowBudget": {
@@ -24801,6 +24803,7 @@
       "qrExpired": "QR コードが期限切れです。最初からやり直してください",
       "registrationFailed": "作成に失敗しました。後でもう一度お試しください",
       "silentStopExhausted": "空の応答を検出したため、自動続行を一時停止しました。",
+      "piToolResultUnknown": "ツールが結果を返す前に Pi が終了しました。実行結果は不明です。",
       "executionResultUnavailable": "実行結果を取得できなかったため、自動継続を停止しました。既存の実行結果を確認するようアシスタントに依頼してください。",
       "worktreeReservationConflict": "他のファイルやフォルダがあり、チェックアウトできませんでした。すべて保持されています。このタスクの作業フォルダがまだチェックアウト前の場合のみ、実行中のパソコンで隠し項目も確認してください。.git は残し、余分と確認できた項目だけを移動してから再試行してください。",
       "unexecutedToolMarkup": "モデルがツール呼び出しをテキストとして出力しました。実行結果を確認できないため、このターンは完了していません。",

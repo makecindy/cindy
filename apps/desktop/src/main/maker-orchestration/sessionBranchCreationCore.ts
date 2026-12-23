@@ -28,7 +28,7 @@ export function isForkError(err: unknown): err is Error & { code: ForkErrorCode 
   return err instanceof Error && (err as { [FORK_ERROR_BRAND]?: unknown })[FORK_ERROR_BRAND] === true;
 }
 
-export function canRecoverLocalAcpSideChat(
+export function canRecoverLocalAcpRewind(
   source: { agentKind: string; agentDeviceId?: string | null },
   marker: { content: string; created_at: number; rewind_at: number | null },
 ): boolean {
