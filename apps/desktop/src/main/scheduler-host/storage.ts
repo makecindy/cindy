@@ -84,6 +84,18 @@ function isRetryableQueueOverload(error: unknown): boolean {
   );
 }
 
+const TERMINAL_RUN_STATUSES: ReadonlySet<ScheduleRun['status']> = new Set([
+  'success',
+  'failed',
+  'aborted',
+  'interrupted',
+  'skipped',
+]);
+
+function isTerminalRunPatch(patch: Partial<ScheduleRun>): boolean {
+  return patch.status !== undefined && TERMINAL_RUN_STATUSES.has(patch.status);
+}
+
 function missingPluginField(raw: string | null): { missingPlugin?: ScheduleMissingPlugin } {
   if (!raw) return {};
   try {
@@ -812,38 +824,39 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   async updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun | null> {
     const db = this.getDb();
     const setObj = scheduleRunPatchToRow(patch);
+    const retry = isTerminalRunPatch(patch);
+    const readRow = (current: SchedulerDrizzleDb) =>
+      current.select().from(scheduleRuns).where(eq(scheduleRuns.id, id)).limit(1);
     if (Object.keys(setObj).length === 0) {
-      const [row] = await this.withQueueOverloadRetry(db, (current) =>
-        current.select().from(scheduleRuns).where(eq(scheduleRuns.id, id)).limit(1),
-      );
+      const [row] = await readRow(db);
       return row ? scheduleRunToCamel(row) : null;
     }
     this.admitWrite();
-    await this.withQueueOverloadRetry(
-      db,
-      async (current) => {
-        await current.update(scheduleRuns).set(setObj).where(eq(scheduleRuns.id, id));
-      },
-      () => this.admitWrite(),
-    );
-    const [row] = await this.withQueueOverloadRetry(db, (current) =>
-      current.select().from(scheduleRuns).where(eq(scheduleRuns.id, id)).limit(1),
-    );
+    const writeRow = async (current: SchedulerDrizzleDb) => {
+      await current.update(scheduleRuns).set(setObj).where(eq(scheduleRuns.id, id));
+    };
+    if (retry) {
+      await this.withQueueOverloadRetry(db, writeRow, () => this.admitWrite());
+    } else {
+      await writeRow(db);
+    }
+    const [row] = retry ? await this.withQueueOverloadRetry(db, readRow) : await readRow(db);
     const skipSessionTouch = patch.status === 'failed' && patch.readAt !== undefined;
     if (patch.finishedAt !== undefined && row?.sessionId && !skipSessionTouch) {
       const finishedAt = patch.finishedAt;
       const sessionId = row.sessionId;
       this.admitWrite();
-      await this.withQueueOverloadRetry(
-        db,
-        async (current) => {
-          await current
-            .update(sessions)
-            .set({ updatedAt: sql`MAX(${sessions.updatedAt}, ${finishedAt})` })
-            .where(eq(sessions.id, sessionId));
-        },
-        () => this.admitWrite(),
-      );
+      const touchSession = async (current: SchedulerDrizzleDb) => {
+        await current
+          .update(sessions)
+          .set({ updatedAt: sql`MAX(${sessions.updatedAt}, ${finishedAt})` })
+          .where(eq(sessions.id, sessionId));
+      };
+      if (retry) {
+        await this.withQueueOverloadRetry(db, touchSession, () => this.admitWrite());
+      } else {
+        await touchSession(db);
+      }
       this.broadcastSessionPatched(sessionId, {
         updatedAt: new Date(finishedAt).toISOString(),
       });

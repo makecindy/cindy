@@ -552,6 +552,39 @@ describe('DrizzleScheduleStorage queue overload retries', () => {
     }
   });
 
+  const nonTerminalUpdateRunPatches: Array<[string, Partial<ScheduleRun>]> = [
+    ['sessionId binding', { sessionId: 'sess-run' }],
+    ['readAt edit', { readAt: 123 }],
+    ['non-terminal status', { status: 'running' }],
+  ];
+
+  it.each(nonTerminalUpdateRunPatches)(
+    'does not retry non-terminal updateRun patch (%s)',
+    async (_label, patch) => {
+      const harness = createOverloadHarness();
+      try {
+        await seedScheduledRun(harness);
+        await harness.storage.insertRun({
+          id: 'run-1', scheduleId: 'sch-1', firedAt: 1, status: 'running',
+        });
+        harness.calls.length = 0;
+        const rule = harness.failNext(isUpdateScheduleRun);
+        await expect(harness.storage.updateRun('run-1', patch)).rejects.toMatchObject({
+          code: DB_TRANSPORT_NOT_SENT,
+        });
+        expect(rule.fired).toBe(true);
+        expect(harness.calls.filter(isUpdateScheduleRun)).toHaveLength(1);
+        expect(harness.sqlite.prepare('SELECT session_id, read_at, status FROM schedule_runs WHERE id = ?').get('run-1')).toEqual({
+          session_id: null,
+          read_at: null,
+          status: 'running',
+        });
+      } finally {
+        harness.close();
+      }
+    },
+  );
+
   it.each([
     ['outcome unknown with the overload message', overloadError(DB_TRANSPORT_OUTCOME_UNKNOWN)],
     ['closed transport', createDbTransportError(DB_TRANSPORT_NOT_SENT, 'db worker transport is closed')],
