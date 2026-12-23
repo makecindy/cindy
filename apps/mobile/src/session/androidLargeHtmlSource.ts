@@ -16,7 +16,25 @@ const PREVIEW_DIR_NAME = 'android-large-html';
 const ENTRY_DOCUMENT = 'index.html';
 const ENTRY_DISK_NAME = '0';
 const MAX_LOOPBACK_SLOTS = 4;
+const MAX_PENDING_CLEANUPS = 16;
 const RETRY_DELAYS_MS = [150, 350] as const;
+
+function logCleanupFailure(
+  stage: string,
+  error: unknown,
+  level: 'warn' | 'debug' = 'warn',
+): void {
+  mobileDebugLog(level, 'files', 'android large html cleanup failed', {
+    stage,
+    error: errorText(error),
+  });
+}
+
+function closePreviewHandle(close: () => Promise<void>): void {
+  void close().catch((error) => {
+    logCleanupFailure('close', error);
+  });
+}
 
 export type AndroidLargeHtmlSource =
   | { html: string; baseUrl?: string }
@@ -236,12 +254,13 @@ export async function writeHtmlInChunks(
   } finally {
     try {
       handle.close();
-    } catch {}
+    } catch (error) {
+      logCleanupFailure('close-file', error);
+    }
   }
 }
 
 let testAdapterOverride: AndroidLargeHtmlAdapter | null = null;
-let sweptInterruptedDirs = false;
 let defaultTokenPool: LoopbackTokenPool | null = null;
 
 export function setAndroidLargeHtmlTestAdapter(adapter: AndroidLargeHtmlAdapter | null): void {
@@ -277,16 +296,61 @@ function getPreviewModule(): {
   }
 }
 
-function createDefaultAdapter(): AndroidLargeHtmlAdapter {
+export interface AndroidLargeHtmlDefaultAdapterDeps {
+  getPreviewModule?: typeof getPreviewModule;
+  loadFileSystem?: () => typeof import('expo-file-system');
+  createToken?: () => string;
+  tokenPool?: LoopbackTokenPool;
+}
+
+export function createAndroidLargeHtmlDefaultAdapter(
+  deps?: AndroidLargeHtmlDefaultAdapterDeps,
+): AndroidLargeHtmlAdapter {
+  let sweptInterruptedDirs = false;
+  const pendingStopTokens = new Set<string>();
+  const pendingDeleteDirs = new Set<{ exists?: boolean; delete(): void }>();
+  const loadPreviewModule = deps?.getPreviewModule ?? getPreviewModule;
+  const loadFileSystem = deps?.loadFileSystem
+    ?? (() => require('expo-file-system') as typeof import('expo-file-system'));
+  const createToken = deps?.createToken ?? generateRandomHexToken;
+  const getPool = () => deps?.tokenPool ?? getDefaultTokenPool();
+
   return {
     isAvailable() {
-      const server = getPreviewModule();
+      const server = loadPreviewModule();
       return typeof server?.start === 'function' && typeof server?.stop === 'function';
     },
     async start(html: string, csp: string, signal?: AbortSignal) {
-      const server = getPreviewModule();
+      const server = loadPreviewModule();
       if (!server?.start || !server?.stop) throw new Error('HTML_PREVIEW_NATIVE_UNAVAILABLE');
-      const { Directory, File, FileMode, Paths } = require('expo-file-system') as typeof import('expo-file-system');
+      if (signal?.aborted) {
+        throw new Error('PREVIEW_CANCELLED');
+      }
+      const { Directory, File, FileMode, Paths } = loadFileSystem();
+      if (pendingStopTokens.size > 0) {
+        for (const staleToken of Array.from(pendingStopTokens)) {
+          try {
+            await server.stop(staleToken);
+            pendingStopTokens.delete(staleToken);
+          } catch (error) {
+            logCleanupFailure('retry-stop', error, 'debug');
+          }
+        }
+      }
+      if (pendingDeleteDirs.size > 0) {
+        for (const staleDir of Array.from(pendingDeleteDirs)) {
+          if (staleDir.exists === false) {
+            pendingDeleteDirs.delete(staleDir);
+            continue;
+          }
+          try {
+            staleDir.delete();
+            pendingDeleteDirs.delete(staleDir);
+          } catch (error) {
+            logCleanupFailure('retry-delete', error, 'debug');
+          }
+        }
+      }
       if (!sweptInterruptedDirs) {
         sweptInterruptedDirs = true;
         try {
@@ -294,11 +358,23 @@ function createDefaultAdapter(): AndroidLargeHtmlAdapter {
           if (parent.exists) {
             for (const child of parent.list()) {
               if (child instanceof Directory && /^[a-f0-9]{48}$/.test(child.name)) {
-                try { child.delete(); } catch {}
+                try {
+                  child.delete();
+                } catch (error) {
+                  if (pendingDeleteDirs.size < MAX_PENDING_CLEANUPS) {
+                    pendingDeleteDirs.add(child);
+                  }
+                  logCleanupFailure('sweep-delete', error);
+                }
               }
             }
           }
-        } catch {}
+        } catch (error) {
+          logCleanupFailure('sweep', error);
+        }
+      }
+      if (signal?.aborted) {
+        throw new Error('PREVIEW_CANCELLED');
       }
       const availableDisk = Paths.availableDiskSpace;
       if (
@@ -308,7 +384,7 @@ function createDefaultAdapter(): AndroidLargeHtmlAdapter {
       ) {
         throw new Error('PREVIEW_DISK_FULL');
       }
-      const pool = getDefaultTokenPool();
+      const pool = getPool();
       const token = await pool.acquire(signal);
       let dir: InstanceType<typeof Directory> | null = null;
       let closed = false;
@@ -321,11 +397,22 @@ function createDefaultAdapter(): AndroidLargeHtmlAdapter {
           if (started) {
             await server.stop!(token);
           }
-        } catch {
+        } catch (error) {
           stopFailed = true;
+          if (pendingStopTokens.size < MAX_PENDING_CLEANUPS) {
+            pendingStopTokens.add(token);
+          }
+          logCleanupFailure('stop', error);
         } finally {
           if (dir) {
-            try { dir.delete(); } catch {}
+            try {
+              dir.delete();
+            } catch (error) {
+              if (pendingDeleteDirs.size < MAX_PENDING_CLEANUPS) {
+                pendingDeleteDirs.add(dir);
+              }
+              logCleanupFailure('delete', error);
+            }
           }
           pool.release(token, stopFailed);
         }
@@ -334,7 +421,7 @@ function createDefaultAdapter(): AndroidLargeHtmlAdapter {
         if (signal?.aborted) {
           throw new Error('PREVIEW_CANCELLED');
         }
-        const dirId = generateRandomHexToken();
+        const dirId = createToken();
         dir = new Directory(Paths.cache, PREVIEW_DIR_NAME, dirId);
         dir.create({ intermediates: true });
         const destination = new File(dir, ENTRY_DISK_NAME);
@@ -360,7 +447,7 @@ function createDefaultAdapter(): AndroidLargeHtmlAdapter {
   };
 }
 
-const defaultAdapter = createDefaultAdapter();
+const defaultAdapter = createAndroidLargeHtmlDefaultAdapter();
 
 function readPlatformOs(): string | undefined {
   try {
@@ -408,6 +495,7 @@ interface ActiveHandle {
 interface ResolvedEntry {
   key: number;
   status: 'ready' | 'failed';
+  attemptId?: number;
   url?: string;
   origin?: string;
 }
@@ -480,6 +568,7 @@ export function useAndroidLargeHtmlSource(
 
   const [resumeEpoch, setResumeEpoch] = useState(0);
   const activeRef = useRef<ActiveHandle | null>(null);
+  const attemptIdRef = useRef(0);
   const startAbortRef = useRef<AbortController | null>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadedRef = useRef(false);
@@ -502,7 +591,7 @@ export function useAndroidLargeHtmlSource(
     const active = activeRef.current;
     if (!active) return;
     activeRef.current = null;
-    void active.close().catch(() => undefined);
+    closePreviewHandle(active.close);
   }, []);
 
   const markFailed = useCallback((event: string, detail: Record<string, unknown>) => {
@@ -611,22 +700,24 @@ export function useAndroidLargeHtmlSource(
           startAbortRef.current = null;
         }
         if (cancelled || controller.signal.aborted || !isAppForeground()) {
-          void handle.close().catch(() => undefined);
+          closePreviewHandle(handle.close);
           return;
         }
         let origin: string;
         try {
           origin = new URL(handle.url).origin;
         } catch (error) {
-          void handle.close().catch(() => undefined);
+          closePreviewHandle(handle.close);
           throw error;
         }
         if (issuedOriginsRef.current.key === currentKey) {
           issuedOriginsRef.current.origins.add(origin);
         }
+        const attemptId = attemptIdRef.current + 1;
+        attemptIdRef.current = attemptId;
         releaseActive();
         activeRef.current = { key: currentKey, url: handle.url, close: handle.close };
-        updateResolved({ key: currentKey, status: 'ready', url: handle.url, origin });
+        updateResolved({ key: currentKey, status: 'ready', attemptId, url: handle.url, origin });
       })
       .catch((error) => {
         if (startAbortRef.current === controller) {
@@ -670,7 +761,7 @@ export function useAndroidLargeHtmlSource(
   const markLoaded = useCallback((loadedUrl?: string) => {
     const active = activeRef.current;
     if (!active || active.key !== currentKeyRef.current) return;
-    if (loadedUrl && !isAndroidLargeHtmlDocumentUrl(loadedUrl, active.url)) return;
+    if (!loadedUrl || !isAndroidLargeHtmlDocumentUrl(loadedUrl, active.url)) return;
     clearRetryTimer();
     loadedRef.current = true;
     releaseActive();
@@ -722,6 +813,14 @@ export function useAndroidLargeHtmlSource(
     return true;
   }, [clearRetryTimer, markFailed, releaseActive, scheduleBoundedRetry, updateResolved]);
 
+  const activeEntry = shouldServe && resolved?.key === currentKey ? resolved : null;
+  const readyAttemptId = activeEntry?.status === 'ready' ? activeEntry.attemptId : undefined;
+  const readyUrl = activeEntry?.status === 'ready' ? activeEntry.url : undefined;
+  const readySource = useMemo<AndroidLargeHtmlSource | undefined>(
+    () => (readyUrl ? { uri: readyUrl } : undefined),
+    [readyUrl],
+  );
+
   const handleLoadEnd = useCallback((
     event?: AndroidLargeHtmlWebViewLoadEndEvent,
     onDocumentLoaded?: (loadedUrl?: string) => void,
@@ -729,49 +828,60 @@ export function useAndroidLargeHtmlSource(
     if (isCurrent && !isCurrent()) return false;
     if (isAndroidLargeHtmlErrorEvent(event)) return false;
     const entry = resolvedRef.current?.key === currentKeyRef.current ? resolvedRef.current : null;
+    if (
+      readyAttemptId !== undefined
+      && (!shouldServeRef.current || entry?.status !== 'ready' || entry.attemptId !== readyAttemptId)
+    ) {
+      return false;
+    }
     const bootstrapUrl = entry?.status === 'ready' ? entry.url : undefined;
     if (shouldServeRef.current && !bootstrapUrl) return false;
     const loadedUrl = event?.nativeEvent?.url;
-    if (bootstrapUrl && loadedUrl && !isAndroidLargeHtmlDocumentUrl(loadedUrl, bootstrapUrl)) {
+    if (bootstrapUrl && (!loadedUrl || !isAndroidLargeHtmlDocumentUrl(loadedUrl, bootstrapUrl))) {
       return false;
     }
     markLoaded(loadedUrl);
     onDocumentLoaded?.(loadedUrl);
     return true;
-  }, [isCurrent, markLoaded]);
+  }, [isCurrent, markLoaded, readyAttemptId]);
 
   const handleError = useCallback((
     event?: AndroidLargeHtmlWebViewErrorEvent,
     onUnhandledError?: () => void,
   ): void => {
     if (isCurrent && !isCurrent()) return;
+    if (readyAttemptId !== undefined) {
+      const entry = resolvedRef.current?.key === currentKeyRef.current ? resolvedRef.current : null;
+      if (!shouldServeRef.current || entry?.status !== 'ready' || entry.attemptId !== readyAttemptId) {
+        return;
+      }
+    }
     const handled = markLoadError({
       url: event?.nativeEvent?.url,
       code: event?.nativeEvent?.code,
       description: event?.nativeEvent?.description,
     });
     if (!handled) onUnhandledError?.();
-  }, [isCurrent, markLoadError]);
+  }, [isCurrent, markLoadError, readyAttemptId]);
 
   const handleHttpError = useCallback((
     event?: AndroidLargeHtmlWebViewHttpErrorEvent,
     onUnhandledError?: () => void,
   ): void => {
     if (isCurrent && !isCurrent()) return;
+    if (readyAttemptId !== undefined) {
+      const entry = resolvedRef.current?.key === currentKeyRef.current ? resolvedRef.current : null;
+      if (!shouldServeRef.current || entry?.status !== 'ready' || entry.attemptId !== readyAttemptId) {
+        return;
+      }
+    }
     const handled = markLoadError({
       url: event?.nativeEvent?.url,
       statusCode: event?.nativeEvent?.statusCode,
       description: event?.nativeEvent?.description,
     });
     if (!handled) onUnhandledError?.();
-  }, [isCurrent, markLoadError]);
-
-  const activeEntry = shouldServe && resolved?.key === currentKey ? resolved : null;
-  const readyUrl = activeEntry?.status === 'ready' ? activeEntry.url : undefined;
-  const readySource = useMemo<AndroidLargeHtmlSource | undefined>(
-    () => (readyUrl ? { uri: readyUrl } : undefined),
-    [readyUrl],
-  );
+  }, [isCurrent, markLoadError, readyAttemptId]);
 
   if (!shouldServe) {
     return {

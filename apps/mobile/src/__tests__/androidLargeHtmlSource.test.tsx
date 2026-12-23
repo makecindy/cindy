@@ -160,6 +160,7 @@ vi.mock('@/session/webviewRuntimeAssets', () => ({
 
 import {
   ANDROID_LARGE_HTML_MIN_CHARS,
+  createAndroidLargeHtmlDefaultAdapter,
   createLoopbackTokenPool,
   setAndroidLargeHtmlTestAdapter,
   useAndroidLargeHtmlSource,
@@ -371,6 +372,164 @@ describe('android large html chunked writer and bounded token pool', () => {
     const freshReplacement = await pool.acquire();
     expect(freshReplacement).not.toBe(active[1]);
     expect(minted).toBe(5);
+  });
+
+  it('logs file close errors without masking write failures', async () => {
+    await expect(
+      writeHtmlInChunks(
+        {
+          open: () => ({
+            writeBytes: async () => {
+              throw new Error('ENOSPC');
+            },
+            close: () => {
+              throw new Error('EBADF');
+            },
+          }),
+        },
+        'x'.repeat(20),
+        { chunkChars: 10 },
+      ),
+    ).rejects.toThrow('ENOSPC');
+
+    expect(state.debugLog).toHaveBeenCalledWith(
+      'warn',
+      'files',
+      'android large html cleanup failed',
+      expect.objectContaining({ stage: 'close-file', error: 'EBADF' }),
+    );
+  });
+
+  it('logs cleanup errors in the default adapter and retries failed stop and delete on next start', async () => {
+    const activeServers = new Map<string, string>();
+    const dirs = new Map<string, { exists: boolean }>();
+    let failFirstSweepDelete = true;
+    let failFirstStop = true;
+    let failFirstDirDelete = true;
+    let tokenSeq = 0;
+
+    const leftoverId = 'b'.repeat(48);
+    dirs.set(`file:///cache/android-large-html/${leftoverId}`, { exists: true });
+
+    class MockDirectory {
+      uri: string;
+      name: string;
+      constructor(...parts: unknown[]) {
+        const joined = parts
+          .map((part) => (part instanceof MockDirectory ? part.uri : String(part)))
+          .join('/')
+          .replace(/\/+/g, '/')
+          .replace('file:/', 'file:///');
+        this.uri = joined;
+        this.name = joined.split('/').pop() ?? '';
+      }
+      get exists(): boolean {
+        if (this.uri === 'file:///cache/android-large-html') {
+          return Array.from(dirs.entries()).some(
+            ([key, entry]) => entry.exists && key.startsWith(`${this.uri}/`),
+          );
+        }
+        return dirs.get(this.uri)?.exists ?? false;
+      }
+      list(): MockDirectory[] {
+        return Array.from(dirs.entries())
+          .filter(([key, entry]) => entry.exists && key.startsWith(`${this.uri}/`))
+          .map(([key]) => new MockDirectory(key));
+      }
+      create(): void {
+        dirs.set(this.uri, { exists: true });
+      }
+      delete(): void {
+        if (this.name === leftoverId && failFirstSweepDelete) {
+          failFirstSweepDelete = false;
+          throw new Error('SWEEP_BUSY');
+        }
+        if (this.name !== leftoverId && failFirstDirDelete) {
+          failFirstDirDelete = false;
+          throw new Error('DELETE_BUSY');
+        }
+        dirs.set(this.uri, { exists: false });
+      }
+    }
+
+    class MockFile {
+      constructor(private readonly parent: MockDirectory, private readonly name: string) {}
+      create(): void {
+        void this.parent;
+        void this.name;
+      }
+      open() {
+        return {
+          writeBytes: async () => undefined,
+          close: () => undefined,
+        };
+      }
+    }
+
+    let nextPort = 44100;
+    const server = {
+      start: vi.fn(async (_root: string, _entry: string, token: string) => {
+        nextPort += 1;
+        activeServers.set(token, `http://127.0.0.1:${nextPort}`);
+        return `http://127.0.0.1:${nextPort}/__cindy/${token}`;
+      }),
+      stop: vi.fn(async (token: string) => {
+        if (failFirstStop) {
+          failFirstStop = false;
+          throw new Error('STOP_BUSY');
+        }
+        activeServers.delete(token);
+      }),
+    };
+
+    const nextToken = () => {
+      tokenSeq += 1;
+      return String(tokenSeq).padStart(48, '0');
+    };
+    const pool = createLoopbackTokenPool(4, nextToken);
+    const adapter = createAndroidLargeHtmlDefaultAdapter({
+      getPreviewModule: () => server,
+      loadFileSystem: () => ({
+        Directory: MockDirectory,
+        File: MockFile,
+        FileMode: { WriteOnly: 'w' },
+        Paths: { cache: 'file:///cache', availableDiskSpace: 512 * 1024 * 1024 },
+      }) as unknown as typeof import('expo-file-system'),
+      createToken: nextToken,
+      tokenPool: pool,
+    });
+
+    const first = await adapter.start('<p>one</p>', HTML_PREVIEW_CSP);
+    expect(state.debugLog).toHaveBeenCalledWith(
+      'warn',
+      'files',
+      'android large html cleanup failed',
+      expect.objectContaining({ stage: 'sweep-delete', error: 'SWEEP_BUSY' }),
+    );
+    expect(activeServers.size).toBe(1);
+
+    await first.close();
+    expect(state.debugLog).toHaveBeenCalledWith(
+      'warn',
+      'files',
+      'android large html cleanup failed',
+      expect.objectContaining({ stage: 'stop', error: 'STOP_BUSY' }),
+    );
+    expect(state.debugLog).toHaveBeenCalledWith(
+      'warn',
+      'files',
+      'android large html cleanup failed',
+      expect.objectContaining({ stage: 'delete', error: 'DELETE_BUSY' }),
+    );
+    expect(activeServers.size).toBe(1);
+
+    const second = await adapter.start('<p>two</p>', HTML_PREVIEW_CSP);
+    expect(activeServers.size).toBe(1);
+    expect(Array.from(dirs.values()).filter((entry) => entry.exists)).toHaveLength(1);
+
+    await second.close();
+    expect(activeServers.size).toBe(0);
+    expect(Array.from(dirs.values()).filter((entry) => entry.exists)).toHaveLength(0);
   });
 });
 
@@ -790,6 +949,83 @@ describe('useAndroidLargeHtmlSource', () => {
       'android large html load failed',
       expect.objectContaining({ chars: LARGE_TEXT.length, attempts: 3, code: -6 }),
     );
+  });
+
+  it('ignores URL-less and stale-attempt callbacks after background resume while keeping inline URL-less loadEnd intact', async () => {
+    const close1 = vi.fn(async () => undefined);
+    const close2 = vi.fn(async () => {
+      throw new Error('CLOSE_FAILED');
+    });
+    const url2 = `http://127.0.0.1:43210/__cindy/${TOKEN}`;
+    let count = 0;
+    const start = vi.fn(async () => {
+      count += 1;
+      return count === 1 ? { url: BOOTSTRAP_URL, close: close1 } : { url: url2, close: close2 };
+    });
+    setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start });
+
+    let latest!: AndroidLargeHtmlResult;
+    function Harness({ html }: { html: string }) {
+      latest = useAndroidLargeHtmlSource(html, { csp: HTML_PREVIEW_CSP, baseUrl: 'about:blank' });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness html={LARGE_TEXT} />);
+      await Promise.resolve();
+    });
+    const first = latest;
+    expect(first.source).toEqual({ uri: BOOTSTRAP_URL });
+
+    await act(async () => {
+      emitAppState('background');
+      await Promise.resolve();
+    });
+    expect(close1).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      emitAppState('active');
+      await Promise.resolve();
+    });
+    const second = latest;
+    expect(second.source).toEqual({ uri: url2 });
+
+    const onDocumentLoaded = vi.fn();
+    const onUnhandledError = vi.fn();
+    act(() => {
+      expect(first.handleLoadEnd({ nativeEvent: {} }, onDocumentLoaded)).toBe(false);
+      expect(first.handleLoadEnd({ nativeEvent: { url: DOCUMENT_URL } }, onDocumentLoaded)).toBe(false);
+      expect(second.handleLoadEnd({ nativeEvent: {} }, onDocumentLoaded)).toBe(false);
+      expect(second.handleLoadEnd({ nativeEvent: { url: '' } }, onDocumentLoaded)).toBe(false);
+      second.markLoaded();
+      second.markLoaded('');
+      first.handleError({ nativeEvent: { code: -6, description: 'STALE_NO_URL' } }, onUnhandledError);
+      first.handleHttpError({ nativeEvent: { statusCode: 500, description: 'STALE_HTTP' } }, onUnhandledError);
+    });
+    expect(close2).not.toHaveBeenCalled();
+    expect(onDocumentLoaded).not.toHaveBeenCalled();
+    expect(onUnhandledError).not.toHaveBeenCalled();
+    expect(latest.source).toEqual({ uri: url2 });
+
+    await act(async () => {
+      expect(second.handleLoadEnd({ nativeEvent: { url: DOCUMENT_URL } }, onDocumentLoaded)).toBe(true);
+      await Promise.resolve();
+    });
+    expect(onDocumentLoaded).toHaveBeenCalledTimes(1);
+    expect(close2).toHaveBeenCalledTimes(1);
+    expect(state.debugLog).toHaveBeenCalledWith(
+      'warn',
+      'files',
+      'android large html cleanup failed',
+      expect.objectContaining({ stage: 'close', error: 'CLOSE_FAILED' }),
+    );
+
+    act(() => root.render(<Harness html="<p>small</p>" />));
+    const inlineLoaded = vi.fn();
+    act(() => {
+      expect(latest.handleLoadEnd({ nativeEvent: {} }, inlineLoaded)).toBe(true);
+    });
+    expect(inlineLoaded).toHaveBeenCalledTimes(1);
   });
 });
 
