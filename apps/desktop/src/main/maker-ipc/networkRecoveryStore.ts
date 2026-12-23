@@ -44,6 +44,30 @@ function readRecoveryBatch(value: unknown): NetworkRecoverySnapshot['batch'] {
   };
 }
 
+export interface SavedRemoteWorkerRecovery {
+  workerId: string;
+  teamId: string;
+  leadSessionId: string;
+  clientId: string;
+  turnStartedAt: number;
+  lastInputClientId: string;
+  steerClientIds?: readonly string[];
+  pendingReport: boolean;
+}
+
+function readRemoteWorkerRecovery(value: unknown): SavedRemoteWorkerRecovery | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const data = value as Partial<SavedRemoteWorkerRecovery>;
+  const { workerId, teamId, leadSessionId, clientId, turnStartedAt, lastInputClientId, pendingReport, steerClientIds } = data;
+  return typeof workerId === 'string' && !!workerId && typeof teamId === 'string' && !!teamId &&
+    typeof leadSessionId === 'string' && !!leadSessionId && typeof clientId === 'string' && !!clientId &&
+    typeof turnStartedAt === 'number' && Number.isFinite(turnStartedAt) && turnStartedAt > 0 &&
+    typeof lastInputClientId === 'string' && !!lastInputClientId && typeof pendingReport === 'boolean'
+    ? { workerId, teamId, leadSessionId, clientId, turnStartedAt, lastInputClientId, pendingReport,
+      ...(Array.isArray(steerClientIds) && steerClientIds.every(id => typeof id === 'string' && !!id) ? { steerClientIds } : {}),
+    } : undefined;
+}
+
 export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
   id: string;
   sessionId: string;
@@ -57,7 +81,9 @@ export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
   startupInterruptedAt?: number;
   remoteRead?: RemoteRunReadCheckpoint;
   endedRemoteRun?: RemoteRunReadCheckpoint;
+  remoteWorker?: SavedRemoteWorkerRecovery;
   autoResumeStoppedAt?: number;
+  remoteWorkerFailurePending?: true;
 }
 
 export function createNetworkRecoveryStore(options: {
@@ -121,7 +147,8 @@ export function createNetworkRecoveryStore(options: {
           ) {
             continue;
           }
-          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, undispatchedQueueHead, ...wait } = v;
+          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, undispatchedQueueHead, remoteWorker: rawWorker, remoteWorkerFailurePending, ...wait } = v;
+          const remoteWorker = (v.remoteRead || v.endedRemoteRun) ? readRemoteWorkerRecovery(rawWorker) : undefined;
           const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
           const childTaskFailureKind = readSavedChildTaskFailureKind(rawFailureKind);
           Object.defineProperty(waits, sid, {
@@ -130,6 +157,9 @@ export function createNetworkRecoveryStore(options: {
             writable: true,
             value: {
               ...wait,
+              ...(remoteWorker ? { remoteWorker } : {}),
+              ...(remoteWorker && v.autoResumeStoppedAt !== undefined && remoteWorkerFailurePending === true
+                ? { remoteWorkerFailurePending: true } : {}),
               ...(undispatchedQueueHead === true && v.kind === 'queue-head' && v.startupInterruptedAt === undefined
                 ? { undispatchedQueueHead: true } : {}),
               item: sanitizeQueuedMessageForPersistence(v.item),
@@ -163,11 +193,15 @@ export function createNetworkRecoveryStore(options: {
         file.updateAtomic((current) => {
           if (!isCurrent()) return { waits: current.value.waits };
           saved = true;
+          const previous = current.value.waits[value.sessionId];
+          const delivered = previous?.id === value.id && previous.remoteWorker?.pendingReport === false &&
+            previous.remoteWorker.clientId === value.remoteWorker?.clientId;
           return {
             waits: {
               ...current.value.waits,
               [value.sessionId]: {
                 ...value,
+                ...(delivered && value.remoteWorker ? { remoteWorker: { ...value.remoteWorker, pendingReport: false } } : {}),
                 item: sanitizeQueuedMessageForPersistence(value.item),
               },
             },
@@ -175,6 +209,27 @@ export function createNetworkRecoveryStore(options: {
         }),
       );
       return saved;
+    },
+    async settleRemoteWorkerReport(sessionId: string, id: string, isCurrent = () => true): Promise<boolean> {
+      let settled = false;
+      await track(file.updateAtomic(current => {
+        const stored = current.value.waits[sessionId];
+        if (stored?.id !== id || !stored.remoteWorker || !isCurrent()) return null;
+        settled = true;
+        if (!stored.remoteWorker.pendingReport) return null;
+        return { waits: { ...current.value.waits, [sessionId]: {
+          ...stored, remoteWorker: { ...stored.remoteWorker, pendingReport: false },
+        } } };
+      }));
+      return settled;
+    },
+    async clearRemoteWorkerFailurePending(sessionId: string, id: string, isCurrent: () => boolean): Promise<void> {
+      await track(file.updateAtomic(current => {
+        const stored = current.value.waits[sessionId];
+        if (stored?.id !== id || !stored.remoteWorkerFailurePending || !isCurrent()) return null;
+        const { remoteWorkerFailurePending: _failure, ...wait } = stored;
+        return { waits: { ...current.value.waits, [sessionId]: wait } };
+      }));
     },
     async take(sessionId: string, id: string, assertWritable?: () => void, stoppedAt?: number): Promise<boolean> {
       let taken = false;
@@ -184,7 +239,10 @@ export function createNetworkRecoveryStore(options: {
           const stored = waits[sessionId];
           if (stored?.id !== id) return null;
           if (stoppedAt === undefined) delete waits[sessionId];
-          else waits[sessionId] = { ...stored, autoResumeStoppedAt: stoppedAt };
+          else {
+            const { remoteWorkerFailurePending: _failure, ...wait } = stored;
+            waits[sessionId] = { ...wait, autoResumeStoppedAt: stoppedAt };
+          }
           taken = true;
           return { waits };
         }, { assertWritable }),

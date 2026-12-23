@@ -73,7 +73,8 @@ import * as schema from '../../schema';
 import { desktopContextRecoveryAbortSignal } from '../../../maker-ipc/contextRecoveryAssembly.desktop';
 import { setTaskChangeListener } from '../../taskEvents';
 import { tx } from '../../worker/opHandlers/tx';
-import { persistRemoteReadMessages } from '../../../maker-ipc/remoteReadMessageRecovery';
+import { persistRemoteReadMessages, readRecoveredAssistantReply, readRemoteWorkerInputBoundary, readWorkerReplyBeforeInterruption } from '../../../maker-ipc/remoteReadMessageRecovery';
+import { createOrcaTeamService, type OrcaTeamServiceDeps } from '../../../maker-ipc/orcaTeamService';
 import { createRemoteRunReader, type RemoteRunReadCheckpoint } from '../../../remote-agent/controller/readRecovery';
 import { parseRemoteAgentRequest } from '@cindy/device-link';
 import type { AgentEvent } from '@cindy/maker-core';
@@ -262,6 +263,78 @@ describe('durable remote read recovery', () => {
     expect(h.sqlite!.prepare('SELECT client_id, content FROM messages').all()).toEqual([
       { client_id: 'live-message', content: 'Hello world' },
     ]);
+  });
+
+  it('retains the latest durable Worker input and restricts interrupted reply lookup to its turn', async () => {
+    const insert = h.sqlite!.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+      VALUES (?, ?, 's1', ?, ?, '{}', ?)`);
+    insert.run('earlier', 'earlier', 'assistant', 'Previous result', 9);
+    insert.run('lead-1', 'lead-1', 'user', 'First automatic assignment', 10);
+    await expect(readRemoteWorkerInputBoundary('s1', 'lead-1')).resolves.toBe('lead-1');
+    await expect(readWorkerReplyBeforeInterruption('s1', 'lead-1', 10)).resolves.toBeUndefined();
+    insert.run('reply', 'reply', 'assistant', 'Current result', 10);
+    await expect(readWorkerReplyBeforeInterruption('s1', 'lead-1', 10)).resolves.toBe('reply');
+    const boundary = { lastInputClientId: 'lead-1', steerClientIds: ['steer-1', 'steer-2'] };
+    insert.run('steer-1', 'steer-1', 'user', 'Same-turn steer', 11);
+    await expect(readRemoteWorkerInputBoundary('s1', 'lead-1', boundary)).resolves.toBe('lead-1');
+    insert.run('lead-2', 'lead-2', 'user', 'Second automatic assignment', 11);
+    await expect(readRemoteWorkerInputBoundary('s1', 'lead-1')).resolves.toBe('lead-2');
+    insert.run('steer-2', 'steer-2', 'user', 'Late same-turn steer', 12);
+    await expect(readRemoteWorkerInputBoundary('s1', 'lead-1', boundary)).resolves.toBeUndefined();
+    await expect(readRemoteWorkerInputBoundary('s1', 'never-dispatched')).resolves.toBeUndefined();
+    await expect(readWorkerReplyBeforeInterruption('s1', 'lead-2', 10)).resolves.toBeUndefined();
+  });
+
+  it.each(['standalone followed by tools', 'done result', 'long durable reply', 'ordinary session'] as const)(
+    'retains the appropriate reply through recovery of %s', async format => {
+    h.sqlite!.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+      VALUES ('previous', 'previous', 's1', 'assistant', 'Previous turn', '{}', 1)`).run();
+    const checkpoint: RemoteRunReadCheckpoint = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 0,
+      nativeId: 'original-native', target: 'remote-host', deviceId: 'remote-host',
+    };
+    const text = format === 'long durable reply' ? 'Full answer: ' + 'x'.repeat(8192) + ' Worker result' : 'Worker result';
+    const reply: AgentEvent = { type: 'text', standaloneText: true, data: { text, isFinal: true, isFullText: true } };
+    const tool: AgentEvent = { type: 'tool_use', data: { toolName: 'Read', toolUseId: 'read', input: {} } };
+    const events: AgentEvent[] = format === 'done result' || format === 'ordinary session'
+      ? [{ type: 'done', data: { result: text } }]
+      : [reply, tool, { type: 'done', data: format === 'long durable reply' ? { result: text } : {} }];
+    const reader = createRemoteRunReader(checkpoint, undefined, format !== 'ordinary session');
+    let saved = checkpoint;
+    const poll = pollRecoveredPages(checkpoint.runId, [events]);
+    await expect(reader(poll, async (position, page) => {
+      saved = await persistRemoteReadMessages({
+        sessionId: 's1', startedAt: 2, clearedAt: null, agentKind: 'acp', checkpoint: position, events: page, isCurrent: () => true,
+      });
+      return saved;
+    })).resolves.toBe('completed');
+    expect(saved.assistant).toBeUndefined();
+    if (format === 'ordinary session') {
+      expect(saved.terminalReply).toBeUndefined();
+      return;
+    }
+    if (format === 'done result') {
+      expect(saved.terminalReply).toBe(text);
+      expect(saved.lastReplyClientId).toBeUndefined();
+    } else {
+      expect(saved.lastReplyClientId).not.toBe('previous');
+      expect(h.sqlite!.prepare('SELECT content FROM messages WHERE client_id = ?').get(saved.lastReplyClientId))
+        .toEqual({ content: text });
+    }
+    expect(await readRecoveredAssistantReply('s1', 2, saved)).toBe(text);
+    const link = { workerId: 'worker', teamId: 'team', leadSessionId: 'lead', workerSessionId: 's1' };
+    let status = 'running';
+    const sendAutoBridgeToLead = vi.fn<OrcaTeamServiceDeps['sendAutoBridgeToLead']>(async () => ({ accepted: true }));
+    const team = createOrcaTeamService({
+      getLiveSession: () => undefined, getWorkerLinkBySessionId: async () => link,
+      listWorkersByLead: async () => [{ id: link.workerId, status }], getManualInterrupt: () => null,
+      clearManualInterrupt: vi.fn(), updateWorkerStatus: async (_id: string, next: string) => { status = next; },
+      broadcastOrcaWorkerChanged: vi.fn(), sendAutoBridgeToLead, log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as OrcaTeamServiceDeps);
+    team.restoreWorkerPendingReport('s1', link);
+    await team.handleWorkerTerminalTurn({ sessionId: 's1', status: 'done', finalText: await readRecoveredAssistantReply('s1', 2, saved) });
+    expect(status).toBe('done');
+    expect(sendAutoBridgeToLead).toHaveBeenCalledExactlyOnceWith('lead', expect.stringContaining('Worker result'), 'worker');
   });
 
   it.each(['acp', 'pi'] as const)('preserves successive %s text blocks across checkpoint restore and replay', async kind => {

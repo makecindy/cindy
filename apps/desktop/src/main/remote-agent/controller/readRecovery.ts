@@ -3,11 +3,13 @@ import { createHash } from 'node:crypto';
 
 import { parseRemoteAgentPollResult, parseRemoteAgentStreamItem, type ProviderShareReceived } from '@cindy/device-link';
 import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core';
+import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { isProductTurnDoneEvent } from '@cindy/maker-shared/turn-continuation';
 import type { RemoteAgentInvoke } from './poller';
 import type { RemoteEventProjection } from './eventProjection';
 
 export const MAX_REMOTE_READ_PARTIAL_BYTES = 1024 * 1024;
+const MAX_REMOTE_READ_TERMINAL_REPLY_CHARS = 8192;
 
 export interface RemoteRunReadPosition {
   cursor: number;
@@ -23,6 +25,9 @@ export interface RemoteRunReadCheckpoint extends RemoteRunReadPosition {
   readFailed?: true;
   readOutcome?: TerminalReadOutcome;
   assistant?: RecoveredAssistant;
+  lastReplyClientId?: string;
+  terminalReply?: string;
+  terminalReplyHash?: string;
 }
 
 interface RecoveredAssistant {
@@ -72,6 +77,12 @@ export function isRemoteRunReadCheckpoint(value: unknown): value is RemoteRunRea
     && (assistant === undefined || (!!assistant && typeof assistant.clientId === 'string'
       && assistant.clientId.length > 0 && assistant.clientId.length <= 128
       && (assistant.nativeId === undefined || (typeof assistant.nativeId === 'string' && assistant.nativeId.length <= 512))))
+    && (checkpoint.lastReplyClientId === undefined || (typeof checkpoint.lastReplyClientId === 'string' &&
+      checkpoint.lastReplyClientId.length > 0 && checkpoint.lastReplyClientId.length <= 128))
+    && (checkpoint.terminalReply === undefined || (checkpoint.readOutcome === 'completed' &&
+      typeof checkpoint.terminalReply === 'string' && checkpoint.terminalReply.length <= MAX_REMOTE_READ_TERMINAL_REPLY_CHARS))
+    && (checkpoint.terminalReplyHash === undefined || (checkpoint.terminalReply?.length === MAX_REMOTE_READ_TERMINAL_REPLY_CHARS &&
+      typeof checkpoint.terminalReplyHash === 'string' && /^[a-f0-9]{64}$/.test(checkpoint.terminalReplyHash)))
     && typeof checkpoint.runId === 'string' && /^[0-9a-f-]{36}$/.test(checkpoint.runId)
     && typeof checkpoint.cursor === 'number' && Number.isSafeInteger(checkpoint.cursor) && checkpoint.cursor >= 0
     && (checkpoint.partialLine === undefined || checkpoint.partialLine === null
@@ -85,7 +96,9 @@ export function isRemoteRunReadCheckpoint(value: unknown): value is RemoteRunRea
 
 type TerminalReadOutcome = 'completed' | 'ended' | 'failed' | 'cancelled' | 'invalid' | 'unresolved-request';
 
-export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, projection?: RemoteEventProjection) {
+export function createRemoteRunReader(
+  checkpoint: RemoteRunReadCheckpoint, projection?: RemoteEventProjection, retainTerminalReply = false,
+) {
   let position = checkpoint;
   return async (invoke: RemoteAgentInvoke, persistPage?: PersistRemoteReadPage): Promise<TerminalReadOutcome | 'pending'> => {
     if (position.readOutcome) return position.readOutcome;
@@ -117,6 +130,8 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, proje
     let readOutcome: TerminalReadOutcome | undefined = run.missing ? 'ended' : undefined;
     let start = 0;
     let terminalOffset = cursor;
+    let terminalReply: string | undefined;
+    let terminalReplyHash: string | undefined;
     while (!readOutcome) {
       const end = bytes.indexOf(0x0a, start);
       if (end < 0) break;
@@ -133,12 +148,21 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, proje
       } else if (item?.t === 'event') {
         const event = item.event as AgentEvent | undefined;
         if (!event || event.turnScope === 'background') continue;
-        const outcome = event.data as { cancelled?: unknown; status?: unknown } | undefined;
+        const outcome = event.data as { cancelled?: unknown; status?: unknown; result?: unknown } | undefined;
         if (isTerminalAgentErrorEvent(event)) readFailed = true;
         if (isProductTurnDoneEvent(event)) {
           terminalOffset = offset;
           if (outcome?.cancelled === true || outcome?.status === 'cancelled') readOutcome = 'cancelled';
-          else readOutcome = readFailed || outcome?.status === 'failed' ? 'failed' : 'completed';
+          else {
+            readOutcome = readFailed || outcome?.status === 'failed' ? 'failed' : 'completed';
+            if (retainTerminalReply && readOutcome === 'completed' && typeof outcome?.result === 'string') {
+              const text = stripInternalWebCitations(outcome.result).trim();
+              terminalReply = text.slice(-MAX_REMOTE_READ_TERMINAL_REPLY_CHARS) || undefined;
+              if (text.length > MAX_REMOTE_READ_TERMINAL_REPLY_CHARS) {
+                terminalReplyHash = createHash('sha256').update(text).digest('hex');
+              }
+            }
+          }
         } else {
           sourceEvents.push({ offset, event });
         }
@@ -164,6 +188,8 @@ export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint, proje
       partialLine: !readOutcome || unresolved ? partialLine : undefined,
       readFailed,
       readOutcome,
+      ...(terminalReply ? { terminalReply } : {}),
+      ...(terminalReplyHash ? { terminalReplyHash } : {}),
     };
     for (const { offset, event } of sourceEvents) append(offset, nextProjection?.project(event) ?? [event]);
     if (nextProjection && readOutcome && readOutcome !== 'invalid') {

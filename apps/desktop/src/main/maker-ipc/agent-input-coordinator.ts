@@ -1,6 +1,6 @@
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedCompactBarrier, nextSessionClearBoundary, toggleQueueLock, updateInteractionLock } from './sessionControlCore.js';
-import { bindRemoteRunResume, type RemoteRunResumePin } from '../remote-agent/controller/readRecovery';
+import { bindRemoteRunResume, readRemoteRunResume, type RemoteRunResumePin } from '../remote-agent/controller/readRecovery';
 import { isSteerDeliveryUncertainError } from './steerDeliveryCore.js';
 import { compactDispatchReceipt, compactDispatchException, isSessionRunningError } from './compactDispatchReceiptCore.js';
 import type { UserReplayTarget } from './agentHandoff.js';
@@ -504,6 +504,10 @@ export interface AgentInputCoordinatorDeps {
     providerGroupOnly?: true,
   ) => void;
   shouldHoldTurnForSleep?: (sessionId: string, item: AgentInputQueuedMessage, signals: NetworkRecoveryErrorSignals) => boolean;
+  onInputReplacingRemoteRecovery?: (sessionId: string, item: AgentInputQueuedMessage, automatic: boolean) => void;
+  onEndedRemoteRunRetryQueued?: (sessionId: string, token: number, retryClientId: string) => void;
+  onUnownedRemoteRunEnded?: (sessionId: string) => void;
+  claimEndedRemoteRun?: (sessionId: string, token: number, owner: RemoteTurnRecoveryOwner) => boolean;
   onNetworkRecoverableError?: (
     sessionId: string,
     signals: NetworkRecoveryErrorSignals,
@@ -1325,6 +1329,17 @@ type DirectInputReceipt = {
   confirmed: boolean;
 };
 
+export type RemoteTurnRecoveryOwner =
+  | { kind: 'queued'; active: ActiveTurn; clientId: string }
+  | { kind: 'direct'; receipt: DirectInputReceipt; runtime: object; instanceId: string; generation: number; clientId: string };
+
+export function sameRemoteTurnRecoveryOwner(a: RemoteTurnRecoveryOwner, b: RemoteTurnRecoveryOwner): boolean {
+  if (a.clientId !== b.clientId) return false;
+  if (a.kind === 'queued') return b.kind === 'queued' && a.active === b.active;
+  return b.kind === 'direct' && a.receipt === b.receipt && a.runtime === b.runtime &&
+    a.instanceId === b.instanceId && a.generation === b.generation;
+}
+
 export type DirectInputRecoveryReceipt = (() => void) & { confirm?: () => void };
 
 export class AgentInputCoordinator {
@@ -1336,6 +1351,8 @@ export class AgentInputCoordinator {
   }>();
   private readonly undispatchedQueueHeadRecoveries = new WeakSet<object>();
   private readonly undispatchedActiveTurnRecoveries = new WeakSet<object>();
+  private readonly remoteWorkerReadRecoveryHeads = new WeakSet<object>();
+  private readonly workerRecoverySteers = new WeakMap<AgentInputQueuedMessage, string[]>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
   private readonly providerGroupOnlyDirectInputs = new WeakSet<AgentInputQueuedMessage>();
 
@@ -2499,6 +2516,7 @@ export class AgentInputCoordinator {
       schedulerOrigin || preservesReportRecovery || preservesStartupAdmissionRecovery || preservesRemoteStartupRecovery;
     const preservesAutoResume = preservesSharedReconnect || preservesExistingRecovery || queuesBehindQuotaReopen;
     if (!preservesAutoResume) {
+      this.deps.onInputReplacingRemoteRecovery?.(sessionId, item, automaticOrigin);
       this.cancelPreparedAutoResume(sessionId, state);
     }
     if (uiContinuation) {
@@ -2600,6 +2618,7 @@ export class AgentInputCoordinator {
     this.priorityInputs.add(item);
     this.rememberEnqueuedClientId(state, item.clientId);
     this.cancelRemoteStartupLease(state, { clearProjection: true });
+    this.deps.onInputReplacingRemoteRecovery?.(sessionId, item, true);
     this.cancelPreparedAutoResume(sessionId, state);
     this.deps.onAutomaticEnqueue?.(sessionId, item);
     state.autoResumePending = null;
@@ -3188,6 +3207,8 @@ export class AgentInputCoordinator {
           workerSource = receipt.item;
         }
         if (workerSource && workerInputs.has(workerSource.createOpts)) {
+          const steers = this.workerRecoverySteers.get(workerSource) ?? [];
+          this.workerRecoverySteers.set(workerSource, [...steers, item.clientId]);
           workerRecoverySource = {
             runtime: steerRuntime,
             item: workerSource,
@@ -3464,7 +3485,9 @@ export class AgentInputCoordinator {
         workerRecoverySource,
       };
       const persisted = await this.persistAcceptedUserMessage(sessionId, detachedAcceptedTurn);
-      if (opts?.touchUserSend && persisted === 'persisted') this.touchUserSend(sessionId);
+      if (opts?.touchUserSend && persisted === 'persisted') {
+        this.touchAcceptedSteerUserSend(sessionId, createdAt, workerRecoverySource);
+      }
       log.info('steer accepted after marker cancellation; persisted without reopening boundary', {
         sessionId,
         clientId: item.clientId,
@@ -3557,7 +3580,7 @@ export class AgentInputCoordinator {
       if (releasedSteerMarker) this.scheduleDrain(sessionId, 'steer-persistence-settled');
       return finishSteerRequest(true);
     }
-    if (opts?.touchUserSend) this.touchUserSend(sessionId);
+    if (opts?.touchUserSend) this.touchAcceptedSteerUserSend(sessionId, createdAt, workerRecoverySource);
     const latest = this.getState(sessionId);
     if (
       latest.activeTurn?.item?.clientId === item.clientId &&
@@ -4328,8 +4351,15 @@ export class AgentInputCoordinator {
       }
       if (!automatic && isManualUiOrigin(head.origin)) this.manualUiInputs.add(head);
     }
+    const bindEndedRetry = (clientId: string) => {
+      if (networkWait?.remoteRun && previousErrorReason === REMOTE_RUN_ENDED_REASON) {
+        this.deps.onEndedRemoteRunRetryQueued?.(sessionId, networkWait.token, clientId);
+      }
+    };
     if (waitingQueueHead && networkWait?.remoteRun) {
       const head = retryRow!;
+      if (this.remoteWorkerReadRecoveryHeads.has(recovery)) head.autoResume = true;
+      bindEndedRetry(head.clientId);
       head.createOpts = { ...head.createOpts };
       bindRemoteRunResume(head.createOpts, networkWait.remoteRun);
     }
@@ -4435,6 +4465,7 @@ export class AgentInputCoordinator {
         this.safetyRefusalRetryMeta.set(item, deriveSafetyRefusalRetryIds(item, recovery.item.clientId));
       }
       state.pendingQueue.unshift(item, ...replayFollowers);
+      bindEndedRetry(item.clientId);
       for (const queued of [item, ...replayFollowers].reverse()) this.prependPendingCompactWaitClientId(state, queued.clientId);
       this.deps.onUiRetry?.(
         sessionId,
@@ -4469,6 +4500,14 @@ export class AgentInputCoordinator {
       return this.getProjection(sessionId);
     }
     const state = this.getState(sessionId);
+    const remoteReadToken = state.networkRecoveryWait?.token;
+    if (remoteReadToken !== undefined && state.recovery && this.remoteWorkerReadRecoveryHeads.has(state.recovery) &&
+      isNetworkRecoveryCandidateCurrent(state, remoteReadToken)) {
+      clearErrorProjectionSignals(state);
+      this.discardRemoteReadRecovery(sessionId, remoteReadToken, true);
+      this.scheduleDrain(sessionId, 'clear-remote-read-error');
+      return this.getProjection(sessionId);
+    }
     if (state.error === null && state.detachedSteerPersistenceError !== null &&
         this.toProjection(sessionId, state).error === state.detachedSteerPersistenceError.message) {
       state.detachedSteerPersistenceError = null;
@@ -5386,6 +5425,11 @@ export class AgentInputCoordinator {
     let directGroupOnlyItem: AgentInputQueuedMessage | undefined;
     let directCanContinue = false;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
+    const endedOwner = type === 'error' && signals?.reason === REMOTE_RUN_ENDED_REASON
+      ? this.activeTurnRecoveryOwner(sessionId) : null;
+    if (!endedOwner && type === 'error' && signals?.reason === REMOTE_RUN_ENDED_REASON) {
+      this.deps.onUnownedRemoteRunEnded?.(sessionId);
+    }
     if (runtime && meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime)) {
       const receipt = this.directInputReceipts.get(runtime);
       if (receipt && receipt.generation === meta.sessionTurnGeneration) {
@@ -5405,8 +5449,10 @@ export class AgentInputCoordinator {
             } else {
               directCanContinue = true;
             }
-          } else if (this.canRecoverDirectWorkerTurn(sessionId, receipt.item, message, signals))
+          } else if (this.canRecoverDirectWorkerTurn(sessionId, receipt.item, message, signals) &&
+            (signals?.reason !== REMOTE_RUN_ENDED_REASON || endedOwner?.kind === 'direct')) {
             directItem = receipt.item;
+          }
           else directCanContinue = true;
         }
       }
@@ -5452,7 +5498,9 @@ export class AgentInputCoordinator {
         runtime === steerRecovery.runtime &&
         meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime) &&
         meta.sessionTurnGeneration === active.vendorTurnGeneration &&
-        this.canRecoverDirectWorkerTurn(sessionId, steerRecovery.item, message, signals)
+        (signals?.reason === REMOTE_RUN_ENDED_REASON
+          ? endedOwner?.kind === 'queued' && endedOwner.clientId === steerRecovery.item.clientId
+          : this.canRecoverDirectWorkerTurn(sessionId, steerRecovery.item, message, signals))
           ? steerRecovery.item : undefined;
       const activePastDispatchHooks =
         Boolean(active?.persisted) && active?.dispatchLifecycle !== 'awaiting-dispatch-hooks';
@@ -5531,7 +5579,8 @@ export class AgentInputCoordinator {
           this.scheduleDrainAfterExternalTurnSettles(sessionId, 'scheduler-prompt-terminal-error');
           return;
         }
-        if (outcome === 'kept' && item && this.tryWaitForEndedRemoteRun(sessionId, state, item, message, signals)) return;
+        if (outcome === 'kept' && item &&
+          this.tryWaitForEndedRemoteRun(sessionId, state, item, message, signals, endedOwner)) return;
         if (outcome === 'kept' && item && this.tryHoldTurnForSleep(sessionId, state, item, message, signals)) return;
         const previousError = state.error;
         const preferProviderGroup =
@@ -9061,6 +9110,7 @@ export class AgentInputCoordinator {
     clearErrorProjectionSignals(state);
     state.stickyError = null;
     state.recovery = { kind: 'queue-head', clientId: item.clientId };
+    if (readRemoteRunResume(item.createOpts)) this.notifyUndispatchedInputFailure(sessionId, item, state, 'queue-head');
   }
 
   private cancelPreSendActiveTurn(
@@ -9614,6 +9664,19 @@ export class AgentInputCoordinator {
 
   private touchUserSend(sessionId: string, atMs?: number, preserveReconnect = false): void {
     this.noteUserAction(sessionId, preserveReconnect);
+    this.persistUserSendActivity(sessionId, atMs);
+  }
+
+  private touchAcceptedSteerUserSend(sessionId: string, createdAt: string, source?: ActiveTurn['workerRecoverySource']): void {
+    const state = this.getState(sessionId);
+    if (source && state.errorReason === REMOTE_RUN_ENDED_REASON && this.hasMatchingWorkerRecovery(state, source)) {
+      this.persistUserSendActivity(sessionId, Date.parse(createdAt));
+    } else {
+      this.touchUserSend(sessionId);
+    }
+  }
+
+  private persistUserSendActivity(sessionId: string, atMs?: number): void {
     void this.deps.touchUserSend(sessionId, atMs).catch((err) => {
       log.warn('touchUserSend failed', { sessionId, error: errorMessage(err) });
     });
@@ -9670,14 +9733,15 @@ export class AgentInputCoordinator {
     if (
       state.recovery?.kind === 'active-turn' &&
       state.recovery.item.clientId === source.item.clientId &&
-      isContinuationOnlyAutoResumeReason(state.autoResumePending?.reason)
+      (isContinuationOnlyAutoResumeReason(state.autoResumePending?.reason) ||
+        (state.errorReason === REMOTE_RUN_ENDED_REASON && isNetworkRecoveryCandidateCurrent(state)))
     ) return true;
-    return state.autoResumeAttemptToken !== null &&
-      Array.from(this.pendingAutoResumeRecoveries.values()).some((pending) =>
-        pending.stateRef === state && pending.attemptToken === state.autoResumeAttemptToken &&
-        pending.recovery.item.clientId === source.item.clientId &&
-        isContinuationOnlyAutoResumeReason(pending.autoResumeInfo?.reason),
-      );
+    return Array.from(this.pendingAutoResumeRecoveries.values()).some((pending) =>
+      pending.stateRef === state && pending.recovery.item.clientId === source.item.clientId &&
+      ((pending.recoveryOwner === 'network-recovery' && pending.errorReason === REMOTE_RUN_ENDED_REASON) ||
+        (state.autoResumeAttemptToken !== null && pending.attemptToken === state.autoResumeAttemptToken &&
+          isContinuationOnlyAutoResumeReason(pending.autoResumeInfo?.reason))),
+    );
   }
 
   private removePendingCompactWaitClientId(state: SessionInputState, clientId: string): void {
@@ -9948,33 +10012,68 @@ export class AgentInputCoordinator {
     );
   }
 
-  activeTurnRecoveryOwner(sessionId: string, onRejected?: (reason: string) => void): SuppressedTurnErrorOwner | null {
+  private currentRemoteTurn(
+    sessionId: string, onRejected?: (reason: string) => void,
+  ): { owner: RemoteTurnRecoveryOwner; item: AgentInputQueuedMessage } | null {
     const state = this.states.get(sessionId);
     const active = state?.activeTurn;
-    if (!active?.item || !isActiveTurnDispatched(active)) {
-      onRejected?.('no-dispatched-turn');
-      return null;
+    const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
+    const generation = this.deps.getTurnGeneration?.(sessionId);
+    const reject = (reason: string) => { onRejected?.(reason); return null; };
+    if (this.isExecutionPaused(sessionId) || state?.queueAbortPending || state?.recovery) return reject('turn-recovery-blocked');
+    let item: AgentInputQueuedMessage;
+    let owner: RemoteTurnRecoveryOwner;
+    if (active) {
+      if (!active.item || active.stopped || !isActiveTurnDispatched(active)) return reject('no-dispatched-turn');
+      const steer = active.workerRecoverySource;
+      item = !active.persisted && steer && runtime === steer.runtime && !steer.signal.aborted &&
+        steer.recoveryAbandonment === state?.workerRecoveryAbandonment &&
+        generation === active.vendorTurnGeneration ? steer.item : active.item;
+      if (state?.pendingQueue.some(row => !isAutomaticOriginItem(row) && !row.originalSyntheticTrigger)) {
+        return reject('pending-user-input');
+      }
+      owner = { kind: 'queued', active, clientId: item.clientId };
+    } else {
+      const receipt = runtime ? this.directInputReceipts.get(runtime) : undefined;
+      const instanceId = readSessionInstanceId(runtime);
+      if (!runtime || !instanceId || !receipt?.confirmed || receipt.signal.aborted || receipt.generation !== generation ||
+        receipt.item.createOpts.orcaRole !== 'worker' || receipt.item.directSessionRecovery ||
+        this.providerGroupOnlyDirectInputs.has(receipt.item)) return reject('no-dispatched-turn');
+      if (state?.queuePaused || state?.pendingQueue.length) return reject('pending-user-input');
+      item = receipt.item;
+      owner = { kind: 'direct', receipt, runtime, instanceId, generation, clientId: item.clientId };
     }
-    const reason = active.item.sharedTaskAuthor ? 'inbound-shared-turn'
-      : isRemoteRunEndedContinuationPrompt(active.item.text) ? 'continuation-already-used'
-        : state?.pendingQueue.some(item => !isAutomaticOriginItem(item) && !item.originalSyntheticTrigger) ? 'pending-user-input'
-          : undefined;
-    if (reason) {
-      onRejected?.(reason);
-      return null;
-    }
-    return { generation: active.generation, clientId: active.item.clientId };
+    if (item.sharedTaskAuthor) return reject('inbound-shared-turn');
+    if (isRemoteRunEndedContinuationPrompt(item.text)) return reject('continuation-already-used');
+    return { owner, item };
   }
 
-  remoteReadSchedulerOrigin(sessionId: string, owner: SuppressedTurnErrorOwner): AgentInputQueuedMessage['origin'] {
-    if (!this.isCurrentTurnRecoveryOwner(sessionId, owner)) return undefined;
-    const item = this.states.get(sessionId)?.activeTurn?.item;
-    return item ? item.origin ?? this.quotaScheduleOrigins.get(item) : undefined;
+  activeTurnRecoveryOwner(sessionId: string, onRejected?: (reason: string) => void): RemoteTurnRecoveryOwner | null {
+    return this.currentRemoteTurn(sessionId, onRejected)?.owner ?? null;
   }
 
-  isCurrentTurnRecoveryOwner(sessionId: string, owner: SuppressedTurnErrorOwner): boolean {
+  remoteWorkerSteerClientIds(sessionId: string, owner?: RemoteTurnRecoveryOwner): readonly string[] | undefined {
+    if (owner) {
+      const current = this.currentRemoteTurn(sessionId);
+      return current && sameRemoteTurnRecoveryOwner(current.owner, owner) ? this.workerRecoverySteers.get(current.item) : undefined;
+    }
+    const recovery = this.states.get(sessionId)?.recovery;
+    return recovery?.kind === 'active-turn' ? this.workerRecoverySteers.get(recovery.item) : undefined;
+  }
+
+  remoteReadSchedulerOrigin(sessionId: string, owner: RemoteTurnRecoveryOwner): AgentInputQueuedMessage['origin'] {
+    const current = this.currentRemoteTurn(sessionId);
+    if (!current || !sameRemoteTurnRecoveryOwner(current.owner, owner)) return undefined;
+    return current.item.origin ?? this.quotaScheduleOrigins.get(current.item);
+  }
+
+  isCurrentTurnRecoveryOwner(sessionId: string, owner: RemoteTurnRecoveryOwner): boolean {
     const current = this.activeTurnRecoveryOwner(sessionId);
-    return current?.generation === owner.generation && current.clientId === owner.clientId;
+    return current !== null && sameRemoteTurnRecoveryOwner(current, owner);
+  }
+
+  isExecutingTurn(sessionId: string): boolean {
+    return this.hasActiveDispatchedTurn(sessionId) || this.deps.isTurnRunning(sessionId);
   }
 
   hasActiveDispatchedTurn(sessionId: string): boolean {
@@ -10179,13 +10278,14 @@ export class AgentInputCoordinator {
     sessionId: string,
     state: SessionInputState,
     item: AgentInputQueuedMessage,
-    message?: string,
-    signals?: Omit<NetworkRecoveryErrorSignals, 'message'>,
+    message: string | undefined,
+    signals: Omit<NetworkRecoveryErrorSignals, 'message'> | undefined,
+    owner: RemoteTurnRecoveryOwner | null = null,
   ): boolean {
     if (signals?.reason !== REMOTE_RUN_ENDED_REASON || this.isExecutionPaused(sessionId)
         || isRemoteRunEndedContinuationPrompt(item.text)) return false;
     state.error = message ?? state.error ?? signals.reason;
-    this.notifyNetworkRecoverableError(sessionId, item, message, signals);
+    this.notifyNetworkRecoverableError(sessionId, item, message, signals, false, undefined, owner);
     if (!isNetworkRecoveryCandidateCurrent(state)) return false;
     this.emit(sessionId);
     return true;
@@ -10216,11 +10316,14 @@ export class AgentInputCoordinator {
     signals?: Omit<NetworkRecoveryErrorSignals, 'message'>,
     beforeDispatch = false,
     sleepHeld = this.deps.shouldHoldTurnForSleep?.(sessionId, item, { ...signals, message }) === true,
+    endedOwner: RemoteTurnRecoveryOwner | null = null,
   ): void {
     const state = this.states.get(sessionId);
     if (!state || !this.willNotifyNetworkRecoverableError(state, item, beforeDispatch)) return;
     if (!sleepHeld && classifyNetworkRecoveryReason({ ...(signals ?? {}), message, isOffline: true }) === null) return;
     const token = ++this.networkRecoveryWaitSeq;
+    if (signals?.reason === REMOTE_RUN_ENDED_REASON && this.deps.claimEndedRemoteRun &&
+      (!endedOwner || endedOwner.clientId !== item.clientId || !this.deps.claimEndedRemoteRun(sessionId, token, endedOwner))) return;
     state.networkRecoveryWait = {
       expiresAt: null,
       reason: null,
@@ -10322,7 +10425,9 @@ export class AgentInputCoordinator {
     message?: string,
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
   ): boolean {
-    return isUnexpectedWorkerStreamEnd({ ...signals, message })
+    return (signals?.reason === REMOTE_RUN_ENDED_REASON && item.createOpts.orcaRole === 'worker' &&
+      !item.directSessionRecovery && !this.providerGroupOnlyDirectInputs.has(item)) ||
+      isUnexpectedWorkerStreamEnd({ ...signals, message })
       || this.isResumableTurnErrorCandidate(sessionId, message, signals, item)
       || this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, false) !== null;
   }
@@ -10643,6 +10748,15 @@ export class AgentInputCoordinator {
     return Boolean(state?.errorReason === REMOTE_RUN_ENDED_REASON && isNetworkRecoveryCandidateCurrent(state, token));
   }
 
+  endedRemoteWorkerCandidate(sessionId: string): number | undefined {
+    const state = this.states.get(sessionId);
+    if (!state || !this.isEndedRemoteRunWait(sessionId)) return undefined;
+    const recovery = state.recovery;
+    const item = recovery?.kind === 'active-turn' ? recovery.item
+      : recovery?.kind === 'queue-head' ? state.pendingQueue.find(row => row.clientId === recovery.clientId) : undefined;
+    return item?.createOpts.orcaRole === 'worker' ? state.networkRecoveryWait?.token : undefined;
+  }
+
   snapshotNetworkRecovery(sessionId: string, token: number): NetworkRecoverySnapshot | null {
     const state = this.states.get(sessionId);
     if (!state || !isNetworkRecoveryCandidateCurrent(state, token) || !state.error) {
@@ -10695,6 +10809,7 @@ export class AgentInputCoordinator {
     sessionId: string,
     snapshot: NetworkRecoverySnapshot,
     generation: number,
+    remoteWorkerRead = false,
   ): number | null {
     const state = this.getState(sessionId);
     if (
@@ -10714,6 +10829,9 @@ export class AgentInputCoordinator {
       ? state.pendingQueue.find((item) => item.clientId === snapshot.item.clientId)
       : undefined;
     const item = { ...sanitizeQueuedMessageForPersistence(queued ?? snapshot.item) };
+    if (snapshot.errorReason === REMOTE_RUN_ENDED_REASON && snapshot.item.createOpts.orcaRole === 'worker') {
+      item.createOpts = { ...item.createOpts, orcaRole: 'worker' };
+    }
     if (isSchedulerManagedInput(item)) {
       this.quotaScheduleOrigins.set(item, item.origin!);
       item.origin = undefined;
@@ -10722,6 +10840,7 @@ export class AgentInputCoordinator {
       if (queued) state.pendingQueue.splice(state.pendingQueue.indexOf(queued), 1);
       state.pendingQueue.unshift(item);
       state.recovery = { kind: 'queue-head', clientId: item.clientId };
+      if (remoteWorkerRead) this.remoteWorkerReadRecoveryHeads.add(state.recovery);
       if (snapshot.undispatchedQueueHead === true) this.undispatchedQueueHeadRecoveries.add(state.recovery);
     } else {
       state.recovery = { kind: 'active-turn', item };
@@ -10763,7 +10882,9 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
   }
 
-  discardRemoteReadRecovery(sessionId: string, token: number, completedOrError: boolean | string): void {
+  discardRemoteReadRecovery(
+    sessionId: string, token: number, completedOrError: boolean | string, opts?: { resumeQueue: boolean },
+  ): void {
     const state = this.getState(sessionId);
     if (!isNetworkRecoveryCandidateCurrent(state, token)) return;
     const recovery = state.recovery;
@@ -10778,6 +10899,9 @@ export class AgentInputCoordinator {
     if (typeof completedOrError === 'string') state.error = completedOrError;
     else if (completedOrError) state.error = null;
     this.emit(sessionId);
+    if (opts?.resumeQueue && discarded && state.pendingQueue.length > 0) {
+      this.scheduleDrain(sessionId, 'remote-read-completed');
+    }
   }
 
   cancelNetworkRecoveryWait(sessionId: string, token?: number): AgentInputProjection {
@@ -11444,7 +11568,8 @@ export class AgentInputCoordinator {
         return;
       }
       if (outcome === 'kept' && active.item && terminalEvent.supersededByUser !== true &&
-          this.tryWaitForEndedRemoteRun(sessionId, state, active.item, terminalEvent.message, terminalEvent.signals)) {
+          this.tryWaitForEndedRemoteRun(sessionId, state, active.item, terminalEvent.message, terminalEvent.signals,
+            { kind: 'queued', active, clientId: active.item.clientId })) {
         if (deferredPersistSuppressed) {
           this.notifyResumableTurnErrorDiscarded(sessionId, {
             surfaceError: false,

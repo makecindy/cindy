@@ -2221,6 +2221,25 @@ describe('OrcaTeamService', () => {
     expect(h.deps.sendAutoBridgeToLead).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('keeps report ownership across remote recovery (reported explicitly: %s)', async reported => {
+    let generation = 1;
+    const runtime = { isTurnRunning: () => false, getTurnGeneration: () => generation };
+    const h = createDeps({ getLiveSession: () => runtime });
+    const sessionId = 'worker-session-1';
+    await h.service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: sessionId, message: 'Original assignment' });
+    const interrupted = h.service.captureWorkerTerminalTurn(sessionId);
+    expect(h.service.hasPendingWorkerReport(sessionId)).toBe(true);
+    generation++;
+    await h.service.handleWorkerTurnStarted(sessionId);
+    const continuation = h.service.captureWorkerTerminalTurn(sessionId);
+    expect(continuation.autoBridgeIdentity).toBe(interrupted.autoBridgeIdentity);
+    if (reported) await h.service.captureLocalWorkerReport(sessionId)(true, { delivered: true });
+    await h.service.handleWorkerTerminalTurn({ sessionId, status: 'done', finalText: 'Recovered result', capture: continuation });
+    expect(h.getWorker().status).toBe('done');
+    if (reported) expect(h.deps.sendAutoBridgeToLead).not.toHaveBeenCalled();
+    else expect(h.deps.sendAutoBridgeToLead).toHaveBeenCalledExactlyOnceWith('lead-1', expect.stringContaining('Recovered result'), 'worker-1');
+  });
+
   it('notifies Lead completion only when its last manual report settles, even before Worker terminal', async () => {
     const onLeadWorkerReportsSettled = vi.fn();
     const h = createDeps({ onLeadWorkerReportsSettled });

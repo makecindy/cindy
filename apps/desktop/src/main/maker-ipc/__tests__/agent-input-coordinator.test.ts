@@ -20902,6 +20902,44 @@ describe('Orca report durable recovery', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['ack', 'persist'] as const)('keeps an ended remote Worker wait when steer %s finishes late', async boundary => {
+    const workerInputs = new WeakSet<object>();
+    const onNetworkRecoverableError = vi.fn();
+    const h = createHarness({ workerInputs, onNetworkRecoverableError });
+    const runtime = { instanceId: 'remote-worker' };
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(1);
+    h.setRunning(true);
+    const assignment = makeItem('original', 'implement parser');
+    assignment.createOpts.orcaRole = 'worker';
+    workerInputs.add(assignment.createOpts);
+    const revoke = h.coordinator.rememberDirectWorkerInput(runtime, 1, assignment, h.coordinator.getInputAbortSignal('worker'));
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const hold = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    if (boundary === 'ack') h.steerToAgent.mockImplementationOnce(hold);
+    else mocks.createMessage.mockImplementationOnce(async () => { await hold(); return {}; });
+    const steering = h.coordinator.steerControlInput('worker', { item: makeItem('steer', 'include tests') }, { session: runtime, turnGeneration: 1 });
+    await entered.promise;
+    try {
+      expect(h.coordinator.activeTurnRecoveryOwner('worker')?.clientId).toBe('original');
+      h.setRunning(false);
+      h.coordinator.onTurnEvent('worker', 'error', 'Original run ended', { reason: REMOTE_RUN_ENDED_REASON },
+        { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+      expect(onNetworkRecoverableError).toHaveBeenCalledOnce();
+      expect(h.coordinator.endedRemoteWorkerCandidate('worker')).toBe(onNetworkRecoverableError.mock.calls[0]?.[3]);
+    } finally {
+      release.resolve();
+      await steering;
+      revoke();
+    }
+    expect(h.coordinator.isEndedRemoteRunWait('worker')).toBe(true);
+    expect(h.coordinator.getProjection('worker').errorReason).toBe(REMOTE_RUN_ENDED_REASON);
+  });
+
   it('hands scheduled companion quota failure to waiting instead of candidate fallback', async () => {
     const h = createHarness();
     const recovery = wireHostReportRecovery(h);
@@ -21341,7 +21379,7 @@ describe('Orca report durable recovery', () => {
       rollbackAgentIslandUserPrompt: () => {}, discardQueuedAttachmentOwnership: () => {},
       orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback: discardedCallback },
       orcaTeamServiceForEvents: undefined, settleUndispatchedInterruptedAutoResume: () => {},
-      finalizeUndispatchedClaimedRetry: () => {}, schedulerQueuedPromptDiscardWatchers: new Map(),
+      finalizeUndispatchedClaimedRetry: () => {}, finishRemoteWorkerTerminal: () => {}, schedulerQueuedPromptDiscardWatchers: new Map(),
       schedulerQueuedPromptPreparations: new Map(),
     };
     try {

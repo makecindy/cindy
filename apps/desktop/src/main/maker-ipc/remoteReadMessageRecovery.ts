@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { AgentKind } from '@cindy/maker-core';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
-import { and, desc, eq, gte, isNull, notLike, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, notInArray, notLike, or, sql } from 'drizzle-orm';
 import type { AgentMeta } from '../../renderer/lib/ccAgent.types.js';
 import { capToolResultTextForPersist } from '../../shared/toolResultPersistCap.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -13,6 +13,7 @@ import { remoteAgentEventMapper } from '../remote-agent/controller/eventMap.js';
 import type { RecoveredRemoteEvent, RemoteRunReadCheckpoint } from '../remote-agent/controller/readRecovery.js';
 import { projectQuietScheduledOutput } from '../scheduler-host/silent-output.js';
 import { redactToolInputForUntrustedBoundary } from '../toolInputRedaction.js';
+import { extractPlainText } from './agentHandoff.js';
 import { isFullAssistantTextBoundary } from './sessionEventStreamCore.js';
 
 type RecoveredMessage = Parameters<typeof createMessage>[1];
@@ -41,6 +42,7 @@ async function replayRemoteReadMessages(
 ): Promise<RemoteRunReadCheckpoint> {
   const mapEvent = agentKind === 'acp' ? undefined : remoteAgentEventMapper(agentKind);
   let assistant = checkpoint.assistant;
+  let lastReplyClientId = checkpoint.lastReplyClientId;
   for (const { offset, projectionIndex, event: wireEvent } of events) {
     const eventIdentity = projectionIndex ? `${offset}:${projectionIndex}` : offset;
     const event = projectQuietScheduledOutput(mapEvent?.(wireEvent) ?? wireEvent);
@@ -72,6 +74,7 @@ async function replayRemoteReadMessages(
         agentMeta: { ...agentMeta, ...(agentMessageId ? { agentMessageId } : {}),
           ...(typeof data.phase === 'string' ? { assistantPhase: data.phase } : {}) },
       }, existing, cursor);
+      if (content.trim()) lastReplyClientId = persistId;
       assistant = event.standaloneText || isFullAssistantTextBoundary(agentKind, event) || (!content && !existing) ? undefined
         : { clientId: persistId, nativeId: nativeId ?? (sameBlock ? assistant?.nativeId : undefined) };
     } else if (event.type === 'tool_use' && typeof data.toolName === 'string') {
@@ -99,7 +102,7 @@ async function replayRemoteReadMessages(
       }
     }
   }
-  return { ...checkpoint, assistant };
+  return { ...checkpoint, assistant, ...(lastReplyClientId ? { lastReplyClientId } : {}) };
 }
 
 export async function persistRemoteReadMessages(input: {
@@ -151,4 +154,51 @@ export async function persistRemoteReadMessages(input: {
       }
     },
   }, checkpoint, events, agentKind);
+}
+
+export async function readRecoveredAssistantReply(
+  sessionId: string, startedAt: number, checkpoint: RemoteRunReadCheckpoint,
+): Promise<string> {
+  const { terminalReply, terminalReplyHash, lastReplyClientId: clientId } = checkpoint;
+  if (!clientId) return terminalReply ?? '';
+  const [row] = await getDbClient().drizzle.select({ content: messages.content }).from(messages)
+    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId), eq(messages.role, 'assistant'),
+      isNull(messages.rewindAt), gte(messages.createdAt, startedAt))).limit(1);
+  const text = row?.content ? extractPlainText(row.content) : '';
+  if (!terminalReply) return text;
+  const plainText = stripInternalWebCitations(text).trim();
+  const sameReply = terminalReplyHash ? createHash('sha256').update(plainText).digest('hex') === terminalReplyHash
+    : plainText === terminalReply;
+  return sameReply ? text : terminalReply;
+}
+
+export async function readRemoteWorkerInputBoundary(
+  sessionId: string, clientId: string, saved?: { lastInputClientId: string; steerClientIds?: readonly string[] },
+): Promise<string | undefined> {
+  const base = and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'), isNull(messages.rewindAt));
+  const db = getDbClient().drizzle;
+  const [assignment] = await db.select({ clientId: messages.clientId }).from(messages)
+    .where(and(base, eq(messages.clientId, clientId))).limit(1);
+  if (!assignment) return undefined;
+  if (saved?.steerClientIds?.length) {
+    const [anchor] = await db.select({ rowId: sql<number>`${messages}.rowid` }).from(messages)
+      .where(and(base, eq(messages.clientId, saved.lastInputClientId))).limit(1);
+    if (!anchor) return undefined;
+    const [unexpected] = await db.select({ clientId: messages.clientId }).from(messages)
+      .where(and(base, sql`${messages}.rowid > ${anchor.rowId}`, notInArray(messages.clientId, [...saved.steerClientIds]))).limit(1);
+    return unexpected ? undefined : saved.lastInputClientId;
+  }
+  const [latest] = await db.select({ clientId: messages.clientId }).from(messages)
+    .where(base).orderBy(desc(sql`${messages}.rowid`)).limit(1);
+  return latest?.clientId;
+}
+
+export async function readWorkerReplyBeforeInterruption(sessionId: string, clientId: string, turnStartedAt: number): Promise<string | undefined> {
+  const db = getDbClient().drizzle;
+  const [row] = await db.select({ clientId: messages.clientId }).from(messages).where(and(
+    eq(messages.sessionId, sessionId), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
+    gte(messages.createdAt, turnStartedAt),
+    sql`${messages}.rowid > (SELECT rowid FROM messages WHERE session_id = ${sessionId} AND client_id = ${clientId})`,
+  )).orderBy(desc(sql`${messages}.rowid`)).limit(1);
+  return row?.clientId;
 }

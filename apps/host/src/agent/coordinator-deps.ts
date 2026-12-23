@@ -167,6 +167,10 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     now: Date.now,
     assertNewInputAccepted: deps.maintenance?.assertAccepting,
     remoteAutoBridgeWake: undefined,
+    claimEndedRemoteRun: undefined,
+    onEndedRemoteRunRetryQueued: undefined,
+    onInputReplacingRemoteRecovery: undefined,
+    onUnownedRemoteRunEnded: undefined,
     mayStartQueuedDispatch: id => !deps.maintenance?.closed && ctx.mayStartQueuedDispatch(id),
     async assertQueuedOrcaAuthority(id, item) {
       if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');

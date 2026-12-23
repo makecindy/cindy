@@ -53,6 +53,7 @@ export function createSchedulerDispatchRecoveryHarness() {
   const pending = new Map<string, { runId: string; attemptToken: number; retryClientId?: string; usageLimitToken?: number; networkRecoveryToken?: number }>();
   const bindings = {
     pendingSchedulerAutoResumeRunBySession: pending,
+    noteRemoteWorkerRecoveryDispatch: () => {},
     schedulerFailureDetail: (message: string) => message,
     settleTaskActionInput: async () => {}, welcomeDispatchReceipts: { settle() {} },
     autoResumeAttemptToken: (item: AgentInputQueuedMessage) => item.autoResume ? item.autoResumeInfo?.sessionTotal ?? null : null,
@@ -82,6 +83,7 @@ export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unkn
   const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
   const ports = {
     mixedProviderCanRetryTurn: () => true,
+    onInputReplacingRemoteWorkerRecovery: () => {},
     workerInputs: new WeakSet<object>(),
     modelGroupInputs: new WeakMap<object, string>(),
     ...bindings,
