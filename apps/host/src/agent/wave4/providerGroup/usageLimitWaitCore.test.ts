@@ -27,6 +27,8 @@ const queued = (): AgentInputQueuedMessage => ({
 
 interface Options { gateFirstRead?: boolean; reconcile?: boolean; eligible?: boolean; registry?: boolean; row?: Record<string, unknown>; owner?: string; file: string; snapshot?: AgentInputQueuedMessage[]; network?: HostUsageWaitPorts['network']; resetAt?: number | null }
 
+const openStores = new Set<{ flush(): Promise<void> }>();
+
 function build(options: Options) {
   let owner = options.owner ?? 'owner-a';
   const clock = { now: 1_000_000 };
@@ -43,6 +45,7 @@ function build(options: Options) {
   }) : null;
   const store = createUsageLimitRecoveryStore({ filePath: () => `${options.file}.${owner}`, scopeKey: () => owner,
     log: { info() {}, warn() {} } });
+  openStores.add(store);
   const make = () => new AgentInputCoordinator({
     emitProjection(projection) { if (options.reconcile !== false) wait?.reconcile(projection.sessionId); },
     isTurnRunning: () => false, hasPendingInteraction: () => false, hasAssistantProgressAfter: async () => false,
@@ -94,7 +97,11 @@ type Harness = ReturnType<typeof build>;
 
 const tmp = (t: TestContext) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'usage-wait-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(async () => {
+    await Promise.all([...openStores].map(store => store.flush()));
+    openStores.clear();
+    rmSync(dir, { recursive: true, force: true });
+  });
   return path.join(dir, 'waits.json');
 };
 
