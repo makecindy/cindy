@@ -592,7 +592,7 @@ it('shows a result as Working until its next automatic run is overdue, then ligh
       unread: useInboxUnread([session], priority, () => false, useInboxAutoRuns()),
       working: useInboxWorkingTask(session, true, false),
     }));
-    expect(view.result.current).toMatchObject({ unread: { hasUnread: false }, working: true });
+    expect(view.result.current).toMatchObject({ unread: { hasUnread: false }, working: false });
     act(() => vi.advanceTimersByTime(359_999));
     expect(view.result.current.unread.hasUnread).toBe(false);
     act(() => vi.advanceTimersByTime(1));
@@ -602,27 +602,20 @@ it('shows a result as Working until its next automatic run is overdue, then ligh
   }
 });
 
-it('refreshes a standalone task header when its automatic-run hold expires', () => {
-  vi.useFakeTimers();
-  try {
-    const delivered = Date.now();
-    remoteProjectsStore.setDeviceSessions('studio', 'Studio', []);
-    remoteProjectsStore.setDeviceScheduleBindings('studio', [{
-      id: 'watch', name: 'Watch', status: 'active', targetSessionId: 'solo', cronExpr: '*/5 * * * *', manual: false,
-      nextFireAt: delivered + 300_000,
-    }]);
-    const session = { id: 'solo', deviceLinkDeviceId: 'studio', status: 'active',
-      lastActivityAt: new Date(delivered).toISOString(), inboxHandledAt: null } as Session;
-    applyRemoteSessionActivity('studio', { sessionId: 'solo', phase: 'completed', attention: true });
-    const view = renderHook(() => useInboxWorkingTask(session, true, false));
-    expect(view.result.current).toBe(true);
-    act(() => vi.advanceTimersByTime(359_999));
-    expect(view.result.current).toBe(true);
-    act(() => vi.advanceTimersByTime(1));
-    expect(view.result.current).toBe(false);
-  } finally {
-    vi.useRealTimers();
-  }
+it('lights the red dot at once when the live turn policy says notify, even before the next automatic run', () => {
+  const delivered = Date.now();
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', []);
+  remoteProjectsStore.setDeviceScheduleBindings('studio', [{
+    id: 'watch', name: 'Watch', status: 'active', targetSessionId: 'loud', cronExpr: '*/5 * * * *', manual: false,
+    nextFireAt: delivered + 300_000,
+  }]);
+  const session = { id: 'loud', deviceLinkDeviceId: 'studio', status: 'active',
+    lastActivityAt: new Date(delivered).toISOString(), inboxHandledAt: null } as Session;
+  applyRemoteSessionActivity('studio', { sessionId: 'loud', phase: 'completed', attention: true, turnInboxPolicy: 'notify' });
+  const priority = { runningSessionIds: new Set<string>(), attentionSessionIds: new Set<string>(),
+    heldPriorityRanks: new Map([['loud', 1]]) };
+  const view = renderHook(() => useInboxUnread([session], priority, () => false, useInboxAutoRuns()));
+  expect(view.result.current.hasUnread).toBe(true);
 });
 
 it('renders EnvironmentHealthStrip only when alerts exist, supports expand, action, and dismiss', () => {

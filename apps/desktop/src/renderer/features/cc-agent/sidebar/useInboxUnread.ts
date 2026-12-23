@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { LIVE_TASK_PRIORITY, taskInboxSection, taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import type { Session } from '@/lib/ccAgent.types';
-import { useRemoteSessionActivityRevision } from '@/features/device-link/remoteSessionActivityStore';
+import { getRemoteTurnInboxPolicy, useRemoteSessionActivityRevision } from '@/features/device-link/remoteSessionActivityStore';
+import { useLocalTurnInboxPolicies } from '@/state/agentIslandActivity';
 import { sessionNaturalPriorityRank, type MainListPriorityContext } from '../lib/mainListModel';
 import { getStartingSessionIds } from '@/lib/sessionStartingStore';
 import { remoteInboxPhase, remoteSidebarPriorityRank, useRemoteActiveWorkerLinks } from '../lib/sidebarPriorityContext';
@@ -34,6 +35,7 @@ export function useInboxUnread(
   const runningScheduleRows = useRemoteRunningScheduleRows();
   const remoteWorkerLinks = useRemoteActiveWorkerLinks();
   const remoteRevision = useRemoteSessionActivityRevision('phase');
+  const localInboxPolicies = useLocalTurnInboxPolicies();
   const now = useTaskInboxClock(sessions, autoRunsFor);
   const hasUnread = useMemo(() => {
     const starting = getStartingSessionIds();
@@ -45,10 +47,13 @@ export function useInboxUnread(
       const unread = rank === LIVE_TASK_PRIORITY.unread;
       return unread && taskInboxSection(session, {
         unread, waiting: false, running: false, teammate: isTeammateTask(session),
+        turnInboxPolicy: session.deviceLinkDeviceId
+          ? getRemoteTurnInboxPolicy(session.id, session.deviceLinkDeviceId)
+          : localInboxPolicies.get(session.id),
         autoRuns: autoRunsFor?.(session),
       }, now) === 'inbox';
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteRevision tracks the activity read above.
-  }, [sessions, priority, isTeammateTask, autoRunsFor, now, remoteRevision, runningScheduleRows, remoteWorkerLinks]);
+  }, [sessions, priority, isTeammateTask, autoRunsFor, localInboxPolicies, now, remoteRevision, runningScheduleRows, remoteWorkerLinks]);
   return { hasUnread, now };
 }

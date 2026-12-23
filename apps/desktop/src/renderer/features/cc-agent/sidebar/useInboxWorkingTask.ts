@@ -2,7 +2,6 @@ import { useMemo, useSyncExternalStore } from 'react';
 import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { subscribeRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
-import { useInboxAutoRuns } from '@/features/scheduler/lib/inboxAutoRuns';
 import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { useStartingSessionIds } from '@/lib/sessionStartingStore';
@@ -20,7 +19,6 @@ import {
 } from '../lib/sidebarPriorityContext';
 import { useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import { useInboxWorkingRow } from './inboxWorkingRegistry';
-import { useTaskInboxClock } from './useInboxUnread';
 import { sessionRowKey } from './sessionRowKey';
 
 export function useInboxWorkingTask(session: Session, inboxMode: boolean, localRunning: boolean): boolean {
@@ -50,10 +48,6 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
   ).has(rowKey);
   const headerSessions = useMemo(() => [session], [session]);
   const followingSessions = useActiveFollowUpSessions(headerSessions);
-  const autoRunsFor = useInboxAutoRuns(
-    inboxMode && workingFromInbox === null && Boolean(session.deviceLinkDeviceId),
-  );
-  const now = useTaskInboxClock(headerSessions, autoRunsFor);
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
@@ -68,6 +62,5 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
     unread: phase === 'completed',
     following: followingSessions.has(session),
     quietRun: !remote && inflightSilencedSessions.has(session.id),
-    autoRuns: autoRunsFor(session),
-  }, now) === 'working';
+  }, Date.now()) === 'working';
 }
