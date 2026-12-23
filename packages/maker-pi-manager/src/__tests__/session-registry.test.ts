@@ -1100,8 +1100,8 @@ describe('child stdout / stderr forwarding', () => {
   });
 
   it.each([
-    ['GitHub token method', 'ghp_[TEST_ONLY]_NEVER_LOG_THIS_METHOD_VALUE1'],
-    ['Hugging Face token method', 'hf_[TEST_ONLY]_NEVER_LOG_THIS_METHOD_VALUE1'],
+    ['unrecognized underscore method', 'unrecognized_method_never_log_value_1'],
+    ['unrecognized hyphen method', 'unrecognized-method-never-log-value-2'],
     ['custom method name', 'custom_secret_token_999'],
   ])('8c-3b. rejected detached extension_ui_request with unrecognized %s never logs raw method', async (_label, rawMethod) => {
     const logger = {
