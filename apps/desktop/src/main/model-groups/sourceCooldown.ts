@@ -48,11 +48,11 @@ function deviceKey(scope: string, agentDeviceId: string): string {
 }
 
 function providerKey(scope: string, agentDeviceId: string | null | undefined, providerId: string): string {
-  return JSON.stringify(['provider', scope, locOf(agentDeviceId), ownerProviderOf(agentDeviceId, providerId)]);
+  return JSON.stringify(['provider', scope, locOf(agentDeviceId), providerId]);
 }
 
 function accountKey(scope: string, agentDeviceId: string | null | undefined, providerId: string, accountId: string): string {
-  return JSON.stringify(['account', scope, locOf(agentDeviceId), ownerProviderOf(agentDeviceId, providerId), accountId]);
+  return JSON.stringify(['account', scope, locOf(agentDeviceId), providerId, accountId]);
 }
 
 function modelKey(
@@ -172,9 +172,8 @@ export function clearRouteScopeFailures(
   const filterAccount = filter?.accountId?.trim() || null;
   const hasDeviceFilter = filter?.agentDeviceId !== undefined;
   const filterLoc = hasDeviceFilter ? locOf(filter?.agentDeviceId) : null;
-  const filterProviderOwner = rawFilterProvider && (filterLoc === null || filterLoc === 'local')
-    ? (pluginEngineHostProviderIdFromProviderId(rawFilterProvider) ?? rawFilterProvider)
-    : rawFilterProvider;
+  const matchesProvider = (id: string) =>
+    (rawFilterProvider === null || id === rawFilterProvider) && (!providerMatches || providerMatches(id));
   for (const key of [...entries.keys()]) {
     let parsed: unknown;
     try {
@@ -188,16 +187,8 @@ export function clearRouteScopeFailures(
     if (hasProviderFilter) {
       if (kind === 'device' || typeof parsed[3] !== 'string') continue;
       const entryProvider = parsed[3];
-      const ownerProvider = parsed[2] === 'local'
-        ? (pluginEngineHostProviderIdFromProviderId(entryProvider) ?? entryProvider)
-        : entryProvider;
-      const matchesFilterId = (id: string) =>
-        rawFilterProvider === null || id === rawFilterProvider || id === filterProviderOwner;
-      const matchedExact = matchesFilterId(entryProvider) && (!providerMatches || providerMatches(entryProvider));
-      const matchedOwner = ownerProvider !== entryProvider
-        && matchesFilterId(ownerProvider)
-        && (!providerMatches || providerMatches(ownerProvider));
-      if (!matchedExact && !matchedOwner) continue;
+      const ownerProvider = ownerProviderOf(parsed[2], entryProvider);
+      if (!matchesProvider(entryProvider) && (ownerProvider === entryProvider || !matchesProvider(ownerProvider))) continue;
     }
     if (filterAccount !== null) {
       if (kind === 'device') continue;
@@ -221,9 +212,12 @@ export function routeSourceCooldownUntil(
     untilMs = Math.max(untilMs, readCooldown(deviceKey(scope, deviceId), now) ?? 0);
   }
   if (providerId) {
-    untilMs = Math.max(untilMs, readCooldown(providerKey(scope, deviceId, providerId), now) ?? 0);
-    if (accountId) {
-      untilMs = Math.max(untilMs, readCooldown(accountKey(scope, deviceId, providerId, accountId), now) ?? 0);
+    const owner = ownerProviderOf(deviceId, providerId);
+    for (const id of owner === providerId ? [providerId] : [providerId, owner]) {
+      untilMs = Math.max(untilMs, readCooldown(providerKey(scope, deviceId, id), now) ?? 0);
+      if (accountId) {
+        untilMs = Math.max(untilMs, readCooldown(accountKey(scope, deviceId, id, accountId), now) ?? 0);
+      }
     }
     untilMs = Math.max(untilMs, readCooldown(modelKey(scope, deviceId, providerId, candidate.agentKind, candidate.model, accountId), now) ?? 0);
     if (accountId) {

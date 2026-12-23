@@ -9,11 +9,13 @@ import {
   type PluginEngineView,
 } from '../../../shared/pluginEngines.js';
 import { isPluginEngineModelRouteAvailable } from '../../cindy-brain/ghostModelPicker.js';
+import { modelGroupFailureCooldown } from '../../maker-ipc/botCandidateRecovery.js';
 import { buildAiModelGroupDiscovery, resolveModelLabel } from '../aiDiscovery.js';
 import { autoUsageSourceKey } from '../autoUsageProfile.js';
 import { createModelGroupResolver, type ModelGroupQuotaWindow } from '../resolver.js';
 import {
   clearRouteScopeFailures,
+  clearRouteSourceFailure,
   recordRouteSourceFailure,
   resetRouteSourceCooldownsForTests,
   routeSourceCooldownUntil,
@@ -377,7 +379,47 @@ describe('createModelGroupResolver with host-routed ACP candidates', () => {
     expect(remoteOnly.outcome).toBe('unavailable');
   });
 
-  it('shares provider-level cooldowns and running concurrency keys between host provider and host-routed ACP', () => {
+  it('keeps native routing on the same provider after a plugin proxy connection failure', async () => {
+    const model = 'deepseek-v4.1-flash';
+    const route: ModelGroupRoute = {
+      id: 'native', name: 'Native', strategy: 'order',
+      candidates: [{ agentKind: 'pi', providerId: OPENCODE_ID, model }, { agentKind: 'cc', providerId: COMMAND_ID, model }],
+    };
+    const resolver = makeResolver({
+      route, views: [makeOpenCodeProvider(), makeCommandCodeProvider()], engines: [makeDshEngine()], quotas: new Map(),
+    });
+    const pick = () => resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+    expect(await pick()).toMatchObject({ outcome: 'routed', route: { providerId: OPENCODE_ID } });
+    const failure = modelGroupFailureCooldown({ reason: 'LAZY_CREATE_FAILED', message: 'connect ECONNREFUSED 127.0.0.1:55555' });
+    expect(failure).toEqual({ kind: 'connection', providerWide: true });
+    const plugin = { agentKind: 'acp' as const, providerId: DSH_OPENCODE, model };
+    const until = recordRouteSourceFailure('owner-a', plugin, failure!.kind, { now: NOW, providerWide: failure!.providerWide });
+    expect(routeSourceCooldownUntil('owner-a', plugin, NOW)).toBe(NOW + 120_000);
+    expect(await pick()).toMatchObject({ outcome: 'routed', route: { providerId: OPENCODE_ID } });
+    expect(routeSourceCooldownUntil('owner-a', plugin, until)).toBeNull();
+  });
+
+  it('isolates plugin account failures and recovery while respecting host account holds', () => {
+    const plugin = { agentKind: 'acp' as const, providerId: DSH_OPENCODE, model: 'deepseek-v4.1-flash', accountId: 'one' };
+    const host = { ...plugin, agentKind: 'cc' as const, providerId: OPENCODE_ID };
+    const sibling = { ...plugin, providerId: pluginEngineHostRoutedProviderId('other:engine', OPENCODE_ID) };
+    const until = recordRouteSourceFailure('owner-a', plugin, 'billing', { now: NOW });
+    expect(routeSourceCooldownUntil('owner-a', plugin, NOW)).toBe(until);
+    expect(routeSourceCooldownUntil('owner-a', host, NOW)).toBeNull();
+    expect(routeSourceCooldownUntil('owner-a', sibling, NOW)).toBeNull();
+    clearRouteSourceFailure('owner-a', host);
+    expect(routeSourceCooldownUntil('owner-a', plugin, NOW)).toBe(until);
+    clearRouteScopeFailures('owner-a', { providerId: DSH_OPENCODE });
+    expect(routeSourceCooldownUntil('owner-a', plugin, NOW)).toBeNull();
+    const hold = recordRouteSourceFailure('owner-a', host, 'billing', { now: NOW });
+    clearRouteSourceFailure('owner-a', plugin);
+    expect(routeSourceCooldownUntil('owner-a', host, NOW)).toBe(hold);
+    expect(routeSourceCooldownUntil('owner-a', plugin, NOW)).toBe(hold);
+    expect(routeSourceCooldownUntil('owner-a', { ...plugin, accountId: 'two' }, NOW)).toBeNull();
+    expect(routeSourceCooldownUntil('owner-a', { ...plugin, agentDeviceId: 'peer' }, NOW)).toBeNull();
+  });
+
+  it('inherits host cooldowns without allowing plugin resets to clear them and shares concurrency keys', () => {
     recordRouteSourceFailure('owner-a', { providerId: OPENCODE_ID }, 'connection', { now: NOW, providerWide: true });
     const dshCandidate = { agentKind: 'acp' as const, providerId: DSH_OPENCODE, model: 'deepseek-v4.1-flash' };
     expect(routeSourceCooldownUntil('owner-a', dshCandidate, NOW)).toBeGreaterThan(NOW);
@@ -387,6 +429,10 @@ describe('createModelGroupResolver with host-routed ACP candidates', () => {
 
     recordRouteSourceFailure('owner-a', { providerId: OPENCODE_ID }, 'connection', { now: NOW, providerWide: true });
     clearRouteScopeFailures('owner-a', { providerId: DSH_OPENCODE, agentDeviceId: null });
+    expect(routeSourceCooldownUntil('owner-a', dshCandidate, NOW)).toBe(NOW + 120_000);
+    recordRouteSourceFailure('owner-a', dshCandidate, 'billing', { now: NOW });
+    expect(routeSourceCooldownUntil('owner-a', dshCandidate, NOW)).toBe(NOW + 300_000);
+    clearRouteScopeFailures('owner-a', { providerMatches: (id) => id === OPENCODE_ID });
     expect(routeSourceCooldownUntil('owner-a', dshCandidate, NOW)).toBeNull();
 
     expect(autoUsageSourceKey(null, DSH_OPENCODE)).toBe(autoUsageSourceKey(null, OPENCODE_ID));
@@ -395,6 +441,11 @@ describe('createModelGroupResolver with host-routed ACP candidates', () => {
   it('validates host-routed ACP in ghostModelPicker and aiDiscovery while preserving standalone ACP', () => {
     const engines = [makeDshEngine()];
     const views = [makeOpenCodeProvider()];
+    const route = { agentKind: 'acp' as const, providerId: DSH_OPENCODE, model: 'deepseek-v4.1-flash', effort: '', fastMode: false as const };
+    expect(isPluginEngineModelRouteAvailable(route, engines)).toBe(false);
+    expect(isPluginEngineModelRouteAvailable({ ...route, agentDeviceId: 'peer' }, engines, views)).toBe(false);
+    expect(isPluginEngineModelRouteAvailable({ ...route, effort: 'xhigh' }, engines, views)).toBe(false);
+    expect(isPluginEngineModelRouteAvailable({ ...route, providerId: DSH_PROVIDER_ID, model: 'deepseek-v4' }, engines)).toBe(true);
     expect(isPluginEngineModelRouteAvailable(
       { agentKind: 'acp', providerId: DSH_OPENCODE, model: 'deepseek-v4.1-flash', effort: 'high', fastMode: false },
       engines,

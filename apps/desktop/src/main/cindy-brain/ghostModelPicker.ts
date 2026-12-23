@@ -24,13 +24,10 @@ import {
 } from '../../shared/pluginModelPicker.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
-  isHostModelXaiSubscription,
   isPluginEngineEffort,
-  matchesHostModelProviderAllowlist,
   pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   resolveHostRoutedPluginProviderModel,
-  supportsPluginEngineHostModel,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
 import { GHOST_REMOTE_AGENT_MODELS } from './ghostAgentModels.js';
@@ -125,25 +122,12 @@ export function isPluginEngineModelRouteAvailable(
   if (!model) return false;
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(route.providerId);
   if (hostProviderId) {
-    if (engine.accountProviderOf || engine.key.includes('~')) return false;
-    if (model === PLUGIN_ENGINE_DEFAULT_MODEL) return false;
-    if (views) {
-      const view = views.find((item) => item.id === hostProviderId);
-      if (!view) return false;
-      const resolved = resolveHostRoutedPluginProviderModel(engine, view, model);
-      if (!resolved) return false;
-      if (route.effort && (!isPluginEngineEffort(route.effort) || !resolved.efforts.includes(route.effort))) {
-        return false;
-      }
-      return true;
-    }
-    if (!supportsPluginEngineHostModel(engine, hostProviderId, model)) return false;
-    if (!matchesHostModelProviderAllowlist(engine.hostModelRouting?.providers, hostProviderId, {
-      enterpriseByok: hostProviderId.startsWith('byok-'),
-      xai: () => isHostModelXaiSubscription(hostProviderId),
-    })) return false;
-    if (route.effort && !isPluginEngineEffort(route.effort)) return false;
-    return true;
+    if (route.agentDeviceId || engine.accountProviderOf || engine.key.includes('~')) return false;
+    const view = views?.find((item) => item.id === hostProviderId);
+    if (!view) return false;
+    const resolved = resolveHostRoutedPluginProviderModel(engine, view, model);
+    if (!resolved) return false;
+    return !route.effort || (isPluginEngineEffort(route.effort) && resolved.efforts.includes(route.effort));
   }
   if (engine.disabledModels?.some((item) => item.id === model)) return false;
   if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {
