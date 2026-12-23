@@ -139,3 +139,101 @@ test('a copied encrypted invitation retains its guest identity across handoff an
     fs.rmSync(profile, { recursive: true, force: true });
   }
 });
+
+test('tasks.list omission retirement respects admissionEpoch across concurrent same-memberId re-join and tasks.get refreshes rotated memberId', async () => {
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-sharing-epoch-')));
+  const key = randomBytes(32);
+  const store = await createCredentialStore({ userDataDir: profile, codec: {
+    encrypt(value: string) {
+      const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, iv);
+      const data = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64');
+    },
+    decrypt(value: string) {
+      const data = Buffer.from(value, 'base64'), decrypt = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12));
+      decrypt.setAuthTag(data.subarray(12, 28));
+      return Buffer.concat([decrypt.update(data.subarray(28)), decrypt.final()]).toString('utf8');
+    },
+  } });
+  const root = generateIdentity('network-epoch'), host = generateIdentity('desktop-epoch');
+  const networkId = 'private:epoch-test', rootPublicKey = root.signingKey, resourceId = 'epoch-task';
+  let releaseStaleList!: () => void;
+  let staleListStarted!: () => void;
+  const staleListReady = new Promise<void>(resolve => { staleListStarted = resolve; });
+  const staleListGate = new Promise<void>(resolve => { releaseStaleList = resolve; });
+  let listCount = 0;
+  let detailMemberId = 'member-v1';
+  const server = createServer(async (req, res) => {
+    try {
+      for await (const _chunk of req) { void _chunk; }
+      const pathname = req.url!;
+      const { signingKey } = JSON.parse(Buffer.from(req.headers.authorization!.split(' ')[1], 'base64url').toString());
+      const guestSubject = 'guest:' + signingKey;
+      if (pathname.endsWith('/join')) {
+        res.end(JSON.stringify({ status: 'joined', created: false, sharedTaskId: resourceId, memberId: 'member-v1' }));
+        return;
+      }
+      if (pathname.endsWith('/shared-tasks')) {
+        listCount += 1;
+        if (listCount === 1) {
+          staleListStarted();
+          await staleListGate;
+          res.end(JSON.stringify({ sharedTasks: [] }));
+          return;
+        }
+        res.end(JSON.stringify({ sharedTasks: [] }));
+        return;
+      }
+      if (pathname.endsWith('/shared-tasks/' + resourceId)) {
+        res.end(JSON.stringify({
+          sharedTaskId: resourceId, sessionId: 'remote-session', title: 'Epoch', status: 'active', revision: 2,
+          ownerAccountId: 'owner', hostDeviceId: host.deviceId,
+          guests: [{ accountId: guestSubject, memberId: detailMemberId, version: 2, deviceIds: [guestSubject], displayName: 'Guest', joinedAt: 1 }],
+        }));
+        return;
+      }
+      res.writeHead(404); res.end('{}');
+    } catch { res.writeHead(400); res.end('{}'); }
+  });
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const serverRoot = 'http://127.0.0.1:' + addr.port;
+    const net: HostSharingNetwork = {
+      service: () => null, allowLegacy: () => false, encryptedActive: () => false, member: () => null, serverRoot, app: 'cindy', realm: 'global',
+      displayName: () => 'Guest', legacyRequest: async () => { throw Error('legacy'); },
+      fetch, identityCard: async () => { throw Error('private network'); }, createWebSocket: () => { throw Error('not connected'); },
+    };
+    const api = createHostSharedTaskApi(profile, 'guest', 'guest-device', store, net, () => {});
+    const link = buildAgentNetSharingInvitation({ kind: 'shared-task', v: 3, hostDeviceId: host.deviceId, region: 'global',
+      networkId, rootPublicKey, resourceId, invitation: 'B'.repeat(43) }, serverRoot);
+
+    await api.tasks.join(link, 'Guest');
+    const initialSeed = api.routeFor(resourceId)?.seed;
+    assert.equal(api.routeFor(resourceId)?.memberId, 'member-v1');
+    assert.equal(api.routeFor(resourceId)?.retired, false);
+
+    const inFlightList = api.tasks.list();
+    await staleListReady;
+    await api.tasks.join(link, 'Guest');
+    releaseStaleList();
+    await inFlightList;
+
+    assert.equal(api.routeFor(resourceId)?.retired, false);
+    assert.equal(api.routeFor(resourceId)?.memberId, 'member-v1');
+    assert.equal(api.routeFor(resourceId)?.seed, initialSeed);
+
+    detailMemberId = 'member-v2';
+    await api.tasks.get(resourceId);
+    assert.equal(api.routeFor(resourceId)?.memberId, 'member-v2');
+    assert.notEqual(api.routeFor(resourceId)?.seed, initialSeed);
+
+    await api.tasks.list();
+    assert.equal(api.routeFor(resourceId)?.retired, true);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});

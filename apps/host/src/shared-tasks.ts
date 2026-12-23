@@ -19,7 +19,14 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
   const business = (r: AgentNetSharingRoute) => vault.business(r, { refuseRetired: true });
   const routes = () => vault.routes('shared-task');
   const routeFor = (id: string) => vault.route('shared-task', id) ?? undefined;
-  const remember = (r: AgentNetSharingRoute) => { vault.remember(r, { newAdmission: true }); };
+  const admissionEpoch = new Map<string, number>();
+  const routeAdmission = (r: AgentNetSharingRoute) => JSON.stringify([
+    r.memberId ?? null, r.seed ?? null, r.retired === true, admissionEpoch.get(r.resourceId) ?? 0,
+  ]);
+  const remember = (r: AgentNetSharingRoute) => {
+    vault.remember(r, { newAdmission: true });
+    admissionEpoch.set(r.resourceId, (admissionEpoch.get(r.resourceId) ?? 0) + 1);
+  };
   function apiFor(r: AgentNetSharingRoute | null) {
     return createSharedTaskApi({
       captureScope: () => ({ isCurrent() { check(); return true; } }),
@@ -45,6 +52,8 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
   function api(id: string) { return apiFor(routeFor(id) ?? null); }
   const tasks = {
     async list(): Promise<SharedTaskListing> {
+      const previousIds = await journalIds();
+      check();
       const known = routes();
       const sources = new Map<string, AgentNetSharingRoute | null>();
       if (net.allowLegacy()) sources.set('legacy', null);
@@ -52,8 +61,7 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
         if (r && !r.retired) sources.set(sourceKey(r), r);
       }
       if (!sources.size) throw new Error('DEVICE_LINK_NOT_CONNECTED');
-      const previousIds = await journalIds();
-      check();
+      const requestedAdmissions = new Map(known.map(r => [r.resourceId, routeAdmission(r)]));
       const unavailable = new Set(net.allowLegacy() ? [] : previousIds.filter(id => !known.some(r => r.resourceId === id)));
       const byId = new Map<string, { origin: AgentNetSharingRoute | null; row: SharedTaskListing[number]; owned: boolean }>();
       let succeeded = false, incomplete = false;
@@ -89,8 +97,10 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
         if (origin && !page.authorityIncomplete) {
           for (const existing of known) {
             if (!existing.guest || existing.retired || sourceKey(existing) !== sourceKey(origin)) continue;
+            const latest = routeFor(existing.resourceId);
+            if (!latest || latest.retired || routeAdmission(latest) !== requestedAdmissions.get(existing.resourceId)) continue;
             if (!originIds.has(existing.resourceId)) {
-              remember({ ...existing, retired: true });
+              remember({ ...latest, retired: true });
             }
           }
         }
@@ -127,11 +137,13 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       const detail = await apiFor(route ?? null).get(id);
       check();
       if (route !== routeFor(id)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-      if (route?.guest && !route.memberId && detail.status === 'active') {
+      if (route?.guest && !route.retired && detail.status === 'active') {
         const subject = route.v === 3 ? 'guest:' + vault.identity(3).signingKey
           : agentNetSharingSubject(owner, net.realm, route.region);
         const member = detail.guests.find(g => g.accountId === subject);
-        if (member) remember({ ...route, memberId: member.memberId, seed: randomBytes(32).toString('base64url') });
+        if (member && member.memberId !== route.memberId) {
+          remember({ ...route, memberId: member.memberId, seed: randomBytes(32).toString('base64url') });
+        }
       }
       return detail;
     },
@@ -168,10 +180,11 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       if (previous && !sameOrigin(previous, r)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
       const result = await apiFor(r).join(invitation, displayName);
       check();
-      if (previous !== routeFor(r.resourceId)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+      const latest = routeFor(r.resourceId);
+      if (latest && !sameOrigin(latest, r)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
       if (result.sharedTaskId !== r.resourceId) throw new Error('INVALID_AGENT_NET_SHARING_ADMISSION');
-      remember({ ...r, memberId: result.memberId, retired: false, seed: previous?.memberId === result.memberId && !previous.retired
-        ? previous.seed : randomBytes(32).toString('base64url') });
+      remember({ ...r, memberId: result.memberId, retired: false, seed: latest?.memberId === result.memberId && !latest.retired
+        ? latest.seed : randomBytes(32).toString('base64url') });
       return result;
     },
   };
