@@ -1000,6 +1000,33 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(1);
       expect(steps).toEqual(['说明 图', '有 1 张图片未能作为附件发送。']);
     });
+
+    it.each([
+      { name: 'a rejected file', tools: 3, reasons: ['UPLOAD_FAIL'], noticeFails: false, unsent: 1 },
+      { name: 'a rejected file and overflow', tools: 6, reasons: ['TOO_LARGE'], noticeFails: false, unsent: 3 },
+      { name: 'overflow alone', tools: 5, reasons: [], noticeFails: false, unsent: 1 },
+      { name: 'a rejected file while the notice fails too', tools: 3, reasons: ['UPLOAD_FAIL'], noticeFails: true, unsent: 1 },
+      { name: 'only an unknown delivery', tools: 3, reasons: ['SEND_FAIL'], noticeFails: false, unsent: 0 },
+    ])('background output keeps the known count when a later attachment throws after $name', async ({ tools, reasons, noticeFails, unsent }) => {
+      const pending: string[] = [...reasons];
+      mocks.slackIm.sendFile.mockImplementation(async () => {
+        steps.push('file');
+        const reason = pending.shift();
+        if (reason) return { ok: false, reason, messageId: '' };
+        throw new Error('synthetic attachment failure');
+      });
+      if (noticeFails) mocks.slackIm.sendMarkdownText.mockImplementation(async (_userId: string, text: string) => {
+        steps.push(text);
+        if (text !== '说明') throw new Error('synthetic notice failure');
+      });
+      const h = startBackground();
+      emitImages(h, tools, '说明');
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(mocks.logger.warn).toHaveBeenCalledWith('transpond finalize failed (non-fatal): synthetic attachment failure'));
+      await runner.disposeAllSessions();
+      expect(steps).toEqual(['说明', ...Array.from({ length: reasons.length + 1 }, () => 'file'),
+        ...(unsent ? [`有 ${unsent} 张图片未能作为附件发送。`] : [])]);
+    });
   });
 
   it('远端后台轮次不把媒体路径作为本地文件发送', async () => {

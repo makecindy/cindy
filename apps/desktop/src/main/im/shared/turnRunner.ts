@@ -4292,7 +4292,7 @@ export function createTurnRunner(
             if (!sent.ok && sent.reason !== 'SEND_FAIL' && !unsentTextPaths.has(absPath)) unsentImages += 1;
           }
         } catch (error) {
-          if (unsentTextImages > 0) await reportUnsentImages().catch(() => log.warn('unsent image notice failed'));
+          await reportUnsentImages().catch(() => log.warn('unsent image notice failed'));
           throw error;
         }
         await reportUnsentImages();
