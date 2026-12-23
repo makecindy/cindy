@@ -54,9 +54,9 @@ const companionQueries = vi.hoisted(() => ({ pending: [] as Array<() => void>, p
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ connectionEpoch: 1, invoke: companionQueries.invoke }) }));
 vi.mock('@/session/BotGroupMessageText', () => ({ BotGroupMarkdownText: () => null }));
-vi.mock('@/session/MessageRenderer', () => ({ MessageRenderer: ({ companionThreads }: any) =>
+vi.mock('@/session/MessageRenderer', () => ({ MessageRenderer: vi.fn(({ companionThreads }: any) =>
   <div data-companion-summary={companionThreads?.threads.get('root')?.replyCount ?? 'missing'} data-thread-busy={companionThreads?.busy}
-    onClick={() => companionThreads?.open({ source: { id: 'root' }, body: 'Synthetic message' })} /> }));
+    onClick={() => companionThreads?.open({ source: { id: 'root' }, body: 'Synthetic message' })} />) }));
 vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string, args: any[], options: any) => {
   const [value, setValue] = useState<unknown>(null);
   const identity = JSON.stringify([channel, args]);
@@ -111,6 +111,8 @@ vi.mock('react-native-reanimated', () => ({
   },
 }));
 vi.mock('react-native', () => ({
+  Dimensions: { get: () => ({ width: state.width, height: state.height }) },
+  TextInput: { State: { currentlyFocusedInput: () => null } },
   AppState: {
     get currentState() { return appLifecycle.currentState; },
     addEventListener: (_event: string, listener: (state: string) => void) => {
@@ -154,18 +156,19 @@ const threadDeclaration = page.body!.statements.find(node => ts.isVariableStatem
 let renderer = '';
 function findHistoryRenderer(node: ts.Node) {
   if (ts.isJsxSelfClosingElement(node) && ['MessageRenderer', 'SessionMessageHistory'].includes(node.tagName.getText(pageSource))) {
-    const attribute = node.attributes.properties.find(attribute => ts.isJsxAttribute(attribute)
-      && ['companionThreads', 'companionThreadOptions'].includes(attribute.name.getText(pageSource)))!;
-    renderer = `<${node.tagName.getText(pageSource)} ${attribute.getText(pageSource)} />`;
+    const attributes = node.attributes.properties.filter(attribute => ts.isJsxAttribute(attribute)
+      && ['companionThreads', 'companionThreadOptions', 'onCompanionReadThrough'].includes(attribute.name.getText(pageSource)));
+    renderer = `<${node.tagName.getText(pageSource)} ${attributes.map(attribute => attribute.getText(pageSource)).join(' ')} />`;
   }
   ts.forEachChild(node, findHistoryRenderer);
 }
 findHistoryRenderer(page);
-const queryOwner = ts.transpileModule(`function CompanionRoute({ id, controlsReady }) {
+const queryOwner = ts.transpileModule(`function CompanionRoute({ id, controlsReady, markReadThrough, platform = 'android', sessionListDrawerOverlayMounted = false }) {
+  const Platform = { OS: platform };
   const deviceId = 'pc', deviceName = 'PC', sessionId = id, companionChat = true, companionThreadAvatar = null;
-  const companionDisplay = { ref: { id } }, companionEntry = { ready: controlsReady, readOnly: false, threadRootSessionId: null };
+  const companionDisplay = { ref: { id } }, companionEntry = { markReadThrough, ready: controlsReady, readOnly: false, threadRootSessionId: null };
   ${threadDeclaration.getText(pageSource)}
-  return <RecentMessageHistories activeKey={key(id)}>${renderer}</RecentMessageHistories>;
+  return <RecentMessageHistories activeKey={key(id)} interactive={!sessionListDrawerOverlayMounted}>${renderer}</RecentMessageHistories>;
 }`, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
 const CompanionRoute = new Function('React', 'RecentMessageHistories', 'MessageRenderer', 'SessionMessageHistory', 'useCompanionThreads', 'key', `${queryOwner}; return CompanionRoute;`)(
   { createElement }, RecentMessageHistories, MessageRenderer, SessionMessageHistory, useCompanionThreads, key);
@@ -462,6 +465,30 @@ describe('resident five-task message lists outside route lifetimes', () => {
     await showCompanion('a');
     expect(original.dataset.companionSummary).toBe('3');
     expect(original.dataset.threadBusy).toBe('false');
+  });
+  it.each([
+    ['android', true], ['android', false], ['ios', true],
+  ] as const)('keeps direct companion reads aligned with drawer coverage (%s, native=%s)', async (platform, native) => {
+    state.native = native;
+    remember('a');
+    const markReadThrough = vi.fn();
+    const showReply = async (width: number, covered: boolean, at: number) => {
+      state.width = width;
+      await act(async () => root.render(<RecentMessageHistoriesProvider>
+        <CompanionRoute id="a" controlsReady platform={platform} markReadThrough={markReadThrough}
+          sessionListDrawerOverlayMounted={covered} />
+      </RecentMessageHistoriesProvider>));
+      vi.mocked(MessageRenderer).mock.lastCall![0].onCompanionReadThrough?.(at);
+    };
+    await showReply(390, false, 100);
+    const history = container.querySelector('[data-companion-summary]');
+    expect(history).not.toBeNull();
+    await showReply(669, true, 200);
+    await showReply(1000, true, 300);
+    expect(markReadThrough.mock.calls).toEqual(platform === 'android' ? [[100]] : [[100], [200], [300]]);
+    await showReply(1000, false, 400);
+    expect(markReadThrough).toHaveBeenLastCalledWith(400);
+    expect(container.querySelector('[data-companion-summary]')).toBe(history);
   });
   it('keeps the exact list instance after its route is destroyed, then publishes fresh props', async () => {
     await show('a');
