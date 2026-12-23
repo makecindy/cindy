@@ -133,6 +133,7 @@ import { CompanionEntering } from './CompanionEntering';
 import { BotGroupInlineFailureNote, BotGroupInlineFailureSheet } from './BotGroupFailureHint';
 import { BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
 import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupSendInput } from './BotGroupComposer';
+import { ComposerImageDropZone } from './ComposerImageDropZone';
 import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
 import { BotGroupAuthorAvatar } from './BotGroupAuthorAvatar';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
@@ -1863,7 +1864,24 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     };
     const showLatestPane = !waitingForEntryPosition && (!isReading || showWarmLatest);
     const showReadingPane = isReading || dismissedReadingOwner === viewportOwner;
-    body = <KeyboardAvoidingView
+    const canDropGroupImages = Boolean(
+      groupExecutionAvailable
+      && group.supportsAttachments === true
+      && composerEditable
+      && !imageSelectionActive
+      && !postingRestricted
+      && !(threadRootId && (rootDeleted || rootLocked))
+      && focused,
+    );
+    body = <ComposerImageDropZone
+      enabled={canDropGroupImages}
+      onDropStart={(count) => composerRef.current?.beginDropPlaceholders(count)}
+      onDropCancelled={() => composerRef.current?.cancelDropPlaceholders()}
+      onDropImages={(batch) => composerRef.current?.addDroppedImages(batch)}
+      overlayTestID="botGroup.imageDropOverlay"
+      style={styles.flex}
+      testID="botGroup.imageDropZone"
+    ><KeyboardAvoidingView
       style={styles.flex}
       enabled={Platform.OS === 'android'}
       behavior={Platform.OS === 'android' || Platform.OS === 'ios' ? 'padding' : undefined}
@@ -2047,7 +2065,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           ) : null}
         </View>
         : <View style={selectedImages ? styles.hiddenComposer : styles.composerContainer} testID="botGroup.composerContainer">
-        <BotGroupComposer resolveRemoteMedia={resolveMedia} resolveServerMedia={chat.media} ref={composerRef} screenFocused={focused} groupId={group.id} onDraftEditing={pauseMentionReading} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
+        <BotGroupComposer managedDropZone resolveRemoteMedia={resolveMedia} resolveServerMedia={chat.media} ref={composerRef} screenFocused={focused} groupId={group.id} onDraftEditing={pauseMentionReading} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
         postingNotice={postingRestricted ? <Text style={styles.offline} testID="botGroup.topicManagersOnly">{t('groupChat.composer.managersOnlyTopicNotice')}</Text> : undefined}
         slowmodeSeconds={composerSlowmodeSeconds}
         slowmodeScope={composerSlowmodeScope}
@@ -2062,7 +2080,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       </View>) : <Text style={styles.offline} testID="botGroup.executionUnavailable">{t('groupChat.server.cloudReadOnly')}</Text>}
       {Platform.OS === 'ios' ? <DockKeyboardBottomSpacer active={focused} restingBottom={insets.bottom}
         keyboardGap={0} /> : null}
-    </KeyboardAvoidingView>;
+    </KeyboardAvoidingView></ComposerImageDropZone>;
   }
 
   const screenInsets = {

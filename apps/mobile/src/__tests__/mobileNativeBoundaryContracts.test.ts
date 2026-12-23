@@ -378,6 +378,61 @@ describe('mobile native boundary contracts', () => {
     expect(nativeInputSource).toContain('useIosKeyboardFocusRecovery');
   });
 
+  it('registers native ImageDropZone capability, UITextDropDelegate bridge, unmount cleanup, and wires all mobile composers', () => {
+    const moduleSource = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-composer/ios/CindyComposerModule.swift'),
+      'utf8',
+    );
+    const dropZoneSource = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-composer/ios/ComposerImageDropZoneView.swift'),
+      'utf8',
+    );
+    const sessionSource = readFileSync(
+      resolve(process.cwd(), 'app/sessions/[sessionId].tsx'),
+      'utf8',
+    );
+    const newSessionSource = readFileSync(
+      resolve(process.cwd(), 'app/sessions/new.tsx'),
+      'utf8',
+    );
+    const groupScreenSource = readFileSync(
+      resolve(process.cwd(), 'src/session/BotGroupChatScreen.tsx'),
+      'utf8',
+    );
+    const groupComposerSource = readFileSync(
+      resolve(process.cwd(), 'src/session/BotGroupComposer.tsx'),
+      'utf8',
+    );
+
+    expect(moduleSource).toContain('Constant("imageDropZone") { true }');
+    expect(moduleSource).toContain('View(ComposerImageDropZoneView.self)');
+    expect(moduleSource).toContain('ViewName("ImageDropZone")');
+    expect(moduleSource).toContain('editor.textDropDelegate = self');
+    expect(moduleSource).toContain('proposal.dropPerformer = .delegate');
+
+    expect(dropZoneSource).toContain('UIDropInteraction(delegate: self)');
+    expect(dropZoneSource).toContain('cancelAllActiveLoads()');
+    expect(dropZoneSource).toContain('detachTextDropBridge()');
+    expect(dropZoneSource).toContain('loadFileRepresentation');
+    expect(dropZoneSource).toContain('loadDataRepresentation');
+    expect(dropZoneSource).toContain('loadItem(forTypeIdentifier:');
+
+    expect(sessionSource).toContain('ComposerImageDropZone');
+    expect(sessionSource).toContain('addDroppedImages: addDroppedImageAttachments');
+    expect(sessionSource).toContain('overlayTestID="session.imageDropOverlay"');
+
+    expect(newSessionSource).toContain('ComposerImageDropZone');
+    expect(newSessionSource).toContain('addDroppedImages: addDroppedImageAttachments');
+    expect(newSessionSource).toContain('overlayTestID="newSession.imageDropOverlay"');
+
+    expect(groupScreenSource).toContain('ComposerImageDropZone');
+    expect(groupScreenSource).toContain('overlayTestID="botGroup.imageDropOverlay"');
+    expect(groupScreenSource).toContain('composerRef.current?.addDroppedImages(batch)');
+
+    expect(groupComposerSource).toContain('ComposerImageDropZone');
+    expect(groupComposerSource).toContain('addDroppedImages(batch: DroppedImageBatchEvent)');
+  });
+
   it('wires first-party Apple, public Google, and the minimal official WeChat bridge', () => {
     const appJson = JSON.parse(
       readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),

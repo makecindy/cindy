@@ -37,6 +37,12 @@ import {
   resolvePastedImageAsset,
 } from '@/session/pastedImageAttachment';
 import {
+  buildDroppedImageUploadCandidate,
+  isComposerDroppedImageUri,
+  planDroppedImageBatch,
+  type DroppedImageBatchEvent,
+} from '@/session/droppedImageAttachment';
+import {
   getSentAttachmentThumbUri,
 } from '@/session/sentAttachmentThumbStore';
 import type { RemoteSerializedAttachment } from '@/session/types';
@@ -48,6 +54,7 @@ export interface UseMobileLocalAttachmentsOptions {
   deviceId?: string;
   getAccessToken: () => Promise<string | null>;
   getAttachmentCount: () => number;
+  getExistingAttachmentSha256s?: () => readonly string[];
   onUploaded: (
     attachment: RemoteSerializedAttachment,
     candidate: MobileLocalAttachmentUploadCandidate,
@@ -88,9 +95,12 @@ export interface UseMobileLocalAttachmentsResult {
   imageSelectionRevision: number;
   beginPastePlaceholders: (count: number) => void;
   failPastePlaceholders: () => void;
+  beginDropPlaceholders: (count: number) => void;
+  cancelDropPlaceholders: () => void;
   addImages: (source: 'library' | 'camera') => Promise<void>;
   addDocument: () => Promise<void>;
   addPastedImages: (uris: string[]) => Promise<void>;
+  addDroppedImages: (batch: DroppedImageBatchEvent) => Promise<void>;
   enqueueUploads: (
     candidates: readonly MobileLocalAttachmentUploadCandidate[],
     opts: { token: string | Promise<string | null> },
@@ -116,6 +126,9 @@ export function useMobileLocalAttachments(
   const pickerBusyRef = useRef(false);
   const disposedRef = useRef(false);
   const pastedImageLocalUrisRef = useRef(new Set<string>());
+  const droppedImageLocalUrisRef = useRef(new Set<string>());
+  const activeDroppedSha256sRef = useRef(new Map<string, string>());
+  const dropPlaceholderPendingCountRef = useRef(0);
   const deferredCleanupEntriesRef = useRef(new Map<string, {
     uris: readonly string[];
     cleanup: (uris: readonly string[]) => Promise<void>;
@@ -123,6 +136,13 @@ export function useMobileLocalAttachments(
   const cleanupPastedImageLocalUris = async (uris: readonly string[]): Promise<void> => {
     await deleteLocalUris(uris);
     for (const uri of uris) pastedImageLocalUrisRef.current.delete(uri);
+  };
+  const cleanupDroppedImageLocalUris = async (uris: readonly string[]): Promise<void> => {
+    await deleteLocalUris(uris);
+    for (const uri of uris) {
+      droppedImageLocalUrisRef.current.delete(uri);
+      activeDroppedSha256sRef.current.delete(uri);
+    }
   };
   const [pastePlaceholderCount, setPastePlaceholderCount] = useState(0);
   const [imageSelectionRevision, setImageSelectionRevision] = useState(0);
@@ -193,6 +213,19 @@ export function useMobileLocalAttachments(
     if (pastePlaceholderBatchesRef.current.length === 0) return;
     shiftPastePlaceholderBatch();
     optionsRef.current.onError(t('composer.upload.clipboardReadFailed'));
+  };
+
+  const beginDropPlaceholders = (count: number) => {
+    if (count <= 0 || !isAttachmentScopeActive()) return;
+    dropPlaceholderPendingCountRef.current += 1;
+    beginPastePlaceholders(count);
+  };
+
+  const cancelDropPlaceholders = () => {
+    if (!isAttachmentScopeActive()) return;
+    if (dropPlaceholderPendingCountRef.current <= 0) return;
+    dropPlaceholderPendingCountRef.current -= 1;
+    shiftPastePlaceholderBatch();
   };
 
   const uploadedSourcesRef = useRef(new Map<string, MobileLocalAttachmentUploadCandidate & { localId: string }>());
@@ -283,6 +316,8 @@ export function useMobileLocalAttachments(
 
   const discardAllPendingUploads = useCallback(() => {
     controller.removeAll();
+    activeDroppedSha256sRef.current.clear();
+    dropPlaceholderPendingCountRef.current = 0;
     pastePlaceholderBatchesRef.current = [];
     setPastePlaceholderCount(0);
     if (pastePlaceholderTimerRef.current) {
@@ -337,11 +372,16 @@ export function useMobileLocalAttachments(
       if (releasable.length > 0) void entry.cleanup(releasable).catch(() => undefined);
     }
     const pastedUris = [...pastedImageLocalUrisRef.current].filter((uri) => !controller.isRetainingUri(uri));
+    const droppedUris = [...droppedImageLocalUrisRef.current].filter((uri) => !controller.isRetainingUri(uri));
     void deleteLocalUris([...stagingUrisRef.current]);
     stagingUrisRef.current.clear();
     uploadedSourcesRef.current.clear();
     pastedImageLocalUrisRef.current.clear();
+    droppedImageLocalUrisRef.current.clear();
+    activeDroppedSha256sRef.current.clear();
+    dropPlaceholderPendingCountRef.current = 0;
     if (pastedUris.length > 0) void deleteLocalUris(pastedUris);
+    if (droppedUris.length > 0) void deleteLocalUris(droppedUris);
     if (pastePlaceholderTimerRef.current) {
       clearTimeout(pastePlaceholderTimerRef.current);
       pastePlaceholderTimerRef.current = null;
@@ -573,6 +613,61 @@ export function useMobileLocalAttachments(
     }
   };
 
+  const addDroppedImages = async (batch: DroppedImageBatchEvent): Promise<void> => {
+    const ownedUris = batch.items
+      .map((item) => item.uri?.trim() ?? '')
+      .filter((uri) => uri.length > 0 && isComposerDroppedImageUri(uri));
+    if (!isAttachmentScopeActive()) {
+      if (ownedUris.length > 0) void deleteLocalUris(ownedUris);
+      return;
+    }
+    for (const uri of ownedUris) droppedImageLocalUrisRef.current.add(uri);
+    let replacesPlaceholder = false;
+    if (dropPlaceholderPendingCountRef.current > 0) {
+      dropPlaceholderPendingCountRef.current -= 1;
+      replacesPlaceholder = getPastePlaceholderTotal() > 0;
+      shiftPastePlaceholderBatch();
+    }
+    const existingSha256s = new Set<string>();
+    for (const digest of optionsRef.current.getExistingAttachmentSha256s?.() ?? []) {
+      const normalized = digest.trim().toLowerCase();
+      if (normalized) existingSha256s.add(normalized);
+    }
+    for (const digest of activeDroppedSha256sRef.current.values()) {
+      existingSha256s.add(digest);
+    }
+    const plan = planDroppedImageBatch(batch, {
+      remainingSlots: getRemainingSlots(),
+      existingSha256s,
+    });
+    if (plan.cleanupUris.length > 0) {
+      void cleanupDroppedImageLocalUris(plan.cleanupUris);
+    }
+    try {
+      if (plan.accepted.length > 0) {
+        const candidates = plan.accepted.map((item, index) => {
+          if (item.sha256) activeDroppedSha256sRef.current.set(item.uri, item.sha256);
+          return buildDroppedImageUploadCandidate(item, index, {
+            cleanupLocalUris: cleanupDroppedImageLocalUris,
+            onSettled: () => {
+              activeDroppedSha256sRef.current.delete(item.uri);
+            },
+          });
+        });
+        enqueueUploads(candidates, { token: optionsRef.current.getAccessToken() }, replacesPlaceholder);
+      }
+      if (plan.limitExceeded) {
+        optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+      } else if (plan.failedCount > 0) {
+        optionsRef.current.onError(t('composer.upload.noImageRead'));
+      } else if (plan.accepted.length > 0) {
+        optionsRef.current.onError(null);
+      }
+    } catch (err) {
+      if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
+    }
+  };
+
   return {
     getUploadPreview: controller.claimableTasks,
     beginOutboxAttachmentHandoff: async () => {
@@ -618,9 +713,12 @@ export function useMobileLocalAttachments(
     imageSelectionRevision,
     beginPastePlaceholders,
     failPastePlaceholders,
+    beginDropPlaceholders,
+    cancelDropPlaceholders,
     addImages,
     addDocument,
     addPastedImages,
+    addDroppedImages,
     enqueueUploads,
     removePendingUpload: controller.remove,
     retryPendingUpload: (localId) => {
