@@ -3,6 +3,10 @@ export interface GatewayMediaBilling {
   model?: string;
 }
 
+export function gatewayMediaBillingHeaderValue(headers: Headers): string | null {
+  return headers.get('Cindy-Media-Billing') ?? headers.get('X-Nova-AIGateway-Billing');
+}
+
 export function parseGatewayMediaBillingHeader(value: string | null): GatewayMediaBilling | null {
   if (!value || value.length > 64 * 1024 || !/^[A-Za-z0-9_-]+={0,2}$/.test(value)) return null;
   try {

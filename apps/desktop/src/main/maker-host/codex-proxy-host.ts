@@ -631,7 +631,8 @@ function createCodexResponseErrorObserver(): ResponseObserver {
     const budgetAttempt = ctx.status === 429 && contentType.includes('application/json')
       ? responsesAttemptByHeaders.get(request) : undefined;
     const requestId = headerValue(ctx.responseHeaders, 'x-request-id');
-    const terminalWithoutRequestId = !requestId && headerValue(ctx.responseHeaders, 'x-should-retry') === 'false'
+    const retryHint = headerValue(ctx.responseHeaders, 'x-should-retry');
+    const terminalWithoutRequestId = !requestId && (!retryHint || retryHint === 'false')
       && !headerValue(ctx.responseHeaders, 'retry-after');
     const inspectBudget = budgetAttempt?.turnId && !budgetAttempt.ambiguous
       && (terminalWithoutRequestId || /^[A-Za-z0-9_.:-]{1,128}$/.test(requestId));
@@ -2949,14 +2950,13 @@ const CODEX_RESPONSES_TERMINAL_SSE_EVENTS: ReadonlySet<string> = new Set([
 ]);
 
 const SAFE_UPSTREAM_TRACE_HEADERS = [
+  'cindy-call-id',
   'x-litellm-call-id',
   'llm_provider-x-litellm-call-id',
   'x-request-id',
   'llm_provider-x-request-id',
   'llm_provider-x-aigateway-request-id',
   'cf-ray',
-  'x-litellm-model-group',
-  'x-litellm-model-name',
 ] as const;
 
 const MAX_OBSERVER_TRACE_HEADER_CHARS = 128;
@@ -3003,6 +3003,7 @@ function collectSafeUpstreamTraceHeaders(
 ): Record<string, string> | undefined {
   let result: Record<string, string> | undefined;
   for (const name of SAFE_UPSTREAM_TRACE_HEADERS) {
+    if (name === 'x-litellm-call-id' && result?.['cindy-call-id']) continue;
     const raw = headerValue(headers, name);
     if (!raw) continue;
     const sanitized = raw.replace(/[\r\n]+/g, ' ').slice(0, MAX_OBSERVER_TRACE_HEADER_CHARS);

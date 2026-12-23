@@ -59,7 +59,7 @@ export function describeAsrWebSocketTarget(url: string): string {
   }
 }
 
-const ASR_HANDSHAKE_TRACE_HEADERS = ['x-request-id', 'x-litellm-call-id', 'cf-ray'] as const;
+const ASR_HANDSHAKE_TRACE_HEADERS = ['x-request-id', 'cindy-call-id', 'x-litellm-call-id', 'cf-ray'] as const;
 
 export function describeAsrHandshakeTraceId(
   headers: Record<string, string | string[] | undefined>,

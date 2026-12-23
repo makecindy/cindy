@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
-import { parseGatewayMediaBillingHeader } from '../../usage/gatewayMediaBillingHeader.js';
+import { gatewayMediaBillingHeaderValue, parseGatewayMediaBillingHeader } from '../../usage/gatewayMediaBillingHeader.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OwnDecisionModel } from '../ownModels.js';
 const mocks = vi.hoisted(() => ({
@@ -47,7 +47,7 @@ vi.mock('../../usage/modelPricing.js', async () => ({
 }));
 vi.mock('../../usage/gatewayMediaBilling.js', () => ({ prepareGatewayMediaBilling: async (input: { estimatedBilling(): unknown }) =>
   Object.assign(async (response: Response) => {
-    const actual = parseGatewayMediaBillingHeader(response.headers.get('X-Nova-AIGateway-Billing'));
+    const actual = parseGatewayMediaBillingHeader(gatewayMediaBillingHeaderValue(response.headers));
     mocks.billing(actual ? { amount: actual.cost, currency: 'CNY' } : input.estimatedBilling());
   }, { finish: vi.fn() }) }));
 import * as evaluationService from '../service.js';
@@ -440,8 +440,8 @@ it('bounds successful response bodies and does not retry when the result cannot 
   expect(mocks.fetch).toHaveBeenCalledTimes(1);
 });
 
-it('settles a confirmed header charge even if the successful body is malformed', async () => {
-  mocks.fetch.mockResolvedValue(new Response('invalid json', { headers: { 'X-Nova-AIGateway-Billing': Buffer.from(JSON.stringify({ cost: 0.1 })).toString('base64url') } }));
+it.each(['X-Nova-AIGateway-Billing', 'Cindy-Media-Billing'])('settles %s even if the successful body is malformed', async header => {
+  mocks.fetch.mockResolvedValue(new Response('invalid json', { headers: { [header]: Buffer.from(JSON.stringify({ cost: 0.1 })).toString('base64url') } }));
   expect(await callEvaluate({ action: 'rerank', query: 'q', documents: ['d'] }, context)).toMatchObject({ outcomeKnown: false });
   expect(mocks.billing).toHaveBeenCalledOnce();
 });

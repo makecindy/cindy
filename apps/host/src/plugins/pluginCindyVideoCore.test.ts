@@ -187,25 +187,38 @@ test('a profile hold mid-video discards the result, writes nothing while held, a
   assert.equal(f.a.sessionCost('task-1'), 1.5);
 });
 
-test('a settlement still pending when the Host restarts is settled once model access is ready, with no plugin request', async t => {
-  const f = await videoFixture(t);
-  f.gw.settleOnContent = false;
-  const result = await f.send({ kind: 'gen_video', prompt: 'p', callId: 'c1' });
+for (const billingHeaders of ['legacy', 'both', 'cindy', 'conflicting'] as const) {
+  test(`a settlement still pending when the Host restarts is settled once model access is ready, with no plugin request (${billingHeaders})`, async t => {
+    const f = await videoFixture(t, { billingHeaders });
+    f.gw.settleOnContent = false;
+    const result = await f.send({ kind: 'gen_video', prompt: 'p', callId: 'c1' });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(f.a.settlements()[0]!.state, 'pending');
+    assert.equal(f.a.charged(), 0);
+    let modelAccessReady = false;
+    const next = f.restartVideos(() => modelAccessReady);
+    f.gw.tasks.get('video-task-1')!.settled = true;
+    assert.equal(f.a.makeSettlementsDue(), 1);
+    const pollsBefore = f.gw.polls.length;
+    next.settlement.start();
+    await quiet();
+    assert.equal(f.gw.polls.length, pollsBefore, 'nothing to reach the gateway with before model access is ready');
+    modelAccessReady = true;
+    next.settlement.start();
+    await until(() => f.a.settlements()[0]!.state === 'complete', 'the recovered settlement');
+    assert.equal(f.a.charged(), 1.5);
+  });
+}
+
+test('keeps polling and delivers the video even with no settlement headers', async t => {
+  const f = await videoFixture(t, { billingHeaders: 'missing' });
+  const result = await f.send({ kind: 'gen_video', prompt: 'waves', callId: 'no-billing' });
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(f.a.settlements()[0]!.state, 'pending');
-  assert.equal(f.a.charged(), 0);
-  let modelAccessReady = false;
-  const next = f.restartVideos(() => modelAccessReady);
-  f.gw.tasks.get('video-task-1')!.settled = true;
-  assert.equal(f.a.makeSettlementsDue(), 1);
-  const pollsBefore = f.gw.polls.length;
-  next.settlement.start();
-  await quiet();
-  assert.equal(f.gw.polls.length, pollsBefore, 'nothing to reach the gateway with before model access is ready');
-  modelAccessReady = true;
-  next.settlement.start();
-  await until(() => f.a.settlements()[0]!.state === 'complete', 'the recovered settlement');
-  assert.equal(f.a.charged(), 1.5);
+  assert.ok(f.gw.polls.includes('video-task-1'));
+  assert.equal(f.gw.downloads, 1);
+  assert.deepEqual(f.a.galleryHashes(), [result.hash]);
+  assert.deepEqual(f.a.settlements(), []);
+  assert.equal(f.a.spendRows(), 0);
 });
 
 test('a page closed while the gateway accepts the video still records the charge, but the plugin gets no result', async t => {

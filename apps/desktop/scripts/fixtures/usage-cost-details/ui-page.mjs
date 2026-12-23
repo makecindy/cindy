@@ -21,6 +21,10 @@ export default {
   },
   async check(page, ui) {
     if (ui.data.videoSettlement) {
+      const imageBilling = page.getByText(await ui.t('chat.messageActionBar.imageBillingPending'), { exact: true });
+      await imageBilling.waitFor();
+      await page.getByText('图片任务', { exact: true }).hover();
+      await ui.capture('image-billing-pending');
       await page.getByText(await ui.t('chat.messageActionBar.videoSettlementPending'), { exact: true }).waitFor();
       await page.getByText(/¥0\.123456789/).waitFor();
       await page.getByText(/¥0$/, { exact: false }).waitFor();

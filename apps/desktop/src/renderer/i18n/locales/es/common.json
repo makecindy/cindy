@@ -19602,6 +19602,7 @@
       "turnCost": "Costo de este turno",
       "turnCostEstimated": "Valor de los tokens de este turno (equivalente al precio de la API)",
       "turnCostEstimatedValue": "Valor: {{cost}}",
+      "imageBillingPending": "Coste de la imagen pendiente de verificación",
       "videoSettlementPending": "Liquidación del vídeo pendiente",
       "videoSettlementCharged": "Cargo del vídeo {{cost}}",
       "videoSettlementComplete": "Vídeo liquidado",

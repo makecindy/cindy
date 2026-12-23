@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
   buildCindySearchUrl,
@@ -36,59 +38,69 @@ describe('cindyProxySearch', () => {
     ).toBe('https://gateway.example.test/api/v1/messages?tenant=alpha&mode=fast');
   });
 
-  it('固定调用 cindy/web-search 的 Messages Web Search，并解析工具结果与 citations', async () => {
-    const fetchImpl = vi.fn(async () =>
-      response(
+  it.each([
+    ['legacy', { 'x-litellm-call-id': 'call-123' }, 'call-123'],
+    ['both', { 'x-litellm-call-id': 'call-123', 'Cindy-Call-Id': 'cindy-123' }, 'cindy-123'],
+    ['cindy', { 'Cindy-Call-Id': 'cindy-123' }, 'cindy-123'],
+    ['request ID', { 'x-request-id': 'request-123' }, 'request-123'],
+  ] as const)('parses search results and citations with %s tracing', async (_variant, headers, requestId) => {
+    const body = {
+      id: 'msg-search-123',
+      usage: { server_tool_use: { web_search_requests: 2 } },
+      content: [
         {
-          id: 'msg-search-123',
-          usage: { server_tool_use: { web_search_requests: 2 } },
+          type: 'web_search_tool_result',
           content: [
             {
-              type: 'web_search_tool_result',
-              content: [
-                {
-                  type: 'web_search_result',
-                  title: 'Cindy',
-                  url: 'https://example.test/cindy',
-                },
-                {
-                  type: 'web_search_result',
-                  title: '',
-                  url: 'https://example.test/second',
-                },
-              ],
+              type: 'web_search_result',
+              title: 'Cindy',
+              url: 'https://example.test/cindy',
             },
             {
-              type: 'text',
-              text: '搜索结果已整理。',
-              citations: [
-                {
-                  type: 'web_search_result_location',
-                  title: 'Cindy',
-                  url: 'https://example.test/cindy',
-                  cited_text: 'Cindy search result',
-                },
-                {
-                  type: 'web_search_result_location',
-                  title: 'Second',
-                  url: 'https://example.test/second',
-                  cited_text: 'Second search result',
-                },
-                {
-                  type: 'web_search_result_location',
-                  title: 'Citation only',
-                  url: 'https://example.test/citation-only',
-                  cited_text: 'Citation-only result',
-                },
-              ],
+              type: 'web_search_result',
+              title: '',
+              url: 'https://example.test/second',
             },
           ],
         },
-        { headers: { 'x-litellm-call-id': 'call-123' } },
-      ),
-    ) as unknown as typeof fetch;
+        {
+          type: 'text',
+          text: '搜索结果已整理。',
+          citations: [
+            {
+              type: 'web_search_result_location',
+              title: 'Cindy',
+              url: 'https://example.test/cindy',
+              cited_text: 'Cindy search result',
+            },
+            {
+              type: 'web_search_result_location',
+              title: 'Second',
+              url: 'https://example.test/second',
+              cited_text: 'Second search result',
+            },
+            {
+              type: 'web_search_result_location',
+              title: 'Citation only',
+              url: 'https://example.test/citation-only',
+              cited_text: 'Citation-only result',
+            },
+          ],
+        },
+      ],
+    };
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json', ...headers });
+      res.end(JSON.stringify(body));
+    });
+    onTestFinished(() => new Promise<void>(resolve => server.close(() => resolve())));
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected local search fixture address');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const fetchImpl = vi.fn(fetch);
     const service = createCindyProxySearchService({
-      getBaseUrl: () => 'https://gateway.example.test/',
+      getBaseUrl: () => baseUrl,
       getApiKey: () => 'test-key',
       fetchImpl,
     });
@@ -96,8 +108,8 @@ describe('cindyProxySearch', () => {
     const result = await service.search({ query: 'Cindy', limit: 3 });
 
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const [url, init] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(url).toBe('https://gateway.example.test/v1/messages');
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe(`${baseUrl}/v1/messages`);
     expect(init).toMatchObject({
       method: 'POST',
       headers: {
@@ -107,7 +119,7 @@ describe('cindyProxySearch', () => {
         'anthropic-version': '2023-06-01',
       },
     });
-    expect(JSON.parse(String(init.body))).toEqual({
+    expect(JSON.parse(String(init?.body))).toEqual({
       model: CINDY_SEARCH_MODEL_NAME,
       max_tokens: 2048,
       system: expect.stringContaining('output one line for each of the first 3 results'),
@@ -122,7 +134,7 @@ describe('cindyProxySearch', () => {
     });
     expect(result).toEqual({
       ok: true,
-      requestId: 'call-123',
+      requestId,
       webSearchRequests: 2,
       results: [
         {

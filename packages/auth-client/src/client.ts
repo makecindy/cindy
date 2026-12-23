@@ -90,7 +90,7 @@ export class AuthApiError extends Error {
   }
 }
 
-const REQUEST_ID_HEADERS = ["x-request-id", "x-litellm-call-id"] as const;
+const REQUEST_ID_HEADERS = ["x-request-id", "cindy-call-id", "x-litellm-call-id"] as const;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const PHONE_SHAPED_REQUEST_ID =
   /^(?:\+\d{1,3}[\s.-]?)?(?:\d[\s.-]?){6,14}\d$/;

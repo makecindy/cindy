@@ -335,11 +335,17 @@ describe('RealtimeAsrWebSocketProvider helpers', () => {
     }
   });
 
-  it('reports OpenAI-compatible realtime handshake failures without waiting for the connect timeout', async () => {
+  it.each([
+    ['legacy', { 'x-litellm-call-id': 'legacy-call' }, 'x-litellm-call-id=legacy-call'],
+    ['both', { 'x-litellm-call-id': 'legacy-call', 'Cindy-Call-Id': 'cindy-call' }, 'cindy-call-id=cindy-call'],
+    ['cindy', { 'Cindy-Call-Id': 'cindy-call' }, 'cindy-call-id=cindy-call'],
+    ['missing', {}, ''],
+  ] as const)('reports realtime handshake failures without waiting for the connect timeout (%s)', async (_variant, traceHeaders, trace) => {
     const server = new WebSocketServer({
       port: 0,
+      host: '127.0.0.1',
       verifyClient(_info, done) {
-        done(false, 403, 'Forbidden');
+        done(false, 403, 'Forbidden', traceHeaders);
       },
     });
     let provider: RealtimeAsrWebSocketProvider | undefined;
@@ -360,7 +366,7 @@ describe('RealtimeAsrWebSocketProvider helpers', () => {
       provider.onEvent(() => {});
 
       await expect(provider.start()).rejects.toThrow(
-        `Realtime ASR handshake failed: HTTP 403 Forbidden (127.0.0.1:${address.port}/v1/realtime)`,
+        `Realtime ASR handshake failed: HTTP 403 Forbidden (127.0.0.1:${address.port}/v1/realtime${trace ? `, ${trace}` : ''})`,
       );
     } finally {
       await provider?.stop();

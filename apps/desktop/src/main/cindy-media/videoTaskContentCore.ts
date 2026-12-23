@@ -47,7 +47,7 @@ export async function fetchVideoTaskContentWith(
   signal?: AbortSignal,
   contentPath?: string,
   gateway?: {
-    observeBilling(projection: GatewayVideoBillingProjection): Promise<void>;
+    observeBilling?(projection: GatewayVideoBillingProjection): Promise<void>;
     downloadRedirect?(url: string): ReturnType<typeof downloadMediaResultWith>;
   },
 ): Promise<{ filePath: string; headerMime: string | null; dispose(): Promise<void> }> {
@@ -73,7 +73,7 @@ export async function fetchVideoTaskContentWith(
         signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       });
       connection.assertCurrent();
-      if (gateway) await gateway.observeBilling(readGatewayVideoBilling(response));
+      if (gateway?.observeBilling) await gateway.observeBilling(readGatewayVideoBilling(response));
       if (gateway?.downloadRedirect && [301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location');
         if (!location || !URL.canParse(location, url)) {

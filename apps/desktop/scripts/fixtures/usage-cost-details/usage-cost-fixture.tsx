@@ -87,6 +87,12 @@ mountPage({
   render: (ctx) => ctx.data.videoSettlement ? (
     <main className="h-screen bg-content-area p-5 text-foreground">
       <div className="mx-auto max-w-xl space-y-6 pt-8">
+        <section className="group/message">
+          <p className="mb-2 text-14">图片任务</p>
+          <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} align="left" hovered copyText="Fixture image"
+            turnUsageDetails={{ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0,
+              totalTokens: 0, cacheHitRate: null, imageBillingPending: true }} />
+        </section>
         {(['pending', 'charged', 'zero'] as const).map(state => (
           <section key={state}>
             <p className="mb-2 text-14">{state === 'pending' ? '视频任务 A' : state === 'charged' ? '视频任务 B' : '视频任务 C'}</p>

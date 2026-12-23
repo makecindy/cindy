@@ -169,6 +169,7 @@ interface MediaAuthScope {
     contentPath?: string;
     resultHosts?: string[];
     videoRoute?: MediaConnection['videoRoute'];
+    gatewayDownload?: true;
     observeBilling?: (projection: GatewayVideoBillingProjection) => Promise<void>;
   };
 }
@@ -936,7 +937,7 @@ async function mediaBytes(
     });
     const downloaded = taskContent && videoRuntime().videoTaskContent.isVideoTaskContentRef(raw, taskContent.taskId, taskContent.connection.baseUrl, taskContent.contentPath)
       ? await videoRuntime().videoTaskContent.fetchVideoTaskContent(taskContent.connection, taskContent.taskId, scope.downloadContext?.signal,
-        taskContent.contentPath, taskContent.observeBilling
+        taskContent.contentPath, taskContent.gatewayDownload
           ? { observeBilling: taskContent.observeBilling, downloadRedirect: download } : undefined)
       : await download(raw);
     try {
@@ -1764,6 +1765,7 @@ async function submitInvocation(
   const finalBilling: { projection?: GatewayVideoBillingProjection; target?: GatewayVideoBillingTarget } = {};
   const recordBilling = invocation.guide.binding.providerId === 'xd'
     ? await runtime().prepareGatewayMediaBilling({ model: invocation.modelId, sessionId, db,
+        trackUnconfirmedImageBilling: invocation.capability.startsWith('image.'),
         ...(scope.downloadContext?.assertProfileWritable
           ? { preSend: () => scope.downloadContext?.assertProfileWritable?.() } : {}),
         ...(trackSettlement ? { onVideoFinal: async (projection, target) => {
@@ -2051,8 +2053,8 @@ async function pollInvocation(
   const guide = invocation.guide.response.poll;
   const receipt = readMediaInvocationReceipt(invocation.responseJson);
   const settlementRef = receipt.settlementRef;
-  const taskSettlementObserver = settlementRef && invocation.guide.binding.providerId === 'xd'
-    && invocation.capability.startsWith('video.') ? settlementObserver : undefined;
+  const isGatewayVideo = invocation.guide.binding.providerId === 'xd' && invocation.capability.startsWith('video.');
+  const taskSettlementObserver = settlementRef && isGatewayVideo ? settlementObserver : undefined;
   if (invocation.guide.binding.executor === 'provider-video' || invocation.guide.binding.executor === 'provider-http') {
     try {
       const connection = await resolveInvocationConnection(invocation);
@@ -2068,7 +2070,7 @@ async function pollInvocation(
       };
     }
     catch (error) { return failure('CONNECTION_CHANGED', (error as Error).message); }
-  } else if (taskSettlementObserver && guide.contentPath) {
+  } else if (isGatewayVideo && guide.contentPath) {
     const connection = await resolveInvocationConnection(invocation);
     assertAuthScope(scope, invocation.owner);
     const task = videoSettlementTask({ owner: scope.dbOwnerId, baseUrl: connection.baseUrl,
@@ -2079,14 +2081,15 @@ async function pollInvocation(
       taskId: invocation.taskId, model: connection.requestModelId ?? invocation.modelId });
     if (task && content) {
       scope.taskContent = {
+        gatewayDownload: true,
         connection: { baseUrl: task.gatewayOrigin, headers: { Authorization: `Bearer ${connection.apiKey}` },
           revision: 'gateway', assertCurrent: () => assertAuthScope(scope, invocation.owner) },
         taskId: invocation.taskId,
         contentPath: `${connection.pathPrefix ?? ''}${guide.contentPath}`.replaceAll('{model}', encodeURIComponent(connection.requestModelId ?? invocation.modelId)),
-        observeBilling: async projection => {
+        ...(taskSettlementObserver ? { observeBilling: async (projection: GatewayVideoBillingProjection) => {
           assertAuthScope(scope, invocation.owner);
           await taskSettlementObserver.observe(task, projection).catch(() => log.warn('Video settlement observation unsuccessful'));
-        },
+        } } : {}),
       };
     }
   }

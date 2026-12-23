@@ -8,7 +8,7 @@ import {
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
 } from '../device-link/broadcast-tap.js';
-import { parseGatewayMediaBillingHeader } from './gatewayMediaBillingHeader.js';
+import { gatewayMediaBillingHeaderValue, parseGatewayMediaBillingHeader } from './gatewayMediaBillingHeader.js';
 import { readGatewayVideoBilling, type GatewayVideoBillingProjection } from './gatewayVideoSettlementHeader.js';
 import type { MessageTurnCostPayload } from '../../shared/turnCostPayload.js';
 import type { SessionSpendPayload } from '../sessionSpendBroadcasterCore.js';
@@ -55,6 +55,7 @@ export type GatewayMediaBillingInput = {
   model: string;
   sessionId?: string;
   db?: DbClient;
+  trackUnconfirmedImageBilling?: boolean;
   preSend?: () => void;
   estimatedBilling?: () => { amount: number; currency: 'USD' | 'CNY' } | null;
   onVideoFinal?: (projection: Extract<GatewayVideoBillingProjection, { mode: 'final' }>, target: GatewayVideoBillingTarget) => Promise<void>;
@@ -95,7 +96,9 @@ export async function prepareGatewayMediaBillingWith(
       }
     }
     if (!response.ok) return;
-    const value = response.headers.get('X-Nova-AIGateway-Billing');
+    const value = gatewayMediaBillingHeaderValue(response.headers);
+    const previous = response.headers.get('X-Nova-AIGateway-Billing');
+    if (previous !== null && previous !== value) log.warn('Conflicting Gateway image billing headers');
     const estimated = input.estimatedBilling?.();
     const actual = parseGatewayMediaBillingHeader(value);
     const billing = actual ?? (estimated ? { cost: estimated.amount } : null);
@@ -103,6 +106,22 @@ export async function prepareGatewayMediaBillingWith(
     const billingCurrency = actual ? currency : estimated?.currency ?? currency;
     if (!billing) {
       if (value) log.warn('Ignoring invalid Gateway media billing header');
+      const { sessionId, preSend } = input;
+      if (!input.trackUnconfirmedImageBilling || !db || !sessionId || !userTurn || !sessionTurn) return;
+      try {
+        const turnCost = await enqueueDurableWrite('media-billing-pending', async () => {
+          await db.exec(`UPDATE messages SET agent_meta = json_patch(
+            CASE WHEN json_valid(agent_meta) THEN agent_meta ELSE '{}' END, '{"imageBillingPending":true}')
+            WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL`,
+          [sessionId, userTurn.clientId], preSend);
+          return sessionTurn.refreshMediaUserTurnCost(db, sessionId, userTurn.clientId, preSend);
+        });
+        if (turnCost && isDataOwnerBroadcastScopeCurrent(ownerScope) && getCurrentDbClientUserId() === dbOwnerId) {
+          sessionTurn.broadcastTurnCostPayload(turnCost, ownerScope);
+        }
+      } catch {
+        log.warn('Failed to record unconfirmed image billing');
+      }
       return;
     }
     if (billing.cost === 0) return;

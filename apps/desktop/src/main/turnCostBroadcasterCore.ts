@@ -50,6 +50,7 @@ export interface TurnCostDeps {
     amounts?: RegionalMoney[];
     additionalCosts?: RegionalMoney[];
     videoSettlements?: VideoSettlementDisplay[];
+    imageBillingPending?: true;
     money: RegionalMoney | null;
     costUsd: number;
     hasEstimatedValue: boolean;
@@ -168,9 +169,9 @@ export async function recordTurnCostOnMessage(
       const round = userRoundCostProjection(prior, normalized, turnUsageDetails);
       const roundDetails = round?.userTurnAmounts
         ? buildTurnUsageDetails({ ...turnUsageDetails, userTurnAmounts: round.userTurnAmounts }) : turnUsageDetails;
-      const detailsWithAdditional = withFirstUserRound(prior.additionalCosts?.length || prior.videoSettlements?.length
+      const detailsWithAdditional = withFirstUserRound(prior.additionalCosts?.length || prior.videoSettlements?.length || prior.imageBillingPending
         ? { ...(roundDetails ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
-            cacheCreateTokens: 0, totalTokens: 0, cacheHitRate: null }), additionalCosts: prior.additionalCosts, videoSettlements: prior.videoSettlements }
+            cacheCreateTokens: 0, totalTokens: 0, cacheHitRate: null }), additionalCosts: prior.additionalCosts, videoSettlements: prior.videoSettlements, imageBillingPending: prior.imageBillingPending }
         : roundDetails, prior.isFirstUserRound);
       userTurnMoney = round?.money ?? normalized;
       userTurnCostIsEstimate = round?.isEstimate ?? (normalized.kind === 'value-estimate');
@@ -266,6 +267,7 @@ export async function recordTurnUsageOnMessage(
         ...turnUsageDetails,
         ...(prior.additionalCosts?.length && { additionalCosts: prior.additionalCosts }),
         ...(prior.videoSettlements?.length && { videoSettlements: prior.videoSettlements }),
+        ...(prior.imageBillingPending && { imageBillingPending: prior.imageBillingPending }),
         ...(prior.amounts && { userTurnAmounts: prior.amounts }),
       },
       prior.isFirstUserRound) ?? turnUsageDetails;

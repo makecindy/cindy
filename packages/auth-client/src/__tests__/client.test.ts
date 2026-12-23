@@ -220,6 +220,14 @@ describe("CindyAuthClient", () => {
       hasRetryAt: true,
     },
     {
+      label: "records the Cindy call ID instead of the legacy alias when both are present",
+      body: { message: "slow down" },
+      headers: { "Cindy-Call-Id": "cindy-call", "x-litellm-call-id": "legacy-call" },
+      serverCode: undefined,
+      requestId: "cindy-call",
+      hasRetryAt: false,
+    },
+    {
       label: "marks a 429 with no wait and no correlation id as absent",
       body: { message: "slow down" },
       headers: {},
@@ -271,7 +279,7 @@ describe("CindyAuthClient", () => {
     try {
       const fetch: AuthFetch = async () => ({
         ...response(429, row.body),
-        headers: { get: (name) => row.headers[name.toLowerCase()] ?? null },
+        headers: new Headers(row.headers),
       });
       await expect(
         client(fetch).requestCode("phone", "13800138000"),
