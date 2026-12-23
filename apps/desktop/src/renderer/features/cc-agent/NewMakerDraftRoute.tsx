@@ -192,6 +192,7 @@ import {
   resolveDraftWorktreeTarget,
   setFastModeForModel,
   setEffortForModel,
+  resolveLocalWorktreeDefaults,
   setProjectWorktreePreference,
   setWorktreePreference,
   useNewMakerDraft,
@@ -10155,6 +10156,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onSelectExistingWorktree={handleWtSelectExistingWorktree}
                   onReturnToMain={handleWtReturnToMain}
                   perProjectScope={Boolean(wtProjectKey)}
+                  worktreeDefaults={!isDeviceLinkDraft && !effectiveRemoteHostId && !wtUseMainOnce
+                    ? resolveLocalWorktreeDefaults(draft, effectiveWorkingDir, wtBaseRepo)
+                    : undefined}
                   sourceBranch={wtSourceBranch}
                   onSourceBranchChange={handleWtSourceBranchChange}
                   preferenceSaving={wtPreferenceSaving}

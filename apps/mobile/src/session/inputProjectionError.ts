@@ -1,4 +1,5 @@
 import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
+import { isAcpModelNotOfferedStartupError } from '@cindy/maker-shared/error-redaction';
 import type { InputProjection } from './types';
 
 export const PI_IMAGE_INPUT_UNSUPPORTED_MARKER = '[PI_IMAGE_INPUT_UNSUPPORTED]';
@@ -31,23 +32,28 @@ export type InputProjectionErrorI18nKey =
   | 'message.queue.piRestoreTimeoutQueued'
   | 'message.queue.piImageInputUnsupported'
   | 'message.queue.modelImageInputUnsupported'
-  | 'message.queue.targetModelWindowUnverified';
+  | 'message.queue.targetModelWindowUnverified'
+  | 'message.queue.acpModelNotOffered';
 
 export function inputProjectionErrorI18nKey(
   error: string,
-  projection?: Pick<InputProjection, 'recovery' | 'pendingQueue'>,
+  projection?: Pick<InputProjection, 'recovery' | 'pendingQueue' | 'queueHoldPerMessage'>,
 ): InputProjectionErrorI18nKey | null {
   if (isCodexResumeNotReadyProjectionError(error)) return 'message.queue.codexResumeNotReady';
   if (isPiImageInputUnsupportedProjectionError(error)) return 'message.queue.piImageInputUnsupported';
   if (isModelImageInputUnsupportedProjectionError(error)) return 'message.queue.modelImageInputUnsupported';
   if (isTargetModelWindowUnverifiedError(error)) return 'message.queue.targetModelWindowUnverified';
+  if (isAcpModelNotOfferedStartupError(error)) return 'message.queue.acpModelNotOffered';
   const recovery = projection?.recovery;
-  const head = projection?.pendingQueue?.[0];
-  if (head?.clientId && recovery && typeof recovery === 'object'
+  const queue: unknown = projection?.pendingQueue;
+  if (Array.isArray(queue) && recovery && typeof recovery === 'object'
     && 'kind' in recovery && recovery.kind === 'queue-head'
-    && 'clientId' in recovery && recovery.clientId === head.clientId
-    && /^LAZY_CREATE_FAILED: pi rpc timeout after \d+ms: switch_session$/.test(error)) {
-    return 'message.queue.piRestoreTimeoutQueued';
+    && 'clientId' in recovery && recovery.clientId
+    && /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): pi rpc timeout after \d+ms: switch_session$/.test(error)) {
+    const failedIndex = queue.findIndex(row => row?.clientId === recovery.clientId);
+    const onlyHeldInFront = queue.slice(0, failedIndex)
+      .every(row => projection?.queueHoldPerMessage === true && row?.held === true);
+    if (failedIndex >= 0 && onlyHeldInFront) return 'message.queue.piRestoreTimeoutQueued';
   }
   return null;
 }

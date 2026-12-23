@@ -446,7 +446,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   if (anchorRect) {
     const below = anchorRect.y + anchorRect.height + spacing.sm;
     const above = anchorRect.y - estimatedHeight - spacing.sm;
-    anchoredTop = below <= maxTop ? Math.max(minTop, below) : above >= minTop ? above : Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
+    anchoredTop = below <= maxTop ? Math.max(minTop, below) : above >= minTop ? Math.min(maxTop, above) : Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
   }
 
   const maxActionHeight = Math.max(0, bottom - (anchoredTop ?? minTop) - quickBarHeight);

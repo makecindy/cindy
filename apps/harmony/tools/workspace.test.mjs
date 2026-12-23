@@ -4911,7 +4911,13 @@ test('management view supports peer update, machine status, session import and s
       if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
       if (channel === 'maker:schedule:create') return { ok: true, result: { id: 'sch-2' } };
       if (channel === 'maker:schedule:list-runs') {
-        return { ok: true, result: [{ id: 'run-1', scheduleId: 'sch-1', status: 'succeeded', startedAt: '2026-12-04T09:00:00Z', finishedAt: '2026-12-04T09:02:00Z', sessionId: 'sess-run-1', summary: 'All green' }] };
+        return {
+          ok: true,
+          result: [
+            { id: 'run-1', scheduleId: 'sch-1', status: 'success', firedAt: 1764838800000, finishedAt: 1764838920000, sessionId: 'sess-run-1', resultText: 'All green' },
+            { id: 'run-2', scheduleId: 'sch-1', status: 'failed', firedAt: 1764842400000, errorMsg: 'Timed out' },
+          ],
+        };
       }
       return { ok: true, result: {} };
     },
@@ -4948,8 +4954,19 @@ test('management view supports peer update, machine status, session import and s
   assert.equal(createCall[2][0].model, 'gpt-5');
 
   const runs = await schView.scheduleAction('history', 'sch-1');
+  assert.equal(runs.length, 2);
+  assert.equal(runs[0].detail, new Date(1764838800000).toLocaleString(app.locale));
+  assert.equal(runs[0].run.status, 'success');
+  assert.equal(runs[0].run.startedAt, new Date(1764838800000).toLocaleString(app.locale));
+  assert.equal(runs[0].run.finishedAt, new Date(1764838920000).toLocaleString(app.locale));
   assert.equal(runs[0].run.sessionId, 'sess-run-1');
   assert.equal(runs[0].run.summary, 'All green');
+  assert.equal(runs[0].run.error, '');
+  assert.equal(runs[1].run.status, 'failed');
+  assert.equal(runs[1].run.startedAt, new Date(1764842400000).toLocaleString(app.locale));
+  assert.equal(runs[1].run.finishedAt, '');
+  assert.equal(runs[1].run.summary, '');
+  assert.equal(runs[1].run.error, 'Timed out');
   schView.close();
 });
 
@@ -5033,7 +5050,18 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
             ref: { collectionId: 'plugins', kind: 'plugin', id: args[0]?.ref?.id },
             blocks: [
               { id: 'about', primitive: 'markdown', fallbackMarkdown: 'GitHub integration' },
-              { id: 'capabilities', primitive: 'plugin-capabilities', data: { readme: true } },
+              {
+                id: 'capabilities',
+                primitive: 'plugin-capabilities',
+                data: {
+                  readme: true,
+                  permissions: [
+                    { kind: 'network', labelKey: 'network', title: 'Access network', description: 'api.github.com' },
+                    { kind: 'ui', labelKey: 'panel', title: '   ', description: '' },
+                    { kind: 'storage', labelKey: 'workspace', title: 'Read workspace files', description: '' },
+                  ],
+                },
+              },
             ],
             actions: [{ id: 'configure', label: { fallback: 'Configure' }, fields: [{ id: 'org', kind: 'text', label: { fallback: 'Org' } }] }],
           },
@@ -5048,7 +5076,13 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
         return { ok: true, result: { effects: [{ kind: 'toast', message: 'Saved' }] } };
       }
       if (channel === 'maker:plugins:list') {
-        return { ok: true, result: [{ id: 'gh-plugin', name: 'GitHub', version: '2.0.0', enabled: true, tools: ['pr_list'] }] };
+        return {
+          ok: true,
+          result: [
+            { id: 'gh-plugin', name: 'GitHub', description: 'PR tools', source: 'hub', essential: false, effectiveEnabled: true, productDefaultEnabled: true },
+            { id: 'cindy-browser', name: 'Browser', description: 'Built-in browser', source: 'builtin', essential: false, effectiveEnabled: false, productDefaultEnabled: true },
+          ],
+        };
       }
       return { ok: true, result: {} };
     },
@@ -5059,7 +5093,7 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   view.snapshot = {
     ghosts: [{
       instanceKey: '_ns__org__gh-plugin', enabled: true, builtin: false,
-      manifest: { id: 'gh-plugin', name: 'GitHub', version: '2.0.0', author: 'Cindy', description: 'PR tools', permissions: ['network'], tools: [{ name: 'pr_list' }] },
+      manifest: { id: 'gh-plugin', name: 'GitHub', version: '2.0.0', author: 'Cindy', description: 'PR tools', tools: [{ name: 'pr_list' }] },
     }],
     market: { items: [] },
   };
@@ -5068,7 +5102,7 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   assert.equal(detail.name, 'GitHub');
   assert.equal(detail.pluginId, '_ns__org__gh-plugin');
   assert.equal(detail.hasReadme, true);
-  assert.deepEqual(detail.permissions, ['network']);
+  assert.deepEqual(detail.permissions, ['Access network', 'Read workspace files']);
   assert.deepEqual(detail.tools, ['pr_list']);
   assert.equal(detail.actions[0].id, 'configure');
 
@@ -5086,9 +5120,72 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   view.close();
 
   const taskPlugins = await app.taskActions().taskPlugins();
-  assert.equal(taskPlugins.length, 1);
+  assert.equal(taskPlugins.length, 2);
   assert.equal(taskPlugins[0].name, 'GitHub');
-  assert.equal(taskPlugins[0].toolCount, 1);
+  assert.equal(taskPlugins[0].enabled, true);
+  assert.equal(taskPlugins[0].toolCount, 0);
+  assert.equal(taskPlugins[1].id, 'cindy-browser');
+  assert.equal(taskPlugins[1].enabled, false);
+});
+
+test('taskPlugins reads effectiveEnabled with enabled fallback and pluginDetail falls back to manifest permissions', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#plugin-fields');
+  const app = new Workspace(() => {});
+  const host = 'mac-plugins-2';
+  app.session = { id: 'u1', token: 'tok' };
+  app.directoryReady = true;
+  app.taskRow = { id: 'task-1', host, workingDir: '/repo' };
+  app.show({
+    account: 'u1', relay: 'online', linked: true, device: host, task: 'task-1', taskTools: true, taskDirectory: '/repo',
+    devices: [{ id: host, title: 'Mac Plugins 2', offline: false }],
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (_host, { channel }) => {
+      if (channel === 'maker:plugins:list') {
+        return {
+          ok: true,
+          result: [
+            { id: 'cindy-browser', name: 'Browser', source: 'builtin', essential: false, effectiveEnabled: false, productDefaultEnabled: true },
+            { id: 'legacy-off', name: 'Legacy Off', enabled: false },
+            { id: 'legacy-on', name: 'Legacy On', enabled: true, tools: ['pr_list'] },
+          ],
+        };
+      }
+      if (channel === 'maker:remote-resources:get') {
+        return {
+          ok: true,
+          result: {
+            ref: { collectionId: 'plugins', kind: 'plugin', id: 'legacy-plugin' },
+            blocks: [{ id: 'capabilities', primitive: 'plugin-capabilities', data: { readme: false } }],
+            actions: [],
+          },
+        };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const taskPlugins = await app.taskActions().taskPlugins();
+  assert.deepEqual(
+    taskPlugins.map((p) => [p.id, p.enabled, p.toolCount]),
+    [['cindy-browser', false, 0], ['legacy-off', false, 0], ['legacy-on', true, 1]],
+  );
+
+  const view = app.management.open('plugins', host);
+  view.plugins = { detail: async () => ({}) };
+  view.snapshot = {
+    ghosts: [{
+      instanceKey: 'legacy-plugin', enabled: true, builtin: false,
+      manifest: { id: 'legacy-plugin', name: 'Legacy', version: '1.0.0', permissions: ['network'], tools: [] },
+    }],
+    market: { items: [] },
+  };
+  const detail = await view.pluginDetail('installed:legacy-plugin');
+  assert.deepEqual(detail.permissions, ['network']);
+  view.close();
 });
 
 test('companion details handles profile, memories, import flow and voice call settings', async () => {
