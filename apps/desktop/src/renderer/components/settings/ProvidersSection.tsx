@@ -933,6 +933,7 @@ function DetailHeader({
             defaultUsage={usageCard}
             dashboard={dashboard ?? undefined}
             expectAccounts={provider?.connected === true}
+            localHost={target.kind === 'local'}
             openAiAccounts={openAiGroup.accounts}
           />
         )}

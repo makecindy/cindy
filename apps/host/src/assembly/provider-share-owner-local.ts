@@ -1,6 +1,5 @@
 import { providerFastPolicy } from '../../../desktop/src/main/maker-host/provider-fast-policy-store.js';
 import type { ProviderShareOwnerViewSources, ProviderShareUsagePricing } from '../../../desktop/src/main/device-link/providerShareOwnerViewCore.js';
-import { currentProviderPartyUsageStore } from '../../../desktop/src/main/usage/providerPartyUsageStore.js';
 import { getReferenceModelPricing, readModelPriceOverridesSnapshot } from '../../../desktop/src/main/usage/referenceModelPricingCore.js';
 import {
   createProviderShareOwnerLocal,
@@ -8,7 +7,7 @@ import {
   type ProviderShareOwnerLocalViews,
 } from '../agent/wave4/providerShareOwnerLocalCore.js';
 
-export type HostProviderShareOwnerState = Omit<ProviderShareOwnerViewSources, 'partyUsage' | 'pricing'> & {
+export type HostProviderShareOwnerState = Omit<ProviderShareOwnerViewSources, 'pricing'> & {
   markActive(ms: number): void;
 };
 
@@ -42,7 +41,7 @@ export function createHostProviderShareOwnerLocal(deps: HostProviderShareOwnerLo
           watchedRequests: () => state.watchedRequests(),
           deviceName: deviceId => state.deviceName(deviceId),
           markActive: ms => state.markActive(ms),
-          partyUsage: () => currentProviderPartyUsageStore(),
+          partyUsage: () => state.partyUsage(),
           pricing: { gateway, reference: getReferenceModelPricing, overrides: readModelPriceOverridesSnapshot },
         },
       };
