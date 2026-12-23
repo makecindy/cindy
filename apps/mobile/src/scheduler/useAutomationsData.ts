@@ -1072,6 +1072,7 @@ export function useAutomationsData(focused: boolean) {
         if (remainingMs <= 0) return undefined;
         try {
           const raw = await invoke<unknown>(deviceId, 'maker:get-capabilities', [agentKind], {
+            background: false,
             requestTimeoutMs: Math.min(4_000, remainingMs),
           });
           if (!isCurrent() || getAgentCapabilitiesGeneration(deviceId) !== attemptGeneration) {

@@ -80,6 +80,8 @@ import type { RemoteMessage, RemoteSession } from '../session/types';
 import { getDeviceFetchEpoch, getDeviceProvidersGen, subscribeDeviceProviders, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
 import { cachedHostModelGroups, useHostModelGroupsState } from '../session/hostModelGroups';
 import { useRemoteAgentCatalogs } from '../session/useRemoteAgentCatalogs';
+import { useAutomationsData } from '../scheduler/useAutomationsData';
+import { resetAgentCapabilitiesCache } from '../session/agentCapabilitiesCache';
 import { subscribeCredentialSwitchOutcome, subscribeSessionCredentialSwitchNotices } from '../session/credentialSwitchOutcome';
 import { resolveSessionLinkDeviceId } from '../session/sessionLinks';
 
@@ -231,6 +233,8 @@ function CatalogProbe() {
   catalogRows = useRemoteAgentCatalogs({ enabled: catalogEnabled, controlledDeviceId: 'controlled', keepDeviceIds: ['old'], keepOnly: true });
   return null;
 }
+let automations: ReturnType<typeof useAutomationsData>;
+function AutomationsProbe() { automations = useAutomationsData(false); return null; }
 function render(extra?: ReturnType<typeof createElement>) {
   root.render(createElement(DeviceLinkProvider, null, createElement(Probe), catalogEnabled ? createElement(CatalogProbe) : null, extra));
 }
@@ -1880,6 +1884,46 @@ describe('Provider pre-send link recovery', () => {
 });
 
 describe('pending catalog recovery', () => {
+  it.each([true, false])('saves an automation within five seconds while a slow computer reloads its catalog (target replies=%s)', async replies => {
+    vi.useFakeTimers();
+    resetAgentCapabilitiesCache();
+    const client = transport.clients[0]!;
+    const peer = 'slow-catalog';
+    client.openLink.mockResolvedValue(accepted(supported));
+    const created: { afterMs: number; desktop?: boolean }[] = [];
+    let startedAt = 0;
+    client.invoke.mockImplementation(async (id, { channel, args }, timeout, options) => {
+      options?.preSend?.();
+      if (id === peer) return new Promise<never>(() => {});
+      if (channel === 'maker:get-capabilities') {
+        if (replies) return { ok: true, result: { supportsScheduleDesktopNotification: false } };
+        await new Promise(resolve => setTimeout(resolve, timeout));
+        throw new DeviceLinkError('INVOKE_TIMEOUT', 'no reply');
+      }
+      if (channel === 'maker:schedule:create') {
+        const input = args![0] as { notify?: { desktop?: boolean } };
+        created.push({ afterMs: Date.now() - startedAt, desktop: input.notify?.desktop });
+        return { ok: true, result: { id: 'created' } };
+      }
+      return { ok: true, result: [] };
+    });
+    try {
+      await act(async () => {
+        render(createElement(AutomationsProbe));
+        client.frame({ v: 1, kind: 'push', src: peer, dst: 'mobile',
+          payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(client.invoke.mock.calls.filter(([id]) => id === peer)).toHaveLength(4);
+      startedAt = Date.now();
+      await act(async () => {
+        void automations.createAutomation('host', { name: 'Daily check', notify: { desktop: true } } as Parameters<typeof automations.createAutomation>[1]);
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(created).toEqual([{ afterMs: replies ? 0 : 4_000, desktop: !replies }]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('holds automatic provider and capability refresh while serving a foreground cellular task', async () => {
     vi.useFakeTimers();
     const release = focusRecoverySession('host', 'visible');
