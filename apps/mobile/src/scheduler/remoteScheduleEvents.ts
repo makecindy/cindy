@@ -154,6 +154,7 @@ export const remoteScheduleEventStore = {
       definitionsUnchanged: projection.event.type === 'changed'
         && projection.event.skippedRunId !== undefined
         && receivedSkippedRunIds.get(deviceId)?.get(projection.event.scheduleId) === projection.event.skippedRunId,
+      ...(projection.event.type === 'changed' ? { changedScheduleId: projection.event.scheduleId } : {}),
       ...(projection.event.type === 'skipped' && projection.event.nextFireAt !== undefined
         ? { timing: { scheduleId: projection.event.scheduleId, nextFireAt: projection.event.nextFireAt } }
         : {}),

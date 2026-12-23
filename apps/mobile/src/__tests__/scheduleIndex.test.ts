@@ -18,6 +18,7 @@ import {
   replaceSessionScheduleIndexEntries,
   resetScheduleIndexThrottleForTesting,
   SCHEDULE_DEFINITIONS_MAX_AGE_MS,
+  SCHEDULE_DEFINITIONS_MAX_REREADS,
   SCHEDULE_INDEX_EVENT_COALESCE_MS,
   SCHEDULE_INDEX_FAILURE_TTL_MS,
   SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS,
@@ -1077,10 +1078,20 @@ describe('reusing the schedule list while only runs change', () => {
   const setup = () => {
     let schedules = [{ id: 's1', name: 'Follow PR', status: 'active', targetSessionId: 'task-1', nextFireAt: 1_000 }];
     let runs: Record<string, unknown>[] = [];
-    const invoke = vi.fn(async (_device: string, channel: string) => (
-      channel === 'maker:schedule:list' ? schedules : { runs }
+    const get = vi.fn(async (id: unknown): Promise<unknown> => {
+      const schedule = schedules.find(item => item.id === id);
+      return schedule ? { ...schedule, prompt: 'Review the pull request', preRunHook: { command: 'check' } } : null;
+    });
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[] = []) => (
+      channel === 'maker:schedule:list' ? schedules
+        : channel === 'maker:schedule:get' ? get(args[0]) : { runs }
     ));
     return {
+      get,
+      reads: () => ({
+        lists: invoke.mock.calls.filter(call => call[1] === 'maker:schedule:list').length,
+        single: invoke.mock.calls.filter(call => call[1] === 'maker:schedule:get').map(call => call[2]?.[0]),
+      }),
       load: () => loadDeviceSessionScheduleIndex(device, invoke as unknown as RemoteInvoke),
       count: (channel: string) => invoke.mock.calls.filter(call => call[1] === channel).length,
       setSchedules: (next: typeof schedules) => { schedules = next; },
@@ -1134,17 +1145,106 @@ describe('reusing the schedule list while only runs change', () => {
     expect(host.count('maker:schedule:list')).toBe(1);
   });
 
-  it('downloads the list again when the skipped run itself never arrived', async () => {
+  it('reads only the changed schedule when the skipped run itself never arrived', async () => {
     const host = setup();
     await host.load();
     host.setSchedules([{ id: 's1', name: 'Follow PR', status: 'active', targetSessionId: 'task-1', nextFireAt: 7_000 }]);
     await event({ type: 'changed', scheduleId: 's1', skippedRunId: 'lost' });
     expect((await host.load()).get('task-1')?.nextFireAt).toBe(7_000);
-    expect(host.count('maker:schedule:list')).toBe(2);
+    expect(host.reads()).toEqual({ lists: 1, single: ['s1'] });
+  });
+
+  it('reads only the schedules that were edited, deleted or created', async () => {
+    const host = setup();
+    const schedule = (id: string, name: string, targetSessionId: string) => (
+      { id, name, status: 'active', targetSessionId, nextFireAt: 1_000 }
+    );
+    host.setSchedules([schedule('s1', 'Kept', 'task-1'), schedule('s2', 'Old name', 'task-2'), schedule('s3', 'Deleted', 'task-3')]);
+    await host.load();
+    host.setSchedules([schedule('s1', 'Kept', 'task-1'), schedule('s2', 'New name', 'task-9'), schedule('s4', 'Created', 'task-4')]);
+    for (const scheduleId of ['s2', 's3', 's4', 's2']) remoteScheduleEventStore.apply(device, { type: 'changed', scheduleId });
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    const names = (index: Awaited<ReturnType<typeof host.load>>) => (
+      Object.fromEntries([...index].map(([sessionId, info]) => [sessionId, info.scheduleName]))
+    );
+    const expected = { 'task-1': 'Kept', 'task-9': 'New name', 'task-4': 'Created' };
+    expect(names(await host.load())).toEqual(expected);
+    await event({ type: 'fired', scheduleId: 's1', runId: 'r1' });
+    expect(names(await host.load())).toEqual(expected);
+    expect(host.reads()).toEqual({ lists: 1, single: ['s2', 's3', 's4'] });
+  });
+
+  it('reads a schedule again when it changes while it is being read', async () => {
+    const host = setup();
+    await host.load();
+    let finish: (value: unknown) => void = () => undefined;
+    host.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await event({ type: 'changed', scheduleId: 's1' });
+    const loading = host.load();
+    await vi.advanceTimersByTimeAsync(0);
+    host.setSchedules([{ id: 's1', name: 'Newest', status: 'active', targetSessionId: 'task-2', nextFireAt: 1_000 }]);
+    remoteScheduleEventStore.apply(device, { type: 'changed', scheduleId: 's1' });
+    finish({ id: 's1', name: 'Older', status: 'active', targetSessionId: 'task-1' });
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    await loading;
+    expect((await host.load()).get('task-2')?.scheduleName).toBe('Newest');
+    expect(host.reads()).toEqual({ lists: 1, single: ['s1', 's1'] });
+  });
+
+  it('keeps a skipped run time that arrives while the schedule is being read', async () => {
+    const host = setup();
+    await host.load();
+    let finish: (value: unknown) => void = () => undefined;
+    host.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await event({ type: 'changed', scheduleId: 's1' });
+    const loading = host.load();
+    await vi.advanceTimersByTimeAsync(0);
+    host.setSchedules([{ id: 's1', name: 'Follow PR', status: 'active', targetSessionId: 'task-1', nextFireAt: 9_000 }]);
+    remoteScheduleEventStore.apply(device, { type: 'skipped', scheduleId: 's1', runId: 'r1', sessionId: '', nextFireAt: 9_000 });
+    remoteScheduleEventStore.apply(device, { type: 'changed', scheduleId: 's1', skippedRunId: 'r1' });
+    finish({ id: 's1', name: 'Follow PR', status: 'active', targetSessionId: 'task-1', nextFireAt: 1_000 });
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    await loading;
+    expect((await host.load()).get('task-1')?.nextFireAt).toBe(9_000);
+    expect(host.reads().lists).toBe(1);
   });
 
   it.each([
-    ['an edited schedule', () => remoteScheduleEventStore.apply(device, { type: 'changed', scheduleId: 's1' })],
+    ['the computer does not offer the single read', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'CHANNEL_NOT_ALLOWED')],
+    ['the single read keeps timing out', new DeviceLinkError('INVOKE_TIMEOUT', 'INVOKE_TIMEOUT')],
+    ['the reply is not that schedule', { id: 'other', name: 'Other', status: 'active' }],
+  ])('downloads the whole list once when %s', async (_name, reply) => {
+    const host = setup();
+    await host.load();
+    host.get.mockImplementation(async () => { if (reply instanceof Error) throw reply; return reply; });
+    await event({ type: 'changed', scheduleId: 's1' });
+    host.setSchedules([{ id: 's1', name: 'Renamed', status: 'active', targetSessionId: 'task-2', nextFireAt: 1_000 }]);
+    const loading = host.load();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    expect((await loading).get('task-2')?.scheduleName).toBe('Renamed');
+    expect(host.reads()).toEqual({ lists: 2, single: ['s1'] });
+  });
+
+  it.each([
+    [SCHEDULE_DEFINITIONS_MAX_REREADS, { lists: 1, singles: SCHEDULE_DEFINITIONS_MAX_REREADS }],
+    [SCHEDULE_DEFINITIONS_MAX_REREADS + 1, { lists: 2, singles: 0 }],
+  ])('chooses the smaller download when %i schedules change together', async (changes, expected) => {
+    const host = setup();
+    const schedules = Array.from({ length: changes }, (_, i) => (
+      { id: `s${i}`, name: 'Old', status: 'active', targetSessionId: `task-${i}`, nextFireAt: 1_000 }
+    ));
+    host.setSchedules(schedules);
+    await host.load();
+    host.setSchedules(schedules.map(schedule => ({ ...schedule, name: 'New' })));
+    for (const { id } of schedules) remoteScheduleEventStore.apply(device, { type: 'changed', scheduleId: id });
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    const index = await host.load();
+    expect([...index.values()].every(info => info.scheduleName === 'New')).toBe(true);
+    expect({ lists: host.reads().lists, singles: host.reads().single.length }).toEqual(expected);
+  });
+
+  it.each([
+    ['an unrecognised event', () => remoteScheduleEventStore.apply(device, { type: 'later-version' })],
     ['a restarted scheduler', () => remoteScheduleEventStore.apply(device, { type: 'ready' })],
     ['a recovered link', () => invalidateScheduleIndexesAfterLinkRecovery(device)],
     ['an expired copy', () => vi.advanceTimersByTime(SCHEDULE_DEFINITIONS_MAX_AGE_MS)],
@@ -1157,16 +1257,16 @@ describe('reusing the schedule list while only runs change', () => {
     const index = await host.load();
     expect(index.has('task-1')).toBe(false);
     expect(index.get('task-2')).toMatchObject({ scheduleName: 'Renamed', scheduleStatus: 'paused' });
-    expect(host.count('maker:schedule:list')).toBe(2);
+    expect(host.reads()).toEqual({ lists: 2, single: [] });
   });
 
-  it('does not keep a list that changed while it was downloading', async () => {
+  it('corrects a schedule that changed while the list was downloading', async () => {
     const list = vi.fn();
     let finish: (value: unknown) => void = () => undefined;
     list.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    list.mockResolvedValue([{ id: 's1', name: 'New', status: 'active', targetSessionId: 'task-2' }]);
     const invoke = async (_device: string, channel: string) => (
-      channel === 'maker:schedule:list' ? list() : { runs: [] }
+      channel === 'maker:schedule:list' ? list()
+        : channel === 'maker:schedule:get' ? { id: 's1', name: 'New', status: 'active', targetSessionId: 'task-2' } : { runs: [] }
     );
     const load = () => loadDeviceSessionScheduleIndex(device, invoke as unknown as RemoteInvoke);
     const first = load();
@@ -1176,7 +1276,7 @@ describe('reusing the schedule list while only runs change', () => {
     await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
     await first;
     expect([...(await load()).keys()]).toEqual(['task-2']);
-    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -23,7 +23,7 @@ export async function loadSessionScheduleIndex(
   options: LoadSessionScheduleIndexOptions = {},
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
   const definitionsDeviceId = maker.schedule.listSidebarIndexRuns ? options.definitionsDeviceId : undefined;
-  const known = definitionsDeviceId ? reusableScheduleDefinitions(definitionsDeviceId) : undefined;
+  const known = definitionsDeviceId ? await loadKnownScheduleDefinitions(maker, definitionsDeviceId) : undefined;
   const schedules = known ?? await loadScheduleDefinitions(maker, definitionsDeviceId);
   if (maker.schedule.listSidebarIndexRuns) {
     try {
@@ -58,6 +58,7 @@ export async function loadSessionScheduleIndex(
 }
 
 export const SCHEDULE_DEFINITIONS_MAX_AGE_MS = 5 * 60_000;
+export const SCHEDULE_DEFINITIONS_MAX_REREADS = 8;
 
 interface ScheduleDefinitions {
   loadedAt: number;
@@ -66,6 +67,7 @@ interface ScheduleDefinitions {
 
 const scheduleDefinitionsByDevice = new Map<string, ScheduleDefinitions>();
 const scheduleDefinitionVersions = new Map<string, number>();
+const changedScheduleMarksByDevice = new Map<string, Map<string, symbol>>();
 
 function reusableScheduleDefinitions(deviceId: string): RemoteSchedule[] | undefined {
   const known = scheduleDefinitionsByDevice.get(deviceId);
@@ -74,32 +76,116 @@ function reusableScheduleDefinitions(deviceId: string): RemoteSchedule[] | undef
   return age >= 0 && age < SCHEDULE_DEFINITIONS_MAX_AGE_MS ? known.schedules : undefined;
 }
 
+function pendingScheduleMarks(deviceId: string): Map<string, symbol> {
+  const marks = changedScheduleMarksByDevice.get(deviceId) ?? new Map<string, symbol>();
+  changedScheduleMarksByDevice.set(deviceId, marks);
+  return marks;
+}
+
+function markScheduleDefinitionChanged(deviceId: string, scheduleId: string): void {
+  pendingScheduleMarks(deviceId).set(scheduleId, Symbol(scheduleId));
+}
+
+function settleScheduleMark(deviceId: string, scheduleId: string, mark: symbol): boolean {
+  const marks = changedScheduleMarksByDevice.get(deviceId);
+  return marks?.get(scheduleId) === mark && marks.delete(scheduleId);
+}
+
+function captureScheduleDefinitionsVersion(deviceId: string): () => boolean {
+  const generation = scheduleIndexCacheGeneration;
+  const version = scheduleDefinitionVersions.get(deviceId) ?? 0;
+  return () => generation === scheduleIndexCacheGeneration
+    && version === (scheduleDefinitionVersions.get(deviceId) ?? 0);
+}
+
 async function loadScheduleDefinitions(
   maker: Pick<MobileMakerTransport, 'schedule'>,
   deviceId: string | undefined,
 ): Promise<RemoteSchedule[]> {
-  const generation = scheduleIndexCacheGeneration;
-  const version = deviceId ? scheduleDefinitionVersions.get(deviceId) ?? 0 : 0;
+  const isCurrent = deviceId ? captureScheduleDefinitionsVersion(deviceId) : undefined;
+  const coveredMarks = deviceId ? [...pendingScheduleMarks(deviceId)] : [];
   const schedules = normalizeScheduleList(await maker.schedule.list(undefined, { summaryOnly: true }));
-  if (deviceId && generation === scheduleIndexCacheGeneration
-    && version === (scheduleDefinitionVersions.get(deviceId) ?? 0)) {
+  if (deviceId && isCurrent?.() && !reusableScheduleDefinitions(deviceId)) {
     scheduleDefinitionsByDevice.set(deviceId, { loadedAt: Date.now(), schedules });
+    for (const [scheduleId, mark] of coveredMarks) settleScheduleMark(deviceId, scheduleId, mark);
   }
   return schedules;
 }
 
+async function loadKnownScheduleDefinitions(
+  maker: Pick<MobileMakerTransport, 'schedule'>,
+  deviceId: string,
+): Promise<RemoteSchedule[] | undefined> {
+  const known = reusableScheduleDefinitions(deviceId);
+  if (!known) return undefined;
+  const marks = [...pendingScheduleMarks(deviceId)];
+  if (marks.length === 0) return known;
+  if (marks.length > SCHEDULE_DEFINITIONS_MAX_REREADS) {
+    forgetScheduleDefinitions(deviceId);
+    return undefined;
+  }
+  const isCurrent = captureScheduleDefinitionsVersion(deviceId);
+  for (const [scheduleId, mark] of marks) {
+    let schedule: RemoteSchedule | null;
+    try {
+      schedule = await readScheduleSummary(maker, scheduleId);
+    } catch (error) {
+      if (isCurrent()) forgetScheduleDefinitions(deviceId);
+      if (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error)) throw error;
+      return undefined;
+    }
+    if (!isCurrent()) return undefined;
+    if (settleScheduleMark(deviceId, scheduleId, mark)) replaceScheduleDefinition(deviceId, scheduleId, schedule);
+  }
+  return scheduleDefinitionsByDevice.get(deviceId)?.schedules;
+}
+
+const SCHEDULE_SUMMARY_FIELDS = [
+  'id', 'name', 'status', 'executionMode', 'source', 'projectConfigId', 'kind', 'cronExpr', 'timezone',
+  'recurring', 'manual', 'intervalMs', 'agentKind', 'workspaceKind', 'workingDir', 'targetSessionId',
+  'persistentSession', 'silentWhenIdle', 'createdAt', 'updatedAt', 'lastFiredAt', 'lastFinishedAt',
+  'nextFireAt', 'expireAt',
+] as const satisfies readonly (keyof RemoteSchedule)[];
+
+async function readScheduleSummary(
+  maker: Pick<MobileMakerTransport, 'schedule'>,
+  scheduleId: string,
+): Promise<RemoteSchedule | null> {
+  const raw = await maker.schedule.get(scheduleId, { background: true });
+  if (raw === null) return null;
+  const schedule = normalizeScheduleList([raw])[0];
+  if (schedule?.id !== scheduleId) throw new Error('Invalid schedule');
+  return {
+    ...Object.fromEntries(SCHEDULE_SUMMARY_FIELDS
+      .filter(field => schedule[field] !== undefined && schedule[field] !== null)
+      .map(field => [field, schedule[field]])),
+    summaryOnly: true,
+  } as RemoteSchedule;
+}
+
+function replaceScheduleDefinition(deviceId: string, scheduleId: string, schedule: RemoteSchedule | null): void {
+  const known = scheduleDefinitionsByDevice.get(deviceId);
+  if (!known) return;
+  const exists = known.schedules.some(item => item.id === scheduleId);
+  const schedules = exists
+    ? known.schedules.flatMap(item => item.id !== scheduleId ? [item] : schedule ? [schedule] : [])
+    : schedule ? [...known.schedules, schedule] : known.schedules;
+  scheduleDefinitionsByDevice.set(deviceId, { ...known, schedules });
+}
+
 function forgetScheduleDefinitions(deviceId: string): void {
   scheduleDefinitionsByDevice.delete(deviceId);
+  changedScheduleMarksByDevice.delete(deviceId);
   scheduleDefinitionVersions.set(deviceId, (scheduleDefinitionVersions.get(deviceId) ?? 0) + 1);
 }
 
 function patchScheduleDefinitionTiming(deviceId: string, timing: { scheduleId: string; nextFireAt?: number }): void {
+  const { scheduleId, nextFireAt } = timing;
   const known = scheduleDefinitionsByDevice.get(deviceId);
-  if (!known) {
-    forgetScheduleDefinitions(deviceId);
+  if (!known || !reusableScheduleDefinitions(deviceId) || pendingScheduleMarks(deviceId).has(scheduleId)) {
+    markScheduleDefinitionChanged(deviceId, scheduleId);
     return;
   }
-  const { scheduleId, nextFireAt } = timing;
   scheduleDefinitionsByDevice.set(deviceId, {
     ...known,
     schedules: known.schedules.map(schedule => schedule.id === scheduleId ? { ...schedule, nextFireAt } : schedule),
@@ -309,12 +395,15 @@ export function noteScheduleEventInIndexCache(
     sessionId: string | null;
     scheduleListChanged: boolean;
     definitionsUnchanged?: boolean;
+    changedScheduleId?: string;
     timing?: { scheduleId: string; nextFireAt?: number };
   },
 ): void {
   if (!deviceId) return;
-  if (change.scheduleListChanged && !change.definitionsUnchanged) forgetScheduleDefinitions(deviceId);
-  else if (change.timing) patchScheduleDefinitionTiming(deviceId, change.timing);
+  if (change.scheduleListChanged && !change.definitionsUnchanged) {
+    if (change.changedScheduleId) markScheduleDefinitionChanged(deviceId, change.changedScheduleId);
+    else forgetScheduleDefinitions(deviceId);
+  } else if (change.timing) patchScheduleDefinitionTiming(deviceId, change.timing);
   const known = scheduleBoundSessionsByDevice.get(deviceId);
   const wasCurrent = known !== undefined
     && known.invalidationVersion === getScheduleIndexInvalidationVersion(deviceId);
@@ -375,6 +464,7 @@ export function clearSessionScheduleIndexCache(): void {
   scheduleIndexCacheGeneration += 1;
   scheduleDefinitionsByDevice.clear();
   scheduleDefinitionVersions.clear();
+  changedScheduleMarksByDevice.clear();
   for (const cache of scheduleIndexCaches) {
     cache.entries.clear();
     cache.versions.clear();
