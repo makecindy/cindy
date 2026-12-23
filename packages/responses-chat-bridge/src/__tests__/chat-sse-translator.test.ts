@@ -247,6 +247,47 @@ describe('ChatSseTranslator', () => {
     }));
   });
 
+  it.each(['prompt_filter_results', 'prompt_annotations'])('keeps provider response IDs after %s metadata', (field) => {
+    const run = (id: string, toolId?: string) => {
+      const t = new ChatSseTranslator('shared-model');
+      const preamble = t.push({
+        id: '', object: '', created: 0, model: '', choices: [], usage: null,
+        [field]: [{ prompt_index: 0, content_filter_results: {} }],
+      });
+      const events = [
+        ...preamble,
+        ...t.push({ id, choices: [{ delta: { role: 'assistant' } }] }),
+        ...t.push({ id, choices: [{ delta: {
+          tool_calls: [{ index: 0, id: toolId, function: { name: 'lookup', arguments: '{}' } }],
+        }, finish_reason: 'tool_calls' }] }),
+        ...t.finish(),
+      ] as { type: string; response?: { id: string; output: { id: string; call_id: string }[] } }[];
+      expect(preamble).toEqual([]);
+      expect(events.filter(e => e.type === 'response.created').map(e => e.response?.id)).toEqual([id]);
+      expect(events.at(-1)?.response?.id).toBe(id);
+      return events.at(-1)!.response!.output[0]!;
+    };
+    const first = run('resp-first'), second = run('resp-second');
+    expect(first.id).not.toBe(second.id);
+    expect(first.call_id).not.toBe(second.call_id);
+    expect(run('resp-first')).toEqual(first);
+    expect(run('resp-first', 'provider-call').call_id).toBe('provider-call');
+  });
+
+  it('preserves error, usage and finish handling next to an idless prompt annotation', () => {
+    const frame = { id: '', prompt_annotations: [], choices: [] };
+    const error = new ChatSseTranslator('m');
+    expect(error.push({ ...frame, error: { message: 'provider error' } }).at(-1)).toMatchObject({
+      type: 'response.failed', response: { error: { message: 'provider error' } },
+    });
+    const usage = new ChatSseTranslator('m');
+    expect(usage.push({ ...frame, usage: { prompt_tokens: 7, completion_tokens: 3 } })[0]).toMatchObject({ type: 'response.created' });
+    expect(usage.finish().at(-1)).toMatchObject({ response: { usage: { input_tokens: 7, output_tokens: 3 } } });
+    const earlyEnd = new ChatSseTranslator('m');
+    earlyEnd.push(frame);
+    expect(earlyEnd.finish(true).at(-1)).toMatchObject({ type: 'response.failed' });
+  });
+
   it('creates deterministic ids when the provider omits tool call ids', () => {
     const make = (): unknown[] => {
       const translator = new ChatSseTranslator('m');
