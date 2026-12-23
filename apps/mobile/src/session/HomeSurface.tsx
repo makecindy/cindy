@@ -890,9 +890,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const [searchOpen, setSearchOpen] = useRetainedHomeState(viewSession, 'searchOpen', false);
   const [searchFilterOpen, setSearchFilterOpen] = useState(false);
   const [restoredDeviceName, setRestoredDeviceName] = useRetainedHomeState<string | null>(viewSession, 'restoredDeviceName', null);
-  const viewPrefsTouchedRef = useRef(false);
+  const viewPrefsTouchedRef = viewSession.read('viewPrefsTouched', () => ({ current: false }));
   const leftHomeForSessionRef = useRef(false);
-  const restoredSelectionUnvalidatedRef = useRef(false);
+  const restoredSelectionUnvalidatedRef = viewSession.read('restoredSelectionUnvalidated', () => ({ current: false }));
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
   const [chromeMenuOpen, setChromeMenuOpen] = useState(false);
   const [accountSwitcherOpen, setAccountSwitcherOpen] = useState(false);
@@ -2491,11 +2491,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [chromeMenuOpen]);
 
   const onListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (viewSession.read<string | null>('selectedDeviceId', null) !== selectedDeviceId) return;
     homeScrollY.value = event.nativeEvent.contentOffset.y;
     if (scrollRestored.current) viewSession.write('scrollOffset', Math.max(0, event.nativeEvent.contentOffset.y));
     const next = event.nativeEvent.contentOffset.y > 8;
     setHeaderFrosted((current) => (current === next ? current : next));
-  }, [homeScrollY, viewSession]);
+  }, [homeScrollY, selectedDeviceId, viewSession]);
 
   const homeSyncDeviceIds = useMemo(() => resolveHomeDeviceSyncIds(
     deviceRows.map((item) => ({
@@ -4451,13 +4452,20 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     viewPrefsTouchedRef.current = true;
     restoredSelectionUnvalidatedRef.current = false;
+    if (viewSession.read<string | null>('selectedDeviceId', null) !== item.deviceId) {
+      scrollRestored.current = true;
+      viewSession.write('scrollOffset', 0);
+      homeScrollY.value = 0;
+      setHeaderFrosted(false);
+      homeListRef.current?.getScrollResponder()?.scrollTo({ y: 0, animated: false });
+    }
     setSelectedDeviceId(item.deviceId);
     setRestoredDeviceName(null);
     setDeviceMenuOpen(false);
     void saveHomeViewPreferences({
       selectedDevice: item.deviceId ? { deviceId: item.deviceId, name: item.label } : null,
     });
-  }, []);
+  }, [homeScrollY, restoredSelectionUnvalidatedRef, saveHomeViewPreferences, setRestoredDeviceName, setSelectedDeviceId, viewPrefsTouchedRef, viewSession]);
 
   const openRemoteCollection = useCallback((collection: RemoteHomeCollection) => {
     openHomeRemoteCollection(collection, guardedPush);
@@ -5258,14 +5266,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             setDeviceMenuOpen(false);
             return;
           }
-          viewPrefsTouchedRef.current = true;
-          restoredSelectionUnvalidatedRef.current = false;
-          setSelectedDeviceId(item.deviceId);
-          setRestoredDeviceName(null);
-          setDeviceMenuOpen(false);
-          void saveHomeViewPreferences({
-            selectedDevice: item.deviceId ? { deviceId: item.deviceId, name: item.label } : null,
-          });
+          selectHomeScope(item);
         }}
         topOffset={chromeHeight}
         visible={deviceMenuOpen}
