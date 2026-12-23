@@ -27875,6 +27875,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         opts && typeof opts === 'object' && 'ownerConfirmed' in opts && opts.ownerConfirmed === true
         && confirmedRecoveryClientId,
       );
+      let expectedRetry: { expected: string; revision: number } | undefined;
       if (opts && typeof opts === 'object' && 'expectedQueueHeadClientId' in opts) {
         const expected = requireClientId(opts.expectedQueueHeadClientId);
         const revision = 'expectedSwitchRevision' in opts ? opts.expectedSwitchRevision : undefined;
@@ -27884,7 +27885,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!agentSwitchPending.get(sid) || agentSwitchPending.revision?.(sid) !== revision) {
           return inputCoordinator.getProjection(sid);
         }
-        return inputCoordinator.retryLastError(sid, expected, revision, { ownerConfirmed, confirmedRecoveryClientId, expectedTailRecoveryId });
+        expectedRetry = { expected, revision };
+      }
+      if (desktopCodexAuthAdapter.hasSharedCodexAuthLinkBackoff()) {
+        await desktopCodexAuthAdapter.retrySharedCodexAuthLink().catch(() => undefined);
+      }
+      if (expectedRetry) {
+        return inputCoordinator.retryLastError(sid, expectedRetry.expected, expectedRetry.revision, { ownerConfirmed, confirmedRecoveryClientId, expectedTailRecoveryId });
       }
       return inputCoordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed, confirmedRecoveryClientId, expectedTailRecoveryId });
     },

@@ -3030,6 +3030,7 @@ const sessionControlAdmission = createSessionControlAdmission(profileOccupancy.a
 const inputQueue = createInputQueue({
   getLocalDeviceId: () => currentDeviceId,
   sessionControlAdmission,
+  onManualRetryLastError: () => codexRuntime?.systemLogin.retrySharedCodexAuthLink(),
   restoreManagedWorktree: ensureHostManagedWorktreeReady,
   maintenance,
   ensureAttachedWorktreeReady: ensureHostAttachedWorktreeReady,

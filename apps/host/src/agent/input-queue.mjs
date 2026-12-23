@@ -2173,6 +2173,7 @@ export function createInputQueue(deps) {
         const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
           ? opts.confirmedRecoveryClientId.trim() : undefined;
         const dismiss = captureErrorDismissal(id, expectedTailRecoveryId, state, admission);
+        try { await deps.onManualRetryLastError?.(); } catch { }
         const projection = await coordinator.retryLastError(id, undefined, undefined, {
           ownerConfirmed: opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId),
           confirmedRecoveryClientId,

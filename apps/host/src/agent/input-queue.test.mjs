@@ -3313,6 +3313,31 @@ test('a model startup failure keeps the accepted queue head for explicit retry',
   await h.queue.dispose();
 });
 
+test('manual retry probes the shared Codex login before retrying the accepted input', async () => {
+  const events = [];
+  const h = createHarness({
+    onManualRetryLastError: async () => {
+      events.push('auth');
+    },
+  });
+  const create = h.maker.createSession;
+  let allowCreate = false;
+  h.maker.createSession = async (opts) => {
+    if (!allowCreate) throw new Error('binary unavailable');
+    events.push('retry');
+    return create(opts);
+  };
+  await h.queue.enqueue('manual-auth-retry', { clientId: 'retry-head', text: 'keep this input' });
+  await waitFor(() => Boolean(h.queue.projection('manual-auth-retry').error));
+  events.length = 0;
+  allowCreate = true;
+  await h.queue.retryLastError('manual-auth-retry');
+  await waitFor(() => h.maker.getSession('manual-auth-retry')?.sent.length === 1);
+  assert.deepEqual(events, ['auth', 'retry']);
+  assert.deepEqual(h.maker.getSession('manual-auth-retry').sent, ['keep this input']);
+  await h.queue.dispose();
+});
+
 test('retry and clear-error act only on the tail recovery they name', async () => {
   const h = createHarness();
   const create = h.maker.createSession;

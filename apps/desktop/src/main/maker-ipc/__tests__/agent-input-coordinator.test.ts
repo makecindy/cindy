@@ -28027,6 +28027,36 @@ describe('tail recovery', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
   });
 
+  it('probes a backed-off Codex shared login before retrying the input', async () => {
+    const h = await failQueueHead('shared-auth-retry');
+    const order: string[] = [];
+    const original = h.coordinator.retryLastError.bind(h.coordinator);
+    vi.spyOn(h.coordinator, 'retryLastError').mockImplementation(async (...args) => {
+      order.push('retry');
+      return original(...args);
+    });
+    const adapter = {
+      hasSharedCodexAuthLinkBackoff: () => true,
+      retrySharedCodexAuthLink: async () => {
+        order.push('auth');
+        throw new Error('link still denied');
+      },
+    };
+    await createInputRetryHarness(h.coordinator, adapter)('shared-auth-retry', undefined);
+    expect(order).toEqual(['auth', 'retry']);
+  });
+
+  it('skips the Codex shared login probe when no link backoff is pending', async () => {
+    const h = await failQueueHead('shared-auth-no-backoff');
+    const retrySharedCodexAuthLink = vi.fn(async () => {});
+    const adapter = {
+      hasSharedCodexAuthLinkBackoff: () => false,
+      retrySharedCodexAuthLink,
+    };
+    await createInputRetryHarness(h.coordinator, adapter)('shared-auth-no-backoff', undefined);
+    expect(retrySharedCodexAuthLink).not.toHaveBeenCalled();
+  });
+
   it('gives a repeated failure with the same message a new id', async () => {
     const h = failWorkerTurn(false);
     await flush();
