@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test, { after, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import type { GitReviewSshPool } from '../agent/git-review-ssh.js';
 import { sharedTaskGuestPeer, GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
@@ -48,7 +48,48 @@ function stored(root: string) {
   );
 }
 
+const escapeGitConfigValue = (value: string) => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+const gitSeedTemplates = new Map<boolean, { root: string; bare: string; oid: string }>();
+after(() => {
+  for (const seed of gitSeedTemplates.values()) {
+    fs.rmSync(seed.root, { recursive: true, force: true });
+  }
+  gitSeedTemplates.clear();
+});
+
+async function ensureGitSeedTemplate(reflog: boolean) {
+  const existing = gitSeedTemplates.get(reflog);
+  if (existing) return existing;
+  const seedRoot = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-review-writer-seed-')));
+  const seedRepo = path.join(seedRoot, 'repo');
+  const seedBare = path.join(seedRoot, 'remote.git');
+  git(seedRoot, 'init', '-q', '-b', 'main', seedRepo);
+  git(seedRoot, 'init', '--bare', '-q', '-b', 'main', seedBare);
+  if (!reflog) git(seedRepo, 'config', 'core.logAllRefUpdates', 'false');
+  git(seedRepo, 'config', 'core.autocrlf', 'false');
+  git(seedRepo, 'config', 'user.email', 'fixture@example.invalid');
+  git(seedRepo, 'config', 'user.name', 'fixture');
+  git(seedRepo, 'config', 'commit.gpgsign', 'false');
+  await fs.promises.writeFile(path.join(seedRepo, 'guide.md'), '# Guide\none\ntwo\n');
+  await fs.promises.writeFile(
+    path.join(seedRepo, 'logo.png'),
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+  );
+  git(seedRepo, 'add', '.');
+  git(seedRepo, 'commit', '-qm', 'seed');
+  git(seedRepo, 'remote', 'add', 'origin', seedBare);
+  git(seedRepo, 'push', '-qu', 'origin', 'main');
+  const oid = git(seedRepo, 'rev-parse', 'HEAD');
+  const created = { root: seedRoot, bare: seedBare, oid };
+  gitSeedTemplates.set(reflog, created);
+  return created;
+}
+
 async function fixture(t: TestContext, reflog = true) {
+  const seed = await ensureGitSeedTemplate(reflog);
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-review-writer-')));
   let connection: Database.Database | undefined;
   let currentDb: ReturnType<typeof createDbClientForHandle> | undefined;
@@ -57,32 +98,19 @@ async function fixture(t: TestContext, reflog = true) {
     if (connection?.open) connection.close();
     fs.rmSync(root, { recursive: true, force: true });
   });
+  fs.cpSync(seed.root, root, { recursive: true });
   const repo = path.join(root, 'repo'),
     bare = path.join(root, 'remote.git'),
     profile = path.join(root, 'profile');
   fs.mkdirSync(profile);
   configureUserDataDir(profile);
-  git(root, 'init', '-q', '-b', 'main', repo);
-  git(root, 'init', '--bare', '-q', '-b', 'main', bare);
-  if (!reflog) git(repo, 'config', 'core.logAllRefUpdates', 'false');
-  git(repo, 'config', 'core.autocrlf', 'false');
-  git(repo, 'config', 'user.email', 'fixture@example.invalid');
-  git(repo, 'config', 'user.name', 'fixture');
-  git(repo, 'config', 'commit.gpgsign', 'false');
-  const file = path.join(repo, 'guide.md');
-  await fs.promises.writeFile(file, '# Guide\none\ntwo\n');
-  await fs.promises.writeFile(
-    path.join(repo, 'logo.png'),
-    Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-      'base64',
-    ),
+  const configPath = path.join(repo, '.git', 'config');
+  fs.writeFileSync(
+    configPath,
+    fs.readFileSync(configPath, 'utf8').replaceAll(escapeGitConfigValue(seed.bare), escapeGitConfigValue(bare)),
   );
-  git(repo, 'add', '.');
-  git(repo, 'commit', '-qm', 'seed');
-  git(repo, 'remote', 'add', 'origin', bare);
-  git(repo, 'push', '-qu', 'origin', 'main');
-  const oid = git(repo, 'rev-parse', 'HEAD');
+  const file = path.join(repo, 'guide.md');
+  const oid = seed.oid;
   const sqlite = path.join(profile, 'session.sqlite');
   const init = new Database(sqlite);
   connection = init;

@@ -130,6 +130,29 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
   const REMOTE_SHARE_STATUS_LIMIT = 64;
   const REMOTE_SHARE_STATUS_GRACE_MS = 60_000;
 
+  function syncRemoteStatus(session: ProviderShareGuestSession, requestId: string, status: ProviderShareRequestState['status']): void {
+    const remote = remoteShareStatuses.get(session.pending)?.get(requestId);
+    if (remote) remote.status = status;
+  }
+
+  function trackRemoteStatus(session: ProviderShareGuestSession, state: ProviderShareRequestState, controller: string): void {
+    const requests = remoteShareStatuses.get(session.pending) ?? new Map<string, RemoteShareStatus>();
+    for (const [id, entry] of requests) {
+      if (entry.retireAt <= Date.now()) requests.delete(id);
+    }
+    const previous = requests.get(state.requestId);
+    if (!previous && requests.size >= REMOTE_SHARE_STATUS_LIMIT) {
+      const oldest = requests.keys().next().value;
+      if (oldest !== undefined) requests.delete(oldest);
+    }
+    requests.set(state.requestId, {
+      controllers: (previous?.controllers ?? new Set()).add(controller),
+      status: state.status,
+      retireAt: Date.parse(state.expiresAt) + REMOTE_SHARE_STATUS_GRACE_MS,
+    });
+    remoteShareStatuses.set(session.pending, requests);
+  }
+
   async function receiveRemote(
     raw: { operation?: unknown; link?: unknown; requestId?: unknown },
     controller = '',
@@ -155,25 +178,9 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
         if (result.state !== 'unused') return { status: 'invalid' };
         return { status: 'preview', owner: result.owner.displayName, provider: result.providerLabel };
       }
-      const result = await send(link);
+      const result = await sendRequest(link, noGuard, controller);
       if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
       if (result.status !== 'pending') return { status: result.status };
-      const requests = remoteShareStatuses.get(rt.pending) ?? new Map<string, RemoteShareStatus>();
-      for (const [id, entry] of requests) {
-        if (entry.retireAt <= Date.now()) requests.delete(id);
-      }
-      const previous = requests.get(result.requestId);
-      if (!previous && requests.size >= REMOTE_SHARE_STATUS_LIMIT) {
-        const oldest = requests.keys().next().value;
-        if (oldest !== undefined) requests.delete(oldest);
-      }
-      const expiresAt = Date.parse(result.expiresAt);
-      requests.set(result.requestId, {
-        controllers: (previous?.controllers ?? new Set()).add(controller),
-        status: previous?.status ?? 'pending',
-        retireAt: expiresAt + REMOTE_SHARE_STATUS_GRACE_MS,
-      });
-      remoteShareStatuses.set(rt.pending, requests);
       return { status: 'pending', pairingCode: result.pairingCode, requestId: result.requestId, expiresAt: result.expiresAt };
     } catch (error) {
       if (rt.current() && isIpcError(error)) {
@@ -192,48 +199,74 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     }
   }
 
-  function poll(session: ProviderShareGuestSession, requestId: string): void {
-    const pending = session.pending.get(requestId);
-    if (!pending || !session.active()) return;
-    pending.timer = setTimeout(() => {
+  function settle(
+    session: ProviderShareGuestSession, requestId: string, entry: ProviderShareGuestPendingRequest,
+    state: ProviderShareRequestState,
+  ): void {
+    if (!session.active() || session.pending.get(requestId) !== entry) return;
+    if (!session.current()) {
+      poll(session, requestId, entry, state);
+      return;
+    }
+    session.pending.delete(requestId);
+    syncRemoteStatus(session, requestId, state.status);
+    session.settled(state, entry.preview);
+  }
+
+  function poll(
+    session: ProviderShareGuestSession, requestId: string, entry: ProviderShareGuestPendingRequest,
+    confirmedState?: ProviderShareRequestState,
+  ): void {
+    const isTracked = () => session.active() && session.pending.get(requestId) === entry;
+    if (!isTracked()) return;
+    entry.timer = setTimeout(() => {
       void (async () => {
-        const entry = session.pending.get(requestId);
-        if (!entry || !session.active()) return;
+        if (!isTracked()) return;
+        entry.timer = null;
         if (!session.current()) {
-          poll(session, requestId);
+          poll(session, requestId, entry, confirmedState);
           return;
         }
         try {
-          const state = entry.cross
+          const state = confirmedState ?? (entry.cross
             ? await sources.crossRegion.getRequest(entry.cross.region, requestId, entry.cross.requestToken)
-            : await sources.api.getRequest(requestId);
-          if (!session.current()) return;
-          entry.state = state;
-          if (state.status === 'pending') {
-            poll(session, requestId);
+            : await sources.api.getRequest(requestId));
+          if (!isTracked()) return;
+          if (!session.current()) {
+            poll(session, requestId, entry, confirmedState);
             return;
           }
-          session.pending.delete(requestId);
-          try {
-            if (state.status === 'approved') {
+          entry.state = state;
+          if (state.status === 'pending') {
+            poll(session, requestId, entry);
+            return;
+          }
+          if (!confirmedState && state.status === 'approved') {
+            try {
               if (entry.cross) await sources.crossRegion.refresh(entry.cross.region);
               else await sources.refreshReceived('approved');
+            } catch {
+              sources.warn?.('provider share approval refresh failed', {});
             }
-          } finally {
-            const remote = remoteShareStatuses.get(session.pending)?.get(requestId);
-            if (remote && session.current()) remote.status = state.status;
           }
-          session.settled(state, entry.preview);
+          settle(session, requestId, entry, state);
         } catch (error) {
           sources.warn?.('provider share request status failed', { error: error instanceof Error ? error.message : String(error) });
-          poll(session, requestId);
+          poll(session, requestId, entry, confirmedState);
         }
       })();
     }, pollMs);
-    (pending.timer as { unref?: () => void }).unref?.();
+    (entry.timer as { unref?: () => void }).unref?.();
   }
 
-  async function send(link: string | ProviderShareInvitationIntent, guard: () => void = noGuard): Promise<ProviderShareRequestState> {
+  function send(link: string | ProviderShareInvitationIntent, guard: () => void = noGuard): Promise<ProviderShareRequestState> {
+    return sendRequest(link, guard, null);
+  }
+
+  async function sendRequest(
+    link: string | ProviderShareInvitationIntent, guard: () => void, controller: string | null,
+  ): Promise<ProviderShareRequestState> {
+    const requestedLocally = controller === null;
     const session = sources.session();
     const resolved = await sources.resolveLink(link);
     live(session, guard);
@@ -256,21 +289,28 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
       state = await api.sendRequest(invitation, card).catch(error => handleMembershipError(session, error));
     }
     if (!session.current()) accountChanged();
+    const previous = session.pending.get(state.requestId);
+    if (previous?.timer) clearTimeout(previous.timer);
+    session.pending.delete(state.requestId);
+    syncRemoteStatus(session, state.requestId, state.status);
+    const entry: ProviderShareGuestPendingRequest = {
+      state, preview: linkPreview ?? previous?.preview ?? null, timer: null, cross,
+      requestedLocally: requestedLocally || previous?.requestedLocally === true,
+    };
     if (state.status === 'pending') {
-      const previous = session.pending.get(state.requestId);
-      if (previous) {
-        previous.state = state;
-        previous.cross = cross;
-        previous.preview ??= linkPreview;
-      } else {
-        session.pending.set(state.requestId, { state, preview: linkPreview, timer: null, cross });
-        poll(session, state.requestId);
-      }
-    } else if (state.status === 'approved') {
+      session.pending.set(state.requestId, entry);
+      if (controller !== null) trackRemoteStatus(session, state, controller);
+      poll(session, state.requestId, entry);
+      return state;
+    }
+    const notifyDesktop = !requestedLocally && entry.requestedLocally;
+    if (notifyDesktop) session.pending.set(state.requestId, entry);
+    if (state.status === 'approved') {
       if (region) await sources.crossRegion.refresh(region).catch(() => undefined);
       else await sources.refreshReceived('approved').catch(() => undefined);
-      if (!session.current()) accountChanged();
     }
+    if (notifyDesktop) settle(session, state.requestId, entry, state);
+    if (!session.current()) accountChanged();
     return state;
   }
 
@@ -292,10 +332,10 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     guard();
     if (pending?.cross) await sources.crossRegion.withdraw(pending.cross.region, requestId, pending.cross.requestToken);
     else await sources.api.withdraw(requestId);
+    if (session.pending.get(requestId) !== pending) return;
     if (pending?.timer) clearTimeout(pending.timer);
     session.pending.delete(requestId);
-    const remote = remoteShareStatuses.get(session.pending)?.get(requestId);
-    if (remote && session.current()) remote.status = 'withdrawn';
+    syncRemoteStatus(session, requestId, 'withdrawn');
   }
 
   async function leave(memberId: string, guard: () => void = noGuard): Promise<void> {
