@@ -5995,6 +5995,27 @@ describe('model context limit IPC', () => {
     expect(write).toHaveBeenCalledTimes(3);
   });
 
+  it('writes the five-tier reasoning declaration through the v2 channel and rejects unknown values', async () => {
+    const harness = new IpcHarness();
+    const write = vi.fn(async () => {});
+    const provider = catalogView('preset', { codex: ['local'] });
+    const model = provider.models.codex![0]!;
+    model.efforts = [];
+    model.supportsReasoning = undefined;
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ({ dataOwnerId: 'owner-a', generation: 1 }),
+      listProviders: async () => [provider],
+      writeModelReasoningOverride: write,
+    }));
+    const target = { ...primary, providerId: 'preset', modelId: 'local' };
+    const set = (value: unknown) => harness.invoke(MAKER_INVOKE.MODEL_REASONING_SET_V2, target, value, stamp);
+    await expect(set('low-medium-high-xhigh-max')).resolves.toEqual({ ok: true });
+    expect(write).toHaveBeenCalledWith([target], 'low-medium-high-xhigh-max', expect.any(Function));
+    await expect(set('low-xhigh')).rejects.toThrow();
+    await expect(set('low-medium-high')).resolves.toEqual({ ok: true });
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+
   it('writes explicit false for all aliases and rejects stale owners, missing models and invalid values', async () => {
     const harness = new IpcHarness();
     const write = vi.fn(async () => {});

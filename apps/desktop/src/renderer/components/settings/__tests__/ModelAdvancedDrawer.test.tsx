@@ -1564,11 +1564,11 @@ describe('model advanced editor', () => {
       const label = 'newChat.modelSelector.effortLabel';
       fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
       const options = await screen.findAllByRole('option');
-      expect(options).toHaveLength(4);
+      expect(options).toHaveLength(5);
       fireEvent.click(options[1]);
       await waitFor(() => expect(setModelReasoningOverride).toHaveBeenCalledWith(
         expect.objectContaining({ providerId: 'custom', relatedTargets: [expect.objectContaining({ providerId: 'custom' })] }),
-        'low-medium-high', { dataOwnerId: 'owner', ownerGeneration: 1 },
+        'low-medium-high-xhigh-max', { dataOwnerId: 'owner', ownerGeneration: 1 },
       ));
       view.rerender(drawer({ ...local, supportsReasoning: false }, null, [], custom));
       expect(screen.queryByRole('combobox', { name: label })).toBeNull();
@@ -1590,8 +1590,8 @@ describe('model advanced editor', () => {
       const label = 'newChat.modelSelector.effortLabel';
       fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
       const options = await screen.findAllByRole('option');
-      expect(options).toHaveLength(4);
-      fireEvent.click(options[2]);
+      expect(options).toHaveLength(5);
+      fireEvent.click(options[3]);
       await waitFor(() => expect(setModelReasoningOverride).toHaveBeenCalledWith(
         expect.objectContaining({ providerId: provider.id }),
         'low-high', { dataOwnerId: 'owner', ownerGeneration: 1 },
