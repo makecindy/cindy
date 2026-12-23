@@ -7121,6 +7121,21 @@ export const remoteSessionStore = {
     return [...sessions.values()];
   },
 
+  hasLoadedDeviceSessions(deviceId: string): boolean {
+    if (sessionListRefreshSeen.has(deviceId)) return true;
+    const { identity } = sessionDeviceIdentity();
+    if (!identity) return false;
+    for (const shard of shards.values()) {
+      if (
+        resolveCanonicalDeviceId(shard.deviceId, shard.deviceName, identity) === deviceId
+        && sessionListRefreshSeen.has(shard.deviceId)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  },
+
   getVisibleSessions(): RemoteSession[] {
     return visibleSessions;
   },
