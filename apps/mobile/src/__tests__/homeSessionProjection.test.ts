@@ -43,13 +43,13 @@ it('applies the returned status once and never resurrects a removed device or co
   remoteSessionStore.setDeviceSessions('host', 'Host', [archived, session('removed')]);
   remoteSessionStore.setDeviceSessions('host', 'Host', [{ ...session('old'), title: 'Reopened' }], { status: 'active', subscription: undefined });
   expect(remoteSessionStore.getHomeSessions()).toMatchObject([{ id: 'old', title: 'Reopened', status: 'active' }]);
-  remoteSessionStore.setDeviceSessions('host', 'Renamed', [archived], 'archived');
+  remoteSessionStore.setDeviceSessions('host', 'Renamed', [archived], { status: 'archived', subscription: undefined });
   expect(remoteSessionStore.getHomeSessions()).toMatchObject([{ id: 'old', status: 'archived', deviceLinkDeviceName: 'Renamed' }]);
   remoteSessionStore.removeDevice('host');
   remoteSessionStore.setDeviceSessions('host', 'Host', [], { status: 'active', subscription: undefined });
   expect(remoteSessionStore.getHomeSessions()).toEqual([]);
   expect(remoteSessionStore.hydrateDeviceSessionsIfEmpty('other', 'Other', [archived])).toBe(true);
-  remoteSessionStore.setDeviceSessions('other', 'Other', [], 'active');
+  remoteSessionStore.setDeviceSessions('other', 'Other', [], { status: 'active', subscription: undefined });
   expect(remoteSessionStore.getHomeSessions()).toEqual([]);
 });
 
