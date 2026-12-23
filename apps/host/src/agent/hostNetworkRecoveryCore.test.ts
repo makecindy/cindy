@@ -82,7 +82,7 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
   });
   const state = {
     scope: 'owner' as string | null, held: false, online: false, probes: 0, sent: [] as string[], running: false,
-    autoResume: true, recovery: null as HostNetworkRecovery | null, failSends: 0, eligibilityFault: null as null | 'throw' | 'reject', duringGoalProbe: null as null | (() => void), goalGate: null as Promise<void> | null,
+    autoResume: true, recovery: null as HostNetworkRecovery | null, failSends: 0, eligibilityFault: null as null | 'throw' | 'reject', duringGoalProbe: null as null | (() => void), goalGate: null as Promise<void> | null, goalRejectAfterTicks: [] as number[],
     persistBeforeFailure: false, duringRowRead: null as null | (() => void | 'missing'),
   };
   client.drizzle.insert(sessions).values({
@@ -90,7 +90,8 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
     createdAt: 1, updatedAt: 1,
   }).run();
 
-  const coordinator = (): AgentInputCoordinator => new AgentInputCoordinator({
+  const coordinator = (): AgentInputCoordinator => {
+    const created: AgentInputCoordinator = new AgentInputCoordinator({
     closeSessionForRebuild: async () => {},
     emitProjection: projection => { if (options.wireProjection !== false) state.recovery?.noteProjection(projection.sessionId); },
     isTurnRunning: () => state.running,
@@ -123,11 +124,13 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
     abortSession: async () => {},
     onUserAction: id => state.recovery?.noteUserAction(id),
     hasAssistantProgressAfter: async () => false,
-    onNetworkRecoverableError: (...args) => state.recovery?.onNetworkRecoverableError(...args),
+    onNetworkRecoverableError: (...args) => state.recovery?.networkRecoverableErrorFor(created)(...args),
     persistQueueSnapshot: saveAgentInputQueueSnapshot,
     loadQueueSnapshot: sessionId => loadAgentInputQueueSnapshotState(sessionId),
     getPersistedClientIds: getPersistedInputClientIds,
-  });
+    });
+    return created;
+  };
   let live = coordinator();
   const settle = async () => {
     for (let turn = 0; turn < 6; turn += 1) {
@@ -155,8 +158,13 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
     },
     goalOwnsProbe: async () => {
       if (state.eligibilityFault === 'reject') throw new Error('goal store unavailable');
+      const rejectAfterTicks = state.goalRejectAfterTicks.shift();
       const gate = state.goalGate;
       if (gate) await gate;
+      if (rejectAfterTicks !== undefined) {
+        for (let tick = 0; tick < rejectAfterTicks; tick += 1) await Promise.resolve();
+        throw new Error('goal store unavailable');
+      }
       state.duringGoalProbe?.();
       return false;
     },
@@ -284,7 +292,7 @@ test('an owner switch suspends the wait without continuing the old owner session
   f.state.recovery!.suspend();
   assert.equal(f.waiting(), false, 'the coordinator wait is unloaded');
   assert.equal(f.saved().length, 1, 'the saved wait stays for the original owner');
-  assert.equal(await f.state.recovery!.onRecoverableError(SID, { message: NETWORK_ERROR }, 99), false,
+  assert.equal(await f.state.recovery!.onRecoverableError(SID, { message: NETWORK_ERROR }, 99, f.coordinator), false,
     'the D2 entry refuses while suspended');
 
   f.state.online = true;
@@ -909,14 +917,14 @@ for (const why of ['suspended', 'held', 'out of scope', 'disposed'] as const) {
       let issued: number | null = null;
       if (entry === 'direct') {
         f.state.recovery = Object.assign(Object.create(null) as HostNetworkRecovery, real, {
-          onNetworkRecoverableError: (_sessionId: string, _signals: unknown, _item: unknown, token: number) => { issued = token; },
+          networkRecoverableErrorFor: () => (_sessionId: string, _signals: unknown, _item: unknown, token: number) => { issued = token; },
         });
       }
       refuse(f, why);
       await f.dropSend();
       if (entry === 'direct') {
         assert.ok(issued !== null && c.hasNetworkRecoveryCandidate(SID, issued), 'the coordinator handed out a candidate');
-        assert.equal(await real.onRecoverableError(SID, { message: NETWORK_ERROR }, issued!), false);
+        assert.equal(await real.onRecoverableError(SID, { message: NETWORK_ERROR }, issued!, c), false);
         f.state.recovery = real;
       }
       assert.equal(c.hasNetworkRecoveryCandidate(SID), false, 'the refused token is released on the coordinator that issued it');
@@ -977,4 +985,84 @@ test('a late failure from the coordinator replaced during a hold leaves the rebu
   await f.advance(10 * 60_000);
   assert.equal(sentCount(f, 'after the hold'), 2, 'the new wait continues exactly once');
   assert.equal(sentCount(f, 'before the hold'), 1, 'the old input is never resent');
+});
+
+async function waitOnRebuiltCoordinator(f: Fixture, text: string) {
+  const old = f.coordinator;
+  f.state.held = true;
+  f.state.recovery!.suspend();
+  const rebuilt = f.rebuild();
+  f.state.held = false;
+  await f.state.recovery!.resume();
+  await f.settle();
+  await f.dropSend(text);
+  assert.equal(rebuilt.hasNetworkRecoveryWait(SID, 1), true, 'the rebuilt coordinator numbers its wait 1');
+  const record = f.saved()[0];
+  assert.ok(record, 'and saves it');
+  return { old, rebuilt, record };
+}
+
+for (const entry of ['callback', 'direct'] as const) {
+  for (const state of ['refusing', 'accepting'] as const) {
+    test(`a late ${entry} entry from the coordinator replaced by a hold rebuild, while recovery is ${state}, releases only the old token`, async t => {
+      const f = await fixture(t);
+      const { old, rebuilt, record } = await waitOnRebuiltCoordinator(f, 'after the rebuild');
+      const real = f.state.recovery!;
+      let issued: number | null = null;
+      if (entry === 'direct') {
+        f.state.recovery = Object.assign(Object.create(null) as HostNetworkRecovery, real, {
+          networkRecoverableErrorFor: () => (_sessionId: string, _signals: unknown, _item: unknown, token: number) => { issued = token; },
+        });
+      }
+      if (state === 'refusing') f.state.held = true;
+      f.state.failSends = 1;
+      old.enqueue(SID, { ...item('input-late', 'late on the old coordinator'), silent: true });
+      await f.settle();
+      if (entry === 'direct') {
+        assert.equal(issued, 1, 'the old coordinator handed out the same token number');
+        assert.equal(await real.onRecoverableError(SID, { message: NETWORK_ERROR }, issued!, old), false, 'the old coordinator is not taken over');
+        f.state.recovery = real;
+        await f.settle();
+      }
+      assert.equal(old.hasNetworkRecoveryCandidate(SID), false, 'the old coordinator token is released');
+      assert.equal(rebuilt.hasNetworkRecoveryWait(SID, 1), true, 'the rebuilt coordinator wait with the same number is untouched');
+      assert.deepEqual(f.saved().map(wait => wait.id), [record.id], 'its saved record is untouched');
+      if (state === 'refusing') f.state.held = false;
+
+      f.state.online = true;
+      f.state.recovery!.notifyConnectivityConfirmed();
+      await f.advance(10 * 60_000);
+      assert.equal(sentCount(f, 'after the rebuild'), 2, 'the rebuilt wait continues exactly once');
+      assert.equal(sentCount(f, 'late on the old coordinator'), 1, 'the late old input is never resent');
+      assert.equal(f.saved().length, 0);
+    });
+  }
+}
+
+for (const lag of [0, 1, 2, 3, 4, 5]) test(`a late cancel from the replaced coordinator never consumes the transient-failure mark of the rebuilt coordinator wait (lag ${lag})`, async t => {
+  const f = await fixture(t);
+  let open!: () => void;
+  const gate = new Promise<void>(resolve => { open = resolve; });
+  f.state.goalGate = gate;
+  await f.dropSend('before the hold');
+  f.state.goalGate = null;
+  const { rebuilt, record } = await waitOnRebuiltCoordinator(f, 'after the rebuild');
+
+  f.state.goalGate = gate;
+  f.state.goalRejectAfterTicks = [lag];
+  f.state.online = true;
+  f.state.recovery!.notifyConnectivityConfirmed();
+  await f.advance(5_000);
+  f.state.goalGate = null;
+  open();
+  await f.settle();
+  assert.equal(sentCount(f, 'after the rebuild'), 1, 'nothing continues after the transient read failure');
+  assert.equal(rebuilt.hasNetworkRecoveryWait(SID), false, 'the in-memory wait is cancelled');
+  assert.deepEqual(f.saved().map(wait => wait.id), [record.id], 'the transient failure keeps the saved record');
+
+  await f.restart();
+  await f.advance(10 * 60_000);
+  assert.equal(sentCount(f, 'after the rebuild'), 2, 'the kept record continues exactly once on the next restore');
+  assert.equal(sentCount(f, 'before the hold'), 1);
+  assert.equal(f.saved().length, 0);
 });

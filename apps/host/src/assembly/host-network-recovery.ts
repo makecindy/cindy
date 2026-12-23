@@ -10,7 +10,8 @@ import {
 } from '../agent/hostNetworkRecoveryCore.ts';
 
 export const HOST_NETWORK_RECOVERY_ASSEMBLY_NOTES = {
-  dormant: '休眠装配：不进 hostIpcEntries、不被生产模块加载。合装时由 main.ts 用 startupNetworkWaits 建唯一一份，把 onNetworkRecoverableError 交给协调器、onRecoverableError 交给额度等待，并按合装条件接上 note* 与生命周期。',
+  dormant: '休眠装配：不进 hostIpcEntries、不被生产模块加载。合装时由 main.ts 用 startupNetworkWaits 建唯一一份，把 networkRecoverableErrorFor 的结果交给协调器、onRecoverableError 交给额度等待，并按合装条件接上 note* 与生命周期。',
+  perInstance: '合装时必须按协调器实例绑定：每次（含解除 hold 重建）新建协调器时，用 recovery.networkRecoverableErrorFor(这个实例) 生成它自己的 onNetworkRecoverableError，不能把同一个回调交给每次重建的协调器；额度等待调用 onRecoverableError 时传入它固定的那个协调器。否则旧协调器迟到的回调会被当成当前协调器的，误取消或误绑重建后同号的等待。',
   lifecycle: '属主会话失效即 suspend，会话稳定且未 hold 时 resume；hold 由输入队列的 hold 与解除回调驱动；close 解除订阅并 dispose。',
   readRow: 'readRow 接 getSessionRowSnapshotStrict：读失败要抛出才算「无法判断」，非 Strict 版吞错返回 null 会被当成会话已不在。',
 } as const;

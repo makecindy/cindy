@@ -23,6 +23,7 @@ export const HOST_NETWORK_RECOVERY_NOTES = {
   transient: '资格判断读失败（库报错、伙伴运行时未就绪、目标探测失败）只取消本次内存等待并显示错误，存储记录保留，下次恢复再判断；恢复时判定不合格也只取消、不删记录，与桌面相同。',
   unsupported: '远端读取续接（remoteRead）、已结束远端轮次（endedRemoteRun）、启动中断和休眠挂起（sleepHeld）的记录 Host 暂不能续，原样留在存储里；远端轮次已结束的新错误拒绝落盘，直接显示错误、不重发。调度来源的输入不在这里等待，交回协调器显示错误。',
   tokens: '协调器的等待号只在该协调器内唯一，解除 hold 重建后会从头编号。交给自动恢复的是 Host 自己的号，每个号记住发号的协调器和原等待号；准备、保存、续跑、取消都只作用在发号的那个协调器上，迟到的失败不会清掉重建后同号的新等待。',
+  issuer: '发号协调器由调用方给出，核心不现取：协调器回调用 networkRecoverableErrorFor(协调器) 按实例绑定，额度等待的直接入口把它固定的协调器一并传入。发号者不是当前协调器（例如 hold 重建后旧协调器迟到的回调）时，只取消它自己的原等待号并返回未接管，不碰当前协调器的等待、落盘记录和读失败标记。',
   refusal: '两个入口（协调器回调和额度等待的直接入口）在暂停、已释放、hold 或属主不符时同样拒绝，并立即只取消发号协调器里的这个等待号。已交给自动恢复、之后没能准备好的等待（含暂停、hold、释放后迟到的失败）也只取消原等待号；已落盘的照旧由暂停卸下、恢复时从存储重新判断。',
   signals: 'Host 没有系统网络变化、系统唤醒、设备上线和分享对端可达的公开事件；这些信号没接时靠退避探测（15 秒到 5 分钟）兜底，远端设备等待按普通联网探测，最多三次在线尝试。',
 } as const;
@@ -144,13 +145,14 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
     held.coordinator.cancelNetworkRecoveryWait(held.sessionId, held.token);
   }
 
-  function enter(sessionId: string, signals: NetworkRecoveryErrorSignals, token: number): Promise<boolean> {
-    const coordinator = ports.coordinator();
-    if (!coordinator || disposed || suspended || !live(ports.scope())) {
-      coordinator?.cancelNetworkRecoveryWait(sessionId, token);
+  function enter(
+    sessionId: string, signals: NetworkRecoveryErrorSignals, token: number, issuer: HostNetworkRecoveryCoordinator,
+  ): Promise<boolean> {
+    if (issuer !== ports.coordinator() || disposed || suspended || !live(ports.scope())) {
+      issuer.cancelNetworkRecoveryWait(sessionId, token);
       return Promise.resolve(false);
     }
-    const id = lease(sessionId, token, coordinator);
+    const id = lease(sessionId, token, issuer);
     return auto.onRecoverableError(sessionId, signals, id).then(armed => {
       if (!armed) release(id);
       return armed;
@@ -274,9 +276,10 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
       return false;
     },
     cancel(sessionId, token) {
-      const keepRecord = unsettled.delete(sessionId);
       const origin = leases.get(token);
-      if (!origin || origin.sessionId !== sessionId || origin.coordinator !== ports.coordinator() || !live(waitScope(sessionId, token))) return;
+      if (!origin || origin.sessionId !== sessionId || origin.coordinator !== ports.coordinator()) return;
+      const keepRecord = unsettled.delete(sessionId);
+      if (!live(waitScope(sessionId, token))) return;
       leases.delete(token);
       const { coordinator } = origin;
       const sleeping = coordinator.isSleepRecoveryPending(sessionId, origin.token);
@@ -388,18 +391,22 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
   }
 
   return {
-    onRecoverableError(sessionId: string, signals: NetworkRecoveryErrorSignals, token: number): Promise<boolean> {
-      return enter(sessionId, signals, token);
+    onRecoverableError(
+      sessionId: string, signals: NetworkRecoveryErrorSignals, token: number, coordinator: HostNetworkRecoveryCoordinator,
+    ): Promise<boolean> {
+      return enter(sessionId, signals, token, coordinator);
     },
-    onNetworkRecoverableError: ((sessionId, signals, item, token, sleepHeld) => {
-      if (sleepHeld || item.origin?.kind === 'scheduler') {
-        ports.coordinator()?.cancelNetworkRecoveryWait(sessionId, token);
-        return;
-      }
-      void enter(sessionId, signals, token).catch(error => {
-        ports.log('network-recovery arming threw', { sessionId, error: error instanceof Error ? error.message : String(error) });
-      });
-    }) satisfies NonNullable<AgentInputCoordinatorDeps['onNetworkRecoverableError']>,
+    networkRecoverableErrorFor(coordinator: HostNetworkRecoveryCoordinator) {
+      return ((sessionId, signals, item, token, sleepHeld) => {
+        if (sleepHeld || item.origin?.kind === 'scheduler') {
+          coordinator.cancelNetworkRecoveryWait(sessionId, token);
+          return;
+        }
+        void enter(sessionId, signals, token, coordinator).catch(error => {
+          ports.log('network-recovery arming threw', { sessionId, error: error instanceof Error ? error.message : String(error) });
+        });
+      }) satisfies NonNullable<AgentInputCoordinatorDeps['onNetworkRecoverableError']>;
+    },
     restore(): Promise<void> {
       if (disposed || suspended) return Promise.resolve();
       const run = (restoring ?? Promise.resolve()).then(restoreAll, restoreAll);
