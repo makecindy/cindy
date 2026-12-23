@@ -5145,6 +5145,7 @@
           "pricing": "Pricing",
           "pricingLabel": "Pricing",
           "noPricing": "No pricing data for this route",
+          "mediaPrice": "{{price}} per million tokens, billed on actual usage",
           "perMtok": "/ million tokens",
           "discount": "Discount",
           "reasoningToggle": "Auto · Thinking on/off",
@@ -5709,7 +5710,8 @@
         "fetchFailed": "The model catalog is unavailable. You can still add reference models.",
         "saveFailed": "Could not add models. Reopen this page and try again.",
         "manualSource": "Manual",
-        "manualHint": "Enter the speech model ID provided by your supplier."
+        "manualHint": "Enter the speech model ID provided by your supplier.",
+        "openAiSpeechRetirementNotice": "OpenAI plans to retire this model on 2027-01-06. The suggested replacement, gpt-realtime-2.1-mini, requires the Realtime API and does not work with /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Enter your API key to continue.",
@@ -14312,6 +14314,10 @@
       "avatarFailed": "Couldn’t change the avatar. Choose a PNG, JPEG, or WebP image under 5 MB.",
       "summary": "Self-introduction",
       "summaryPlaceholder": "For example: a novelist who loves serial fiction, has a dry sense of humor, and is fascinated by what makes characters tick.",
+      "keepAnimation": "Keep animation",
+      "avatarOriginal": "Saves the full animation without cropping and removes EXIF and XMP metadata.",
+      "avatarStaticCrop": "Cropping keeps just one frame. Your avatar won’t animate.",
+      "avatarAnimationTooLarge": "This animation exceeds 5 MB. You can only crop it to a still image.",
       "avatarSelectionFailed": "Couldn’t read the image. Choose a PNG, JPEG, or WebP image up to 5 MB.",
       "personality": "Personality & conversation",
       "sourceLength": "{{length}} / {{limit}} UTF-16 units (surrounding whitespace excluded).",
@@ -14502,7 +14508,15 @@
       "title": "Buddies",
       "rosterNote": "The shipped roster grows with each release.",
       "showReplyTarget": "Show which message a reply answers",
-      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this."
+      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this.",
+      "pendingTaskOpenTarget": {
+        "label": "Pending session click behavior",
+        "hint": "Choose whether clicking a buddy’s pending session in the sidebar opens it in the right split panel or directly in the main view.",
+        "options": {
+          "split": "Right split",
+          "main": "Main view"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Opened by {{name}}",
@@ -16509,6 +16523,7 @@
       "canContinue": "Ready to continue",
       "prevTask": "Previous session",
       "nextTask": "Next session",
+      "openInSplit": "Open in right split",
       "summaryNeedsYou_one": "{{count}} needs you",
       "summaryNeedsYou_other": "{{count}} needs you",
       "summaryInProgress_one": "{{count}} in progress",
@@ -19797,11 +19812,26 @@
       "sentToChat": "Added to the composer",
       "sendToChatFailed": "Failed to send to chat",
       "annotate": "Annotate",
-      "annotateUndo": "Undo last stroke",
+      "annotateUndo": "Undo",
       "annotateDiscard": "Discard annotations",
       "annotateSave": "Save annotations",
       "annotateSaveFailed": "Failed to save annotations",
       "annotateRedo": "Redo",
+      "annotateTools": "Annotation tools",
+      "annotateSelect": "Select",
+      "annotatePolygon": "Polygon",
+      "annotateFill": "Translucent fill",
+      "annotateHide": "Hide annotations",
+      "annotateShow": "Show annotations",
+      "annotateClear": "Clear annotations",
+      "annotateDelete": "Delete annotation",
+      "annotateCrop": "Send marked area only",
+      "annotateCropHint": "Sends only the framed part, so details stay sharp",
+      "annotateCropEmpty": "Annotate the image first, then send just that part",
+      "annotateCropFull": "The annotations already cover the whole image",
+      "annotatePolygonHint": "Click the first point or press Enter to finish",
+      "annotateSelectHint": "Select an annotation to move, recolor or delete it",
+      "annotateTextPlaceholder": "Type text",
       "annotateDiscardConfirmTitle": "Discard annotation changes?",
       "annotateDiscardConfirmDescription": "The annotations will go back to how they were when you opened this image.",
       "annotateDiscardConfirmAction": "Discard",

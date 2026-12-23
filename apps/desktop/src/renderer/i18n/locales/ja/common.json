@@ -5084,6 +5084,7 @@
           "pricing": "料金",
           "pricingLabel": "料金",
           "noPricing": "このルートの料金データがありません",
+          "mediaPrice": "100万トークンあたり {{price}}、実際の使用量に応じて課金",
           "perMtok": "/ 100万 tokens",
           "discount": "割引",
           "reasoningToggle": "自動 · 思考のオン／オフ",
@@ -5647,7 +5648,8 @@
         "fetchFailed": "モデル一覧を取得できません。参考モデルを選んで追加できます。",
         "saveFailed": "モデルを追加できませんでした。このページを開き直して再試行してください。",
         "manualSource": "手動追加",
-        "manualHint": "プロバイダーが提供する音声モデル ID を入力してください。"
+        "manualHint": "プロバイダーが提供する音声モデル ID を入力してください。",
+        "openAiSpeechRetirementNotice": "OpenAI は 2027-01-06 にこのモデルを終了する予定です。推奨代替モデルの gpt-realtime-2.1-mini は Realtime API が必要で、/v1/audio/speech には対応していません。"
       },
       "detection": {
         "keyRequired": "API キーを入力して続けてください。",
@@ -14242,6 +14244,10 @@
       "avatarFailed": "アバターを変更できませんでした。5 MB未満のPNG、JPEG、WebP画像を選択してください。",
       "summary": "自己紹介",
       "summaryPlaceholder": "例：連載小説を書くのが大好きな小説家。少しユーモアがあり、登場人物の心の動きを考えるのが好き。",
+      "keepAnimation": "アニメーションを保持",
+      "avatarOriginal": "アニメーション全体を切り抜かずに保存し、EXIF と XMP のメタデータを削除します。",
+      "avatarStaticCrop": "切り抜くと 1 フレームだけが残り、アバターは静止画になります。",
+      "avatarAnimationTooLarge": "アニメーションが 5 MB を超えています。静止画としてのみ切り抜けます。",
       "avatarSelectionFailed": "画像を読み込めませんでした。5 MB 以下の PNG、JPEG、WebP 画像を選んでください。",
       "personality": "性格と話し方",
       "sourceLength": "{{length}} / {{limit}} UTF-16 コード単位（前後の空白を除く）。",
@@ -14432,7 +14438,15 @@
       "title": "仲間",
       "rosterNote": "あらかじめ用意された顔ぶれは、バージョンごとに増えていきます。",
       "showReplyTarget": "返信の対象メッセージを表示",
-      "showReplyTargetHint": "仲間の返信の上に、どのメッセージへの返信かを表示します。以前の返信には表示されません。"
+      "showReplyTargetHint": "仲間の返信の上に、どのメッセージへの返信かを表示します。以前の返信には表示されません。",
+      "pendingTaskOpenTarget": {
+        "label": "未処理タスクの既定の開き方",
+        "hint": "サイドバーで仲間の下にある未処理タスクをクリックしたとき、右側の分割パネルで開くかメイン画面で直接開くかを選びます。",
+        "options": {
+          "split": "右側の分割",
+          "main": "メイン画面"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} が開いたタスク",
@@ -16434,6 +16448,7 @@
       "canContinue": "続行可能",
       "prevTask": "前のタスク",
       "nextTask": "次のタスク",
+      "openInSplit": "右側の分割で開く",
       "summaryNeedsYou_other": "対応待ち {{count}} 件",
       "summaryInProgress_other": "進行中 {{count}} 件",
       "summaryTotal_other": "最近のタスク {{count}} 件",
@@ -19692,11 +19707,26 @@
       "sentToChat": "入力欄に追加しました",
       "sendToChatFailed": "チャットへの送信に失敗しました",
       "annotate": "注釈",
-      "annotateUndo": "直前の描画を取り消す",
+      "annotateUndo": "取り消す",
       "annotateDiscard": "注釈を破棄",
       "annotateSave": "注釈を保存",
       "annotateSaveFailed": "注釈の保存に失敗しました",
       "annotateRedo": "やり直す",
+      "annotateTools": "注釈ツール",
+      "annotateSelect": "選択",
+      "annotatePolygon": "多角形",
+      "annotateFill": "半透明の塗りつぶし",
+      "annotateHide": "注釈を隠す",
+      "annotateShow": "注釈を表示",
+      "annotateClear": "注釈をすべて消去",
+      "annotateDelete": "この注釈を削除",
+      "annotateCrop": "注釈部分だけを送信",
+      "annotateCropHint": "枠内だけを送信し、細部をくっきり残します",
+      "annotateCropEmpty": "先に注釈を付けると、その部分だけを送信できます",
+      "annotateCropFull": "注釈が画像全体に及んでいるため、切り抜きは不要です",
+      "annotatePolygonHint": "始点をクリックするか Enter で完了",
+      "annotateSelectHint": "注釈を選択すると、移動、色の変更、削除ができます",
+      "annotateTextPlaceholder": "テキストを入力",
       "annotateDiscardConfirmTitle": "注釈の変更を破棄しますか？",
       "annotateDiscardConfirmDescription": "注釈はこの画像を開いたときの状態に戻ります。",
       "annotateDiscardConfirmAction": "破棄",

@@ -5084,6 +5084,7 @@
           "pricing": "報價",
           "pricingLabel": "報價",
           "noPricing": "此路由沒有報價資料",
+          "mediaPrice": "每百萬 tokens {{price}}，依實際用量計費",
           "perMtok": "/ 百萬 tokens",
           "discount": "折扣",
           "reasoningToggle": "自動 · 思考開關",
@@ -5647,7 +5648,8 @@
         "fetchFailed": "暫時無法取得模型目錄，仍可選擇參考型號新增。",
         "saveFailed": "新增失敗，請重新開啟此頁面後重試。",
         "manualSource": "手動新增",
-        "manualHint": "輸入供應商提供的語音模型 ID。"
+        "manualHint": "輸入供應商提供的語音模型 ID。",
+        "openAiSpeechRetirementNotice": "OpenAI 計畫於 2027-01-06 下線此模型。建議替代型號 gpt-realtime-2.1-mini 需要 Realtime 介面，不支援 /v1/audio/speech。"
       },
       "detection": {
         "keyRequired": "填寫 API 金鑰後繼續。",
@@ -14242,6 +14244,10 @@
       "avatarFailed": "無法更換頭像，請選擇小於 5 MB 的 PNG、JPEG 或 WebP 圖片。",
       "summary": "自我介紹",
       "summaryPlaceholder": "例如：一位熱愛寫小說的作家，有點幽默，喜歡琢磨人物的小心思。",
+      "keepAnimation": "保留動畫",
+      "avatarOriginal": "動畫會完整保留，不會裁切，並移除 EXIF 和 XMP 附加資訊。",
+      "avatarStaticCrop": "裁切後只保留一個影格，頭像將不再播放。",
+      "avatarAnimationTooLarge": "動畫超過 5 MB，只能裁切為靜態頭像。",
       "avatarSelectionFailed": "無法讀取頭像，請選擇 5 MB 以內的 PNG、JPEG 或 WebP 圖片",
       "personality": "個性與說話習慣",
       "sourceLength": "{{length}} / {{limit}} 個 UTF-16 單元（不計首尾空白）。",
@@ -14432,7 +14438,15 @@
       "title": "夥伴",
       "rosterNote": "預置陣容會隨版本更新。",
       "showReplyTarget": "顯示回覆對應的訊息",
-      "showReplyTargetHint": "夥伴回覆上方標出它回的是你哪則訊息。較早的回覆不顯示。"
+      "showReplyTargetHint": "夥伴回覆上方標出它回的是你哪則訊息。較早的回覆不顯示。",
+      "pendingTaskOpenTarget": {
+        "label": "待處理任務預設開啟方式",
+        "hint": "在左側欄點擊夥伴下方的待處理任務時，預設於右側分欄展開或直接切入主區。",
+        "options": {
+          "split": "右側分欄",
+          "main": "主區"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 開的",
@@ -16434,6 +16448,7 @@
       "canContinue": "可繼續",
       "prevTask": "上一個任務",
       "nextTask": "下一個任務",
+      "openInSplit": "在右側分欄開啟",
       "summaryNeedsYou_other": "{{count}} 個待處理",
       "summaryInProgress_other": "{{count}} 個進行中",
       "summaryTotal_other": "{{count}} 個近期任務",
@@ -19691,11 +19706,26 @@
       "sentToChat": "已新增到輸入框",
       "sendToChatFailed": "傳送到對話失敗",
       "annotate": "標註",
-      "annotateUndo": "撤銷上一筆",
+      "annotateUndo": "復原",
       "annotateDiscard": "放棄標註",
       "annotateSave": "儲存標註",
       "annotateSaveFailed": "儲存標註失敗",
       "annotateRedo": "重做",
+      "annotateTools": "標註工具",
+      "annotateSelect": "選取",
+      "annotatePolygon": "多邊形",
+      "annotateFill": "半透明填滿",
+      "annotateHide": "隱藏標註",
+      "annotateShow": "顯示標註",
+      "annotateClear": "清空標註",
+      "annotateDelete": "刪除這處標註",
+      "annotateCrop": "只傳標註區域",
+      "annotateCropHint": "傳送時只保留框內的部分，細節更清楚",
+      "annotateCropEmpty": "先畫出標註，再選擇只傳這部分",
+      "annotateCropFull": "標註已占滿整張圖，直接傳送即可",
+      "annotatePolygonHint": "點擊起點或按 Enter 完成",
+      "annotateSelectHint": "點選標註後，可移動、改色或刪除",
+      "annotateTextPlaceholder": "輸入文字",
       "annotateDiscardConfirmTitle": "放棄本次標註？",
       "annotateDiscardConfirmDescription": "將恢復到開啟時的標註。",
       "annotateDiscardConfirmAction": "放棄",

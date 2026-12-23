@@ -5084,6 +5084,7 @@
           "pricing": "报价",
           "pricingLabel": "报价",
           "noPricing": "该路由没有报价数据",
+          "mediaPrice": "每百万 tokens {{price}}，按实际用量计费",
           "perMtok": "/ 百万 tokens",
           "discount": "折扣",
           "reasoningToggle": "自动 · 思考开关",
@@ -5647,7 +5648,8 @@
         "fetchFailed": "模型目录暂时无法获取，仍可选择参考型号添加。",
         "saveFailed": "添加失败，请重新打开此页面后重试。",
         "manualSource": "手动添加",
-        "manualHint": "输入供应商提供的语音模型 ID。"
+        "manualHint": "输入供应商提供的语音模型 ID。",
+        "openAiSpeechRetirementNotice": "OpenAI 计划于 2027-01-06 下线此模型。推荐替代型号 gpt-realtime-2.1-mini 需要 Realtime 接口，不支持 /v1/audio/speech。"
       },
       "detection": {
         "keyRequired": "填写 API 密钥后继续。",
@@ -14242,6 +14244,10 @@
       "avatarFailed": "无法更换头像，请选择小于 5 MB 的 PNG、JPEG 或 WebP 图片。",
       "summary": "自我介绍",
       "summaryPlaceholder": "例如：一个热爱写网文的小说家，有点幽默，喜欢琢磨人物的小心思。",
+      "keepAnimation": "保留动图",
+      "avatarOriginal": "动图将完整保存，不做裁剪，并移除 EXIF 和 XMP 附带信息。",
+      "avatarStaticCrop": "裁剪后只保留一帧，头像将不再播放。",
+      "avatarAnimationTooLarge": "动图超过 5 MB，只能裁剪为静态头像。",
       "avatarSelectionFailed": "头像未能读取，请选择 5 MB 以内的 PNG、JPEG 或 WebP 图片",
       "personality": "性格与说话习惯",
       "sourceLength": "{{length}} / {{limit}} 个 UTF-16 单元（不计首尾空白）。",
@@ -14432,7 +14438,15 @@
       "title": "伙伴",
       "rosterNote": "预置阵容会随版本更新。",
       "showReplyTarget": "显示回复对应的消息",
-      "showReplyTargetHint": "伙伴回复上方标出它回的是你哪条消息。较早的回复不显示。"
+      "showReplyTargetHint": "伙伴回复上方标出它回的是你哪条消息。较早的回复不显示。",
+      "pendingTaskOpenTarget": {
+        "label": "待处理任务默认打开方式",
+        "hint": "在左侧栏点击伙伴下方的待处理任务时，默认在右侧分栏展开还是直接切入主区。",
+        "options": {
+          "split": "右侧分栏",
+          "main": "主区"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 开的",
@@ -16434,6 +16448,7 @@
       "canContinue": "可继续",
       "prevTask": "上一个任务",
       "nextTask": "下一个任务",
+      "openInSplit": "在右侧分栏打开",
       "summaryNeedsYou_other": "{{count}} 个待处理",
       "summaryInProgress_other": "{{count}} 个进行中",
       "summaryTotal_other": "{{count}} 个近期任务",
@@ -19692,11 +19707,26 @@
       "sentToChat": "已添加到输入框",
       "sendToChatFailed": "发送到对话失败",
       "annotate": "标注",
-      "annotateUndo": "撤销上一笔",
+      "annotateUndo": "撤销",
       "annotateDiscard": "放弃标注",
       "annotateSave": "保存标注",
       "annotateSaveFailed": "保存标注失败",
       "annotateRedo": "重做",
+      "annotateTools": "标注工具",
+      "annotateSelect": "选择",
+      "annotatePolygon": "多边形",
+      "annotateFill": "半透明填充",
+      "annotateHide": "隐藏标注",
+      "annotateShow": "显示标注",
+      "annotateClear": "清空标注",
+      "annotateDelete": "删除这处标注",
+      "annotateCrop": "只发标注区域",
+      "annotateCropHint": "发送时只保留框内的部分，细节更清楚",
+      "annotateCropEmpty": "先画出标注，再选择只发这部分",
+      "annotateCropFull": "标注已占满整张图，直接发送即可",
+      "annotatePolygonHint": "点击起点或按回车完成",
+      "annotateSelectHint": "点选标注后，可移动、改色或删除",
+      "annotateTextPlaceholder": "输入文字",
       "annotateDiscardConfirmTitle": "放弃本次标注？",
       "annotateDiscardConfirmDescription": "将恢复到打开时的标注。",
       "annotateDiscardConfirmAction": "放弃",

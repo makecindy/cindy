@@ -5146,6 +5146,7 @@
           "pricing": "Preise",
           "pricingLabel": "Preise",
           "noPricing": "Keine Preisdaten für diese Route",
+          "mediaPrice": "{{price}} pro Million Tokens, nach Verbrauch abgerechnet",
           "perMtok": "/ Million Tokens",
           "discount": "Rabatt",
           "reasoningToggle": "Automatisch · Denken ein/aus",
@@ -5710,7 +5711,8 @@
         "fetchFailed": "Der Modellkatalog ist nicht verfügbar. Du kannst weiterhin Referenzmodelle hinzufügen.",
         "saveFailed": "Modelle konnten nicht hinzugefügt werden. Öffne diese Seite erneut und versuche es noch einmal.",
         "manualSource": "Manuell",
-        "manualHint": "Gib die ID des Sprachmodells ein, die du von deinem Anbieter erhalten hast."
+        "manualHint": "Gib die ID des Sprachmodells ein, die du von deinem Anbieter erhalten hast.",
+        "openAiSpeechRetirementNotice": "OpenAI stellt dieses Modell voraussichtlich am 2027-01-06 ein. Der empfohlene Nachfolger gpt-realtime-2.1-mini erfordert die Realtime API und funktioniert nicht mit /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Gib deinen API-Schlüssel ein, um fortzufahren.",
@@ -14313,6 +14315,10 @@
       "avatarFailed": "Der Avatar konnte nicht geändert werden. Wähle ein PNG-, JPEG- oder WebP-Bild unter 5 MB.",
       "summary": "Selbstvorstellung",
       "summaryPlaceholder": "Zum Beispiel: ein Romanautor, der Fortsetzungsgeschichten liebt, trockenen Humor hat und davon fasziniert ist, was Figuren antreibt.",
+      "keepAnimation": "Animation beibehalten",
+      "avatarOriginal": "Die Animation wird vollständig und ohne Zuschnitt gespeichert. EXIF- und XMP-Metadaten werden entfernt.",
+      "avatarStaticCrop": "Beim Zuschneiden bleibt nur ein Standbild als Profilbild erhalten.",
+      "avatarAnimationTooLarge": "Die Animation ist größer als 5 MB. Nur ein Standbild kann zugeschnitten werden.",
       "avatarSelectionFailed": "Das Bild konnte nicht gelesen werden. Wähle ein PNG-, JPEG- oder WebP-Bild bis 5 MB.",
       "personality": "Persönlichkeit & Gesprächsstil",
       "sourceLength": "{{length}} / {{limit}} UTF-16-Einheiten (ohne umgebende Leerzeichen).",
@@ -14503,7 +14509,15 @@
       "title": "Freunde",
       "rosterNote": "Die mitgelieferte Auswahl wächst mit jeder Version.",
       "showReplyTarget": "Anzeigen, auf welche Nachricht sich eine Antwort bezieht",
-      "showReplyTargetHint": "Zeige über der Antwort eines Freundes, auf welche deiner Nachrichten sie sich bezieht. Bei älteren Antworten wird das nicht angezeigt."
+      "showReplyTargetHint": "Zeige über der Antwort eines Freundes, auf welche deiner Nachrichten sie sich bezieht. Bei älteren Antworten wird das nicht angezeigt.",
+      "pendingTaskOpenTarget": {
+        "label": "Standard-Öffnen für offene Aufgaben",
+        "hint": "Lege fest, ob ein Klick auf eine offene Aufgabe unter einem Freund in der Seitenleiste sie rechts geteilt oder direkt in der Hauptansicht öffnet.",
+        "options": {
+          "split": "Rechts geteilt",
+          "main": "Hauptansicht"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Von {{name}} geöffnet",
@@ -16510,6 +16524,7 @@
       "canContinue": "Kann fortgesetzt werden",
       "prevTask": "Vorherige Aufgabe",
       "nextTask": "Nächste Aufgabe",
+      "openInSplit": "Rechts geteilt öffnen",
       "summaryNeedsYou_one": "{{count}} benötigt dich",
       "summaryNeedsYou_other": "{{count}} benötigen dich",
       "summaryInProgress_one": "{{count}} in Arbeit",
@@ -19762,11 +19777,26 @@
       "sentToChat": "Zum Eingabefeld hinzugefügt",
       "sendToChatFailed": "Senden an Chat fehlgeschlagen",
       "annotate": "Kommentieren",
-      "annotateUndo": "Letzten Strich rückgängig machen",
+      "annotateUndo": "Rückgängig",
       "annotateDiscard": "Anmerkungen verwerfen",
       "annotateSave": "Anmerkungen speichern",
       "annotateSaveFailed": "Anmerkungen konnten nicht gespeichert werden",
       "annotateRedo": "Wiederherstellen",
+      "annotateTools": "Anmerkungswerkzeuge",
+      "annotateSelect": "Auswählen",
+      "annotatePolygon": "Polygon",
+      "annotateFill": "Halbtransparente Füllung",
+      "annotateHide": "Anmerkungen ausblenden",
+      "annotateShow": "Anmerkungen einblenden",
+      "annotateClear": "Alle Anmerkungen entfernen",
+      "annotateDelete": "Anmerkung löschen",
+      "annotateCrop": "Nur markierten Bereich senden",
+      "annotateCropHint": "Sendet nur den Ausschnitt im Rahmen, Details bleiben scharf",
+      "annotateCropEmpty": "Markiere zuerst etwas im Bild, dann kannst du nur diesen Teil senden",
+      "annotateCropFull": "Die Anmerkungen decken bereits das ganze Bild ab",
+      "annotatePolygonHint": "Startpunkt anklicken oder Enter drücken, um abzuschließen",
+      "annotateSelectHint": "Wähle eine Anmerkung aus, um sie zu verschieben, umzufärben oder zu löschen",
+      "annotateTextPlaceholder": "Text eingeben",
       "annotateDiscardConfirmTitle": "Änderungen an Anmerkungen verwerfen?",
       "annotateDiscardConfirmDescription": "Die Anmerkungen werden auf den Stand beim Öffnen dieses Bildes zurückgesetzt.",
       "annotateDiscardConfirmAction": "Verwerfen",

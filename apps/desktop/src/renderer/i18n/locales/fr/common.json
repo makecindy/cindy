@@ -5221,6 +5221,7 @@
           "pricing": "Tarifs",
           "pricingLabel": "Tarifs",
           "noPricing": "Aucune donnée tarifaire pour cette route",
+          "mediaPrice": "{{price}} par million de tokens, facturés à l’usage",
           "perMtok": "/ million de jetons",
           "discount": "Réduction",
           "reasoningToggle": "Auto · Réflexion oui/non",
@@ -5787,7 +5788,8 @@
         "fetchFailed": "Le catalogue de modèles est indisponible. Vous pouvez tout de même ajouter des modèles de référence.",
         "saveFailed": "Impossible d'ajouter les modèles. Rouvrez cette page et réessayez.",
         "manualSource": "Manuel",
-        "manualHint": "Saisissez l'ID du modèle vocal indiqué par votre fournisseur."
+        "manualHint": "Saisissez l'ID du modèle vocal indiqué par votre fournisseur.",
+        "openAiSpeechRetirementNotice": "OpenAI prévoit de retirer ce modèle le 2027-01-06. Le remplacement suggéré, gpt-realtime-2.1-mini, nécessite l’API Realtime et ne fonctionne pas avec /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Saisissez votre clé API pour continuer.",
@@ -14435,6 +14437,10 @@
       "avatarFailed": "Impossible de changer l'avatar. Choisissez une image PNG, JPEG ou WebP de moins de 5 Mo.",
       "summary": "Présentation",
       "summaryPlaceholder": "Par exemple : un romancier passionné de feuilletons, doté d'un humour pince-sans-rire et fasciné par ce qui anime les personnages.",
+      "keepAnimation": "Conserver l’animation",
+      "avatarOriginal": "L’animation complète sera enregistrée sans recadrage. Les métadonnées EXIF et XMP seront supprimées.",
+      "avatarStaticCrop": "Le recadrage ne garde qu’une image. L’avatar ne sera plus animé.",
+      "avatarAnimationTooLarge": "L’animation dépasse 5 Mo. Vous ne pouvez recadrer qu’une image fixe.",
       "avatarSelectionFailed": "Impossible de lire l'image. Choisissez une image PNG, JPEG ou WebP de 5 Mo maximum.",
       "personality": "Personnalité et conversation",
       "sourceLength": "{{length}} / {{limit}} unités UTF-16 (hors espaces de début et de fin).",
@@ -14625,7 +14631,15 @@
       "title": "Amis",
       "rosterNote": "La liste fournie s'enrichit à chaque version.",
       "showReplyTarget": "Afficher le message auquel chaque réponse se rapporte",
-      "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas."
+      "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas.",
+      "pendingTaskOpenTarget": {
+        "label": "Ouverture par défaut des tâches à traiter",
+        "hint": "Choisissez si un clic sur une tâche à traiter sous un ami dans la barre latérale l’ouvre dans le volet droit ou directement dans la vue principale.",
+        "options": {
+          "split": "Volet droit",
+          "main": "Vue principale"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Ouverte par {{name}}",
@@ -16653,6 +16667,7 @@
       "canContinue": "Prêt à continuer",
       "prevTask": "Tâche précédente",
       "nextTask": "Tâche suivante",
+      "openInSplit": "Ouvrir dans le volet droit",
       "summaryNeedsYou_one": "{{count}} action requise",
       "summaryNeedsYou_other": "{{count}} actions requises",
       "summaryNeedsYou_many": "{{count}} actions requises",
@@ -19961,11 +19976,26 @@
       "sentToChat": "Ajouté à la zone de saisie",
       "sendToChatFailed": "Impossible d'envoyer dans la conversation",
       "annotate": "Annoter",
-      "annotateUndo": "Annuler le dernier trait",
+      "annotateUndo": "Annuler",
       "annotateDiscard": "Abandonner les annotations",
       "annotateSave": "Enregistrer les annotations",
       "annotateSaveFailed": "Impossible d'enregistrer les annotations",
       "annotateRedo": "Rétablir",
+      "annotateTools": "Outils d’annotation",
+      "annotateSelect": "Sélectionner",
+      "annotatePolygon": "Polygone",
+      "annotateFill": "Remplissage translucide",
+      "annotateHide": "Masquer les annotations",
+      "annotateShow": "Afficher les annotations",
+      "annotateClear": "Effacer toutes les annotations",
+      "annotateDelete": "Supprimer l’annotation",
+      "annotateCrop": "Envoyer seulement la zone annotée",
+      "annotateCropHint": "N’envoie que la partie encadrée, pour des détails plus nets",
+      "annotateCropEmpty": "Annotez d’abord l’image, puis envoyez seulement cette partie",
+      "annotateCropFull": "Les annotations couvrent déjà toute l’image",
+      "annotatePolygonHint": "Cliquez sur le point de départ ou appuyez sur Entrée pour terminer",
+      "annotateSelectHint": "Sélectionnez une annotation pour la déplacer, changer sa couleur ou la supprimer",
+      "annotateTextPlaceholder": "Saisir du texte",
       "annotateDiscardConfirmTitle": "Abandonner les modifications des annotations ?",
       "annotateDiscardConfirmDescription": "Les annotations reviendront à leur état à l'ouverture de cette image.",
       "annotateDiscardConfirmAction": "Abandonner",

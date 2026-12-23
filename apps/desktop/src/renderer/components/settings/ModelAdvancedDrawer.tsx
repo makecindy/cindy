@@ -622,7 +622,10 @@ export function ModelAdvancedDrawer({
     : primaryImageInput === undefined ? 'unknown' : primaryImageInput ? 'vision' : 'no-vision';
   const imageDefaultFor = (candidate: CatalogModel, agent: AgentKind, ignoreOverride = false) => {
     const details = subscriptionPlanModelDetails(provider, agent, candidate);
-    if (details) return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
+    if (details) {
+      if (!ignoreOverride && details.imageInputBaseline !== undefined) return details.imageInputBaseline;
+      return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
+    }
     return modelImageInputDefault(ignoreOverride ? { ...candidate, imageInputDefault: undefined } : candidate, row.id);
   };
   const imageInputDefault = imageDefaultFor(primaryModel, primaryAgent);

@@ -5085,6 +5085,7 @@
           "pricing": "價目",
           "pricingLabel": "價目",
           "noPricing": "此路由無報價資料",
+          "mediaPrice": "每百萬詞元 {{price}}，據實計費",
           "perMtok": "/ 百萬 tokens",
           "discount": "折扣",
           "reasoningToggle": "自識 · 啟閉思考",
@@ -5648,7 +5649,8 @@
         "fetchFailed": "暫不能取模型目錄，仍可擇參考型號增之。",
         "saveFailed": "增之未成，請重啟此頁後再試。",
         "manualSource": "親增",
-        "manualHint": "書供方所予之語聲模型 ID。"
+        "manualHint": "書供方所予之語聲模型 ID。",
+        "openAiSpeechRetirementNotice": "OpenAI 擬於 2027-01-06 停用此模型。所薦替代型號 gpt-realtime-2.1-mini 須用 Realtime 介面，不支援 /v1/audio/speech。"
       },
       "detection": {
         "keyRequired": "填 API 金鑰後方可續。",
@@ -14242,6 +14244,10 @@
       "avatarFailed": "不能易頭像，請擇小於 5 MB 之 PNG、JPEG 或 WebP 圖。",
       "summary": "自述",
       "summaryPlaceholder": "如：一嗜作小說之文士，略帶詼諧，好揣摩人物之微心。",
+      "keepAnimation": "留動圖",
+      "avatarOriginal": "動圖全存，不加裁剪，並去 EXIF、XMP 所附之訊。",
+      "avatarStaticCrop": "裁之則僅存一幀，像不復動。",
+      "avatarAnimationTooLarge": "動圖逾 5 MB，唯可裁作靜像。",
       "avatarSelectionFailed": "不能讀頭像，請擇 5 MB 以內之 PNG、JPEG 或 WebP 圖",
       "personality": "性情與言談之習",
       "sourceLength": "{{length}} / {{limit}} 個 UTF-16 單元（首尾空白不計）。",
@@ -14432,7 +14438,15 @@
       "title": "同伴",
       "rosterNote": "預置陣容隨版本而增。",
       "showReplyTarget": "顯回覆所應之訊",
-      "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。"
+      "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。",
+      "pendingTaskOpenTarget": {
+        "label": "待處理差事預設啟法",
+        "hint": "點左欄同伴所轄待處理差事時，預設展於右欄抑或徑入主堂。",
+        "options": {
+          "split": "右欄",
+          "main": "主堂"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 所開",
@@ -16434,6 +16448,7 @@
       "canContinue": "可續",
       "prevTask": "前一務",
       "nextTask": "後一務",
+      "openInSplit": "於右欄啟之",
       "summaryNeedsYou_other": "待裁 {{count}} 事",
       "summaryInProgress_other": "方行 {{count}} 事",
       "summaryTotal_other": "近務 {{count}} 事",
@@ -19683,11 +19698,26 @@
       "sentToChat": "已納入輸入框",
       "sendToChatFailed": "遣入言談未成",
       "annotate": "批註",
-      "annotateUndo": "撤前一筆",
+      "annotateUndo": "復原",
       "annotateDiscard": "棄批註",
       "annotateSave": "存批註",
       "annotateSaveFailed": "批註存之未成",
       "annotateRedo": "復為",
+      "annotateTools": "批註之具",
+      "annotateSelect": "擇取",
+      "annotatePolygon": "多角形",
+      "annotateFill": "半透填色",
+      "annotateHide": "隱批註",
+      "annotateShow": "顯批註",
+      "annotateClear": "盡去批註",
+      "annotateDelete": "去此批註",
+      "annotateCrop": "惟遣所註之處",
+      "annotateCropHint": "遣時惟留框內，纖毫益明",
+      "annotateCropEmpty": "先作批註，而後可惟遣此處",
+      "annotateCropFull": "批註已滿全圖，徑遣可也",
+      "annotatePolygonHint": "點起處或按 Enter 而成",
+      "annotateSelectHint": "點取批註，可移、可易色、可去",
+      "annotateTextPlaceholder": "書字於此",
       "annotateDiscardConfirmTitle": "棄此番批註乎？",
       "annotateDiscardConfirmDescription": "將復至開啟時之批註。",
       "annotateDiscardConfirmAction": "棄之",

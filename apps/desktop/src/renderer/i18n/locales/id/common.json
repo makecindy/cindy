@@ -5132,6 +5132,7 @@
           "pricing": "Harga",
           "pricingLabel": "Harga",
           "noPricing": "Tidak ada data harga untuk rute ini",
+          "mediaPrice": "{{price}} per juta token, ditagih sesuai penggunaan",
           "perMtok": "/ juta token",
           "discount": "Diskon",
           "reasoningToggle": "Otomatis · Berpikir aktif/nonaktif",
@@ -5696,7 +5697,8 @@
         "fetchFailed": "Katalog model tidak tersedia. Kamu tetap bisa menambahkan model referensi.",
         "saveFailed": "Gagal menambahkan model. Buka lagi halaman ini lalu coba lagi.",
         "manualSource": "Manual",
-        "manualHint": "Masukkan ID model suara yang diberikan penyediamu."
+        "manualHint": "Masukkan ID model suara yang diberikan penyediamu.",
+        "openAiSpeechRetirementNotice": "OpenAI berencana menghentikan model ini pada 2027-01-06. Pengganti yang disarankan, gpt-realtime-2.1-mini, memerlukan API Realtime dan tidak berfungsi dengan /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Masukkan API key untuk melanjutkan.",
@@ -14295,6 +14297,10 @@
       "avatarFailed": "Avatar tidak dapat diubah. Pilih gambar PNG, JPEG, atau WebP di bawah 5 MB.",
       "summary": "Perkenalan diri",
       "summaryPlaceholder": "Contoh: novelis yang suka menulis fiksi berseri, sedikit humoris, dan gemar menelaah pikiran kecil para tokohnya.",
+      "keepAnimation": "Pertahankan animasi",
+      "avatarOriginal": "Animasi lengkap akan disimpan tanpa dipotong. Metadata EXIF dan XMP akan dihapus.",
+      "avatarStaticCrop": "Pemotongan hanya menyimpan satu bingkai. Avatar tidak akan bergerak.",
+      "avatarAnimationTooLarge": "Animasi melebihi 5 MB. Anda hanya dapat memotongnya menjadi gambar diam.",
       "avatarSelectionFailed": "Gambar tidak dapat dibaca. Pilih gambar PNG, JPEG, atau WebP maksimal 5 MB",
       "personality": "Kepribadian & cara bicara",
       "sourceLength": "{{length}} / {{limit}} unit UTF-16 (tidak termasuk spasi di awal dan akhir).",
@@ -14485,7 +14491,15 @@
       "title": "Rekan",
       "rosterNote": "Susunan bawaan bertambah seiring setiap rilis.",
       "showReplyTarget": "Tampilkan pesan yang dibalas",
-      "showReplyTargetHint": "Di atas balasan Rekan, tampilkan pesanmu mana yang dibalasnya. Balasan lama tidak menampilkannya."
+      "showReplyTargetHint": "Di atas balasan Rekan, tampilkan pesanmu mana yang dibalasnya. Balasan lama tidak menampilkannya.",
+      "pendingTaskOpenTarget": {
+        "label": "Cara buka bawaan tugas menunggu",
+        "hint": "Pilih apakah mengklik tugas menunggu di bawah Rekan pada sidebar membukanya di panel kanan atau langsung di tampilan utama.",
+        "options": {
+          "split": "Panel kanan",
+          "main": "Tampilan utama"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Dibuka oleh {{name}}",
@@ -16488,6 +16502,7 @@
       "canContinue": "Bisa dilanjutkan",
       "prevTask": "Tugas sebelumnya",
       "nextTask": "Tugas berikutnya",
+      "openInSplit": "Buka di panel kanan",
       "summaryNeedsYou_one": "{{count}} perlu tindakan",
       "summaryNeedsYou_other": "{{count}} perlu tindakan",
       "summaryInProgress_one": "{{count}} berjalan",
@@ -19776,11 +19791,26 @@
       "sentToChat": "Ditambahkan ke kolom input",
       "sendToChatFailed": "Gagal mengirim ke obrolan",
       "annotate": "Anotasi",
-      "annotateUndo": "Urungkan goresan terakhir",
+      "annotateUndo": "Urungkan",
       "annotateDiscard": "Buang anotasi",
       "annotateSave": "Simpan anotasi",
       "annotateSaveFailed": "Gagal menyimpan anotasi",
       "annotateRedo": "Ulangi",
+      "annotateTools": "Alat anotasi",
+      "annotateSelect": "Pilih",
+      "annotatePolygon": "Poligon",
+      "annotateFill": "Isian transparan",
+      "annotateHide": "Sembunyikan anotasi",
+      "annotateShow": "Tampilkan anotasi",
+      "annotateClear": "Hapus semua anotasi",
+      "annotateDelete": "Hapus anotasi ini",
+      "annotateCrop": "Kirim area yang ditandai saja",
+      "annotateCropHint": "Hanya bagian dalam bingkai yang dikirim, detail lebih jelas",
+      "annotateCropEmpty": "Beri anotasi dulu, lalu kirim bagian itu saja",
+      "annotateCropFull": "Anotasi sudah mencakup seluruh gambar",
+      "annotatePolygonHint": "Klik titik awal atau tekan Enter untuk selesai",
+      "annotateSelectHint": "Pilih anotasi untuk memindahkan, mengganti warna, atau menghapusnya",
+      "annotateTextPlaceholder": "Ketik teks",
       "annotateDiscardConfirmTitle": "Buang anotasi ini?",
       "annotateDiscardConfirmDescription": "Anotasi akan kembali seperti saat gambar ini dibuka.",
       "annotateDiscardConfirmAction": "Buang",

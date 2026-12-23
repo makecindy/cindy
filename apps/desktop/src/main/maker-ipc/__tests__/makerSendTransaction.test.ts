@@ -1437,6 +1437,27 @@ describe('late task-link read guidance', () => {
     expect(projected).toContain('get_task_digest');
     expect(projected).not.toContain('SESSION_REFERENCE_DATA_V1');
   });
+
+  it.each([false, true])('still dispatches when a referenced task id cannot be put in a link (reversed: %s)', async (reversed) => {
+    const parts = [
+      '[Referenced conversation]\nTitle: "Earlier task"\nSession ID: "\\ud800"\n[/Referenced conversation]',
+      'cindy://session/other?device=dev-other',
+    ];
+    const text = `${(reversed ? parts.reverse() : parts).join('\n')}\nCompare these 😀`;
+    const session = createSession({
+      sessionReadHint: { agentKind: 'codex', supportsRemote: true, supportsTaskDigest: true, selfDeviceId: 'dev-local' },
+    });
+    const { deps } = createDeps({}, session);
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', text, undefined, {
+      persistUserMessage: { clientId: 'reference-input', content: text },
+    })).resolves.toMatchObject({ accepted: true });
+    expect(session.send).toHaveBeenCalledOnce();
+    const wire = JSON.stringify(vi.mocked(session.send).mock.calls[0][0]);
+    expect(wire).toContain(JSON.stringify(text).slice(1, -1));
+    expect(wire).toContain('[Session links note]');
+    expect(wire).not.toContain('local task');
+    expect(vi.mocked(deps.createDbMessage).mock.calls[0]?.[1]).toMatchObject({ content: text });
+  });
 });
 
 describe('maker SEND transaction', () => {

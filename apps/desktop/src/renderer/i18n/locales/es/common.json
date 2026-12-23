@@ -5221,6 +5221,7 @@
           "pricing": "Precios",
           "pricingLabel": "Precios",
           "noPricing": "No hay datos de precios para esta ruta",
+          "mediaPrice": "{{price}} por millón de tokens, según el uso real",
           "perMtok": "/ millón de tokens",
           "discount": "Descuento",
           "reasoningToggle": "Auto · Pensar sí/no",
@@ -5787,7 +5788,8 @@
         "fetchFailed": "El catálogo de modelos no está disponible. Aún puedes agregar modelos de referencia.",
         "saveFailed": "No se pudieron agregar modelos. Vuelva a abrir esta página e inténtelo de nuevo.",
         "manualSource": "Manual",
-        "manualHint": "Ingrese el ID del modelo de voz proporcionado por su proveedor."
+        "manualHint": "Ingrese el ID del modelo de voz proporcionado por su proveedor.",
+        "openAiSpeechRetirementNotice": "OpenAI planea retirar este modelo el 2027-01-06. El reemplazo sugerido, gpt-realtime-2.1-mini, requiere la API Realtime y no funciona con /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Ingrese su clave API para continuar.",
@@ -14435,6 +14437,10 @@
       "avatarFailed": "No se pudo cambiar el avatar. Elige una imagen PNG, JPEG o WebP de menos de 5 MB.",
       "summary": "Presentación personal",
       "summaryPlaceholder": "Por ejemplo: un novelista al que le encanta la ficción por entregas, tiene un humor seco y siente fascinación por lo que motiva a los personajes.",
+      "keepAnimation": "Conservar animación",
+      "avatarOriginal": "Se guardará la animación completa, sin recortar y sin los metadatos EXIF ni XMP.",
+      "avatarStaticCrop": "Al recortar se guardará un solo fotograma y el avatar no se animará.",
+      "avatarAnimationTooLarge": "La animación supera los 5 MB. Solo puedes recortar una imagen fija.",
       "avatarSelectionFailed": "No se pudo leer la imagen. Elige una imagen PNG, JPEG o WebP de hasta 5 MB.",
       "personality": "Personalidad y conversación",
       "sourceLength": "{{length}} / {{limit}} unidades UTF-16 (sin espacios iniciales ni finales).",
@@ -14625,7 +14631,15 @@
       "title": "Amigos",
       "rosterNote": "La lista de amigos incluidos crece con cada versión.",
       "showReplyTarget": "Mostrar a qué mensaje responde cada respuesta",
-      "showReplyTargetHint": "Muestra encima de la respuesta de un amigo a cuál de tus mensajes responde. Las respuestas anteriores no lo muestran."
+      "showReplyTargetHint": "Muestra encima de la respuesta de un amigo a cuál de tus mensajes responde. Las respuestas anteriores no lo muestran.",
+      "pendingTaskOpenTarget": {
+        "label": "Apertura predeterminada de tareas pendientes",
+        "hint": "Elige si al hacer clic en una tarea pendiente debajo de un amigo en la barra lateral se abre en el panel derecho o directamente en la vista principal.",
+        "options": {
+          "split": "Panel derecho",
+          "main": "Vista principal"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Abierta por {{name}}",
@@ -16653,6 +16667,7 @@
       "canContinue": "Puede continuar",
       "prevTask": "Tarea anterior",
       "nextTask": "Siguiente tarea",
+      "openInSplit": "Abrir en el panel derecho",
       "summaryNeedsYou_one": "{{count}} te necesita",
       "summaryNeedsYou_other": "{{count}} te necesitan",
       "summaryNeedsYou_many": "{{count}} te necesitan",
@@ -19961,11 +19976,26 @@
       "sentToChat": "Se agregó al editor de mensajes",
       "sendToChatFailed": "No se pudo enviar al chat",
       "annotate": "Anotar",
-      "annotateUndo": "Deshacer el último trazo",
+      "annotateUndo": "Deshacer",
       "annotateDiscard": "Descartar anotaciones",
       "annotateSave": "Guardar anotaciones",
       "annotateSaveFailed": "No se pudieron guardar las anotaciones",
       "annotateRedo": "Rehacer",
+      "annotateTools": "Herramientas de anotación",
+      "annotateSelect": "Seleccionar",
+      "annotatePolygon": "Polígono",
+      "annotateFill": "Relleno translúcido",
+      "annotateHide": "Ocultar anotaciones",
+      "annotateShow": "Mostrar anotaciones",
+      "annotateClear": "Borrar todas las anotaciones",
+      "annotateDelete": "Eliminar anotación",
+      "annotateCrop": "Enviar solo la zona marcada",
+      "annotateCropHint": "Envía solo la parte enmarcada, con los detalles más nítidos",
+      "annotateCropEmpty": "Primero anota la imagen y luego envía solo esa parte",
+      "annotateCropFull": "Las anotaciones ya ocupan toda la imagen",
+      "annotatePolygonHint": "Haz clic en el punto inicial o pulsa Enter para terminar",
+      "annotateSelectHint": "Selecciona una anotación para moverla, cambiar su color o eliminarla",
+      "annotateTextPlaceholder": "Escribe el texto",
       "annotateDiscardConfirmTitle": "¿Descartar los cambios en las anotaciones?",
       "annotateDiscardConfirmDescription": "Las anotaciones volverán al estado que tenían cuando abriste esta imagen.",
       "annotateDiscardConfirmAction": "Descartar",
