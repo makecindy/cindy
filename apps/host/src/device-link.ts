@@ -564,7 +564,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let stopSettled = false;
   let outboundInvokesInFlight = 0;
   let issue: string | null = null;
-  let currentConnectionIssue: DeviceLinkConnectionIssue | null = null;
+  let currentConnectionIssue: DeviceLinkConnectionIssue | { kind: 'agent-net-relay-down'; at: number } | null = null;
+  let daemonConnectionIssue: DeviceLinkConnectionIssue | { kind: 'agent-net-relay-down'; at: number } | null = null;
   const owner = activeOwnerScopeKey();
   const runtimeOwner = getActiveDataOwnerPushStamp();
   const trackOutboundInvoke = <T>(work: () => Promise<T>): Promise<T> => {
@@ -2986,6 +2987,26 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     deps.publish?.({ type: 'plugin_push', channel: 'device-link:status-changed',
       payload: { status }, ownerStamp: getActiveDataOwnerPushStamp() });
   }
+  const RENDERER_CONNECTION_ISSUE_KINDS = new Set([
+    'auth-failed', 'device-removed', 'replaced', 'too-many-connections',
+    'version-mismatch', 'unstable', 'agent-net-relay-down',
+  ]);
+  function daemonRendererConnectionIssue(kind: string | null) {
+    if (!kind || !RENDERER_CONNECTION_ISSUE_KINDS.has(kind)) return null;
+    return { kind: kind as DeviceLinkConnectionIssue['kind'] | 'agent-net-relay-down', at: Date.now() };
+  }
+  function effectiveConnectionIssue() {
+    return delegatedToDaemon ? daemonConnectionIssue : currentConnectionIssue;
+  }
+  function publishHostDeviceLinkConnectionIssueIfChanged(
+    previous: ReturnType<typeof effectiveConnectionIssue>,
+  ) {
+    const next = effectiveConnectionIssue();
+    if (previous?.kind === next?.kind && previous?.at === next?.at) return;
+    if (!current()) return;
+    deps.publish?.({ type: 'plugin_push', channel: 'device-link:connection-issue',
+      payload: { issue: next }, ownerStamp: getActiveDataOwnerPushStamp() });
+  }
   const offStatus = client.onStatusChange(status => {
     if (deps.maintenance?.closed) {
       deps.maintenance.invalidate();
@@ -3015,12 +3036,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   let authRecovery: Promise<void> | null = null;
   const offIssue = client.onConnectionIssue(value => {
+    const previousConnectionIssue = effectiveConnectionIssue();
     issue = value?.kind ?? null;
     currentConnectionIssue = value;
-    if (current()) {
-      deps.publish?.({ type: 'plugin_push', channel: 'device-link:connection-issue',
-        payload: { issue: value }, ownerStamp: getActiveDataOwnerPushStamp() });
-    }
+    publishHostDeviceLinkConnectionIssueIfChanged(previousConnectionIssue);
     if (value?.kind === 'device-removed' && agentNet && primaryEncrypted()) {
       agentNet.noteIdentityRefused('relay closed 4410');
       setTimeout(() => { client.stop(); client.start(); }, 0);
@@ -4079,7 +4098,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         linkStatus: delegatedToDaemon
           ? (daemonEdgeStatus?.connected ? 'online' as const : 'connecting' as const)
           : client.getStatus(),
-        connectionIssue: currentConnectionIssue,
+        connectionIssue: effectiveConnectionIssue(),
         standby: false,
         controlledBy: dispatch.getActiveControllers(),
         revokedControllers: s.revokedControllers,
@@ -4151,6 +4170,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       settingsSync?: ((patch: { remoteControlEnabled: boolean; remoteDesktopEnabled: boolean; revokedControllers: string[] }) => void) | null,
       inboundBridge?: HostDaemonBridgePort | null,
     ) {
+      const previousConnectionIssue = effectiveConnectionIssue();
       if (deps.maintenance?.closed) deps.maintenance.invalidate();
       delegatedToDaemon = delegated;
       pluginSync?.changed();
@@ -4162,8 +4182,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         daemonOutboundLinks.clear();
         dispatch.attachDaemonInboundBridge(null);
       }
-      if (!delegated) daemonEdgeStatus = null;
+      if (!delegated) {
+        daemonEdgeStatus = null;
+        daemonConnectionIssue = null;
+      }
       publishHostDeviceLinkStatusChanged();
+      publishHostDeviceLinkConnectionIssueIfChanged(previousConnectionIssue);
       sync();
       if (delegated && inboundBridge) {
         daemonOutboundLinks.clear();
@@ -4176,8 +4200,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
     },
     setDaemonEdgeStatus(edge: { connected: boolean; issue: string | null }) {
+      const previousConnectionIssue = effectiveConnectionIssue();
       const wasConnected = daemonEdgeStatus?.connected === true;
+      const previousIssue = daemonEdgeStatus?.issue ?? null;
       daemonEdgeStatus = edge;
+      if (edge.issue !== previousIssue) daemonConnectionIssue = daemonRendererConnectionIssue(edge.issue);
       if (deps.maintenance?.closed && wasConnected !== edge.connected) deps.maintenance.invalidate();
       if (delegatedToDaemon && daemonInboundBridgeAttached && wasConnected && !edge.connected) {
         daemonOutboundLinks.clear();
@@ -4188,6 +4215,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         remotePluginCallService.onTransportDisconnected();
       }
       publishHostDeviceLinkStatusChanged();
+      publishHostDeviceLinkConnectionIssueIfChanged(previousConnectionIssue);
     },
     async buildRemoteDaemonEdgeConfig() {
       const renew = daemonEdgeStatus?.issue !== 'device-removed';
