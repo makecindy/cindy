@@ -337,7 +337,7 @@ import { createBotProfilesDeviceLinkBindings, createBotProfilesWebReads, createH
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
-import { readDeviceProviderCatalog } from '../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
+import { readHostRemoteContextWindowCatalog } from './assembly/wiring/provider-directory.js';
 import { resolveModelCompactionPct } from '../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { createHostBotGroupOutboxRuntime } from './ipc-bindings/maker-bot-group-outbox-runtime.js';
 import { hostBlobStore } from './media-store.js';
@@ -3555,11 +3555,7 @@ const runtimeSelection = createHostRuntimeSelection({
 });
 function readRemoteContextWindowCatalog(deviceId: string) {
   if (!deviceLink) throw new Error('Device Link is unavailable');
-  const link = deviceLink;
-  return readDeviceProviderCatalog(
-    (peer, channel, args) => link.invokeRemoteWorker(peer, channel, args),
-    deviceId,
-  );
+  return readHostRemoteContextWindowCatalog(hostWiringServices, deviceLink, deviceId);
 }
 function warnRemoteContextWindowCatalogError(sessionId: string, error: unknown) {
   hostLog.warn('remote context window catalog read failed', {
