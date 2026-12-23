@@ -769,6 +769,138 @@ describe('Chat Server membership notices', () => {
     expect(archiveGroupLanes).toHaveBeenCalledWith(roomId, expect.any(Function));
   });
 
+  it.each(['newer joined', 'older joined', 'newer leave'])('orders membership observations against pending reconnect candidates (%s)', async signal => {
+    lifecycle();
+    service.dispose();
+    const other = roomId.slice(0, -1) + '2';
+    const joinedRoom = { id: other, state: 'joined', kind: 'group', archived: true, created_at: '2026-10-08T00:00:00Z' };
+    const previous = fixture.handle.getMockImplementation()!;
+    let candidates: string[] = [];
+    const readRooms = vi.fn<() => { body: unknown[] } | Promise<{ body: unknown[] }>>(() => ({ body: [] }));
+    fixture.handle.mockImplementation((route, ...args) =>
+      route.startsWith('/conversations?') ? readRooms() : previous(route, ...args));
+    const joinedPage = Promise.withResolvers<{ body: unknown[] }>();
+    const finishArchive = Promise.withResolvers<void>();
+    const prepareClear = vi.fn(async () => true);
+    const write = vi.fn(async () => {});
+    const archiveGroupLanes = vi.fn(async (room: string) => { if (room === roomId) await finishArchive.promise; });
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, {
+      listActiveCloudGroupLaneRoomIds: async () => candidates,
+      chatHistoryStore: () => ({ read: async () => undefined, prepareClear, write }),
+      archiveGroupLanes,
+    } as unknown as BotGroupChatServiceDeps);
+    let listing: ReturnType<BotGroupChatService['listGroups']> | undefined;
+    try {
+      expect((await service.listGroups()).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(2000);
+      readRooms.mockClear();
+      candidates = [roomId, other];
+      if (signal === 'older joined') {
+        readRooms.mockImplementationOnce(() => joinedPage.promise);
+        listing = service.listGroups();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(readRooms).toHaveBeenCalledTimes(1);
+      }
+      const socket = fixture.sockets[0]!;
+      Object.defineProperty(socket, 'readyState', { value: 1 });
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(archiveGroupLanes).toHaveBeenCalledWith(roomId, expect.any(Function));
+      expect(prepareClear).not.toHaveBeenCalledWith(other);
+      if (signal === 'newer leave') {
+        socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '1', changes: [
+          { type: 'membership.changed', entityId: other, data: { actorId: selfId, state: 'left' } },
+        ] }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(archiveGroupLanes).toHaveBeenCalledWith(other, expect.any(Function));
+      } else {
+        if (signal === 'newer joined') {
+          readRooms.mockImplementationOnce(() => joinedPage.promise);
+          listing = service.listGroups();
+        }
+        joinedPage.resolve({ body: [joinedRoom] });
+        expect(await listing).toMatchObject({ ok: true, groups: [{ id: other, archived: true }] });
+        expect(socket.send).not.toHaveBeenCalledWith(expect.stringContaining(`conversation:${other}`));
+      }
+      candidates = [other];
+    } finally {
+      joinedPage.resolve({ body: [] });
+      finishArchive.resolve();
+      await listing;
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    if (signal === 'newer joined') {
+      expect(prepareClear).not.toHaveBeenCalledWith(other);
+      expect(write).not.toHaveBeenCalledWith(other, null);
+      expect(archiveGroupLanes).not.toHaveBeenCalledWith(other, expect.any(Function));
+      expect((await service.listGroups()).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(prepareClear).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(archiveGroupLanes).toHaveBeenCalledTimes(2);
+    expect(prepareClear).toHaveBeenCalledWith(other);
+    expect(write).toHaveBeenCalledWith(other, null);
+    expect(archiveGroupLanes).toHaveBeenCalledWith(other, expect.any(Function));
+  });
+
+  it.each([false, true])('orders listed cleanup by the read that authorized it (newer detached list=%s)', async newerDetached => {
+    lifecycle();
+    service.dispose();
+    const previous = fixture.handle.getMockImplementation()!;
+    const readRooms = vi.fn<() => { body: unknown[] } | Promise<{ body: unknown[] }>>(() => ({ body: [] }));
+    fixture.handle.mockImplementation((route, ...args) =>
+      route.startsWith('/conversations?') ? readRooms() : previous(route, ...args));
+    const detachedPage = Promise.withResolvers<{ body: unknown[] }>();
+    const joinedPage = Promise.withResolvers<{ body: unknown[] }>();
+    const version = Promise.withResolvers<boolean>();
+    const prepareClear = vi.fn(() => version.promise);
+    const write = vi.fn(async () => {});
+    const archiveGroupLanes = vi.fn(async () => {});
+    let candidates: string[] = [];
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, {
+      listActiveCloudGroupLaneRoomIds: async () => candidates,
+      chatHistoryStore: () => ({ read: async () => undefined, prepareClear, write }),
+      archiveGroupLanes,
+    } as unknown as BotGroupChatServiceDeps);
+    let listing: ReturnType<BotGroupChatService['listGroups']> | undefined;
+    try {
+      expect((await service.listGroups()).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(2000);
+      readRooms.mockClear();
+      candidates = [roomId];
+      readRooms.mockImplementationOnce(() => detachedPage.promise).mockImplementationOnce(() => joinedPage.promise);
+      listing = service.listGroups();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readRooms).toHaveBeenCalledTimes(1);
+      const socket = fixture.sockets[0]!;
+      Object.defineProperty(socket, 'readyState', { value: 1 });
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readRooms).toHaveBeenCalledTimes(2);
+      detachedPage.resolve({ body: [] });
+      expect(await listing).toMatchObject({ ok: true, groups: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(prepareClear).toHaveBeenCalledWith(roomId);
+      if (newerDetached) {
+        expect((await service.listGroups()).ok).toBe(true);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      joinedPage.resolve({ body: [{ id: roomId, state: 'joined', kind: 'group', archived: true }] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(prepareClear).toHaveBeenCalledTimes(1);
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      detachedPage.resolve({ body: [] });
+      joinedPage.resolve({ body: [] });
+      version.resolve(true);
+      await listing;
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(write).toHaveBeenCalledTimes(newerDetached ? 1 : 0);
+    expect(archiveGroupLanes).toHaveBeenCalledTimes(newerDetached ? 1 : 0);
+  });
+
   it('keeps a newer leave cleanup when an older list returns joined', async () => {
     lifecycle();
     service.dispose();

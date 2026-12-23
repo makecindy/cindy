@@ -749,7 +749,7 @@ function createChatServer(
     }
     return wasFollowed;
   }
-  const pendingRoomLists = new Set<Set<string>>();
+  const pendingRoomLists = new Map<number, Set<string>>();
   let cleanupRevision = 0;
   const detachedCleanups = new Map<string, { actor: string; reason: 'left' | 'dissolved'; revision: number }>();
   const nextListedCleanupWarning = new Map<string, number>();
@@ -763,15 +763,20 @@ function createChatServer(
   async function cleanupDetachedRoom(
     roomId: string,
     reason: 'left' | 'dissolved',
-    { listed = false, untouched = () => true }: { listed?: boolean; untouched?: () => boolean } = {},
+    { listed = false, revision = ++cleanupRevision }: { listed?: boolean; revision?: number } = {},
   ) {
-    if (!current() || !untouched() || !id.safeParse(roomId).success || !canWriteRoom(roomId)) return;
+    if (!current() || !id.safeParse(roomId).success || !canWriteRoom(roomId)) return;
     const existing = detachedCleanups.get(roomId);
-    if (listed && existing?.actor === selfId && existing.reason === reason) return;
-    const ticket = { actor: selfId, reason, revision: ++cleanupRevision };
+    if (existing?.actor === selfId && existing.revision > revision) return;
+    invalidateOlderRoomLists(roomId, revision);
+    if (listed && existing?.actor === selfId && existing.reason === reason) {
+      existing.revision = revision;
+      return;
+    }
+    const ticket = { actor: selfId, reason, revision };
     detachedCleanups.set(roomId, ticket);
     const currentCleanup = () => detachedCleanups.get(roomId) === ticket;
-    const canCleanup = () => currentCleanup() && current() && canWriteRoom(roomId) && selfId === ticket.actor && !rooms.has(roomId) && untouched();
+    const canCleanup = () => currentCleanup() && current() && canWriteRoom(roomId) && selfId === ticket.actor && !rooms.has(roomId);
     try {
       stopFollowingInactiveRoom(roomId, true);
       await clearDetachedRoom(roomId, reason, canCleanup);
@@ -788,9 +793,16 @@ function createChatServer(
     }
   }
   let reconcileInFlight: Promise<void> | null = null;
-  function noteRoomTouched(roomId: string) {
-    detachedCleanups.delete(roomId);
-    for (const touched of pendingRoomLists) touched.add(roomId);
+  function invalidateOlderRoomLists(roomId: string, revision: number) {
+    for (const [listRevision, touched] of pendingRoomLists) {
+      if (listRevision < revision) touched.add(roomId);
+    }
+  }
+  function noteRoomTouched(roomId: string, revision = ++cleanupRevision) {
+    if (!current() || !canWriteRoom(roomId)) return;
+    const ticket = detachedCleanups.get(roomId);
+    if (ticket && ticket.revision < revision) detachedCleanups.delete(roomId);
+    invalidateOlderRoomLists(roomId, revision);
   }
   function stopFollowingInactiveRoom(roomId: string, dissolved = false) {
     checkRoomAccess(false, roomId);
@@ -856,24 +868,24 @@ function createChatServer(
     return candidates;
   }
   async function withRoomListCandidates<T>(
-    read: (candidates: Set<string>, untouched: (roomId: string) => boolean, joined: (roomId: string) => void) => Promise<T>,
+    read: (candidates: Set<string>, untouched: (roomId: string) => boolean, joined: (roomId: string) => void, revision: number) => Promise<T>,
   ): Promise<T> {
     const touched = new Set<string>();
-    const revisionAtStart = cleanupRevision;
+    const revision = ++cleanupRevision;
+    const actor = selfId;
     const joined = (roomId: string) => {
-      const ticket = detachedCleanups.get(roomId);
-      if (ticket && ticket.revision <= revisionAtStart && current() && canWriteRoom(roomId)) detachedCleanups.delete(roomId);
+      if (selfId === actor) noteRoomTouched(roomId, revision);
     };
-    pendingRoomLists.add(touched);
+    pendingRoomLists.set(revision, touched);
     try {
-      return await read(await collectLocalCloudRoomIds(), roomId => !touched.has(roomId), joined);
+      return await read(await collectLocalCloudRoomIds(), roomId => selfId === actor && !touched.has(roomId), joined, revision);
     } finally {
-      pendingRoomLists.delete(touched);
+      pendingRoomLists.delete(revision);
     }
   }
   function reconcileRoomsOnSync(requestFn: typeof api = backgroundApi): Promise<void> {
     if (reconcileInFlight || !current() || !selfId) return reconcileInFlight ?? Promise.resolve();
-    reconcileInFlight = withRoomListCandidates(async (candidates, untouched, noteJoined) => {
+    reconcileInFlight = withRoomListCandidates(async (candidates, untouched, noteJoined, revision) => {
       if (!candidates.size || !current()) return;
       const activeJoined = new Set<string>();
       const dissolvedRooms = new Set<string>();
@@ -907,7 +919,7 @@ function createChatServer(
       for (const entry of toCleanup) {
         if (!current()) return;
         if (!untouched(entry.roomId)) continue;
-        await cleanupDetachedRoom(entry.roomId, entry.reason, { untouched: () => untouched(entry.roomId) });
+        await cleanupDetachedRoom(entry.roomId, entry.reason, { revision });
         if (untouched(entry.roomId)) changed(entry.roomId, true, false);
       }
     }).catch(() => undefined).finally(() => {
@@ -3877,7 +3889,7 @@ function createChatServer(
       else await ensureRegistered();
       await syncPersonalList(false, backgroundApi); if (canWriteRoom()) beginUpgrade();
       if (optimisticReads.hasPending()) void flushOptimisticReads();
-      return withRoomListCandidates(async (candidates, untouched, noteJoined) => {
+      return withRoomListCandidates(async (candidates, untouched, noteJoined, revision) => {
         const groups: BotGroupDetail[] = [];
         const joinedIds = new Set<string>();
         const allJoinedRoomIds = new Set<string>();
@@ -3917,9 +3929,9 @@ function createChatServer(
           for (const roomId of candidates) {
             if (allJoinedRoomIds.has(roomId) || !untouched(roomId)) continue;
             if (dissolvedRoomIds.has(roomId)) {
-              void cleanupDetachedRoom(roomId, 'dissolved', { listed: true });
+              void cleanupDetachedRoom(roomId, 'dissolved', { listed: true, revision });
             } else if (!personalList.hidden(roomId)) {
-              void cleanupDetachedRoom(roomId, 'left', { listed: true });
+              void cleanupDetachedRoom(roomId, 'left', { listed: true, revision });
             }
           }
         }
