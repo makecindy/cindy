@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { openAcpSession, type AcpLineTransport } from '@cindy/maker-core';
+import { openAcpSession, PiByomRouteAbsentError, type AcpLineTransport } from '@cindy/maker-core';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { BUNDLED_CATALOG, type Catalog, type CatalogModel } from '@cindy/model-providers';
 import {
@@ -8,6 +8,7 @@ import {
 import { projectSubscriptionPoolCatalog } from '../../maker-host/subscriptionPoolCatalog.js';
 import { createSessionContextBudget } from '../../maker-host/sessionContextBudgetCore.js';
 import { createModelContextProviderResolver } from '../../maker-host/modelContextProvider.js';
+import * as customProviders from '../../maker-host/custom-provider-store.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import {
@@ -27,6 +28,7 @@ import {
   createSelectSameAgentModel,
 } from '../sessionRuntimeSelectionLanding.js';
 import { createHandleSetModel, type SessionRuntimeSelectionPorts } from '../sessionRuntimeSelectionApply.js';
+import { ColdPiRehydrationError } from '../coldPiRehydrationFailure.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
@@ -472,6 +474,31 @@ describe('Pi account-pool model window selection', () => {
     }
     expect(fixture.row.sdkSessionId).toBe('native-history');
     expect(fixture.closeSession).not.toHaveBeenCalled();
+  });
+
+  it('offers a new task instead of switching back to a removed Pi connection', async () => {
+    const f = await selectPoolModel('hot', 'owner', { cold: true });
+    const providerId = 'removed-source';
+    f.row.providerId = providerId;
+    setSessionProvider(f.row.id, providerId);
+    f.rehydrate.mockRejectedValueOnce(new ColdPiRehydrationError('bootstrap-failed', 'Unavailable', {
+      cause: new PiByomRouteAbsentError(providerId, 'No route'),
+    }));
+    const exists = vi.spyOn(customProviders, 'customProviderExists').mockResolvedValue(false);
+    try {
+      const attempt = f.apply();
+      await expect(attempt).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: expect.stringContaining('current-provider-missing'),
+      });
+      await expect(attempt).rejects.toThrow('Start a new task with an available model connection.');
+      await expect(attempt).rejects.not.toThrow('Switch back');
+      expect(exists).toHaveBeenCalledWith(providerId);
+      expect(f.live.setModel).not.toHaveBeenCalled();
+      expect(f.row).toMatchObject({ model: current, providerId, sdkSessionId: 'native-history' });
+    } finally {
+      exists.mockRestore();
+    }
   });
 
   it('uses the pool model window before rehydrating a cold Pi session', async () => {
