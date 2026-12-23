@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   accessRevoked: null as any,
   controlTarget: null as any,
   ownership: null as any,
+  responsiveness: null as any,
 }));
 vi.mock('../companionCloudStore', () => ({
   useCompanionCloud: () => ({ enabled: h.cloudEnabled, actors: h.actors }),
@@ -129,6 +130,10 @@ beforeEach(async () => {
       },
       onOwnershipChanged: (fn: any) => {
         h.ownership = fn;
+        return () => {};
+      },
+      onResponsivenessChanged: (fn: any) => {
+        h.responsiveness = fn;
         return () => {};
       },
     },
@@ -1527,4 +1532,302 @@ it('defers TTL cooldown wake to an already-queued notification debounce timer wi
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe.each([
+  { spread: 'shortest', random: 0, delays: [3_500, 7_000, 14_000, 21_000, 21_000] },
+  { spread: 'longest', random: 1, delays: [5_000, 10_000, 20_000, 30_000, 30_000] },
+])('recovery after a transient remote roster failure with the $spread delays', ({ random, delays }) => {
+  const TEAMMATES = 'teammates';
+  const GROUPS = BOT_GROUP_REMOTE_COLLECTION_ID;
+  const timeout = () => new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_TIMEOUT] no invoke-result within 30000ms after first socket write");
+  const groupCollection = () => ({
+    collectionId: GROUPS,
+    items: [{
+      ref: { collectionId: GROUPS, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: 'group' },
+      display: { title: 'Group' },
+      links: [{ rel: BOT_GROUP_ASSISTANT_SESSION_LINK_REL, target: { kind: 'session', sessionId: 'group-task' } }],
+    }],
+  });
+  const healthy = (collectionId: string) => (collectionId === GROUPS ? groupCollection() : collection());
+  const listCalls = (collectionId: string) => h.invoke.mock.calls.filter(([, channel, args]) =>
+    channel === REMOTE_RESOURCE_LIST_CHANNEL && args[0].collectionId === collectionId).length;
+  const calls = () => ({ teammates: listCalls(TEAMMATES), groups: listCalls(GROUPS) });
+  const onList = (reply: (collectionId: string) => Promise<unknown>) => h.invoke.mockImplementation(
+    async (_device, channel, args) => channel === REMOTE_RESOURCE_LIST_CHANNEL
+      ? reply(args[0].collectionId) : { ok: true, delegations: [] },
+  );
+  const changed = (collectionId: string) => h.push({
+    deviceId: 'a', channel: REMOTE_RESOURCE_CHANGED_CHANNEL, payload: { collectionId },
+  });
+  const pushBoth = () => act(() => { changed(TEAMMATES); changed(GROUPS); });
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const mount = () => renderHook(() => {
+    useRemoteGroupAssistantSessionSync();
+    return { bots: useRoster(), groups: useRemoteGroupAssistantSessionKeys() };
+  });
+
+  beforeEach(() => {
+    __resetRemoteGroupAssistantSessionsForTests();
+    h.devices = [host('a')];
+    const pushListeners = new Set<(push: unknown) => void>();
+    (window.electronAPI.deviceLink as any).onRemotePush = (fn: (push: unknown) => void) => {
+      pushListeners.add(fn);
+      return () => { pushListeners.delete(fn); };
+    };
+    h.push = (push: unknown) => pushListeners.forEach(fn => fn(push));
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(random);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it('spaces out reads of a connected but slow computer that keeps announcing changes, then catches up', async () => {
+    let slow = true;
+    onList(collectionId => (slow
+      ? new Promise((_, reject) => { setTimeout(() => reject(timeout()), 30_000); })
+      : Promise.resolve(healthy(collectionId))));
+    const { result } = mount();
+    await advance(0);
+    for (let elapsed = 0; elapsed < 600_000; elapsed += 5_000) {
+      pushBoth();
+      await advance(5_000);
+    }
+    const { teammates, groups } = calls();
+    expect(teammates).toBeLessThanOrEqual(13);
+    expect(groups).toBeLessThanOrEqual(13);
+
+    slow = false;
+    pushBoth();
+    await advance(60_000);
+    expect(result.current.bots.map(bot => bot.name)).toEqual(['Writer']);
+    expect([...result.current.groups.keys()]).toEqual(['group']);
+    const settled = calls();
+    await advance(600_000);
+    expect(calls()).toEqual(settled);
+  });
+
+  it.each(['DEVICE_LINK_TIMEOUT', 'DEVICE_LINK_BUSY', 'DEVICE_LINK_NOT_CONNECTED'])(
+    'reads both lists again after %s without waiting for another event', async (code) => {
+      let failing = true;
+      onList(async (collectionId) => {
+        if (failing) throw new Error(`[${code}] transient`);
+        return healthy(collectionId);
+      });
+      const { result } = mount();
+      await advance(0);
+      failing = false;
+      expect(result.current.bots).toEqual([]);
+      await advance(delays[0] - 1);
+      expect(calls()).toEqual({ teammates: 1, groups: 1 });
+      await advance(1);
+      expect(calls()).toEqual({ teammates: 2, groups: 2 });
+      expect(result.current.bots).toHaveLength(1);
+      expect(result.current.groups.size).toBe(1);
+    });
+
+  it('stops retrying on its own after five attempts and still honours a later change', async () => {
+    let failing = true;
+    onList(async (collectionId) => {
+      if (failing) throw timeout();
+      return healthy(collectionId);
+    });
+    const { result } = mount();
+    await advance(0);
+    for (const [index, delay] of delays.entries()) {
+      await advance(delay - 1);
+      expect(calls()).toEqual({ teammates: index + 1, groups: index + 1 });
+      await advance(1);
+      expect(calls()).toEqual({ teammates: index + 2, groups: index + 2 });
+    }
+    await advance(3_600_000);
+    expect(calls()).toEqual({ teammates: 6, groups: 6 });
+    failing = false;
+    pushBoth();
+    await advance(500);
+    expect(calls()).toEqual({ teammates: 7, groups: 7 });
+    expect(result.current.bots).toHaveLength(1);
+  });
+
+  it('reads at once when the computer responds again, ignoring a failure from before the recovery', async () => {
+    const pending: Array<(error: Error) => void> = [];
+    let failing = true;
+    onList(collectionId => (failing
+      ? new Promise((_, reject) => { pending.push(reject); }) : Promise.resolve(healthy(collectionId))));
+    const { result } = mount();
+    await advance(0);
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: true }));
+    await advance(0);
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true }));
+    failing = false;
+    await act(async () => {
+      pending.forEach(reject => reject(timeout()));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+    expect(result.current.bots).toHaveLength(1);
+    await advance(120_000);
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+  });
+
+  it.each([
+    ['link recovery', () => h.reopen({ deviceId: 'a' })],
+    ['a path change', () => h.status({ status: 'online', dataPathChangedDeviceId: 'a' })],
+    ['a status update', () => h.status({ status: 'online' })],
+    ['a responsiveness check', () => {
+      h.responsiveness({ deviceId: 'a', unresponsive: true });
+      h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true });
+    }],
+  ])('keeps spacing out reads when every timeout is followed by %s', async (_name, recovered) => {
+    onList(collectionId => new Promise((_, reject) => {
+      setTimeout(() => {
+        reject(timeout());
+        if (collectionId === GROUPS) setTimeout(recovered, 100);
+      }, 30_000);
+    }));
+    mount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    const { teammates, groups } = calls();
+    expect(teammates).toBeLessThanOrEqual(13);
+    expect(groups).toBeLessThanOrEqual(13);
+  });
+
+  it('waits for the computer to respond again instead of retrying while it is marked unresponsive', async () => {
+    let failure: Error | null = timeout();
+    onList(async (collectionId) => {
+      if (failure) throw failure;
+      return healthy(collectionId);
+    });
+    const { result } = mount();
+    await advance(0);
+    failure = new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] device is not responding');
+    await advance(600_000);
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+    failure = null;
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true }));
+    await advance(0);
+    expect(calls()).toEqual({ teammates: 3, groups: 3 });
+    expect(result.current.bots).toHaveLength(1);
+  });
+
+  it('keeps a change announced after the last automatic attempt until its wait ends', async () => {
+    onList(async () => { throw timeout(); });
+    mount();
+    await advance(0);
+    for (const delay of delays) await advance(delay);
+    expect(calls()).toEqual({ teammates: 6, groups: 6 });
+    pushBoth();
+    await advance(delays[4] - 1);
+    expect(calls()).toEqual({ teammates: 6, groups: 6 });
+    await advance(1);
+    expect(calls()).toEqual({ teammates: 7, groups: 7 });
+    await advance(3_600_000);
+    expect(calls()).toEqual({ teammates: 7, groups: 7 });
+  });
+
+  it.each([
+    ['the computer comes back online', (rerender: () => void) => {
+      h.devices = [host('a', false, { appVersion: '1.0.0' })];
+      rerender();
+      h.devices = [host('a', true, { appVersion: '1.0.0' })];
+      rerender();
+    }],
+    ['the computer updates its app', (rerender: () => void) => {
+      h.devices = [host('a', true, { appVersion: '2.0.0' })];
+      rerender();
+    }],
+    ['this window takes over the connection', () => act(() => h.ownership({ standby: false }))],
+  ])('starts over at once when %s, even after an early read was already used', async (_name, restart) => {
+    h.devices = [host('a', true, { appVersion: '1.0.0' })];
+    onList(async () => { throw timeout(); });
+    const { rerender } = mount();
+    await advance(0);
+    act(() => h.reopen({ deviceId: 'a' }));
+    await advance(0);
+    act(() => h.reopen({ deviceId: 'a' }));
+    await advance(0);
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+    restart(() => act(() => rerender()));
+    await advance(0);
+    expect(calls()).toEqual({ teammates: 3, groups: 3 });
+    await advance(delays[0] - 1);
+    expect(calls()).toEqual({ teammates: 3, groups: 3 });
+    await advance(1);
+    expect(calls()).toEqual({ teammates: 4, groups: 4 });
+  });
+
+  it('reads at once when the user retries', async () => {
+    onList(async () => { throw timeout(); });
+    mount();
+    await advance(0);
+    await act(async () => { void retryRemoteBotRoster('a'); await vi.advanceTimersByTimeAsync(0); });
+    expect(calls().teammates).toBe(2);
+  });
+
+  it('does not delay another computer while one is waiting to retry', async () => {
+    h.devices = [host('a'), host('b')];
+    h.invoke.mockImplementation(async (device, channel, args) => {
+      if (channel !== REMOTE_RESOURCE_LIST_CHANNEL) return { ok: true, delegations: [] };
+      if (device === 'a') throw timeout();
+      return healthy(args[0].collectionId);
+    });
+    const listsFor = (deviceId: string) => h.invoke.mock.calls.filter(([device, channel]) =>
+      device === deviceId && channel === REMOTE_RESOURCE_LIST_CHANNEL).length;
+    mount();
+    await advance(0);
+    for (const deviceId of ['a', 'b']) {
+      act(() => [TEAMMATES, GROUPS].forEach(collectionId => h.push({
+        deviceId, channel: REMOTE_RESOURCE_CHANGED_CHANNEL, payload: { collectionId },
+      })));
+    }
+    await advance(500);
+    expect([listsFor('a'), listsFor('b')]).toEqual([2, 4]);
+  });
+
+  it('keeps the missing-collection pause when the computer responds again', async () => {
+    onList(async (collectionId) => {
+      throw new Error(`Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] remote resource collection '${collectionId}' does not exist`);
+    });
+    mount();
+    await advance(0);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true }));
+    await advance(60_000);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+  });
+
+  it('does not retry after the lists are closed', async () => {
+    onList(async () => { throw timeout(); });
+    const { unmount } = mount();
+    await advance(0);
+    unmount();
+    await advance(600_000);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+  });
+
+  it('drops the pending retry on disconnect and reads once on reconnect', async () => {
+    let failing = true;
+    onList(async (collectionId) => {
+      if (failing) throw timeout();
+      return healthy(collectionId);
+    });
+    mount();
+    await advance(0);
+    act(() => h.status({ status: 'connecting' }));
+    await advance(120_000);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+    failing = false;
+    act(() => h.status({ status: 'online' }));
+    await advance(120_000);
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+  });
+
+  it('does not add automatic retries for refusals or failures behind the other computer', async () => {
+    onList(async () => { throw new Error('[INVALID_PARAMS] SERVICE_ERROR: upstream unavailable'); });
+    mount();
+    await advance(600_000);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+  });
 });

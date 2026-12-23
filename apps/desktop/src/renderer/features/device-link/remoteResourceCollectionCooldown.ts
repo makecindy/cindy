@@ -33,6 +33,9 @@ export interface RemoteResourceDeviceLinkWatchApi {
     cb: (payload: { deviceId: string; online: boolean; remoteControlEnabled?: boolean; appVersion?: string | null }) => void,
   ) => () => void;
   onOwnershipChanged?: (cb: (payload: { standby: boolean }) => void) => () => void;
+  onResponsivenessChanged?: (
+    cb: (payload: { deviceId: string; unresponsive: boolean; recovered?: boolean }) => void,
+  ) => () => void;
 }
 
 export function normalizeRemotePeerAppVersion(value: string | null | undefined): string {
@@ -321,6 +324,11 @@ function ensurePeerWatch(api: RemoteResourceDeviceLinkWatchApi): void {
       if (versionChanged || recoveredFromBlink) {
         notifyReopen(id);
       }
+    }),
+    api.onResponsivenessChanged?.((event) => {
+      if (observedApi !== api || event?.unresponsive !== false || event.recovered === false) return;
+      const id = event.deviceId?.trim();
+      if (id) notifyReopen(id);
     }),
     api.onOwnershipChanged?.((payload) => {
       if (observedApi !== api) return;
