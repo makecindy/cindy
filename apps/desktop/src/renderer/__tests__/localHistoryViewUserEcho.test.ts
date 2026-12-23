@@ -645,6 +645,39 @@ describe('local history during clear', () => {
         expect(row(s)).toMatchObject({ status: 'completed', createdAt: at(100) });
       }));
 
+      it.each([
+        ['completed', true], ['completed', false], ['stopped', true], ['stopped', false],
+      ] as const)('settles a restored Pi run after two clears with an old %s receipt arriving first: %s', (status, oldFirst) => inSession(s => {
+        run(s, 'running', -500);
+        run(s, status, -500);
+        clearAt(s, 0);
+        // The Pi task resumes at 100, but this window misses its running event.
+        clearAt(s, 200);
+        const freshRead = makerChatStore.captureRunningClaudeTaskIds(s);
+        makerChatStore.seedBackgroundTaskSnapshots(s, [
+          { taskId: 'pi-task', toolUseId: 'pi-task', taskType: 'pi_subagent', provider: 'pi' },
+        ], { staleRunningCandidates: freshRead });
+        const expectRunning = () => {
+          expect(state(s).rows).toEqual(['pi-task:running']);
+          expect(renderToStaticMarkup(createElement(AgentTaskCard, {
+            sessionId: s, sessionAgentKind: 'pi', update: row(s),
+          }))).toContain('data-agent-task-stop="true"');
+        };
+        const reportOld = () => run(s, status, -500, { updatedAt: at(250) });
+        expectRunning();
+        if (oldFirst) {
+          reportOld();
+          expectRunning();
+        }
+        run(s, 'completed', 100);
+        expect(state(s)).toEqual(quiet);
+        if (!oldFirst) reportOld();
+        expect(state(s)).toEqual(quiet);
+        expect(renderToStaticMarkup(createElement(AgentTaskCard, {
+          sessionId: s, sessionAgentKind: 'pi', update: row(s),
+        }))).not.toContain('data-agent-task-stop="true"');
+      }));
+
       it.each(['before', 'after'])('uses the reported start over a restored activity time %s the clear', when => inSession(s => {
         vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(at(200)) });
         try {

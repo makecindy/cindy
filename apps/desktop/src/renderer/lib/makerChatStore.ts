@@ -3128,6 +3128,7 @@ interface LocalHistoryClear {
   deferredPatch?: string;
   received: Set<string>;
   finishedTaskKeys?: Map<string, number>;
+  finishedPiRuns?: Set<string>;
   taskSnapshot?: 'queued' | 'read';
   owner: DataOwnerGeneration;
 }
@@ -3150,6 +3151,18 @@ function rememberFinishedTask(keys: Map<string, number>, key: string, sequence =
   if (keys.size > MAX_CLEARED_TASK_KEYS) keys.delete(keys.keys().next().value!);
 }
 
+function piRunKey(taskKey: string, startedAt: string): string {
+  return JSON.stringify([taskKey, Date.parse(startedAt)]);
+}
+
+function rememberFinishedPiRun(clear: LocalHistoryClear, key: string, startedAt: string): void {
+  const runs = clear.finishedPiRuns ??= new Set();
+  const runKey = piRunKey(key, startedAt);
+  runs.delete(runKey);
+  runs.add(runKey);
+  if (runs.size > MAX_CLEARED_TASK_KEYS) runs.delete(runs.values().next().value!);
+}
+
 function appliedClearBoundary(sessionId: string): number | undefined {
   const clear = currentLocalHistoryClear(sessionId);
   return clear && !clear.pending ? clear.boundary : undefined;
@@ -3162,6 +3175,7 @@ function dropEndedClearedTasks(sessionId: string, state: SessionChatState): Sess
     if (task.status === 'running' || Date.parse(task.createdAt ?? '') > clear.boundary) return true;
     clear.finishedTaskKeys ??= new Map();
     rememberFinishedTask(clear.finishedTaskKeys, key);
+    if (task.runStartedAt) rememberFinishedPiRun(clear, key, task.runStartedAt);
     return false;
   });
   return kept.length === state.taskUpdates.size ? state : { ...state, taskUpdates: new Map(kept) };
@@ -3187,6 +3201,7 @@ function applyLocalHistoryClearPatch(sessionId: string, clearedAt: string): void
   localHistoryClears.set(sessionId, {
     pending: false, boundary, owner: getDataOwnerGeneration(), received: new Set(),
     finishedTaskKeys: current?.finishedTaskKeys,
+    finishedPiRuns: current?.finishedPiRuns,
     taskSnapshot: current?.taskSnapshot === 'queued' && backgroundTaskReconcileTimers.has(sessionId) ? 'queued' : undefined,
   });
   noteRendererClearBoundary(sessionId, clearedAt);
@@ -6649,11 +6664,11 @@ export function handleStreamEvent(
       if (runStartDelta < 0) return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
       const clear = currentLocalHistoryClear(event.sessionId);
       const clearBoundary = appliedClearBoundary(event.sessionId);
+      const reportedRunStart = update.runStartedAt;
       if (existing?.status === 'running' && existing.provider === 'pi' &&
           existing.taskType === 'pi_subagent' && !existing.runStartedAt &&
-          update.status !== 'running' && update.runStartedAt &&
-          clearBoundary !== undefined && Date.parse(update.runStartedAt) <= clearBoundary &&
-          [...keys].some((key) => clear?.finishedTaskKeys?.has(key))) {
+          update.status !== 'running' && reportedRunStart && clearBoundary !== undefined &&
+          [...keys].some((key) => clear?.finishedPiRuns?.has(piRunKey(key, reportedRunStart)))) {
         return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
       }
       if (!existing && update.status !== 'running' && (update.createdAt
@@ -6665,6 +6680,7 @@ export function handleStreamEvent(
             ++clearedTaskFinishSequence;
           for (const key of keys) {
             if (!finished.has(key)) rememberFinishedTask(finished, key, sequence);
+            if (reportedRunStart) rememberFinishedPiRun(clear, key, reportedRunStart);
           }
         }
         return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
