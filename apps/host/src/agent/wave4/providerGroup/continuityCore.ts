@@ -39,7 +39,8 @@ export interface ProviderGroupContinuityTurn {
 }
 
 export type ProviderGroupTargetMove<T> = { moved: true; value: T } | { moved: false; error: unknown };
-export type ProviderGroupSwitch<T> = { moved: true; value: T } | { moved: false; failed: boolean };
+export type ProviderGroupSwitch<T> = { moved: true; value: T } | { moved: false; failed: boolean; exhausted?: true };
+export type ProviderGroupAttempt = (attempt: number) => void;
 
 const pause: ProviderGroupSleep = (ms, signal) => delay(ms, undefined, { signal }).catch(() => undefined);
 
@@ -109,8 +110,8 @@ export function createProviderGroupContinuity(sleep: ProviderGroupSleep = pause,
     }
 
     type Wait = { knownOffline?: boolean; connectionLost?: boolean; knownDown?: boolean };
-    async function awaitReturn(target: ProviderGroupContinuityTarget, options: Wait) {
-      const outcome = await waitFor(target, options);
+    async function awaitReturn(target: ProviderGroupContinuityTarget, options: Wait, attempted?: ProviderGroupAttempt) {
+      const outcome = await waitFor(target, options, attempted);
       if (outcome === 'back' && target.agentDeviceId) {
         turn.returned(target.agentDeviceId);
         settle();
@@ -118,14 +119,17 @@ export function createProviderGroupContinuity(sleep: ProviderGroupSleep = pause,
       return outcome;
     }
 
-    async function waitFor(target: ProviderGroupContinuityTarget, options: Wait) {
+    async function waitFor(target: ProviderGroupContinuityTarget, options: Wait, attempted?: ProviderGroupAttempt) {
       if (!target.agentDeviceId) return 'gone' as const;
       if (!options.knownOffline) {
         const first = await probe(target);
         if (first === 'unavailable') return 'gone' as const;
         if (first === 'ok') {
           if (!options.connectionLost) return 'reachable' as const;
-          return nextAttempt(sessionId, target.key) === null ? 'gone' as const : 'back' as const;
+          const attempt = nextAttempt(sessionId, target.key);
+          if (attempt === null) return 'gone' as const;
+          attempted?.(attempt);
+          return 'back' as const;
         }
       }
       if (options.knownDown && await knownDown(target)) return 'gone' as const;
@@ -133,6 +137,7 @@ export function createProviderGroupContinuity(sleep: ProviderGroupSleep = pause,
         settle();
         const attempt = nextAttempt(sessionId, target.key);
         if (attempt === null) return 'gone' as const;
+        attempted?.(attempt);
         await sleep(interruptedTurnResumeDelayMs(attempt), signal);
         settle();
         const state = await probe(target);
@@ -141,7 +146,8 @@ export function createProviderGroupContinuity(sleep: ProviderGroupSleep = pause,
       }
     }
 
-    async function switchAway<T>(from: string, move: (member: ProviderGroupMember) => Promise<ProviderGroupTargetMove<T>>): Promise<ProviderGroupSwitch<T>> {
+    async function switchAway<T>(from: string, move: (member: ProviderGroupMember) => Promise<ProviderGroupTargetMove<T>>,
+      onWait?: ProviderGroupAttempt): Promise<ProviderGroupSwitch<T>> {
       router.markTried(sessionId, from);
       const waiting: ProviderGroupMember[] = [];
       const retrying = new Set<string>();
@@ -160,13 +166,13 @@ export function createProviderGroupContinuity(sleep: ProviderGroupSleep = pause,
           if (pick.kind === 'unavailable') {
             let back = false;
             for (let member = waiting.pop(); member && !back; member = waiting.pop()) {
-              back = await awaitReturn(member, { knownOffline: true }) === 'back';
+              back = await awaitReturn(member, { knownOffline: true }, onWait) === 'back';
               if (back) retrying.add(member.key);
             }
             if (back) continue;
           }
           if (!failed) router.resetTurn(sessionId);
-          return { moved: false, failed };
+          return pick.kind === 'member' ? { moved: false, failed } : { moved: false, failed, exhausted: true };
         }
         const member = pick.member;
         const result = await move(member);

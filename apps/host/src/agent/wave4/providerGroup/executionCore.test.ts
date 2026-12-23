@@ -24,6 +24,8 @@ import { PROVIDER_GROUP_REMOTE_CHANNEL, type InvokeResultPayload } from '@cindy/
 import { createAvailabilityPolicy } from '../../../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
 import { sessions } from '../../../../../desktop/src/main/localDb/schema.js';
 import { readProviderGroupCooling } from '../../../../../desktop/src/main/provider-group/coolingStore.js';
+import { providerGroupFailureSignals } from '../../../../../desktop/src/main/provider-group/failurePolicy.js';
+import type { ProviderGroupTurnErrorHooks } from '../../../../../desktop/src/main/provider-group/service.js';
 import { readProviderGroupSessionRow } from '../../../../../desktop/src/main/provider-group/sessionGroupCore.js';
 import { apiKeyPoolMembers, saveApiKeyPoolMembers } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { bindModelGroupSession } from '../../../../../desktop/src/main/model-groups/sessionBindings.js';
@@ -134,7 +136,7 @@ const DAY = 24 * 60 * 60_000;
 const week = (used: number) => ({ updatedAt: Date.now(), fiveHour: null, sevenDay: { utilization: used, resetsAt: (Date.now() + DAY) / 1000 },
   scoped: [], rateLimitStatus: 'allowed', representativeClaim: null });
 
-interface Sources { execution?: boolean; relocate?: boolean; unusable?: boolean; localReserve?: boolean }
+interface Sources { execution?: boolean; relocate?: boolean; unusable?: boolean; localReserve?: boolean; lease?: boolean }
 
 async function fixture(t: TestContext, mixed = false, withGuest = false, sources: Sources = {}) {
   const id = 'turn-' + crypto.randomUUID(), ownerId = 'owner-' + id;
@@ -150,6 +152,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
     miniOnline: true, miniSeenAgo: 0, miniStale: false, desk: false, boundReserve: undefined as boolean | undefined, paused: false,
     afterBoundReserve: async () => {}, localReserve: undefined as boolean | undefined, localReads: [] as unknown[][],
     relocateError: null as Error | null, source: 'user',
+    recovery: { lease: {} as object, current: true, candidate: true, armed: [] as (number | null)[], cancelled: [] as number[], next: 100, afterRearm: () => {} },
     sleeps: [] as number[], onSleep: async (_ms: number, _signal: AbortSignal) => {},
     cooling: [] as Promise<void>[], opened: [] as ProviderGroupOwnerInputs[], warnings: [] as string[], commands: [] as HostProviderGroupCommandSources[],
   };
@@ -283,6 +286,20 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
       async readBoundSubscriptionBelowReserve(...args) {
         state.localReads.push(args);
         return state.localReserve;
+      },
+    }),
+    ...(sources.lease === false ? {} : {
+      recoveryLease: {
+        leaseRecovery: (sessionId, token) => sessionId === id && token === 7 && state.recovery.current && state.recovery.candidate ? state.recovery.lease : null,
+        isLeaseCurrent: (sessionId, lease) => sessionId === id && state.recovery.current && lease === state.recovery.lease,
+        rearmContinue(sessionId, lease, resumeAt) {
+          if (sessionId !== id || !state.recovery.current || lease !== state.recovery.lease) return null;
+          state.recovery.candidate = false;
+          state.recovery.armed.push(resumeAt);
+          state.recovery.afterRearm();
+          return ++state.recovery.next;
+        },
+        cancelContinue: (_sessionId, token) => { state.recovery.cancelled.push(token); },
       },
     }),
     ...(sources.relocate === false ? {} : {
@@ -1442,3 +1459,163 @@ for (const path of ['waiting for the bound computer', 'waiting for a target that
     assert.deepEqual([f.state.sleeps.length, f.sent, f.state.relocations.length, await f.where()], [1, [MINI_KEY], back ? 0 : 2, ON_MINI]);
   });
 }
+
+const LIMIT = providerGroupFailureSignals(limited.error);
+const LOST = providerGroupFailureSignals(unreachable().error);
+
+function hooked(accept: { notHandled?: boolean; accountsExhausted?: boolean } = {}) {
+  const calls: string[] = [];
+  const answer = (name: string, token: number, yes = false) => { calls.push(`${name} ${token}${yes ? ' accepted' : ''}`); return yes; };
+  const hooks: ProviderGroupTurnErrorHooks = {
+    notHandled: token => answer('notHandled', token, accept.notHandled),
+    accountsExhausted: token => answer('accountsExhausted', token, accept.accountsExhausted),
+    beforeFallback: () => { calls.push('beforeFallback'); },
+    fallback: token => { calls.push(`fallback ${token}`); },
+    resumed: () => { calls.push('resumed'); },
+    reconnecting: (attempt, max) => { calls.push(`reconnecting ${attempt}/${max}`); },
+    switching: () => { calls.push('switching'); },
+    continuing: () => { calls.push('continuing'); },
+  };
+  const ends = () => calls.filter(call => call === 'continuing' || call.startsWith('fallback') || call.endsWith('accepted')).length;
+  return { calls, hooks, ends };
+}
+
+const DECLINED = ['notHandled 7', 'beforeFallback', 'fallback 7'];
+const RECONNECTS = [1, 2, 3, 4, 5].map(attempt => `reconnecting ${attempt}/5`);
+const continued = (armed: (number | null)[]) => armed.filter(at => typeof at === 'number').length;
+
+test('a failed turn on a group member moves to another member and arms one continuation without sending, and a repeat report is handed back', async t => {
+  const f = await continuing(t);
+  assert.equal(f.core.mayHandleTurnError(f.id, LIMIT), true);
+  const first = hooked();
+  await f.core.onTurnError(f.id, LIMIT, 7, first.hooks);
+  assert.deepEqual([first.calls, f.sent, f.state.relocations, await f.where()], [['continuing'], [], moved(f.id), ON_LOCAL]);
+  assert.deepEqual([continued(f.state.recovery.armed), f.state.recovery.cancelled, first.ends()], [1, [], 1]);
+  const again = hooked();
+  await f.core.onTurnError(f.id, LIMIT, 7, again.hooks);
+  assert.deepEqual([again.calls, f.state.recovery.armed.length, f.state.relocations.length, again.ends()], [DECLINED, 1, 1, 1]);
+});
+
+test('only a switchable failure on a bound group with another member and a recovery lease is a candidate, and every refusal ends once without moving', async t => {
+  const stay = { message: 'too long', sdkError: 'max_output_tokens' } as typeof LIMIT;
+  const f = await continuing(t);
+  assert.deepEqual([stay, { ...LIMIT, reason: 'remote_agent_restarted' }].map(signals => f.core.mayHandleTurnError(f.id, signals)), [false, false]);
+  for (const signals of [stay, { ...LIMIT, reason: 'remote_agent_restarted' }]) {
+    const run = hooked();
+    await f.core.onTurnError(f.id, signals, 7, run.hooks);
+    assert.deepEqual([run.calls, run.ends()], [DECLINED, 1]);
+  }
+  const taken = hooked({ notHandled: true });
+  f.state.recovery.candidate = false;
+  await f.core.onTurnError(f.id, LIMIT, 7, taken.hooks);
+  assert.deepEqual([taken.calls, taken.ends(), f.state.relocations, await f.where()], [['notHandled 7 accepted'], 1, [], ON_MINI]);
+  const cases = [
+    ['no lease port', () => continuing(t, {}, { lease: false })], ['no relocation', () => continuing(t, {}, { relocate: false })],
+    ['automatic switching off', () => continuing(t, { autoSwitch: false })], ['a single member', () => continuing(t, { members: [MINI] })],
+  ] as const;
+  for (const [name, open] of cases) {
+    const g = await open();
+    assert.equal(g.core.mayHandleTurnError(g.id, LIMIT), false, name);
+    const run = hooked();
+    await g.core.onTurnError(g.id, LIMIT, 7, run.hooks);
+    const expected = name === 'a single member' ? ['accountsExhausted 7', 'beforeFallback', 'fallback 7'] : DECLINED;
+    assert.deepEqual([run.calls, g.state.relocations, g.state.recovery.armed, await g.where()], [expected, [], [], ON_MINI], name);
+  }
+});
+
+test('a dropped computer is waited for with reconnect progress: one that returns keeps the task, one that stays away hands it to another member', async t => {
+  const f = await continuing(t);
+  f.state.miniOnline = false;
+  f.state.onSleep = async () => { f.state.miniOnline = true; };
+  const back = hooked();
+  await f.core.onTurnError(f.id, LOST, 7, back.hooks);
+  assert.deepEqual([back.calls, f.state.relocations, await f.where(), continued(f.state.recovery.armed)], [['reconnecting 1/5', 'continuing'], [], ON_MINI, 1]);
+
+  const g = await continuing(t);
+  const reachable = hooked();
+  await g.core.onTurnError(g.id, LOST, 7, reachable.hooks);
+  assert.deepEqual([reachable.calls, g.state.sleeps, await g.where()], [['reconnecting 1/5', 'continuing'], [], ON_MINI]);
+
+  const h = await continuing(t);
+  h.state.miniOnline = false;
+  const away = hooked();
+  await h.core.onTurnError(h.id, LOST, 7, away.hooks);
+  assert.deepEqual([away.calls, h.state.sleeps.length, h.state.relocations, await h.where()], [[...RECONNECTS, 'switching', 'continuing'], 5, moved(h.id), ON_LOCAL]);
+  assert.equal(away.ends(), 1);
+});
+
+test('a target that dropped mid-move is waited for with switching progress and then takes the task', async t => {
+  const f = await continuing(t, {}, {}, 'local');
+  f.state.relocateFailures = 1;
+  f.state.relocateError = unreachable().error;
+  const run = hooked();
+  await f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
+  assert.deepEqual([run.calls, f.state.relocations.length, await f.where(), continued(f.state.recovery.armed)], [['switching', 'continuing'], 2, ON_MINI, 1]);
+});
+
+test('with every other member out the group hands an exhausted quota back to the coordinator, and anything else falls back', async t => {
+  for (const [signals, accept, expected] of [
+    [LIMIT, true, ['accountsExhausted 7 accepted']],
+    [LIMIT, false, ['accountsExhausted 7', 'beforeFallback', 'fallback 7']],
+    [LOST, true, ['beforeFallback', 'fallback 7']],
+  ] as const) {
+    const f = await continuing(t);
+    f.core.runtime.router.markCooling('anthropic', 'local', Date.now() + 60_000, 'claude-fable-5-2');
+    f.state.miniSeenAgo = 10 * 60_000;
+    f.state.miniOnline = false;
+    const run = hooked({ accountsExhausted: accept });
+    await f.core.onTurnError(f.id, signals, 7, run.hooks);
+    assert.deepEqual([run.calls, run.ends(), f.state.relocations, f.state.recovery.armed, await f.where()], [expected, 1, [], [], ON_MINI]);
+  }
+});
+
+test('a bot task moves on a turn failure only while its recovery token and lease are valid', async t => {
+  for (const leased of [true, false]) {
+    const f = await continuing(t);
+    f.state.source = 'bot';
+    f.state.recovery.candidate = leased;
+    const run = hooked();
+    await f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
+    assert.deepEqual([run.calls, f.state.relocations.length, await f.where()], leased ? [['continuing'], 1, ON_LOCAL] : [DECLINED, 0, ON_MINI]);
+  }
+});
+
+for (const lost of ['the recovery lease', 'an account switch', 'a profile hold', 'a hold generation', 'a binding change', 'the execution core closing'] as const) {
+  test(`a turn-failure wait that loses ${lost} neither moves nor continues and falls back once`, async t => {
+    const f = await continuing(t);
+    f.state.miniOnline = false;
+    let closing: Promise<void> | undefined, drainedAfter = -1;
+    const run = hooked();
+    f.state.onSleep = async () => {
+      if (lost === 'the recovery lease') f.state.recovery.current = false;
+      if (lost === 'an account switch') configureHostOwner({ userDataDir: host.profile, ownerId: 'next-' + f.id, mode: 'cloud' });
+      if (lost === 'a profile hold') f.state.held = true;
+      if (lost === 'a hold generation') f.state.generation++;
+      if (lost === 'a binding change') await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+      if (lost === 'the execution core closing') closing = f.core.close().then(() => { drainedAfter = run.calls.length; });
+    };
+    await f.core.onTurnError(f.id, LOST, 7, run.hooks);
+    await closing;
+    assert.equal(drainedAfter, lost === 'the execution core closing' ? 3 : -1);
+    assert.deepEqual([run.calls, run.ends(), f.state.relocations, continued(f.state.recovery.armed)],
+      [['reconnecting 1/5', 'beforeFallback', 'fallback 7'], 1, [], 0]);
+    if (lost !== 'an account switch') {
+      assert.deepEqual(await f.where(), lost === 'a binding change' ? ['local', MINI.providerId, 'mini'] : ON_MINI);
+    }
+    if (lost === 'the execution core closing') {
+      const late = hooked();
+      assert.equal(f.core.mayHandleTurnError(f.id, LIMIT), false);
+      await f.core.onTurnError(f.id, LIMIT, 7, late.hooks);
+      assert.deepEqual([late.calls, f.state.relocations, await f.where()], [DECLINED, [], ON_MINI]);
+    }
+  });
+}
+
+test('a continuation armed after the move is cancelled when the checks fail right after, and the task falls back once on a fresh wait', async t => {
+  const f = await continuing(t);
+  f.state.recovery.afterRearm = () => { f.state.held = true; };
+  const run = hooked();
+  await f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
+  assert.deepEqual([run.calls, run.ends(), f.state.recovery.cancelled, f.state.recovery.armed.length], [['beforeFallback', 'fallback 102'], 1, [101], 2]);
+  assert.equal(f.state.recovery.armed[1], null);
+});
