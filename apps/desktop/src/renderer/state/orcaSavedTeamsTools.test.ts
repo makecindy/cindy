@@ -110,7 +110,7 @@ async function setup(profileDir: string, supported: boolean, timeoutMs?: number)
     readSession: async id => sessions.get(id) ?? null,
     dialogueRoots: () => [path.join(profileDir, 'dialogues')],
   });
-  const readTask = vi.fn(async () => ({
+  const readTask = vi.fn<() => Promise<SessionRowSnapshot | null>>(async () => ({
     status: 'active', orcaRole: caller.role, title: null, userSendAt: null,
     workingDir: null, workspaceKind: null, providerId: null,
   }));
@@ -192,7 +192,7 @@ async function setup(profileDir: string, supported: boolean, timeoutMs?: number)
   };
   return {
     client, server, clientTransport, serverTransport, call, authorizeCall, profileFile: ownerScopedPath(profileDir, owner, 'orca-saved-teams.json'),
-    caller, worker, service, readTask, confirmDelete, readWorkers, lifecycle, groups, sessions, workerRow, worktrees, profileDir, team,
+    caller, worker, service, readTask, confirmDelete, readWorkers, readWorkerPlacement, lifecycle, groups, sessions, workerRow, worktrees, profileDir, team,
     broadcast, confirm, readConfirmation, approve, endTeam, permissions,
   };
 }
@@ -286,6 +286,131 @@ it('rejects unbound, stored Worker and guest calls before touching the saved-tea
     expect(readWorkers).not.toHaveBeenCalled();
     expect(confirmDelete).not.toHaveBeenCalled();
     await expect(fs.stat(profileFile)).rejects.toMatchObject({ code: 'ENOENT' });
+  }));
+
+it('allows an active SSH Lead to list, start, and append from saved teams', () =>
+  withFixture(async ({ call, readTask, lifecycle, team, worker, authorizeCall }) => {
+    const sshLeadRow = {
+      status: 'active', orcaRole: 'lead' as const, orcaRemoteLead: null, remoteHostId: 'ssh-host-1',
+      title: null, userSendAt: null, workingDir: '/srv/repo', workspaceKind: 'project', providerId: null,
+    };
+    readTask.mockResolvedValue(sshLeadRow);
+    lifecycle.startTeam.mockImplementation(async ({ savedTeam }) => {
+      savedTeam?.assertCurrent();
+      team.active = worker.teamId;
+      return { ok: true, teamId: team.active, workerPermissionMode: 'auto' };
+    });
+    lifecycle.createWorker.mockImplementation(async ({ label, savedTeam, leadSessionId, role, agent, model }) => {
+      savedTeam?.assertCurrent();
+      expect(team.active).toBe(worker.teamId);
+      expect(savedTeam?.teamId).toBe(worker.teamId);
+      expect({ leadSessionId, role, agent, model }).toEqual({ leadSessionId: 'lead', role: 'reviewer', agent: 'codex', model: 'review-model' });
+      return { ok: true, workerId: label, workerSessionId: label };
+    });
+
+    expect(await call('list_saved_teams')).toMatchObject({ ok: true, saved_teams: [] });
+    const saved = await call('save_team', { name: 'SSH review', members: [toolMember] });
+    const id = saved.saved_team.saved_team_id;
+    expect(await call('list_saved_teams')).toMatchObject({
+      ok: true, saved_teams: [{ saved_team_id: id, revision: saved.saved_team.revision, members: [toolMember] }],
+    });
+    expect(await call('start_team', { saved_team_id: id, expected_revision: saved.saved_team.revision })).toMatchObject({
+      ok: true, team_id: worker.teamId, success_count: 1,
+      results: [{ status: 'created', role: 'reviewer', initial_task_state: 'none' }],
+    });
+    expect(lifecycle.startTeam).toHaveBeenCalledOnce();
+    expect(lifecycle.startTeam.mock.calls[0]?.[0]).toMatchObject({ leadSessionId: 'lead', savedTeam: expect.objectContaining({ confirmedUpgrade: false }) });
+    expect(await call('create_workers', { saved_team_id: id })).toMatchObject({
+      ok: true, request_count: 1, success_count: 1, failure_count: 0,
+      results: [{ status: 'created', role: 'reviewer' }],
+    });
+    expect(lifecycle.createWorker).toHaveBeenCalledTimes(2);
+    expect(lifecycle.createWorker.mock.calls.every(([params]) => !('executionDeviceId' in params) && !('worktree' in params))).toBe(true);
+    expect(authorizeCall.mock.calls.map(([request]) => request.tool)).toEqual(
+      expect.arrayContaining(['list_saved_teams', 'save_team', 'start_team', 'create_workers']),
+    );
+  }));
+
+it('still rejects remote Leads, Workers and guests from saved teams', () =>
+  withFixture(async ({ call, caller, readTask, service, profileFile }) => {
+    readTask.mockResolvedValue({
+      status: 'active', orcaRole: 'lead', orcaRemoteLead: 'parent-lead', remoteHostId: null,
+      title: null, userSendAt: null, workingDir: null, workspaceKind: null, providerId: null,
+    });
+    expect(await call('list_saved_teams')).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(await call('save_team', { name: 'Review', use_current_team: true })).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    readTask.mockResolvedValue({
+      status: 'active', orcaRole: 'lead', orcaRemoteLead: null, remoteHostId: 'ssh-host-1',
+      title: null, userSendAt: null, workingDir: '/srv/repo', workspaceKind: 'project', providerId: null,
+    });
+    caller.accountInput = false;
+    expect(await call('list_saved_teams')).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    caller.accountInput = true;
+    caller.role = 'worker';
+    readTask.mockResolvedValue({
+      status: 'active', orcaRole: 'worker', orcaRemoteLead: null, remoteHostId: 'ssh-host-1',
+      title: null, userSendAt: null, workingDir: '/srv/repo', workspaceKind: 'project', providerId: null,
+    });
+    expect(await call('list_saved_teams')).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(service).not.toHaveBeenCalled();
+    await expect(fs.stat(profileFile)).rejects.toMatchObject({ code: 'ENOENT' });
+  }));
+
+it('reports each SSH-incompatible saved member failure separately while creating compatible members', () =>
+  withFixture(async ({ call, readTask, lifecycle, team, worker }) => {
+    readTask.mockResolvedValue({
+      status: 'active', orcaRole: 'lead', orcaRemoteLead: null, remoteHostId: 'ssh-host-1',
+      title: null, userSendAt: null, workingDir: '/srv/repo', workspaceKind: 'project', providerId: null,
+    });
+    team.active = worker.teamId;
+    lifecycle.createWorker.mockImplementation(async params => {
+      const incompatible = params.executionDeviceId ? 'a Lead on an SSH host cannot place Workers on other devices'
+        : params.worktree ? 'Worker worktree requires a local project'
+        : params.savedTeam?.workerDialogue ? 'Worker dialogue requires local execution without project or worktree options'
+        : params.agent === 'acp' ? 'plugin engines are not supported for SSH Lead Workers'
+        : params.model?.startsWith('chatgpt/') ? 'subscription-direct models require the local proxy path'
+        : undefined;
+      return incompatible
+        ? { ok: false as const, errorCode: 'INVALID_PARAMS' as const, message: incompatible }
+        : { ok: true as const, workerId: params.label, workerSessionId: params.label };
+    });
+    const members = [
+      { ...toolMember, role: 'local-ok' },
+      { ...toolMember, role: 'remote-device', execution_device_id: 'other-pc' },
+      { ...toolMember, role: 'with-worktree', worktree: { source_branch: 'release' } },
+      { ...toolMember, role: 'with-dialogue', worker_dialogue: true },
+      { ...toolMember, role: 'with-plugin', agent: 'acp', model: 'dsh-pro', provider_id: 'acp-plugin:dsh-acp:dsh', effort: 'high' },
+      { ...toolMember, role: 'with-subscription', model: 'chatgpt/gpt-5.5', provider_id: 'chatgpt' },
+    ];
+    const saved = await call('save_team', { name: 'SSH mixed', members });
+    expect(await call('create_workers', { saved_team_id: saved.saved_team.saved_team_id })).toMatchObject({
+      ok: true, request_count: 6, success_count: 1, failure_count: 5,
+      results: [
+        { role: 'local-ok', status: 'created' },
+        { role: 'remote-device', status: 'failed', error_code: 'INVALID_PARAMS', hint: expect.stringContaining('SSH host') },
+        { role: 'with-worktree', status: 'failed', error_code: 'INVALID_PARAMS', hint: expect.stringContaining('local project') },
+        { role: 'with-dialogue', status: 'failed', error_code: 'INVALID_PARAMS', hint: expect.stringContaining('local execution') },
+        { role: 'with-plugin', status: 'failed', error_code: 'INVALID_PARAMS', hint: expect.stringContaining('plugin engines') },
+        { role: 'with-subscription', status: 'failed', error_code: 'INVALID_PARAMS', hint: expect.stringContaining('subscription-direct') },
+      ],
+    });
+    expect(lifecycle.createWorker.mock.calls.map(([params]) => params.role))
+      .toEqual(['local-ok', 'remote-device', 'with-worktree', 'with-dialogue', 'with-plugin', 'with-subscription']);
+  }));
+
+it('reads a saved SSH project path with POSIX rules on the remote host', () =>
+  withFixture(async ({ readWorkerPlacement, worker, sessions, readWorkers }) => {
+    sessions.set(worker.sessionId, {
+      status: 'active', title: null, userSendAt: null, workspaceKind: 'project', providerId: null,
+      workingDir: '/srv/project/sub', remoteHostId: 'ssh-host-1',
+    });
+    vi.mocked(readWorkers).mockResolvedValue([worker]);
+    expect(await readWorkerPlacement(worker)).toEqual({ workingDir: '/srv/project/sub' });
+    sessions.set(worker.sessionId, {
+      status: 'active', title: null, userSendAt: null, workspaceKind: 'project', providerId: null,
+      workingDir: 'C:\\local\\path', remoteHostId: 'ssh-host-1',
+    });
+    expect(await readWorkerPlacement(worker)).toBeUndefined();
   }));
 
 it.each([

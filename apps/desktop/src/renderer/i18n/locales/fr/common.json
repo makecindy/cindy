@@ -25591,6 +25591,8 @@
         "invalid": "Certains paramètres sont à vérifier.",
         "conflict": "Cette équipe enregistrée a été mise à jour ailleurs.",
         "writeFailed": "Impossible d’enregistrer les modifications de l’équipe.",
+        "clearExecutionDevice": "Exécuter sur l’hôte SSH",
+        "clearCompanion": "Retirer l’ami",
         "fix": {
           "executionDevice": "Vérifiez l’ordinateur utilisé pour ce membre.",
           "companion": "Vérifiez l’ami sélectionné.",

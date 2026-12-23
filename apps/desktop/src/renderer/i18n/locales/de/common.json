@@ -25306,6 +25306,8 @@
         "invalid": "Einige Einstellungen müssen geprüft werden.",
         "conflict": "Dieses gespeicherte Team wurde an anderer Stelle aktualisiert.",
         "writeFailed": "Die Änderungen am Team konnten nicht gespeichert werden.",
+        "clearExecutionDevice": "Über SSH ausführen",
+        "clearCompanion": "Begleiter entfernen",
         "fix": {
           "executionDevice": "Prüfe den Computer für dieses Mitglied.",
           "companion": "Prüfe den gewählten Freund.",

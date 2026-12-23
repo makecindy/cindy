@@ -25159,6 +25159,8 @@
         "invalid": "有規制須正。",
         "conflict": "此常用團隊已於他處更新。",
         "writeFailed": "未能存團隊之改。",
+        "clearExecutionDevice": "改由 SSH 主機運行",
+        "clearCompanion": "移除同伴",
         "fix": {
           "executionDevice": "請察此成員所用之機。",
           "companion": "請察所選同伴。",

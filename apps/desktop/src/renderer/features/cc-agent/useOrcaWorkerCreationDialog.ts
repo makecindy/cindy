@@ -34,8 +34,8 @@ type OpenMode = 'default' | 'single' | 'team';
 type OpenCreate = (mode?: OpenMode, isActive?: () => boolean, restoreTeamId?: string) => Promise<void>;
 const leadDialogs = new Map<string, { deviceId: string | null; owner: DataOwnerGeneration; open: OpenCreate }>();
 
-export function canOpenOrcaAppendDialog(deviceId: string | null | undefined, sshRemote?: boolean): boolean {
-  return deviceId !== undefined && !sshRemote && !isSharedTaskPeer(deviceId ?? '')
+export function canOpenOrcaAppendDialog(deviceId: string | null | undefined): boolean {
+  return deviceId !== undefined && !isSharedTaskPeer(deviceId ?? '')
     && !window.electronAPI?.hostClientMode && isOrcaTeamModeEnabled();
 }
 
@@ -74,7 +74,7 @@ export function useOrcaWorkerCreationDialog({
   const worktreeContext = useRef({ worktrees, localDeviceId });
   worktreeContext.current = { worktrees, localDeviceId };
   const { run, viewing, blockingRun } = useOrcaTeamEnableRun(deviceId === undefined ? undefined : leadSessionId, viewId, deviceId);
-  const appendAllowed = canOpenOrcaAppendDialog(deviceId, sshRemote);
+  const appendAllowed = canOpenOrcaAppendDialog(deviceId);
   const singleCardAllowed = appendAllowed && !isSidebarWindow();
   const [entry, setEntry] = useState<{
     leadSessionId: string;
@@ -490,7 +490,9 @@ export function useOrcaWorkerCreationDialog({
     appendMemberEdit: appendTeam && !viewing && canEditWorker ? updateExistingMember : undefined,
     appendMemberArchive: appendTeam && !viewing ? { pending: archiving, request: archiveExistingMember } : undefined,
     teamProgress: progress,
-    favoritesContext: activeAppendTeam ? { leadSessionId, leadIsOnCurrentComputer: deviceId === null, capabilities: null } : undefined,
+    favoritesContext: activeAppendTeam ? {
+      leadSessionId, leadIsOnCurrentComputer: deviceId === null, sshRemote: sshRemote === true, capabilities: null,
+    } : undefined,
     onSingleSubmit: singleCardAllowed && appendTeam ? (member, draft) => submit([member], draft) : undefined,
     teamEnable: appendTeam && currentEntry ? { leadName: leadTitle, onSubmit: submit } : undefined,
   } satisfies Omit<CreateWorkerPopoverProps, 'onCreate'>;

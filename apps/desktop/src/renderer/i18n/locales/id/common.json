@@ -25259,6 +25259,8 @@
         "invalid": "Beberapa pengaturan perlu diperiksa.",
         "conflict": "Tim tersimpan ini telah diperbarui di tempat lain.",
         "writeFailed": "Perubahan pada tim tidak dapat disimpan.",
+        "clearExecutionDevice": "Jalankan di host SSH",
+        "clearCompanion": "Hapus pendamping",
         "fix": {
           "executionDevice": "Periksa komputer yang menjalankan anggota ini.",
           "companion": "Periksa rekan yang dipilih.",

@@ -25591,6 +25591,8 @@
         "invalid": "Algumas configurações precisam de atenção.",
         "conflict": "Esta equipe salva foi atualizada em outro lugar.",
         "writeFailed": "Não foi possível salvar as alterações na equipe.",
+        "clearExecutionDevice": "Executar no host SSH",
+        "clearCompanion": "Remover amigo",
         "fix": {
           "executionDevice": "Verifique o computador em que este membro é executado.",
           "companion": "Verifique o amigo selecionado.",

@@ -25304,6 +25304,8 @@
         "invalid": "Some settings need attention.",
         "conflict": "This saved team was updated elsewhere.",
         "writeFailed": "Could not save the team changes.",
+        "clearExecutionDevice": "Run on the SSH host",
+        "clearCompanion": "Remove buddy",
         "fix": {
           "executionDevice": "Check the computer that runs this member.",
           "companion": "Check this member’s buddy.",

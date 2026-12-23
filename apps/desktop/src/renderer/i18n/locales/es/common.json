@@ -25591,6 +25591,8 @@
         "invalid": "Hay ajustes que requieren atención.",
         "conflict": "Este equipo guardado se actualizó en otro lugar.",
         "writeFailed": "No se pudieron guardar los cambios del equipo.",
+        "clearExecutionDevice": "Ejecutar en el host SSH",
+        "clearCompanion": "Quitar amigo",
         "fix": {
           "executionDevice": "Revisa el equipo donde se ejecuta este miembro.",
           "companion": "Revisa el amigo seleccionado.",

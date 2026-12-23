@@ -25159,6 +25159,8 @@
         "invalid": "確認が必要な設定があります。",
         "conflict": "この保存済みチームは別の場所で更新されました。",
         "writeFailed": "チームの変更を保存できませんでした。",
+        "clearExecutionDevice": "SSH ホストで実行する",
+        "clearCompanion": "仲間を外す",
         "fix": {
           "executionDevice": "このメンバーを実行するコンピューターを確認してください。",
           "companion": "選択した仲間を確認してください。",
