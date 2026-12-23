@@ -31,6 +31,7 @@ export interface HostPluginPickDialogsPorts {
   selectMainDocument(): HostPromptDocumentTarget | null;
   readOwnerStamp(): HostIpcOwnerStamp | null;
   platform(): HostPluginPickPlatform | null | undefined;
+  isRemoteCallActive?: (id: string, callId?: string) => boolean;
   now?(): number;
   log?: {
     info(message: string, meta?: Record<string, unknown>): void;
@@ -134,6 +135,7 @@ export function createHostPluginPickDialogs(ports: HostPluginPickDialogsPorts): 
 
   const slot = new GhostPickSlot({
     getGhost: id => callOf(id)?.getGhost(id) ?? null,
+    ...(ports.isRemoteCallActive ? { isRemoteCallActive: ports.isRemoteCallActive } : {}),
     getMutationTarget: id => callOf(id)?.getMutationTarget(id) ?? null,
     getPendingCallSignal: (id, callId) => callOf(id)?.getPendingCallSignal(id, callId) ?? null,
     holdCall: (id, callId, budgetMs) => callOf(id)?.holdCall(id, callId, budgetMs),
