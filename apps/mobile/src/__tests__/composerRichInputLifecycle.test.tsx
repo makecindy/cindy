@@ -12,7 +12,10 @@ import { resolveVoiceDraftAtFinish } from '@/session/mobileVoiceInput';
 import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInputProps } from '@/session/ComposerRichInput';
 import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, replaceComposerTextRange, resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 import { buildQueuedMessageForEngine, buildQueuedTextMessage, createQueueEditTextState, resolveQueueEditTextSubmission, queuedMessageReplyQuote } from '@/session/inputProjection';
-import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
+import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLock, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { createRemoteQueueEditLock } from '@/session/remoteQueueEditLock';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 import { createComposerDraftSource } from '@/session/composerDraftSource';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
@@ -37,7 +40,7 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
     }).outputText);
   }
   if (ts.isVariableDeclaration(node) && (node.name.getText(sourceFile) === 'handleHoldToTalkAction'
-    || ['restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession'].includes(node.name.getText(sourceFile)))
+    || ['restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'isQueueEditScopeCurrent', 'makeQueueEditLockCallback', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession'].includes(node.name.getText(sourceFile)))
     && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
     const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
     const callbackName = node.name.getText(sourceFile);
@@ -131,6 +134,7 @@ vi.mock('@/platform/gestureHandler', () => {
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => {
+  vi.restoreAllMocks();
   act(() => root?.unmount()); root = undefined; bridge.inject.mockReset();
   bridge.requestFocus.mockReset(); bridge.writeImage.mockReset(); bridge.deleteImage.mockReset(); bridge.state = 'active'; bridge.mounts = 0; bridge.clipboard.mockReset(); vi.useRealTimers();
   Platform.OS = 'ios';
@@ -427,7 +431,163 @@ it('rejects an invalidated send scope before a late snapshot can overwrite the r
   unsubscribe();
 });
 
-it.each([false, true])('restores queue-edit draft without losing later typing or accepting stale IME events (saved=%s)', (saved) => {
+function queueCancelScope() {
+  const scope = {
+    sessionId: 'task', deviceId: 'device', deviceIdRef: { current: 'device' },
+    outboxSessionAliveRef: { current: 'task' }, outboxOwner: getMobileAuthOwner(), isMobileAuthOwnerCurrent,
+    operationErrorRef: { current: null }, activeComposerDraftScopeKey: 'task', appliedRouteDraftRef: { current: 'task' },
+    t: (key: string) => key,
+    sendInFlightRef: { current: false }, queueEditSaveInFlightRef: { current: null },
+    setQueueEditing: vi.fn(), setError: vi.fn(), formatRemoteError: (error: Error) => error.message,
+    releaseQueueEditLock, releaseQueueEditLockAfter,
+    remoteSessionStore: { resolveCanonicalDeviceId: vi.fn((id: string) => id) },
+  };
+  return { ...scope, isQueueEditScopeCurrent: pageCallback('isQueueEditScopeCurrent', scope) };
+}
+
+function queueCancelHarness(unlock: () => Promise<void>) {
+  const editing = {
+    clientId: 'q', queuedFileIds: [], stashedDocument: textComposerDocument('original draft'), stashedAttachments: [{ id: 'original' }],
+  };
+  const queueEditingRef = { current: editing };
+  const setEditLock = vi.fn(async (_session: string, _id: string, locked: boolean, editLockId: string) => {
+    if (!locked) await unlock();
+    return { sessionId: 'task', pendingQueue: [{ clientId: 'q' }], queueEditLocks: locked ? ['q'] : [], ...(locked ? { editLockId } : {}) };
+  });
+  const scope = {
+    ...queueCancelScope(), ...voiceDictationBindings(), queueEditingRef,
+    maker: { input: { setEditLock } }, createRemoteQueueEditLock, createOutboxClientId: () => 'edit-id',
+    applyProjectionIfCurrent: vi.spyOn(remoteSessionStore, 'setInputProjectionIfCurrent').mockReturnValue(true),
+    queueEditLockOwnerRef: { current: null as ReturnType<typeof acquireQueueEditLock> | null },
+    composerDocumentRef: { current: textComposerDocument('edited') }, attachmentsRef: { current: [{ id: 'added' }] },
+    queueEditSaveOwnerRef: { current: null }, composerInputRef: { current: null }, applyComposerDocument: vi.fn(),
+    discardQueueEditTransientAttachments: vi.fn(), setAttachments: vi.fn(),
+    getCurrentMobileOutboxRecords: () => [], composerDraftHydrated: true,
+    voiceState: 'idle', sending: false, messageEditSubmittingRef: { current: false }, messageEditingRef: { current: null },
+    queueAvailabilityReason: null, queueBusy: false, pendingUploads: [],
+  };
+  const owner = acquireQueueEditLock(null, editing.clientId, pageCallback('makeQueueEditLockCallback', scope)());
+  scope.queueEditLockOwnerRef.current = owner;
+  const bindings = scope;
+  const exitQueueEdit = pageCallback('exitQueueEdit', bindings);
+  const cancel = pageCallback('cancelQueueEdit', { ...bindings, exitQueueEdit });
+  return { ...bindings, setEditLock, owner, editing, cancel, exitQueueEdit,
+    begin: pageCallback('beginQueueEdit', bindings), send: pageCallback('send', bindings) };
+}
+
+it('preserves a failed queue cancellation and retries the same unlock before restoring the stash', async () => {
+  const unlock = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined);
+  const h = queueCancelHarness(unlock);
+  await h.owner.ready;
+  await h.cancel(h.editing);
+  expect(h.queueEditingRef.current).toBe(h.editing);
+  expect(h.queueEditLockOwnerRef.current).toBe(h.owner);
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith('session.screen.sessionNotSyncedRetry');
+  expect(h.composerDocumentRef.current).toEqual(textComposerDocument('edited'));
+  expect(h.attachmentsRef.current).toEqual([{ id: 'added' }]);
+  expect(h.discardQueueEditTransientAttachments).not.toHaveBeenCalled();
+  expect(h.applyComposerDocument).not.toHaveBeenCalled();
+  await h.cancel(h.editing);
+  expect(h.setEditLock.mock.calls).toEqual([
+    ['task', 'q', true, 'edit-id'], ['task', 'q', false, 'edit-id'], ['task', 'q', false, 'edit-id'],
+  ]);
+  expect(h.queueEditLockOwnerRef.current).toBeNull();
+  expect(h.queueEditingRef.current).toBeNull();
+  expect(h.applyComposerDocument).toHaveBeenCalledExactlyOnceWith(h.editing.stashedDocument);
+  expect(h.attachmentsRef.current).toEqual(h.editing.stashedAttachments);
+  expect(h.discardQueueEditTransientAttachments).toHaveBeenCalledTimes(1);
+});
+
+it('hands an interrupted cancellation to automatic unlock recovery only once the editor exits', async () => {
+  let disconnect!: (error: Error) => void;
+  const pending = new Promise<void>((_, reject) => { disconnect = reject; });
+  const h = queueCancelHarness(vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(undefined));
+  await h.owner.ready;
+  const cancel = h.cancel(h.editing);
+  await Promise.resolve();
+  expect(h.setEditLock).toHaveBeenCalledTimes(2);
+  h.exitQueueEdit(false);
+  disconnect(new Error('DEVICE_OFFLINE'));
+  await cancel;
+  await vi.waitFor(() => expect(h.applyProjectionIfCurrent).toHaveBeenCalledTimes(2));
+  expect(h.setEditLock.mock.calls).toEqual([
+    ['task', 'q', true, 'edit-id'], ['task', 'q', false, 'edit-id'], ['task', 'q', false, 'edit-id'],
+  ]);
+  expect(h.setError).not.toHaveBeenCalled();
+  expect(h.applyComposerDocument).toHaveBeenCalledExactlyOnceWith(h.editing.stashedDocument);
+});
+
+it('completes a pending cancellation if the same device rebinds to its canonical identity', async () => {
+  const h = queueCancelHarness(async () => {});
+  await h.owner.ready;
+  const cancel = h.cancel(h.editing);
+  h.remoteSessionStore.resolveCanonicalDeviceId.mockReturnValue('canonical');
+  h.deviceIdRef.current = 'canonical';
+  await cancel;
+  expect(h.applyComposerDocument).toHaveBeenCalledExactlyOnceWith(h.editing.stashedDocument);
+  expect(h.queueEditingRef.current).toBeNull();
+});
+
+it('rejects a mismatched cancellation receipt before it can replace the queue', async () => {
+  const h = queueCancelHarness(async () => {});
+  await h.owner.ready;
+  h.setEditLock.mockResolvedValueOnce({ sessionId: 'other', pendingQueue: [], queueEditLocks: [] });
+  await h.cancel(h.editing);
+  expect(h.applyProjectionIfCurrent).toHaveBeenCalledTimes(1);
+  expect(h.queueEditingRef.current).toBe(h.editing);
+  expect(h.queueEditLockOwnerRef.current).toBe(h.owner);
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith('session.screen.sessionNotSyncedRetry');
+});
+
+it('serializes a pending queue cancellation against another cancel, save and edit switch', async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const h = queueCancelHarness(() => pending);
+  await h.owner.ready;
+  h.sendInFlightRef.current = true;
+  await h.cancel(h.editing);
+  h.sendInFlightRef.current = false;
+  expect(h.setEditLock).toHaveBeenCalledTimes(1);
+  const first = h.cancel(h.editing);
+  await h.cancel(h.editing);
+  await h.send();
+  h.begin({ clientId: 'other' });
+  expect(h.setEditLock).toHaveBeenCalledTimes(2);
+  expect(h.applyComposerDocument).not.toHaveBeenCalled();
+  finish();
+  await first;
+  expect(h.applyComposerDocument).toHaveBeenCalledTimes(1);
+});
+
+it.each(['gone', 'reopened', 'session', 'device', 'draft'] as const)('ignores a stale queue cancellation after %s', async (event) => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const h = queueCancelHarness(async () => {
+    await pending;
+    if (event !== 'session') throw new Error('offline');
+  });
+  await h.owner.ready;
+  const cancel = h.cancel(h.editing);
+  await Promise.resolve();
+  if (event === 'session') h.outboxSessionAliveRef.current = 'new';
+  if (event === 'draft') h.appliedRouteDraftRef.current = 'other';
+  if (event === 'device') h.deviceIdRef.current = 'other';
+  if (event === 'gone') h.exitQueueEdit(false);
+  if (event === 'reopened') {
+    h.queueEditingRef.current = { ...h.editing };
+    h.queueEditLockOwnerRef.current = acquireQueueEditLock(null, h.editing.clientId);
+  }
+  const active = h.queueEditingRef.current;
+  finish();
+  await cancel;
+  expect(h.queueEditingRef.current).toBe(active);
+  expect(h.applyProjectionIfCurrent).toHaveBeenCalledTimes(1);
+  expect(h.setError).not.toHaveBeenCalled();
+  expect(h.applyComposerDocument).toHaveBeenCalledTimes(event === 'gone' ? 1 : 0);
+  expect(h.setEditLock).toHaveBeenCalledTimes(2);
+});
+
+it.each([false, true])('restores queue-edit draft without losing later typing or accepting stale IME events (saved=%s)', async (saved) => {
   vi.useFakeTimers();
   Platform.OS = 'android';
   const { ref, page, send, onChangeDocument, renderDocument } = mount();
@@ -457,18 +617,19 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     ...voiceDictationBindings(),
   });
   onChangeDocument.mockImplementation(pageCallback('applyRichComposerChange', { applyComposerDocument, queueEditingRef, messageEditingRef: { current: null } }));
-  const exitQueueEdit = pageCallback('exitQueueEdit', {
-    ...voiceDictationBindings(),
+  const exitScope = {
+    ...queueCancelScope(), ...voiceDictationBindings(),
     queueEditingRef, composerInputRef: ref, composerDocumentRef, composerDocumentProjectedText,
     composerDocumentHasContent, normalizeComposerDocument,
-    setQueueEditing: vi.fn(), queueEditLockOwnerRef: { current: null },
-    queueEditSaveOwnerRef: { current: null }, queueEditSaveInFlightRef: { current: null },
+    queueEditLockOwnerRef: { current: acquireQueueEditLock(null, 'queue-1') },
+    queueEditSaveOwnerRef: { current: null },
     discardQueueEditTransientAttachments: vi.fn(), applyComposerDocument,
     attachmentsRef: { current: [] }, setAttachments: vi.fn(),
-  });
-  const exit = pageCallback(saved ? 'finishQueueEditSave' : 'cancelQueueEdit', { exitQueueEdit });
+  };
+  const exitQueueEdit = pageCallback('exitQueueEdit', exitScope);
+  const exit = pageCallback(saved ? 'finishQueueEditSave' : 'cancelQueueEdit', { ...exitScope, exitQueueEdit });
   try {
-    act(() => exit());
+    await act(async () => { await exit(queueEditingRef.current); });
     send({ type: 'change', documentId: oldId, document: edited });
     expect(onChangeDocument).not.toHaveBeenCalled();
     expect(composerDocumentRef.current).toEqual(restored);
@@ -501,7 +662,7 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation'] as const)(
     voiceDictationMarks.mark('task');
     voiceDictationMarks.mark('another-task');
     const bindings: Record<string, unknown> = {
-      sessionId: 'task', deviceId: 'device', currentSession, composerDocumentRef, draftRef,
+      ...queueCancelScope(), currentSession, composerDocumentRef, draftRef,
       queueEditingRef: { current: null }, messageEditingRef: { current: null }, voiceDictationMarks,
       queueEditLockOwnerRef: { current: null }, queueEditSaveOwnerRef: { current: null },
       queueEditSaveInFlightRef: { current: null }, attachmentsRef: { current: [] },
@@ -531,7 +692,7 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation'] as const)(
     expect(voiceDictationMarks.has(editScope)).toBe(true);
     if (scenario !== 'dictated-save') {
       if (scenario === 'switch') begin(other);
-      else cancel();
+      else await cancel((bindings.queueEditingRef as { current: unknown }).current);
       expect(voiceDictationMarks.has(editScope)).toBe(false);
       begin(original);
       applyDocument(textComposerDocument('pure typed replacement'), { persist: false });
@@ -966,6 +1127,7 @@ it('rebuilds an unresponsive editor once, and cancels probes in background or on
   act(() => vi.advanceTimersByTime(60000));
   expect(bridge.mounts).toBe(2);
   appState('background'); appState('active');
+  vi.restoreAllMocks();
   act(() => root?.unmount()); root = undefined;
   expect(vi.getTimerCount()).toBe(0);
 });
