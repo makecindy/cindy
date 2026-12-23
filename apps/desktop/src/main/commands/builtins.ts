@@ -234,7 +234,7 @@ export function registerBuiltinDesktopCommands(
   registry.register({
     name: 'clear',
     description:
-      'Clears the current session context in place — wipes its messages and state without creating or switching to a new session. The session stays in the sidebar.',
+      'Resets the context in this session and removes earlier messages from the chat view. This does not erase saved messages. Queued messages that have not been sent may be discarded. The session stays in the sidebar.',
     execute: (ctx) => broadcastDesktopCommand(buildPayload('clear', ctx)),
   });
 

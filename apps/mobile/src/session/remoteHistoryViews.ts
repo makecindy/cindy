@@ -103,6 +103,26 @@ export function findRemoteHistoryView(deviceId: string, sessionId: string) {
   return views.get(keyFor(deviceId, sessionId))?.view;
 }
 
+export function buildRemoteHistoryFreshnessKey(scope: {
+  ownerAccountKey: string;
+  ownerGeneration: number;
+  ownerSwitching?: boolean;
+  deviceId: string;
+  sessionId: string;
+  connectionEpoch: number;
+  subscriptionIdentity: number | null | undefined;
+}): string | false {
+  if (scope.ownerSwitching || scope.subscriptionIdentity == null) return false;
+  return JSON.stringify([
+    scope.ownerAccountKey,
+    scope.ownerGeneration,
+    scope.deviceId,
+    scope.sessionId,
+    scope.connectionEpoch,
+    scope.subscriptionIdentity,
+  ]);
+}
+
 export function isRemoteHistoryViewMounted(deviceId: string, sessionId: string): boolean {
   return (views.get(keyFor(deviceId, sessionId))?.consumers ?? 0) > 0;
 }
