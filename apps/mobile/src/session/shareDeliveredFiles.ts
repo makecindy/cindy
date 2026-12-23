@@ -10,6 +10,27 @@ import { nativeFileShare } from './nativeFileShare';
 
 export { nativeFileShare };
 
+const MAX_SHARE_NAME_BYTES = 255;
+
+function fitShareName(stem: string, extension: string, suffix: string): string {
+  const full = stem + suffix + extension;
+  const encoder = new TextEncoder();
+  if (encoder.encode(full).length <= MAX_SHARE_NAME_BYTES) return full;
+
+  const budget = MAX_SHARE_NAME_BYTES - suffix.length;
+  const prefix = (text: string, room: number) => {
+    let end = 0;
+    for (const point of text) {
+      room -= encoder.encode(point).length;
+      if (room < 0) break;
+      end += point.length;
+    }
+    return text.slice(0, end);
+  };
+  const shortened = prefix(stem, budget - encoder.encode(extension).length);
+  return shortened ? shortened + suffix + extension : prefix(stem + extension, budget) + suffix;
+}
+
 export function distinctShareNames(files: readonly PayloadToolFile[]) {
   const used = new Set<string>();
   const key = (value: string) => value.normalize('NFC').toLowerCase();
@@ -19,8 +40,8 @@ export function distinctShareNames(files: readonly PayloadToolFile[]) {
     const dot = original.lastIndexOf('.');
     const base = dot > 0 ? original.slice(0, dot) : original;
     const ext = dot > 0 ? original.slice(dot) : '';
-    let name = original;
-    for (let n = 2; used.has(key(name)); n++) name = base + ' (' + n + ')' + ext;
+    let name = fitShareName(base, ext, '');
+    for (let n = 2; used.has(key(name)); n++) name = fitShareName(base, ext, ' (' + n + ')');
     used.add(key(name));
     return name;
   });
