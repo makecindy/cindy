@@ -27,7 +27,7 @@ function fixture(t: TestContext, overrides: Partial<HostCrossRegionGuestDeps> = 
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-cross-assembly-'));
   t.after(() => fs.rmSync(userDataDir, { recursive: true, force: true }));
   const calls: Call[] = [];
-  const state = { writable: true, hold: 1, failure: undefined as unknown, beforeDispatch: undefined as (() => void) | undefined };
+  const state = { writable: true, denial: 'PRECONDITION_FAILED', hold: 1, failure: undefined as unknown, beforeDispatch: undefined as (() => void) | undefined };
   const replies: Record<string, unknown> = {
     '/api/me/identity-card': { card: 'card' },
     '/api/device-link/provider-shares/x/requests': {
@@ -52,7 +52,7 @@ function fixture(t: TestContext, overrides: Partial<HostCrossRegionGuestDeps> = 
     epoch: () => 'epoch-1',
     userDataDir,
     device: () => ({ id: 'device-1', name: 'Desk', platform: 'linux' }),
-    writable: () => { if (!state.writable) throw createIpcError('PRECONDITION_FAILED', 'held'); },
+    writable: () => { if (!state.writable) throw createIpcError(state.denial as 'PRECONDITION_FAILED', 'held'); },
     holdGeneration: () => state.hold,
     changed: () => {},
     endpoints: region => ENDPOINTS[region],
@@ -98,6 +98,23 @@ test('a hold, a lost writer or a hold generation change between call and dispatc
   await assert.rejects(f.cross.local.requests(() => {}, () => {}).sendRequest('cn', INVITATION), code('PRECONDITION_FAILED'));
   assert.deepEqual(f.calls, []);
   assert.equal(fs.existsSync(path.join(f.userDataDir, 'remote-agent', 'provider-share-regions.json')), false);
+});
+
+test('a local refusal that says permission denied is not mistaken for the peer revoking the share', async t => {
+  const f = fixture(t);
+  await f.cross.received.refresh('cn');
+  assert.deepEqual(f.cross.received.received().map(share => share.shareId), ['share-x']);
+  const sent = f.calls.length;
+  f.state.writable = false;
+  f.state.denial = 'PERMISSION_DENIED';
+  await f.cross.received.refresh('cn');
+  await assert.rejects(f.cross.local.requests(() => {}, () => {}).sendRequest('cn', INVITATION), code('PRECONDITION_FAILED'));
+  assert.equal(f.calls.length, sent);
+  assert.deepEqual(f.cross.received.received().map(share => share.shareId), ['share-x']);
+  f.state.writable = true;
+  assert.equal(await f.cross.local.requests(() => {}, () => {}).leave('member-share-x', () => {}), true);
+  const leave = f.calls.find(call => call.path.endsWith('/leave'));
+  assert.deepEqual(leave?.headers, { Authorization: `ProviderShareGuest ${CREDENTIAL}` });
 });
 
 test('provider share refusals keep their codes, including when the request was never sent', async t => {

@@ -76,7 +76,11 @@ export function createHostProviderShareGuestCrossRegion(deps: HostCrossRegionGue
   const admitted = (beforeDispatch: () => void) => {
     const generation = deps.holdGeneration();
     return () => {
-      deps.writable();
+      try {
+        deps.writable();
+      } catch {
+        refused();
+      }
       if (deps.holdGeneration() !== generation) refused();
       beforeDispatch();
     };
