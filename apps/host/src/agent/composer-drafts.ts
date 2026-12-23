@@ -217,6 +217,10 @@ export function getHostProtectedDraftMediaUrlsSync(ownerId: string): string[] {
   return store.getAllProtectedMediaUrlsSync({ requireOwner: true });
 }
 
+export function getHostProtectedComposerDraftSessionKeysSync(): string[] {
+  return store.getProtectedDraftSessionKeysSync({ requireOwner: true });
+}
+
 export function resetHostComposerDraftsCacheForTest(): void {
   store.resetCache();
   captureWriteAdmission = undefined;

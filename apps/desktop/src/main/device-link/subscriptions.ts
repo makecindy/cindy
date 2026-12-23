@@ -19,12 +19,18 @@ export interface ActiveController {
   activity?: ControllerActivity;
 }
 
+export interface RemoteSubscriptionArchiveProtection {
+  viewed: ReadonlySet<string>;
+  remoteUnknown: boolean;
+}
+
 const registry = new Map<string, ControllerEntry>();
 const knownControllerIds = new Set<string>();
 const rememberedTopicsByController = new Map<string, Set<StoredTopic>>();
 const rememberedCapabilitiesByController = new Map<string, Set<string>>();
 const disconnectedAtByController = new Map<string, number>();
 const rememberedExpiredListeners = new Set<(deviceIds: readonly string[]) => void>();
+const remoteArchiveProtectionRelaxedListeners = new Set<() => void>();
 export const REMEMBERED_OFFLINE_CONTROLLER_TTL_MS = 5 * 60 * 1000;
 const MAX_REMEMBERED_OFFLINE_CONTROLLERS = 64;
 let rememberedOfflineSweepTimer: ReturnType<typeof setTimeout> | null = null;
@@ -44,6 +50,85 @@ function notifyRememberedExpired(deviceIds: readonly string[]): void {
     } catch {
     }
   }
+}
+
+function hasRemoteArchiveProtectionRelaxed(
+  before: RemoteSubscriptionArchiveProtection,
+  after: RemoteSubscriptionArchiveProtection,
+): boolean {
+  if (after.remoteUnknown) return false;
+  if (before.remoteUnknown) return true;
+  for (const sessionId of before.viewed) {
+    if (!after.viewed.has(sessionId)) return true;
+  }
+  return false;
+}
+
+function notifyRemoteArchiveProtectionRelaxed(): void {
+  for (const listener of [...remoteArchiveProtectionRelaxedListeners]) {
+    try {
+      listener();
+    } catch {
+    }
+  }
+}
+
+function withRemoteArchiveProtectionRelaxationCheck<T>(mutate: () => T): T {
+  if (remoteArchiveProtectionRelaxedListeners.size === 0) return mutate();
+  const before = getRemoteArchiveProtection();
+  const result = mutate();
+  if (hasRemoteArchiveProtectionRelaxed(before, getRemoteArchiveProtection())) {
+    notifyRemoteArchiveProtectionRelaxed();
+  }
+  return result;
+}
+
+export function onRemoteArchiveProtectionRelaxed(listener: () => void): () => void {
+  remoteArchiveProtectionRelaxedListeners.add(listener);
+  return () => {
+    remoteArchiveProtectionRelaxedListeners.delete(listener);
+  };
+}
+
+export function getRemoteArchiveProtection(): RemoteSubscriptionArchiveProtection {
+  const viewed = new Set<string>();
+  let remoteUnknown = false;
+  const controllerIds = new Set<string>([
+    ...knownControllerIds,
+    ...registry.keys(),
+    ...rememberedTopicsByController.keys(),
+  ]);
+  for (const deviceId of controllerIds) {
+    const active = registry.get(deviceId)?.topics;
+    const remembered = rememberedTopicsByController.get(deviceId);
+    const hasActive = active !== undefined && active.size > 0;
+    const hasRemembered = remembered !== undefined && remembered.size > 0;
+    if (!hasActive && !hasRemembered) {
+      remoteUnknown = true;
+      continue;
+    }
+    if (active) {
+      for (const topic of active) {
+        if (topic === LEGACY_TOPIC) {
+          remoteUnknown = true;
+        } else if (topic.startsWith('session:')) {
+          const sessionId = topic.slice(8);
+          if (sessionId.length > 0) viewed.add(sessionId);
+        }
+      }
+    }
+    if (remembered) {
+      for (const topic of remembered) {
+        if (topic === LEGACY_TOPIC) {
+          remoteUnknown = true;
+        } else if (topic.startsWith('session:')) {
+          const sessionId = topic.slice(8);
+          if (sessionId.length > 0) viewed.add(sessionId);
+        }
+      }
+    }
+  }
+  return { viewed, remoteUnknown };
 }
 
 function scheduleRememberedOfflineSweep(): void {
@@ -78,39 +163,43 @@ function purgeRememberedControllerState(deviceId: string): boolean {
 }
 
 export function pruneExpiredRememberedControllers(now = Date.now()): string[] {
-  const cutoff = now - REMEMBERED_OFFLINE_CONTROLLER_TTL_MS;
-  const expired: string[] = [];
-  for (const [deviceId, disconnectedAt] of disconnectedAtByController) {
-    if (disconnectedAt > cutoff) break;
-    expired.push(deviceId);
-  }
-  for (const deviceId of expired) {
-    purgeRememberedControllerState(deviceId);
-  }
-  scheduleRememberedOfflineSweep();
-  notifyRememberedExpired(expired);
-  return expired;
+  return withRemoteArchiveProtectionRelaxationCheck(() => {
+    const cutoff = now - REMEMBERED_OFFLINE_CONTROLLER_TTL_MS;
+    const expired: string[] = [];
+    for (const [deviceId, disconnectedAt] of disconnectedAtByController) {
+      if (disconnectedAt > cutoff) break;
+      expired.push(deviceId);
+    }
+    for (const deviceId of expired) {
+      purgeRememberedControllerState(deviceId);
+    }
+    scheduleRememberedOfflineSweep();
+    notifyRememberedExpired(expired);
+    return expired;
+  });
 }
 
 function markControllerOfflineRemembered(deviceId: string): void {
-  if (
-    !knownControllerIds.has(deviceId)
-    && !rememberedTopicsByController.has(deviceId)
-    && !rememberedCapabilitiesByController.has(deviceId)
-  ) {
-    return;
-  }
-  disconnectedAtByController.delete(deviceId);
-  disconnectedAtByController.set(deviceId, Date.now());
-  const evicted: string[] = [];
-  while (disconnectedAtByController.size > MAX_REMEMBERED_OFFLINE_CONTROLLERS) {
-    const oldestId = disconnectedAtByController.keys().next().value as string | undefined;
-    if (!oldestId) break;
-    purgeRememberedControllerState(oldestId);
-    evicted.push(oldestId);
-  }
-  scheduleRememberedOfflineSweep();
-  notifyRememberedExpired(evicted);
+  withRemoteArchiveProtectionRelaxationCheck(() => {
+    if (
+      !knownControllerIds.has(deviceId)
+      && !rememberedTopicsByController.has(deviceId)
+      && !rememberedCapabilitiesByController.has(deviceId)
+    ) {
+      return;
+    }
+    disconnectedAtByController.delete(deviceId);
+    disconnectedAtByController.set(deviceId, Date.now());
+    const evicted: string[] = [];
+    while (disconnectedAtByController.size > MAX_REMEMBERED_OFFLINE_CONTROLLERS) {
+      const oldestId = disconnectedAtByController.keys().next().value as string | undefined;
+      if (!oldestId) break;
+      purgeRememberedControllerState(oldestId);
+      evicted.push(oldestId);
+    }
+    scheduleRememberedOfflineSweep();
+    notifyRememberedExpired(evicted);
+  });
 }
 interface HistoryViewRecord {
   ready: boolean;
@@ -315,30 +404,32 @@ export function getControllerTopics(deviceId: string): string[] {
 }
 
 export function unsubscribe(deviceId: string, topics: readonly string[]): void {
-  for (const topic of topics) {
-    if (!topic.startsWith('session:')) continue;
-    historyViewsByController.get(deviceId)?.delete(topic.slice(8));
-    forgetFoldedAcrossLink(deviceId, topic.slice(8));
-  }
-  if (historyViewsByController.get(deviceId)?.size === 0) historyViewsByController.delete(deviceId);
-  const e = registry.get(deviceId);
-  const remembered = rememberedTopicsByController.get(deviceId);
-  if (!e && !remembered) return;
-  if (e) {
-    for (const t of topics) e.topics.delete(t as StoredTopic);
-  }
-  let forgotRemembered = false;
-  if (remembered) {
-    for (const t of topics) remembered.delete(t as StoredTopic);
-    if (remembered.size === 0) {
-      const hadOfflineTimer = disconnectedAtByController.has(deviceId);
-      forgotRemembered = purgeRememberedControllerState(deviceId);
-      if (hadOfflineTimer) scheduleRememberedOfflineSweep();
+  withRemoteArchiveProtectionRelaxationCheck(() => {
+    for (const topic of topics) {
+      if (!topic.startsWith('session:')) continue;
+      historyViewsByController.get(deviceId)?.delete(topic.slice(8));
+      forgetFoldedAcrossLink(deviceId, topic.slice(8));
     }
-  }
-  if (e?.topics.size === 0) registry.delete(deviceId);
-  notifyReleased(topics.filter((t) => !topicStillHeld(t as StoredTopic)));
-  if (forgotRemembered) notifyRememberedExpired([deviceId]);
+    if (historyViewsByController.get(deviceId)?.size === 0) historyViewsByController.delete(deviceId);
+    const e = registry.get(deviceId);
+    const remembered = rememberedTopicsByController.get(deviceId);
+    if (!e && !remembered) return;
+    if (e) {
+      for (const t of topics) e.topics.delete(t as StoredTopic);
+    }
+    let forgotRemembered = false;
+    if (remembered) {
+      for (const t of topics) remembered.delete(t as StoredTopic);
+      if (remembered.size === 0) {
+        const hadOfflineTimer = disconnectedAtByController.has(deviceId);
+        forgotRemembered = purgeRememberedControllerState(deviceId);
+        if (hadOfflineTimer) scheduleRememberedOfflineSweep();
+      }
+    }
+    if (e?.topics.size === 0) registry.delete(deviceId);
+    notifyReleased(topics.filter((t) => !topicStillHeld(t as StoredTopic)));
+    if (forgotRemembered) notifyRememberedExpired([deviceId]);
+  });
 }
 
 function clearActiveController(deviceId: string, markOffline: boolean): boolean {
@@ -360,26 +451,30 @@ export function clearController(deviceId: string): boolean {
 }
 
 export function forgetKnownController(deviceId: string): void {
-  clearActiveController(deviceId, false);
-  const hadOfflineTimer = disconnectedAtByController.has(deviceId);
-  const removedRemembered = purgeRememberedControllerState(deviceId);
-  if (hadOfflineTimer) scheduleRememberedOfflineSweep();
-  if (removedRemembered) notifyRememberedExpired([deviceId]);
+  withRemoteArchiveProtectionRelaxationCheck(() => {
+    clearActiveController(deviceId, false);
+    const hadOfflineTimer = disconnectedAtByController.has(deviceId);
+    const removedRemembered = purgeRememberedControllerState(deviceId);
+    if (hadOfflineTimer) scheduleRememberedOfflineSweep();
+    if (removedRemembered) notifyRememberedExpired([deviceId]);
+  });
 }
 
 export function clearAll(): void {
-  clearRememberedOfflineSweepTimer();
-  disconnectedAtByController.clear();
-  historyViewsByController.clear();
-  foldedAcrossLink.clear();
-  const held = new Set<StoredTopic>();
-  for (const e of registry.values()) for (const t of e.topics) held.add(t);
-  registry.clear();
-  knownControllerIds.clear();
-  rememberedTopicsByController.clear();
-  rememberedCapabilitiesByController.clear();
-  held.delete(LEGACY_TOPIC);
-  notifyReleased([...held]);
+  withRemoteArchiveProtectionRelaxationCheck(() => {
+    clearRememberedOfflineSweepTimer();
+    disconnectedAtByController.clear();
+    historyViewsByController.clear();
+    foldedAcrossLink.clear();
+    const held = new Set<StoredTopic>();
+    for (const e of registry.values()) for (const t of e.topics) held.add(t);
+    registry.clear();
+    knownControllerIds.clear();
+    rememberedTopicsByController.clear();
+    rememberedCapabilitiesByController.clear();
+    held.delete(LEGACY_TOPIC);
+    notifyReleased([...held]);
+  });
 }
 
 export function isEmpty(): boolean {
