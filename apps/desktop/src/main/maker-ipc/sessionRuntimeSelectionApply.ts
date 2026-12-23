@@ -1286,8 +1286,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             throwIpcError('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
               `${message}. Choose a model with a known window, or configure its window on the task computer and select it again.`);
           }
-          throwIpcError('PRECONDITION_FAILED',
-            `${message}. Switch back to the previous model or switch models on the computer running this task.`);
+          const recovery = windowGateFailure.category === 'current-provider-missing'
+            ? 'Start a new task with an available model connection.'
+            : 'Switch back to the previous model or switch models on the computer running this task.';
+          throwIpcError('PRECONDITION_FAILED', `${message}. ${recovery}`);
         }
         const modelSwitchPlan = planUserRuntimeModelSwitch({
           agentKind: runtimeAgentKind ?? 'claude-code',
