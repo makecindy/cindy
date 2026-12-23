@@ -3092,7 +3092,7 @@
       "macRestartNote": "Sous macOS, redémarrez l'application pour appliquer les modifications.",
       "awayGuard": {
         "label": "Utiliser l'écran de confidentialité au lieu du verrouillage",
-        "hint": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
+        "hint": "Empêche la mise en veille de l’ordinateur pour inactivité. L’écran reste allumé quand des tâches de cet ordinateur sont en cours ou sur le point de démarrer. Sans tâche, il peut encore s’éteindre ou se verrouiller. En votre absence, un écran de confidentialité masque l’écran et l’IA peut continuer de travailler tant qu’il n’est pas verrouillé ; une touche ou un clic le verrouille.",
         "permission": "Autorisez Cindy dans Réglages Système > Confidentialité et sécurité > Accessibilité pour qu'elle verrouille l'écran dès que quelqu'un touche ce Mac. En attendant, l'écran se met en veille et se verrouille comme d'habitude.",
         "preview": "Essayer maintenant",
         "previewStarting": "Ouverture de l’écran de confidentialité. Une fois l’écran masqué, appuyez sur n’importe quelle touche pour tester le verrouillage.",
@@ -3106,7 +3106,7 @@
           "hint": "Durée sans toucher le clavier ni la souris avant d'afficher l'écran de confidentialité. Par défaut, le délai d'extinction de l'écran du système.",
           "system": "Délai d’extinction"
         },
-        "hintWindows": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
+        "hintWindows": "Empêche la mise en veille de l’ordinateur pour inactivité. L’écran reste allumé quand des tâches de cet ordinateur sont en cours ou sur le point de démarrer. Sans tâche, il peut encore s’éteindre ou se verrouiller. En votre absence, un écran de confidentialité masque l’écran et l’IA peut continuer de travailler tant qu’il n’est pas verrouillé ; une touche ou un clic le verrouille.",
         "hintLinux": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
         "permissionMissing": "L’écran de confidentialité est inactif. Cindy a besoin de votre autorisation pour verrouiller le Mac en cas de clic ou de pression sur une touche.",
         "checkFailed": "Cindy n’a pas pu vérifier les autorisations de l’écran de confidentialité sur cet ordinateur.",
@@ -5778,7 +5778,8 @@
         "fetchFailed": "Le catalogue de modèles est indisponible. Vous pouvez tout de même ajouter des modèles de référence.",
         "saveFailed": "Impossible d'ajouter les modèles. Rouvrez cette page et réessayez.",
         "manualSource": "Manuel",
-        "manualHint": "Saisissez l'ID du modèle vocal indiqué par votre fournisseur."
+        "manualHint": "Saisissez l'ID du modèle vocal indiqué par votre fournisseur.",
+        "openAiSpeechRetirementNotice": "OpenAI prévoit de retirer ce modèle le 2027-01-06. Le remplacement suggéré, gpt-realtime-2.1-mini, nécessite l’API Realtime et ne fonctionne pas avec /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Saisissez votre clé API pour continuer.",
@@ -13919,6 +13920,7 @@
     "backgroundTasks": {
       "running": "En cours",
       "completed": "Terminées",
+      "unconfirmed": "Statut non confirmé",
       "empty": "Aucune tâche en arrière-plan dans cette tâche pour l'instant",
       "stop": "Arrêter",
       "stopping": "Arrêt en cours…",
@@ -17176,7 +17178,7 @@
           "autoReviewQuotaExhausted": "Le quota d’un modèle de vérification automatique est épuisé. Vérifiez son utilisation ou sa facturation, ou personnalisez les modèles auxiliaires dans les paramètres de l’ordinateur qui exécute l’Agent. Les actions à vérifier nécessitent toujours votre confirmation.",
           "autoReviewNoAvailableModel": "Aucun modèle de révision automatique n’est disponible. Sur l’ordinateur qui exécute l’Agent, activez et connectez un fournisseur de révision dans Fournisseurs de modèles, ou personnalisez les modèles auxiliaires dans les réglages. Les actions à vérifier nécessitent toujours votre confirmation.",
           "autoReviewUnavailable": "La revue automatique n'a pas pu prendre de décision : les actions qui nécessitent une revue requièrent désormais votre confirmation. Passez cette tâche en accès complet si vous préférez ne pas être interrompu. Ce mode présente un risque plus élevé.",
-          "autoReviewUnavailableWechat": "La revue automatique n'a pas pu prendre de décision : les actions qui nécessitent une revue requièrent désormais votre confirmation. WeChat personnel ne peut pas utiliser l'accès complet. Confirmez directement cette action.",
+          "autoReviewUnavailableWechat": "La revue automatique est actuellement indisponible : les actions qui nécessitent une revue requièrent désormais votre confirmation. Les tâches WeChat personnel ne prennent pas forcément en charge l'accès complet. Si une demande est en attente, décidez directement si vous autorisez cette action.",
           "autoReviewConfirmUndelivered": "La revue automatique n'a pas abouti, et la confirmation n'a pas été transmise ou est restée sans réponse. Ce refus ne vient pas de vous.",
           "rateLimitRetrying": "Limite de débit atteinte. Nouvelle tentative automatique en cours ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "Le service du modèle est occupé. Nouvelle tentative automatique en cours ({{attempt}}/{{maxAttempts}})…",
@@ -20692,7 +20694,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "Le quota d’un modèle de vérification automatique est épuisé. Vérifiez son utilisation ou sa facturation, ou personnalisez les modèles auxiliaires dans les paramètres de l’ordinateur qui exécute l’Agent. Les actions à vérifier nécessitent toujours votre confirmation.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "Aucun modèle de révision automatique n’est disponible. Sur l’ordinateur qui exécute l’Agent, activez et connectez un fournisseur de révision dans Fournisseurs de modèles, ou personnalisez les modèles auxiliaires dans les réglages. Les actions à vérifier nécessitent toujours votre confirmation.",
       "AUTO_REVIEW_UNAVAILABLE": "La revue automatique n'a pas pu prendre de décision : les actions qui nécessitent une revue requièrent désormais votre confirmation. Passez cette tâche en accès complet si vous préférez ne pas être interrompu. Ce mode présente un risque plus élevé.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "La revue automatique n'a pas pu prendre de décision : les actions qui nécessitent une revue requièrent désormais votre confirmation. WeChat personnel ne peut pas utiliser l'accès complet. Confirmez directement cette action.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "La revue automatique est actuellement indisponible : les actions qui nécessitent une revue requièrent désormais votre confirmation. Les tâches WeChat personnel ne prennent pas forcément en charge l'accès complet. Si une demande est en attente, décidez directement si vous autorisez cette action.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "La revue automatique était indisponible et la demande de confirmation n'a pas abouti. Il ne s'agit pas d'un refus de l'utilisateur.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Les tâches distantes ne peuvent pas utiliser la route de compatibilité de cet ordinateur. Passez à Cindy AI ou continuez dans une tâche locale.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Les identifiants Cindy AI ne sont pas encore prêts (ils sont émis automatiquement après la connexion). Veuillez réessayer dans un instant ; si le problème persiste, vérifiez l'état de Cindy AI dans Paramètres → Fournisseurs de modèles.",
