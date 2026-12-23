@@ -48,6 +48,10 @@ import type { createHostPluginRuntime } from './runtime.js';
 import type { ContributionSessionPublication } from '../agent/wave4/plugin43/contributionExecutionCore.js';
 import { createContributionSessionGatewayPorts } from '../agent/wave4/plugin43/contributionSessionGatewayCore.js';
 import { liveSessionContribution } from '../assembly/wave4-contribution-live.js';
+import { callCindyMedia, readMediaInvocationBinding } from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
+import { hostEnterpriseMedia } from '../agent/byok-media.js';
+import { captureHostMediaWriter } from '../agent/media-invocation-runtime.js';
+import { createHostEnterpriseMediaGate } from '../agent/wave4/hostEnterpriseMediaCore.js';
 
 interface GatewayOptions {
   maintenance?: Pick<MaintenanceDrain, 'closed' | 'assertAccepting'>;
@@ -63,6 +67,7 @@ interface GatewayOptions {
   pluginDevices: NonNullable<CindyGhostsHostDeps['pluginDevices']>;
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'captureNewInput' | 'allowPendingPage'>;
   isProfileHeld?(): boolean;
+  profileHoldGeneration?(): number;
   assertWritable?(): void;
   contribution?(): ContributionSessionPublication | null;
   remotePlugins?: {
@@ -220,6 +225,16 @@ export function createHostPluginGateway(options: GatewayOptions) {
   const { contributionSource, contributionOwnerKey, assertContributionOwner, contributionAccountAllowed } =
     createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
       (id, instanceId) => hostDeps.getLiveSessionGrantState?.(id, instanceId));
+  const enterpriseMedia = createHostEnterpriseMediaGate({
+    invoke: (request, context, sessionId) => callCindyMedia(request, context, sessionId),
+    readBinding: (invocationId, context) => readMediaInvocationBinding(invocationId, context),
+    enterprise: hostEnterpriseMedia,
+    captureWriter: () => captureHostMediaWriter(() => options.profileHoldGeneration?.() ?? 0),
+    assertWritable: () => {
+      runtime.assertCurrent();
+      options.assertWritable?.();
+    },
+  });
   const remoteGhostCallTracker = options.remotePlugins?.tracker;
   const gateway = createGhostGateway({
     publishPluginAppResult: createPluginAppPublisher(apps), pluginModelResult,
@@ -244,6 +259,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     blobStore: hostBlobStore,
     commitMessageMediaRefs: hostChatAttachments.commitMessageMediaRefs,
     resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, imageCache),
+    callCindyMedia: enterpriseMedia,
     ...(runtime.evaluation ? {
       callEvaluate: runtime.evaluation.callEvaluate,
       readEvaluationImageFile: runtime.evaluation.readEvaluationImageFile,
