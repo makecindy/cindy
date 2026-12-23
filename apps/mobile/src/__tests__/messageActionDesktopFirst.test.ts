@@ -8,7 +8,7 @@ import { formatToolRowText } from '@cindy/maker-shared/message-presentation';
 import { WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from '@/session/WorkTimeline';
 import { ToolActivityRow } from '@/session/ToolActivityRow';
 import { useTranslation } from 'react-i18next';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { i18n } from '@/i18n';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
@@ -78,7 +78,7 @@ const components = executeRenderer<Record<string, React.ComponentType<any>>>(sou
   GeneratedImagesShownOutsideContext: React.createContext(false), generatedImageStepImages,
   useTranslation, useFoldableExpandedState, summarizeWorkGroupPresentation, summarizeToolRowPresentation, mobileToolRowWording,
   mobilePresentationLocalizer, buildMessageHierarchyLayout, buildMessageContentLayout,
-  readFailedImageDelivery, readToolProcessMedia, readToolProcessText, formatCollabToolResultText,
+  readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia, formatCollabToolResultText,
   buildMediaPayload, buildToolResultPayload, summarizeMessagePayloadPreview,
   TOOL_RESULT_PREVIEW_MAX_CHARS: 520, GeneratedImageRetry: leaf, MediaPreview: mediaPreview,
   ToolActivityRow, View, Text: View, Pressable: View, useTheme: () => ({ colors: lightColors }),
