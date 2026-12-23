@@ -2135,6 +2135,45 @@ describe('pinned card attention dot accessible name', () => {
     expect(exposedNames()).toEqual([]);
   });
 
+  const page = (phase: 'needs-interaction' | 'completed' | 'error'): Session => ({
+    ...pinned, source: 'plugin-page', pluginPageActivityPhase: phase,
+  });
+  const awaitingRows = (count: number) => screen.queryAllByRole('button', {
+    name: (name) => name.split(names.awaiting).length - 1 === count,
+  });
+
+  it.each(['done', 'awaiting'] as const)('says the generic plugin page wait once when the unread kind is %s', (kind) => {
+    mocks.attentionKindBySession.set(pinned.id, kind);
+    draw('card', page('needs-interaction'), true);
+    expect(exposedNames()).toEqual(['awaiting']);
+    expect(awaitingRows(1)).toHaveLength(1);
+    expect(screen.getByText(names.awaiting).closest('.sr-only')).toBeNull();
+  });
+
+  it('keeps only the failure name when an unread failure outranks the page wait', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'error');
+    draw('card', page('needs-interaction'), true);
+    expect(exposedNames()).toEqual(['error']);
+  });
+
+  it('keeps the dot name beside a specific plugin page wait', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'awaiting');
+    mocks.pendingPluginSetupSessionIds.add(pinned.id);
+    draw('card', page('needs-interaction'), true);
+    expect(screen.getByText('等待插件设置')).toBeTruthy();
+    expect(exposedNames()).toEqual(['awaiting']);
+    expect(screen.getByText(names.awaiting).closest('.sr-only')).not.toBeNull();
+  });
+
+  it.each([['completed', 'done'], ['error', 'error']] as const)(
+    'keeps the %s plugin page dot name',
+    (phase, kind) => {
+      mocks.attentionKindBySession.set(pinned.id, kind);
+      draw('card', page(phase), true);
+      expect(exposedNames()).toEqual([kind]);
+    },
+  );
+
   it('leaves unpinned cards and the shared rail icon unchanged', () => {
     mocks.attentionKindBySession.set(base.id, 'error');
     draw('card', { ...base, pinnedAt: null }, true);

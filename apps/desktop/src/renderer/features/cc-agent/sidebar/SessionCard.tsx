@@ -401,6 +401,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             : awaitingKind === 'input_handoff'
               ? t('ccAgent.sidebar.card.awaitingInputHandoff')
               : t('ccAgent.sidebar.card.awaitingQuestion');
+  const previewNamesAwaitingDot =
+    awaitingKind == null && awaitingText != null && rightStatusKind === 'awaiting';
   const runningDetail =
     previewActivity?.phase === 'running' && previewActivity.compactDetail
       ? previewActivity.compactDetail
@@ -1317,7 +1319,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               hasAttentionNotification={rowHasAttentionNotification}
               isActive={isActive}
               size={11}
-              nameAttentionDot={isPinned}
+              nameAttentionDot={isPinned && !previewNamesAwaitingDot}
               attentionToneOverride={
                 isPinned && (rightStatusKind === 'error' || rightStatusKind === 'awaiting')
                   ? rightStatusKind
