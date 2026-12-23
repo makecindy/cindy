@@ -885,6 +885,28 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(fs.readFileSync(releaseAuth)).toEqual(before);
   });
 
+  it('connects local image credentials without enrolling the default account', async () => {
+    const { releaseAuth, systemAuth } = fixture();
+    h.dataOwnerId = 'owner-a';
+    fs.mkdirSync(path.dirname(releaseAuth), { recursive: true });
+    fs.renameSync(systemAuth, releaseAuth);
+    bindReleaseOpenAi(releaseAuth);
+    await updatePool('openai', pool => ({
+      ...pool, disconnected: false, accounts: [
+        { id: 'cindy-abcdef123456-abcdef01-2345-6789-abcd-ef0123456789', paused: false, limit: 3, weight: 1 },
+        { id: 'cindy-abcdef123456-abcdef01-2345-6789-abcd-ef0123456780', paused: true, limit: 4, weight: 2 },
+      ],
+    }));
+    const before = readPool('openai');
+    expect(before?.accounts).toHaveLength(2);
+    const adapter = new DesktopCodexAuthAdapter();
+
+    await expect(adapter.triggerLogin({ mode: 'local-image' })).resolves.toMatchObject({
+      authenticated: true, authSource: 'oauth', credentialScope: 'system-shared',
+    });
+    expect(readPool('openai')).toEqual(before);
+  });
+
   it('keeps a user disconnect durable when read-only invalidation cleanup is already running', async () => {
     const { systemAuth } = fixture();
     h.dataOwnerId = 'owner-a';

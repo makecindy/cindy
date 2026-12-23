@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { AgentLoginMode } from '@cindy/maker-core';
 
 import { toast } from '@/lib/toast';
 import {
@@ -17,7 +18,7 @@ export type CodexUiState = (
   | { kind: 'unauthenticated' }
   | {
       kind: 'login-pending';
-      mode: 'browser' | 'device-code' | 'local';
+      mode: AgentLoginMode;
       deviceCode?: { verificationUrl: string; userCode: string };
     }
   | {
@@ -63,7 +64,7 @@ type CodexAuthMachineEvent =
   | { type: 'state-changed'; result: CodexLoginResult }
   | {
       type: 'login-pending';
-      mode: 'browser' | 'device-code' | 'local';
+      mode: AgentLoginMode;
       deviceCode?: { verificationUrl: string; userCode: string };
     }
   | { type: 'login-progress-error'; message: string }
@@ -394,7 +395,7 @@ export function verifyCodexAuthRecovery(
 }
 
 export function useOwnedCodexLogin(): (
-  mode?: 'browser' | 'device-code' | 'local',
+  mode?: AgentLoginMode,
 ) => Promise<CodexLoginResult> {
   const leasesRef = useRef(new Set<CodexLoginLease>());
   const mountedRef = useRef(true);
@@ -410,7 +411,7 @@ export function useOwnedCodexLogin(): (
     };
   }, []);
 
-  return useCallback((mode: 'browser' | 'device-code' | 'local' = 'browser') => {
+  return useCallback((mode: AgentLoginMode = 'browser') => {
     if (!mountedRef.current) {
       return Promise.resolve({
         authenticated: false,
@@ -731,10 +732,10 @@ export function useCodexAuth(options?: {
   }, [enabled, machine.ui.kind, refresh]);
 
   const triggerLogin = useCallback(
-    async (mode: 'browser' | 'device-code' | 'local' = 'browser'): Promise<CodexLoginOutcome> => {
+    async (mode: AgentLoginMode = 'browser'): Promise<CodexLoginOutcome> => {
       const observerEpoch = observerEpochRef.current;
       if (!isObserverActive(observerEpoch)) return 'cancelled';
-      if (mode !== 'local' && machineRef.current.ui.oauthWritesBlocked) return 'blocked';
+      if (mode !== 'local' && mode !== 'local-image' && machineRef.current.ui.oauthWritesBlocked) return 'blocked';
       transition({ type: 'login-pending', mode });
       try {
         const result = await triggerOwnedLogin(mode);

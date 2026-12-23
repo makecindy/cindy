@@ -410,6 +410,35 @@ describe('maker auth IPC handlers', () => {
     });
   });
 
+  it('keeps the OpenAI pool connected if an image login owner leaves during model refresh', async () => {
+    const harness = new IpcHarness();
+    const broadcast = vi.fn();
+    const logoutAgent = vi.fn();
+    const onCodexAuthChange = vi.fn();
+    let finishRefresh!: (value: boolean) => void;
+    const refreshAgentLocalModels = vi.fn(() => new Promise<boolean>(resolve => { finishRefresh = resolve; }));
+    const triggerAgentLogin = vi.fn().mockResolvedValue({ authenticated: true, authSource: 'oauth' });
+    registerMakerAuthHandlers(
+      harness,
+      createMakerStub({ triggerAgentLogin, refreshAgentLocalModels, logoutAgent, cancelAgentLogin: vi.fn() }),
+      broadcast,
+      () => null,
+      onCodexAuthChange,
+    );
+
+    const ownerId = 'image-login-owner';
+    const login = harness.invokeFrom(101, MAKER_INVOKE.AUTH_TRIGGER_LOGIN, 'codex', { mode: 'local-image', ownerId });
+    await vi.waitFor(() => expect(refreshAgentLocalModels).toHaveBeenCalledOnce());
+    const cancel = harness.invokeFrom(101, MAKER_INVOKE.AUTH_CANCEL_LOGIN, 'codex', { releaseOwner: true, ownerId });
+    finishRefresh(true);
+
+    await expect(login).resolves.toMatchObject({ errorReason: 'login_cancelled' });
+    await expect(cancel).resolves.toBeUndefined();
+    expect(logoutAgent).not.toHaveBeenCalled();
+    expect(onCodexAuthChange).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
   it('re-broadcasts authoritative auth and rejects cancel when durable cleanup fails', async () => {
     const harness = new IpcHarness();
     const broadcast = vi.fn();

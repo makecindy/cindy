@@ -1,3 +1,4 @@
+import type { AgentLoginMode } from '@cindy/maker-core';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('codexAuthLogin');
@@ -26,7 +27,7 @@ export type CodexLoginResult = {
 type CodexLoginStartedListener = () => void;
 
 type PendingCodexLogin = {
-  mode: 'browser' | 'device-code' | 'local';
+  mode: AgentLoginMode;
   ownerId: string;
   promise: Promise<CodexLoginResult>;
 };
@@ -87,7 +88,7 @@ export function onCodexLoginStarted(listener: CodexLoginStartedListener): () => 
 }
 
 function invokeCodexLogin(
-  mode: 'browser' | 'device-code' | 'local',
+  mode: AgentLoginMode,
   ownerId: string,
 ): Promise<CodexLoginResult> {
   return window.electronAPI.maker.auth.triggerLogin(
@@ -97,7 +98,7 @@ function invokeCodexLogin(
 }
 
 function getOrStartCodexLogin(
-  mode: 'browser' | 'device-code' | 'local' = 'browser',
+  mode: AgentLoginMode = 'browser',
 ): PendingCodexLogin {
   if (pendingCodexLogin) {
     if (pendingCodexLogin.mode === mode) return pendingCodexLogin;
@@ -137,13 +138,13 @@ function getOrStartCodexLogin(
 }
 
 export function triggerCodexLoginOnce(
-  mode: 'browser' | 'device-code' | 'local' = 'browser',
+  mode: AgentLoginMode = 'browser',
 ): Promise<CodexLoginResult> {
   return getOrStartCodexLogin(mode).promise;
 }
 
 export function acquireCodexLogin(
-  mode: 'browser' | 'device-code' | 'local' = 'browser',
+  mode: AgentLoginMode = 'browser',
 ): CodexLoginLease {
   const pending = getOrStartCodexLogin(mode);
   const { ownerId, promise } = pending;

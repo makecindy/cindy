@@ -1358,7 +1358,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   }
 
   triggerLogin(opts?: AuthLoginOptions): Promise<AuthState> {
-    if (opts?.mode !== 'local' && this.devOAuthWritesBlocked()) {
+    if (opts?.mode !== 'local' && opts?.mode !== 'local-image' && this.devOAuthWritesBlocked()) {
       return Promise.resolve({
         authenticated: false,
         errorReason: 'dev_oauth_write_blocked',
@@ -1463,7 +1463,8 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         return { authenticated: false, errorReason: 'isolated_auth_cleanup_failed' };
       }
     }
-    localLogin: if (opts?.mode === 'local') {
+    const imageLogin = opts?.mode === 'local-image';
+    localLogin: if (opts?.mode === 'local' || imageLogin) {
       const owner = getActiveAppSession();
       const systemAuth = getSystemCodexAuthPath();
       const localAuth = path.join(this.codexHome, 'auth.json');
@@ -1513,6 +1514,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
             }
             if (acceptance === 'independent-login') {
               if (!stillCurrent()) return { authenticated: false, errorReason: 'login_cancelled' };
+              if (imageLogin) return { authenticated: false, errorReason: 'local_auth_unavailable' };
               break localLogin;
             }
           }
@@ -1521,7 +1523,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
           return { authenticated: false, errorReason: 'login_cancelled' };
         }
         bindNativeProviderAuth('openai', { sharedSystem: true });
-        await attachDefaultSubscriptionPool('openai');
+        if (!imageLogin) await attachDefaultSubscriptionPool('openai');
         if (!clearInvalidatedSystemCodexAuthMarker(this.codexHome)) {
           unbindNativeProviderAuth('openai', { revoked: true });
           return { authenticated: false, errorReason: 'auth_boundary_clear_failed' };
@@ -1537,19 +1539,23 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         this.loginCancellationOpen = false;
         await retainProviderPresentationAfterAuthChange('openai');
         if (!ownerCurrent()) return { authenticated: false, errorReason: 'login_cancelled' };
-        if (!stillCurrent()) return this.disconnectCodexOAuth().then(() => ({
-          authenticated: false, errorReason: 'login_cancelled',
-        }));
+        if (!stillCurrent()) {
+          const cancelled = { authenticated: false, errorReason: 'login_cancelled' };
+          return imageLogin ? cancelled : this.disconnectCodexOAuth().then(() => cancelled);
+        }
         await this.notifyCodexLoginSuccess();
         if (!ownerCurrent()) return { authenticated: false, errorReason: 'login_cancelled' };
-        if (!stillCurrent()) return this.disconnectCodexOAuth().then(() => ({
-          authenticated: false, errorReason: 'login_cancelled',
-        }));
+        if (!stillCurrent()) {
+          const cancelled = { authenticated: false, errorReason: 'login_cancelled' };
+          return imageLogin ? cancelled : this.disconnectCodexOAuth().then(() => cancelled);
+        }
         return { authenticated: true, authSource: 'oauth', identity: identity?.label, credentialScope: 'system-shared' };
       } catch {
         if (!stillCurrent()) return { authenticated: false, errorReason: 'login_cancelled' };
-        this.suppressSystemCodexReconcile = true;
-        writeInvalidatedSystemCodexAuthMarker(this.codexHome, systemAuth, CODEX_USER_DISCONNECT_REASON, localAuth);
+        if (!imageLogin) {
+          this.suppressSystemCodexReconcile = true;
+          writeInvalidatedSystemCodexAuthMarker(this.codexHome, systemAuth, CODEX_USER_DISCONNECT_REASON, localAuth);
+        }
         return { authenticated: false, errorReason: 'local_auth_unavailable' };
       }
     }

@@ -398,6 +398,20 @@ describe('providers page capabilities', () => {
     expect(apiCalls).not.toContain('maker.setProviderOrder');
   });
 
+  it('hides local image login for a connected remote OpenAI pool even when setup is available', async () => {
+    renderPage({
+      ...openai, subscriptionAccountPool: 'openai',
+      imageModels: [{ id: 'openai/gpt-image-2', name: 'GPT Image Gen' }],
+      availableMediaModelIds: [],
+    }, true, [], undefined, source => {
+      source.target = { kind: 'remote', deviceId: 'fixture-host', deviceName: 'Example computer' };
+      source.can = feature => feature === 'setup' || feature === 'disconnect';
+    });
+
+    expect(await screen.findByRole('button', { name: 'settings.providers.button.disconnect' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'settings.providers.openai.connect' })).toBeNull();
+  });
+
   it('continues auto-persisting the order of an ordinary new provider', async () => {
     const apiCalls: string[] = [];
     renderPage(openai, true, apiCalls, []);
