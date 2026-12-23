@@ -24,7 +24,7 @@ const focused = cindy?.window?.focused ?? false;
 具名页面还可以读取与其入口和已声明能力有关的字段。
 
 - `source:{instanceId,viewId,sessionId}`：Host 绑定的来源，全局页面的 sessionId 为 null。
-- `input`：开页输入，不需要 context 权限。
+- `input`：开页输入，不需要 context 权限。由 `message.selection` 打开时包含点击动作时保留的 AI 正文文字快照 `selection`；未点击时不自动共享选区。
 - `capabilities`：已安装版本声明且宿主支持的能力，用于探测支持情况。
 - `context`、`selection`：仅声明 context 的任务页面提供。正文页面可含 message/tool 投影；task 为开页时的标题、目录、模型快照。
 - `draft:{revision,selection}`：仅获准 draft 后提供；订阅只发版本与选区，不反复复制整份文档。
@@ -138,7 +138,7 @@ await publish();
 ### 完整示例
 
 [host-ui 示例](examples/interactive-pages/host-ui/) 包含真实清单、后台和官方 SDK 页面，演示原生入口、折叠侧栏、附件交接与重命名、输入补全、统一设置、
-全局/任务视图、命令、草稿和宿主操作。使用示例时按 §2 填写 `minCindyVersion`，
+AI 回复选区动作、全局/任务视图、命令、草稿和宿主操作。使用示例时按 §2 填写 `minCindyVersion`，
 并让用户提供图标或明确同意生成图标，不能生成占位色块。
 用包含本章实现的宿主执行 `ghost_forge_pack`；安装另需用户指示。验收应覆盖安装/更新整版确认、无分项记录的已装插件能力可用、旧插件无感兼容、
 无候选历史消息不通信，以及关闭/撤权后停止投递。

@@ -561,6 +561,38 @@ describe('MCP App persistence and IPC wiring', () => {
     await rejected;
     expect(signal!.aborted).toBe(true);
   });
+  it('accepts selection input only for message.selection actions while preserving session and value checks', async () => {
+    state.plugin = {
+      host: {
+        contributions: [
+          { id: 'apply', title: 'Apply', position: 'message.selection', tool: 'apply',
+            arguments: { scope: 'fixed', selection: 'forged' }, match: { roles: ['assistant'] } },
+          { id: 'menu', title: 'Menu', position: 'message.menu', tool: 'apply' },
+        ],
+      },
+      config: { id: 'plugin-source', url: '', transport: 'in-process', plugin: { assertCurrent() {} } as AppServerConfig['plugin'] },
+    };
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const input = { op: 'plugin-action', instanceId: 'local__demo', id: 'apply', selection: 'Exact selected snippet' };
+    state.action.mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] });
+    expect(await state.handle!(event, 'task', input)).toEqual({ content: [{ type: 'text', text: 'ok' }] });
+    expect(state.action.mock.calls[0]?.slice(0, 5)).toEqual(['renderer:1', 'task',
+      expect.objectContaining({ id: 'apply', config: state.plugin.config }), 'apply',
+      { scope: 'fixed', selection: 'Exact selected snippet' }]);
+    state.action.mockClear();
+    for (const selection of [undefined, null, 3, {}, '', '   ', 'x'.repeat(128001)]) {
+      await expect(state.handle!(event, 'task', { ...input, selection })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    }
+    await expect(state.handle!(event, 'task', { ...input, value: 'forged' })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    await expect(state.handle!(event, 'task', { ...input, input: { selection: 'Exact selected snippet' } }))
+      .rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    await expect(state.handle!(event, 'task', { ...input, requestId: 'request' })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    await expect(state.handle!(event, 'task', { ...input, id: 'menu' })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    expect(state.action).not.toHaveBeenCalled();
+    state.session.remoteHostId = 'ssh-host';
+    await expect(state.handle!(event, 'task', input)).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+    expect(state.action).not.toHaveBeenCalled();
+  });
   it('routes registered settings through the original service and refuses a revoked source', async () => {
     const settings = [{ id: 'enabled', title: 'Enabled', type: 'boolean' as const, default: true }];
     state.plugin = { host: { settings }, config: { id: 'plugin-source', url: '', transport: 'in-process',
