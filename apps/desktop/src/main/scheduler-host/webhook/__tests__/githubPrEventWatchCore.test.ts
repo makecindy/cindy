@@ -16,7 +16,11 @@ function setup(notify = vi.fn<Notify>(async () => {})) {
   const covered = new Set<string>();
   const core = new GithubPrEventWatch({ source, notify, onNotified: () => undefined, onNotifyFailed });
   const watch = { sync: (urls: string[]) => core.sync(urls, (url) => covered.has(url)), stop: () => core.stop() };
-  return { watch, covered, source, stopSource, notify, onNotifyFailed, send: (url: string, signal: GithubPrSignal) => emit.get(url)!(signal) };
+  const follow = async (...urls: string[]) => {
+    watch.sync(urls);
+    await vi.advanceTimersByTimeAsync(30_000);
+  };
+  return { watch, follow, covered, source, stopSource, notify, onNotifyFailed, send: (url: string, signal: GithubPrSignal) => emit.get(url)!(signal) };
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -43,33 +47,12 @@ it('listens to every followed PR and closes only the one that is dropped', async
   expect(source).toHaveBeenCalledTimes(25);
 });
 
-it('merges a burst into one refresh and keeps the review and state hints', async () => {
-  const { watch, notify, send } = setup();
-  watch.sync([pr(1)]);
-  await vi.advanceTimersByTimeAsync(30_000);
-  for (const signal of ['attached', 'activity', 'review', 'state'] as const) send(pr(1), signal);
-  await vi.advanceTimersByTimeAsync(1_000);
-  expect(notify).toHaveBeenCalledExactlyOnceWith([pr(1)], expect.any(Function), {
-    reason: 'event', notify: [pr(1)], reviews: [pr(1)], closed: [pr(1)],
-  });
-});
-
-it('reconciles after attaching without claiming that something happened', async () => {
-  const { watch, notify, send } = setup();
-  watch.sync([pr(1)]);
-  await vi.advanceTimersByTimeAsync(30_000);
-  send(pr(1), 'attached');
-  await vi.advanceTimersByTimeAsync(1_000);
-  expect(notify).toHaveBeenCalledExactlyOnceWith([pr(1)], expect.any(Function), { reason: 'reconnect', notify: [pr(1)] });
-});
-
 it('runs one trailing refresh for events that arrive during a refresh', async () => {
   let finish!: () => void;
   const notify = vi.fn<Notify>(async () => {});
   notify.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
-  const { watch, send } = setup(notify);
-  watch.sync([pr(1)]);
-  await vi.advanceTimersByTimeAsync(30_000);
+  const { follow, send } = setup(notify);
+  await follow(pr(1));
   send(pr(1), 'activity');
   await vi.advanceTimersByTimeAsync(1_000);
   send(pr(1), 'activity');
@@ -83,9 +66,8 @@ it('runs one trailing refresh for events that arrive during a refresh', async ()
 });
 
 it('keeps a deferred retry valid while other PRs change, and invalidates it once the PR is dropped', async () => {
-  const { watch, notify, send, stopSource } = setup();
-  watch.sync([pr(1), pr(2)]);
-  await vi.advanceTimersByTimeAsync(30_000);
+  const { watch, follow, notify, send, stopSource } = setup();
+  await follow(pr(1), pr(2));
   send(pr(1), 'activity');
   await vi.advanceTimersByTimeAsync(1_000);
   const isCurrent = notify.mock.calls[0]![1] as () => boolean;
@@ -102,9 +84,8 @@ it('keeps a deferred retry valid while other PRs change, and invalidates it once
 it('keeps refreshing after failed refreshes', async () => {
   const notify = vi.fn<Notify>(async () => {});
   notify.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
-  const { watch, onNotifyFailed, send } = setup(notify);
-  watch.sync([pr(1)]);
-  await vi.advanceTimersByTimeAsync(30_000);
+  const { follow, onNotifyFailed, send } = setup(notify);
+  await follow(pr(1));
   for (let i = 0; i < 3; i += 1) {
     send(pr(1), 'activity');
     await vi.advanceTimersByTimeAsync(1_000);
@@ -114,9 +95,8 @@ it('keeps refreshing after failed refreshes', async () => {
 });
 
 it('stops everything and ignores later syncs', async () => {
-  const { watch, source, stopSource } = setup();
-  watch.sync([pr(1)]);
-  await vi.advanceTimersByTimeAsync(30_000);
+  const { watch, follow, source, stopSource } = setup();
+  await follow(pr(1));
   watch.stop();
   watch.sync([pr(2)]);
   await vi.advanceTimersByTimeAsync(60_000);
@@ -125,9 +105,8 @@ it('stops everything and ignores later syncs', async () => {
 });
 
 it('keeps a deferred retry valid when the GitHub App takes over a PR that is still followed', async () => {
-  const { watch, covered, notify, send, stopSource } = setup();
-  watch.sync([pr(1)]);
-  await vi.advanceTimersByTimeAsync(30_000);
+  const { watch, follow, covered, notify, send, stopSource } = setup();
+  await follow(pr(1));
   send(pr(1), 'activity');
   await vi.advanceTimersByTimeAsync(1_000);
   const isCurrent = notify.mock.calls[0]![1] as () => boolean;
@@ -143,10 +122,11 @@ it.each([
   { signals: ['status'], refresh: { reason: 'event', notify: [] } },
   { signals: ['attached', 'status'], refresh: { reason: 'reconnect', notify: [pr(1)] } },
   { signals: ['status', 'activity'], refresh: { reason: 'event', notify: [pr(1)] } },
-] as const)('turns $signals into the matching refresh', async ({ signals, refresh }) => {
-  const { watch, notify, send } = setup();
-  watch.sync([pr(1)]);
-  await vi.advanceTimersByTimeAsync(30_000);
+  { signals: ['attached'], refresh: { reason: 'reconnect', notify: [pr(1)] } },
+  { signals: ['attached', 'activity', 'review', 'state'], refresh: { reason: 'event', notify: [pr(1)], reviews: [pr(1)], closed: [pr(1)] } },
+] as const)('turns $signals into one matching refresh', async ({ signals, refresh }) => {
+  const { follow, notify, send } = setup();
+  await follow(pr(1));
   for (const signal of signals) send(pr(1), signal);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(notify).toHaveBeenCalledExactlyOnceWith([pr(1)], expect.any(Function), refresh);

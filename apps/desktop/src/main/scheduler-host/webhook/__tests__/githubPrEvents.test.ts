@@ -2,22 +2,10 @@ import { EventEmitter } from 'node:events';
 import type { Schedule, Scheduler } from '@cindy/maker-scheduler';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-  supported: true, upToDate: false,
-  install: vi.fn(async () => '/managed/gh-2.108'),
-  source: vi.fn<(url: string, onSignal: unknown) => () => void>(() => () => undefined),
-  binary: undefined as undefined | (() => Promise<string>),
-}));
-vi.mock('../../../git-context/ghArtifact.js', () => ({
-  ghArtifact: () => mocks.supported ? { id: 'gh', version: '2.108.0' } : undefined,
-}));
-vi.mock('../../../git-context/ghBinary.js', () => ({ resolveGhBinary: async () => '/existing/gh' }));
-vi.mock('../../../git-context/githubSetup.js', () => ({ isGhUpToDate: async () => mocks.upToDate }));
+const mocks = vi.hoisted(() => ({ source: vi.fn<(url: string, onSignal: unknown) => () => void>(() => () => undefined) }));
 vi.mock('../../../git-context/ghCliTokenSource.js', () => ({ ghAccountEnv: () => ({}) }));
-vi.mock('../../../git-context/ghInstall.desktop.js', () => ({ installManagedGh: mocks.install }));
-vi.mock('../ghEventSourceCore.js', () => ({
-  createGhEventSource: (deps: { binary(): Promise<string> }) => { mocks.binary = deps.binary; return mocks.source; },
-}));
+vi.mock('../../../git-context/ghInstall.desktop.js', () => ({ currentGhBinary: vi.fn() }));
+vi.mock('../ghEventSourceCore.js', () => ({ createGhEventSource: () => mocks.source }));
 
 import { startGithubPrEvents } from '../githubPrEvents.desktop';
 
@@ -39,7 +27,7 @@ function start(schedules: Schedule[], covered = { value: false }, scheduler = ne
   return { scheduler, covered };
 }
 
-beforeEach(() => { vi.useFakeTimers(); mocks.supported = true; mocks.upToDate = false; });
+beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); vi.clearAllMocks(); });
 
 it('restores followed PRs on start and shares one listener between tasks', async () => {
@@ -69,23 +57,6 @@ it('picks up a newly followed PR and closes its listener when the follow is paus
   scheduler.emit('changed');
   await vi.advanceTimersByTimeAsync(0);
   expect(close).toHaveBeenCalledOnce();
-});
-
-it('reuses a recent gh and otherwise installs the current one', async () => {
-  start([]);
-  mocks.upToDate = true;
-  expect(await mocks.binary!()).toBe('/existing/gh');
-  expect(mocks.install).not.toHaveBeenCalled();
-  mocks.upToDate = false;
-  expect(await mocks.binary!()).toBe('/managed/gh-2.108');
-});
-
-it('does nothing on platforms without an event release', async () => {
-  mocks.supported = false;
-  const { scheduler } = start([follow('a')]);
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(mocks.source).not.toHaveBeenCalled();
-  expect(scheduler.listenerCount('changed')).toBe(0);
 });
 
 it('ignores a schedule read that was overtaken by a pause', async () => {

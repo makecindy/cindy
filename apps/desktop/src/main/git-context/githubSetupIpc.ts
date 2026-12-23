@@ -118,7 +118,7 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
   const root = path.join(app.getPath('userData'), 'managed-tools');
   configureManagedGhRoot(root);
   void exposeInstalledManagedGh().catch(() => undefined);
-  app.once('will-quit', scheduleManagedGhUpgrade());
+  scheduleManagedGhUpgrade();
   const changed = () => {
     getSharedGhCliTokenSource().invalidate();
     invalidateStatuses();

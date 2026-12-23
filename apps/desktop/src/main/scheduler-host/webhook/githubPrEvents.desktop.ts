@@ -1,13 +1,13 @@
 import type { Scheduler } from '@cindy/maker-scheduler';
 import { ghAccountEnv } from '../../git-context/ghCliTokenSource.js';
+import { currentGhBinary } from '../../git-context/ghInstall.desktop.js';
 import { createFailureStreakLog } from './failureLogCore.js';
-import { ghEventBinary, ghEventsSupported } from './ghEventBinary.js';
 import { createGhEventSource } from './ghEventSourceCore.js';
 import { followedGithubPrs } from './github.js';
 import { GithubPrEventWatch, type GithubPrEventWatchDeps } from './githubPrEventWatchCore.js';
 import { runDetached, type WebhookLogger } from './scheduleWebhookCore.js';
 
-const COVERAGE_CHECK_MS = 30_000;
+const RECHECK_MS = 30_000;
 
 export interface GithubPrEventsDeps {
   scheduler: Pick<Scheduler, 'list' | 'on' | 'off'>;
@@ -17,13 +17,11 @@ export interface GithubPrEventsDeps {
 }
 
 export function startGithubPrEvents({ scheduler, logger, coveredByApp, notify }: GithubPrEventsDeps): () => void {
-  if (!ghEventsSupported()) return () => undefined;
-  let stopped = false;
   const refreshLog = createFailureStreakLog(logger, 'refresh');
   const readLog = createFailureStreakLog(logger, 'schedule-read');
   const watch = new GithubPrEventWatch({
     source: createGhEventSource({
-      binary: ghEventBinary,
+      binary: currentGhBinary,
       env: () => ({ ...ghAccountEnv(), NO_COLOR: '1', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' }),
       logger,
     }),
@@ -31,44 +29,27 @@ export function startGithubPrEvents({ scheduler, logger, coveredByApp, notify }:
     onNotified: refreshLog.recovered,
     onNotifyFailed: refreshLog.failed,
   });
-  let followed: string[] = [];
-  let stale = false;
-  let reading = false;
-  const syncCoverage = () => watch.sync(followed, coveredByApp);
+  let revision = 0;
   const read = async () => {
-    if (reading) return;
-    reading = true;
+    const current = ++revision;
     try {
-      while (stale && !stopped) {
-        stale = false;
-        const schedules = await scheduler.list();
-        if (stale) continue;
-        followed = followedGithubPrs(schedules);
-        syncCoverage();
-        readLog.recovered();
-      }
+      const schedules = await scheduler.list();
+      if (current !== revision) return;
+      watch.sync(followedGithubPrs(schedules), coveredByApp);
+      readLog.recovered();
     } catch (error) {
-      stale = true;
-      if (!stopped) readLog.failed(error);
-    } finally {
-      reading = false;
+      if (current === revision) readLog.failed(error);
     }
   };
-  const reload = () => {
-    stale = true;
-    void runDetached(read);
-  };
+  const reload = () => { void runDetached(read); };
   scheduler.on('changed', reload);
-  const coverageTimer = runDetached(() => setInterval(() => {
-    if (stale) void read();
-    else syncCoverage();
-  }, COVERAGE_CHECK_MS));
-  coverageTimer.unref();
+  const timer = setInterval(reload, RECHECK_MS);
+  timer.unref();
   reload();
   return () => {
     scheduler.off('changed', reload);
-    clearInterval(coverageTimer);
-    stopped = true;
+    clearInterval(timer);
+    revision += 1;
     watch.stop();
   };
 }
