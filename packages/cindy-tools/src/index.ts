@@ -47,6 +47,7 @@ export type {
   CindyGhostManualRequest,
   CindyGhostManualIndexItem,
   CindyGhostManualResult,
+  CindyRemoteGhostSummary,
   CindyGhostSetupAllowedAction,
   CindyGhostSetupAssessment,
   CindyGhostSetupPlan,

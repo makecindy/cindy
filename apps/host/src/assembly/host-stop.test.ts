@@ -1,0 +1,270 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import test, { type TestContext } from 'node:test';
+import { HostStopDrainError, remoteEdgeHandoffAllowed, type HostStopOwner } from '../agent/hostStopCore.ts';
+import { createOwnerBoundaryStop } from '../agent/owner-boundary.ts';
+import { finishHostShutdown } from '../finish-host-shutdown.ts';
+import { createHostServer } from '../server.mjs';
+import { assembleHostStop, finishHostStop } from './host-stop.ts';
+
+const token = 'synthetic-stop-token';
+const instanceId = 'synthetic-stop-instance';
+const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+const openGates = { authClosed: false, authenticated: true, identityReady: true, boundaryPending: false, ownershipLost: false };
+
+function signals() {
+  const listeners = new Map<string, () => void>();
+  return {
+    once(event: 'SIGINT' | 'SIGTERM', listener: () => void) { listeners.set(event, listener); },
+    emit(event: 'SIGINT' | 'SIGTERM') { listeners.get(event)?.(); },
+  };
+}
+
+async function receiver(t: TestContext, deps: Record<string, unknown> = {}) {
+  const owners: HostStopOwner[] = [];
+  const started = Promise.withResolvers<HostStopOwner>();
+  const target = signals();
+  const ownership = new AbortController();
+  const hostStop = assembleHostStop(owner => { owners.push(owner); started.resolve(owner); }, target, ownership.signal);
+  const server = createHostServer({ token, instanceId, claimStop: hostStop.claimStop, ...deps });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const stop = async (body: Record<string, unknown>) => {
+    const reply = await fetch(origin + '/control/stop', { method: 'POST', headers, body: JSON.stringify({ instanceId, ...body }) });
+    return { status: reply.status, body: await reply.json() as unknown };
+  };
+  return { owners, started: started.promise, target, ownership, hostStop, server, origin, stop };
+}
+
+for (const [body, intent] of [[{}, 'user'], [{ reason: 'user' }, 'user'], [{ reason: 'uninstall' }, 'uninstall'],
+  [{ upgrade: true }, 'upgrade'], [{ upgrade: true, reason: 'upgrade' }, 'upgrade']] as const) {
+  test(`a checked stop ${JSON.stringify(body)} reaches the stop owner as ${intent} and never qualifies for remote edge handoff`, async t => {
+    const host = await receiver(t);
+    assert.deepEqual(await host.stop(body), { status: 202, body: { stopping: true } });
+    const owner = await host.started;
+    assert.deepEqual(owner, { source: 'control', intent, handoff: false });
+    assert.equal(remoteEdgeHandoffAllowed(owner, openGates), false);
+    host.target.emit('SIGTERM');
+    host.ownership.abort();
+    assert.equal(host.owners.length, 1);
+  });
+}
+
+test('contradictory or unclassifiable stop bodies are refused before any stop is claimed', async t => {
+  const host = await receiver(t);
+  for (const body of [{ upgrade: true, reason: 'uninstall' }, { upgrade: true, reason: 'user' }, { upgrade: false, reason: 'upgrade' },
+    { upgrade: 'true' }, { reason: 'restart' }, { reason: null }]) {
+    assert.deepEqual(await host.stop(body), { status: 400, body: { error: 'stop_intent_conflict' } }, JSON.stringify(body));
+  }
+  assert.equal(host.owners.length, 0);
+  assert.deepEqual(await host.stop({ upgrade: false }), { status: 202, body: { stopping: true } });
+  assert.deepEqual(await host.started, { source: 'control', intent: 'user', handoff: false });
+});
+
+test('an accepted uninstall owns the stop even when SIGTERM lands before its reply has finished', async t => {
+  const host = await receiver(t);
+  const claim = host.hostStop.claimStop('uninstall');
+  assert.equal(claim.status, 'accepted');
+  assert.deepEqual(await host.stop({ upgrade: true }), { status: 409, body: { error: 'stop_intent_conflict' } });
+  assert.deepEqual(await host.stop({ reason: 'user' }), { status: 409, body: { error: 'stop_intent_conflict' } });
+  assert.equal(host.owners.length, 0);
+  host.target.emit('SIGTERM');
+  const owner = await host.started;
+  assert.deepEqual(owner, { source: 'control', intent: 'uninstall', handoff: false });
+  assert.equal(remoteEdgeHandoffAllowed(owner, openGates), false);
+  if (claim.status === 'accepted') claim.start();
+  assert.deepEqual(await host.stop({ reason: 'uninstall' }), { status: 202, body: { stopping: true } });
+  assert.deepEqual(await host.stop({ upgrade: true }), { status: 503, body: { error: 'host_stopping' } });
+  assert.equal(host.owners.length, 1);
+});
+
+test('a duplicate request with the same intent joins the pending owner, and a withdrawn claim frees the slot', async t => {
+  const host = await receiver(t);
+  const abandoned = host.hostStop.claimStop('upgrade');
+  assert.equal(abandoned.status, 'accepted');
+  if (abandoned.status === 'accepted') abandoned.withdraw();
+  const pending = host.hostStop.claimStop('uninstall');
+  assert.equal(pending.status, 'accepted');
+  assert.deepEqual(await host.stop({ reason: 'uninstall' }), { status: 202, body: { stopping: true } });
+  assert.deepEqual(await host.started, { source: 'control', intent: 'uninstall', handoff: false });
+  if (pending.status === 'accepted') { pending.withdraw(); pending.start(); }
+  assert.equal(host.owners.length, 1);
+});
+
+async function deliverThroughHandler(server: ReturnType<typeof createHostServer>, body: Record<string, unknown>, closeWhileReading: boolean) {
+  const response = Object.assign(new EventEmitter(), {
+    destroyed: false, closed: false, status: 0,
+    setHeader() {}, writeHead(status: number) { this.status = status; }, end() {},
+  });
+  const hangUp = () => { response.destroyed = response.closed = true; response.emit('close'); };
+  const request = Object.assign(new EventEmitter(), {
+    method: 'POST', url: '/control/stop',
+    headers: { host: '127.0.0.1:43210', authorization: 'Bearer ' + token },
+    socket: { localPort: 43210, remoteAddress: '127.0.0.1' },
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from(JSON.stringify({ instanceId, ...body }));
+      if (closeWhileReading) hangUp();
+    },
+  });
+  await (server.listeners('request')[0] as (request: unknown, response: unknown) => Promise<void>)(request, response);
+  return { response, hangUp };
+}
+
+test('a stop whose reply closed while its body was read claims nothing, so later stops and signals keep their own intent', async t => {
+  const host = await receiver(t);
+  const early = await deliverThroughHandler(host.server, { reason: 'user' }, true);
+  assert.equal(early.response.status, 0);
+  assert.equal(host.hostStop.claimStop('upgrade').status, 'accepted');
+  assert.equal(host.owners.length, 0);
+
+  const signalled = await receiver(t);
+  await deliverThroughHandler(signalled.server, { reason: 'uninstall' }, true);
+  signalled.target.emit('SIGTERM');
+  assert.deepEqual(await signalled.started, { source: 'sigterm', intent: null, handoff: true });
+
+  const held = await receiver(t);
+  const pending = held.hostStop.claimStop('user');
+  await deliverThroughHandler(held.server, { reason: 'user' }, true);
+  await deliverThroughHandler(held.server, { upgrade: true }, true);
+  assert.equal(held.hostStop.claimStop('upgrade').status, 'conflict');
+  if (pending.status === 'accepted') pending.start();
+  assert.deepEqual(await held.started, { source: 'control', intent: 'user', handoff: false });
+
+  const delivered = await receiver(t);
+  const late = await deliverThroughHandler(delivered.server, { reason: 'user' }, false);
+  assert.equal(late.response.status, 202);
+  late.hangUp();
+  assert.equal(delivered.hostStop.claimStop('upgrade').status, 'accepted');
+  assert.equal(delivered.owners.length, 0);
+});
+
+test('an idle SIGTERM keeps its own handoff eligibility while SIGINT, ownership loss and internal stops never gain it', async t => {
+  const sigterm = await receiver(t);
+  sigterm.target.emit('SIGTERM');
+  const owner = await sigterm.started;
+  assert.deepEqual(owner, { source: 'sigterm', intent: null, handoff: true });
+  assert.equal(remoteEdgeHandoffAllowed(owner, openGates), true);
+  for (const gate of ['authClosed', 'boundaryPending', 'ownershipLost'] as const)
+    assert.equal(remoteEdgeHandoffAllowed(owner, { ...openGates, [gate]: true }), false, gate);
+  for (const gate of ['authenticated', 'identityReady'] as const)
+    assert.equal(remoteEdgeHandoffAllowed(owner, { ...openGates, [gate]: false }), false, gate);
+  assert.deepEqual(await sigterm.stop({ upgrade: true }), { status: 503, body: { error: 'host_stopping' } });
+
+  const sigint = await receiver(t);
+  sigint.target.emit('SIGINT');
+  sigint.target.emit('SIGTERM');
+  assert.deepEqual(await sigint.started, { source: 'sigint', intent: null, handoff: false });
+  assert.equal(sigint.owners.length, 1);
+
+  const lost = await receiver(t);
+  lost.ownership.abort();
+  lost.target.emit('SIGTERM');
+  assert.deepEqual(await lost.started, { source: 'ownership', intent: null, handoff: false });
+
+  const internal = await receiver(t);
+  internal.hostStop.stop();
+  internal.target.emit('SIGTERM');
+  assert.deepEqual(await internal.started, { source: 'internal', intent: null, handoff: false });
+  assert.equal(internal.owners.length, 1);
+});
+
+function terminalPorts(t: TestContext, server: Parameters<typeof finishHostShutdown>[1], overrides: Partial<{
+  finishClean(): Promise<void>; closeAfter(): Promise<void>; ownershipLost(): boolean;
+}> = {}) {
+  const calls = { clean: 0, closed: 0, errors: [] as string[], failed: 0, released: 0 };
+  const ports = {
+    shutdown: () => finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), server, {
+      async handoff() {}, async prepare() {}, async dispose() {}, async stopProxy() {}, closeResources() {},
+      releaseService() { calls.released++; },
+    }),
+    finishClean: overrides.finishClean ?? (async () => { calls.clean++; }),
+    closeAfter: overrides.closeAfter ?? (async () => { calls.closed++; }),
+    ownershipLost: overrides.ownershipLost ?? (() => false),
+  };
+  const report = { error(message: string) { calls.errors.push(message); }, fail() { calls.failed++; } };
+  t.after(() => server.closeAllConnections());
+  return { calls, ports, report };
+}
+
+async function businessInFlight(t: TestContext) {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const host = await receiver(t, { async listSessions() { entered.resolve(); await release.promise; return []; } });
+  const business = fetch(host.origin + '/sessions', { headers: { authorization: 'Bearer ' + token } });
+  t.after(async () => { release.resolve(); await Promise.allSettled([business]); });
+  await entered.promise;
+  return { ...host, release: release.resolve, business };
+}
+
+test('a request still running at the drain deadline fails the stop, skips the clean record and cannot flip to success later', { timeout: 5000 }, async t => {
+  const host = await businessInFlight(t);
+  const { calls, ports, report } = terminalPorts(t, host.server);
+  const owner: HostStopOwner = { source: 'control', intent: 'upgrade', handoff: false };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settled = finishHostStop(owner, ports, report);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(4_999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.closed, 0);
+  t.mock.timers.tick(1);
+  const outcome = await settled;
+  t.mock.timers.reset();
+  assert.equal(outcome.status, 'failed');
+  assert.ok(outcome.errors[0] instanceof AggregateError);
+  assert.ok((outcome.errors[0] as AggregateError).errors.some(error => error instanceof HostStopDrainError));
+  assert.deepEqual({ clean: calls.clean, closed: calls.closed, failed: calls.failed, released: calls.released }, { clean: 0, closed: 1, failed: 1, released: 1 });
+  assert.deepEqual(calls.errors, ['cindy-host shutdown failed: Host shutdown did not complete cleanly']);
+  host.release();
+  await Promise.allSettled([host.business]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(outcome.status, 'failed');
+  assert.ok(Object.isFrozen(outcome));
+  assert.equal(calls.clean, 0);
+  assert.equal(calls.failed, 1);
+});
+
+test('a request that finishes one tick before the drain deadline completes the stop and records the clean exit once', { timeout: 5000 }, async t => {
+  const host = await businessInFlight(t);
+  const { calls, ports, report } = terminalPorts(t, host.server);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settled = finishHostStop({ source: 'sigterm', intent: null, handoff: true }, ports, report);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(4_999);
+  host.release();
+  assert.equal((await host.business).status, 200);
+  const outcome = await settled;
+  t.mock.timers.tick(1);
+  t.mock.timers.reset();
+  assert.equal(outcome.status, 'completed');
+  assert.deepEqual({ clean: calls.clean, closed: calls.closed, failed: calls.failed }, { clean: 1, closed: 1, failed: 0 });
+  assert.deepEqual(calls.errors, []);
+});
+
+test('clean-record and release failures fail the stop with the first error kept and no unhandled rejection', async t => {
+  const host = await receiver(t);
+  const checkpoint = new Error('checkpoint failed');
+  const release = new Error('release failed');
+  const { calls, ports, report } = terminalPorts(t, host.server, {
+    finishClean: async () => { throw checkpoint; },
+    closeAfter: async () => { throw release; },
+  });
+  const outcome = await finishHostStop({ source: 'control', intent: 'user', handoff: false }, ports, report);
+  assert.equal(outcome.status, 'failed');
+  assert.deepEqual(outcome.errors, [checkpoint, release]);
+  assert.deepEqual(calls.errors, ['cindy-host shutdown failed: checkpoint failed']);
+  assert.equal(calls.failed, 1);
+});
+
+test('losing profile ownership during a requested stop is an aborted stop, not a completed one', async t => {
+  for (const [source, failed] of [['control', 1], ['sigterm', 1], ['ownership', 0]] as const) {
+    const host = await receiver(t);
+    const { calls, ports, report } = terminalPorts(t, host.server, { ownershipLost: () => true });
+    const outcome = await finishHostStop({ source, intent: source === 'control' ? 'upgrade' : null, handoff: false }, ports, report);
+    assert.equal(outcome.status, 'aborted', source);
+    assert.equal(calls.clean, 0, source);
+    assert.equal(calls.closed, 1, source);
+    assert.equal(calls.failed, failed, source);
+  }
+});

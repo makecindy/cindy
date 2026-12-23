@@ -13,10 +13,17 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 import { PluginTargetSlot, type PluginTargetAdapter, type PluginTargetReceipt, type PluginTargetStore } from '../pluginTargetSlot.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { ensurePluginTaskApproval, pluginCapabilityApproval, PluginTaskApprovalGate } from '../taskCapability.js';
+import { handlePluginTaskRequest } from '../taskSlot.js';
+import type { InstalledGhost } from '../../../shared/ghost.js';
 
 const loadPipe = createGhostProductionCallbacks<{
   send(event: { sender: { id: number; isDestroyed(): boolean } }, payload: unknown): Promise<unknown>;
 }>({ variables: ['executionPipe'], callbacks: { send: ['ipcMain.handle', 'ghost-pipe:send'] } });
+const loadConsentPipe = createGhostProductionCallbacks<{
+  send(event: { sender: { id: number; isDestroyed(): boolean } }, payload: unknown): Promise<unknown>;
+}>({ functions: ['requestPluginTaskApproval'], variables: ['executionPipe', 'taskApprovalGate'],
+  callbacks: { send: ['ipcMain.handle', 'ghost-pipe:send'] } });
 
 const receipts = new Map<string, PluginTargetReceipt>();
 const key = (pluginId: string, requestKey: string) => JSON.stringify([pluginId, requestKey]);
@@ -372,6 +379,42 @@ describe('plugin target queries and delivery', () => {
     })).toEqual({ ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message: 'UNSUPPORTED_CAPABILITY', retryable: false } });
     expect(tasks).not.toHaveBeenCalled(); expect(approval).not.toHaveBeenCalled();
     expect(f.send).not.toHaveBeenCalled(); expect(receipts.size).toBe(0);
+  });
+  it('asks the main window for tasks then targets on first target use and keeps a declined capability quiet', async () => {
+    const f = fixture();
+    const ghost = { enabled: true, dir: '/fixture/plugin', approval: { state: 'approved', revision: 'r1' },
+      manifest: { schemaVersion: 3, id: 'plugin', name: 'Plugin', version: '1.0.0', kind: 'chip', entry: 'main.js',
+        agent: { tasks: true, targets: true, observe: true } } } as InstalledGhost;
+    const prompts: string[][] = [];
+    const answers = [true, true, false];
+    const flags: Record<string, keyof InstalledGhost> = {
+      tasks: 'taskCapabilityApproved', targets: 'targetCapabilityApproved', observe: 'observeCapabilityApproved',
+    };
+    const approveTaskCapability = vi.fn(async (_id: string, _revision: string, _current: () => boolean, capability: string) => {
+      Object.assign(ghost, { [flags[capability]!]: true });
+      return true;
+    });
+    const { send } = loadConsentPipe({
+      ghostIdForLogicWebContents: () => 'plugin', requireGhostAvailableForActiveSession: () => {},
+      getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+      findGhostForInstanceId: () => ghost, isCurrentPluginInteraction: () => true, getGhostManager: () => ({ approveTaskCapability }),
+      PluginTaskApprovalGate, ensurePluginTaskApproval, pluginCapabilityApproval, handlePluginTaskRequest, pluginTaskHandler: null,
+      getDeepLinkMainWindow: () => ({ webContents: {} }), isTrustedAppRendererWindow: () => true,
+      createWindowGhostInstallConsentPrompt: () => async ({ facts }: { facts: { added: Array<{ key: string }> } }) => {
+        prompts.push(facts.added.map(item => item.key));
+        return answers.shift() ?? false;
+      },
+      pluginTargetAuthorizationRevision: () => 'approved-install', pluginTargetSlot: f.slot,
+    });
+    const sender = { id: 1, isDestroyed: () => false };
+    const denied = { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
+    expect(await send({ sender }, { type: 'targets-request', kind: 'list', targetKind: 'task' })).toMatchObject({ ok: true });
+    expect(prompts).toEqual([['agent:tasks'], ['agent:targets']]);
+    const observe = { type: 'observe-request', kind: 'project-tasks', project: 'consent-project' };
+    expect(await send({ sender }, observe)).toEqual(denied);
+    expect(await send({ sender }, observe)).toEqual(denied);
+    expect(prompts).toEqual([['agent:tasks'], ['agent:targets'], ['agent:observe']]);
+    expect(approveTaskCapability.mock.calls.map(call => call[3])).toEqual(['tasks', 'targets']);
   });
   it('records accepted target input once and preserves the Host parent across receipt replay', async () => {
     const f = fixture();

@@ -155,8 +155,7 @@ import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/se
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../../../desktop/src/main/maker-ipc/sessionControlRuntimeWriter.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
-import { admitPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
-import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
+import { admitLocalPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineLocalAdmission.js';
 import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { getPluginEngineHandoffWindow, getPluginEngineResumeSupport } from '../../../desktop/src/main/maker-host/pluginEngineModelCache.js';
 import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
@@ -469,7 +468,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     cancelPendingRemoteStart: undefined,
     canSwitchCompletedAutomationSession: undefined,
     resolveBuiltinPermissionMode: undefined,
-    admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()),
+    admitPluginEngineTarget: admitLocalPluginEngineSwitchTarget,
     admitRemotePluginEngineTarget: undefined,
     describePluginEngine,
     resolveHandoffWindow: async ({ sessionId, agent, model, providerId, agentDeviceId }) => {

@@ -48,3 +48,41 @@ describe('resolveActivePluginEngine host provider catalogue', () => {
     )).toBeNull();
   });
 });
+
+describe('resolveActivePluginEngine saved remote model', () => {
+  const local: PluginEngineChoice = {
+    key: 'agy-plugin:agy',
+    providerId: 'acp-plugin:agy-plugin:agy',
+    ghostId: 'agy-plugin',
+    harnessId: 'agy',
+    name: 'Synthetic agent',
+    availability: { state: 'available' },
+    models: [{ id: 'gemini-saved', displayName: 'Saved', efforts: ['low', 'high'], defaultEffort: 'low' }],
+    permissionModes: [{ id: 'default', displayName: 'Default' }],
+    defaultPermissionMode: 'default',
+  };
+  const remote: PluginEngineChoice = { ...local, deviceId: 'computer-b', deviceName: 'Computer B' };
+  const saved = { providerId: remote.providerId, deviceId: 'computer-b', modelId: 'gemini-saved', effort: 'high' as const };
+
+  it('keeps the saved model while the remote engine has not reported its list, then resolves it when the list arrives', () => {
+    const waiting = resolveActivePluginEngine([local, { ...remote, models: [] }], saved);
+    expect(waiting).toMatchObject({ engine: { deviceId: 'computer-b' }, modelId: 'gemini-saved' });
+    expect(resolveActivePluginEngine([local, remote], saved))
+      .toMatchObject({ engine: { deviceId: 'computer-b' }, modelId: 'gemini-saved', effort: 'high' });
+  });
+
+  it.each([
+    ['the saved model is no longer offered', 'gemini-saved', [{ id: 'other', displayName: 'Other' }]],
+    ['the remaining list is empty', 'gemini-saved', []],
+    ['the engine default itself is restricted', 'default', [{ id: 'other', displayName: 'Other' }]],
+  ])('does not substitute a restricted engine default when %s', (_label, modelId, models) => {
+    expect(resolveActivePluginEngine(
+      [local, { ...remote, models, defaultModelAllowed: false }], { ...saved, modelId },
+    )).toBeNull();
+  });
+
+  it('never borrows the same engine from this computer when the remote one is missing', () => {
+    expect(resolveActivePluginEngine([local], saved)).toBeNull();
+    expect(resolveActivePluginEngine([remote], { ...saved, deviceId: undefined })).toBeNull();
+  });
+});

@@ -405,6 +405,19 @@ export function PendingSendBubble({
 
   return (
     <View style={styles.rowWrap} testID={`pendingSend.row.${item.clientId}`}>
+      {item.sharedAuthorName ? (
+        <View style={styles.sourceStack}>
+          <View
+            accessible
+            accessibilityLabel={t('message.renderer.sharedAuthor', { name: item.sharedAuthorName })}
+            accessibilityRole="text"
+            style={styles.sourceRow}
+            testID={`pendingSend.sharedAuthor.${item.clientId}`}
+          >
+            <Text numberOfLines={1} style={styles.sourceText}>{item.sharedAuthorName}</Text>
+          </View>
+        </View>
+      ) : null}
       {item.source && SourceIcon ? (
         <View style={styles.sourceStack}>
           <Pressable
