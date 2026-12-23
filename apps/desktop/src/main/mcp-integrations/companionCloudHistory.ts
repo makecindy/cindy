@@ -191,9 +191,13 @@ async function readLocalRoomMatches(
   const localRows: Array<LocalCloudDedupRow & { id: string }> = [];
   const sources = new Map<string, { session: CloudHistorySessionMeta | null }>();
   const fallback = room.fallbackSession && { session: room.fallbackSession };
-  const resolveSource = (id: string) => sources.get(id) ?? fallback;
+  const resolveSource = (id: string) => {
+    const source = sources.get(id);
+    if (!source) return fallback;
+    return source.session && !room.sessions.has(source.session.id) ? { session: null } : source;
+  };
   const mirrorSessions = room.fallbackSession ? null : new Map<string, CloudHistorySessionMeta | null>();
-  const sessionList = room.sessionIds;
+  const sessionList = [...room.directSessions.keys()];
   if (sessionList.length === 0 || cloudMessages.length === 0) return { localRows, resolveSource };
   const mediaTimes = new Set(cloudMessages.filter(m => m.role === 'user' && m.attachments?.length).map(m => m.createdAt));
   const mediaRows = new Map<number, Array<{ row: CompanionMirrorRow; session: CloudHistorySessionMeta }>>();
@@ -206,7 +210,7 @@ async function readLocalRoomMatches(
       if (seen.has(row.id)) continue;
       seen.add(row.id);
       const sourceId = roomSourceId(row.clientId);
-      const session = room.sessions.get(row.sessionId);
+      const session = room.directSessions.get(row.sessionId);
       if (sourceId && session) {
         const previous = sources.get(sourceId);
         if (!previous) sources.set(sourceId, { session });
@@ -232,10 +236,12 @@ async function readLocalRoomMatches(
           else if (mirrorSessions.get(key) !== session) mirrorSessions.set(key, null);
         }
       }
+      if (!room.sessions.has(row.sessionId)) continue;
       const removed = row.rewindAt !== null || row.role === 'message_tombstone';
       if (!removed && (!matchesWindow(row) || (candidates && !candidates.has(row.id)))) continue;
       localRows.push({
         id: row.id,
+        sessionId: row.sessionId,
         role: row.role,
         createdAt: row.createdAt,
         clientId: row.clientId,
@@ -386,6 +392,7 @@ async function resolveCompanionCallerContext(
 }
 
 interface SelectedRoom {
+  directSessions: ReadonlyMap<string, CloudHistorySessionMeta>;
   sessions: ReadonlyMap<string, CloudHistorySessionMeta>;
   sessionIds: string[];
   fallbackSession: CloudHistorySessionMeta | null;
@@ -403,7 +410,12 @@ function selectOwnRoom(
     || (requestedSessionIds != null && !hasActiveCanonicalSession)) return null;
   const selected = new Map(directSessions.filter(session => isSelected(session.id)).map(session => [session.id, session]));
   const requiresSource = hasMultipleDirectSessions && (requestedSessionIds != null || selected.size < directSessions.length);
-  return { sessions: selected, sessionIds: [...selected.keys()], fallbackSession: requiresSource ? null : canonicalSession };
+  return {
+    directSessions: new Map(directSessions.map(session => [session.id, session])),
+    sessions: selected,
+    sessionIds: [...selected.keys()],
+    fallbackSession: requiresSource ? null : canonicalSession,
+  };
 }
 
 export type CompanionHistoryRuntime = Pick<CompanionCloudRuntime, 'searchOtherRooms' | 'searchOwnRoom' | 'readOwnRoomHistory'>;
@@ -583,7 +595,13 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           }
           for (const [botId, botHits] of hitsByBot) {
             const botSessions = linksByBot.get(botId) ?? [];
-            const room: SelectedRoom = { sessions: new Map(botSessions.map((s) => [s.id, s])), sessionIds: botSessions.map((s) => s.id), fallbackSession: botSessions[0] ?? null };
+            const sessionsById = new Map(botSessions.map((session) => [session.id, session]));
+            const room: SelectedRoom = {
+              directSessions: sessionsById,
+              sessions: sessionsById,
+              sessionIds: [...sessionsById.keys()],
+              fallbackSession: botSessions[0] ?? null,
+            };
             const { localRows, resolveSource } = await readLocalRoomMatches(db, room, botHits.map((hit) => ({
               id: hit.messageId, createdAt: hit.createdAt, role: hit.role, text: hit.text,
               ...(hit.attachments ? { attachments: hit.attachments } : {}),
@@ -759,6 +777,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
             if (item.clientId === undefined || !ownRoom.sessions.has(item.sessionId) || snapshotRowIds.has(item.id)) continue;
             localRows.push({
               id: item.id,
+              sessionId: item.sessionId,
               role: item.role,
               createdAt: item.createdAt,
               clientId: item.clientId,
