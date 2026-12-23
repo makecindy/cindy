@@ -36,6 +36,12 @@ function directoryIdentity(stat: BigIntStats): string {
   return stat.dev + ':' + stat.ino;
 }
 
+function splitIdentity(identity: string): [device: string, inode: string] {
+  const parts = identity.split(':');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) throw registrationError();
+  return [parts[0], parts[1]];
+}
+
 export async function captureProjectRoot(root: string, allowSystemAlias = true): Promise<ProjectRootIdentity> {
   const absolute = resolveProjectPath(root);
   const alias = systemAlias(absolute);
@@ -82,4 +88,26 @@ export function assertProjectRootSync(root: ProjectRootIdentity): void {
   }
   const canonical = realpathSync.native(absolute);
   if (index !== root.ancestors.length || canonical !== root.canonical || path.relative(physical, canonical)) throw registrationError();
+}
+
+export async function refreshProjectRootIdentityOnDeviceChange(root: ProjectRootIdentity): Promise<ProjectRootIdentity | undefined> {
+  const now = await captureProjectRoot(root.path, false).catch(() => { throw registrationError(); });
+  if (now.canonical !== root.canonical || now.ancestors.length !== root.ancestors.length) throw registrationError();
+  const oldToNew = new Map<string, string>();
+  const newToOld = new Map<string, string>();
+  let deviceChanged = false;
+  for (let index = 0; index < root.ancestors.length; index += 1) {
+    const [oldDevice, oldInode] = splitIdentity(root.ancestors[index]!);
+    const [newDevice, newInode] = splitIdentity(now.ancestors[index]!);
+    if (oldInode !== newInode) throw registrationError();
+    const mapped = oldToNew.get(oldDevice);
+    if (mapped !== undefined && mapped !== newDevice) throw registrationError();
+    const reversed = newToOld.get(newDevice);
+    if (reversed !== undefined && reversed !== oldDevice) throw registrationError();
+    oldToNew.set(oldDevice, newDevice);
+    newToOld.set(newDevice, oldDevice);
+    if (oldDevice !== newDevice) deviceChanged = true;
+  }
+  if (!deviceChanged) return undefined;
+  return { path: root.path, canonical: now.canonical, ancestors: now.ancestors };
 }

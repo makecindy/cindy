@@ -1,6 +1,6 @@
 import { assertProjectRoot, assertProjectRootSync, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js';
-import { readAtResourceRootGrants, resolveAtResourceRoot, withProjectRootLock } from '../projectDirectoryStore.js';
+import { readAtResourceRootGrants, refreshPersistedProjectRoots, resolveAtResourceRoot, withProjectRootLock } from '../projectDirectoryStore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import path from 'node:path';
 
@@ -45,6 +45,8 @@ function findGrant(projects: readonly string[], requested: string) {
 
 export async function listAtResourceProjectRoots(requested: string, check: () => void, checkMigration = check) {
   const registered = await listRegisteredProjectPaths();
+  check();
+  await refreshPersistedProjectRoots(registered, check);
   check();
   const found = findGrant(registered, requested);
   if (found.length) return found;
