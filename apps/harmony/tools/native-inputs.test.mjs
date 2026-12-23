@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
@@ -145,7 +146,78 @@ test('register, rotate and unbind one device and import only granted share URIs'
     assert.deepEqual(events[0].share,{text:'shared text',uris:['file://org.test.sender/data/storage/el2/base/files/sample.png']});
     launch({parameters:{accountId:'owner',deepLink:'/sessions/task?deviceId=mac'}},ability);
     assert.deepEqual(events[1].target,{owner:'owner',task:'task',host:'mac'});
+    launch({action:'ohos.want.action.viewData',uri:'file://docs/storage/Users/currentUser/Download/report.pdf'},ability);
+    assert.deepEqual(events[2].share,{text:'',uris:['file://docs/storage/Users/currentUser/Download/report.pdf']});
+    launch({
+      action:'ohos.want.action.viewData',
+      uri:'file://org.test.sender/data/storage/el2/base/files/spec.md',
+      parameters:{'ability.params.stream':[
+        'file://org.test.sender/data/storage/el2/base/files/spec.md',
+        'file://org.test.cindy/data/storage/el2/base/files/private',
+        'file://docs/Download/%2E%2E/secret.txt',
+      ]},
+    },ability);
+    assert.deepEqual(events[3].share,{text:'',uris:['file://org.test.sender/data/storage/el2/base/files/spec.md']});
+    launch({action:'ohos.want.action.viewData',uri:'file://org.test.cindy/data/storage/el2/base/files/private'},ability);
+    assert.ok(typeof events[4].error === 'string' && events[4].error.length > 0);
+    launch({action:'ohos.want.action.viewData',uri:'file://docs/Download/%E0%A4%A/broken.pdf'},ability);
+    assert.ok(typeof events[5].error === 'string' && events[5].error.length > 0);
+    launch({action:'ohos.want.action.viewData',uri:'file://../data/secret.pdf'},ability);
+    assert.ok(typeof events[6].error === 'string' && events[6].error.length > 0);
+    launch({action:'ohos.want.action.viewData',uri:'file://./data/secret.pdf'},ability);
+    assert.ok(typeof events[7].error === 'string' && events[7].error.length > 0);
+    launch({action:'ohos.want.action.viewData',uri:'file://docs/Download/report.pdf'},{context:{abilityInfo:{}}});
+    assert.ok(typeof events[8].error === 'string' && events[8].error.length > 0);
+    const countBeforeAuth = events.length;
+    launch({action:'ohos.want.action.viewData',uri:'cindycn://auth?code=1&state=2'},ability);
+    assert.equal(events.length, countBeforeAuth);
   } finally {delete globalThis.nativeInputTest;}
+});
+
+test('module.json5 declares separate HarmonyOS viewData FileOpen skill with whitelisted UTDs', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8'));
+  const entry = manifest.module.abilities.find(ability => ability.name === 'EntryAbility');
+  assert.ok(entry);
+  const browsable = entry.skills.find(skill =>
+    skill.actions?.includes('ohos.want.action.viewData') && skill.entities?.includes('entity.system.browsable'),
+  );
+  assert.ok(browsable);
+  assert.ok(browsable.uris.every(uri => uri.scheme === 'cindycn'));
+
+  const fileOpen = entry.skills.find(skill =>
+    skill.actions?.includes('ohos.want.action.viewData') && !skill.entities?.includes('entity.system.browsable'),
+  );
+  assert.ok(fileOpen);
+  assert.ok(fileOpen.uris.length > 0);
+  for (const uri of fileOpen.uris) {
+    assert.equal(uri.scheme, 'file');
+    assert.equal(uri.linkFeature, 'FileOpen');
+    assert.equal(uri.maxFileSupported, 1);
+  }
+  const utds = fileOpen.uris.map(uri => uri.utd);
+  for (const expected of [
+    'general.text',
+    'com.adobe.pdf',
+    'org.openxmlformats.wordprocessingml.document',
+    'org.openxmlformats.spreadsheetml.sheet',
+    'org.openxmlformats.presentationml.presentation',
+    'org.oasis.opendocument.text',
+    'general.image',
+    'general.zip-archive',
+  ]) {
+    assert.ok(utds.includes(expected), `Missing UTD ${expected}`);
+  }
+  for (const disallowed of [
+    'general.file',
+    'general.object',
+    'general.archive',
+    'com.android.apk',
+    'general.audio',
+    'general.video',
+    'general.media',
+  ]) {
+    assert.ok(!utds.includes(disallowed), `Disallowed UTD ${disallowed}`);
+  }
 });
 
 test('retry an ambiguous PUT against one private object and release staging files', async () => {
