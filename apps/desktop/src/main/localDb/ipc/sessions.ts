@@ -84,9 +84,8 @@ import {
   userSendTimestamp,
   selectSessionWithCount,
   isSessionImAttachedInDb,
-  flattenSessionReadRow,
   projectSessionDetail,
-  projectSessionReadResult,
+  projectSessionListRows,
   type SessionListRow,
 } from '../sessionQueries';
 import { commitBotProfileDeletion } from '../botProfileDeletionStore.js';
@@ -1120,9 +1119,7 @@ export function registerSessionIpc(
         const rows = await settleSessionRead(ownerScope, selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true }));
         const mapStartedAt = performance.now();
         scheduleSessionListProjectionBackfill(rows);
-        const mapped = rows.map((row) =>
-          projectSessionReadResult(flattenSessionReadRow(row), opts.resolveContextWindow),
-        );
+        const mapped = projectSessionListRows(rows, opts.resolveContextWindow);
         const mapFinishedAt = performance.now();
         return {
           rows: mapped,
