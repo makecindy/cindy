@@ -4401,6 +4401,8 @@
         "modelFilterAll": "모든 모델",
         "modelFilterTotal": "{{shown}} / {{total}}개",
         "nextTurnTarget": "다음 턴 → {{target}}",
+        "nextTurnDisabledSource": "소스가 비활성화됨 · 다음 턴에 자동 전환",
+        "nextTurnDisabledModel": "모델이 비활성화됨 · 다음 턴에 소스 자동 전환",
         "count": {
           "running_other": "{{count}}개 실행 중",
           "awaiting_other": "{{count}}개 응답 대기",
@@ -6724,6 +6726,15 @@
       "options": {
         "sidebar": "내장 브라우저",
         "external": "시스템 기본 브라우저"
+      },
+      "preview": {
+        "label": "미디어 및 파일",
+        "description": "이미지, 동영상, 오디오, 문서, 스프레드시트, PDF, 다이어그램, 3D 모델의 기본 열기 방식.",
+        "ariaLabel": "미디어 및 파일 기본 열기 방식 선택",
+        "options": {
+          "modal": "팝업 미리보기",
+          "sidebar": "사이드바"
+        }
       }
     },
     "streamFade": {
@@ -11427,7 +11438,19 @@
         "stars_other": "별 {{count}}개",
         "textOptional": "리뷰 내용 (선택 사항)",
         "howWasIt": "사용해 보니 어떠셨나요?",
-        "experiencePrompt": "어떤 일에 사용하셨나요? 편리하거나 불편했던 점을 알려 주세요. (선택 사항)",
+        "addExperience": "사용 소감을 한마디 남겨 보세요…",
+        "experiencePrompt": "설정할 땐 좀 헤맸는데 익숙해지니 편해요",
+        "sharePrompt": "전엔 창을 몇 번씩 옮겨 다녀야 했어요",
+        "uninstallPrompt": "한꺼번에 하고 싶은데 하나씩만 되더라고요",
+        "quick": "별점 남기기",
+        "writeOne": "한 줄 쓰기",
+        "pickStars": "별점을 먼저 골라 주세요",
+        "publicNote": "내용은 검토 후 공개돼요",
+        "uninstallNote": "삭제할 때 함께 제출돼요. 공개 플러그인의 글은 검토를 거쳐요.",
+        "submitFailed": "평가를 제출하지 못했어요.",
+        "sent": "제출 완료",
+        "tabWithCount": "리뷰 ({{count}})",
+        "textOnly": "글이 있는 리뷰만 보기 ({{count}})",
         "submit": "리뷰 제출",
         "update": "리뷰 수정",
         "cancel": "취소",
@@ -12680,6 +12703,7 @@
     "monthlyLimitLabel": "주기 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "작업 {{cost}}",
+    "sessionEstimateLabel": "작업 예상 비용 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12767,6 +12791,7 @@
     "extraUsageEnabled": "추가 사용량 활성화됨",
     "costLine": "이번 메시지 비용: {{cost}}",
     "valueLine": "이번 메시지 토큰 가치: {{cost}}",
+    "estimateLine": "이 메시지의 예상 비용: {{cost}}",
     "noBilledCost": "이번 메시지의 비용을 현재 확인할 수 없어 사용량만 표시합니다",
     "latestMessageTitle": "최근 메시지",
     "turnCostUnavailable": "이 메시지의 비용을 현재 추정할 수 없습니다",
@@ -18332,6 +18357,7 @@
       "waitingForDevice": "미전송 · 다른 컴퓨터가 다시 연결되면 보냅니다",
       "stopping": "중지 처리 중",
       "queued": "대기 중",
+      "workdirMissing": "작업 폴더를 찾을 수 없어 전송하지 못했습니다",
       "editingInComposer": "아래 입력창에서 편집 중…",
       "moveUp": "한 칸 앞으로",
       "moveDown": "한 칸 뒤로",
@@ -19311,6 +19337,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "도구 호출 {{count}}회",
       "toolUses_other": "도구 호출 {{count}}회",
+      "requestedCount": "요청: {{count}}개",
       "lastTool": "최근 도구: {{tool}}",
       "outputFile": "출력: {{path}}",
       "runningFor": "{{duration}} 실행 중",
@@ -20231,6 +20258,10 @@
       "openLink": "링크 열기",
       "anchorNotFound": "해당 제목을 찾을 수 없습니다",
       "openInSidebarBrowser": "사이드바에서 열기",
+      "openInPopupPreview": "팝업에서 미리보기",
+      "openInSidebarBrowserTip": "사이드바에서 열기(설정에서 기본값 변경 가능)",
+      "sidebarPreviewSettingHint": "설정에서 미디어 및 파일의 기본 열기 방식을 사이드바로 변경할 수 있습니다",
+      "openPreviewSettings": "설정 열기",
       "openInSidebarFileBrowser": "파일 목록에서 표시",
       "openInSidebarFileBrowserFailed": "사이드바 파일 브라우저에서 열지 못했습니다",
       "openInSidebarFileBrowserOutsideWorkdir": "이 파일은 현재 작업 디렉터리 밖에 있어 사이드바 파일 브라우저에서 찾을 수 없습니다",
@@ -25274,6 +25305,7 @@
       "enableBotCollabDescription": "{{name}}님이 이끄는 독립 협업 작업을 만들고, 참여할 동반자 또는 Worker를 선택하세요.",
       "companionLeadDefaultTitle": "{{name}} · 협업",
       "companionGoalLabel": "함께 진행할 작업",
+      "companionGoalRequired": "함께 진행할 작업을 입력하세요.",
       "carrySourceContext": "{{name}}님과의 최근 대화 맥락 포함 ({{count}}개)",
       "companionGoalPlaceholderWithContext": "목표나 역할을 입력하세요 (비워 두면 {{name}}님과의 최근 대화를 이어갑니다)",
       "companionGoalPlaceholderNoContext": "함께 해결할 작업이나 맡길 내용을 입력하세요…",
@@ -28058,6 +28090,7 @@
     "additional": "추가 비용",
     "unknownModel": "모델 미기록",
     "estimate": "추정 가치",
+    "estimatedCost": "예상 비용",
     "charged": "사용량 요금",
     "loading": "내역 불러오는 중…",
     "unavailable": "이 기록의 내역을 확인할 수 없습니다.",
@@ -28743,8 +28776,10 @@
     "turnSwitch": {
       "alignment": "라우팅 비율에 맞춰 {{from}}에서 {{to}}(으)로 전환했습니다",
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",
-      "sourceDisabled": "스마트 라우팅에서 {{source}}을(를) 꺼서 소스를 자동으로 바꿨습니다",
-      "sourceDisabledCredits": "스마트 라우팅에서 {{source}}을(를) 꺼서 소스를 자동으로 바꿨습니다. 이번에는 credits를 사용합니다",
+      "sourceDisabled": "{{source}}이(가) 비활성화되어 다른 소스로 자동 전환했습니다",
+      "sourceDisabledCredits": "{{source}}이(가) 비활성화되어 다른 소스로 자동 전환했습니다. 이번에는 credits를 사용합니다",
+      "modelDisabled": "모델 {{source}}이(가) 비활성화되어 다른 소스로 자동 전환했습니다",
+      "modelDisabledCredits": "모델 {{source}}이(가) 비활성화되어 다른 소스로 자동 전환했습니다. 이번에는 credits를 사용합니다",
       "imageInput": "이미지가 포함되어 비전 지원 소스로 자동 전환됨",
       "cacheExpired": "오래 쉬었다가 이어서 라우트에 따라 소스를 다시 선택함"
     },

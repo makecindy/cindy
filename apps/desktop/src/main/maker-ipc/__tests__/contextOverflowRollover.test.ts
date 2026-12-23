@@ -1294,6 +1294,105 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
+  it('rebuilds a cold local Pi task from persisted history when the previous custom connection is missing', async () => {
+    const deps = makeDeps([msg('user', 'Keep the context and continue on the healthy connection', 'u1')]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'pi',
+      contextTokens: 190_000,
+      contextWindow: 200_000,
+      model: 'same-model',
+      providerId: 'local-deleted0000000000000000000001',
+    });
+    deps.getLiveSession.mockReturnValue(undefined);
+    const rollover = createContextOverflowRollover(deps);
+
+    const onConfirmationRequired = vi.fn();
+    await expect(
+      rollover.prepareModelWindowSwitch('s1', {
+        contextWindow: 128_000,
+        verifiedHandoffWindow: 128_000,
+        recheckTargetPressure: true,
+        allowPersistedColdPiHandoff: true,
+        onConfirmationRequired,
+      }),
+    ).resolves.toBe('confirmation-required');
+    expect(onConfirmationRequired).toHaveBeenCalledWith(190_000);
+    expect(deps.rehydrateColdPiRuntimeForWindowVerification).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+
+    await expect(
+      rollover.prepareModelWindowSwitch('s1', {
+        contextWindow: 128_000,
+        verifiedHandoffWindow: 128_000,
+        recheckTargetPressure: true,
+        confirmedTargetPressure: true,
+        allowPersistedColdPiHandoff: true,
+      }),
+    ).resolves.toBe('rebuilt');
+    expect(deps.rehydrateColdPiRuntimeForWindowVerification).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.stringContaining('Keep the context and continue on the healthy connection'),
+      expect.objectContaining({
+        reason: 'model-window-switch',
+        sourceProviderId: 'local-deleted0000000000000000000001',
+      }),
+    );
+    expect(deps.setPendingHandoff).toHaveBeenCalledOnce();
+  });
+
+  it('rebuilds a cold local Pi task with zero persisted usage when forced for a missing connection and keeps remote Pi fail-closed', async () => {
+    const deps = makeDeps([msg('user', 'First turn before provider deletion', 'u1')]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'pi',
+      contextTokens: 0,
+      contextWindow: 200_000,
+      model: 'same-model',
+      providerId: 'local-deleted0000000000000000000001',
+    });
+    deps.getLiveSession.mockReturnValue(undefined);
+    const rollover = createContextOverflowRollover(deps);
+
+    await expect(
+      rollover.prepareModelWindowSwitch('s1', {
+        contextWindow: 128_000,
+        verifiedHandoffWindow: 128_000,
+        recheckTargetPressure: true,
+        confirmedTargetPressure: true,
+        allowPersistedColdPiHandoff: true,
+        forceRebuildWhenUsageUnknown: true,
+      }),
+    ).resolves.toBe('rebuilt');
+    expect(deps.rehydrateColdPiRuntimeForWindowVerification).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.stringContaining('First turn before provider deletion'),
+      expect.objectContaining({ reason: 'model-window-switch' }),
+    );
+
+    deps.commitRebuild.mockClear();
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'pi',
+      remoteHostId: 'ssh-1',
+      contextTokens: 190_000,
+      contextWindow: 200_000,
+      model: 'same-model',
+      providerId: 'local-deleted0000000000000000000001',
+    });
+    await expect(
+      rollover.prepareModelWindowSwitch('s1', {
+        contextWindow: 128_000,
+        recheckTargetPressure: true,
+        confirmedTargetPressure: true,
+        allowPersistedColdPiHandoff: true,
+      }),
+    ).resolves.toBe('remote-unsupported');
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+  });
+
   it('rebuilds a pressured cold local session before its persisted SDK session can resume', async () => {
     const deps = makeDeps([msg('user', '继续', 'u1')]);
     deps.getSessionRow.mockResolvedValue({
