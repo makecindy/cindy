@@ -141,7 +141,6 @@ import {
   Mic,
   Pencil,
   Plus,
-  RefreshCw,
   Settings,
   Square,
   Target,
@@ -159,7 +158,7 @@ import { renderConversationShareHtmlToPng } from 'xdt-screenshot-monitor';
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useTaskLiveScreens } from '@/remote-desktop/useTaskLiveScreens';
 import { liveScreenParam } from '@/remote-desktop/liveScreen';
-import { memo, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject, type SetStateAction } from 'react';
+import { memo, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject, type SetStateAction } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -951,6 +950,7 @@ import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents
 import { buildSessionNativeShellLayout } from '@/session/mobileNativeShellLayout';
 import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
 import { SessionFloatingDrawer } from '@/session/SessionTaskDrawer';
+import { SessionSyncPanel } from '@/session/SessionSyncPanel';
 import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import {
@@ -14492,6 +14492,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ) : sessionOperationLayout.composerSlot === 'missing-session' && remoteUnavailableReason ? (
             <SessionSyncPlaceholder
               loading={loading}
+              topInset={messageListTopOverlayHeight}
               onSync={composerRemoteUnavailableReason
                 ? () => void requestSync({ reason: 'manual', replaceMessages: false })
                 : undefined}
@@ -16976,39 +16977,8 @@ function SessionSearchSheet({
   );
 }
 
-function SessionSyncPlaceholder({
-  loading,
-  onSync,
-}: {
-  loading: boolean;
-  onSync?: () => void;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  const { colors } = useTheme();
-  const { t } = useTranslation();
-  return (
-      <View style={styles.sessionSyncPlaceholder} testID="session.unsyncedState">
-      <View style={styles.sessionSyncRow}>
-        <Text style={styles.sessionSyncTitle}>{loading ? t('session.screen.syncingSession') : t('session.screen.awaitingSync')}</Text>
-        {onSync ? (
-          <RouteActionButton
-            accessibilityLabel={t('session.screen.resync')}
-            disabled={loading}
-            hitSlop={7}
-            onPress={onSync}
-            style={styles.sessionSyncButton}
-            testID="session.unsyncedSyncButton"
-          >
-            {loading ? (
-              <ActivityIndicator color={colors.textSecondary} size="small" />
-            ) : (
-              <RefreshCw color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-            )}
-          </RouteActionButton>
-        ) : null}
-      </View>
-    </View>
-  );
+function SessionSyncPlaceholder(props: Omit<ComponentProps<typeof SessionSyncPanel>, 'ActionButton'>) {
+  return <SessionSyncPanel {...props} ActionButton={RouteActionButton} />;
 }
 
 function MessageHistoryToggle({
@@ -17822,34 +17792,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     fontWeight: fontWeight.medium,
-  },
-  sessionSyncPlaceholder: {
-    flex: 1,
-    justifyContent: 'flex-start',
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.lg,
-  },
-  sessionSyncRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: spacing.sm,
-  },
-  sessionSyncTitle: {
-    alignSelf: 'center',
-    color: colors.textPrimary,
-    flex: 1,
-    fontSize: typeScale.caption,
-    lineHeight: lineHeight.caption,
-    fontWeight: fontWeight.regular,
-  },
-  sessionSyncButton: {
-    alignItems: 'center',
-    borderColor: colors.borderStrong,
-    borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    justifyContent: 'center',
-    height: 30,
-    width: 30,
   },
   historyToggle: {
     alignItems: 'center',
