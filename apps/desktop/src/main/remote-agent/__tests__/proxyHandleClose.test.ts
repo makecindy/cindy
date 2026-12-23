@@ -61,11 +61,23 @@ describe('remote stream close settles the product turn', () => {
       name: 'AgentStartupStoppedError', message: 'confirmed stopped startup' }, 'start'),
     new AgentNotAuthenticatedError('codex'),
     new Error('[REMOTE_AGENT_PEER_TOO_OLD] upgrade required'),
+    Object.assign(new Error('[REMOTE_AGENT_UNAVAILABLE] CINDY_APP_UPGRADING\nrequestedTarget=host; channel=maker:remote-agent:v1'), { code: 'IPC_ERROR' }),
   ])('preserves semantic preparation rejection identity ($message)', async error => {
     const f = fixture('codex', error);
     try {
       await expect(f.controller.handle.send({ type: 'user', content: 'not sent' })).rejects.toBe(error);
       expect(f.invoke).not.toHaveBeenCalled();
+    } finally { await f.session.close(); }
+  });
+
+  it('does not retry a send when the peer returns an upgrade error', async () => {
+    const f = fixture();
+    const error = Object.assign(new Error('[REMOTE_AGENT_UNAVAILABLE] CINDY_APP_UPGRADING'), { code: 'IPC_ERROR' });
+    f.invoke.mockRejectedValueOnce(error);
+    try {
+      await expect(f.controller.handle.send({ type: 'user', content: 'do not resend' })).rejects.toBe(error);
+      expect(f.invoke).toHaveBeenCalledTimes(1);
+      expect(f.invoke.mock.calls[0]?.[0][0]).toMatchObject({ op: 'call', method: 'send' });
     } finally { await f.session.close(); }
   });
 

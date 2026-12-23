@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { SetupSnapshotSkill } from '@cindy/device-link';
 import type { ImportLocalParams, importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.js';
 import type { Skill } from '../skillhub/scanner.js';
 import type { SetupWriter } from './setupExecutionCore.js';
@@ -9,12 +10,17 @@ import type { SetupTransferApplyDeps } from './transferApply.js';
 import { requestSetupTransfer } from './transfer.js';
 
 type Identity = { userId: string | null; dataOwnerId: string | null };
+export type SetupPreviewSkill = Pick<SetupSnapshotSkill, 'name' | 'catalogScope' | 'enabled'>;
 type RemoteReply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
+
+function isGlobalSetupSkill(skill: Skill): boolean {
+  return skill.scope === 'global' && skill.kind === 'skill' && !skill.builtIn && !skill.managedByPlugin;
+}
 
 export function setupGlobalSkills(skills: readonly Skill[], requireUnique?: string): Skill[] {
   const byName = new Map<string, Skill>();
   for (const skill of skills) {
-    if (skill.scope !== 'global' || skill.kind !== 'skill' || skill.builtIn || skill.managedByPlugin) continue;
+    if (!isGlobalSetupSkill(skill)) continue;
     const name = skill.registrySkillName ?? skill.name;
     if (requireUnique === name && byName.has(name)) throw new Error('Ambiguous migration target');
     if (!byName.has(name)) byName.set(name, skill);
@@ -22,11 +28,24 @@ export function setupGlobalSkills(skills: readonly Skill[], requireUnique?: stri
   return [...byName.values()];
 }
 
-export function setupLocalSkillState(list: () => Promise<Skill[]>) {
-  return async () => new Map((await list()).map((skill) => [
-    skill.registrySkillName ?? skill.name,
-    { enabled: skill.cindyEnabled !== false },
-  ]));
+export function setupLocalSkillState(list: () => Promise<readonly Skill[]>) {
+  return async (wanted: readonly SetupPreviewSkill[] = []) => {
+    const skills = await list();
+    const states = new Map(setupGlobalSkills(skills).map((skill) => [
+      skill.registrySkillName ?? skill.name,
+      { enabled: skill.cindyEnabled !== false },
+    ]));
+    for (const { name, catalogScope } of wanted) {
+      if (!catalogScope || !states.has(name)) continue;
+      const sameSource = skills.filter((skill) =>
+        isGlobalSetupSkill(skill) &&
+        skill.registrySkillName === name &&
+        skill.registryEntry?.catalogScope === catalogScope);
+      if (!sameSource.length) continue;
+      states.set(name, { enabled: sameSource.some((skill) => skill.cindyEnabled !== false) });
+    }
+    return states;
+  };
 }
 
 export function setupSkillLookup(list: (requireUnique?: string) => Promise<Skill[]>, busy: (name: string) => unknown) {
