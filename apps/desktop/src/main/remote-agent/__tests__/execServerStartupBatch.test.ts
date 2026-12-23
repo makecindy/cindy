@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createExecServerShortcut, EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
 import { createExecServerStartupBatch } from '../host/execServerStartupBatch';
+import { LEGACY_WORKSPACE_SEGMENTS, namedWorkspaceSegments } from '../workspaceNames';
 
 const base = path.resolve('batch-fixture');
 const uri = (dir: string, marker = '.codex-plugin') => pathToFileURL(path.join(dir, marker, 'plugin.json')).href;
@@ -216,5 +217,82 @@ describe('native startup manifest batching', () => {
     expect(JSON.parse(f.answered[0])).toMatchObject({ id: 1, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
     expect(f.batch.request(query(2, nonCanonical))).toBe(true);
     expect(JSON.parse(f.answered[1])).toMatchObject({ id: 2, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
+  });
+
+  it.each([
+    { direction: 'upgrade', active: namedWorkspaceSegments('0123456789abcdef'), twin: LEGACY_WORKSPACE_SEGMENTS },
+    { direction: 'downgrade', active: LEGACY_WORKSPACE_SEGMENTS, twin: namedWorkspaceSegments('0123456789abcdef') },
+  ])('forwards twin workspace lookups across $direction while still shortcutting padded ancestors', ({ active, twin }) => {
+    const mirrorRoot = path.join(base, 'workspaces', '0123456789abcdef', 'session-1', 'fs');
+    const activeDir = path.join(mirrorRoot, 'workspace', ...active);
+    const twinDir = path.join(mirrorRoot, 'workspace', ...twin);
+    const activeMappedRoot = path.dirname(path.dirname(activeDir));
+    const twinMappedRoot = path.dirname(path.dirname(twinDir));
+    const twinPadded = path.dirname(twinMappedRoot);
+    const shortcut = createExecServerShortcut({
+      mirrorRoot,
+      mappedRoot: activeMappedRoot,
+      alternateMappedRoots: [twinMappedRoot],
+      ancestorAbsence: [{ dir: path.dirname(activeDir), absent: new Set(['.git']) }],
+    });
+
+    for (const method of ['fs/readFile', 'fs/getMetadata', 'fs/canonicalize', 'fs/readDirectory']) {
+      for (const reachable of [
+        path.join(twinDir, 'src', 'index.ts'),
+        path.join(path.dirname(twinDir), 'shared.md'),
+        path.join(twinMappedRoot, 'entry'),
+        path.join(activeMappedRoot, '..env'),
+      ]) {
+        expect(shortcut(JSON.stringify({ id: 1, method, params: { path: pathToFileURL(reachable).href } }))).toBeNull();
+      }
+      for (const unreachable of [
+        path.join(twinPadded, '.git'),
+        path.join(twinPadded, 'nope.txt'),
+        path.join(mirrorRoot, 'workspace', '.git'),
+        path.join(path.dirname(activeDir), '.git'),
+      ]) {
+        const reply = shortcut(JSON.stringify({ id: 2, method, params: { path: pathToFileURL(unreachable).href } }));
+        expect(JSON.parse(reply!)).toMatchObject({ id: 2, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
+      }
+    }
+
+    expect(shortcut(JSON.stringify({
+      id: 3,
+      method: 'fs/getMetadataBatch',
+      params: {
+        paths: [
+          pathToFileURL(path.join(twinPadded, '.git')).href,
+          pathToFileURL(path.join(twinDir, 'src', 'index.ts')).href,
+        ],
+      },
+    }))).toBeNull();
+
+    const allPadded = shortcut(JSON.stringify({
+      id: 4,
+      method: 'fs/getMetadataBatch',
+      params: {
+        paths: [
+          pathToFileURL(path.join(twinPadded, '.git')).href,
+          pathToFileURL(path.join(mirrorRoot, 'workspace', '.git')).href,
+        ],
+      },
+    }));
+    expect(JSON.parse(allPadded!)).toEqual({
+      id: 4,
+      result: {
+        results: [
+          { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } },
+          { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } },
+        ],
+      },
+    });
+
+    const withoutAlternates = createExecServerShortcut({ mirrorRoot, mappedRoot: activeMappedRoot });
+    const rejected = withoutAlternates(JSON.stringify({
+      id: 5,
+      method: 'fs/readFile',
+      params: { path: pathToFileURL(path.join(twinDir, 'src', 'index.ts')).href },
+    }));
+    expect(JSON.parse(rejected!)).toMatchObject({ id: 5, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
   });
 });
