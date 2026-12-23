@@ -209,6 +209,22 @@ function restoreArgs(saved: WindowsDisplayRestoreState): string[] {
   ];
 }
 
+function sameWindowsDisplayRestoreState(
+  left: WindowsDisplayRestoreState,
+  right: WindowsDisplayRestoreState,
+): boolean {
+  return (
+    left.device.toLowerCase() === right.device.toLowerCase() &&
+    left.width === right.width &&
+    left.height === right.height &&
+    left.hz === right.hz &&
+    left.bpp === right.bpp &&
+    left.orientation === right.orientation &&
+    left.displayFlags === right.displayFlags &&
+    left.fixedOutput === right.fixedOutput
+  );
+}
+
 export class WindowsDisplayModesManager {
   private readonly savedRestore = new Map<string, WindowsDisplayRestoreState>();
   private changing = false;
@@ -296,12 +312,18 @@ export class WindowsDisplayModesManager {
       if (options.restoringOriginal) {
         let parsed: ParsedWindowsDisplayModes | undefined;
         if (saved) {
-          if (!rect) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
-          parsed = await this.readParsed(rect);
-          if (
-            saved.device.toLowerCase() === parsed.device.toLowerCase() &&
-            encodeWindowsModeId(saved.width, saved.height) === modeId
-          ) {
+          if (rect) {
+            try {
+              parsed = await this.readParsed(rect);
+            } catch {
+              parsed = undefined;
+            }
+          }
+          if (parsed && saved.device.toLowerCase() !== parsed.device.toLowerCase()) {
+            this.savedRestore.delete(displayId);
+            throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+          }
+          if (!parsed || encodeWindowsModeId(saved.width, saved.height) === modeId) {
             beforeChange();
             await this.execChange(binary, restoreArgs(saved));
             this.savedRestore.delete(displayId);
@@ -356,12 +378,9 @@ export class WindowsDisplayModesManager {
         if (options.temporary && !saved && changeIssued) {
           try {
             const afterFailure = await this.readParsed(rect);
-            const current = afterFailure.modes.find((mode) => mode.current);
-            const originalModeId = encodeWindowsModeId(parsed.restore.width, parsed.restore.height);
             if (
               afterFailure.device.toLowerCase() !== parsed.device.toLowerCase() ||
-              !current ||
-              current.id === originalModeId
+              sameWindowsDisplayRestoreState(afterFailure.restore, parsed.restore)
             ) {
               this.savedRestore.delete(displayId);
             }
