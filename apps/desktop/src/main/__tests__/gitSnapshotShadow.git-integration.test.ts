@@ -15,6 +15,7 @@ import {
   createShadowSavepoint,
   createSnapshotMarker,
   listShadowSavepoints,
+  listSnapshots,
   writeWorktreeTreeForPaths,
 } from '../git-snapshot/gitSnapshotService';
 import {
@@ -968,6 +969,39 @@ describe('createShadowMarker', () => {
     expect(await treeOf(marker as string)).toBe(await treeOf(savepoint.commit as string));
     expect((await gitStdout(['rev-parse', `${marker}^`])).trim()).toBe(savepoint.commit);
     expect(await readSavepointTip(repoPath, SESSION)).toBe(marker);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+});
+
+describe('snapshot history with localized Git diagnostics', () => {
+  beforeEach(() => {
+    process.env.LC_ALL = 'fr_FR.UTF-8';
+    process.env.LANG = 'fr_FR.UTF-8';
+    process.env.LANGUAGE = 'fr';
+  });
+
+  it('returns an empty history before the first commit', async () => {
+    await expect(listSnapshots(repoPath)).resolves.toEqual([]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('keeps the first savepoint readable without creating a branch commit', async () => {
+    await expect(listShadowSavepoints(repoPath, SESSION)).resolves.toEqual({ entries: [], truncated: false });
+    await writeRepoFile('first.txt', 'first\n');
+    const { commit } = await createShadowSavepoint(repoPath, {
+      sessionId: SESSION,
+      label: 'first savepoint',
+      meta: { kind: 'turn-start' },
+    });
+    expect(commit).toBeTruthy();
+    const { entries } = await listShadowSavepoints(repoPath, SESSION);
+    expect(entries.map(entry => entry.commit)).toEqual([commit]);
+    await expect(listSnapshots(repoPath)).resolves.toEqual([]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('propagates failures to start Git in a missing directory', async () => {
+    const missing = path.join(repoPath, 'missing');
+    const spawnError = { exitCode: null, cause: { code: 'ENOENT' } };
+    await expect(listSnapshots(missing)).rejects.toMatchObject(spawnError);
+    await expect(listShadowSavepoints(missing, SESSION)).rejects.toMatchObject(spawnError);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 });
 
