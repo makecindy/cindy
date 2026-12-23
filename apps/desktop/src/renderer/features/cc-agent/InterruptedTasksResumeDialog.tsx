@@ -210,6 +210,7 @@ export function InterruptedTasksResumeDialog({ suspended = false, autoContinue =
       if (!active) return;
       if (fresh !== null && !_handledOwnerIds.has(dataOwnerId)) {
         const remaining = tasks.filter((task) => fresh.has(task.session.id));
+        if (_load?.ownerId === dataOwnerId) _load = { ownerId: dataOwnerId, promise: Promise.resolve(remaining) };
         setTasks(remaining);
         setOpen(remaining.length > 0);
         onPendingChange?.(remaining.length > 0);
