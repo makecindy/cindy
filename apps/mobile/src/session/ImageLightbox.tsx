@@ -110,8 +110,6 @@ import {
   type AnnotationStroke,
 } from '@/session/imageAnnotationModel';
 
-const AnimatedImage = Animated.createAnimatedComponent(Image);
-
 const LIGHTBOX_SETTLE_SPRING = { damping: 30, stiffness: 260, mass: 1 } as const;
 
 type PageResolveState = (
@@ -1793,47 +1791,49 @@ const LightboxPage = memo(function LightboxPage({
       {!pageFailed ? (
         <GestureDetector gesture={gesture}>
           <Animated.View collapsable={false} style={styles.pageFill}>
-            {layers.showPreview && previewUri ? (
-              <AnimatedImage
-                onDisplay={() => imageOpen?.record('preview')}
-                onError={() => setFailedPreviewUri(previewUri)}
-                onLoad={(event) => {
-                  const source = event.source;
-                  if (source && source.width > 0 && source.height > 0) {
-                    setPreviewSize({ uri: previewUri, width: source.width, height: source.height });
-                  }
-                }}
-                contentFit="contain"
-                recyclingKey={previewUri}
-                source={{ uri: previewUri }}
-                style={[styles.pagePreviewLayer, imageStyle]}
-                testID="message.imageLightboxPreviewLayer"
-              />
-            ) : null}
-            {uri && !fullFailed ? (
-              <AnimatedImage
-              onDisplay={() => imageOpen?.record('full')}
-              onError={() => {
-                imageOpen?.record('failed');
-                setFailedFullUri(uri);
-                setFailedFullMedia(resolveState?.media);
-                setLoadedUri(null);
-                if (onImageError && retryable) onImageError(image);
-              }}
-              onLoad={(event) => {
-                setLoadedUri(uri);
-                onImageLoaded(image, resolveState?.status === 'ready' ? resolveState.media : undefined);
-                const source = event.source;
-                if (source && source.width > 0 && source.height > 0) {
-                  onNaturalSize(image.key, { width: source.width, height: source.height });
-                }
-              }}
-              contentFit="contain"
-              recyclingKey={uri}
-              source={{ uri }}
-              style={[styles.pageFill, imageStyle]}
-            />
-            ) : null}
+            <Animated.View style={[styles.pageFill, imageStyle]} testID="message.imageLightboxTransformLayer">
+              {layers.showPreview && previewUri ? (
+                <Image
+                  onDisplay={() => imageOpen?.record('preview')}
+                  onError={() => setFailedPreviewUri(previewUri)}
+                  onLoad={(event) => {
+                    const source = event.source;
+                    if (source && source.width > 0 && source.height > 0) {
+                      setPreviewSize({ uri: previewUri, width: source.width, height: source.height });
+                    }
+                  }}
+                  contentFit="contain"
+                  recyclingKey={previewUri}
+                  source={{ uri: previewUri }}
+                  style={styles.pagePreviewLayer}
+                  testID="message.imageLightboxPreviewLayer"
+                />
+              ) : null}
+              {uri && !fullFailed ? (
+                <Image
+                  onDisplay={() => imageOpen?.record('full')}
+                  onError={() => {
+                    imageOpen?.record('failed');
+                    setFailedFullUri(uri);
+                    setFailedFullMedia(resolveState?.media);
+                    setLoadedUri(null);
+                    if (onImageError && retryable) onImageError(image);
+                  }}
+                  onLoad={(event) => {
+                    setLoadedUri(uri);
+                    onImageLoaded(image, resolveState?.status === 'ready' ? resolveState.media : undefined);
+                    const source = event.source;
+                    if (source && source.width > 0 && source.height > 0) {
+                      onNaturalSize(image.key, { width: source.width, height: source.height });
+                    }
+                  }}
+                  contentFit="contain"
+                  recyclingKey={uri}
+                  source={{ uri }}
+                  style={styles.pageFill}
+                />
+              ) : null}
+            </Animated.View>
             {layers.showSpinner ? (
               <View pointerEvents="none" style={styles.pageSpinnerLayer}>
                 <ActivityIndicator color={colors.textSecondary}

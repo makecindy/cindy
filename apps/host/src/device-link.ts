@@ -1740,6 +1740,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await publishDefaults();
     return result;
   });
+  const branchPrefOwnerStamps = new WeakMap<object, ReturnType<typeof getActiveDataOwnerPushStamp>>();
   registerNewMakerWorktreeBranchPreferenceHandler(ipcRegistry, {
     isDeviceLinkInvoke,
     assertTrustedCaller: () => throwIpcError('PERMISSION_DENIED', 'Trusted Cindy caller required'),
@@ -1750,18 +1751,29 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return preference;
     },
     applyPreference: async input => {
+      const ownerStamp = getActiveDataOwnerPushStamp();
       const admission = captureHostTaskWriteAdmission({
         readOwnerStamp: getActiveDataOwnerPushStamp,
         isOwnerBoundaryPending: isAppSessionBoundaryPending,
         profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
         assertWritable: () => { assertCurrent(); refuseWhileHeld(); },
-      });
+      }, { owner: ownerStamp });
       admission();
       const snapshot = await applyNewMakerWorktreeBranchPreference(input, admission);
+      admission();
       assertCurrent();
+      branchPrefOwnerStamps.set(snapshot, ownerStamp);
       return snapshot;
     },
-    broadcast: (_channel, snapshot) => deps.publish?.({ type: 'new_maker_worktree_branch_changed', snapshot }),
+    broadcast: (_channel, snapshot) => {
+      const ownerStamp = branchPrefOwnerStamps.get(snapshot);
+      branchPrefOwnerStamps.delete(snapshot);
+      deps.publish?.({
+        type: 'new_maker_worktree_branch_changed',
+        snapshot,
+        ...(ownerStamp ? { ownerStamp } : {}),
+      });
+    },
   });
   registry.register(MAKER_INVOKE.GIT_SAFETY_GET, () => {
     assertCurrent();
@@ -3214,6 +3226,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
           emit(event.channel, event.payload);
         }
+        if ((event.channel === MAKER_PUSH.GOAL_STATUS_CHANGED
+          || event.channel === MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED
+          || event.channel === MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED) && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
+          emit(event.channel, event.payload);
+        }
         if (event.channel === COMPOSER_DRAFT_CHANGED_CHANNEL && scope.ownerStamp
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
           emit(COMPOSER_DRAFT_CHANGED_CHANNEL, event.payload);
@@ -3248,7 +3266,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         emit(MAKER_PUSH.NEW_MAKER_DRAFT_CHANGED, event.defaults);
         break;
       case 'new_maker_worktree_branch_changed':
-        emit('maker:new-maker-worktree-branch:changed', event.snapshot);
+        if (!event.ownerStamp || (scope.ownerStamp && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)))
+          emit('maker:new-maker-worktree-branch:changed', event.snapshot);
         break;
       case 'project_aliases_changed':
         emit('local-db:project-aliases:changed', {});
@@ -4231,6 +4250,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     resolveRemoteAgentClaudeSessionId(sdkSessionId: string): string | null {
       if (closed) return null;
       return remoteAgentHost?.resolveClaudeSessionId(sdkSessionId) ?? null;
+    },
+    remoteAgentTurnRunningProviders(): string[] {
+      if (closed) return [];
+      return remoteAgentHost?.turnRunningProviders() ?? [];
     },
     async sshAccess(action: string, body: { publicKey?: unknown; label?: unknown; fingerprint?: unknown }) {
       assertCurrent();

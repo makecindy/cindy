@@ -302,7 +302,8 @@ import {
   readProviderGroupRebalanceDisabled,
   writeProviderGroupRebalanceEnabled,
 } from '../provider-group/sessionPrefs.js';
-import { countProviderRunningTurns, type ProviderLocalLoadRoute } from '../provider-group/localLoad.js';
+import { countProviderRunningTurns } from '../provider-group/localLoad.js';
+import { readProviderLocalLoadRoutes } from '../provider-group/localLoadRoutes.js';
 import { remoteAgentHostRunningProviders, resolveRemoteAgentHostClaudeSessionId } from '../remote-agent/host/service.js';
 import {
   createProviderGroupService,
@@ -1668,7 +1669,7 @@ import { cancelPiGoogleAiUltraLogin, hasLocalPiGoogleAiUltraLogin, loginPiGoogle
 import { readCodexThreadStorageReadOnly } from '../maker-host/codex-thread-storage.js';
 import { hydrateQueuedAgentReferences } from './agentInputReferences.js';
 import { agentHandoffPending } from './agentHandoffPendingSingleton.js';
-import { compactAcpSessionNatively } from './acpNativeCompaction.js';
+import { closeAcpSessionForRebuild, compactAcpSessionBeforeRebuild, rebuildIdleAcpSession } from './acpNativeCompaction.js';
 import {
   rememberSessionLastLiveUsage,
 } from './sessionLastLiveUsage.js';
@@ -1870,7 +1871,7 @@ import {
 } from '../../shared/modelGroups.js';
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts } from '../model-groups/applyTurnRouting.js';
-import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
+import { botModelGroupPreviewOptions, botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   desktopModelGroupRuntime,
   evaluateDesktopModelGroupBeforeSend,
@@ -11267,30 +11268,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return { providerGroupEntry: { agentDeviceId: binding.groupDeviceId ?? null, providerId: binding.providerId } };
   }
 
-  async function readProviderLocalLoadRoutes(sessionIds: readonly string[]): Promise<ProviderLocalLoadRoute[]> {
-    const rows = await getDbClient()
-      .drizzle.select({
-        id: sessions.id,
-        agentKind: sessions.agentKind,
-        model: sessions.model,
-        providerId: sessions.providerId,
-        agentDeviceId: sessions.agentDeviceId,
-        remoteHostId: sessions.remoteHostId,
-      })
-      .from(sessions)
-      .where(inArray(sessions.id, [...sessionIds]));
-    return rows
-      .filter((row) => !isPluginEngineKind(row.agentKind))
-      .map((row) => ({
-        id: row.id,
-        agentKind: dbToMakerAgentKind(row.agentKind),
-        model: row.model ?? null,
-        providerId: row.providerId ?? null,
-        agentDeviceId: row.agentDeviceId ?? null,
-        remoteHostId: row.remoteHostId ?? null,
-      }));
-  }
-
   async function resolveProviderGroupImplicitProvider(agentKind: AgentKind, model: string, agentDeviceId?: string): Promise<string | null> {
     if (agentDeviceId) {
       const { provider } = await readRemoteProviderRoute({ agentDeviceId, agentKind, model, providerId: null });
@@ -14418,7 +14395,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   const localTurnSources = {
     listTurnRunningSessions: () => maker.listActiveSessions().filter((s) => s.isTurnRunning() && !hasLocalAgentVisibleRuntime(s.id)).map((s) => s.id),
-    readSessionRoutes: readProviderLocalLoadRoutes,
+    readSessionRoutes: (sessionIds: readonly string[]) => readProviderLocalLoadRoutes(getDbClient().drizzle, sessionIds),
     hostRunningProviders: remoteAgentHostRunningProviders,
     applicationRunningProviders: () => getProviderGroupApplicationLoad().runningProviders(),
   };
@@ -15031,7 +15008,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     } catch {
       caps = {};
     }
-    const firstRoute = await readEffectiveBotPrimaryRoute(caps);
+    const firstRoute = await readEffectiveBotPrimaryRoute(caps, undefined, { ignoreSavedEffort: true });
     if (!firstRoute) {
       return { ok: false as const, errorCode: 'INVALID_PARAMS' as const, message: 'Companion has no configured model route' };
     }
@@ -22160,7 +22137,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return isReadOnlyProjectGroupLane(link?.routeKey);
   };
   const previewBotModelGroup = async (groupId: string, options?: BotModelGroupPick) => {
-    const pick = await pickModelGroupRoute(groupId, { dryRun: true, ...(options?.localOnly ? { readOnlyLocal: true } : {}) });
+    const pick = await pickModelGroupRoute(groupId, botModelGroupPreviewOptions(options));
     return pick && modelGroupCandidateRoute(pick.route, groupId, pick.route.effort);
   };
   setBotModelGroupPreview(previewBotModelGroup);
@@ -29063,7 +29040,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (instructions !== undefined && typeof instructions !== 'string') {
         throwIpcError('INVALID_PARAMS', 'instructions must be a string when provided');
       }
-      return compactSessionFromHost(sessionId, instructions);
+      return compactSessionFromHost(sessionId, instructions, undefined, undefined, { retryFailedClose: true });
     },
   );
 
@@ -29072,11 +29049,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     instructions: string | undefined,
     beforeMutation?: () => Promise<void>,
     beforeDelivery?: () => Promise<void>,
+    closeOptions?: { retryFailedClose: boolean },
   ) {
-    const native = await compactAcpSessionNatively(sessionId, instructions, { beforeMutation, beforeDelivery }, {
+    const { native, failedRefresh } = await compactAcpSessionBeforeRebuild(sessionId, instructions, { beforeMutation, beforeDelivery }, {
       readRow: async (id) => (await getDbClient().drizzle.select().from(sessions)
         .where(eq(sessions.id, id)).limit(1))[0],
-      getLive: (id) => maker.getSession(id),
+      maker,
+      retryFailedClose: closeOptions?.retryFailedClose,
       hasPendingHandoff: async (id) => (await agentHandoffPending.peek(id)) !== null,
       restore: (id) => getOrResumeSessionForHistory(id, 'compact'),
       release: (id) => getOrResumeSessionForHistory.release(id),
@@ -29090,69 +29069,72 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (row.remoteHostId || row.agentDeviceId) {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Manual compaction is only supported for local plugin engine tasks');
     }
-    const live = maker.getSession(sessionId);
-    if (live?.isTurnRunning()) {
-      throwIpcError('PRECONDITION_FAILED', 'Cannot compact while a turn is running');
-    }
-    await beforeMutation?.();
-    await drainPersistQueue();
-    const generation = agentHandoffPending.readGeneration(sessionId);
-    const source = (await listMessagesForAgentHandoff(sessionId, null, undefined, 'replay'))
-      .filter((message) => message.role !== 'error');
-    if (source.length === 0) {
-      return { noop: true };
-    }
-    const liveUsage = live?.getUsageSnapshot?.();
-    const tokensBefore = (liveUsage?.contextTokens && liveUsage.contextTokens > 0
-      ? liveUsage.contextTokens
-      : row.contextTokens && row.contextTokens > 0 ? row.contextTokens : undefined);
-    const targetContextWindow = (liveUsage?.contextWindow && liveUsage.contextWindow > 0
-      ? liveUsage.contextWindow
-      : row.contextWindow && row.contextWindow > 0 ? row.contextWindow : null);
-    const { handoff: baseHandoff, handoffCoverage } = buildHandoff(source, {
-      fromLabel: 'the plugin engine',
-      toLabel: 'the plugin engine',
-      fromAgentKind: dbToMakerEngineKind(row.agentKind),
-      sessionId,
-      targetContextWindow,
-      reason: 'native-session-recovery',
+    return rebuildIdleAcpSession({
+      failedRefresh,
+      getLive: () => maker.getSession(sessionId),
+      beforeMutation,
+      prepare: async (live) => {
+        await drainPersistQueue();
+        const generation = agentHandoffPending.readGeneration(sessionId);
+        const source = (await listMessagesForAgentHandoff(sessionId, null, undefined, 'replay'))
+          .filter((message) => message.role !== 'error');
+        if (source.length === 0) {
+          return null;
+        }
+        const liveUsage = live?.getUsageSnapshot?.();
+        const tokensBefore = (liveUsage?.contextTokens && liveUsage.contextTokens > 0
+          ? liveUsage.contextTokens
+          : row.contextTokens && row.contextTokens > 0 ? row.contextTokens : undefined);
+        const targetContextWindow = (liveUsage?.contextWindow && liveUsage.contextWindow > 0
+          ? liveUsage.contextWindow
+          : row.contextWindow && row.contextWindow > 0 ? row.contextWindow : null);
+        const { handoff: baseHandoff, handoffCoverage } = buildHandoff(source, {
+          fromLabel: 'the plugin engine',
+          toLabel: 'the plugin engine',
+          fromAgentKind: dbToMakerEngineKind(row.agentKind),
+          sessionId,
+          targetContextWindow,
+          reason: 'native-session-recovery',
+        });
+        const focus = instructions?.trim();
+        const handoff = focus ? `${baseHandoff}\n\n[Compaction Focus]\n${focus}` : baseHandoff;
+        return { generation, source, tokensBefore, handoff, handoffCoverage };
+      },
+      close: (live) => withRehydrateCloseSuppressed(sessionId, () => closeAcpSessionForRebuild(maker, live, closeOptions)),
+      beforeDelivery,
+      commit: async ({ generation, source, tokensBefore, handoff, handoffCoverage }) => {
+        const lastUser = [...source].reverse().find((message) => message.role === 'user');
+        await commitContextRecoveryWithPorts({
+          captureDataOwnerBroadcastScope: (...args) => captureDataOwnerBroadcastScope(...args),
+          getCurrentDbClientSnapshot: (...args) => getCurrentDbClientSnapshot(...args),
+          get sessions() { return sessions; },
+          eq: (left, right) => eq(left, right),
+          isDataOwnerBroadcastScopeCurrent: (...args) => isDataOwnerBroadcastScopeCurrent(...args),
+          commitContextRebuild: (...args) => commitContextRebuild(...args),
+          broadcastSessionPatched: (...args) => broadcastSessionPatched(...args),
+          createDbMessage: (...args) => createDbMessage(...args),
+          createId: (...args) => createId(...args),
+          log: { info: (...args) => log.info(...args), warn: (...args) => log.warn(...args) },
+        }, sessionId, handoff, {
+          reason: 'native-session-recovery',
+          handoffCoverage,
+          sourceUserClientId: lastUser?.clientId ?? null,
+          sourceAgentKind: 'acp',
+          sourceModel: row.model ?? null,
+          sourceProviderId: row.providerId ?? null,
+          expectedClearedAt: row.clearedAt,
+        });
+        agentHandoffPending.set(sessionId, handoff, generation);
+        contextRecoveryRebuilt({
+          getCoordinator: () => agentInputCoordinatorHolder,
+          resetWireNotes: (id) => wireNoteMemory.reset(id),
+        }, sessionId);
+        return {
+          ...(tokensBefore !== undefined ? { tokensBefore } : {}),
+          estimatedTokensAfter: Math.ceil(handoff.length / 4),
+        };
+      },
     });
-    const focus = instructions?.trim();
-    const handoff = focus ? `${baseHandoff}\n\n[Compaction Focus]\n${focus}` : baseHandoff;
-    if (live) {
-      await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId, 'runtime-refresh'));
-    }
-    await beforeDelivery?.();
-    const lastUser = [...source].reverse().find((message) => message.role === 'user');
-    await commitContextRecoveryWithPorts({
-      captureDataOwnerBroadcastScope: (...args) => captureDataOwnerBroadcastScope(...args),
-      getCurrentDbClientSnapshot: (...args) => getCurrentDbClientSnapshot(...args),
-      get sessions() { return sessions; },
-      eq: (left, right) => eq(left, right),
-      isDataOwnerBroadcastScopeCurrent: (...args) => isDataOwnerBroadcastScopeCurrent(...args),
-      commitContextRebuild: (...args) => commitContextRebuild(...args),
-      broadcastSessionPatched: (...args) => broadcastSessionPatched(...args),
-      createDbMessage: (...args) => createDbMessage(...args),
-      createId: (...args) => createId(...args),
-      log: { info: (...args) => log.info(...args), warn: (...args) => log.warn(...args) },
-    }, sessionId, handoff, {
-      reason: 'native-session-recovery',
-      handoffCoverage,
-      sourceUserClientId: lastUser?.clientId ?? null,
-      sourceAgentKind: 'acp',
-      sourceModel: row.model ?? null,
-      sourceProviderId: row.providerId ?? null,
-      expectedClearedAt: row.clearedAt,
-    });
-    agentHandoffPending.set(sessionId, handoff, generation);
-    contextRecoveryRebuilt({
-      getCoordinator: () => agentInputCoordinatorHolder,
-      resetWireNotes: (id) => wireNoteMemory.reset(id),
-    }, sessionId);
-    return {
-      ...(tokensBefore !== undefined ? { tokensBefore } : {}),
-      estimatedTokensAfter: Math.ceil(handoff.length / 4),
-    };
   }
 
   async function compactSessionFromHost(
@@ -29160,17 +29142,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     instructions?: string,
     beforeMutation?: () => Promise<void>,
     beforeDelivery?: () => Promise<void>,
+    closeOptions?: { retryFailedClose: boolean },
   ) {
     return withSendToSessionLock(sessionId, async () => {
       const liveKind = maker.getSession(sessionId)?.agentKind;
       if (liveKind === 'acp') {
-        return compactAcpSessionFromHost(sessionId, instructions, beforeMutation, beforeDelivery);
+        return compactAcpSessionFromHost(sessionId, instructions, beforeMutation, beforeDelivery, closeOptions);
       }
       if (!liveKind) {
         const [row] = await getDbClient().drizzle.select({ agentKind: sessions.agentKind })
           .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
         if (row?.agentKind === 'acp') {
-          return compactAcpSessionFromHost(sessionId, instructions, beforeMutation, beforeDelivery);
+          return compactAcpSessionFromHost(sessionId, instructions, beforeMutation, beforeDelivery, closeOptions);
         }
       }
       try {

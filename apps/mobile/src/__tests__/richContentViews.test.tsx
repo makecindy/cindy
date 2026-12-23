@@ -416,6 +416,30 @@ it('reuses formula markup without restarting the current document and rejects la
   expect(state.props.source.html).not.toContain('wrong');
 });
 
+it('restores a visible iOS formula after WebKit termination and shows its source after the retry is exhausted', () => {
+  const show = (source: string) => act(() => root.render(createElement(MathFormulaWebView, { source })));
+  show('x^2 + y^2 = z^2');
+  expect(state.live).toBe(1);
+  const first = state.props;
+  act(() => first.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.mounts).toBe(2);
+  expect(state.live).toBe(1);
+  expect(state.props.source.html).toContain('x^2 + y^2 = z^2');
+  act(() => first.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(1);
+
+  const replacement = state.props;
+  act(() => replacement.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(0);
+  expect(container.textContent).toContain('x^2 + y^2 = z^2');
+
+  show('E = mc^2');
+  expect(state.live).toBe(1);
+  act(() => replacement.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(1);
+  expect(state.props.source.html).toContain('E = mc^2');
+});
+
 it('shows formula source after bounded recovery and exposes retry for mermaid when the Android renderer exits', () => {
   render('math', 'a+b=c'); tick();
   expect(state.mounts).toBe(1);

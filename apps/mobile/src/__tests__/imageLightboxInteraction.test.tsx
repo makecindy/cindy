@@ -690,7 +690,7 @@ describe('pending image gallery updates', () => {
     expect(preview.source.uri).toBe(uri);
     doubleTapAtCorner();
     finishAnimations();
-    expect(runtime.nodes.get('Image').style[1].current.transform[4].scale).toBe(2.5);
+    expect(runtime.nodes.get('message.imageLightboxTransformLayer').style[1].current.transform[4].scale).toBe(2.5);
     doubleTapAtCorner();
     finishAnimations();
     expect(runtime.nodes.get('message.imageLightboxAnnotateButton').disabled).toBe(true);
@@ -1351,7 +1351,7 @@ function finishAnimations() {
   });
 }
 function transform() {
-  const style = runtime.nodes.get("Image").style[1].current;
+  const style = runtime.nodes.get("message.imageLightboxTransformLayer").style[1].current;
   return {
     x: style.transform[0].translateX,
     y: style.transform[1].translateY,
@@ -1359,7 +1359,7 @@ function transform() {
   };
 }
 function visual() {
-  const t = runtime.nodes.get("Image").style[1].current.transform;
+  const t = runtime.nodes.get("message.imageLightboxTransformLayer").style[1].current.transform;
   const scale = t[4].scale;
   return {
     x: t[0].translateX + t[2].translateX * (1 - scale),
@@ -2211,7 +2211,7 @@ describe("chrome toggle, loading and video pages", () => {
     act(() => preview().onLoad({ source: { width: 160, height: 90 } }));
     doubleTapAtCorner();
     finishAnimations();
-    expect(preview().style[1].current.transform[4].scale).toBe(2.5);
+    expect(runtime.nodes.get("message.imageLightboxTransformLayer").style[1].current.transform[4].scale).toBe(2.5);
 
     await act(async () => {
       finish({ url: "file:///full.png", previewable: true, mimeType: "image/png" });
@@ -2222,6 +2222,26 @@ describe("chrome toggle, loading and video pages", () => {
     expect(runtime.nodes.get("message.imageLightboxShareButton").disabled).toBe(false);
     expect(runtime.nodes.get("message.imageLightboxSendToChatButton").disabled).toBe(false);
     expect(runtime.nodes.get("message.imageLightboxAnnotateButton").disabled).toBe(false);
+  });
+
+  it("zooms the container and leaves both image layers without an animated style, so a GIF is not reloaded", async () => {
+    const url = "xdt-image://cache/loop.gif";
+    const image = {
+      key: "loop", title: "Loop", url, previewUri: "file:///thumb.webp",
+      payload: { kind: "media", media: { kind: "image", url, previewable: false } },
+    } as ImageLightboxProps["images"][number];
+    await act(async () => {
+      mount({ images: [image], initialUrl: url, onResolveRemoteMedia: (async (media: { thumbnail?: boolean }) => {
+        if (media.thumbnail) throw new Error("not cached");
+        return { url: "file:///loop.gif", previewable: true, mimeType: "image/gif" };
+      }) as never });
+    });
+    doubleTapAtCorner();
+    finishAnimations();
+    expect(transform().scale).toBe(2.5);
+    for (const layer of ["message.imageLightboxPreviewLayer", "Image"]) {
+      expect([runtime.nodes.get(layer).style].flat().some((style) => "current" in style)).toBe(false);
+    }
   });
 
   it("backs a sent image with its local copy from the first frame when no remote thumbnail is cached", async () => {
@@ -2275,7 +2295,7 @@ describe("chrome toggle, loading and video pages", () => {
     const preview = () => runtime.nodes.get('message.imageLightboxPreviewLayer');
     expect(isMounted('message.imageLightboxPreviewLayer')).toBe(true);
     expect(preview().source.uri).toBe('file:///thumb.png');
-    expect(preview().style[1].current.transform[4].scale).toBe(2.5);
+    expect(runtime.nodes.get("message.imageLightboxTransformLayer").style[1].current.transform[4].scale).toBe(2.5);
     expect(container.textContent).toContain('message.lightbox.originalUnavailable');
     expect(container.textContent).toContain(messageKey);
     expect(container.textContent).not.toContain('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
@@ -2295,7 +2315,7 @@ describe("chrome toggle, loading and video pages", () => {
     press('message.imageLightboxRetryButton');
     expect(resolver.mock.calls).toHaveLength(callsWhileLoading);
     expect(runtime.nodes.get('message.imageLightboxRetryButton').disabled).toBe(true);
-    expect(preview().style[1].current.transform[4].scale).toBe(2.5);
+    expect(runtime.nodes.get("message.imageLightboxTransformLayer").style[1].current.transform[4].scale).toBe(2.5);
     expect(resolver).toHaveBeenLastCalledWith(expect.objectContaining({ url }), { front: true, forceRefresh: true, signal: expect.any(AbortSignal) });
     await act(async () => { fail(new Error('still offline')); });
     expect(preview().source.uri).toBe('file:///thumb.png');
@@ -2308,7 +2328,7 @@ describe("chrome toggle, loading and video pages", () => {
     act(() => runtime.nodes.get('Image').onLoad({ source: { width: 1600, height: 900 } }));
     expect(isMounted('message.imageLightboxPreviewLayer')).toBe(false);
     expect(isMounted('message.imageLightboxOriginalNotice')).toBe(false);
-    expect(runtime.nodes.get('Image').style[1].current.transform[4].scale).toBe(2.5);
+    expect(runtime.nodes.get('message.imageLightboxTransformLayer').style[1].current.transform[4].scale).toBe(2.5);
     expect(runtime.nodes.get('message.imageLightboxShareButton').disabled).toBe(false);
     expect(runtime.nodes.get('message.imageLightboxAnnotateButton').disabled).toBe(false);
   });

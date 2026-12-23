@@ -3630,13 +3630,13 @@
         "remoteMediaClearTitle": "Vider le cache des images distantes ?",
         "remoteMediaClearDescription": "Libère {{size}} sur cet ordinateur. Les images seront à nouveau téléchargées à l'ouverture ; les fichiers d'origine et les pièces jointes enregistrées sont conservés.",
         "legacyImagesLabel": "Répertoire du cache d'images",
-        "legacyImagesDescription": "Cindy n'analyse ni ne nettoie ce répertoire automatiquement. Supprimer des fichiers peut rendre indisponibles des images de l'historique des messages ; vérifiez-les avant de les supprimer.",
+        "legacyImagesDescription": "Tout le répertoire est vidé seulement après un clic et une confirmation. Supprimer des tâches ou retirer des pièces jointes peut tout de même effacer certaines pièces jointes. Le vider concerne tous les comptes de cet ordinateur qui partagent le même répertoire de données. Il peut contenir des images, des fichiers et des dossiers joints. Cette action est irréversible. Les contenus associés risquent de ne plus pouvoir être ouverts. Sauvegardez d'abord les fichiers utiles.",
         "legacyImagesOpenButton": "Ouvrir le répertoire",
         "legacyImagesClearButton": "Vider le cache d'images",
         "legacyImagesDirectoryMissing": "Répertoire du cache d'images introuvable",
         "legacyImagesOpenFailed": "Impossible d'ouvrir le répertoire du cache d'images. Réessayez.",
         "legacyImagesClearConfirmTitle": "Nettoyer le cache d'images ?",
-        "legacyImagesClearConfirmDescription": "Seuls les fichiers du répertoire du cache d'images seront supprimés ; la base de données des messages ne sera pas interrogée. Des images de l'historique des messages pourront devenir indisponibles, et cette action est irréversible.",
+        "legacyImagesClearConfirmDescription": "Tout le répertoire du cache d'images sera vidé. Le vider concerne tous les comptes de cet ordinateur qui partagent le même répertoire de données. Il peut contenir des images, des fichiers et des dossiers joints. Cette action est irréversible. Les contenus associés risquent de ne plus pouvoir être ouverts. Sauvegardez d'abord les fichiers utiles. La base de données des messages ne sera pas interrogée.",
         "legacyImagesClearConfirmButton": "Vider le cache d'images",
         "legacyImagesCleared": "Cache d'images nettoyé",
         "legacyImagesClearFailed": "Impossible de nettoyer le cache d'images. Réessayez.",
@@ -3843,7 +3843,7 @@
           "failure": {
             "credentialsMissing": "Des identifiants requis sont manquants. Terminez d'abord la configuration.",
             "authenticationFailed": "Échec de l'authentification. Vérifiez les identifiants de ce service.",
-            "routeUnavailable": "La passerelle IA ne prend pas en charge ou n'a pas activé cette route ASR en temps réel.",
+            "routeUnavailable": "Le service vocal ne prend pas en charge ou n'a pas activé cette route ASR en temps réel.",
             "timeout": "Délai de connexion dépassé. Vérifiez le réseau et l'état du service, puis réessayez.",
             "network": "Connexion impossible. Vérifiez le réseau, l'adresse et les paramètres de certificat.",
             "serviceError": "Échec de la négociation avec le service. Réessayez plus tard ou vérifiez la configuration du service.",
@@ -3874,7 +3874,7 @@
             "label": "URL WebSocket",
             "hint": "Une URL wss:// complète. Les services en boucle locale peuvent utiliser ws://.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Saisissez une URL wss:// valide sans identifiants intégrés. Seuls les services en boucle locale peuvent utiliser ws://."
+            "invalid": "Saisissez une URL wss:// valide (ws:// uniquement en boucle locale), sans identifiants, #fragment ni paramètres de requête non pris en charge."
           },
           "model": {
             "label": "Modèle ASR",
@@ -5220,6 +5220,7 @@
           "pricing": "Tarifs",
           "pricingLabel": "Tarifs",
           "noPricing": "Aucune donnée tarifaire pour cette route",
+          "mediaPrice": "{{price}} par million de tokens, facturés à l’usage",
           "perMtok": "/ million de jetons",
           "discount": "Réduction",
           "reasoningToggle": "Auto · Réflexion oui/non",
@@ -5777,7 +5778,8 @@
         "fetchFailed": "Le catalogue de modèles est indisponible. Vous pouvez tout de même ajouter des modèles de référence.",
         "saveFailed": "Impossible d'ajouter les modèles. Rouvrez cette page et réessayez.",
         "manualSource": "Manuel",
-        "manualHint": "Saisissez l'ID du modèle vocal indiqué par votre fournisseur."
+        "manualHint": "Saisissez l'ID du modèle vocal indiqué par votre fournisseur.",
+        "openAiSpeechRetirementNotice": "OpenAI prévoit de retirer ce modèle le 2027-01-06. Le remplacement suggéré, gpt-realtime-2.1-mini, nécessite l’API Realtime et ne fonctionne pas avec /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Saisissez votre clé API pour continuer.",
@@ -8657,10 +8659,22 @@
           "interopNote": "S’applique uniquement à cet ordinateur. Si deux appareils utilisent des protocoles différents, ils basculent automatiquement sur un protocole commun."
         },
         "refused": "L'identité Agent-Net de cet appareil a été refusée et il est repassé sur Device Link. Les autres appareils utilisant Agent-Net ne pourront pas s'y connecter.",
-        "refusedNeedsApproval": "L'identité Agent-Net de cet appareil ne correspond pas à l'enregistrement cloud et il est repassé sur Device Link. Essayez de rejoindre à nouveau ci-dessous, ou supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil.",
+        "refusedNeedsApproval": "L’identité Agent-Net de cet ordinateur diffère de celle du cloud. Device Link a pris le relais.",
         "refusedRejoin": "Rejoindre Agent-Net",
         "refusedRejoining": "Reconnexion en cours…",
-        "refusedRejoinRequiresRemoval": "Une ancienne identité Agent-Net de cet appareil est encore active. Supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil, puis sélectionnez Rejoindre Agent-Net ici.",
+        "refusedRejoinRequiresRemoval": "Impossible de vérifier la liste des appareils. Ouvrez « Mes appareils » sur un autre ordinateur du même compte et de la même organisation avec Agent-Net opérationnel. Attendez que cet ordinateur soit hors ligne. Ne supprimez son ancienne entrée que si vous êtes sûr et autorisé, puis choisissez « Rejoindre Agent-Net » ici.",
+        "rejoinGuide": {
+          "reason": "Le cloud conserve l’ancienne identité Agent-Net de cet ordinateur",
+          "denied": "Accès à la liste refusé. Vérifiez le compte et les droits.",
+          "ambiguous": "L’ancienne entrée est absente ou ambiguë. Actualisez la liste. En cas de doute, ne supprimez rien.",
+          "phone": "Sur un téléphone comme {{names}}, ouvrez « Gestion des appareils » et balayez l’entrée vers la gauche.",
+          "computer": "Sur un ordinateur comme {{names}}, ouvrez « Mes appareils ». Attendez que cet ordinateur soit hors ligne avant de supprimer.",
+          "unknown": "Le nom ou l’état de connexion des autres appareils est incertain.",
+          "offline": "Aucun appareil adapté trouvé en ligne.",
+          "target": "Utilisez le même compte et la même organisation avec Agent-Net opérationnel. Supprimez uniquement l’ancienne entrée « {{name}} » de cet ordinateur si elle est unique et si vous y êtes autorisé. Choisissez ensuite « Rejoindre Agent-Net » ici.",
+          "connect": "Connectez un autre ordinateur, ouvrez « Mes appareils » et attendez que celui-ci apparaisse hors ligne.",
+          "steps": "Ouvrez « Mes appareils » sur un autre ordinateur du même compte et de la même organisation avec Agent-Net opérationnel. Attendez que cet ordinateur soit hors ligne. Ne supprimez son ancienne entrée que si vous êtes sûr et autorisé, puis choisissez « Rejoindre Agent-Net » ici."
+        },
         "unreadableCredentials": {
           "bannerMessage": "Les identifiants Agent-Net chiffrés locaux de cet ordinateur ne peuvent pas être déchiffrés. Les fournisseurs partagés classiques continuent via Device Link tandis que les fonctions chiffrées Agent-Net sont en pause.",
           "bannerMessageOnlyEncrypted": "Les identifiants Agent-Net chiffrés locaux de cet ordinateur ne peuvent pas être déchiffrés. Les connexions et partages uniquement chiffrés restent en pause jusqu’à la réinitialisation des identifiants locaux.",
@@ -8807,7 +8821,7 @@
       "title": "Liaison d'appareils",
       "description": "Les appareils connectés avec le même compte Feishu peuvent se détecter mutuellement. Une fois « Autoriser le contrôle » activé, vos autres appareils peuvent contrôler à distance {{appName}} sur cette machine.",
       "allowControl": "Autoriser les appareils du même compte à contrôler cette machine",
-      "allowControlHint": "Une fois activé, les autres appareils connectés avec le même compte peuvent contrôler cette machine sans approbation à chaque connexion. Un indicateur visible s'affiche pendant le contrôle, et vous pouvez vous déconnecter à tout moment.",
+      "allowControlHint": "Ce réglage est enregistré sur cette machine et reste le même après un changement de compte. Une fois activé, les autres appareils du compte actuel peuvent contrôler cette machine sans approbation à chaque connexion. Un indicateur visible s'affiche pendant le contrôle, et vous pouvez vous déconnecter à tout moment.",
       "keepAwake": "Empêcher la mise en veille",
       "linkStatus": {
         "stopped": "Non connecté",
@@ -13911,6 +13925,7 @@
     "backgroundTasks": {
       "running": "En cours",
       "completed": "Terminées",
+      "unconfirmed": "Statut non confirmé",
       "empty": "Aucune tâche en arrière-plan dans cette tâche pour l'instant",
       "stop": "Arrêter",
       "stopping": "Arrêt en cours…",
@@ -14126,6 +14141,9 @@
     "backToSessions": "Retour aux tâches",
     "taskAttentionCount": "Tâches nécessitant votre attention : {{count}}",
     "teammateUnreadCount": "Conversations non lues : {{count}}",
+    "teammateUnreadMessageCount_one": "{{count}} message non lu",
+    "teammateUnreadMessageCount_other": "{{count}} messages non lus",
+    "teammateUnreadMessageCount_many": "{{count}} messages non lus",
     "vendorReadiness": {
       "loading": "Vérification de la disponibilité",
       "ready": "Prêt",
@@ -14415,6 +14433,10 @@
       "avatarFailed": "Impossible de changer l'avatar. Choisissez une image PNG, JPEG ou WebP de moins de 5 Mo.",
       "summary": "Présentation",
       "summaryPlaceholder": "Par exemple : un romancier passionné de feuilletons, doté d'un humour pince-sans-rire et fasciné par ce qui anime les personnages.",
+      "keepAnimation": "Conserver l’animation",
+      "avatarOriginal": "L’animation complète sera enregistrée sans recadrage. Les métadonnées EXIF et XMP seront supprimées.",
+      "avatarStaticCrop": "Le recadrage ne garde qu’une image. L’avatar ne sera plus animé.",
+      "avatarAnimationTooLarge": "L’animation dépasse 5 Mo. Vous ne pouvez recadrer qu’une image fixe.",
       "avatarSelectionFailed": "Impossible de lire l'image. Choisissez une image PNG, JPEG ou WebP de 5 Mo maximum.",
       "personality": "Personnalité et conversation",
       "sourceLength": "{{length}} / {{limit}} unités UTF-16 (hors espaces de début et de fin).",
@@ -14605,7 +14627,15 @@
       "title": "Amis",
       "rosterNote": "La liste fournie s'enrichit à chaque version.",
       "showReplyTarget": "Afficher le message auquel chaque réponse se rapporte",
-      "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas."
+      "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas.",
+      "pendingTaskOpenTarget": {
+        "label": "Ouverture par défaut des tâches à traiter",
+        "hint": "Choisissez si un clic sur une tâche à traiter sous un ami dans la barre latérale l’ouvre dans le volet droit ou directement dans la vue principale.",
+        "options": {
+          "split": "Volet droit",
+          "main": "Vue principale"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Ouverte par {{name}}",
@@ -15150,8 +15180,8 @@
         "replyingTo": "En réponse à « {{name}} » : {{text}}",
         "filesUnavailable": "Certains liens pointent vers des dossiers ou des fichiers vides ou disparus. Ces éléments n’ont pas été joints.",
         "filesOutsideWorkingDir": "Les fichiers situés hors du répertoire de travail n’ont pas été joints.",
-        "modelFallback": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc {{model}}.",
-        "modelFallbackUnnamed": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc un modèle disponible ici.",
+        "modelFallback": "Le modèle par défaut n’est pas défini ou ne peut pas être utilisé ; il a été remplacé par {{model}} sur l’ordinateur d’exécution.",
+        "modelFallbackUnnamed": "Le modèle par défaut n’est pas défini ou ne peut pas être utilisé ; il a été remplacé par un modèle disponible sur l’ordinateur d’exécution.",
         "earlierOmitted": "(Messages plus anciens omis)",
         "checkout": {
           "preparing": "(Cindy) Le projet {{repo}} de ce groupe est en cours de téléchargement dans ce dossier sur cet ordinateur et devrait être prêt d'ici quelques minutes. D'ici là, le dossier peut être vide : réponds tout de suite s'il s'agit seulement de discuter ; pour un travail qui a besoin du code, attends que les fichiers du projet soient là.",
@@ -16633,6 +16663,7 @@
       "canContinue": "Prêt à continuer",
       "prevTask": "Tâche précédente",
       "nextTask": "Tâche suivante",
+      "openInSplit": "Ouvrir dans le volet droit",
       "summaryNeedsYou_one": "{{count}} action requise",
       "summaryNeedsYou_other": "{{count}} actions requises",
       "summaryNeedsYou_many": "{{count}} actions requises",
@@ -17152,7 +17183,7 @@
           "autoReviewQuotaExhausted": "Le quota d’un modèle de vérification automatique est épuisé. Vérifiez son utilisation ou sa facturation, ou personnalisez les modèles auxiliaires dans les paramètres de l’ordinateur qui exécute l’Agent. Les actions à vérifier nécessitent toujours votre confirmation.",
           "autoReviewNoAvailableModel": "Aucun modèle de révision automatique n’est disponible. Sur l’ordinateur qui exécute l’Agent, activez et connectez un fournisseur de révision dans Fournisseurs de modèles, ou personnalisez les modèles auxiliaires dans les réglages. Les actions à vérifier nécessitent toujours votre confirmation.",
           "autoReviewUnavailable": "La revue automatique n'a pas pu prendre de décision : les actions qui nécessitent une revue requièrent désormais votre confirmation. Passez cette tâche en accès complet si vous préférez ne pas être interrompu. Ce mode présente un risque plus élevé.",
-          "autoReviewUnavailableWechat": "La revue automatique n'a pas pu prendre de décision : les actions qui nécessitent une revue requièrent désormais votre confirmation. WeChat personnel ne peut pas utiliser l'accès complet. Confirmez directement cette action.",
+          "autoReviewUnavailableWechat": "La revue automatique est actuellement indisponible : les actions qui nécessitent une revue requièrent désormais votre confirmation. Les tâches WeChat personnel ne prennent pas forcément en charge l'accès complet. Si une demande est en attente, décidez directement si vous autorisez cette action.",
           "autoReviewConfirmUndelivered": "La revue automatique n'a pas abouti, et la confirmation n'a pas été transmise ou est restée sans réponse. Ce refus ne vient pas de vous.",
           "rateLimitRetrying": "Limite de débit atteinte. Nouvelle tentative automatique en cours ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "Le service du modèle est occupé. Nouvelle tentative automatique en cours ({{attempt}}/{{maxAttempts}})…",
@@ -19941,11 +19972,26 @@
       "sentToChat": "Ajouté à la zone de saisie",
       "sendToChatFailed": "Impossible d'envoyer dans la conversation",
       "annotate": "Annoter",
-      "annotateUndo": "Annuler le dernier trait",
+      "annotateUndo": "Annuler",
       "annotateDiscard": "Abandonner les annotations",
       "annotateSave": "Enregistrer les annotations",
       "annotateSaveFailed": "Impossible d'enregistrer les annotations",
       "annotateRedo": "Rétablir",
+      "annotateTools": "Outils d’annotation",
+      "annotateSelect": "Sélectionner",
+      "annotatePolygon": "Polygone",
+      "annotateFill": "Remplissage translucide",
+      "annotateHide": "Masquer les annotations",
+      "annotateShow": "Afficher les annotations",
+      "annotateClear": "Effacer toutes les annotations",
+      "annotateDelete": "Supprimer l’annotation",
+      "annotateCrop": "Envoyer seulement la zone annotée",
+      "annotateCropHint": "N’envoie que la partie encadrée, pour des détails plus nets",
+      "annotateCropEmpty": "Annotez d’abord l’image, puis envoyez seulement cette partie",
+      "annotateCropFull": "Les annotations couvrent déjà toute l’image",
+      "annotatePolygonHint": "Cliquez sur le point de départ ou appuyez sur Entrée pour terminer",
+      "annotateSelectHint": "Sélectionnez une annotation pour la déplacer, changer sa couleur ou la supprimer",
+      "annotateTextPlaceholder": "Saisir du texte",
       "annotateDiscardConfirmTitle": "Abandonner les modifications des annotations ?",
       "annotateDiscardConfirmDescription": "Les annotations reviendront à leur état à l'ouverture de cette image.",
       "annotateDiscardConfirmAction": "Abandonner",
@@ -20206,6 +20252,7 @@
         "ghApiCall": "Appeler l'API GitHub"
       },
       "status": {
+        "resultUnknown": "Résultat inconnu",
         "running": "En cours d'exécution",
         "done": "Terminé",
         "failed": "Échec"
@@ -20652,7 +20699,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "Le quota d’un modèle de vérification automatique est épuisé. Vérifiez son utilisation ou sa facturation, ou personnalisez les modèles auxiliaires dans les paramètres de l’ordinateur qui exécute l’Agent. Les actions à vérifier nécessitent toujours votre confirmation.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "Aucun modèle de révision automatique n’est disponible. Sur l’ordinateur qui exécute l’Agent, activez et connectez un fournisseur de révision dans Fournisseurs de modèles, ou personnalisez les modèles auxiliaires dans les réglages. Les actions à vérifier nécessitent toujours votre confirmation.",
       "AUTO_REVIEW_UNAVAILABLE": "La revue automatique n'a pas pu prendre de décision : les actions qui nécessitent une revue requièrent désormais votre confirmation. Passez cette tâche en accès complet si vous préférez ne pas être interrompu. Ce mode présente un risque plus élevé.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "La revue automatique n'a pas pu prendre de décision : les actions qui nécessitent une revue requièrent désormais votre confirmation. WeChat personnel ne peut pas utiliser l'accès complet. Confirmez directement cette action.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "La revue automatique est actuellement indisponible : les actions qui nécessitent une revue requièrent désormais votre confirmation. Les tâches WeChat personnel ne prennent pas forcément en charge l'accès complet. Si une demande est en attente, décidez directement si vous autorisez cette action.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "La revue automatique était indisponible et la demande de confirmation n'a pas abouti. Il ne s'agit pas d'un refus de l'utilisateur.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Les tâches distantes ne peuvent pas utiliser la route de compatibilité de cet ordinateur. Passez à Cindy AI ou continuez dans une tâche locale.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Les identifiants Cindy AI ne sont pas encore prêts (ils sont émis automatiquement après la connexion). Veuillez réessayer dans un instant ; si le problème persiste, vérifiez l'état de Cindy AI dans Paramètres → Fournisseurs de modèles.",
@@ -21181,8 +21228,8 @@
       "breakdownCategoryTools": "Outils",
       "breakdownCategoryMedia": "Médias",
       "breakdownCategoryUnattributed": "Non attribué",
-      "breakdownTruncatedBadge": "Tronqué",
-      "breakdownTruncatedNote": "Certaines sorties d'outils enregistrées ont été tronquées et sont partiellement estimées; l'utilisation restante à l'exécution est indiquée sous Non attribué.",
+      "breakdownTruncatedBadge": "Partiel",
+      "breakdownTruncatedNote": "Certains résultats d’outils sont incomplets. L’utilisation correspondante est estimée.",
       "breakdownJumpHint": "Aller au message dans la discussion"
     },
     "contextWindowBudget": {
@@ -25214,6 +25261,7 @@
       "qrExpired": "QR code expiré, veuillez recommencer",
       "registrationFailed": "Échec de la création, veuillez réessayer plus tard",
       "silentStopExhausted": "Une réponse vide a été détectée. La poursuite automatique est en pause.",
+      "piToolResultUnknown": "Pi s’est arrêté avant que l’outil renvoie un résultat. Le résultat est inconnu.",
       "executionResultUnavailable": "Impossible de récupérer le résultat de l'exécution. La poursuite automatique s'est arrêtée. Demandez à l'assistant de vérifier le résultat d'exécution existant.",
       "malformedToolMarkup": "Le modèle a renvoyé un appel d’outil mal formé : aucun outil n’a été exécuté pendant ce tour. Renvoyez votre message pour réessayer.",
       "worktreeReservationConflict": "Des fichiers ou dossiers supplémentaires ont bloqué l’extraction. Tout a été conservé. Si cet espace de travail attend toujours l’extraction, vérifiez aussi les éléments masqués sur l’ordinateur qui exécute la tâche. Laissez .git en place, déplacez uniquement les ajouts confirmés hors du dossier et réessayez.",
@@ -28878,7 +28926,7 @@
     "strategy": {
       "expiring": {
         "title": "Automatique",
-        "hint": "Utilise d'abord le quota d'abonnement le plus fourni et sur le point d'être réinitialisé, pour ne rien perdre. Les sources sans quota lisible passent après."
+        "hint": "Privilégie les abonnements avec plus de quota restant et une réinitialisation plus proche, en tenant aussi compte de la charge actuelle. Certains groupes peuvent aussi choisir des sources dont le quota est inconnu."
       },
       "order": {
         "title": "Dans l'ordre",

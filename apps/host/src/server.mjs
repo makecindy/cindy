@@ -63,6 +63,10 @@ const HOST_SERVER_KEEP_ALIVE_TIMEOUT_MS = 65_000;
 const HOST_SERVER_HEADERS_TIMEOUT_MS = 70_000;
 const SHUTDOWN_REQUEST_GRACE_MS = 5_000;
 const NATIVE_SKILL_UNINSTALL_PATH = HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall');
+const CREDENTIAL_SWITCH_PUSH_CHANNELS = new Set([
+  'maker:session-credential-switch-applied',
+  'maker:session-credential-switch-failed',
+]);
 
 function send(response, status, body, extraHeaders = {}) {
   response.writeHead(status, { ...JSON_HEADERS, ...extraHeaders });
@@ -958,9 +962,12 @@ export function createHostServer(input) {
           });
           const owner = event.ownerStamp;
           const scopedEvent = isOwnerScopedHostEvent(event);
-          const scopedWebEvent = scopedEvent && !native;
-          const preference = event.type === 'plugin_push' && isHostPreferencePush(event.channel);
-          const privateEvent = preference || scopedEvent || deps.requiresNativeOwnerEvent?.(event) === true
+          const credentialSwitchEvent = event.type === 'plugin_push'
+            && CREDENTIAL_SWITCH_PUSH_CHANNELS.has(event.channel);
+          const scopedWebEvent = (scopedEvent || credentialSwitchEvent) && !native;
+          const preference = (event.type === 'plugin_push' && isHostPreferencePush(event.channel))
+            || event.type === 'new_maker_worktree_branch_changed';
+          const privateEvent = preference || scopedEvent || credentialSwitchEvent || deps.requiresNativeOwnerEvent?.(event) === true
             || (event.type === 'plugin_push' && event.channel === 'maker:companion-cloud:changed');
           const sessionEvent = event.sessionAction === true && (event.type === 'session_changed' || event.type === 'message_created');
           const current = (privateEvent && (native || scopedWebEvent)) || sessionEvent ? deps.readSessionOwnerStamp?.() : undefined;
@@ -989,7 +996,7 @@ export function createHostServer(input) {
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
             ? { type: 'host_event_hidden', seq: event.seq }
             : memberOwner ? { ...event, ownerStamp: memberOwner }
-            : !native && (scopedEvent || sessionEvent || (event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED))
+            : !native && (scopedEvent || credentialSwitchEvent || sessionEvent || (event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED))
               ? { ...event, ownerStamp: undefined, sessionAction: undefined } : event;
           const idLine = event.seq != null ? `id: ${event.seq}\n` : '';
           response.write(`${idLine}data: ${JSON.stringify(visible)}\n\n`);

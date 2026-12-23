@@ -5853,6 +5853,9 @@ export class PiAgent extends BaseAgent {
         onExit: ({ code, signal, turnDiagnostic }) => {
           const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx, true);
           const usage = ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
+          const unconfirmedToolUseIds = !remote && ctx.isStreaming && ctx.pendingHostTurnStartToken === null
+            ? [...ctx.toolNamesByCallId.keys()]
+            : [];
           piProcessExited = true;
           clearPiSubagentRefreshTimer();
           void deferProxyDisposalForDetachedRuns();
@@ -5873,6 +5876,9 @@ export class PiAgent extends BaseAgent {
                   + (turnDiagnostic ? `\nPi RPC: ${turnDiagnostic}` : ''),
                 isTerminal: true,
                 usage,
+                ...(unconfirmedToolUseIds.length > 0
+                  ? { reason: 'pi-tool-result-unknown', unconfirmedToolUseIds }
+                  : {}),
               },
               source: 'pi',
             });

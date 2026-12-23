@@ -3582,13 +3582,13 @@
         "remoteMediaClearTitle": "Clear remote image cache?",
         "remoteMediaClearDescription": "Free {{size}} on this computer. Images will download again when opened; original files and saved attachments are kept.",
         "legacyImagesLabel": "Image cache directory",
-        "legacyImagesDescription": "Cindy does not scan or clean this directory automatically. Deleting files may make images in message history unavailable; review them before deleting.",
+        "legacyImagesDescription": "The entire directory is emptied only after you click and confirm. Deleting sessions or removing attachments may still delete individual attachments. Clearing affects all accounts on this computer that share the same data directory. It may contain images, files, and folder attachments. This cannot be undone. Related content may no longer open. Back up needed files first.",
         "legacyImagesOpenButton": "Open directory",
         "legacyImagesClearButton": "Clear image cache",
         "legacyImagesDirectoryMissing": "The image cache directory was not found",
         "legacyImagesOpenFailed": "Could not open the image cache directory. Try again.",
         "legacyImagesClearConfirmTitle": "Clean up the image cache?",
-        "legacyImagesClearConfirmDescription": "Only files in the image cache directory will be deleted; the message database will not be queried. Images in message history may become unavailable, and this cannot be undone.",
+        "legacyImagesClearConfirmDescription": "This empties the entire image cache directory. Clearing affects all accounts on this computer that share the same data directory. It may contain images, files, and folder attachments. This cannot be undone. Related content may no longer open. Back up needed files first. The message database will not be queried.",
         "legacyImagesClearConfirmButton": "Clear image cache",
         "legacyImagesCleared": "Image cache cleaned up",
         "legacyImagesClearFailed": "Could not clean up the image cache. Try again.",
@@ -3795,7 +3795,7 @@
           "failure": {
             "credentialsMissing": "Required credentials are missing. Complete the setup first.",
             "authenticationFailed": "Authentication failed. Check the credentials for this service.",
-            "routeUnavailable": "The AI gateway does not support or has not enabled this realtime ASR route.",
+            "routeUnavailable": "The speech service does not support or has not enabled this realtime ASR route.",
             "timeout": "Connection timed out. Check the network and service status, then try again.",
             "network": "Could not connect. Check the network, address, and certificate settings.",
             "serviceError": "The service handshake failed. Try again later or check the service setup.",
@@ -3826,7 +3826,7 @@
             "label": "WebSocket URL",
             "hint": "A complete wss:// URL. Local loopback services may use ws://.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Enter a valid wss:// URL without embedded credentials. Only local loopback services may use ws://."
+            "invalid": "Enter a valid wss:// URL (ws:// only for local loopback) without credentials, a #fragment, or unsupported query parameters."
           },
           "model": {
             "label": "ASR model",
@@ -5145,6 +5145,7 @@
           "pricing": "Pricing",
           "pricingLabel": "Pricing",
           "noPricing": "No pricing data for this route",
+          "mediaPrice": "{{price}} per million tokens, billed on actual usage",
           "perMtok": "/ million tokens",
           "discount": "Discount",
           "reasoningToggle": "Auto · Thinking on/off",
@@ -5700,7 +5701,8 @@
         "fetchFailed": "The model catalog is unavailable. You can still add reference models.",
         "saveFailed": "Could not add models. Reopen this page and try again.",
         "manualSource": "Manual",
-        "manualHint": "Enter the speech model ID provided by your supplier."
+        "manualHint": "Enter the speech model ID provided by your supplier.",
+        "openAiSpeechRetirementNotice": "OpenAI plans to retire this model on 2027-01-06. The suggested replacement, gpt-realtime-2.1-mini, requires the Realtime API and does not work with /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Enter your API key to continue.",
@@ -8567,10 +8569,22 @@
           "interopNote": "Applies only to this computer. When two devices use different protocols, they automatically fall back to a shared protocol."
         },
         "refused": "This device's Agent-Net identity was refused, so it fell back to Device Link. Other devices using Agent-Net won't be able to connect to it.",
-        "refusedNeedsApproval": "This device's Agent-Net identity doesn't match the cloud record, so it fell back to Device Link and other Agent-Net devices can't connect to it. Try rejoining below, or remove this device from My Devices on another device first, then rejoin here.",
+        "refusedNeedsApproval": "This computer’s Agent-Net identity differs from the cloud record. It has fallen back to Device Link.",
         "refusedRejoin": "Rejoin Agent-Net",
         "refusedRejoining": "Rejoining…",
-        "refusedRejoinRequiresRemoval": "An older Agent-Net identity for this device is still active. Remove this device from My Devices on another device first, then select Rejoin Agent-Net here.",
+        "refusedRejoinRequiresRemoval": "The current device list could not be verified. Open My devices on another computer in the same account and organization with Agent-Net working. Wait until this computer is offline. Delete its old entry only if certain and authorized, then select “Rejoin Agent-Net” here.",
+        "rejoinGuide": {
+          "reason": "The cloud still has this computer’s old Agent-Net identity",
+          "denied": "No permission to read the device list. Check your account and access.",
+          "ambiguous": "This computer’s old entry is missing, unnamed or ambiguous. Refresh the list. Don’t delete anything if unsure.",
+          "phone": "On a phone such as {{names}}, open Device Management and swipe left on the entry.",
+          "computer": "On a computer such as {{names}}, open My devices. Wait for this computer to go offline before deleting.",
+          "unknown": "Other devices’ names or online status could not be verified.",
+          "offline": "No suitable online device was found.",
+          "target": "Use the same account and organization with Agent-Net working. Remove only this computer’s old entry “{{name}}” if unique and permitted. Then select “Rejoin Agent-Net” here.",
+          "connect": "Connect another computer, open My devices and wait until this computer appears offline.",
+          "steps": "Open My devices on another computer in the same account and organization with Agent-Net working. Wait until this computer is offline. Delete its old entry only if certain and authorized, then select “Rejoin Agent-Net” here."
+        },
         "unreadableCredentials": {
           "bannerMessage": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Regular shared providers continue over Device Link, while encrypted Agent-Net features are paused.",
           "bannerMessageOnlyEncrypted": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Encrypted-only connections and sharing are paused until local credentials are reset.",
@@ -8717,7 +8731,7 @@
       "title": "Device Link",
       "description": "Devices signed in with the same Feishu account can discover each other. Once “Allow control” is on, your other devices can remotely control {{appName}} on this machine.",
       "allowControl": "Allow same-account devices to control this machine",
-      "allowControlHint": "When enabled, other devices signed in with the same account can control this machine without per-connection approval. A visible indicator is shown while being controlled, and you can disconnect at any time.",
+      "allowControlHint": "This setting is saved on this machine and stays the same when you switch accounts. When enabled, other devices on the current account can control this machine without per-connection approval. A visible indicator is shown while being controlled, and you can disconnect at any time.",
       "keepAwake": "Keep computer awake",
       "linkStatus": {
         "stopped": "Not connected",
@@ -13794,6 +13808,7 @@
     "backgroundTasks": {
       "running": "Running",
       "completed": "Completed",
+      "unconfirmed": "Status unconfirmed",
       "empty": "No background tasks in this session yet",
       "stop": "Stop",
       "stopping": "Stopping…",
@@ -14008,6 +14023,8 @@
     "backToSessions": "Back to sessions",
     "taskAttentionCount": "Sessions needing attention: {{count}}",
     "teammateUnreadCount": "Unread chats: {{count}}",
+    "teammateUnreadMessageCount_one": "{{count}} unread message",
+    "teammateUnreadMessageCount_other": "{{count}} unread messages",
     "vendorReadiness": {
       "loading": "Checking availability",
       "ready": "Ready",
@@ -14293,6 +14310,10 @@
       "avatarFailed": "Couldn’t change the avatar. Choose a PNG, JPEG, or WebP image under 5 MB.",
       "summary": "Self-introduction",
       "summaryPlaceholder": "For example: a novelist who loves serial fiction, has a dry sense of humor, and is fascinated by what makes characters tick.",
+      "keepAnimation": "Keep animation",
+      "avatarOriginal": "Saves the full animation without cropping and removes EXIF and XMP metadata.",
+      "avatarStaticCrop": "Cropping keeps just one frame. Your avatar won’t animate.",
+      "avatarAnimationTooLarge": "This animation exceeds 5 MB. You can only crop it to a still image.",
       "avatarSelectionFailed": "Couldn’t read the image. Choose a PNG, JPEG, or WebP image up to 5 MB.",
       "personality": "Personality & conversation",
       "sourceLength": "{{length}} / {{limit}} UTF-16 units (surrounding whitespace excluded).",
@@ -14483,7 +14504,15 @@
       "title": "Buddies",
       "rosterNote": "The shipped roster grows with each release.",
       "showReplyTarget": "Show which message a reply answers",
-      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this."
+      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this.",
+      "pendingTaskOpenTarget": {
+        "label": "Pending session click behavior",
+        "hint": "Choose whether clicking a buddy’s pending session in the sidebar opens it in the right split panel or directly in the main view.",
+        "options": {
+          "split": "Right split",
+          "main": "Main view"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Opened by {{name}}",
@@ -15020,8 +15049,8 @@
         "replyingTo": "Replying to “{{name}}”: {{text}}",
         "filesUnavailable": "Some links point to folders, empty files, or files that are no longer there. These items were left out of the attachments.",
         "filesOutsideWorkingDir": "Files outside the working directory were not attached.",
-        "modelFallback": "The selected model isn't on this computer, so this reply uses {{model}}.",
-        "modelFallbackUnnamed": "The selected model isn't on this computer, so this reply uses a model available here.",
+        "modelFallback": "The default model isn't set or can't be used, so Cindy switched to {{model}} on the execution computer.",
+        "modelFallbackUnnamed": "The default model isn't set or can't be used, so Cindy switched to a model available on the execution computer.",
         "earlierOmitted": "(Earlier messages omitted)",
         "checkout": {
           "preparing": "(Cindy) The group's project {{repo}} is being downloaded into this folder on this computer and should be ready within a few minutes. Until then the folder may be empty: answer right away when it is just a conversation; when the work needs the code, wait until the project's files are here.",
@@ -16490,6 +16519,7 @@
       "canContinue": "Ready to continue",
       "prevTask": "Previous session",
       "nextTask": "Next session",
+      "openInSplit": "Open in right split",
       "summaryNeedsYou_one": "{{count}} needs you",
       "summaryNeedsYou_other": "{{count}} needs you",
       "summaryInProgress_one": "{{count}} in progress",
@@ -16995,7 +17025,7 @@
           "autoReviewQuotaExhausted": "An automatic review provider has exhausted its quota. Check its usage or billing, or customize Auxiliary models in Settings on the computer running the Agent. Actions that need review still require your confirmation.",
           "autoReviewNoAvailableModel": "No automatic review model is available. On the computer running the Agent, enable and connect a review provider in Model providers, or customize Auxiliary models in Settings. Actions that need review still require your confirmation.",
           "autoReviewUnavailable": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Switch this session to Full access if you would rather not be interrupted. That mode is higher risk.",
-          "autoReviewUnavailableWechat": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Personal WeChat cannot use Full access. Confirm this action directly.",
+          "autoReviewUnavailableWechat": "Auto-review is currently unavailable, so actions that need review now need your confirmation. Personal WeChat sessions may not support Full access. Confirm this action directly only if a request is pending and you want to allow it.",
           "autoReviewConfirmUndelivered": "Auto-review didn't finish, and the confirmation either wasn't delivered or wasn't answered. This denial didn't come from you.",
           "rateLimitRetrying": "Rate limited. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "The model service is busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
@@ -19778,11 +19808,26 @@
       "sentToChat": "Added to the composer",
       "sendToChatFailed": "Failed to send to chat",
       "annotate": "Annotate",
-      "annotateUndo": "Undo last stroke",
+      "annotateUndo": "Undo",
       "annotateDiscard": "Discard annotations",
       "annotateSave": "Save annotations",
       "annotateSaveFailed": "Failed to save annotations",
       "annotateRedo": "Redo",
+      "annotateTools": "Annotation tools",
+      "annotateSelect": "Select",
+      "annotatePolygon": "Polygon",
+      "annotateFill": "Translucent fill",
+      "annotateHide": "Hide annotations",
+      "annotateShow": "Show annotations",
+      "annotateClear": "Clear annotations",
+      "annotateDelete": "Delete annotation",
+      "annotateCrop": "Send marked area only",
+      "annotateCropHint": "Sends only the framed part, so details stay sharp",
+      "annotateCropEmpty": "Annotate the image first, then send just that part",
+      "annotateCropFull": "The annotations already cover the whole image",
+      "annotatePolygonHint": "Click the first point or press Enter to finish",
+      "annotateSelectHint": "Select an annotation to move, recolor or delete it",
+      "annotateTextPlaceholder": "Type text",
       "annotateDiscardConfirmTitle": "Discard annotation changes?",
       "annotateDiscardConfirmDescription": "The annotations will go back to how they were when you opened this image.",
       "annotateDiscardConfirmAction": "Discard",
@@ -20040,6 +20085,7 @@
         "ghApiCall": "Call GitHub API"
       },
       "status": {
+        "resultUnknown": "Result unknown",
         "running": "Running",
         "done": "Completed",
         "failed": "Failed"
@@ -20480,7 +20526,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "An automatic review provider has exhausted its quota. Check its usage or billing, or customize Auxiliary models in Settings on the computer running the Agent. Actions that need review still require your confirmation.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "No automatic review model is available. On the computer running the Agent, enable and connect a review provider in Model providers, or customize Auxiliary models in Settings. Actions that need review still require your confirmation.",
       "AUTO_REVIEW_UNAVAILABLE": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Switch this session to Full access if you would rather not be interrupted. That mode is higher risk.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Personal WeChat cannot use Full access. Confirm this action directly.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Auto-review is currently unavailable, so actions that need review now need your confirmation. Personal WeChat sessions may not support Full access. Confirm this action directly only if a request is pending and you want to allow it.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "Automatic review was unavailable, and the confirmation request was not completed. This is not a user rejection.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Remote sessions cannot use this computer’s compatibility route. Switch to Cindy AI, or continue in a local session.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI credentials are not ready yet (issued automatically after sign-in). Try again shortly; if this persists, check the Cindy AI status in Settings → Model Providers.",
@@ -20961,8 +21007,8 @@
       "breakdownCategoryTools": "Tools",
       "breakdownCategoryMedia": "Media",
       "breakdownCategoryUnattributed": "Unattributed",
-      "breakdownTruncatedBadge": "Truncated",
-      "breakdownTruncatedNote": "Some persisted tool outputs were truncated and are partially estimated; remaining runtime usage is shown under Unattributed.",
+      "breakdownTruncatedBadge": "Partial",
+      "breakdownTruncatedNote": "Some tool results are incomplete. The related usage is estimated.",
       "breakdownJumpHint": "Jump to message in chat"
     },
     "contextWindowBudget": {
@@ -24934,6 +24980,7 @@
       "qrExpired": "QR code expired. Start again.",
       "registrationFailed": "Creation failed. Try again later.",
       "silentStopExhausted": "An empty response was detected. Automatic continuation is paused.",
+      "piToolResultUnknown": "Pi exited before the tool returned a result. The outcome is unknown.",
       "executionResultUnavailable": "Unable to retrieve the execution result. Automatic continuation has stopped. Ask the assistant to check the existing execution result.",
       "worktreeReservationConflict": "Extra files or folders blocked checkout. All were kept. Only if this session’s workspace is still awaiting checkout, check hidden items on the computer running the session. Leave .git in place, move only confirmed extras out and retry.",
       "unexecutedToolMarkup": "The model wrote a tool call as text. Execution could not be confirmed, so this turn did not complete.",
@@ -28538,7 +28585,7 @@
     "strategy": {
       "expiring": {
         "title": "Automatic",
-        "hint": "Uses subscription quota that is plentiful and about to reset first, so none is wasted. Sources without readable quota come after."
+        "hint": "Prefers subscriptions with more quota left and a reset coming up sooner, and also considers current load. Some groups may also pick sources whose quota is unknown."
       },
       "order": {
         "title": "In order",

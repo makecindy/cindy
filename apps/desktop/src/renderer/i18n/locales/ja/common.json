@@ -3544,13 +3544,13 @@
         "remoteMediaClearTitle": "リモート画像キャッシュを削除しますか？",
         "remoteMediaClearDescription": "このコンピューターの {{size}} を解放します。次に開くと再ダウンロードします。元のファイルと保存済みの添付ファイルは保持されます。",
         "legacyImagesLabel": "画像キャッシュディレクトリ",
-        "legacyImagesDescription": "Cindy はこのディレクトリを自動でスキャンまたはクリーンアップしません。ファイルを削除するとメッセージ履歴の画像が表示できなくなる場合があるため、内容を確認してから操作してください。",
+        "legacyImagesDescription": "クリックして確認した場合にのみ、ディレクトリ全体が空になります。タスクの削除や添付の取り消しでは、個々の添付ファイルが削除される場合があります。空にすると、このコンピュータで同じデータディレクトリを共有するすべてのアカウントに影響します。画像、ファイル、フォルダ添付が含まれる場合があります。この操作は元に戻せません。関連する内容を開けなくなる場合があります。必要なファイルは先にバックアップしてください。",
         "legacyImagesOpenButton": "ディレクトリを開く",
         "legacyImagesClearButton": "画像キャッシュを削除",
         "legacyImagesDirectoryMissing": "画像キャッシュディレクトリが見つかりません",
         "legacyImagesOpenFailed": "画像キャッシュディレクトリを開けませんでした。もう一度お試しください。",
         "legacyImagesClearConfirmTitle": "画像キャッシュをクリーンアップしますか？",
-        "legacyImagesClearConfirmDescription": "画像キャッシュディレクトリ内のファイルだけを削除し、メッセージデータベースは参照しません。履歴内の画像が表示できなくなる場合があり、この操作は元に戻せません。",
+        "legacyImagesClearConfirmDescription": "画像キャッシュのディレクトリ全体を空にします。空にすると、このコンピュータで同じデータディレクトリを共有するすべてのアカウントに影響します。画像、ファイル、フォルダ添付が含まれる場合があります。この操作は元に戻せません。関連する内容を開けなくなる場合があります。必要なファイルは先にバックアップしてください。メッセージデータベースは参照しません。",
         "legacyImagesClearConfirmButton": "画像キャッシュを削除",
         "legacyImagesCleared": "画像キャッシュをクリーンアップしました",
         "legacyImagesClearFailed": "画像キャッシュをクリーンアップできませんでした。もう一度お試しください。",
@@ -3757,7 +3757,7 @@
           "failure": {
             "credentialsMissing": "必要な認証情報がありません。先に設定を完了してください。",
             "authenticationFailed": "認証に失敗しました。このサービスの認証情報を確認してください。",
-            "routeUnavailable": "AI ゲートウェイがこのリアルタイム ASR ルートをサポートしていないか、有効にしていません。",
+            "routeUnavailable": "音声サービスがこのリアルタイム ASR ルートをサポートしていないか、有効にしていません。",
             "timeout": "接続がタイムアウトしました。ネットワークとサービスの状態を確認して再試行してください。",
             "network": "サービスに接続できません。ネットワーク、アドレス、証明書の設定を確認してください。",
             "serviceError": "サービスとのハンドシェイクに失敗しました。後でもう一度試すか、サービス設定を確認してください。",
@@ -3788,7 +3788,7 @@
             "label": "WebSocket URL",
             "hint": "完全な wss:// URL。ローカルのループバックサービスでは ws:// も使用できます。",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "認証情報を含まない有効な wss:// URL を入力してください。ws:// はローカルのループバックサービスだけで使用できます。"
+            "invalid": "有効な wss:// URL を入力してください（ws:// はローカルループバックのみ）。認証情報、#フラグメント、未対応のクエリパラメーターは含められません。"
           },
           "model": {
             "label": "ASR モデル",
@@ -5084,6 +5084,7 @@
           "pricing": "料金",
           "pricingLabel": "料金",
           "noPricing": "このルートの料金データがありません",
+          "mediaPrice": "100万トークンあたり {{price}}、実際の使用量に応じて課金",
           "perMtok": "/ 100万 tokens",
           "discount": "割引",
           "reasoningToggle": "自動 · 思考のオン／オフ",
@@ -5638,7 +5639,8 @@
         "fetchFailed": "モデル一覧を取得できません。参考モデルを選んで追加できます。",
         "saveFailed": "モデルを追加できませんでした。このページを開き直して再試行してください。",
         "manualSource": "手動追加",
-        "manualHint": "プロバイダーが提供する音声モデル ID を入力してください。"
+        "manualHint": "プロバイダーが提供する音声モデル ID を入力してください。",
+        "openAiSpeechRetirementNotice": "OpenAI は 2027-01-06 にこのモデルを終了する予定です。推奨代替モデルの gpt-realtime-2.1-mini は Realtime API が必要で、/v1/audio/speech には対応していません。"
       },
       "detection": {
         "keyRequired": "API キーを入力して続けてください。",
@@ -8505,10 +8507,22 @@
           "interopNote": "このコンピューターのみに影響します。双方のプロトコルが異なる場合は、共通で対応するプロトコルに自動で切り替わります。"
         },
         "refused": "このデバイスの Agent-Net ID が拒否されたため Device Link にフォールバックしました。Agent-Net を有効にしている他のデバイスからは接続できません。",
-        "refusedNeedsApproval": "このデバイスの Agent-Net ID がクラウド上の記録と一致しないため Device Link にフォールバックしました。下から再参加するか、他のデバイスの「マイデバイス」でこのデバイスを削除してから再参加してください。",
+        "refusedNeedsApproval": "このパソコンの Agent-Net ID がクラウドの登録と異なるため、Device Link に切り替わりました。",
         "refusedRejoin": "Agent-Net に再参加",
         "refusedRejoining": "再参加中…",
-        "refusedRejoinRequiresRemoval": "このデバイスの古い Agent-Net ID がまだ有効です。先に他のデバイスの「マイデバイス」でこのデバイスを削除してから、ここで「Agent-Net に再参加」を押してください。",
+        "refusedRejoinRequiresRemoval": "現在のデバイス一覧を確認できません。同じアカウントと組織で Agent-Net が正常に動作する別のパソコンの「マイデバイス」を開きます。このパソコンがオフラインになり、古い登録を特定できて権限がある場合のみ削除し、ここで「Agent-Net に再参加」を選びます。",
+        "rejoinGuide": {
+          "reason": "このパソコンの古い Agent-Net 登録がクラウドに残っています",
+          "denied": "一覧の閲覧権限がありません。アカウントと権限を確認してください。",
+          "ambiguous": "このパソコンの古い登録が見つからないか、名前で区別できません。一覧を更新し、不明な場合は削除しないでください。",
+          "phone": "スマホ {{names}} の「デバイス管理」で登録を左にスワイプします。",
+          "computer": "パソコン {{names}} の「マイデバイス」を開き、このパソコンがオフラインになるまで待ってから削除します。",
+          "unknown": "他の端末の名前または接続状態を確認できません。",
+          "offline": "利用できるオンライン端末が見つかりません。",
+          "target": "同じアカウントと組織で Agent-Net が正常に動作する端末を使います。同名の登録がなく権限がある場合のみ、このパソコンの古い登録「{{name}}」を削除し、ここで「Agent-Net に再参加」を選びます。",
+          "connect": "別のパソコンを接続し、「マイデバイス」でこのパソコンがオフラインになるまで待ちます。",
+          "steps": "同じアカウントと組織で Agent-Net が正常に動作する別のパソコンの「マイデバイス」を開きます。このパソコンがオフラインになり、古い登録を特定できて権限がある場合のみ削除し、ここで「Agent-Net に再参加」を選びます。"
+        },
         "unreadableCredentials": {
           "bannerMessage": "このパソコンに暗号化保存された Agent-Net 認証情報を復号できません。通常の共有プロバイダーは Device Link 経由で引き続き利用できますが、暗号化 Agent-Net 機能は一時停止しています。",
           "bannerMessageOnlyEncrypted": "このパソコンに暗号化保存された Agent-Net 認証情報を復号できません。暗号化専用モードが有効なため、ローカル認証情報をリセットするまで接続と共有は一時停止します。",
@@ -8655,7 +8669,7 @@
       "title": "デバイス連携",
       "description": "同じ Feishu アカウントでログインしたデバイス同士が相互に検出できます。「操作を許可」をオンにすると、他のデバイスからこのマシンの {{appName}} をリモート操作できます。",
       "allowControl": "同一アカウントのデバイスによる操作を許可",
-      "allowControlHint": "オンにすると、同じアカウントでログインした他のデバイスは毎回の承認なしでこのマシンを操作できます。被操作中はインジケーターが表示され、いつでも切断できます。",
+      "allowControlHint": "この設定はこのマシンに保存され、アカウントを切り替えても変わりません。オンにすると、現在のアカウントの他のデバイスは毎回の承認なしでこのマシンを操作できます。被操作中はインジケーターが表示され、いつでも切断できます。",
       "keepAwake": "パソコンをスリープさせない",
       "linkStatus": {
         "stopped": "未接続",
@@ -13727,6 +13741,7 @@
     "backgroundTasks": {
       "running": "実行中",
       "completed": "完了",
+      "unconfirmed": "状態未確認",
       "empty": "このタスクにバックグラウンド作業はまだありません",
       "stop": "停止",
       "stopping": "停止中…",
@@ -13941,6 +13956,7 @@
     "backToSessions": "タスクに戻る",
     "taskAttentionCount": "確認が必要なタスク：{{count}}",
     "teammateUnreadCount": "未読のチャット：{{count}}",
+    "teammateUnreadMessageCount_other": "未読メッセージ {{count}} 件",
     "vendorReadiness": {
       "loading": "利用可否を確認中",
       "ready": "準備完了",
@@ -14224,6 +14240,10 @@
       "avatarFailed": "アバターを変更できませんでした。5 MB未満のPNG、JPEG、WebP画像を選択してください。",
       "summary": "自己紹介",
       "summaryPlaceholder": "例：連載小説を書くのが大好きな小説家。少しユーモアがあり、登場人物の心の動きを考えるのが好き。",
+      "keepAnimation": "アニメーションを保持",
+      "avatarOriginal": "アニメーション全体を切り抜かずに保存し、EXIF と XMP のメタデータを削除します。",
+      "avatarStaticCrop": "切り抜くと 1 フレームだけが残り、アバターは静止画になります。",
+      "avatarAnimationTooLarge": "アニメーションが 5 MB を超えています。静止画としてのみ切り抜けます。",
       "avatarSelectionFailed": "画像を読み込めませんでした。5 MB 以下の PNG、JPEG、WebP 画像を選んでください。",
       "personality": "性格と話し方",
       "sourceLength": "{{length}} / {{limit}} UTF-16 コード単位（前後の空白を除く）。",
@@ -14414,7 +14434,15 @@
       "title": "仲間",
       "rosterNote": "あらかじめ用意された顔ぶれは、バージョンごとに増えていきます。",
       "showReplyTarget": "返信の対象メッセージを表示",
-      "showReplyTargetHint": "仲間の返信の上に、どのメッセージへの返信かを表示します。以前の返信には表示されません。"
+      "showReplyTargetHint": "仲間の返信の上に、どのメッセージへの返信かを表示します。以前の返信には表示されません。",
+      "pendingTaskOpenTarget": {
+        "label": "未処理タスクの既定の開き方",
+        "hint": "サイドバーで仲間の下にある未処理タスクをクリックしたとき、右側の分割パネルで開くかメイン画面で直接開くかを選びます。",
+        "options": {
+          "split": "右側の分割",
+          "main": "メイン画面"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} が開いたタスク",
@@ -14951,8 +14979,8 @@
         "replyingTo": "「{{name}}」への返信：{{text}}",
         "filesUnavailable": "フォルダー、空のファイル、または既に存在しないファイルへのリンクがあるため、それらの項目は添付されませんでした。",
         "filesOutsideWorkingDir": "作業ディレクトリ外のファイルは添付されていません。",
-        "modelFallback": "選択したモデルはこのコンピューターにないため、今回は {{model}} で回答します。",
-        "modelFallbackUnnamed": "選択したモデルはこのコンピューターにないため、今回はこのコンピューターで使えるモデルで回答します。",
+        "modelFallback": "デフォルトモデルが未設定か使用できないため、実行コンピューターの {{model}} に切り替えました。",
+        "modelFallbackUnnamed": "デフォルトモデルが未設定か使用できないため、実行コンピューターで使えるモデルに切り替えました。",
         "earlierOmitted": "（それ以前のメッセージは省略）",
         "checkout": {
           "preparing": "（Cindy）このグループのプロジェクト {{repo}} をこのコンピュータの現在のフォルダにダウンロードしています。数分で完了します。完了までフォルダは空の場合があります。会話だけならすぐに答え、コードが必要な作業はプロジェクトのファイルが揃ってから行ってください。",
@@ -16416,6 +16444,7 @@
       "canContinue": "続行可能",
       "prevTask": "前のタスク",
       "nextTask": "次のタスク",
+      "openInSplit": "右側の分割で開く",
       "summaryNeedsYou_other": "対応待ち {{count}} 件",
       "summaryInProgress_other": "進行中 {{count}} 件",
       "summaryTotal_other": "最近のタスク {{count}} 件",
@@ -16907,7 +16936,7 @@
           "autoReviewQuotaExhausted": "自動承認モデルの利用枠を使い切りました。Agent を実行しているコンピューターで使用量や請求を確認するか、設定で補助モデルをカスタマイズしてください。承認が必要な操作は引き続きあなたの確認が必要です。",
           "autoReviewNoAvailableModel": "利用できる自動レビュー用モデルがありません。Agent を実行するコンピューターで「モデルプロバイダー」からレビュー用プロバイダーを有効にして接続するか、設定で「補助モデル」をカスタマイズしてください。レビューが必要な操作は引き続きご自身で確認できます。",
           "autoReviewUnavailable": "自動レビューが判断できませんでした。レビューが必要な操作は、ご自身で確認する形に切り替わりました。中断を減らしたい場合は、このタスクを「フルアクセス」に切り替えてください。リスクはより高くなります。",
-          "autoReviewUnavailableWechat": "自動レビューが判断できませんでした。レビューが必要な操作は、ご自身で確認する形に切り替わりました。個人 WeChat ではフルアクセスを使えません。この操作を直接確認してください。",
+          "autoReviewUnavailableWechat": "現在、自動レビューを利用できません。レビューが必要な操作は、ご自身で確認する形に切り替わります。個人 WeChat のタスクはフルアクセスに対応していない場合があります。未処理のリクエストがある場合は、その操作を許可するかどうかを直接確認してください。",
           "autoReviewConfirmUndelivered": "自動レビューが完了せず、確認も届かなかったか、応答がありませんでした。今回の拒否はあなたが選んだものではありません。",
           "rateLimitRetrying": "リクエストがレート制限を受けました。自動で再試行しています（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "モデルサービスが混雑しています。自動で再試行しています（{{attempt}}/{{maxAttempts}}）…",
@@ -19674,11 +19703,26 @@
       "sentToChat": "入力欄に追加しました",
       "sendToChatFailed": "チャットへの送信に失敗しました",
       "annotate": "注釈",
-      "annotateUndo": "直前の描画を取り消す",
+      "annotateUndo": "取り消す",
       "annotateDiscard": "注釈を破棄",
       "annotateSave": "注釈を保存",
       "annotateSaveFailed": "注釈の保存に失敗しました",
       "annotateRedo": "やり直す",
+      "annotateTools": "注釈ツール",
+      "annotateSelect": "選択",
+      "annotatePolygon": "多角形",
+      "annotateFill": "半透明の塗りつぶし",
+      "annotateHide": "注釈を隠す",
+      "annotateShow": "注釈を表示",
+      "annotateClear": "注釈をすべて消去",
+      "annotateDelete": "この注釈を削除",
+      "annotateCrop": "注釈部分だけを送信",
+      "annotateCropHint": "枠内だけを送信し、細部をくっきり残します",
+      "annotateCropEmpty": "先に注釈を付けると、その部分だけを送信できます",
+      "annotateCropFull": "注釈が画像全体に及んでいるため、切り抜きは不要です",
+      "annotatePolygonHint": "始点をクリックするか Enter で完了",
+      "annotateSelectHint": "注釈を選択すると、移動、色の変更、削除ができます",
+      "annotateTextPlaceholder": "テキストを入力",
       "annotateDiscardConfirmTitle": "注釈の変更を破棄しますか？",
       "annotateDiscardConfirmDescription": "注釈はこの画像を開いたときの状態に戻ります。",
       "annotateDiscardConfirmAction": "破棄",
@@ -19936,6 +19980,7 @@
         "ghApiCall": "GitHub API を呼び出し"
       },
       "status": {
+        "resultUnknown": "結果不明",
         "running": "実行中",
         "done": "完了",
         "failed": "失敗"
@@ -20376,7 +20421,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自動承認モデルの利用枠を使い切りました。Agent を実行しているコンピューターで使用量や請求を確認するか、設定で補助モデルをカスタマイズしてください。承認が必要な操作は引き続きあなたの確認が必要です。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "利用できる自動レビュー用モデルがありません。Agent を実行するコンピューターで「モデルプロバイダー」からレビュー用プロバイダーを有効にして接続するか、設定で「補助モデル」をカスタマイズしてください。レビューが必要な操作は引き続きご自身で確認できます。",
       "AUTO_REVIEW_UNAVAILABLE": "自動レビューが判断できませんでした。レビューが必要な操作は、ご自身で確認する形に切り替わりました。中断を減らしたい場合は、このタスクを「フルアクセス」に切り替えてください。リスクはより高くなります。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "自動レビューが判断できませんでした。レビューが必要な操作は、ご自身で確認する形に切り替わりました。個人 WeChat ではフルアクセスを使えません。この操作を直接確認してください。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "現在、自動レビューを利用できません。レビューが必要な操作は、ご自身で確認する形に切り替わります。個人 WeChat のタスクはフルアクセスに対応していない場合があります。未処理のリクエストがある場合は、その操作を許可するかどうかを直接確認してください。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自動レビューを完了できず、確認も完了しませんでした。これはユーザーによる拒否ではありません。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "リモートのタスクでは、このパソコン側の互換経路を使えません。Cindy AI に切り替えるか、このパソコン上のタスクで続けてください。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI の資格情報がまだ準備できていません(サインイン後に自動発行されます)。しばらくしてから再試行してください。続く場合は 設定 → モデルプロバイダー で Cindy AI の接続状態を確認してください。",
@@ -20848,8 +20893,8 @@
       "breakdownCategoryTools": "ツール",
       "breakdownCategoryMedia": "メディア",
       "breakdownCategoryUnattributed": "未分類",
-      "breakdownTruncatedBadge": "切り詰め済み",
-      "breakdownTruncatedNote": "保存時に一部のツール出力が切り詰められたため、保存された断片のみで推定されています。未計上分は「未分類」に含まれます。",
+      "breakdownTruncatedBadge": "一部の内容",
+      "breakdownTruncatedNote": "一部のツール結果は不完全です。該当する使用量は推定値です。",
       "breakdownJumpHint": "チャット内のメッセージへ移動"
     },
     "contextWindowBudget": {
@@ -24794,6 +24839,7 @@
       "qrExpired": "QR コードが期限切れです。最初からやり直してください",
       "registrationFailed": "作成に失敗しました。後でもう一度お試しください",
       "silentStopExhausted": "空の応答を検出したため、自動続行を一時停止しました。",
+      "piToolResultUnknown": "ツールが結果を返す前に Pi が終了しました。実行結果は不明です。",
       "executionResultUnavailable": "実行結果を取得できなかったため、自動継続を停止しました。既存の実行結果を確認するようアシスタントに依頼してください。",
       "worktreeReservationConflict": "他のファイルやフォルダがあり、チェックアウトできませんでした。すべて保持されています。このタスクの作業フォルダがまだチェックアウト前の場合のみ、実行中のパソコンで隠し項目も確認してください。.git は残し、余分と確認できた項目だけを移動してから再試行してください。",
       "unexecutedToolMarkup": "モデルがツール呼び出しをテキストとして出力しました。実行結果を確認できないため、このターンは完了していません。",
@@ -28369,7 +28415,7 @@
     "strategy": {
       "expiring": {
         "title": "自動",
-        "hint": "残りが多く、もうすぐリセットされるサブスクリプションのクォータから使い、無駄にしません。クォータを読み取れないソースは後回しです。"
+        "hint": "残りクォータが多く、リセットが近いサブスクリプションを優先し、現在の負荷も考慮します。一部のグループでは、クォータが不明なソースも選ばれます。"
       },
       "order": {
         "title": "順番に使う",

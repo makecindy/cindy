@@ -4716,7 +4716,27 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
     invoke: async (host, { channel, args }) => {
       peerCalls.push([host, channel, args]);
       if (channel === 'device-link:voice:dictionary:mutate') return { ok: true, result: { ok: true } };
-      if (channel === 'maker:provider:list') return { ok: true, result: [{ id: 'prov-1', name: 'OpenAI', kind: 'openai' }] };
+      if (channel === 'maker:provider:list') {
+        return {
+          ok: true,
+          result: {
+            providers: host === 'mac-empty'
+              ? [
+                  { id: 'prov-disconnected', name: 'Anthropic', source: 'builtin', connected: false, remoteInvocationEnabled: true },
+                  { id: 'prov-no-remote', name: 'Local Only', source: 'builtin', connected: true, remoteInvocationEnabled: false },
+                ]
+              : [
+                  { id: 'prov-1', name: 'OpenAI', source: 'builtin', connected: true, remoteInvocationEnabled: true },
+                  { id: 'prov-disconnected', name: 'Anthropic', source: 'builtin', connected: false, remoteInvocationEnabled: true },
+                  { id: 'prov-suspended', name: 'Suspended', source: 'custom', connected: true, suspended: true, remoteInvocationEnabled: true },
+                  { id: 'prov-removed', name: 'Removed', source: 'custom', connected: true, removed: true, remoteInvocationEnabled: true },
+                  { id: 'prov-no-remote', name: 'Local Only', source: 'builtin', connected: true, remoteInvocationEnabled: false },
+                  { id: 'acp-plugin:gh:claude', name: 'Plugin Engine', source: 'custom', connected: true, remoteInvocationEnabled: true },
+                  { id: 'openai-pool', name: 'Pool Alias', source: 'builtin', connected: true, subscriptionPoolAlias: true, remoteInvocationEnabled: true },
+                ],
+          },
+        };
+      }
       if (channel === 'provider-group:remote') {
         const cmd = args[0]?.command?.action;
         if (cmd === 'owned') {
@@ -4749,7 +4769,14 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   assert.equal(shareGroups.length, 1);
   assert.equal(shareGroups[0].shares[0].shareId, 'sh-1');
   const providers = await app.settings.listShareableProviders('mac-1');
-  assert.equal(providers[0].id, 'prov-1');
+  assert.deepEqual(providers, [{ id: 'prov-1', name: 'OpenAI' }]);
+  app.show({
+    devices: [
+      { id: 'mac-1', title: 'Mac Studio', appVersion: '1.2.3', platform: 'darwin', offline: false },
+      { id: 'mac-empty', title: 'Mac Empty', appVersion: '1.2.3', platform: 'darwin', offline: false },
+    ],
+  });
+  assert.deepEqual(await app.settings.listShareableProviders('mac-empty'), []);
   const link = await app.settings.createProviderShareLink('mac-1', 'prov-1');
   assert.equal(link.link, 'https://cindy.cn/s/abc');
   await app.settings.decideProviderShareRequest('mac-1', 'req-1', 'approve');
@@ -4790,6 +4817,93 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   await app.settings.confirmAccountDeletion(chal.challengeId, chal.receiptToken, '123456');
   assert.equal(loggedOut, true);
   assert.ok(httpCalls.some(([m, u]) => m === 'POST' && u.endsWith('/api/auth/account/deletion/confirm')));
+});
+
+test('schedule writes send project or dialogue workspaceKind and omit it when workingDir is unchanged', async t => {
+  const peerCalls = [];
+  const stored = new Map([
+    ['sch-script', {
+      id: 'sch-script', name: 'Script Check', prompt: 'Run check', cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai', workingDir: '/repo', workspaceKind: 'project',
+      executionMode: 'script', model: '', status: 'active',
+    }],
+    ['sch-agent', {
+      id: 'sch-agent', name: 'Daily Digest', prompt: 'Summarize', cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai', workingDir: '/repo', workspaceKind: 'project',
+      executionMode: 'agent', model: '', status: 'active',
+    }],
+  ]);
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#schedule-workspace-kind');
+  const app = new Workspace(() => {});
+  app.session = { id: 'acct-1' };
+  app.state.devices = [{ id: 'mac-sch', title: 'Mac Studio', offline: false }];
+  app.available = (id) => id === 'mac-sch';
+  app.client = {
+    isLinkReady: () => true,
+    async invoke(peer, { channel, args }) {
+      peerCalls.push([peer, channel, args]);
+      if (channel === 'maker:schedule:list') return { ok: true, result: [...stored.values()] };
+      if (channel === 'maker:schedule:get') return { ok: true, result: stored.get(args[0]) };
+      if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
+      if (channel === 'maker:schedule:create') {
+        const input = args[0];
+        if (input.workspaceKind !== undefined && input.workspaceKind !== 'project' && input.workspaceKind !== 'dialogue') {
+          return { ok: false, error: { code: 'INVALID_PARAMS', message: 'invalid workspaceKind' } };
+        }
+        return { ok: true, result: { id: 'sch-created-' + peerCalls.length } };
+      }
+      if (channel === 'maker:schedule:update') {
+        const [id, patch] = args;
+        const existing = stored.get(id);
+        if (!existing) return { ok: false, error: { code: 'NOT_FOUND', message: 'Schedule not found' } };
+        if (patch.workspaceKind !== undefined && patch.workspaceKind !== 'project' && patch.workspaceKind !== 'dialogue') {
+          return { ok: false, error: { code: 'INVALID_PARAMS', message: 'invalid workspaceKind' } };
+        }
+        const candidate = { ...existing, ...patch };
+        if (candidate.executionMode === 'script' && (candidate.workspaceKind !== 'project' || !String(candidate.workingDir || '').trim())) {
+          return { ok: false, error: { code: 'INVALID_PARAMS', message: 'script execution requires a local project workspace' } };
+        }
+        stored.set(id, candidate);
+        return { ok: true, result: candidate };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const view = app.management.open('schedules', 'mac-sch');
+  await view.list();
+
+  await view.writeSchedule('', { name: 'Repo Job', prompt: 'Check repo', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '/repo', model: '' });
+  await view.writeSchedule('', { name: 'Chat Job', prompt: 'Check chat', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '', model: '' });
+
+  const creates = peerCalls.filter(([, ch]) => ch === 'maker:schedule:create').map(([, , a]) => a[0]);
+  assert.equal(creates.length, 2);
+  assert.equal(creates[0].workingDir, '/repo');
+  assert.equal(creates[0].workspaceKind, 'project');
+  assert.equal(creates[1].workingDir, undefined);
+  assert.equal(creates[1].workspaceKind, 'dialogue');
+
+  await view.writeSchedule('sch-script', { name: 'Script Check', prompt: 'Run check', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '/repo-next', model: '' });
+  await view.writeSchedule('sch-agent', { name: 'Daily Digest Renamed', prompt: 'Summarize', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '/repo', model: '' });
+  await view.writeSchedule('sch-agent', { name: 'Daily Digest Renamed', prompt: 'Summarize', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '', model: '' });
+
+  const updates = peerCalls.filter(([, ch]) => ch === 'maker:schedule:update').map(([, , a]) => a);
+  assert.equal(updates.length, 3);
+  assert.equal(updates[0][0], 'sch-script');
+  assert.equal(updates[0][1].workingDir, '/repo-next');
+  assert.equal(updates[0][1].workspaceKind, 'project');
+
+  assert.equal(updates[1][0], 'sch-agent');
+  assert.equal(updates[1][1].name, 'Daily Digest Renamed');
+  assert.equal('workingDir' in updates[1][1], false);
+  assert.equal('workspaceKind' in updates[1][1], false);
+
+  assert.equal(updates[2][0], 'sch-agent');
+  assert.equal(updates[2][1].workingDir, null);
+  assert.equal(updates[2][1].workspaceKind, 'dialogue');
+  view.close();
 });
 
 test('management view supports peer update, machine status, session import and schedule run details', async t => {
@@ -4950,7 +5064,7 @@ test('management view supports peer update, machine status, session import and s
   await schView.writeSchedule('', { name: 'Digest', prompt: 'Summarize PRs', cron: '0 9 * * 1-5', zone: 'Asia/Shanghai', workingDir: '/repo', model: 'gpt-5' });
   const createCall = peerCalls.find(([, ch]) => ch === 'maker:schedule:create');
   assert.equal(createCall[2][0].workingDir, '/repo');
-  assert.equal(createCall[2][0].workspaceKind, 'directory');
+  assert.equal(createCall[2][0].workspaceKind, 'project');
   assert.equal(createCall[2][0].model, 'gpt-5');
 
   const runs = await schView.scheduleAction('history', 'sch-1');
@@ -5424,6 +5538,78 @@ test('companion details handles profile, memories, import flow and voice call se
     selection: { mode: 'realtime', providerId: 'xd', modelId: 'cindy/realtime', voice: 'alloy', protocol: 'openai-realtime' },
   });
   assert.equal(vc2.selectedModelId, 'cindy/realtime');
+});
+
+test('runProfileAction determines companion deletion by panel id instead of raw.deleted', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#companion-delete');
+  const app = new Workspace(() => {});
+  const host = 'mac-companion-del';
+  app.session = { id: 'owner' };
+  app.locale = 'zh-CN';
+  app.state.devices = [{ id: host, title: 'Mac Studio', offline: false }];
+  app.available = (id) => id === host;
+  let deleteMode = 'ok';
+  app.client = {
+    isLinkReady: () => true,
+    openLink: async () => {},
+    async invoke(peer, { channel, args }) {
+      assert.equal(peer, host);
+      assert.equal(channel, 'maker:remote-resources:invoke');
+      const actionId = args[0]?.actionId;
+      if (actionId === 'grant-delete') {
+        if (deleteMode === 'rpc-error') {
+          return { ok: false, error: { code: 'PRECONDITION_FAILED', message: 'Buddy settings changed' } };
+        }
+        if (deleteMode === 'soft-error') {
+          return { ok: true, result: { ok: false, message: 'Delete rejected' } };
+        }
+        return {
+          ok: true,
+          result: {
+            effects: [
+              { kind: 'refresh-collection', collectionId: 'teammates' },
+              { kind: 'toast', message: { fallback: 'Buddy deleted', translations: { 'zh-CN': '伙伴已删除' } } },
+            ],
+          },
+        };
+      }
+      if (actionId === 'grant-profile') {
+        return {
+          ok: true,
+          result: {
+            deleted: true,
+            effects: [
+              { kind: 'refresh-collection', collectionId: 'teammates' },
+              { kind: 'refresh-resource', ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' } },
+              { kind: 'toast', message: { fallback: 'Buddy settings saved', translations: { 'zh-CN': '伙伴设置已保存' } } },
+            ],
+          },
+        };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const deleted = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-delete', { confirmName: 'Ada' }, 'rev-1', 'delete');
+  assert.deepEqual(deleted, { ok: true, message: '伙伴已删除', deleted: true });
+
+  deleteMode = 'rpc-error';
+  await assert.rejects(
+    app.companionDetails.runProfileAction(host, 'bot-1', 'grant-delete', { confirmName: 'Ada' }, 'rev-1', 'delete'),
+    /Buddy settings changed/,
+  );
+
+  deleteMode = 'soft-error';
+  const softFail = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-delete', { confirmName: 'Ada' }, 'rev-1', 'delete');
+  assert.deepEqual(softFail, { ok: false, message: 'Delete rejected', deleted: false });
+
+  const renamed = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-profile', { name: 'Ada v2' }, 'rev-1', 'profile');
+  assert.deepEqual(renamed, { ok: true, message: '伙伴设置已保存', deleted: false });
+
+  const untagged = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-profile', { name: 'Ada v3' }, 'rev-1');
+  assert.deepEqual(untagged, { ok: true, message: '伙伴设置已保存', deleted: false });
 });
 
 test('home inbox parity: schedule follow-up, failed run status, worker filtering, muted/silent turns and archivedAt sort', async t => {
@@ -7156,4 +7342,81 @@ test('Harmony direct cloud companion room respects companion.session-clear.v1 an
   assert.equal(room.messages.has(roomUuid(99)), false);
   assert.equal(room.messages.has(roomUuid(98)), false);
   assert.equal(room.before, null);
+});
+
+test('Harmony schedule create sets notify.desktop from supportsScheduleDesktopNotification capability', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#schedule-notify-cap');
+
+  const runCreate = async (capabilitiesHandler) => {
+    const peerCalls = [];
+    const app = new Workspace(() => {});
+    app.session = { id: 'acct-sched-cap' };
+    app.directoryReady = true;
+    app.show({
+      account: 'acct-sched-cap', relay: 'online', linked: true,
+      devices: [{ id: 'host-1', title: 'Standalone Host', offline: false }],
+    });
+    app.client = {
+      isLinkReady: () => true,
+      invoke: async (host, { channel, args }, timeout) => {
+        peerCalls.push([host, channel, args, timeout]);
+        if (channel === 'maker:schedule:list') return { ok: true, result: [] };
+        if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
+        if (channel === 'maker:get-capabilities') return capabilitiesHandler(args, timeout);
+        if (channel === 'maker:schedule:create') return { ok: true, result: { id: 'sch-new' } };
+        return { ok: true, result: {} };
+      },
+    };
+    const schView = app.management.open('schedules', 'host-1');
+    await schView.list();
+    let caught = null;
+    try {
+      await schView.writeSchedule('', {
+        name: 'Digest',
+        prompt: 'Check PRs',
+        cron: '0 9 * * 1-5',
+        zone: 'Asia/Shanghai',
+        workingDir: '',
+        model: '',
+      });
+    } catch (error) {
+      caught = error;
+    } finally {
+      schView.close();
+    }
+    const createCall = peerCalls.find(([, ch]) => ch === 'maker:schedule:create');
+    const capCall = peerCalls.find(([, ch]) => ch === 'maker:get-capabilities');
+    const capCallIndex = peerCalls.findIndex(([, ch]) => ch === 'maker:get-capabilities');
+    const createCallIndex = peerCalls.findIndex(([, ch]) => ch === 'maker:schedule:create');
+    return {
+      notify: createCall?.[2]?.[0]?.notify,
+      capTimeout: capCall?.[3],
+      sawCapBeforeCreate: capCallIndex !== -1 && capCallIndex < createCallIndex,
+      createCalled: Boolean(createCall),
+      errorCode: caught?.code ?? null,
+    };
+  };
+
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: true, result: { supportsScheduleDesktopNotification: false } })),
+    { notify: { desktop: false }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: true, result: { supportsScheduleDesktopNotification: true } })),
+    { notify: { desktop: true }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => { throw Object.assign(new Error('timeout'), { code: 'INVOKE_TIMEOUT' }); }),
+    { notify: { desktop: true }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } })),
+    { notify: undefined, capTimeout: 4_000, sawCapBeforeCreate: false, createCalled: false, errorCode: 'DEVICE_OFFLINE' },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } })),
+    { notify: undefined, capTimeout: 4_000, sawCapBeforeCreate: false, createCalled: false, errorCode: 'ACCESS_REVOKED' },
+  );
 });

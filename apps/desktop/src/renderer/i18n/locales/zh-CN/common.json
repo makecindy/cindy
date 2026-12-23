@@ -3544,13 +3544,13 @@
         "remoteMediaClearTitle": "清理远程图片缓存？",
         "remoteMediaClearDescription": "释放本机 {{size}}。再次查看时会重新下载，原始文件和已保存的附件会保留。",
         "legacyImagesLabel": "图片缓存目录",
-        "legacyImagesDescription": "Cindy 不会自动扫描或清理此目录。删除文件后，历史消息中的图片可能无法显示，请自行确认后操作。",
+        "legacyImagesDescription": "只有点击清理并确认后，才会清空整个目录。删除任务或移除附件时，仍可能删除个别附件。清空会影响此电脑上共用同一数据目录的所有账号。目录中可能含图片、文件和文件夹附件。清空不可撤销。相关内容可能无法再打开。请先备份需要的文件。",
         "legacyImagesOpenButton": "打开目录",
         "legacyImagesClearButton": "清理图片缓存",
         "legacyImagesDirectoryMissing": "没有找到图片缓存目录",
         "legacyImagesOpenFailed": "无法打开图片缓存目录，请重试",
         "legacyImagesClearConfirmTitle": "清理图片缓存？",
-        "legacyImagesClearConfirmDescription": "只会删除图片缓存目录中的文件，不会读取消息数据库。清理后，历史消息中的图片可能无法显示，且无法恢复。",
+        "legacyImagesClearConfirmDescription": "将清空整个图片缓存目录。清空会影响此电脑上共用同一数据目录的所有账号。目录中可能含图片、文件和文件夹附件。清空不可撤销。相关内容可能无法再打开。请先备份需要的文件。不会读取消息数据库。",
         "legacyImagesClearConfirmButton": "清理图片缓存",
         "legacyImagesCleared": "图片缓存已清理",
         "legacyImagesClearFailed": "无法清理图片缓存，请重试",
@@ -3757,7 +3757,7 @@
           "failure": {
             "credentialsMissing": "缺少所需凭证，请先完成配置。",
             "authenticationFailed": "鉴权失败，请检查当前服务的凭证。",
-            "routeUnavailable": "AI 网关不支持或未启用所选实时 ASR 路由。",
+            "routeUnavailable": "语音服务不支持或未启用所选实时 ASR 路由。",
             "timeout": "连接超时，请检查网络和服务状态后重试。",
             "network": "无法连接服务，请检查网络、地址和证书配置。",
             "serviceError": "服务握手失败，请稍后重试或检查服务配置。",
@@ -3788,7 +3788,7 @@
             "label": "WebSocket 地址",
             "hint": "填写完整的 wss:// 地址；本机回环服务可以使用 ws://。",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "请输入不包含凭证的有效 wss:// 地址；只有本机回环服务可以使用 ws://。"
+            "invalid": "请输入有效的 wss:// 地址（仅本机回环服务可用 ws://），且不含凭证、#片段或不支持的查询参数。"
           },
           "model": {
             "label": "ASR 模型",
@@ -5084,6 +5084,7 @@
           "pricing": "报价",
           "pricingLabel": "报价",
           "noPricing": "该路由没有报价数据",
+          "mediaPrice": "每百万 tokens {{price}}，按实际用量计费",
           "perMtok": "/ 百万 tokens",
           "discount": "折扣",
           "reasoningToggle": "自动 · 思考开关",
@@ -5638,7 +5639,8 @@
         "fetchFailed": "模型目录暂时无法获取，仍可选择参考型号添加。",
         "saveFailed": "添加失败，请重新打开此页面后重试。",
         "manualSource": "手动添加",
-        "manualHint": "输入供应商提供的语音模型 ID。"
+        "manualHint": "输入供应商提供的语音模型 ID。",
+        "openAiSpeechRetirementNotice": "OpenAI 计划于 2027-01-06 下线此模型。推荐替代型号 gpt-realtime-2.1-mini 需要 Realtime 接口，不支持 /v1/audio/speech。"
       },
       "detection": {
         "keyRequired": "填写 API 密钥后继续。",
@@ -8505,10 +8507,22 @@
           "interopNote": "仅影响这台电脑；当两台设备协议不一致时，会自动协商使用双方共同支持的协议。"
         },
         "refused": "这台设备的 Agent-Net 身份被拒绝，当前已退回 Device Link，其他开启了 Agent-Net 的设备将无法连上本机。",
-        "refusedNeedsApproval": "这台设备的 Agent-Net 身份与云端记录不一致，当前已退回 Device Link，其他开启了 Agent-Net 的设备将无法连上本机。请点下方按钮重新加入；若提示需要先移除，请在其他设备的「我的设备」中先移除本机，再回来点「重新加入 Agent-Net」。",
+        "refusedNeedsApproval": "本机的 Agent-Net 身份与云端不符，已退回 Device Link。",
         "refusedRejoin": "重新加入 Agent-Net",
         "refusedRejoining": "正在重新加入…",
-        "refusedRejoinRequiresRemoval": "云端仍保留着本机旧的 Agent-Net 身份。请先在其他设备的「我的设备」中移除本机，再回来点「重新加入 Agent-Net」。",
+        "refusedRejoinRequiresRemoval": "无法核实当前设备名单。请在同账号、同组织且 Agent-Net 正常的另一台电脑打开「我的设备」。等本机离线，仅在能确认本机旧记录且有权限时删除，再回本机点「重新加入 Agent-Net」。无法确认请勿删除。",
+        "rejoinGuide": {
+          "reason": "云端仍保留着本机旧的 Agent-Net 身份",
+          "denied": "没有权限读取设备名单，请先核对账号和权限。",
+          "ambiguous": "本机旧记录缺失、同名或名称无法核实。请刷新名单，无法区分时不要删除。",
+          "phone": "手机 {{names}} 可从侧栏打开「设备管理」，左滑旧记录。",
+          "computer": "电脑 {{names}} 可打开「设置 → 远程连接 → 我的设备」，等本机显示离线。",
+          "unknown": "无法确认其他在线设备的名称或状态。",
+          "offline": "未找到合适的在线设备。",
+          "target": "任选一台同账号、同组织且 Agent-Net 正常的设备。只删除本机旧记录「{{name}}」，再回本机点「重新加入 Agent-Net」。同名、找不到或无权限时请勿删除。",
+          "connect": "请让另一台电脑上线，打开「我的设备」，等本机显示离线。",
+          "steps": "请在同账号、同组织且 Agent-Net 正常的另一台电脑打开「我的设备」。等本机离线，仅在能确认本机旧记录且有权限时删除，再回本机点「重新加入 Agent-Net」。无法确认请勿删除。"
+        },
         "unreadableCredentials": {
           "bannerMessage": "本机加密保存的 Agent-Net 凭据无法解密。常规共享供应商仍可通过 Device Link 使用，加密通道与私密共享暂不可用。",
           "bannerMessageOnlyEncrypted": "本机加密保存的 Agent-Net 凭据无法解密。当前已开启仅加密连接，重置本地凭据前连接与共享将保持暂停。",
@@ -8655,7 +8669,7 @@
       "title": "设备互联",
       "description": "同一飞书账号登录的设备可以互相发现；开启「允许控制」后，你的其他设备可以远程控制本机的 {{appName}}。",
       "allowControl": "允许同账号设备控制本机",
-      "allowControlHint": "开启后，使用同一账号登录的其它设备无需逐次确认即可控制本机；本机会显示远程控制提示，可随时断开。",
+      "allowControlHint": "此设置保存在本机，切换账号后保持不变。开启时，当前账号的其他设备无需逐次确认即可控制本机。本机会显示远程控制提示，可随时断开。",
       "keepAwake": "保持电脑唤醒",
       "linkStatus": {
         "stopped": "未连接",
@@ -13727,6 +13741,7 @@
     "backgroundTasks": {
       "running": "运行中",
       "completed": "已完成",
+      "unconfirmed": "状态未确认",
       "empty": "本任务暂无后台作业",
       "stop": "停止",
       "stopping": "正在停止…",
@@ -13941,6 +13956,7 @@
     "backToSessions": "返回任务",
     "taskAttentionCount": "{{count}} 个任务待关注",
     "teammateUnreadCount": "{{count}} 段对话未读",
+    "teammateUnreadMessageCount_other": "{{count}} 条未读消息",
     "vendorReadiness": {
       "loading": "正在检查可用状态",
       "ready": "已就绪",
@@ -14224,6 +14240,10 @@
       "avatarFailed": "无法更换头像，请选择小于 5 MB 的 PNG、JPEG 或 WebP 图片。",
       "summary": "自我介绍",
       "summaryPlaceholder": "例如：一个热爱写网文的小说家，有点幽默，喜欢琢磨人物的小心思。",
+      "keepAnimation": "保留动图",
+      "avatarOriginal": "动图将完整保存，不做裁剪，并移除 EXIF 和 XMP 附带信息。",
+      "avatarStaticCrop": "裁剪后只保留一帧，头像将不再播放。",
+      "avatarAnimationTooLarge": "动图超过 5 MB，只能裁剪为静态头像。",
       "avatarSelectionFailed": "头像未能读取，请选择 5 MB 以内的 PNG、JPEG 或 WebP 图片",
       "personality": "性格与说话习惯",
       "sourceLength": "{{length}} / {{limit}} 个 UTF-16 单元（不计首尾空白）。",
@@ -14414,7 +14434,15 @@
       "title": "伙伴",
       "rosterNote": "预置阵容会随版本更新。",
       "showReplyTarget": "显示回复对应的消息",
-      "showReplyTargetHint": "伙伴回复上方标出它回的是你哪条消息。较早的回复不显示。"
+      "showReplyTargetHint": "伙伴回复上方标出它回的是你哪条消息。较早的回复不显示。",
+      "pendingTaskOpenTarget": {
+        "label": "待处理任务默认打开方式",
+        "hint": "在左侧栏点击伙伴下方的待处理任务时，默认在右侧分栏展开还是直接切入主区。",
+        "options": {
+          "split": "右侧分栏",
+          "main": "主区"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 开的",
@@ -14951,8 +14979,8 @@
         "replyingTo": "回复「{{name}}」：{{text}}",
         "filesUnavailable": "部分链接指向目录、空文件或已不存在的文件，这些项目未附上。",
         "filesOutsideWorkingDir": "部分文件不在工作目录内，未附上。",
-        "modelFallback": "这台电脑上没有选定的模型，这次改用 {{model}} 回答。",
-        "modelFallbackUnnamed": "这台电脑上没有选定的模型，这次改用本机可用的模型回答。",
+        "modelFallback": "默认模型未确定或无法使用，已改用执行电脑上的 {{model}}。",
+        "modelFallbackUnnamed": "默认模型未确定或无法使用，已改用执行电脑上可用的模型。",
         "earlierOmitted": "（更早的消息略去）",
         "checkout": {
           "preparing": "（Cindy）这个群的项目 {{repo}} 正在下载到这台电脑的当前目录，几分钟内会好。下载完成前目录可能是空的：只是闲谈、提问就直接回答；要用到代码时，等目录里出现项目文件再做。",
@@ -16416,6 +16444,7 @@
       "canContinue": "可继续",
       "prevTask": "上一个任务",
       "nextTask": "下一个任务",
+      "openInSplit": "在右侧分栏打开",
       "summaryNeedsYou_other": "{{count}} 个待处理",
       "summaryInProgress_other": "{{count}} 个进行中",
       "summaryTotal_other": "{{count}} 个近期任务",
@@ -16907,7 +16936,7 @@
           "autoReviewQuotaExhausted": "自动审批模型的配额已耗尽。在运行 Agent 的电脑上检查用量或计费，或在设置中自定义辅助模型。需要审批的操作仍需由你确认。",
           "autoReviewNoAvailableModel": "没有可用的自动审批模型。请在运行 Agent 的电脑上，前往「模型供应商」启用并连接审批供应商，或在设置中自定义「辅助模型」。需要审批的操作仍由你确认。",
           "autoReviewUnavailable": "自动审批暂时无法给出判断，需要审批的操作已改为由你确认。想少被打断，可以把任务切到「完全访问」，但风险更高。",
-          "autoReviewUnavailableWechat": "自动审批暂时无法给出判断，需要审批的操作已改为由你确认。个人微信不能使用「完全访问」，请直接确认这次操作。",
+          "autoReviewUnavailableWechat": "当前无法自动审批，需要审批的操作改为由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
           "autoReviewConfirmUndelivered": "自动审批没完成，确认也没有送到或没有被点。这次拒绝不是你点的。",
           "rateLimitRetrying": "请求受到限流，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服务繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
@@ -19674,11 +19703,26 @@
       "sentToChat": "已添加到输入框",
       "sendToChatFailed": "发送到对话失败",
       "annotate": "标注",
-      "annotateUndo": "撤销上一笔",
+      "annotateUndo": "撤销",
       "annotateDiscard": "放弃标注",
       "annotateSave": "保存标注",
       "annotateSaveFailed": "保存标注失败",
       "annotateRedo": "重做",
+      "annotateTools": "标注工具",
+      "annotateSelect": "选择",
+      "annotatePolygon": "多边形",
+      "annotateFill": "半透明填充",
+      "annotateHide": "隐藏标注",
+      "annotateShow": "显示标注",
+      "annotateClear": "清空标注",
+      "annotateDelete": "删除这处标注",
+      "annotateCrop": "只发标注区域",
+      "annotateCropHint": "发送时只保留框内的部分，细节更清楚",
+      "annotateCropEmpty": "先画出标注，再选择只发这部分",
+      "annotateCropFull": "标注已占满整张图，直接发送即可",
+      "annotatePolygonHint": "点击起点或按回车完成",
+      "annotateSelectHint": "点选标注后，可移动、改色或删除",
+      "annotateTextPlaceholder": "输入文字",
       "annotateDiscardConfirmTitle": "放弃本次标注？",
       "annotateDiscardConfirmDescription": "将恢复到打开时的标注。",
       "annotateDiscardConfirmAction": "放弃",
@@ -19936,6 +19980,7 @@
         "ghApiCall": "调用 GitHub API"
       },
       "status": {
+        "resultUnknown": "结果未知",
         "running": "运行中",
         "done": "已完成",
         "failed": "失败"
@@ -20376,7 +20421,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自动审批模型的配额已耗尽。在运行 Agent 的电脑上检查用量或计费，或在设置中自定义辅助模型。需要审批的操作仍需由你确认。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "没有可用的自动审批模型。请在运行 Agent 的电脑上，前往「模型供应商」启用并连接审批供应商，或在设置中自定义「辅助模型」。需要审批的操作仍由你确认。",
       "AUTO_REVIEW_UNAVAILABLE": "自动审批暂时无法给出判断，需要审批的操作已改为由你确认。想少被打断，可以把任务切到「完全访问」，但风险更高。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "自动审批暂时无法给出判断，需要审批的操作已改为由你确认。个人微信不能使用「完全访问」，请直接确认这次操作。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "当前无法自动审批，需要审批的操作改为由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自动审批不可用，确认请求也未完成。这不是你手动拒绝的。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "远端任务不能使用本机兼容通道。请改用 Cindy AI，或在本机任务里继续。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 凭据尚未就绪（登录后由服务端自动下发）。请稍候重试；若持续出现，请到「设置 → 模型供应商」检查 Cindy AI 连接状态。",
@@ -20848,8 +20893,8 @@
       "breakdownCategoryTools": "工具",
       "breakdownCategoryMedia": "媒体",
       "breakdownCategoryUnattributed": "未归因",
-      "breakdownTruncatedBadge": "已截断",
-      "breakdownTruncatedNote": "部分工具输出在落库时已截断，仅按已保存片段估算；未计入部分归入「未归因」。",
+      "breakdownTruncatedBadge": "部分内容",
+      "breakdownTruncatedNote": "部分工具结果不完整，相关用量为估算值。",
       "breakdownJumpHint": "定位到对话中的对应消息"
     },
     "contextWindowBudget": {
@@ -24794,6 +24839,7 @@
       "qrExpired": "二维码已过期，请重新开始",
       "registrationFailed": "创建失败，请稍后重试",
       "silentStopExhausted": "检测到空响应，自动续跑已暂停。",
+      "piToolResultUnknown": "Pi 在工具返回结果前退出，执行结果未知。",
       "executionResultUnavailable": "未能取回执行结果，已停止自动续接。可以让助手检查已有的执行结果。",
       "worktreeReservationConflict": "额外文件或文件夹阻止了检出，内容已全部保留。仅当本任务的预留工作区仍未检出时，请在执行电脑上检查隐藏项目，保留 .git，只移出确认多余的项目后重试。",
       "unexecutedToolMarkup": "模型把工具调用写成了文本，无法确认执行结果，本轮未完成。",
@@ -28371,7 +28417,7 @@
     "strategy": {
       "expiring": {
         "title": "自动",
-        "hint": "剩得多又快重置的订阅配额先用，不浪费；读不到配额的来源排在后面。"
+        "hint": "优先使用剩余配额较多、离重置较近的订阅，也会考虑当前负载。部分分组也会选择配额未知的来源。"
       },
       "order": {
         "title": "按顺序用",

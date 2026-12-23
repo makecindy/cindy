@@ -2730,7 +2730,7 @@ export function getMaker(): Maker {
       canUseRemote: (id) => getRemoteSshPool().get(id)?.getStatus() === 'ready',
       sync: (input) => codexAgent.syncThreadArchiveState(input),
       release: () => codexAgent.releaseArchiveHosts(),
-      warn: (failures) => desktopMakerLogger.warn('native archive sync deferred', { failures }),
+      warn: (failures, reasons) => desktopMakerLogger.warn('native archive sync deferred', { failures, reasons }),
     });
     const archiveSync = _sessionArchiveSync;
     setSessionArchiveSyncRequester(() => { void archiveSync.request(); });

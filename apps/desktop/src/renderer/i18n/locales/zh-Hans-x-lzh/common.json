@@ -3544,13 +3544,13 @@
         "remoteMediaClearTitle": "清理远程图缓存乎？",
         "remoteMediaClearDescription": "释此机 {{size}}。再览时将重取，原卷与已存附件皆留。",
         "legacyImagesLabel": "图缓存目录",
-        "legacyImagesDescription": "Cindy 不自扫描或清理此目录。删卷之后，历史讯中之图或不能显，请自核后再为之。",
+        "legacyImagesDescription": "惟点选清理且确认后，方空其全目录。删任务或去附件，仍或删个别附件。空之则本机共用同一数据目录之诸账号皆受其影响。其中或有图、卷及卷夹附件。既空不可复原。相关内容或不能复启。请先备份所需之卷。",
         "legacyImagesOpenButton": "启目录",
         "legacyImagesClearButton": "清图缓存",
         "legacyImagesDirectoryMissing": "未见图缓存目录",
         "legacyImagesOpenFailed": "未能启图缓存目录，请再试",
         "legacyImagesClearConfirmTitle": "清理图缓存乎？",
-        "legacyImagesClearConfirmDescription": "仅删图缓存目录中之卷，不读讯之数据库。清理之后，历史讯中之图或不能显，且不可复原。",
+        "legacyImagesClearConfirmDescription": "将空图缓存之全目录。空之则本机共用同一数据目录之诸账号皆受其影响。其中或有图、卷及卷夹附件。既空不可复原。相关内容或不能复启。请先备份所需之卷。不读讯之数据库。",
         "legacyImagesClearConfirmButton": "清图缓存",
         "legacyImagesCleared": "图缓存已清",
         "legacyImagesClearFailed": "未能清图缓存，请再试",
@@ -3757,7 +3757,7 @@
           "failure": {
             "credentialsMissing": "缺所需凭证，请先毕其设。",
             "authenticationFailed": "鉴权未成，请察此服务之凭证。",
-            "routeUnavailable": "AI 网关不支持或未启所择实时 ASR 路由。",
+            "routeUnavailable": "语音服务不支持或未启所择实时 ASR 路由。",
             "timeout": "连接逾时，请察网络与服务状态后再试。",
             "network": "未能连服务，请察网络、地址与证书之设。",
             "serviceError": "服务握手未成，请稍后再试，或察服务之设。",
@@ -3788,7 +3788,7 @@
             "label": "WebSocket 地址",
             "hint": "填完整 wss:// 地址；此机回环服务可用 ws://。",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "请输有效且不含凭证之 wss:// 地址；唯此机回环服务可用 ws://。"
+            "invalid": "请输有效之 wss:// 地址（唯此机回环服务可用 ws://），毋含凭证、#片段及不支持之查询参数。"
           },
           "model": {
             "label": "ASR 模型",
@@ -5084,6 +5084,7 @@
           "pricing": "价目",
           "pricingLabel": "价目",
           "noPricing": "此路由无报价数据",
+          "mediaPrice": "每百万词元 {{price}}，据实计费",
           "perMtok": "/ 百万 tokens",
           "discount": "折扣",
           "reasoningToggle": "自识 · 启闭思考",
@@ -5638,7 +5639,8 @@
         "fetchFailed": "暂不能取模型目录，仍可择参考型号增之。",
         "saveFailed": "增之未成，请重启此页后再试。",
         "manualSource": "亲增",
-        "manualHint": "书供方所予之语声模型 ID。"
+        "manualHint": "书供方所予之语声模型 ID。",
+        "openAiSpeechRetirementNotice": "OpenAI 拟于 2027-01-06 停用此模型。所荐替代型号 gpt-realtime-2.1-mini 须用 Realtime 接口，不支持 /v1/audio/speech。"
       },
       "detection": {
         "keyRequired": "填 API 密钥后方可续。",
@@ -8505,10 +8507,22 @@
           "interopNote": "仅影响这台电脑；当两台设备协议不一致时，会自动协商使用双方共同支持的协议。"
         },
         "refused": "本器之 Agent-Net 身分见拒，今暂退 Device Link，余启 Agent-Net 者皆不得连。",
-        "refusedNeedsApproval": "本器之 Agent-Net 身分与云籍不符，今暂退 Device Link，余启 Agent-Net 者皆不得连。可试下方重入；若须先除籍，请于他器「我的设备」中除之，再归此重入。",
+        "refusedNeedsApproval": "本机 Agent-Net 之凭与云端异，已退用 Device Link。",
         "refusedRejoin": "重入 Agent-Net",
         "refusedRejoining": "方重入…",
-        "refusedRejoinRequiresRemoval": "云端尚存本器旧籍。请先于他器「我的设备」中移除本器，再归此点「重入 Agent-Net」。",
+        "refusedRejoinRequiresRemoval": "器目未可核。于同账号、同组织且 Agent-Net 可用之他机启「我之设备」。俟本机离线，辨明旧录且有权方删，还此点「重入 Agent-Net」。有疑勿删。",
+        "rejoinGuide": {
+          "reason": "云端尚存本机 Agent-Net 旧凭",
+          "denied": "无权阅器目，宜先核账号与权限。",
+          "ambiguous": "旧录或阙，或同名，或名未明。宜更新器目，未辨勿删。",
+          "phone": "可于手机 {{names}} 启「器物总管」，左划其录。",
+          "computer": "可于电脑 {{names}} 启「我之设备」，俟本机离线乃删。",
+          "unknown": "他器名或在线与否未明。",
+          "offline": "未见合用之在线器。",
+          "target": "须同账号、同组织且 Agent-Net 可用。名无重且有权，方可删本机旧录「{{name}}」。还此点「重入 Agent-Net」。",
+          "connect": "请使他机上线，启「我之设备」，俟本机离线。",
+          "steps": "于同账号、同组织且 Agent-Net 可用之他机启「我之设备」。俟本机离线，辨明旧录且有权方删，还此点「重入 Agent-Net」。有疑勿删。"
+        },
         "unreadableCredentials": {
           "bannerMessage": "此机密存之 Agent-Net 凭据不能解。常例共享供应商仍可经 Device Link 供用，密道与私享暂止。",
           "bannerMessageOnlyEncrypted": "此机密存之 Agent-Net 凭据不能解。既启唯密之禁，未重置本机凭据前，连结与共享皆暂止。",
@@ -8655,7 +8669,7 @@
       "title": "诸器互联",
       "description": "以同一飞书名籍登录之设备可互相发现；开「许控此机」后，君之他设备可远程连接此机之 {{appName}}。",
       "allowControl": "许同名籍设备控此机",
-      "allowControlHint": "打开之后，以同一名籍登录之他设备无须逐次确认即可控此机；此机将显远程操控之示，可随时断开。慎之。",
+      "allowControlHint": "此设存于本机，易名籍亦不改。启之，则当前名籍之他设备无须逐次确认即可控此机；此机将显远程操控之示，可随时断开。慎之。",
       "keepAwake": "令机常醒",
       "linkStatus": {
         "stopped": "未连",
@@ -13727,6 +13741,7 @@
     "backgroundTasks": {
       "running": "方行",
       "completed": "已毕",
+      "unconfirmed": "其状未明",
       "empty": "此差事后台无役，清静矣",
       "stop": "止",
       "stopping": "方止…",
@@ -13941,6 +13956,7 @@
     "backToSessions": "归差事",
     "taskAttentionCount": "{{count}} 件差事待顾",
     "teammateUnreadCount": "{{count}} 段言谈未读",
+    "teammateUnreadMessageCount_other": "{{count}} 则未读之讯",
     "vendorReadiness": {
       "loading": "方察可用与否",
       "ready": "已备",
@@ -14224,6 +14240,10 @@
       "avatarFailed": "不能易头像，请择小于 5 MB 之 PNG、JPEG 或 WebP 图。",
       "summary": "自述",
       "summaryPlaceholder": "如：一嗜作小说之文士，略带诙谐，好揣摩人物之微心。",
+      "keepAnimation": "留动图",
+      "avatarOriginal": "动图全存，不加裁剪，并去 EXIF、XMP 所附之讯。",
+      "avatarStaticCrop": "裁之则仅存一帧，像不复动。",
+      "avatarAnimationTooLarge": "动图逾 5 MB，唯可裁作静像。",
       "avatarSelectionFailed": "不能读头像，请择 5 MB 以内之 PNG、JPEG 或 WebP 图",
       "personality": "性情与言谈之习",
       "sourceLength": "{{length}} / {{limit}} 个 UTF-16 单元（首尾空白不计）。",
@@ -14414,7 +14434,15 @@
       "title": "同伴",
       "rosterNote": "预置阵容随版本而增。",
       "showReplyTarget": "显回复所应之讯",
-      "showReplyTargetHint": "同伴回复之上，标其所回乃君何讯。较早之回复不显。"
+      "showReplyTargetHint": "同伴回复之上，标其所回乃君何讯。较早之回复不显。",
+      "pendingTaskOpenTarget": {
+        "label": "待处理差事默认启法",
+        "hint": "点左栏同伴所辖待处理差事时，默认展于右栏抑或径入主堂。",
+        "options": {
+          "split": "右栏",
+          "main": "主堂"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 所开",
@@ -14951,8 +14979,8 @@
         "replyingTo": "答「{{name}}」：{{text}}",
         "filesUnavailable": "部分链接指向目录、空文件或已不存在的文件，这些项目未附上。",
         "filesOutsideWorkingDir": "部分文件不在工作目录内，未附上。",
-        "modelFallback": "所择之模不在此机，今以 {{model}} 应之。",
-        "modelFallbackUnnamed": "所择之模不在此机，今以本机可用之模应之。",
+        "modelFallback": "预设模型未定或不可用，已改用执行之机上之 {{model}}。",
+        "modelFallbackUnnamed": "预设模型未定或不可用，已改用执行之机上可用之模型。",
         "earlierOmitted": "（更早之言略之）",
         "checkout": {
           "preparing": "（Cindy）此群之项目 {{repo}} 方载入此机今之目录，数分即成。未成之前，目录或空：但为言谈，即答之；需用其码者，待目录有其文再为之。",
@@ -16416,6 +16444,7 @@
       "canContinue": "可续",
       "prevTask": "前一务",
       "nextTask": "后一务",
+      "openInSplit": "于右栏启之",
       "summaryNeedsYou_other": "待裁 {{count}} 事",
       "summaryInProgress_other": "方行 {{count}} 事",
       "summaryTotal_other": "近务 {{count}} 事",
@@ -16907,7 +16936,7 @@
           "autoReviewQuotaExhausted": "自动审模型之额度已尽。请于运行 Agent 之电脑查用量或计费，或于设置自定辅助模型。需审之操作，仍待君确认。",
           "autoReviewNoAvailableModel": "无可用之自动审批模型。请于运行 Agent 之电脑，在「模型供应商」启用并连接审批供应商，或于设置自定「辅助模型」。待审之举仍由君确认。",
           "autoReviewUnavailable": "自动审批暂不能断，须审批之操作已改由君确认。欲少受扰，可将差事切至「完全访问」，然风险更高。",
-          "autoReviewUnavailableWechat": "自动审批暂不能断，须审批之操作已改由君确认。个人微信不可用「完全访问」，请径确认此举。",
+          "autoReviewUnavailableWechat": "今不能自动审批，须审批之操作改由君确认。个人微信之任务未必可用「完全访问」。如有待决之请，请径确认此举允否。",
           "autoReviewConfirmUndelivered": "自动审批未竟，确认或未送达，或无人点选。此番之拒，非君所点。",
           "rateLimitRetrying": "请求受限流，方自动再试（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服务繁忙，方自动再试（{{attempt}}/{{maxAttempts}}）…",
@@ -19665,11 +19694,26 @@
       "sentToChat": "已纳入输入框",
       "sendToChatFailed": "遣入言谈未成",
       "annotate": "批注",
-      "annotateUndo": "撤前一笔",
+      "annotateUndo": "撤销",
       "annotateDiscard": "弃批注",
       "annotateSave": "存批注",
       "annotateSaveFailed": "批注存之未成",
       "annotateRedo": "复为",
+      "annotateTools": "批注之具",
+      "annotateSelect": "择取",
+      "annotatePolygon": "多角形",
+      "annotateFill": "半透填色",
+      "annotateHide": "隐批注",
+      "annotateShow": "显批注",
+      "annotateClear": "尽去批注",
+      "annotateDelete": "去此批注",
+      "annotateCrop": "惟遣所注之处",
+      "annotateCropHint": "遣时惟留框内，纤毫益明",
+      "annotateCropEmpty": "先作批注，而后可惟遣此处",
+      "annotateCropFull": "批注已满全图，径遣可也",
+      "annotatePolygonHint": "点起处或按 Enter 而成",
+      "annotateSelectHint": "点取批注，可移、可易色、可去",
+      "annotateTextPlaceholder": "书字于此",
       "annotateDiscardConfirmTitle": "弃此番批注乎？",
       "annotateDiscardConfirmDescription": "将复至打开时之批注。",
       "annotateDiscardConfirmAction": "弃之",
@@ -19927,6 +19971,7 @@
         "ghApiCall": "呼 GitHub API"
       },
       "status": {
+        "resultUnknown": "结果未明",
         "running": "方行",
         "done": "已毕",
         "failed": "未成"
@@ -20367,7 +20412,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自动审模型之额度已尽。请于运行 Agent 之电脑查用量或计费，或于设置自定辅助模型。需审之操作，仍待君确认。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "无可用之自动审批模型。请于运行 Agent 之电脑，在「模型供应商」启用并连接审批供应商，或于设置自定「辅助模型」。待审之举仍由君确认。",
       "AUTO_REVIEW_UNAVAILABLE": "自动审批暂不能断，须审批之操作已改由君确认。欲少受扰，可将差事切至「完全访问」，然风险更高。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "自动审批暂不能断，须审批之操作已改由君确认。个人微信不可用「完全访问」，请径确认此举。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "今不能自动审批，须审批之操作改由君确认。个人微信之任务未必可用「完全访问」。如有待决之请，请径确认此举允否。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自动审批未毕，确认亦未送达或未被点。此番拒绝非君所点。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "远程差事不可用此机之兼容通道。请改用 Cindy AI，或于此机差事中续之。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 凭据尚未就绪(登门后由服务端自动下发)。请稍候再试；若屡现，请至 规制 → 模型供方 察 Cindy AI 之连接。",
@@ -20848,8 +20893,8 @@
       "breakdownCategoryTools": "百工",
       "breakdownCategoryMedia": "丹青圖影",
       "breakdownCategoryUnattributed": "未歸因",
-      "breakdownTruncatedBadge": "已截斷",
-      "breakdownTruncatedNote": "部分器械輸出錄存時已截斷，僅依所留斷片估量；未計入者歸於「未歸因」。",
+      "breakdownTruncatedBadge": "部分內容",
+      "breakdownTruncatedNote": "部分器械之果未全，相關用量為估算之數。",
       "breakdownJumpHint": "詣此條消息"
     },
     "contextWindowBudget": {
@@ -24793,6 +24838,7 @@
       "qrExpired": "二维码已逾时，请重新起始",
       "registrationFailed": "立之未成，请稍后再试",
       "silentStopExhausted": "察得空答，自动续行已暂止。",
+      "piToolResultUnknown": "工具未报其果而 Pi 已退，成否未明。",
       "executionResultUnavailable": "未得行之结果，自动接续已止。可请助手察既有之结果。",
       "malformedToolMarkup": "模型所返工具之召，格式有误，本轮诸器未行。请复发此讯以重试",
       "worktreeReservationConflict": "另有文件或目录，故未能检出，内容皆已保全。惟此任务之预留工作区尚未检出，方可于执行之电脑察看隐藏项，保留 .git，仅移出确属多余者，再试之。",
@@ -28369,7 +28415,7 @@
     "strategy": {
       "expiring": {
         "title": "自择",
-        "hint": "订阅限额余多而将重设者先用，不使虚掷；限额不可读之源居后。"
+        "hint": "先用限额余多而近重设之订阅，亦量当下负载。亦有分组兼择限额未明之源。"
       },
       "order": {
         "title": "依序而用",
