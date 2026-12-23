@@ -206,7 +206,7 @@ async function ensureCopyDirectory(target: string, journal: CopyJournal): Promis
     await fs.promises.mkdir(target);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    return (await fs.promises.lstat(target)).isDirectory();
+    return (await fs.promises.lstat(target, { bigint: true })).isDirectory();
   }
   const stat = await fs.promises.lstat(target, { bigint: true });
   try {
