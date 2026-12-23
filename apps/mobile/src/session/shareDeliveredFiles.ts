@@ -4,6 +4,7 @@ import { Zip, ZipPassThrough } from 'fflate';
 import type { PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { releasePeerMedia } from '@/device-link/peerFileRegistry';
+import { isMediaTransferCancelled, withMediaTransferStage } from './attachmentFailure';
 import type { ResolveRemoteMediaFn } from './remoteMedia';
 import { copyRemoteFile } from './remoteMediaDiskCacheExpo';
 import { nativeFileShare } from './nativeFileShare';
@@ -89,15 +90,20 @@ export async function shareDeliveredFiles(
       progress(index);
       const onProgress = (loaded: number, total: number) =>
         progress(index, total > 0 ? Math.min(1, loaded / total) : undefined);
-      const resolved = await resolve({ kind: 'file', url: file.url, previewable: false }, { signal, front: true });
+      const resolved = await resolve({ kind: 'file', url: file.url, previewable: false, stream: false }, { signal, front: true });
       mimeType = resolved.mimeType;
       let release: (() => void) | undefined;
       try {
         check();
         release = resolved.protectLocalFile?.();
-        const target = await copyRemoteFile(resolved.url, new File(directory, names[index]!), signal, undefined, onProgress);
+        const target = await copyRemoteFile(resolved.url, new File(directory, names[index]!), signal, undefined, onProgress)
+          .catch((error: unknown) => {
+            throw isMediaTransferCancelled(error) ? error : withMediaTransferStage(error, 'download');
+          });
         check();
-        if (!target.size || (resolved.size && target.size !== resolved.size)) throw new Error('FILE_TRUNCATED');
+        if (!target.size || (resolved.size && target.size !== resolved.size)) {
+          throw withMediaTransferStage(new Error('FILE_TRUNCATED'), 'download');
+        }
         staged.push(target);
       } finally {
         release?.();

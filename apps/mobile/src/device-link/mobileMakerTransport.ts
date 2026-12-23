@@ -13,6 +13,7 @@ import {
 } from "./peerFileRegistry";
 import { videoPreviewForRoute } from './peerVideoQuality';
 import { exportAbsoluteMediaFile } from './absoluteMediaExport';
+import { isMediaTransferCancelled, withMediaTransferStage, type MediaTransferStage } from '@/session/attachmentFailure';
 import { withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from '@cindy/maker-shared/ghost-command';
@@ -1124,7 +1125,9 @@ export function createMobileMakerTransport({
         const active = () => fileIsCurrent() && !opts?.signal?.aborted;
         if (!active()) throw new Error('FILE_PEER_CANCELLED');
         const cache = await getFileCache().catch(() => null);
-        const local = await cache?.download(deviceId, cacheUrl, result, downloadUrl, active, opts?.signal).catch(() => null);
+        const local = await cache?.download(deviceId, cacheUrl, result, downloadUrl, active, opts?.signal).catch((error: unknown) => {
+          throw isMediaTransferCancelled(error) ? error : withMediaTransferStage(error, 'download');
+        });
         if (!active()) {
           const uri = local && peerMediaUri(local);
           if (uri) releasePeerMedia(uri);
@@ -1140,9 +1143,18 @@ export function createMobileMakerTransport({
       run: () => Promise<T>,
       describe: (value: T) => Record<string, unknown>,
     ): Promise<T> => {
-      if (!trace) return run();
+      const transferStage: MediaTransferStage | undefined =
+        name === 'prepare' || name === 'direct' ? 'prepare'
+          : name === 'upload' ? 'upload'
+            : undefined;
+      const taggedRun = () => transferStage
+        ? run().catch((error: unknown) => {
+            throw isMediaTransferCancelled(error) ? error : withMediaTransferStage(error, transferStage);
+          })
+        : run();
+      if (!trace) return taggedRun();
       const startedAt = Date.now();
-      return run().then(
+      return taggedRun().then(
         (value) => {
           mobileDebugLog("debug", "files", `remote read ${name}`, {
             trace,
@@ -1289,10 +1301,10 @@ export function createMobileMakerTransport({
               try { opts?.onProgress?.(0, 0); } catch { }
             }
             if (!stream && !fallback && !peerPreview && !opts?.thumbnail && !videoCompat && !isScopedPeer(deviceId)
-              && opts?.onFileExportStart && prepared.supportsFileExport && validFileVersion(prepared.version)) {
+              && !/[?&]remoteHostId=/.test(url) && prepared.supportsFileExport && validFileVersion(prepared.version)) {
               return stage('upload', () => exportAbsoluteMediaFile(
                 request => call(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [request]),
-                url, prepared, fileIsCurrent, opts,
+                url, prepared, fileIsCurrent, opts ?? {},
               ), describeResult);
             }
             return stage("upload", !isSharedTaskPeer(deviceId) && fallback ? fallback : () => fetch(false), describeResult);

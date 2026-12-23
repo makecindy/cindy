@@ -2723,7 +2723,8 @@ describe('gallery failure copy', () => {
   const photo = item('image', 'photo.png');
   const playable: MobileResolvedRemoteMedia = { url: 'file:///fixture/clip.mp4', previewable: true, mimeType: 'video/mp4',
     ossKey: '', size: 16, expiresAt: '2099-01-01T00:00:00Z' };
-  const shown = () => [fetchFailed, unavailable, notFound, 'files.preview.playbackFailed', 'files.preview.unsupportedType', 'message.lightbox.loadFailed', 'message.lightbox.sourceMissing',
+  const shown = () => [fetchFailed, unavailable, notFound, 'files.preview.prepareFailed', 'files.preview.uploadFailed',
+    'files.preview.downloadStageFailed', 'files.preview.playbackFailed', 'files.preview.unsupportedType', 'message.lightbox.loadFailed', 'message.lightbox.sourceMissing',
     'message.lightbox.deviceOffline', 'message.lightbox.agentNetUnavailable'].filter(key => container.textContent?.includes(key));
   const failPlayback = () => {
     act(() => runtime.nodes.get('message.imageLightboxVideoPlayer').onError('decode'));
@@ -2786,5 +2787,17 @@ describe('gallery failure copy', () => {
     expect(shown()).toEqual([unavailable]);
     await act(async () => press('message.imageLightboxRetryButton'));
     expect(shown()).toEqual([]);
+  });
+
+  it.each([
+    ['prepare', 'files.preview.prepareFailed'],
+    ['upload', 'files.preview.uploadFailed'],
+    ['download', 'files.preview.downloadStageFailed'],
+  ] as const)('surfaces the %s stage failure key for video resolution', async (stage, key) => {
+    const { withMediaTransferStage } = await import('@/session/attachmentFailure');
+    const resolver = vi.fn(async () => { throw withMediaTransferStage(new Error('STAGE_FAILURE'), stage); });
+    await act(async () => { mount({ images: [video], initialUrl: video.url, onResolveRemoteMedia: resolver }); });
+    expect(shown()).toEqual([key]);
+    expect(isMounted('message.imageLightboxRetryButton')).toBe(true);
   });
 });

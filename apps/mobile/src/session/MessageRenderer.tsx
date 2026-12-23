@@ -79,6 +79,8 @@ import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isScopedPeer } from '@cindy/device-link';
 import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
+import { isMediaTransferCancelled, mediaTransferFailureKey, withMediaTransferStage } from './attachmentFailure';
+import { peerVideoDownload } from '@/device-link/peerVideoDownload';
 import { usePluginResultCard } from './usePluginResultCard';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
@@ -9688,7 +9690,7 @@ export function messageAttachmentPages(
       resolve: (signal, force) => entry.preparedAudioSource && !force
         ? Promise.resolve(entry.preparedAudioSource)
         : resolveAttachmentPreviewSource(entry, resolve, signal, force, videoCompat),
-      resolveForShare: videoCompat ? signal => resolveAttachmentPreviewSource(entry, resolve, signal) : undefined,
+      resolveForShare: videoCompat ? signal => resolveAttachmentPreviewSource(entry, resolve, signal, false, undefined, { stream: false }) : undefined,
     })];
   });
 }
@@ -9886,6 +9888,7 @@ function MessagePayloadModalContent({
                   signal,
                   false,
                   undefined,
+                  { stream: false },
                 )
             : undefined
         }
@@ -10465,31 +10468,71 @@ function FilePayloadBody({
   const exportIdentity = JSON.stringify([accountGeneration, fileContext?.deviceId, fileContext?.sessionId, sourcePath]);
   const exportCurrent = useRef(exportIdentity); exportCurrent.current = exportIdentity;
   const exportBusy = useRef(false);
+  const exportAbort = useRef<AbortController | null>(null);
   const exportGeneration = useRef(0);
   useLayoutEffect(() => {
     exportCurrent.current = exportIdentity;
     exportGeneration.current += 1;
+    exportAbort.current?.abort();
+    exportAbort.current = null;
     exportBusy.current = false;
     setExporting(false);
-    return () => { exportGeneration.current += 1; exportCurrent.current = ''; };
+    return () => {
+      exportGeneration.current += 1;
+      exportCurrent.current = '';
+      exportAbort.current?.abort();
+      exportAbort.current = null;
+    };
   }, [exportIdentity, onResolveRemoteMedia]);
   const exportFile = async () => {
     if (!onResolveRemoteMedia || exportBusy.current) return;
     const identity = exportIdentity;
     const generation = exportGeneration.current;
-    const valid = () => exportCurrent.current === identity && exportGeneration.current === generation;
+    const controller = new AbortController();
+    const valid = () => !controller.signal.aborted && exportCurrent.current === identity && exportGeneration.current === generation;
+    exportAbort.current = controller;
     exportBusy.current = true; setExporting(true);
+    let releaseResolved: (() => void) | undefined;
     try {
-      const resolved = await onResolveRemoteMedia({ kind: 'file', url: sourcePath, previewable: false }, { front: true });
+      const resolved = await resolveAttachmentPreviewSource(
+        payload,
+        onResolveRemoteMedia,
+        controller.signal,
+        false,
+        undefined,
+        { stream: false },
+      );
+      releaseResolved = 'protectLocalFile' in resolved ? resolved.protectLocalFile?.() : undefined;
       if (!valid()) return;
-      const localUri = resolved.url.startsWith('file://') ? resolved.url : await downloadRemoteMediaShareTemp(resolved.url, resolved.mimeType, payload.title);
+      const mimeType = resolved.mimeType;
+      const ossKey = 'ossKey' in resolved && typeof resolved.ossKey === 'string' && resolved.ossKey ? resolved.ossKey : undefined;
+      const size = 'size' in resolved && typeof resolved.size === 'number' ? resolved.size : undefined;
+      const resumeKey = ossKey
+        ? `file-export:${identity}:${ossKey}:${size ?? ''}`
+        : `file-export:${identity}:${resolved.url.split(/[?#]/, 1)[0]}:${size ?? ''}`;
+      const downloadCopy = (uri: string) => downloadRemoteMediaShareTemp(
+        uri,
+        mimeType ?? 'application/octet-stream',
+        payload.title,
+        controller.signal,
+        undefined,
+        { resumeKey, ...(size && size > 0 ? { expectedSize: size } : {}) },
+      );
+      const shared = peerVideoDownload(resolved.url);
+      const localUri = resolved.url.startsWith('file://')
+        ? resolved.url
+        : await (shared ? shared(controller.signal, () => {}, downloadCopy) : downloadCopy(resolved.url));
       if (!valid()) return;
-      if (!localUri) throw new Error('download failed');
+      if (!localUri) throw withMediaTransferStage(new Error('DOWNLOAD_FAILED'), 'download');
       const sharing = await import('expo-sharing');
-      if (valid()) await sharing.shareAsync(localUri, { mimeType: resolved.mimeType });
-    } catch {
-      if (valid()) Alert.alert(t('files.browser.shareFailed'));
+      if (valid()) await sharing.shareAsync(localUri, { mimeType });
+    } catch (error) {
+      if (valid() && !isMediaTransferCancelled(error)) {
+        Alert.alert(t(mediaTransferFailureKey(error, 'files.browser.shareFailed')));
+      }
     } finally {
+      releaseResolved?.();
+      if (exportAbort.current === controller) exportAbort.current = null;
       if (valid()) { exportBusy.current = false; setExporting(false); }
     }
   };

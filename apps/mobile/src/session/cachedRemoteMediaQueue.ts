@@ -196,6 +196,7 @@ export function createCachedRemoteMediaQueue(
         ),
       }, {
         ...opts,
+        ...(media.stream !== undefined ? { stream: media.stream } : {}),
         ...(media.thumbnail ? { thumbnail: true } : {}),
         ...(media.adaptivePlayback ? { adaptivePlayback: true } : {}),
         ...(mutable ? { revalidate: true } : {}),

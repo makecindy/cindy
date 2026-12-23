@@ -12,10 +12,11 @@ export interface RemoteMediaRequest {
   url: string;
   thumbnail?: boolean;
   videoCompat?: FilePeerVideoCompat;
+  stream?: boolean;
 }
 
 function requestKeyOf(media: RemoteMediaRequest, source: string): string {
-  const prefix = `${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}`;
+  const prefix = `${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}${media.stream === false ? 'file\u0000' : ''}`;
   return (media.adaptivePlayback ? 'adaptive\u0000' : '') + prefix + source;
 }
 

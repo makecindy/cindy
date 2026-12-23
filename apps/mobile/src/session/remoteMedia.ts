@@ -13,6 +13,7 @@ import {
 import { i18n } from "@/i18n";
 import { errorText } from "@/debug/fileDiagnostics";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
+import { isMediaTransferCancelled, withMediaTransferStage } from "./attachmentFailure";
 
 const EXPIRY_SAFETY_WINDOW_MS = 60 * 1000;
 
@@ -124,6 +125,7 @@ export type ResolveRemoteMediaFn = (
     adaptivePlayback?: boolean;
     thumbnail?: boolean;
     videoCompat?: FilePeerVideoCompat;
+    stream?: boolean;
   },
   opts?: {
     onQueued?(promote: () => void): void;
@@ -359,11 +361,11 @@ export async function resolveMobileRemoteMedia(
       ms: Date.now() - presignStartedAt,
       error: errorText(error),
     });
-    throw error;
+    throw isMediaTransferCancelled(error) ? error : withMediaTransferStage(error, 'upload');
   });
   if (!isValidPresignResult(signed)) {
     mobileDebugLog("warn", "files", "remote media presign invalid", { kind: media.kind });
-    throw new Error(i18n.t("composer.attachments.mediaUrlInvalid"));
+    throw withMediaTransferStage(new Error(i18n.t("composer.attachments.mediaUrlInvalid")), 'upload');
   }
   const signedMedia: MobileResolvedRemoteMedia = {
     url: signed.getUrl,
@@ -375,7 +377,9 @@ export async function resolveMobileRemoteMedia(
     previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
     ...(sourceVersion ? { sourceVersion } : {}),
   };
-  const downloaded = await fetched.cacheDownload?.(signed.getUrl);
+  const downloaded = await fetched.cacheDownload?.(signed.getUrl).catch((error: unknown) => {
+    throw isMediaTransferCancelled(error) ? error : withMediaTransferStage(error, 'download');
+  });
   const downloadedUri = downloaded && peerMediaUri(downloaded);
   if (downloadedUri) return retain({
     url: downloadedUri, ossKey: fetched.ossKey, mimeType: fetched.mimeType, size: fetched.size,
