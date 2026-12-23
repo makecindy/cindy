@@ -592,9 +592,9 @@ describe('local history during clear', () => {
         clearAt(s, 0);
         makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates });
         expect(state(s)).toEqual(quiet);
-        makerChatStore.seedBackgroundTaskSnapshots(s, tasks, {
-          staleRunningCandidates: makerChatStore.captureRunningClaudeTaskIds(s),
-        });
+        const freshRead = makerChatStore.captureRunningClaudeTaskIds(s);
+        run(s, 'completed', -500);
+        makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates: freshRead });
         expect(state(s).rows).toEqual(['pi-task:running']);
         run(s, 'completed', 100);
         expect(row(s)).toMatchObject({ status: 'completed', createdAt: at(100) });

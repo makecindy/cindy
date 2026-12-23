@@ -742,6 +742,19 @@ describe('background task reads across a clear from another window', () => {
     expect(running().map(row => row.taskId)).toEqual(['new']);
   });
 
+  it('rechecks known running tasks when a clear overtakes an empty sidebar read', async () => {
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [task]);
+    expect(running().map(row => row.taskId)).toEqual(['new']);
+    const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sid);
+    clear();
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [], { staleRunningCandidates });
+    expect(running().map(row => row.taskId)).toEqual(['new']);
+    list.mockResolvedValueOnce({ tasks: [] });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(list.mock.calls).toEqual([[sid]]);
+    expect(running()).toEqual([]);
+  });
+
   it.each(['closed', 'owner'])('ignores an in-flight refresh and late replies after %s', async change => {
     const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sid);
     const response = Promise.withResolvers<Awaited<ReturnType<typeof list>>>();

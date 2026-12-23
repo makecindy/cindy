@@ -3130,9 +3130,9 @@ const MAX_CLEARED_TASK_KEYS = 512;
 
 let clearedTaskFinishSequence = 0;
 
-function rememberFinishedTask(keys: Map<string, number>, key: string): void {
+function rememberFinishedTask(keys: Map<string, number>, key: string, sequence = ++clearedTaskFinishSequence): void {
   keys.delete(key);
-  keys.set(key, ++clearedTaskFinishSequence);
+  keys.set(key, sequence);
   if (keys.size > MAX_CLEARED_TASK_KEYS) keys.delete(keys.keys().next().value!);
 }
 
@@ -6641,8 +6641,12 @@ export function handleStreamEvent(
         ? clearBoundary !== undefined && Date.parse(update.createdAt) <= clearBoundary
         : [...keys].some((key) => clear?.finishedTaskKeys?.has(key)))) {
         if (clear && update.createdAt) {
-          clear.finishedTaskKeys ??= new Map();
-          for (const key of keys) rememberFinishedTask(clear.finishedTaskKeys, key);
+          const finished = clear.finishedTaskKeys ??= new Map();
+          const sequence = Math.max(0, ...[...keys].map(key => finished.get(key) ?? 0)) ||
+            ++clearedTaskFinishSequence;
+          for (const key of keys) {
+            if (!finished.has(key)) rememberFinishedTask(finished, key, sequence);
+          }
         }
         return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
       }
@@ -19068,9 +19072,10 @@ export const makerChatStore = {
     if (read && clear && !clear.pending && read.boundary !== clear.boundary) {
       if (read.epoch !== (backgroundTaskReconcileEpoch.get(sessionId) ?? 0)) return;
       const known = sessions.get(sessionId)?.taskUpdates;
-      if (clear.taskSnapshot !== 'read' && _activeViewSessions.has(sessionId) && tasks.some(task =>
-        task?.taskId && !known?.has(task.taskId) && !(task.toolUseId && known?.has(task.toolUseId)),
-      )) {
+      if (clear.taskSnapshot !== 'read' && _activeViewSessions.has(sessionId) &&
+          (candidates?.size || tasks.some(task =>
+            task?.taskId && !known?.has(task.taskId) && !(task.toolUseId && known?.has(task.toolUseId)),
+          ))) {
         clear.taskSnapshot = 'queued';
         if (!backgroundTaskReconcileTimers.has(sessionId)) scheduleBackgroundTaskReconcile(sessionId, true);
       }
