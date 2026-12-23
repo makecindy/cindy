@@ -8,7 +8,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { DeviceLinkClient, PROTOCOL_VERSION } from '@cindy/device-link';
 import WebSocket from 'ws';
 import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
-import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { setSharedTaskDispatchHost } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -102,8 +102,10 @@ async function setup(t: TestContext) {
   });
   const authorize = source()!;
   const invoke = <T>(work: (check: () => void) => T, context: { channel?: string; controllerDeviceId?: string } = {}) =>
-    runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: CHANNEL, ...context },
-      () => work(() => authorize(context.controllerDeviceId ?? 'phone', context.channel ?? CHANNEL, SESSION)));
+    runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: CHANNEL, ...context }, () => {
+      const source = getDeviceLinkInvokeContext()!;
+      return work(() => authorize(context.controllerDeviceId ?? 'phone', context.channel ?? CHANNEL, SESSION, source));
+    });
   return { host, input, state, relay, phones, connectPhone, invoke, source, authorize, sql };
 }
 
@@ -245,6 +247,16 @@ test('a desktop hold stops the old authorization and stays stopped after the hol
   await f.invoke(check => check());
 });
 
+test('a desktop hold that starts and ends between two checkpoints still stops the old authorization', async t => {
+  const f = await setup(t);
+  const reply = await f.invoke(check => { check(); return check; });
+  f.input.holdForDesktop(HOLD_REASON);
+  assert.equal(await f.input.releaseDesktopHold(), true);
+  assert.throws(reply, EXPIRED);
+  const next = await f.invoke(check => { check(); return check; });
+  next();
+});
+
 test('a new turn cannot start while the Host is held', async t => {
   const f = await setup(t);
   f.input.holdForDesktop(HOLD_REASON);
@@ -254,7 +266,7 @@ test('a new turn cannot start while the Host is held', async t => {
 test('a shared-task or share-guest context is refused even when the link is current', async t => {
   const f = await setup(t);
   await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: CHANNEL, sharedTask: {} as never },
-    async () => assert.throws(() => f.authorize('phone', CHANNEL, SESSION), EXPIRED));
+    async () => assert.throws(() => f.authorize('phone', CHANNEL, SESSION, getDeviceLinkInvokeContext()!), EXPIRED));
 });
 
 test('a session that has become a shared task is refused for an ordinary controller', async t => {
@@ -269,10 +281,52 @@ test('a session that has become a shared task is refused for an ordinary control
 
 test('a reply check that runs after the invoke scope ended keeps the baseline and fails once the controller is revoked', async t => {
   const f = await setup(t);
-  await f.invoke(check => check());
-  f.authorize('phone', CHANNEL, SESSION);
+  const reply = await f.invoke(check => { check(); return check; });
+  reply();
   await f.host.revoke('phone');
-  assert.throws(() => f.authorize('phone', CHANNEL, SESSION), EXPIRED);
+  assert.throws(reply, EXPIRED);
+});
+
+test('after a reconnect the earlier reply stays refused while the later turn of the same controller and session passes', async t => {
+  const f = await setup(t);
+  const first = await f.invoke(check => { check(); return check; });
+  const previous = f.phones.at(-1)!;
+  f.relay.sockets.get('phone')!.terminate();
+  previous.stop();
+  await f.connectPhone();
+  assert.throws(first, EXPIRED);
+  const second = await f.invoke(check => { check(); return check; });
+  second();
+  assert.throws(first, EXPIRED);
+  second();
+});
+
+test('a turn started in a copied input-delivery context keeps its reply check valid back in the outer invoke scope', async t => {
+  const f = await setup(t);
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: CHANNEL }, async () => {
+    const caller = getDeviceLinkInvokeContext()!;
+    const reply = await runDeviceLinkInvokeContext({ ...caller, assertInputDeliveryAccess: () => {} }, async () => {
+      const source = getDeviceLinkInvokeContext()!;
+      const check = () => f.authorize('phone', CHANNEL, SESSION, source);
+      check();
+      await new Promise(resolve => setImmediate(resolve));
+      check();
+      return check;
+    });
+    assert.equal(getDeviceLinkInvokeContext(), caller);
+    reply();
+    await f.host.revoke('phone');
+    assert.throws(reply, EXPIRED);
+  });
+});
+
+test('a reply check without its own invoke object is refused', async t => {
+  const f = await setup(t);
+  let source: ReturnType<typeof getDeviceLinkInvokeContext>;
+  await f.invoke(check => { check(); source = getDeviceLinkInvokeContext(); });
+  assert.throws(() => f.authorize('phone', CHANNEL, SESSION, { ...source! }), EXPIRED);
+  assert.throws(() => f.authorize('phone', CHANNEL, SESSION, undefined as never), EXPIRED);
+  f.authorize('phone', CHANNEL, SESSION, source!);
 });
 
 test('replacing the device link object while a turn runs keeps the baseline of that turn', async t => {
@@ -282,9 +336,10 @@ test('replacing the device link object while a turn runs keeps the baseline of t
   const source = createHostProviderGroupDeviceAuthorization({ deviceLink: () => current as never, sessionAccess: () => 'ordinary' });
   const authorize = source()!;
   await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: CHANNEL }, async () => {
-    authorize('phone', CHANNEL, SESSION);
+    const context = getDeviceLinkInvokeContext()!;
+    authorize('phone', CHANNEL, SESSION, context);
     current = replaced;
-    authorize('phone', CHANNEL, SESSION);
+    authorize('phone', CHANNEL, SESSION, context);
     current = null;
     assert.equal(source(), null);
   });
@@ -292,7 +347,7 @@ test('replacing the device link object while a turn runs keeps the baseline of t
 
 test('a call outside any device-link invoke is refused', async t => {
   const f = await setup(t);
-  assert.throws(() => f.authorize('phone', CHANNEL, SESSION), EXPIRED);
+  assert.throws(() => f.authorize('phone', CHANNEL, SESSION, { controllerDeviceId: 'phone', channel: CHANNEL }), EXPIRED);
 });
 
 test('the production session reader classifies sessions with the same visibility rule as the remote bot boundary', t => {

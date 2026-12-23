@@ -16,6 +16,7 @@ function harness() {
     accessUnavailable: false,
     link: true,
     linkUnavailable: false,
+    deadLinks: new Set<number>(),
     channelAllowed: true,
     session: 'ordinary' as GroupSessionAccess,
     sharedTask: false,
@@ -30,16 +31,26 @@ function harness() {
       return () => { if (state.access === 'throw') throw new Error('access changed'); };
     },
     captureLink() {
-      state.linkCaptures++;
+      const index = ++state.linkCaptures;
       if (state.linkUnavailable) return null;
       let live = true;
-      return () => live &&= state.link;
+      return () => live &&= state.link && !state.deadLinks.has(index);
     },
     channelAllowed: () => state.channelAllowed,
     sessionAccess: () => state.session,
     sharedTaskSessionActive: () => state.sharedTask,
   };
-  return { state, assertAuthorized: createGroupDeviceAuthorization(ports) };
+  const check = createGroupDeviceAuthorization(ports);
+  const assertAuthorized = (peer: string, channel: string, sessionId: string, source = state.context) =>
+    check(peer, channel, sessionId, source as GroupDeviceAuthorizationContext);
+  const begin = () => {
+    const source: GroupDeviceAuthorizationContext = { controllerDeviceId: 'phone', channel: 'maker:send' };
+    state.context = source;
+    assertAuthorized('phone', 'maker:send', 'session-1');
+    state.context = undefined;
+    return () => assertAuthorized('phone', 'maker:send', 'session-1', source);
+  };
+  return { state, check, assertAuthorized, begin };
 }
 
 const expired = new RegExp(GROUP_DEVICE_AUTHORIZATION_EXPIRED);
@@ -122,31 +133,77 @@ test('each invoke keeps its own baseline', () => {
 
 test('a checkpoint that runs after the invoke scope has ended keeps the turn baseline and still loses it on a change', () => {
   const { state, assertAuthorized } = harness();
+  const source = state.context;
   assertAuthorized('phone', 'maker:send', 'session-1');
   state.context = undefined;
-  assertAuthorized('phone', 'maker:send', 'session-1');
+  assertAuthorized('phone', 'maker:send', 'session-1', source);
   assert.equal(state.accessCaptures, 1);
   state.link = false;
-  assert.throws(() => assertAuthorized('phone', 'maker:send', 'session-1'), expired);
+  assert.throws(() => assertAuthorized('phone', 'maker:send', 'session-1', source), expired);
 });
 
 test('a checkpoint outside any invoke scope for a turn that never started is refused', () => {
   const { state, assertAuthorized } = harness();
   state.context = undefined;
-  assert.throws(() => assertAuthorized('phone', 'maker:send', 'session-1'), expired);
+  assert.throws(() => assertAuthorized('phone', 'maker:send', 'session-1', { controllerDeviceId: 'phone', channel: 'maker:send' }), expired);
   assert.equal(state.accessCaptures, 0);
 });
 
-test('a later turn of the same controller and session replaces the earlier detached baseline', () => {
-  const { state, assertAuthorized } = harness();
-  assertAuthorized('phone', 'maker:send', 'session-1');
+test('a revoked earlier invoke stays refused after a later invoke of the same controller, channel and session succeeds', () => {
+  const { state, begin } = harness();
+  const first = begin();
   state.access = 'throw';
-  assert.throws(() => assertAuthorized('phone', 'maker:send', 'session-1'), expired);
+  assert.throws(first, expired);
   state.access = 'ok';
-  state.context = { controllerDeviceId: 'phone', channel: 'maker:send' };
+  const second = begin();
+  second();
+  assert.throws(first, expired);
+  second();
+});
+
+test('two interleaved invokes of the same controller, channel and session each answer for their own link only', () => {
+  const { state, begin } = harness();
+  const first = begin();
+  const second = begin();
+  for (let round = 0; round < 3; round++) { first(); second(); }
+  state.deadLinks.add(2);
+  assert.throws(second, expired);
+  first();
+  const third = begin();
+  state.deadLinks.add(1);
+  assert.throws(first, expired);
+  third();
+  assert.throws(second, expired);
+});
+
+test('a checkpoint without the original invoke object is refused, even when an invoke with the same fields is current', () => {
+  const { state, check, assertAuthorized } = harness();
+  const source = state.context!;
+  assertAuthorized('phone', 'maker:send', 'session-1');
+  for (const lost of [undefined, null, { ...source }, 'phone'] as unknown[]) {
+    assert.throws(() => check('phone', 'maker:send', 'session-1', lost as GroupDeviceAuthorizationContext), expired, String(lost));
+  }
+  state.context = undefined;
+  assert.throws(() => check('phone', 'maker:send', 'session-1', { ...source }), expired);
+  assertAuthorized('phone', 'maker:send', 'session-1', source);
+});
+
+test('a reply check that runs in an outer or another invoke scope still answers for its own invoke only', () => {
+  const { state, assertAuthorized } = harness();
+  const outer: GroupDeviceAuthorizationContext = { controllerDeviceId: 'phone', channel: 'maker:send' };
+  const inner: GroupDeviceAuthorizationContext = { ...outer };
+  state.context = inner;
+  assertAuthorized('phone', 'maker:send', 'session-1');
+  state.context = outer;
+  assertAuthorized('phone', 'maker:send', 'session-1', inner);
+  assertAuthorized('phone', 'maker:send', 'session-1');
+  assert.equal(state.linkCaptures, 2);
+  state.deadLinks.add(1);
+  assert.throws(() => assertAuthorized('phone', 'maker:send', 'session-1', inner), expired);
   assertAuthorized('phone', 'maker:send', 'session-1');
   state.context = undefined;
-  assertAuthorized('phone', 'maker:send', 'session-1');
+  assert.throws(() => assertAuthorized('phone', 'maker:send', 'session-1', inner), expired);
+  assertAuthorized('phone', 'maker:send', 'session-1', outer);
 });
 
 test('the first call refuses when it cannot be judged', () => {
@@ -165,6 +222,9 @@ test('the first call refuses when it cannot be judged', () => {
     change(state);
     assert.throws(() => assertAuthorized('phone', 'maker:send', 'session-1'), expired, name);
   }
+  const { state, assertAuthorized } = harness();
+  assert.throws(() => assertAuthorized('phone', 'maker:send', 'session-1', { controllerDeviceId: 'phone', channel: 'maker:send' }), expired, 'the source is not the current invoke');
+  assert.equal(state.accessCaptures, 0);
 });
 
 test('shared-task, share-guest and malformed identities are refused before anything is captured', () => {

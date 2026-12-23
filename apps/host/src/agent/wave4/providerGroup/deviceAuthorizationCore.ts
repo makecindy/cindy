@@ -17,12 +17,16 @@ export interface GroupDeviceAuthorizationPorts {
   sharedTaskSessionActive(sessionId: string): boolean;
 }
 
-export type AssertGroupDeviceAuthorized = (peer: string, channel: string, sessionId: string) => void;
+export type AssertGroupDeviceAuthorized = (
+  peer: string,
+  channel: string,
+  sessionId: string,
+  source: GroupDeviceAuthorizationContext,
+) => void;
 
 export const GROUP_DEVICE_AUTHORIZATION_EXPIRED = 'TASK_ACTION_AUTHORIZATION_EXPIRED';
 
 const SESSION_ID = /^[a-zA-Z0-9_-]{1,128}$/;
-const DETACHED_GRANT_LIMIT = 512;
 
 interface Grant {
   peer: string;
@@ -39,18 +43,10 @@ function expired(): never {
 
 export function createGroupDeviceAuthorization(ports: GroupDeviceAuthorizationPorts): AssertGroupDeviceAuthorized {
   const grants = new WeakMap<object, Grant>();
-  const detached = new Map<string, Grant>();
 
-  function remember(grant: Grant) {
-    const key = JSON.stringify([grant.peer, grant.channel, grant.sessionId]);
-    detached.delete(key);
-    detached.set(key, grant);
-    if (detached.size > DETACHED_GRANT_LIMIT) detached.delete(detached.keys().next().value!);
-  }
-
-  function open(context: GroupDeviceAuthorizationContext, peer: string, channel: string, sessionId: string): Grant {
-    if (!peer.trim() || !channel || !SESSION_ID.test(sessionId) || context.controllerDeviceId !== peer || context.channel !== channel
-      || context.sharedTask || isScopedPeer(peer) || isProviderSharePeer(peer)) expired();
+  function open(source: GroupDeviceAuthorizationContext, peer: string, channel: string, sessionId: string): Grant {
+    if (!peer.trim() || !channel || !SESSION_ID.test(sessionId) || source.controllerDeviceId !== peer || source.channel !== channel
+      || source.sharedTask || isScopedPeer(peer) || isProviderSharePeer(peer)) expired();
     const access = ports.captureAccess(peer), link = ports.captureLink(peer);
     if (!access || !link) expired();
     return { peer, channel, sessionId, access, link, revoked: false };
@@ -64,20 +60,15 @@ export function createGroupDeviceAuthorization(ports: GroupDeviceAuthorizationPo
     if ((access !== 'ordinary' && access !== 'visible' && access !== 'background') || ports.sharedTaskSessionActive(grant.sessionId)) expired();
   }
 
-  return function assertDeviceAuthorized(peer, channel, sessionId) {
+  return function assertDeviceAuthorized(peer, channel, sessionId, source) {
     let grant: Grant | undefined;
     try {
-      const context = ports.invokeContext();
-      if (context && typeof context === 'object') {
-        grant = grants.get(context);
-        if (!grant) {
-          grant = open(context, peer, channel, sessionId);
-          grants.set(context, grant);
-          remember(grant);
-        }
-      } else {
-        grant = detached.get(JSON.stringify([peer, channel, sessionId]));
-        if (!grant) expired();
+      if (!source || typeof source !== 'object') expired();
+      grant = grants.get(source);
+      if (!grant) {
+        if (ports.invokeContext() !== source) expired();
+        grant = open(source, peer, channel, sessionId);
+        grants.set(source, grant);
       }
       if (grant.revoked || grant.peer !== peer || grant.channel !== channel || grant.sessionId !== sessionId) expired();
       verify(grant);
