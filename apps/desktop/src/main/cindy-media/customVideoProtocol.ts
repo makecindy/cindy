@@ -1,9 +1,13 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import type { MediaResultExtractor, PreparedMediaInvocationGuide } from '../../shared/mediaInvocation.js';
 import type { CustomMediaConnection } from '../cindy-brain/customMediaConnection.js';
 import type { ProviderVideoApi } from '@cindy/model-providers';
 
 export function videoConnectionRevision(providerId: string, modelId: string, binding: CustomMediaConnection): string {
+  if (binding.mediaProtocol) {
+    return 'preset-media:1:' + createHash('sha256')
+      .update(JSON.stringify([providerId, modelId, binding.agent, binding.baseUrl, binding.mediaProtocol])).digest('hex');
+  }
   const { authorization, ...headers } = binding.headers;
   return `1:${createHmac('sha256', authorization ?? 'loopback-no-auth')
     .update(JSON.stringify([providerId, modelId, binding.agent, binding.baseUrl,

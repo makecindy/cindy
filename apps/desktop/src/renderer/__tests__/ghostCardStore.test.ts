@@ -52,6 +52,28 @@ const push = (callId: string, over: Partial<Parameters<typeof ingestCardPush>[0]
   ...over,
 });
 
+function attachPendingHost(getCardPendingSnapshot: () => Promise<Record<string, GhostCardPendingView>>) {
+  let publish!: (payload: { callId: string; pending: GhostCardPendingView | null }) => void;
+  let connectionChanged: ((state: HostConnectionState) => void) | undefined;
+  const observe = vi.fn((listener: (state: HostConnectionState) => void) => {
+    connectionChanged = listener;
+    return () => { connectionChanged = undefined; };
+  });
+  (window as unknown as { electronAPI: unknown }).electronAPI = {
+    hostClientMode: true,
+    hostConnection: { client: 'desktop', onStateChanged: observe },
+    ghosts: {
+      onCardPending: (listener: typeof publish) => { publish = listener; },
+      getCardPendingSnapshot,
+    },
+  };
+  return {
+    observe,
+    publish: (payload: Parameters<typeof publish>[0]) => publish(payload),
+    connectionChanged: (state: HostConnectionState) => connectionChanged?.(state),
+  };
+}
+
 describe('ghostCardStore', () => {
   it.each(['done', 'rejected', 'account-change'] as const)('does not restore a late lock after %s', async outcome => {
     const read = Promise.withResolvers<Record<string, GhostCardPendingView>>();
@@ -70,6 +92,132 @@ describe('ghostCardStore', () => {
     expect(await refresh).toBe(outcome !== 'account-change');
     expect(getGhostCardPending('card')).toEqual(newer);
     expect(getGhostCardPending('unrelated')).toBeNull();
+  });
+
+  it('unlocks a card when a same-owner Host reconnect cannot replay its release', async () => {
+    const { connectionChanged, publish } = attachPendingHost(async () => ({}));
+    setDataOwnerGeneration('account', 1);
+    subscribeGhostCards(vi.fn());
+    connectionChanged({ status: 'connected', connection: 1, recovery: 1, reason: 'initial' });
+    publish({ callId: 'card', pending: { actionId: 'save', clickId: 'saveclick1', label: 'Saving', phase: 'pending' } });
+    expect(getGhostCardPending('card')?.phase).toBe('pending');
+
+    connectionChanged({ status: 'disconnected', connection: 1, recovery: 1 });
+    connectionChanged({ status: 'connected', connection: 2, recovery: 2, reason: 'history-lost' });
+
+    await vi.waitFor(() => expect(getGhostCardPending('card')).toBeNull());
+  });
+
+  it.each(['newer push', 'failed snapshot', 'account change', 'newer connection'] as const)(
+    'preserves the current card state after %s during Host recovery',
+    async outcome => {
+      const read = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+      const newer = { actionId: 'save', clickId: 'nextclick1', label: 'Saving', phase: 'pending' } as const;
+      const snapshot = vi.fn().mockResolvedValueOnce({}).mockReturnValueOnce(read.promise).mockResolvedValue({ card: newer });
+      const { connectionChanged, observe, publish } = attachPendingHost(snapshot);
+      setDataOwnerGeneration('account', 1);
+      subscribeGhostCards(vi.fn());
+      subscribeGhostCards(vi.fn());
+      expect(observe).toHaveBeenCalledTimes(1);
+      connectionChanged({ status: 'connected', connection: 1, recovery: 1, reason: 'initial' });
+      const previous = { ...newer, clickId: 'firstclick1' };
+      publish({ callId: 'card', pending: previous });
+
+      connectionChanged({ status: 'disconnected', connection: 1, recovery: 1 });
+      const recovered: HostConnectionState = { status: 'connected', connection: 2, recovery: 2, reason: 'history-lost' };
+      connectionChanged(recovered);
+      connectionChanged(recovered);
+      expect(snapshot).toHaveBeenCalledTimes(2);
+      if (outcome === 'newer push') {
+        publish({ callId: 'card', pending: newer });
+      } else if (outcome === 'account change') {
+        setDataOwnerGeneration('next', 2);
+      } else if (outcome === 'newer connection') {
+        connectionChanged({ status: 'disconnected', connection: 2, recovery: 2 });
+        connectionChanged({ status: 'connected', connection: 3, recovery: 3, reason: 'restarted' });
+      }
+
+      if (outcome === 'failed snapshot') read.reject(new Error('unsupported channel'));
+      else read.resolve({});
+      await read.promise.catch(() => undefined);
+      expect(getGhostCardPending('card')).toEqual(outcome === 'failed snapshot' ? previous : newer);
+    },
+  );
+
+  describe.each(['full', 'targeted'] as const)('overlapping snapshots with the %s read settling first', first => {
+    const older = { actionId: 'save', clickId: 'firstclick1', label: 'Saving', phase: 'unconfirmed' } as const;
+    const newer = { ...older, clickId: 'nextclick1', phase: 'pending' } as const;
+    const connected = (connection: number): HostConnectionState =>
+      ({ status: 'connected', connection, recovery: connection, reason: connection === 1 ? 'initial' : 'history-lost' });
+
+    function overlap(recovering = false) {
+      const full = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+      const targeted = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+      const snapshot = vi.fn();
+      if (recovering) snapshot.mockResolvedValueOnce({});
+      snapshot.mockReturnValueOnce(full.promise).mockReturnValueOnce(targeted.promise).mockResolvedValue({});
+      const host = attachPendingHost(snapshot);
+      setDataOwnerGeneration('account', 1);
+      subscribeGhostCards(vi.fn());
+      host.connectionChanged(connected(1));
+      if (recovering) {
+        host.publish({ callId: 'card', pending: older });
+        host.connectionChanged({ status: 'disconnected', connection: 1, recovery: 1 });
+        host.connectionChanged(connected(2));
+      }
+      const refresh = refreshGhostCardPending('card');
+      expect(snapshot).toHaveBeenCalledTimes(recovering ? 3 : 2);
+      const settle = async (finishFull: () => void, finishTargeted: () => void) => {
+        const steps = first === 'full' ? [finishFull, finishTargeted] : [finishTargeted, finishFull];
+        for (const step of steps) {
+          step();
+          await new Promise(resolve => setTimeout(resolve));
+        }
+        return refresh;
+      };
+      return { ...host, full, targeted, settle };
+    }
+
+    it.each([false, true])('keeps the later read over the older view (recovering: %s)', async recovering => {
+      const { full, targeted, settle } = overlap(recovering);
+      expect(await settle(() => full.resolve({ card: older, other: older }), () => targeted.resolve({ card: newer }))).toBe(true);
+      expect(getGhostCardPending('card')).toEqual(newer);
+      expect(getGhostCardPending('other')).toEqual(older);
+    });
+
+    it('keeps the later lock when the recovery read predates it', async () => {
+      const { full, targeted, settle } = overlap(true);
+      expect(await settle(() => full.resolve({}), () => targeted.resolve({ card: newer }))).toBe(true);
+      expect(getGhostCardPending('card')).toEqual(newer);
+    });
+
+    it.each([{ ...newer, phase: 'rejected' as const }, null])('keeps a live push over both reads (%o)', async pending => {
+      const { full, publish, targeted, settle } = overlap();
+      publish({ callId: 'card', pending });
+      await settle(() => full.resolve({ card: older }), () => targeted.resolve({ card: newer }));
+      expect(getGhostCardPending('card')).toEqual(pending);
+    });
+
+    it.each(['full', 'targeted'] as const)('uses the surviving view when the %s read fails', async failed => {
+      const { full, targeted, settle } = overlap();
+      const error = new Error('unavailable');
+      expect(await settle(
+        () => failed === 'full' ? full.reject(error) : full.resolve({ card: older }),
+        () => failed === 'targeted' ? targeted.reject(error) : targeted.resolve({ card: newer }),
+      )).toBe(failed === 'full');
+      expect(getGhostCardPending('card')).toEqual(failed === 'full' ? newer : older);
+    });
+
+    it.each(['account change', 'reconnect'] as const)('drops both reads after %s', async change => {
+      const { connectionChanged, full, targeted, settle } = overlap();
+      if (change === 'account change') setDataOwnerGeneration('next', 2);
+      else {
+        connectionChanged({ status: 'disconnected', connection: 1, recovery: 1 });
+        connectionChanged(connected(2));
+      }
+      expect(await settle(() => full.resolve({ card: older }), () => targeted.resolve({ card: newer }))).toBe(false);
+      expect(getGhostCardPending('card')).toBeNull();
+    });
   });
 
   it.each(['rejected', 'unconfirmed'] as const)('ignores legacy locks and old %s records on a failed retry', async phase => {

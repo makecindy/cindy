@@ -23,6 +23,7 @@ const ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const COMPARE_API_FILE_CAP = 300;
 const SHA40 = /^[a-f0-9]{40}$/i;
 const MAX_TARGETED_DESKTOP_CHANGED_FILES = 25;
+const MAX_TARGETED_HOST_CHANGED_FILES = 25;
 
 export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/src/plugins/**",
@@ -123,6 +124,14 @@ export const CROSS_APP_HOST_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/host/src/test-support/**",
 ]);
 
+const CROSS_APP_DESKTOP_SCRIPTS_TO_HOST_PATTERNS = Object.freeze([
+	"apps/desktop/scripts/mcp-apps-mock.*",
+	"apps/desktop/scripts/mcp-apps-raw-fixture.*",
+	"apps/desktop/scripts/ci/**",
+	"apps/desktop/scripts/native-abi-host-probe.mts",
+	"apps/desktop/scripts/release-regions.json",
+]);
+
 export const CROSS_APP_DESKTOP_TO_REMOTE_DAEMON_PATTERNS = Object.freeze([
 	"apps/desktop/src/main/remote-desktop/**",
 	"apps/desktop/native/remote-desktop/**",
@@ -218,6 +227,15 @@ export const HOST_MACOS_PATTERNS = Object.freeze([
 
 const HOST_MACOS_NAME_RE = /(?:darwin|macos|launchd|launchagent|launch-agent|keychain)|\.(?:swift|mm?|plist)$/i;
 
+const CI_SELECTION_FILES = new Set([
+	"scripts/ci-changes.mjs",
+	"scripts/__tests__/test-workspaces.test.mjs",
+	"scripts/__tests__/dev-docs-contract.test.mjs",
+	"scripts/__tests__/hardcoded-color-audit.test.mjs",
+	"scripts/__tests__/host-regressions.test.mjs",
+	"scripts/__tests__/test-file-content-guards.test.mjs",
+]);
+
 const FULL_CI_PREFIXES = [
 	"scripts/",
 	"patches/",
@@ -245,7 +263,19 @@ export function hostMatrix({ macos }) {
 	return JSON.stringify({ include });
 }
 
+export function hostTargetedMatrix({ macos }) {
+	const os = macos
+		? ["ubuntu-latest", "windows-latest", "macos-latest"]
+		: ["ubuntu-latest", "windows-latest"];
+	return JSON.stringify({ os });
+}
+
+function isDesktopOnlyScript(file) {
+	return file.startsWith("apps/desktop/scripts/") && !matchesAny(file, CROSS_APP_DESKTOP_SCRIPTS_TO_HOST_PATTERNS);
+}
+
 export function needsMacosHost(file) {
+	if (isDesktopOnlyScript(file)) return false;
 	return (
 		FULL_CI_ROOT_FILES.has(file) ||
 		/^apps\/[^/]+-bin\//.test(file) ||
@@ -258,7 +288,10 @@ export function fullCiChanges() {
 	return {
 		client: true,
 		host: true,
+		host_mode: "full",
+		host_files_json: "[]",
 		host_matrix: hostMatrix({ macos: true }),
+		host_targeted_matrix: hostTargetedMatrix({ macos: true }),
 		desktop_unit_mode: "full",
 		desktop_files_json: "[]",
 		desktop_main_typecheck: true,
@@ -287,7 +320,10 @@ export function docsOnlyCiChanges() {
 	return {
 		client: false,
 		host: false,
+		host_mode: "none",
+		host_files_json: "[]",
 		host_matrix: hostMatrix({ macos: false }),
+		host_targeted_matrix: hostTargetedMatrix({ macos: false }),
 		desktop_unit_mode: "none",
 		desktop_files_json: "[]",
 		desktop_main_typecheck: false,
@@ -321,6 +357,7 @@ function isStaticOnlyPath(file) {
 	return (
 		file.startsWith("apps/docs/") ||
 		/^docs\/.+\.md$/.test(file) ||
+		/^\.github\/(?:[^/]+\/)*README(?:\.[^/]+)?\.md$/.test(file) ||
 		/^(?:README|CONTRIBUTING|CHANGELOG)(?:\.[^/]+)?\.md$/.test(file) ||
 		/^(?:AGENTS|CONTRIBUTORS|REVIEW|SECURITY)\.md$/.test(file) ||
 		(file !== ".github/workflows/ci.yml" &&
@@ -355,6 +392,15 @@ function isHostOnlyTestPath(file, deletedOrRenamedSet) {
 		(/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file) ||
 			/\.e2e\.[cm]?[jt]sx?$/.test(file) ||
 			/\.integration\.[cm]?[jt]sx?$/.test(file))
+	);
+}
+
+function isHostRegressionTestPath(file, deletedOrRenamedSet) {
+	if (deletedOrRenamedSet.has(file)) return false;
+	return (
+		file.startsWith("apps/host/src/") &&
+		!file.startsWith("apps/host/src/test-support/") &&
+		/\.test\.(?:mjs|ts)$/.test(file)
 	);
 }
 
@@ -438,6 +484,9 @@ export function classifyCiChanges(files, options = {}) {
 	let mobileUnit = false;
 	let mobileTypecheck = false;
 	let host = false;
+	let hostFull = false;
+	const hostTargetedFiles = [];
+	let fullClient = false;
 
 	const packageWorkspacesNeeded = new Set();
 	const guardWorkspacesNeeded = new Set();
@@ -467,12 +516,33 @@ export function classifyCiChanges(files, options = {}) {
 		guardWorkspacesNeeded.add("apps/mobile");
 	};
 
-	const affectedHostMatrix = hostMatrix({ macos: runtimeFiles.some(needsMacosHost) });
+	const requireHostFull = () => {
+		host = true;
+		hostFull = true;
+	};
+
+	const macosHostNeeded = runtimeFiles.some(needsMacosHost);
+	const affectedHostMatrix = hostMatrix({ macos: macosHostNeeded });
+	const affectedHostTargetedMatrix = hostTargetedMatrix({ macos: macosHostNeeded });
 
 	for (const file of runtimeFiles) {
-		if (isChannelInventory(file)) { host = true; continue; }
+		if (CI_SELECTION_FILES.has(file)) {
+			if (deletedOrRenamedSet.has(file)) return fullCiChanges();
+			runnerFull = true;
+			for (const cwd of allGuardCwds) guardWorkspacesNeeded.add(cwd);
+			continue;
+		}
+		if (isChannelInventory(file)) { requireHostFull(); continue; }
+		if (file.startsWith("apps/harmony/") || file.startsWith("scripts/__tests__/")) {
+			fullClient = true;
+			continue;
+		}
 		if (isFullCiTriggerPath(file)) {
-			return { ...fullCiChanges(), host_matrix: affectedHostMatrix };
+			return {
+				...fullCiChanges(),
+				host_matrix: affectedHostMatrix,
+				host_targeted_matrix: affectedHostTargetedMatrix,
+			};
 		}
 		if (matchesAny(file, CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS)) {
 			runnerFull = true;
@@ -491,7 +561,7 @@ export function classifyCiChanges(files, options = {}) {
 				requireDesktopFull();
 			}
 			if (matchesAny(file, CROSS_APP_MOBILE_TO_HOST_PATTERNS)) {
-				host = true;
+				requireHostFull();
 			}
 			continue;
 		}
@@ -552,9 +622,9 @@ export function classifyCiChanges(files, options = {}) {
 			if (!isRendererSubtree) {
 				gitIntegration = true;
 				windowsGitChecks = true;
-				host = true;
+				if (!isDesktopOnlyScript(file)) requireHostFull();
 			} else if (matchesAny(file, CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS)) {
-				host = true;
+				requireHostFull();
 			}
 
 			if (matchesAny(file, CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS)) {
@@ -577,6 +647,14 @@ export function classifyCiChanges(files, options = {}) {
 
 		if (file.startsWith("apps/host/")) {
 			host = true;
+			if (isHostRegressionTestPath(file, deletedOrRenamedSet)) {
+				hostTargetedFiles.push(file);
+				if (file === "apps/host/src/plugins/plugin-storage-lock.test.ts") {
+					guardWorkspacesNeeded.add("apps/desktop");
+				}
+				continue;
+			}
+			hostFull = true;
 			if (!isHostOnlyTestPath(file, deletedOrRenamedSet)) {
 				if (
 					file.startsWith("apps/host/src/") ||
@@ -610,7 +688,7 @@ export function classifyCiChanges(files, options = {}) {
 		}
 		if (ownerCwd === "apps/remote-daemon") {
 			requireDesktopFull();
-			host = true;
+			requireHostFull();
 		}
 		if (ownerCwd === "packages/maker-pi-manager") {
 			piManagerIntegration = true;
@@ -633,11 +711,11 @@ export function classifyCiChanges(files, options = {}) {
 		for (const dep of dependents) {
 			if (dep === "apps/desktop") {
 				requireDesktopFull();
-				host = true;
+				requireHostFull();
 			} else if (dep === "apps/mobile") {
 				requireMobileFull();
 			} else if (dep === "apps/host") {
-				host = true;
+				requireHostFull();
 			} else {
 				const depWorkspace = workspaceByCwd.get(dep);
 				if (depWorkspace?.tiers?.unit?.status === "required") {
@@ -651,6 +729,33 @@ export function classifyCiChanges(files, options = {}) {
 				}
 			}
 		}
+	}
+
+	const uniqueHostTargetedFiles = [...new Set(hostTargetedFiles)].sort();
+	let hostMode = "none";
+	let hostFilesJson = "[]";
+	if (host) {
+		if (
+			!hostFull &&
+			uniqueHostTargetedFiles.length > 0 &&
+			uniqueHostTargetedFiles.length <= MAX_TARGETED_HOST_CHANGED_FILES
+		) {
+			hostMode = "targeted";
+			hostFilesJson = JSON.stringify(uniqueHostTargetedFiles);
+		} else {
+			hostMode = "full";
+		}
+	}
+
+	if (fullClient) {
+		return {
+			...fullCiChanges(),
+			host,
+			host_mode: hostMode,
+			host_files_json: hostFilesJson,
+			host_matrix: affectedHostMatrix,
+			host_targeted_matrix: affectedHostTargetedMatrix,
+		};
 	}
 
 	const uniqueDesktopFiles = [...new Set(desktopChangedFiles)].sort();
@@ -718,7 +823,10 @@ export function classifyCiChanges(files, options = {}) {
 	return {
 		client,
 		host,
+		host_mode: hostMode,
+		host_files_json: hostFilesJson,
 		host_matrix: affectedHostMatrix,
+		host_targeted_matrix: affectedHostTargetedMatrix,
 		desktop_unit_mode: desktopUnitMode,
 		desktop_files_json: desktopFilesJson,
 		desktop_main_typecheck: desktopMainTypecheck,

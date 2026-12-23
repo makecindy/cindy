@@ -159,3 +159,16 @@ it('retains confirmed existence when Git lookup stalls and gives an unresolved f
   expect(lifetimes.filter(([cwd]) => cwd === 'git-stalled')).toEqual([['git-stalled', 2000], ['git-stalled', 2000]]);
   expect(lifetimes.filter(([cwd]) => cwd === 'offline')).toEqual([['offline', 2000], ['offline', 5000]]);
 });
+
+it('lists no other-tool sessions in an isolated development sandbox unless host history is allowed', async () => {
+  fixtures.sessions = [{ source: 'codex', sourceSessionId: 'host-task', cwd: '', dialogue: true, title: 'Host task',
+    createdAt: 0, updatedAt: 1, archived: false, sizeBytes: 0, locator: '' }];
+  vi.stubEnv('XDT_ISOLATED', '1');
+  try {
+    expect((await scanImportSources(true)).candidates).toEqual([]);
+    vi.stubEnv('XDT_ISOLATED_HOST_HISTORY', '1');
+    expect((await scanImportSources(true)).candidates.map(c => c.title)).toEqual(['Host task']);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

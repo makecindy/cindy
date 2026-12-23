@@ -56,12 +56,11 @@ const listeners = new Set<() => void>();
 let subscribed = false;
 let unsubscribePendingOwner: (() => void) | undefined;
 let unsubscribePendingHost: (() => void) | undefined;
-let pendingReadEpoch = 0;
 let pendingRecoveryFailure: string | undefined;
 const loadedSessions = new Set<string>();
 const localPending = new Map<string, GhostCardPendingView>();
 const localReportSeq = new Map<string, number>();
-const pendingSnapshotPushes = new Set<Set<string>>();
+const pendingSnapshotReads = new Set<Set<string>>();
 
 const localViews = new Map<string, number>();
 const viewedIds = new Map<string, Set<string>>();
@@ -270,7 +269,7 @@ function ensureSubscribed(): void {
   });
   unsubscribePendingHost = observePendingRecovery();
   unsubscribePendingOwner = subscribeDataOwnerGeneration(() => {
-    pendingReadEpoch += 1;
+    pendingSnapshotReads.clear();
     pendingRecoveryFailure = undefined;
     localPending.clear();
     localReportSeq.clear();
@@ -284,6 +283,7 @@ function observePendingRecovery(): (() => void) | undefined {
   const host = window.electronAPI?.hostClientMode ? window.electronAPI.hostConnection : undefined;
   if (host?.client !== 'desktop') return undefined;
   let recovery: number | undefined;
+  let connected: number | undefined;
   let needed = false;
   let reading: { connection: number } | undefined;
   return host.onStateChanged((state) => {
@@ -292,7 +292,14 @@ function observePendingRecovery(): (() => void) | undefined {
       reading = undefined;
     }
     recovery = state.recovery;
-    if (!needed || state.status !== 'connected' || reading?.connection === state.connection) return;
+    if (state.status !== 'connected') {
+      if (connected !== undefined) pendingSnapshotReads.clear();
+      reading = undefined;
+      return;
+    }
+    if (connected !== undefined && connected !== state.connection) pendingSnapshotReads.clear();
+    connected = state.connection;
+    if (!needed || reading?.connection === state.connection) return;
     const attempt = { connection: state.connection };
     reading = attempt;
     void recoverGhostCardPending().then((recovered) => {
@@ -323,13 +330,13 @@ function notePendingRecovery(failure: { phase: 'read' | 'validate' | 'apply'; co
 async function recoverGhostCardPending(): Promise<boolean> {
   const ghosts = window.electronAPI?.ghosts;
   const owner = getDataOwnerGeneration();
-  const epoch = ++pendingReadEpoch;
+  pendingSnapshotReads.clear();
   if (!ghosts?.getCardPendingSnapshot) return false;
   const before = new Map(localPending);
   const pushed = new Set<string>();
-  pendingSnapshotPushes.add(pushed);
+  pendingSnapshotReads.add(pushed);
   let phase: 'read' | 'validate' | 'apply' = 'read';
-  const isCurrent = () => epoch === pendingReadEpoch && isDataOwnerGenerationCurrent(owner);
+  const isCurrent = () => pendingSnapshotReads.has(pushed) && isDataOwnerGenerationCurrent(owner);
   try {
     const views = await ghosts.getCardPendingSnapshot();
     if (!isCurrent()) return false;
@@ -341,12 +348,12 @@ async function recoverGhostCardPending(): Promise<boolean> {
     phase = 'apply';
     let changed = false;
     for (const [callId, view] of Object.entries(views)) {
-      if (!pushed.has(callId) && storeCardPending(callId, view)) changed = true;
+      if (!pushed.has(callId) && storeCardPending(callId, view, pushed)) changed = true;
     }
     for (const [callId, view] of before) {
       if (!isGhostCardPendingLocking(view) || pushed.has(callId) || Object.hasOwn(views, callId)
         || localPending.get(callId)?.clickId !== view.clickId) continue;
-      if (storeCardPending(callId, null)) changed = true;
+      if (storeCardPending(callId, null, pushed)) changed = true;
     }
     if (changed) bump();
     if (isCurrent()) notePendingRecovery(null);
@@ -356,7 +363,7 @@ async function recoverGhostCardPending(): Promise<boolean> {
     if (code) notePendingRecovery({ phase, code });
     return false;
   } finally {
-    pendingSnapshotPushes.delete(pushed);
+    pendingSnapshotReads.delete(pushed);
   }
 }
 
@@ -364,37 +371,39 @@ export async function refreshGhostCardPending(targetCallId?: string): Promise<bo
   const ghosts = window.electronAPI?.ghosts;
   if (!ghosts?.getCardPendingSnapshot || (targetCallId !== undefined && !ghosts.onCardPending)) return false;
   const owner = getDataOwnerGeneration();
-  const epoch = pendingReadEpoch;
-  const pushed = new Set<string>();
-  pendingSnapshotPushes.add(pushed);
+  const superseded = new Set<string>();
+  pendingSnapshotReads.add(superseded);
   try {
     const views = await ghosts.getCardPendingSnapshot();
-    if (epoch !== pendingReadEpoch || !isDataOwnerGenerationCurrent(owner) || !views) return false;
+    if (!pendingSnapshotReads.has(superseded) || !isDataOwnerGenerationCurrent(owner) || !views) return false;
     if (targetCallId !== undefined) {
       const view = views[targetCallId];
       if (!view?.label || !isGhostCardPendingLocking(view)) return false;
-      if (!pushed.has(targetCallId)) ingestCardPending(targetCallId, view);
+      if (!superseded.has(targetCallId) && storeCardPending(targetCallId, view, superseded)) bump();
       return true;
     }
     let changed = false;
     for (const [callId, view] of Object.entries(views)) {
-      if (!pushed.has(callId) && storeCardPending(callId, view)) changed = true;
+      if (!superseded.has(callId) && storeCardPending(callId, view, superseded)) changed = true;
     }
     if (changed) bump();
     return changed;
   } catch {
     return false;
   } finally {
-    pendingSnapshotPushes.delete(pushed);
+    pendingSnapshotReads.delete(superseded);
   }
 }
 
 export function ingestCardPending(callId: string, pending: GhostCardPendingView | null): void {
-  for (const pushed of pendingSnapshotPushes) pushed.add(callId);
   if (storeCardPending(callId, pending)) bump();
 }
 
-function storeCardPending(callId: string, pending: GhostCardPendingView | null): boolean {
+function storeCardPending(callId: string, pending: GhostCardPendingView | null, sourceRead?: Set<string>): boolean {
+  for (const read of pendingSnapshotReads) {
+    if (read === sourceRead) break;
+    read.add(callId);
+  }
   if (!pending) return localPending.delete(callId);
   if (localPending.get(callId)?.clickId !== pending.clickId)
     localReportSeq.set(callId, (localReportSeq.get(callId) ?? 0) + 1);
@@ -652,10 +661,9 @@ export function __resetGhostCardStoreForTest(): void {
   unsubscribePendingOwner = undefined;
   unsubscribePendingHost?.();
   unsubscribePendingHost = undefined;
-  pendingReadEpoch += 1;
   pendingRecoveryFailure = undefined;
   loadedSessions.clear();
-  pendingSnapshotPushes.clear();
+  pendingSnapshotReads.clear();
   localPending.clear();
   localReportSeq.clear();
   unsupportedRemoteHosts.clear();
