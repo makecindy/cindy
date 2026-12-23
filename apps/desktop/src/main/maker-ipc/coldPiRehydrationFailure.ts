@@ -40,7 +40,8 @@ export class ColdPiRehydrationError extends Error {
 }
 
 const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9_-]{1,40}$/;
-const RESERVED_BUILTIN_PROVIDER_IDS = new Set(['anthropic', 'openai', 'xai', 'xd', 'cindy']);
+const SPLIT_SUBSCRIPTION_PROVIDER_ID_RE = /^(openai|anthropic)-sub-[a-f0-9]{8}$/;
+const RESERVED_BUILTIN_PROVIDER_IDS = new Set(['anthropic', 'openai', 'gemini', 'xai', 'xd', 'cindy']);
 
 export async function isMissingSavedCustomProvider(input: {
   providerId: string | null | undefined;
@@ -51,6 +52,7 @@ export async function isMissingSavedCustomProvider(input: {
   if (
     !providerId ||
     !CUSTOM_PROVIDER_ID_RE.test(providerId) ||
+    SPLIT_SUBSCRIPTION_PROVIDER_ID_RE.test(providerId) ||
     RESERVED_BUILTIN_PROVIDER_IDS.has(providerId) ||
     isByokProviderId(providerId) ||
     input.providers.some(provider => provider.id === providerId)

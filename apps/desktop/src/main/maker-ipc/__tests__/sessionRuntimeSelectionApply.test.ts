@@ -947,6 +947,8 @@ describe('switching away from a deleted custom provider connection', () => {
     orcaRole?: 'worker' | 'lead' | null;
     liveSession?: boolean;
     piPreviewAction?: 'hot' | 'refresh' | 'rebuild';
+    sessionBudget?: number | null;
+    targetWindowVerified?: boolean;
   } = {}) {
     const id = 'deleted-custom-session';
     const dbAgentKind = options.agentKind ?? 'pi';
@@ -1084,9 +1086,17 @@ describe('switching away from a deleted custom provider connection', () => {
       persistSessionFields: async (_sid: string, patch: Record<string, unknown>) => { Object.assign(row, patch); },
       markRemoteSettingPersistedInsideHandler: vi.fn(),
       getDesktopProviderService: () => ({ listProviders: async () => providers }),
-      resolveConfiguredContextWindow: (_catalog: unknown, _kind: string, pid: string | null, modelId: string) =>
-        pid === nextProviderId && modelId === 'healthy-model' ? targetWindow : null,
-      readStoredSessionContextWindowBudget: async () => null,
+      resolveConfiguredContextWindow: (
+        _catalog: unknown, _kind: string, pid: string | null, modelId: string,
+        budget?: number | null, verification?: 'required',
+      ) => {
+        if (pid !== nextProviderId || modelId !== 'healthy-model') return null;
+        if (options.targetWindowVerified === false) {
+          return verification === 'required' ? null : (budget ?? null);
+        }
+        return targetWindow;
+      },
+      readStoredSessionContextWindowBudget: async () => options.sessionBudget ?? null,
       listSshCodexProviders: async () => [],
       getCodexProxyAuthInjectionState: () => null,
       recordSessionContextSnapshot: vi.fn(async () => {}),
@@ -1126,9 +1136,13 @@ describe('switching away from a deleted custom provider connection', () => {
           runtimeSource?: 'agent';
           origin?: 'owner' | 'scoped';
           deviceLink?: boolean;
+          confirmedContextWindow?: number;
         } = {},
       ) => {
-        const run = () => select(id, 'healthy-model', nextProviderId, undefined, undefined, {
+        const selection = opts.confirmedContextWindow !== undefined
+          ? { effort: null, fastMode: false, confirmedContextWindow: opts.confirmedContextWindow }
+          : undefined;
+        const run = () => select(id, 'healthy-model', nextProviderId, undefined, selection, {
           source: opts.source ?? 'user',
           applyingUserSelectionOnSend: true,
           ...(opts.configStaged ? { configStaged: true } : {}),
@@ -1174,20 +1188,22 @@ describe('switching away from a deleted custom provider connection', () => {
   );
 
   it.each(['local', 'owner'] as const)(
-    'probes and rebuilds a zero-usage completed cold Pi task even when cached last live usage was placeholder 0 (%s)',
+    'probes and rebuilds a zero-usage completed cold Pi task even when cached last live usage was placeholder 0 or small positive (%s)',
     async (entry) => {
-      const f = setupDeletedCustomFixture({ contextTokens: 0, contextWindow: 500_000, targetWindow: 200_000 });
-      rememberSessionLastLiveUsage(f.id, { contextTokens: 0, contextWindow: 500_000 });
-      await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
-        .resolves.toMatchObject({ deferred: false });
-      expect(f.rehydrate).toHaveBeenCalledOnce();
-      expect(f.commitRebuild).toHaveBeenCalledOnce();
-      expect(f.row).toMatchObject({
-        model: 'healthy-model',
-        providerId: 'healthy-custom-conn',
-        sdkSessionId: null,
-        contextWindow: 200_000,
-      });
+      for (const cachedTokens of [0, 10_000]) {
+        const f = setupDeletedCustomFixture({ contextTokens: 0, contextWindow: 500_000, targetWindow: 200_000 });
+        rememberSessionLastLiveUsage(f.id, { contextTokens: cachedTokens, contextWindow: 500_000 });
+        await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+          .resolves.toMatchObject({ deferred: false });
+        expect(f.rehydrate).toHaveBeenCalledOnce();
+        expect(f.commitRebuild).toHaveBeenCalledOnce();
+        expect(f.row).toMatchObject({
+          model: 'healthy-model',
+          providerId: 'healthy-custom-conn',
+          sdkSessionId: null,
+          contextWindow: 200_000,
+        });
+      }
     },
   );
 
@@ -1201,6 +1217,26 @@ describe('switching away from a deleted custom provider connection', () => {
       expect(f.row.providerId).toBe('old-custom-conn');
     },
   );
+
+  it('does not let an unverified session budget or confirmedContextWindow bypass strict target verification during recovery', async () => {
+    const withBudget = setupDeletedCustomFixture({
+      contextTokens: 50_000,
+      targetWindow: null,
+      targetWindowVerified: false,
+      sessionBudget: 200_000,
+    });
+    await expect(withBudget.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+    expect(withBudget.row.providerId).toBe('old-custom-conn');
+
+    const withConfirmed = setupDeletedCustomFixture({
+      contextTokens: 50_000,
+      targetWindow: null,
+      targetWindowVerified: false,
+    });
+    await expect(withConfirmed.apply({ confirmedContextWindow: 200_000 }))
+      .rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+    expect(withConfirmed.row.providerId).toBe('old-custom-conn');
+  });
 
   it.each(['cc', 'codex'] as const)(
     'rebuilds a zero-usage completed %s task via persisted history when switching away from a deleted custom provider',
@@ -1218,20 +1254,33 @@ describe('switching away from a deleted custom provider connection', () => {
     },
   );
 
-  it('rebuilds a live Pi task with zero usage and rebuild preview when the previous custom provider was deleted', async () => {
-    const f = setupDeletedCustomFixture({
-      agentKind: 'pi',
-      liveSession: true,
-      piPreviewAction: 'rebuild',
-      contextTokens: 0,
-      contextWindow: 500_000,
-      targetWindow: 200_000,
-    });
-    await expect(f.apply()).resolves.toMatchObject({ deferred: false });
-    expect(f.closeSession).toHaveBeenCalledOnce();
-    expect(f.commitRebuild).toHaveBeenCalledOnce();
-    expect(f.row).toMatchObject({ model: 'healthy-model', providerId: 'healthy-custom-conn', sdkSessionId: null });
-  });
+  it.each([
+    { entry: 'local' as const, contextTokens: 0, expectRebuild: true },
+    { entry: 'owner' as const, contextTokens: 50_000, expectRebuild: false },
+    { entry: 'owner' as const, contextTokens: 190_000, expectRebuild: true },
+    { entry: 'owner' as const, contextTokens: null, expectRebuild: true },
+  ])(
+    'recovers a live Pi task with rebuild preview when the previous custom provider was deleted ($entry, tokens=$contextTokens)',
+    async ({ entry, contextTokens, expectRebuild }) => {
+      const f = setupDeletedCustomFixture({
+        agentKind: 'pi',
+        liveSession: true,
+        piPreviewAction: 'rebuild',
+        contextTokens,
+        contextWindow: 500_000,
+        targetWindow: 200_000,
+      });
+      await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+        .resolves.toMatchObject({ deferred: false });
+      expect(f.closeSession).toHaveBeenCalledOnce();
+      expect(f.commitRebuild).toHaveBeenCalledTimes(expectRebuild ? 1 : 0);
+      expect(f.row).toMatchObject({
+        model: 'healthy-model',
+        providerId: 'healthy-custom-conn',
+        sdkSessionId: expectRebuild ? null : 'native-history-1',
+      });
+    },
+  );
 
   it('keeps fail-closed refusal when old connection still exists, DB lookup fails, rehydration fails for another reason, or switch is non-user/remote/Orca/scoped', async () => {
     const stillExists = setupDeletedCustomFixture({ contextTokens: 190_000, customProviderStillStored: true });

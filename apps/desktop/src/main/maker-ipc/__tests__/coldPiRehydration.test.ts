@@ -107,7 +107,11 @@ describe('cold Pi rehydration for window verification (#5508)', () => {
     await expect(isMissingSavedCustomProvider({
       providerId: 'deleted-custom_1', providers: [{ id: 'healthy-custom' }], providerExists: async () => false,
     })).resolves.toBe(true);
-    for (const providerId of ['openai', 'anthropic', 'xai', 'xd', 'cindy', 'byok:openai', 'org:team', 'acp-plugin:a:b', '', null, undefined]) {
+    for (const providerId of [
+      'openai', 'anthropic', 'gemini', 'xai', 'xd', 'cindy',
+      'byok-openai', 'openai-sub-1234abcd', 'anthropic-sub-deadbeef',
+      'org:team', 'acp-plugin:a:b', '', null, undefined,
+    ]) {
       const providerExists = vi.fn(async () => false);
       await expect(isMissingSavedCustomProvider({ providerId, providers: [], providerExists })).resolves.toBe(false);
       expect(providerExists).not.toHaveBeenCalled();
