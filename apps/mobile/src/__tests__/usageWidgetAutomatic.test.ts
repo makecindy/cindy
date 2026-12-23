@@ -21,9 +21,10 @@ interface Computer {
   online?: boolean;
   remoteControl?: boolean;
   answers?: boolean;
-  tokens?: number;
+  tokens?: number | null;
   accounts?: number;
   old?: boolean;
+  ungrouped?: boolean;
 }
 
 function household(computers: Record<string, Computer>) {
@@ -43,7 +44,7 @@ function household(computers: Record<string, Computer>) {
       return { ok: true, snapshot: {
         version: 1,
         sources: Array.from({ length: computer.accounts ?? 1 }, (_, index) => ({ id: `${id}-${index}` })),
-        ...(computer.old ? {} : { routing: { defaultScope: 'merged', scopes: [{ id: 'merged', label: '', sources: [] }] } }),
+        ...(computer.old || computer.ungrouped ? {} : { routing: { defaultScope: 'merged', scopes: [{ id: 'merged', label: '', sources: [] }] } }),
         ...(computer.tokens === undefined ? {} : { localTokens7d: computer.tokens }),
         usage: { scope: 'all', days: [], daily: [] }, strings: {},
       } };
@@ -54,9 +55,9 @@ function household(computers: Record<string, Computer>) {
   return {
     computers,
     asked,
-    async refresh(nowMs: number) {
+    async refresh(nowMs: number, scope?: 'all') {
       asked.length = 0;
-      await refreshUsageWidgets(latest, 1, () => true, { nowMs: () => nowMs });
+      await refreshUsageWidgets(latest, 1, () => true, { nowMs: () => nowMs, ...(scope ? { scope } : {}) });
       return readUsageWidgetStore()!;
     },
   };
@@ -73,10 +74,17 @@ describe('automatic computer', () => {
   });
 
   it('leaves computers without merged accounts out while another one has them', async () => {
-    const home = household({ old: { old: true, tokens: 900, accounts: 11 }, studio: { platform: 'linux' } });
+    const home = household({ old: { old: true, accounts: 11 }, studio: { platform: 'linux' } });
     expect((await home.refresh(START)).autoDeviceId).toBe('studio');
     clearUsageWidgetState();
     expect((await household({ old: { old: true } }).refresh(START)).autoDeviceId).toBe('old');
+  });
+
+  it('compares an up-to-date computer that has no grouped accounts by its usage', async () => {
+    const home = household({ studio: { ungrouped: true, tokens: 50_000 }, laptop: { tokens: 1 } });
+    expect((await home.refresh(START)).autoDeviceId).toBe('studio');
+    home.computers.studio!.tokens = null;
+    expect((await home.refresh(START + DAY)).autoDeviceId).toBe('studio');
   });
 
   it('borrows the next busiest computer and returns as soon as the usual one is back', async () => {
@@ -139,6 +147,23 @@ describe('automatic computer', () => {
     expect(automaticUsageComputers(await home.refresh(START + 60_000))).toEqual({ name: 'laptop' });
   });
 
+  it.each([undefined, 'all'] as const)('remembers remote control was off after the computer goes offline (seen by %s refresh)', async (scope) => {
+    const home = household({ studio: { tokens: 900 }, laptop: { tokens: 100 } });
+    await home.refresh(START);
+    home.computers.studio!.remoteControl = false;
+    await home.refresh(START + 60_000, scope);
+    home.computers.studio!.online = false;
+    for (const day of [1, 2, 3, 4]) {
+      expect(automaticUsageComputers(await home.refresh(START + day * DAY))).toEqual({ name: 'laptop' });
+    }
+    expect(readUsageWidgetStore()?.automatic?.deviceId).toBe('laptop');
+    home.computers.studio!.online = true;
+    home.computers.studio!.remoteControl = true;
+    for (const day of [5, 6, 7]) await home.refresh(START + day * DAY);
+    expect(readUsageWidgetStore()).toMatchObject({ autoDeviceId: 'studio' });
+    expect(readUsageWidgetStore()).not.toHaveProperty('remoteControlOff');
+  });
+
   it('replaces a usual computer that left the account in the same refresh', async () => {
     const home = household({ studio: { tokens: 900 }, laptop: { tokens: 100 } });
     await home.refresh(START);
@@ -150,7 +175,7 @@ describe('automatic computer', () => {
 });
 
 describe('ranking', () => {
-  const reading = (id: string, tokens: number | null, accounts = 1, grouped = true) => ({ id, tokens, accounts, grouped });
+  const reading = (id: string, tokens: number | null, accounts = 1, canGroup = true) => ({ id, tokens, accounts, canGroup });
 
   it('lets the wider account view win only when usage is close', () => {
     expect(rankUsageWidgetComputers([reading('busy', 100, 2), reading('wide', 85, 9), reading('quiet', 50, 20)]))

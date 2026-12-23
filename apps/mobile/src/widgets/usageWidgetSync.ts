@@ -38,6 +38,7 @@ export interface UsageWidgetStore {
   accountId?: string;
   autoDeviceId: string | null;
   automatic?: UsageWidgetAutomaticChoice;
+  remoteControlOff?: string[];
   computers: { id: string; name: string }[];
   states: Record<string, UsageWidgetState>;
 }
@@ -278,6 +279,7 @@ interface UsageWidgetDelta {
   rosterSeq: number;
   computers: { id: string; name: string }[];
   onAccount: ReadonlySet<string>;
+  remoteControl: ReadonlyMap<string, boolean>;
   updates?: ReadonlyMap<string, { seq: number; state: UsageWidgetState }>;
   autoDeviceId?: string | null;
   autoMode?: 'fallback' | 'preserve';
@@ -390,11 +392,17 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta, partialDeviceIds: Reado
 
   const choice = delta.automatic ?? live?.automatic;
   const automatic = choice && activeAccountDevices.has(choice.deviceId) ? choice : undefined;
+  const knownOff = live?.remoteControlOff ?? [];
+  const remoteControlOff = Object.keys(states).filter((id) => {
+    const enabled = rosterIsFresh ? delta.remoteControl.get(id) : undefined;
+    return enabled === undefined ? knownOff.includes(id) : !enabled;
+  });
   const next: UsageWidgetStore = {
     version: 2,
     accountId: delta.accountId,
     autoDeviceId,
     ...(automatic ? { automatic } : {}),
+    ...(remoteControlOff.length ? { remoteControlOff } : {}),
     computers,
     states,
   };
@@ -403,7 +411,8 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta, partialDeviceIds: Reado
   const changed = !live
     ? (computers.length > 0 || Object.keys(states).length > 0)
     : (appliedAnyUpdate || droppedAny || !sameComputerList(live.computers, computers) || live.autoDeviceId !== autoDeviceId
-      || live.automatic !== automatic);
+      || live.automatic !== automatic || remoteControlOff.length !== knownOff.length
+      || remoteControlOff.some(id => !knownOff.includes(id)));
 
   if (!changed) {
     return { store: live ?? next, persisted: native !== null, changed: false };
@@ -531,6 +540,11 @@ export async function refreshUsageWidgets(
     ? null
     : new Set(devices.map(device => device.deviceId));
   const isSameAccount = () => isCurrent() && latest.current.userId === initialAccountId;
+  const roster = {
+    accountId: initialAccountId,
+    rosterSeq,
+    remoteControl: new Map(devices.filter(device => device.online).map(device => [device.deviceId, device.remoteControlEnabled])),
+  };
   const getStore = () => usageWidgetStoreForAccount(readUsageWidgetStore(), initialAccountId);
   if (scope && scope !== 'auto') {
     const result = await refreshSelectedUsageWidgetStore(getStore, devices, latest.current.invoke, {
@@ -541,8 +555,7 @@ export async function refreshUsageWidgets(
         if (!isSameAccount()) return null;
         return commitUsageWidgetDelta({
           ...delta,
-          accountId: initialAccountId,
-          rosterSeq,
+          ...roster,
           autoMode: scope === 'all' ? 'fallback' : 'preserve',
         }, partialDeviceIds).store;
       },
@@ -558,14 +571,13 @@ export async function refreshUsageWidgets(
   );
   if (!isSameAccount()) return false;
   const onAccount = new Set(devices.filter(device => !device.isSelf).map(device => device.deviceId));
-  const base = { accountId: initialAccountId, rosterSeq, computers: store.computers, onAccount };
+  const base = { ...roster, computers: store.computers, onAccount };
   const committed = commitUsageWidgetDelta({
     ...base, updates: capturedUpdates, autoDeviceId: store.autoDeviceId,
   }, partialDeviceIds);
-  const switchedOff = new Set(devices.filter(device => device.online && !isWidgetComputer(device)).map(device => device.deviceId));
   const choiceIsDue = () => {
-    const choice = getStore()?.automatic;
-    return choice?.checkedOn !== usageWidgetDay(nowMs()) || switchedOff.has(choice.deviceId);
+    const { automatic: choice, remoteControlOff } = getStore() ?? {};
+    return choice?.checkedOn !== usageWidgetDay(nowMs()) || !!remoteControlOff?.includes(choice.deviceId);
   };
   if (!choiceIsDue()) return committed.persisted;
   const answered = new Set([...capturedUpdates].flatMap(([id, { state }]) => state.kind === 'snapshot' ? [id] : []));
@@ -578,7 +590,7 @@ export async function refreshUsageWidgets(
       for (const [id, { state }] of delta.updates ?? []) {
         if (state.kind === 'snapshot') answered.add(id);
       }
-      return commitUsageWidgetDelta({ ...delta, accountId: initialAccountId, rosterSeq, autoMode: 'preserve' }, partialDeviceIds).store;
+      return commitUsageWidgetDelta({ ...delta, ...roster, autoMode: 'preserve' }, partialDeviceIds).store;
     },
   });
   if (!isSameAccount()) return false;
@@ -587,7 +599,7 @@ export async function refreshUsageWidgets(
   const macs = new Set(devices.filter(device => device.platform === 'darwin').map(device => device.deviceId));
   const preference = (id: string) => (id === current.autoDeviceId ? 0 : macs.has(id) ? 1 : 2);
   const readings = usageWidgetComputerReadings(
-    Object.keys(current.states).filter(id => !switchedOff.has(id)).sort((a, b) => preference(a) - preference(b)),
+    Object.keys(current.states).filter(id => !current.remoteControlOff?.includes(id)).sort((a, b) => preference(a) - preference(b)),
     current.states, nowMs(),
   );
   const automatic = chooseAutomaticComputer(current.automatic, readings, usageWidgetDay(nowMs()));
@@ -606,7 +618,7 @@ export interface RefreshSelectedUsageOptions {
   nowMs?: () => number;
   isCurrent?: () => boolean;
   onStoreUpdate?: (store: UsageWidgetStore) => void;
-  onDelta?: (delta: Omit<UsageWidgetDelta, 'accountId' | 'rosterSeq'>) => UsageWidgetStore | null;
+  onDelta?: (delta: Omit<UsageWidgetDelta, 'accountId' | 'rosterSeq' | 'remoteControl'>) => UsageWidgetStore | null;
 }
 
 export async function refreshSelectedUsageWidgetStore(

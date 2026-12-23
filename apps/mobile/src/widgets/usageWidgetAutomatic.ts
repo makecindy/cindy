@@ -8,7 +8,7 @@ export interface UsageWidgetAutomaticChoice {
 
 export interface UsageWidgetComputerReading {
   id: string;
-  grouped: boolean;
+  canGroup: boolean;
   tokens: number | null;
   accounts: number;
 }
@@ -33,7 +33,7 @@ export function usageWidgetComputerReadings(
     const tokens = state.snapshot.localTokens7d;
     return [{
       id,
-      grouped: !!state.snapshot.routing?.scopes.length,
+      canGroup: !!state.snapshot.routing?.scopes.length || tokens !== undefined,
       tokens: typeof tokens === 'number' && Number.isFinite(tokens) ? tokens : null,
       accounts: state.snapshot.sources.length,
     }];
@@ -41,8 +41,8 @@ export function usageWidgetComputerReadings(
 }
 
 function mostUsed(readings: readonly UsageWidgetComputerReading[]): UsageWidgetComputerReading | undefined {
-  const grouped = readings.filter(reading => reading.grouped);
-  const comparable = grouped.length ? grouped : readings;
+  const capable = readings.filter(reading => reading.canGroup);
+  const comparable = capable.length ? capable : readings;
   const measured = comparable.filter(reading => reading.tokens !== null);
   const pool = measured.length ? measured : comparable;
   const top = Math.max(0, ...pool.map(reading => reading.tokens ?? 0));
@@ -73,10 +73,10 @@ export function chooseAutomaticComputer(
   const best = mostUsed(readings);
   if (!best) return previous;
   const current = readings.find(reading => reading.id === previous?.deviceId);
-  if (!previous || !current || (best.grouped && !current.grouped)) {
+  if (!previous || !current || (best.canGroup && !current.canGroup)) {
     return { deviceId: best.id, checkedOn: today, behindDays: 0 };
   }
-  const busier = readings.filter(reading => reading.grouped === current.grouped
+  const busier = readings.filter(reading => reading.canGroup === current.canGroup
     && (reading.tokens ?? 0) * CLOSE_USAGE_RATIO > (current.tokens ?? 0));
   const behindDays = busier.length ? previous.behindDays + 1 : 0;
   return behindDays >= AUTOMATIC_SWITCH_DAYS

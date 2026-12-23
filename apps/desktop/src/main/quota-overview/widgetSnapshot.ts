@@ -160,9 +160,9 @@ export function buildUsageWidgetSnapshot(
     moneySymbol: view.moneySymbol,
     sources,
     ...(routing ? { routing } : {}),
-    ...(target === 'mobile' && localUsage?.monthAmounts ? {
-      localTokens7d: localUsage.daily.slice(-LOCAL_USAGE_DAYS)
-        .reduce((total, day) => day.tokens.reduce<number>((sum, tokens) => sum + (tokens ?? 0), total), 0),
+    ...(target === 'mobile' ? {
+      localTokens7d: localUsage?.monthAmounts ? localUsage.daily.slice(-LOCAL_USAGE_DAYS)
+        .reduce((total, day) => day.tokens.reduce<number>((sum, tokens) => sum + (tokens ?? 0), total), 0) : null,
     } : {}),
     usage: {
       scope,

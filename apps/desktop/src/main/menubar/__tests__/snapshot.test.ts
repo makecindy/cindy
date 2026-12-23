@@ -766,7 +766,7 @@ describe('buildUsageWidgetSnapshot', () => {
     const read = (target: 'mobile' | 'desktop', usage?: typeof local) =>
       buildUsageWidgetSnapshot(view, NOW, () => null, undefined, target, [], usage);
     expect(read('mobile', local)).toMatchObject({ localTokens7d: 70, usage: { scope: 'all' } });
-    expect(read('mobile', { ...local, monthAmounts: undefined as never })).not.toHaveProperty('localTokens7d');
+    expect(read('mobile', { ...local, monthAmounts: undefined as never })).toHaveProperty('localTokens7d', null);
     expect(read('desktop', local)).not.toHaveProperty('localTokens7d');
   });
 
