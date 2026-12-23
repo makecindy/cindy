@@ -2,7 +2,6 @@ import path from 'node:path';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { ReservationConflictError, WORKTREE_RESERVATION_CONFLICT_MESSAGE } from '@cindy/maker-shared/worktree-paths';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
-import { redactLocalPathText } from '../maker-ipc/coldPiRehydrationFailure.js';
 import type { WorktreeError, WorktreeErrorKind } from './types';
 
 export interface ClassifyInput {
@@ -25,6 +24,15 @@ function getErrno(cause: unknown): NodeErrno | null {
   const c = cause as NodeErrno;
   if (typeof c.code !== 'string') return null;
   return c;
+}
+
+// Keep path redaction local: importing maker-ipc/coldPiRehydrationFailure pulls
+// @cindy/maker-core (and its ?raw markdown imports) into Host CJS loaders.
+function redactLocalPathText(text: string): string {
+  const singleLine = text.replace(/\s+/g, ' ').trim();
+  return singleLine
+    .replace(/~[\\/][^\s'"`<>|]*/g, '<path>')
+    .replace(/(?:[A-Za-z]:)?[\\/](?:[^\s'"`<>|]+[\\/])+[^\s'"`<>|]*/g, '<path>');
 }
 
 export function sanitizeWorktreeErrorSummary(raw: string, max = 200): string {
