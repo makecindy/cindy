@@ -19,7 +19,7 @@ import { createNetworkRecoveryStore } from '../../../desktop/src/main/maker-ipc/
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
-import { createHostNetworkRecovery, type HostNetworkRecovery } from './hostNetworkRecoveryCore.js';
+import { createHostNetworkRecovery, savedWaitRoute, type HostNetworkRecovery } from './hostNetworkRecoveryCore.js';
 
 const SID = 'session-1';
 const quiet = { info() {}, warn() {} };
@@ -159,7 +159,7 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
     fs.rmSync(root, { recursive: true, force: true });
   });
   return {
-    state, store: ownerStore, clock, settle, waitsFile: waitsFile('owner'),
+    state, liveStore: store, store: ownerStore, clock, settle, waitsFile: waitsFile('owner'), scopeFile: waitsFile,
     get coordinator() { return live; },
     async send(text = 'build the report') {
       live.enqueue(SID, item(`input-${state.sent.length}`, text), { manualUiSend: true });
@@ -400,4 +400,198 @@ test('a hold that lands during the eligibility check pauses the wait instead of 
   await f.advance(10 * 60_000);
   assert.equal(f.state.sent.length, 2, 'after release the turn continues exactly once');
   assert.equal(f.saved().length, 0);
+});
+
+async function takeThenHold(f: Awaited<ReturnType<typeof fixture>>) {
+  const original = f.liveStore.take.bind(f.liveStore);
+  let interrupted = 0;
+  f.liveStore.take = async (...args) => {
+    const taken = await original(...args);
+    if (taken && interrupted++ === 0) {
+      f.state.held = true;
+      f.state.recovery!.suspend();
+    }
+    return taken;
+  };
+  f.state.online = true;
+  f.state.recovery!.notifyConnectivityConfirmed();
+  f.state.recovery!.notifyNetworkChanged();
+  await f.advance(5_000);
+  f.liveStore.take = original;
+  assert.equal(interrupted, 1, 'the hold lands right after the wait was taken');
+  assert.equal(f.state.sent.length, 1, 'nothing is continued once the hold lands');
+  assert.equal(f.saved().length, 0, 'the taken record is not written back while held');
+}
+
+async function release(f: Awaited<ReturnType<typeof fixture>>, online: boolean) {
+  f.state.online = online;
+  f.state.held = false;
+  f.state.recovery!.resume();
+  await f.settle();
+}
+
+test('a newer desktop wait saved during the hold wins over the taken Host wait on release, and the old input is not resent', async t => {
+  const f = await fixture(t);
+  await f.dropSend('host input before handoff');
+  const old = f.saved()[0]!;
+  await takeThenHold(f);
+  const newer = { ...old, id: 'new-desktop-wait', savedAt: f.clock.now(), item: item('desktop-new', 'newer desktop input') };
+  assert.equal(await f.store.save(newer), true);
+
+  await release(f, false);
+  assert.deepEqual(f.saved().map(wait => wait.id), ['new-desktop-wait'], 'Host must not overwrite a newer saved desktop wait on release');
+  await release(f, true);
+  await f.advance(10 * 60_000);
+  assert.equal(f.state.sent.filter(wire => wire.includes('host input before handoff')).length, 1, 'the old Host input is never resent');
+});
+
+const fileState = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '<missing>');
+const sentCount = (f: Awaited<ReturnType<typeof fixture>>, text: string) => f.state.sent.filter(wire => wire.includes(text)).length;
+
+test('a stopped desktop record written during the hold is kept on release and the taken Host wait is not revived', async t => {
+  const f = await fixture(t);
+  await f.dropSend('host input before handoff');
+  const old = f.saved()[0]!;
+  await takeThenHold(f);
+  const stopped = { ...old, id: 'desktop-stopped', savedAt: f.clock.now(), autoResumeStoppedAt: f.clock.now() };
+  assert.equal(await f.store.save(stopped), true);
+  assert.equal(f.saved()[0]?.id, 'desktop-stopped', 'the fixture wrote a real stopped record');
+
+  await release(f, true);
+  await f.advance(10 * 60_000);
+  assert.deepEqual(f.saved().map(wait => [wait.id, wait.autoResumeStoppedAt !== undefined]), [['desktop-stopped', true]]);
+  assert.equal(sentCount(f, 'host input before handoff'), 1, 'the stopped turn is not revived');
+});
+
+test('a taken wait survives an owner switch during the hold, never lands in the new owner store, and continues once back under its owner', async t => {
+  const f = await fixture(t);
+  await f.dropSend('host input before handoff');
+  await takeThenHold(f);
+  f.state.scope = 'owner-2';
+  await release(f, true);
+  await f.advance(10 * 60_000);
+  assert.equal(fs.existsSync(f.scopeFile('owner-2')) && fs.readFileSync(f.scopeFile('owner-2'), 'utf8').includes('host input before handoff'), false,
+    'the old owner wait is never written into the new owner store');
+  assert.equal(f.saved().length, 0, 'nothing is written to the old owner store while another owner is active');
+  assert.equal(sentCount(f, 'host input before handoff'), 1);
+
+  f.state.recovery!.suspend();
+  f.state.scope = 'owner';
+  f.state.recovery!.resume();
+  await f.settle();
+  await f.advance(10 * 60_000);
+  assert.equal(sentCount(f, 'host input before handoff'), 2, 'back under its owner the wait continues exactly once');
+  assert.equal(f.saved().length, 0);
+});
+
+for (const fault of ['write-fails', 'held-again'] as const) test(`a reinstate that cannot write (${fault}) keeps the taken wait for the next release, which continues it once`, async t => {
+  const f = await fixture(t);
+  await f.dropSend('host input before handoff');
+  await takeThenHold(f);
+  const original = f.liveStore.saveUnless.bind(f.liveStore);
+  let calls = 0;
+  f.liveStore.saveUnless = async (...args) => {
+    if (calls++ === 0) {
+      if (fault === 'write-fails') throw new Error('network-recovery settings are busy in another process');
+      f.state.held = true;
+    }
+    return original(...args);
+  };
+  const before = fileState(f.waitsFile);
+  await release(f, true);
+  if (fault === 'held-again') {
+    await f.advance(10 * 60_000);
+    assert.equal(fileState(f.waitsFile), before, 'the store is not written while held again');
+    f.state.recovery!.suspend();
+    await release(f, true);
+  } else {
+    assert.equal(f.saved().length, 0, 'the failed write left the store as it was');
+    f.state.recovery!.suspend();
+    await release(f, true);
+  }
+  await f.advance(10 * 60_000);
+  assert.ok(calls >= 2, 'the reinstate was retried');
+  assert.equal(sentCount(f, 'host input before handoff'), 2, 'the kept wait continues exactly once');
+  assert.equal(f.saved().length, 0);
+});
+
+test('disposing during the hold writes nothing and a restart never resends the taken input', async t => {
+  const f = await fixture(t);
+  await f.dropSend('host input before handoff');
+  await takeThenHold(f);
+  const before = fileState(f.waitsFile);
+  f.state.recovery!.dispose();
+  await f.settle();
+  assert.equal(fileState(f.waitsFile), before, 'dispose does not write the store while held');
+  f.state.held = false;
+  f.state.online = true;
+  await f.restart();
+  await f.advance(10 * 60_000);
+  assert.equal(sentCount(f, 'host input before handoff'), 1, 'the taken input is never resent');
+});
+
+test('a user action during the hold drops the taken wait so release neither writes nor resends it', async t => {
+  const f = await fixture(t);
+  await f.dropSend('host input before handoff');
+  await takeThenHold(f);
+  f.state.recovery!.noteUserAction(SID);
+  await release(f, true);
+  await f.advance(10 * 60_000);
+  assert.equal(f.saved().length, 0);
+  assert.equal(sentCount(f, 'host input before handoff'), 1);
+});
+
+test('a saved wait the Host cannot continue is left untouched: a new Host failure does not overwrite it and nothing is resent', async t => {
+  const f = await fixture(t);
+  const row = await getSessionRowSnapshot(SID);
+  const sleeping = {
+    id: 'desktop-sleep-held', sessionId: SID, kind: 'queue-head' as const, item: item('desktop-first', 'first input'),
+    error: NETWORK_ERROR, reason: 'network' as const, agentDeviceId: null, firstFailedAt: f.clock.now(),
+    expiresAt: f.clock.now() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0, savedAt: f.clock.now(),
+    route: savedWaitRoute(row), sleepHeld: true,
+  };
+  assert.equal(await f.store.save(sleeping), true);
+  f.state.online = true;
+  await f.state.recovery!.restore();
+  await f.advance(10 * 60_000);
+  assert.deepEqual(f.saved().map(wait => [wait.id, wait.sleepHeld]), [['desktop-sleep-held', true]], 'restore leaves it as it is');
+
+  f.state.online = false;
+  await f.dropSend('second input');
+  assert.equal(f.state.sent.length, 1, 'the Host send failed');
+  assert.equal(f.waiting(), false, 'the Host does not arm a wait it cannot save');
+  assert.equal(f.coordinator.getProjection(SID).error, NETWORK_ERROR, 'the failure stays visible');
+  assert.deepEqual(f.saved().map(wait => [wait.id, wait.sleepHeld]), [['desktop-sleep-held', true]], 'a new Host wait does not overwrite it');
+  f.state.online = true;
+  f.state.recovery!.notifyConnectivityConfirmed();
+  await f.advance(10 * 60_000);
+  assert.equal(sentCount(f, 'first input'), 0, 'the stored input is not sent by the Host');
+  assert.equal(sentCount(f, 'second input'), 1, 'the failed Host input is not resent automatically');
+  assert.deepEqual(f.saved().map(wait => wait.id), ['desktop-sleep-held']);
+});
+
+test('saveUnless decides against the record on disk under the store lock: a newer record written by another store wins, and nothing is written once the save is no longer current', async t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-network-recovery-store-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'network-waits.json');
+  const host = createNetworkRecoveryStore({ filePath: () => file, scopeKey: () => 'owner', log: quiet });
+  const desktop = createNetworkRecoveryStore({ filePath: () => file, scopeKey: () => 'owner', log: quiet });
+  const base = {
+    sessionId: SID, kind: 'queue-head' as const, error: NETWORK_ERROR, reason: 'network' as const, agentDeviceId: null,
+    firstFailedAt: 1, expiresAt: 10_000, onlineAttempts: 0, route: 'route',
+  };
+  const older = { ...base, id: 'host-old', savedAt: 1, item: item('host-old', 'old input') };
+  const newer = { ...base, id: 'desktop-new', savedAt: 2, item: item('desktop-new', 'new input') };
+
+  assert.equal(await host.saveUnless(older, () => true), 'saved', 'an absent session is written');
+  assert.equal(await desktop.save(newer), true);
+  assert.equal(host.readAll()[0]?.id, 'desktop-new', 'the Host store sees the other writer');
+  assert.equal(await host.saveUnless(older, stored => stored.savedAt >= older.savedAt), 'kept', 'the newer record on disk is kept');
+  assert.equal(desktop.readAll()[0]?.id, 'desktop-new');
+
+  const before = fileState(file);
+  assert.equal(await host.saveUnless(older, () => false, () => false).catch(() => 'rejected'), 'rejected', 'a save that is no longer current is refused');
+  assert.equal(fileState(file), before, 'and leaves the file untouched');
+  assert.equal(await host.saveUnless({ ...older, savedAt: 3 }, () => false), 'saved', 'a caller may still replace what it does not keep');
+  assert.equal(desktop.readAll()[0]?.id, 'host-old');
 });

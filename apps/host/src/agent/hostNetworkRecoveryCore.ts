@@ -29,7 +29,7 @@ export type HostNetworkRecoveryCoordinator = Pick<AgentInputCoordinator,
   | 'hasNetworkRecoveryWait' | 'isEndedRemoteRunWait' | 'getGeneration' | 'ensureQueueRestored' | 'isExecutionPaused'
   | 'isSleepRecoveryPending'>;
 
-export type HostNetworkRecoveryStore = Pick<ReturnType<typeof createNetworkRecoveryStore>, 'readAll' | 'save' | 'take' | 'flush'>;
+export type HostNetworkRecoveryStore = Pick<ReturnType<typeof createNetworkRecoveryStore>, 'readAll' | 'saveUnless' | 'take' | 'flush'>;
 
 export interface HostNetworkRecoveryClock {
   now(): number;
@@ -87,6 +87,11 @@ export function savedWaitRoute(row: SessionRowSnapshot | null | undefined): stri
 function hostCannotContinue(record: SavedNetworkRecoveryWait): boolean {
   return record.remoteRead !== undefined || record.endedRemoteRun !== undefined || record.startupInterruptedAt !== undefined
     || record.errorReason === REMOTE_RUN_ENDED_REASON || record.sleepHeld === true;
+}
+
+function keepsStoredOver(record: SavedNetworkRecoveryWait) {
+  return (stored: SavedNetworkRecoveryWait) => stored.id !== record.id
+    && (hostCannotContinue(stored) || stored.autoResumeStoppedAt !== undefined || stored.savedAt >= record.savedAt);
 }
 
 export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
@@ -195,7 +200,7 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
       };
       const pending: Saved = { token, record, scope };
       saved.set(sessionId, pending);
-      const stored = await ports.store().save(record, current).catch(() => false);
+      const stored = (await ports.store().saveUnless(record, keepsStoredOver(record), current).catch(() => 'skipped')) === 'saved';
       if (stored && current()) return true;
       if (saved.get(sessionId) === pending) saved.delete(sessionId);
       if (stored) await take(sessionId, record, scope);
@@ -224,7 +229,7 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
       if (saved.get(sessionId) === entry) saved.delete(sessionId);
       if (!current()) {
         if (live(scope)) return 'superseded';
-        reinstate.set(sessionId, entry);
+        if (!reinstate.has(sessionId)) reinstate.set(sessionId, entry);
         return 'capacity-wait';
       }
       return coordinator.continueAfterNetworkRecovery(sessionId, token, info);
@@ -246,7 +251,7 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
     saved.set(sessionId, pending);
     const token = coordinator.restoreNetworkRecovery(sessionId, record, generation);
     if (token === null) {
-      forget(sessionId);
+      if (saved.get(sessionId) === pending) saved.delete(sessionId);
       return;
     }
     pending.token = token;
@@ -272,8 +277,10 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
     const coordinator = ports.coordinator();
     if (!coordinator || !live(scope)) return;
     for (const [sessionId, entry] of [...reinstate]) {
-      reinstate.delete(sessionId);
-      if (entry.scope === scope) await ports.store().save(entry.record, () => live(scope)).catch(() => false);
+      if (entry.scope !== scope || reinstate.get(sessionId) !== entry) continue;
+      const outcome = await ports.store().saveUnless(entry.record, () => true, () => live(scope)).catch(() => 'skipped' as const);
+      if (outcome !== 'skipped' && reinstate.get(sessionId) === entry) reinstate.delete(sessionId);
+      if (!live(scope) || ports.coordinator() !== coordinator) return;
     }
     for (const record of ports.store().readAll()) {
       if (!live(scope) || ports.coordinator() !== coordinator) return;
@@ -326,6 +333,7 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
       }
     },
     noteUserAction(sessionId: string): void {
+      reinstate.delete(sessionId);
       auto.noteUserAction(sessionId);
       forget(sessionId);
     },
@@ -333,6 +341,7 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
       auto.noteProgress(sessionId);
     },
     noteSessionClosed(sessionId: string): void {
+      reinstate.delete(sessionId);
       auto.noteSessionClosed(sessionId);
       const entry = saved.get(sessionId);
       if (entry && entry.token > 0 && ports.coordinator()?.hasNetworkRecoveryCandidate(sessionId, entry.token) !== true) {
