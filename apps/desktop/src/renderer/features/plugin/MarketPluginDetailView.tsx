@@ -117,7 +117,7 @@ export function MarketPluginDetailView({
 
   return (
     <PluginDetailReviewNavigation identity={`market:${detail.pluginId}`} pluginId={!remote && detail.sourceType === 'server' ? detail.pluginId : undefined}
-      name={detail.name} installedVersion={installedVersion} onChanged={onReviewChanged}>
+      marketItem={detail} name={detail.name} installedVersion={installedVersion} onChanged={onReviewChanged}>
     {({ openReviews, leaveDetail, renderDetails }) => (
     <main
       ref={root}
@@ -136,7 +136,7 @@ export function MarketPluginDetailView({
         scrolled={scrolled}
         actions={
           detail.sourceType === 'server' && detail.scope === 'public' ? (
-            <PluginShareButton pluginId={detail.pluginId} />
+            <PluginShareButton pluginId={detail.pluginId} allowReview={!remote && Boolean(installedVersion)} onReviewChanged={onReviewChanged} />
           ) : undefined
         }
       />

@@ -1273,10 +1273,6 @@ describe('unavailable routed share negative caching and recovery', () => {
         captureRoutedCatalogReadTicket(accessRoute),
         new Error('[PRECONDITION_FAILED] Model source refused access on the task computer'),
       );
-      noteRoutedCatalogRefusal(
-        captureRoutedCatalogReadTicket(accessRoute),
-        new Error('[PRECONDITION_FAILED] Model source is currently unavailable'),
-      );
       expect(isRoutedCatalogNegativelyCached(accessRoute)).toBe(true);
 
       ensureProviderShareReceivedStarted();
@@ -1285,6 +1281,16 @@ describe('unavailable routed share negative caching and recovery', () => {
       expect(routedReads()).toBe(1);
 
       await vi.advanceTimersByTimeAsync(60_000);
+      noteRoutedCatalogRefusal(
+        captureRoutedCatalogReadTicket(accessRoute),
+        new Error('[PRECONDITION_FAILED] Model source is currently unavailable'),
+      );
+      noteRoutedCatalogRefusal(
+        captureRoutedCatalogReadTicket(accessRoute),
+        new Error('[PRECONDITION_FAILED] Model source is currently unavailable'),
+      );
+      expect(isRoutedCatalogNegativelyCached(accessRoute)).toBe(true);
+
       receivedChanged([share]);
       await vi.advanceTimersByTimeAsync(0);
       expect(routedReads()).toBe(5);
@@ -1301,6 +1307,12 @@ describe('unavailable routed share negative caching and recovery', () => {
         await vi.advanceTimersByTimeAsync(0);
       }
       expect(routedReads()).toBe(5);
+      expect(isRoutedCatalogNegativelyCached(accessRoute)).toBe(false);
+      noteRoutedCatalogRefusal(
+        captureRoutedCatalogReadTicket(accessRoute),
+        new Error('[PRECONDITION_FAILED] Model source is currently unavailable'),
+      );
+      expect(isRoutedCatalogNegativelyCached(accessRoute)).toBe(false);
 
       await vi.advanceTimersByTimeAsync(60_000);
       receivedChanged([share]);
