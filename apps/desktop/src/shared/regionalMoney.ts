@@ -18,6 +18,21 @@ export interface RegionalMoney {
   estimateReasons?: MoneyEstimateReason[];
 }
 
+import type { ModelTimeOfUseSchedule } from './deepseekTimeOfUse.js';
+
+export interface ModelTimeOfUseTariff {
+  inputPerMtok: number;
+  outputPerMtok: number;
+  cacheReadPerMtok?: number;
+  cacheCreatePerMtok?: number;
+  cacheCreate1hPerMtok?: number;
+}
+
+export interface ModelPriceTimeOfUse {
+  schedule: ModelTimeOfUseSchedule;
+  offPeak: ModelTimeOfUseTariff;
+}
+
 export interface ModelPriceQuote {
   providerId: string;
   modelId: string;
@@ -50,6 +65,7 @@ export interface ModelPriceQuote {
     cacheCreatePerMtok?: number;
     cacheCreate1hPerMtok?: number;
   }>;
+  timeOfUse?: ModelPriceTimeOfUse;
   costDiscount?: number;
   currencyInferred?: boolean;
 }

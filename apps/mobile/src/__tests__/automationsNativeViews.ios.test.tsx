@@ -39,7 +39,10 @@ vi.mock('react-native', () => ({
 vi.mock('@/scheduler/AutomationModelPickerSheet', () => ({
   automationDraftModelLabel: (draft: { model?: string; modelGroup?: string | null; targetSessionId?: string }, t: (k: string) => string) =>
     draft.modelGroup || draft.model || (draft.targetSessionId ? t('models.unified.followTask') : t('models.unified.followDefault')),
-  AutomationModelPickerSheet: () => null,
+  AutomationModelPickerSheet: (p: any) => {
+    h.props.set('automations.form.modelSheet', p);
+    return null;
+  },
 }));
 
 vi.mock('react-i18next', () => ({
@@ -629,5 +632,155 @@ describe('iOS native automations views', () => {
     if (footnote) {
       expect(lastRun!.compareDocumentPosition(footnote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
+  });
+
+  describe('form computer selection', () => {
+    const mac = { deviceId: 'mac-1', deviceName: 'MacBook', online: true };
+    const pc = { deviceId: 'pc-2', deviceName: 'Office PC', online: true };
+    const onSubmit = vi.fn();
+    const renderForm = (
+      visible: boolean,
+      initialDeviceId: string | undefined,
+      targets: Array<typeof mac>,
+      mode: 'create' | 'edit' = 'create',
+    ) =>
+      act(async () => root.render(
+        <AutomationFormSheet
+          visible={visible}
+          mode={mode}
+          initialSchedule={mode === 'edit' ? sampleItem.schedule : null}
+          initialDeviceId={initialDeviceId}
+          targets={targets}
+          onSubmit={onSubmit}
+          onClose={vi.fn()}
+        />,
+      ));
+    const submitTargets = async (fill = true) => {
+      onSubmit.mockClear();
+      if (fill) {
+        await act(async () => {
+          for (const testID of ['automations.form.name', 'automations.form.prompt']) {
+            const field = h.props.get(testID);
+            field.text.set('Digest');
+            field.onTextChange('Digest');
+          }
+        });
+      }
+      await act(async () => {
+        h.props.get('automations.form.submit').onPress();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      return onSubmit.mock.calls.map((call) => call[0]);
+    };
+
+    it('uses the filtered computer on first open after mounting before the directory loads', async () => {
+      await renderForm(false, undefined, []);
+      await renderForm(false, 'mac-1', [mac, pc]);
+      await renderForm(false, 'pc-2', [mac, pc]);
+      await renderForm(true, 'pc-2', [mac, pc]);
+      expect(h.props.get('automations.form.deviceDropdown').selection).toBe('pc-2');
+      expect(await submitTargets()).toEqual(['pc-2']);
+    });
+
+    it('keeps the filtered computer through reorder, drop and return after a cold mount', async () => {
+      await renderForm(false, undefined, []);
+      await renderForm(true, 'pc-2', [mac, pc]);
+      await renderForm(true, 'pc-2', [pc, mac]);
+      await renderForm(true, 'pc-2', [mac, { ...pc, online: false }]);
+      await renderForm(true, 'pc-2', [mac, pc]);
+      expect(await submitTargets()).toEqual(['pc-2']);
+    });
+
+    it('follows the latest filter on reopen', async () => {
+      await renderForm(false, undefined, []);
+      await renderForm(true, 'mac-1', [mac, pc]);
+      await renderForm(false, 'mac-1', [mac, pc]);
+      await renderForm(true, 'pc-2', [mac, pc]);
+      expect(await submitTargets()).toEqual(['pc-2']);
+    });
+
+    it('fills an empty selection when the first computer arrives late', async () => {
+      await renderForm(true, undefined, []);
+      expect(await submitTargets()).toEqual([]);
+      await renderForm(true, undefined, [mac, pc]);
+      expect(await submitTargets()).toEqual(['mac-1']);
+    });
+
+    it('falls back to an online computer when the filtered one is offline and restores it on reopen', async () => {
+      const offlinePc = { ...pc, online: false };
+      await renderForm(false, undefined, []);
+      await renderForm(true, 'pc-2', [mac, offlinePc]);
+      await renderForm(true, 'pc-2', [mac, pc]);
+      expect(await submitTargets()).toEqual(['mac-1']);
+      await renderForm(false, 'pc-2', [mac, pc]);
+      await renderForm(true, 'pc-2', [mac, pc]);
+      expect(await submitTargets()).toEqual(['pc-2']);
+    });
+
+    it('keeps an edit on its own computer while that computer is offline', async () => {
+      await renderForm(false, undefined, []);
+      await renderForm(true, 'pc-2', [mac, { ...pc, online: false }], 'edit');
+      expect(await submitTargets(false)).toEqual(['pc-2']);
+    });
+
+    describe('selected computer removed while creating', () => {
+      const late = { deviceId: 'linux-3', deviceName: 'Build Box', online: true };
+      const unavailable = 'session.collab.deviceUnavailable';
+      const choose = (deviceId: string) =>
+        act(async () => h.props.get('automations.form.deviceDropdown').onSelectionChange(deviceId));
+      const expectUnavailable = async () => {
+        expect(container.textContent).toContain(unavailable);
+        expect(container.querySelector('[data-testid="automations.form.model"]')).toBeNull();
+        expect(await submitTargets()).toEqual([]);
+      };
+
+      it('waits for an explicit choice and ignores the unavailable placeholder', async () => {
+        await renderForm(true, 'pc-2', [mac, pc]);
+        for (const targets of [[], [late], [late, mac], [mac]]) {
+          await renderForm(true, 'mac-1', targets);
+          await expectUnavailable();
+        }
+        expect(h.props.get('automations.form.deviceDropdown').selection).toBe('');
+        await choose('');
+        await expectUnavailable();
+        await choose('mac-1');
+        expect(container.textContent).not.toContain(unavailable);
+        expect(await submitTargets()).toEqual(['mac-1']);
+      });
+
+      it('restores the original when it returns and starts fresh on reopen', async () => {
+        await renderForm(true, 'pc-2', [mac, pc]);
+        await renderForm(true, 'mac-1', [mac]);
+        await expectUnavailable();
+        await renderForm(true, 'mac-1', [mac, pc]);
+        expect(h.props.get('automations.form.deviceDropdown').selection).toBe('pc-2');
+        expect(await submitTargets()).toEqual(['pc-2']);
+        await renderForm(true, 'mac-1', [mac]);
+        await renderForm(false, 'mac-1', [mac]);
+        await renderForm(true, 'mac-1', [mac]);
+        expect(container.textContent).not.toContain(unavailable);
+        expect(await submitTargets()).toEqual(['mac-1']);
+      });
+
+      it('returns from the model picker to the unavailable state', async () => {
+        vi.useFakeTimers();
+        try {
+          await renderForm(true, 'pc-2', [mac, pc]);
+          await act(async () => h.props.get('automations.form.model').onPress());
+          await act(async () => vi.advanceTimersByTime(260));
+          expect(h.props.get('automations.form.modelSheet').visible).toBe(true);
+          await renderForm(true, 'mac-1', [mac]);
+          await act(async () => h.props.get('automations.form.modelSheet').onClose());
+          await act(async () => vi.advanceTimersByTime(350));
+          expect(h.props.get('bottomSheet').isPresented).toBe(true);
+          await expectUnavailable();
+          await choose('mac-1');
+          expect(await submitTargets()).toEqual(['mac-1']);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    });
   });
 });

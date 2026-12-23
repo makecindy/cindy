@@ -131,6 +131,13 @@ export interface DeviceLinkState {
   untrustedTransportDeviceIds?: string[];
 }
 
+export interface DeviceRejoinHints {
+  target?: string;
+  phones: string[];
+  computers: string[];
+  uncertain: boolean;
+}
+
 export interface DeviceLinkDeviceView {
   deviceId: string;
   name: string;
