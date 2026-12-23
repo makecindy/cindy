@@ -1,9 +1,11 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { SessionEntryError, sessionEntryFailure } from '@/features/cc-agent/SessionEntryError';
+import { RemoteQueueStatus } from '@/components/chat/PendingQueueBubble';
+import { makerChatStore } from '@/lib/makerChatStore';
 import { Spinner } from '@/components/ui/spinner';
 import { useTabGroupHost } from '@/features/right-sidebar/tabGroupHost';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
@@ -106,6 +108,22 @@ export function BotSessionView() {
   return <BotSessionGateView key={JSON.stringify([owner.dataOwnerId, owner.generation, botId, sessionId])} />;
 }
 
+function UnconfirmedOutboxMessages({ sessionId, deviceId }: { sessionId: string; deviceId: string }) {
+  const pending = useSyncExternalStore(
+    useCallback(notify => makerChatStore.subscribe(sessionId, notify), [sessionId]),
+    () => makerChatStore.getSnapshot(sessionId).pendingQueue,
+  );
+  if (!remoteProjectsStore.hasUnverifiedOutboxOrigin(sessionId, deviceId)) return null;
+  return pending.map(entry => entry.remoteDelivery?.state === 'unconfirmed' ? (
+    <div key={entry.clientId} className="mt-3 border-t border-[var(--border-default)] pt-3 text-13 text-[var(--text-secondary)]">
+      <p className="mb-1 line-clamp-3 select-text text-left whitespace-pre-wrap break-all">{entry.text}</p>
+      <RemoteQueueStatus entry={entry} readOnly={false} hideRetryDelivery onDiscardDelivery={(clientId, delivery) => {
+        makerChatStore.discardRemotePendingMessage(sessionId, clientId, delivery, deviceId);
+      }} />
+    </div>
+  ) : null);
+}
+
 function BotSessionGateView() {
   const readOwner = useRef(getDataOwnerGeneration());
   const { t } = useTranslation();
@@ -136,8 +154,10 @@ function BotSessionGateView() {
   }, [setCompanionVerificationPending, verifying]);
   const oldRemoteOrigin = useStickyRemoteSessionDeviceId(canonicalHomeHere ? sessionId : undefined);
   useLayoutEffect(() => {
-    if (verifiedLocalHome && sessionId) remoteProjectsStore.claimLocalCompanionSessionOrigin(sessionId);
-  }, [verifiedLocalHome, sessionId, oldRemoteOrigin]);
+    if (verifiedLocalHome && sessionId && botId) {
+      remoteProjectsStore.claimLocalCompanionSessionOrigin(sessionId, { companionId: botId, owner: readOwner.current });
+    }
+  }, [verifiedLocalHome, sessionId, botId, oldRemoteOrigin]);
   const homeActor = shadowed && cloud.enabled
     ? cloud.actors.find(actor => actor.externalId === botId && actor.homeDeviceId && actor.homeDeviceId !== cloud.selfDeviceId)
     : undefined;
@@ -271,7 +291,9 @@ function BotSessionGateView() {
     );
   }
   if (oldRemoteOrigin) {
-    return <SessionEntryError reason="failed" onRetry={() => setReloadVersion((value) => value + 1)} />;
+    return <SessionEntryError reason="failed" onRetry={() => setReloadVersion((value) => value + 1)}>
+      {verifiedLocalHome && sessionId && <UnconfirmedOutboxMessages sessionId={sessionId} deviceId={oldRemoteOrigin} />}
+    </SessionEntryError>;
   }
   if (gate.kind !== 'ready' || !sessionId) {
     return <SessionEntryError reason={gate.kind === 'error' ? gate.reason : 'missing'}

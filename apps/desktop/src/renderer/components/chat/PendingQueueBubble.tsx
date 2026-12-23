@@ -49,7 +49,7 @@ export interface PendingQueueBubbleProps {
   onDiscardDelivery?(clientId: string, delivery: RemoteQueueDelivery): void;
 }
 
-function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryDelivery, onDiscardDelivery }: Pick<
+export function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryDelivery, onDiscardDelivery }: Pick<
   PendingQueueBubbleProps, 'entry' | 'readOnly' | 'hideRetryDelivery' | 'onRetryDelivery' | 'onDiscardDelivery'
 >) {
   const { t } = useTranslation();
