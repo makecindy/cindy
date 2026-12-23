@@ -133,8 +133,6 @@ const toggleWorktreeSwitch = async () => {
     fireEvent.click(screen.getByTestId('create-agent-worktree-chip'));
   });
 };
-const refreshButton = () => screen.getByTestId('workspace-sync-header-btn');
-const syncButton = () => screen.getByRole('button', { name: 'newChat.workspaceCapsule.syncNow' });
 const cleanupSummary = (overrides: Partial<WorkspaceClutterSummary> = {}): WorkspaceClutterSummary => ({
   localBranchCount: 8,
   cindyBranchCount: 4,
@@ -149,6 +147,8 @@ const cleanupSummary = (overrides: Partial<WorkspaceClutterSummary> = {}): Works
   tier: 'suggest',
   ...overrides,
 });
+const refreshButton = () => screen.getByTestId('workspace-sync-header-btn');
+const syncButton = () => screen.getByRole('button', { name: 'newChat.workspaceCapsule.syncNow' });
 it('continues waiting for the same remote fetch and shows its final result', async () => {
   const operationId = '8a7768e7-e652-4458-9c15-96af310bc9cb';
   const replies = [
