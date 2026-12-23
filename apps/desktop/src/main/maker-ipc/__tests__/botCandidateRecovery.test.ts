@@ -874,7 +874,7 @@ describe('model group failure handling', () => {
     const message = 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
     const queue = createAsyncQueue<AgentEvent>();
     translateErrorNotification({ threadId: 't', turnId: 'u', willRetry: false, error: { message, codexErrorInfo: 'other' } },
-      queue, { rt: newCodexRuntimeState(), log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } });
+      queue, { rt: newCodexRuntimeState(), log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     queue.end();
     const events: AgentEvent[] = [];
     for await (const event of queue) events.push(event);
