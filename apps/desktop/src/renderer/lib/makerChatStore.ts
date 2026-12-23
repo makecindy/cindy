@@ -3105,6 +3105,7 @@ interface LocalHistoryClear {
   deferredPatch?: string;
   received: Set<string>;
   finishedTaskKeys?: Set<string>;
+  taskSnapshot?: 'queued' | 'read';
   owner: DataOwnerGeneration;
 }
 
@@ -7753,7 +7754,11 @@ const BACKGROUND_TASK_RECONCILE_DELAY_MS = 3000;
 const WAKE_BRIDGE_RECONCILE_MIN_AGE_MS = 10_000;
 const backgroundTaskReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const backgroundTaskReconcileEpoch = new Map<string, number>();
-const backgroundTaskReadBoundaries = new WeakMap<ReadonlySet<string>, number | null>();
+const backgroundTaskReadBoundaries = new WeakMap<ReadonlySet<string>, {
+  boundary?: number;
+  owner: DataOwnerGeneration;
+  epoch: number;
+}>();
 
 const REMOTE_MESSAGE_REPAIR_DELAY_MS = 1_500;
 const remoteMessageRepairTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; noticedAt: number }>();
@@ -7816,20 +7821,25 @@ function cancelBackgroundTaskReconcile(sessionId: string): void {
   }
 }
 
-function scheduleBackgroundTaskReconcile(sessionId: string): void {
+function scheduleBackgroundTaskReconcile(sessionId: string, refreshOnly = false): void {
   cancelBackgroundTaskReconcile(sessionId);
   const reconcileEpochAtSchedule = backgroundTaskReconcileEpoch.get(sessionId) ?? 0;
+  const owner = getDataOwnerGeneration();
   backgroundTaskReconcileTimers.set(
     sessionId,
     setTimeout(() => {
       backgroundTaskReconcileTimers.delete(sessionId);
       if ((backgroundTaskReconcileEpoch.get(sessionId) ?? 0) !== reconcileEpochAtSchedule) return;
-      if (isRemoteSessionSticky(sessionId)) return;
+      if (!isDataOwnerGenerationCurrent(owner) || isRemoteSessionSticky(sessionId)) return;
+      const clear = currentLocalHistoryClear(sessionId);
+      const refresh = clear?.taskSnapshot === 'queued' && _activeViewSessions.has(sessionId);
+      if (refreshOnly && !refresh) return;
       const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sessionId);
       const capturedWakeBridge = makerChatStore.capturePendingWakeBridge(sessionId);
-      if (staleRunningCandidates.size === 0 && capturedWakeBridge.count === 0) return;
+      if (!refresh && staleRunningCandidates.size === 0 && capturedWakeBridge.count === 0) return;
       const api = window.electronAPI?.maker;
       if (!api?.listSessionBackgroundTasks) return;
+      if (refresh) clear.taskSnapshot = 'read';
       void api
         .listSessionBackgroundTasks(sessionId)
         .then(({ tasks, pendingContinuations }) => {
@@ -7839,7 +7849,7 @@ function scheduleBackgroundTaskReconcile(sessionId: string): void {
           ) {
             return;
           }
-          if (isRemoteSessionSticky(sessionId)) return;
+          if (!isDataOwnerGenerationCurrent(owner) || isRemoteSessionSticky(sessionId)) return;
           makerChatStore.seedBackgroundTaskSnapshots(sessionId, tasks, {
             staleRunningCandidates,
             reconcileWakeBridge: capturedWakeBridge,
@@ -7847,6 +7857,7 @@ function scheduleBackgroundTaskReconcile(sessionId: string): void {
               typeof pendingContinuations === 'number' ? pendingContinuations : null,
           });
 
+          if (refreshOnly) return;
           const candidateStillAlive = tasks.some(
             (task) =>
               (typeof task.taskId === 'string' && staleRunningCandidates.has(task.taskId)) ||
@@ -8832,6 +8843,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     if (payload?.sessionId) getRemoteHistoryView(payload.sessionId)?.invalidate();
     const sessionId = payload?.sessionId;
     if (!sessionId || payload.status !== 'closed') return;
+    invalidateBackgroundTaskReconcile(sessionId);
+    cancelBackgroundTaskReconcile(sessionId);
+    backgroundTaskStaleRetrySessions.delete(sessionId);
     bumpInteractionReconcileEpoch(sessionId);
     supersedeInputProjectionRequests(sessionId, { supersedeOperations: true });
     flushPendingTextDelta(sessionId);
@@ -18852,7 +18866,11 @@ export const makerChatStore = {
   captureRunningClaudeTaskIds: (sessionId: string): ReadonlySet<string> => {
     const tasks = sessions.get(sessionId)?.taskUpdates;
     const out = new Set<string>();
-    backgroundTaskReadBoundaries.set(out, appliedClearBoundary(sessionId) ?? null);
+    backgroundTaskReadBoundaries.set(out, {
+      boundary: appliedClearBoundary(sessionId),
+      owner: getDataOwnerGeneration(),
+      epoch: backgroundTaskReconcileEpoch.get(sessionId) ?? 0,
+    });
     if (!tasks) return out;
     for (const task of tasks.values()) {
       if (task.status === 'running' && task.provider === 'claude-code') out.add(task.taskId);
@@ -18880,12 +18898,22 @@ export const makerChatStore = {
     },
   ): void => {
     const candidates = opts?.staleRunningCandidates;
-    const readBoundary = candidates && backgroundTaskReadBoundaries.get(candidates);
-    const boundary = appliedClearBoundary(sessionId);
-    if (readBoundary !== undefined && boundary !== undefined && readBoundary !== boundary) {
+    const read = candidates && backgroundTaskReadBoundaries.get(candidates);
+    if (read && !isDataOwnerGenerationCurrent(read.owner)) return;
+    const clear = currentLocalHistoryClear(sessionId);
+    if (read && clear && !clear.pending && read.boundary !== clear.boundary) {
+      if (read.epoch !== (backgroundTaskReconcileEpoch.get(sessionId) ?? 0)) return;
+      const known = sessions.get(sessionId)?.taskUpdates;
+      if (!clear.taskSnapshot && _activeViewSessions.has(sessionId) && tasks.some(task =>
+        task?.taskId && !known?.has(task.taskId) && !(task.toolUseId && known?.has(task.toolUseId)),
+      )) {
+        clear.taskSnapshot = 'queued';
+        if (!backgroundTaskReconcileTimers.has(sessionId)) scheduleBackgroundTaskReconcile(sessionId, true);
+      }
       if (opts?.reconcileWakeBridge) scheduleBackgroundTaskReconcile(sessionId);
       return;
     }
+    if (read && clear && !clear.pending) clear.taskSnapshot = 'read';
     if (!tasks.length && !(candidates && candidates.size > 0) && !opts?.reconcileWakeBridge?.count)
       return;
     setState(sessionId, (s) => {
