@@ -1427,7 +1427,7 @@ describe('new-task team submission', () => {
       sendMessage: send, dispatchDeferredUiAssignment: vi.fn(), startReviewOnDevice: startReview,
       PI_RUNTIME_SKILL_RETRY_DELAYS_MS: [], dbToMakerAgentKind, remoteDeviceId: deviceId,
       window: { electronAPI: {} }, CINDY_MAKE_ENABLED: true,
-      allCommandsRef: { current: [{ kind: 'desktop', name: 'review' }] }, getHelpCommandsSnapshot: async () => [],
+      allCommandsRef: { current: [{ kind: 'desktop', name: 'review' }] }, allCommandsSessionIdRef: { current: sessionId }, getHelpCommandsSnapshot: async () => [],
       reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch,
       t: (key: string) => key, toast: { error: errors },
     };
@@ -4404,7 +4404,7 @@ describe('plugin engine draft collaboration', () => {
       PI_RUNTIME_SKILL_RETRY_DELAYS_MS: [], dbToMakerAgentKind, remoteDeviceId: 'task-computer',
       window: { electronAPI: {} }, CINDY_MAKE_ENABLED: true,
       rewriteBuiltInSkillDraftForSend: rewriteBuiltIn,
-      allCommandsRef: { current: [] }, getHelpCommandsSnapshot: async () => [],
+      allCommandsRef: { current: [] }, allCommandsSessionIdRef: { current: sessionId }, getHelpCommandsSnapshot: async () => [],
       reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch,
       t: (key: string) => key, toast: { error: errors },
     };
