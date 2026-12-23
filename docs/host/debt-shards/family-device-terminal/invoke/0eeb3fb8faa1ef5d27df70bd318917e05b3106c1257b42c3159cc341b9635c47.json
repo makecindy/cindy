@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "device-terminal:stop",
+  "row": "| `device-terminal:stop` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}
