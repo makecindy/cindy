@@ -10699,7 +10699,7 @@
         "hostTools_handoff": "Session Messaging",
         "hostTools_handoffDetail": "Use Cindy’s session tools to send messages to existing sessions. Operations needing a current session require an explicit session target.",
         "hostTools_usage": "Read usage and computer group status",
-        "hostTools_usageDetail": "Read IDs, plans, quota windows and update times for local Claude/Codex accounts connected to your Cindy account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on this computer or other authorized computers on the same account. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings. Read quota for a session you can access, including on an authorized computer on your account or through a share that allows quota viewing.",
+        "hostTools_usageDetail": "Read IDs, plans, quota windows and update times for Claude/Codex accounts connected to your Cindy account on this computer or other authorized computers on the same account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on those computers. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings. Read quota for a session you can access, including on an authorized computer on your account or through a share that allows quota viewing.",
         "hostTools_github": "GitHub PRs and session associations",
         "hostTools_githubDetail": "On this computer or other connected computers on the same Cindy account, read GitHub pull request status, changes and details, and find or manage links between pull requests and sessions.",
         "hostTools_settings": "App Settings",
@@ -22972,7 +22972,7 @@
           "sessions_dispatch": "Create or wake {{appName}} sessions and deliver messages",
           "feishu_read": "List recently-active chats; fetch recent messages from a chat (group or DM)",
           "settings_read": "Read your share members and allowed models on this computer or other authorized computers on the same account; no changes",
-          "usage_read": "Read IDs, plans, quota windows and update times for local Claude/Codex accounts connected to your Cindy account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on this computer or other authorized computers on the same account. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings."
+          "usage_read": "Read IDs, plans, quota windows and update times for Claude/Codex accounts connected to your Cindy account on this computer or other authorized computers on the same account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on those computers. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings."
         },
         "capabilityWarn": {
           "ghostMissing": "Requires the “{{name}}” plugin, which is not installed — this capability will fail at run time",
