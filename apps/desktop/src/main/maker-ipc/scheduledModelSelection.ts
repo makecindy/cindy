@@ -89,7 +89,14 @@ export interface ScheduledModelSelectionLease {
   selection: ScheduledModelSelection;
 }
 
+interface ScheduledBaselinePreSendOptions {
+  scheduled?: boolean;
+  hasImages?: boolean;
+  signal?: AbortSignal;
+}
+
 export function createScheduledModelScope(deps: {
+  recoverDisabledBaseline?(sessionId: string, expectedBaseline: string, options: ScheduledBaselinePreSendOptions): Promise<boolean>;
   read: (sessionId: string) => Promise<{
     profile: Omit<ScheduledModelSelection, 'effort'> & {
       effort: ScheduledModelSelection['effort'] | '';
@@ -176,21 +183,31 @@ export function createScheduledModelScope(deps: {
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope creation');
       return scopeId;
     },
-    async restore(sessionId: string, expectedScopeId?: string): Promise<void> {
+    async restore(sessionId: string, expectedScopeId?: string, preSend?: ScheduledBaselinePreSendOptions): Promise<void> {
       if (deps.isBusy(sessionId)) return;
       const owner = deps.ownerEpoch?.();
       const row = await deps.read(sessionId);
       assertOwner(owner);
       const baseline = parseScheduledModelBaseline(row?.baseline);
-      if (!baseline || (expectedScopeId && baseline.scopeId !== expectedScopeId)) return;
+      if (!row || !baseline || (expectedScopeId && baseline.scopeId !== expectedScopeId)) return;
       if (baseline.pendingBotProfileVersion) return;
+      const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
+      if (preSend && !choice && deps.recoverDisabledBaseline) {
+        const recovered = await deps.recoverDisabledBaseline(sessionId, row.baseline!, preSend);
+        assertOwner(owner);
+        if (recovered) return;
+        const current = await deps.read(sessionId);
+        assertOwner(owner);
+        if (!current || current.baseline !== row.baseline || current.pendingModelChoice !== row.pendingModelChoice) {
+          throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before restoration');
+        }
+      }
       if (row && deps.clearNoop && isNoopScheduledModelBaseline(baseline, row.profile)) {
         const cleared = await deps.clearNoop(sessionId, row.baseline!, baseline);
         assertOwner(owner);
         if (!cleared) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
         return;
       }
-      const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
       if (choice?.kind === 'route' || choice?.kind === 'manual') return;
       const restoreProfile = deps.resolveRestoreProfile ? deps.resolveRestoreProfile(baseline) : baseline;
       let restoredProfile: void | ScheduledModelSelection;
@@ -214,10 +231,10 @@ export function createScheduledModelScope(deps: {
         ...(restoredProfile ? { restoredProfile } : {}),
       });
     },
-    async restoreBeforeSend(sessionId: string): Promise<void> {
+    async restoreBeforeSend(sessionId: string, options: ScheduledBaselinePreSendOptions = {}): Promise<void> {
       const owner = deps.ownerEpoch?.();
       try {
-        await scope.restore(sessionId);
+        await scope.restore(sessionId, undefined, options);
       } catch (error) {
         if (error instanceof ScheduledModelSelectionBusyError || owner !== deps.ownerEpoch?.()) throw error;
         deps.onRestoreDeferred?.(sessionId, error);
