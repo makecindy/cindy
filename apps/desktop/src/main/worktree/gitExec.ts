@@ -111,6 +111,7 @@ export interface GitExecOpts {
   reuseBuiltinFsMonitor?: boolean;
   repairSafeDirectory?: boolean;
   extraEnv?: Record<string, string>;
+  allowLazyFetch?: boolean;
   timeoutMs?: number;
   idleTimeoutMs?: number;
   deadlineAtMs?: number;
@@ -740,13 +741,19 @@ export async function gitExec(
   const assertCurrent = admission?.assertCurrent;
   if (assertCurrent) {
     const assertBeforeSpawn = opts?.assertBeforeSpawn;
+    const allowLazyFetch = opts?.allowLazyFetch === true && !admission?.readingResult;
     opts = {
       ...opts,
       assertBeforeSpawn: () => { assertBeforeSpawn?.(); assertCurrent(); },
       repairSafeDirectory: false,
       disableAutoMaintenance: true,
       ...(admission?.readingResult && { disableFsMonitor: true, reuseBuiltinFsMonitor: false }),
-      extraEnv: { ...opts?.extraEnv, ...(admission?.readingResult && { GIT_OPTIONAL_LOCKS: '0' }), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+      extraEnv: {
+        ...opts?.extraEnv,
+        ...(admission?.readingResult && { GIT_OPTIONAL_LOCKS: '0' }),
+        ...(!allowLazyFetch && { GIT_NO_LAZY_FETCH: '1' }),
+        GIT_TERMINAL_PROMPT: '0',
+      },
     };
   }
   const operation = currentOperationBudget();

@@ -33,7 +33,9 @@ import {
   GitExecError,
   isGitProcessTreeAlive,
   normalizeSafeDirectorySpelling,
+  readCommittedGitResult,
   safeDirectorySpellings,
+  withWorktreeGitAdmission,
 } from '../gitExec';
 import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
 import { runWithLowPriorityGit } from '../gitPriority';
@@ -1269,5 +1271,46 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
     );
     state.child.emit('close', 0, null);
     await expect(pending).resolves.toEqual({ stdout: '', stderr: '' });
+  });
+
+  it('keeps GIT_NO_LAZY_FETCH=1 by default under worktree admission, honors allowLazyFetch on writes, ignores it in readingResult, and always keeps GIT_TERMINAL_PROMPT=0', async () => {
+    setPlatform('linux');
+    vi.stubEnv('GIT_NO_LAZY_FETCH', '');
+    delete process.env.GIT_NO_LAZY_FETCH;
+    try {
+      const defState = installExecFileMock();
+      const defRun = withWorktreeGitAdmission(() => {}, () => gitExec(['status'], '/repo'));
+      defState.child.emit('close', 0, null);
+      await defRun;
+      const defEnv = mocks.spawn.mock.calls.at(-1)![2].env as Record<string, string | undefined>;
+      expect(defEnv.GIT_NO_LAZY_FETCH).toBe('1');
+      expect(defEnv.GIT_TERMINAL_PROMPT).toBe('0');
+
+      const optState = installExecFileMock();
+      const optRun = withWorktreeGitAdmission(() => {}, () =>
+        gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', 'HEAD'], '/repo', { allowLazyFetch: true }));
+      optState.child.emit('close', 0, null);
+      await optRun;
+      const optEnv = mocks.spawn.mock.calls.at(-1)![2].env as Record<string, string | undefined>;
+      expect(optEnv.GIT_NO_LAZY_FETCH).toBeUndefined();
+      expect(optEnv.GIT_TERMINAL_PROMPT).toBe('0');
+
+      const readState = installExecFileMock();
+      const readRun = withWorktreeGitAdmission(
+        () => { throw new Error('write admission lost'); },
+        () => readCommittedGitResult(() =>
+          gitExec(['status'], '/repo', { allowLazyFetch: true })),
+        undefined,
+        { assertCurrent: () => {} },
+      );
+      readState.child.emit('close', 0, null);
+      await readRun;
+      const readEnv = mocks.spawn.mock.calls.at(-1)![2].env as Record<string, string | undefined>;
+      expect(readEnv.GIT_NO_LAZY_FETCH).toBe('1');
+      expect(readEnv.GIT_OPTIONAL_LOCKS).toBe('0');
+      expect(readEnv.GIT_TERMINAL_PROMPT).toBe('0');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
