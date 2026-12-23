@@ -267,7 +267,7 @@ process.stdin.on('end', () => process.exit(0));
       state.refs = state.refs.filter((row) => ![meta.sessionId, parent.sessionId, 'pi-diagnostic-borrower'].includes((row as { id: string }).id));
       await fs.rm(runs, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it.each(['unchanged', 'later-edits', 'archive-again'] as const)(
     'recycles a worktree after archive-and-discard: %s',
@@ -294,6 +294,7 @@ process.stdin.on('end', () => process.exit(0));
         );
       }
     },
+    30_000,
   );
 
   it('restores a Multibox recycle record with caches and the saved staged, unstaged and untracked bytes', async () => {

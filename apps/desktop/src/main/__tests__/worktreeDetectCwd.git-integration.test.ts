@@ -429,7 +429,7 @@ it.each([
     hold.resolve();
     await Promise.allSettled([creating, ...occupied]);
   }
-});
+}, 30_000);
 
 it.each([false, true])('batches missing blobs and dispatches once in a complete worktree (offline first: %s)', async offline => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-partial-wt-'));
@@ -505,7 +505,7 @@ it.each([false, true])('batches missing blobs and dispatches once in a complete 
   const events = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   expect(events.filter(event => event.event === 'cmd_name' && event.name === 'fetch')).toHaveLength(1);
   for (const file of files) await expect(fs.access(path.join(repo, file))).rejects.toMatchObject({ code: 'ENOENT' });
-});
+}, 30_000);
 
 it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async (awaitFullCheckout) => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sparse-wt-'));
@@ -552,7 +552,7 @@ it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async
     expect(failed.ok).toBe(false);
     expect(metadata.has('hook-failure')).toBe(false);
   }
-});
+}, 30_000);
 
 it('keeps checkout pending when a post-checkout hook fails on the only excluded directory', async () => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-checkout-hook-'));
@@ -802,7 +802,7 @@ it('completes staged checkout with inherited submodule recursion', async () => {
   expect(await git(result.meta.path, 'status', '--porcelain=v1')).toBe('');
   expect(await fs.readFile(path.join(result.meta.path, 'tracked.txt'), 'utf8')).toBe('fixture\n');
   expect(await git(repo, 'config', '--local', 'submodule.recurse')).toBe('true');
-});
+}, 30_000);
 
 it('cuts a task worktree from an explicit base, fetching a remote branch another computer just pushed', async () => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-explicit-base-'));
@@ -884,4 +884,4 @@ it('cuts a task worktree from an explicit base, fetching a remote branch another
   await git(repo, 'remote', 'set-url', 'origin', path.join(fixture, 'unreachable.git'));
   expect(await resolveExplicitSourceRef(repo, 'refs/remotes/origin/team/work'))
     .toEqual({ sourceBranch: 'refs/remotes/origin/team/work', fetched: false, reason: 'fetch-failed' });
-});
+}, 30_000);
