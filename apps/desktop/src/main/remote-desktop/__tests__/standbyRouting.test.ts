@@ -761,6 +761,48 @@ describe('Windows lock-screen capture routing', () => {
     expect(refreshed.displays[0].id).toBe(initial ? 'win:DISPLAY1' : '1');
   });
 
+  it.each([true, false])('does not lose a pending selection when another probe changes providers from %s', async initial => {
+    const ready = vi.fn(async () => initial);
+    const h = createStandbyHarness({ platform: 'win32', windowsLockScreenReady: ready, daemonCaps });
+    const first = await h.route('phone', { op: 'capabilities' }) as RemoteDesktopCapabilities;
+    ready.mockResolvedValue(!initial);
+    const second = await h.route('phone', { op: 'capabilities' }) as RemoteDesktopCapabilities;
+    expect(second.displays[0].id).not.toBe(first.displays[0].id);
+    const { lease } = await h.route('phone', { ...start, displayId: first.displays[0].id }) as { lease: string };
+    expect(h.embedded.controller.hasLease(lease)).toBe(initial);
+    await h.route('phone', { op: 'stop', lease });
+  });
+
+  it.each([true, false])('reconnects to the selected Windows display after the last lease ends (embedded=%s)', async initial => {
+    const ready = vi.fn(async () => initial);
+    const h = createStandbyHarness({ platform: 'win32', windowsLockScreenReady: ready, daemonCaps });
+    const viewer = new RemoteDesktopViewerSession(<T,>(req: unknown) => h.route('phone', req) as Promise<T>);
+    const first = await viewer.connect({ isCurrent: () => true });
+    await viewer.stop();
+    h.cancel('phone');
+    ready.mockResolvedValue(!initial);
+    const displayId = first.lease.display.id;
+    const resumed = await viewer.connect({ isCurrent: () => true, displayId, requireDisplay: true, resume: true });
+    expect(resumed.lease.display.id).toBe(displayId);
+    expect(h.embedded.controller.hasLease(resumed.lease.lease)).toBe(initial);
+    await viewer.stop();
+  });
+
+  it('keeps the target and requires privacy confirmation on a protected daemon reconnect', async () => {
+    const caps = { ...daemonCaps, privacyScreen: true, privacyScreenOnStart: true };
+    const h = createStandbyHarness({ platform: 'win32', windowsLockScreenReady: async () => true, daemonCaps: caps });
+    const viewer = new RemoteDesktopViewerSession(<T,>(req: unknown) => h.route('phone', req) as Promise<T>);
+    await expect(viewer.connect({
+      isCurrent: () => true, displayId: 'win:DISPLAY1', requireDisplay: true,
+      requirePrivacy: () => true, control: true, resume: true,
+    })).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(h.requestDesktop).toHaveBeenCalledWith('phone', expect.objectContaining({
+      op: 'start', displayId: 'win:DISPLAY1', privacyScreenOnStart: true,
+    }));
+    expect(h.requestDesktop).toHaveBeenLastCalledWith('phone', { op: 'stop', lease: 'daemon-lease-1' });
+    expect(h.embedded.controller.state).toBeNull();
+  });
+
   it('honors cancellation during the Windows service probe before starting capture', async () => {
     const probe = Promise.withResolvers<boolean>();
     const entered = Promise.withResolvers<void>();
@@ -771,7 +813,7 @@ describe('Windows lock-screen capture routing', () => {
         return probe.promise;
       },
     });
-    const pending = h.route('phone', start);
+    const pending = h.route('phone', { ...start, displayId: 'legacy-display' });
     await entered.promise;
     h.cancel('phone');
     probe.resolve(true);

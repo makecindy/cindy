@@ -53,6 +53,17 @@ function fixture() {
     session: new RemoteDesktopViewerSession(request as DesktopViewerRequest),
   };
 }
+it("keeps explicit selection fail-closed when a legacy host ignores the display hint", async () => {
+  const { request, session } = fixture();
+  await expect(session.connect({
+    displayId: "win:DISPLAY2",
+    requireDisplay: true,
+    isCurrent: () => true,
+  })).rejects.toThrow("DESKTOP_DISPLAY_MISSING");
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0][0]).toEqual({ op: "capabilities", displayId: "win:DISPLAY2" });
+});
+
 it("numbers duplicate monitor labels from older hosts and respects the selected id", async () => {
   const { request, session } = fixture();
   const display = { id: "a", name: "DELL", width: 2560, height: 1440 };

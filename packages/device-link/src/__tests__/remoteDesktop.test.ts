@@ -15,6 +15,15 @@ import { REMOTE_INVOKE_ALLOWLIST, PUSH_FORWARD_ALLOWLIST } from "../allowlist";
 import { mergeAgentNetDeviceRow, normalizeAgentNetReportedName } from "../deviceNameMerge";
 import type { DeviceView } from "../protocol";
 
+it("accepts an optional bounded display hint without changing legacy capabilities requests", () => {
+  const request = { op: "capabilities" };
+  expect(parseRemoteDesktopRequest(request)).toEqual(request);
+  for (const displayId of ["win:DISPLAY2", "-123", "a".repeat(128)])
+    expect(parseRemoteDesktopRequest({ ...request, displayId })).toEqual({ ...request, displayId });
+  for (const displayId of ["", null, 5, "a".repeat(129)])
+    expect(() => parseRemoteDesktopRequest({ ...request, displayId })).toThrow("INVALID_REQUEST");
+});
+
 it("validates physical display switches and keeps window moves out of raw input", () => {
   const request = { op: "switchDisplay", lease: "lease", displayId: "2", serial: 42 };
   expect(parseRemoteDesktopRequest(request)).toEqual(request);

@@ -110,7 +110,6 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
   const protectedPeers = new Set<string>();
   const displacedPeers = new Set<string>();
   const activeStarts = new Set<StartToken>();
-  const windowsDisplays = new Map<string, { standby: boolean; ids: Set<string> }>();
   let embeddedSessionKind: 'desktop' | 'handoff' | 'screen' | null = null;
   let pendingDaemonSession: {
     service: StandbyRemoteDesktopService;
@@ -341,29 +340,14 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     return Boolean(access?.capture && access.control);
   }
 
-  function rememberWindowsDisplays(peer: string, caps: unknown, standby: boolean): void {
-    if (deps.platform() !== 'win32' || !deps.windowsLockScreenReady) return;
-    windowsDisplays.delete(peer);
-    const displays = (caps as Partial<RemoteDesktopCapabilities> | null)?.displays;
-    if (!Array.isArray(displays) || !displays.length || !deps.isAuthorized(peer)) return;
-    if (windowsDisplays.size >= TRACKED_LEASE_LIMIT) {
-      const oldest = windowsDisplays.keys().next().value;
-      if (oldest !== undefined) windowsDisplays.delete(oldest);
-    }
-    windowsDisplays.set(peer, { standby, ids: new Set(displays.map(display => display.id)) });
-  }
-
   async function canStartOnStandby(
     service: StandbyRemoteDesktopService,
-    peer: string,
     displayId?: string,
   ): Promise<boolean> {
     if (deps.platform() !== 'win32' || !deps.windowsLockScreenReady) return standbyPermissionsReady(service);
     if (activeDaemonSession(service)) return true;
-    const advertised = windowsDisplays.get(peer);
-    if (displayId !== undefined && advertised?.ids.has(displayId)) {
-      return advertised.standby && standbyPermissionsReady(service);
-    }
+    if (displayId && /^win:[A-Za-z0-9_-]{1,48}$/.test(displayId)) return standbyPermissionsReady(service);
+    if (displayId && /^-?\d+$/.test(displayId)) return false;
     if (await deps.windowsLockScreenReady()) return Boolean(await resolveActiveDaemonSession(service));
     return standbyPermissionsReady(service);
   }
@@ -486,8 +470,6 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
   }
 
   function cancel(peer?: string): void {
-    if (peer === undefined) windowsDisplays.clear();
-    else windowsDisplays.delete(peer);
     for (const token of activeStarts) {
       if (!peer || token.peer === peer) token.cancelled = true;
     }
@@ -515,17 +497,14 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
         deps.hasEmbeddedState() &&
         embeddedSessionKind !== 'handoff' &&
         embeddedSessionKind !== 'screen';
-      if (service?.isDesktopStandby && !embeddedBlocksDaemon && (await canStartOnStandby(service, peer))) {
+      if (service?.isDesktopStandby && !embeddedBlocksDaemon && (await canStartOnStandby(service, parsed.displayId))) {
         const caps = await service.requestDesktop(peer, value);
         const merged = mergeStandbyCapabilities(caps, deps.platform());
         if (!deps.isAuthorized(peer) && merged && typeof merged === 'object')
           delete (merged as Partial<RemoteDesktopCapabilities>).privacyScreenOnStart;
-        rememberWindowsDisplays(peer, merged, true);
         return merged;
       }
-      const caps = await deps.requestEmbedded(peer, value, source);
-      rememberWindowsDisplays(peer, caps, false);
-      return caps;
+      return deps.requestEmbedded(peer, value, source);
     }
     if (parsed.op === 'start') {
       const token: StartToken = { peer, cancelled: false };
@@ -577,7 +556,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
               if (!parsed.takeover || !embeddedIsSpecial) {
                 return await startEmbedded(token, peer, value, source, 'desktop', isResume);
               }
-              if (await canStartOnStandby(service, peer, parsed.displayId)) {
+              if (await canStartOnStandby(service, parsed.displayId)) {
                 assertStartCurrent(token);
                 const daemonCaps = await service.requestDesktop(peer, { op: 'capabilities' });
                 assertStartCurrent(token);
@@ -609,7 +588,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
             }
             const activeBefore = await resolveActiveDaemonSession(service);
             assertStartCurrent(token);
-            if (activeBefore || (await canStartOnStandby(service, peer, parsed.displayId))) {
+            if (activeBefore || (await canStartOnStandby(service, parsed.displayId))) {
               assertStartCurrent(token);
               if (token.protectedDisplay !== undefined) {
                 const caps = await service.requestDesktop(peer, { op: 'capabilities' });
