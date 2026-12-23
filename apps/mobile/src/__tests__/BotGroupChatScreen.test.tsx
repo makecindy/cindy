@@ -5819,6 +5819,254 @@ describe('main group timeline unread divider', () => {
     expect(byId('botGroup.jumpToLatest')).not.toBeNull();
   });
 
+  it('stops stringifying every overlapping row on each stream frame once the reading window reaches the tail', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const tail = rows(1101, 100);
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1101, 50), plans: [], next: '1150' });
+    const threadMeta = { shares: {}, readSeq: '1100' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1101')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1200')).not.toBeNull();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      const viewStringifies = () => stringify.mock.calls.filter(([value]) => typeof value === 'object' && value !== null
+        && !Array.isArray(value) && 'mentions' in value).length;
+      let stringified = viewStringifies();
+      const streaming = message('msg1150', 1150, { content: 'Streaming reply', serverSequence: '1150' });
+      const first = [...tail.slice(0, 49), streaming, ...tail.slice(50)];
+      await render(group({ serverBacked: true, messages: first, hasMoreBefore: true }), 'ready', undefined, '');
+      expect(inReadingTimeline('botGroup.row.msg1150')?.textContent).toContain('Streaming reply');
+      expect(stringify).toHaveBeenCalled();
+      expect(viewStringifies() - stringified).toBe(0);
+
+      stringified = viewStringifies();
+      const outside = message('msg1200', 1200, { content: 'Newer reply', serverSequence: '1200' });
+      await render(group({ serverBacked: true, messages: [...first.slice(0, 99), outside], hasMoreBefore: true }), 'ready', undefined, '');
+      expect(inReadingTimeline('botGroup.row.msg1200')?.textContent).toContain('Newer reply');
+      expect(viewStringifies() - stringified).toBe(0);
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
+  it('stops rendering the screen once more per stream frame once the reading window reaches the tail', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const tail = rows(1101, 100);
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1101, 50), plans: [], next: '1150' });
+    const threadMeta = { shares: {}, readSeq: '1100' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1101')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1200')).not.toBeNull();
+    let rendered = h.hookCalls.mock.calls.length;
+    const outside = message('msg1200', 1200, { content: 'Newer reply', serverSequence: '1200' });
+    await render(group({ serverBacked: true, messages: [...tail.slice(0, 99), outside], hasMoreBefore: true }), 'ready', undefined, '');
+    const outsideRenders = h.hookCalls.mock.calls.length - rendered;
+    expect(inReadingTimeline('botGroup.row.msg1200')?.textContent).toContain('Newer reply');
+
+    rendered = h.hookCalls.mock.calls.length;
+    const streaming = message('msg1150', 1150, { content: 'Streaming reply', serverSequence: '1150' });
+    await render(group({ serverBacked: true, messages: [...tail.slice(0, 49), streaming, ...tail.slice(50, 99), outside], hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1150')?.textContent).toContain('Streaming reply');
+    expect(outsideRenders).toBeGreaterThan(0);
+    expect(h.hookCalls.mock.calls.length - rendered).toBe(outsideRenders);
+  });
+
+  it('keeps removing deleted rows and patching older rows from messageUpdates once the reading window reaches the tail', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const tail = rows(1101, 100);
+    const older = rows(1051, 100);
+    older[1] = message('msg1052', 1052, {
+      content: 'Reply to 1051',
+      serverSequence: '1052',
+      quote: { messageId: 'msg1051', authorName: 'A', authorKind: 'user', excerpt: 'Seq 1051', attachmentCount: 0, attachmentName: null, sequence: 1051 },
+    });
+    const loadForward = vi.fn().mockResolvedValue({ messages: older, plans: [], next: '1150' });
+    const threadMeta = { shares: {}, readSeq: '1050' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1051')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1200')).not.toBeNull();
+
+    await render(group({
+      serverBacked: true,
+      messages: tail.slice(1),
+      hasMoreBefore: true,
+      messageUpdates: [
+        message('msg1101', 1101, { content: '', serverSequence: '1101', deleted: true }),
+        message('msg1051', 1051, { content: '', serverSequence: '1051', deleted: true }),
+        message('msg1060', 1060, { content: 'Edited 1060 live', serverSequence: '1060' }),
+      ],
+    }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1051')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1052')?.textContent).toContain('groupChat.quote.deleted');
+    expect(inReadingTimeline('botGroup.row.msg1060')?.textContent).toContain('Edited 1060 live');
+    expect(inReadingTimeline('botGroup.row.msg1200')).not.toBeNull();
+  });
+
+  it('catches shadowed window rows up when the reading window falls behind the tail again', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const quote = { messageId: 'msg1104', authorName: 'A', authorKind: 'user' as const, excerpt: 'Seq 1104', attachmentCount: 0, attachmentName: null, sequence: 1104 };
+    const tail = rows(1101, 100);
+    tail[5] = message('msg1106', 1106, { content: 'Reply to 1104', serverSequence: '1106', quote });
+    const loadForward = vi.fn().mockResolvedValue({ messages: tail.slice(0, 50), plans: [], next: '1150' });
+    const threadMeta = { shares: {}, readSeq: '1100' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1200')).not.toBeNull();
+
+    const edited = message('msg1105', 1105, { content: 'Edited 1105', serverSequence: '1105' });
+    const quoted = message('msg1106', 1106, { content: 'Reply to 1104', serverSequence: '1106', quote: { ...quote, originalDeleted: true } });
+    await render(group({
+      serverBacked: true,
+      messages: [...tail.slice(0, 3), edited, quoted, ...tail.slice(6)],
+      messageUpdates: [message('msg1104', 1104, { content: '', serverSequence: '1104', deleted: true })],
+      hasMoreBefore: true,
+    }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1104')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('Edited 1105');
+    expect(inReadingTimeline('botGroup.row.msg1106')?.textContent).toContain('groupChat.quote.deleted');
+
+    await render(group({ serverBacked: true, messages: rows(1201, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1201')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1150')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1104')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('Edited 1105');
+    expect(inReadingTimeline('botGroup.row.msg1106')?.textContent).toContain('groupChat.quote.deleted');
+  });
+
+  it('does not replay a deferred copy over a window row patched after it left the latest page', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const tail = rows(1101, 100);
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1101, 50), plans: [], next: '1150' });
+    const threadMeta = { shares: {}, readSeq: '1100' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
+
+    const once = message('msg1105', 1105, { content: 'Edited once', serverSequence: '1105' });
+    await render(group({ serverBacked: true, messages: [...tail.slice(0, 4), once, ...tail.slice(5)], hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('Edited once');
+
+    const twice = message('msg1105', 1105, { content: 'Edited twice', serverSequence: '1105' });
+    await render(group({ serverBacked: true, messages: rows(1111, 100), messageUpdates: [twice], hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1200')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('Edited twice');
+
+    await render(group({ serverBacked: true, messages: rows(1201, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1201')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('Edited twice');
+  });
+
+  it('replays a deferred edit as soon as its row leaves the latest page, before the whole window is separate', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const tail = rows(1101, 100);
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1101, 50), plans: [], next: '1150' });
+    const threadMeta = { shares: {}, readSeq: '1100' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1101')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1200')).not.toBeNull();
+
+    const edited = message('msg1105', 1105, { content: 'Edited 1105', serverSequence: '1105' });
+    const editedOnce = message('msg1104', 1104, { content: 'Edited 1104 once', serverSequence: '1104' });
+    await render(group({ serverBacked: true, messages: [...tail.slice(0, 3), editedOnce, edited, ...tail.slice(5)], hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('Edited 1105');
+
+    const editedTwice = message('msg1104', 1104, { content: 'Edited 1104 twice', serverSequence: '1104' });
+    await render(group({ serverBacked: true, messages: rows(1106, 100), messageUpdates: [editedTwice], hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1205')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1150')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1103')?.textContent).toContain('Seq 1103');
+    expect(inReadingTimeline('botGroup.row.msg1104')?.textContent).toContain('Edited 1104 twice');
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('Edited 1105');
+  });
+
+  it('keeps a hydrated thread share and thread preview when a deferred row is replayed alongside a later loading copy in messageUpdates', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loading = { messageId: 'source-1', threadRootId: 'root-1', status: 'loading' as const, authorKind: 'user' as const,
+      authorBotId: null, authorName: '', sharedByAuthor: false, content: '', attachments: [], createdAt: null, edited: false };
+    const shared = (overrides: Partial<BotGroupRemoteChatData['messages'][number]> = {}) =>
+      message('msg1105', 1105, { authorKind: 'user', authorName: '小文', content: '', serverSequence: '1105', threadShare: loading, ...overrides });
+    const preview = { replies: [{ id: 'reply-1107', authorKind: 'bot' as const, authorBotId: 'mimi', authorName: '咪咪', text: 'Preview reply', attachments: [], createdAt: 1_107_500 }] };
+    const root = (overrides: Partial<BotGroupRemoteChatData['messages'][number]> = {}) =>
+      message('msg1107', 1107, { content: 'Root 1107', serverSequence: '1107', replyCount: 2, ...overrides });
+    const reaction = [{ emoji: '👍', count: 1, me: false }];
+    const windowRows = rows(1101, 50);
+    windowRows[4] = shared();
+    windowRows[6] = root();
+    const tail = rows(1101, 100);
+    tail[4] = shared();
+    tail[6] = root({ threadPreview: preview });
+    const loadForward = vi.fn().mockResolvedValue({ messages: windowRows, plans: [], next: '1150' });
+    const threadMeta = { shares: {}, readSeq: '1100' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('groupChat.thread.sourceLoading');
+    expect(inReadingTimeline('botGroup.thread.msg1107')?.getAttribute('aria-description')).toContain('咪咪: Preview reply');
+
+    const hydrated = { ...loading, status: 'available' as const, authorName: '黄小文', content: 'Shared reply body', createdAt: 1000 };
+    await render(group({ serverBacked: true, messages: [...tail.slice(0, 4), shared({ threadShare: hydrated }), ...tail.slice(5)], hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('Shared reply body');
+
+    await render(group({ serverBacked: true, messages: rows(1201, 100), messageUpdates: [shared({ reactions: reaction }), root({ reactions: reaction })], hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1201')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('Shared reply body');
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('👍');
+    expect(inReadingTimeline('botGroup.row.msg1107')?.textContent).toContain('👍');
+    expect(inReadingTimeline('botGroup.thread.msg1107')?.getAttribute('aria-description')).toContain('咪咪: Preview reply');
+  });
+
+  it('keeps a hydrated thread share and thread preview a shadowed row received before the latest page reloaded it as loading', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loading = { messageId: 'source-1', threadRootId: 'root-1', status: 'loading' as const, authorKind: 'user' as const,
+      authorBotId: null, authorName: '', sharedByAuthor: false, content: '', attachments: [], createdAt: null, edited: false };
+    const shared = (overrides: Partial<BotGroupRemoteChatData['messages'][number]> = {}) =>
+      message('msg1105', 1105, { authorKind: 'user', authorName: '小文', content: '', serverSequence: '1105', threadShare: loading, ...overrides });
+    const preview = { replies: [{ id: 'reply-1107', authorKind: 'bot' as const, authorBotId: 'mimi', authorName: '咪咪', text: 'Preview reply', attachments: [], createdAt: 1_107_500 }] };
+    const root = (overrides: Partial<BotGroupRemoteChatData['messages'][number]> = {}) =>
+      message('msg1107', 1107, { content: 'Root 1107', serverSequence: '1107', replyCount: 2, ...overrides });
+    const reaction = [{ emoji: '👍', count: 1, me: false }];
+    const windowRows = rows(1101, 50);
+    windowRows[4] = shared();
+    windowRows[6] = root();
+    const tail = rows(1101, 100);
+    tail[4] = shared();
+    tail[6] = root({ threadPreview: preview });
+    const loadForward = vi.fn().mockResolvedValue({ messages: windowRows, plans: [], next: '1150' });
+    const threadMeta = { shares: {}, readSeq: '1100' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('groupChat.thread.sourceLoading');
+    expect(inReadingTimeline('botGroup.thread.msg1107')?.getAttribute('aria-description')).toContain('咪咪: Preview reply');
+
+    const hydrated = { ...loading, status: 'available' as const, authorName: '黄小文', content: 'Shared reply body', createdAt: 1000 };
+    await render(group({ serverBacked: true, messages: [...tail.slice(0, 4), shared({ threadShare: hydrated }), ...tail.slice(5)], hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('Shared reply body');
+
+    const reloaded = rows(1101, 100);
+    reloaded[4] = shared({ reactions: reaction });
+    reloaded[6] = root({ reactions: reaction });
+    await render(group({ serverBacked: true, messages: reloaded, hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('groupChat.thread.sourceLoading');
+
+    await render(group({ serverBacked: true, messages: rows(1201, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1201')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('Shared reply body');
+    expect(inReadingTimeline('botGroup.row.msg1105')?.textContent).toContain('👍');
+    expect(inReadingTimeline('botGroup.row.msg1107')?.textContent).toContain('👍');
+    expect(inReadingTimeline('botGroup.thread.msg1107')?.getAttribute('aria-description')).toContain('咪咪: Preview reply');
+  });
+
   it('shows the unread divider before the first unread main message on server groups and suppresses it for live arrivals after an already-read entry', async () => {
     const messages = [
       message('m1', 1, { serverSequence: '1', authorBotId: 'mimi', authorName: '咪咪', content: 'Already read', createdAt: 1_000 }),

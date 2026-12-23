@@ -424,11 +424,32 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   useEffect(() => {
     if (separate && !page.failed && !page.messages.length) loadForward();
   }, [separate, page, loadForward]);
+  const deferredPatches = useMemo(() => new Map<string, { latest: BotGroupMessageView; window: BotGroupMessageView }>(), [reading]);
   useLayoutEffect(() => {
     if (!latestGroup || start === null) return;
     const updates = new Map<string, BotGroupMessageView>();
-    for (const message of latestGroup.messages) updates.set(message.id, message);
+    const shadowed = separate ? null : new Set<string>();
+    for (const message of latestGroup.messages) {
+      updates.set(message.id, message);
+      shadowed?.add(message.id);
+    }
     for (const message of latestGroup.messageUpdates ?? []) updates.set(message.id, message);
+    const keepHydrated = (latest: BotGroupMessageView, earlier?: BotGroupMessageView): BotGroupMessageView => {
+      if (!earlier || latest.deleted) return latest;
+      const threadShare = earlier.threadShare?.status === 'available' && latest.threadShare?.status === 'loading' ? earlier.threadShare : undefined;
+      const threadPreview = earlier.threadPreview && !latest.threadPreview && (latest.replyCount ?? 0) > 0 ? earlier.threadPreview : undefined;
+      return threadShare || threadPreview ? { ...latest, ...(threadShare ? { threadShare } : {}), ...(threadPreview ? { threadPreview } : {}) } : latest;
+    };
+    if (deferredPatches.size) {
+      const rows = reading.getSnapshot().messages;
+      for (const [id, entry] of deferredPatches) {
+        if (shadowed?.has(id)) continue;
+        deferredPatches.delete(id);
+        if (rows.find(message => message.id === id) !== entry.window) continue;
+        const newer = updates.get(id);
+        updates.set(id, newer ? keepHydrated(newer, entry.latest) : entry.latest);
+      }
+    }
     if (!updates.size) return;
     const deletedIds = new Set<string>();
     for (const [id, message] of updates) {
@@ -444,6 +465,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           continue;
         }
         dropFailureSequence = null;
+        if (shadowed?.has(message.id)) {
+          deferredPatches.set(message.id, { latest: keepHydrated(updates.get(message.id)!, deferredPatches.get(message.id)?.latest), window: message });
+          next.push(message);
+          continue;
+        }
         if (deletedIds.has(message.id)) {
           dropFailureSequence = message.sequence;
           const tombstone = updates.get(message.id)!;
@@ -478,7 +504,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       }
       return changed ? next : messages;
     });
-  }, [latestGroup, reading, start]);
+  }, [latestGroup, reading, start, separate]);
   const group = useMemo(() => !latestGroup || start === null ? latestGroup : {
     ...latestGroup, hasMoreBefore: reading.before !== null,
     messages: separate ? page.messages : mergeReadingMessages(page.messages, latestGroup.messages),
