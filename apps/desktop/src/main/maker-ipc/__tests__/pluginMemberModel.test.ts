@@ -48,6 +48,17 @@ it('uses the bound task or the exact worker session and preserves the host bound
     if (target !== 'dev') expect(d.worker).toHaveBeenCalledWith(target === 'direct' ? 'main' : 'dev', target);
   }
 });
+it('resets effort only when the route explicitly requests the default', async () => {
+  const d = setup();
+  const { agentKind, model, providerId } = route;
+  const base = { agentKind, model, providerId };
+  await changeMemberModel({ ...lead, route: base }, d);
+  await changeMemberModel({ ...lead, route: { ...base, effort: '' } }, d);
+  expect(d.write.mock.calls.map((call) => call[2])).toStrictEqual([
+    { model, providerId },
+    { model, providerId, effort: null },
+  ]);
+});
 it('rejects unrelated workers and rechecks linked projects after confirmation', async () => {
   const d = setup();
   d.worker.mockResolvedValueOnce('other');

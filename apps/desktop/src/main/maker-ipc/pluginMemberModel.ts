@@ -32,7 +32,7 @@ type Dependencies = {
       agentDeviceId?: null;
       model: string;
       providerId: string;
-      effort?: Effort;
+      effort?: Effort | null;
       fastMode?: boolean | 'ultrafast';
     },
     beforeMutation: () => Promise<void>,
@@ -127,7 +127,7 @@ export async function changeMemberModel(r: Request, d: Dependencies) {
       ...(harness !== profile.agentKind ? { harness, agentDeviceId: null } : {}),
       providerId: v.providerId,
       model: v.model,
-      ...(v.effort ? { effort: v.effort as Effort } : {}),
+      ...(v.effort !== undefined ? { effort: (v.effort || null) as Effort | null } : {}),
       ...(v.fastMode !== undefined ? { fastMode: v.fastMode } : {}),
     },
     check,
