@@ -1331,7 +1331,11 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
       if (result.outcome === 'routed' && result.route.agentKind === 'acp' && !result.route.agentDeviceId
         && pluginEngineHostProviderIdFromProviderId(result.route.providerId)) {
         const key = pluginEngineKeyFromProviderId(result.route.providerId);
-        const engines = await deps.dispatchLocal(PLUGIN_ENGINES_INVOKE.LIST, []).catch(() => null);
+        const engines = await deps.dispatchLocal(PLUGIN_ENGINES_INVOKE.LIST, []).catch((error: unknown) => {
+          const code = modelGroupSettlementFailureCode(error);
+          if (code) log.warn('session create model group harness lookup failed %j', { code });
+          return null;
+        });
         deps.assertOwnerCurrent();
         if (key && Array.isArray(engines)) {
           harnessName = asNonEmptyString(asRecord(engines.find(engine => asRecord(engine)?.key === key))?.name);

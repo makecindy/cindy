@@ -103,6 +103,14 @@ describe('runSessionCreateAndEnqueue', () => {
     await ports.writeModelGroupRouteNote('s', { ...resolved, route: { ...resolved.route, providerId: 'acp-plugin:ghost:harness' } });
     expect(dispatchLocal).toHaveBeenCalledTimes(1);
     dispatchLocal.mockClear();
+    warn.mockClear();
+    dispatchLocal.mockRejectedValueOnce(Object.assign(new Error('private details'), { code: 'ECONNRESET' }));
+    await ports.writeModelGroupRouteNote('s', resolved);
+    expect(warn.mock.calls).toEqual([['session create model group harness lookup failed %j', { code: 'ECONNRESET' }]]);
+    expect(dispatchLocal).toHaveBeenLastCalledWith('model-groups:route-note', [
+      { sessionId: 's', note: expect.objectContaining({ modelName: 'Model · Provider' }) },
+    ]);
+    dispatchLocal.mockClear();
     assertOwnerCurrent.mockImplementationOnce(() => { throw new Error('owner changed'); });
     await expect(ports.writeModelGroupRouteNote('s', resolved)).rejects.toThrow('owner changed');
     expect(dispatchLocal).toHaveBeenCalledTimes(1);
