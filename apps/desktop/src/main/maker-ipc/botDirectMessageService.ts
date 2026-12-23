@@ -11,7 +11,7 @@ import { AcceptedCallbackDispatchCancelled } from './acceptedCallbackRunner.js';
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
-import { broadcastMessageDeleted, broadcastMessageRow, createMessage } from '../localDb/ipc/messages.js';
+import { broadcastMessageDeleted, broadcastMessageRow, createMessage, maybeBroadcastSessionListPreview } from '../localDb/ipc/messages.js';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import {
   botDirectMessages,
@@ -128,6 +128,8 @@ export interface BotDirectMessageServiceDeps {
     botId: string,
     beforeRecovery?: () => Promise<void>,
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; errorCode: string; message: string }>;
+  /** Current in memory clear boundary, including a clear still being persisted. */
+  getClearBoundaryMs?: (sessionId: string) => number | null;
   /** True only when the durable input queue already owns this delivery. */
   hasQueuedDelivery?: (sessionId: string, clientId: string) => Promise<boolean>;
   /** Flush the target session's queue snapshot before reporting queue ownership remotely. */
@@ -250,6 +252,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
 
   const pairOf = (left: string, right: string): [string, string] =>
     left.localeCompare(right) <= 0 ? [left, right] : [right, left];
+  const pairLockKey = (left: string, right: string) => pairOf(left, right).join('\u0000');
 
   const hasNewerThreadForPair = async (
     db: ReturnType<typeof getDbClient>['drizzle'],
@@ -325,9 +328,10 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
       agentKind: null,
       createdAt: params.createdAt,
       agentMeta,
-    }, { broadcastOwnerScope: params.ownerScope });
+    }, { broadcastOwnerScope: params.ownerScope, shouldBroadcast: () => false });
     if (anchor.rewindAt !== null) return false;
     let changed = !before;
+    let projectedMeta = anchor.agentMeta;
     const existingMeta = anchor.agentMeta as { botDirectMessage?: { deliveryStatus?: string } } | null;
     if (existingMeta?.botDirectMessage?.deliveryStatus !== deliveryStatus) {
       const serializedMeta = JSON.stringify(agentMeta);
@@ -342,7 +346,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
           eq(messages.clientId, clientId), eq(messages.role, 'assistant'), isNull(messages.rewindAt)))
         .returning({ agentMeta: messages.agentMeta });
       if (updated) {
-        let projectedMeta: typeof anchor.agentMeta = agentMeta;
+        projectedMeta = agentMeta;
         try {
           projectedMeta = updated.agentMeta ? JSON.parse(updated.agentMeta) : null;
         } catch {
@@ -350,14 +354,27 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
           // in this broadcast if a legacy malformed metadata row is encountered.
         }
         if (JSON.stringify(projectedMeta) !== JSON.stringify(anchor.agentMeta)) {
-          assertProjectionOwner(params.ownerScope);
-          broadcastMessageRow(params.sessionId, { ...anchor, agentMeta: projectedMeta }, params.ownerScope);
           changed = true;
         }
       }
     }
+    if (!changed) return false;
+    // A clear or rewind can win while createMessage or the metadata update is pending.
+    // Read the durable row and boundary before publishing any projection.
+    const [visible] = await getDbClient().drizzle.select({ row: messages, clearedAt: sessions.clearedAt })
+      .from(messages).innerJoin(sessions, eq(sessions.id, messages.sessionId))
+      .where(and(eq(messages.id, anchor.id), eq(messages.sessionId, params.sessionId),
+        eq(messages.clientId, clientId), isNull(messages.rewindAt))).limit(1);
+    const isVisible = () => {
+      const memoryBoundary = deps.getClearBoundaryMs?.(params.sessionId) ?? null;
+      return !!visible && (visible.clearedAt === null || visible.row.createdAt > visible.clearedAt)
+        && (memoryBoundary === null || visible.row.createdAt > memoryBoundary);
+    };
+    if (!visible || !isVisible()) return false;
     assertProjectionOwner(params.ownerScope);
-    return changed;
+    broadcastMessageRow(params.sessionId, { ...anchor, agentMeta: projectedMeta }, params.ownerScope);
+    await maybeBroadcastSessionListPreview(params.sessionId, visible.row, params.ownerScope, isVisible);
+    return true;
   };
 
   const persistDeliveryAnchors = async (
@@ -450,7 +467,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
       .where(and(eq(botDirectMessages.recipientSessionId, sessionId),
         eq(sql`'bot-dm:' || ${botDirectMessages.threadId} || ':' || ${botDirectMessages.id}`, clientId))).limit(1);
     if (!candidate) throw new AcceptedCallbackDispatchCancelled('Restored Bot message is unavailable');
-    const pairKey = pairOf(candidate.senderBotId, candidate.recipientBotId).join('\\u0000');
+    const pairKey = pairLockKey(candidate.senderBotId, candidate.recipientBotId);
     await withPairLock(pairKey, async () => {
       const [row] = await db.select().from(botDirectMessages)
         .where(and(eq(botDirectMessages.id, candidate.id), eq(botDirectMessages.recipientSessionId, sessionId))).limit(1);
@@ -544,7 +561,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
       .where(eq(botDirectMessages.deliveryStatus, 'pending'));
     for (const candidate of pending) {
       assertOwner();
-      const pairKey = pairOf(candidate.senderBotId, candidate.recipientBotId).join('\u0000');
+      const pairKey = pairLockKey(candidate.senderBotId, candidate.recipientBotId);
       await withPairLock(pairKey, async () => {
         assertOwner();
         const [row] = await db.select().from(botDirectMessages)
@@ -633,7 +650,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
       .where(and(eq(botDirectMessages.recipientSessionId, sessionId),
         eq(sql`'bot-dm:' || ${botDirectMessages.threadId} || ':' || ${botDirectMessages.id}`, clientId))).limit(1);
     if (!candidate) return false;
-    const pairKey = pairOf(candidate.senderBotId, candidate.recipientBotId).join('\u0000');
+    const pairKey = pairLockKey(candidate.senderBotId, candidate.recipientBotId);
     return withPairLock(pairKey, async () => {
       assertOwner();
       const [row] = await db.select().from(botDirectMessages)
@@ -852,7 +869,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
     }
 
     const [botAId, botBId] = pairOf(caller.botId, input.targetBotId);
-    const pairKey = `${botAId}\u0000${botBId}`;
+    const pairKey = pairLockKey(botAId, botBId);
     const outcome = await withPairLock(pairKey, () => withBotProfileLocks([botAId, botBId], async (): Promise<BotDirectMessageResult | (() => Promise<BotDirectMessageResult>)> => {
       if (!ownerIsCurrent()) return failed('OWNER_CHANGED', '账号已经切换，本次伙伴消息未发送');
       // Admission above may precede a queued delete/pause. Re-read after obtaining
@@ -1416,7 +1433,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
         if (receipt.messageId !== sent.id)
           return failed('DELIVERY_UNKNOWN', 'Receipt identity mismatch');
         if (receipt.accepted === true) {
-          const pairKey = pairOf(sent.senderBotId, sent.recipientBotId).join('\u0000');
+          const pairKey = pairLockKey(sent.senderBotId, sent.recipientBotId);
           await withPairLock(pairKey, async () => {
             const currentCaller = await loadCaller(input.callerSessionId);
             assertCurrent();
@@ -1445,7 +1462,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
       );
       assertCurrent();
       if (result.replies.length) {
-        const pairKey = pairOf(sent.senderBotId, sent.recipientBotId).join('\u0000');
+        const pairKey = pairLockKey(sent.senderBotId, sent.recipientBotId);
         await withPairLock(pairKey, async () => {
           assertCurrent();
           const currentCaller = await loadCaller(input.callerSessionId);
