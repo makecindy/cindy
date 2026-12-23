@@ -81,7 +81,7 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     expect(source).toContain('readingOlderRef.current = true');
     expect(source).toContain('void Promise.resolve(result).then(');
     expect(source).toContain('transaction.promiseSettled = true');
-    expect(source).toContain('transaction.startProgressKey !== historyProgressKey');
+    expect(source).toContain('transaction.startProgressKey !== committedHistoryProgressKey');
     expect(source).toContain('transaction.pageCommitted = true');
     expect(source).toContain('transaction.anchorStable = true');
     expect(source).toContain('loadingEarlierRef.current || !transaction.promiseSettled');
@@ -100,11 +100,12 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     expect(source).toContain('const currentOffset = scrollMetricsRef.current.offsetY;');
     expect(source).not.toContain('const currentOffset = listState.scroll;');
     expect(source).not.toContain('if (finalTarget !== null) scrollToOffsetProgrammatically(finalTarget, false);');
-    expect(source).toContain('const restoreHistoryAnchorOnce = useCallback');
-    expect(source).toContain('restoreHistoryAnchorOnce(transaction.generation)');
+    expect(source).toContain('shouldStageAndroidHistoryPrepend(');
+    expect(source).toContain('shouldDisableAndroidHistoryPrependNativeMvcp(');
+    expect(source).toContain('releaseAndroidPrependViewportOwnership(');
+    expect(source).toContain('CANCEL_LEGEND_LIST_SCROLL_SENTINEL');
     expect(source).toContain('transaction.userControlledAfterCommit = true');
     expect(source).toContain('if (viewportTakenOver) transaction.userControlledDuringRequest = true;');
-    expect(source).toContain('if (transaction.userControlledDuringRequest) {');
     const touchStartStart = source.indexOf('const handleHistoryTouchStart = useCallback');
     const touchStartEnd = source.indexOf('const maybeTriggerHistoryTouch', touchStartStart);
     const touchStartSource = source.slice(touchStartStart, touchStartEnd);
@@ -122,26 +123,14 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     expect(source).toContain('transaction.userHandoffPending = true;');
     expect(source).toContain('currentTransaction.userHandoffPending = false;');
     expect(source).toContain('queuedLoadEarlierRef.current = true');
-    expect(source).toContain('setHistoryPrependNativeMvcpDisabled(true)');
-    expect(source).toMatch(
-      /MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR\s+&& !historyPrependNativeMvcpDisabledRef\.current/,
-    );
-    expect(source).toContain('if (!historyPrependNativeMvcpDisabled) return;');
-    expect(source).toContain('flushQueuedLoadEarlier();');
     expect(source).toContain('isMomentumScrollingRef.current');
     expect(listSource).toContain('onMomentumScrollBegin={handleMomentumScrollBegin}');
     expect(listSource).toContain('onMomentumScrollEnd={handleMomentumScrollEnd}');
     const beginLoadEarlierStart = source.indexOf('const beginLoadEarlier = useCallback');
     const beginLoadEarlierEnd = source.indexOf('const flushQueuedLoadEarlier', beginLoadEarlierStart);
     const beginLoadEarlierSource = source.slice(beginLoadEarlierStart, beginLoadEarlierEnd);
-    const flushLoadEarlierStart = source.indexOf('const flushQueuedLoadEarlier = useCallback');
-    const flushLoadEarlierEnd = source.indexOf('const requestLoadEarlier', flushLoadEarlierStart);
-    const flushLoadEarlierSource = source.slice(flushLoadEarlierStart, flushLoadEarlierEnd);
     expect(beginLoadEarlierSource).toContain('if (userScrollForOlderRef.current)');
     expect(beginLoadEarlierSource).toContain('nearBottomRef.current = false');
-    expect(flushLoadEarlierSource).toContain('isDraggingRef.current');
-    expect(flushLoadEarlierSource).toContain('isMomentumScrollingRef.current');
-    expect(flushLoadEarlierSource).toContain('historyTouchStartYRef.current !== null');
     const dragStart = source.indexOf('const handleScrollBeginDrag = useCallback');
     const dragEnd = source.indexOf('const handleScrollEndDrag', dragStart);
     const dragSource = source.slice(dragStart, dragEnd);
