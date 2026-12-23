@@ -1,6 +1,8 @@
 import path from 'node:path';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { ReservationConflictError, WORKTREE_RESERVATION_CONFLICT_MESSAGE } from '@cindy/maker-shared/worktree-paths';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
+import { redactLocalPathText } from '../maker-ipc/coldPiRehydrationFailure.js';
 import type { WorktreeError, WorktreeErrorKind } from './types';
 
 export interface ClassifyInput {
@@ -8,6 +10,7 @@ export interface ClassifyInput {
   stderr?: string;
   exitCode?: number | null;
   cause?: unknown;
+  timedOut?: boolean;
 }
 
 interface NodeErrno {
@@ -24,8 +27,17 @@ function getErrno(cause: unknown): NodeErrno | null {
   return c;
 }
 
+export function sanitizeWorktreeErrorSummary(raw: string, max = 200): string {
+  const withoutUserinfo = redactSensitiveText(raw).replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#]+@/gi, '$1[REDACTED]@');
+  return redactLocalPathText(withoutUserinfo).replace(/\s+/gu, ' ').trim().slice(0, max);
+}
+
 function summarize(stderr: string, max = 200): string {
-  return stderr.trim().slice(0, max);
+  return sanitizeWorktreeErrorSummary(stderr, max);
+}
+
+function fallbackSummary(input: ClassifyInput, stderr: string): string {
+  return summarize(stderr) || (input.cause instanceof Error ? summarize(input.cause.message) : '');
 }
 
 export function classifyError(input: ClassifyInput): WorktreeError {
@@ -93,6 +105,30 @@ export function classifyError(input: ClassifyInput): WorktreeError {
   }
 
   if (
+    input.timedOut === true ||
+    errno?.code === 'ETIMEDOUT' ||
+    (input.cause instanceof Error && 'timedOut' in input.cause && (input.cause as { timedOut?: unknown }).timedOut === true) ||
+    /\btimed out after \d+ms\b|\bGit operation deadline exceeded\b|\bno Git progress for \d+ms\b/i.test(stderr)
+  ) {
+    const summary = fallbackSummary(input, stderr);
+    return {
+      kind: 'unknown',
+      message: 'Git 操作超时',
+      hint: '请检查仓库大小、网络或磁盘状态后重试',
+      ...(summary ? { rawStderr: summary } : {}),
+    };
+  }
+
+  if (/(?:unable to read sha1 file|unable to read tree|fatal:\s*bad object|missing blob|object\s+[0-9a-f]+\s+is\s+(?:missing|corrupt)|did not return object|failed to read object)/i.test(stderr)) {
+    return {
+      kind: 'unknown',
+      message: 'Git 对象读取失败或缺失',
+      hint: '请检查仓库完整性或部分克隆远端连接后重试',
+      rawStderr: summarize(stderr),
+    };
+  }
+
+  if (
     errno?.code === 'EACCES' ||
     errno?.code === 'EPERM' ||
     errno?.code === 'EBUSY' ||
@@ -108,7 +144,7 @@ export function classifyError(input: ClassifyInput): WorktreeError {
   return {
     kind: 'unknown',
     message: '操作失败',
-    rawStderr: summarize(stderr) || (input.cause instanceof Error ? input.cause.message : ''),
+    rawStderr: fallbackSummary(input, stderr),
   };
 }
 

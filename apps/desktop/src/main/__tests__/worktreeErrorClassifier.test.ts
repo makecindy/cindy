@@ -107,4 +107,57 @@ describe('classifyError', () => {
     expect(err.kind).toBe('unknown');
     expect(err.rawStderr!.length).toBeLessThanOrEqual(200);
   });
+
+  it('classifies unreadable or missing git objects with a redacted summary and hint', () => {
+    const err = classifyError({
+      exitCode: 255,
+      stderr: 'fatal: unable to read sha1 file of /Users/alice/repo/src/app.ts token=secret123',
+    });
+    expect(err.kind).toBe('unknown');
+    expect(err.message).toContain('对象');
+    expect(err.hint).toBeTruthy();
+    expect(err.rawStderr).toContain('fatal: unable to read sha1 file');
+    expect(err.rawStderr).not.toContain('/Users/alice/repo/src/app.ts');
+    expect(err.rawStderr).not.toContain('secret123');
+  });
+
+  it('classifies missing object errors (bad object / missing blob)', () => {
+    for (const stderr of ['fatal: bad object HEAD', 'error: missing blob 0123456789abcdef']) {
+      const err = classifyError({ stderr });
+      expect(err.kind).toBe('unknown');
+      expect(err.message).toContain('对象');
+      expect(err.hint).toBeTruthy();
+      expect(err.rawStderr).toContain(stderr);
+    }
+  });
+
+  it('classifies checkout timeouts via timedOut flag or stderr message', () => {
+    const byFlag = classifyError({ timedOut: true, stderr: 'timed out after 120000ms; process tree terminated' });
+    expect(byFlag.kind).toBe('unknown');
+    expect(byFlag.message).toContain('超时');
+    expect(byFlag.hint).toBeTruthy();
+    expect(byFlag.rawStderr).toContain('timed out after 120000ms');
+
+    const byDeadline = classifyError({ stderr: 'Git operation deadline exceeded' });
+    expect(byDeadline.kind).toBe('unknown');
+    expect(byDeadline.message).toContain('超时');
+    expect(byDeadline.hint).toBeTruthy();
+    expect(byDeadline.rawStderr).toContain('Git operation deadline exceeded');
+  });
+
+  it('redacts local paths, URL credentials, and truncates cause.message fallback in rawStderr', () => {
+    const err = classifyError({
+      stderr: 'fatal: fetch failed from https://alice:ghp_secret@example.com/org/repo.git at /Users/alice/repo',
+    });
+    expect(err.rawStderr).not.toContain('ghp_secret');
+    expect(err.rawStderr).not.toContain('alice:ghp_secret');
+    expect(err.rawStderr).not.toContain('/Users/alice/repo');
+
+    const fromCause = classifyError({
+      cause: new Error(`boom at /Users/alice/repo token=abc123 ${'y'.repeat(400)}`),
+    });
+    expect(fromCause.rawStderr!.length).toBeLessThanOrEqual(200);
+    expect(fromCause.rawStderr).not.toContain('/Users/alice/repo');
+    expect(fromCause.rawStderr).not.toContain('abc123');
+  });
 });
