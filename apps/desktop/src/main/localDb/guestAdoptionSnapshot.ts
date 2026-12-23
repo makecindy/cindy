@@ -1,3 +1,4 @@
+import { guestAdoptionPathMapper, type GuestAdoptionWorkspace } from '../guestAdoptionPaths.js';
 import { projectIdentityKey, projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import { createBetterSqliteDatabase } from './betterSqliteFactory.js';
@@ -420,10 +421,60 @@ async function removeSessions(db: SnapshotDb, sessions: PrunedRows, progress: Pr
   await deleteInBatches(db, 'sessions', sessions.where, progress);
 }
 
+const WORKSPACE_COLUMNS = {
+  sessions: ['working_dir', 'project_dir', 'extra_dirs', 'writable_dirs'],
+  schedules: ['working_dir', 'inherited_project_dir'],
+  bot_runtime_snapshots: ['working_dir', 'memory_scope_key'],
+  recent_workdirs: ['path'],
+  project_aliases: ['project_key'],
+  project_automation_consents: ['working_dir'],
+} as const;
+
+function rewriteDirectoryList(value: string, map: (entry: string) => string): string {
+  let entries: unknown;
+  try {
+    entries = JSON.parse(value);
+  } catch {
+    return value;
+  }
+  if (!Array.isArray(entries)) return value;
+  const mapped = entries.map((entry: unknown) => typeof entry === 'string' ? map(entry) : entry);
+  return mapped.some((entry, index) => entry !== entries[index]) ? JSON.stringify(mapped) : value;
+}
+
+function rewriteWorkspacePaths(db: SnapshotDb, workspaces: readonly GuestAdoptionWorkspace[]): void {
+  const map = guestAdoptionPathMapper(workspaces);
+  db.transaction(() => {
+    for (const [table, candidates] of Object.entries(WORKSPACE_COLUMNS)) {
+      if (!hasTable(db, table)) continue;
+      const columns = candidates.filter((column) => hasColumn(db, table, column));
+      if (!columns.length) continue;
+      const names = columns.map(quoted);
+      const local = table === 'sessions' && hasColumn(db, table, 'remote_host_id') ? ' WHERE remote_host_id IS NULL' : '';
+      const rows = db.prepare(`SELECT rowid AS adoption_rowid, ${names.join(', ')} FROM ${quoted(table)}${local}`).all() as
+        Array<{ adoption_rowid: number } & Record<string, unknown>>;
+      const deduplicate = PROJECT_TABLES.some((projectTable) => projectTable === table);
+      const update = db.prepare(`UPDATE ${deduplicate ? 'OR IGNORE ' : ''} ${quoted(table)} SET ${names.map((name) => `${name} = ?`).join(', ')} WHERE rowid = ?`);
+      const removeDuplicate = db.prepare(`DELETE FROM ${quoted(table)} WHERE rowid = ?`);
+      for (const row of rows) {
+        const values = columns.map((column) => {
+          const value = row[column];
+          if (typeof value !== 'string') return value;
+          return column === 'extra_dirs' || column === 'writable_dirs' ? rewriteDirectoryList(value, map) : map(value);
+        });
+        if (values.every((value, index) => value === row[columns[index]!])) continue;
+        const { changes } = update.run(...values, row.adoption_rowid);
+        if (!changes && deduplicate) removeDuplicate.run(row.adoption_rowid);
+      }
+    }
+  })();
+}
+
 export async function pruneGuestAdoptionSnapshot(
   dbFile: string,
   selection: GuestAdoptionDbSelection,
   onProgress?: GuestAdoptionPruneProgress,
+  workspaces: readonly GuestAdoptionWorkspace[] = [],
 ): Promise<void> {
   const db = createBetterSqliteDatabase(dbFile, { fileMustExist: true });
   try {
@@ -455,6 +506,7 @@ export async function pruneGuestAdoptionSnapshot(
     const sessions = prunedSessions(db, selection);
     if (sessions) await removeSessions(db, sessions, progress);
     await removeUnofferedMedia(db, selection, progress);
+    if (workspaces.length) rewriteWorkspacePaths(db, workspaces);
     db.pragma('journal_mode = DELETE');
     onProgress?.(1);
   } finally {

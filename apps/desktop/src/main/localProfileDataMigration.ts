@@ -1,3 +1,4 @@
+import type { GuestAdoptionWorkspace } from './guestAdoptionPaths.js';
 import fs from 'original-fs';
 import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
@@ -47,6 +48,7 @@ export interface LocalProfileDataMigrationFs {
     file: string,
     selection: GuestAdoptionDbSelection,
     onProgress?: (fraction: number) => void,
+    workspaces?: readonly GuestAdoptionWorkspace[],
   ): Promise<void>;
   consolidateDatabase?(file: string): Promise<void>;
   rename?(source: string, target: string): Promise<void>;
@@ -56,6 +58,7 @@ export type LocalProfileDatabaseAdoptionPhase = 'copying' | 'pruning' | 'publish
 
 export interface LocalProfileDatabaseAdoptionOptions {
   selection?: GuestAdoptionDbSelection;
+  workspaces?: readonly GuestAdoptionWorkspace[];
   replaceEmptyTarget?: (targetDb: string) => boolean | Promise<boolean>;
   onProgress?: (phase: LocalProfileDatabaseAdoptionPhase, fraction: number) => void;
 }
@@ -177,7 +180,7 @@ const realFs: LocalProfileDataMigrationFs = {
     }
   },
   removeIfExists: (file) => fs.promises.rm(file, { force: true }),
-  pruneDatabase: (file, selection, onProgress) => pruneGuestAdoptionSnapshot(file, selection, onProgress),
+  pruneDatabase: pruneGuestAdoptionSnapshot,
   consolidateDatabase: async (file) => {
     const db = createBetterSqliteDatabase(file, { fileMustExist: true });
     try {
@@ -1032,7 +1035,9 @@ async function copyDatabaseAtomically(
     }
     if (selection) {
       if (!deps.fs.pruneDatabase) throw new Error('guest adoption snapshot pruning is unavailable');
-      await deps.fs.pruneDatabase(dbTmp, selection, (fraction) => onProgress?.('pruning', fraction));
+      const reportPruning = (fraction: number) => onProgress?.('pruning', fraction);
+      if (options.workspaces?.length) await deps.fs.pruneDatabase(dbTmp, selection, reportPruning, options.workspaces);
+      else await deps.fs.pruneDatabase(dbTmp, selection, reportPruning);
     }
     onProgress?.('publishing', 0);
     try {

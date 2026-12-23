@@ -1,8 +1,19 @@
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { memoryScopeDirName } from '@cindy/maker-core';
+import { ownerScopedPath } from '../../dataOwnerPath.js';
+import { copyGuestOwnerFiles } from '../../guestAdoptionFiles.js';
+import { teammateWorkspaceDir } from '../../maker-ipc/botProjectMemory.js';
+import { prepareBotWorkspaceRuntime } from '../../maker-ipc/botWorkspaceRuntime.js';
+import type { MakerSessionCreateOpts } from '../../maker-ipc/sessionRequest.js';
+import { ownTeammateProjectState, readOwnTeammateProject } from '../../scheduler-host/ownTeammateProject.js';
+import { withTeammateHomeGuard } from '../../scheduler-host/teammateHomeGuard.js';
+import { scheduleToCamel } from '../mapper.js';
+import { schedules } from '../schema.js';
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { runMigrations } from '../migrate';
 import { configureMigrationRuntime } from '../migrationRuntime';
@@ -13,6 +24,18 @@ import {
   readGuestAdoptionDbSummary,
 } from '../guestAdoptionSnapshot';
 import { loadSqliteVec } from './sqliteVecTestUtils';
+
+const active = vi.hoisted(() => ({
+  root: '',
+  client: null as { drizzle: unknown } | null,
+}));
+
+vi.mock('electron', () => ({ app: { getPath: () => active.root } }));
+vi.mock('../../appSessionState.js', () => ({ ownerScopedUserDataPath: () => active.root }));
+vi.mock('../client/current.js', () => ({ getDbClient: () => active.client }));
+vi.mock('../../mcp-integrations/projectManagementCore.js', () => ({
+  registeredTaskProject: vi.fn(async (directory: string) => directory),
+}));
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -194,6 +217,111 @@ afterAll(() => {
 });
 
 describe('guest adoption snapshot', () => {
+  it('continues chat and dispatches both schedule sources on the adopted buddy workspace', async () => {
+    const userData = path.join(dir, 'two-accounts');
+    const guest = ownerScopedPath(userData, 'local-v1');
+    const owner = ownerScopedPath(userData, 'owner-a');
+    const from = teammateWorkspaceDir(guest, 'bot-1');
+    const to = teammateWorkspaceDir(owner, 'bot-1');
+    const external = path.join(userData, 'external');
+    const moved = path.join(guest, 'bots', 'moved');
+    const worktree = path.join(external, 'worktree');
+    const oldMemory = path.join(guest, 'maker-memory', memoryScopeDirName(from));
+    const newMemory = path.join(owner, 'maker-memory', memoryScopeDirName(to));
+    const fromKey = `local:${from.replaceAll(path.sep, '/')}`;
+    const toKey = `local:${to.replaceAll(path.sep, '/')}`;
+    mkdirSync(path.join(from, '.git', 'refs'), { recursive: true });
+    mkdirSync(oldMemory, { recursive: true });
+    mkdirSync(external);
+    symlinkSync(external, moved, 'junction');
+    writeFileSync(path.join(from, 'Cargo.lock'), 'locked');
+    writeFileSync(path.join(oldMemory, 'meta.json'), JSON.stringify({ absPath: from }));
+    writeFileSync(path.join(oldMemory, 'project_notes.md'), 'guest memory');
+    writeFileSync(path.join(guest, 'project-icons.json'), JSON.stringify({ icons: { [fromKey]: 'folder' } }));
+    const identities = { [fromKey]: [{ path: from, ino: '1' }] };
+    writeFileSync(path.join(guest, 'project-directories.json'), JSON.stringify({ directoryIdentities: identities }));
+
+    const source = freshDb();
+    seed(source);
+    seedPartner(source);
+    const target = path.join(dir, 'adopted-account.db');
+    const guestDb = createBetterSqliteDatabase(source);
+    try {
+      guestDb.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run('{"projectMode":true}');
+      guestDb.prepare("UPDATE sessions SET working_dir = ?, project_dir = ?, extra_dirs = ?, writable_dirs = ?, worktree_path = ?, workspace_kind = 'project' WHERE id = 's-bot'")
+        .run(from, from, JSON.stringify([moved, from]), JSON.stringify([external, from]), worktree);
+      guestDb.prepare("UPDATE schedules SET working_dir = ?, inherited_project_dir = ?, source = 'project' WHERE id = 'sch-1'").run(from, from);
+      guestDb.prepare("UPDATE schedules SET working_dir = ?, inherited_project_dir = ? WHERE id = 'sch-bot'").run(from, from);
+      guestDb.prepare('INSERT INTO recent_workdirs VALUES (?, 1), (?, 2), (?, 3)').run(from, to, moved);
+      guestDb.prepare('INSERT INTO project_aliases VALUES (?, ?, 1)').run(fromKey, 'Buddy');
+      guestDb.prepare('INSERT INTO project_automation_consents VALUES (?, 1, ?)').run(from, 'config');
+      guestDb.prepare(`INSERT INTO bot_runtime_snapshots
+        (id, bot_id, session_id, profile_version, agent_kind, working_dir, memory_scope_key, status)
+        VALUES ('runtime', 'bot-1', 's-bot', 1, 'codex', ?, ?, 'applied')`).run(from, from);
+      await guestDb.backup(target);
+    } finally {
+      guestDb.close();
+    }
+
+    const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+      projects: true, memory: true, partners: true,
+    });
+    await pruneGuestAdoptionSnapshot(target, ALL, undefined, workspaces);
+    const targetDb = createBetterSqliteDatabase(target);
+    const targetDrizzle = drizzle(targetDb);
+    try {
+      active.root = owner;
+      active.client = { drizzle: targetDrizzle };
+      expect(targetDb.prepare("SELECT working_dir, project_dir, extra_dirs, writable_dirs, worktree_path FROM sessions WHERE id = 's-bot'").get()).toEqual({
+        working_dir: to, project_dir: to, extra_dirs: JSON.stringify([moved, to]),
+        writable_dirs: JSON.stringify([external, to]), worktree_path: worktree,
+      });
+      expect(ids(target, 'SELECT path FROM recent_workdirs WHERE last_used_at <= 3 ORDER BY last_used_at')).toEqual([to, moved]);
+      expect(targetDb.prepare('SELECT working_dir, memory_scope_key FROM bot_runtime_snapshots').get())
+        .toEqual({ working_dir: to, memory_scope_key: to });
+      expect(ids(target, 'SELECT project_key FROM project_aliases')).toEqual([toKey]);
+      expect(ids(target, 'SELECT working_dir FROM project_automation_consents')).toEqual([to]);
+      const opts = { id: 's-bot', workingDir: to, workspaceKind: 'project' } as MakerSessionCreateOpts;
+      await prepareBotWorkspaceRuntime(opts);
+      expect(opts).toMatchObject({ workingDir: to, projectDir: to, workspaceKind: 'project' });
+      expect(await readOwnTeammateProject(to)).toEqual({ botId: 'bot-1', state: 'active' });
+      expect(await readOwnTeammateProject(from)).toBeNull();
+      const fire = vi.fn(async () => ({ sessionId: 's-bot' }));
+      const runner = withTeammateHomeGuard({ fire }, () => [], ownTeammateProjectState,
+        async () => ({ canDispatch: () => true, confirmDispatch: async () => true }));
+      const adoptedSchedules = targetDrizzle.select().from(schedules).all().map(scheduleToCamel);
+      expect(adoptedSchedules.map(({ source }) => source).sort()).toEqual(['bot', 'project']);
+      for (const schedule of adoptedSchedules) {
+        expect(schedule).toMatchObject({ workingDir: to, inheritedProjectDir: to });
+        await expect(runner.fire(schedule, { runId: schedule.id, firedAt: 1, signal: new AbortController().signal }))
+          .resolves.toEqual({ sessionId: 's-bot' });
+      }
+      expect(fire).toHaveBeenCalledTimes(2);
+      expect(readFileSync(path.join(to, 'Cargo.lock'), 'utf8')).toBe('locked');
+      expect(readFileSync(path.join(newMemory, 'project_notes.md'), 'utf8')).toBe('guest memory');
+      expect(JSON.parse(readFileSync(path.join(newMemory, 'meta.json'), 'utf8'))).toEqual({ absPath: to });
+      expect(JSON.parse(readFileSync(path.join(owner, 'project-icons.json'), 'utf8'))).toEqual({ icons: { [toKey]: 'folder' } });
+      expect(JSON.parse(readFileSync(path.join(owner, 'project-directories.json'), 'utf8'))).toEqual({ directoryIdentities: {} });
+      expect(() => readFileSync(path.join(owner, 'bots', 'moved'))).toThrow(/ENOENT/);
+    } finally {
+      active.client = null;
+      targetDb.close();
+    }
+    const original = createBetterSqliteDatabase(source);
+    try {
+      active.root = guest;
+      active.client = { drizzle: drizzle(original) };
+      expect(await readOwnTeammateProject(from)).toEqual({ botId: 'bot-1', state: 'active' });
+      expect(original.prepare("SELECT working_dir, worktree_path FROM sessions WHERE id = 's-bot'").get())
+        .toEqual({ working_dir: from, worktree_path: worktree });
+      expect(readFileSync(path.join(from, 'Cargo.lock'), 'utf8')).toBe('locked');
+      expect(JSON.parse(readFileSync(path.join(oldMemory, 'meta.json'), 'utf8'))).toEqual({ absPath: from });
+    } finally {
+      active.client = null;
+      original.close();
+    }
+  });
+
   it('reviews every task reference that SQLite does not clean up on its own', () => {
     const db = createBetterSqliteDatabase(template, { readonly: true, fileMustExist: true });
     try {

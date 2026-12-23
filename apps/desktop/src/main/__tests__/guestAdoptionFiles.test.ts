@@ -320,6 +320,28 @@ describe('guest adoption files', () => {
     expect(fs.readFileSync(guest('bots', 'bot-1', 'SOUL.md'), 'utf8')).toBe('guest-soul');
   });
 
+  it('copies a buddy workspace with lockfiles, empty directories and owner-local metadata', async () => {
+    const userData = root();
+    const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'buddy');
+    const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'buddy');
+    write(path.join(guest, 'yarn.lock'), 'dependencies');
+    fs.mkdirSync(path.join(guest, '.git', 'objects'), { recursive: true });
+    const metadata = { directories: [{ path: guest }, { path: guest + '-external' }, { path: guest, deviceId: 'remote' }] };
+    write(path.join(guest, 'workbench.json'), JSON.stringify(metadata));
+
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: true, memory: true, partners: true });
+
+    expect(fs.existsSync(path.join(owner, 'yarn.lock'))).toBe(true);
+    expect(fs.readdirSync(path.join(owner, '.git', 'objects'))).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(path.join(owner, 'workbench.json'), 'utf8'))).toEqual({
+      directories: [{ path: owner }, ...metadata.directories.slice(1)],
+    });
+    expect(JSON.parse(fs.readFileSync(path.join(guest, 'workbench.json'), 'utf8'))).toEqual(metadata);
+
+    await discardGuestOwnerFileCopies(userData, 'owner-a');
+    expect(fs.existsSync(owner)).toBe(false);
+  });
+
   it('keeps copied files once the adoption finishes', async () => {
     const userData = root();
     const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);

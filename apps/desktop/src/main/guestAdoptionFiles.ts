@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { memoryScopeDirName } from '@cindy/maker-core';
+
+import { guestAdoptionPathMapper, type GuestAdoptionWorkspace } from './guestAdoptionPaths.js';
 import { ownerScopedPath } from './dataOwnerPath.js';
 
 export const GUEST_ADOPTION_SETTINGS_FILES = [
@@ -31,7 +34,6 @@ const SKIPPED_ENTRY_PATTERNS = [
   /\.tmp-\d+$/,
   /\.tmp-\d+-\d+$/,
   /\.migrating-\d+-\d+$/,
-  /\.lock$/,
   /^\.cindy-merge-/,
 ];
 const HARD_LINK_UNSUPPORTED = ['EXDEV', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'];
@@ -67,15 +69,16 @@ export function countOwnerMemoryFiles(userDataDir: string, ownerId: string): num
   return count;
 }
 
-function isSkippedEntry(file: string): boolean {
+function isSkippedEntry(file: string, keepLocks = false): boolean {
   const name = path.basename(file);
-  return SKIPPED_ENTRY_PATTERNS.some((pattern) => pattern.test(name));
+  return (!keepLocks && name.endsWith('.lock')) || SKIPPED_ENTRY_PATTERNS.some((pattern) => pattern.test(name));
 }
 
 interface CopyJournalEntry {
   copy: string;
   stage: string;
-  mode?: 'creating' | 'copy';
+  mode?: 'creating' | 'copy' | 'directory';
+  identity?: string;
 }
 
 async function sealUnfinishedRecord(handle: fs.promises.FileHandle): Promise<void> {
@@ -167,7 +170,7 @@ async function copyExclusively(stage: string, target: string, journal: CopyJourn
   }
 }
 
-async function copyFileIfAbsent(source: string, target: string, journal: CopyJournal): Promise<void> {
+async function copyFileIfAbsent(source: string, target: string, journal: CopyJournal, transform?: (raw: string) => string): Promise<void> {
   if (!(await pathExists(source)) || (await pathExists(target))) return;
   const stage = journal.nextStage();
   try {
@@ -175,6 +178,11 @@ async function copyFileIfAbsent(source: string, target: string, journal: CopyJou
   } catch (error) {
     if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
     throw error;
+  }
+  if (transform) {
+    const raw = await fs.promises.readFile(stage, 'utf8');
+    const updated = transform(raw);
+    if (updated !== raw) await fs.promises.writeFile(stage, updated);
   }
   await flushFile(stage);
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
@@ -189,13 +197,122 @@ async function copyFileIfAbsent(source: string, target: string, journal: CopyJou
   }
 }
 
-async function copyDirectoryIfPresent(source: string, target: string, journal: CopyJournal): Promise<void> {
+function directoryIdentity(stat: fs.BigIntStats): string {
+  return `${stat.dev}:${stat.ino}`;
+}
+
+async function ensureCopyDirectory(target: string, journal: CopyJournal): Promise<boolean> {
+  try {
+    await fs.promises.mkdir(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    return (await fs.promises.lstat(target)).isDirectory();
+  }
+  const stat = await fs.promises.lstat(target, { bigint: true });
+  try {
+    await journal.record({ copy: target, stage: journal.nextStage(), mode: 'directory', identity: directoryIdentity(stat) });
+  } catch (error) {
+    await removeCopiedDirectory(target, directoryIdentity(stat));
+    throw error;
+  }
+  return true;
+}
+
+async function removeCopiedDirectory(target: string, identity: string): Promise<void> {
+  try {
+    const stat = await fs.promises.lstat(target, { bigint: true });
+    if (stat.isDirectory() && directoryIdentity(stat) === identity) await fs.promises.rmdir(target);
+  } catch (error) {
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+  }
+}
+
+type MetadataRewrite = (raw: string) => string;
+
+async function copyDirectoryIfPresent(
+  source: string,
+  target: string,
+  journal: CopyJournal,
+  workspace = false,
+  metadata?: { name: string; rewrite: MetadataRewrite },
+): Promise<void> {
   for (const entry of directoryEntries(source)) {
+    if (isSkippedEntry(entry.name, workspace)) continue;
     const from = path.join(source, entry.name);
-    if (isSkippedEntry(from)) continue;
     const to = path.join(target, entry.name);
-    if (entry.isDirectory()) await copyDirectoryIfPresent(from, to, journal);
-    else if (entry.isFile()) await copyFileIfAbsent(from, to, journal);
+    if (entry.isDirectory()) {
+      if (workspace && !(await ensureCopyDirectory(to, journal))) continue;
+      await copyDirectoryIfPresent(from, to, journal, workspace);
+    } else if (entry.isFile()) {
+      await copyFileIfAbsent(from, to, journal, entry.name === metadata?.name ? metadata.rewrite : undefined);
+    }
+  }
+}
+
+function parseMetadata(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function rewriteMetadata(raw: string, map: MetadataRewrite, dropIdentities = false): string {
+  const value = parseMetadata(raw);
+  function rewrite(entry: unknown): unknown {
+    if (typeof entry === 'string') return map(entry);
+    if (Array.isArray(entry)) return entry.map(rewrite);
+    if (!entry || typeof entry !== 'object') return entry;
+    const entries = Object.entries(entry);
+    return Object.fromEntries(entries.sort(([a], [b]) => Number(map(b) !== b) - Number(map(a) !== a))
+      .map(([key, child]) => [map(key), rewrite(child)]));
+  }
+  if (!value || typeof value !== 'object') return raw;
+  if (dropIdentities) {
+    const settings = value as Record<string, unknown>;
+    for (const field of ['roots', 'directoryIdentities']) {
+      const identities = settings[field];
+      if (!identities || typeof identities !== 'object') continue;
+      settings[field] = Object.fromEntries(Object.entries(identities).filter(([key, identity]) =>
+        map(key) === key && JSON.stringify(rewrite(identity)) === JSON.stringify(identity)));
+    }
+  }
+  return JSON.stringify(rewrite(value));
+}
+
+function rewriteWorkbench(raw: string, map: MetadataRewrite): string {
+  const value = parseMetadata(raw) as { directories?: unknown[] } | null;
+  if (!Array.isArray(value?.directories)) return raw;
+  const directories = value.directories.map((entry) => {
+    if (!entry || typeof entry !== 'object' || !('path' in entry) ||
+        typeof entry.path !== 'string' || ('deviceId' in entry && entry.deviceId)) return entry;
+    return { ...entry, path: map(entry.path) };
+  });
+  return JSON.stringify({ ...value, directories });
+}
+
+async function copyMakerMemory(source: string, target: string, journal: CopyJournal, map: MetadataRewrite): Promise<void> {
+  for (const entry of directoryEntries(source)) {
+    if (isSkippedEntry(entry.name)) continue;
+    const from = path.join(source, entry.name);
+    if (entry.isDirectory()) {
+      const metaFile = path.join(from, 'meta.json');
+      const raw = directoryEntries(from).some((child) => child.name === 'meta.json' && child.isFile())
+        ? await fs.promises.readFile(metaFile, 'utf8')
+        : '';
+      const meta = parseMetadata(raw);
+      const absPath = meta && typeof meta === 'object' && 'absPath' in meta ? meta.absPath : null;
+      const updated = typeof absPath === 'string' ? map(absPath) : null;
+      if (updated && updated !== absPath && typeof absPath === 'string' && memoryScopeDirName(absPath) === entry.name) {
+        await copyDirectoryIfPresent(from, path.join(target, memoryScopeDirName(updated)), journal, false, {
+          name: 'meta.json', rewrite: () => JSON.stringify({ ...meta as object, absPath: updated }),
+        });
+      } else {
+        await copyDirectoryIfPresent(from, path.join(target, entry.name), journal);
+      }
+    } else if (entry.isFile()) {
+      await copyFileIfAbsent(from, path.join(target, entry.name), journal);
+    }
   }
 }
 
@@ -212,26 +329,49 @@ export async function copyGuestOwnerFiles(
   fromOwnerId: string,
   toOwnerId: string,
   selection: GuestAdoptionFileSelection,
-): Promise<void> {
+): Promise<GuestAdoptionWorkspace[]> {
   const from = (...parts: string[]) => ownerScopedPath(userDataDir, fromOwnerId, ...parts);
   const to = (...parts: string[]) => ownerScopedPath(userDataDir, toOwnerId, ...parts);
   await discardGuestOwnerFileCopies(userDataDir, toOwnerId);
   const journal = await CopyJournal.open(userDataDir, toOwnerId);
   try {
-    const files: string[] = [...GUEST_ADOPTION_SETTINGS_FILES];
-    if (selection.projects) files.push(...GUEST_ADOPTION_PROJECT_FILES);
-    if (selection.memory) files.push(...GUEST_ADOPTION_MEMORY_FILES);
-    for (const file of files) await copyFileIfAbsent(from(file), to(file), journal);
-    if (selection.memory) {
-      for (const directory of GUEST_ADOPTION_MEMORY_DIRS) {
-        await copyDirectoryIfPresent(from(directory), to(directory), journal);
-      }
-    }
+    const workspaces: GuestAdoptionWorkspace[] = [];
     if (selection.partners) {
       for (const directory of GUEST_ADOPTION_PARTNER_DIRS) {
-        await copyDirectoryIfPresent(from(directory), to(directory), journal);
+        const entries = directoryEntries(from(directory)).filter((entry) => !isSkippedEntry(entry.name));
+        if (!entries.length || !(await ensureCopyDirectory(to(directory), journal))) continue;
+        for (const entry of entries) {
+          const source = from(directory, entry.name);
+          const target = to(directory, entry.name);
+          if (entry.isDirectory() && await ensureCopyDirectory(target, journal)) workspaces.push({ source, target });
+          else if (entry.isFile()) await copyFileIfAbsent(source, target, journal);
+        }
       }
     }
+    const map = guestAdoptionPathMapper(workspaces);
+    for (const { source, target } of workspaces) {
+      await copyDirectoryIfPresent(source, target, journal, true, {
+        name: 'workbench.json', rewrite: (raw) => rewriteWorkbench(raw, map),
+      });
+    }
+    for (const file of GUEST_ADOPTION_SETTINGS_FILES) await copyFileIfAbsent(from(file), to(file), journal);
+    if (selection.projects) {
+      for (const file of GUEST_ADOPTION_PROJECT_FILES) {
+        await copyFileIfAbsent(from(file), to(file), journal,
+          workspaces.length ? (raw) => rewriteMetadata(raw, map, file === 'project-directories.json') : undefined);
+      }
+    }
+    if (selection.memory) {
+      for (const file of GUEST_ADOPTION_MEMORY_FILES) await copyFileIfAbsent(from(file), to(file), journal);
+      for (const directory of GUEST_ADOPTION_MEMORY_DIRS) {
+        if (directory === 'maker-memory' && workspaces.length) {
+          await copyMakerMemory(from(directory), to(directory), journal, map);
+        } else {
+          await copyDirectoryIfPresent(from(directory), to(directory), journal);
+        }
+      }
+    }
+    return workspaces;
   } finally {
     await journal.close();
   }
@@ -265,6 +405,10 @@ function journalEntries(raw: string, ownerRoot: string, stagingDir: string): Cop
     const copy = within(entry.copy, ownerRoot);
     const stage = within(entry.stage, stagingDir);
     if (!copy || !stage || within(copy, stagingDir)) continue;
+    if (entry.mode === 'directory' && typeof entry.identity === 'string') {
+      entries.push({ copy, stage, mode: 'directory', identity: entry.identity });
+      continue;
+    }
     entries.push(entry.mode === 'copy' || entry.mode === 'creating' ? { copy, stage, mode: entry.mode } : { copy, stage });
   }
   return entries;
@@ -323,8 +467,12 @@ export async function discardGuestOwnerFileCopies(userDataDir: string, ownerId: 
   const journal = copyJournalPath(userDataDir, ownerId);
   const stagingDir = path.resolve(copyStagingDir(userDataDir, ownerId));
   const ownerRoot = path.resolve(ownerScopedPath(userDataDir, ownerId));
-  for (const entry of journalEntries(await readJournal(journal), ownerRoot, stagingDir)) {
-    if (await isOwnCopy(entry)) await removeIfPresent(entry.copy);
+  const entries = journalEntries(await readJournal(journal), ownerRoot, stagingDir);
+  for (const entry of entries) {
+    if (entry.mode !== 'directory' && await isOwnCopy(entry)) await removeIfPresent(entry.copy);
+  }
+  for (const entry of entries.reverse()) {
+    if (entry.mode === 'directory' && entry.identity) await removeCopiedDirectory(entry.copy, entry.identity);
   }
   await fs.promises.rm(stagingDir, { recursive: true, force: true });
   await removeIfPresent(journal);
