@@ -152,6 +152,7 @@ function FormDropdownRow({
   value,
   options,
   disabled = false,
+  allowSingle = false,
   onSelect,
   testID,
   optionTestIDPrefix,
@@ -161,6 +162,7 @@ function FormDropdownRow({
   value: string;
   options: readonly DropdownOption[];
   disabled?: boolean;
+  allowSingle?: boolean;
   onSelect(value: string): void;
   testID?: string;
   optionTestIDPrefix?: string;
@@ -169,7 +171,7 @@ function FormDropdownRow({
   const styles = useThemedStyles(makeStyles);
   const [expanded, setExpanded] = useState(false);
   const native = usesNativePullDownMenu();
-  const interactive = !disabled && options.length > 1;
+  const interactive = !disabled && options.length > (allowSingle ? 0 : 1);
 
   const actions = useMemo<NativePullDownAction[]>(
     () =>
@@ -297,6 +299,7 @@ export function AutomationFormSheet({
   const initialDeviceIdRef = useRef(initialDeviceId);
   initialDeviceIdRef.current = initialDeviceId;
   const initialFormRef = useRef<AutomationFormSnapshot | null>(null);
+  const deviceBeforeSelectionRef = useRef<string | null>(null);
 
   const formSessionKey = visible
     ? mode === 'edit'
@@ -314,6 +317,7 @@ export function AutomationFormSheet({
     setSnap('full');
     const initial = createInitialAutomationFormState(mode === 'edit' ? initialScheduleRef.current : null);
     initialFormRef.current = initial;
+    deviceBeforeSelectionRef.current = null;
     setDraft(initial.draft);
     setCadence(initial.cadence);
     setCadenceTouched(false);
@@ -339,7 +343,7 @@ export function AutomationFormSheet({
   useEffect(() => {
     if (!visible || mode !== 'create' || selectedDeviceId) return;
     const fallback = onlineTargets[0]?.deviceId ?? '';
-    if (fallback) setSelectedDeviceId(fallback);
+    if (fallback) setSelectedDeviceId((current) => current || fallback);
   }, [visible, mode, selectedDeviceId, onlineTargets]);
 
   const heights = useMemo(
@@ -353,6 +357,13 @@ export function AutomationFormSheet({
 
   const isScriptMode = draft.executionMode === 'script';
   const targetName = targets.find((item) => item.deviceId === selectedDeviceId)?.deviceName ?? '';
+  const selectedMissing =
+    mode === 'create' &&
+    Boolean(selectedDeviceId) &&
+    !targets.some((item) => item.deviceId === selectedDeviceId);
+  const computerLabel = selectedMissing
+    ? t('session.collab.deviceUnavailable')
+    : targetName || onlineTargets[0]?.deviceName || '';
 
   const deviceOptions = useMemo<DropdownOption[]>(
     () =>
@@ -416,6 +427,7 @@ export function AutomationFormSheet({
   const handleSelectDevice = (nextDeviceId: string) => {
     setSelectedDeviceId(nextDeviceId);
     if (nextDeviceId !== selectedDeviceId) {
+      deviceBeforeSelectionRef.current ??= selectedDeviceId;
       setModelDisplay(null);
       setDraft((prev) => ({
         ...prev,
@@ -433,7 +445,7 @@ export function AutomationFormSheet({
 
   const handleSave = async () => {
     if (saving) return;
-    if (!selectedDeviceId) {
+    if (!selectedDeviceId || selectedMissing) {
       setErrorText(t('automations.form.selectComputerRequired'));
       return;
     }
@@ -469,11 +481,13 @@ export function AutomationFormSheet({
         ? 'automations.form.save'
         : 'automations.form.create',
   );
-  const submitDisabled = saving || !selectedDeviceId;
+  const submitDisabled = saving || !selectedDeviceId || selectedMissing;
 
   const requestClose = () => {
     if (saving) return false;
-    if (!isAutomationFormDirty(initialFormRef.current, draft, cadence, cadenceTouched)) {
+    const originalDeviceId = deviceBeforeSelectionRef.current;
+    const deviceChanged = mode === 'create' && originalDeviceId !== null && selectedDeviceId !== originalDeviceId;
+    if (!deviceChanged && !isAutomationFormDirty(initialFormRef.current, draft, cadence, cadenceTouched)) {
       onClose();
       return false;
     }
@@ -557,14 +571,15 @@ export function AutomationFormSheet({
         <View style={styles.content}>
           {errorText ? <ErrorNotice message={errorText} testID="automations.form.error" /> : null}
 
-          {targetName || onlineTargets.length > 0 ? (
+          {targetName || selectedMissing || onlineTargets.length > 0 ? (
             <View style={styles.card}>
               <FormDropdownRow
                 label={t('automations.form.computer')}
-                valueLabel={targetName || onlineTargets[0]?.deviceName || ''}
+                valueLabel={computerLabel}
                 value={selectedDeviceId}
                 options={deviceOptions}
-                disabled={saving || mode === 'edit' || onlineTargets.length <= 1}
+                disabled={saving || mode === 'edit'}
+                allowSingle={selectedMissing}
                 onSelect={(nextDeviceId) => handleSelectDevice(nextDeviceId)}
                 testID="automations.form.deviceDropdown"
                 optionTestIDPrefix="automations.form.device"
@@ -788,7 +803,7 @@ export function AutomationFormSheet({
             </View>
           </View>
 
-          {!isScriptMode && selectedDeviceId ? (
+          {!isScriptMode && selectedDeviceId && !selectedMissing ? (
             <View style={styles.section}>
               <Text style={styles.sectionLabel}>{t('models.picker.title')}</Text>
               <View style={styles.card}>
