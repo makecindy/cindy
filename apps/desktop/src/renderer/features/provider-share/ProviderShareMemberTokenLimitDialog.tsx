@@ -118,6 +118,8 @@ export function ProviderShareMemberTokenLimitDialog({
   const wouldPauseOnSave = enabled
     && parsedTokens !== null
     && (usedTokens === null ? view?.status.state === 'unavailable' : usedTokens >= parsedTokens);
+  const separateOwnerLimits = runLimits !== null
+    && (runLimits.value.ownerPerDevice !== undefined || runLimits.value.ownerTotal !== undefined);
 
   const save = async () => {
     if (!view || inFlight.current) return;
@@ -302,7 +304,7 @@ export function ProviderShareMemberTokenLimitDialog({
         {ownerMode && runLimits && (
           <div className="mt-5 border-t border-[var(--border-default)] pt-4">
             <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('providerShare.runLimits.title')}</h3>
-            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-secondary)]">{t('providerShare.runLimits.description')}</p>
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-secondary)]">{t(separateOwnerLimits ? 'providerShare.runLimits.descriptionOwner' : 'providerShare.runLimits.description')}</p>
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="text-12 text-[var(--text-secondary)]">{t('providerShare.runLimits.perDevice')}<Input type="number" min={1} max={1000} value={runDraft.perDevice ?? String(runLimits.value.ownerPerDevice ?? runLimits.value.perDevice)} onChange={value => setRunDraft(current => ({ ...current, perDevice: value }))} /></label>
               <label className="text-12 text-[var(--text-secondary)]">{t('providerShare.runLimits.total')}<Input type="number" min={1} max={1000} value={runDraft.total ?? String(runLimits.value.ownerTotal ?? runLimits.value.total)} onChange={value => setRunDraft(current => ({ ...current, total: value }))} /></label>
