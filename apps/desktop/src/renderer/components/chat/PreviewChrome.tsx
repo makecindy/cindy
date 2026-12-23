@@ -186,6 +186,7 @@ const PREVIEW_BUTTON_CLASS =
 
 export function PreviewButton({
   label,
+  tip,
   onClick,
   disabled,
   children,
@@ -194,6 +195,7 @@ export function PreviewButton({
   shortcut,
 }: {
   label: string;
+  tip?: ReactNode;
   onClick: () => void;
   disabled?: boolean;
   children: ReactNode;
@@ -202,7 +204,7 @@ export function PreviewButton({
   shortcut?: string;
 }) {
   return (
-    <Tip text={label} shortcut={shortcut}>
+    <Tip text={tip ?? label} shortcut={shortcut}>
       <button
         type="button"
         aria-label={label}
