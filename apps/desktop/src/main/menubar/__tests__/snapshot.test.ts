@@ -1281,7 +1281,63 @@ describe('buildMenubarView routing tree', () => {
     kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [member('anthropic', 'default'), member('anthropic', 'sub2')],
   };
 
-  it('counts all authorized OpenAI accounts once in a merged provider and keeps the standalone share representative', () => {
+  it.each(['none', 'highest', 'all'])('uses the same ten-account Claude pool in mobile, desktop and routes with %s short-limited', blocked => {
+    const accounts = [94, 100, 99, 98, 95, 95, 96, 99, 88, 89].map((remainingPercent, index) => ({
+      state: 'ready', updatedAt: NOW, balance: null, windows: [
+        { kind: 'week', remainingPercent, resetsAt: NOW + (index === 0 ? 74 * 60_000 : 68 * HOUR), windowMinutes: 10_080, label: null },
+        { kind: 'session', remainingPercent: blocked === 'all' || (blocked === 'highest' && index === 1) ? 0 : 100,
+          resetsAt: NOW + (index === 2 ? 30 : 60) * 60_000, windowMinutes: 300, label: null },
+      ],
+    }));
+    const source = sharedSubscription({
+      shareId: 'ten', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude',
+      deviceName: 'private-device', hostDeviceId: 'remote', owner: { displayName: 'private-owner', avatarUrl: null, region: 'global' },
+      status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' },
+      usage: null, quota: { group: true, partial: false, accounts },
+    }, NOW)!;
+    const received = member('anthropic', undefined, { agentDeviceId: source.id });
+    const view = routed([source], [
+      { kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [received] },
+      { kind: 'custom', id: 'daily', name: 'Daily', sources: [
+        { model: fable, name: 'Claude', logoSvg: '', members: [received] },
+      ] },
+    ], { privacy: true });
+    const expected = { value: blocked === 'all' ? '0' : '95', accountCount: 10,
+      resetsAtMs: NOW + (blocked === 'all' ? 30 : 74) * 60_000 };
+    expect(view.sources[0]).toMatchObject(expected);
+    expect(view.routing?.nodes['r:daily']?.cell).toMatchObject(expected);
+    const mobile = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(mobile?.sources[0]).toMatchObject(expected);
+    expect(JSON.stringify(mobile)).not.toMatch(/private-device|private-owner|shared-0/);
+    if (blocked !== 'all') expect(view.sources[0]).toMatchObject({ unusedAtReset: true, expiringPercent: 9 });
+    else expect(view.sources[0]?.unusedAtReset).toBeUndefined();
+  });
+
+  it.each([
+    { name: 'dates the warning by the account about to waste quota', soonLeft: 0, laterLeft: 90, laterResetMs: 20 * HOUR, unused: true },
+    { name: 'keeps quiet when no account will waste quota', soonLeft: 0, laterLeft: 40, laterResetMs: 5 * DAY, unused: false },
+  ])('$name in a shared pool', ({ soonLeft, laterLeft, laterResetMs, unused }) => {
+    const account = (remainingPercent: number, resetsAt: number) => ({
+      state: 'ready', updatedAt: NOW, balance: null,
+      windows: [{ kind: 'week', remainingPercent, resetsAt, windowMinutes: 10_080, label: null }],
+    });
+    const source = sharedSubscription({
+      shareId: 'pair', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude', deviceName: 'device', hostDeviceId: 'remote',
+      owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: true, partial: false, accounts: [account(soonLeft, NOW + HOUR), account(laterLeft, NOW + laterResetMs)] },
+    }, NOW)!;
+    const cell = routed([source], [{ kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
+      members: [member('anthropic', undefined, { agentDeviceId: source.id })] }]).sources[0]!;
+    expect(cell).toMatchObject({ value: String((soonLeft + laterLeft) / 2), accountCount: 2,
+      resetsAtMs: NOW + (unused ? laterResetMs : HOUR), whenLevel: unused ? 'warn' : 'normal' });
+    expect(cell.unusedAtReset).toBe(unused ? true : undefined);
+  });
+
+  it('counts all authorized OpenAI accounts once in a merged provider and shows the readable pool on the standalone share', () => {
     const local = [10, 20, 30, 40].map((remaining, index) =>
       pooled(index ? `openai:account:${index}` : 'openai', 'openai', 100 - remaining));
     const account = (remainingPercent: number, resetsAt = NOW + DAY) => ({
@@ -1303,7 +1359,7 @@ describe('buildMenubarView routing tree', () => {
       kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [member('openai'), received, received],
     }]);
     expect(view.routing?.nodes['m:auto:openai']?.cell).toMatchObject({ value: '65', accountCount: 9 });
-    expect(view.sources.find(source => source.id === shared.id)?.value).toBe('99');
+    expect(view.sources.find(source => source.id === shared.id)).toMatchObject({ value: '97', accountCount: 5 });
     expect(shared.windows).toMatchObject([{ usedPercent: 1 }]);
   });
 

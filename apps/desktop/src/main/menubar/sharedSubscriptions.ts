@@ -48,18 +48,30 @@ function sharedQuotaProjection(share: ProviderShareReceived, view: ProviderShare
     !best || candidate.remaining > best.remaining ? candidate : best, null);
   if (!best) return null;
   const { account } = best;
+  const nativePool = candidates.length > 1 && (isOpenAiQuotaShare(share.providerId)
+    || share.providerId === 'anthropic' || /^anthropic-(?:sub-)?[0-9a-f]{8}$/.test(share.providerId));
+  const sharedAccounts = nativePool ? candidates.map(({ account: entry }, index) => ({
+    id: `shared-${index}`, paused: false, status: 'ready' as const,
+    windows: sharedAccountWindows(entry, nowMs, false),
+    updatedAtMs: entry.updatedAt,
+    ...(entry.routing ? { coolingScopes: Object.fromEntries(Object.entries(entry.routing.coolingScopes).filter(([, until]) => until > nowMs)) } : {}),
+  })) : undefined;
   const source: MenubarSubscriptionInput = {
     kind: 'subscription', id: `share:${share.shareId}`, providerId: share.providerId,
     family: 'shared', brand: share.providerLabel, logoSvg: providerLogo(share.providerId, share.providerLabel),
     account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null,
     windows: sharedAccountWindows(account, nowMs, isAntigravity),
     updatedAtMs: account.updatedAt,
-    ...(isOpenAiQuotaShare(share.providerId) && candidates.length > 1 ? {
-      sharedAccountWindows: candidates.map(entry => sharedAccountWindows(entry.account, nowMs, false)),
+    ...(sharedAccounts ? {
+      sharedAccountWindows: sharedAccounts.map(entry => entry.windows),
     } : {}),
     shared: { label: share.owner?.displayName?.trim() || share.providerLabel, note: '',
       ownerName: share.owner?.displayName?.trim() || undefined,
       highestWeekly: view.quota.group || view.quota.partial || view.quota.accounts.length > 1 },
+  };
+  if (sharedAccounts) return {
+    source,
+    routingPool: { deviceId: source.id, providerId: share.providerId, accounts: sharedAccounts },
   };
   if (!isAntigravity || view.quota.accounts.length < 2) return { source };
   const readyAccounts = view.quota.accounts.filter(entry => entry.state === 'ready' && !entry.balance);

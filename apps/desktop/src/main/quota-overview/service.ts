@@ -551,11 +551,13 @@ export class QuotaOverviewService {
     const notes = providerShareReceivedNotes.read();
     return shared.sources.map((source) => ({
       ...source,
-      plan: t(source.shared?.highestWeekly ? 'shared.highestWeekly' : 'shared.label'),
+      plan: source.sharedAccountWindows
+        ? t('routing.accounts', { count: source.sharedAccountWindows.length, n: source.sharedAccountWindows.length })
+        : t(source.shared?.highestWeekly ? 'shared.highestWeekly' : 'shared.label'),
       shared: {
         ...source.shared,
         label: notes[providerShareIdOfAgentDeviceId(source.id) ?? ''] || source.shared?.label || source.brand,
-        note: t(source.shared?.highestWeekly ? 'shared.highestWeeklyNote' : 'shared.note'),
+        note: t(!source.sharedAccountWindows && source.shared?.highestWeekly ? 'shared.highestWeeklyNote' : 'shared.note'),
       },
     }));
   }

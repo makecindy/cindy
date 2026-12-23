@@ -454,7 +454,7 @@ function harness() {
   };
 }
 
-it.each(['openai', 'openai-sub-123456ab', 'openai-123456ab'])('republishes %s when a non-representative account expires without polling again', async providerId => {
+it.each(['openai', 'openai-sub-123456ab', 'openai-123456ab', 'anthropic', 'anthropic-sub-123456ab'])('republishes %s when a non-representative account expires without polling again', async providerId => {
   const h = harness();
   const value = quota();
   const first = value.quota!.accounts[0]!;
