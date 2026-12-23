@@ -1398,6 +1398,7 @@ var cindyMail = (function () {
         cancelMailSend(key);
         if (edit.error?.execution === 'not_executed' && !edit.error.stale) edit.error = undefined;
         clearTimeout(edit.timer);
+        edit.timer = undefined;
         var selected = await adapter.selectAccount(record.account);
         if (!isLiveDraft(key, edit))
           return { ok: false, execution: 'not_executed', message: copy.failed };

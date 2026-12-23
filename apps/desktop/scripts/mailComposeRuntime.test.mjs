@@ -2062,6 +2062,47 @@ test('a rejected attachment keeps an earlier unsaved edit scheduled for autosave
   assert.equal(f.current().attachments.filter(a => a.filename === 'notes.txt').length, 1);
 });
 
+test('a rejected attachment during an in-flight autosave still saves the newer edit', async () => {
+  let rejectAccount = false;
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => (rejectAccount ? { ok: false, message: 'Gmail 账号未授权' } : undefined),
+    write: async (request, count) => {
+      if (count === 1 && !request.send) {
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.cardValues(), subject: 'First edit' });
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  await f.card('change', { ...f.cardValues(), subject: 'Newer edit' });
+  rejectAccount = true;
+  const clickId = 'attach-select-fail-during-save';
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId,
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'notes.txt', bytes: 12 },
+  });
+  assert.deepEqual(f.receipts.at(-1), {
+    type: 'card-action-ack', clickId, status: 'rejected', note: 'Gmail 账号未授权',
+  });
+  releaseWrite.resolve();
+  await saving;
+  await f.advance(2000);
+  assert.equal(f.current().headers.subject, 'Newer edit');
+});
+
 test('a rejected attachment does not restore an attachment consumed by an in-flight save', async () => {
   let failAccount = false;
   let writeCount = 0;
