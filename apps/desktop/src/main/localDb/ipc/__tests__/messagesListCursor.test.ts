@@ -3937,6 +3937,48 @@ describe('media user-round costs', () => {
     expect(sqlite.prepare("SELECT agent_meta FROM messages WHERE id = 'final'").pluck().get()).toBeNull();
   });
 
+  it.each([
+    ['only estimates', [true, true], [], 'value-estimate'],
+    ['a charge first', [false, true], [], 'actual-cost'],
+    ['a charge last', [true, false], [], 'actual-cost'],
+    ['no estimate flag', [undefined, undefined], [], 'actual-cost'],
+    ['a media charge', [true, true], [actual(0.75)], 'actual-cost'],
+  ])('reads a legacy dollar round with %s without rewriting it', async (_name, flags, mediaCosts, kind) => {
+    const { sqlite } = fixture();
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1, agentMeta: { mediaCosts } });
+    flags.forEach((turnCostIsEstimate, index) => insertCostMessage(sqlite, {
+      id: `segment-${index}`, role: 'assistant', createdAt: index + 2,
+      agentMeta: { turnCostUsd: index + 1, turnCostIsEstimate, turnUsageDetails: {
+        inputTokens: 100, perModelCost: [{ model: 'gpt-5.5', costUsd: index + 1 }],
+      } },
+    }));
+    const stored = () => sqlite.prepare('SELECT id, agent_meta FROM messages ORDER BY created_at').all();
+    const before = stored();
+    registerMessageIpc();
+    for (const limit of [1, 10]) {
+      const rows = await h.handlers.get('local-db:messages:list')!({}, 's1', { limit }) as Array<{ id: string; agentMeta: unknown }>;
+      expect(rows.find(row => row.id === 'segment-1')?.agentMeta).toMatchObject({
+        userTurnCost: { amount: mediaCosts.length ? 3.75 : 3, currency: 'USD', kind },
+      });
+    }
+    expect(stored()).toEqual(before);
+  });
+
+  it('keeps a legacy model estimate when later media costs are saved', async () => {
+    const { sqlite, db } = fixture();
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1, agentMeta: { mediaCosts: [actual(0.75)] } });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2, agentMeta: {
+      turnCostUsd: 1, turnCostIsEstimate: true,
+      turnUsageDetails: { inputTokens: 100, perModelCost: [{ model: 'gpt-5.5', costUsd: 1 }] },
+    } });
+    await refreshMediaUserTurnCost(db, 's1', 'user');
+    const saved = JSON.parse(sqlite.prepare("SELECT agent_meta FROM messages WHERE id = 'answer'").pluck().get() as string);
+    expect(saved).toMatchObject({
+      userTurnCost: { amount: 1.75, kind: 'actual-cost' },
+      turnUsageDetails: { perModelCost: [{ model: 'gpt-5.5', money: { amount: 1, kind: 'value-estimate' } }] },
+    });
+  });
+
   it('shows a pending or zero video settlement on its owning round without rewriting the historical assistant', async () => {
     const { sqlite, db } = fixture();
     const pending = { model: 'video', state: 'pending', currency: 'CNY' };
