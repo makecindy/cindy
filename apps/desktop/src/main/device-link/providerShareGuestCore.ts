@@ -752,6 +752,13 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       return Boolean(rt && current(rt) && rt.leftShareIds.has(shareId));
     },
 
+    receivedShareRemoved(shareId: string): boolean {
+      const rt = runtime;
+      if (!rt || !current(rt)) return false;
+      if (rt.removalReceipts.get(shareId)?.isCurrent() || rt.leftShareIds.has(shareId)) return true;
+      return membershipConfirmedRegions(rt).length === 2 && !allReceived(rt).some(share => share.shareId === shareId);
+    },
+
     skipsReceivedShareCredentialConsent(agentDeviceId: string): boolean {
       const rt = runtime;
       const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
