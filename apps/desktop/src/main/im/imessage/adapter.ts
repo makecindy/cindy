@@ -11,7 +11,7 @@ import type { BlueBubblesIM } from '@cindy/im';
 import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { createImOrchestrator } from '../shared/orchestrator';
-import { channelForceConfirmToolCall } from '../shared/channelToolPolicy';
+import { resolveImBotTurnPermissionPolicy } from '../../policy/executionPolicyBridgeCore.js';
 import { handleDingTalkTextInteraction } from '../dingtalk/interaction';
 import { directDeliveryFile, readDirectDelivery } from './directDelivery';
 import { archiveDirectory, readArchive } from './archive';
@@ -149,13 +149,13 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
         contextAttachments: media.attachments,
         ...(context ? { commit: async () => { await context.commit(); } } : {}) };
     },
-    turnPermissionPolicyFor: event => event.speaker?.isOwner ? undefined : {
+    turnPermissionPolicyFor: event => resolveImBotTurnPermissionPolicy({
+      channel: 'imessage',
+      isOwner: event.speaker?.isOwner === true ? true : false,
+      chatKind: im.isGroup(event.chatId) ? 'group' : 'direct',
+      companion: true,
       origin: { kind: 'im', channel: 'imessage', taskId: event.messageId },
-      autoReviewContext: { requesterAuthority: 'guest', source: im.isGroup(event.chatId) ? 'group' : 'direct' },
-      confirmationSurface: 'desktop',
-      confirmationTimeoutMs: 30 * 60_000,
-      forceConfirmToolCall: channelForceConfirmToolCall,
-    },
+    }),
     turnPolicyOptionalForMode: mode => mode === 'bypassPermissions',
     onUserMessagePersisted: async ({ userMessageId, persisted }) => {
       if (persisted && userMessageId) im.acknowledgeIncoming(userMessageId);

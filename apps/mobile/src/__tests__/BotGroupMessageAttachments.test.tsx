@@ -197,6 +197,7 @@ import { __testing as mediaCacheTesting } from '@/chat/chatServerMediaCache';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { getActiveNativeModalCount, hasActiveNativeModal } from '@/session/nativeModalPresentation';
 import { presentNativeInformationalAlert } from '@/session/nativeInformationalAlert';
+import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -820,6 +821,30 @@ it.each([
   const orphanedSpans = [...host.querySelectorAll('[data-uitextview="span"]')]
     .filter(span => !span.closest('[data-uitextview="root"]'));
   expect(orphanedSpans).toHaveLength(0);
+});
+
+it('lets earlier renders of a message go while the page around it keeps changing', async () => {
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  const pages: WeakRef<object>[] = [];
+  const layouts: WeakRef<object>[] = [];
+  const props = { layout: buildMessageContentLayout({ screenWidth: 390 }), selectable: true, markdownImageCacheKey: '',
+    text: 'Look: ![shot](https://example.com/shot.png)\n\n```js\nconst answer = 1;\n```' } as Parameters<typeof MarkdownBody>[0];
+  const refreshOneInput = [
+    (turn: number) => { props.markdownImageCacheKey = `files-${turn}`; },
+    (turn: number) => {
+      const page = { turn };
+      pages.push(new WeakRef(page));
+      props.onOpenPayload = () => { page.turn = -1; };
+    },
+    () => { props.layout = { ...props.layout }; layouts.push(new WeakRef(props.layout)); },
+  ];
+  for (let turn = 0; turn < 36; turn += 1) {
+    refreshOneInput[turn % refreshOneInput.length]!(turn);
+    await act(async () => root!.render(createElement(MarkdownBody, { ...props })));
+  }
+  await collectGarbage();
+  expect(countAlive(pages)).toBeLessThanOrEqual(4);
+  expect(countAlive(layouts)).toBeLessThanOrEqual(4);
 });
 
 describe('rich answer tables inside a swipeable group message', () => {

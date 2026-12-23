@@ -148,6 +148,9 @@ export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals
   );
 }
 
+const CLASSIFIED_INLINE_MEDIA_BUDGET_INDEX_RE =
+  /^(ACP session\/prompt failed \(-?\d+\): (?:agent executor error: generating and executing: )?resolving message\[)\d+(?=\] media: mediaresolve: request inline media budget exceeded: request media exceeds limit \d+)/;
+
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
   if (signals.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(signals)) return false;
   if (isAcpTransientModelCatalogError(signals)) return false;
@@ -195,7 +198,10 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   if (extractNonSecretErrorSignals(message).errorStatus === 403
     || /\bthe caller does not have permission\b/i.test(message)) return true;
   const sessionLimit = (!tag || tag === 'unknown') && /\byou['’]ve hit your session limit\b/i.test(message);
-  return sessionLimit || isNetworkishErrorMessage(message) || isOverloadErrorMessage(message, signals.errorStatus)
+  const serviceFailureText = reason === 'acp-request-failed' && tag === 'invalid_request'
+    ? message.replace(CLASSIFIED_INLINE_MEDIA_BUDGET_INDEX_RE, '$1')
+    : message;
+  return sessionLimit || isNetworkishErrorMessage(serviceFailureText) || isOverloadErrorMessage(serviceFailureText, signals.errorStatus)
     || isConnectionUnreachableError(signals)
     || isAcpTransientEntityNotFoundError(signals)
     || transientInvalidArgument

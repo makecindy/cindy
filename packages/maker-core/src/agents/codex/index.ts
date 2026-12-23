@@ -6128,7 +6128,10 @@ assertRouteCurrent();
                 (method, params, requestOpts) => host.request(method, params, requestOpts),
                 threadId, 'cindy', 1_000,
               );
-              return report.state === 'connected' && report.tools.some(tool => tool.name === 'ghost_call');
+              return report.state === 'connected' && (
+                report.tools.some(tool => tool.name === 'ghost_call')
+                || ['list_tools', 'call_tool'].every(name => report.tools.some(tool => tool.name === name))
+              );
             },
           });
         }
@@ -6477,6 +6480,7 @@ assertRouteCurrent();
                   : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                     ? 'priority'
                     : 'standard');
+              const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
               const childSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
                 id: nextCodexUsageReceiptId('codex-child'),
                 ...seg,
@@ -6486,6 +6490,9 @@ assertRouteCurrent();
                 } : {}),
                 ...(childModel ? { model: childModel } : {}),
                 ...(requestModel ? { requestModel } : {}),
+                ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                  ? { requestedAt: observedRequestedAt }
+                  : {}),
                 modelConfirmed: childModelConfirmed,
                 priceVariant,
               }));
@@ -9929,7 +9936,10 @@ assertRouteCurrent();
       const classifier = this.deps.getMcpToolApprovalPolicy;
       if (!classifier) return 'prompt' as const;
       try {
-        const policy = classifier(context);
+        const policy = classifier({
+          ...context,
+          ...(context.sessionId ? {} : opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        });
         if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
           return policy;
         }
@@ -10057,6 +10067,11 @@ assertRouteCurrent();
       const toolTitle = stringFromMeta(meta, 'tool_title');
       const innerToolName = mcpInnerToolName(params);
       const toolUseId = activeMcpToolUseId(params);
+      const approvalContext = mcpToolApprovalContext(params);
+      const isCindyMultiplexedCall = approvalContext.serverName === 'cindy' && (
+        approvalContext.toolName === 'call_tool'
+        || !approvalContext.toolName
+      );
       const requestId = rpc ? serverInteractionId(rpc.requestId) : `mcp-elicitation:${params.serverName}:${params.turnId ?? params.threadId}:${++mcpElicitationSeq}`;
       if (rpc && resolvedWhileBufferedRequestIds.delete(String(rpc.requestId))) return { action: 'cancel', content: null, _meta: null };
       const decision = await awaitApprovalDecision(
@@ -10073,7 +10088,7 @@ assertRouteCurrent();
           title: `Allow Codex to use ${innerToolName ?? toolTitle ?? params.serverName}?`,
           description: params.message,
           suggestions:
-            approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
+            !isCindyMultiplexedCall && approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
               ? codexSessionApprovalSuggestions()
               : undefined,
         },
@@ -10093,7 +10108,7 @@ assertRouteCurrent();
         return { action: 'accept', content: null, _meta: null };
       }
       if (decision.decision === 'acceptForSession') {
-        return approvalPolicy === 'prompt-each-time'
+        return isCindyMultiplexedCall || approvalPolicy === 'prompt-each-time'
           ? { action: 'accept', content: null, _meta: null }
           : { action: 'accept', content: null, _meta: { persist: 'session' } };
       }
@@ -12508,11 +12523,15 @@ assertRouteCurrent();
                 : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                   ? 'priority'
                   : 'standard');
+            const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
             const lateSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
               id: nextCodexUsageReceiptId('codex'),
               ...seg,
               ...(resolvedModel ? { model: resolvedModel } : {}),
               ...(requestModel ? { requestModel } : {}),
+              ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                ? { requestedAt: observedRequestedAt }
+                : {}),
               modelConfirmed,
               priceVariant,
             }));
@@ -12576,12 +12595,16 @@ assertRouteCurrent();
               : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                 ? 'priority'
                 : 'standard');
+          const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
           const acceptedSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
             [MODEL_REQUEST_SOURCE]: { agent: 'codex', threadId: params.threadId, turnId: params.turnId },
             id: nextCodexUsageReceiptId('codex'),
             ...seg,
             ...(resolvedModel ? { model: resolvedModel } : {}),
             ...(requestModel ? { requestModel } : {}),
+            ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+              ? { requestedAt: observedRequestedAt }
+              : {}),
             modelConfirmed,
             priceVariant,
           }));

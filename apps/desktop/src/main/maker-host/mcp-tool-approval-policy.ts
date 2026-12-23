@@ -78,7 +78,17 @@ export type GhostToolApprovalResolver = (target: {
   requireConfirmedPublicRoot?: boolean;
 }) => GhostToolApprovalFacts | null;
 
+export type RemoteGhostToolApprovalResolver = (target: {
+  device: string;
+  ghostId: string;
+  namespace?: string | null;
+  tool: string;
+  sessionId?: string;
+  toolUseId?: string;
+}) => McpToolApprovalPolicy | null;
+
 let ghostToolApprovalResolver: GhostToolApprovalResolver | null = null;
+let remoteGhostToolApprovalResolver: RemoteGhostToolApprovalResolver | null = null;
 type StartupGhostToolApprovalResolver = (name: string) => (GhostToolApprovalFacts & {
   ghostId: string; namespace: string | null; tool: string;
 }) | null;
@@ -90,6 +100,12 @@ export function setGhostToolApprovalResolver(
 ): void {
   ghostToolApprovalResolver = resolver;
   startupGhostToolApprovalResolver = startupResolver;
+}
+
+export function setRemoteGhostToolApprovalResolver(
+  resolver: RemoteGhostToolApprovalResolver | null,
+): void {
+  remoteGhostToolApprovalResolver = resolver;
 }
 
 export function isConfirmedPublicRootGhostTool(target: {
@@ -142,6 +158,23 @@ function ghostCallPolicy(context: McpToolApprovalContext): McpToolApprovalPolicy
   const tool = typeof params.tool === 'string' ? params.tool.trim() : '';
   if (!ghostId || !tool) return null;
   const namespace = params.namespace === null || typeof params.namespace === 'string' ? params.namespace : undefined;
+  if (targetsAnotherComputer(params.device)) {
+    const device = typeof params.device === 'string' ? params.device.trim() : '';
+    if (!device || !remoteGhostToolApprovalResolver) return 'prompt-each-time';
+    try {
+      const resolved = remoteGhostToolApprovalResolver({
+        device,
+        ghostId,
+        namespace,
+        tool,
+        ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+        ...(context.toolUseId ? { toolUseId: context.toolUseId } : {}),
+      });
+      return resolved ?? 'prompt-each-time';
+    } catch {
+      return 'prompt-each-time';
+    }
+  }
   let facts: GhostToolApprovalFacts | null = null;
   try {
     facts = ghostToolApprovalResolver?.({ ghostId, namespace, tool }) ?? null;

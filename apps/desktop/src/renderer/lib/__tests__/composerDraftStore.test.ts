@@ -70,6 +70,45 @@ it('appends a local MCP attachment without replacing the existing draft', () => 
   clearDraft(key);
 });
 
+it('keeps the creator skill intent and pending plugin when a browser comment is appended', () => {
+  const key = 'browser-comment-keeps-draft-markers';
+  const intent = { name: 'cindy-plugin-creator', commandName: 'cindy:cindy-plugin-creator' };
+  const text = plainTextToTiptapDoc('/cindy:cindy-plugin-creator make a page');
+  saveDraft(key, { text, attachments: [], builtInSkillIntent: intent, pendingGhostId: 'plugin-1' });
+  appendBrowserCommentToDraft(key, browserComment('comment-a', 1));
+  appendBrowserCommentToDraft(key, browserComment('comment-b', 2));
+  expect(getDraft(key)).toMatchObject({ text, builtInSkillIntent: intent, pendingGhostId: 'plugin-1' });
+  expect(getDraft(key)?.browserComments?.map((comment) => comment.id)).toEqual(['comment-a', 'comment-b']);
+  clearDraft(key);
+});
+
+it('keeps a group reply quote, topic title, mentions and an edit in progress when a browser comment is appended', () => {
+  const key = 'bot-group:browser-comment';
+  const groupFields = {
+    botGroupQuote: {
+      messageId: 'message-1',
+      authorName: 'Leo',
+      authorKind: 'user' as const,
+      excerpt: 'original message',
+      attachmentCount: 0,
+      attachmentName: null,
+      sequence: 7,
+    },
+    botGroupTopicTitle: 'Release notes',
+    botGroupMentions: [{ botId: 'mimi', label: 'Mimi', start: 0 }],
+    botGroupEdit: {
+      clientId: 'edit-1',
+      source: { groupId: 'browser-comment', clientId: 'message-2', revision: 3 },
+      signature: 'signature-1',
+    },
+  };
+  saveDraft(key, { text: plainTextToTiptapDoc('@Mimi please check'), attachments: [], ...groupFields });
+  appendBrowserCommentToDraft(key, browserComment('comment-a', 1));
+  expect(getDraft(key)).toMatchObject(groupFields);
+  expect(getDraft(key)?.browserComments?.map((comment) => comment.id)).toEqual(['comment-a']);
+  clearDraft(key);
+});
+
 it('retains a built-in draft intent through body edits and releases it when the command changes', () => {
   const key = 'builtin-creator-intent';
   const intent = { name: 'cindy-plugin-creator', commandName: 'cindy:cindy-plugin-creator' };

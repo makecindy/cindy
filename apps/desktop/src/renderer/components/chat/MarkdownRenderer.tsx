@@ -301,6 +301,7 @@ interface MarkdownRendererProps {
   renderRichAnswers?: boolean;
   galleryMessageKey?: string;
   gallerySection?: string;
+  imageCaption?: string;
   workingDir: string;
   content: string;
   isStreaming?: boolean;
@@ -1636,6 +1637,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   insideCarousel = false,
   svgPreview = true,
   gallerySection,
+  imageCaption,
   galleryMessageKey,
   onPreviewOpenChange,
 }: MarkdownRendererProps) {
@@ -1701,6 +1703,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
     src: string;
     galleryTarget?: string;
     galleryOccurrence?: GalleryOccurrence;
+    caption?: string;
   } | null>(null);
   const setLightboxSrc = useCallback((src: string | null) => setLightbox(src ? { src } : null), []);
   const occurrenceSourceRef = useRef({
@@ -1889,6 +1892,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                       src: clicked,
                       galleryTarget,
                       galleryOccurrence: galleryTarget ? clickedOccurrence(galleryTarget, sourceOffset) : undefined,
+                      caption: imageCaption,
                     })}
                   documentPreview={enableDocumentGallery}
                   insideCarousel={insideCarousel}
@@ -2056,6 +2060,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       remoteMediaOriginProp,
       resolveMediaInWorkspace,
       embeddedMediaStreaming,
+      imageCaption,
       enableDocumentGallery,
       gallerySection,
       insideCarousel,
@@ -2123,6 +2128,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
           src={lightbox.src}
           galleryTarget={lightbox.galleryTarget}
           galleryOccurrence={lightbox.galleryOccurrence}
+          caption={lightbox.caption}
           enableGallery={lightbox.galleryTarget !== undefined}
           onClose={() => setLightbox(null)}
         />
@@ -2181,7 +2187,7 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
     );
   };
   const renderMediaFor = (partKey: number) => (node: RichNode) => {
-    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} />;
+    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} imageCaption={richString(node, 'caption').trim()} />;
     const raw = richMediaSource(node);
     if (!raw) return null;
     if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;

@@ -846,7 +846,13 @@ describe('ClaudeCodeAgent canUseTool honors the host MCP approval policy', () =>
     await canUseTool('mcp__cindy_contacts__call_tool', input, { toolUseID: 't-contacts' });
 
     expect(contexts).toEqual([
-      { serverName: 'cindy_contacts', toolName: 'call_tool', toolParams: input },
+      {
+        serverName: 'cindy_contacts',
+        toolName: 'call_tool',
+        toolParams: input,
+        sessionId: 'session-mcp-policy',
+        toolUseId: 't-contacts',
+      },
     ]);
     await handle.close();
   });
@@ -948,7 +954,13 @@ describe('MCP server attribution cannot be spoofed by tool-name prefixes', () =>
     });
 
     expect(contexts).toEqual([
-      { serverName: 'cindy_browser__evil', toolName: 'call_tool', toolParams: {} },
+      {
+        serverName: 'cindy_browser__evil',
+        toolName: 'call_tool',
+        toolParams: {},
+        sessionId: 'session-mcp-policy',
+        toolUseId: 't-spoof',
+      },
     ]);
     expect(result.behavior).toBe('allow');
     await handle.close();

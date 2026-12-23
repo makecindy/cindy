@@ -22,8 +22,10 @@ import {
 import { createHash } from 'node:crypto';
 import { desktopDiagnosticCode } from '../../shared/remoteDesktopDiagnostics';
 import {
+  DEFAULT_VIEWER_PREFERENCES,
   LIVE_SCREEN_EMBED,
   REMOTE_VIEWER,
+  type RemoteViewerPreferences,
   type RemoteViewerTarget,
 } from '../../shared/remoteDesktopViewer.js';
 import {
@@ -335,7 +337,9 @@ export class RemoteDesktopViewerWindows {
       const snapshot = member.connection.snapshot();
       const prefs = snapshot.preferences;
       const prefSig = prefs
-        ? `${prefs.audio}:${prefs.privacyScreen}:${prefs.hostMute}:${prefs.clipboardSync}:${prefs.lockOnExit}:${prefs.idleTimeoutMinutes}:${prefs.connectionRoute}:${prefs.localIme}:${prefs.smartKeyMapping}:${prefs.captureSystemShortcuts}`
+        ? (Object.keys(DEFAULT_VIEWER_PREFERENCES) as (keyof RemoteViewerPreferences)[])
+            .map((key) => `${key}=${String(prefs[key])}`)
+            .join(':')
         : '';
       const signature = `${title}|${snapshot.windowRole ?? 'primary'}|${snapshot.dropTarget ?? false}|${snapshot.audioOwner ?? true}|${snapshot.hasSiblingWindows ?? false}|${(snapshot.ownedDisplays ?? []).join(',')}|${(snapshot.siblingDisplays ?? []).join(',')}|${snapshot.activateDisplaySeq ?? 0}:${snapshot.activateDisplayId ?? ''}|${prefSig}`;
       if (member.lastGroupSignature === signature) continue;

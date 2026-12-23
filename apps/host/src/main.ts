@@ -449,7 +449,11 @@ import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/cla
 import { readHostCollaborationSettings } from '../../desktop/src/main/maker-host/collaborationSettingsCore.js';
 import { createHostAgentHandoffPending } from './agent/handoff-pending.ts';
 import { createHostTaskRuntimePlugins } from './agent/task-runtime-plugins.js';
-import { setGhostToolApprovalResolver } from '../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
+import {
+  setGhostToolApprovalResolver,
+  setRemoteGhostToolApprovalResolver,
+} from '../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
+import { RemoteGhostCallTracker } from '../../desktop/src/main/cindy-brain/remoteGhostCallBase.js';
 import { warmRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { bindHostSessionRuntimeHooks, createHostRuntimeSelection, hostRuntimeSelectionQueueHooks } from './agent/runtime-selection.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
@@ -1020,6 +1024,21 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
           activeDeviceLink.handleDaemonInboundLinkClosed(event);
         }
       },
+      onPeerPresence: (snapshot) => {
+        if (attached && remoteDaemonBridge === attached && live()) {
+          activeDeviceLink.handleDaemonPeerPresence(snapshot);
+        }
+      },
+      onRemotePush: (event) => {
+        if (attached && remoteDaemonBridge === attached && live()) {
+          activeDeviceLink.handleDaemonRemotePush(event);
+        }
+      },
+      onRemoteLinkClose: (event) => {
+        if (attached && remoteDaemonBridge === attached && live()) {
+          activeDeviceLink.handleDaemonRemoteLinkClose(event);
+        }
+      },
       loadDesktopVideoIce: async (peerDeviceId) => {
         const owner = activeOwner;
         const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
@@ -1086,6 +1105,11 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
         getPeerLinkGeneration: (peer) => currentBridge.client.getInboundLinkGeneration(peer),
         sendPush: (dst, channel, payload, guard, ownerStamp) =>
           currentBridge.sendPush(dst, channel, payload, guard, ownerStamp),
+        openOutboundLink: (targetDeviceId, payload, timeoutMs, openOptions) =>
+          currentBridge.openOutboundLink(targetDeviceId, payload, timeoutMs, openOptions),
+        invokeOutbound: (targetDeviceId, payload, timeoutMs, invokeOptions) =>
+          currentBridge.invokeOutbound(targetDeviceId, payload, timeoutMs, invokeOptions),
+        currentPresenceSnapshots: () => currentBridge.currentPresenceSnapshots(),
       },
     );
     for (const link of currentBridge.client.currentInboundLinks) {
@@ -1241,6 +1265,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
       fileConfirmation.cleanupAll('session_closed');
       plugins?.authorization.bridge.cleanupAll('session_closed');
       stopPluginAuthorization?.(); stopPluginAuthorization = null;
+      offRemotePluginSetupChange?.(); offRemotePluginSetupChange = null;
       plugins?.authorization.cancelPending();
       interactionBroker.dispose();
       await pluginGateway?.host.reset();
@@ -1395,6 +1420,7 @@ const listProviders = createProviderCatalog({
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
 });
 let stopPluginAuthorization: (() => void) | null = null;
+let offRemotePluginSetupChange: (() => void) | null = null;
 let hostSsh: ReturnType<typeof createHostSshRuntime> | null = null;
 const localModels = wireLlamaCppLifecycle(() => hostWiringServices);
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
@@ -1750,6 +1776,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ...(reportClientId ? { reportClientId } : {}),
       ...(senderMessageClientId ? { senderMessageClientId } : {}),
       onReportRejected }));
+  const remoteGhostCallTracker = new RemoteGhostCallTracker();
   const wiredConfirmations = createWave4ConfirmationsWiring({
     current: toolOwnerCurrent,
     bindConfirmations: wave4.bindConfirmations,
@@ -1765,6 +1792,15 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     readOwnerStamp: readSessionOwnerStamp,
     platform: () => platformClient,
     drafts: sessionDraftPorts,
+    isRemoteCallActive: (id, callId) =>
+      remoteGhostCallTracker.isRemoteExecution(
+        id,
+        callId,
+        (ghostId, localCallId) => {
+          const sig = plugins?.dispatcher.getPendingCallSignal(ghostId, localCallId);
+          return Boolean(sig && !sig.aborted);
+        },
+      ),
     log: hostLog,
   });
   const { confirmations } = wiredConfirmations;
@@ -2054,7 +2090,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       if (channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED) {
         eventHub.publish({ ...(payload as Record<string, unknown>),
           type: channel === MAKER_PUSH.INTERACTION_REQUEST ? 'interaction_request' : 'interaction_dismissed' });
-      } else eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp });
+      } else {
+        if (channel === 'ghosts:changed' || channel.startsWith('ghosts:setup:')) {
+          deviceLink?.notifyRemotePluginCatalogChanged();
+        }
+        eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp });
+      }
     },
   });
   maintenanceLifecycle.registerPluginRuntime(plugins, getActiveDataOwnerPushStamp());
@@ -2071,9 +2112,55 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   pluginGateway = createHostPluginGateway({ maintenance, runtime: plugins, profileDir: dataDir, ownerId,
     version: layout.version, credentials, fileConfirmation,
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     assertWritable: () => assertHostIpcWritable(),
     getSession: id => agentGraph?.maker.getSession(id),
     restoreSession: (id, check) => inputQueue.restoreSession(id, check),
+    remotePlugins: {
+      tracker: remoteGhostCallTracker,
+      getService: () => deviceLink?.remotePluginCallService ?? null,
+      captureCaller: context => {
+        if (!context?.sessionId || !context?.sessionInstanceId) {
+          return {
+            allowed: false,
+            assertCurrent: () => {
+              throwIpcError('PERMISSION_DENIED', '当前任务身份不可用，无法访问同账号其他电脑上的插件。');
+            },
+          };
+        }
+        const id = context.sessionId;
+        const inputId = inputQueue.acceptedInputProvenance(id)?.clientId;
+        const groupInput = inputQueue.activeGroupInput(id);
+        const capturedBoundary = inputQueue.taskActionInput(id).boundary;
+        const check = (): boolean => {
+          const liveInput = inputQueue.taskActionInput(id);
+          const ownerInteractive = liveInput.ownerInput || (Boolean(groupInput) && Boolean(hostGroupTools.readOwnerSource(id, groupInput!)));
+          return (
+            toolOwnerCurrent()
+            && Boolean(inputId)
+            && inputQueue.acceptedInputProvenance(id)?.clientId === inputId
+            && liveInput.boundary === capturedBoundary
+            && inputQueue.activeGroupInput(id) === groupInput
+            && (!groupInput || Boolean(hostGroupTools.readOwnerSource(id, groupInput)))
+            && ownerInteractive
+            && inputQueue.canSettleTurnControls()
+            && inputQueue.isActiveInputAccountScoped(id)
+            && !isSessionSharedTaskActive(id)
+            && !isSharedGuestTurnActive(id)
+            && agentGraph?.maker.getSession(id)?.instanceId === context.sessionInstanceId
+          );
+        };
+        const allowed = check();
+        return {
+          allowed,
+          assertCurrent: () => {
+            if (!allowed || !check()) {
+              throwIpcError('PERMISSION_DENIED', '当前任务或账号权限已变化，禁止调用同账号其他电脑上的插件。');
+            }
+          },
+        };
+      },
+    },
     pluginDevices: {
       getLocalDeviceId: () => currentDeviceId ?? 'local',
       deviceLabel: id => deviceLink?.getKnownDeviceName(id) ?? id,
@@ -2147,6 +2234,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const taskPlugins = plugins.taskPlugins;
   warmRuntimePluginSettings();
   setGhostToolApprovalResolver(taskPlugins.resolveToolApproval);
+  setRemoteGhostToolApprovalResolver(target => deviceLink?.remotePluginCallService.resolveRemoteToolApproval(target) ?? 'prompt-each-time');
+  offRemotePluginSetupChange?.();
+  offRemotePluginSetupChange = plugins.authorization.changes.subscribeAny(() => {
+    deviceLink?.notifyRemotePluginCatalogChanged();
+  });
   taskRuntimePlugins = createHostTaskRuntimePlugins({
     getMaker: () => {
       if (!agentGraph) throw new Error('Agent runtime is unavailable');
@@ -3244,6 +3336,10 @@ const hostScheduler = createHostScheduler({
     plugins: () => plugins,
     restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
     listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+    usage: {
+      deviceLink: () => deviceLink, held: () => inputQueue.isHeldForDesktop(),
+      holdGeneration: () => inputQueue.profileHoldGeneration(), selfDeviceId: () => currentDeviceId,
+    },
   }),
   modelGroupStart: hostModelGroups.sessionStart,
   resolveBoundModelGroup: (request) => hostModelGroups.resolveBoundScheduleModelGroup(request),
@@ -3436,6 +3532,7 @@ const runtimeSelection = createHostRuntimeSelection({
   },
   getMakerIfReady: () => agentGraph?.maker ?? null,
   publish: event => eventHub.publish(event),
+  readOwnerStamp: getActiveDataOwnerPushStamp,
   cancelWorktreeProvisioning: sessionId => hostWorktreeProvisioning?.cancelProvisioning(sessionId),
   createDbMessage: (sessionId, body) => insertSessionMessage(sessionId, body),
   pendingHandoff,
@@ -5129,6 +5226,8 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => providerConfig?.close());
     taskRuntimePlugins = null;
     setGhostToolApprovalResolver(null);
+    setRemoteGhostToolApprovalResolver(null);
+    offRemotePluginSetupChange?.(); offRemotePluginSetupChange = null;
     const stopPlugins = plugins?.close();
     const stopApps = pluginGateway?.close();
     retireMaintenanceHolder('pluginRuntime', 'pluginGateway');
@@ -5313,6 +5412,8 @@ const accountSwitcher = createHostAccountSwitcher({
     plugins?.authorization.bridge.cleanupAll('session_closed');
     stopPluginAuthorization?.();
     stopPluginAuthorization = null;
+    offRemotePluginSetupChange?.();
+    offRemotePluginSetupChange = null;
     plugins?.authorization.cancelPending();
     interactionBroker.dispose();
     await pluginGateway?.host.reset();
@@ -6420,6 +6521,7 @@ function startDeviceLink(): void {
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
     maintenance,
+    remotePluginCalls: () => pluginGateway,
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm },
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>

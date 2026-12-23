@@ -1017,6 +1017,9 @@ function CreateWorkerPopoverForm({
       providersLoading,
       providersError,
       providersUnsupported: deviceId ? remoteProviders.unsupported : false,
+      selectedSource: !deviceId && !leadDeviceId && !sshRemote && providerSource
+        ? { providerId: providerSource, modelId: model }
+        : undefined,
       excludeSubscriptionDirect: sshRemote === true,
       excludeChatBridgedCodex: sshRemote === true,
       isVisible: deviceId
@@ -1027,6 +1030,9 @@ function CreateWorkerPopoverForm({
     activeCaps,
     agent,
     deviceId,
+    leadDeviceId,
+    model,
+    providerSource,
     providers,
     providersError,
     providersLoading,

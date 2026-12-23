@@ -26,6 +26,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { isSharedTaskPeer, remoteAgentErrorCode } from '@cindy/device-link';
+import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { sharedTaskRecoveryI18nKey } from '../../../../shared/sharedTaskRecovery';
 import { remoteAgentLimitErrorKey } from '../../../../shared/remoteAgentLimits';
 import type { Session } from '@/lib/ccAgent.types';
@@ -77,10 +78,15 @@ function formatSideChatOpenError(error: unknown): string {
   const limitKey = remoteAgentLimitErrorKey(rawMessage);
   const remoteCode = remoteAgentErrorCode(rawMessage);
   log.warn('open failed', { code, remoteCode, hasSharedRecovery: Boolean(recoveryKey) });
-  const key = code === 'NO_PRIOR_ASSISTANT' ? 'notReady'
-    : code === 'UNSUPPORTED_CAPABILITY' ? 'unsupported'
-    : code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' ? 'updateHost' : 'failed';
-  if (key !== 'failed') return i18n.t(`chat.sideChat.${key}`);
+  if (code === 'NO_PRIOR_ASSISTANT') return i18n.t('chat.sideChat.notReady');
+  if (code === 'UNSUPPORTED_CAPABILITY') return i18n.t('chat.sideChat.unsupported');
+  if (code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return i18n.t('chat.sideChat.updateHost');
+  if (code === 'FORK_UNSUPPORTED_HISTORY') return i18n.t('chat.sideChat.historyUnavailable');
+  if (code === 'CODEX_FORK_STATE_UNAVAILABLE') {
+    return isCodexResumeNotReadyProjectionError(rawMessage)
+      ? i18n.t('chat.errorBanner.codexResumeNotReady')
+      : i18n.t('chat.sideChat.historyUnavailable');
+  }
   if (recoveryKey) return i18n.t(recoveryKey, { defaultValue: i18n.t('chat.sideChat.failed') });
   if (limitKey) return i18n.t(limitKey, { defaultValue: i18n.t('chat.sideChat.failed') });
   return remoteCode
