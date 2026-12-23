@@ -1317,6 +1317,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               hasAttentionNotification={rowHasAttentionNotification}
               isActive={isActive}
               size={11}
+              nameAttentionDot={isPinned}
+              attentionToneOverride={
+                isPinned && (rightStatusKind === 'error' || rightStatusKind === 'awaiting')
+                  ? rightStatusKind
+                  : undefined
+              }
             />
             {renderAutomationMeta(11)}
             {showTaskOriginMark && (
