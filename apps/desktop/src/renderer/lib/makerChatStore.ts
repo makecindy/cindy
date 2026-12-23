@@ -6649,6 +6649,14 @@ export function handleStreamEvent(
       if (runStartDelta < 0) return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
       const clear = currentLocalHistoryClear(event.sessionId);
       const clearBoundary = appliedClearBoundary(event.sessionId);
+      // A restored Pi snapshot has no run start to compare against a late receipt.
+      if (existing?.status === 'running' && existing.provider === 'pi' &&
+          existing.taskType === 'pi_subagent' && !existing.runStartedAt &&
+          update.status !== 'running' && update.runStartedAt &&
+          clearBoundary !== undefined && Date.parse(update.runStartedAt) <= clearBoundary &&
+          [...keys].some((key) => clear?.finishedTaskKeys?.has(key))) {
+        return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
+      }
       if (!existing && update.status !== 'running' && (update.createdAt
         ? clearBoundary !== undefined && Date.parse(update.createdAt) <= clearBoundary
         : [...keys].some((key) => clear?.finishedTaskKeys?.has(key)))) {

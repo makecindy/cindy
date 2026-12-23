@@ -1,7 +1,10 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { Message } from '@/lib/ccAgent.types';
+import { AgentTaskCard } from '@/components/chat/AgentTaskCard';
 import { buildMessageStreamRenderProjection } from '@/components/chat/MessageStream';
 import {
   __testing as dataOwnerTesting,
@@ -633,7 +636,11 @@ describe('local history during clear', () => {
         const freshRead = makerChatStore.captureRunningClaudeTaskIds(s);
         run(s, status, -500);
         makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates: freshRead });
+        run(s, status, -500, { updatedAt: at(50) });
         expect(state(s).rows).toEqual(['pi-task:running']);
+        expect(renderToStaticMarkup(createElement(AgentTaskCard, {
+          sessionId: s, sessionAgentKind: 'pi', update: row(s),
+        }))).toContain('data-agent-task-stop="true"');
         run(s, 'completed', 100);
         expect(row(s)).toMatchObject({ status: 'completed', createdAt: at(100) });
       }));
