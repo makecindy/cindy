@@ -3265,7 +3265,6 @@ type StartupWorkerRouteReachability = (agentDeviceId: string | null, leadSession
 let startupAutoResumeState: {
   scope: string;
   promise: Promise<StartupInterruptedAutoResumeSummary>;
-  onDirectUserInput?(sessionId: string, clientId?: string, isInputCurrent?: () => boolean): Promise<void>;
 } | null = null;
 let startupAutoResumeReadyScope: string | null = null;
 
@@ -3570,15 +3569,12 @@ function cancelCoveredStartupContinuation(sessionId: string): void {
   if (activeStartupAutoResumeRunner?.isCovering(sessionId)) activeStartupAutoResumeRunner.cancelSession(sessionId);
 }
 
-function noteStartupUserInput(
-  sessionId: string,
-  text: string,
-  clientId?: string,
-  isInputCurrent?: () => boolean,
-): Promise<void> | undefined {
-  if (isSyntheticTriggerText(text) || isRemoteExecBackgroundWakeupClientId(clientId)
+function noteStartupUserInput(sessionId: string, text: string, clientId?: unknown): void {
+  const runner = activeStartupAutoResumeRunner;
+  if (!runner || startupAutoResumeState?.scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
+    || isSyntheticTriggerText(text) || isRemoteExecBackgroundWakeupClientId(clientId)
     || getDeviceLinkInvokeContext()?.sharedTask) return;
-  return startupAutoResumeState?.onDirectUserInput?.(sessionId, clientId, isInputCurrent);
+  if (runner.noteUserInput(sessionId)) startupAutoContinuePending.release(sessionId);
 }
 
 export function cancelStartupInterruptedAutoResume(): void {
@@ -3611,7 +3607,6 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
   }
   const settingsEnabledAtStartup = readInterruptedTurnAutoResumeSettings().enabled;
   let isWorkerProviderReachable = createStartupRunWorkerProviderReachability();
-  let selectingCandidates = true;
   const leadAuthorities = new Map<string, { leadSessionId: string; assertCurrent: () => Promise<void> }>();
   const checkWithWorkerProvider = async (
     sessionId: string,
@@ -3656,17 +3651,14 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       });
     },
     isAutoResumeStopped: hasStartupAutoResumeStopped,
-    probeConnectivity: () => {
-      selectingCandidates = false;
-      return probeHostOutboundConnectivity();
-    },
+    probeConnectivity: probeHostOutboundConnectivity,
     isStillEligible: async (sessionId) => scope === activeOwnerScopeKey()
       && checkWithWorkerProvider(sessionId, isReachable => isStartupInterruptedCandidateEligible(sessionId, isReachable)),
     resumeSessionNow: (sessionId, isAttemptCurrent) => checkWithWorkerProvider(sessionId, isReachable =>
       resumeStartupInterruptedSessionNow(
         sessionId, isReachable, () => runner.isCovering(sessionId) && (isAttemptCurrent?.() ?? true),
         leadAuthorities.get(sessionId)?.assertCurrent,
-        () => { leadAuthorities.delete(sessionId); },
+        () => runner.noteWorkerEnqueued(sessionId),
       )),
     onNetworkWaiting: (sessionId) => {
       void listInterruptedPendingRows({ sessionId }).then(([row]) => {
@@ -3700,7 +3692,6 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       return { mode: 'none', count: 0 };
     })
     .then((summary) => {
-      selectingCandidates = false;
       for (const sessionId of leadAuthorities.keys()) {
         if (!runner.isCovering(sessionId)) leadAuthorities.delete(sessionId);
       }
@@ -3708,36 +3699,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       return summary;
     })
     .then(settleDeferred);
-  startupAutoResumeState = {
-    scope, promise,
-    onDirectUserInput: async (sessionId, clientId, isInputCurrent) => {
-      const isCurrent = () => runner === activeStartupAutoResumeRunner && scope === activeOwnerScopeKey()
-        && !isAppSessionBoundaryPending() && (isInputCurrent?.() ?? true);
-      if (!isCurrent()) return;
-      let isWorkerBeforeCapture = false;
-      if (!leadAuthorities.has(sessionId)) {
-        if (!selectingCandidates) return;
-        const row = await getSessionRowSnapshot(sessionId);
-        isWorkerBeforeCapture = row?.status === 'active' && row.orcaRole === 'worker'
-          && !!row.activeTurnStartedAt && !parseOrcaRemoteLead(row.orcaRemoteLead);
-        if (!isWorkerBeforeCapture) return;
-      }
-      if (clientId && agentInputCoordinatorHolder) {
-        const coordinator = agentInputCoordinatorHolder;
-        try {
-          await coordinator.ensureQueueRestored(sessionId);
-          if (coordinator.hasKnownClientId(sessionId, clientId)
-            || (await getPersistedInputClientIds(sessionId, [clientId])).has(clientId)
-            || coordinator.hasKnownClientId(sessionId, clientId)) return;
-        } catch {
-          return;
-        }
-      }
-      if (!isCurrent() || (!leadAuthorities.has(sessionId) && !(selectingCandidates && isWorkerBeforeCapture))) return;
-      runner.cancelSession(sessionId);
-      startupAutoContinuePending.release(sessionId);
-    },
-  };
+  startupAutoResumeState = { scope, promise };
   return promise;
 }
 
@@ -25439,18 +25401,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     },
     {
-      captureNewInput: () => {
-        const owner = getCurrentDbClientSnapshot();
-        return () => {
-          if (!owner || owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
-        };
-      },
-      onDirectUserInput: (sessionId, text, sendOpts, stamp) => {
-        const clientId = (sendOpts as { persistUserMessage?: { clientId?: unknown } } | undefined)?.persistUserMessage?.clientId;
-        return noteStartupUserInput(sessionId, text, typeof clientId === 'string' ? clientId : undefined,
-          () => !stamp?.inputAbortSignal?.aborted);
-      },
+      onDirectUserInput: noteStartupUserInput,
       sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {
+        if (handoffProvisioningHolder?.isBlocked(sessionId)) {
+          throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
+        }
+        const owner = getCurrentDbClientSnapshot();
+        await withSessionPermissionChange(sessionId, async () => undefined);
+        if (!owner || owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
         return sendToAgentAccepted(
           sessionId,
           message,
@@ -25458,17 +25416,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           stampDirectDeviceInput(message, sendOpts, attachTrustedDesktopSendContext),
         );
       },
-      assertRemoteInputControlBoundary: async (sessionId, opts) => {
-        if (handoffProvisioningHolder?.isBlocked(sessionId)) {
-          throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
-        }
-        const owner = getCurrentDbClientSnapshot();
-        const stamp = await assertRemoteInputControlBoundary(sessionId, isDeviceLinkInvoke(), opts);
-        await assertBotDmThreadInputAllowed(sessionId, owner);
-        await withSessionPermissionChange(sessionId, async () => undefined);
-        if (!owner || owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
-        return stamp;
-      },
+      assertRemoteInputControlBoundary: (sessionId, opts) =>
+        assertRemoteInputControlBoundary(sessionId, isDeviceLinkInvoke(), opts),
     },
   );
 
@@ -27491,9 +27440,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : inputCoordinator.getProjection(sid);
       }
       if (!isPluginInput && !isAutomaticInputOriginKind(parsed.origin?.kind)) {
-        await noteStartupUserInput(sid, parsed.text, parsed.clientId, () =>
-          inputOwner === getCurrentDbClientSnapshot() && isCurrentInputGeneration());
-        assertCurrentInputGeneration();
+        noteStartupUserInput(sid, parsed.text, parsed.clientId);
       }
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
@@ -27817,12 +27764,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         steerOpts?.removeFromQueue === true &&
         inputCoordinator.hasPendingQueueItem(sid, parsed.clientId);
       if (!steerOpts?.removeFromQueue && !isAutomaticInputOriginKind(parsed.origin?.kind)) {
-        await withSessionPermissionChange(sid, async () => undefined);
-        if (!inputOwner || inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
-        assertCurrentInputGeneration();
-        await noteStartupUserInput(sid, parsed.text, parsed.clientId, () =>
-          inputOwner === getCurrentDbClientSnapshot() && isCurrentInputGeneration());
-        assertCurrentInputGeneration();
+        noteStartupUserInput(sid, parsed.text, parsed.clientId);
       }
       const materialized = steeringStoredQueueItem
         ? {

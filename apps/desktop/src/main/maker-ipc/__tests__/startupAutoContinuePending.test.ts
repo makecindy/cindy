@@ -138,6 +138,17 @@ describe('StartupAutoContinuePending', () => {
     expect(h.patches).toEqual([['worker', { autoContinuePending: false }]]);
   });
 
+  it('reveals a cancelled Worker during the initial probe without reading storage', () => {
+    const h = createHarness([{ sessionId: 'worker', startedAt: 1000 }]);
+    expect(h.isPending('worker')).toBe(true);
+    h.registry.release('worker');
+    expect(h.isPending('worker')).toBe(false);
+    expect(h.patches).toEqual([['worker', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]]);
+    expect(h.deps.readBootInterruption).not.toHaveBeenCalled();
+    h.registry.decide('owner-a', []);
+    expect(h.patches).toHaveLength(1);
+  });
+
   it('does not restore a provisional interruption acknowledged before the decision', () => {
     const h = createHarness([{ sessionId: 'task', startedAt: 1000 }]);
     expect(h.isPending('task')).toBe(true);

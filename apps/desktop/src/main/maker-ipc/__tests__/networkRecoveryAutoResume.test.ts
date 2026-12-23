@@ -1973,6 +1973,12 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'authority probe direct input',
     'authority candidate queued input',
     'authority probe queued input',
+    'authority classified candidate direct input',
+    'authority classified candidate queued input',
+    'authority before enqueue direct input',
+    'authority after enqueue queued input',
+    'authority ordinary direct input',
+    'authority no candidates direct input',
     'authority remote provider queued input',
     'authority online stagger queued input',
     'authority remote provider queued input fails',
@@ -2023,10 +2029,13 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       },
     }));
     let owner = 'owner';
+    const ordinaryInput = placement === 'authority ordinary direct input';
+    const noCandidates = placement === 'authority no candidates direct input';
     const row = {
       id: sessionId, source: 'desktop', status: 'active', workingDir: '/tmp/project', model: 'gpt-5',
-      activeTurnStartedAt: 5_000, orcaRole: 'worker',
+      activeTurnStartedAt: 5_000, orcaRole: ordinaryInput ? null : 'worker',
     };
+    const readSession = vi.fn(async () => row);
     const sharePaused = placement === 'offline start with remote provider and share directory confirmed paused';
     const shareActive = placement === 'offline start with remote provider and share directory confirmed active';
     const shareDirectoryRecovers = sharePaused || shareActive;
@@ -2035,7 +2044,10 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const queuedInput = placement.includes(' queued input') && authorityScenario;
     const atCandidate = placement.startsWith('authority candidate');
     const atProbe = placement.startsWith('authority probe');
-    const beforeBatch = atCandidate || atProbe;
+    const atClassifiedCandidate = placement.startsWith('authority classified candidate');
+    const beforeEnqueue = placement.startsWith('authority before enqueue');
+    const afterEnqueue = placement.startsWith('authority after enqueue');
+    const beforeBatch = atCandidate || atProbe || atClassifiedCandidate;
     const inputDenied = placement.endsWith('input denied');
     const inputAutomatic = placement.endsWith('input automatic');
     const inputScheduler = placement.endsWith('input scheduler');
@@ -2095,11 +2107,13 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         expect(coordinator.getGeneration(sessionId)).toBe(generation);
         await expect(assertCurrent()).rejects.toThrow('superseded');
       }
+      if (beforeEnqueue) await blockBatch();
       if (disabledBeforeEnqueue) autoResumeEnabled = false;
       const queued = params.hostContinuation({
         ...makeQueuedItem('startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT),
         origin: { ...leadOrigin, displayText: CONTINUE_AFTER_APP_EXIT_PROMPT },
       });
+      if (afterEnqueue) await blockBatch();
       return { dispatched: false, queued, queueHeld: placement === 'held after enqueue' };
     });
     const saved = new Map<string, SavedNetworkRecoveryWait>();
@@ -2154,7 +2168,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       isAppSessionBoundaryPending: () => false,
       sessionTurnActivityTracker: { isSessionInTurn: () => false },
       hasSavedOrActiveUsageLimitWait: () => false, hasSavedOrActiveNetworkRecoveryWait: () => false,
-      getSessionRowSnapshot: async () => row, parseOrcaRemoteLead: () => null,
+      getSessionRowSnapshot: readSession, parseOrcaRemoteLead: () => null,
       readHostAutoContinueInterruption,
       startupAutoContinuePending: {
         noteDispatchStarting,
@@ -2184,9 +2198,13 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         setTimer: (callback, delay) => setTimeout(callback, delay),
         clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
       }),
-      listInterruptedResumeCandidateRows: async () => candidates, listInterruptedPendingRows: async () => [],
-      getPersistedInputClientIds: async () => new Set(inputReplay ? ['new-user-input'] : []),
-      hasStartupAutoResumeStopped: async () => false,
+      listInterruptedResumeCandidateRows: async () => noCandidates ? [] : candidates,
+      listInterruptedPendingRows: async () => [],
+      getPersistedInputClientIds: () => { throw new Error('Input arrival must not query persisted IDs'); },
+      hasStartupAutoResumeStopped: async () => {
+        if (atClassifiedCandidate) await blockBatch();
+        return false;
+      },
       probeHostOutboundConnectivity: async () => {
         if (atProbe) await blockBatch();
         return online;
@@ -2200,7 +2218,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       log: { info: () => {}, warn: () => {} },
     });
 
-    expect(await entry.offline(sessionId)).toBe(false);
+    if (!ordinaryInput) expect(await entry.offline(sessionId)).toBe(false);
     expect(saved.size).toBe(0);
     const admitted = placement === 'local'
       || placement === 'local remote-provider online'
@@ -2228,7 +2246,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         expect(dispatched).not.toHaveBeenCalled();
       } else {
         if (!beforeBatch) {
-          expect(summary).toEqual({ mode: providerWait || localNetworkWait ? 'waiting-network' : 'resumed', count: 1 });
+          expect(summary).toEqual(noCandidates ? { mode: 'none', count: 0 } :
+            { mode: providerWait || localNetworkWait ? 'waiting-network' : 'resumed', count: 1 });
         }
         if (directInput || queuedInput) {
           const ready = Promise.withResolvers<void>();
@@ -2245,7 +2264,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           };
           const ipc = new IpcHarness();
           registerMakerSessionSendHandler(ipc, {
-            onDirectUserInput: entry.noteDirectUserInput,
+            onDirectUserInput: entry.noteStartupUserInput,
             sendToAgentAccepted: async () => {
               await prepare();
               coordinator.enqueue(sessionId, newInput);
@@ -2253,7 +2272,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
             },
           });
           const enqueue = createInputEnqueueHarness(coordinator, {
-            remote: providerWait && !inputReplay,
+            remote: providerWait,
+            wasPersisted: (_id, clientId) => inputReplay && clientId === newInput.clientId,
             noteStartupUserInput: entry.noteStartupUserInput,
             prepareAutoTitle: async () => { await prepare(); return () => {}; },
             assertBotDmThreadInputAllowed: async () => {
@@ -2263,6 +2283,11 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           const invoke = () => directInput
             ? ipc.invoke(MAKER_INVOKE.SEND, sessionId, { type: 'user', content: newInput.text })
             : enqueue({}, sessionId, inputAutomatic ? leadInput : newInput);
+          if (beforeEnqueue || afterEnqueue) {
+            tick();
+            await initialGateReached.promise;
+          }
+          const readsBeforeSend = readSession.mock.calls.length;
           const receipt = providerWait
             ? runDeviceLinkInvokeContext({
                 controllerDeviceId: 'peer',
@@ -2273,31 +2298,38 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           if (inputDenied) {
             await expect(result).resolves.toMatchObject({ error: expect.objectContaining({ message: 'input permission denied' }) });
           }
+          else if (inputReplay) await expect(result).resolves.toMatchObject({ value: { accepted: true } });
           else await preparing.promise;
+          if (noCandidates) expect(readSession).toHaveBeenCalledTimes(readsBeforeSend);
 
           online = true;
           peerRestored = true;
           if (beforeBatch) {
             initialGate.resolve();
             await expect(start).resolves.toEqual({ mode: 'none', count: 0 });
+          } else if (beforeEnqueue || afterEnqueue) {
+            initialGate.resolve();
           } else {
             runner.notifyNetworkChanged();
             if (timers.size > 0) tick();
           }
 
-          const preservesStartup = inputAutomatic || inputDenied || inputReplay || inputScheduler || inputWakeup || inputContinue;
+          const preservesStartup = inputAutomatic || inputDenied || inputReplay || inputScheduler || inputWakeup
+            || inputContinue || ordinaryInput || afterEnqueue;
           if (preservesStartup) {
-            await vi.waitFor(() => expect(runner.isWaitingForNetwork(sessionId)).toBe(false));
-            tick();
+            if (!ordinaryInput && !afterEnqueue) {
+              await vi.waitFor(() => expect(runner.isWaitingForNetwork(sessionId)).toBe(false));
+              tick();
+            }
             await expect(settled.promise).resolves.toBe(true);
             await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
             expect(dispatched.mock.calls[0]?.[0].content).toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
-            await entry.noteStartupUserInput(sessionId, 'input after startup enqueue', 'later-input');
+            entry.noteStartupUserInput(sessionId, 'input after startup enqueue', 'later-input');
             expect(runner.isCovering(sessionId)).toBe(true);
-          } else {
+          } else if (!noCandidates) {
             expect(runner.isCovering(sessionId)).toBe(false);
-            await expect(settled.promise).resolves.toBe(false);
-            expect(dispatchWorkerTask).not.toHaveBeenCalled();
+            if (!atCandidate && !atClassifiedCandidate) await expect(settled.promise).resolves.toBe(false);
+            expect(dispatchWorkerTask).toHaveBeenCalledTimes(beforeEnqueue ? 1 : 0);
             expect(dispatched).not.toHaveBeenCalled();
             expect(broadcastPatch).toHaveBeenLastCalledWith(sessionId, {
               interruptedTurnStartedAt: row.activeTurnStartedAt, autoContinuePending: false,
@@ -2310,7 +2342,12 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           } else if (!inputDenied) {
             await expect(result).resolves.toHaveProperty('value');
           }
-          if (!preservesStartup && !failPreparation) {
+          if (ordinaryInput || afterEnqueue) {
+            await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(true));
+            coordinator.onTurnEvent(sessionId, 'done');
+            await vi.waitFor(() => expect(dispatched).toHaveBeenCalledTimes(2));
+            expect(dispatched.mock.calls[1]?.[0].content).toBe(newInput.text);
+          } else if (!preservesStartup && !failPreparation) {
             await vi.waitFor(() => expect(dispatched.mock.calls.map(([wire]) => wire.content)).toEqual([newInput.text]));
           }
           runner.cancel();

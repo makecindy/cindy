@@ -253,7 +253,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   assertBotDmThreadInputAllowed?: (sid: string) => Promise<void>;
-  noteStartupUserInput?: (sid: string, text: string, clientId?: string, isCurrent?: () => boolean) => Promise<void> | undefined;
+  noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
+  wasPersisted?: (sid: string, clientId: string) => boolean;
   prepareAutoTitle?: (sid: string) => Promise<() => void>;
   getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
@@ -313,7 +314,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
     getMakerIfReady: () => null,
     beginRemoteSendTrace: noop,
-    remoteInputClientIdWasPersisted: () => false,
+    remoteInputClientIdWasPersisted: options.wasPersisted ?? (() => false),
     hasInputDeliveryCancellation: () => false,
     awaitAgentInputQueueSnapshotPersistence: options.awaitQueuePersistence ?? noop,
     materializeQueuedOssAttachmentsDeferred: (_sid: string, item: AgentInputQueuedMessage) => ({ item }),

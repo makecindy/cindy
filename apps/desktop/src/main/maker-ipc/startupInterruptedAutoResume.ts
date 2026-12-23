@@ -43,6 +43,8 @@ export class StartupInterruptedAutoResumeRunner {
   private readonly stopped = new Set<string>();
   private readonly covering = new Set<string>();
   private readonly waitingWorkers = new Set<string>();
+  private readonly pendingWorkers = new Set<string>();
+  private earlyUserInputs: Set<string> | null = new Set();
   private networkTimer: unknown = null;
   private networkProbePending = false;
   private networkChangedDuringProbe = false;
@@ -62,13 +64,27 @@ export class StartupInterruptedAutoResumeRunner {
     }
     this.timers.clear();
     this.waitingWorkers.clear();
+    this.pendingWorkers.clear();
+    this.earlyUserInputs = null;
     this.covering.clear();
     this.clearNetworkTimer();
     this.pendingDispatches = 0;
     this.flushSettledWaiters();
   }
 
+  noteUserInput(sessionId: string): boolean {
+    this.earlyUserInputs?.add(sessionId);
+    if (!this.pendingWorkers.has(sessionId)) return false;
+    this.cancelSession(sessionId);
+    return true;
+  }
+
+  noteWorkerEnqueued(sessionId: string): void {
+    this.pendingWorkers.delete(sessionId);
+  }
+
   cancelSession(sessionId: string): void {
+    this.pendingWorkers.delete(sessionId);
     this.stopped.add(sessionId);
     this.covering.delete(sessionId);
     if (this.waitingWorkers.delete(sessionId)) {
@@ -117,6 +133,17 @@ export class StartupInterruptedAutoResumeRunner {
   }
 
   async run(): Promise<StartupInterruptedAutoResumeSummary> {
+    try {
+      return await this.scheduleStartupContinuations();
+    } finally {
+      this.earlyUserInputs = null;
+      for (const id of this.pendingWorkers) {
+        if (!this.covering.has(id)) this.pendingWorkers.delete(id);
+      }
+    }
+  }
+
+  private async scheduleStartupContinuations(): Promise<StartupInterruptedAutoResumeSummary> {
     if (this.cancelled) return { mode: 'none', count: 0 };
     if (!this.deps.isAutoResumeEnabled()) {
       return { mode: 'disabled', count: 0 };
@@ -131,9 +158,15 @@ export class StartupInterruptedAutoResumeRunner {
       const verdict = await this.deps.isEligible(sessionId).catch(() => false);
       return verdict && !(await this.deps.isAutoResumeStopped(sessionId).catch(() => false)) ? verdict : false;
     }));
-    const candidates = ordered.filter((_, index) => verdicts[index]).map(({ sessionId }) => sessionId);
-    const workers = new Set(ordered.filter((_, index) => verdicts[index] === 'worker').map(({ sessionId }) => sessionId));
-    if (this.cancelled || candidates.length === 0) {
+    if (this.cancelled) return { mode: 'none', count: 0 };
+    const candidates = ordered.filter(({ sessionId }, index) => {
+      if (verdicts[index] !== 'worker') return verdicts[index] === true;
+      if (this.earlyUserInputs?.has(sessionId) || this.stopped.has(sessionId)) return false;
+      this.pendingWorkers.add(sessionId);
+      return true;
+    }).map(({ sessionId }) => sessionId);
+    this.earlyUserInputs = null;
+    if (candidates.length === 0) {
       return { mode: 'none', count: 0 };
     }
 
@@ -144,7 +177,7 @@ export class StartupInterruptedAutoResumeRunner {
     if (online) {
       this.confirmNetwork();
       const reachable = await Promise.all(eligible.map(async id =>
-        !workers.has(id) || this.deps.isStillEligible(id).catch(() => false)));
+        !this.pendingWorkers.has(id) || this.deps.isStillEligible(id).catch(() => false)));
       if (this.cancelled) return { mode: 'none', count: 0 };
       const batch = eligible.filter((id, index) => reachable[index] === true && !this.stopped.has(id));
       const waiting = eligible.filter((id, index) => reachable[index] === 'provider-unreachable'
@@ -158,7 +191,7 @@ export class StartupInterruptedAutoResumeRunner {
       return { mode: 'resumed', count: batch.length };
     }
 
-    const waiting = eligible.filter(id => workers.has(id));
+    const waiting = eligible.filter(id => this.pendingWorkers.has(id));
     if (waiting.length > 0) {
       this.networkDeadline = this.deps.now() + NETWORK_RECOVERY_MAX_WAIT_MS;
       for (const id of waiting) {
@@ -173,7 +206,7 @@ export class StartupInterruptedAutoResumeRunner {
     let parked = 0;
     for (const sessionId of eligible) {
       if (this.cancelled) break;
-      if (workers.has(sessionId) || this.stopped.has(sessionId)) continue;
+      if (waiting.includes(sessionId) || this.stopped.has(sessionId)) continue;
       const ok = await this.deps.parkForNetworkRecovery(sessionId).catch((error) => {
         this.deps.log('startup interrupted auto-resume park failed', {
           sessionId,
@@ -335,7 +368,10 @@ export class StartupInterruptedAutoResumeRunner {
   private settle(sessionId: string, continued: boolean, waiting = false): void {
     if (!continued && !waiting) this.covering.delete(sessionId);
     if (this.cancelled) return;
-    if (!waiting) this.deps.onDispatchSettled?.(sessionId, continued);
+    if (!waiting) {
+      this.pendingWorkers.delete(sessionId);
+      this.deps.onDispatchSettled?.(sessionId, continued);
+    }
     if (--this.pendingDispatches === 0) this.flushSettledWaiters();
   }
 }

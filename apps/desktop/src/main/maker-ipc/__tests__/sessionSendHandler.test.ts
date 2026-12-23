@@ -79,6 +79,23 @@ describe('maker session SEND IPC handler', () => {
     );
   });
 
+  it('notes input synchronously between the existing boundary and send transaction', async () => {
+    const harness = new IpcHarness();
+    const order: string[] = [];
+    registerMakerSessionSendHandler(harness, {
+      assertRemoteInputControlBoundary: () => { order.push('boundary'); },
+      onDirectUserInput: () => {
+        order.push('note');
+        queueMicrotask(() => order.push('microtask'));
+      },
+      sendToAgentAccepted: () => { order.push('send'); },
+    });
+
+    await harness.invoke(MAKER_INVOKE.SEND, 'ordinary-session', 'hello');
+
+    expect(order).toEqual(['boundary', 'note', 'send', 'microtask']);
+  });
+
   it('strips a Renderer-forged IM permission policy before dispatch', async () => {
     const harness = new IpcHarness();
     const sendToAgentAccepted = vi.fn().mockResolvedValue({ accepted: true });

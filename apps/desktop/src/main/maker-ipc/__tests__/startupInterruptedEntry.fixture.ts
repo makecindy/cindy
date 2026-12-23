@@ -9,8 +9,7 @@ interface StartupInterruptedEntry {
   offline(id: string): Promise<boolean>;
   start(): Promise<StartupInterruptedAutoResumeSummary>;
   getRunner(): StartupInterruptedAutoResumeRunner;
-  noteDirectUserInput(id: string): void;
-  noteStartupUserInput(id: string, text: string, clientId?: string, isCurrent?: () => boolean): Promise<void> | undefined;
+  noteStartupUserInput(id: string, text: string, clientId?: unknown): void;
 }
 
 export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): StartupInterruptedEntry {
@@ -34,14 +33,11 @@ export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): 
       + (source.slice(settingsStart, settingsEnd) + source.slice(runStart, runEnd)).replaceAll('export function ', 'function ')
       + 'return {online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery,'
       + 'start: runStartupInterruptedAutoResumeForActiveOwner, getRunner: () => activeStartupAutoResumeRunner,'
-      + 'noteDirectUserInput: id => startupAutoResumeState?.onDirectUserInput?.(id),'
-      + 'noteStartupUserInput: (id, ...args) => typeof noteStartupUserInput === "function" ? '
-      + 'noteStartupUserInput(id, ...args) : undefined};',
+      + 'noteStartupUserInput};',
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
   const ports = {
     getDeviceLinkInvokeContext, isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText,
-    getPersistedInputClientIds: async () => new Set<string>(),
     ...bindings,
   };
   return new Function(...Object.keys(ports), program)(...Object.values(ports)) as StartupInterruptedEntry;
