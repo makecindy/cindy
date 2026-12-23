@@ -33,6 +33,7 @@ import { iconSize, iconStroke, radius, spacing, textStyles, useTheme } from "@/t
 import {
   PreviewHeader,
   PreviewFooter,
+  PreviewLoadingPill,
 } from "./PreviewChrome";
 import { PdfDocumentPreview } from "./PdfDocumentPreview";
 import { ModelDocumentPreview } from "./ModelDocumentPreview";
@@ -284,7 +285,8 @@ function RemoteAttachmentBody({
   const refreshOnRetry = useRef(false);
   const videoRetriedRef = useRef(false);
   const [sharing, setSharing] = useState(false);
-  const [shareProgress, setShareProgress] = useState<string | null>(null);
+  const [widePdfHeader, setWidePdfHeader] = useState(false);
+  const [shareProgress, setShareProgress] = useState<{ label: string; percent: number | null } | null>(null);
   const alive = useRef(true);
   const shareWork = useRef<Promise<void> | null>(null);
   const kind = mediaKind ?? attachmentPreviewKind(name, file?.mimeType);
@@ -362,7 +364,7 @@ function RemoteAttachmentBody({
       if (!isCurrent()) return;
       progressVisible = true;
       const loading = t("message.renderer.loading");
-      setShareProgress(currentPercent === null ? loading : `${loading} · ${currentPercent}%`);
+      setShareProgress({ label: currentPercent === null ? loading : `${loading} · ${currentPercent}%`, percent: currentPercent });
     };
     const timer = setTimeout(showProgress, SHARE_PROGRESS_DELAY_MS);
     const hideProgress = () => {
@@ -421,7 +423,9 @@ function RemoteAttachmentBody({
     shareWork.current = work;
   }, [file, local, name, t]);
   return (
-    <View style={[styles.root, { backgroundColor: colors.surface }]}>
+    <View style={[styles.root, { backgroundColor: colors.surface }]}
+      onLayout={kind === "pdf" ? event => setWidePdfHeader(event.nativeEvent.layout.width - insets.left - insets.right >= 600) : undefined}
+    >
       {kind === 'audio' && Platform.OS === 'android' ? (
         <StatusBar barStyle={mode === 'dark' ? 'light-content' : 'dark-content'} />
       ) : null}
@@ -547,8 +551,20 @@ function RemoteAttachmentBody({
           </View>
         )}
       </View>
-      <PreviewFooter loading={shareProgress ?? undefined} loadingTestID="message.attachmentPreviewShareProgress" />
+      {kind !== "pdf" ? <PreviewFooter loading={shareProgress?.label} loadingTestID="message.attachmentPreviewShareProgress" /> : null}
       {videoChrome || sharing ? <PreviewHeader quickShare
+        accessory={kind === "pdf" && shareProgress ? widePdfHeader ? (
+          <View style={styles.pdfShareWide}>
+            <PreviewLoadingPill label={shareProgress.label} testID="message.attachmentPreviewShareProgress" />
+          </View>
+        ) : (
+          <View accessible accessibilityRole="progressbar" accessibilityLiveRegion="polite"
+            accessibilityLabel={shareProgress.label} style={styles.pdfShareCompact} testID="message.attachmentPreviewShareProgress">
+            {shareProgress.percent === null ? <ActivityIndicator color={colors.textSecondary} size="small" /> : (
+              <Text numberOfLines={1} adjustsFontSizeToFit style={[textStyles.footnote, { color: colors.textPrimary }]}>{shareProgress.percent}%</Text>
+            )}
+          </View>
+        ) : undefined}
         name={name}
         showTitle={kind !== "audio"}
         detail={file?.mimeType}
@@ -575,6 +591,8 @@ function remove(uri: string) {
 }
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  pdfShareWide: { maxWidth: "30%" },
+  pdfShareCompact: { width: 28, alignItems: "center", justifyContent: "center" },
   center: {
     flex: 1,
     justifyContent: "center",

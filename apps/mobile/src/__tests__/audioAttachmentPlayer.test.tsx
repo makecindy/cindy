@@ -48,7 +48,8 @@ vi.mock('@/platform/chrome/AnchoredPullDownMenu', async () => ({
 vi.mock('react-native', () => {
   const view = (props: Record<string, any>) => {
     if (props.testID) runtime.nodes.set(props.testID, props);
-    return <div>{props.children as ReactNode}</div>;
+    if (props.onLayout) runtime.nodes.set('fixture.layout', props);
+    return <div data-testid={props.testID} aria-label={props.accessibilityLabel}>{props.children as ReactNode}</div>;
   };
   return { ActivityIndicator: () => <span data-fixture-spinner />, Pressable: view, ScrollView: view, View: view, Modal: view,
     StatusBar: (props: unknown) => { runtime.statusBar(props); return null; },
@@ -79,7 +80,10 @@ vi.mock('@/session/PreviewNativeChrome', () => ({
 vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
 vi.mock('@/session/PreviewChrome', async (load) => ({
   ...await load<typeof import('@/session/PreviewChrome')>(),
-  PreviewHeader: (props: Record<string, unknown>) => { runtime.nodes.set('preview.header', props); return null; },
+  PreviewHeader: (props: Record<string, unknown>) => {
+    runtime.nodes.set('preview.header', props);
+    return <div data-testid="fixture.header">{props.accessory as ReactNode}</div>;
+  },
 }));
 vi.mock('@/session/nativeInformationalAlert', () => ({ presentNativeInformationalAlert: runtime.alert }));
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
@@ -390,6 +394,9 @@ describe('full-screen audio attachment controls', () => {
     runtime.share.mockImplementationOnce(() => new Promise<void>(resolve => { leftShareSheet = resolve; }));
     await act(async () => root.render(<RemoteAttachmentPreview name="Generated.pdf"
       resolve={async () => preview} resolveForShare={resolveForShare} onClose={vi.fn()} />));
+    const resize = (width: number) => act(() => runtime.nodes.get('fixture.layout')?.onLayout({ nativeEvent: { layout: { width } } }));
+    const headerStatus = () => container.querySelector('[data-testid="fixture.header"] [data-testid="message.attachmentPreviewShareProgress"]');
+    resize(768);
     const share = runtime.nodes.get('preview.header')!.actions[0].onPress;
     await act(async () => { share(); share(); });
     expect(resolveForShare).toHaveBeenCalledOnce();
@@ -412,7 +419,13 @@ describe('full-screen audio attachment controls', () => {
     expect(container.textContent).toContain('0%');
     act(() => progress(25, 100));
     expect(container.textContent).toContain('25%');
+    const wideStatus = headerStatus()?.textContent;
+    resize(320);
+    const narrowStatus = headerStatus()?.textContent;
+    const narrowLabel = headerStatus()?.getAttribute('aria-label');
     act(() => progress(31, -1));
+    const compactSpinner = !!headerStatus()?.querySelector('[data-fixture-spinner]');
+    resize(768);
     expect(container.textContent).toContain('message.renderer.loading');
     expect(container.textContent).not.toContain('25%');
     act(() => progress(100, 100));
@@ -427,6 +440,11 @@ describe('full-screen audio attachment controls', () => {
     expect(runtime.nodes.get('preview.header')!.actions[0].disabled).toBe(true);
     await act(async () => leftShareSheet());
     expect(runtime.nodes.get('preview.header')!.actions[0].disabled).toBe(false);
+    expect(wideStatus).toContain('25%');
+    expect(narrowStatus).toBe('25%');
+    expect(narrowLabel).toContain('25%');
+    expect(compactSpinner).toBe(true);
+    expect(headerStatus()).toBeNull();
   });
 
   it('closes an active share and ignores its late progress when another document is reopened', async () => {
