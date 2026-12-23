@@ -188,6 +188,7 @@ describe('resolveHostRoutedPluginProviderModel', () => {
       id: 'byok-corp',
       name: 'Corp BYOK',
       source: 'organization',
+      access: { kind: 'managed' },
       connected: true,
       routing: { 'claude-code': { upstream: 'https://byok.internal', wireProtocol: 'anthropic-messages' } },
       byokPluginModels: [{ id: 'claude-sonnet-4-6', efforts: ['low', 'high'], byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
@@ -197,7 +198,16 @@ describe('resolveHostRoutedPluginProviderModel', () => {
         pi: [],
       },
     } as unknown as ProviderView;
-    const resolved = resolveHostRoutedPluginProviderModel(byokEngine, byokProvider, 'claude-sonnet-4-6');
+    const modelId = 'claude-sonnet-4-6';
+    const manual = makeDshEngine({ byokModelRelay: true });
+    expect(resolveHostRoutedPluginProviderModel(manual, byokProvider, modelId)?.agent).toBe('claude-code');
+    expect(resolveHostRoutedPluginProviderModel(manual, byokProvider, 'removed')).toBeNull();
+    expect(resolveHostRoutedPluginProviderModel(manual, { ...byokProvider, routing: {} }, modelId)).toBeNull();
+    expect(resolveHostRoutedPluginProviderModel(manual, { ...byokProvider, access: undefined }, modelId)).toBeNull();
+    expect(resolveHostRoutedPluginProviderModel(byokEngine, {
+      ...byokProvider, byokPluginModels: byokProvider.byokPluginModels?.map(model => ({ ...model, disabled: true })),
+    }, modelId)).toBeNull();
+    const resolved = resolveHostRoutedPluginProviderModel(byokEngine, byokProvider, modelId);
     expect(resolved).toMatchObject({
       agent: 'claude-code',
       agents: ['claude-code'],

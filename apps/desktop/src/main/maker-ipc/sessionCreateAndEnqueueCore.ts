@@ -13,6 +13,7 @@ import {
   modelGroupResolveResultFromRemote,
   type ModelGroupResolveResult,
 } from '../../shared/modelGroups.js';
+import { PLUGIN_ENGINES_INVOKE, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { buildModelGroupRouteNote } from '../../shared/modelGroupRouteNoteText.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -1111,7 +1112,6 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
     t(key: string): string;
     locale(): string;
     locationName(agentDeviceId: string): string;
-    harnessName?(route: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string }): string | undefined;
   };
   getExistingSession(sessionId: string): Promise<SessionCreateAndEnqueueExistingRow | null>;
   dispatchLocal(channel: string, args: unknown[]): Promise<unknown>;
@@ -1325,15 +1325,25 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
         !asNonEmptyString(resolved.groupName) || !asNonEmptyString(resolved.modelName) ||
         !asNonEmptyString(resolved.sourceName) || !asNonEmptyString(resolved.why)
       ) return;
-      const { t, locale, locationName, harnessName } = deps.modelGroupNoteText;
+      const { t, locale, locationName } = deps.modelGroupNoteText;
       const result = modelGroupResolveResultFromRemote(resolved as ModelGroupResolveResult);
+      let harnessName: string | undefined;
+      if (result.outcome === 'routed' && result.route.agentKind === 'acp' && !result.route.agentDeviceId
+        && pluginEngineHostProviderIdFromProviderId(result.route.providerId)) {
+        const key = pluginEngineKeyFromProviderId(result.route.providerId);
+        const engines = await deps.dispatchLocal(PLUGIN_ENGINES_INVOKE.LIST, []).catch(() => null);
+        deps.assertOwnerCurrent();
+        if (key && Array.isArray(engines)) {
+          harnessName = asNonEmptyString(asRecord(engines.find(engine => asRecord(engine)?.key === key))?.name);
+        }
+      }
       const note = buildModelGroupRouteNote(
         result,
         '',
         (key, values) => t(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
         locale(),
         locationName,
-        harnessName,
+        () => harnessName,
       );
       if (note) await deps.dispatchLocal(MODEL_GROUPS_IPC.ROUTE_NOTE, [{ sessionId, note }]);
     },

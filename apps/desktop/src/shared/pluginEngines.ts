@@ -587,13 +587,13 @@ export function resolveHostRoutedPluginProviderModel(
 
   const isByok = view.id.startsWith('byok-');
   if (isByok) {
-    if (view.source !== 'organization') return null;
+    if (view.source !== 'organization' || view.access?.kind !== 'managed') return null;
     if (engine.boundByokModels !== undefined) {
       if (view.byokPluginBindingInvalid) return null;
       const byokModel = view.byokPluginModels?.find(
         (item) => item.id === trimmedModel && item.byokPluginEngine?.wireProtocol === 'anthropic-messages',
       );
-      if (!byokModel || !supportsPluginEngineHostModel(engine, view.id, trimmedModel)) return null;
+      if (!byokModel || !isModelSelectableForNewRoute(byokModel) || !supportsPluginEngineHostModel(engine, view.id, trimmedModel)) return null;
       const model = view.models['claude-code']?.find((item) => item.id === trimmedModel);
       return {
         agent: 'claude-code',
@@ -604,13 +604,10 @@ export function resolveHostRoutedPluginProviderModel(
       };
     }
     if (!supportsPluginEngineHostModel(engine, view.id, trimmedModel)) return null;
-    if (view.routing?.['claude-code']?.disabled) return null;
+    const routing = view.routing?.['claude-code'];
+    if (routing?.disabled || routing?.wireProtocol !== 'anthropic-messages') return null;
     const model = view.models['claude-code']?.find((item) => item.id === trimmedModel);
-    if (model && !isModelSelectableForNewRoute(model, { userProvider: false })) return null;
-    const outbound = model
-      ? modelProtocolComparison(view, { 'claude-code': model }).forAgent('claude-code')?.outbound
-      : (view.routing?.['claude-code']?.wireProtocol ?? 'anthropic-messages');
-    if (outbound !== 'anthropic-messages') return null;
+    if (!model || !isModelSelectableForNewRoute(model)) return null;
     return {
       agent: 'claude-code',
       agents: ['claude-code'],
