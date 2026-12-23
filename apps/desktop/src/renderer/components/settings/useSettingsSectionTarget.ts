@@ -2,12 +2,12 @@ import { useEffect, type RefObject } from 'react';
 
 export function useSettingsSectionTarget(
   targetId: string | null,
-  scrollRef: RefObject<HTMLDivElement | null>,
+  scrollRef: RefObject<HTMLDivElement | null> | HTMLDivElement | null,
   navigationKey: string,
   fallbackTargetId?: string,
 ) {
   useEffect(() => {
-    const container = scrollRef.current;
+    const container = scrollRef && 'current' in scrollRef ? scrollRef.current : scrollRef;
     if (!targetId || !container) return;
     let target: HTMLElement | null = null;
     let timer: number | undefined;
