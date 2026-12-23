@@ -2716,6 +2716,11 @@
         "width": "Lebar konten",
         "hint": "Bagian dari ruang di antara margin obrolan. Panel sempit menyesuaikan otomatis."
       },
+      "selectionMenuPlacement": {
+        "label": "Posisi menu pemilihan teks",
+        "auto": "Otomatis",
+        "below": "Utamakan di bawah"
+      },
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
       "limitedAppearance": {

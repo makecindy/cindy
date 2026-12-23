@@ -106,6 +106,17 @@ export const appearanceSettings = defineSettings({
     descriptionKey: 'settings.appearance.chatLayout.hint',
     sectionKey: 'settings.appearance.sidebarAndPanels',
   },
+  selectionMenuPlacement: {
+    id: 'appearance.selectionMenuPlacement',
+    tab: 'appearance',
+    targetId: 'settings-selection-menu-placement',
+    titleKey: 'settings.appearance.selectionMenuPlacement.label',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    options: [
+      { value: 'auto', labelKey: 'settings.appearance.selectionMenuPlacement.auto' },
+      { value: 'below', labelKey: 'settings.appearance.selectionMenuPlacement.below' },
+    ],
+  },
   playlist: {
     id: 'appearance.playlist',
     tab: 'appearance',

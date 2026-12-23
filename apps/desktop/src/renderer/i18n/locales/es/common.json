@@ -2767,6 +2767,11 @@
         "width": "Ancho del contenido",
         "hint": "Se calcula sobre el espacio entre los márgenes del chat. Los paneles estrechos se ajustan automáticamente."
       },
+      "selectionMenuPlacement": {
+        "label": "Posición del menú de selección de texto",
+        "auto": "Automático",
+        "below": "Preferir abajo"
+      },
       "title": "Apariencia",
       "modeLabel": "Modo de apariencia",
       "limitedAppearance": {

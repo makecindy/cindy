@@ -2719,6 +2719,11 @@
         "width": "Content width",
         "hint": "A share of the space between the chat margins. Narrow panes adjust automatically."
       },
+      "selectionMenuPlacement": {
+        "label": "Text selection menu position",
+        "auto": "Automatic",
+        "below": "Prefer below"
+      },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
       "limitedAppearance": {
