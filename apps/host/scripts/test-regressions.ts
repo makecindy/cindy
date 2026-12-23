@@ -65,24 +65,27 @@ const bundleMode = process.env.XDT_CI_HOST_TEST_BUNDLE;
 const customReporter = runnerFlags.some(arg => arg.startsWith('--test-reporter'));
 const countsReporter = (bundleMode === '1' || bundleMode === '0') && !customReporter
   ? new URL('./host-test-counts-reporter.ts', import.meta.url).href : null;
-const workDir = realpathSync(mkdtempSync(join(tmpdir(), 'cindy-host-tests-')));
+const bundling = bundleMode === '1' && flag === '--test-shard';
+const workDir = bundling || countsReporter ? realpathSync(mkdtempSync(join(tmpdir(), 'cindy-host-tests-'))) : null;
+const bundleOut = workDir === null ? null : join(workDir, 'bundle');
 const cleanUp = () => {
+  if (workDir === null) return;
   try {
     rmSync(workDir, { recursive: true, force: true, maxRetries: 5 });
   } catch (error) {
     console.warn(`::warning::Could not remove the Host test work folder ${workDir}: ${error instanceof Error ? error.message : String(error)}`);
   }
 };
-process.once('exit', cleanUp);
+if (workDir !== null) process.once('exit', cleanUp);
 const bundled = new Map<string, string>();
-if (bundleMode === '1' && flag !== '--test-shard') {
+if (bundleMode === '1' && !bundling) {
   console.log(`Targeted Host runs skip bundling; ${selected.length} files run from source.`);
-} else if (bundleMode === '1') {
+} else if (bundling && bundleOut !== null) {
   const plain = new Set(tableLines('./host-bundle-plain-tests.txt'));
   const candidates = selected.filter(file => !plain.has(file));
   try {
     const { bundleHostTests } = await import('./host-test-bundle.ts');
-    const { outputs, ms } = await bundleHostTests(process.cwd(), join(workDir, 'bundle'), candidates);
+    const { outputs, ms } = await bundleHostTests(process.cwd(), bundleOut, candidates);
     for (const [file, output] of outputs) bundled.set(file, output);
     console.log(`Bundled ${outputs.size} Host test files in ${ms} ms; ${selected.length - outputs.size} run from source.`);
   } catch (error) {
@@ -107,14 +110,14 @@ const warning = setTimeout(() => {
   summary(`🟨 **${message}**`);
 }, 12 * 60_000).unref();
 
-const reporters = (counts: string) => countsReporter ? [
+const reporters = (counts: string | null) => countsReporter && counts ? [
   `--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, '--test-reporter-destination=stdout',
   `--test-reporter=${countsReporter}`, `--test-reporter-destination=${counts}`,
 ] : [];
 const countFiles: string[] = [];
 for (const batch of batches) {
-  const counts = join(workDir, `counts-${countFiles.length}.jsonl`);
-  countFiles.push(counts);
+  const counts = countsReporter && workDir !== null ? join(workDir, `counts-${countFiles.length}.jsonl`) : null;
+  if (counts) countFiles.push(counts);
   const child = spawn(process.execPath, [
     '--import', './src/loaders/test-region.mjs',
     '--import', 'tsx',
@@ -138,14 +141,14 @@ for (const batch of batches) {
 clearTimeout(warning);
 
 const sourceOf = new Map([...bundled].map(([file, output]) => [output, file]));
-const bundleDir = join(workDir, 'bundle') + sep;
+const bundleDir = bundleOut === null ? null : bundleOut + sep;
 const maps = new Map<string, SourceMap | null>();
 const sourceMapOf = (output: string) => {
   if (!maps.has(output)) maps.set(output, existsSync(`${output}.map`) ? new SourceMap(JSON.parse(readFileSync(`${output}.map`, 'utf8'))) : null);
   return maps.get(output);
 };
 const definedIn = ({ file, line, column }: HostSiteCounts) => {
-  if (file.startsWith(bundleDir) && line && column) {
+  if (bundleDir !== null && file.startsWith(bundleDir) && line && column) {
     const original = (sourceMapOf(file)?.findEntry(line - 1, column - 1) as { originalSource?: string } | undefined)?.originalSource;
     if (original) return relative(process.cwd(), resolve(dirname(file), original)).split(sep).join('/');
   }

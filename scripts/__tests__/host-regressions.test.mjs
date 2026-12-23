@@ -398,6 +398,20 @@ test('Host targeted mode runs only requested files, keeps Windows serial isolati
   }
 });
 
+test('without the bundle variable the runner needs no temp folder, even on Windows without TEMP, TMP or TMPDIR', t => {
+  const cwd = fixture(t);
+  const windows = join(cwd, 'windows.mjs');
+  writeFileSync(windows, "Object.defineProperty(process, 'platform', { value: 'win32' });");
+  writeFileSync(join(cwd, 'src/a.test.mjs'), "import test from 'node:test';\ntest('a', () => {});\n");
+  const bare = { ...env };
+  for (const key of ['TEMP', 'TMP', 'TMPDIR', 'XDT_CI_HOST_TEST_BUNDLE']) delete bare[key];
+  const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', pathToFileURL(windows).href,
+    runner, '--test-shard', '1/1', '--test-reporter=tap'], { cwd, encoding: 'utf8', env: bare });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^ok 1 - a$/m);
+  assert.doesNotMatch(result.stdout + result.stderr, /cindy-host-tests|Host file counts/);
+});
+
 test('bundled Host shards share one bundle in a private temp dir that is removed on every exit, keep listed and targeted files on source, fall back to source and print per-file counts', t => {
   const cwd = fixture(t);
   const entry = join(cwd, 'test-regressions.mts');
