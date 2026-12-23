@@ -11,14 +11,16 @@ import {
   AutomationDetailModal,
   defersFollowupModalUntilDetailClosed,
 } from '@/scheduler/AutomationDetailSheet.ios';
-import { AutomationFormSheet } from '@/scheduler/AutomationFormSheet.ios';
+import { AutomationFormSheet, type AutomationFormSheetProps } from '@/scheduler/AutomationFormSheet.ios';
 import type { HostedAutomationItem } from '@/scheduler/automationsModel';
 import { MAX_RUNS_LIMIT } from '@/scheduler/useAutomationsData';
 
 const h = vi.hoisted(() => ({
   props: new Map<string, any>(),
+  sheetGroupModifiers: null as any,
   stackOptions: null as any,
   toolbarButtons: [] as any[],
+  alert: vi.fn(),
   searchBarCommands: {
     clearText: vi.fn(),
     blur: vi.fn(),
@@ -30,6 +32,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({
+  Alert: { alert: h.alert },
   Platform: { OS: 'ios', select: (v: Record<string, unknown>) => v.ios ?? v.default },
   StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
   View: ({ children, testID }: { children?: ReactNode; testID?: string }) =>
@@ -184,7 +187,10 @@ vi.mock('@expo/ui/swift-ui', async () => {
     ContentUnavailableView: capture('ContentUnavailableView'),
     DatePicker: capture('DatePicker'),
     Form: capture('Form'),
-    Group: capture('Group'),
+    Group: (p: any) => {
+      h.sheetGroupModifiers = p.modifiers;
+      return capture('Group')(p);
+    },
     HStack: capture('HStack'),
     Image: capture('Image'),
     LabeledContent: capture('LabeledContent'),
@@ -281,6 +287,11 @@ const sampleItem: HostedAutomationItem = {
   },
 };
 
+const swipeBlocked = () =>
+  (h.sheetGroupModifiers as Array<Record<string, unknown>>).some(
+    (modifier) => modifier.interactiveDismissDisabled === true,
+  );
+
 describe('iOS native automations views', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -288,6 +299,7 @@ describe('iOS native automations views', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     h.props.clear();
+    h.sheetGroupModifiers = null;
     h.stackOptions = null;
     h.toolbarButtons = [];
     vi.clearAllMocks();
@@ -300,6 +312,47 @@ describe('iOS native automations views', () => {
     await act(async () => root.unmount());
     container.remove();
   });
+
+  const mountForm = (overrides: Partial<AutomationFormSheetProps> = {}) => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+    const render = (next: Partial<AutomationFormSheetProps> = {}) =>
+      act(async () => {
+        root.render(
+          <AutomationFormSheet
+            visible
+            mode="create"
+            initialDeviceId="mac-1"
+            targets={[
+              { deviceId: 'mac-1', deviceName: 'MacBook', online: true },
+              { deviceId: 'pc-2', deviceName: 'Office PC', online: true },
+            ]}
+            onSubmit={onSubmit}
+            onClose={onClose}
+            {...overrides}
+            {...next}
+          />,
+        );
+      });
+    return { onSubmit, onClose, render };
+  };
+
+  const typeInto = (testID: string, text: string) =>
+    act(async () => {
+      const field = h.props.get(testID);
+      field.text.set(text);
+      field.onTextChange(text);
+    });
+
+  const pressCancel = () =>
+    act(async () => {
+      h.props.get('automations.form.cancel').onPress();
+    });
+
+  const modifierValue = (testID: string, name: string) =>
+    h.props
+      .get(testID)
+      .modifiers.find((modifier: Record<string, unknown>) => name in modifier)?.[name];
 
   it('wires native Stack.Toolbar create button and UISearchBar with imperative reset', async () => {
     const onCreate = vi.fn();
@@ -581,6 +634,119 @@ describe('iOS native automations views', () => {
       }),
     );
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks before discarding a typed automation form from the header X and closes only from the alert', async () => {
+    const { onClose, render } = mountForm();
+    await render();
+    await typeInto('automations.form.name', 'Evening Digest');
+
+    await pressCancel();
+
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(h.alert.mock.calls[0].slice(0, 2)).toEqual([
+      'automations.form.unsavedTitle',
+      'automations.form.unsavedBody',
+    ]);
+    const buttons = h.alert.mock.calls[0][2] as Array<{ style?: string; onPress?: () => void }>;
+    expect(buttons.map((button) => button.style)).toEqual(['cancel', 'destructive']);
+    expect(modifierValue('automations.form.cancel', 'disabled')).toBe(false);
+    expect(modifierValue('automations.form.cancel', 'accessibilityLabel')).toBe('automations.actions.cancel');
+    expect(swipeBlocked()).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(h.props.get('bottomSheet').isPresented).toBe(true);
+
+    buttons[1].onPress?.();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(h.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes a pristine automation form at once from the header X and from a swipe-down, without an alert', async () => {
+    const { onClose, render } = mountForm();
+    await render();
+    expect(swipeBlocked()).toBe(false);
+
+    await act(async () => {
+      h.props.get('bottomSheet').onIsPresentedChange(false);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(h.alert).not.toHaveBeenCalled();
+
+    await pressCancel();
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(h.alert).not.toHaveBeenCalled();
+  });
+
+  it('keeps the header X inert while saving and closes once the save succeeds', async () => {
+    let finishSave!: () => void;
+    const onSubmit = vi.fn(
+      () => new Promise<void>((resolve) => { finishSave = resolve; }),
+    );
+    const onClose = vi.fn();
+    const { render } = mountForm({ onSubmit, onClose });
+    await render();
+    await typeInto('automations.form.name', 'Evening Digest');
+    await typeInto('automations.form.prompt', 'Summarize daily commits');
+
+    await act(async () => {
+      h.props.get('automations.form.submit').onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(modifierValue('automations.form.submit', 'accessibilityLabel')).toBe('automations.form.saving');
+    expect(modifierValue('automations.form.cancel', 'disabled')).toBe(true);
+    expect(modifierValue('automations.form.cancel', 'accessibilityLabel')).toBe('automations.actions.cancel');
+    expect(swipeBlocked()).toBe(true);
+
+    await pressCancel();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(h.alert).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finishSave();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(h.alert).not.toHaveBeenCalled();
+  });
+
+  it('blocks the native swipe-down only while the automation form has changes', async () => {
+    const { render } = mountForm();
+    await render();
+    expect(swipeBlocked()).toBe(false);
+
+    await typeInto('automations.form.name', 'Evening Digest');
+    expect(swipeBlocked()).toBe(true);
+
+    await typeInto('automations.form.name', '');
+    expect(swipeBlocked()).toBe(false);
+
+    await act(async () => {
+      h.props.get('automations.form.preset').onSelectionChange('weekdays');
+    });
+    expect(swipeBlocked()).toBe(true);
+  });
+
+  it('closes an untouched automation in edit mode at once and asks before discarding a renamed one', async () => {
+    const { onClose, render } = mountForm({ mode: 'edit', initialSchedule: sampleItem.schedule });
+    await render();
+    expect(swipeBlocked()).toBe(false);
+
+    await pressCancel();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(h.alert).not.toHaveBeenCalled();
+
+    await render({ visible: false });
+    await render();
+    await typeInto('automations.form.name', 'Renamed');
+
+    await pressCancel();
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(swipeBlocked()).toBe(true);
   });
 
   it.each([

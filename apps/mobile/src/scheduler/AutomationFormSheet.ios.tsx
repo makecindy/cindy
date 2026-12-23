@@ -42,6 +42,7 @@ import {
   tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { useTranslation } from 'react-i18next';
+import { Alert } from 'react-native';
 import { NativeErrorNotice } from '@/components/NativeErrorNotice.ios';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useNativeGlassButtonStyle } from '@/platform/chrome/nativeGlassButtonStyle.ios';
@@ -54,8 +55,10 @@ import {
   ALL_INTERVAL_OPTION_MINUTES,
   buildValidatedAutomationWriteInput,
   createInitialAutomationFormState,
+  isAutomationFormDirty,
   parseClockParts,
   type AutomationCadencePreset,
+  type AutomationFormSnapshot,
 } from './automationsModel';
 import type { AutomationFormSheetProps } from './AutomationFormSheet';
 import {
@@ -147,6 +150,7 @@ export function AutomationFormSheet({
   initialScheduleRef.current = initialSchedule;
   const initialDeviceIdRef = useRef(initialDeviceId);
   initialDeviceIdRef.current = initialDeviceId;
+  const initialFormRef = useRef<AutomationFormSnapshot | null>(null);
 
   const formSessionKey = visible
     ? mode === 'edit'
@@ -162,6 +166,7 @@ export function AutomationFormSheet({
     const currentOnlineTargets = onlineTargetsRef.current;
     const currentInitialDeviceId = initialDeviceIdRef.current;
     const next = createInitialAutomationFormState(mode === 'edit' ? initialScheduleRef.current : null);
+    initialFormRef.current = next;
     setDraft(next.draft);
     setCadence(next.cadence);
     setCadenceTouched(false);
@@ -319,6 +324,23 @@ export function AutomationFormSheet({
     }
   };
 
+  const dirty = isAutomationFormDirty(initialFormRef.current, draft, cadence, cadenceTouched);
+  const requestClose = () => {
+    if (saving) return;
+    if (!dirty) {
+      onClose();
+      return;
+    }
+    Alert.alert(
+      t('automations.form.unsavedTitle'),
+      t('automations.form.unsavedBody'),
+      [
+        { text: t('automations.form.keepEditing'), style: 'cancel' },
+        { text: t('automations.form.discard'), style: 'destructive', onPress: onClose },
+      ],
+    );
+  };
+
   return (
     <>
     <Host
@@ -341,7 +363,7 @@ export function AutomationFormSheet({
           modifiers={[
             presentationDetents(['large']),
             presentationDragIndicator('visible'),
-            interactiveDismissDisabled(saving),
+            interactiveDismissDisabled(saving || dirty),
           ]}
         >
           <VStack
@@ -359,9 +381,7 @@ export function AutomationFormSheet({
               ]}
             >
               <Button
-                onPress={() => {
-                  if (!saving) onClose();
-                }}
+                onPress={requestClose}
                 testID="automations.form.cancel"
                 modifiers={[
                   ...cancelButtonStyle,
