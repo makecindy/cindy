@@ -4531,7 +4531,11 @@
         "manageRuntime": "Manage Service",
         "restartHint": "After downloading models or changing context, use Manage Service to restart and apply the changes. Restarting interrupts ongoing generation.",
         "applyModels": "Use Downloaded Models",
-        "startOnUse": "Starts when needed"
+        "startOnUse": "Starts when needed",
+        "nativeArch": {
+          "description": "This computer has an ARM64 processor, but the installed llama.cpp is the x64 build, which runs on the CPU through system emulation. Switch to the ARM64 build to use GPU acceleration when a compatible GPU is detected. Downloaded models are kept. Any generation in progress stops when the switch finishes.",
+          "action": "Switch to ARM64 Build"
+        }
       },
       "catalogRecovery": {
         "pending": "Model settings are not ready yet. Wait a moment, then reload the models.",

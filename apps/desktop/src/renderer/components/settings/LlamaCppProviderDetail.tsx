@@ -178,6 +178,7 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
       ? currentDownload
       : undefined;
   const installing = busy === 'install' || operation?.kind === 'install';
+  const nativeArchUpgrade = state?.installed === true && state.runtimeUpgrade === 'nativeArch';
   return (
     <div
       className="flex flex-col gap-6 border-t px-5 py-5"
@@ -196,7 +197,9 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
           description={t(
             state?.supported === false
               ? 'settings.providers.llamacpp.unsupported'
-              : 'settings.providers.llamacpp.installDescription',
+              : nativeArchUpgrade
+                ? 'settings.providers.llamacpp.nativeArch.description'
+                : 'settings.providers.llamacpp.installDescription',
           )}
           canInstall={state?.supported === true && !locked}
           installing={installing}
@@ -214,6 +217,24 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
           onInstall={() => void run('install', () => api.llamaCppInstall())}
           onCancel={cancel}
         />
+      )}
+      {nativeArchUpgrade && !installing && (
+        <div className="flex flex-col gap-3">
+          <p className="text-13 leading-[1.5]" style={{ color: 'var(--text-secondary)' }}>
+            {t('settings.providers.llamacpp.nativeArch.description')}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              type="button"
+              data-settings-search-action="Replace the emulated x64 llama.cpp runtime with the native ARM64 build"
+              disabled={locked}
+              onClick={() => void run('install', () => api.llamaCppInstall())}
+            >
+              {t('settings.providers.llamacpp.nativeArch.action')}
+            </Button>
+          </div>
+        </div>
       )}
       <LlamaCppCandidates
         catalog={catalog}

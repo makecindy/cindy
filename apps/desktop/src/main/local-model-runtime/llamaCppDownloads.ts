@@ -20,6 +20,7 @@ import {
 export * from './llamaCppAssetsCore.js';
 import { validLlamaCppRepo } from '../../shared/llamaCpp.js';
 import { probeWindowsAcceleration } from './windowsGpuProbe.js';
+import { localRuntimeArch } from './runtimeArch.js';
 
 const RELEASES = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10';
 export async function resolveLlamaCppRelease(
@@ -27,7 +28,7 @@ export async function resolveLlamaCppRelease(
   ports: LlamaCppDownloadPorts,
   host: { platform: NodeJS.Platform; arch: string } = {
     platform: process.platform,
-    arch: process.arch,
+    arch: localRuntimeArch(),
   },
 ): Promise<LlamaCppRelease> {
   const probeController = new AbortController();

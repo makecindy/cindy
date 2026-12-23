@@ -4517,7 +4517,11 @@
         "manageRuntime": "Kelola layanan",
         "restartHint": "Setelah mengunduh model atau mengubah konteks, gunakan “Kelola layanan” untuk memulai ulang agar perubahan berlaku. Memulai ulang akan menghentikan pembuatan yang sedang berjalan.",
         "applyModels": "Gunakan model terunduh",
-        "startOnUse": "Dimulai ketika diperlukan"
+        "startOnUse": "Dimulai ketika diperlukan",
+        "nativeArch": {
+          "description": "Komputer ini memakai prosesor ARM64, tetapi llama.cpp yang terpasang adalah build x64 yang berjalan di CPU melalui emulasi sistem. Beralih ke build ARM64 untuk memakai akselerasi GPU saat GPU yang kompatibel terdeteksi. Model yang sudah diunduh tetap tersimpan. Pembuatan respons yang sedang berjalan akan berhenti saat peralihan selesai.",
+          "action": "Beralih ke build ARM64"
+        }
       },
       "catalogRecovery": {
         "pending": "Pengaturan model belum siap. Tunggu sebentar, lalu muat ulang model.",

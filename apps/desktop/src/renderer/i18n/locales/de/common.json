@@ -4531,7 +4531,11 @@
         "manageRuntime": "Dienst verwalten",
         "restartHint": "Nach dem Herunterladen von Modellen oder Ändern des Kontexts kannst du unter „Dienst verwalten“ den Dienst neu starten und die Änderungen übernehmen. Ein Neustart unterbricht die laufende Generierung.",
         "applyModels": "Heruntergeladene Modelle verwenden",
-        "startOnUse": "Startet bei Bedarf"
+        "startOnUse": "Startet bei Bedarf",
+        "nativeArch": {
+          "description": "Dieser Computer hat einen ARM64-Prozessor, aber das installierte llama.cpp ist der x64-Build und läuft per Systememulation auf der CPU. Wechsle zum ARM64-Build, um bei einer kompatiblen GPU die GPU-Beschleunigung zu nutzen. Heruntergeladene Modelle bleiben erhalten. Eine laufende Generierung wird beendet, sobald der Wechsel abgeschlossen ist.",
+          "action": "Zum ARM64-Build wechseln"
+        }
       },
       "catalogRecovery": {
         "pending": "Die Modelleinstellungen sind noch nicht bereit. Warte einen Moment und lade die Modelle dann neu.",

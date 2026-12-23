@@ -4601,7 +4601,11 @@
         "manageRuntime": "Administrar servicio",
         "restartHint": "Después de descargar modelos o cambiar el contexto, usa Administrar servicio para reiniciar y aplicar los cambios. El reinicio interrumpe la generación en curso.",
         "applyModels": "Usar modelos descargados",
-        "startOnUse": "Comienza cuando sea necesario"
+        "startOnUse": "Comienza cuando sea necesario",
+        "nativeArch": {
+          "description": "Este equipo tiene un procesador ARM64, pero el llama.cpp instalado es la versión x64, que se ejecuta en la CPU mediante emulación del sistema. Cambia a la versión ARM64 para usar la aceleración por GPU cuando se detecte una GPU compatible. Los modelos descargados se conservan. Cualquier generación en curso se detendrá al terminar el cambio.",
+          "action": "Cambiar a la versión ARM64"
+        }
       },
       "catalogRecovery": {
         "pending": "La configuración de modelos aún no está lista. Espera un momento y vuelve a cargar los modelos.",

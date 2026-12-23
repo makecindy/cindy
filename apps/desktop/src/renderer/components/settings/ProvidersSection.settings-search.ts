@@ -192,6 +192,7 @@ export const providersSettings = defineSettings({
     keywordKeys: [
       'settings.providers.local.title',
       'settings.providers.llamacpp.title',
+      'settings.providers.llamacpp.nativeArch.description',
       'settings.providers.custom.nameSearchHint',
       'settings.providers.wizard.officialModelPlugins',
       'settings.providers.detail.googleAiPlan.title',

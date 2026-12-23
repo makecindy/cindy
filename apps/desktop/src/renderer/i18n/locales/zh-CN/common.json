@@ -4471,7 +4471,11 @@
         "manageRuntime": "管理服务",
         "restartHint": "下载模型或修改上下文后，在「管理服务」中重启以应用更改。重启会中断正在进行的生成。",
         "applyModels": "使用已下载模型",
-        "startOnUse": "按需启动"
+        "startOnUse": "按需启动",
+        "nativeArch": {
+          "description": "这台电脑使用 ARM64 处理器，但已安装的 llama.cpp 是 x64 版，只能经系统转译在 CPU 上运行。换成 ARM64 版后，检测到兼容的显卡时会用显卡加速。已下载的模型会保留，换装完成时会中断正在进行的生成。",
+          "action": "换成 ARM64 版"
+        }
       },
       "catalogRecovery": {
         "pending": "模型设置尚未就绪，请稍后重新加载模型。",

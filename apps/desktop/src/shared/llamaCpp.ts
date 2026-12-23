@@ -53,6 +53,7 @@ export interface LlamaCppSnapshot {
   canConfigure?: boolean;
   canPauseDownload?: boolean;
   version?: string;
+  runtimeUpgrade?: 'nativeArch';
   models: LlamaCppModel[];
   catalog?: LlamaCppCatalogEntry[];
   recommendation?: {
