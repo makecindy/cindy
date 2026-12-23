@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RootErrorBoundary } from '@/components/RootErrorBoundary';
+import { consumeRenderErrorBoundary, RenderDiagnosticBoundary } from '@/debug/renderErrorBoundary';
 
 const mock = vi.hoisted(() => ({ settled: true, record: vi.fn() }));
 vi.mock('@/debug/jsErrorGuard', () => ({
@@ -18,6 +19,12 @@ function Screen() {
   if (broken) throw boom;
   return createElement('p', null, 'business tree');
 }
+function EffectCrashScreen({ error }: { error: Error }) {
+  useEffect(() => {
+    throw error;
+  }, [error]);
+  return createElement('p', null, 'mounted');
+}
 function tree() {
   return createElement(RootErrorBoundary, {
     fallback: (retry: () => void) => createElement('button', { onClick: retry }, 'retry'),
@@ -30,7 +37,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   container = document.createElement('div'); document.body.append(container);
 });
-afterEach(() => { container.remove(); vi.restoreAllMocks(); });
+afterEach(() => { container.remove(); consumeRenderErrorBoundary(boom); vi.restoreAllMocks(); });
 
 it('shows the retry page after the launch window and remounts the tree on retry', async () => {
   const uncaught = vi.fn();
@@ -45,13 +52,68 @@ it('shows the retry page after the launch window and remounts the tree on retry'
   await act(async () => { root.unmount(); });
 });
 
-it('lets a render error stay uncaught inside the launch window', async () => {
+it('tags render errors with the innermost nested diagnostic boundary without altering RootErrorBoundary recovery', async () => {
+  const uncaught = vi.fn();
+  const root = createRoot(container, { onUncaughtError: uncaught });
+  const nested = createElement(RootErrorBoundary, {
+    fallback: (retry: () => void) => createElement('button', { onClick: retry }, 'retry'),
+    children: createElement(
+      RenderDiagnosticBoundary,
+      { name: 'session-root', children: createElement(
+        RenderDiagnosticBoundary,
+        { name: 'session-messages', children: createElement(
+          RenderDiagnosticBoundary,
+          { name: 'session-interaction', children: createElement(Screen) },
+        ) },
+      ) },
+    ),
+  });
+  await act(async () => { root.render(nested); });
+  expect(container.textContent).toBe('retry');
+  expect(mock.record).toHaveBeenCalledExactlyOnceWith('render', boom);
+  expect(consumeRenderErrorBoundary(boom)).toBe('session-interaction');
+  broken = false;
+  await act(async () => { container.querySelector('button')!.click(); });
+  expect(container.textContent).toBe('business tree');
+  await act(async () => { root.unmount(); });
+});
+
+it('tags passive effect throws with the enclosing diagnostic boundary', async () => {
+  const effectBoom = new RangeError('Invalid time value');
+  const uncaught = vi.fn();
+  const root = createRoot(container, { onUncaughtError: uncaught });
+  const nested = createElement(RootErrorBoundary, {
+    fallback: (retry: () => void) => createElement('button', { onClick: retry }, 'retry'),
+    children: createElement(
+      RenderDiagnosticBoundary,
+      { name: 'session-root', children: createElement(
+        RenderDiagnosticBoundary,
+        { name: 'session-composer', children: createElement(EffectCrashScreen, { error: effectBoom }) },
+      ) },
+    ),
+  });
+  await act(async () => { root.render(nested); });
+  expect(container.textContent).toBe('retry');
+  expect(mock.record).toHaveBeenCalledExactlyOnceWith('render', effectBoom);
+  expect(consumeRenderErrorBoundary(effectBoom)).toBe('session-composer');
+  await act(async () => { root.unmount(); });
+});
+
+it('lets a render error stay uncaught inside the launch window while still tagging its boundary', async () => {
   mock.settled = false;
   const uncaught = vi.fn();
   const root = createRoot(container, { onUncaughtError: uncaught });
+  const nested = createElement(RootErrorBoundary, {
+    fallback: (retry: () => void) => createElement('button', { onClick: retry }, 'retry'),
+    children: createElement(
+      RenderDiagnosticBoundary,
+      { name: 'session-messages', children: createElement(Screen) },
+    ),
+  });
   let thrown: unknown;
-  try { await act(async () => { root.render(tree()); }); } catch (error) { thrown = error; }
+  try { await act(async () => { root.render(nested); }); } catch (error) { thrown = error; }
   expect(thrown ?? uncaught.mock.calls[0]?.[0]).toBe(boom);
   expect(container.textContent).toBe('');
   expect(mock.record).not.toHaveBeenCalled();
+  expect(consumeRenderErrorBoundary(boom)).toBe('session-messages');
 });
