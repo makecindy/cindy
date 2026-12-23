@@ -41,10 +41,12 @@ function material(scope: GroupReplyScope, target?: BotGroupMemberView) {
     if (!recent.length && (m.deleted || m.kind !== 'message' || m.authorKind !== 'bot' || m.runtimeFailureCode)) return;
     if (!m.deleted && m.kind === 'message' && !m.runtimeFailureCode) recent.unshift(m);
   }
+  const root = scope.root && scope.root.id === scope.rootId && !scope.root.deleted ? scope.root : undefined;
+  if (root && recent.length < 6 && !recent.some(m => m.id === root.id)) recent.unshift(root);
   const last = recent.at(-1);
-  if (!last) return;
-  if (scope.root && scope.root.id === scope.rootId && !scope.root.deleted && recent.length < 6) recent.unshift(scope.root);
+  if (!last || last.kind !== 'message' || last.authorKind !== 'bot' || last.runtimeFailureCode) return;
   const reply = target ? recent.findLast(m => m.authorBotId === target.botId && m.authorKind === 'bot')
+    ?? (root?.kind === 'message' && root.authorKind === 'bot' && root.authorBotId === target.botId ? root : undefined)
     ?? scope.messages.findLast(m => (m.threadRootId ?? undefined) === scope.rootId && m.authorBotId === target.botId
       && m.kind === 'message' && m.authorKind === 'bot' && !m.deleted && !m.runtimeFailureCode) : last;
   if (last.liveTask && last.liveTask.state !== 'idle') return;
@@ -58,6 +60,10 @@ function material(scope: GroupReplyScope, target?: BotGroupMemberView) {
     request.groupContext.push({ role, content: (speaker + ': ' + body).slice(0, role === 'user' ? 400 : 600) });
   }
   if (!request.groupContext.length) return;
+  const contextKey = JSON.stringify({
+    messages: recent.map(m => [m.id, m.revision]),
+    context: request.groupContext,
+  });
   if (target) {
     const name = (target.displayName || target.name).slice(0, 80);
     const previous = reply && stripBotGroupAttachmentLinks(reply.content).trim().slice(-340);
@@ -66,7 +72,7 @@ function material(scope: GroupReplyScope, target?: BotGroupMemberView) {
       'Next recipient: ' + name + ' (' + (target.assistant ? 'group assistant' : target.role ?? 'buddy') +
       '). Predict only the text after the mention.' + (previous ? ' Recipient last said: ' + previous : '') });
   }
-  return { last, reply, request };
+  return { last, reply, request, contextKey };
 }
 
 export function useGroupPromptRecommendation(scope: GroupReplyScope | undefined, available: boolean,
@@ -81,7 +87,7 @@ export function useGroupPromptRecommendation(scope: GroupReplyScope | undefined,
   const revision = candidate?.last.sequence ?? 0;
   const key = candidate && scope ? JSON.stringify(['group', getDataOwnerGeneration(), scope.groupId, scope.rootId,
     target?.botId, candidate.last.id, revision, candidate.last.revision, candidate.last.liveTask?.state, candidate.last.task?.state,
-    scope.root?.revision, candidate.reply?.id, candidate.reply?.revision]) : undefined;
+    scope.root?.revision, candidate.reply?.id, candidate.reply?.revision, candidate.contextKey]) : undefined;
   const recommendation = usePromptRecommendation(key);
   useEffect(() => {
     if (key) return observeGroupCompletion(key, revision);

@@ -595,9 +595,9 @@ describe('group Tab recommendation', () => {
     const predict = vi.fn<typeof window.electronAPI.maker.predictGroupPrompt>().mockResolvedValue({ prompt: '几点发车？' });
     Object.assign(window.electronAPI.maker, { predictGroupPrompt: predict });
     const reply = msg({ authorKind: 'bot', authorBotId: 'mimi', content: '有票',
-      process: { groupId: 'g1', deviceId: 'here', executionId: 'execution', clientId, sessionId } });
+      process: { groupId: 'g2', deviceId: 'here', executionId: 'execution', clientId, sessionId } });
     renderHook(() => useGroupPromptRecommendation(
-      { groupId: 'g1', messages: [reply] }, true, '', [], 0, detail().members,
+      { groupId: 'g2', messages: [reply] }, true, '', [], 0, detail().members,
     ));
     await act(async () => { await vi.advanceTimersByTimeAsync(600); });
     expect(predict).toHaveBeenCalledTimes(1);
@@ -648,6 +648,53 @@ describe('group Tab recommendation', () => {
     expect(result.current.prompt).toBeNull();
   });
 
+  it('invalidates a suggestion when an earlier message in the bounded context changes', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const earlier = msg({ id: 'earlier', sequence: 1, authorKind: 'user', content: '周六出发' });
+    const reply = msg({ id: 'reply', sequence: 2, authorKind: 'bot', authorBotId: 'mimi', content: '还有两张票' });
+    const predict = vi.fn(async ({ groupContext }: { groupContext: unknown[] }) => ({
+      prompt: JSON.stringify(groupContext).includes('周日') ? '周日几点出发？' : '周六几点出发？',
+    }));
+    Object.assign(window.electronAPI.maker, { predictGroupPrompt: predict });
+    const { result, rerender } = renderHook((scope: GroupReplyScope) =>
+      useGroupPromptRecommendation(scope, true, '', [], 0, detail().members),
+    { initialProps: { groupId: 'g1', messages: [earlier, reply] } as GroupReplyScope });
+    const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(600);
+    expect(result.current.prompt).toBe('周六几点出发？');
+
+    rerender({ groupId: 'g1', messages: [{ ...earlier, revision: 2, content: '周日出发' }, reply] });
+    expect(result.current.prompt).toBeNull();
+    await advance(600);
+    expect(result.current.prompt).toBe('周日几点出发？');
+    expect(predict).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses an eligible bot root for an otherwise empty topic and rejects an unfinished root', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const root = msg({ id: 'root', sequence: 1, authorKind: 'bot', authorBotId: 'mimi',
+      authorName: '咪咪', content: '还有两张票' });
+    const predict = vi.fn<typeof window.electronAPI.maker.predictGroupPrompt>()
+      .mockResolvedValue({ prompt: '几点发车？' });
+    Object.assign(window.electronAPI.maker, { predictGroupPrompt: predict });
+    const { result, rerender } = renderHook((scope: GroupReplyScope) =>
+      useGroupPromptRecommendation(scope, true, '', [], 0, detail().members),
+    { initialProps: { groupId: 'g1', rootId: 'root', root, messages: [] } as GroupReplyScope });
+    const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(600);
+    expect(result.current.prompt).toBe('几点发车？');
+    expect(predict.mock.calls[0]?.[0].groupContext).toContainEqual(expect.objectContaining({ content: expect.stringContaining('还有两张票') }));
+
+    rerender({ groupId: 'g1', rootId: 'root',
+      root: { ...root, liveTask: { taskId: 'task', deviceId: 'here', title: '查票', state: 'running', requesterName: '', botName: '咪咪' } },
+      messages: [] });
+    expect(result.current.prompt).toBeNull();
+    await advance(600);
+    expect(predict).toHaveBeenCalledTimes(1);
+  });
+
   it('confirms the highlighted buddy first and ignores a late suggestion for the previous buddy', async () => {
     vi.useFakeTimers();
     onTestFinished(() => { vi.useRealTimers(); });
@@ -688,7 +735,8 @@ describe('group Tab recommendation', () => {
     const reply = msg({ id: 'answer', sequence: 2, authorKind: 'bot', authorBotId: 'xiaoman',
       authorName: '小满', content: '还有两张票', threadRootId: pane === 'thread' ? 'u1' : null });
     const root = msg({ id: 'u1', content: '查余票' });
-    const predict = vi.fn(async () => ({ prompt: '几点发车？' }));
+    const predict = vi.fn<typeof window.electronAPI.maker.predictGroupPrompt>()
+      .mockResolvedValue({ prompt: '几点发车？' });
     Object.assign(window.electronAPI.maker, { predictGroupPrompt: predict });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({
       serverBacked: pane === 'thread', messages: pane === 'thread' ? [root] : [root, reply],

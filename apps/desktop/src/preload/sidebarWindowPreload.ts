@@ -910,6 +910,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       reactorsPage: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reactors-page', input),
     },
     listBotGroups: (): Promise<unknown> => ipcRenderer.invoke('maker:bot-group:list'),
+    predictGroupPrompt: (request: import('../shared/groupPrompt').GroupPromptRequest): Promise<{ prompt: string | null }> =>
+      ipcRenderer.invoke('maker:predict-prompt', request),
     getBotGroup: (groupId: string, options?: unknown): Promise<unknown> =>
       ipcRenderer.invoke('maker:bot-group:get', groupId, options),
     stopBotGroupRound: (groupId: string, scope?: 'all'): Promise<unknown> =>
