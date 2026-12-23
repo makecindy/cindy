@@ -81,7 +81,7 @@ import {
   type BotGroupThreadSummary, type BotGroupThreadUnread,
   type BotGroupDetail, type BotGroupSpeaker, type BotGroupPlanView, type BotGroupFailure, type BotGroupMessageView, type BotGroupAttachment, type ChatServerApi,
   readBotGroupQuote,
-  botGroupMessageSummaryText, readBotGroupCapabilityNotice, readBotGroupAssistantNotice,
+  botGroupMessageSummaryText, botGroupOwnWords, readBotGroupCapabilityNotice, readBotGroupAssistantNotice,
   isBotGroupAssistantWaitPrivate, isBotGroupAssistantDeviceWait, type BotGroupAssistantDeviceWait,
 } from '../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupStepSettledEvent } from './botGroupChatService.js';
@@ -938,7 +938,7 @@ function createChatServer(
       const preview = notificationPreview([botGroupMessageSummaryText(view), ...attachments].filter(Boolean).join(' '), 240, words('image')) || words('message');
       return { senderName, avatar: member?.avatar ?? localBot(message.authorId)?.avatar ?? '',
         conversationKind: snapshot.room.kind === 'direct' ? 'direct' as const : 'group' as const,
-        ...(message.threadRootId ? { threadName: root && !root.deleted ? notificationPreview(displayText(root), 48) || words('thread') : words('thread') } : {}),
+        ...(message.threadRootId ? { threadName: root && !root.deleted ? notificationPreview(botGroupOwnWords(displayText(root)), 48) || words('thread') : words('thread') } : {}),
         preview: [reason,preview].filter(Boolean).join(': ') };
     },
     notify: deps.onChatMessageNotification,
@@ -1045,7 +1045,7 @@ function createChatServer(
     checkRoomAccess(write, room);
     const body = data === undefined ? undefined : JSON.stringify(data);
     return performChatHttpRequest({ url, method, headers, body }).then(async res => {
-      if (!current()) throw new Error('OWNER_CHANGED');
+      if (!current() && !guard?.acceptResponse?.()) throw new Error('OWNER_CHANGED');
       checkRoomAccess(false, room);
       const status = res.status;
       const deadline = (status === 429 || status === 503) ? retryAfterDeadline({ headers: res.headers }) : undefined;
@@ -2077,8 +2077,15 @@ function createChatServer(
     const actor = actors.find(a => a.id === actorId && a.kind === 'bot');
     return profiles.find(p => p.id === actor?.externalId);
   }
+  const requestGroupCreation = <T>(body: unknown): Promise<T> => {
+    const lifetime = deps.ownerLifetime?.();
+    return api<T>('/conversations', 'POST', body, undefined, false, undefined, undefined, {
+      acceptResponse: () => lifetime !== undefined && deps.ownerLifetime?.() === lifetime && config.isEndpointCurrent(),
+    });
+  };
   const groupManagement = createChatGroupManagement({
-    request: (...args) => api(...args), snapshot: groupSnapshot, recentSnapshot, cachedSnapshot: cachedRoomSnapshot, cachedMainMessageSeq, writeReadState,
+    request: (route, method, body, ...rest) => route === '/conversations' && method === 'POST'
+      ? requestGroupCreation(body) : api(route, method, body, ...rest), snapshot: groupSnapshot, recentSnapshot, cachedSnapshot: cachedRoomSnapshot, cachedMainMessageSeq, writeReadState,
     selfId: () => selfId, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistantActorId,
     actors: () => actors, localStatus: actor => localBot(actor.id)?.status, capabilities: groupCapabilities,
   });
@@ -3331,7 +3338,8 @@ function createChatServer(
     api: route => api(route), selfId: () => selfId, memberName: (member, members) => memberName(member, members), isGroupRoom: room => isGroupRoom(room as Room),
   });
   const cloudRooms = createCloudGroupRooms({
-    register, beginUpgrade, keptLocal, groupManagement, current, subscribe, changed, resolveGroup, groupSnapshot,
+    register, beginUpgrade, keptLocal, groupManagement, current, changed, resolveGroup, groupSnapshot,
+    subscribe: roomId => { if (current()) subscribe(roomId); },
     workspaces, managementActor, api, autoContinuePlans,
     supportsGroupProject: () => supportsGroupProject, supportsGroupProjectGit: () => supportsGroupProjectGit,
     get validateProjectDir() { return deps.validateProjectDir; },

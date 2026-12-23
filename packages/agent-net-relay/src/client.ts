@@ -7,6 +7,7 @@ import {
   MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER,
   DIRECT_READ_HEDGE_DELAY_MS, DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS, DIRECT_UPLOAD_FALLBACK_TIMEOUT_MS, DIRECT_UPLOAD_PROBE_CHUNK_BYTES, DIRECT_UPLOAD_PROBE_THRESHOLD_BYTES,
   DirectMediaRouteState, directUploadPrimaryCutoffMs, isSlowDirectUpload, parseDirectMediaGrant, type DirectMediaGrant, type DirectMediaRequest,
+  AgentNetClockOffsetStore, extractDateHeader, sharedAgentNetClockOffsets,
   type Delegation, type DeviceCertificate, type DeviceView, type JoinRequest, type EnrollmentRequest, type TransportModeProof,
 } from '@cindy/agent-net-protocol';
 import { createDelegation, createRequestProof, sha256, signature, verifySignature, verifyCertificate, verifyDelegation, type Identity, type TenantJoinRequest } from './identity.js';
@@ -76,6 +77,7 @@ export interface AgentNetClientTransport {
   fetch?: typeof globalThis.fetch;
   createWebSocket?: (url: string, options: WebSocket.ClientOptions) => WebSocket | Promise<WebSocket>;
   mediaRoute?: DirectMediaRouteState;
+  clockOffsets?: AgentNetClockOffsetStore;
   directReadTimeoutMs?: number;
   directReadHedgeDelayMs?: number;
   directUploadTimeoutMs?: number;
@@ -192,40 +194,42 @@ export class AgentNetClient {
   private readonly directUploads = new Map<string, { preferAccelerate: boolean }>();
   private readonly directReads = new Map<string, { grant: DirectMediaGrant; until: number }>();
   private readonly mediaRoute: DirectMediaRouteState;
+  private readonly clockOffsets: AgentNetClockOffsetStore;
   private seenRouteGeneration: number;
   private directUnreachableUntil = 0;
-  private clockOffsetMs = 0;
   constructor(base: string, readonly identity: Identity, readonly certificate: DeviceCertificate, readonly rootPublicKey: string, readonly delegation?: Delegation, readonly transport: AgentNetClientTransport = {}) {
     this.base = checkBase(base, transport);
     this.mediaRoute = transport.mediaRoute ?? new DirectMediaRouteState(transport.now ?? Date.now);
+    this.clockOffsets = transport.clockOffsets ?? sharedAgentNetClockOffsets;
     this.seenRouteGeneration = this.mediaRoute.generation;
     if (!delegation && (!verifyCertificate(rootPublicKey, certificate) || certificate.deviceId !== identity.deviceId || certificate.signingKey !== identity.signingKey || certificate.transportKey !== identity.transportKey)) throw new Error('IDENTITY_CERTIFICATE_MISMATCH');
     if (delegation && (!verifyDelegation(rootPublicKey, delegation) || delegation.guestDeviceId !== identity.deviceId
       || delegation.guestSigningKey !== identity.signingKey || delegation.guestTransportKey !== identity.transportKey
       || delegation.issuerCertificate.signature !== certificate.signature)) throw new Error('IDENTITY_DELEGATION_MISMATCH');
   }
-  private syncClockOffset(response: Response): boolean {
-    const rawDate = response.headers?.get?.('date');
-    if (!rawDate) return false;
-    const serverMs = Date.parse(rawDate);
-    if (!Number.isFinite(serverMs)) return false;
-    const delta = serverMs - Date.now();
-    const nextOffset = Math.abs(delta) > 30_000 ? delta : Math.abs(delta) <= 15_000 ? 0 : this.clockOffsetMs;
-    const changed = Math.abs(nextOffset - this.clockOffsetMs) > 15_000;
-    this.clockOffsetMs = nextOffset;
-    return changed;
+  clockOffsetStore(): AgentNetClockOffsetStore { return this.clockOffsets; }
+  clockOffsetMs(): number { return this.clockOffsets.offsetMs(this.base); }
+  proofNow(): number { return this.clockOffsets.proofNow(this.base); }
+  syncClockOffsetFromDate(rawDate: string | null | undefined, signedOffsetMs?: number): boolean {
+    return this.clockOffsets.syncFromDateHeader(this.base, rawDate, signedOffsetMs);
+  }
+  private syncClockOffset(response: Response, signedOffsetMs?: number): boolean {
+    if (response.redirected) {
+      return signedOffsetMs !== undefined && this.clockOffsets.hasDiverged(this.base, signedOffsetMs);
+    }
+    return this.syncClockOffsetFromDate(extractDateHeader(response.headers), signedOffsetMs);
   }
   path(resource: string): string { return API + (this.delegation ? '/guest' : '') + resource; }
-  header(method: string, path: string, body: string | Uint8Array = ''): string {
-    const now = Date.now() + this.clockOffsetMs;
+  header(method: string, path: string, body: string | Uint8Array = '', now = this.proofNow()): string {
     return this.delegation ? guestAuthorization(this.identity, this.delegation, method, path, body, now) : authorization(this.identity, this.certificate, method, path, body, now);
   }
-  async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal }): Promise<T> {
-    return this.requestWithClockRetry<T>(method, resource, input, options, false);
+  async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal; retryClockSkew?: boolean }): Promise<T> {
+    return this.requestWithClockRetry<T>(method, resource, input, options, options?.retryClockSkew === false);
   }
-  private async requestWithClockRetry<T = Record<string, unknown>>(method: string, resource: string, input: unknown, options: { signal?: AbortSignal } | undefined, retriedClockSkew: boolean): Promise<T> {
+  private async requestWithClockRetry<T = Record<string, unknown>>(method: string, resource: string, input: unknown, options: { signal?: AbortSignal; retryClockSkew?: boolean } | undefined, retriedClockSkew: boolean): Promise<T> {
     const path = this.path(resource);
     const body = input === undefined ? '' : JSON.stringify(input);
+    const signedOffset = this.clockOffsetMs();
     const authorization = this.header(method, path, body);
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 10_000);
     const abort = () => controller.abort();
@@ -250,7 +254,7 @@ export class AgentNetClient {
         method, headers: { authorization, ...(body ? { 'content-type': 'application/json' } : {}) },
         ...(body ? { body } : {}), redirect: 'error', signal: controller.signal,
       }));
-      const clockAdjusted = this.syncClockOffset(response);
+      const clockAdjusted = this.syncClockOffset(response, signedOffset);
       const retryAt = response.status === 429 || response.status === 503 ? retryDeadline(response.headers) : undefined;
       const result = await readTransport(() => response.json(), response.status, retryAt) as { error?: { code?: string } };
       if (!response.ok) {
@@ -296,29 +300,75 @@ export class AgentNetClient {
       && c.networkId === this.certificate.networkId && c.subject === this.certificate.subject;
   }
   async connect(): Promise<AgentNetUplink> {
+    return this.connectWithClockRetry(false);
+  }
+  private async probeClockOffsetFromInfo(signedOffset: number): Promise<boolean> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3_000);
+    unrefTimer(timer);
+    try {
+      const response = await (this.transport.fetch ?? fetch)(this.base + API + '/info', {
+        method: 'GET',
+        redirect: 'error',
+        signal: controller.signal,
+      });
+      await response.body?.cancel().catch(() => undefined);
+      return this.syncClockOffset(response, signedOffset);
+    } catch {
+      return this.clockOffsets.hasDiverged(this.base, signedOffset);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  private async connectWithClockRetry(retriedClockSkew: boolean): Promise<AgentNetUplink> {
     const path = this.path('/ws');
-    return AgentNetUplink.open(this.base.replace(/^http/, 'ws') + path, this.header('GET', path), (devices, delegations, requests) => {
-      if (devices.some((d) => !this.trustedDirectoryEntry(d))) throw new Error('UNTRUSTED_DIRECTORY');
-      if (delegations.some((d) => !verifyDelegation(this.rootPublicKey, d) || d.networkId !== this.certificate.networkId
-        || !delegationVisibleTo(d, this.identity, this.delegation))) throw new Error('UNTRUSTED_DELEGATION');
-      if (requests.length > MAX_ACCEPTED_DELEGATION_REQUESTS || requests.some(r => this.delegation || !delegationRequestPolicyValid(r, this.certificate))) throw new Error('UNTRUSTED_DELEGATION_REQUEST');
-    }, this.transport.createWebSocket);
+    const signedOffset = this.clockOffsetMs();
+    let sawDateHeader = false;
+    try {
+      return await AgentNetUplink.open(this.base.replace(/^http/, 'ws') + path, this.header('GET', path), (devices, delegations, requests) => {
+        if (devices.some((d) => !this.trustedDirectoryEntry(d))) throw new Error('UNTRUSTED_DIRECTORY');
+        if (delegations.some((d) => !verifyDelegation(this.rootPublicKey, d) || d.networkId !== this.certificate.networkId
+          || !delegationVisibleTo(d, this.identity, this.delegation))) throw new Error('UNTRUSTED_DELEGATION');
+        if (requests.length > MAX_ACCEPTED_DELEGATION_REQUESTS || requests.some(r => this.delegation || !delegationRequestPolicyValid(r, this.certificate))) throw new Error('UNTRUSTED_DELEGATION_REQUEST');
+      }, this.transport.createWebSocket, (_statusCode, headers) => {
+        const date = extractDateHeader(headers);
+        if (date) {
+          sawDateHeader = true;
+          this.syncClockOffsetFromDate(date, signedOffset);
+        }
+      }, (headers) => {
+        const date = extractDateHeader(headers);
+        if (date) this.syncClockOffsetFromDate(date, signedOffset);
+      });
+    } catch (error) {
+      if (!retriedClockSkew && error instanceof Error && error.message === 'AGENT_NET_UPGRADE_401') {
+        let clockAdjusted = this.clockOffsets.hasDiverged(this.base, signedOffset);
+        if (!clockAdjusted && !sawDateHeader) {
+          clockAdjusted = await this.probeClockOffsetFromInfo(signedOffset);
+        }
+        if (clockAdjusted) {
+          return this.connectWithClockRetry(true);
+        }
+      }
+      throw error;
+    }
   }
   async acceptDelegationRequest(request: DelegationRequest, assertCurrent: () => void,
     signal?: AbortSignal): Promise<Delegation> {
     assertCurrent();
     if (this.delegation || !delegationRequestPolicyValid(request, this.certificate)
       || request.guestTransportKey === this.identity.transportKey) throw new Error('UNTRUSTED_DELEGATION_REQUEST');
-    const issuedAt = Math.max(Date.now(), request.requestedAt);
     const expiresAt = Math.min(request.expiresAt, this.certificate.expiresAt);
-    if (expiresAt <= issuedAt) throw new Error('DELEGATION_REQUEST_EXPIRED');
-    let delegation = createDelegation(this.identity, this.certificate, { id: request.id, kind: request.kind,
-      resourceId: request.resourceId, scope: request.scope, now: issuedAt, lifetimeMs: expiresAt - issuedAt,
-      guest: { deviceId: request.guestDeviceId, signingKey: request.guestSigningKey, transportKey: request.guestTransportKey } });
+    if (expiresAt <= request.requestedAt) throw new Error('DELEGATION_REQUEST_EXPIRED');
     let previous: Delegation | undefined;
     try { previous = (await this.request<{ delegation: Delegation }>('GET', '/grants/' + request.id, undefined, { signal })).delegation; }
     catch (error) { if (!(error instanceof AgentNetClientError) || error.status !== 404) throw error; }
     assertCurrent();
+    const issuedAt = Math.max(Math.min(this.proofNow(), Date.now()), request.requestedAt);
+    if (expiresAt <= issuedAt) throw new Error('DELEGATION_REQUEST_EXPIRED');
+    let delegation = createDelegation(this.identity, this.certificate, { id: request.id, kind: request.kind,
+      resourceId: request.resourceId, scope: request.scope, now: issuedAt, lifetimeMs: expiresAt - issuedAt,
+      guest: { deviceId: request.guestDeviceId, signingKey: request.guestSigningKey, transportKey: request.guestTransportKey } });
     if (previous && verifyDelegation(this.rootPublicKey, previous) && delegationPrincipalMatches(previous, delegation) && previous.executors) {
       const plain = { ...delegation, executors: previous.executors.filter(e => e.expiresAt > issuedAt && e.expiresAt <= delegation.expiresAt) };
       delegation = { ...plain, signature: signature(this.identity.signingPrivateKey, delegationPayload(plain)) };
@@ -460,10 +510,25 @@ export class AgentNetClient {
     if (!Number.isSafeInteger(offset) || offset < 0 || body.length === 0 || body.length > MAX_MEDIA_BINARY_CHUNK_BYTES) throw new Error('INVALID_MEDIA_CHUNK');
     if (this.directUploads.has(id)) return this.putDirectMediaChunk(id, offset, body, signal);
     const path = this.path('/media/' + encodeURIComponent(id) + '?offset=' + offset);
-    return responseBody(await (this.transport.fetch ?? fetch)(this.base + path, {
-      method: 'PUT', headers: { authorization: this.header('PUT', path, body), 'content-type': 'application/octet-stream', 'x-agent-net-content-sha256': sha256(body) },
-      body: new Uint8Array(body), redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(600_000)]) : AbortSignal.timeout(600_000),
-    })) as Promise<{ received: number; complete: boolean }>;
+    const digest = sha256(body);
+    const timeoutSignal = AbortSignal.timeout(600_000);
+    const fetchSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const signedOffset = this.clockOffsetMs();
+      const response = await (this.transport.fetch ?? fetch)(this.base + path, {
+        method: 'PUT', headers: { authorization: this.header('PUT', path, body), 'content-type': 'application/octet-stream', 'x-agent-net-content-sha256': digest },
+        body: new Uint8Array(body), redirect: 'error', signal: fetchSignal,
+      });
+      const clockAdjusted = this.syncClockOffset(response, signedOffset);
+      if (!response.ok && attempt === 0 && response.status === 401 && clockAdjusted) {
+        const result = await response.json().catch(() => null) as { error?: { code?: string } } | null;
+        const code = result?.error?.code ?? 'AGENT_NET_REQUEST_FAILED';
+        if (code === 'PROOF_INVALID') continue;
+        throw new AgentNetClientError(response.status, code);
+      }
+      return await responseBody(response) as { received: number; complete: boolean };
+    }
+    throw new AgentNetClientError(401, 'PROOF_INVALID');
   }
   async mediaResponse(id: string, range?: string, signal?: AbortSignal): Promise<Response> {
     const cached = this.directReachable() ? this.directReads.get(id) : undefined;
@@ -476,10 +541,22 @@ export class AgentNetClient {
     const path = this.path('/media/' + encodeURIComponent(id));
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), 30_000); unrefTimer(timer);
-    let response: Response;
+    let response!: Response;
     try {
-      response = await (this.transport.fetch ?? fetch)(this.base + path, { headers: { authorization: this.header('GET', path),
-        ...(direct ? { [MEDIA_TRANSFER_HEADER]: MEDIA_TRANSFER_DIRECT } : {}), ...(range ? { range } : {}) }, redirect: 'error', signal: signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal });
+      const fetchSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const signedOffset = this.clockOffsetMs();
+        response = await (this.transport.fetch ?? fetch)(this.base + path, { headers: { authorization: this.header('GET', path),
+          ...(direct ? { [MEDIA_TRANSFER_HEADER]: MEDIA_TRANSFER_DIRECT } : {}), ...(range ? { range } : {}) }, redirect: 'error', signal: fetchSignal });
+        const clockAdjusted = this.syncClockOffset(response, signedOffset);
+        if (!response.ok && attempt === 0 && response.status === 401 && clockAdjusted) {
+          const result = await response.json().catch(() => null) as { error?: { code?: string } } | null;
+          const code = result?.error?.code ?? 'AGENT_NET_REQUEST_FAILED';
+          if (code === 'PROOF_INVALID') continue;
+          throw new AgentNetClientError(response.status, code);
+        }
+        break;
+      }
       if (response.ok && response.headers.get(MEDIA_TRANSFER_HEADER) === MEDIA_TRANSFER_DIRECT) {
         const grant = this.directGrant(await response.json());
         const minExpiry = grant.accelerate ? Math.min(grant.request.expiresAt, grant.accelerate.expiresAt) : grant.request.expiresAt;
@@ -950,7 +1027,14 @@ export class AgentNetUplink extends EventEmitter {
       void this.executorClosed.catch(() => {});
     }
   }
-  static async open(url: string, header: string, verifyDirectory: (devices: DeviceView[], delegations: Delegation[], requests: DelegationRequest[]) => void, factory?: AgentNetClientTransport['createWebSocket']): Promise<AgentNetUplink> {
+  static async open(
+    url: string,
+    header: string,
+    verifyDirectory: (devices: DeviceView[], delegations: Delegation[], requests: DelegationRequest[]) => void,
+    factory?: AgentNetClientTransport['createWebSocket'],
+    onUnexpectedResponse?: (statusCode: number | undefined, headers?: Record<string, string | string[] | undefined>) => void,
+    onUpgradeResponse?: (headers?: Record<string, string | string[] | undefined>) => void,
+  ): Promise<AgentNetUplink> {
     const askUdp = udpCredentialsAllowed(url);
     const socketOptions = { headers: { authorization: header, ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}) },
       maxPayload: MAX_CONTROL_BYTES };
@@ -972,7 +1056,14 @@ export class AgentNetUplink extends EventEmitter {
         terminate();
       };
       ws.on('error', fail);
-      ws.once('unexpected-response', (_request, response) => { response.resume(); fail(new Error('AGENT_NET_UPGRADE_' + response.statusCode)); });
+      ws.once('upgrade', (response) => {
+        onUpgradeResponse?.(response?.headers as Record<string, string | string[] | undefined> | undefined);
+      });
+      ws.once('unexpected-response', (_request, response) => {
+        onUnexpectedResponse?.(response.statusCode, response.headers as Record<string, string | string[] | undefined> | undefined);
+        response.resume();
+        fail(new Error('AGENT_NET_UPGRADE_' + response.statusCode));
+      });
       ws.on('close', (code, reason) => {
         clearTimeout(timer); if (!established) reject(new Error('AGENT_NET_CLOSED_' + code));
         uplink.emit('close', code, reason?.toString() || undefined, ended);

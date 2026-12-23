@@ -2,6 +2,7 @@ import { transferableAbortController } from 'node:util';
 import { createMemoryRouter, MemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
 import { readLocalWorkerCreationSelection } from '../../../state/workerCreationPrefs';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
+import { admitDispatchedPluginEngineTarget } from '../../../../main/maker-ipc/pluginEngineSessionAdmission';
 // @vitest-environment jsdom
 import { reconcileTeamRoleSources, rememberTeamRoleEdit, teamRoleDraftDefaults } from '../workerTeamRoleSettings';
 import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
@@ -180,6 +181,8 @@ const mocks = vi.hoisted(() => ({
     models: Array<{ id: string; displayName: string }>;
     permissionModes: Array<{ id: string }>;
     defaultPermissionMode: string;
+    defaultModelAllowed?: boolean;
+    hostModelRouting?: { protocols: string[] };
   }> | null,
   pluginEnginesSettled: true,
   modelGroupsConfig: {
@@ -10623,6 +10626,145 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     });
     expect(screen.getByTestId('model-selector').textContent).toBe('gpt-5.4');
     expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  describe('plugin engine with an empty model list', () => {
+    const engineWith = (models: Array<{ id: string; displayName: string }>, extra: object = {}) => ({
+      key: 'dsh-acp:dsh', providerId: 'acp-plugin:dsh-acp:dsh', ghostId: 'dsh-acp', harnessId: 'dsh', name: 'DSH',
+      availability: { state: 'available' as const }, models,
+      permissionModes: [{ id: 'ask' }, { id: 'default' }, { id: 'bypassPermissions' }], defaultPermissionMode: 'ask', ...extra,
+    });
+    const listed = [{ id: 'dsh-pro', displayName: 'DSH Pro' }];
+    const panel = (onCreate = vi.fn(), leadModel?: { agent: 'acp'; model: string; providerId: string }) => (
+      <CreateWorkerPopover open pluginEnginesEnabled onClose={vi.fn()} onCreate={onCreate} leadModel={leadModel} />
+    );
+    const selector = () => screen.getByTestId('model-selector').dataset;
+    const submit = () => screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
+
+    it('shows and submits the engine default that Main admits after a picked model loses its list', async () => {
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      const view = render(panel(onCreate));
+      await user.click(screen.getByTestId('pick-plugin-engine'));
+      expect(selector().pluginEngineModel).toBe('dsh-pro');
+      mocks.pluginEngines = [engineWith([])];
+      view.rerender(panel(onCreate));
+      expect(selector().pluginEngineModel).toBe('default');
+      await user.click(submit());
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      const request = onCreate.mock.calls[0]![0] as { providerId: string; model: string };
+      expect(admitDispatchedPluginEngineTarget(request, mocks.pluginEngines as never)).toMatchObject({ model: 'default', effort: '' });
+    });
+
+    it('returns to the picked model when the list comes back before submitting', async () => {
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      const view = render(panel(onCreate));
+      await user.click(screen.getByTestId('pick-plugin-engine'));
+      mocks.pluginEngines = [engineWith([])];
+      view.rerender(panel(onCreate));
+      mocks.pluginEngines = [engineWith(listed)];
+      view.rerender(panel(onCreate));
+      expect(selector().pluginEngineModel).toBe('dsh-pro');
+      await user.click(submit());
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      expect(onCreate.mock.calls[0]![0]).toMatchObject({ agent: 'acp', model: 'dsh-pro' });
+    });
+
+    it('does not offer a restricted engine default for a picked model', async () => {
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      const view = render(panel(onCreate));
+      await user.click(screen.getByTestId('pick-plugin-engine'));
+      mocks.pluginEngines = [engineWith([], { defaultModelAllowed: false })];
+      view.rerender(panel(onCreate));
+      expect(selector().pluginEngineActive).toBe('');
+      expect(submit().disabled).toBe(true);
+      expect(onCreate).not.toHaveBeenCalled();
+    });
+
+    it('keeps a remembered model unavailable instead of replacing it', async () => {
+      const user = userEvent.setup();
+      const onCreate = vi.fn();
+      const first = render(panel(onCreate));
+      await user.click(screen.getByTestId('pick-plugin-engine'));
+      await user.click(submit());
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      first.unmount();
+      mocks.pluginEngines = [engineWith([])];
+      const view = render(panel(onCreate));
+      expect(screen.getByRole('status').textContent).toContain('orca.createWorker.savedModelUnavailable');
+      expect(submit().disabled).toBe(true);
+      mocks.pluginEngines = [engineWith(listed)];
+      view.rerender(panel(onCreate));
+      expect(selector().pluginEngineModel).toBe('dsh-pro');
+      expect(submit().disabled).toBe(false);
+    });
+
+    it('uses a built-in model when the Lead model cannot be followed', async () => {
+      mocks.pluginEngines = [engineWith([])];
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      render(panel(onCreate, { agent: 'acp', model: 'dsh-pro', providerId: 'acp-plugin:dsh-acp:dsh' }));
+      await waitFor(() => expect(selector().pluginEngineActive).toBe(''));
+      await user.click(submit());
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      expect(onCreate.mock.calls[0]![0]).toMatchObject({ agent: 'codex', model: 'gpt-5.4' });
+    });
+
+    it.each([
+      { list: 'an empty list', models: [] },
+      { list: 'other models only', models: [{ id: 'dsh-basic', displayName: 'DSH Basic' }] },
+    ])('asks for a choice instead of switching provider when the Lead default is restricted with $list', async ({ models }) => {
+      mocks.pluginEngines = [engineWith(models, { defaultModelAllowed: false })];
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      render(panel(onCreate, { agent: 'acp', model: 'default', providerId: 'acp-plugin:dsh-acp:dsh' }));
+      await waitFor(() => expect(screen.getByRole('status').textContent).toContain('orca.createWorker.savedModelUnavailable'));
+      expect(submit().disabled).toBe(true);
+      await user.click(screen.getByTestId('pick-plugin-engine'));
+      expect(submit().disabled).toBe(true);
+      expect(onCreate).not.toHaveBeenCalled();
+    });
+
+    it('follows the Lead again when a restricted list arrives with its model', async () => {
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      const lead = (model: string) => ({ agent: 'acp' as const, model, providerId: 'acp-plugin:dsh-acp:dsh' });
+      mocks.pluginEngines = [engineWith([], { defaultModelAllowed: false })];
+      const view = render(panel(onCreate, lead('default')));
+      expect(submit().disabled).toBe(true);
+      mocks.pluginEngines = [engineWith(listed, { defaultModelAllowed: false })];
+      view.rerender(panel(onCreate, lead('dsh-pro')));
+      await waitFor(() => expect(selector().pluginEngineModel).toBe('dsh-pro'));
+      expect(screen.queryByRole('status')).toBeNull();
+      await user.click(submit());
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      expect(onCreate.mock.calls[0]![0]).toMatchObject({ agent: 'acp', model: 'dsh-pro' });
+    });
+
+    it('stops following a Lead default that becomes restricted and accepts a manual choice', async () => {
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      const lead = { agent: 'acp' as const, model: 'default', providerId: 'acp-plugin:dsh-acp:dsh' };
+      mocks.pluginEngines = [engineWith(listed)];
+      const view = render(panel(onCreate, lead));
+      await waitFor(() => expect(selector().pluginEngineModel).toBe('default'));
+      mocks.pluginEngines = [engineWith(listed, { defaultModelAllowed: false })];
+      view.rerender(panel(onCreate, lead));
+      expect(submit().disabled).toBe(true);
+      await user.click(screen.getByTestId('pick-plugin-engine'));
+      expect(submit().disabled).toBe(false);
+      await user.click(submit());
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      expect(onCreate.mock.calls[0]![0]).toMatchObject({ agent: 'acp', model: 'dsh-pro' });
+    });
+
+    it('keeps a host-routed model that never appears in the engine list', () => {
+      mocks.pluginEngines = [engineWith([], { hostModelRouting: { protocols: ['openai-responses'] } })];
+      render(panel(vi.fn(), { agent: 'acp', model: 'grok-4.7', providerId: 'acp-plugin:dsh-acp:dsh@xai' }));
+      expect(selector().pluginEngineModel).toBe('grok-4.7');
+    });
   });
 
   it('marks speed as inherited only when the role and computer remembered it explicitly', () => {

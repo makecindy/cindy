@@ -275,7 +275,6 @@ export async function selectSessionListRows(
     })
     .from(sessions)
     .innerJoin(picked, eq(picked.id, sessions.id))
-    .where(where)
     .orderBy(desc(sessions.updatedAt), desc(sessions.id));
   return rows.map(row => hideSilentGroupPreview(row, isSilent));
 }

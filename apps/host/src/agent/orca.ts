@@ -158,7 +158,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   }
   const coordinator = () => ports.input.orcaCoordinator() as import('../../../desktop/src/main/maker-ipc/agent-input-coordinator.js').AgentInputCoordinator;
   const publishWorkerChanged = createWorkerChangePublisher(current, ports.publish);
-  const publishCreated = (sessionId: string) => ports.publish({ type: 'session_created', sessionId });
+  const publishCreated = (sessionId: string) => ports.publish({ type: 'session_changed', action: 'create', sessionId });
   const confirm = new OrcaWorkerPermissionConfirmBridge({
     timeoutMs: ports.confirmationTimeoutMs,
     broadcast: (channel, payload) => {

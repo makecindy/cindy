@@ -48,6 +48,7 @@ export function setupChatHistoryEmbedder(deps: ChatHistoryEmbedderDeps): void {
 
   deps.service.registerProvider({
     source: SOURCE,
+    isPaused: () => !_enabled,
     getTextsForJobs: async (jobs) => {
       if (jobs.length === 0) return [];
       const placeholders = jobs.map(() => '?').join(',');

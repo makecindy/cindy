@@ -47,6 +47,7 @@ import { buildVoiceDictationInputNote, readMessageSourceDevice } from '@cindy/ma
 import { buildClientEnvironmentNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isClaudeInvalidImageError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
+import { isInputItemLimitRejection } from '@cindy/maker-shared/context-overflow-error';
 import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -164,11 +165,14 @@ function isPiRequestBodyRecoveryExhausted(data: unknown): boolean {
     typeof value === 'string' && value.includes(PI_REQUEST_BODY_RECOVERY_EXHAUSTED));
 }
 
-function hasPiRequestBodyRejection(messages: OverflowSourceMessage[], freshInputClientId: string): boolean {
+function hasPiRequestBodyRejection(
+  messages: OverflowSourceMessage[], freshInputClientId: string, providerId?: string | null,
+): boolean {
   const latest = messages.findLast(message => message.role !== 'user' || message.clientId !== freshInputClientId);
   if (latest?.role !== 'error') return false;
   const error = errorContentToData(latest.content) as { sdkError?: unknown; diagnosticOnly?: unknown } | null;
   if (error?.diagnosticOnly || typeof error?.sdkError !== 'string') return false;
+  if (isInputItemLimitRejection(error.sdkError, providerId === 'xd' ? 'cindy' : providerId ?? undefined)) return true;
   const body = /^(?:HTTP\s+)?413[\s:]+(.+)$/is.exec(error.sdkError.trim())?.[1];
   if (!body) return false;
   if (/^request_too_large\b/i.test(body) ||
@@ -1222,7 +1226,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const compactFailed = liveUsage?.needsRollover === true;
     const piBodyRejected = sessionRow.agentKind === 'pi' && sessionRow.source === 'desktop' &&
       !sessionRow.agentDeviceId && !!freshInputClientId && !deps.hasExternalRecoveryOwner?.(sessionId) &&
-      hasPiRequestBodyRejection(source, freshInputClientId);
+      hasPiRequestBodyRejection(source, freshInputClientId, sessionRow.providerId);
     const piByteRecoveryFailed = piBodyRejected ||
       (sessionRow.agentKind === 'pi' && isPiRequestBodyRecoveryExhausted(lastError));
     const tokenViolated =

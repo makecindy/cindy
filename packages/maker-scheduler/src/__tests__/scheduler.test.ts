@@ -33,6 +33,7 @@ class InMemoryStorage implements ScheduleStorage {
   latestClosureFailure?: ScheduleStorage['latestClosureFailure'];
   pruneExpiredSchedules?: ScheduleStorage['pruneExpiredSchedules'];
   pruneOldSkippedRuns?: ScheduleStorage['pruneOldSkippedRuns'];
+  hasFailureSinceSuccess?: ScheduleStorage['hasFailureSinceSuccess'];
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const all = [...this.schedules.values()];
@@ -9843,6 +9844,127 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     timedOut: false,
     aborted: false,
   };
+
+  it('only silences the first automatic PR dispatch failure across a skip and restart, then resets on success', async () => {
+    const storage = new InMemoryStorage();
+    storage.hasFailureSinceSuccess = async (scheduleId, firedAt) => {
+      const rows = await storage.listRuns(scheduleId);
+      const latest = rows.find(run => run.firedAt <= firedAt && ['success', 'failed', 'interrupted'].includes(run.status));
+      return latest?.status === 'failed' || latest?.status === 'interrupted';
+    };
+    const clock = new FakeClock();
+    const options = { storage, clock, generateId: makeIdGen() };
+    const error = 'schedule route unavailable: remote invoke expired before dispatch';
+    const sessionId = 'pr-task';
+    const notify = vi.fn();
+    const failed = vi.fn();
+    const hook = { ...baseHook, decision: 'run' as const, status: 'passed' as const, exitCode: 0, checkSucceeded: true as const };
+    let mode: 'fail' | 'skip' | 'success' = 'fail';
+    const runnerImpl = async (_schedule: Schedule, ctx: FireContext) => {
+      if (mode === 'skip') {
+        await ctx.onPreRunHookCompleted?.({ ...hook, decision: 'skip', status: 'skipped', exitCode: 2 });
+        return { sessionId: '', skipped: true };
+      }
+      await ctx.onPreRunHookCompleted?.(hook);
+      if (mode === 'success') return { sessionId };
+      const quiet = await ctx.tryQuietPrGateDispatchFailure?.(sessionId, error);
+      if (quiet) {
+        expect(storage.runs.get(ctx.runId)).toMatchObject({
+          status: 'failed', errorMsg: error, readAt: clock.now(), sessionId,
+          preRunHookResult: { ...hook, transientQuiet: true },
+        });
+      } else notify(ctx.runId);
+      throw new Error(error);
+    };
+    let h = makeHarness({ ...options, runnerImpl });
+    clock.setTo(Date.UTC(2026, 11, 21, 3));
+    const schedule = await h.scheduler.create({
+      ...baseInput, intervalMs: 300_000, targetSessionId: sessionId,
+      prTrigger: { url: 'https://github.com/o/r/pull/1', change: 'any' },
+      preRunHook: { command: 'gate' },
+    });
+    const due = async () => {
+      const next = await storage.get(schedule.id);
+      expect(next?.nextFireAt).toBeDefined();
+      clock.setTo(next!.nextFireAt!);
+      await h.scheduler.tick();
+    };
+    h.scheduler.on('failed', failed);
+    await h.scheduler.start();
+    try {
+      await due();
+      expect(notify).not.toHaveBeenCalled();
+      expect(failed).toHaveBeenLastCalledWith(expect.objectContaining({ silenced: true }));
+      mode = 'skip';
+      await due();
+      await h.scheduler.stop();
+      h = makeHarness({ ...options, runnerImpl });
+      h.scheduler.on('failed', failed);
+      await h.scheduler.start();
+      mode = 'fail';
+      await h.scheduler.runNow(schedule.id, {
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/o/r/pull/1' },
+        deferToCaller: true,
+      });
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(failed.mock.lastCall?.[0].silenced).toBeUndefined();
+      mode = 'success';
+      await due();
+      mode = 'fail';
+      await due();
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(failed).toHaveBeenLastCalledWith(expect.objectContaining({ silenced: true }));
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each(['immediate', 'one-shot', 'low-frequency', 'expiry', 'history-error', 'save-error'] as const)(
+    'keeps the first PR dispatch failure audible for %s', async mode => {
+      const storage = new InMemoryStorage();
+      storage.hasFailureSinceSuccess = async () => {
+        if (mode === 'history-error') throw new Error('history unavailable');
+        return false;
+      };
+      const updateRun = storage.updateRun.bind(storage);
+      vi.spyOn(storage, 'updateRun').mockImplementation(async (id, patch) => {
+        if (mode === 'save-error' && patch.preRunHookResult?.transientQuiet) throw new Error('cannot persist');
+        return updateRun(id, patch);
+      });
+      const notify = vi.fn();
+      const h = makeHarness({
+        storage,
+        runnerImpl: async (_schedule, ctx) => {
+          await ctx.onPreRunHookCompleted?.({ ...baseHook, decision: 'run', status: 'passed', exitCode: 0, checkSucceeded: true });
+          if (!await ctx.tryQuietPrGateDispatchFailure?.('pr-task', 'route timeout')) notify(ctx.runId);
+          throw new Error('route timeout');
+        },
+      });
+      h.clock.setTo(Date.UTC(2026, 11, 21, 3));
+      const schedule = await h.scheduler.create({
+        ...baseInput, intervalMs: mode === 'low-frequency' ? 600_000 : 300_000,
+        ...(mode === 'one-shot' ? { recurring: false }
+          : { prTrigger: { url: 'https://github.com/o/r/pull/1', change: 'any' } }),
+        ...(mode === 'expiry' ? { expireAt: h.clock.now() + 600_000 } : {}),
+        targetSessionId: 'pr-task',
+        preRunHook: { command: 'gate https://github.com/o/r/pull/1' },
+      });
+      await h.scheduler.start();
+      try {
+        if (mode === 'immediate') await h.scheduler.runNow(schedule.id);
+        else {
+          h.clock.setTo(schedule.nextFireAt!);
+          await h.scheduler.tick();
+        }
+        expect(notify).toHaveBeenCalledTimes(1);
+        const [run] = await storage.listRuns(schedule.id);
+        expect(run).toMatchObject({ status: 'failed', errorMsg: 'route timeout' });
+        expect(run.preRunHookResult?.transientQuiet).toBeUndefined();
+      } finally {
+        await h.scheduler.stop();
+      }
+    },
+  );
 
   it.each([
     ['prCheck rate-limit', { ...baseHook, prCheckDiagnosis: { kind: 'rate-limit', device: 'Mac', failures: 1, retryAt: 2000 } }, true],

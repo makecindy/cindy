@@ -4219,6 +4219,10 @@ export function getCurrentUserId(): string | null {
   return currentUser?.id ?? null;
 }
 
+export function getCurrentOrganizationId(): string | null {
+  return (delegatedHostAuth.state ? delegatedHostAuth.state.user?.orgId : currentUser?.orgId) ?? null;
+}
+
 export function peekCommittedAuthIdentity(): CommittedAuthIdentity | null {
   return projectCommittedAuthIdentity(currentUser, accessToken);
 }

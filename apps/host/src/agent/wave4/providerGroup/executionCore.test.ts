@@ -250,7 +250,8 @@ test('one guest keeps local execution and directory consistent through policy ch
     ]);
     if (!live) {
       const members = await directory.resolveMembers('anthropic', group);
-      assert.equal(members.find(m => m.member.key === SHARE.key)?.state, 'unavailable');
+      const shown = members.find(m => m.member.key === SHARE.key);
+      assert.deepEqual([shown?.state, shown?.reason], ['offline', undefined], 'an unconfirmed share shows offline, not removed');
       assert.equal(await directory.probe(SHARE.agentDeviceId, SHARE.providerId, { agentKind: 'acp' }),
         mode === 'retained' ? 'offline' : 'unavailable');
     }

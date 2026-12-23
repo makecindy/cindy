@@ -157,9 +157,11 @@ describe('received share credential consent at remote startup', () => {
     state.listed = [[row]];
     guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
     await guest.refreshReceivedShares('initial-list');
+    expect(guest.receivedShareRemoved(row.shareId)).toBe(false);
 
     state.listed = [[]];
     await guest.leaveProviderShare(row.memberId);
+    expect(guest.receivedShareRemoved(row.shareId)).toBe(true);
     const gate = gateForStartup();
     expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
     await vi.advanceTimersByTimeAsync(29_999);

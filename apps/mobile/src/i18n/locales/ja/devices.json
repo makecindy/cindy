@@ -781,7 +781,9 @@
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
         "teammates": "仲間のタスク",
-        "im": "IM タスク"
+        "im": "IM タスク",
+        "taskSuggestions": "タスクの提案",
+        "inboxClearedHint": "受信トレイが空のときのメッセージ"
       },
       "taskInfoSection": {
         "identity": "タスクの目印",
@@ -854,6 +856,7 @@
     },
     "viewAllConversations": "すべてのタスク {{count}} 件を表示",
     "viewAllRuns": "すべての実行 {{count}} 回を表示",
+    "viewAllRunsEntry": "すべての実行を表示",
     "preview": {
       "needAttention": "要対応 {{count}} 件",
       "waiting": "対応待ち {{count}} 件",

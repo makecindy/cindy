@@ -195,7 +195,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: typeof ports.hasModelRegistry === 'function'
           ? ports.hasModelRegistry()
           : ports.hasModelRegistry === true,
-        'tasks.hiddenTasks': false,
+        'tasks.hiddenTasks': true,
         'tasks.pluginDefaultModel': false,
         'card.liveSlots': true,
         'card.taskArchive': true,

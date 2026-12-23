@@ -343,6 +343,7 @@ test('page tools accept a null task without changing task-bound context', async 
     } }),
     pluginAppResult: value => value,
     createContributionSessionGatewayPorts, liveSessionContribution,
+    createHostEnterpriseMediaGate: () => async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' }),
     createCindyGhostsMcpServer: () => ({}),
     permissionModeOrAsk: mode => mode,
     resolveGhostFsSessionSnapshot: (getSession, id, instance) => {
@@ -574,6 +575,34 @@ test('plugin environment inheritance reaches real workers and their children onl
       assert.deepEqual({ value: parsedChild.value, id: parsedChild.id }, { value: expected, id: 'env-probe' });
     } finally { await broker.stopAndWait('env-probe'); broker.destroyAll(); }
   }
+});
+
+test('plugin engines resolve pkill to the macOS guard while plugin helpers keep the inherited PATH', { skip: process.platform !== 'darwin' }, async t => {
+  const dir = tempProfile(t);
+  const previous = process.env.PATH;
+  process.env.PATH = '/usr/bin:/bin';
+  t.after(() => { process.env.PATH = previous; });
+  const entry = path.join(dir, 'engine.cjs');
+  fs.writeFileSync(entry, String.raw`
+    const probe = require('node:child_process').spawnSync('/bin/bash',
+      ['-c', 'command -v pkill'], { encoding: 'utf8' });
+    process.stdout.write(JSON.stringify({ path: process.env.PATH, pkill: probe.stdout.trim() }));
+  `);
+  const start = createNodePluginProcessFactory(entry);
+  const run = async overrideEnv => {
+    const child = start(entry, dir, 'engine-probe', [], false, undefined, undefined, overrideEnv);
+    let output = '';
+    child.stdout.on('data', data => { output += data; });
+    await Promise.all([
+      new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); }),
+      new Promise(resolve => child.stdout.once('end', resolve)),
+    ]);
+    return JSON.parse(output);
+  };
+
+  assert.match((await run({})).pkill, /\/cindy-pkill-guard-[^/]+\/bin\/pkill$/);
+  assert.equal((await run(undefined)).path, '/usr/bin:/bin');
+  assert.equal(process.env.PATH, '/usr/bin:/bin');
 });
 
 test('runs and reaps real plugin workers through the common broker', async t => {

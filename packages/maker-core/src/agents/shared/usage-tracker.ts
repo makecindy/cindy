@@ -15,6 +15,7 @@ export interface UsageSegment {
   cacheCreate1hTokens?: number;
   reasoningTokens?: number;
   costUsd?: number;
+  requestedAt?: number;
   requestBoundaryUnknown?: true;
   complete?: boolean;
 }
@@ -135,6 +136,9 @@ export class UsageTracker {
       id: segmentId,
       model: existing.model ?? usage.model,
       priceVariant: existing.priceVariant ?? usage.priceVariant,
+      ...(existing.requestedAt !== undefined || usage.requestedAt !== undefined
+        ? { requestedAt: existing.requestedAt ?? usage.requestedAt }
+        : {}),
       inputTokens: Math.max(existing.inputTokens, usage.inputTokens),
       outputTokens: Math.max(existing.outputTokens, usage.outputTokens),
       cacheReadTokens: Math.max(existing.cacheReadTokens ?? 0, usage.cacheReadTokens ?? 0),

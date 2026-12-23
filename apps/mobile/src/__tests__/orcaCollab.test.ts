@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, beforeAll, describe, expect, it } from 'vitest';
 import { SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import { applyRemoteScheduleTimingsToIndex } from '@/scheduler/remoteScheduleEvents';
@@ -429,6 +429,107 @@ describe('MessageRenderer wires the orca card', () => {
       act(() => root.unmount());
       expansion.reset();
     }
+  });
+});
+
+describe('same-computer Worker approvals on mobile task lists', () => {
+  const lead = session({ id: 'lead', orcaRole: 'lead', deviceLinkDeviceId: 'mac' });
+  const worker = session({
+    id: 'worker', orcaRole: 'worker', orcaLeadSessionId: lead.id, deviceLinkDeviceId: 'mac', orcaHasPendingQuestion: false,
+  });
+  const second = { ...worker, id: 'worker-2' };
+
+  beforeEach(() => remoteSessionStore.setDeviceSessions('mac', 'Mac', [lead, worker, second]));
+  afterEach(() => remoteSessionStore.clear());
+
+  function push(sessionId: string, phase: string, interactionKind?: string) {
+    remoteSessionStore.applyRemotePush('mac', SESSION_ACTIVITY_CHANNEL, {
+      sessionId, phase, interactionKind, compactDetail: '', attention: false,
+    });
+  }
+
+  function rows(isLeadAvailable: (row: RemoteSession) => boolean = () => true) {
+    return projectOrcaQuestionRows(
+      remoteSessionStore.getDeviceSessions('mac'), remoteSessionStore, undefined, true, isLeadAvailable,
+    );
+  }
+
+  it.each(['permission', 'plan_review', 'input_handoff'])('routes the Lead row to a Worker waiting for %s until it settles', kind => {
+    push(worker.id, 'needs-interaction', kind);
+    expect(rows().pendingCounts.get(lead.id)).toBe(1);
+    expect(rows().workerTargets.get(lead.id)?.id).toBe(worker.id);
+    expect(rows().visibleWorkers.size).toBe(0);
+    expect(remoteSessionStore.getPendingInteractions(worker.id, 'mac')).toEqual([]);
+
+    push(worker.id, 'running');
+    expect(rows().pendingCounts.size).toBe(0);
+    expect(rows().workerTargets.size).toBe(0);
+  });
+
+  it('keeps the hint while one of several cards remains and drops it after the last answer', () => {
+    push(worker.id, 'needs-interaction', 'permission');
+    remoteSessionStore.setPendingInteractions(worker.id, [
+      { request: { kind: 'permission', requestId: 'first' } },
+      { request: { kind: 'permission', requestId: 'second' } },
+    ], { deviceId: 'mac' });
+    expect(rows().pendingCounts.get(lead.id)).toBe(2);
+    remoteSessionStore.dismissInteraction(worker.id, 'first');
+    expect(rows().pendingCounts.get(lead.id)).toBe(1);
+    expect(rows().workerTargets.get(lead.id)?.id).toBe(worker.id);
+    remoteSessionStore.dismissInteraction(worker.id, 'second');
+    expect(rows().pendingCounts.has(lead.id)).toBe(false);
+    expect(rows().workerTargets.size).toBe(0);
+  });
+
+  it('drops an expired card that this phone no longer follows once the computer reports the end', () => {
+    remoteSessionStore.setPendingInteractions(worker.id, [
+      { request: { kind: 'permission', requestId: 'stale' } },
+    ], { deviceId: 'mac' });
+    push(worker.id, 'needs-interaction', 'permission');
+    expect(rows().pendingCounts.get(lead.id)).toBe(1);
+    push(worker.id, 'completed');
+    expect(rows().pendingCounts.has(lead.id)).toBe(false);
+    expect(rows().workerTargets.size).toBe(0);
+  });
+
+  it('does not carry a waiting Worker into the next account', () => {
+    push(worker.id, 'needs-interaction', 'permission');
+    expect(rows().pendingCounts.get(lead.id)).toBe(1);
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('mac', 'Mac', [lead, worker]);
+    expect(rows().pendingCounts.size).toBe(0);
+    expect(rows().workerTargets.size).toBe(0);
+  });
+
+  it('counts every waiting Worker but opens a question first', () => {
+    push(worker.id, 'needs-interaction', 'permission');
+    remoteSessionStore.applySessionPatch('mac', second.id, { orcaHasPendingQuestion: true });
+    expect(rows().pendingCounts.get(lead.id)).toBe(2);
+    expect(rows().workerTargets.get(lead.id)?.id).toBe(second.id);
+  });
+
+  it.each(['permission', 'ask_user_question'])('opens the Lead first when it has its own %s card', kind => {
+    push(worker.id, 'needs-interaction', 'permission');
+    push(lead.id, 'needs-interaction', kind);
+    expect(rows().pendingCounts.get(lead.id)).toBeGreaterThan(0);
+    expect(rows().workerTargets.has(lead.id)).toBe(false);
+  });
+
+  it('shows the Worker itself when its Lead is not loaded and stays quiet for a hidden Lead', () => {
+    push(worker.id, 'needs-interaction', 'permission');
+    expect(rows(() => false).pendingCounts.has(lead.id)).toBe(false);
+    expect(rows(() => false).workerTargets.size).toBe(0);
+    remoteSessionStore.setDeviceSessions('mac', 'Mac', [worker]);
+    push(worker.id, 'needs-interaction', 'permission');
+    expect(rows().visibleWorkers.has(worker.id)).toBe(true);
+    expect(rows().pendingCounts.get(worker.id)).toBe(1);
+  });
+
+  it('leaves badge and live activity projections to their existing question scope', () => {
+    push(worker.id, 'needs-interaction', 'permission');
+    const badge = projectOrcaQuestionRows(remoteSessionStore.getDeviceSessions('mac'), remoteSessionStore);
+    expect(badge.pendingCounts.size).toBe(0);
+    expect(badge.workerTargets.size).toBe(0);
   });
 });
 

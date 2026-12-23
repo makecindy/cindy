@@ -2431,6 +2431,39 @@ describe('computer mcp integration', () => {
       }
     });
 
+    it.each([
+      ['focus-unconfirmed', ' Keyboard focus could not be confirmed on a single control in the target window.'],
+      ['password-property-unsupported', ' The focused control does not report whether it is a password field.'],
+      ['control-type-unsupported', ' The focused control does not identify itself as a text field or document.'],
+      ['unavailable', ''],
+    ] as const)('explains a %s refusal without sending or echoing input', async (verdict, reason) => {
+      const server = createComputerMcpServer(getComputerMcpDeps(), context);
+      try {
+        for (const [name, args] of [
+          ['type_text', { text: 'synthetic-private-input' }],
+          ['hotkey', { keys: ['ctrl', 'v'] }],
+          ['press_key', { key: 'x' }],
+        ] as const) {
+          probe.mockResolvedValueOnce(verdict);
+          const result = await server.hostTools.call(name, { ...target, ...args });
+          const first = result.content[0];
+          if (first.type !== 'text') throw new Error('Expected a Computer Use result');
+          expect(result.isError).toBe(true);
+          expect(JSON.parse(first.text)).toMatchObject({
+            ok: false, errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE', data: {
+              message: `Cindy could not verify whether the target is a password field, so text input was not sent.${reason}`,
+              hint: 'Leave this window as it is and ask the user to enter the text manually.',
+            },
+          });
+          expect(first.text).not.toContain('synthetic-private-input');
+        }
+        expect(probe).toHaveBeenCalledTimes(3);
+        expect(sent()).toHaveLength(0);
+      } finally {
+        await server.hostTools.close();
+      }
+    });
+
     it('does not count a cancelled probe as a dispatched text chunk', async () => {
       const controller = new AbortController();
       probe.mockImplementationOnce(async (_pid, _windowId, signal) => {

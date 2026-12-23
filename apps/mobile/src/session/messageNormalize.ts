@@ -263,6 +263,7 @@ interface SettledToolResultProjection {
 const toolResultPreviewByContent = new WeakMap<object, { language: string; preview: string }>();
 const toolUsePayloadByMessage = new WeakMap<RemoteMessage, ToolUsePayload>();
 const toolResultProjectionByMessage = new WeakMap<RemoteMessage, SettledToolResultProjection>();
+const assistantInlineImageUrlsBySource = new WeakMap<RemoteMessage, { body: string; urls: readonly string[] }>();
 
 export function normalizeRemoteMessages(
   messages: readonly RemoteMessage[],
@@ -772,13 +773,16 @@ function dedupeToolImagesAgainstAssistantMarkdown(
 ): void {
   const dedupeTurn = (lo: number, hi: number): void => {
     if (hi <= lo) return;
+    const turn = messages.slice(lo, hi);
     const inlineUrls = new Set<string>();
-    for (const message of messages.slice(lo, hi)) {
-      if (message.kind !== 'assistant') continue;
-      for (const image of collectMobileMarkdownImages(message.body)) inlineUrls.add(image.url);
+    if (turn.some((message) => message.kind === 'tool' && message.media?.some((item) => item.kind === 'image'))) {
+      for (const message of turn) {
+        if (message.kind !== 'assistant') continue;
+        for (const url of assistantInlineImageUrls(message.source, message.body)) inlineUrls.add(url);
+      }
     }
     const cards = new Set<string>();
-    for (const message of messages.slice(lo, hi)) {
+    for (const message of turn) {
       if (message.kind !== 'tool') continue;
       message.cardIds = message.cardIds?.filter((id) => {
         if (cards.has(id)) return false;
@@ -855,6 +859,14 @@ function projectToolResult(
   };
   toolResultProjectionByMessage.set(message, projection);
   return projection;
+}
+
+export function assistantInlineImageUrls(source: RemoteMessage, body: string): readonly string[] {
+  const cached = assistantInlineImageUrlsBySource.get(source);
+  if (cached && cached.body === body) return cached.urls;
+  const urls = collectMobileMarkdownImages(body).map((image) => image.url);
+  assistantInlineImageUrlsBySource.set(source, { body, urls });
+  return urls;
 }
 
 function parseToolUse(message: RemoteMessage): ToolUsePayload {

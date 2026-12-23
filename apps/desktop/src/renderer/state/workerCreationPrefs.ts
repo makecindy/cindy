@@ -1,6 +1,7 @@
+import { PLUGIN_ENGINE_DEFAULT_MODEL, listedPluginEngine } from '../../shared/pluginEngines';
 import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import type { Effort } from '@/lib/userPreferences.types';
-import type { ActivePluginEngine } from '@/lib/pluginEngineSelection';
+import type { ActivePluginEngine, PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
   DEFAULT_ORCA_WORKER_AGENT,
   DEFAULT_ORCA_WORKER_EFFORT,
@@ -127,6 +128,7 @@ export function leadModelDefaultFromSession(
 
 export function leadDefaultFromDraft(draft: {
   pluginEngine: ActivePluginEngine | null;
+  restrictedPluginEngine?: PluginEngineChoice | null;
   agent: WorkerAgentKind;
   model?: string | null;
   effort?: string | null;
@@ -136,16 +138,24 @@ export function leadDefaultFromDraft(draft: {
   agentDeviceId?: string | null;
 }): { model: WorkerLeadModelDefault | null; agentDeviceId: string | null } {
   const modelGroup = draft.modelGroup ? { modelGroup: draft.modelGroup } : {};
-  if (draft.pluginEngine) {
+  const pluginEngine = listedPluginEngine(draft.pluginEngine);
+  if (pluginEngine) {
     return {
       model: {
         agent: 'acp',
-        model: draft.pluginEngine.modelId,
-        providerId: draft.pluginEngine.engine.providerId,
-        effort: draft.pluginEngine.effort ?? '',
+        model: pluginEngine.modelId,
+        providerId: pluginEngine.engine.providerId,
+        effort: pluginEngine.effort ?? '',
         ...modelGroup,
       },
-      agentDeviceId: draft.pluginEngine.engine.deviceId ?? null,
+      agentDeviceId: pluginEngine.engine.deviceId ?? null,
+    };
+  }
+  if (draft.restrictedPluginEngine) {
+    const { providerId, deviceId } = draft.restrictedPluginEngine;
+    return {
+      model: { agent: 'acp', model: PLUGIN_ENGINE_DEFAULT_MODEL, providerId, effort: '', ...modelGroup },
+      agentDeviceId: deviceId ?? null,
     };
   }
   const model = draft.model?.trim() ?? '';

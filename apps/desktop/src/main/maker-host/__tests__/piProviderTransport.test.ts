@@ -237,11 +237,18 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     expect(runtime.modelsUrl).toBe(`${root}/v1/models`);
   });
 
-  it.each(['anthropic-messages', 'openai-responses', 'openai-completions'] as const)(
-    'serializes Kimi V6 %s through the installed official adapter', async api => {
+  it.each([
+    ['k3.1-pro', 'anthropic-messages'],
+    ['k3.1-pro', 'openai-responses'],
+    ['k3.1-pro', 'openai-completions'],
+    ['k3.2-flash', 'anthropic-messages'],
+    ['k3.2-flash', 'openai-responses'],
+    ['k3.2-flash', 'openai-completions'],
+  ] as const)(
+    'serializes Kimi V6 %s (%s) through the installed official adapter', async (modelId, api) => {
       const provider = buildUserProvider({ id: 'kimi-v6', name: 'Kimi', runtimes: { codex: {
         baseUrl: 'https://api.kimi.com/coding/v1', catalogPresetId: 'moonshot-kimi-code', wireProtocol: 'openai-chat',
-        models: [{ id: 'k3.1-pro', name: 'K3.1', interfaceId: `moonshot-kimi-code-${api}` }],
+        models: [{ id: modelId, name: modelId, interfaceId: `moonshot-kimi-code-${api}` }],
       } } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
       const model = provider.models.codex![0];
       const row = invocationModelRecord(model, model.route!.baseUrl)!;
@@ -251,7 +258,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
         destination = String(url);
         sent = JSON.parse(String(init?.body));
         const events = [
-          { type: 'message_start', message: { id: 'msg-fixture', type: 'message', role: 'assistant', model: 'k3.1-pro', content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } },
+          { type: 'message_start', message: { id: 'msg-fixture', type: 'message', role: 'assistant', model: modelId, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } },
           { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 0 } },
           { type: 'message_stop' },
         ];
@@ -266,7 +273,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
       expect(destination.split('?')[0]).toBe('https://api.kimi.com/coding' + (api === 'anthropic-messages' ? '/v1/messages' : api === 'openai-responses' ? '/v1/responses' : '/v1/chat/completions'));
       expect(result).toContain('response.completed');
       expect(result).not.toContain('response.failed');
-      expect(sent).toMatchObject({ model: 'k3.1-pro' });
+      expect(sent).toMatchObject({ model: modelId });
       expect(Array.isArray(sent?.[api === 'openai-responses' ? 'input' : 'messages'])).toBe(true);
     },
   );

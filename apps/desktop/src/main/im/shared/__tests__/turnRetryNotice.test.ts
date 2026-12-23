@@ -332,7 +332,9 @@ describe('terminalErrorText', () => {
       message: '[AUTO_REVIEW_UNAVAILABLE] Auto-review could not reach a decision',
       isTerminal: false,
     }, { channel: 'wechat' });
-    expect(notice).toContain('个人微信不能使用「完全访问」');
+    expect(notice).toContain('个人微信任务不一定支持「完全访问」');
+    expect(notice).toContain('如有待处理的请求');
+    expect(notice).toContain('是否允许');
     expect(notice).toContain('直接确认');
     expect(notice).not.toContain('想少被打断');
     expect(notice).not.toContain('默认权限');

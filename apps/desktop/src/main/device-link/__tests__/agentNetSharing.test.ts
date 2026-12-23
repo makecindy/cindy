@@ -86,7 +86,7 @@ import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
 import { onProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
 import { installSleepAware, type SleepAwareDeps } from '../../sleepAware.js';
-import { findReceivedShareForExecution, getReceivedShares, getReceivedSharesSnapshot, refreshReceivedShares, refreshReceivedSharesAfterCurrent, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
+import { findReceivedShareForExecution, getReceivedShares, getReceivedSharesSnapshot, receivedShareRemoved, refreshReceivedShares, refreshReceivedSharesAfterCurrent, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
 import { remoteAgentLinkError } from '../../remote-agent/controller/runClient.js';
 import { createInboundDispatch } from '../dispatch.js';
@@ -1364,6 +1364,7 @@ it.each(['paused', 'removed', 'removed-after-outage'])('publishes received %s ev
     });
     await refreshReceivedShares('directory-offline');
     expect(await resolveRemoteAgentTargetWhenReady(target)).toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
+    expect(receivedShareRemoved(row.shareId)).toBe(false);
   }
   const slow = Promise.withResolvers<void>();
   state.http.mockImplementation(async (url: string) => {
@@ -1378,6 +1379,8 @@ it.each(['paused', 'removed', 'removed-after-outage'])('publishes received %s ev
   try {
     await vi.waitFor(() => expect(observed).toBe(true));
     expect(finished).toBe(false);
+    expect(getReceivedShares({ retainUnavailable: true }).map(share => share.shareId)).toContain(row.shareId);
+    expect(receivedShareRemoved(row.shareId)).toBe(status !== 'paused');
     if (status !== 'paused') {
       expect(() => resolveRemoteAgentTarget(target)).toThrow('REMOTE_AGENT_SHARE_REMOVED');
       await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
