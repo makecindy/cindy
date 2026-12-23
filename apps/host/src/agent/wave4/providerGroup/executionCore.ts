@@ -72,7 +72,7 @@ export type ExecutionRuntime = ProviderGroupRuntime & {
 };
 
 export interface ProviderExecutionSources {
-  assertDeviceAuthorized(peer: string, channel: string, sessionId: string): void;
+  assertDeviceAuthorized(peer: string, channel: string, sessionId: string, source: NonNullable<ExecutionTurn['source']>): void;
   acquireAccount: AcquireMixedAccount;
   reserveTarget(turn: ExecutionTurn, route: Readonly<ExecutionRoute>, check: Check, confirmed: ExecutionRouteRow): Promise<ExecutionTarget | null>;
   isMakerTurnRunning(sessionId: string): boolean;
@@ -160,7 +160,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         || db.userId !== getActiveDataOwnerPushStamp().dataOwnerId || getCurrentDbClientSnapshot() !== db
         || realpathSync.native(getUserDataDir()) !== profile
         || (sourceCurrent && !sourceCurrent()) || (destination && !destination())) refused();
-      if (peer && channel) ports.assertDeviceAuthorized(peer, channel, id);
+      if (source && peer && channel) ports.assertDeviceAuthorized(peer, channel, id, source);
       (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
     }
     function receipt() {
