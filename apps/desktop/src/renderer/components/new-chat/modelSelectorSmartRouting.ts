@@ -24,7 +24,7 @@ import {
   type ModelGroupSelection,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups';
-import { isPluginEngineEffort } from '../../../shared/pluginEngines';
+import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import {
   buildModelGroupPickerRows,
   isModelGroupSelected,
@@ -496,7 +496,11 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
         (homeSourceRouteConfig?.sourceRoutes ?? [])
           .filter((route) => !route.hidden)
           .flatMap((route) =>
-            route.sources.flatMap((source) => (!source.off && source.agentDeviceId ? [source.agentDeviceId] : [])),
+            route.sources.flatMap((source) => (
+              !source.off && source.agentDeviceId && !pluginEngineKeyFromProviderId(source.providerId)
+                ? [source.agentDeviceId]
+                : []
+            )),
           ),
       ),
     ],

@@ -7,7 +7,7 @@ import { ImageGalleryContext, type GalleryImage } from '@/components/chat/ImageG
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import type { MarkdownInlineAttachmentInfo } from '@/components/chat/MarkdownRenderer';
 import { useChatSessionFile } from '@/components/chat/ChatSessionFileContext';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ChatImageView } from '@/components/chat/ChatImageView';
@@ -18,6 +18,8 @@ import { TextLightbox } from '@/components/chat/lazyPreviewLightboxes';
 import { UserAttachmentChip } from '@/components/chat/UserAttachmentChip';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Spinner } from '@/components/ui/spinner';
+import { Button } from '@/components/ui/button';
+import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
 import {
   isSafetyDowngradedAttachment,
   saveChatAttachmentWithToasts,
@@ -222,7 +224,12 @@ export function BotGroupMessageAttachments({
           className="w-[280px] max-w-full"
         />
       ) : (
-        <PendingAttachmentChip key={slot.attachment.id} state={slot.state} name={name} />
+        <PendingAttachmentChip
+          key={slot.attachment.id}
+          state={slot.state}
+          name={name}
+          onRetry={slot.state === 'unavailable' && onRetryAttachment ? () => onRetryAttachment(slot.attachment) : undefined}
+        />
       );
     }
     return (
@@ -284,15 +291,19 @@ export function BotGroupMessageAttachments({
 function PendingAttachmentChip({
   state,
   name,
+  onRetry,
 }: {
   state: BotGroupPendingSlot['state'];
   name: string;
+  onRetry?: () => void;
 }) {
   const { t } = useTranslation();
+  const statusId = useId();
   const loading = state === 'loading';
   const status = t(loading ? 'bots.groupChat.files.loading' : 'bots.groupChat.files.unavailable');
-  return (
+  const chip = (
     <span
+      id={statusId}
       role="status"
       aria-label={`${name}, ${status}`}
       title={`${name}, ${status}`}
@@ -312,6 +323,29 @@ function PendingAttachmentChip({
       <span aria-hidden="true" className="min-w-0 truncate font-normal text-[var(--text-tertiary)]">
         {status}
       </span>
+    </span>
+  );
+  if (!onRetry) return chip;
+  return (
+    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+      {chip}
+      <Button
+        {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+        type="button"
+        variant="secondary"
+        size="sm"
+        aria-describedby={statusId}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+        }}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onRetry();
+        }}
+      >
+        {t('commonUi.retry')}
+      </Button>
     </span>
   );
 }
