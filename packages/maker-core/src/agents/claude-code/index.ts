@@ -4807,7 +4807,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         reason,
         continuationId: claim.id,
       });
-      if (emitTurnBoundary('turn_continuation_cancelled', doneData, true)) {
+      const stoppedByUser = turnState.interruptRequested && turnState.interruptGeneration === turnState.generation;
+      const boundaryData = stoppedByUser ? { ...doneData, replyInterrupted: true } : doneData;
+      if (emitTurnBoundary('turn_continuation_cancelled', boundaryData, true)) {
         stopTerminalEmittedGeneration = turnState.generation;
         continuationCancellationGeneration = turnState.generation;
         continuationCancellationRequiresQueryRebuild = true;
@@ -6732,9 +6734,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           preserveBridgeRetryTarget(abortedBridgeKind, abortedRewindResumeAt);
           emitTurnBoundary(
             'bridge_aborted',
-            discardedBridgeSteers.length > 0
-              ? { ...(suppressedDoneData ?? {}), discardedSteerMessageUuids: discardedBridgeSteers }
-              : suppressedDoneData,
+            {
+              ...suppressedDoneData,
+              ...(discardedBridgeSteers.length > 0 && { discardedSteerMessageUuids: discardedBridgeSteers }),
+              replyInterrupted: true,
+            },
             cancelledContinuation !== null,
           );
           return;

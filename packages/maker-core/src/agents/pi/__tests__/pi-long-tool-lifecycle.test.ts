@@ -58,6 +58,7 @@ vi.mock('../transport.js', async (importOriginal) => {
         let retryEndOnAbort = false;
         let loseNextPrompt = false;
         let rejectNextPrompt = false;
+        let compactionEndOnAbort = false;
         const finish = (omit) => {
           if (omit !== 'tool_execution_end') output({ type: 'tool_execution_end', toolCallId: 'build-1', toolName: 'bash', result });
           if (omit !== 'message_end') output({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Build finished.' }],
@@ -88,6 +89,7 @@ vi.mock('../transport.js', async (importOriginal) => {
           }
           if (cmd.type === 'fixture_eof_tail') return endOutput(JSON.stringify(cmd.frame));
           if (cmd.type === 'fixture_eof_on_abort') { eofOnAbort = true; return; }
+          if (cmd.type === 'fixture_compaction_end_on_abort') { compactionEndOnAbort = true; return; }
           if (cmd.type === 'fixture_retry_end_on_abort') { retryEndOnAbort = true; return; }
           if (cmd.type === 'fixture_retry_exhausted_eof') {
             output({ type: 'auto_retry_end', success: false, finalError: 'The operation timed out.' });
@@ -158,6 +160,7 @@ vi.mock('../transport.js', async (importOriginal) => {
           }
           if (cmd.type === 'abort') {
             if (eofOnAbort) endOutput();
+            else if (compactionEndOnAbort) output({ type: 'compaction_end', reason: 'threshold', aborted: true });
             else if (retryEndOnAbort) output({ type: 'auto_retry_end', success: false });
             else output({ type: 'agent_settled' });
           }
@@ -402,7 +405,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
   });
 
   it.each([
-    ['stop', true], ['stop then eof', true], ['stop before the reply ended', false], ['stop after a new run began', false],
+    ['stop', true], ['stop then eof', true], ['stop then close', true], ['stop before the reply ended', false], ['stop after a new run began', false],
   ] as const)('marks the reply delivered only when compaction was all that remained (%s)', async (mode, delivered) => {
     const { events, transport, nativeFrames } = await start();
     if (mode !== 'stop before the reply ended') {
@@ -417,7 +420,13 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       await vi.waitFor(() => expect(nativeFrames.filter(type => type === 'agent_start')).toHaveLength(2));
     }
     if (mode === 'stop then eof') await transport.writeLine(JSON.stringify({ type: 'fixture_eof_on_abort' }));
+    if (mode === 'stop then close') await transport.writeLine(JSON.stringify({ type: 'fixture_compaction_end_on_abort' }));
     await session!.abort();
+    if (mode === 'stop then close') {
+      await vi.waitFor(() => expect(nativeFrames).toContain('compaction_end'));
+      expect(events.some(event => event.type === 'done')).toBe(false);
+      await session!.close();
+    }
     await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
     const terminals = events.filter(event => event.type === 'done' || isTerminalAgentErrorEvent(event));
     expect(terminals).toMatchObject([{ type: 'done', data: { status: 'cancelled' } }]);

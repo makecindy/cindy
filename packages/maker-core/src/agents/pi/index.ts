@@ -8375,7 +8375,10 @@ export class PiAgent extends BaseAgent {
       getPendingTurnUsage() {
         return ctx.turnGeneration > 0 && ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
       },
-      isCompactingDeliveredReply,
+      isCompactingDeliveredReply() {
+        return isCompactingDeliveredReply() || (!proc.isClosed && !ctx.turnSettled
+          && ctx.pendingHostTurnStartToken === null && ctx.hostAbortAfterReply);
+      },
 
       setInteractionResolver(resolver: InteractionResolver): void {
         interactionResolver = resolver;

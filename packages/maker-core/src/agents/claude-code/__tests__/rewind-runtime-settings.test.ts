@@ -2898,7 +2898,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
 
     expect(secondQuery.close).toHaveBeenCalled();
     await vi.waitFor(() => {
-      expect(events.some((e) => e.type === 'done' && (e.data as { reason?: string }).reason === 'bridge_aborted')).toBe(true);
+      expect(events.find((e) => e.type === 'done')?.data).toMatchObject({ reason: 'bridge_aborted', replyInterrupted: true });
     });
     await new Promise((r) => setTimeout(r, 20));
     expect(

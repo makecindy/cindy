@@ -844,6 +844,7 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     expect(fakeQuery.stopTask).not.toHaveBeenCalled();
     expect(fakeQuery.interrupt).toHaveBeenCalledOnce();
     await waitFor(() => events.filter(isProductTerminal).length === 1, 'cancellation terminal observed');
+    expect(events.find(isProductTerminal)?.data).toMatchObject({ replyInterrupted: true });
     expect(handle.beginTurnContinuationWait?.(continuationId)).toBeNull();
     expect(handle.isTurnRunning?.()).toBe(false);
 
@@ -1317,6 +1318,7 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     expect(fakeQuery.close).toHaveBeenCalledTimes(1);
     const closeCallsBeforeSend = fakeQuery.close.mock.calls.length;
     await waitFor(() => events.filter(isProductTerminal).length === 1, 'synthetic terminal observed');
+    expect(events.find(isProductTerminal)?.data).toMatchObject({ replyInterrupted: true });
     await waitFor(() => handle.isTurnRunning?.() === false, 'synthetic terminal acknowledged');
 
     await handle.send({ type: 'user', content: 'fresh turn after cancellation' });
@@ -1613,6 +1615,7 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
         ),
       'stopTask cancellation boundary observed',
     );
+    expect(events.find(isProductTerminal)?.data).not.toHaveProperty('replyInterrupted');
     expect(handle.beginTurnContinuationWait?.(continuationId)).toBeNull();
     expect(handle.isTurnRunning?.()).toBe(false);
 
