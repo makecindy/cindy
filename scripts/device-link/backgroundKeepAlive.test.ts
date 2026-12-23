@@ -11,18 +11,10 @@ import {
   type BackgroundConnectionDiagnostic,
 } from "../../apps/mobile/src/device-link/backgroundConnection";
 
-vi.mock("expo-modules-core", () => ({
-  requireOptionalNativeModule: () => null,
-}));
-vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
-  AppRegistry: { registerHeadlessTask: () => {} },
-}));
-
 import {
   createBackgroundWorkAdapter,
   type NativeBackgroundWork,
-} from "../../apps/mobile/src/notifications/backgroundWork";
+} from "../../apps/mobile/src/notifications/backgroundWorkAdapter";
 
 const until = (check: () => void) =>
   vi.waitFor(check, { timeout: 8_000, interval: 10 });
