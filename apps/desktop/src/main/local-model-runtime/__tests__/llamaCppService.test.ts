@@ -1571,6 +1571,76 @@ describe('managed llama.cpp native architecture replacement', () => {
     expect(await readdir(runtime)).not.toContain('b100-install-old');
     await service.dispose();
   });
+
+  async function expectOldRuntimeKept(runtime: string, service: ReturnType<typeof createLlamaCppService>) {
+    const manifest = JSON.parse(await readFile(path.join(runtime, 'current.json'), 'utf8'));
+    expect(manifest).toMatchObject({ version: 'b100' });
+    expect(await readFile(path.join(runtime, manifest.binary), 'utf8')).toBe('x64 stub');
+    expect((await readdir(runtime)).filter((name) => name.startsWith('b200-install-'))).toEqual([]);
+    expect(await service.snapshot()).toMatchObject({
+      installed: true,
+      version: 'b100',
+      runtimeUpgrade: 'nativeArch',
+    });
+  }
+
+  it('keeps the previous manifest when publishing the new one fails', async () => {
+    const { runtime } = await seedEmulatedRuntime();
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    mocks.rename.mockImplementation(async (from, to) => {
+      if (path.basename(String(to)) === 'current.json') {
+        throw Object.assign(new Error('publish failed'), { code: 'EIO' });
+      }
+      return fs.rename(from, to);
+    });
+    const service = createLlamaCppService(root, undefined, undefined, undefined, undefined,
+      armHost(x64UntilReplaced));
+    await expect(service.install(downloadPorts)).rejects.toMatchObject({ code: 'EIO' });
+    await expectOldRuntimeKept(runtime, service);
+    await service.dispose();
+  });
+
+  it('keeps the previous manifest when writing the new one fails', async () => {
+    const { runtime } = await seedEmulatedRuntime();
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    mocks.writeFile.mockImplementation(async (file, data) => {
+      if (String(file).includes(`${path.sep}install-`) && path.basename(String(file)) === 'current.json') {
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      }
+      return fs.writeFile(file, data);
+    });
+    const service = createLlamaCppService(root, undefined, undefined, undefined, undefined,
+      armHost(x64UntilReplaced));
+    await expect(service.install(downloadPorts)).rejects.toMatchObject({ code: 'ENOSPC' });
+    await expectOldRuntimeKept(runtime, service);
+    await service.dispose();
+  });
+
+  it('keeps a usable runtime when the replacement is cancelled at any commit point', async () => {
+    let cancelled = 0;
+    for (let cancelAt = 1; cancelAt <= 6; cancelAt++) {
+      await rm(path.join(root, 'llamacpp-runtime'), { recursive: true, force: true });
+      const { runtime } = await seedEmulatedRuntime();
+      let calls = 0;
+      const check = () => {
+        if (++calls === cancelAt) throw new Error('OPERATION_CANCELLED');
+      };
+      const service = createLlamaCppService(root, undefined, undefined, undefined, undefined,
+        armHost(x64UntilReplaced));
+      const outcome = await service.install(downloadPorts, check).then(() => 'done', (error: Error) => error.message);
+      if (outcome === 'done') {
+        const manifest = JSON.parse(await readFile(path.join(runtime, 'current.json'), 'utf8'));
+        expect(manifest).toMatchObject({ version: 'b200' });
+        expect(await readFile(path.join(runtime, manifest.binary), 'utf8')).toBe('arm64 stub');
+      } else {
+        expect(outcome).toBe('OPERATION_CANCELLED');
+        cancelled++;
+        await expectOldRuntimeKept(runtime, service);
+      }
+      await service.dispose();
+    }
+    expect(cancelled).toBeGreaterThan(0);
+  });
 });
 
 describe('managed llama.cpp start deadline', () => {
