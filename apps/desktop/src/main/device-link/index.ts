@@ -956,7 +956,9 @@ function isPresenceExplicitlyOffline(deviceId: string): boolean {
 }
 
 export function hasOfflineDirectPath(deviceId: string): boolean {
-  return !isAppSessionBoundaryPending() && client?.hasOfflineDirectPath(deviceId) === true;
+  if (isAppSessionBoundaryPending() || !client) return false;
+  const carrier = client.connectionFor(deviceId);
+  return carrier.hasOfflineDirectPath(deviceId) || (carrier !== client && client.hasOfflineDirectPath(deviceId));
 }
 
 export function isDeviceDataPathAvailable(deviceId: string): boolean {
@@ -975,7 +977,7 @@ export function isDeviceDataPathAvailable(deviceId: string): boolean {
   return isVerifiedControllerDataPath({
     linkStatus: connection?.getStatus() ?? 'stopped',
     linkReady: connection?.isLinkReady(deviceId) === true,
-    offlineDirect: client?.hasOfflineDirectPath(deviceId) === true,
+    offlineDirect: hasOfflineDirectPath(deviceId),
     presenceAvailable: presenceAvailableByDevice.get(deviceId),
     revoked: revokedByRemote.has(deviceId),
     locallyDisabled: readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
@@ -2111,6 +2113,17 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   client.onPeerPathChanged(({ deviceId, path }) => {
     if (client !== dataPathClient) return;
     if (path === 'direct') directDataPeers.add(deviceId); else directDataPeers.delete(deviceId);
+    if (
+      path !== 'direct'
+      && !isScopedPeer(deviceId)
+      && client.connectionFor(deviceId).getStatus() !== 'online'
+      && !hasOfflineDirectPath(deviceId)
+    ) {
+      presenceOnlineByDevice.delete(deviceId);
+      presenceAvailableByDevice.delete(deviceId);
+      presenceRemoteDesktopByDevice.delete(deviceId);
+      remotePluginCallService.onPeerOffline(deviceId);
+    }
     broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, { status: getDeviceLinkStatus(), directDataDeviceIds: getDirectDataDeviceIds(), dataPathChangedDeviceId: deviceId });
   });
   client.onPeerTransportReset(({ deviceId }) => {
@@ -2126,21 +2139,26 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     lastActivityUpload = undefined;
     taskActivityPublisher.setOnline(status === 'online');
     if (status !== 'online') {
+      const keepPeer = status !== 'stopped'
+        ? (id: string) => {
+            const carrier = client?.connectionFor(id);
+            return (carrier !== undefined && carrier !== client && (carrier.getStatus() === 'online' || carrier.hasOfflineDirectPath(id)))
+              || hasOfflineDirectPath(id);
+          }
+        : undefined;
       remoteControlConsent.reset();
       stopFilePeers();
       invalidatePluginOauth();
       deactivateAllControllers('relay-disconnected', 'all', id => client?.connectionFor(id) !== client || hasOfflineDirectPath(id));
       controllerDisplayNameRefreshGeneration += 1;
       transportTimeoutReopen.disposeWhere(deviceId => client?.connectionFor(deviceId) === client);
-    }
-    if (status !== 'online') {
-      for (const id of presenceOnlineByDevice.keys()) if (!hasOfflineDirectPath(id)) presenceOnlineByDevice.delete(id);
-      for (const id of presenceAvailableByDevice.keys()) if (!hasOfflineDirectPath(id)) presenceAvailableByDevice.delete(id);
-      for (const id of presenceRemoteDesktopByDevice.keys()) if (!hasOfflineDirectPath(id)) presenceRemoteDesktopByDevice.delete(id);
-      remotePluginCallService.onTransportDisconnected();
+      for (const id of presenceOnlineByDevice.keys()) if (!keepPeer?.(id)) presenceOnlineByDevice.delete(id);
+      for (const id of presenceAvailableByDevice.keys()) if (!keepPeer?.(id)) presenceAvailableByDevice.delete(id);
+      for (const id of presenceRemoteDesktopByDevice.keys()) if (!keepPeer?.(id)) presenceRemoteDesktopByDevice.delete(id);
+      remotePluginCallService.onTransportDisconnected(keepPeer);
       resetControllerDisplayNameFreshness(controllerDisplayNameFreshness);
       resetControllerPresenceFreshness(controllerPresenceFreshness);
-      clearControllerPlatformsExcept(id => client?.connectionFor(id) !== client || hasOfflineDirectPath(id));
+      clearControllerPlatformsExcept(keepPeer ?? (id => client?.connectionFor(id) !== client || hasOfflineDirectPath(id)));
       presenceNameByDevice.clear();
     }
     broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, { status, directDataDeviceIds: getDirectDataDeviceIds() });
@@ -2159,13 +2177,30 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   routedClient.onScopedConnectionStatus((connection, status) => {
     if (connection === routedClient || connection === client) return;
     const carriedBy = (id: string) => routedClient.connectionFor(id) === connection;
+    const sameAccountCarriedBy = (id: string) => !isScopedPeer(id) && client?.connectionFor(id) === connection;
+    const connectionHasOfflineDirectPath = (id: string) =>
+      !isAppSessionBoundaryPending() && connection.hasOfflineDirectPath(id);
     if (status !== 'online') {
       for (const id of presenceOnlineByDevice.keys()) {
-        if (isScopedPeer(id) && carriedBy(id) && !hasOfflineDirectPath(id)) presenceOnlineByDevice.delete(id);
+        if ((isScopedPeer(id) && carriedBy(id) && !hasOfflineDirectPath(id))
+          || (sameAccountCarriedBy(id) && !connectionHasOfflineDirectPath(id))) {
+          presenceOnlineByDevice.delete(id);
+        }
       }
       for (const id of presenceAvailableByDevice.keys()) {
-        if (isScopedPeer(id) && carriedBy(id) && !hasOfflineDirectPath(id)) presenceAvailableByDevice.delete(id);
+        if ((isScopedPeer(id) && carriedBy(id) && !hasOfflineDirectPath(id))
+          || (sameAccountCarriedBy(id) && !connectionHasOfflineDirectPath(id))) {
+          presenceAvailableByDevice.delete(id);
+        }
       }
+      for (const id of presenceRemoteDesktopByDevice.keys()) {
+        if (sameAccountCarriedBy(id) && !connectionHasOfflineDirectPath(id)) {
+          presenceRemoteDesktopByDevice.delete(id);
+        }
+      }
+      const keepSameAccountPeer = (id: string) => !sameAccountCarriedBy(id) || connectionHasOfflineDirectPath(id);
+      clearControllerPlatformsExcept(keepSameAccountPeer);
+      remotePluginCallService.onTransportDisconnected(keepSameAccountPeer);
       deactivateAllControllers('cross-account-relay-disconnected', 'cross-account', id => !carriedBy(id) || hasOfflineDirectPath(id));
       transportTimeoutReopen.disposeWhere(id => isScopedPeer(id) && carriedBy(id));
       return;
@@ -3380,7 +3415,7 @@ async function ensureOnlineForRequest(deviceId?: string): Promise<void> {
   }
   const connection = deviceId ? client?.connectionFor(deviceId) : client;
   if (!connection || connection.getStatus() === 'online'
-    || (deviceId && client?.hasOfflineDirectPath(deviceId))) return;
+    || (deviceId && hasOfflineDirectPath(deviceId))) return;
   await connection.waitUntilOnline(CONNECT_READY_TIMEOUT_MS);
 }
 

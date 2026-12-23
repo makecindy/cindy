@@ -123,6 +123,7 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
   const approvalBindings = new Map<string, ApprovalBindingRecord>();
   const peerGens = new Map<string, number>();
   const catalogSeqs = new Map<string, number>();
+  const localCatalogSessionGens = new Map<string, number>();
   const lastSentLocalCatalogSeqByPeer = new Map<string, number>();
 
   const now = () => deps.now?.() ?? Date.now();
@@ -136,6 +137,12 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
   const bumpCatalogSeq = (deviceId: string): number => {
     const next = catalogSeq(deviceId) + 1;
     catalogSeqs.set(deviceId, next);
+    return next;
+  };
+  const localCatalogSessionGen = (deviceId: string): number => localCatalogSessionGens.get(deviceId) ?? 1;
+  const bumpLocalCatalogSessionGen = (deviceId: string): number => {
+    const next = localCatalogSessionGen(deviceId) + 1;
+    localCatalogSessionGens.set(deviceId, next);
     return next;
   };
 
@@ -179,6 +186,7 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     },
     onPeerReady: (peer) => {
       bumpPeerGen(peer);
+      bumpLocalCatalogSessionGen(peer);
       lastSentLocalCatalogSeqByPeer.delete(peer);
       catalogStore.resetPeerSession(peer);
       infoCache.invalidateDevice(peer);
@@ -271,8 +279,10 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     buildSeq: number,
     startAccGen: number,
     snapshot: Extract<RemotePluginCatalogPushFrame, { kind: 'snapshot' }>,
+    startSessionGen?: number,
   ): void {
     if (accountGen !== startAccGen) return;
+    if (startSessionGen !== undefined && localCatalogSessionGen(peerId) !== startSessionGen) return;
     if (!deps.canAcceptInboundFrom(peerId) || !handshake.catalogPushPeers().includes(peerId)) return;
     const prevSent = lastSentLocalCatalogSeqByPeer.get(peerId) ?? 0;
     if (buildSeq < prevSent) return;
@@ -284,9 +294,10 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     if (!deps.canAcceptInboundFrom(peerId) || !handshake.catalogPushPeers().includes(peerId)) return;
     const buildSeq = ++localCatalogBuildSeq;
     const startAccGen = accountGen;
+    const startSessionGen = localCatalogSessionGen(peerId);
     try {
       const snapshot = await buildLocalSnapshot();
-      sendOrderedLocalSnapshot(peerId, buildSeq, startAccGen, snapshot);
+      sendOrderedLocalSnapshot(peerId, buildSeq, startAccGen, snapshot, startSessionGen);
     } catch {
     }
   }
@@ -296,13 +307,16 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     if (peers.length === 0) return;
     const buildSeq = ++localCatalogBuildSeq;
     const startAccGen = accountGen;
+    const startSessionGens = new Map(peers.map((peer) => [peer, localCatalogSessionGen(peer)]));
     try {
       const snapshot = await buildLocalSnapshot();
       if (accountGen !== startAccGen) return;
       const latestPeers = handshake.catalogPushPeers().filter((peer) => deps.canAcceptInboundFrom(peer));
       for (const peer of latestPeers) {
+        const startSessionGen = startSessionGens.get(peer);
+        if (startSessionGen === undefined) continue;
         try {
-          sendOrderedLocalSnapshot(peer, buildSeq, startAccGen, snapshot);
+          sendOrderedLocalSnapshot(peer, buildSeq, startAccGen, snapshot, startSessionGen);
         } catch {
         }
       }
@@ -959,21 +973,27 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     callClient.failDevice(peerId);
   }
 
-  function onPeerOffline(peerId: string): void {
+  function disconnectPeer(peerId: string, clientMessage?: string): void {
     bumpPeerGen(peerId);
     bumpCatalogSeq(peerId);
+    bumpLocalCatalogSessionGen(peerId);
     lastSentLocalCatalogSeqByPeer.delete(peerId);
     handshake.invalidate(peerId);
     catalogStore.resetPeerSession(peerId);
     infoCache.invalidateDevice(peerId);
     invalidateApprovalBindingsForDevice(peerId);
-    callClient.failDevice(peerId);
+    callClient.failDevice(peerId, clientMessage);
     callManager.cancelForCaller(peerId);
+  }
+
+  function onPeerOffline(peerId: string): void {
+    disconnectPeer(peerId);
   }
 
   function onPeerRevoked(peerId: string): void {
     bumpPeerGen(peerId);
     bumpCatalogSeq(peerId);
+    bumpLocalCatalogSessionGen(peerId);
     lastSentLocalCatalogSeqByPeer.delete(peerId);
     broadcastLocalRevocation([peerId]);
     handshake.invalidate(peerId);
@@ -987,6 +1007,7 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
   function onPeerRestored(peerId: string): void {
     bumpPeerGen(peerId);
     bumpCatalogSeq(peerId);
+    bumpLocalCatalogSessionGen(peerId);
     lastSentLocalCatalogSeqByPeer.delete(peerId);
     handshake.invalidate(peerId);
     catalogStore.resetPeerSession(peerId);
@@ -1013,6 +1034,7 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     accountGen += 1;
     peerGens.clear();
     catalogSeqs.clear();
+    localCatalogSessionGens.clear();
     lastSentLocalCatalogSeqByPeer.clear();
     if (publishChangeTimer) {
       clearTimeout(publishChangeTimer);
@@ -1027,22 +1049,41 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     callManager.cancelAll({ clearReceipts: true });
   }
 
-  function onTransportDisconnected(): void {
-    accountGen += 1;
-    peerGens.clear();
-    catalogSeqs.clear();
-    lastSentLocalCatalogSeqByPeer.clear();
-    handshake.reset();
-    catalogStore.clear();
-    infoCache.clear();
-    invalidateApprovalBindingsForDevice();
-    callClient.failAll(
-      uiText(
-        'remotePluginCall.resultUnknownTransportDisconnected',
-        '本机与设备互联中转已断开，无法确认在途远程插件调用结果；如涉及写入请先核对实际状态。',
-      ),
+  function onTransportDisconnected(keepPeer?: (peerId: string) => boolean): void {
+    const message = uiText(
+      'remotePluginCall.resultUnknownTransportDisconnected',
+      '本机与设备互联中转已断开，无法确认在途远程插件调用结果；如涉及写入请先核对实际状态。',
     );
-    callManager.cancelAll();
+    if (!keepPeer) {
+      accountGen += 1;
+      peerGens.clear();
+      catalogSeqs.clear();
+      localCatalogSessionGens.clear();
+      lastSentLocalCatalogSeqByPeer.clear();
+      handshake.reset();
+      catalogStore.clear();
+      infoCache.clear();
+      invalidateApprovalBindingsForDevice();
+      callClient.failAll(message);
+      callManager.cancelAll();
+      return;
+    }
+    const trackedPeers = new Set<string>();
+    for (const peerId of peerGens.keys()) trackedPeers.add(peerId);
+    for (const peerId of catalogSeqs.keys()) trackedPeers.add(peerId);
+    for (const peerId of localCatalogSessionGens.keys()) trackedPeers.add(peerId);
+    for (const peerId of lastSentLocalCatalogSeqByPeer.keys()) trackedPeers.add(peerId);
+    for (const peerId of handshake.trackedPeers()) trackedPeers.add(peerId);
+    for (const peerId of catalogStore.trackedDevices()) trackedPeers.add(peerId);
+    for (const peerId of infoCache.trackedDevices()) trackedPeers.add(peerId);
+    for (const peerId of callClient.pendingDevices()) trackedPeers.add(peerId);
+    for (const peerId of callManager.activeCallers()) trackedPeers.add(peerId);
+    for (const rec of approvalBindings.values()) trackedPeers.add(rec.deviceId);
+    for (const peerId of trackedPeers) {
+      if (!keepPeer(peerId)) {
+        disconnectPeer(peerId, message);
+      }
+    }
   }
 
   return {
