@@ -8,6 +8,7 @@ import { remoteSessionStore } from '../session/remoteSessionStore';
 import { clearComposerDraft, saveComposerDraft } from '../session/composerDraftStore';
 import { companionReplyQuoteScope, getPendingCompanionReplyQuote, setPendingCompanionReplyQuote } from '../session/companionReplyQuote';
 import { buildMobileHistoryRenderItems } from '../session/mobileHistoryRender';
+import { setMobileDebugSink } from '../debug/mobileDebugLog';
 import type { RemoteMessage, RemoteSession } from '../session/types';
 
 const page = (content = 'unchanged answer'): HistoryViewPage<RemoteMessage> => ({ version: 1,
@@ -88,6 +89,26 @@ describe('history reentry', () => {
     await entry.view.refresh();
     expect(entry.view.getSnapshot()).toMatchObject({ ready: true, error: null });
     expect(JSON.stringify(entry.view.getSnapshot().items)).toContain('unchanged answer');
+  });
+
+  it.each([
+    { read: 'latest', source: 'fallback' },
+    { read: 'older', source: 'failed' },
+  ] as const)('logs why a $read page could not be read', async ({ read, source }) => {
+    const history = reader();
+    if (read === 'older') history.readHistoryView.mockResolvedValueOnce({ ...page(), hasMore: true, nextCursor: 'a' });
+    history.readHistoryView.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] History view scan budget exceeded'));
+    const entry = getRemoteHistoryView('log-device-id', 'log-session-id', history);
+    mount(entry, history);
+    const warnings: unknown[] = [];
+    setMobileDebugSink((level, scope, args) => { if (level === 'warn') warnings.push([scope, ...args]); });
+    try {
+      await entry.view.refresh();
+      if (read === 'older') await entry.view.loadOlder();
+    } finally { setMobileDebugSink(undefined); }
+    expect(warnings).toEqual([['recovery', 'history view changed', expect.objectContaining({ hostRef: 'log-devi', sessionRef: 'log-sess',
+      source, previousItemCount: read === 'older' ? 1 : 0, itemCount: read === 'older' ? 1 : 0,
+      failure: { read, code: 'UNSUPPORTED_CAPABILITY', reason: 'scan-budget' } })]]);
   });
 
   it('does not register abandoned renders', () => {
