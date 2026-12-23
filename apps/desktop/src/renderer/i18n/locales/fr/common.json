@@ -22005,6 +22005,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Ajouter ce dossier comme projet",
         "menu": "Menu du projet {{name}}",
         "previewFailed": "Impossible de charger les tâches de ce projet. Réessayez.",
         "remotePreviewFailed": "Impossible de lire les tâches du projet distant. Vérifiez la connexion et la version de Cindy sur l’ordinateur distant.",

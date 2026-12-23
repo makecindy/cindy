@@ -21656,6 +21656,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "将此文件夹添加为项目",
         "menu": "「{{name}}」项目菜单",
         "previewFailed": "无法读取这个项目的任务。请重试。",
         "remotePreviewFailed": "无法读取远程项目的任务。请检查连接，并确认远程电脑上的 Cindy 已更新。",

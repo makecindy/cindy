@@ -21656,6 +21656,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "將此資料夾新增為專案",
         "menu": "「{{name}}」專案選單",
         "previewFailed": "無法讀取這個專案的任務。請重試。",
         "remotePreviewFailed": "無法讀取遠端專案的任務。請檢查連線，並確認遠端電腦上的 Cindy 已更新。",

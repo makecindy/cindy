@@ -207,6 +207,7 @@ import {
 } from './lib/sidebarProjectRestore';
 import { PinnedSection, type PinnedSidebarEntry } from './sidebar/sections/PinnedSection';
 import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
+import { AddFolderAsProjectDialog } from './sidebar/AddFolderAsProject';
 import { HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT } from '@cindy/maker-shared/project-alias-sync';
 import {
   pruneRemoteDeviceProjectImports,
@@ -4094,6 +4095,7 @@ function ExpandedView({
           onClose={() => setSettingsProject(null)}
         />
       )}
+      <AddFolderAsProjectDialog navigate={navigate} />
       {headerMenu && headerProject && (
         <HeaderProjectDropdown
           project={headerProject}

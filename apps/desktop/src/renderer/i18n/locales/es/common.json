@@ -22005,6 +22005,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Añadir carpeta como proyecto",
         "menu": "Menú del proyecto {{name}}",
         "previewFailed": "No se pudieron cargar las tareas de este proyecto. Vuelve a intentarlo.",
         "remotePreviewFailed": "No se pudieron leer las tareas del proyecto remoto. Comprueba la conexión y actualiza Cindy en el equipo remoto.",
