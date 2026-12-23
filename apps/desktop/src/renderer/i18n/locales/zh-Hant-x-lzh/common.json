@@ -16000,7 +16000,7 @@
         "reactions": "表情回應",
         "reactionsHint": "收訊即以表情應之。",
         "progressCard": "工作進度卡",
-        "progressCardHint": "關之則不示進度，事畢另發新訊以告其果。",
+        "progressCardHint": "關之則不示進度。常俟事畢，另發新訊以覆。發問或請確認之前，猶或先發覆文之一部。",
         "saveFailed": "未能存之，請再試。"
       },
       "externalNote": "Telegram 與飛書/Lark 既綁定，私訊惟受已繫使用者。群訊依各平台參與之設，工具循 {{name}} 之權柄。差事雖分，資料與記憶共用。",
@@ -21405,6 +21405,7 @@
       "confirmDelete": {
         "title": "刪除差事",
         "description": "確欲刪此差事乎？刪之則不可復原。",
+        "collaborationHint": "刪協同差事，不自止其協同。若協同猶在，請先審當止與否。",
         "dirtyWorktreeWarning": "此差事之 worktree 有未提交之改動；刪除前將自存為 git 快照（分支留存，可以 git 尋回）。",
         "gitOperationWorktreeWarning": "此差事之 worktree 有行中之 Git 事或未解之衝突；刪除前將自存為 git 快照（分支留存，可以 git 尋回）。",
         "unknownWorktreeWarning": "未能核定此差事之 worktree 狀態；刪除前將自護其中或有之未提交改動。",
@@ -22897,7 +22898,7 @@
         "manually": "手發",
         "session": "差事",
         "silentRun": "默行",
-        "silentRunTooltip": "啟之，則事成默不告。若任務所述有當告之情，AI 遇之自報；敗與異常仍告。",
+        "silentRunTooltip": "默行之時，事成默不告，亦不自遣至飛書、企業微信、群聊。任務所述有當告之情，AI 可請告。敗仍依通知之設而告；同一之誤未復，或不再告。",
         "finishSendToFeishu": "畢則遣至飛書機器人",
         "finishSendToWecomGroup": "畢則遣至企業微信群",
         "configWecomGroup": "設企微群之告",

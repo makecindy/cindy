@@ -15991,7 +15991,7 @@
         "reactions": "表情回应",
         "reactionsHint": "收到消息时，自动用表情回应。",
         "progressCard": "工作进度卡",
-        "progressCardHint": "关闭后，不显示工作进度，任务完成时用新消息发送结果。",
+        "progressCardHint": "关闭后不显示工作进度。通常等任务完成后以新消息发送回复。在提问或请求确认前，仍可能先发出部分回复文字。",
         "saveFailed": "没有保存成功，请重试。"
       },
       "externalNote": "Telegram 和飞书/Lark 绑定后只接收绑定用户的私聊。群聊按各平台的参与设置接收消息，工具沿用 {{name}} 的权限。独立任务共享资料与记忆。",
@@ -21405,6 +21405,7 @@
       "confirmDelete": {
         "title": "删除任务",
         "description": "确定要删除这个任务吗？删除后无法恢复。",
+        "collaborationHint": "删除协同任务不会自动结束协同。若协同仍在进行，请先确认是否需要结束协同。",
         "dirtyWorktreeWarning": "该任务的 worktree 有未提交的更改；删除前会自动保存为 git 快照（分支保留，可用 git 找回）。",
         "gitOperationWorktreeWarning": "该任务的 worktree 有进行中的 Git 操作或未解决的冲突；删除前会自动保存为 git 快照（分支保留，可用 git 找回）。",
         "unknownWorktreeWarning": "未能确认该任务的 worktree 状态；删除前会自动保护其中可能存在的未提交更改。",
@@ -22897,7 +22898,7 @@
         "manually": "手动",
         "session": "任务",
         "silentRun": "静默运行",
-        "silentRunTooltip": "开启后，任务成功完成时默认不提醒。若任务说明中要求在特定情况提醒，AI 会在满足条件时主动上报；失败和异常仍会提醒。",
+        "silentRunTooltip": "静默运行时，成功结果默认不提醒，也不自动发到飞书、企业微信或群聊。任务说明要求在特定情况提醒时，AI 可申请通知。失败仍按通知设置提醒，相同错误未恢复前可能不再提醒。",
         "finishSendToFeishu": "完成时发送到飞书机器人",
         "finishSendToWecomGroup": "完成时发送到企业微信群",
         "configWecomGroup": "配置企业微信群通知",
