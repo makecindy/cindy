@@ -166,6 +166,8 @@
   "videoRelay": "Server video relay",
   "screenshotRelay": "Server screenshot relay",
   "packetLoss": "Loss {{value}}",
+  "networkRoundTrip": "Round trip {{ms}} ms",
+  "frameFetchTime": "Frame fetch time {{ms}} ms",
   "roundTrip": "RTT {{ms}} ms",
   "frameTime": "Frame Preparation {{ms}} ms",
   "rotate": "Rotate screen",
