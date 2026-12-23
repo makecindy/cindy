@@ -48,13 +48,13 @@
     "nativeHooksUnsupported": "Hook alat hanya mendukung Claude Code dan Pi yang berjalan lokal.",
     "title": "Plugin tugas",
     "description": "Pilih Plugin untuk tugas ini. Perubahan berlaku mulai pesan berikutnya.",
-    "unsupported": "Pemrosesan per permintaan hanya didukung di Pi lokal; mesin tugas ini tidak mendukungnya.",
+    "unsupported": "Pemrosesan per permintaan didukung di Pi, Claude Code, dan Codex lokal. Engine atau lokasi tugas ini tidak mendukungnya.",
     "failed": "Pengaturan tidak bisa dibaca atau disimpan. Buka lagi panel ini lalu coba lagi."
   },
   "sharedTaskRecovery": {
     "title": "Tidak bisa melanjutkan di komputer asal",
-    "description": "Pilih komputer atau penyedia lain untuk melanjutkan dengan serah-terima konteks. Pesanmu tetap tersimpan, tetapi berpindah tidak memindahkan seluruh status berjalan dari komputer asal.",
-    "choose": "Pilih komputer lain",
+    "description": "Buka pemilih model untuk beralih ke komputer, penyedia, atau model lain, lalu lanjutkan dengan serah terima konteks. Pesanmu tetap tersimpan, tetapi status proses yang sedang berjalan di komputer asal tidak sepenuhnya ikut berpindah.",
+    "choose": "Ganti model atau penyedia",
     "cancel": "Tetap di sini",
     "stage": {
       "owner": "Tahap gagal: menghubungi komputer pembagi.",
@@ -71,7 +71,7 @@
       "denied": "Akses ditolak atau kontrol jarak jauh dinonaktifkan. Mencoba lagi tidak bisa melewati batasan ini.",
       "model": "Penyedia atau model yang dibagikan tidak diizinkan untuk tugas ini.",
       "budget": "Penyedia melaporkan batas penggunaan atau kuota tidak cukup. Berganti komputer mungkin tetap memakai kuota yang sama.",
-      "capacity": "Kapasitas tugas atau koneksi sudah penuh. Tutup tugas yang menganggur atau pilih komputer lain.",
+      "capacity": "Kapasitas tugas atau koneksi penyedia yang dibagikan sudah penuh. Coba lagi nanti, atau beralih ke penyedia, model, atau komputer lain.",
       "unsupported": "Komputer eksekutor tidak mendukung kemampuan yang dibutuhkan tugas yang dibagikan ini.",
       "authorization": "Otorisasi eksekusi tidak bisa dipasang. Ini bukan bukti bahwa komputer eksekutor offline.",
       "history": "Lokasi tugas asal tidak bisa dipakai. Riwayat aslinya tidak bisa dibuka di komputer lain.",
@@ -517,7 +517,7 @@
     "tabOwned": "Yang kamu bagikan",
     "startIntro": "Undang rekanmu untuk melihat seluruh isi tugas ini dan bekerja bersama Agent yang sama.",
     "runsOnThisDevice": "Berjalan di perangkat ini",
-    "inviteNotice": "Siapa pun yang memegang tautan undangan bisa bergabung setelah masuk, dengan akses Agent yang sama seperti host.",
+    "inviteNotice": "Siapa pun yang memegang tautan undangan bisa bergabung setelah masuk, dengan akses Agent yang sama seperti host. Tamu dapat meninjau perubahan saat ini di seluruh repositori Git, meskipun yang dibagikan hanya subfolder.",
     "offlineAutoClose": "Berbagi berakhir otomatis bila komputer host terus offline.",
     "inviteBoxHint": "Kirim tautannya ke rekanmu; mereka bisa membukanya untuk bergabung, atau menempelkannya di “Gabung tugas bersama” di Cindy.",
     "invitationMessage": "Undangan untuk bergabung ke “{{title}}”\n{{link}}\nBuka tautannya untuk bergabung; bila Cindy tidak terbuka, pilih “Gabung tugas bersama” di Cindy lalu tempel tautan ini.",
@@ -582,7 +582,7 @@
       "progress": "Porsi saat ini {{used}}% · batas {{limit}}%",
       "paused": "Model ini dijeda. Pilih model lain yang tersedia.",
       "recommendation": "Disarankan memakai {{model}}",
-      "unsupported": "Grup penyedia ini belum mendukung batas porsi model.",
+      "unsupported": "Grup komputer ini belum mendukung batas porsi model.",
       "basis": "7 hari kalender terakhir · token input + output, tanpa cache",
       "maxPercent": "Porsi maksimum dari penggunaan pribadi",
       "empty": "Belum ada data penggunaan",
@@ -710,14 +710,14 @@
         "confirm": "Hapus berbagi"
       },
       "reshare": {
-        "applying": "ingin memakainya lewat grup penyedia {{owner}}",
+        "applying": "ingin memakainya lewat grup komputer {{owner}}",
         "requestedAt": "Diminta {{time}}",
         "usageHint": "Jika disetujui, tugas milik {{name}} bisa berjalan di komputer ini, dan penggunaan dihitung atas nama {{owner}}",
         "approve": "Setujui",
         "reject": "Tolak",
-        "summaryUsing_one": "{{count}} orang menggunakannya melalui grup Penyedia milik {{owner}}",
-        "summaryUsing_other": "{{count}} orang memakainya lewat grup penyedia {{owner}}",
-        "summaryOwner": "Lewat grup penyedia {{owner}}",
+        "summaryUsing_one": "{{count}} orang memakainya lewat grup komputer {{owner}}",
+        "summaryUsing_other": "{{count}} orang memakainya lewat grup komputer {{owner}}",
+        "summaryOwner": "Lewat grup komputer {{owner}}",
         "summaryDeclined_one": "{{count}} ditolak",
         "summaryDeclined_other": "{{count}} orang menolak",
         "stateApproved": "Disetujui",
@@ -725,10 +725,10 @@
         "revoke": "Tarik persetujuan",
         "revokeAria": "Tarik persetujuan untuk {{name}}",
         "approveAria": "Setujui pemakaian oleh {{name}}",
-        "toastApproved": "{{name}} kini bisa memakai {{provider}} lewat grup penyedia {{owner}}",
+        "toastApproved": "{{name}} kini bisa memakai {{provider}} lewat grup komputer {{owner}}",
         "toastRejected": "Permintaan {{name}} ditolak",
         "toastRevoked": "Persetujuan untuk {{name}} ditarik. Tugas yang berjalan sudah dihentikan.",
-        "listTitle": "Memakainya lewat grup penyedia {{owner}}"
+        "listTitle": "Memakainya lewat grup komputer {{owner}}"
       },
       "memberNote": {
         "add": "Atur catatan",
@@ -785,7 +785,7 @@
       "requestedAt": "Diminta {{time}} lewat tautan berbagimu",
       "pairingHint": "Sebelum menyetujui, kamu bisa bertanya lewat kanal yang kamu pakai untuk mengirim tautan: “Kode pemasangan apa yang kamu lihat?” Setujui jika sama.",
       "callout": "Setelah disetujui, {{name}} bisa memakai model {{provider}} di tugasnya sendiri. Agent berjalan di komputer ini dan penggunaan dihitung ke {{provider}} milikmu. Bisa dinonaktifkan atau dihapus kapan saja di “{{provider}} · Jarak jauh & berbagi”.",
-      "calloutGroup": "Setelah disetujui, {{name}} bisa memakai model {{provider}} di tugasnya sendiri. Grup penyedia memilih komputer yang menjalankan Agent, dan penggunaan dihitung ke {{provider}} milikmu. Bisa dinonaktifkan atau dihapus kapan saja di “{{provider}} · Jarak jauh & berbagi”.",
+      "calloutGroup": "Setelah disetujui, {{name}} bisa memakai model {{provider}} di tugasnya sendiri. Grup komputer memilih komputer yang menjalankan Agent, dan penggunaan dihitung ke {{provider}} milikmu. Kamu bisa menjeda atau menghapus aksesnya kapan saja di “{{provider}} · Jarak jauh & berbagi”.",
       "calloutRemote": "Setelah disetujui, {{name}} bisa memakai model {{provider}} di tugasnya sendiri. Agent berjalan di komputer tempat penyedia ini berada, dan penggunaan dihitung ke {{provider}} milikmu. Bisa dinonaktifkan atau dihapus kapan saja di “{{provider}} · Jarak jauh & berbagi”.",
       "calloutClaudeEmail": "Saat {{name}} memakainya, Agent bisa melihat alamat email yang kamu pakai untuk masuk ke Claude.",
       "calloutUnknown": "Jika tidak mengenal orang ini, tolak; setelah ditolak tautan ini tidak berlaku lagi.",
@@ -925,7 +925,7 @@
       "rejectedTitle": "Permintaan berbagi ditolak",
       "rejectedBody": "{{name}} menolak membagikan {{provider}}",
       "reshareTitle": "Permintaan penggunaan baru",
-      "reshareBody": "{{name}} ingin memakai {{provider}} yang kamu bagikan lewat grup penyedia milik {{owner}}"
+      "reshareBody": "{{name}} ingin memakai {{provider}} yang kamu bagikan lewat grup komputer milik {{owner}}"
     },
     "runLimits": {
       "title": "Batas tugas jarak jauh",
@@ -941,7 +941,7 @@
       "guestHomeRetentionHint": "Secara otomatis menghapus catatan Tugas dan cache tamu yang kedaluwarsa di direktori guest-homes komputer ini setelah jumlah hari yang ditentukan. Tugas yang sedang berjalan tidak pernah dihapus. Hanya berlaku untuk komputer ini dan tidak disinkronkan antargrup komputer. Jika tidak dicentang atau diatur ke -1, pembersihan dinonaktifkan.",
       "guestHomeRetentionInvalid": "Masukkan bilangan bulat dari 1 hingga {{max}}.",
       "usage": "{{used}} / {{total}} terpakai oleh {{devices}} perangkat; perangkat tersibuk memakai {{largest}}.",
-      "applyHint": "Berlaku segera setelah disimpan. Menurunkan batas tidak menghentikan tugas yang ada, hanya membatasi tugas baru. Relay grup penyedia dihitung pada perangkat yang terhubung langsung.",
+      "applyHint": "Berlaku segera setelah disimpan. Menurunkan batas tidak menghentikan tugas yang ada, hanya membatasi tugas baru. Relay grup komputer dihitung pada perangkat yang terhubung langsung.",
       "save": "Simpan",
       "reset": "Pulihkan default",
       "saved": "Batas tugas jarak jauh tersimpan",
@@ -987,7 +987,7 @@
     "pluginSwitchContinue": "Beralih ke {{label}} dan lanjutkan",
     "pluginSwitchUnavailable": "Komputer ini tidak lagi tersedia. Coba lagi.",
     "management": {
-      "note": "Mengelola grup penyedia di {{device}}. Perubahan disimpan di komputer itu; jaga agar tetap online.",
+      "note": "Mengelola grup komputer di {{device}}. Perubahan disimpan di komputer itu; jaga agar tetap online.",
       "unsupported": "Versi Cindy di komputer pembuat grup belum mendukung pengelolaan jarak jauh. Perbarui Cindy di komputer itu dulu."
     },
     "page": {
@@ -1062,12 +1062,12 @@
       "emptyRange": "Tidak ada penggunaan pada periode ini"
     },
     "section": {
-      "title": "Grup penyedia",
+      "title": "Grup komputer",
       "addComputer": "Tambah komputer",
       "delete": "Hapus grup",
       "empty": "Tambahkan {{provider}} dari komputer lainmu, lalu tugas akan memilih satu komputer secara otomatis",
-      "loading": "Memuat grup penyedia…",
-      "loadFailed": "Grup penyedia tidak bisa dimuat",
+      "loading": "Memuat grup komputer…",
+      "loadFailed": "Grup komputer tidak bisa dimuat",
       "note": "Untuk tugas di komputer ini dan tugas orang yang kamu beri akses, grup memilih komputer yang menjalankan Agent"
     },
     "autoSwitch": {
@@ -1128,9 +1128,9 @@
         }
       },
       "removeConfirm": {
-        "title": "Keluarkan {{name}} dari grup penyedia?",
+        "title": "Keluarkan {{name}} dari grup komputer?",
         "description": "Komputer itu tidak akan mendapat tugas baru lagi; tugas yang sudah berjalan di sana tetap di komputer itu.",
-        "lastDescription": "Ini komputer terakhir di grup, jadi mengeluarkannya akan menghapus grup penyedia {{provider}}.",
+        "lastDescription": "Ini komputer terakhir di grup, jadi mengeluarkannya akan menghapus grup komputer {{provider}}.",
         "confirm": "Keluarkan dari grup"
       },
       "sourceGroupOwner": "Host grup",
@@ -1156,7 +1156,7 @@
       "title": "Lanjutkan di {{label}}?",
       "fallbackTitle": "Lanjutkan di {{label}} dengan ringkasan?",
       "fallbackDescription": "Obrolan asli tidak bisa dilanjutkan sepenuhnya. Ringkasan mungkin menghilangkan detail awal dan hasil tool; batal untuk mengirim di komputer asal.",
-      "description": "Agar kuota tiap akun terpakai merata, sebaiknya kirim pesan ini dari {{label}} ({{quota}}). Beberapa pesan terakhir dan ringkasan ikut terbawa; detail yang lebih awal mungkin tidak lengkap.",
+      "description": "Agar kuota tiap akun terpakai merata, sebaiknya kirim pesan ini dari {{label}} ({{quota}}). Percakapan tetap berlanjut. Bagian yang lebih awal mungkin diringkas agar muat di model.",
       "quota": "Sisa {{left}}%",
       "quotaReset": "Sisa {{left}}% · {{reset}}",
       "confirm": "Pindah hanya kali ini",
@@ -1168,12 +1168,12 @@
       "send": "Tetap kirim"
     },
     "deleteConfirm": {
-      "title": "Hapus grup penyedia {{provider}}?",
+      "title": "Hapus grup komputer {{provider}}?",
       "description": "Tugas baru di komputer ini akan berjalan di sini; tugas yang sudah ada di komputer lain tetap di sana.",
       "confirm": "Hapus grup"
     },
     "add": {
-      "title": "Tambahkan komputer ke grup penyedia {{provider}}",
+      "title": "Tambahkan komputer ke grup komputer {{provider}}",
       "sourceAria": "Sumber komputer",
       "tabAvailable": "Sudah tersedia",
       "tabLink": "Tautan berbagi",
@@ -1189,12 +1189,12 @@
       "pasteLink": "Tempel tautan berbagi"
     },
     "toast": {
-      "added_one": "{{count}} komputer ditambahkan ke grup Penyedia {{provider}}",
-      "added_other": "{{count}} komputer ditambahkan ke grup penyedia {{provider}}",
-      "addedAccounts_one": "{{count}} akun ditambahkan ke grup Penyedia {{provider}}",
-      "addedAccounts_other": "{{count}} akun ditambahkan ke grup penyedia {{provider}}",
-      "removed": "{{name}} dikeluarkan dari grup penyedia",
-      "deleted": "Grup penyedia {{provider}} dihapus"
+      "added_one": "{{count}} komputer ditambahkan ke grup komputer {{provider}}",
+      "added_other": "{{count}} komputer ditambahkan ke grup komputer {{provider}}",
+      "addedAccounts_one": "{{count}} akun ditambahkan ke grup akun {{provider}}",
+      "addedAccounts_other": "{{count}} akun ditambahkan ke grup akun {{provider}}",
+      "removed": "{{name}} dikeluarkan dari grup komputer",
+      "deleted": "Grup komputer {{provider}} dihapus"
     }
   },
   "regionScreenshot": {
@@ -1203,15 +1203,15 @@
       "loading": "Memuat gambar…"
     },
     "moveToolbar": "Geser toolbar ke kiri atau ke kanan",
-    "hint": "Klik untuk memilih jendela atau elemen, atau seret untuk memilih area · Gulir untuk mengubah cakupan · Spasi: layar penuh · C: salin warna · Esc: keluar",
-    "hintWithLast": "Klik untuk memilih jendela atau elemen, atau seret untuk memilih area · Gulir untuk mengubah cakupan · Spasi: layar penuh · R: area terakhir · C: salin warna · Esc: keluar",
+    "hint": "Klik untuk memilih jendela atau elemen, atau seret untuk memilih area · Gulir untuk mengubah cakupan · Spasi: pilih seluruh jendela · C: salin warna · Esc: keluar",
+    "hintWithLast": "Klik untuk memilih jendela atau elemen, atau seret untuk memilih area · Gulir untuk mengubah cakupan · Spasi: pilih seluruh jendela · R: area terakhir · C: salin warna · Esc: keluar",
     "copy": "Salin",
     "composerEntry": "Ambil tangkapan layar…",
     "cancel": "Keluar dari tangkapan layar",
     "captureFailed": "Gagal menangkap layar",
     "permission": {
       "title": "Izin Rekam Layar diperlukan",
-      "detail": "Untuk mengambil tangkapan layar, izinkan {{appName}} di Pengaturan Sistem > Privasi & Keamanan > Rekam Layar & Audio Sistem, lalu buka lagi {{appName}}.",
+      "detail": "Izinkan {{appName}} merekam layar, lalu coba lagi. Buka ulang aplikasi jika diminta macOS.",
       "openSettings": "Buka Pengaturan Sistem",
       "later": "Nanti saja"
     },
@@ -1355,14 +1355,14 @@
   },
   "awayGuard": {
     "status": "Cindy sedang bekerja",
-    "hint": "Tekan tombol apa saja atau tombol Touch ID untuk mengunci, lalu buka dengan sidik jari atau kata sandi",
+    "hint": "Tekan tombol apa saja untuk menampilkan layar buka kunci",
     "lockFailed": {
       "status": "Cindy tidak bisa mengunci Mac ini",
       "hint": "Sentuh komputer untuk mencoba mengunci lagi. Jika masih tidak bisa, verifikasi dengan Touch ID atau kata sandi untuk melepas penutup. Kamu juga bisa menutup layar laptop atau menekan tombol daya untuk mengunci.",
       "hintWindows": "Sentuh komputer untuk mencoba mengunci lagi. Jika masih tidak bisa, verifikasi dengan Windows Hello atau PIN untuk melepas penutup. Kamu juga bisa menekan tombol logo Windows + L untuk mengunci."
     },
-    "hintWindows": "Tekan tombol apa saja untuk mengunci, buka dengan Windows Hello atau kata sandi",
-    "hintLinux": "Tekan tombol apa saja untuk mengunci, buka dengan kata sandi",
+    "hintWindows": "Tekan tombol apa saja untuk menampilkan layar buka kunci",
+    "hintLinux": "Tekan tombol apa saja untuk menampilkan layar buka kunci",
     "verifyReason": "Lepas penutup layar"
   },
   "appBadge": {
@@ -1381,12 +1381,12 @@
     "windowsRemovalError": "Penghapusan layanan kontrol layar kunci tidak dapat dikonfirmasi.",
     "windowsErrorDetail": "Kode error {{code}}",
     "permissionsTitle": "Izin desktop jarak jauh",
-    "permissionsIntro": "Rekam Layar diperlukan untuk melihat desktop; Aksesibilitas untuk {{app}} juga diperlukan untuk mengendalikannya. Selesaikan otorisasi di komputer; status akan diperbarui otomatis.",
+    "permissionsIntro": "Selesaikan otorisasi di Mac yang ingin kamu sambungkan. Izinkan perekaman layar untuk melihat desktop. Untuk memakai keyboard dan mouse, izinkan juga {{app}} mengendalikan aplikasi. Cindy akan memeriksa ulang secara otomatis.",
     "permissionsReady": "Izin sistem sudah siap. Kamu bisa menyambung lagi.",
     "screenRecording": "Rekam Layar",
-    "accessibility": "Aksesibilitas",
-    "screenRecordingHelp": "Buka Pengaturan Sistem dan aktifkan Rekam Layar untuk {{app}} ini. Jika macOS meminta mulai ulang, buka lagi {{app}} sebelum menyambungkan.",
-    "accessibilityHelp": "Setelah membuka pengaturan, aktifkan Aksesibilitas untuk aplikasi yang ditunjuk prompt sistem. Izin input yang sebenarnya diperiksa otomatis saat kamu kembali.",
+    "accessibility": "Kontrol keyboard dan mouse",
+    "screenRecordingHelp": "Di “Rekam Layar” atau “Rekaman Layar & Audio Sistem”, izinkan {{app}} yang sedang berjalan untuk merekam layar. Buka ulang {{app}} jika diminta macOS.",
+    "accessibilityHelp": "Di Privasi & Keamanan, pilih aplikasi yang disebut dalam prompt sistem. Jika ada System & App Protection Override, pilih aplikasi yang boleh dikendalikannya. Di versi sebelumnya, aktifkan Aksesibilitas.",
     "permissionChecking": "Memeriksa…",
     "permissionGranted": "Diizinkan",
     "permissionUnknown": "Belum dikonfirmasi",
@@ -1402,7 +1402,7 @@
     "title": "Desktop jarak jauh",
     "allow": "Izinkan desktop jarak jauh",
     "allowHint": "Izinkan perangkat yang sudah masuk dengan akun yang sama untuk melihat dan mengoperasikan semua aplikasi di komputer ini. Kontrol perangkat di atas juga harus diaktifkan.",
-    "permissionHint": "Di komputer, izinkan Rekam Layar dan Aksesibilitas di pengaturan sistem, lalu sambungkan lagi.",
+    "permissionHint": "Di komputer, izinkan perekaman layar dan aksesibilitas di pengaturan sistem, lalu sambungkan lagi. Di Mac, izin kontrol ada di Pengaturan Sistem → Privasi & Keamanan. Di macOS 27.3 atau lebih baru, pilih System & App Protection Override. Di versi sebelumnya, pilih Aksesibilitas.",
     "inputUnsupported": "Cindy belum mendukung kontrol keyboard dan mouse jarak jauh untuk lingkungan desktop komputer ini saat ini.",
     "controlUnavailable": "Kontrol keyboard dan mouse jarak jauh sementara tidak tersedia. Sambungkan lagi untuk mencoba.",
     "backgroundService": "Desktop jarak jauh tetap berjalan di latar belakang setelah Anda keluar dari Cindy. Matikan opsi ini untuk menghentikan layanan.",
@@ -1690,7 +1690,7 @@
     "DEVICE_LINK_BUSY": "Komputer jarak jauh sedang sibuk. Coba lagi sebentar lagi.",
     "INVALID_PARAMS": "Ada masukan yang tidak valid. Periksa lalu coba lagi.",
     "PRECONDITION_FAILED": "Tindakan ini tidak bisa dijalankan dalam kondisi saat ini. Coba lagi nanti.",
-    "PROVIDER_GROUP_CHANGED": "Grup penyedia diubah di tempat lain, jadi tindakan ini tidak dijalankan. Tinjau pengaturan terbaru lalu ulangi.",
+    "PROVIDER_GROUP_CHANGED": "Grup komputer diubah di tempat lain, jadi tindakan ini tidak dijalankan. Tinjau pengaturan terbaru lalu ulangi.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan pemakaian konteks tugas ini. Pertahankan model saat ini, atau buat tugas baru lalu pilih modelnya.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan jendela konteks model saat ini. Periksa pengaturan jendela untuk model kustom. Jika tidak bisa diubah, pertahankan model saat ini atau buat tugas baru.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan jendela konteks model tujuan. Untuk model kustom, di komputer tempat koneksinya dikonfigurasi, buka “Pengaturan → Penyedia model”, pilih koneksinya, buka “Pengaturan lanjutan” model tersebut, lalu isi “Batas konteks” dengan ukuran jendela sebenarnya. Setelah itu, pilih kembali modelnya. Jika tidak bisa diubah, pilih model lain atau buat tugas baru.",
@@ -2245,7 +2245,7 @@
       "range90": "90 hari",
       "lensModels": "Model",
       "lensEngines": "Mesin",
-      "listTasks": "Tugas hari ini",
+      "listTasks": "Tugas hari ini di komputer ini",
       "today": "Hari ini",
       "manageTitle": "Kelola",
       "done": "Selesai",
@@ -2315,7 +2315,7 @@
       "usage": "Riwayat penggunaan",
       "personalization": "Personalisasi",
       "apiKeys": "Kunci alat",
-      "voiceInput": "Input suara",
+      "voiceInput": "Suara",
       "shortcuts": "Pintasan papan ketik",
       "agentIsland": "Dynamic Island",
       "import": "Impor tugas",
@@ -2333,7 +2333,7 @@
       "imBot": "Bot IM",
       "ghosts": "Plugin",
       "cindyMake": "Cindy Make",
-      "modelGroups": "Grup model"
+      "modelGroups": "Perutean pintar"
     },
     "sections": {
       "user": "Pengguna",
@@ -2358,7 +2358,7 @@
       "linkOpen": "Buka tautan",
       "streamFade": "Animasi balasan",
       "compatMode": "Tips",
-      "voiceInput": "Input suara",
+      "voiceInput": "Suara",
       "import": "Impor tugas",
       "providers": "Penyedia model",
       "remote": "Komputer jarak jauh",
@@ -3045,14 +3045,14 @@
         "permission": "Izinkan Cindy di “Pengaturan Sistem → Privasi & Keamanan → Aksesibilitas” agar layar langsung terkunci begitu ada yang menyentuh komputer. Sebelum diizinkan, layar tetap akan mati dan terkunci seperti biasa.",
         "preview": "Coba sekarang",
         "previewStarting": "Membuka penutup layar. Setelah layar tertutup, tekan tombol apa saja untuk menguji penguncian.",
-        "previewUnavailable": "Tidak dapat menampilkan penutup layar. Mulai ulang Cindy lalu coba lagi.",
+        "previewUnavailable": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat.",
         "delay": {
           "30": "30 detik",
           "60": "1 menit",
           "120": "2 menit",
           "300": "5 menit",
           "label": "Tutup layar setelah",
-          "hint": "Berapa lama keyboard dan mouse tidak disentuh saat AI bekerja sebelum penutup layar muncul. Default sama dengan waktu mati layar sistem.",
+          "hint": "Berapa lama keyboard dan mouse tidak disentuh sebelum penutup layar muncul. Default sama dengan waktu mati layar sistem.",
           "system": "Waktu layar mati"
         },
         "hintWindows": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
@@ -3095,7 +3095,7 @@
       "skinLabel": "Karakter",
       "skinHint": "Karakter yang tampil di Agent Notch dan Dynamic Island.",
       "soundLabel": "Suara peristiwa",
-      "soundHint": "Ketika suara peristiwa diatur, hanya suara itu yang diputar; ketika belum diatur atau dimatikan, mengikuti pengaturan notifikasi sistem.",
+      "soundHint": "Pilih suara 8-bit untuk tiap peringatan, dipakai bersama oleh Agent Notch dan Dynamic Island. Suara ketukan hanya diputar saat kamu mengetuk Agent Notch.",
       "soundAria": "Alihkan suara Agent Notch",
       "soundSelectAria": "Suara {{event}}",
       "soundPreviewAria": "Pratinjau suara {{event}}",
@@ -3150,7 +3150,7 @@
         "select": "Aksi klik"
       },
       "soundOptions": {
-        "none": "Ikuti sistem",
+        "none": "Tidak ada",
         "startup-chime": "Bunyi mulai",
         "ring-chime": "Bunyi cincin",
         "item-found": "Item ditemukan",
@@ -3340,7 +3340,7 @@
         "description": "Ubuntu memakai paket .deb sistem. Arch Linux, Omarchy, dan Fedora memakai penginstal direktori pengguna terkelola dengan payload .deb terverifikasi yang sama, tanpa manajer paket Debian.",
         "item1": "Ubuntu: gunakan sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy/Fedora: ikuti panduan instalasi direktori pengguna di docs/linux.md.",
         "item2": "Setelah memilih pembaruan, instalasi .deb sistem memerlukan otorisasi; instalasi direktori pengguna dapat berganti versi tanpa kata sandi sistem. Versi dari manajer paket lain diperbarui melalui manajer paketnya.",
-        "item3": "Linux x64 dan arm64 mendukung kanal Beta. Pembaruan Linux hanya diterapkan ketika kamu memilih mulai ulang, tidak pernah otomatis ketika idle."
+        "item3": "Linux x64 dan arm64 mendukung kanal Beta. Instalasi terkelola di direktori pengguna dapat memasang pembaruan otomatis saat idle; instalasi .deb sistem dengan otorisasi tanpa kata sandi juga dapat memasangnya otomatis saat idle, sedangkan instalasi .deb sistem lainnya hanya menerapkan pembaruan ketika kamu memilih mulai ulang."
       },
       "qnaTitle": "Tanya langsung",
       "qnaDescription": "Belum menemukan jawaban? Tanyakan langsung apa yang ingin dilakukan.",
@@ -3490,7 +3490,7 @@
       "openLogsDirError": "Gagal membuka direktori log",
       "autoUpdateLabel": "Instal pembaruan otomatis ketika idle",
       "autoUpdateDescription": "Setelah pembaruan selesai diunduh, aplikasi akan dimulai ulang untuk menyelesaikan instalasi ketika komputer ini tidak digunakan selama 10 menit dan tidak ada tugas yang berjalan.",
-      "linuxUpdateDescription": "Pembaruan berlaku ketika kamu memilih mulai ulang. Instalasi .deb sistem memerlukan kata sandi sistem, instalasi direktori pengguna tidak. Metode instalasi lain diperbarui melalui manajer paketnya.",
+      "linuxUpdateDescription": "Instalasi .deb sistem memerlukan kata sandi sistem untuk diperbarui, jadi pembaruan berlaku saat kamu memilih mulai ulang. Instalasi lain diperbarui melalui manajer paketnya.",
       "autoUpdateEnabledToast": "Instalasi pembaruan otomatis ketika idle diaktifkan",
       "autoUpdateDisabledToast": "Instalasi pembaruan otomatis ketika idle dinonaktifkan",
       "autoUpdateSaveFailed": "Gagal menyimpan pengaturan pembaruan otomatis",
@@ -3745,8 +3745,8 @@
       "hideKey": "Sembunyikan kunci"
     },
     "voiceInput": {
-      "title": "Input suara",
-      "description": "Atur bahasa pengenalan, mikrofon, pintasan, penyempurnaan suara, dan pembisuan saat input suara.",
+      "title": "Suara",
+      "description": "Atur percakapan suara global, kemampuan pengenalan bersama (mikrofon, bahasa, sidik suara, kamus), dan preferensi dikte.",
       "saveFailed": "Pengaturan input suara gagal disimpan: {{message}}",
       "sections": {
         "serviceSource": "Sumber layanan",
@@ -3884,7 +3884,7 @@
       "shortcut": {
         "label": "Pintasan",
         "hint": "Mendukung kombinasi tombol, tombol tunggal F1-F24, serta menahan Command, Option, Control, atau Fn kiri/kanan.",
-        "linuxUnsupported": "Rilis pertama Linux belum mendukung pintasan input suara global. Pakai tombol input suara di dalam aplikasi.",
+        "linuxUnsupported": "Pintasan input suara global belum didukung di sesi Wayland. Pilih sesi X11 (Xorg) saat masuk, atau pakai tombol input suara di dalam aplikasi.",
         "ariaLabel": "Atur pintasan",
         "recording": "Tekan pintasan baru",
         "none": "Belum diatur",
@@ -3921,7 +3921,7 @@
         },
         "accessibility": {
           "label": "Input otomatis",
-          "tooltip": "Izin Aksesibilitas memungkinkan hasil suara diketik ke aplikasi lain, teks di sekitar kursor dibaca sebagai konteks penyempurnaan, dan perubahan eksternal dikenali untuk memperbaiki kamus."
+          "tooltip": "Izinkan Cindy memasukkan hasil dikte ke aplikasi yang dipilih, membaca teks di sekitar kursor untuk penyempurnaan, dan mengenali perubahan untuk kamus. Gunakan Aksesibilitas atau System & App Protection Override, sesuai yang ditampilkan Mac-mu."
         }
       },
       "interactionSound": {
@@ -3955,7 +3955,7 @@
         },
         "dictionary": {
           "label": "Kamus kustom",
-          "hint": "Tambahkan nama orang, nama produk, kata khusus, atau kata yang sering salah dikenali agar diutamakan dalam penyempurnaan.",
+          "hint": "Tambahkan nama orang, nama produk, istilah khusus, atau kata yang sering salah dikenali agar diutamakan dalam percakapan suara dan penyempurnaan dikte.",
           "ariaLabel": "Kamus kustom",
           "autoLearning": {
             "label": "Pembelajaran otomatis",
@@ -4049,7 +4049,7 @@
           "unavailableDetail": "Sambungkan lagi untuk memulihkannya otomatis"
         },
         "errors": {
-          "selectedUnavailable": "Mikrofon yang dipilih tidak tersedia. Sambungkan lagi, atau pilih Otomatis di pengaturan Input suara.",
+          "selectedUnavailable": "Mikrofon yang dipilih tidak tersedia. Sambungkan lagi, atau pilih “Otomatis” di Pengaturan → Suara.",
           "deviceUnavailable": "Tidak ada perangkat mikrofon yang tersedia. Sambungkan mikrofon atau ganti perangkat input, lalu coba lagi.",
           "fallbackToAuto": "Mikrofon yang dipilih tidak tersedia, jadi perekaman ini memakai mikrofon Otomatis."
         }
@@ -4333,7 +4333,7 @@
         "end": "Semua di atas diimpor dari {{source}}",
         "endHandoff": "Semua di atas diimpor dari {{source}}. {{harness}} melanjutkan dari sini."
       },
-      "projectMenu": "Impor tugas proyek ini dari alat lain…",
+      "projectMenu": "Impor tugas…",
       "timeRangeAria": "Rentang waktu",
       "timeRangeAll": "Semua waktu",
       "timeRange7d": "7 hari terakhir",
@@ -4466,8 +4466,8 @@
         "tip_other": "{{count}} tugas menggunakan penyedia ini. Klik untuk melihat",
         "tipRunning_other": "{{count}} tugas menggunakan penyedia ini; {{running}} berjalan. Klik untuk melihat",
         "allShown_other": "Semua {{count}} tugas ditampilkan",
-        "smartRouting": "Grup model",
-        "hint": "Untuk mengurangi penggunaan penyedia ini, buka tugas dan ganti modelnya. Untuk tugas bertanda “Grup model”, lebih efektif menyesuaikan perutean.",
+        "smartRouting": "Perutean pintar",
+        "hint": "Untuk mengurangi penggunaan penyedia ini, buka tugas dan ganti modelnya. Untuk tugas bertanda “Perutean pintar”, lebih efektif menyesuaikan perutean.",
         "totalAtLeast": "Total {{amount}}+",
         "activeGroupAtLeast": "Aktif (<qty>{{amount}}+</qty>)",
         "idleGroupAtLeast": "Menganggur (<qty>{{amount}}+</qty>)",
@@ -5056,7 +5056,7 @@
         "paymentRequired": "Berbayar",
         "paymentUnlock": "Bayar untuk membuka",
         "enableModel": "Aktifkan model ini",
-        "capabilityGroupHint": "Tidak muncul di pemilih model obrolan; sakelar mengatur apakah fitur terkait menampilkannya.",
+        "capabilityGroupHint": "Tidak muncul di pemilih model. Sakelar menentukan apakah fitur terkait boleh memakai model ini.",
         "accessWriteFailed": "Pengaturan nonaktif gagal disimpan, coba lagi",
         "visibilityWriteFailed": "Pengaturan tampilan model gagal disimpan, coba lagi; jika masih gagal, mulai ulang Cindy.",
         "disabledGroup": "Nonaktif",
@@ -5213,22 +5213,22 @@
           "aria": "Saring menurut tipe model",
           "chat": "Obrolan"
         },
-        "hiddenGroup": "Tidak ditampilkan",
+        "hiddenGroup": "Disembunyikan",
         "management": {
           "brand": "Produsen"
         },
         "manage": {
           "title": "Model",
-          "selected": "{{count}} dipilih",
-          "hint": "Pakai sakelar untuk memilih model obrolan yang sering dipakai.",
+          "selected": "{{count}} ditampilkan",
+          "hint": "Sakelar menentukan model mana yang muncul di pemilih model. Mematikannya hanya menyembunyikan model; kamu tetap bisa memilihnya di “Disembunyikan” di bagian bawah pemilih.",
           "menu": "Kelola",
           "arrange": "Urutan daftar",
           "byBrand": "Kelompokkan menurut produsen",
           "byName": "Urutkan menurut nama model",
-          "selection": "Model yang sering dipakai",
-          "showAll": "Pilih semua model",
-          "hideAll": "Batalkan semua pilihan",
-          "reset": "Pulihkan pilihan bawaan",
+          "selection": "Tampilkan di pemilih model",
+          "showAll": "Tampilkan semua model",
+          "hideAll": "Sembunyikan semua model",
+          "reset": "Pulihkan visibilitas bawaan",
           "connectionRequired": "Tersedia setelah terhubung; model yang dipilih tetap disimpan."
         }
       },
@@ -5238,10 +5238,10 @@
         "detailNote": "Agent berjalan di {{device}}, memakai login dan kuota komputer itu. Untuk memakainya, pilih di daftar model ketika membuat tugas baru. Untuk mengubah penyedia ini, buka “Pengaturan → Penyedia model” di komputer tersebut.",
         "modelsTitle": "Model yang tersedia",
         "modelsEmpty": "Penyedia ini belum membuka model yang tersedia di komputer itu.",
-        "rowLabelGroup": "{{provider}} · {{device}} · Grup penyedia",
-        "groupBadge_one": "Grup Penyedia · {{count}} komputer",
-        "groupBadge_other": "Grup penyedia · {{count}} komputer",
-        "groupNote": "{{device}} menjadikan penyedia ini sebagai grup penyedia. Ketika kamu membuat tugas dengan memilihnya di daftar model, {{device}} membagikan tugas ke salah satu komputer di bawah menurut strategi grup, dan memindahkannya ke komputer lain bila komputer itu mengalami masalah. Selama {{device}} online, kamu bisa mengelola grup dan berbaginya lewat “Jarak jauh & berbagi” di sini.",
+        "rowLabelGroup": "{{provider}} · {{device}} · Grup komputer",
+        "groupBadge_one": "Grup komputer · {{count}} komputer",
+        "groupBadge_other": "Grup komputer · {{count}} komputer",
+        "groupNote": "{{device}} menjadikan penyedia ini sebagai grup komputer. Saat kamu memilihnya untuk membuat tugas baru, {{device}} memilih salah satu komputer di bawah ini untuk menjalankan tugas sesuai strategi grup. Jika komputer itu bermasalah, tugas otomatis dipindahkan ke komputer lain. Selama {{device}} online, kamu bisa mengelola grup dan akses berbaginya melalui “Jarak jauh & berbagi” di sini.",
         "groupMembersTitle": "Komputer dalam grup",
         "groupMembersFailed": "Status komputer dalam grup belum bisa dibaca sekarang.",
         "hiddenBanner": "Disembunyikan dari pemilih model di komputer ini. Favorit dan tugas yang sedang memakainya tidak terpengaruh."
@@ -5288,12 +5288,12 @@
           "rejected": "Penyedia ini menolak permintaan tersebut; daftar di bawah berasal dari pengambilan terakhir. Coba lagi nanti atau pakai penyedia lain.",
           "empty": "Penyedia ini kali ini tidak mengembalikan model yang bisa dipakai; daftar di bawah berasal dari pengambilan terakhir. Pastikan izin akunmu, lalu coba lagi."
         },
-        "suspendedBanner": "Penyedia ini sudah dinonaktifkan, kredensial tetap disimpan; modelnya baru tersedia lagi setelah diaktifkan",
+        "suspendedBanner": "Penyedia ini dinonaktifkan, jadi tugas baru dan fitur latar belakang tidak lagi memakainya. Kredensial tetap disimpan. Jika hanya tidak ingin melihatnya di pemilih model, sembunyikan saja.",
         "hiddenBanner": "Disembunyikan dari pemilih model. Tugas dan fitur latar belakang yang sedang memakainya tidak terpengaruh; saat dibutuhkan, kamu masih bisa memilihnya dari “Disembunyikan” di bagian bawah pemilih.",
         "remoteAccess": {
           "label": "Izinkan pemakaian jarak jauh",
           "description": "Jika aktif, komputer lain milikmu dan orang yang kamu beri akses bisa memakai model penyedia ini; Agent berjalan di komputer ini dengan login dan kuota komputer ini.",
-          "descriptionGroup": "Jika aktif, komputer lain milikmu dan orang yang kamu beri akses bisa memakai model penyedia ini; grup penyedia memilih satu komputer untuk menjalankan Agent.",
+          "descriptionGroup": "Jika aktif, komputer lain milikmu dan orang yang kamu beri akses bisa memakai model penyedia ini; grup komputer memilih satu komputer untuk menjalankan Agent.",
           "ariaLabel": "Izinkan komputer lain milikmu dan orang yang kamu beri akses memakai penyedia ini",
           "writeFailed": "Pengaturan pemakaian jarak jauh gagal disimpan, coba lagi",
           "followsPool": "Koneksi ini telah digabungkan ke '{{pool}}' dan mengikuti 'Izinkan dipanggil jarak jauh' miliknya — ubah di '{{pool}}'."
@@ -5822,7 +5822,7 @@
       "clearAria": "Lepas ikatan bot IM",
       "clearConfirm": {
         "title": "Lepas ikatan bot IM?",
-        "description": "Melepas ikatan akan menutup koneksi WebSocket dan menghapus App ID / App Secret / openId pemilik yang tersimpan di perangkat ini. Untuk memakainya lagi, buat ulang atau isi kembali kredensialnya.",
+        "description": "Melepas ikatan akan memutus koneksi bot dan menghapus kredensial serta ikatan pemilik yang tersimpan di perangkat ini. Kamu bisa memberi otorisasi lagi dengan memindai kode QR atau membuka tautan.",
         "confirm": "Lepas ikatan",
         "cancel": "Batal"
       },
@@ -6399,7 +6399,7 @@
     "memory": {
       "migrationPending": "Pengaturan memori sedang menunggu migrasi.",
       "title": "Memori",
-      "description": "Menyediakan memori per ruang kerja. Setelah mengubah pengaturan, biasanya perlu sesi Agent baru agar berlaku; kalau memori tidak normal, klik “Reset” atau matikan.",
+      "description": "Agent bisa terus mengingat hal tentang kamu dan proyekmu. Memori hanya disimpan di komputer ini. Perubahan sakelar berlaku pada sesi Agent berikutnya.",
       "entries": {
         "open": "Lihat Memori",
         "title": "Memori Tersimpan",
@@ -6417,13 +6417,13 @@
       },
       "maker": {
         "label": "Cindy",
-        "description": "Memori dikelola per entri Agent, bukan per model; dalam direktori kerja yang sama, tugas Claude Code dan Codex dapat berbagi memori.",
+        "description": "Dipakai bersama oleh Claude Code, Codex, dan Pi. Satu memori tentangmu, ditambah satu untuk setiap proyek.",
         "toggleAria": "Alihkan memori Cindy",
-        "resetAria": "Reset memori Cindy",
+        "resetAria": "Hapus semua memori Cindy",
         "resetConfirm": {
-          "title": "Reset memori Cindy?",
-          "description": "Ini akan menghapus permanen semua memori Cindy di semua proyek (tersimpan di direktori user-data, bukan di repo kode-mu). Tindakan ini tidak dapat dibatalkan.",
-          "confirm": "Reset",
+          "title": "Hapus semua memori Cindy?",
+          "description": "Memori tentangmu dan memori semua proyek akan dihapus permanen dan tidak bisa dipulihkan. Memori Rekan dan berkas di proyekmu tidak terpengaruh.",
+          "confirm": "Hapus semua memori",
           "cancel": "Batal"
         },
         "toast": {
@@ -6431,38 +6431,38 @@
           "disabled": "Memori Cindy dinonaktifkan",
           "deferredSuffix": " — tugas Codex yang berjalan akan menerapkannya setelah eksekusi yang sedang berjalan selesai",
           "toggleFailed": "Gagal mengalihkan memori Cindy",
-          "resetSuccess_one": "Memori Cindy direset — {{count}} direktori kerja dihapus",
-          "resetSuccess_other": "Memori Cindy direset — {{count}} direktori kerja dihapus",
-          "resetFailed": "Gagal mereset memori Cindy"
+          "resetSuccess_one": "Semua memori Cindy sudah dihapus",
+          "resetSuccess_other": "Semua memori Cindy sudah dihapus",
+          "resetFailed": "Gagal menghapus memori Cindy"
         }
       },
       "agents": {
         "claude-code": {
           "label": "Claude Code",
-          "description": "Semua model yang dipakai lewat entri Claude Code berbagi memori yang sama."
+          "description": "Saat memori Cindy dimatikan, Claude Code memakai memori bawaannya sendiri."
         },
         "codex": {
           "label": "Codex",
-          "description": "Semua model yang dipakai lewat entri Codex berbagi memori yang sama."
+          "description": "Saat memori Cindy dimatikan, Codex memakai memori bawaannya sendiri."
         }
       },
       "agent": {
         "toggleAria": "Alihkan memori {{label}}",
-        "resetAria": "Reset memori {{label}}",
+        "resetAria": "Hapus semua memori {{label}}",
         "toast": {
           "enabled": "Memori {{label}} diaktifkan",
           "disabled": "Memori {{label}} dinonaktifkan",
           "takesEffectSuffix": " — berlaku pada sesi Agent berikutnya",
           "toggleFailed": "Gagal memperbarui pengaturan memori",
-          "resetSuccess_one": "Memori {{label}} direset — {{count}} entri dihapus",
-          "resetSuccess_other": "Memori {{label}} direset — {{count}} entri dihapus",
-          "resetSuccessGeneric": "Memori {{label}} direset",
-          "resetFailed": "Gagal mereset memori"
+          "resetSuccess_one": "Semua memori {{label}} ({{count}} entri) sudah dihapus",
+          "resetSuccess_other": "Semua memori {{label}} ({{count}} entri) sudah dihapus",
+          "resetSuccessGeneric": "Semua memori {{label}} sudah dihapus",
+          "resetFailed": "Gagal menghapus memori"
         },
         "resetConfirm": {
-          "title": "Reset memori {{label}}?",
-          "description": "Ini akan menghapus permanen semua memori yang dikumpulkan {{label}} di semua proyek. Tindakan ini tidak dapat dibatalkan.",
-          "confirm": "Reset",
+          "title": "Hapus semua memori {{label}}?",
+          "description": "Semua memori milik {{label}} sendiri akan dihapus permanen dan tidak bisa dipulihkan. Memori yang disimpan saat kamu memakai {{label}} di luar Cindy mungkin ikut terhapus.",
+          "confirm": "Hapus semua memori",
           "cancel": "Batal"
         }
       },
@@ -7056,10 +7056,10 @@
         "toggleAria": "Gunakan login browser-mu",
         "confirmTitle": "Izinkan Agent memakai login browser-mu?",
         "confirmDescription": "Agent akan dapat membuka situs dengan akun yang sudah kamu masuki, termasuk email, penyimpanan awan, dan konsol internal perusahaan. Bisa dinonaktifkan kapan saja; sesudah itu data login yang disalin akan dihapus.",
-        "confirmDescriptionMac": "Agent akan dapat membuka situs dengan akun yang sudah kamu masuki, termasuk email, penyimpanan awan, dan konsol internal perusahaan. Membaca berkas login Chrome juga memerlukan “Akses Disk Penuh”. Bisa dinonaktifkan kapan saja; sesudah itu data login yang disalin akan dihapus.",
+        "confirmDescriptionMac": "Agent akan dapat membuka situs dengan akun yang sudah kamu masuki, termasuk email, penyimpanan awan, dan konsol internal perusahaan. Bisa dinonaktifkan kapan saja; sesudah itu data login yang disalin akan dihapus. Jika macOS meminta memilih folder, pilih folder profil browser yang ingin dipakai.",
         "confirm": "Gunakan login-mu",
-        "readDeniedTitle": "Akses Disk Penuh Diperlukan",
-        "readDeniedDescription": "Cindy memerlukan izin ini untuk membaca berkas login Chrome. Aktifkan Cindy di “Privasi & Keamanan → Akses Disk Penuh”, lalu kembali ke sini dan coba lagi.",
+        "readDeniedTitle": "Profil browser tidak bisa dibaca",
+        "readDeniedDescription": "Pilih salinan Cindy yang sedang berjalan di “Privasi & Keamanan → Akses Disk Penuh”. Jika macOS menawarkan “Pilih Folder”, pilih hanya folder profil browser yang diperlukan, lalu coba lagi.",
         "openFullDiskAccess": "Buka Pengaturan Sistem",
         "readDeniedLater": "Nanti saja",
         "toast": {
@@ -7231,7 +7231,7 @@
         "permissionIntro": {
           "title": "Aktifkan otomasi komputer",
           "description": "{{appName}} akan memasang atau menjalankan Cua Driver di komputer ini untuk membaca layar dan melakukan tindakan seperti mengklik dan mengetik. Aktifkan hanya saat kamu sendiri memulai tugas otomasi komputer.",
-          "macosDescription": "{{appName}} akan memasang atau membuka alur izin Cua Driver, dan mungkin berpindah ke Setelan Sistem macOS. Berikan dulu izin inti Aksesibilitas dan Rekam Layar untuk CuaDriver; setelah itu, macOS mungkin masih menampilkan konfirmasi tambahan untuk App tujuan atau tindakan tertentu. Konfirmasi permintaan itu hanya saat kamu sendiri memulai tugas Computer Use. Setelah selesai, kembali ke {{appName}} dan fitur akan diperiksa serta diaktifkan otomatis.",
+          "macosDescription": "{{appName}} akan memasang atau menjalankan Cua Driver di Mac ini untuk membaca layar dan melakukan tindakan seperti mengklik dan mengetik. Aktifkan hanya jika kamu sendiri yang memulai tugas otomasi komputer. Izinkan Rekam Layar untuk CuaDriver. Di System & App Protection Override, pilih aplikasi yang boleh dikendalikannya. Di versi macOS sebelumnya, aktifkan Aksesibilitas.",
           "confirm": "Lanjutkan",
           "cancel": "Nanti saja"
         },
@@ -7252,7 +7252,7 @@
         },
         "permissions": {
           "title": "Akses sistem",
-          "macosHint": "Computer Use memerlukan Aksesibilitas dan Rekam Layar. Saat dipakai, macOS mungkin masih menampilkan konfirmasi tambahan untuk App atau tindakan tertentu.",
+          "macosHint": "Izinkan Rekam Layar untuk CuaDriver. Di System & App Protection Override, pilih aplikasi yang boleh dikendalikannya. Di versi sebelumnya, aktifkan Aksesibilitas.",
           "accessibilityLabel": "Aksesibilitas",
           "screenRecordingLabel": "Rekam Layar",
           "grant": "Izinkan",
@@ -7304,8 +7304,8 @@
           "toggleFailed": "Gagal mengalihkan kontrol komputer langsung",
           "installFailed": "Gagal memasang cua-driver",
           "permissionFailed": "Izin Computer Use belum selesai",
-          "permissionPending": "Selesaikan dua izin sistem ini, lalu kembali ke sini dan klik “Periksa lagi”",
-          "permissionSettingsOpened": "Setelan izin sistem sudah dibuka. Setelah diizinkan, kembali ke sini dan klik “Periksa lagi”.",
+          "permissionPending": "Selesaikan otorisasi di Mac. Jika status masih belum diperbarui, klik “Periksa ulang”.",
+          "permissionSettingsOpened": "Setelan izin sistem sudah dibuka. Setelah diizinkan, kembali ke sini dan klik “Periksa ulang”.",
           "permissionSettingsMonitoring": "Setelan izin sistem sudah dibuka. Setelah izin diberikan, status diperbarui otomatis.",
           "openPermissionSettingsFailed": "Gagal membuka setelan izin sistem"
         }
@@ -7415,7 +7415,7 @@
     "sessionRuntimeFallback": {
       "cell": {
         "label": "Fallback model tugas otomatis",
-        "description": "Saat kegagalan koneksi atau kapasitas terjadi berulang, coba sumber lain yang terhubung untuk model yang sama, lalu model yang secara eksplisit direkomendasikan untuk Agent saat ini; Agent tidak diganti dan pilihan yang kamu simpan tidak diubah. Nonaktif secara default."
+        "description": "Saat terjadi kegagalan, perutean pintar mencoba model lain yang tersedia di dalamnya. Jika perlu berganti Agent, serah terima biasa dipakai dan pilihan yang tersimpan di tugas ikut diperbarui. Tugas lain mencoba sumber lain atau model yang direkomendasikan di Agent yang sama setelah gagal berulang kali. Nonaktif secara default."
       },
       "toggleAria": "Alihkan fallback model tugas otomatis",
       "toast": {
@@ -7875,7 +7875,7 @@
           "statusWorkspaces_one": "{{count}} workspace",
           "statusWorkspaces_other": "{{count}} workspace",
           "statusPendingSuffix_one": " ({{count}} menunggu)",
-          "statusPendingSuffix_other": "({{count}} menunggu)",
+          "statusPendingSuffix_other": " ({{count}} menunggu)",
           "statusOffKept_one": "Mati · {{count}} penghubungan workspace dipertahankan",
           "statusOffKept_other": "Mati · {{count}} penghubungan workspace dipertahankan",
           "removeCommunicationsConfirmDescription": "Akses komunikasi perangkat ini ke workspace tersebut akan dihapus; perangkat lain dan pengaturan penerimaan Bot tidak terpengaruh.",
@@ -8459,7 +8459,7 @@
           "clearFilter": "Hapus filter",
           "expand": "Bentangkan",
           "collapse": "Ciutkan",
-          "groupTitle": "Grup penyedia {{provider}}",
+          "groupTitle": "Grup komputer {{provider}}",
           "groupCount": "{{count}} total",
           "groupIdleSummary": "{{count}} anggota lain: {{online}} online · {{offline}} offline",
           "filter": {
@@ -8667,7 +8667,7 @@
     "tina": {
       "chat": {
         "title": "Obrolan",
-        "description": "Obrolan murni tanpa repositori; pilih “chat” di Slack, Telegram, X, atau Feishu / Lark, dan setiap jalur obrolan punya satu tugas sendiri."
+        "description": "Obrolan tanpa folder proyek. Jika aplikasi obrolan tidak menentukan proyek, model dan izin yang diatur di sini digunakan secara default."
       },
       "prefs": {
         "agentLabel": "Agent",
@@ -8707,7 +8707,7 @@
       "connectionIssue": {
         "device-removed": "Perangkat ini dikeluarkan dari akunmu. Keluar lalu masuk kembali di perangkat ini.",
         "auth-failed": "Sesi masuk sudah berakhir — masuk kembali",
-        "replaced": "Koneksi digantikan oleh instans lain dari perangkat ini",
+        "replaced": "Koneksi diambil alih oleh Cindy lain, di komputer ini atau di komputer lain yang dikenali sebagai komputer ini",
         "too-many-connections": "Jumlah koneksi untuk akun ini sudah mencapai batas",
         "version-mismatch": "Versi protokol tidak cocok — perbarui aplikasi",
         "unstable": "Koneksi terus terputus dan menyambung ulang — periksa jaringan, atau mulai ulang Cindy jika terus terjadi",
@@ -8739,7 +8739,7 @@
       "renameCancel": "Batal",
       "delete": "Hapus",
       "deleteTitle": "Hapus “{{name}}”?",
-      "deleteMessage": "Keluarkan perangkat ini dari akunmu dan putuskan akses jarak jauhnya. Tugas dan berkas di perangkat tetap disimpan; masuk kembali di perangkat itu untuk bergabung lagi.",
+      "deleteMessage": "Keluarkan perangkat ini dari akunmu dan putuskan akses jarak jauhnya. Tugas dan berkas di perangkat tetap disimpan; klik “Gabung lagi” di perangkat itu untuk memulihkannya.",
       "deleteOnlineHint": "Server saat ini belum mendukung penghapusan perangkat yang online. Coba lagi setelah layanan diperbarui.",
       "error": {
         "unavailable": "Layanan Device Link sementara tidak tersedia (belum diaktifkan di server atau ada masalah jaringan)",
@@ -8791,7 +8791,7 @@
         "label": "Jaringan lokal",
         "deniedHint": "Tanpa izin ini, komputer dan ponsel di jaringan yang sama tidak bisa terhubung langsung ke komputer ini; koneksi harus lewat relay dan jadi lebih lambat.",
         "promptedHint": "Klik Izinkan pada dialog macOS. Jika tidak ada dialog, buka Pengaturan Sistem untuk mengaktifkannya manual.",
-        "settingsHint": "Aktifkan Cindy di “Pengaturan Sistem › Privasi & Keamanan › Jaringan lokal”. Setelah kembali ke sini, pengaturan berlaku otomatis."
+        "settingsHint": "Di “Privasi & Keamanan”, buka “Jaringan lokal” dan aktifkan Cindy. Jika tidak ada di daftar, klik “+” untuk menambahkan aplikasi ini. Pengaturan berlaku begitu kamu kembali ke sini."
       },
       "actions": {
         "settings": "Pengaturan jarak jauh",
@@ -8943,18 +8943,18 @@
         "open": "Buka Plugin"
       },
       "replyTarget": {
-        "label": "Siapa yang membalas",
-        "cindy": "Tugas biasa",
+        "label": "Saat pesan masuk",
+        "cindy": "Mulai tugas baru",
         "cindyDescription": "Tiap obrolan punya tugasnya sendiri, tanpa memori rekan",
-        "cindyHint": "Ditangani sebagai tugas biasa di bilah samping memakai proyek dan model di bawah. Kamu juga bisa menetapkan rekan agar memori dan pengaturannya dipakai.",
-        "companionHint": "Pesan langsung masuk ke obrolanmu dengan {{name}}, dan setiap grup berjalan terpisah di bawah {{name}}. Model, izin, dan memori mengikuti {{name}}.",
+        "cindyHint": "Setiap obrolan mendapat tugasnya sendiri, sama seperti saat kamu membuat tugas baru di Cindy. Jika diserahkan ke rekan, ia akan mengingat apa yang pernah kalian bicarakan.",
+        "companionHint": "Pesan langsung masuk ke obrolanmu dengan {{name}}, jadi bisa kamu lanjutkan di komputer; {{name}} mengikuti setiap grup secara terpisah. {{name}} mengingat apa yang pernah kalian bicarakan di mana pun.",
         "companionHintOfficial": "{{name}} membalas dengan memori dan pengaturannya sendiri dan mengingat apa yang pernah kamu bicarakan. Obrolan di sini disimpan sebagai catatan terpisah dari obrolanmu dengan {{name}}.",
-        "openCompanion": "Pengaturan {{name}}",
-        "summary": "{{name}} membalas",
+        "openCompanion": "Memori dan pengaturan {{name}}",
+        "summary": "Diserahkan ke {{name}}",
         "missingCompanion": "Rekan tidak tersedia",
         "busy": "Bot ini masih punya pesan antre atau tugas berjalan. Beralih setelah selesai.",
         "updateFailed": "Tidak dapat beralih. Pastikan rekan masih tersedia lalu coba lagi.",
-        "companionSettingsHint": "Model, izin, dan memori",
+        "companionSettingsHint": "Memori, kepribadian, model, dan izin",
         "group": "Serahkan ke rekan · mengingat obrolanmu",
         "searchPlaceholder_one": "Cari {{count}} rekan",
         "searchPlaceholder_other": "Cari {{count}} rekan",
@@ -8970,7 +8970,7 @@
         "connected": "Terhubung",
         "available": "Aplikasi lain",
         "choose": "Pilih aplikasi obrolan",
-        "cindyReplies": "Tugas biasa",
+        "cindyReplies": "Mulai tugas baru",
         "official": "Bot resmi: {{status}}",
         "projects": "Proyek dan model",
         "projectsHint": "Model dan izin tiap proyek saat aplikasi obrolan atau plugin memulai tugas di sana",
@@ -9005,7 +9005,7 @@
           "discord": "Buat bot di Discord Developer Portal, lalu masukkan tokennya.",
           "feishu": "Buat aplikasi di platform terbuka Feishu atau Lark, lalu masukkan App ID dan App Secret.",
           "wechat": "Pindai kode QR untuk menghubungkan akun WeChat pribadi kamu.",
-          "wecom": "Buat bot pintar di konsol admin WeCom, lalu masukkan ID bot dan rahasianya.",
+          "wecom": "Pindai kode QR dengan WeCom untuk membuat bot cerdas, atau isi Bot ID dan Secret secara manual.",
           "dingtalk": "Buat aplikasi bot di DingTalk Open Platform, lalu masukkan ID klien dan rahasia kliennya."
         },
         "officialHint": "Tidak perlu menyiapkan aplikasi — langsung terhubung ke akun Cindy-mu.",
@@ -9065,9 +9065,9 @@
         "expand": "Bentangkan",
         "collapse": "Ciutkan",
         "groupCount_one": "{{count}} grup",
-        "groupCount_other": "{{count}} groups",
+        "groupCount_other": "{{count}} grup",
         "customCount_one": "{{count}} disesuaikan",
-        "customCount_other": "{{count}} customized",
+        "customCount_other": "{{count}} disesuaikan",
         "refresh": "Segarkan",
         "loading": "Memuat grup…",
         "loadFailed": "Grup tidak dapat dimuat. Coba Segarkan sebentar lagi.",
@@ -9129,7 +9129,7 @@
         "kindGroup": "Grup",
         "kindChannel": "Kanal",
         "channelCount_one": "{{count}} kanal",
-        "channelCount_other": "{{count}} channels",
+        "channelCount_other": "{{count}} kanal",
         "membersCount_one": "{{count}} terbuka untuk anggota",
         "membersCount_other": "{{count}} terbuka untuk anggota",
         "unnamedChannel": "Kanal tanpa nama ({{id}})",
@@ -10388,7 +10388,7 @@
             "authTitle": "Repositori privat",
             "authBody": "Autentikasi sepenuhnya bergantung pada konfigurasi Git sistem, dan Cindy tidak menyimpan kredensial Git apa pun. Cara SSH: key yang berfungsi harus sudah dikonfigurasi di komputer ini; bila organisasi mengaktifkan SAML SSO, key itu juga perlu diotorisasi untuk organisasi tersebut lewat Configure SSO di pengaturan SSH key GitHub. Cara HTTPS: pakai Personal Access Token yang disimpan oleh credential helper sistem.",
             "rulesTitle": "Aturan pemasangan",
-            "rulesBody": "ID Plugin unik secara global dan siapa cepat dia dapat—konflik dengan Plugin yang sudah terpasang diberi tahu secara eksplisit. Plugin yang id-nya memakai prefiks resmi yang dicadangkan ({{reservedGhostIdPrefixes}}) tidak bisa dipasang lewat tarik-lepas, pilih berkas, atau marketplace Plugin kustom. Izin yang dideklarasikan Plugin ditampilkan di halaman detail; setelah mengeklik pasang, pemasangan langsung selesai dan Plugin otomatis aktif, tanpa dialog konfirmasi izin tambahan.",
+            "rulesBody": "ID Plugin unik secara global dan siapa cepat dia dapat. Cindy akan memberi tahu jika ID bentrok dengan Plugin yang sudah terpasang. Plugin yang ID-nya diawali dengan prefiks resmi yang dicadangkan ({{reservedGhostIdPrefixes}}) tidak bisa dipasang dengan menyeret paket, memilih berkas, atau menggunakan marketplace Plugin kustom. Izin yang dideklarasikan Plugin ditampilkan di halaman detail. Saat kamu pertama kali memasang Plugin secara manual, Cindy akan memintamu mengonfirmasi izin yang diminta Plugin tersebut. Plugin otomatis aktif setelah terpasang.",
             "copy": "Salin panduan",
             "copied": "Panduan disalin ke clipboard.",
             "copyFailed": "Gagal menyalin. Coba lagi."
@@ -10678,8 +10678,8 @@
         "hostTools_controlDetail": "Memakai alat tugas Cindy untuk mengubah, mengarsipkan, memulihkan, dan mengendalikan tugas serta proyek yang ada, dan mengimpor berkas tugas native di komputer ini.",
         "hostTools_handoff": "Pesan tugas",
         "hostTools_handoffDetail": "Memakai alat tugas Cindy untuk mengirim pesan ke tugas yang sudah ada. Operasi yang membutuhkan konteks tugas saat ini harus menyebut tugasnya secara eksplisit.",
-        "hostTools_usage": "Membaca penggunaan langganan",
-        "hostTools_usageDetail": "Membaca identitas akun, paket, jendela kuota, dan waktu pembaruan langganan Claude dan Codex yang terhubung ke akun Cindy-mu di komputer ini. Tidak bisa membaca email, kredensial, berkas, atau data komputer lain, dan tidak bisa mengubah akun",
+        "hostTools_usage": "Membaca penggunaan dan status grup komputer",
+        "hostTools_usageDetail": "Membaca identitas akun Claude/Codex yang terhubung di komputer ini untuk akun Cindy saat ini, paket, jendela kuota, dan waktu pembaruan, serta penggunaan harian/per model yang tercatat di komputer ini atau komputer berizin lain pada akun yang sama, perkiraan biaya, konfigurasi dan status grup komputer, serta identitas, nama, dan avatar anggota dan perangkat yang terlihat. Tidak dapat membaca email login langganan, direktori akun, fingerprint internal, kredensial, atau berkas; tidak dapat mengubah akun atau pengaturan. Juga dapat membaca kuota tugas yang bisa kamu akses, termasuk di komputer berizin pada akunmu atau lewat berbagi yang mengizinkan kuota dilihat.",
         "hostTools_github": "PR GitHub dan kaitan dengan Tugas",
         "hostTools_githubDetail": "Di komputer ini atau komputer lain yang terhubung ke akun Cindy yang sama, baca status, perubahan, dan detail pull request GitHub, serta temukan atau kelola tautan antara pull request dan Tugas.",
         "hostTools_settings": "Pengaturan aplikasi",
@@ -10719,8 +10719,8 @@
         "runtimeDefaultOnDetail": "Di semua tugas di komputer ini, plugin dapat membaca dan menyesuaikan isi yang dikirim ke model, termasuk system prompt dan riwayat percakapan. Jika gagal atau melewati batas waktu, permintaan dikirim apa adanya. Pengaturan ini berhenti berlaku setelah plugin dinonaktifkan atau dihapus.",
         "agentErrand": "Bisa membuat tugas, menjalankan pekerjaan, dan membaca hasilnya",
         "agentErrandDetail": "Tugas yang dibuat akan muncul di daftar tugas Cindy, tempat kamu bisa melihat prosesnya dan melanjutkan obrolan.",
-        "agentSchedule": "Bisa memintamu membuat otomatisasi",
-        "agentScheduleDetail": "Ia hanya bisa membuka panel otomatisasi baru dengan isian yang sudah terisi; keputusan membuatnya ada padamu—pilih model di panel lalu simpan sendiri. Setelah dibuat, Cindy menjalankannya sesuai jadwal yang kamu atur, dan mungkin menimbulkan biaya model.",
+        "agentSchedule": "Bisa memintamu membuat otomasi",
+        "agentScheduleDetail": "Ia hanya bisa membuka panel otomasi baru dengan isian yang sudah terisi; keputusan membuatnya ada padamu—pilih model di panel lalu simpan sendiri. Setelah dibuat, Cindy menjalankannya sesuai jadwal yang kamu atur, dan mungkin menimbulkan biaya model. Untuk Plugin yang mendukung sinkronisasi perangkat, kamu juga bisa mengonfirmasi komputer mana yang menjalankan otomasi.",
         "nodeRuntime": "Bisa menjalankan program Node bawaan Plugin di komputer ini",
         "nodeMcp": "Bisa menjalankan stdio MCP bawaan Plugin di komputer ini",
         "nodeRuntimeDetail": "Risiko tinggi: sama seperti kamu, ia bisa membaca atau mengubah berkas lokal yang bisa diakses akunmu, mengakses jaringan, dan menjalankan program lain. Cindy tidak bisa membatasinya dengan sandbox browser.",
@@ -10774,16 +10774,16 @@
         "subscribeStartTurn": "Bisa memilih model sebelum setiap balasan di tugas terpilih",
         "subscribeStartTurnDetail": "Hanya bila kamu memilih Plugin ini untuk sebuah tugas, pesan ini dibaca dan Plugin memilih model yang terhubung, tingkat penalaran, serta Fast. Bila error, ditangani sesuai pengaturan tugas tersebut, dan Plugin tidak bisa menyetujui tindakan untukmu.",
         "subscribeModelRequest": "Bisa memproses setiap permintaan model di tugas terpilih",
-        "subscribeModelRequestDetail": "Hanya bila kamu memilih Plugin ini untuk sebuah tugas, isi permintaan yang dikirim ke model dibaca dan diproses, serta model dan parameternya bisa disesuaikan. Saat ini hanya mendukung Pi lokal; bila error, ditangani sesuai pengaturan tugas, dan kredensial koneksi tidak disertakan.",
+        "subscribeModelRequestDetail": "Hanya tugas yang kamu atur untuk memakai Plugin ini yang membagikan permintaan modelnya. Plugin dapat membaca dan menulis ulang seluruh konteks percakapan, output alat, dan parameter yang dikirim ke model (termasuk muatan besar) di Pi, Claude Code, dan Codex lokal. Bila terjadi error, ditangani sesuai pengaturan tugas. Kredensial koneksi tidak disertakan.",
         "subscribeToolCall": "Dapat menangani panggilan alat untuk tugas yang dipilih",
         "subscribeToolCallDetail": "Dapat membaca, mengubah, atau menolak parameter alat; dukungan aktual bergantung pada Engine; tidak dapat menyetujui operasi untukmu.",
         "subscribeToolResult": "Dapat menangani hasil alat untuk tugas yang dipilih",
-        "subscribeToolResultDetail": "Dapat membaca hasil, menambah konteks atau menulis ulang hasil sesuai kemampuan Engine; tidak dapat membatalkan operasi yang sudah dijalankan.",
+        "subscribeToolResultDetail": "Dapat membaca hasil alat secara lengkap (termasuk keluaran besar), lalu menambah konteks atau mengganti hasil sesuai kemampuan Engine; tidak dapat membatalkan operasi yang sudah dijalankan.",
         "subscribeStartTask": "Bisa memilih model untuk tugas baru",
         "subscribeStartTaskDetail": "Saat tugas baru memakai model yang disediakannya, ia membaca pesan pertama dan memilih satu dari model yang terhubung. Titik masuk ini hanya berjalan sekali, sebelum pesan pertama dikirim.",
         "card": "Merender kartu pesan",
-        "cardExternalLink": "Kartu bisa mendeklarasikan tautan eksternal yang dibuka di browser setelah kamu konfirmasi",
-        "cardExternalLinkDetail": "Tautan di kartu memunculkan dialog konfirmasi saat diklik, dan URL baru dibuka di browser sistem setelah kamu setujui; hanya alamat http/https yang diizinkan.",
+        "cardExternalLink": "Mengeklik tautan eksternal di kartu langsung membuka browser",
+        "cardExternalLinkDetail": "Mengeklik tautan di kartu langsung membuka URL di browser sistem. Hanya alamat http/https yang diizinkan.",
         "notify": "Bisa menampilkan tips sistem (banner ringan di bagian atas layar)",
         "notifyDetail": "Isi tips disediakan Plugin ini dan diberi label namanya; tips hilang sendiri dan tidak mengganggu pekerjaanmu.",
         "badge": "Bisa menyalakan tanda belum dibaca di entri Plugin",
@@ -10847,7 +10847,7 @@
         "nodeChildSpawnDetail": "Hanya berkas JS yang dideklarasikan di dalam paketnya sendiri yang dapat dijalankan (izin lokal sama dengan program utama); perintah sembarang tidak dapat dijalankan. Sub-proses ikut ditutup saat Plugin dinonaktifkan atau keluar.",
         "skill": "Menambahkan Skill “{{name}}” ke asisten AI-mu",
         "skillDetail": "Skill adalah berkas instruksi yang dimuat dan dijalankan AI sebagai instruksinya sendiri, dengan seluruh izinmu, di Claude Code dan Codex, di semua proyek — tidak dibatasi sandbox Plugin ini. Skill tetap tersedia selama Plugin aktif dan dihapus saat Plugin dinonaktifkan atau dilepas; mematikan Plugin untuk satu folder tidak menyembunyikannya. Teks lengkap Skill tidak dapat dipratinjau di sini — pasang hanya Plugin yang kamu percaya.",
-        "routineEvents": "Peristiwa Rutinitas",
+        "routineEvents": "Peristiwa otomasi",
         "mcpUi": "Dapat menampilkan halaman interaktif di obrolan",
         "mcpUiDomains": "Domain yang bisa dihubungi halaman: {{domains}}",
         "mcpAppOnly": "Hanya halaman",
@@ -11019,7 +11019,7 @@
           "updated": "Plugin telah diperbarui.",
           "empty": "Belum ada versi yang dapat dipasang.",
           "sign-in": "Masuk ke GitHub untuk memeriksa pembaruan.",
-          "forbidden": "Login GitHub saat ini tidak memiliki izin membaca repositori privat ini.",
+          "forbidden": "Tidak bisa membaca GitHub Release. Periksa tautan repositori dan akses akun GitHub-mu.",
           "unavailable": "Tidak dapat memeriksa atau memasang pembaruan; coba lagi."
         },
         "customSlotTitle": "Area pengaturan kustom Plugin",
@@ -11184,12 +11184,12 @@
         "cancel": "Batal"
       },
       "library": {
-        "title": "Pustaka karya persisten",
+        "title": "Penyimpanan Plugin",
         "loading": "Memuat info pustaka…",
         "loadFailed": "Gagal memuat info pustaka",
         "refresh": "Muat ulang",
         "locationLabel": "Lokasi penyimpanan",
-        "locationDefault": "Lokasi yang dikelola Cindy (folder data sistem)",
+        "locationDefault": "Lokasi default Cindy",
         "locationCustomPrefix": "Kustom:",
         "usageLabel": "Pemakaian",
         "filesUnit": "berkas",
@@ -11544,7 +11544,7 @@
         "review": {
           "pending": "Menunggu tinjauan",
           "approved": "Disetujui",
-          "rejected": "Dikembalikan",
+          "rejected": "Ditolak",
           "published": "Sudah tayang",
           "superseded": "Digantikan oleh pengajuan berikutnya",
           "legacy_unverified": "Revisi historis tidak dapat diverifikasi",
@@ -11573,7 +11573,7 @@
           "submitted": "Terkirim",
           "metadata_updated": "Informasi tampilan diperbarui",
           "approved": "Disetujui",
-          "rejected": "Dikembalikan",
+          "rejected": "Ditolak",
           "enabled": "Sudah tayang",
           "disabled": "Sudah tidak tayang",
           "archived": "Diarsipkan",
@@ -11677,7 +11677,7 @@
         "notSubmitted": "Belum dikirim untuk ditinjau",
         "publishingVersion": "Versi yang ditinjau · {{version}}",
         "refreshSummary": "Periksa lagi",
-        "versionConsumedHint": "Setelah pengajuan diterima untuk ditinjau, nomor versi ini tidak bisa dipakai lagi; setelah dibatalkan atau dikembalikan pun nomor versinya harus diganti.",
+        "versionConsumedHint": "Setelah pengajuan diterima untuk ditinjau, nomor versi ini tidak bisa dipakai lagi; setelah dibatalkan atau ditolak pun nomor versinya harus diganti.",
         "cancelReview": "Batalkan tinjauan ini",
         "cancelReviewTitle": "Batalkan tinjauan {{name}} {{version}}?",
         "cancelReviewDescription": "Pembatalan tidak memengaruhi versi yang sedang tayang. {{version}} sudah dikirim untuk ditinjau, jadi setelah ini harus memakai nomor versi baru.",
@@ -12803,7 +12803,7 @@
     "includedLabel": "Termasuk {{name}}",
     "capacityLine": "Sisa {{remaining}} / penuh {{full}} (~{{tokens}} token)",
     "capacityLineNoTokens": "Sisa {{remaining}} / penuh {{full}}",
-    "smartRouteHeader": "Grup model · {{route}}",
+    "smartRouteHeader": "Perutean pintar · {{route}}",
     "autoSwitchBadge": "Pindah otomatis",
     "selectedProvider": "Dipakai",
     "currentSelection": "Dipilih",
@@ -13345,10 +13345,10 @@
       "svnSelectFile": "Pilih berkas untuk membaca perubahannya.",
       "emptyDescGit": "Worktree git saat ini tidak punya perubahan staged atau unstaged.",
       "filterEmptyTitle": "Tidak ada perubahan pada filter ini",
-      "filterEmptyDesc": "Tidak ada perubahan git yang bisa ditampilkan dengan filter atau pengaturan saat ini.",
+      "filterEmptyDesc": "Tidak ada perubahan yang bisa ditampilkan dengan filter atau pengaturan saat ini.",
       "noSessionTitle": "Belum ada tugas",
       "noSessionDesc": "Pilih tugas lokal untuk melihat perubahan worktree git-nya.",
-      "loadingTitle": "Membaca perubahan git",
+      "loadingTitle": "Membaca perubahan",
       "loadingDesc": "Panel mempertahankan konten sebelumnya sampai pembacaan selesai.",
       "errorTitle": "Gagal membaca",
       "refresh": "Muat ulang",
@@ -14303,7 +14303,7 @@
       "pinFailed": "Gagal mengubah status semat Rekan",
       "hideFailed": "Gagal mengubah status sembunyi Rekan",
       "moreActions": "Tindakan lain untuk {{name}}",
-      "viewIcons": "Ikon",
+      "viewIcons": "Avatar",
       "showCollapsedTeammateAvatars": "Tampilkan avatar saat diciutkan",
       "sectionExpand": "Bentangkan Rekan",
       "showLess": "Ciutkan",
@@ -14432,7 +14432,7 @@
       "discard": "Buang perubahan",
       "continueEditing": "Lanjut mengubah"
     },
-    "profileSaveFailed": "Pengaturan Rekan tidak dapat disimpan. Tidak ada perubahan yang diterapkan.",
+    "profileSaveFailed": "Pengaturan Rekan tidak dapat disimpan.",
     "profileSaveOffline": "Tidak dapat terhubung ke komputer Rekan. Pulihkan koneksi, lalu simpan lagi.",
     "modelLabel": "Model",
     "modelUnavailable": "{{model}} (tidak tersedia saat ini)",
@@ -14807,7 +14807,7 @@
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} tidak bisa membalas: perangkat Rekan sudah mencapai batas tugas jarak jauh.\nMinta pemilik Rekan mengarsipkan tugas yang tidak dipakai, atau minta pemilik komputer jarak jauh menaikkan batas di “Jarak jauh & berbagi”.",
           "REMOTE_TOTAL_LIMIT": "{{name}} tidak bisa membalas: komputer jarak jauh sudah mencapai batas total tugas jarak jauh.\nMinta pemilik komputer itu melepaskan tugas yang tidak dipakai atau menaikkan batas di “Jarak jauh & berbagi”.",
-          "IMAGE_INPUT_UNSUPPORTED": "{{name}} tidak bisa membalas: model saat ini tidak mendukung gambar.\nPilih model yang mendukung gambar, atau aktifkan dan konfigurasikan model visi di “Pengaturan → Personalisasi → Jembatan visi”, lalu kirim ulang pesanmu.",
+          "IMAGE_INPUT_UNSUPPORTED": "{{name}} tidak bisa membalas: model saat ini tidak mendukung gambar.\nGanti ke model yang mendukung gambar, lalu coba lagi.",
           "MODEL_UNAVAILABLE": "{{name}} tidak bisa membalas: tidak ada model yang tersedia.",
           "AUTH_REQUIRED": "{{name}} tidak bisa membalas: koneksi model perlu autentikasi ulang.\nSambungkan lagi penyedia model terkait di Pengaturan, lalu kirim ulang pesanmu.",
           "RATE_LIMITED": "{{name}} tidak bisa membalas: permintaan ke model terlalu sering.\nKirim ulang nanti, atau pilih model lain yang tersedia.",
@@ -14815,7 +14815,7 @@
           "QUOTA_EXCEEDED": "{{name}} tidak bisa membalas: penggunaan model sudah mencapai batas.\nPeriksa kuota penyedia terkait, atau pilih model lain yang tersedia.",
           "NETWORK_ERROR": "{{name}} tidak bisa membalas: koneksi jaringan gagal.\nPeriksa jaringan atau Proxy, lalu kirim ulang pesanmu.",
           "RUNTIME_TIMEOUT": "{{name}} melewati batas waktu untuk membalas.\nKirim ulang pesanmu, atau pilih model lain yang tersedia.",
-          "RUNTIME_ERROR": "{{name}} tidak bisa membalas kali ini.\nKirim ulang pesanmu; jika masih gagal, periksa log dan laporkan masalahnya."
+          "RUNTIME_ERROR": "{{name}} tidak bisa membalas kali ini.\nCoba kirim ulang. Jika masih gagal, periksa detail error atau kirim masukan."
         },
         "runtimeFailureDiagnostic": {
           "show": "Lihat detail kesalahan",
@@ -14870,8 +14870,8 @@
         "projectDirNone": "Belum dipilih",
         "projectDirChoose": "Pilih folder",
         "projectDirChange": "Ganti folder",
-        "projectDirClear": "Hapus folder",
-        "projectDirNote": "Rekan bekerja di sini saat pembagian kerja. Boleh dikosongkan; grup ini akan memakai foldernya sendiri. Jika kamu memilih proyek git, setiap pembagian kerja membuka worktree dan branch baru, jadi kode yang sedang kamu kerjakan tidak tersentuh.",
+        "projectDirClear": "Hapus pilihan folder",
+        "projectDirNote": "Pilih proyek yang sudah ada di komputer ini. Jika tidak ada yang dipilih, proyek yang cocok dengan repositori diutamakan, lalu proyek milik Rekan yang mengerjakan tugasnya. Pembagian kerja di proyek Git memakai worktree terpisah.",
         "autoContinueSaveFailed": "Gagal menyimpan serah terima langkah. Coba lagi.",
         "projectDirNotRegistered": "Tambahkan folder ini sebagai proyek di Cindy, lalu pilih lagi.",
         "projectDirSaveFailed": "Gagal menyimpan folder proyek. Pastikan foldernya masih ada, lalu coba lagi.",
@@ -15165,7 +15165,7 @@
         "loginRequired": "Masuk ke akunmu dulu, lalu coba lagi.",
         "requestFailed": "Layanan obrolan sementara tidak bisa dihubungi. Coba lagi nanti.",
         "copyFailed": "Gagal menyalin. Pilih tautannya dan salin secara manual.",
-        "createDescription": "Rekan bisa dipilih, atau buat grup dulu lalu undang teman untuk bergabung.",
+        "createDescription": "Setelah grup dibuat, kamu bisa mengundang orang dan menambahkan Rekan.",
         "settings": {
           "assistantComputer": "Komputer pelaksana",
           "chooseComputer": "Pilih komputer",
@@ -15266,15 +15266,15 @@
           "replyModeAssistant": "Balasan Cindy",
           "replyModeAssistantNote": "Dijawab oleh Cindy di grup.",
           "work": "Pembagian kerja",
-          "ownFolder": "Folder milik grup",
+          "ownFolder": "Otomatis",
           "projectDirHint": "Hanya berlaku di komputer ini.",
-          "projectDirClearHint": "Pakai folder milik grup",
+          "projectDirClearHint": "Kembali ke pemilihan proyek otomatis",
           "project": "Proyek",
           "projectCaption": "Balasan dan pembagian kerja Rekan dilakukan di proyek ini. Repositori dibagikan ke seluruh grup, foldernya hanya ada di komputer ini.",
           "githubRepo": "Repositori GitHub",
-          "githubRepoHint": "Isi owner/name. Komputer tanpa folder terpilih memakai proyek ini di perangkatnya; kalau tidak ada, akan diunduh otomatis.",
+          "githubRepoHint": "GitHub · owner/name",
           "repository": "Repositori",
-          "repositoryHint": "GitHub: isi owner/name. GitLab (termasuk yang di-host sendiri), CNB, dan lainnya: tempel tautan repo. Komputer tanpa folder terpilih memakai salinan proyek ini di komputernya, atau mengunduhnya otomatis.",
+          "repositoryHint": "Untuk GitHub, masukkan owner/name. Kamu juga bisa menempelkan URL repositori. Cindy mencari proyek di komputer ini yang menjadi satu-satunya kecocokan.",
           "repositoryPlaceholder": "owner/name atau tautan repo",
           "githubRepoSaveFailed": "Repositori tidak tersimpan. Periksa lalu coba lagi.",
           "folderRepoFilled": "Repo {{repo}} sudah diisi dari folder ini; komputer anggota grup lain juga akan memakainya.",
@@ -15578,7 +15578,7 @@
       "footnote": "Teks ini masuk ke konteks identitas Rekan; pengaturan kepribadian cepat disimpan terpisah dan tidak tertimpa saat teks ini diubah."
     },
     "welcome": {
-      "generic": "Hai, ini {{name}}. Ke depannya sampaikan saja langsung apa yang kamu butuhkan; tempat ini akan dijelajahi dulu.",
+      "generic": "Hai, ini {{name}}. Sampaikan saja langsung apa yang kamu butuhkan.",
       "withUser": "Hai {{userName}}, aku {{name}}. Tinggal bilang apa yang kamu butuhkan."
     },
     "invitation": {
@@ -15838,8 +15838,8 @@
       "transferBusy": "{{name}} masih membalas. Pindahkan setelah giliran ini selesai",
       "targetUnavailable": "“{{device}}” sedang tidak tersedia; perangkat itu harus online dan menyalakan kontrol jarak jauh",
       "projectMoveRefused": "“{{device}}” belum bisa menerima {{name}}. Pilih komputer lain.",
-      "skillTargetOutdated": "Skill di {{name}} punya isi lebih dari 64 KB, yang tidak bisa diterima Cindy versi lama di “{{device}}”. Perbarui Cindy di komputer itu sebelum memindahkan buddy-mu. Buddy-mu tetap di komputer asal",
-      "skillTargetOutdated_skill": "Cindy versi lama di “{{device}}” tidak bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer tujuan lalu coba lagi.",
+      "skillTargetOutdated": "“{{device}}” tidak bisa menerima Skill dengan isi lebih dari 64 KB. {{name}} masih berjalan di komputer asal. Pilih komputer lain.",
+      "skillTargetOutdated_skill": "“{{device}}” tidak bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal. Pilih komputer lain.",
       "projectUnavailableItem": "Pindah ke “{{device}}” · dukungan proyek terbatas",
       "projectUnavailableMeta": "Dukungan proyek terbatas",
       "projectUnavailableNote": "Riwayat obrolan tetap tersinkron. Aturan proyek dan otomasi tidak berlaku di “{{device}}”.",
@@ -15853,8 +15853,8 @@
       },
       "targetOutdatedItem": "Pindah ke “{{device}}” · Cindy versi lama",
       "targetOutdatedMeta": "Cindy versi lama",
-      "olderTargetNote": "Di “{{device}}” ada Cindy versi lama, jadi {{name}} berjalan dengan cara lama di sana: riwayat obrolan tetap tersinkron, tetapi aturan proyek dan otomasi tidak berlaku di sana.",
-      "targetOutdated": "Cindy di “{{device}}” versinya lebih lama dan belum bisa menjalankan {{name}}. Perbarui Cindy di komputer itu dulu",
+      "olderTargetNote": "Riwayat obrolan tetap tersinkron. Aturan proyek dan otomasi baru berlaku setelah Cindy di “{{device}}” diperbarui.",
+      "targetOutdated": "“{{device}}” belum bisa menerima {{name}}. Perbarui Cindy di komputer itu, atau pilih komputer lain.",
       "desktopSkillTargetOutdated": "“{{device}}” belum bisa menerima Skill berisi lebih dari 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer itu atau ",
       "desktopSkillTargetOutdated_skill": "“{{device}}” belum bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal",
       "shadowTitle": "Rekan ini sudah berjalan di “{{device}}”",
@@ -15879,7 +15879,7 @@
       "arrivingLater": "{{name}} sudah dipindahkan ke komputer ini dan masih disiapkan; nanti akan muncul di daftar Rekan",
       "arrivalPermissions": "{{name}} sekarang berjalan dengan izin bawaan komputer ini.",
       "arrivalModel": "Model pilihan {{name}} sebelumnya tidak tersedia di komputer ini, jadi diganti dengan model bawaan komputer ini.",
-      "arrivalModelSetup": "{{name}} ada di komputer ini, tetapi belum ada model yang tersedia. Hubungkan penyedia model atau pilih model di pengaturan rekan ini pada Model.",
+      "arrivalModelSetup": "{{name}} sudah tiba di komputer ini, tetapi belum punya model yang bisa dipakai. Hubungkan penyedia model, atau atur model default rekan di Penyedia model → Perutean pintar.",
       "modelSetupHint": "Komputer ini tidak punya model rekan yang bisa dipakai. Atur default rekan di Penyedia → Perutean pintar. Cindy akan mencoba lagi otomatis.",
       "arrivalPartialContent": "{{name}} sekarang berjalan di komputer ini, meski beberapa item tersinkron tidak dapat dipulihkan. Salinan cloud-nya tetap utuh.",
       "missingProfileTitle": "Mulai {{name}} dengan profil default?",
@@ -16278,7 +16278,7 @@
       "collapse": "Tutup",
       "tapForMoreHint": "Klik untuk transkrip & pengaturan",
       "startConversation": "Mulai obrolan suara",
-      "settingsHint": "Pilih model suara dan Voice untuk Rekan ini. Setelah pengaturan selesai, mulai obrolan suara dari kolom pesan.",
+      "settingsHint": "Saat panggilan memakai sintesis suara, panggilan dan pembacaan pesan memakai model dan suara di bawah ini.",
       "previewNeedsChat": "Mulai obrolan dengan Rekan ini untuk mencoba pratinjau.",
       "voiceId": "Voice ID",
       "manualVoice": "Masukkan Voice ID secara manual",
@@ -16337,7 +16337,7 @@
         "speaking": "Membacakan…",
         "paused": "Dijeda · mikrofon nonaktif",
         "notStarted": "Panggilan belum dimulai",
-        "error": "Dijeda · mikrofon nonaktif",
+        "error": "Koneksi suara terputus · mikrofon nonaktif",
         "question": "Menunggu pilihan · sebutkan nomor atau nama opsi",
         "confirmation": "Menunggu konfirmasimu · mikrofon nonaktif",
         "preparing": "Menyiapkan suara…",
@@ -16551,15 +16551,15 @@
     "crossAgentConvert": {
       "asking": {
         "title": "Pakai pengaturan proyek ini dengan {{targetAgent}} juga?",
-        "description": "Ruang kerja ini memuat konfigurasi tingkat proyek untuk {{sourceAgent}}. Buat konfigurasi yang sesuai untuk {{targetAgent}}? Perubahan hanya ditulis di dalam ruang kerja ini.",
+        "description": "Proyek ini sudah punya pengaturan berikut untuk {{sourceAgent}}. Kamu bisa menyimpan salinannya di sini untuk {{targetAgent}}, atau memulai tugas tanpa menambahkannya.",
         "primary": "Tambahkan ke {{targetAgent}}",
-        "cancel": "Jangan sekarang"
+        "cancel": "Mulai tugas sekarang"
       },
       "running": {
-        "title": "Mengonversi konfigurasi…",
-        "description": "Menulis konfigurasi ruang kerja untuk {{targetAgent}}. Jangan tutup jendelanya.",
-        "primary": "Konversi",
-        "cancel": "Jangan sekarang"
+        "title": "Menambahkan pengaturan proyek…",
+        "description": "Menyimpan pengaturan untuk {{targetAgent}} di proyek ini.",
+        "primary": "Menambahkan…",
+        "cancel": "Mulai tugas sekarang"
       },
       "items": {
         "agents-md": "Instruksi dan panduan proyek",
@@ -17012,7 +17012,7 @@
           "reasoningDominated": "Proses berpikir menghabiskan sebagian besar anggaran output, jadi balasannya mungkin tidak lengkap. Sebaiknya turunkan tingkat penalaran, atau padatkan dulu riwayat obrolan, lalu lanjutkan.",
           "generic": "Model sudah mencapai batas panjang output, jadi balasan giliran ini mungkin tidak lengkap. Kirim pesan baru untuk melanjutkan; kalau terus terjadi, turunkan tingkat penalaran atau padatkan dulu riwayat obrolan.",
           "join": "{{usage}} {{guidance}}",
-          "silentStopExhausted": "Model beberapa kali berturut-turut mengembalikan respons kosong, jadi kelanjutan otomatis dijeda."
+          "silentStopExhausted": "Respons kosong terdeteksi. Kelanjutan otomatis dijeda."
         },
         "permission": {
           "autoReviewUnavailable": "Peninjauan otomatis tidak selesai. Konfirmasi apakah tindakan ini diizinkan.",
@@ -18164,7 +18164,7 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Berjalan di {{device}}",
         "providerGroupRunningHere": "Berjalan di komputer ini",
-        "providerGroupUnassigned": "Grup penyedia memilih komputer saat tugas dimulai; penggunaan lalu ditampilkan untuk komputer itu",
+        "providerGroupUnassigned": "Grup komputer memilih komputer saat tugas dimulai; penggunaan lalu ditampilkan untuk komputer itu",
         "routeTaskEffort": "Tingkat penalaran hanya untuk tugas ini (rute “{{name}}” tidak berubah)"
       },
       "speed": {
@@ -18243,27 +18243,27 @@
         },
         "acp": {
           "ask": {
-            "label": "Tanya setiap kali",
+            "label": "Izin default",
             "description": "Kamu mengonfirmasi saat Agent meminta izin. Cindy tidak dapat memblokir tindakan yang tidak diminta Agent."
           },
           "default": {
-            "label": "Bawaan",
+            "label": "Izin default",
             "description": "Berjalan sesuai cara bawaan Agent; kamu mengonfirmasi permintaan izinnya."
           },
           "acceptEdits": {
-            "label": "Terima edit",
+            "label": "Setujui perubahan otomatis",
             "description": "Agent mengedit file langsung; kamu mengonfirmasi permintaan izin lainnya."
           },
           "auto": {
-            "label": "Otomatis",
-            "description": "Agent memutuskan apa yang perlu dikonfirmasi; kamu mengonfirmasi permintaan yang dibuatnya."
+            "label": "Peninjauan otomatis",
+            "description": "Agent memutuskan apa yang perlu ditinjau, dan model AI menyetujui permintaan izinnya; kamu mengonfirmasi saat diperlukan."
           },
           "plan": {
-            "label": "Hanya rencana",
+            "label": "Mode rencana",
             "description": "Agent hanya menganalisis dan merencanakan; tidak mengedit file."
           },
           "bypassPermissions": {
-            "label": "Izinkan semua",
+            "label": "Akses penuh",
             "description": "Setiap izin yang diminta Agent diberikan otomatis."
           }
         }
@@ -19458,8 +19458,8 @@
       "failed": "Gagal membuat gambar, coba lagi"
     },
     "errorBanner": {
-      "companionModelRequired": "Pilih model yang tersedia untuk obrolan ini, atau atur model rekan di Pengaturan → Penyedia model → Perutean cerdas pada komputer utamanya, lalu coba lagi pesan awal.",
-      "companionDefaultModelHint": "{{message}} Jika Anda baru saja mengubah model default para rekan, Anda bisa mengembalikannya di Penyedia model → Grup model.",
+      "companionModelRequired": "Pilih model yang tersedia untuk obrolan ini, atau atur model Rekan di Pengaturan → Penyedia model → Perutean pintar → Model rekan pada komputer utamanya. Lalu coba kirim lagi pesan semula.",
+      "companionDefaultModelHint": "{{message}} Jika Anda baru saja mengubah model default para rekan, Anda bisa mengembalikannya di Penyedia model → Perutean pintar.",
       "codexHelperUnavailable": "cindy_helper diaktifkan untuk tugas ini tetapi tidak tersedia; hasil tugas mungkin tidak dapat dikirim balik.",
       "codexHelperUnverified": "Tidak dapat memverifikasi ketersediaan cindy_helper untuk tugas ini; hasil tugas mungkin tidak dapat dikirim balik.",
       "requestFormatError": "Aplikasi mengirim format permintaan yang salah, sehingga balasan ini tidak bisa diselesaikan.",
@@ -19523,7 +19523,7 @@
       "switchClaudeSubscriptionTitle": "Ganti tugas ini ke langganan Claude.ai lalu coba lagi",
       "switchingClaudeSubscription": "Mengganti ke Claude.ai…",
       "claudeSubscriptionSwitchFailed": "Tidak bisa mengganti ke Claude.ai atau mencoba ulang tugas ini: {{msg}}",
-      "codexAppServerRetired": "Layanan Codex dimulai ulang atau diganti. Permintaan saat ini terputus; jalankan lagi.",
+      "codexAppServerRetired": "Koneksi ke Codex terputus. Permintaan saat ini terhenti. Kamu bisa melanjutkan di tugas ini.",
       "codexAuthMissing": "Status login Codex jarak jauh belum disinkronkan (401 Unauthorized). Klik “Sinkronkan status login” untuk mendorong kredensial Codex lokal ke Cindy Codex home jarak jauh, lalu coba kirim lagi.",
       "codexAuthMissingLocal": "Koneksi “{{provider}}” di komputer ini gagal diverifikasi. Buka pengaturan koneksi tersebut untuk memeriksa status login, lalu kembali ke tugas ini setelah diperbaiki.",
       "codexSessionExpired": "Koneksi OpenAI perlu diperbarui. Sambungkan ulang ChatGPT untuk melanjutkan; {{appName}} tidak akan membuat Codex CLI sistemmu keluar dari akun atau meminta kamu menyambungkan ulang sumber model lain.",
@@ -19554,8 +19554,8 @@
       "rateLimitRetrying": "Permintaan dibatasi (rate limit), mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
       "overloadBusy": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Klik “Coba lagi”, atau ganti ke model lain.",
       "overloadBusyNoRetry": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Coba lagi nanti, atau ganti ke model lain.",
-      "streamInterrupted": "Output model terputus di tengah. Biasanya karena gangguan upstream sementara; klik “Coba lagi”.",
-      "streamInterruptedNoRetry": "Output model terputus di tengah. Biasanya karena gangguan upstream sementara. Coba lagi nanti.",
+      "streamInterrupted": "Balasan dari penyedia model terputus di tengah. Klik “Coba lagi” untuk mengulang.",
+      "streamInterruptedNoRetry": "Balasan dari penyedia model terputus di tengah. Coba lagi nanti.",
       "networkShowRaw": "Detail error",
       "networkHideRaw": "Sembunyikan detail",
       "diagnose": "Diagnosis",
@@ -19683,11 +19683,11 @@
       "modelOverloaded": "Layanan model yang dipilih sedang mencapai batas kapasitas untuk sementara, sehingga proses otomatis tidak dapat diselesaikan.",
       "actionRecovered": "Otorisasi untuk operasi ini telah kedaluwarsa. Otomatisasi yang sama kemudian berhasil dijalankan.",
       "text": "Sebelumnya ada eksekusi otomatis yang gagal.",
-      "prCheck_dns": "{{device}} tidak dapat menyelesaikan {{host}}. Periksa jaringan atau DNS di perangkat itu jika ini berlanjut. Kegagalan berturut-turut: {{failures}}. Pemeriksaan otomatis berikutnya: {{retry}}.",
-      "prCheck_timeout": "Koneksi ke GitHub kehabisan waktu di {{device}}. Kegagalan berturut-turut: {{failures}}. Pemeriksaan otomatis berikutnya: {{retry}}.",
-      "prCheck_auth": "Masuk lagi ke GitHub di {{device}}. Kegagalan berturut-turut: {{failures}}. Pemeriksaan otomatis berikutnya: {{retry}}.",
-      "prCheck_rate-limit": "GitHub membatasi permintaan dari {{device}}. Kegagalan berturut-turut: {{failures}}. Pemeriksaan otomatis berikutnya: {{retry}}.",
-      "prCheck_unknown": "Pemeriksaan PR gagal di {{device}}. Lihat detail jalannya. Kegagalan berturut-turut: {{failures}}. Pemeriksaan otomatis berikutnya: {{retry}}.",
+      "prCheck_dns": "{{device}} tidak dapat menemukan alamat IP untuk {{host}}. Periksa jaringan atau DNS di perangkat itu jika ini berlanjut. Kegagalan berturut-turut: {{failures}}. Pemeriksaan terjadwal dapat mencoba lagi mulai {{retry}}.",
+      "prCheck_timeout": "Koneksi ke GitHub dari {{device}} habis waktu. Kegagalan berturut-turut: {{failures}}. Pemeriksaan terjadwal dapat mencoba lagi mulai {{retry}}.",
+      "prCheck_auth": "Masuk lagi ke GitHub di {{device}}. Kegagalan berturut-turut: {{failures}}. Pemeriksaan terjadwal dapat mencoba lagi mulai {{retry}}.",
+      "prCheck_rate-limit": "GitHub membatasi permintaan dari {{device}}. Kegagalan berturut-turut: {{failures}}. Pemeriksaan terjadwal dapat mencoba lagi mulai {{retry}}.",
+      "prCheck_unknown": "Pemeriksaan PR gagal di {{device}}. Lihat detail eksekusi. Kegagalan berturut-turut: {{failures}}. Pemeriksaan terjadwal dapat mencoba lagi mulai {{retry}}.",
       "checkStreak": "Pemeriksaan gagal {{failures}} kali berturut-turut",
       "precheck": "Pemeriksaan otomatis sementara terhalang.",
       "preRunBlocked": "Pemeriksaan sebelum jalan gagal. Jalan ini tidak dimulai.",
@@ -19868,7 +19868,7 @@
       "fetching": "Mengambil berkas dari jarak jauh…",
       "fetchFailed": "Gagal mengambil berkas dari jarak jauh",
       "notFound": "Berkas tidak ditemukan di sisi jarak jauh",
-      "outsideWorkdir": "Berkas ini berada di luar direktori kerja tugas dan belum dapat diakses di tugas jarak jauh",
+      "outsideWorkdir": "Berkas ini berada di luar direktori kerja tugas dan belum dapat diakses di tugas jarak jauh; salin ke direktori kerja tugas untuk membukanya",
       "forbidden": "Akses ke jalur jarak jauh ini diblokir demi keamanan",
       "dirOutsideWorkdir": "Direktori ini berada di luar direktori kerja tugas dan tidak dapat dibuka di peramban berkas bilah samping; klik kanan untuk mengunduhnya",
       "staleCopy": "Koneksi jarak jauh tidak tersedia, menampilkan salinan cache lokal (mungkin bukan versi terbaru)",
@@ -20158,7 +20158,7 @@
         "groupSwitch": "Otomatis dilanjutkan di komputer lain"
       },
       "autoResumeSeparator": {
-        "label": "Koneksi terputus, dilanjutkan otomatis"
+        "label": "Respons kosong, dilanjutkan otomatis"
       },
       "autoResumePending": {
         "label": "Menyambung ulang",
@@ -20385,7 +20385,7 @@
       "viewThread": "Lihat konteks Thread ({{count}})",
       "memberFromGroup": "{{name}} · dari grup {{platform}} “{{group}}”",
       "memberFromPlatform": "{{name}} · dari grup {{platform}}",
-      "guestFromDm": "{{name}} · dari DM {{platform}} (bukan pemilik)",
+      "guestFromDm": "{{name}} · dari DM {{platform}}",
       "unknownSender": "Anggota grup"
     },
     "rewind": {
@@ -20479,7 +20479,7 @@
       "REMOTE_WORKDIR_UNAVAILABLE": "Direktori kerja jarak jauh kini tidak tersedia. Pastikan folder itu masih ada di komputer tersebut, lalu coba lagi.",
       "REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE": "Komputer belum dapat memastikan apakah pesan ini terkirim. Tunggu sebentar lalu coba lagi. Jangan kirim pesan yang sama dua kali.",
       "REMOTE_AGENT_UNAVAILABLE": "Tidak dapat berkomunikasi dengan komputer yang menjalankan Agent. Lihat detail error.",
-      "REMOTE_AGENT_TIMEOUT": "Waktu tunggu respons komputer yang menjalankan Agent habis, hasilnya belum pasti. Periksa kemajuan tugas sebelum mencoba lagi.",
+      "REMOTE_AGENT_TIMEOUT": "Komputer yang menjalankan Agent belum membalas. Periksa kemajuan tugas. Jika masih berjalan atau sudah selesai, tidak perlu mencoba lagi.",
       "REMOTE_AGENT_LINK_BUSY": "Komunikasi dengan komputer yang menjalankan Agent sedang sibuk. Coba lagi nanti.",
       "REMOTE_AGENT_UNRESPONSIVE": "Komputer yang menjalankan Agent berkali-kali tidak merespons, panggilan dijeda sementara. Coba lagi nanti.",
       "REMOTE_AGENT_OFFLINE": "Komputer yang menjalankan Agent sedang offline. Coba lagi setelah kembali online.",
@@ -20496,20 +20496,20 @@
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Mesin plugin ini tidak dapat memakai alat di komputer tempat tugas berada, jadi belum bisa menjalankan tugas ini dari komputer lain. Pilih mesin atau model lain.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "Mesin plugin ini hanya dapat menjalankan tugas di komputer ini. Komputer lain belum bisa memakainya.",
       "REMOTE_AGENT_RESUME_REJECTED": "Komputer yang menjalankan model tidak bisa melanjutkan tugas ini. Buat tugas baru dari daftar tugas dan salin isi yang perlu dilanjutkan. Tugas asli dan pesan yang mengantre tetap disimpan.",
-      "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "Permintaan jarak jauh dijeda oleh batas penggunaan 30 hari penyedia ini. Periksa penggunaan di Remote & Sharing, naikkan atau nonaktifkan batasnya, lalu kirim ulang pesan.",
+      "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "Permintaan jarak jauh dijeda oleh batas penggunaan 30 hari penyedia ini. Periksa penggunaan di “Jarak jauh & berbagi”, naikkan atau nonaktifkan batasnya, lalu kirim ulang pesan.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Model ini sudah mencapai batas porsi model yang ditetapkan pemiliknya. Pilih model lain yang tersedia untuk melanjutkan.",
-      "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Komputer itu belum membuka penyedia atau model yang dipilih untukmu. Jika itu komputermu sendiri, aktifkan “Izinkan komputer lain memakai model komputer ini” di pengaturan Koneksi Jarak Jauh-nya; jika orang lain membagikannya, minta mereka menyesuaikan akses di Remote & Sharing. Atau pilih model lain.",
+      "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Komputer itu belum membuka penyedia atau model yang dipilih untukmu. Jika itu komputermu sendiri, aktifkan “Izinkan pemakaian jarak jauh” untuk penyedia ini di sana; jika orang lain membagikannya, minta mereka menyesuaikan akses di “Jarak jauh & berbagi”. Atau pilih model lain.",
       "REMOTE_AGENT_FORK_FAILED": "Komputer yang menjalankan Agent tidak dapat memulai tugas baru dari sini. Coba lagi, atau coba dengan pesan lain.",
       "REMOTE_AGENT_SHARE_PAUSED": "Pemilik sudah menjeda pembagian ini untukmu, jadi model tersebut tidak dapat dipakai sampai dilanjutkan. Beralih ke model lain untuk melanjutkan.",
       "REMOTE_AGENT_SHARE_REMOVED": "Pembagian ini tidak lagi tersedia (pemilik menghapusnya atau kamu sudah keluar). Beralih ke model lain untuk melanjutkan.",
       "REMOTE_AGENT_SHARE_UNAVAILABLE": "Penyedia yang dibagikan sementara tidak tersedia. Komputer pemiliknya mungkin sedang offline, atau pembagiannya dimatikan untuk sementara. Coba lagi nanti, atau beralih ke model lain untuk melanjutkan.",
       "REMOTE_AGENT_SHARE_LEGACY_DISABLED": "Ini pembagian versi lama dan tidak dapat dipakai selama “Hanya gunakan Agent-Net” aktif. Matikan sakelar itu untuk melanjutkan, atau beralih ke model lain.",
       "REMOTE_AGENT_GROUP_USAGE_LIMIT": "Akun yang tersedia untuk model ini sudah mencapai batas penggunaan. Beralih model atau lanjutkan setelah kuota direset.",
-      "REMOTE_AGENT_GROUP_UNAVAILABLE": "Tidak ada komputer di grup penyedia yang dapat menjalankan tugas ini saat ini. Semuanya mungkin offline, dijeda, sedang cooldown, atau tidak punya model ini. Periksa grup di halaman Remote & Sharing penyedia ini.",
+      "REMOTE_AGENT_GROUP_UNAVAILABLE": "Tidak ada komputer di grup komputer yang dapat menjalankan tugas ini saat ini. Semuanya mungkin offline, dijeda, sedang cooldown, atau tidak punya model ini. Periksa grup di halaman “Jarak jauh & berbagi” penyedia ini.",
       "REMOTE_AGENT_GROUP_FULL": "Semua akun atau komputer yang dapat menjalankan tugas ini sudah mencapai batas konkurensi. Tunggu tugas yang berjalan selesai, atau naikkan batasnya di pengaturan penyedia.",
       "SUBSCRIPTION_ACCOUNTS_FULL": "Semua akun atau komputer yang dapat menjalankan tugas ini sudah mencapai batas konkurensi. Tunggu tugas yang berjalan selesai, atau naikkan batasnya di pengaturan penyedia.",
-      "REMOTE_AGENT_DEVICE_LIMIT": "Perangkat ini sudah mencapai batas tugas jarak jauh. Arsipkan tugas yang tidak terpakai, atau minta pemilik komputer jarak jauh menaikkan batasnya di Remote & Sharing.",
-      "REMOTE_AGENT_TOTAL_LIMIT": "Komputer penyedia sudah mencapai batas total tugas jarak jauh. Minta pemiliknya melepas tugas yang tidak terpakai atau menaikkan batasnya di Remote & Sharing.",
+      "REMOTE_AGENT_DEVICE_LIMIT": "Perangkat ini sudah mencapai batas tugas jarak jauh. Arsipkan tugas yang tidak terpakai, atau minta pemilik komputer jarak jauh menaikkan batasnya di “Jarak jauh & berbagi”.",
+      "REMOTE_AGENT_TOTAL_LIMIT": "Komputer penyedia sudah mencapai batas total tugas jarak jauh. Minta pemiliknya melepas tugas yang tidak terpakai atau menaikkan batasnya di “Jarak jauh & berbagi”.",
       "REMOTE_AGENT_RESUME_LOST": "Percakapan sebelumnya di komputer itu tidak dapat disambungkan, jadi Agent melanjutkan tanpa konteks tersebut.",
       "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy tidak dapat membaca lampiran sumber; pesan tidak dikirim. Simpan salinan ke “Unduhan” atau folder lain yang dapat diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran dan kirim lagi."
     },
@@ -20667,7 +20667,7 @@
       "viewGhostCard": "Lihat kartu Plugin"
     },
     "modelMismatch": {
-      "notice": "Giliran ini dijawab oleh {{actual}}, bukan {{selected}} yang dipilih (penyedia menurunkannya sementara)",
+      "notice": "Penyedia model menjawab giliran ini dengan {{actual}}, bukan {{selected}}",
       "noticeWithProvider": "{{provider}} membalas giliran ini dengan {{actual}}, bukan {{selected}}",
       "infoLink": "Mengapa ini terjadi",
       "infoTitle": "Mengapa model lain yang membalas",
@@ -20718,10 +20718,10 @@
       "mainTaskOnly": "Buka obrolan samping dari tugas utama.",
       "sharedTaskUnavailable": "Tugas bersama tidak mendukung obrolan samping",
       "archivedTask": "Batalkan pengarsipan dulu, lalu buka obrolan samping",
-      "closeTitle": "Tutup obrolan samping?",
-      "closeDescription": "Tindak lanjut ini akan dihentikan dan dihapus; tugas utama tidak terpengaruh.",
+      "closeTitle": "Tutup dan arsipkan obrolan samping ini?",
+      "closeDescription": "Obrolan samping ini juga akan diarsipkan di daftar tugas sebelah kiri.",
       "closeDescriptionRunning": "Tugas yang cocok di bilah sisi kiri juga akan diarsipkan, dan worker-nya berhenti.",
-      "closeConfirm": "Tutup dan hapus",
+      "closeConfirm": "Tutup dan arsipkan",
       "closeFailed": "Gagal menutup obrolan samping. Coba lagi nanti."
     },
     "botStartedTasks": {
@@ -20776,8 +20776,8 @@
       "poolRetryUntil": "Coba lagi setelah {{resetAt}}.",
       "poolOtherSignedOut": "Akun langganan lain sudah keluar. Kamu dapat masuk di komputer yang menjalankan tugas lalu coba lagi.",
       "poolUnavailable": "Tidak ada akun langganan yang tersedia untuk model ini. Ganti model atau periksa akun di komputer yang menjalankan tugas.",
-      "limited": "Akun langganan yang dipakai tugas ini sudah mencapai batas penggunaan. Tunggu batasnya diatur ulang lalu coba lagi, atau pilih sumber model lain. Tugas ini tetap terikat ke akun semula dan tidak berganti akun otomatis.",
-      "limitedUntil": "Akun langganan yang dipakai tugas ini sudah mencapai batas penggunaan. Perkiraan reset: {{resetAt}}. Tunggu sampai waktu itu lalu coba lagi, atau pilih sumber model lain. Tugas ini tetap terikat ke akun semula dan tidak berganti akun otomatis.",
+      "limited": "Akun langganan yang dipakai tugas ini sudah mencapai batas penggunaan. Tunggu batasnya diatur ulang lalu coba lagi, atau pilih sumber model lain.",
+      "limitedUntil": "Akun langganan yang dipakai tugas ini sudah mencapai batas penggunaan. Perkiraan reset: {{resetAt}}. Tunggu sampai waktu itu lalu coba lagi, atau pilih sumber model lain.",
       "loginRequired": "Akun langganan yang dipakai tugas ini perlu masuk ulang. Masuk lagi ke akun tersebut di komputer yang menjalankan tugas, lalu coba lagi.",
       "verificationRequired": "Akun Google yang dipakai tugas ini perlu verifikasi. Buka Google di browser, masuk dengan akun itu dan selesaikan verifikasi, lalu coba lagi",
       "sourceUnavailable": "Sumber model saat ini tidak tersedia. Pilih sumber lain atau coba lagi nanti.",
@@ -20816,7 +20816,7 @@
         "cause1": "Prompt, lampiran, atau konteks percakapan sebelumnya memicu pengklasifikasi keamanan penyedia.",
         "cause2": "Filter keamanan keluaran menghentikan model di tengah pembuatan.",
         "action1": "Gunakan Ganti model & coba lagi untuk melanjutkan dengan model lain (model yang sama biasanya tetap memblokir), atau ubah kalimatmu sebelum mengirim lagi.",
-        "action2": "Jika peralihan otomatis Grup model aktif, pemblokiran keamanan otomatis beralih ke model lain sambil mempertahankan riwayat percakapan sebelumnya."
+        "action2": "Jika peralihan otomatis di Perutean pintar aktif dan penyedia memblokir balasan karena alasan keamanan, Cindy akan mencoba lagi dengan model lain yang tersedia. Riwayat obrolan sebelum pemblokiran tetap dipertahankan."
       },
       "overload": {
         "title": "Mengapa penyedia sibuk",
@@ -21455,7 +21455,7 @@
       "confirmArchive": {
         "title": "Arsipkan tugas",
         "description": "Arsipkan tugas ini? Setelah diarsipkan, tugas akan dihapus dari daftar.",
-        "dirtyWorktreeWarning": "Worktree tugas ini punya perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum diarsipkan, lalu bisa dipulihkan dari tugas ini.",
+        "dirtyWorktreeWarning": "Tugas ini punya perubahan berkas yang belum di-commit. Mengarsipkan akan menyimpannya secara default agar kamu bisa memulihkannya nanti dari tugas ini.",
         "unmergedWorktreeWarning": "Tugas ini punya konflik merge Git yang belum selesai. Mengarsipkan tetap menyimpan direktori worktree agar kamu bisa menyelesaikannya, atau centang di bawah untuk membuang perubahan yang belum di-commit.",
         "gitOperationWorktreeWarning": "Tugas ini memiliki operasi Git yang sedang berlangsung atau konflik yang belum selesai. Mengarsipkan akan menyimpan status ini secara default agar kamu bisa memulihkannya nanti dari tugas.",
         "unknownWorktreeWarning": "Status worktree tugas ini tidak dapat diverifikasi. Mengarsipkan tetap menjaga worktree dengan aman secara default agar kamu bisa memulihkannya nanti.",
@@ -21478,7 +21478,7 @@
         "discardDeleteAndArchive": "Buang, hapus, dan arsipkan",
         "checkSchedules": "Pengarsipan belum selesai. Periksa apakah otomatisasi terkait dijeda.",
         "deleteScheduleFailed_one": "Tugas diarsipkan, tetapi Otomasi tertaut gagal dihapus. Hapus di Otomasi.",
-        "deleteScheduleFailed_other": "Task archived, but failed to delete {{count}} linked automations. Delete them in Automations."
+        "deleteScheduleFailed_other": "Tugas diarsipkan, tetapi {{count}} otomasi tertaut gagal dihapus. Hapus di Otomasi."
       },
       "dialogueAction": {
         "search": "Cari di grup obrolan ini",
@@ -21668,19 +21668,19 @@
         "hideProjectTitle": "Sembunyikan {{name}} dari daftar proyek?",
         "hideProjectDescription": "File di {{path}} dan riwayat tugas tetap tersimpan. Gunakan pencarian untuk membuka tugas sebelumnya, termasuk yang diarsipkan.",
         "hideProjectFailed": "Proyek tidak dapat disembunyikan.",
-        "removeFromSidebar": "Hapus proyek dari sidebar",
-        "removeFromSidebarConfirmTitle": "Hapus “{{name}}”?",
+        "removeFromSidebar": "Keluarkan proyek dari Cindy…",
+        "removeFromSidebarConfirmTitle": "Keluarkan “{{name}}” dari Cindy?",
         "removeFromSidebarConfirmDescription": "Tugas aktif: {{count}}. Kamu bisa melanjutkannya di Obrolan.",
-        "removeFromSidebarConfirmAction": "Hapus proyek",
-        "removeFromSidebarFailed": "Tidak bisa menghapus proyek dari sidebar. Coba lagi.",
+        "removeFromSidebarConfirmAction": "Keluarkan proyek",
+        "removeFromSidebarFailed": "Tidak bisa mengeluarkan proyek. Coba lagi.",
         "archiveOnRemove": "Arsipkan tugas sekaligus ({{count}})",
         "keepSkippedOnRemove": "Tugas {{skip}} tetap di 'Percakapan'.",
         "removedArchived": "{{count}} tugas akan dipindahkan ke 'Diarsipkan'.",
-        "removeAndArchive": "Hapus proyek & arsipkan tugas",
+        "removeAndArchive": "Keluarkan proyek & arsipkan tugas",
         "removeKeepFiles": "Pin, nama kustom, dan ikon proyek akan dihapus. Berkas dan folder di komputer tetap ada.",
         "showFiles": "Lihat berkas tugas",
-        "archivedAll": "Arsipkan semua",
-        "unarchiveAll": "Pulihkan semua",
+        "archivedAll": "Arsipkan semua tugas",
+        "unarchiveAll": "Pulihkan semua tugas",
         "openInFinder": "Buka di Finder",
         "openInExplorer": "Buka di File Explorer",
         "openInFileManager": "Buka di pengelola berkas",
@@ -21827,7 +21827,7 @@
             "openProviders": "Buka penyedia",
             "configureGitlab": "Atur GitLab",
             "openSettings": "Buka Pengaturan",
-            "inspectAutomation": "Periksa dan perbaiki",
+            "inspectAutomation": "Lihat",
             "viewAutomations": "Lihat otomasi",
             "connectGithub": "Hubungkan GitHub",
             "openGithubPlugin": "Buka plugin GitHub",
@@ -22130,8 +22130,8 @@
           }
         },
         "gitlab": {
-          "missing": "GitLab CLI (glab) tidak ditemukan, status MR tidak tersedia. Pasang glab dan masuk untuk menampilkannya.",
-          "notLoggedIn": "glab di komputer ini belum masuk ke {{host}}, status MR tidak tersedia. Jalankan glab auth login di terminal untuk menampilkannya.",
+          "missing": "GitLab CLI (glab) tidak ditemukan dan Plugin GitLab belum punya koneksi ke instans ini, jadi status MR tidak tersedia. Pasang glab dan masuk, atau tambahkan instans ini di Plugin GitLab untuk menampilkannya.",
+          "notLoggedIn": "glab di komputer ini belum masuk ke {{host}} dan Plugin GitLab belum punya koneksinya, jadi status MR tidak tersedia. Jalankan glab auth login di terminal, atau tambahkan instans ini di Plugin GitLab untuk menampilkannya.",
           "unsupported": "Komputer ini belum mendukung status GitLab MR",
           "openAria": "Buka MR !{{number}} di browser",
           "summaryAria": "Ringkasan MR !{{number}}",
@@ -22553,18 +22553,18 @@
     "billingWait": "Menunggu kredit atau pemulihan langganan. Setelah akses pulih, kirim pesan memakai koneksi ini untuk melanjutkan jalan terjadwal.",
     "prTrigger": {
       "githubReviewHint": "Aktivitas tinjauan tidak mencakup komentar biasa dalam percakapan PR. Tanpa peristiwa GitHub App, balasan baru di utas tinjauan yang ada juga dapat terlewat.",
-      "githubHookTimedHint": "Pemeriksaan terjadwal hanya membaca status PR. Skrip pemeriksaan awal dijalankan ketika perubahan yang dipilih terjadi. Pilih “Ada aktivitas baru di PR” untuk menjalankannya pada setiap pemeriksaan terjadwal.",
-      "githubHookEventHint": "Skrip pemeriksaan awal hanya berjalan untuk perubahan yang dipilih. Pilih “Ada aktivitas baru di PR” agar skrip menyaring peristiwa PR dan aktifkan pemeriksaan terjadwal untuk menjalankannya secara berkala.",
+      "githubHookTimedHint": "Pemeriksaan terjadwal hanya membaca status PR. Skrip pemeriksaan awal dijalankan ketika perubahan yang dipilih terjadi. Pilih “Ada aktivitas baru” untuk menjalankannya pada setiap pemeriksaan terjadwal.",
+      "githubHookEventHint": "Skrip pemeriksaan awal hanya berjalan untuk perubahan yang dipilih. Pilih “Ada aktivitas baru” agar skrip menyaring peristiwa PR dan aktifkan pemeriksaan terjadwal untuk menjalankannya secara berkala.",
       "fallback": "Notifikasi GitHub App belum terhubung; pemeriksaan tetap berjalan sesuai jadwal.",
-      "label": "PR",
-      "url": "Tautan PR",
+      "label": "PR / MR",
+      "url": "Tautan PR atau MR",
       "condition": "Kondisi pemicu",
-      "any": "Ada aktivitas baru di PR",
+      "any": "Ada aktivitas baru",
       "merged": "PR telah digabungkan",
       "review": "Ada aktivitas review baru",
       "ci": "Perubahan status CI",
       "timed": "Sekalian periksa terjadwal",
-      "invalid": "Masukkan tautan PR GitHub yang lengkap."
+      "invalid": "Masukkan tautan PR GitHub atau MR GitLab yang lengkap."
     },
     "presentation": {
       "status": {
@@ -22794,14 +22794,14 @@
       }
     },
     "runs": {
-      "boundPluginEngineRecovery": "Otomasi ini tidak berjalan. Otomasi yang tertaut ke tugas mesin plugin memakai model tugas itu sendiri dan berjalan di komputer ini. Jika otomasi memilih model, hapus pilihannya lalu jalankan lagi.",
+      "boundPluginEngineRecovery": "Otomasi tidak bisa dijalankan dengan mesin plugin. Buka detail error untuk melihat penyebabnya.",
       "boundPluginEngineSshRecovery": "Tugas SSH harus memakai mesinnya saat ini. Untuk memakai mesin plugin, hubungkan otomasi ke tugas yang kompatibel di luar SSH.",
       "boundPluginEngineSelectionLocationRecovery": "Lokasi mesin plugin yang dipilih tidak dapat menjalankan otomasi ini. Di pengaturan model otomasi, pilih mesin di komputer yang didukung.",
       "boundPluginEngineTaskLocationRecovery": "Lokasi mesin plugin tugas tertaut tidak dapat menjalankan otomasi ini. Pindahkan mesin tugas ke komputer yang didukung atau hubungkan tugas yang kompatibel.",
       "boundPluginEngineModelRecovery": "Pengaturan model otomasi tidak cocok dengan mesin plugin tugas tertaut. Atur otomasi agar mengikuti model tugas.",
       "sleepCatchUp": "Dijalankan setelah mode tidur (awalnya dijadwalkan pada {{time}})",
       "queueWaitTimeoutRecovery": "Waktu tunggu dalam antrean habis dan prompt tidak terkirim. Setelah tugas tujuan menganggur, klik “{{action}}” untuk menjalankannya lagi.",
-      "prHookStatusOnlyRecovery": "Putaran ini hanya memeriksa status PR; skrip pemeriksaan awal tidak dijalankan. Skrip berjalan saat perubahan yang dipilih terjadi. Untuk menjalankannya setiap putaran, pilih “Ada aktivitas baru di PR”.",
+      "prHookStatusOnlyRecovery": "Putaran ini hanya memeriksa status PR; skrip pemeriksaan awal tidak dijalankan. Skrip berjalan saat perubahan yang dipilih terjadi. Untuk menjalankannya setiap putaran, pilih “Ada aktivitas baru”.",
       "automationHost": {
         "notSelected": "Belum ada komputer Otomasi yang dipilih untuk Plugin ini.",
         "mismatch": "Komputer ini bukan komputer Otomasi yang dipilih.",
@@ -22917,7 +22917,7 @@
           "sessions_dispatch": "Kirim tugas",
           "feishu_read": "Baca pesan Feishu",
           "settings_read": "Membaca anggota yang dibagikan",
-          "usage_read": "Membaca pemakaian dan status grup penyedia"
+          "usage_read": "Membaca penggunaan dan status grup komputer"
         },
         "project": "Direktori proyek",
         "capabilitiesLabel": "Kemampuan yang diizinkan",
@@ -22931,7 +22931,7 @@
           "sessions_dispatch": "Buat atau bangunkan tugas {{appName}} dan kirim pesan",
           "feishu_read": "Daftar obrolan yang terakhir aktif; ambil pesan terbaru dari obrolan tertentu (grup atau DM)",
           "settings_read": "Membaca anggota yang kamu bagikan beserta cakupan modelnya, termasuk komputer berizin pada akun yang sama; hanya membaca",
-          "usage_read": "Membaca identitas akun Claude/Codex yang terhubung di komputer ini untuk akun Cindy saat ini, paket, jendela kuota, dan waktu pembaruan, serta pemakaian harian/per model yang tercatat di komputer ini atau komputer berizin lain pada akun yang sama, konfigurasi dan status grup penyedia, anggota dan identitas perangkat yang terlihat, nama, serta avatar. Tidak dapat membaca email login langganan, direktori akun, fingerprint internal, kredensial, atau berkas; tidak dapat mengubah akun atau pengaturan"
+          "usage_read": "Membaca identitas akun Claude/Codex yang terhubung di komputer ini untuk akun Cindy saat ini, paket, jendela kuota, dan waktu pembaruan, serta penggunaan harian/per model yang tercatat di komputer ini atau komputer berizin lain pada akun yang sama, perkiraan biaya, konfigurasi dan status grup komputer, serta identitas, nama, dan avatar anggota dan perangkat yang terlihat. Tidak dapat membaca email login langganan, direktori akun, fingerprint internal, kredensial, atau berkas; tidak dapat mengubah akun atau pengaturan"
         },
         "capabilityWarn": {
           "ghostMissing": "Memerlukan Plugin “{{name}}”, tetapi Plugin itu belum terpasang — kemampuan ini akan gagal saat dijalankan",
@@ -23352,7 +23352,7 @@
         "categoryListAria": "Model {{category}}",
         "effortListAria": "Tingkat penalaran",
         "boundLocationLocked": "Tugas yang terikat tetap berjalan di komputer asalnya; pilih model dari komputer itu.",
-        "modelGroupTitle": "Grup model “{{name}}”: sumber dipilih per mode saat membuat tugas"
+        "modelGroupTitle": "Perutean pintar “{{name}}”: sumber dipilih saat proses memulai tugas baru"
       }
     },
     "toast": {
@@ -23981,7 +23981,7 @@
       "expired": "Menunggu terlalu lama, serah terima input berakhir."
     },
     "failure": {
-      "permission": "Cindy tidak punya izin membaca layar komputer ini. Izinkan Cindy di Aksesibilitas pada Pengaturan Sistem.",
+      "permission": "Cindy tidak bisa membaca antarmuka di Mac ini. Periksa izin kontrol untuk salinan Cindy yang sedang berjalan. Di macOS 27.3 atau lebih baru, izin kontrol ada di System & App Protection Override. Di versi sebelumnya, gunakan Aksesibilitas. Jika Cindy hanya boleh mengendalikan aplikasi tertentu, tambahkan aplikasi ini ke daftarnya.",
       "target_gone": "Jendela tujuan sudah ditutup.",
       "unreadable": "Layar ini tidak bisa dibaca. Selesaikan langsung di komputer host, lalu kembalikan ke Agent.",
       "action_failed": "Tindakan tadi tidak berlaku. Periksa layar lalu coba lagi.",
@@ -24025,14 +24025,14 @@
     "codeField": "Kode verifikasi",
     "filledHint": "Sudah ada isinya. Biarkan kosong untuk mempertahankannya.",
     "record": {
-      "doneOn_one": "Pemilik menyelesaikan {{count}} langkah input di {{device}}",
-      "doneOn_other": "Pemilik menyelesaikan {{count}} langkah input di {{device}}",
-      "doneHost_one": "Pemilik menyelesaikan {{count}} langkah input di komputer host",
-      "doneHost_other": "Pemilik menyelesaikan {{count}} langkah input di komputer host",
-      "donePhone_one": "Pemilik menyelesaikan {{count}} langkah input di ponsel",
-      "donePhone_other": "Pemilik menyelesaikan {{count}} langkah input di ponsel",
-      "doneElsewhere_one": "Pemilik menyelesaikan {{count}} langkah input di perangkat lain",
-      "doneElsewhere_other": "Pemilik menyelesaikan {{count}} langkah input di perangkat lain",
+      "doneOn_one": "{{count}} langkah input selesai di {{device}}",
+      "doneOn_other": "{{count}} langkah input selesai di {{device}}",
+      "doneHost_one": "{{count}} langkah input selesai di komputer host",
+      "doneHost_other": "{{count}} langkah input selesai di komputer host",
+      "donePhone_one": "{{count}} langkah input selesai di ponsel",
+      "donePhone_other": "{{count}} langkah input selesai di ponsel",
+      "doneElsewhere_one": "{{count}} langkah input selesai di perangkat lain",
+      "doneElsewhere_other": "{{count}} langkah input selesai di perangkat lain",
       "done": "Serah terima input selesai",
       "nothingToFill": "Tidak ada yang perlu diisi; dikembalikan ke Agent",
       "cancelled": "Serah terima input dibatalkan",
@@ -24881,7 +24881,7 @@
       "steerFailed": "Gagal menyisipkan: {{message}}",
       "qrExpired": "Kode QR kedaluwarsa. Mulai lagi.",
       "registrationFailed": "Gagal membuat. Coba lagi nanti.",
-      "silentStopExhausted": "Model beberapa kali berturut-turut mengembalikan respons kosong, jadi kelanjutan otomatis dijeda. Klik “Lanjutkan” untuk melanjutkan tugas.",
+      "silentStopExhausted": "Respons kosong terdeteksi. Kelanjutan otomatis dijeda.",
       "executionResultUnavailable": "Hasil eksekusi tidak bisa diambil, jadi penyambungan otomatis dihentikan. Minta asisten memeriksa hasil eksekusi yang sudah ada.",
       "malformedToolMarkup": "Model mengembalikan panggilan alat yang formatnya salah, jadi tidak ada alat yang dijalankan pada giliran ini. Kirim ulang pesan Anda untuk mencoba lagi.",
       "worktreeReservationConflict": "File atau folder tambahan menghalangi checkout. Semuanya tetap tersimpan. Hanya jika ruang kerja tugas ini masih menunggu checkout, periksa juga item tersembunyi di komputer yang menjalankan tugas. Biarkan .git di tempatnya, pindahkan hanya item yang dipastikan tambahan, lalu coba lagi.",
@@ -25036,8 +25036,8 @@
       "status": {
         "pending": "Dalam antrean",
         "creating": "Sedang dibuat",
-        "created": "Dibuat",
-        "not-created": "Tidak dibuat",
+        "created": "Siap",
+        "not-created": "Gagal dibuat",
         "uncertain": "Belum pasti",
         "not-started": "Belum dimulai"
       },
@@ -25357,7 +25357,7 @@
       "scrollWorkersLeftEdge": "Sudah di Worker paling awal",
       "scrollWorkersRightEdge": "Sudah di Worker paling akhir",
       "errorBadgeAria": "Ada Worker dengan error",
-      "awaitingBadgeAria": "Ada Worker yang menunggu balasanmu",
+      "awaitingBadgeAria": "Ada Worker yang perlu ditindaklanjuti",
       "executionDevice": "Berjalan di {{device}}",
       "deviceUnreachable": "Status sementara tidak tersedia",
       "unknownDevice": "komputer lain",
@@ -26287,7 +26287,7 @@
     "epermGuidance": {
       "title": "Akses folder macOS ditolak",
       "message": "Cindy tidak bisa mengakses folder “{{folder}}” milikmu",
-      "detail": "macOS menolak aksesnya. Buka “Pengaturan Sistem” untuk memberikan izin, lalu jalankan lagi perintah Agent.",
+      "detail": "Di “File & Folder”, izinkan Cindy mengakses folder ini, lalu coba lagi.",
       "openSystemSettings": "Buka Pengaturan Sistem",
       "cancel": "Batal",
       "folderNames": {
@@ -26349,7 +26349,7 @@
   "routines": {
     "hourly": "Tiap jam",
     "everyMinutes": "Setiap {{count}} menit",
-    "pluginCapability": "Mengirim peristiwa yang sudah dideklarasikan ke Rutinitas. Hanya Rutinitas yang kamu atur yang bisa berjalan.",
+    "pluginCapability": "Mengirim peristiwa yang sudah dideklarasikan ke otomasi. Hanya otomasi yang memilih Plugin ini yang bisa berjalan.",
     "advancedSettings": "Pengaturan lanjutan"
   },
   "cindyMakeDoctor": {
@@ -27404,7 +27404,7 @@
     "loadFailed": "Aplikasi gagal dimuat. Periksa koneksi lalu muat ulang.",
     "updateRequired": "Komputer ini belum mendukung tampilan interaktif. Perbarui Cindy di komputer ini lalu coba lagi.",
     "appName": "Tampilan interaktif",
-    "cardTitle": "{{title}} · $t(mcpApps.appName)",
+    "cardTitle": "{{title}}",
     "messageSource": "Dikirim oleh $t(mcpApps.appName) “{{name}}”",
     "serverId": "ID Server MCP: {{id}}",
     "exitFullscreen": "Keluar dari layar penuh",
@@ -27859,14 +27859,14 @@
     },
     "taskInbox": {
       "title": "Mengenal kotak masuk",
-      "lead": "Tugas otomatis terbagi ke Menunggu, Berjalan, Ditunda, dan Diarsipkan sesuai statusnya. Kebiasaan terbaik: kosongkan kotak masuk sesering mungkin — selesai klik Selesai, yang tidak mendesak ditunda.",
+      "lead": "Saat kamu menangani beberapa tugas sekaligus, kotak masuk mengelompokkannya menurut status. Hasil baru dan tugas yang perlu tanggapanmu ada di “Menunggu”.",
       "pending": {
         "title": "Menunggu",
         "body": "Tugas yang selesai dengan hasil, atau yang sedang menunggu jawabanmu, muncul di sini."
       },
       "done": {
         "title": "Selesai",
-        "body": "Sudah beres? Klik Selesai sekali dan tugasnya pindah ke Diarsipkan; jika ada perkembangan baru, otomatis kembali."
+        "body": "Biasakan mengosongkan kotak masuk. Klik “Selesai” begitu sebuah tugas sudah ditangani."
       },
       "snooze": {
         "title": "Ditunda",
@@ -28179,10 +28179,10 @@
   },
   "openAiAccountGroup": {
     "removeDescription": "Koneksi ini akan berhenti menerima tugas baru dari grup. Tugas yang sedang berjalan tetap di koneksi ini.",
-    "mergeDescription": "Tugas baru lewat {{target}} bisa memakai kedua penyedia. Sesi masuk, kunci, dan tugas yang ada tetap di tempatnya. Cindy akan menguji kunci API untuk {{apiKey}} sebelum menambahkan koneksi penjadwalan.",
+    "mergeDescription": "Tugas baru yang dibuat lewat {{target}} akan dibagikan ke anggota yang tersedia. Status login, kunci, dan tugas yang ada tetap di tempatnya. Cindy akan menguji kunci API untuk {{apiKey}}. Jika saldo tidak cukup atau batas penagihan tercapai, koneksi ini tetap bisa ditambahkan, tetapi baru akan menerima tugas secara otomatis setelah tersedia kembali.",
     "modelUnavailable": "Koneksi ini tidak bisa memakai model yang dipilih untuk uji. Uji lagi untuk mencoba kandidat lain.",
     "noTestModel": "Tidak ada model terkonfigurasi yang tersedia untuk diuji. Periksa model mana yang bisa dipakai proyek OpenAI-mu, lalu segarkan atau perbarui daftar model koneksi ini.",
-    "billingPaused": "Penetapan grup dijeda karena saldo kurang atau batas penagihan.",
+    "billingPaused": "Penetapan otomatis dijeda karena saldo kurang atau batas penagihan.",
     "title": "Grup akun",
     "testPassed": "Uji lulus",
     "refresh": "Segarkan kuota"
@@ -28358,7 +28358,7 @@
     "openFailed": "GitHub tidak bisa dibuka."
   },
   "hostConnection": {
-    "connecting": "Menghubungkan ke Cindy…",
+    "connecting": "Menghubungkan ke layanan latar belakang Cindy…",
     "restoring": "Memulihkan status tugas…",
     "retrying": "Status tugas belum tersinkron. Mencoba lagi…",
     "pairing": "Otorisasi koneksi perlu diperbarui",
@@ -28465,20 +28465,20 @@
     "hiddenAccountsHint": "Info akun disembunyikan. Nonaktifkan opsi ini untuk mengedit rute.",
     "privateRoute": "Rute {{index}}",
     "privateSource": "Sumber {{index}}",
-    "title": "Grup model",
-    "description": "Gabungkan beberapa sumber di Penyedia model menjadi satu pilihan. Pilih di “Grup model” saat memilih model, dan Cindy menentukan sumber mana yang dipakai.",
-    "routes": "Mode",
+    "title": "Perutean pintar",
+    "description": "Gabungkan beberapa sumber di Penyedia model menjadi satu pilihan. Pilih di “Perutean pintar” saat memilih model, dan Cindy menentukan sumber mana yang dipakai.",
+    "routes": "Rute",
     "routesDescription": "Gabungkan beberapa sumber menjadi satu pilihan. Model cerdas mengumpulkan beberapa model tertentu dan memilih satu untuk digunakan. Penyedia cerdas menyatukan beberapa akun atau komputer dari penyedia yang sama: pilih model seperti biasa dan rute menentukan mana yang menjalankannya. Penyedia dengan merek yang sama digabungkan secara otomatis.",
     "sourceCount_one": "{{count}} sumber",
     "sourceCount_other": "{{count}} sumber",
     "strategy": {
       "expiring": {
-        "title": "Yang hampir kedaluwarsa dulu",
+        "title": "Otomatis",
         "hint": "Kuota langganan yang masih banyak dan hampir di-reset dipakai lebih dulu agar tidak terbuang; sumber yang kuotanya tidak terbaca ada di belakang."
       },
       "order": {
         "title": "Berurutan",
-        "hint": "Pindah ke sumber berikutnya hanya jika yang di atas tidak bisa dipakai."
+        "hint": "Selalu mencoba sumber pertama lebih dulu; pindah ke berikutnya hanya saat tidak tersedia, lalu kembali setelah pulih."
       },
       "rotate": {
         "title": "Bergiliran",
@@ -28489,7 +28489,7 @@
         "hint": "Langganan yang masih punya kuota dipakai lebih dulu tanpa biaya tambahan; sisanya dari harga terdaftar terendah ke tertinggi, dan yang tanpa harga di urutan terakhir."
       },
       "drain": {
-        "title": "Pakai sampai habis",
+        "title": "Pakai satu sampai habis",
         "hint": "Terus memakai sumber terakhir sampai kuotanya habis atau tidak tersedia, lalu pindah ke berikutnya; tidak kembali saat sumber sebelumnya pulih."
       },
       "headroom": {
@@ -28497,14 +28497,14 @@
         "hint": "Memakai sumber dengan porsi kuota tersisa terbesar (kuota mingguan jika ada); sumber tanpa kuota terbaca ditaruh paling akhir."
       },
       "weighted": {
-        "title": "Berdasarkan bobot",
-        "hint": "Menyebar tugas ke sumber sesuai bobotnya, berselang-seling; sumber yang tidak tersedia tidak ikut kali ini."
+        "title": "Bagi menurut rasio",
+        "hint": "Membagi tugas ke tiap sumber menurut rasionya, berselang-seling; sumber yang tidak tersedia tidak ikut kali ini."
       }
     },
     "picker": {
-      "empty": "Belum ada grup model. Gabungkan beberapa sumber jadi satu mode di Pengaturan supaya bisa dipilih di sini.",
-      "manage": "Kelola grup model",
-      "deviceTitle": "Grup model · {{device}}",
+      "empty": "Belum ada perutean pintar. Gabungkan beberapa sumber menjadi satu rute di Pengaturan supaya bisa dipilih di sini.",
+      "manage": "Kelola perutean pintar",
+      "deviceTitle": "Perutean pintar · {{device}}",
       "switched": "“{{name}}” mengganti tugas ini ke {{model}}",
       "switchUnavailable": "“{{name}}” sekarang tidak punya sumber yang bisa dipakai tugas ini, model tidak diganti.",
       "switchUnavailableWhy": "“{{name}}” sekarang tidak punya sumber yang bisa dipakai tugas ini, model tidak diganti. {{reasons}}.",
@@ -28514,14 +28514,14 @@
       "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim.",
       "chooseUnavailable": "“{{name}}” tidak punya sumber yang bisa dipakai saat ini, jadi tidak dipilih.",
       "mergedLabel_one": "{{name}} · rute ({{count}} sumber)",
-      "mergedLabel_other": "{{name}} · route ({{count}} sources)",
+      "mergedLabel_other": "{{name}} · rute ({{count}} sumber)",
       "sourceCount_one": "{{name}} · {{count}} sumber",
       "sourceCount_other": "{{name}} · {{count}} sumber",
       "routeDecides": "Rute “{{name}}” menentukan sumber yang dipakai tugas ini",
       "quotaOf": "Kuota: {{name}}",
       "managedBy": "Dikelola oleh “{{name}}”",
       "detach": "Lepaskan",
-      "bindingUnconfirmed": "Perutean cerdas tidak dapat dikonfirmasi. Periksa model dalam tugas ini.",
+      "bindingUnconfirmed": "Perutean pintar tidak dapat dikonfirmasi. Periksa model dalam tugas ini.",
       "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
       "autoTab": "Model cerdas",
       "routeDefault": "Bawaan rute",
@@ -28543,7 +28543,7 @@
       "creditsFallbackSource": "Kuota semua langganan habis; lanjut memakai credits {{source}}",
       "standby": "Tidak dipilih kali ini",
       "standbyQuota": "Sisa kuota {{left}}%, baru di-reset {{reset}}, jadi disimpan dulu",
-      "off": "Nonaktif di mode ini",
+      "off": "Nonaktif di rute ini",
       "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih saat ini",
       "limited": "Kuota habis",
       "limitedUntil": "Kuota habis, pulih {{reset}}",
@@ -28556,7 +28556,7 @@
       "drainNext": "Sumber sebelumnya habis atau tidak tersedia, jadi pindah ke yang ini",
       "headroom": "Sisa kuota terbanyak",
       "headroomQuota": "{{left}}% kuotanya tersisa, lebih banyak dari sumber lain",
-      "weighted": "Gilirannya berdasarkan bobot",
+      "weighted": "Gilirannya menurut rasio",
       "noVision": "Pesan berisi gambar, dan ini tidak bisa melihat gambar",
       "exceptionImage": "Pesan berisi gambar, jadi hanya sumber yang bisa melihat gambar yang dipertimbangkan",
       "exceptionImageFallback": "Pesan berisi gambar, tetapi tidak ada sumber yang bisa melihat gambar, jadi dipilih seperti biasa",
@@ -28578,7 +28578,7 @@
     "settings": {
       "autoSwitch": {
         "title": "Ganti sumber otomatis saat salah satu gagal",
-        "hint": "Saat sumber yang sedang dipakai mode ini gagal, beralih ke sumber berikutnya yang bisa dipakai dan mencatatnya di giliran itu. Jika mati, peralihan hanya ditawarkan saat galat."
+        "hint": "Jika sumber yang sedang dipakai rute ini gagal, Cindy otomatis beralih ke sumber berikutnya yang tersedia dan mencatat peralihan itu di bawah giliran tersebut. Jika fitur ini dinonaktifkan, Cindy hanya menawarkan peralihan saat terjadi kesalahan."
       },
       "reservePercent": {
         "title": "Cadangan kuota minimum",
@@ -28599,11 +28599,11 @@
         "presetsAria": "Prasetel cepat cadangan kuota",
         "scaleOff": "0% (Nonaktif)"
       },
-      "newRoute": "Buat mode baru",
-      "newRouteName": "Mode baru",
-      "routesEmpty": "Belum ada mode. Buat satu dan masukkan beberapa sumber.",
-      "scopeNote": "Grup model berlaku untuk tugas di komputer ini: saat tugas baru dimulai, satu sumber dipilih; memilihnya di tugas yang sedang berjalan mengganti sekali saat itu juga, setelahnya tidak berganti sendiri.",
-      "back": "Kembali ke grup model",
+      "newRoute": "Buat rute baru",
+      "newRouteName": "Rute baru",
+      "routesEmpty": "Belum ada rute. Buat satu dan masukkan beberapa sumber.",
+      "scopeNote": "Perutean pintar terus mengelola tugas di komputer ini dan di saluran yang didukung. Setelah dipilih, baik saat memulai maupun di tengah tugas, ketersediaan dan kuota diperiksa sebelum setiap giliran, sumber yang mendukung gambar dipakai saat ada gambar, cache prompt yang masih aktif dipertahankan, dan sumber lain mengambil alih jika gagal, sampai kamu melepas perutean atau memilih model tertentu.",
+      "back": "Kembali ke perutean pintar",
       "name": "Nama",
       "nameHint": "Ditampilkan di pemilih model.",
       "note": "Catatan penggunaan",
@@ -28628,22 +28628,22 @@
       "billingRecovery": "Saldo tidak cukup. Alokasi dilanjutkan setelah uji koneksi berhasil.",
       "quotaResetOn": "Kuota habis, direset {{time}}",
       "quotaResetTime": "Kuota habis, direset pukul {{time}}",
-      "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas. 1⁠–⁠1000.",
+      "weightHint": "Dengan “Bagi menurut rasio”, angka yang lebih besar mendapat lebih banyak tugas. 1⁠–⁠1000.",
       "sources": "Sumber yang bisa dipakai",
-      "sourcesEmpty": "Belum ada sumber. Tambahkan model yang sudah tersambung di bawah.",
+      "sourcesEmpty": "Model yang berbeda bisa digabung · Tugas menampilkan model mana yang dipakai · Tambahkan model yang sudah tersambung di bawah",
       "sourcesEmptyMerged": "Belum ada sumber. Tambahkan penyedia yang terhubung di bawah.",
-      "sourcesFull": "Satu mode maksimal {{count}} sumber.",
-      "addSource": "Tambah sumber",
+      "sourcesFull": "Satu rute maksimal {{count}} sumber.",
+      "addSource": "Tambah model",
       "chooseModel": "Pilih model",
       "editSource": "Edit sumber",
       "duplicateSource": "Kombinasi sumber, model, dan harness ini sudah ada di rute.",
       "mergedUnavailable": "Penyedia cerdas tidak tersedia",
       "coveredByMerged": "Sudah termasuk dalam penyedia cerdas {{name}}; dihitung sekali",
       "notConnected": "Belum tersambung",
-      "remove": "Keluarkan dari mode ini",
+      "remove": "Keluarkan dari rute ini",
       "allowCredits": "Lanjutkan dengan credits saat kuota habis",
       "poolCreditsNote": "Grup akun menggunakan credits sesuai aturan grup. Pengaturan ini tidak dapat diubah secara terpisah di sini.",
-      "useSource": "Biarkan mode ini memakai {{name}}",
+      "useSource": "Biarkan rute ini memakai {{name}}",
       "sourceOffAlignmentHint": "Tugas baru melewati sumber ini. Tugas yang sudah ada tetap menggunakannya sampai penyelarasan diterapkan, kecuali jika sumber tidak tersedia.",
       "sourceOffAlignmentManualHint": "Tugas baru melewati sumber ini. Selama sumber masih tersedia, tugas yang sudah menggunakannya akan tetap memakainya hingga Anda menerapkan penyelarasan.",
       "sourceOffHint": "Jika dimatikan, tugas baru tidak lagi memakainya. Tugas yang sedang memakainya tidak terganggu dan otomatis berpindah ke sumber lain mulai pesan berikutnya.",
@@ -28655,13 +28655,13 @@
         "picked": "Pakai ini",
         "standby": "Siaga",
         "skipped": "Dilewati",
-        "unavailable": "Tidak ada sumber yang bisa dipakai di mode ini, jadi tugas baru akan memakai model yang kamu pilih sebelumnya.",
+        "unavailable": "Tidak ada sumber yang bisa dipakai di rute ini, jadi tugas baru akan memakai model yang kamu pilih sebelumnya.",
         "failed": "Pratinjau tidak dapat dijalankan. Coba lagi.",
         "model": "Model untuk dicoba"
       },
-      "deleteRoute": "Hapus mode ini",
+      "deleteRoute": "Hapus rute ini",
       "deleteRouteConfirmTitle": "Hapus “{{name}}”?",
-      "deleteRouteConfirmDescription": "Pengecualian jam di mode lain yang mengarah ke mode ini ikut dihapus. Tugas yang sudah dimulai tidak terpengaruh.",
+      "deleteRouteConfirmDescription": "Pengecualian waktu di rute lain yang mengarah ke rute ini juga akan dihapus. Tugas yang sudah dimulai tidak terpengaruh.",
       "deleteMergedRouteConfirmDescription": "Tugas yang sudah dimulai tidak terpengaruh.",
       "delete": "Hapus",
       "cancel": "Batal",
@@ -28687,7 +28687,7 @@
         "addHours": "Tambah",
         "sameHour": "Waktu mulai dan selesai tidak boleh sama.",
         "full": "Maksimal {{count}} pengecualian.",
-        "needOtherRoute": "Buat mode lain agar bisa beralih ke mode itu sesuai waktu."
+        "needOtherRoute": "Buat rute lain agar bisa beralih ke rute itu sesuai waktu."
       },
       "sourceEffortFollow": "Ikuti rute",
       "sourceEffort": "Tingkat penalaran untuk sumber ini",
@@ -28703,7 +28703,7 @@
     },
     "overview": {
       "mapTitle": "Cara tugas baru memilih model",
-      "mapDescription": "Dari kiri ke kanan: mode yang diambil tugas baru dan sumber yang akhirnya dipakai. Klik mode untuk mengubahnya.",
+      "mapDescription": "Dari kiri ke kanan: rute yang diambil tugas baru, sumber yang akhirnya dipakai, dan jika sumber itu mencakup beberapa komputer atau akun, komputer dan akun yang didapat. Klik rute untuk mengubahnya.",
       "columnSources": "Sumber",
       "columnAccounts": "Akun",
       "columnEmpty": "Belum ada",
@@ -28713,7 +28713,7 @@
         "collapseAll": "Ciutkan semua",
         "expandAll": "Perluas semua"
       },
-      "openRoute": "Buka mode “{{name}}”",
+      "openRoute": "Buka rute “{{name}}”",
       "openProvider": "Buka {{name}} di Penyedia model",
       "balance": {
         "left": "Sisa kuota",
@@ -28731,7 +28731,7 @@
         "creditsAmountUnlimited": "kredit tanpa batas"
       },
       "recentTitle": "Pilihan terakhir",
-      "recentEmpty": "Belum ada tugas yang memakai mode.",
+      "recentEmpty": "Belum ada tugas yang memakai rute.",
       "keptOriginal": "Tidak ada model yang bisa dipakai sekarang di dalamnya, jadi tetap memakai model yang kamu pilih sebelumnya.",
       "keptOriginalShort": "Tetap pakai modelmu"
     },
@@ -28741,25 +28741,25 @@
     },
     "auto": {
       "accounts_one": "{{count}} akun",
-      "accounts_other": "{{count}} accounts",
+      "accounts_other": "{{count}} akun",
       "computers_one": "{{count}} komputer",
-      "computers_other": "{{count}} computers",
+      "computers_other": "{{count}} komputer",
       "hiddenTag": "Disembunyikan",
-      "show": "Tampilkan di pemilih model",
+      "show": "Tawarkan rute ini saat memilih model",
       "hiddenHint": "Nonaktif. Sumber muncul terpisah di pemilih model. Sumber dan urutannya tetap tersimpan. Tugas yang sudah memakai rute ini tetap memakainya.",
       "routedAccounts": "Tiap akun ini adalah sumber tersendiri di rute Perutean pintar “{{route}}”: mana yang dipakai dan urutannya diatur di sana.",
       "viewInRouting": "Lihat di Perutean pintar"
     },
     "sources": {
       "models_one": "{{count}} model",
-      "models_other": "{{count}} models",
+      "models_other": "{{count}} model",
       "autoTag": "Otomatis",
       "chooseProvider": "Pilih penyedia",
       "removeAria": "Hapus {{name}} dari rute ini",
       "note": "Rute otomatis mengikuti penyedia yang terhubung. Anggota tidak bisa ditambah atau dihapus, tetapi kamu bisa mengurutkan ulang, mengatur bobot, mematikan salah satu, mengganti strategi, atau menyembunyikan rute.",
-      "addWhole": "Tambah rute penyedia",
-      "addWholeHint": "Semua modelnya bergabung ke rute ini. Di pemilih model, rute bekerja seperti satu penyedia: pilih model seperti biasa dan rute menentukan anggotanya yang menjalankan.",
-      "addModelHint": "Tambah satu model dari satu penyedia. Memilih rute ini akan memilih salah satu sumber sesuai strateginya.",
+      "addWhole": "Tambah penyedia",
+      "addWholeHint": "Gabungkan beberapa penyedia, akun, atau komputer menjadi satu. Pilih model seperti biasa dan rute menentukan mana yang menjalankannya.",
+      "addModelHint": "Kumpulkan beberapa model tertentu; rute memilih salah satunya untuk dipakai.",
       "shownModels": "Model yang ditampilkan",
       "shownModelsNote": "Sakelar ini hanya menentukan apakah model tercantum di pemilih model. Secara default masing-masing mengikuti anggota: jika ada anggota yang menampilkan model, model tampil di sini.",
       "showModel": "Tampilkan {{name}} di rute ini",
@@ -28802,7 +28802,7 @@
       "sourceDisabled": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis",
       "sourceDisabledCredits": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis. Kali ini credits digunakan",
       "imageInput": "Pesan berisi gambar; beralih ke sumber yang mendukung visi",
-      "cacheExpired": "Jendela cache prompt kedaluwarsa; sumber dipilih ulang sesuai strategi rute"
+      "cacheExpired": "Tugas dilanjutkan setelah jeda lama; sumber dipilih ulang sesuai rute"
     },
     "balance": {
       "current": "Sedang digunakan",

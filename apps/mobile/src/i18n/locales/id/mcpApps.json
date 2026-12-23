@@ -14,7 +14,7 @@
   "loadFailed": "Aplikasi gagal dimuat. Periksa koneksi lalu muat ulang.",
   "updateRequired": "Komputer ini belum mendukung tampilan interaktif. Perbarui Cindy di komputer itu lalu coba lagi.",
   "appName": "Tampilan interaktif",
-  "cardTitle": "{{title}} · $t(mcpApps.appName)",
+  "cardTitle": "{{title}}",
   "messageSource": "Dikirim oleh $t(mcpApps.appName) “{{name}}”",
   "serverId": "ID Server MCP: {{id}}",
   "exitFullscreen": "Keluar dari layar penuh",

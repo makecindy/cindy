@@ -15,7 +15,7 @@
     "title": "Panggilan Suara",
     "saved": "Rekaman tersimpan",
     "you": "Kamu",
-    "companion": "Companion",
+    "companion": "Rekan",
     "sendFailed": "Tidak dapat mengirim. Kata-katamu tetap tersimpan.",
     "handoff": {
       "sending": "Menyerahkan…",
@@ -75,7 +75,7 @@
       "permission": "Izin mikrofon diperlukan. Aktifkan di pengaturan sistem lalu coba lagi.",
       "microphone": "Mikrofon tidak dapat dimulai. Periksa perangkat audio lalu coba lagi.",
       "busy": "Panggilan suara lain sedang aktif. Akhiri dulu untuk memulai yang baru.",
-      "modelUnavailable": "Tidak ada model suara real-time yang tersedia di komputermu. Periksa pengaturan suara Companion di Desktop.",
+      "modelUnavailable": "Belum ada model suara yang diatur di komputermu. Periksa Pengaturan → Suara.",
       "hostOffline": "Komputermu offline atau terputus. Hubungkan ulang lalu coba lagi.",
       "invalidCompanion": "Panggilan suara tidak tersedia di percakapan ini.",
       "connection": "Koneksi suara terputus. Ketuk Hubungkan ulang untuk mencoba lagi.",
@@ -492,7 +492,7 @@
     "goalResumed": "Penggunaan pulih, melanjutkan tujuan",
     "goalCapacityRetry": "Layanan model sibuk, mencoba ulang tujuan",
     "autoResume": {
-      "separator": "Koneksi terputus, dilanjutkan otomatis",
+      "separator": "Respons kosong, dilanjutkan otomatis",
       "succeeded": "Tersambung kembali",
       "failed": "Gagal menyambung kembali",
       "neutral": "Sambungkan lagi",
@@ -774,7 +774,7 @@
       "cause1": "Prompt, lampiran, atau konteks percakapan sebelumnya memicu pengklasifikasi keamanan penyedia.",
       "cause2": "Filter keamanan keluaran menghentikan model di tengah pembuatan.",
       "action1": "Gunakan Ganti model & coba lagi untuk melanjutkan dengan model lain (model yang sama biasanya tetap memblokir), atau ubah kalimatmu sebelum mengirim lagi.",
-      "action2": "Jika peralihan otomatis Grup model aktif, pemblokiran keamanan otomatis beralih ke model lain sambil mempertahankan riwayat percakapan sebelumnya."
+      "action2": "Jika peralihan otomatis di Perutean pintar aktif dan penyedia memblokir balasan karena alasan keamanan, Cindy akan mencoba lagi dengan model lain yang tersedia. Riwayat obrolan sebelum pemblokiran tetap dipertahankan."
     },
     "overload": {
       "title": "Mengapa penyedia sibuk",

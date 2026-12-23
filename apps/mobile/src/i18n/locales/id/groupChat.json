@@ -168,37 +168,37 @@
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}} tidak bisa membalas: perangkat Rekan sudah mencapai batas tugas jarak jauh.",
-        "advice": "Minta pemilik Rekan mengarsipkan tugas yang tidak dipakai.",
+        "advice": "Minta pemilik Rekan mengarsipkan tugas yang tidak dipakai, atau minta pemilik komputer jarak jauh menaikkan batas di “Jarak jauh & berbagi”.",
         "details": "Minta pemilik Rekan mengarsipkan tugas yang tidak dipakai, atau minta pemilik komputer jarak jauh menaikkan batas di “Jarak jauh & berbagi”."
       },
       "REMOTE_TOTAL_LIMIT": {
         "summary": "{{name}} tidak bisa membalas: komputer jarak jauh sudah mencapai batas total tugas jarak jauh.",
-        "advice": "Minta pemilik komputer jarak jauh melepaskan tugas yang tidak dipakai atau menaikkan batas.",
+        "advice": "Minta pemilik komputer itu melepaskan tugas yang tidak dipakai atau menaikkan batas di “Jarak jauh & berbagi”.",
         "details": "Minta pemilik komputer itu melepaskan tugas yang tidak dipakai atau menaikkan batas di “Jarak jauh & berbagi”."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} tidak bisa membalas: model saat ini tidak mendukung gambar.",
         "advice": "Pilih model yang mendukung gambar.",
-        "details": "Pilih model yang mendukung gambar, atau aktifkan dan konfigurasikan model visi di “Pengaturan → Personalisasi → Jembatan visi”, lalu kirim ulang pesanmu."
+        "details": "Ganti ke model yang mendukung gambar, lalu coba lagi."
       },
       "MODEL_UNAVAILABLE": {
         "summary": "{{name}} tidak bisa membalas: tidak ada model yang tersedia.",
-        "advice": "Pilih model yang tersedia di pengaturan Rekan.",
+        "advice": "Pilih model yang sudah terhubung di pengaturan Rekan, lalu coba lagi.",
         "details": "Pilih model yang sudah terhubung dan tersedia di pengaturan Rekan, lalu kirim ulang pesanmu."
       },
       "AUTH_REQUIRED": {
         "summary": "{{name}} tidak bisa membalas: koneksi model perlu autentikasi ulang.",
-        "advice": "Sambungkan lagi penyedia model terkait.",
+        "advice": "Sambungkan lagi penyedia model terkait di Pengaturan, lalu coba lagi.",
         "details": "Sambungkan lagi penyedia model terkait di Pengaturan, lalu kirim ulang pesanmu."
       },
       "RATE_LIMITED": {
         "summary": "{{name}} tidak bisa membalas: permintaan ke model terlalu sering.",
-        "advice": "Kirim ulang nanti.",
+        "advice": "Tunggu sebentar lalu coba lagi, atau pilih model lain yang tersedia.",
         "details": "Kirim ulang nanti, atau pilih model lain yang tersedia."
       },
       "UPSTREAM_OVERLOADED": {
         "summary": "{{name}} tidak bisa membalas: layanan model sedang sibuk.",
-        "advice": "Kirim ulang nanti.",
+        "advice": "Tunggu sebentar lalu coba lagi, atau pilih model lain yang tersedia.",
         "details": "Kirim ulang nanti, atau pilih model lain yang tersedia."
       },
       "QUOTA_EXCEEDED": {
@@ -208,18 +208,18 @@
       },
       "NETWORK_ERROR": {
         "summary": "{{name}} tidak bisa membalas: koneksi jaringan gagal.",
-        "advice": "Periksa jaringan atau Proxy.",
-        "details": "Periksa jaringan atau Proxy, lalu kirim ulang pesanmu."
+        "advice": "Periksa pengaturan jaringan atau Proxy, lalu coba lagi.",
+        "details": "Periksa apakah perangkat yang menjalankan Rekan ini bisa terhubung ke penyedia model."
       },
       "RUNTIME_TIMEOUT": {
         "summary": "{{name}} melewati batas waktu untuk membalas.",
-        "advice": "Kirim ulang pesanmu.",
+        "advice": "Coba kirim ulang, atau ganti ke model lain yang tersedia.",
         "details": "Kirim ulang pesanmu, atau pilih model lain yang tersedia."
       },
       "RUNTIME_ERROR": {
         "summary": "{{name}} tidak bisa membalas kali ini.",
         "advice": "Kirim ulang pesanmu.",
-        "details": "Kirim ulang pesanmu; jika masih gagal, periksa log dan laporkan masalahnya."
+        "details": "Jika masih gagal, kirim masukan dan sertakan waktu terjadinya error."
       }
     },
     "runtimeFailureSetupHint": "Untuk mengubah model atau pengaturan, lakukan di komputer tempat Rekan ini berjalan.",
@@ -358,7 +358,7 @@
     "organizerSaveFailed": "Gagal mengganti Koordinator. Coba lagi.",
     "projectDir": "Folder proyek",
     "projectDirNone": "Belum dipilih",
-    "projectDirNote": "Rekan bekerja di sini saat pembagian kerja. Boleh dikosongkan; grup ini akan memakai foldernya sendiri. Jika kamu memilih proyek git, setiap pembagian kerja membuka worktree dan branch baru, jadi kode yang sedang kamu kerjakan tidak tersentuh.",
+    "projectDirNote": "Pilih proyek yang sudah ada di komputer ini. Jika tidak ada yang dipilih, proyek yang cocok dengan repositori diutamakan, lalu proyek milik Rekan yang mengerjakan tugasnya. Pembagian kerja di proyek Git memakai worktree terpisah.",
     "add": "Tambah Rekan",
     "projectDirOnComputer": "Pilih atau ganti di komputermu",
     "memberActions": "Tindakan untuk {{name}}",
@@ -711,7 +711,7 @@
     "replyModeMentionedNote": "Tanpa sebutan @, Rekan tidak akan membalas.",
     "work": "Pembagian kerja",
     "organizerHint": "Menentukan siapa mengerjakan langkah mana; bawaannya Rekan pertama.",
-    "ownFolder": "Folder milik grup",
+    "ownFolder": "Otomatis",
     "archive": "Arsipkan grup",
     "unarchive": "Batalkan pengarsipan",
     "archiveHint": "Pengarsipan menonaktifkan grup ini untuk semua anggota, menghentikan pesan baru dan kerja Rekan. Riwayat tetap disimpan; cari grup ini untuk melihat riwayat atau membatalkan pengarsipan.",
@@ -754,7 +754,7 @@
     "removeOwnHint": "{{name}} tidak akan lagi menerima pesan dari “{{group}}”. Riwayat pesan tetap disimpan; grup lain dan obrolan pribadi tidak terpengaruh.",
     "removeOwnActiveHint": "Mengeluarkan Rekan menghentikan permintaan aktifnya di grup ini. Tugas yang dibuka terpisah tetap berjalan.",
     "stopAndRemove": "Hentikan dan keluarkan",
-    "confirm": "Hapus",
+    "confirm": "Izinkan alat",
     "inviteTitle": "Undang ke obrolan grup",
     "reusableLink": "Berlaku selamanya · bisa dipakai banyak orang",
     "singleUseUntil": "Hanya sekali pakai · kedaluwarsa {{date}}",
