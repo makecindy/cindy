@@ -554,6 +554,8 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
 
   private pendingReconcile: Promise<void> | null = null;
 
+  private pendingReconcileIgnoresBackoff = false;
+
   private invalidationMarkerLoaded = false;
 
   private get codexHome(): string {
@@ -619,18 +621,32 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     return this.reconcileWithSystemCodex().catch(() => undefined);
   }
 
-  private reconcileWithSystemCodex(options?: { allowCurrentLogin?: boolean }): Promise<void> {
+  private reconcileWithSystemCodex(options?: {
+    allowCurrentLogin?: boolean;
+    ignoreBackoff?: boolean;
+  }): Promise<void> {
     if (!options?.allowCurrentLogin && (this.pendingLogin || this.loginCancellationOpen)) {
       return Promise.resolve();
     }
-    if (this.pendingReconcile) return this.pendingReconcile;
+    const ignoreBackoff = options?.ignoreBackoff === true;
+    if (this.pendingReconcile) {
+      if (!ignoreBackoff || this.pendingReconcileIgnoresBackoff) {
+        return this.pendingReconcile;
+      }
+      const inflight = this.pendingReconcile;
+      return inflight.catch(() => undefined).then(() => this.reconcileWithSystemCodex(options));
+    }
     const sessionAtStart = getActiveAppSession();
-    const run = this.runReconcileWithSystemCodex()
+    this.pendingReconcileIgnoresBackoff = ignoreBackoff;
+    const run = this.runReconcileWithSystemCodex({ ignoreBackoff })
       .then((reconciledReleaseSnapshot) =>
         this.claimDetectedCodexOAuthBinding(sessionAtStart, reconciledReleaseSnapshot),
       )
       .finally(() => {
-        if (this.pendingReconcile === run) this.pendingReconcile = null;
+        if (this.pendingReconcile === run) {
+          this.pendingReconcile = null;
+          this.pendingReconcileIgnoresBackoff = false;
+        }
       });
     this.pendingReconcile = run;
     return run;
@@ -720,10 +736,11 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   private async reconcileWithSystemCodexAfterLogin(): Promise<void> {
     const inflight = this.pendingReconcile;
     if (inflight) await inflight.catch(() => undefined);
+    this.linkBackoff = undefined;
     await this.reconcileWithSystemCodex();
   }
 
-  private async runReconcileWithSystemCodex(): Promise<boolean> {
+  private async runReconcileWithSystemCodex(options?: { ignoreBackoff?: boolean }): Promise<boolean> {
     const previous = this.linkBackoff;
     this.linkBackoff = undefined;
     this.sharedAuthLinkUnavailable = false;
@@ -907,6 +924,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     }
     const { kind, error, linkType, backoff, deferred } = await reconcileSharedCodexAuth(
       systemAuth, myAuth, topology, reconcileOwner.generation, previous,
+      options?.ignoreBackoff ? { ignoreBackoff: true } : undefined,
     );
     this.linkBackoff = backoff;
     if (hasLocalEntry && !topology.healthy) {
@@ -1091,7 +1109,10 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   async getState(options?: AuthAdapterOptions): Promise<AuthState> {
     if (options?.nativeSubscriptionAccount) return options.nativeSubscriptionAccount.readState();
     if (isCodexAccountProvider(options?.providerId)) return codexAccountState(options!.providerId!);
-    const state = await this.readState({ credentialMode: options?.credentialMode });
+    const state = await this.readState({
+      credentialMode: options?.credentialMode,
+      retrySharedLink: options?.retrySharedLink,
+    });
     const stateWithWritePolicy = this.devOAuthWritesBlocked()
       ? { ...state, oauthWritesBlocked: true }
       : state;
@@ -1123,6 +1144,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   private async readState(options?: {
     skipReconcile?: boolean;
     credentialMode?: AuthAdapterOptions['credentialMode'];
+    retrySharedLink?: boolean;
   }): Promise<AuthState> {
     this.ensureInvalidationMarkerLoaded();
     if (options?.credentialMode === 'gateway-key') {
@@ -1146,7 +1168,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     }
 
     if (!options?.skipReconcile && !reconciled) {
-      await this.reconcileWithSystemCodex();
+      await this.reconcileWithSystemCodex(options?.retrySharedLink ? { ignoreBackoff: true } : undefined);
     }
     if (options?.credentialMode === 'oauth-bearer') {
       const rawLocalState = await this.readLocalCodexAuthState();
@@ -2060,7 +2082,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       reconciled = await this.clearStaleInvalidationIfSystemCodexChanged();
     }
     if (!this.oauthInvalidatedReason && !reconciled) {
-      await this.reconcileWithSystemCodex();
+      await this.reconcileWithSystemCodex(options?.retrySharedLink ? { ignoreBackoff: true } : undefined);
     }
     return env;
   }

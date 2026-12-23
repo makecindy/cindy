@@ -695,7 +695,10 @@ export function createInputQueue(deps) {
       },
       mayStartQueuedDispatch,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
-      publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
+      publish,
+      publishAuthStateChanged: payload => {
+        if (isCurrent()) deps.hub?.publish({ type: 'plugin_push', channel: MAKER_PUSH.AUTH_STATE_CHANGED, payload });
+      }, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
       restoreQueueAttachments, acceptedCallbacks,
       schedulePreparations, scheduleDiscardWatchers, autoResume, rollover: () => rollover,
       markModelGroupInput: (createOpts, mode) => {
