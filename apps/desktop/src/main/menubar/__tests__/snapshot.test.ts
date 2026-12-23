@@ -1366,6 +1366,26 @@ describe('buildMenubarView routing tree', () => {
     expect(Number(cell?.value)).toBeGreaterThan(80);
   });
 
+  it.each([
+    { tier: undefined, value: '88' }, { tier: 'max-20x', value: '88' }, { tier: 'max-5x', value: '83' }, { tier: 'team', value: '70' },
+  ])('weighs ten shared Claude seats by the plan tier $tier the sharer sent', ({ tier, value }) => {
+    const shared = sharedSubscription({
+      shareId: 'seats', memberId: 'member', providerId: 'anthropic', providerLabel: 'Seats', deviceName: 'device', hostDeviceId: 'remote',
+      owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: true, partial: false, accounts: Array.from({ length: 10 }, () => ({ state: 'ready', updatedAt: NOW, balance: null,
+        ...(tier ? { capacityTier: tier } : {}),
+        windows: [{ kind: 'week', remainingPercent: 95, resetsAt: NOW + 3 * DAY, windowMinutes: 10_080, label: null }] })) },
+    }, NOW)!;
+    const local = codex('anthropic', 80, { providerId: 'anthropic', family: 'claude', plan: null, capacityPlan: 'max_20x' });
+    const view = routed([local, shared], [{ kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
+      members: [member('anthropic'), member('anthropic', undefined, { agentDeviceId: shared.id })] }]);
+    expect(view.routing?.nodes['m:auto:anthropic']?.cell).toMatchObject({ value, accountCount: 11 });
+    expect(view.sources.find(source => source.id === shared.id)).toMatchObject({ value: '95', accountCount: 10 });
+    expect(JSON.stringify(buildUsageWidgetSnapshot(view, NOW, () => null))).not.toContain('max-5x');
+  });
+
   it('counts all authorized OpenAI accounts once in a merged provider and shows the readable pool on the standalone share', () => {
     const local = [10, 20, 30, 40].map((remaining, index) =>
       pooled(index ? `openai:account:${index}` : 'openai', 'openai', 100 - remaining));

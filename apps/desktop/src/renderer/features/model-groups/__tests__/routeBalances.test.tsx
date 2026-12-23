@@ -916,6 +916,26 @@ it('scopes account remaining, reset-soon, and share left percentages strictly to
   };
   expect(shareAccountLeftPercent(sharedAccount, now, { id: 'claude-fable-5-2', displayName: 'Fable 5.2' })).toBe(0);
   expect(shareAccountLeftPercent(sharedAccount, now, { id: 'claude-opus-4-7', displayName: 'Opus 4.7' })).toBe(80);
+  expect(shareAccountLeftPercent(sharedAccount, now)).toBe(80);
+  expect(shareAccountLeftPercent({ ...sharedAccount, windows: sharedAccount.windows.slice(2) }, now)).toBe(0);
+});
+
+it.each([['max-20x', 'max-20x', 50], ['max-20x', 'team', 17], [undefined, undefined, 50]])('weighs shared Claude accounts by the sent tiers %s and %s', (spent, fresh, left) => {
+  const now = Date.now();
+  const account = (remainingPercent: number, capacityTier?: string) => ({
+    state: 'ready' as const, updatedAt: now, balance: null, ...(capacityTier ? { capacityTier } : {}),
+    windows: [{ kind: 'week' as const, label: null, remainingPercent, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10_080 }],
+  });
+  const graph = buildRelationGraph({
+    userRoutes: [], providerRoutes: [], standalone: [{ providerId: 'anthropic', agentDeviceId: 'share:seats', name: 'Shared Claude' }],
+    pools: new Map(), remotePools: new Map(), providerGroups: {},
+    shareQuota: new Map([['seats', { group: true, partial: false, accounts: [account(0, spent), account(100, fresh)] }]]),
+    providerName: () => 'Claude', providerIcon: () => null, payAsYouGo: () => false,
+    decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+    namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: 'Claude', sourceLabel: 'Claude', known: true, connected: true }),
+    t, locale: 'en',
+  });
+  expect(graph.groups.flatMap((group) => group.routes)[0]!.left).toBe(left);
 });
 
 it.each([false, true])('keeps short-only shared plugin quota separate from other cycles (reversed: %s)', (reversed) => {

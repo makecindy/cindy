@@ -460,11 +460,12 @@ export function shareAccountQuotaWindows(
 ): ProviderShareQuotaAccount['windows'] {
   if (account.state !== 'ready') return [];
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
+  const hasAccountLimit = account.windows.some((window) => window.kind !== 'scoped' && !window.models);
   return account.windows.filter((window) => Number.isFinite(window.remainingPercent)
     && (window.resetsAt === null || window.resetsAt > nowMs)
     && (!Array.isArray(window.models)
-      ? (models.length === 0
-        || (window.kind !== 'scoped' && !labelHasModelScope(window.label))
+      ? (models.length === 0 ? window.kind !== 'scoped' || !hasAccountLimit
+        : (window.kind !== 'scoped' && !labelHasModelScope(window.label))
         || models.some((model) => scopedLabelAppliesToModel(window.label, model)))
       : (hasResolvedModelScopes || window.models.length > 0
         ? window.models.length > 0 && (models.length === 0

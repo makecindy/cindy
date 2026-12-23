@@ -2,7 +2,7 @@ import type { ProviderShareReceived } from '@cindy/device-link';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
 import { hasResolvedPluginWindowModels, labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
-import { isOpenAiQuotaShare, parseProviderShareInsights, type ProviderShareInsights, type ProviderShareQuotaAccount } from '../../shared/providerShareInsights.js';
+import { isClaudeQuotaShare, isOpenAiQuotaShare, parseProviderShareInsights, type ProviderShareInsights, type ProviderShareQuotaAccount } from '../../shared/providerShareInsights.js';
 import { providerLogo } from './logos.js';
 import type { MenubarSubscriptionInput, MenubarWindowInput, QuotaRoutingPoolSummary } from './snapshot.js';
 
@@ -48,10 +48,8 @@ function sharedQuotaProjection(share: ProviderShareReceived, view: ProviderShare
     !best || candidate.remaining > best.remaining ? candidate : best, null);
   if (!best) return null;
   const { account } = best;
-  const capacityFamily = isOpenAiQuotaShare(share.providerId) ? 'codex' as const
-    : share.providerId === 'anthropic' || /^anthropic-(?:sub-)?[0-9a-f]{8}$/.test(share.providerId) ? 'claude' as const : undefined;
-  const nativePool = candidates.length > 1 && capacityFamily !== undefined;
-  const sharedAccounts = nativePool ? candidates.map(({ account: entry }, index) => ({
+  const nativePool = candidates.length > 1 && (isOpenAiQuotaShare(share.providerId) || isClaudeQuotaShare(share.providerId));
+  const nativeAccounts = nativePool ? candidates.map(({ account: entry }, index) => ({
     id: `shared-${index}`, paused: false, status: 'ready' as const,
     windows: sharedAccountWindows(entry, nowMs, false),
     updatedAtMs: entry.updatedAt,
@@ -61,19 +59,22 @@ function sharedQuotaProjection(share: ProviderShareReceived, view: ProviderShare
     kind: 'subscription', id: `share:${share.shareId}`, providerId: share.providerId,
     family: 'shared', brand: share.providerLabel, logoSvg: providerLogo(share.providerId, share.providerLabel),
     account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null,
-    ...(capacityFamily ? { capacityFamily } : {}),
+    ...(account.capacityTier ? { capacityPlan: account.capacityTier } : {}),
     windows: sharedAccountWindows(account, nowMs, isAntigravity),
     updatedAtMs: account.updatedAt,
-    ...(sharedAccounts ? {
-      sharedAccountWindows: sharedAccounts.map(entry => entry.windows),
+    ...(nativeAccounts ? {
+      sharedAccounts: nativeAccounts.map(({ windows }, index) => {
+        const { capacityTier } = candidates[index]!.account;
+        return { windows, ...(capacityTier ? { capacityPlan: capacityTier } : {}) };
+      }),
     } : {}),
     shared: { label: share.owner?.displayName?.trim() || share.providerLabel, note: '',
       ownerName: share.owner?.displayName?.trim() || undefined,
       highestWeekly: view.quota.group || view.quota.partial || view.quota.accounts.length > 1 },
   };
-  if (sharedAccounts) return {
+  if (nativeAccounts) return {
     source,
-    routingPool: { deviceId: source.id, providerId: share.providerId, accounts: sharedAccounts },
+    routingPool: { deviceId: source.id, providerId: share.providerId, accounts: nativeAccounts },
   };
   if (!isAntigravity || view.quota.accounts.length < 2) return { source };
   const readyAccounts = view.quota.accounts.filter(entry => entry.state === 'ready' && !entry.balance);
@@ -296,7 +297,7 @@ export class SharedQuotaReader {
     const routingPools = projections.flatMap(projection => projection.routingPool ? [projection.routingPool] : []);
     this.deps.publish(sources, routingPools);
     const windows = [
-      ...sources.flatMap(source => source.sharedAccountWindows?.flat() ?? source.windows),
+      ...sources.flatMap(source => source.sharedAccounts?.flatMap(account => account.windows) ?? source.windows),
       ...routingPools.flatMap(pool => pool.accounts.flatMap(account => account.windows)),
     ];
     const resets = [

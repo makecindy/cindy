@@ -518,7 +518,7 @@ export interface ModelGroupAppliedException {
 }
 
 export type ModelGroupResolveResult = {
-  sharedQuotaAccounts?: Record<string, Pick<ProviderShareQuotaAccount, 'state' | 'windows'>[]>;
+  sharedQuotaAccounts?: Record<string, Pick<ProviderShareQuotaAccount, 'state' | 'windows' | 'capacityTier'>[]>;
   decisionId?: string;
   supportsDeferredSessionSelection?: true;
 } & (

@@ -1,4 +1,4 @@
-import { MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS } from '../../shared/providerShareInsights.js';
+import { MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS, PROVIDER_SHARE_CAPACITY_TIER } from '../../shared/providerShareInsights.js';
 import type {
   ProviderShareQuotaAccount,
   ProviderShareQuotaAccountResult,
@@ -39,6 +39,7 @@ function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuot
   return {
     state: raw.state,
     updatedAt: finite(raw.updatedAt) ? raw.updatedAt : null,
+    ...(typeof raw.capacityTier === 'string' && PROVIDER_SHARE_CAPACITY_TIER.test(raw.capacityTier) ? { capacityTier: raw.capacityTier } : {}),
     windows: raw.windows
       .slice(0, 32)
       .filter(

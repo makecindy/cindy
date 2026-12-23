@@ -119,12 +119,11 @@ export interface MenubarSubscriptionInput {
   brand: string;
   label?: string | null;
   providerName?: string | null;
-  sharedAccountWindows?: MenubarWindowInput[][];
+  sharedAccounts?: { windows: MenubarWindowInput[]; capacityPlan?: string }[];
   shared?: { label: string; note: string; ownerName?: string; highestWeekly?: boolean };
   account: string | null;
   plan: string | null;
   capacityPlan?: string | null;
-  capacityFamily?: 'claude' | 'codex';
   windows: MenubarWindowInput[];
   codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
   limitResetAtMs?: number | null;
@@ -1105,7 +1104,7 @@ class Builder {
   }
 
   private capacityFamily(source: MenubarSubscriptionInput): string {
-    return source.capacityFamily ?? (source.family === 'plugin' ? source.providerId || source.family : source.family);
+    return source.family === 'plugin' || source.family === 'shared' ? source.providerId || source.family : source.family;
   }
 
   private poolMemberOf(
@@ -1172,11 +1171,11 @@ class Builder {
   }
 
   private sharedPoolState(source: MenubarSubscriptionInput, models?: readonly MenubarRouteModelRef[]): SubscriptionState | undefined {
-    if (!source.sharedAccountWindows || source.lastSeenAtMs != null) return undefined;
+    if (!source.sharedAccounts || source.lastSeenAtMs != null) return undefined;
     const now = this.input.nowMs;
-    const members = source.sharedAccountWindows.flatMap((windows, index) => {
+    const members = source.sharedAccounts.flatMap(({ windows, capacityPlan }, index) => {
       if (!windows.some(w => w.kind === 'week' && isLiveQuotaWindow(w, now))) return [];
-      const account = { ...source, id: JSON.stringify([source.id, index]), windows, sharedAccountWindows: undefined };
+      const account = { ...source, id: JSON.stringify([source.id, index]), windows, capacityPlan, sharedAccounts: undefined };
       const member = this.poolMemberOf(account, models);
       return member ? [member] : [];
     });

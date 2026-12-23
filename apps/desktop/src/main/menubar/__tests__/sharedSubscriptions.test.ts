@@ -466,9 +466,9 @@ it.each(['openai', 'openai-sub-123456ab', 'openai-123456ab', 'anthropic', 'anthr
   try {
     h.reader.setOpen(true);
     await h.reader.settled();
-    expect(h.sources[0]?.sharedAccountWindows).toHaveLength(2);
+    expect(h.sources[0]?.sharedAccounts).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1000);
-    expect(h.sources[0]?.sharedAccountWindows).toBeUndefined();
+    expect(h.sources[0]?.sharedAccounts).toBeUndefined();
     expect(h.sources[0]?.windows[0]?.usedPercent).toBe(54);
     expect(h.read).toHaveBeenCalledTimes(1);
   } finally {
