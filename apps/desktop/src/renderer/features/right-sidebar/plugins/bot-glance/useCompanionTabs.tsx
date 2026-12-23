@@ -1,13 +1,29 @@
 import { Activity, Blocks, Network } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { GhostWebviewBody } from '@/cindy-brain/ghostPanelBody';
+import { GhostPanelError, GhostWebviewBody } from '@/cindy-brain/ghostPanelBody';
+import { useGhostRuntimeState } from '@/cindy-brain/runtimeStates';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { installedGhostStoragePart } from '../../../../../shared/pluginIdentity';
 import type { BotGlanceSubTab } from '../../lib/openBotGlanceTab';
 import type { TabKindHostContext } from '../../types';
 import { companionTabs } from './companionTabs';
 
 const icons = { activity: Activity, network: Network, blocks: Blocks };
+
+type CompanionPage = Pick<ReturnType<typeof companionTabs>[number], 'ghost' | 'html'>;
+
+function CompanionTabBody({ tab, query }: { tab: CompanionPage; query: string }) {
+  const runtimeState = useGhostRuntimeState(installedGhostStoragePart(tab.ghost));
+  if (runtimeState === 'crashed' || runtimeState === 'fused') {
+    return <GhostPanelError ghost={tab.ghost} state={runtimeState} />;
+  }
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <GhostWebviewBody ghost={tab.ghost} html={tab.html} query={query} />
+    </div>
+  );
+}
 
 export function useCompanionTabs(
   ctx: TabKindHostContext,
@@ -32,14 +48,11 @@ export function useCompanionTabs(
     companionTab: selected.viewId,
   });
   const body = (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <GhostWebviewBody
-        key={JSON.stringify([selected.id, ctx.sessionId, bot.id])}
-        ghost={selected.ghost}
-        html={selected.html}
-        query={query.toString()}
-      />
-    </div>
+    <CompanionTabBody
+      key={JSON.stringify([selected.id, ctx.sessionId, bot.id])}
+      tab={selected}
+      query={query.toString()}
+    />
   );
   return { tabs, activeSubTab, body };
 }

@@ -14,6 +14,7 @@ import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessi
 import * as sessionService from '@/lib/sessionService';
 import * as roster from '@/cindy-brain/useInstalledGhosts';
 import * as panels from '@/cindy-brain/ghostPanelBody';
+import * as runtime from '@/cindy-brain/runtimeStates';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
 import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
@@ -1497,6 +1498,37 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       }
     },
   );
+
+  it.each(['crashed', 'fused'])('reloads the selected companion plugin when its runtime is %s', (state) => {
+    const instanceKey = '_ns__local__test-ext';
+    const installed = vi.spyOn(roster, 'useInstalledGhosts').mockReturnValue([{
+      instanceKey, enabled: true, approval: { state: 'approved' },
+      manifest: { id: 'test-ext', taskView: { html: 'panel.html', companionTabs: [{ id: 'a', title: 'Alpha' }] } },
+    }] as unknown as ReturnType<typeof roster.useInstalledGhosts>);
+    const status = vi.spyOn(runtime, 'useGhostRuntimeState').mockReturnValue(state);
+    const webview = vi.spyOn(panels, 'GhostWebviewBody').mockImplementation(() => <div data-testid="extension-view" />);
+    const reload = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('electronAPI', { ...window.electronAPI, ghosts: { reload } });
+    try {
+      const panel = () => <BotGlanceTabBody
+        state={{ botId: 'one', activeSubTab: 'plugin:_ns__local__test-ext:a' }}
+        ctx={{ ...ctx, deviceLinkDeviceId: null }}
+      />;
+      const view = render(panel());
+      expect(status).toHaveBeenCalledWith(instanceKey);
+      expect(webview).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('settings.ghosts.panelError.reload'));
+      expect(reload).toHaveBeenCalledWith(instanceKey);
+      status.mockReturnValue('running');
+      view.rerender(panel());
+      expect(screen.getByTestId('extension-view')).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+      installed.mockRestore();
+      status.mockRestore();
+      webview.mockRestore();
+    }
+  });
 
   it('embeds approved companion tabs after overview and falls back when disabled', () => {
     const ghost = {
