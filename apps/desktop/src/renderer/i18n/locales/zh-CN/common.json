@@ -6689,6 +6689,15 @@
       "options": {
         "sidebar": "内置浏览器",
         "external": "系统默认浏览器"
+      },
+      "preview": {
+        "label": "媒体与文件",
+        "description": "图片、视频、音频、文档、表格、PDF、流程图与 3D 模型的默认打开方式。",
+        "ariaLabel": "选择媒体与文件的默认打开方式",
+        "options": {
+          "modal": "弹窗预览",
+          "sidebar": "侧边栏"
+        }
       }
     },
     "streamFade": {
@@ -20244,6 +20253,10 @@
       "openLink": "打开链接",
       "anchorNotFound": "未找到对应标题",
       "openInSidebarBrowser": "在侧边栏打开",
+      "openInPopupPreview": "在弹窗中预览",
+      "openInSidebarBrowserTip": "在侧边栏打开（可在设置中切换默认）",
+      "sidebarPreviewSettingHint": "可在设置中将媒体与文件设为默认侧边栏打开",
+      "openPreviewSettings": "前往设置",
       "openInSidebarFileBrowser": "在文件列表中定位",
       "openInSidebarFileBrowserFailed": "在侧边栏文件浏览器中打开失败",
       "openInSidebarFileBrowserOutsideWorkdir": "该文件不在当前任务工作目录内，无法在侧边栏文件浏览器中定位",

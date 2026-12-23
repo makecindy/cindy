@@ -6771,6 +6771,15 @@
       "options": {
         "sidebar": "Browser bawaan",
         "external": "Browser bawaan sistem"
+      },
+      "preview": {
+        "label": "Media dan file",
+        "description": "Tampilan bawaan untuk gambar, video, audio, dokumen, lembar bentang, PDF, diagram, dan model 3D.",
+        "ariaLabel": "Pilih tampilan bawaan untuk media dan file",
+        "options": {
+          "modal": "Pratinjau sembul",
+          "sidebar": "Bilah samping"
+        }
       }
     },
     "streamFade": {
@@ -20328,6 +20337,10 @@
       "openLink": "Buka tautan",
       "anchorNotFound": "Judul tidak ditemukan",
       "openInSidebarBrowser": "Buka di sidebar",
+      "openInPopupPreview": "Buka di pratinjau sembul",
+      "openInSidebarBrowserTip": "Buka di bilah samping (dapat diubah di Pengaturan)",
+      "sidebarPreviewSettingHint": "Atur bilah samping sebagai bawaan untuk media dan berkas di Pengaturan",
+      "openPreviewSettings": "Buka Pengaturan",
       "openInSidebarFileBrowser": "Temukan di daftar berkas",
       "openInSidebarFileBrowserFailed": "Gagal membuka di penjelajah berkas sidebar",
       "openInSidebarFileBrowserOutsideWorkdir": "Berkas ini di luar direktori kerja tugas saat ini sehingga tidak dapat ditemukan di penjelajah berkas sidebar",

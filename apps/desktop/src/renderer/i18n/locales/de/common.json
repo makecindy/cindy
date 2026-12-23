@@ -6786,6 +6786,15 @@
       "options": {
         "sidebar": "Integrierter Browser",
         "external": "Standardbrowser des Systems"
+      },
+      "preview": {
+        "label": "Medien und Dateien",
+        "description": "Standardansicht für Bilder, Videos, Audio, Dokumente, Tabellen, PDFs, Diagramme und 3D-Modelle.",
+        "ariaLabel": "Standardansicht für Medien und Dateien wählen",
+        "options": {
+          "modal": "Vorschaufenster",
+          "sidebar": "Seitenleiste"
+        }
       }
     },
     "streamFade": {
@@ -20314,6 +20323,10 @@
       "openLink": "Link öffnen",
       "anchorNotFound": "Überschrift nicht gefunden",
       "openInSidebarBrowser": "In Seitenleiste öffnen",
+      "openInPopupPreview": "Im Vorschaufenster öffnen",
+      "openInSidebarBrowserTip": "In der Seitenleiste öffnen (Standard in den Einstellungen änderbar)",
+      "sidebarPreviewSettingHint": "In den Einstellungen lässt sich die Seitenleiste als Standard für Medien und Dateien festlegen",
+      "openPreviewSettings": "Einstellungen öffnen",
       "openInSidebarFileBrowser": "In Dateiliste finden",
       "openInSidebarFileBrowserFailed": "Öffnen im Dateibrowser der Seitenleiste fehlgeschlagen",
       "openInSidebarFileBrowserOutsideWorkdir": "Diese Datei liegt außerhalb des Arbeitsverzeichnisses der aktuellen Aufgabe und kann im Dateibrowser der Seitenleiste nicht gefunden werden",

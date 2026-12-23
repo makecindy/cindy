@@ -6689,6 +6689,15 @@
       "options": {
         "sidebar": "內建瀏覽器",
         "external": "系統預設瀏覽器"
+      },
+      "preview": {
+        "label": "媒體與檔案",
+        "description": "圖片、影片、音訊、文件、試算表、PDF、流程圖與 3D 模型的預設開啟方式。",
+        "ariaLabel": "選擇媒體與檔案的預設開啟方式",
+        "options": {
+          "modal": "彈窗預覽",
+          "sidebar": "側邊欄"
+        }
       }
     },
     "streamFade": {
@@ -20243,6 +20252,10 @@
       "openLink": "開啟連結",
       "anchorNotFound": "未找到對應標題",
       "openInSidebarBrowser": "在側邊欄開啟",
+      "openInPopupPreview": "在彈窗中預覽",
+      "openInSidebarBrowserTip": "在側邊欄開啟（可在設定中切換預設）",
+      "sidebarPreviewSettingHint": "可在設定中將媒體與檔案設為預設側邊欄開啟",
+      "openPreviewSettings": "前往設定",
       "openInSidebarFileBrowser": "在檔案列表中定位",
       "openInSidebarFileBrowserFailed": "在側邊欄檔案瀏覽器中開啟失敗",
       "openInSidebarFileBrowserOutsideWorkdir": "該檔案不在當前任務工作目錄內，無法在側邊欄檔案瀏覽器中定位",

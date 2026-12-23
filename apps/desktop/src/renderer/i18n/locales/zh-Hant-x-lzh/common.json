@@ -6689,6 +6689,15 @@
       "options": {
         "sidebar": "內置瀏覽器",
         "external": "系統常例瀏覽器"
+      },
+      "preview": {
+        "label": "圖影與文卷",
+        "description": "畫圖、影像、音聲、文書、表冊、PDF、圖譜與三維模型之常啟方式。",
+        "ariaLabel": "擇圖影與文卷之常啟方式",
+        "options": {
+          "modal": "浮窗閱覽",
+          "sidebar": "側欄"
+        }
       }
     },
     "streamFade": {
@@ -20235,6 +20244,10 @@
       "openLink": "開連結",
       "anchorNotFound": "不見對應之標題",
       "openInSidebarBrowser": "於側欄開",
+      "openInPopupPreview": "於浮窗閱覽",
+      "openInSidebarBrowserTip": "啟於側欄（可於設定改常制）",
+      "sidebarPreviewSettingHint": "可於設定以側欄為媒體與文卷常啟之法",
+      "openPreviewSettings": "往設定",
       "openInSidebarFileBrowser": "於卷列中定位",
       "openInSidebarFileBrowserFailed": "於側欄卷瀏覽器中開之未成",
       "openInSidebarFileBrowserOutsideWorkdir": "此卷不在今差事之工作目錄內，不能於側欄卷瀏覽器中定位",

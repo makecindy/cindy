@@ -6865,6 +6865,15 @@
       "options": {
         "sidebar": "Navegador integrado",
         "external": "Navegador predefinido do sistema"
+      },
+      "preview": {
+        "label": "Multimédia e ficheiros",
+        "description": "Vista predefinida para imagens, vídeos, áudio, documentos, folhas de cálculo, PDFs, diagramas e modelos 3D.",
+        "ariaLabel": "Escolher vista predefinida para multimédia e ficheiros",
+        "options": {
+          "modal": "Pré-visualização",
+          "sidebar": "Barra lateral"
+        }
       }
     },
     "streamFade": {
@@ -20522,6 +20531,10 @@
       "openLink": "Abrir ligação",
       "anchorNotFound": "Título não encontrado",
       "openInSidebarBrowser": "Abrir na barra lateral",
+      "openInPopupPreview": "Abrir em pré-visualização",
+      "openInSidebarBrowserTip": "Abrir na barra lateral (alterável nas Definições)",
+      "sidebarPreviewSettingHint": "Defina a barra lateral como predefinição para multimédia e ficheiros nas Definições",
+      "openPreviewSettings": "Abrir Definições",
       "openInSidebarFileBrowser": "Localizar na lista de ficheiros",
       "openInSidebarFileBrowserFailed": "Não foi possível abrir no explorador de ficheiros da barra lateral",
       "openInSidebarFileBrowserOutsideWorkdir": "Este ficheiro está fora do diretório de trabalho da tarefa atual e não pode ser localizado no explorador de ficheiros da barra lateral",
