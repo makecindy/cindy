@@ -2712,8 +2712,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       const authority = currentAutoReviewAuthority?.requesterAuthority ?? 'owner';
       const generation = turnState.generation;
       const result = await resolveSdkToolPermission(toolName, input, options);
-      logToolApproval(options.toolUseID, { stage: 'decision', mode, sdkMode, authority, outcome: result.behavior });
-      if (result.behavior === 'allow' && options.toolUseID && !closed && generation === turnState.generation) {
+      logToolApproval(options.toolUseID, {
+        stage: 'decision', mode, sdkMode, authority, outcome: result?.behavior ?? 'no_decision',
+      });
+      if (result?.behavior === 'allow' && options.toolUseID && !closed && generation === turnState.generation) {
         approvedToolLogIds.add(approvalLogId('tool', options.toolUseID));
       }
       return result;
