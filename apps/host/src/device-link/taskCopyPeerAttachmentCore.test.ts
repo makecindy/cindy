@@ -1762,7 +1762,7 @@ test('private relay simultaneous uploads in both directions do not invalidate ea
   const hostBeta = env.getHostBeta();
   const alphaPayload = randomBytes(16 * 1024 * 1024 + 17);
   const betaPayload = randomBytes(1024 * 1024 - 7);
-  let betaTransfer: Promise<string> | null = null;
+  const reverse: { transfer?: Promise<string> } = {};
   let betaProgressed = false;
   let alphaRef: string | null = null;
   try {
@@ -1770,7 +1770,7 @@ test('private relay simultaneous uploads in both directions do not invalidate ea
       preSend: () => {},
       signal: new AbortController().signal,
       onProgress: () => {
-        betaTransfer ??= hostBeta.uploadTaskMigrationFile('device-alpha', betaPayload, {
+        reverse.transfer ??= hostBeta.uploadTaskMigrationFile('device-alpha', betaPayload, {
           preSend: () => {},
           signal: new AbortController().signal,
           onProgress: () => { betaProgressed = true; },
@@ -1781,12 +1781,12 @@ test('private relay simultaneous uploads in both directions do not invalidate ea
       },
     });
   } catch (error) {
-    await betaTransfer?.catch(() => undefined);
+    await reverse.transfer?.catch(() => undefined);
     throw error;
   }
   assert.ok(alphaRef);
-  assert.ok(betaTransfer);
-  const betaRef = await betaTransfer;
+  assert.ok(reverse.transfer);
+  const betaRef = await reverse.transfer;
   const alphaParsed = parsePeerAttachmentRef(alphaRef);
   const betaParsed = parsePeerAttachmentRef(betaRef);
   assert.ok(alphaParsed);
