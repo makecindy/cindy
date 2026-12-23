@@ -1075,10 +1075,11 @@ it('still rejects sync updateProjectInfo if the account changes during project r
 
 it('requires picker proof to refresh a genuinely stale registered project root and rolls back on failure', async () => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-stale-reregister-')));
+  const normalizedDir = dir.replace(/\\/g, '/');
   try {
     h.hasWorkdir.mockResolvedValue(true);
     h.hasStaleRoot.mockResolvedValue(true);
-    const previousIdentity = { path: dir, canonical: dir, ancestors: ['1:999999'] };
+    const previousIdentity = { path: normalizedDir, canonical: dir, ancestors: ['1:999999'] };
     h.refreshRoot.mockResolvedValue(previousIdentity);
     const authorization = projectRendererAuthorization(7, 'reregister', h.stamp, vi.fn(), () => {});
     const request = {
@@ -1100,7 +1101,7 @@ it('requires picker proof to refresh a genuinely stale registered project root a
     });
     await updateProjectInfo(request, authorization);
     expect(h.refreshRoot).toHaveBeenCalledTimes(1);
-    expect(h.refreshRoot.mock.calls[0]![0]).toMatchObject({ path: dir, canonical: dir });
+    expect(h.refreshRoot.mock.calls[0]![0]).toMatchObject({ path: normalizedDir, canonical: dir });
 
     h.refreshRoot.mockClear();
     h.restoreVisibility.mockRejectedValueOnce(new Error('visibility write failed'));
@@ -1125,7 +1126,7 @@ it('requires picker proof to refresh a genuinely stale registered project root a
       directory: dir,
     });
     await expect(updateProjectInfo(request, authorization)).rejects.toThrow('visibility write failed again');
-    expect(h.forgetRootIdentity).toHaveBeenCalledWith(dir, expect.any(Function));
+    expect(h.forgetRootIdentity).toHaveBeenCalledWith(normalizedDir, expect.any(Function));
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
