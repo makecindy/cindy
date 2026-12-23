@@ -1,7 +1,8 @@
 import type { UtilityTextRequestOptions, createOneShotCandidates } from '../utility-model/oneShotCandidatesCore.js';
 import type { AgentKind } from '@cindy/maker-core';
 
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
+import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { validateTitleOutput } from '../maker-host/title-output-validation.js';
 import type { UtilityTextFailure } from '../../shared/utilityTextResult.js';
 import { eq } from 'drizzle-orm';
@@ -34,8 +35,23 @@ function isTransientPredictionFailure(result: UtilityTextFailure): boolean {
 
 type SlimMessage = { role: string; content: string };
 
+export type PredictionAgentKind = AgentKind | 'acp';
+
+export function resolvePredictionAgentKind(row: {
+  source?: string | null;
+  agentKind: typeof sessions.agentKind._.data;
+  scheduledModelBaseline?: string | null;
+}): PredictionAgentKind {
+  if (row.source !== 'plugin-page') {
+    const baseline = parseScheduledModelBaseline(row.scheduledModelBaseline);
+    if (baseline) return baseline.agentKind;
+  }
+  return dbToMakerEngineKind(row.agentKind);
+}
+
 type SessionPredictionRow = {
   agentKind: typeof sessions.agentKind._.data;
+  scheduledModelBaseline?: string | null;
   status: typeof sessions.status._.data;
   source: typeof sessions.source._.data;
   remoteHostId: string | null;
@@ -48,6 +64,7 @@ type SessionPredictionRow = {
 
 const SESSION_PREDICTION_COLUMNS = {
   agentKind: sessions.agentKind,
+  scheduledModelBaseline: sessions.scheduledModelBaseline,
   status: sessions.status,
   source: sessions.source,
   remoteHostId: sessions.remoteHostId,
@@ -152,8 +169,7 @@ function sessionStillEligibleForPrediction(
   if (!row || row.status === 'deleted' || row.source === 'review' || row.remoteHostId) {
     return false;
   }
-  const rowKind = row.agentKind === 'acp' ? 'acp' : dbToMakerAgentKind(row.agentKind);
-  if (rowKind !== params.agentKind) return false;
+  if (resolvePredictionAgentKind(row) !== params.agentKind) return false;
   if (row.lastTurnEndedAt !== params.completionRevision) return false;
   if (
     row.activeTurnStartedAt != null

@@ -4,7 +4,9 @@ import {
   beginSlashCommandRosterLoad,
   EMPTY_SLASH_COMMANDS,
   failSlashCommandRosterLoad,
+  isDesktopCommandConfirmed,
   isSlashCommandRosterReady,
+  mergeCommands,
   type SlashCommandRosterState,
   type UnifiedCommand,
 } from '../lib/slashCommands';
@@ -35,6 +37,25 @@ describe('slash command roster refresh state', () => {
 
     expect(state).toEqual({ contextKey: 'local', status: 'ready', commands: [help] });
     expect(isSlashCommandRosterReady(state, 'local')).toBe(true);
+  });
+
+  it('confirms a desktop command only while every project skill is known', () => {
+    const state = ready();
+    expect(isDesktopCommandConfirmed(state, 'local', 'HELP')).toBe(true);
+    expect(isDesktopCommandConfirmed(state, 'local', 'clear')).toBe(false);
+    expect(isDesktopCommandConfirmed(state, 'remote', 'help')).toBe(false);
+
+    const refreshing = beginSlashCommandRosterLoad(state, 'local');
+    expect(isDesktopCommandConfirmed(refreshing, 'local', 'help')).toBe(false);
+    expect(isDesktopCommandConfirmed(failSlashCommandRosterLoad(refreshing, 'local'), 'local', 'help')).toBe(false);
+    expect(isDesktopCommandConfirmed(ready(), 'local', 'help')).toBe(true);
+
+    const discovered: UnifiedCommand = {
+      kind: 'agent-skill', name: 'help', source: 'skill', scope: 'repo', runtimeStatus: 'discovered',
+    };
+    const commands = mergeCommands([help], [], [discovered]);
+    expect(commands).toEqual([help]);
+    expect(isDesktopCommandConfirmed({ contextKey: 'local', status: 'ready', commands }, 'local', 'help')).toBe(false);
   });
 
   it('clears commands until a new context finishes loading', () => {
