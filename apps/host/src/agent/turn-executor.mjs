@@ -1857,7 +1857,7 @@ export function createTurnExecutor(deps) {
           throw error;
         }
         deps.hub.publish({ type: 'turn_stopped', sessionId: id });
-        await new Promise(resolve => setImmediate(resolve));
+        if (turn?.running && !turn.terminal) await new Promise(resolve => setImmediate(resolve));
         if (turn && session?.isTurnRunning?.() !== true &&
             !(turn.exclusiveKind === 'Learn' && session?.hasStartedClosing?.())) await finish(id, turn);
         if (session) confirmLearnDrain(turn, session, histories.get(id));
