@@ -3198,7 +3198,7 @@ export function MessageRenderer({
   }, [saveCurrentReadingPosition]);
 
   const takeOverEntryPosition = useCallback(() => {
-    if (entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK) {
+    if (entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK && !readingPosition?.isHydrating()) {
       readingPosition?.write({ anchor: null, atEnd: true });
     }
     entryBookmarkRef.current = null;

@@ -381,6 +381,20 @@ describe('leaving a task after its older reading place was superseded', () => {
     expect(visitTask(store, { tail: 'new-reply' }).openedAtOlder).toBe(false);
   });
 
+  it('keeps a saved place that is still loading when the reader touches the list early', () => {
+    const write = vi.fn();
+    const entryBookmarkRef = ref<unknown>(undefined);
+    const WAITING_FOR_ENTRY_BOOKMARK = Symbol('waiting');
+    entryBookmarkRef.current = WAITING_FOR_ENTRY_BOOKMARK;
+    const take = callback('entryBookmarkRef.current = null;\n    reopeningAnchorRef.current = null;', {
+      entryBookmarkRef, reopeningAnchorRef: ref(null), WAITING_FOR_ENTRY_BOOKMARK,
+      readingPosition: { isHydrating: () => true, write },
+    });
+    take();
+    expect(write).not.toHaveBeenCalled();
+    expect(entryBookmarkRef.current).toBeNull();
+  });
+
   it('still returns to a deliberate place while nothing new has arrived', () => {
     const store = { value: olderPlace() };
     visitTask(store, { tail: 'old-tail', turnTop: true });
