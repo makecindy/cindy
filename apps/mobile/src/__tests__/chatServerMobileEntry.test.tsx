@@ -2689,6 +2689,139 @@ describe('incremental mobile group sync and 429 resilience', () => {
     expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'First' }, { content: 'Arrived mid-load' }] } });
   });
 
+  it.each(['live-only', 'older-edit', 'older-delete', 'thread-switch', 'thread-pages-independently', 'account-switch'] as const)('retains pagination across live updates (%s)', async mutation => {
+    const { opened, deliver } = fakeSockets();
+    const message = (seq: number, text: string, revision = 1) => ({
+      id: `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`,
+      seq: String(seq), revision, authorId: self, author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text }], createdAt: '2026-10-09', deleted: false, threadRootId: null,
+    });
+    const initial = Array.from({ length: 100 }, (_, index) => message(300 - index, `Message ${index}`));
+    const older = message(200, 'Older page arrived');
+    const rootMessage = initial[0]!;
+    const reply = { ...message(400, 'Active thread only'), threadRootId: rootMessage.id };
+    const threadRows = mutation === 'thread-pages-independently'
+      ? Array.from({ length: 100 }, (_, index) => ({
+          ...message(400 - index, index === 0 ? 'Active thread only' : `Thread message ${index}`),
+          threadRootId: rootMessage.id,
+        }))
+      : [reply];
+    const olderReply = { ...message(299, 'Active thread older page'), id: message(500, '').id, threadRootId: rootMessage.id };
+    const live = message(301, 'Live message arrived');
+    const edited = message(300, 'Live edit arrived', 2);
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<unknown[]>();
+    const threadWaiting = Promise.withResolvers<void>();
+    const threadRelease = Promise.withResolvers<unknown[]>();
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    let olderReads = 0;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/actors') return [];
+      if (path.endsWith('/snapshot')) return { room, members: [], messages: initial, cursor: '300' };
+      if (path.startsWith('/v1/changes?')) return { head: '300', cursor: '300', changes: [], hasMore: false };
+      if (path.endsWith('/messages/' + rootMessage.id)) return rootMessage;
+      if (path.includes('/messages?') && path.includes('threadRootId=')) {
+        return path.includes('before=') ? [olderReply] : threadRows;
+      }
+      if (path.includes('/execution-failures?') && path.includes(olderReply.id)) {
+        threadWaiting.resolve();
+        return threadRelease.promise;
+      }
+      if (path.includes('/messages?') && path.includes('before=')) { olderReads++; return [older]; }
+      if (path.includes('/messages?')) return initial;
+      if (path.includes('/execution-failures?') && path.includes(older.id)) {
+        waiting.resolve();
+        return release.promise;
+      }
+      return original(path, options);
+    });
+
+    showChat = true;
+    await render();
+    const ws = opened.at(-1)!;
+    await deliver(ws, { type: 'ready', actorId: self });
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { hasMoreBefore: true } });
+    let loading!: Promise<void>;
+    await act(async () => {
+      loading = chat.loadOlder!();
+      await waiting.promise;
+    });
+    expect(chat.loadingOlder).toBe(true);
+    if (mutation === 'thread-switch' || mutation === 'thread-pages-independently') {
+      threadRootId = rootMessage.id;
+      await render();
+      expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: expect.arrayContaining([
+        expect.objectContaining({ content: 'Active thread only' }),
+      ]) } });
+      if (mutation === 'thread-pages-independently') {
+        expect(chat.state).toMatchObject({ kind: 'ready', group: { hasMoreBefore: true } });
+        let threadLoad!: Promise<void>;
+        await act(async () => {
+          threadLoad = chat.loadOlder!();
+          await Promise.race([
+            threadWaiting.promise,
+            threadLoad.then(() => { throw new Error('Other conversation blocked current pagination'); }),
+          ]);
+        });
+        expect(chat.loadingOlder).toBe(true);
+        await act(async () => { release.resolve([]); await loading; });
+        expect(chat.loadingOlder).toBe(true);
+        await act(async () => { threadRelease.resolve([]); await threadLoad; });
+        expect(chat.state).toMatchObject({ kind: 'ready', group: { hasMoreBefore: false, messages: expect.arrayContaining([
+          expect.objectContaining({ content: 'Active thread older page' }),
+        ]) } });
+        expect(chat.loadingOlder).toBe(false);
+      } else {
+        await act(async () => { release.resolve([]); await loading; });
+      }
+      expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: expect.arrayContaining([
+        expect.objectContaining({ content: 'Active thread only' }),
+      ]) } });
+      if (chat.state.kind !== 'ready') throw new Error('Expected active thread');
+      expect(chat.state.group.messages.some((row: { id: string }) => row.id === older.id)).toBe(false);
+      return;
+    }
+    if (mutation === 'account-switch') {
+      setMobileAuthOwner('other'); h.auth.user.id = 'other'; h.auth.accountGeneration++;
+      h.auth.apiFetch.mockImplementation(() => new Promise(() => {}));
+      await render();
+      expect(chat.state.kind).toBe('loading');
+      await act(async () => { release.resolve([]); await expect(loading).rejects.toThrow('OWNER_CHANGED'); });
+      expect(chat.state.kind).toBe('loading');
+      return;
+    }
+    if (mutation !== 'live-only') {
+      const update = { ...message(200, 'Edited during pagination', 2), deleted: mutation === 'older-delete' };
+      await deliver(ws, { type: 'changes', scope: `conversation:${id}`, cursor: '302',
+        changes: [{ type: update.deleted ? 'message.deleted' : 'message.updated', entityId: update.id, data: { message: update } }] });
+    }
+    await deliver(ws, { type: 'changes', scope: `conversation:${id}`, cursor: '301',
+      changes: [{ type: 'message.created', entityId: live.id, data: { message: live } }] });
+    await deliver(ws, { type: 'changes', scope: `conversation:${id}`, cursor: '303',
+      changes: [{ type: 'message.updated', entityId: edited.id, data: { message: edited } }] });
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: expect.arrayContaining([
+      expect.objectContaining({ content: 'Live message arrived' }),
+      expect.objectContaining({ content: 'Live edit arrived' }),
+    ]) } });
+    await act(async () => { release.resolve([]); await loading; });
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { hasMoreBefore: false, messages: expect.arrayContaining([
+      expect.objectContaining({ content: 'Live message arrived' }),
+      expect.objectContaining({ content: 'Live edit arrived' }),
+    ]) } });
+    if (chat.state.kind !== 'ready') throw new Error('Expected paged group');
+    const messages = chat.state.group.messages;
+    const paged = messages.find((row: { id: string }) => row.id === older.id);
+    if (mutation === 'older-delete') {
+      expect(paged?.content).not.toBe('Older page arrived');
+      expect(paged?.content).not.toBe('Edited during pagination');
+    } else {
+      expect(paged?.content).toBe(mutation === 'older-edit' ? 'Edited during pagination' : 'Older page arrived');
+    }
+    expect(new Set(messages.map((row: { id: string }) => row.id)).size).toBe(messages.length);
+    expect(olderReads).toBe(1);
+    expect(chat.loadingOlder).toBe(false);
+  });
+
   it.each([false, true])('recovers an execution change after a stale read finishes (cooldown extended: %s)', async extended => {
     vi.useFakeTimers();
     const { opened, deliver } = fakeSockets();

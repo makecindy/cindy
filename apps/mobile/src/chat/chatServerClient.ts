@@ -208,7 +208,7 @@ export function chatGroupManager(snapshot: ChatSnapshot, self: string) {
 }
 
 const planCardOf = (message: ChatMessage) => !message.deleted && message.content.find(block => block.type === 'card' && block.namespace === 'cindy.plan');
-function messagePlanId(message: ChatMessage): string | null {
+export function messagePlanId(message: ChatMessage): string | null {
   const card = planCardOf(message);
   if (!card || card.schemaRevision !== 1 || typeof card.data?.planId !== 'string') return null;
   try { return chatId(card.data.planId); } catch { return null; }
