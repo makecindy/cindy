@@ -26,7 +26,7 @@ import { createRemoteAgentHost, mirrorSegments, type HostedStartInput } from '..
 import { createProviderShareMemberPurger, hostedStartOptions } from '../host/service';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { managedSkillDigest } from '../managedSkillDigest';
-import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS, namedWorkspaceSegments } from '../workspaceNames';
+import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS, namedWorkspaceSegments, twinWorkspaceDir } from '../workspaceNames';
 import { MAX_ANCESTOR_LEVELS, MAX_MANAGED_SKILLS, decodeOpenPayload } from '../wire';
 
 const RG = path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg');
@@ -1092,6 +1092,147 @@ describe('shadow on the other computer', () => {
       }
       expect(fs.existsSync(mapped.localPathFromAgent(path.join(parent, '.git', 'HEAD'))!)).toBe(true);
       expect(fs.readFileSync(path.join(root, '.bashrc'), 'utf8')).toContain('TASK_SHELL_CONFIG');
+    } finally {
+      ws.close();
+      await handle.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
+  it.each([
+    { direction: 'upgrade', resumeSessionId: undefined, expectLegacyActive: false },
+    { direction: 'downgrade', resumeSessionId: 'native-before-update', expectLegacyActive: true },
+  ])('forwards historical twin workspace lookups over /ws/exec-server across $direction', async ({ direction, resumeSessionId, expectLegacyActive }) => {
+    const project = path.join(root, 'work', 'proj');
+    write(path.join(project, 'hello.txt'), 'hello twin');
+    write(path.join(project, 'src', 'entry.ts'), 'export const ok = true;\n');
+    write(path.join(root, 'work', 'shared.md'), 'shared parent\n');
+    const inputs: HostedStartInput[] = [];
+    let stop!: () => void;
+    const stopped = new Promise<void>((resolve) => { stop = resolve; });
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        inputs.push(input);
+        return {
+          ...idleHandle(input),
+          async close() { stop(); },
+          events: () => ({
+            [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+              next: async () => {
+                await stopped;
+                return { done: true, value: undefined };
+              },
+            }),
+          }),
+        };
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    const forwarded = new Set<number>();
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId: `twin-lookups-${direction}`,
+      workingDir: project,
+      model: 'claude-opus',
+      permissionMode: 'default',
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+    }, {
+      invoke: async (args) => {
+        const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
+        if (request.op === 'push') return {};
+        const result = JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null)) as { runs?: Array<{ data?: string }> } | null;
+        for (const run of request.op === 'poll' ? result?.runs ?? [] : []) {
+          for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+            const item = JSON.parse(line) as { t?: string; kind?: string; data?: string };
+            if (item.t === 'ws' && item.kind === 'message' && item.data) forwarded.add((JSON.parse(item.data) as { id: number }).id);
+          }
+        }
+        return result;
+      },
+      rgPath: RG,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: async () => [],
+      collectAncestorMarkers,
+      isGitRepo: async () => false,
+      newId: randomUUID,
+    });
+    const [input] = inputs;
+    const activeIsLegacy = path.relative(path.join(input.mirrorRoot, 'workspace'), input.shadowDir).split(path.sep).every((seg) => seg === 'p');
+    expect(activeIsLegacy).toBe(expectLegacyActive);
+    const twinDirRaw = twinWorkspaceDir(input.shadowDir, input.mirrorRoot);
+    expect(twinDirRaw).not.toBeNull();
+    const twinDir = path.resolve(twinDirRaw!);
+    const mapped = new ExecutorWorkspace({
+      workingDir: project,
+      aliases: shadowAliases({ ...input, virtualWorkspace: true }, project, []),
+    });
+    let twinTop = twinDir;
+    while (mapped.localPathFromAgent(path.dirname(twinTop)) !== null && path.dirname(twinTop) !== twinTop) twinTop = path.dirname(twinTop);
+    const twinPadded = path.dirname(twinTop);
+    expect(twinPadded.startsWith(path.join(input.mirrorRoot, 'workspace'))).toBe(true);
+    expect(fs.readFileSync(mapped.resolve(path.join(twinDir, 'hello.txt')), 'utf8')).toBe('hello twin');
+    expect(fs.readFileSync(mapped.resolve(path.join(path.dirname(twinDir), 'shared.md')), 'utf8')).toBe('shared parent\n');
+    expect(mapped.localPathFromAgent(path.join(twinPadded, '.git'))).toBeNull();
+
+    const messages: Array<{ id: number; payload: object; local: boolean }> = [
+      { id: 1, payload: { id: 1, method: 'fs/readFile', params: { path: pathToFileURL(path.join(twinDir, 'hello.txt')).href } }, local: false },
+      { id: 2, payload: { id: 2, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(twinDir, 'hello.txt')).href } }, local: false },
+      { id: 3, payload: { id: 3, method: 'fs/canonicalize', params: { path: pathToFileURL(path.join(twinDir, 'hello.txt')).href } }, local: false },
+      { id: 4, payload: { id: 4, method: 'fs/readDirectory', params: { path: pathToFileURL(path.join(twinDir, 'src')).href } }, local: false },
+      { id: 5, payload: { id: 5, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(path.dirname(twinDir), 'shared.md')).href } }, local: false },
+      { id: 6, payload: { id: 6, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(twinTop, 'not-a-marker')).href } }, local: false },
+      {
+        id: 7,
+        payload: {
+          id: 7,
+          method: 'fs/getMetadataBatch',
+          params: {
+            paths: [
+              pathToFileURL(path.join(twinPadded, '.git')).href,
+              pathToFileURL(path.join(twinDir, 'hello.txt')).href,
+            ],
+          },
+        },
+        local: false,
+      },
+      { id: 8, payload: { id: 8, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(twinPadded, '.git')).href } }, local: true },
+      { id: 9, payload: { id: 9, method: 'fs/readFile', params: { path: pathToFileURL(path.join(twinPadded, 'nope.txt')).href } }, local: true },
+      { id: 10, payload: { id: 10, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(input.mirrorRoot, 'workspace', '.git')).href } }, local: true },
+      {
+        id: 11,
+        payload: {
+          id: 11,
+          method: 'fs/getMetadataBatch',
+          params: {
+            paths: [
+              pathToFileURL(path.join(twinPadded, '.git')).href,
+              pathToFileURL(path.join(input.mirrorRoot, 'workspace', '.git')).href,
+            ],
+          },
+        },
+        local: true,
+      },
+    ];
+    const ws = new WebSocket(`${input.tunnel.url.replace(/^http/, 'ws')}/ws/exec-server`, { headers: { authorization: `Bearer ${input.tunnel.token}` } });
+    const replies = new Map<number, { error?: { code?: number }; result?: { results?: Array<{ Err?: { code?: number } }> } }>();
+    ws.on('message', (data) => {
+      const message = JSON.parse(String(data)) as { id: number; error?: { code?: number }; result?: { results?: Array<{ Err?: { code?: number } }> } };
+      replies.set(message.id, message);
+    });
+    await once(ws, 'open');
+    try {
+      for (const item of messages) ws.send(JSON.stringify(item.payload));
+      const localIds = messages.filter((item) => item.local).map((item) => item.id);
+      const forwardedIds = messages.filter((item) => !item.local).map((item) => item.id);
+      await vi.waitFor(() => {
+        expect([...replies.keys()].sort((a, b) => a - b)).toEqual(localIds);
+        expect([...forwarded].sort((a, b) => a - b)).toEqual(forwardedIds);
+      });
+      for (const id of [8, 9, 10]) expect(replies.get(id)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE);
+      expect(replies.get(11)?.result?.results?.every((entry) => entry.Err?.code === EXEC_SERVER_NOT_FOUND_CODE)).toBe(true);
     } finally {
       ws.close();
       await handle.close({ reason: 'navigation' });
