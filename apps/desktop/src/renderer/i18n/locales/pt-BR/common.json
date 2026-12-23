@@ -5580,6 +5580,7 @@
         "hostProfileApple": "Apple silicon · cerca de {{memory}} GB de memória unificada",
         "hostProfileGeneric": "Cerca de {{memory}} GB de memória",
         "hostProfileUnknown": "A memória deste computador ainda não está disponível",
+        "hostProfileNvidiaUnified": "{{gpu}} · cerca de {{vram}} GB de VRAM padrão (base da recomendação) · cerca de {{system}} GB de memória do sistema visível",
         "bestForYou": "Opção por capacidade",
         "alsoCoding": "Alternativa por velocidade",
         "packaging": {
@@ -5602,6 +5603,7 @@
         "searchResults": "Resultados da busca",
         "moreModels": "Outros modelos candidatos",
         "memoryWarning": "Abaixo do limite de memória estimado ({{need}} GB; este computador tem cerca de {{have}} GB)",
+        "systemMemoryOverflow": "Excede a VRAM padrão e usa memória do sistema (cerca de {{total}} GB no total); carregamento e velocidade ainda não foram testados",
         "manualDownload": "Download manual",
         "manualDownloadPlaceholder": "Nome na biblioteca do Ollama ou URL do Hugging Face",
         "invalidLibraryName": "Insira um nome da biblioteca do Ollama ou cole a URL da página de um modelo em huggingface.co",

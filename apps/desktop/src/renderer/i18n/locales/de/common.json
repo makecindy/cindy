@@ -5503,6 +5503,7 @@
         "hostProfileApple": "Apple silicon · ca. {{memory}} GB gemeinsamer Arbeitsspeicher",
         "hostProfileGeneric": "Ca. {{memory}} GB Arbeitsspeicher",
         "hostProfileUnknown": "Die Speichergröße dieses Computers ist noch nicht verfügbar",
+        "hostProfileNvidiaUnified": "{{gpu}} · ca. {{vram}} GB Standard-VRAM (Grundlage der Empfehlung) · ca. {{system}} GB sichtbarer Arbeitsspeicher",
         "bestForYou": "Empfehlung für Leistung",
         "alsoCoding": "Alternative für Geschwindigkeit",
         "packaging": {
@@ -5525,6 +5526,7 @@
         "searchResults": "Suchergebnisse",
         "moreModels": "Weitere geeignete Modelle",
         "memoryWarning": "Unterhalb der geschätzten Speicherschwelle ({{need}} GB; dieser Computer verfügt über etwa {{have}} GB)",
+        "systemMemoryOverflow": "Übersteigt den Standard-VRAM und nutzt Arbeitsspeicher mit (zusammen ca. {{total}} GB); ob das Modell lädt und wie schnell es läuft, ist noch nicht getestet",
         "manualDownload": "Manueller Download",
         "manualDownloadPlaceholder": "Ollama-Bibliotheksname oder Hugging Face-URL",
         "invalidLibraryName": "Gib einen Namen aus der Ollama-Bibliothek oder die URL einer Modellseite auf huggingface.co ein",

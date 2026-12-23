@@ -16,6 +16,8 @@ import {
   resolveManagedOllamaAgents,
   resolveOllamaModelLists,
   type CuratedOllamaModel,
+  type LocalGpuMemory,
+  type LocalHostHardware,
   type LocalInstalledModel,
   type LocalModelPullProgress,
   type LocalRecommendReason,
@@ -49,6 +51,7 @@ import {
 import { detectLocalConnectPresets } from './localConnectDetect.js';
 import { installOfficialSidecar } from './ollamaInstall.js';
 import { supportsManagedOllamaInstall } from './ollamaRelease.js';
+import { localGpuMemory } from './localHostGpu.js';
 import { localRuntimeArch } from './runtimeArch.js';
 import { probeOllamaStatus, startOfficialOllamaApp } from './ollamaRuntime.js';
 import {
@@ -93,6 +96,7 @@ export interface LocalModelListResult {
   memoryGb: number;
   recommendReason: LocalRecommendReason;
   appleSilicon: boolean;
+  hardware?: LocalHostHardware;
   pull: LocalModelPullProgress | null;
   pulls: LocalModelPullProgress[];
   pausedPull: LocalModelPullProgress | null;
@@ -138,6 +142,7 @@ export interface LocalModelServiceDeps {
   platform?: NodeJS.Platform;
   arch?: string;
   totalmem?: () => number;
+  gpuMemory?: () => Promise<LocalGpuMemory | undefined>;
   fetchImpl?: OllamaFetch;
   installTransport?: (check: () => void) => Pick<NonNullable<Parameters<typeof installOfficialSidecar>[1]>, 'fetchImpl' | 'request' | 'extract'>;
   runtime?: Pick<import('./ollamaRuntime.js').OllamaRuntimeDeps, 'openApp' | 'appExists' | 'spawnSidecar'>;
@@ -451,13 +456,24 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     return run;
   }
 
-  function recommend(): RecommendedLocalModel | null {
-    const input = {
+  let knownGpu: LocalGpuMemory | undefined;
+
+  function hostInput() {
+    return {
       platform,
-      arch: deps.arch ?? process.arch,
+      arch,
       totalmemBytes: (deps.totalmem ?? os.totalmem)(),
+      ...(knownGpu ? { gpu: knownGpu } : {}),
     };
-    const primary = recommendForHost(input, deps.getLocalCatalog?.()).primary;
+  }
+
+  async function refreshGpu(): Promise<void> {
+    const probe = deps.gpuMemory ?? (platform === 'win32' && arch === 'arm64' ? localGpuMemory : undefined);
+    knownGpu = probe ? await probe().catch(() => undefined) : undefined;
+  }
+
+  function recommend(): RecommendedLocalModel | null {
+    const primary = recommendForHost(hostInput(), deps.getLocalCatalog?.()).primary;
     return primary ? { ...primary, id: primary.libraryName } : null;
   }
 
@@ -469,14 +485,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
   }
 
   function listsForHost() {
-    return resolveOllamaModelLists(
-      {
-        platform,
-        arch: deps.arch ?? process.arch,
-        totalmemBytes: (deps.totalmem ?? os.totalmem)(),
-      },
-      deps.getLocalCatalog?.(),
-    );
+    return resolveOllamaModelLists(hostInput(), deps.getLocalCatalog?.());
   }
 
   async function list(opts?: {
@@ -484,8 +493,8 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     ownerStillActive?: () => boolean;
   }): Promise<LocalModelListResult> {
     const detectedLocalPresetIdsPromise = detectLocalConnectPresets({ platform, probe: deps.probePreset, appExists: deps.runtime?.appExists }).catch(() => []);
-    const current = await status();
-    const { catalog, featured, memoryGb, recommendReason, appleSilicon } = listsForHost();
+    const [current] = await Promise.all([status(), refreshGpu()]);
+    const { catalog, featured, memoryGb, recommendReason, appleSilicon, hardware } = listsForHost();
     const recommended = recommend() ?? featured[0] ?? null;
     const pulls = visiblePulls(await rememberedPaused(opts?.owner)).filter(item => {
       const active = findActive(item.name);
@@ -508,6 +517,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         memoryGb,
         recommendReason,
         appleSilicon,
+        ...(hardware ? { hardware } : {}),
         pull,
         pulls,
         pausedPull,
@@ -562,6 +572,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       memoryGb,
       recommendReason,
       appleSilicon,
+      ...(hardware ? { hardware } : {}),
       pull,
       pulls,
       catalogDirty: catalogDirty || imported,

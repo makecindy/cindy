@@ -421,3 +421,48 @@ describe('Ollama download snapshot ordering', () => {
     expect(actual.managedOllamaInstallSizeHint('darwin')).toBe('150MB');
   });
 });
+
+describe('Ollama recommendations on NVIDIA unified memory', () => {
+  const hardware = {
+    kind: 'nvidia-unified' as const,
+    gpuName: 'NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU)',
+    dedicatedGb: 62.5,
+    systemGb: 64,
+    overflowGb: 128,
+  };
+  const sized = (id: string, minUnifiedMemoryGb: number) => ({
+    ...model,
+    id,
+    name: id,
+    libraryName: `${id}:latest`,
+    minUnifiedMemoryGb,
+  });
+
+  it('shows the VRAM basis, marks overflow models and warns only beyond combined memory', async () => {
+    list.mockResolvedValue({
+      ...snapshot(),
+      catalog: [sized('fits', 32), sized('borrows', 96), sized('too-big', 192)],
+      featured: [],
+      memoryGb: 64,
+      hardware,
+    });
+    await mount();
+    expect(screen.getByText('settings.providers.local.hostProfileNvidiaUnified')).toBeTruthy();
+    expect(screen.queryByText('settings.providers.local.hostProfileGeneric')).toBeNull();
+    expect(screen.getAllByText('settings.providers.local.systemMemoryOverflow')).toHaveLength(1);
+    expect(screen.getAllByText('settings.providers.local.memoryWarning')).toHaveLength(1);
+  });
+
+  it('keeps the existing memory line and warning without detected hardware', async () => {
+    list.mockResolvedValue({
+      ...snapshot(),
+      catalog: [sized('fits', 32), sized('borrows', 96)],
+      featured: [],
+      memoryGb: 63,
+    });
+    await mount();
+    expect(screen.getByText('settings.providers.local.hostProfileGeneric')).toBeTruthy();
+    expect(screen.queryByText('settings.providers.local.systemMemoryOverflow')).toBeNull();
+    expect(screen.getAllByText('settings.providers.local.memoryWarning')).toHaveLength(1);
+  });
+});

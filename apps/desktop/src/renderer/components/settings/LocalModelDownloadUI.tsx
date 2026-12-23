@@ -6,6 +6,54 @@ import { Button } from '@/components/ui/button';
 import { DownloadMeter } from '@/components/ui/download-meter';
 import { SearchInput } from '@/components/ui/search-input';
 import type { DownloadProgress } from '../../../shared/downloadProgress';
+import type { LocalHostHardware } from '../../../shared/localModelRuntime';
+
+export function LocalHostProfile({
+  memoryGb,
+  appleSilicon,
+  hardware,
+  chip,
+}: {
+  memoryGb: number;
+  appleSilicon: boolean;
+  hardware?: LocalHostHardware;
+  chip?: string;
+}) {
+  const { t } = useTranslation();
+  if (hardware) {
+    return (
+      <span className="text-12" style={{ color: 'var(--text-tertiary)' }}>
+        {t('settings.providers.local.hostProfileNvidiaUnified', {
+          gpu: hardware.gpuName ?? 'NVIDIA',
+          vram: hardware.dedicatedGb,
+          system: hardware.systemGb,
+        })}
+      </span>
+    );
+  }
+  return (
+    <span className="text-12" style={{ color: 'var(--text-tertiary)' }}>
+      {memoryGb > 0
+        ? t(
+            appleSilicon
+              ? 'settings.providers.local.hostProfileApple'
+              : 'settings.providers.local.hostProfileGeneric',
+            { memory: memoryGb },
+          )
+        : t('settings.providers.local.hostProfileUnknown')}
+      {chip ? ` · ${chip}` : ''}
+    </span>
+  );
+}
+
+export function SystemMemoryOverflowNote({ hardware }: { hardware: LocalHostHardware }) {
+  const { t } = useTranslation();
+  return (
+    <span className="text-11 leading-snug" style={{ color: 'var(--text-secondary)' }}>
+      {t('settings.providers.local.systemMemoryOverflow', { total: hardware.overflowGb })}
+    </span>
+  );
+}
 
 export function localModelBrowserItems<T>({
   catalog,

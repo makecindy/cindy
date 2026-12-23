@@ -326,10 +326,25 @@ export function classifyOllamaPullStatus(status: string): LocalModelPullPhase {
   return 'downloading';
 }
 
+export interface LocalGpuMemory {
+  kind: 'nvidia-unified';
+  name?: string;
+  dedicatedBytes: number;
+}
+
 export interface LocalModelRecommendInput {
   platform: NodeJS.Platform;
   arch: string;
   totalmemBytes: number;
+  gpu?: LocalGpuMemory;
+}
+
+export interface LocalHostHardware {
+  kind: 'nvidia-unified';
+  gpuName?: string;
+  dedicatedGb: number;
+  systemGb: number;
+  overflowGb: number;
 }
 
 const GIB = 1024 * 1024 * 1024;
@@ -468,6 +483,60 @@ export function unifiedMemoryGb(totalmemBytes: number): number {
   return Math.floor(totalmemBytes / GIB);
 }
 
+const NOMINAL_MEMORY_TIERS_GB = [8, 12, 16, 24, 32, 36, 48, 64, 96, 128, 192, 256, 512];
+const NOMINAL_MEMORY_SLACK = 0.06;
+
+export function nominalMemoryGb(bytes: number): number {
+  const gib = Number.isFinite(bytes) && bytes > 0 ? bytes / GIB : 0;
+  const tier = NOMINAL_MEMORY_TIERS_GB.find((value) => gib <= value);
+  if (tier !== undefined && gib >= tier * (1 - NOMINAL_MEMORY_SLACK)) return tier;
+  return Math.floor(gib);
+}
+
+function nvidiaUnifiedGpu(input: LocalModelRecommendInput): LocalGpuMemory | null {
+  const gpu = input.gpu;
+  if (input.platform !== 'win32' || input.arch !== 'arm64' || gpu?.kind !== 'nvidia-unified') {
+    return null;
+  }
+  return Number.isFinite(gpu.dedicatedBytes) && gpu.dedicatedBytes >= GIB ? gpu : null;
+}
+
+export interface LocalMemoryBudget {
+  memoryGb: number;
+  budgetBytes: number;
+  hardware?: LocalHostHardware;
+}
+
+export function localMemoryBudget(input: LocalModelRecommendInput): LocalMemoryBudget {
+  const gpu = nvidiaUnifiedGpu(input);
+  if (!gpu) {
+    return { memoryGb: unifiedMemoryGb(input.totalmemBytes), budgetBytes: input.totalmemBytes };
+  }
+  const systemBytes = Number.isFinite(input.totalmemBytes) && input.totalmemBytes > 0
+    ? input.totalmemBytes
+    : 0;
+  const memoryGb = nominalMemoryGb(gpu.dedicatedBytes);
+  return {
+    memoryGb,
+    budgetBytes: gpu.dedicatedBytes,
+    hardware: {
+      kind: gpu.kind,
+      ...(gpu.name ? { gpuName: gpu.name } : {}),
+      dedicatedGb: Math.round((gpu.dedicatedBytes / GIB) * 10) / 10,
+      systemGb: Math.round(systemBytes / GIB),
+      overflowGb: Math.max(memoryGb, nominalMemoryGb(gpu.dedicatedBytes + systemBytes)),
+    },
+  };
+}
+
+export function usesSystemMemoryOverflow(
+  hardware: Pick<LocalHostHardware, 'overflowGb'> | undefined,
+  memoryGb: number,
+  needGb: number,
+): boolean {
+  return hardware !== undefined && needGb > memoryGb && needGb <= hardware.overflowGb;
+}
+
 export function isCuratedQwen38Tag(name: string): boolean {
   return QWEN38_CURATED_TAGS.has(name);
 }
@@ -494,7 +563,7 @@ export function resolveCuratedOllamaCatalog(
   remote?: unknown,
 ): CuratedOllamaModel[] {
   const apple = isAppleSilicon(input);
-  const memory = unifiedMemoryGb(input.totalmemBytes);
+  const memory = localMemoryBudget(input).memoryGb;
   return resolveCuratedCatalogSpec(remote).models.flatMap((model) => {
     const variants = model.variants.filter((v) => apple || !v.appleSiliconOnly);
     const variant =
@@ -524,6 +593,7 @@ export interface HostModelRecommendation {
   reason: LocalRecommendReason;
   appleSilicon: boolean;
   memoryGb: number;
+  hardware?: LocalHostHardware;
 }
 
 export function recommendForHost(
@@ -532,7 +602,7 @@ export function recommendForHost(
 ): HostModelRecommendation {
   const spec = resolveCuratedCatalogSpec(remote);
   const catalog = resolveCuratedOllamaCatalog(input, remote);
-  const memoryGb = unifiedMemoryGb(input.totalmemBytes);
+  const { memoryGb, hardware } = localMemoryBudget(input);
   const appleSilicon = isAppleSilicon(input);
   const byId = (id: string) => catalog.find((entry) => entry.id === id);
   const primary =
@@ -553,7 +623,7 @@ export function recommendForHost(
     .find((entry) => entry && entry.id !== primary?.id && fits(entry, memoryGb));
   const secondary =
     primary && coder && coder.id !== primary.id && fits(coder, memoryGb) ? coder : null;
-  return { primary, secondary, reason, appleSilicon, memoryGb };
+  return { primary, secondary, reason, appleSilicon, memoryGb, ...(hardware ? { hardware } : {}) };
 }
 
 export function pickFeaturedOllamaModels(
@@ -575,10 +645,12 @@ export function resolveOllamaModelLists(
   memoryGb: number;
   recommendReason: LocalRecommendReason;
   appleSilicon: boolean;
+  hardware?: LocalHostHardware;
 } {
   const catalog = resolveCuratedOllamaCatalog(input, remote);
   const recommendation = recommendForHost(input, remote);
   return {
+    ...(recommendation.hardware ? { hardware: recommendation.hardware } : {}),
     catalog,
     memoryGb: recommendation.memoryGb,
     featured: [recommendation.primary, recommendation.secondary].filter(

@@ -5441,6 +5441,7 @@
         "hostProfileApple": "Apple 芯片 · 约 {{memory}} GB 统一内存",
         "hostProfileGeneric": "约 {{memory}} GB 内存",
         "hostProfileUnknown": "还不能确定这台电脑的内存",
+        "hostProfileNvidiaUnified": "{{gpu}} · 默认显存约 {{vram}} GB（按此推荐）· 系统可见内存约 {{system}} GB",
         "bestForYou": "能力推荐",
         "alsoCoding": "速度备选",
         "packaging": {
@@ -5463,6 +5464,7 @@
         "searchResults": "搜索结果",
         "moreModels": "其他候选模型",
         "memoryWarning": "低于估算内存门槛（{{need}} GB，本机约 {{have}} GB）",
+        "systemMemoryOverflow": "超出默认显存，需借用系统内存（显存与系统内存合计约 {{total}} GB），能否加载和生成速度待实测",
         "manualDownload": "手动下载",
         "manualDownloadPlaceholder": "Ollama 库名或 Hugging Face 链接",
         "invalidLibraryName": "请输入 Ollama 库名，或粘贴 huggingface.co 上的模型页链接",

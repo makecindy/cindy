@@ -109,6 +109,7 @@ export function registerLocalModelHandlers(
       memoryGb: number;
       recommendReason: import('../../shared/localModelRuntime.js').LocalRecommendReason;
       appleSilicon: boolean;
+      hardware?: import('../../shared/localModelRuntime.js').LocalHostHardware;
       pull: LocalModelPullProgress | null;
       pulls: LocalModelPullProgress[];
       pausedPull: LocalModelPullProgress | null;

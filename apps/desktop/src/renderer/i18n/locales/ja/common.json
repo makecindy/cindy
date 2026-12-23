@@ -5441,6 +5441,7 @@
         "hostProfileApple": "Apple シリコン · 統合メモリ 約 {{memory}} GB",
         "hostProfileGeneric": "メモリ 約 {{memory}} GB",
         "hostProfileUnknown": "このコンピュータのメモリをまだ確認できません",
+        "hostProfileNvidiaUnified": "{{gpu}} · 既定の VRAM 約 {{vram}} GB（推奨の基準）· 認識されたシステムメモリ 約 {{system}} GB",
         "bestForYou": "性能重視",
         "alsoCoding": "速度重視の候補",
         "packaging": {
@@ -5463,6 +5464,7 @@
         "searchResults": "検索結果",
         "moreModels": "その他の候補モデル",
         "memoryWarning": "推定メモリ目安未満（{{need}} GB、本機は約 {{have}} GB）",
+        "systemMemoryOverflow": "既定の VRAM を超えるためシステムメモリも使います（合計 約 {{total}} GB）。読み込めるかどうかと速度は未検証です",
         "manualDownload": "手動ダウンロード",
         "manualDownloadPlaceholder": "Ollama のライブラリ名、または Hugging Face の URL",
         "invalidLibraryName": "Ollama のライブラリ名を入力するか、huggingface.co のモデルページ URL を貼り付けてください",

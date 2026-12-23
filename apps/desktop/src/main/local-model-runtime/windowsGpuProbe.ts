@@ -175,3 +175,57 @@ export async function probeWindowsAcceleration(
     vulkan: vulkanProbe.icdPresent || (vulkanProbe.loaderPresent && cuda !== null),
   };
 }
+
+const MIB = 1024 * 1024;
+export const NVIDIA_SMI_MEMORY_QUERY = [
+  '--query-gpu=name,memory.total',
+  '--format=csv,noheader,nounits',
+] as const;
+
+export interface NvidiaGpuMemory {
+  name?: string;
+  dedicatedBytes: number;
+}
+
+export function parseNvidiaGpuMemoryCsv(stdout: string): NvidiaGpuMemory | null {
+  let best: NvidiaGpuMemory | null = null;
+  for (const line of (stdout ?? '').split(/\r?\n/)) {
+    const comma = line.lastIndexOf(',');
+    if (comma < 0) continue;
+    const name = line.slice(0, comma).trim();
+    const value = line.slice(comma + 1).trim();
+    if (!/^\d+(?:\.\d+)?$/.test(value)) continue;
+    const dedicatedBytes = Math.round(Number(value) * MIB);
+    if (!Number.isFinite(dedicatedBytes) || dedicatedBytes <= 0) continue;
+    if (!best || dedicatedBytes > best.dedicatedBytes) {
+      best = { ...(name ? { name } : {}), dedicatedBytes };
+    }
+  }
+  return best;
+}
+
+export async function probeNvidiaGpuMemory(
+  signal?: AbortSignal,
+  deps: WindowsGpuProbeDeps = {},
+): Promise<NvidiaGpuMemory | null> {
+  if ((deps.platform ?? process.platform) !== 'win32' || signal?.aborted) return null;
+  const env = deps.env ?? process.env;
+  const fileExists = deps.fileExists ?? defaultFileExists;
+  const exec = deps.exec ?? defaultExec;
+  const execOptions = {
+    signal,
+    timeout: deps.timeoutMs ?? PROBE_TIMEOUT_MS,
+    maxBuffer: PROBE_MAX_BUFFER,
+    windowsHide: true as const,
+  };
+  for (const binary of windowsNvidiaSmiCandidates(env)) {
+    if (!(await fileExists(binary))) continue;
+    try {
+      const { stdout } = await exec(binary, NVIDIA_SMI_MEMORY_QUERY, execOptions);
+      return parseNvidiaGpuMemoryCsv(stdout);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}

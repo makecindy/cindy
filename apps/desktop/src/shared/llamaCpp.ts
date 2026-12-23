@@ -1,5 +1,6 @@
 import type { LocalCatalogModel, LocalGgufVariant } from '@cindy/model-providers';
 import type { DownloadProgress } from './downloadProgress.js';
+import type { LocalHostHardware } from './localModelRuntime.js';
 
 export const MANAGED_LLAMACPP_PROVIDER_ID = 'cindy-local-llamacpp';
 export const LLAMACPP_MANAGED_PORT = 11435;
@@ -61,6 +62,8 @@ export interface LlamaCppSnapshot {
     memoryGb: number;
     appleSilicon: boolean;
     chip?: string;
+    hardware?: LocalHostHardware;
+    overflowIds?: string[];
   };
   operation?: {
     kind: 'install' | 'download' | 'start';

@@ -7142,6 +7142,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       memoryGb: number;
       recommendReason: import('../shared/localModelRuntime').LocalRecommendReason;
       appleSilicon: boolean;
+      hardware?: import('../shared/localModelRuntime').LocalHostHardware;
       pull: import('../shared/localModelRuntime').LocalModelPullProgress | null;
       pulls: import('../shared/localModelRuntime').LocalModelPullProgress[];
       pausedPull: import('../shared/localModelRuntime').LocalModelPullProgress | null;

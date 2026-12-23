@@ -129,3 +129,38 @@ it('keeps an active candidate in only one section and restores pause controls', 
   expect(resume).toHaveBeenCalledOnce();
   expect(cancel).toHaveBeenCalledOnce();
 });
+
+it('states the NVIDIA default VRAM basis and marks models that borrow system memory', () => {
+  const hardware = {
+    kind: 'nvidia-unified' as const,
+    gpuName: 'NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU)',
+    dedicatedGb: 62.5,
+    systemGb: 64,
+    overflowGb: 128,
+  };
+  const props = { catalog, models: [], locked: false, onDownload: vi.fn() };
+  const { rerender } = render(
+    <LlamaCppCandidates
+      {...props}
+      recommendation={{ featuredIds: [], memoryGb: 64, appleSilicon: false, chip: 'Virtual CPU', hardware, overflowIds: ['example'] }}
+    />,
+  );
+  expect(screen.getByText('settings.providers.local.hostProfileNvidiaUnified')).toBeTruthy();
+  expect(screen.queryByText(/Virtual CPU/)).toBeNull();
+  expect(screen.getByText('settings.providers.local.systemMemoryOverflow')).toBeTruthy();
+  rerender(
+    <LlamaCppCandidates
+      {...props}
+      recommendation={{ featuredIds: ['example'], memoryGb: 64, appleSilicon: false, hardware, overflowIds: [] }}
+    />,
+  );
+  expect(screen.queryByText('settings.providers.local.systemMemoryOverflow')).toBeNull();
+  rerender(
+    <LlamaCppCandidates
+      {...props}
+      recommendation={{ featuredIds: [], memoryGb: 63, appleSilicon: false, chip: 'Virtual CPU' }}
+    />,
+  );
+  expect(screen.getByText(/settings\.providers\.local\.hostProfileGeneric · Virtual CPU/)).toBeTruthy();
+  expect(screen.queryByText('settings.providers.local.systemMemoryOverflow')).toBeNull();
+});

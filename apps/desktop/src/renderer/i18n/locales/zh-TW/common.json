@@ -5441,6 +5441,7 @@
         "hostProfileApple": "Apple 晶片 · 約 {{memory}} GB 統一記憶體",
         "hostProfileGeneric": "約 {{memory}} GB 記憶體",
         "hostProfileUnknown": "還不能確定這台電腦的記憶體",
+        "hostProfileNvidiaUnified": "{{gpu}} · 預設顯示記憶體約 {{vram}} GB（依此推薦）· 系統可見記憶體約 {{system}} GB",
         "bestForYou": "能力推薦",
         "alsoCoding": "速度備選",
         "packaging": {
@@ -5463,6 +5464,7 @@
         "searchResults": "搜尋結果",
         "moreModels": "其他候選模型",
         "memoryWarning": "低於估算記憶體門檻（{{need}} GB，本機約 {{have}} GB）",
+        "systemMemoryOverflow": "超出預設顯示記憶體，需借用系統記憶體（兩者合計約 {{total}} GB），能否載入及生成速度尚待實測",
         "manualDownload": "手動下載",
         "manualDownloadPlaceholder": "Ollama 庫名或 Hugging Face 連結",
         "invalidLibraryName": "請輸入 Ollama 庫名，或貼上 huggingface.co 上的模型頁連結",

@@ -5489,6 +5489,7 @@
         "hostProfileApple": "Apple silicon · sekitar {{memory}} GB memori terpadu",
         "hostProfileGeneric": "Sekitar {{memory}} GB memori",
         "hostProfileUnknown": "Memori komputer ini belum bisa dipastikan",
+        "hostProfileNvidiaUnified": "{{gpu}} · sekitar {{vram}} GB VRAM bawaan (dasar rekomendasi) · sekitar {{system}} GB memori sistem terlihat",
         "bestForYou": "Pilihan kemampuan",
         "alsoCoding": "Alternatif cepat",
         "packaging": {
@@ -5511,6 +5512,7 @@
         "searchResults": "Hasil pencarian",
         "moreModels": "Model kandidat lainnya",
         "memoryWarning": "Di bawah ambang memori perkiraan ({{need}} GB; komputer ini sekitar {{have}} GB)",
+        "systemMemoryOverflow": "Melebihi VRAM bawaan dan meminjam memori sistem (total sekitar {{total}} GB); kemampuan memuat dan kecepatannya belum diuji",
         "manualDownload": "Unduh manual",
         "manualDownloadPlaceholder": "Nama pustaka Ollama atau tautan Hugging Face",
         "invalidLibraryName": "Masukkan nama pustaka Ollama, atau tempel tautan halaman model di huggingface.co",
