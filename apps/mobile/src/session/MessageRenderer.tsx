@@ -528,6 +528,7 @@ import {
   MermaidDiagramWebView,
   writeMermaidExportPngTemp,
   type MermaidDiagramWebViewHandle,
+  type MermaidExportTemp,
 } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
 import { HorizontalSwipeTableBlock } from '@/session/horizontalSwipeClaim';
@@ -9725,7 +9726,21 @@ function MessagePayloadModalContent({
   const payloadCopySeqRef = useRef(0);
   const [mermaidExporting, setMermaidExporting] = useState(false);
   const mermaidViewRef = useRef<MermaidDiagramWebViewHandle | null>(null);
+  const mermaidPayload = payload?.kind === 'mermaid' ? payload : null;
+  const mermaidPresentationRef = useRef<{ payload: NonNullable<typeof mermaidPayload>; pending: boolean } | null>(null);
   const [annotatePayload, setAnnotatePayload] = useState<Extract<MessagePayload, { kind: 'media' }> | null>(null);
+  useLayoutEffect(() => {
+    mermaidPresentationRef.current = mermaidPayload ? { payload: mermaidPayload, pending: false } : null;
+    setMermaidExporting(false);
+    setAnnotatePayload(null);
+    return () => { mermaidPresentationRef.current = null; };
+  }, [mermaidPayload]);
+  const closeMermaidPreview = useCallback(() => {
+    const presentation = mermaidPresentationRef.current;
+    if (!presentation || presentation.payload !== mermaidPayload) return;
+    mermaidPresentationRef.current = null;
+    onClose();
+  }, [mermaidPayload, onClose]);
   const closeAnnotatePayload = useCallback(() => setAnnotatePayload(null), []);
   const annotateImages = useMemo(
     () => annotatePayload ? lightboxImagesForPayload([], annotatePayload) : null,
@@ -9803,41 +9818,48 @@ function MessagePayloadModalContent({
     void Linking.openURL(target.value).catch(() => undefined);
   }, [payloadSummary?.openTarget]);
 
-  const exportMermaidPng = useCallback(async () => {
+  const prepareMermaidPng = useCallback(async (action: 'share' | 'annotate') => {
     const handle = mermaidViewRef.current;
-    if (!handle || mermaidExporting) return;
+    const presentation = mermaidPresentationRef.current;
+    if (!handle || !presentation || presentation.payload !== mermaidPayload || presentation.pending
+      || (action === 'annotate' && !imageAnnotation)) return;
+    const isCurrent = () => mermaidPresentationRef.current === presentation;
+    presentation.pending = true;
     setMermaidExporting(true);
+    let temporary: MermaidExportTemp | null = null;
+    let retained = false;
     try {
       const base64 = await handle.exportPng();
-      const uri = await writeMermaidExportPngTemp(base64);
-      if (!uri) throw new Error('write temp failed');
-      const sharing = await import('expo-sharing');
-      await sharing.shareAsync(uri, { mimeType: 'image/png' });
+      if (!isCurrent()) return;
+      temporary = await writeMermaidExportPngTemp(base64);
+      if (!isCurrent()) return;
+      if (!temporary) throw new Error('write temp failed');
+      if (action === 'share') {
+        const sharing = await import('expo-sharing');
+        if (!isCurrent()) return;
+        await sharing.shareAsync(temporary.uri, { mimeType: 'image/png' });
+        retained = true;
+      } else {
+        const image = buildMediaPayload(
+          { kind: 'image', url: temporary.uri, previewable: true, title: t('message.renderer.mermaidDiagramTitle') },
+          t('message.renderer.mermaidDiagramTitle'),
+        );
+        retained = true;
+        setAnnotatePayload(image);
+      }
     } catch {
-      Alert.alert(t('message.renderer.mermaidExportFailedTitle'), t('message.renderer.mermaidRenderIncompleteBody'));
+      if (isCurrent()) Alert.alert(
+        t(action === 'share' ? 'message.renderer.mermaidExportFailedTitle' : 'message.renderer.mermaidAnnotateFailedTitle'),
+        t('message.renderer.mermaidRenderIncompleteBody'),
+      );
     } finally {
-      setMermaidExporting(false);
+      if (!retained) temporary?.release();
+      if (isCurrent()) {
+        presentation.pending = false;
+        setMermaidExporting(false);
+      }
     }
-  }, [mermaidExporting, t]);
-
-  const annotateMermaid = useCallback(async () => {
-    const handle = mermaidViewRef.current;
-    if (!handle || !imageAnnotation || mermaidExporting) return;
-    setMermaidExporting(true);
-    try {
-      const base64 = await handle.exportPng();
-      const uri = await writeMermaidExportPngTemp(base64);
-      if (!uri) throw new Error('write temp failed');
-      setAnnotatePayload(buildMediaPayload(
-        { kind: 'image', url: uri, previewable: true, title: t('message.renderer.mermaidDiagramTitle') },
-        t('message.renderer.mermaidDiagramTitle'),
-      ));
-    } catch {
-      Alert.alert(t('message.renderer.mermaidAnnotateFailedTitle'), t('message.renderer.mermaidRenderIncompleteBody'));
-    } finally {
-      setMermaidExporting(false);
-    }
-  }, [mermaidExporting, imageAnnotation, t]);
+  }, [imageAnnotation, mermaidPayload, t]);
 
   const immersiveMermaid = payload?.kind === 'mermaid';
   const audio = payload?.kind === 'media' && payload.media.kind === 'audio';
@@ -9896,7 +9918,7 @@ function MessagePayloadModalContent({
   return (
     <NativePreviewModal
       animationType="slide"
-      onRequestClose={onClose}
+      onRequestClose={immersiveMermaid ? closeMermaidPreview : onClose}
       presentationStyle="fullScreen"
       supportedOrientations={['portrait', 'landscape']}
       visible={!!payload}
@@ -9920,7 +9942,7 @@ function MessagePayloadModalContent({
           />
           <PreviewHeader
             name={payload.title}
-            onClose={onClose}
+            onClose={closeMermaidPreview}
             actions={[
               {
                 key: "copy",
@@ -9930,9 +9952,7 @@ function MessagePayloadModalContent({
               {
                 key: "export",
                 label: t("message.renderer.exportDiagramImage"),
-                onPress: () => {
-                  void exportMermaidPng();
-                },
+                onPress: () => { void prepareMermaidPng('share'); },
                 disabled: mermaidExporting,
               },
               ...(imageAnnotation
@@ -9940,7 +9960,7 @@ function MessagePayloadModalContent({
                     {
                       key: "annotate",
                       label: t('message.renderer.annotateSendToChat'),
-                      onPress: () => { void annotateMermaid(); },
+                      onPress: () => { void prepareMermaidPng('annotate'); },
                       disabled: mermaidExporting,
                     },
                   ]

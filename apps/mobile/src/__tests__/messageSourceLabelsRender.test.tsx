@@ -51,8 +51,69 @@ vi.mock('@/session/PiSubagentControlSheet', () => ({ PiSubagentControlSheet: () 
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
 vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
 
+const diagramExport = vi.hoisted(() => ({
+  active: false,
+  exportPng: vi.fn<(source: string) => Promise<string>>(),
+  write: vi.fn(),
+  share: vi.fn(),
+  alert: vi.fn(),
+  openAnnotation: vi.fn(),
+  files: new Map<string, number>(),
+  remove: vi.fn(),
+  inspect: vi.fn(),
+  writeNative: vi.fn(),
+  unmountRejects: new Map<string, (reason: Error) => void>(),
+}));
+vi.mock('expo-sharing', () => ({ shareAsync: diagramExport.share }));
+vi.mock('@/session/NativePreviewModal', async (load) => {
+  const actual = await load<typeof import('@/session/NativePreviewModal')>();
+  return {
+    ...actual,
+    NativePreviewModal: (props: React.ComponentProps<typeof actual.NativePreviewModal>) =>
+      diagramExport.active ? (props.visible ? props.children : null) : <actual.NativePreviewModal {...props} />,
+  };
+});
+vi.mock('@/session/PreviewChrome', async (load) => {
+  const actual = await load<typeof import('@/session/PreviewChrome')>();
+  function PreviewHeader(props: React.ComponentProps<typeof actual.PreviewHeader>) {
+    if (!diagramExport.active) return <actual.PreviewHeader {...props} />;
+    return <>
+      <button data-testid="diagram.close" onClick={props.onClose}>Close</button>
+      {(props.actions ?? []).map(action => <button key={action.key} data-testid={`diagram.${action.key}`} disabled={action.disabled} onClick={action.onPress}>
+        {action.key}
+      </button>)}
+    </>;
+  }
+  return { ...actual, PreviewHeader };
+});
+vi.mock('@/session/mermaidWebView', async (load) => {
+  const actual = await load<typeof import('@/session/mermaidWebView')>();
+  const React = await import('react');
+  return {
+    ...actual,
+    MermaidDiagramWebView: (props: React.ComponentProps<typeof actual.MermaidDiagramWebView>) => {
+      if (props.testID !== 'message.payloadMermaidDiagram') return <actual.MermaidDiagramWebView {...props} />;
+      return <StandaloneDiagram source={props.source} forwardedRef={props.ref} />;
+    },
+    writeMermaidExportPngTemp: diagramExport.write,
+  };
+
+  function StandaloneDiagram({ source, forwardedRef }: {
+    source: string;
+    forwardedRef: React.ComponentProps<typeof actual.MermaidDiagramWebView>['ref'];
+  }) {
+    useImperativeHandle(forwardedRef, () => ({ exportPng: () => diagramExport.exportPng(source), zoom: () => {} }), [source]);
+    React.useEffect(() => () => {
+      diagramExport.unmountRejects.get(source)?.(new Error('mermaid webview unmounted'));
+      diagramExport.unmountRejects.delete(source);
+    }, [source]);
+    return <div data-testid="diagram.source">{source}</div>;
+  }
+});
+
 const a11y = vi.hoisted(() => ({ screenReader: null as null | ((enabled: boolean) => void), systemMenu: false }));
 const openExternalUrl = vi.hoisted(() => vi.fn(async (_url: string) => undefined));
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { MessageListVisibilityContext, type MessageListVisibility } from '@/session/messageListVisibility';
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 const viewportHarness = vi.hoisted(() => ({
@@ -167,7 +228,7 @@ vi.mock("react-native", async () => {
         return { remove() {} };
       },
     },
-    Alert: {},
+    Alert: { alert: diagramExport.alert },
     Linking: { openURL: openExternalUrl },
     StatusBar: {},
     Dimensions: {
@@ -367,9 +428,10 @@ vi.mock("@/session/MobileComposerInputRow", () => ({
   MOBILE_COMPOSER_CONTROL_SIZE: 44,
 }));
 vi.mock("@/session/ImageLightbox", () => ({
-  ImageLightbox: ({ initialUrl }: { initialUrl: string }) => (
-    <div data-testid="imageLightbox" data-url={initialUrl} />
-  ),
+  ImageLightbox: ({ initialUrl, autoAnnotate }: { initialUrl: string; autoAnnotate?: boolean }) => {
+    if (autoAnnotate) diagramExport.openAnnotation(initialUrl);
+    return <div data-testid="imageLightbox" data-url={initialUrl} />;
+  },
 }));
 vi.mock('@/session/McpAppCard', () => ({
   McpAppCard: ({ clientId }: { clientId: string }) => {
@@ -380,7 +442,28 @@ vi.mock('@/session/McpAppCard', () => ({
       onBlur={() => { release.current?.(); release.current = undefined; }} />;
   },
 }));
-vi.mock("expo-file-system", () => ({ Directory: class {}, File: class {}, Paths: {} }));
+vi.mock("expo-file-system", () => ({
+  Directory: class {
+    uri: string;
+    constructor(root: { uri: string }, name: string) { this.uri = `${root.uri}/${name}`; }
+    create() {}
+  },
+  File: class {
+    uri: string;
+    constructor(dir: { uri: string }, name: string) { this.uri = `${dir.uri}/${name}`; }
+    get size() { return diagramExport.files.get(this.uri) ?? 0; }
+    get exists() {
+      diagramExport.inspect(this.uri);
+      return diagramExport.files.has(this.uri);
+    }
+    delete() { diagramExport.remove(this.uri); diagramExport.files.delete(this.uri); }
+  },
+  Paths: { cache: { uri: 'file:///fixture/cache' } },
+}));
+vi.mock('expo-file-system/legacy', () => ({
+  writeAsStringAsync: diagramExport.writeNative,
+  EncodingType: { Base64: 'base64' },
+}));
 vi.mock("@/session/mediaPlayerWebView", () => ({
   RemoteMediaPlayerWebView: () => null,
 }));
@@ -437,7 +520,7 @@ import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
 import { composerDocumentProjectedText, serializeComposerDocument } from "@/session/composerDocument";
 import { buildQueuedMessageForEngine } from "@/session/inputProjection";
 import { buildMessageEditAttachments } from "@/session/messageEdit";
-import { buildMediaPayload } from "@/session/messagePayload";
+import { buildMediaPayload, buildMermaidPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { clearAttachmentIntrinsicSizes } from "@/session/attachmentIntrinsicSizeCache";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
@@ -3126,4 +3209,314 @@ it('offers a return to live history in the detached window and preserves the liv
     h.unmount();
     viewportHarness.contentLength = undefined;
   }
+});
+
+describe('diagram export belongs to the current preview', () => {
+  const a = buildMermaidPayload('graph TD; A-->B');
+  const b = buildMermaidPayload('graph TD; C-->D');
+  const temporary = (uri: string) => ({ uri, release: vi.fn() });
+
+  function show(annotation?: Parameters<typeof MessagePayloadModal>[0]['imageAnnotation']) {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    diagramExport.active = true;
+    diagramExport.exportPng.mockReset();
+    diagramExport.write.mockReset();
+    diagramExport.share.mockReset();
+    diagramExport.alert.mockReset();
+    diagramExport.openAnnotation.mockReset();
+    diagramExport.unmountRejects.clear();
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const open = (payload: typeof a | null) => root.render(<MessagePayloadModal payload={payload}
+      imageAnnotation={annotation} onClose={() => open(null)} />);
+    const click = (key: string) => host.querySelector<HTMLButtonElement>(`[data-testid="diagram.${key}"]`)?.click();
+    const isBusy = () => host.querySelector<HTMLButtonElement>('[data-testid="diagram.export"]')?.disabled;
+    act(() => open(a));
+    return { open, click, host, isBusy, unmount: () => {
+      act(() => root.unmount());
+      diagramExport.active = false;
+    } };
+  }
+
+  it('does not report a WebView export canceled by returning to the conversation', async () => {
+    const ui = show();
+    diagramExport.exportPng.mockImplementationOnce(source => new Promise((_resolve, reject) => {
+      diagramExport.unmountRejects.set(source, reject);
+    }));
+    try {
+      act(() => ui.click('export'));
+      expect(ui.isBusy()).toBe(true);
+      await act(async () => ui.click('close'));
+      expect(ui.host.querySelector('[data-testid="diagram.export"]')).toBeNull();
+      expect(diagramExport.alert).not.toHaveBeenCalled();
+      expect(diagramExport.write).not.toHaveBeenCalled();
+      expect(diagramExport.share).not.toHaveBeenCalled();
+    } finally {
+      ui.unmount();
+    }
+  });
+
+  it('does not hand the old image to the system after it finishes preparing in a different preview', async () => {
+    const ui = show();
+    let finishWrite!: (value: unknown) => void;
+    diagramExport.exportPng.mockResolvedValueOnce('synthetic-first');
+    diagramExport.write.mockImplementationOnce(() => new Promise(resolve => { finishWrite = resolve; }));
+    try {
+      await act(async () => ui.click('export'));
+      expect(diagramExport.write).toHaveBeenCalledWith('synthetic-first');
+      await act(async () => ui.open(b));
+      const newBusy = ui.isBusy();
+      const oldImage = temporary('file:///synthetic/old-diagram.png');
+      await act(async () => finishWrite(oldImage));
+      expect(diagramExport.share).not.toHaveBeenCalled();
+      expect(newBusy).toBe(false);
+      expect(oldImage.release).toHaveBeenCalledTimes(1);
+      expect(diagramExport.alert).not.toHaveBeenCalled();
+    } finally {
+      ui.unmount();
+    }
+  });
+
+  it('hands the currently open diagram to the system once preparation finishes', async () => {
+    const ui = show();
+    diagramExport.exportPng.mockResolvedValueOnce('synthetic-current');
+    const currentImage = temporary('file:///synthetic/current.png');
+    diagramExport.write.mockResolvedValueOnce(currentImage);
+    try {
+      await act(async () => ui.click('export'));
+      expect(diagramExport.share).toHaveBeenCalledExactlyOnceWith('file:///synthetic/current.png', { mimeType: 'image/png' });
+      expect(currentImage.release).not.toHaveBeenCalled();
+      expect(diagramExport.alert).not.toHaveBeenCalled();
+      expect(ui.isBusy()).toBe(false);
+    } finally {
+      ui.unmount();
+    }
+  });
+
+  it('keeps a reopened copy of the same chart independent of its previous local write', async () => {
+    const ui = show();
+    const oldImage = temporary('file:///synthetic/old-same.png');
+    const newImage = temporary('file:///synthetic/new-same.png');
+    let finishOld!: (value: typeof oldImage) => void;
+    let finishNew!: (value: typeof newImage) => void;
+    diagramExport.exportPng.mockResolvedValueOnce('old').mockResolvedValueOnce('new');
+    diagramExport.write
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve; }));
+    try {
+      await act(async () => ui.click('export'));
+      await act(async () => ui.click('close'));
+      act(() => ui.open(a));
+      await act(async () => { ui.click('export'); ui.click('export'); });
+      expect(diagramExport.exportPng).toHaveBeenCalledTimes(2);
+      expect(ui.isBusy()).toBe(true);
+      await act(async () => finishOld(oldImage));
+      expect(oldImage.release).toHaveBeenCalledOnce();
+      expect(ui.isBusy()).toBe(true);
+      expect(diagramExport.share).not.toHaveBeenCalled();
+      await act(async () => finishNew(newImage));
+      expect(diagramExport.share).toHaveBeenCalledExactlyOnceWith(newImage.uri, { mimeType: 'image/png' });
+      expect(newImage.release).not.toHaveBeenCalled();
+      expect(ui.isBusy()).toBe(false);
+    } finally {
+      ui.unmount();
+    }
+  });
+
+  it.each(['android', 'ios'] as const)('keeps a %s share file while the system is pending and after dismissal', async os => {
+    const previousOS = Platform.OS;
+    Platform.OS = os;
+    const ui = show();
+    const png = temporary('file:///synthetic/handed-off.png');
+    let finishShare!: () => void;
+    diagramExport.exportPng.mockResolvedValueOnce('current');
+    diagramExport.write.mockResolvedValueOnce(png);
+    diagramExport.share.mockImplementationOnce(() => new Promise<void>(resolve => { finishShare = resolve; }));
+    try {
+      await act(async () => ui.click('export'));
+      expect(diagramExport.share).toHaveBeenCalledExactlyOnceWith(png.uri, { mimeType: 'image/png' });
+      await act(async () => ui.click('close'));
+      expect(png.release).not.toHaveBeenCalled();
+      await act(async () => finishShare());
+      expect(png.release).not.toHaveBeenCalled();
+      expect(diagramExport.alert).not.toHaveBeenCalled();
+    } finally {
+      ui.unmount();
+      Platform.OS = previousOS;
+    }
+  });
+
+  it.each([false, true])('releases only the preparation whose native share rejects (close=%s)', async close => {
+    const ui = show();
+    const png = temporary('file:///synthetic/native-share-rejected.png');
+    let rejectShare!: (error: Error) => void;
+    diagramExport.exportPng.mockResolvedValueOnce('synthetic');
+    diagramExport.write.mockResolvedValueOnce(png);
+    diagramExport.share.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectShare = reject; }));
+    try {
+      await act(async () => ui.click('export'));
+      expect(diagramExport.share).toHaveBeenCalledExactlyOnceWith(png.uri, { mimeType: 'image/png' });
+      if (close) await act(async () => ui.click('close'));
+      expect(png.release).not.toHaveBeenCalled();
+      await act(async () => rejectShare(new Error('synthetic chooser start failure')));
+      expect(png.release).toHaveBeenCalledTimes(1);
+      expect(diagramExport.alert).toHaveBeenCalledTimes(close ? 0 : 1);
+      if (!close) expect(ui.isBusy()).toBe(false);
+    } finally {
+      ui.unmount();
+    }
+  });
+
+  it('keeps a real current failure visible and enables an explicit retry', async () => {
+    const ui = show();
+    const png = temporary('file:///synthetic/retry.png');
+    diagramExport.exportPng.mockRejectedValueOnce(new Error('current fake export error')).mockResolvedValueOnce('retry');
+    diagramExport.write.mockResolvedValueOnce(png);
+    try {
+      await act(async () => ui.click('export'));
+      expect(diagramExport.alert).toHaveBeenCalledOnce();
+      expect(diagramExport.share).not.toHaveBeenCalled();
+      expect(ui.isBusy()).toBe(false);
+      await act(async () => ui.click('export'));
+      expect(diagramExport.share).toHaveBeenCalledExactlyOnceWith(png.uri, { mimeType: 'image/png' });
+      expect(ui.isBusy()).toBe(false);
+    } finally {
+      ui.unmount();
+    }
+  });
+
+  it.each(['zh-CN', 'en'])('shows a translated annotation failure and permits retry in %s', async (language) => {
+    const previousLanguage = i18n.language;
+    await i18n.changeLanguage(language);
+    const ui = show({ submitLabel: 'Submit', onSubmit: vi.fn() });
+    const png = temporary('file:///synthetic/annotation-retry.png');
+    const bodyKey = 'message.renderer.mermaidRenderIncompleteBody';
+    diagramExport.exportPng.mockRejectedValueOnce(new Error('synthetic annotation export failure'))
+      .mockResolvedValueOnce('retry annotation');
+    diagramExport.write.mockResolvedValueOnce(png);
+    try {
+      expect(i18n.exists(bodyKey, { lng: language })).toBe(true);
+      await act(async () => ui.click('annotate'));
+      expect(diagramExport.alert).toHaveBeenCalledExactlyOnceWith(
+        i18n.t('message.renderer.mermaidAnnotateFailedTitle'),
+        i18n.t(bodyKey),
+      );
+      expect(diagramExport.openAnnotation).not.toHaveBeenCalled();
+      expect(diagramExport.write).not.toHaveBeenCalled();
+      expect(diagramExport.share).not.toHaveBeenCalled();
+      expect(ui.isBusy()).toBe(false);
+      await act(async () => ui.click('annotate'));
+      expect(diagramExport.openAnnotation).toHaveBeenCalledExactlyOnceWith(png.uri);
+      expect(diagramExport.alert).toHaveBeenCalledTimes(1);
+      expect(diagramExport.share).not.toHaveBeenCalled();
+    } finally {
+      ui.unmount();
+      await i18n.changeLanguage(previousLanguage);
+    }
+  });
+
+  it('uses the same owned local preparation for annotation without launching system sharing', async () => {
+    const ui = show({ submitLabel: 'Submit', onSubmit: vi.fn() });
+    const png = temporary('file:///synthetic/annotation.png');
+    diagramExport.exportPng.mockResolvedValueOnce('current');
+    diagramExport.write.mockResolvedValueOnce(png);
+    try {
+      await act(async () => ui.click('annotate'));
+      expect(diagramExport.write).toHaveBeenCalledExactlyOnceWith('current');
+      expect(diagramExport.openAnnotation).toHaveBeenCalledWith(png.uri);
+      expect(diagramExport.share).not.toHaveBeenCalled();
+      expect(png.release).not.toHaveBeenCalled();
+    } finally {
+      ui.unmount();
+    }
+  });
+
+  it('the temp lease can remove only its own file and cleans a failed partial write', async () => {
+    const { writeMermaidExportPngTemp } = await vi.importActual<typeof import('@/session/mermaidWebView')>('@/session/mermaidWebView');
+    diagramExport.files.clear();
+    diagramExport.remove.mockClear();
+    const other = 'file:///fixture/cache/unrelated.png';
+    diagramExport.files.set(other, 34);
+    diagramExport.writeNative
+      .mockImplementationOnce(async (uri: string) => { diagramExport.files.set(uri, 10); })
+      .mockImplementationOnce(async (uri: string) => { diagramExport.files.set(uri, 4); throw new Error('synthetic partial write'); });
+
+    const output = await writeMermaidExportPngTemp('AA==');
+    expect(output?.uri).toContain('/mermaid-export/');
+    expect(output?.uri && diagramExport.files.has(output.uri)).toBe(true);
+    output?.release();
+    output?.release();
+    expect(diagramExport.remove).toHaveBeenCalledExactlyOnceWith(output?.uri);
+    expect(await writeMermaidExportPngTemp('BB==')).toBeNull();
+    expect(diagramExport.remove).toHaveBeenCalledTimes(2);
+    expect([...diagramExport.files.entries()]).toEqual([[other, 34]]);
+  });
+
+  it.each(['inspect', 'remove'] as const)('reports only a fixed code when owned temp cleanup cannot %s', async (stage) => {
+    const { writeMermaidExportPngTemp } = await vi.importActual<typeof import('@/session/mermaidWebView')>('@/session/mermaidWebView');
+    const sink = vi.fn();
+    diagramExport.files.clear();
+    diagramExport.inspect.mockReset();
+    diagramExport.remove.mockReset();
+    diagramExport.writeNative.mockImplementationOnce(async (uri: string) => { diagramExport.files.set(uri, 10); });
+    setMobileDebugSink(sink);
+    try {
+      const output = await writeMermaidExportPngTemp('AA==');
+      if (!output) throw new Error('missing synthetic owned file');
+      const failure = Object.assign(new Error(`synthetic secret details for ${output.uri}`), { code: 'ERR_UNABLE_TO_DELETE' });
+      (stage === 'inspect' ? diagramExport.inspect : diagramExport.remove).mockImplementationOnce(() => { throw failure; });
+      expect(() => output.release()).not.toThrow();
+      expect(sink).toHaveBeenCalledExactlyOnceWith('warn', 'files', [
+        'mermaid export temporary cleanup failed',
+        { stage, code: 'MERMAID_EXPORT_TEMP_CLEANUP_FAILED' },
+      ]);
+      expect(diagramExport.files.has(output.uri)).toBe(true);
+      expect(diagramExport.remove).toHaveBeenCalledTimes(stage === 'remove' ? 1 : 0);
+    } finally {
+      setMobileDebugSink(undefined);
+      diagramExport.inspect.mockReset();
+      diagramExport.remove.mockReset();
+      diagramExport.files.clear();
+    }
+  });
+
+  it('does not warn for missing, concurrently removed, or canceled owned temp cleanup', async () => {
+    const { writeMermaidExportPngTemp } = await vi.importActual<typeof import('@/session/mermaidWebView')>('@/session/mermaidWebView');
+    const sink = vi.fn();
+    diagramExport.files.clear();
+    diagramExport.inspect.mockReset();
+    diagramExport.remove.mockReset();
+    setMobileDebugSink(sink);
+    const prepare = async () => {
+      diagramExport.writeNative.mockImplementationOnce(async (uri: string) => { diagramExport.files.set(uri, 10); });
+      const output = await writeMermaidExportPngTemp('AA==');
+      if (!output) throw new Error('missing synthetic owned file');
+      return output;
+    };
+    try {
+      const absent = await prepare();
+      diagramExport.files.delete(absent.uri);
+      absent.release();
+      expect(diagramExport.remove).not.toHaveBeenCalled();
+
+      const disappeared = await prepare();
+      diagramExport.remove.mockImplementationOnce((uri: string) => {
+        diagramExport.files.delete(uri);
+        throw Object.assign(new Error('synthetic native delete after concurrent removal'), { code: 'ERR_UNABLE_TO_DELETE' });
+      });
+      disappeared.release();
+      expect(diagramExport.remove).toHaveBeenCalledExactlyOnceWith(disappeared.uri);
+
+      const canceled = await prepare();
+      diagramExport.remove.mockImplementationOnce(() => { throw Object.assign(new Error('synthetic cancel'), { name: 'AbortError' }); });
+      canceled.release();
+      expect(diagramExport.remove).toHaveBeenCalledTimes(2);
+      expect(sink).not.toHaveBeenCalled();
+    } finally {
+      setMobileDebugSink(undefined);
+      diagramExport.inspect.mockReset();
+      diagramExport.remove.mockReset();
+      diagramExport.files.clear();
+    }
+  });
 });

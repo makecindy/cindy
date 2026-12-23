@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useContext, useEffect, useImperativeHandle, us
 import { ActivityIndicator, Image, Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { RichContentContext, useDeferredRichContent } from './richContentContext';
 import { Directory, File, Paths } from 'expo-file-system';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
@@ -285,17 +286,58 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   );
 });
 
-export async function writeMermaidExportPngTemp(base64: string): Promise<string | null> {
+export interface MermaidExportTemp {
+  uri: string;
+  release(): void;
+}
+
+function isExpectedMermaidExportCleanupError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { name, code } = error as { name?: unknown; code?: unknown };
+  return name === 'AbortError' || code === 'ENOENT';
+}
+
+function isMermaidExportTempAbsent(file: File): boolean {
+  try {
+    return !file.exists;
+  } catch {
+    return false;
+  }
+}
+
+export async function writeMermaidExportPngTemp(base64: string): Promise<MermaidExportTemp | null> {
+  let temporary: MermaidExportTemp | undefined;
+  let complete = false;
   try {
     const dir = new Directory(Paths.cache, EXPORT_TMP_DIR_NAME);
     dir.create({ intermediates: true, idempotent: true });
     const unique = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const file = new File(dir, `chart-${unique}.png`);
+    temporary = {
+      uri: file.uri,
+      release() {
+        let stage: 'inspect' | 'remove' = 'inspect';
+        try {
+          if (!file.exists) return;
+          stage = 'remove';
+          file.delete();
+        } catch (error) {
+          if (isExpectedMermaidExportCleanupError(error) || (stage === 'remove' && isMermaidExportTempAbsent(file))) return;
+          mobileDebugLog('warn', 'files', 'mermaid export temporary cleanup failed', {
+            stage,
+            code: 'MERMAID_EXPORT_TEMP_CLEANUP_FAILED',
+          });
+        }
+      },
+    };
     const FileSystem = await import('expo-file-system/legacy');
     await FileSystem.writeAsStringAsync(file.uri, base64, { encoding: FileSystem.EncodingType.Base64 });
-    return (file.size ?? 0) > 0 ? file.uri : null;
+    complete = (file.size ?? 0) > 0;
+    return complete ? temporary : null;
   } catch {
     return null;
+  } finally {
+    if (!complete) temporary?.release();
   }
 }
 
