@@ -10942,7 +10942,7 @@
       "errors": {
         "fileInvalid": "不是合法的 .cindy 插件檔案",
         "hostUnsupported": "目前 Cindy 無法識別此插件的清單格式。",
-        "restartRequired": "外掛程式已啟用，但目前無法使用。請重新啟動 Cindy 後再使用。",
+        "restartRequired": "插件已啟用，但目前無法使用。請重新啟動 Cindy 後再使用。",
         "reinstallCleanupPending": "上次插件解除安裝未完成，請稍後重試安裝",
         "reinstallStartupCleanupPending": "上次解除安裝尚未完成。Cindy 會在下次啟動時繼續清理，清理完成後即可重新安裝",
         "alreadyInstalled": "這個插件已經安裝",

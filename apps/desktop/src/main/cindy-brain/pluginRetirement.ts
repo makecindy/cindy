@@ -178,7 +178,13 @@ export class PluginRetirement {
     return run.retirement;
   }
 
-  hasFailed(id: string): boolean {
+  hasFailed(id?: string): boolean {
+    if (id === undefined) {
+      for (const run of this.runs.values()) {
+        if (run.state === 'failed') return true;
+      }
+      return false;
+    }
     const run = this.runs.get(id);
     return run?.state === 'failed' &&
       run.identity.owner === (this.deps.scopeOwner ? this.deps.scopeOwner() : this.deps.identity(id)?.owner);

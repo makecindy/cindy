@@ -521,6 +521,7 @@ import {
   type GhostSetupAssessment,
   type GhostSetupReauthSuggest,
   type GhostVideoRefMode,
+  type DesktopInstalledGhost,
   type InstalledGhost,
   type GhostLibraryOverview,
   GHOST_HANDOFF_REF_RE,
@@ -1606,7 +1607,7 @@ function availableGhosts(): InstalledGhost[] {
   return availableGhostsIn(getGhostManager);
 }
 
-function withGhostRestartState(ghost: InstalledGhost): InstalledGhost {
+function withGhostRestartState(ghost: InstalledGhost): DesktopInstalledGhost {
   return pluginRetirement.hasFailed(installedGhostStoragePart(ghost))
     ? { ...ghost, restartRequired: true }
     : ghost;

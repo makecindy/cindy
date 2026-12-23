@@ -107,7 +107,7 @@ it('publishes restart status only to trusted windows for the current owner and a
     ghosts: [{ ...first, restartRequired: true }, other], rosterChanged: false,
   });
   expect(send).toHaveBeenCalledWith(guest, 'ghosts:changed', { ghosts: [first, other], rosterChanged: false });
-  expect(first.restartRequired).toBeUndefined();
+  expect(first).not.toHaveProperty('restartRequired');
   expect(r.installation.apps).not.toHaveBeenCalled();
 
   owner = 'other-owner';

@@ -211,9 +211,9 @@ beforeEach(() => {
 it('keeps the enabled switch checked and explains when the plugin needs a restart', () => {
   const ghost: InstalledGhost = {
     manifest: { schemaVersion: 2, id: detail.ghostId, name: detail.name, version: detail.version, kind: 'chip', entry: 'main.js' },
-    dir: '/fixture', enabled: true, approval: { state: 'approved', revision: 'r1' }, restartRequired: true,
+    dir: '/fixture', enabled: true, approval: { state: 'approved', revision: 'r1' },
   };
-  render(<GhostPluginDetailView ghost={ghost} detail={detail} panelStatus={null}
+  render(<GhostPluginDetailView ghost={ghost} detail={{ ...detail, restartRequired: true }} panelStatus={null}
     onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
     onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} updateVersion="2.0.0" />);
   expect(screen.getByText('Enabled but currently unavailable. Restart Cindy to use this plugin again.')).toBeTruthy();

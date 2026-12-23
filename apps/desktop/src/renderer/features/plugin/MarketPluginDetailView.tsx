@@ -209,7 +209,7 @@ export function MarketPluginDetailView({
           ) : null}
           notices={<>
           {installedControls?.restartRequired ? (
-            <p role="status" className="mt-3 text-13 leading-5 text-[var(--warning-fg)]">
+            <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
               {t('settings.ghosts.errors.restartRequired')}
             </p>
           ) : null}

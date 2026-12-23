@@ -216,7 +216,7 @@ export function GhostPluginDetailView({
   const [taskApprovalPending, setTaskApprovalPending] = useState(false);
   const [browserActivation, setBrowserActivation] = useState<{ id: string; state: 'pending' | 'done' | 'failed' } | null>(null);
   const needsReapproval = detail.approvalState !== 'approved';
-  const restartRequired = !remote && ghost?.restartRequired === true;
+  const restartRequired = !remote && detail.restartRequired === true;
   const enabled = (enabledOverride ?? detail.enabled) && !needsReapproval;
   const primaryAction = ghostPrimaryAction(detail);
   const authorizationExpired = !remote && enabled && detail.oauthAuthorizationExpired;
@@ -490,7 +490,7 @@ export function GhostPluginDetailView({
             disabled={toggleDisabled || needsReapproval || restartRequired} onToggle={onToggle} />}
           notices={<>
           {restartRequired ? (
-            <p role="status" className="mt-3 text-13 leading-5 text-[var(--warning-fg)]">
+            <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
               {t('settings.ghosts.errors.restartRequired')}
             </p>
           ) : null}

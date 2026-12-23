@@ -8,6 +8,7 @@ import {
   type GhostPermissionItem,
   type GhostTrustInfo,
   type GhostToolDecl,
+  type DesktopInstalledGhost,
   type InstalledGhost,
 } from '../../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
@@ -251,7 +252,7 @@ export function installedVisibleCount<T extends Pick<GhostPluginListItem, 'id' |
 }
 
 export function toGhostPluginListItem(
-  ghost: InstalledGhost,
+  ghost: DesktopInstalledGhost,
   presentation?: GhostPluginMarketPresentation | null,
 ): GhostPluginListItem {
   const { manifest } = ghost;
@@ -310,7 +311,7 @@ export function pluginDetailTools(manifest: GhostManifest): GhostToolDecl[] {
 }
 
 export function toGhostPluginDetail(
-  ghost: InstalledGhost,
+  ghost: DesktopInstalledGhost,
   presentation?: GhostPluginMarketPresentation | null,
 ): GhostPluginDetail {
   const listItem = toGhostPluginListItem(ghost, presentation);
