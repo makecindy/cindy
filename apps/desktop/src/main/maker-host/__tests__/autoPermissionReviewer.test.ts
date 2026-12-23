@@ -34,13 +34,13 @@ afterEach(() => {
 describe('real Codex Cindy wire envelope', () => {
   it('allows read-only ghost_call through mcp:cindy call_tool', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     await expect(reviewer(request({ userIntent: '', action: { kind: 'other', description: JSON.stringify({ toolName: 'mcp:cindy', input: { serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_call', args: { ghost_id: 'cindy-github', namespace: null, tool: 'list_tools', args: { category: 'pulls' } } } } }) } }))).resolves.toEqual({ verdict: 'allow' });
     expect(requestText).toHaveBeenCalledTimes(1);
   });
   it('asks when the outer envelope has an extra key', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     await expect(reviewer(request({ userIntent: '', action: { kind: 'other', description: JSON.stringify({ toolName: 'mcp:cindy', input: { serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_call', args: { ghost_id: 'cindy-github', namespace: null, tool: 'list_tools', args: {} }, extra: true } } }) } }))).resolves.toMatchObject({ verdict: 'ask', hostReason: true });
     expect(requestText).not.toHaveBeenCalled();
   });
