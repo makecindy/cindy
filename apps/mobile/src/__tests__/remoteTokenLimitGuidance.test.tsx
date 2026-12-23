@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
 import { remoteActionErrorI18nKey } from '@/session/agentErrorI18n';
@@ -124,9 +124,13 @@ it.each(['queue', 'tail'] as const)('keeps the balance wording for an ordinary p
 });
 
 it('shows the release time reported by the computer without replacing the explanation', async () => {
+  onTestFinished(() => { vi.useRealTimers(); });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 9, 19, 8, 0));
   await queue({ error: `[${code}] ${detail}`, errorRetryText: 'original input',
-    usageLimitWait: { resumeAt: Date.parse('2026-10-20T08:00:00Z') } as InputProjection['usageLimitWait'] });
+    usageLimitWait: { resumeAt: new Date(2026, 9, 20, 16, 0).getTime() } as InputProjection['usageLimitWait'] });
   expect(host.textContent).toContain(i18n.t(`session.remoteError.${code}`));
+  expect(host.textContent).toContain(i18n.t('message.queue.usageLimitAutoContinueAt', { time: '10月20日 16:00' }));
   expect(button(i18n.t('message.queue.retrySend'))).toBeUndefined();
   expect(host.querySelector('[data-testid="agentError.explain"]')).toBeNull();
 });
