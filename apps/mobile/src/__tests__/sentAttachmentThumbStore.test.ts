@@ -21,6 +21,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     removeItem: vi.fn(async (key: string) => {
       storage.delete(key);
     }),
+    getAllKeys: vi.fn(async () => [...storage.keys()]),
   },
 }));
 
@@ -79,6 +80,7 @@ beforeEach(async () => {
   vi.mocked(AsyncStorage.removeItem).mockImplementation(async (key: string) => {
     storage.delete(key);
   });
+  vi.mocked(AsyncStorage.getAllKeys).mockImplementation(async () => [...storage.keys()]);
   setMobileAuthOwner('alice');
 });
 
@@ -583,13 +585,131 @@ describe('sentAttachmentThumbStore', () => {
       expect(overflowKeysInStorage()).toEqual([]);
     });
 
-    it('主索引正常可读且目录无未登记文件时，启动与写回读写次数不变', async () => {
+    async function reloadModule(primaryUnreadable: boolean) {
+      await __testing.flushPersist();
+      // reset-modules: 模拟 App 重启，验证残留键不依赖上次运行的内存状态也能清掉
+      vi.resetModules();
+      const { default: reloadedStorage } = await import('@react-native-async-storage/async-storage');
+      vi.mocked(reloadedStorage.removeItem).mockImplementation(async (key: string) => {
+        storage.delete(key);
+      });
+      vi.mocked(reloadedStorage.getItem).mockImplementation(async (key: string) => {
+        if (primaryUnreadable && key === __testing.storageKey) throw readError;
+        return storage.get(key) ?? null;
+      });
+      const auth = await import('@/auth/authOwnerGeneration');
+      auth.setMobileAuthOwner('alice');
+      return import('@/session/sentAttachmentThumbStore');
+    }
+
+    it.each([
+      ['仍读不出', true],
+      ['恢复可读', false],
+    ])('淘汰时删单条键失败，重新加载后主索引%s也能清掉无文件的残留键，在用副本保留', async (_name, stillUnreadable) => {
+      const { deps, files, restart } = await setupSavedImage();
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (key === __testing.storageKey) throw readError;
+        return storage.get(key) ?? null;
+      });
+      await restart();
+      await registerSentAttachmentThumb('cindy-oss-attach://m/over-0', 'file:///cache/0.png', deps);
+      const evictedUri = getSentAttachmentThumbUri('cindy-oss-attach://m/over-0')!;
+      const residualKey = `${__testing.overflowKeyPrefix}${evictedUri.slice(THUMB_DIR.length + 1)}`;
+      vi.mocked(AsyncStorage.removeItem).mockRejectedValue(new Error('remove failed'));
+      for (let index = 1; index <= 256; index += 1) {
+        await registerSentAttachmentThumb(`cindy-oss-attach://m/over-${index}`, `file:///cache/${index}.png`, deps);
+      }
+      await __testing.flushPersist();
+      const keptUris = Array.from({ length: 256 }, (_, index) => (
+        getSentAttachmentThumbUri(`cindy-oss-attach://m/over-${index + 1}`)!
+      ));
+      expect(files.has(evictedUri)).toBe(false);
+      expect(storage.has(residualKey)).toBe(true);
+
+      const reloaded = await reloadModule(stillUnreadable);
+      await reloaded.ensureSentAttachmentThumbsHydrated(deps);
+      await reloaded.__testing.flushPersist();
+      expect(storage.has(residualKey)).toBe(false);
+      expect(overflowKeysInStorage()).toHaveLength(stillUnreadable ? 256 : 0);
+      expect(keptUris.every((uri) => files.has(uri))).toBe(true);
+      expect(keptUris.map((_, index) => reloaded.getSentAttachmentThumbUri(`cindy-oss-attach://m/over-${index + 1}`)))
+        .toEqual(keptUris);
+    });
+
+    it('已并回主索引但删单条键失败，重新加载后清掉残留键，图片仍可用', async () => {
+      const { deps, files, oldUri, restart } = await setupSavedImage();
+      mockPrimaryReads(() => Promise.reject(readError), () => Promise.reject(readError));
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/new.png', deps);
+      const newUri = getSentAttachmentThumbUri(OSS_REF_2)!;
+      vi.mocked(AsyncStorage.removeItem).mockRejectedValue(new Error('remove failed'));
+      await restart();
+      await __testing.flushPersist();
+      expect(overflowKeysInStorage()).toHaveLength(1);
+
+      const reloaded = await reloadModule(false);
+      await reloaded.ensureSentAttachmentThumbsHydrated(deps);
+      await reloaded.__testing.flushPersist();
+      expect(overflowKeysInStorage()).toEqual([]);
+      expect(files).toEqual(new Set([oldUri, newUri]));
+      expect(reloaded.getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+      expect(reloaded.getSentAttachmentThumbUri(OSS_REF_2)).toBe(newUri);
+    });
+
+    it.each(['目录', '键列表'] as const)('%s读取失败时不删任何单条键，下次启动再清理', async (source) => {
       const { deps, restart } = await setupSavedImage();
+      const residualKey = `${__testing.overflowKeyPrefix}thumb-1-1-gone-o.png`;
+      storage.set(residualKey, '{}');
+      const readDirectory = deps.readDirectory;
+      if (source === '目录') deps.readDirectory = async () => { throw new Error('EACCES'); };
+      else vi.mocked(AsyncStorage.getAllKeys).mockRejectedValueOnce(readError);
+      await restart();
+      await __testing.flushPersist();
+      expect(storage.has(residualKey)).toBe(true);
+
+      deps.readDirectory = readDirectory;
+      await restart();
+      await __testing.flushPersist();
+      expect(storage.has(residualKey)).toBe(false);
+    });
+
+    it('清理残留键期间发送的新图不会被误删', async () => {
+      const { deps, restart } = await setupSavedImage();
+      const residualKey = `${__testing.overflowKeyPrefix}thumb-1-1-gone-o.png`;
+      storage.set(residualKey, '{}');
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (key === __testing.storageKey) throw readError;
+        return storage.get(key) ?? null;
+      });
+      let release!: () => void;
+      const blocked = new Promise<void>((resolve) => { release = resolve; });
+      vi.mocked(AsyncStorage.getAllKeys).mockImplementationOnce(async () => {
+        await blocked;
+        return [...storage.keys()];
+      });
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/new.png', deps);
+      const newUri = getSentAttachmentThumbUri(OSS_REF_2);
+      release();
+      await __testing.flushPersist();
+      expect(storage.has(residualKey)).toBe(false);
+      expect(overflowKeysInStorage()).toHaveLength(1);
+
+      await restart();
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(newUri);
+    });
+
+    it('主索引正常可读且目录无未登记文件时，启动只多列一次键名，写回读写次数不变', async () => {
+      const { deps, restart } = await setupSavedImage();
+      await __testing.flushPersist();
       vi.mocked(AsyncStorage.getItem).mockClear();
       vi.mocked(AsyncStorage.setItem).mockClear();
       vi.mocked(AsyncStorage.removeItem).mockClear();
+      vi.mocked(AsyncStorage.getAllKeys).mockClear();
 
       await restart();
+      await __testing.flushPersist();
+      expect(AsyncStorage.getAllKeys).toHaveBeenCalledTimes(1);
       expect(AsyncStorage.getItem).toHaveBeenCalledTimes(1);
       expect(AsyncStorage.getItem).toHaveBeenCalledWith(__testing.storageKey);
       expect(AsyncStorage.setItem).not.toHaveBeenCalled();
@@ -600,6 +720,7 @@ describe('sentAttachmentThumbStore', () => {
       expect(AsyncStorage.setItem).toHaveBeenCalledTimes(1);
       expect(AsyncStorage.setItem).toHaveBeenCalledWith(__testing.storageKey, expect.any(String));
       expect(AsyncStorage.removeItem).not.toHaveBeenCalled();
+      expect(AsyncStorage.getAllKeys).toHaveBeenCalledTimes(1);
     });
 
     it('复现1：启动时主索引和备用键都读失败，之后发新图不覆盖旧备用记录、恢复后旧新图都在', async () => {

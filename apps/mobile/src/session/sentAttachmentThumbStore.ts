@@ -176,6 +176,7 @@ async function hydrateInternal(deps: SentAttachmentThumbFsDeps): Promise<void> {
   const keptPrimary = new Set(primary.map(([, entry]) => entry.file));
   const names = dir && !retrying ? await deps.readDirectory(dir).catch(() => null) : null;
   if (indexUnread && !names) return;
+  if (names) queueResidualOverflowSweep(names, keptPrimary);
 
   const overflowRecords: Array<[string, ThumbEntry]> = [];
   const unreadableOverflow = new Set<string>();
@@ -370,6 +371,17 @@ function queueOverflowRemove(files: string[]): void {
   if (files.length === 0) return;
   const gen = storeGen;
   enqueuePersist(() => deleteOverflowKeys(files, gen));
+}
+
+function queueResidualOverflowSweep(names: string[], keptPrimary: Set<string>): void {
+  const unmerged = new Set(names.filter((name) => !keptPrimary.has(name)));
+  const gen = storeGen;
+  enqueuePersist(async () => {
+    const files = (await AsyncStorage.getAllKeys())
+      .filter((key) => key.startsWith(OVERFLOW_KEY_PREFIX))
+      .map((key) => key.slice(OVERFLOW_KEY_PREFIX.length));
+    await deleteOverflowKeys(files.filter((file) => !unmerged.has(file)), gen);
+  });
 }
 
 function schedulePersist(): void {
