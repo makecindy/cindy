@@ -26,6 +26,7 @@ import {
   resolveHostDelegation,
   startHostEventBridge,
 } from '../host-delegation';
+import { deliverHostPreferencePush } from '../hostPluginPushDelivery';
 import { createIpcChannelUsage } from '../ipcChannelUsage';
 import { GhostInstallConsentWindowBridge } from '../cindy-brain/ghostInstallConsentWindowBridge.js';
 import { __testing as invokeRegistry, dispatchLocalInvoke } from '../device-link/invoke-registry';
@@ -916,6 +917,92 @@ it('enforces trusted renderer admission for local-db:messages:work-details in Ho
     client: { request: async () => ({ messages: [] }) },
   });
   await expect(noGuardHandlers.get('local-db:messages:work-details')!(event, 's1', {}, {})).rejects.toThrow(/Trusted renderer admission is required/);
+});
+
+it('forwards new_maker_worktree_branch_changed SSE events through onPluginPush with strict ownerStamp gating', async () => {
+  const activeOwner = { dataOwnerId: 'owner-a', ownerGeneration: 3 };
+  const staleOwner = { dataOwnerId: 'owner-a', ownerGeneration: 2 };
+  const sent: unknown[][] = [];
+  const broadcasts: unknown[] = [];
+  const pluginPushes: Array<{ channel: string; payload: unknown; ownerStamp?: unknown }> = [];
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+
+  const server = http.createServer((req, res) => {
+    if (req.url?.startsWith('/events')) {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      res.flushHeaders();
+      res.write('data: {"seq":1,"type":"new_maker_worktree_branch_changed","snapshot":{"baseRepo":"/repo","sourceBranch":"release/v2","revision":2},"ownerStamp":{"dataOwnerId":"owner-a","ownerGeneration":3}}\n\n');
+      res.write('data: {"seq":2,"type":"new_maker_worktree_branch_changed","snapshot":{"baseRepo":"/repo","sourceBranch":"missing-stamp","revision":3}}\n\n');
+      res.write('data: {"seq":3,"type":"new_maker_worktree_branch_changed","snapshot":{"baseRepo":"/repo","sourceBranch":"stale-stamp","revision":4},"ownerStamp":{"dataOwnerId":"owner-a","ownerGeneration":2}}\n\n');
+      res.write('data: {"seq":4,"type":"text","sessionId":"s1"}\n\n');
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const win = {
+    isDestroyed: () => false,
+    webContents: {
+      send: (...args: unknown[]) => {
+        sent.push(args);
+      },
+    },
+  };
+  const stop = startHostEventBridge({
+    baseUrl: `http://127.0.0.1:${port}`,
+    token: 'test-token',
+    broadcast: (payload) => {
+      broadcasts.push(payload);
+      if ((payload as { seq?: number } | null)?.seq === 4) resolveDone();
+    },
+    onPluginPush: (channel, payload, ownerStamp) => {
+      pluginPushes.push({ channel, payload, ownerStamp });
+      deliverHostPreferencePush(channel, payload, ownerStamp, [win], () => true, () => activeOwner);
+    },
+  });
+
+  try {
+    await done;
+  } finally {
+    stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  expect(broadcasts).toEqual([{ seq: 4, type: 'text', sessionId: 's1' }]);
+  expect(pluginPushes).toEqual([
+    {
+      channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/repo', sourceBranch: 'release/v2', revision: 2 },
+      ownerStamp: activeOwner,
+    },
+    {
+      channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/repo', sourceBranch: 'missing-stamp', revision: 3 },
+      ownerStamp: undefined,
+    },
+    {
+      channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/repo', sourceBranch: 'stale-stamp', revision: 4 },
+      ownerStamp: staleOwner,
+    },
+  ]);
+  expect(sent).toEqual([
+    [
+      'maker:new-maker-worktree-branch:changed',
+      { baseRepo: '/repo', sourceBranch: 'release/v2', revision: 2 },
+      activeOwner,
+    ],
+  ]);
 });
 
 it('proxies all 8 single-writer auth account & login channels with trusted-renderer admission and sanitized error decoding', async () => {
