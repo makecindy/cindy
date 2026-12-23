@@ -19,6 +19,9 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
   const stableTarget = useMemo<ModelImageInputTarget | null>(() => JSON.parse(key), [key]);
   const [state, setState] = useState({ ...EMPTY, key, loading: true, error: false });
   const generation = useRef(0);
+  const activeKey = useRef(key);
+  const mounted = useRef(true);
+  activeKey.current = key;
   const pendingWrite = useRef<{
     request: number;
     owner: ReturnType<typeof getDataOwnerGeneration>;
@@ -27,6 +30,22 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
 
   const run = useCallback(
     async (write?: { value: boolean | null }, expectedOwner?: ReturnType<typeof getDataOwnerGeneration>) => {
+      // A config save can finish after this hook has selected another model.
+      // Commit the captured target without changing the current view or its requests.
+      if (activeKey.current !== key || !mounted.current) {
+        if (!write || !stableTarget) return false;
+        const owner = expectedOwner ?? getDataOwnerGeneration();
+        if (!isDataOwnerGenerationCurrent(owner)) return false;
+        try {
+          await window.electronAPI.maker.setModelImageInputOverride(stableTarget, write.value, {
+            dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation,
+          });
+          return true;
+        } catch (error) {
+          log.warn('model image input request failed', error);
+          return false;
+        }
+      }
       // A save owns its result and recovery; provider notifications must not supersede it.
       if (
         !write &&
@@ -105,6 +124,7 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
   );
 
   useEffect(() => {
+    mounted.current = true;
     setState({ ...EMPTY, key, loading: stableTarget !== null, error: false });
     let active = true;
     let observedOwner = getDataOwnerGeneration();
@@ -123,6 +143,7 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
     });
     void run();
     return () => {
+      mounted.current = false;
       active = false;
       unsubscribeOwner?.();
       unsubscribe?.();
