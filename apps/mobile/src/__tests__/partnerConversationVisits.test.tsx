@@ -53,8 +53,17 @@ const dotShown = (summary: ReturnType<typeof summaryOf>) => hasUnacknowledgedPar
   partnerKey: PARTNER_KEY, acknowledgements: getMobilePartnerTaskDoneAckMap(USER),
 });
 
+const restartApp = async () => {
+  await act(async () => { home.unmount(); chat.unmount(); });
+  resetMobilePartnerTaskDoneAckForTests();
+  resetPartnerConversationVisitsForTests();
+  home = createRoot(document.createElement('div'));
+  chat = createRoot(document.createElement('div'));
+};
+
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => h.disk.get(key) ?? null);
   vi.useFakeTimers({ toFake: ['Date'] });
   h.disk.clear();
   resetMobilePartnerTaskDoneAckForTests();
@@ -130,6 +139,63 @@ it('does not let a visit by another signed-in account clear this account\'s dot'
   await openChat('mac', 'previous-account');
   at(6_000);
   await leaveChat();
+
+  const finished = summaryOf([completionKey('report', 2_000)]);
+  await showHome(finished);
+  expect(dotShown(finished)).toBe(true);
+});
+
+it('keeps a cold-start read after the app is closed before returning home', async () => {
+  at(5_000);
+  await openChat();
+  at(6_000);
+  await leaveChat();
+  await restartApp();
+
+  const finished = summaryOf([completionKey('report', 2_000)]);
+  await showHome(finished);
+  expect(dotShown(finished)).toBe(false);
+});
+
+it('saves the read as soon as the conversation is shown, before the user leaves', async () => {
+  at(5_000);
+  await openChat();
+  const saved = [...h.disk.values()].join('');
+  expect(saved).toContain('conversation-seen');
+  expect(saved).toContain(':5000');
+});
+
+it('lights the dot after a restart for results that finished after the saved read', async () => {
+  at(5_000);
+  await openChat();
+  at(6_000);
+  await leaveChat();
+  await restartApp();
+
+  const finishedLater = summaryOf([completionKey('report', 7_000)]);
+  await showHome(finishedLater);
+  expect(dotShown(finishedLater)).toBe(true);
+});
+
+it('does not read the previous account\'s saved read after switching accounts', async () => {
+  at(5_000);
+  await openChat('mac', 'previous-account');
+  at(6_000);
+  await leaveChat();
+  await restartApp();
+
+  const finished = summaryOf([completionKey('report', 2_000)]);
+  await showHome(finished);
+  expect(dotShown(finished)).toBe(true);
+});
+
+it('keeps the dot when the saved read cannot be loaded', async () => {
+  at(5_000);
+  await openChat();
+  at(6_000);
+  await leaveChat();
+  await restartApp();
+  vi.mocked(AsyncStorage.getItem).mockRejectedValue(new Error('disk unavailable'));
 
   const finished = summaryOf([completionKey('report', 2_000)]);
   await showHome(finished);

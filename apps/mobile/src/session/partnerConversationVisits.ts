@@ -1,33 +1,17 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect } from 'react';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
-import { acknowledgeMobilePartnerTaskDone } from './partnerTaskDoneAckStore';
+import {
+  acknowledgeMobilePartnerTaskDone,
+  getMobilePartnerConversationSeenAt,
+  recordMobilePartnerConversationSeen,
+  useMobilePartnerConversationSeenSignature,
+} from './partnerTaskDoneAckStore';
 import type { MobileTeammateTasksSummary } from './teammateWorkspaceTasks';
 
-interface PartnerConversationVisit {
-  activeCount: number;
-  seenThroughMs: number;
-}
-
-const visits = new Map<string, PartnerConversationVisit>();
-const listeners = new Set<() => void>();
-let revision = 0;
+const activeVisits = new Map<string, number>();
 
 function visitKey(userId: string, deviceId: string, botId: string): string {
   return JSON.stringify([userId, deviceId, botId]);
-}
-
-function emit(): void {
-  revision += 1;
-  for (const listener of listeners) listener();
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
-
-function readRevision(): number {
-  return revision;
 }
 
 function completionEndedAtMs(completionKey: string): number | null {
@@ -50,14 +34,13 @@ export function usePartnerConversationVisit(input: {
   useEffect(() => {
     if (!enabled || !userId || !deviceId || !botId) return undefined;
     const key = visitKey(userId, deviceId, botId);
-    const visit = visits.get(key) ?? { activeCount: 0, seenThroughMs: 0 };
-    visit.activeCount += 1;
-    visits.set(key, visit);
-    emit();
+    activeVisits.set(key, (activeVisits.get(key) ?? 0) + 1);
+    recordMobilePartnerConversationSeen(userId, deviceId, botId, Date.now());
     return () => {
-      visit.activeCount -= 1;
-      visit.seenThroughMs = Math.max(visit.seenThroughMs, Date.now());
-      emit();
+      const remaining = (activeVisits.get(key) ?? 1) - 1;
+      if (remaining > 0) activeVisits.set(key, remaining);
+      else activeVisits.delete(key);
+      recordMobilePartnerConversationSeen(userId, deviceId, botId, Date.now());
     };
   }, [botId, deviceId, enabled, userId]);
 }
@@ -69,26 +52,28 @@ export function usePartnerConversationVisitAcknowledgements(input: {
   keyForRow(row: HostedRemoteCollectionItem): string;
 }): void {
   const { userId, rows, summaries, keyForRow } = input;
-  const visitRevision = useSyncExternalStore(subscribe, readRevision, readRevision);
+  const seenSignature = useMobilePartnerConversationSeenSignature(userId);
   useEffect(() => {
-    if (!summaries) return;
+    if (!summaries || !userId) return;
     for (const row of rows) {
       if (row.item.ref.kind !== 'bot') continue;
-      const visit = visits.get(visitKey(userId, row.host.deviceId, row.item.ref.id));
+      const deviceId = row.host.deviceId;
+      const botId = row.item.ref.id;
       const partnerKey = keyForRow(row);
       const summary = summaries.get(partnerKey);
-      if (!visit || !summary) continue;
-      const seenThroughMs = visit.activeCount > 0 ? Date.now() : visit.seenThroughMs;
+      if (!summary) continue;
+      const active = activeVisits.has(visitKey(userId, deviceId, botId));
+      const seenThroughMs = active ? Date.now() : getMobilePartnerConversationSeenAt(userId, deviceId, botId);
+      if (seenThroughMs <= 0) continue;
       const seen = summary.unreadDoneKeys.filter(completionKey => {
         const endedAtMs = completionEndedAtMs(completionKey);
         return endedAtMs !== null && endedAtMs <= seenThroughMs;
       });
       if (seen.length > 0) acknowledgeMobilePartnerTaskDone(userId, partnerKey, seen);
     }
-  }, [keyForRow, rows, summaries, userId, visitRevision]);
+  }, [keyForRow, rows, seenSignature, summaries, userId]);
 }
 
 export function resetPartnerConversationVisitsForTests(): void {
-  visits.clear();
-  emit();
+  activeVisits.clear();
 }
