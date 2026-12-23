@@ -640,6 +640,8 @@ interface ModelWindowSwitchTarget {
   nextInputChars?: number;
   recheckTargetPressure?: boolean;
   confirmedTargetPressure?: boolean;
+  allowPersistedColdPiHandoff?: boolean;
+  forceRebuildWhenUsageUnknown?: boolean;
   onConfirmationRequired?: (contextTokens: number) => void;
   assertCanCommit?: () => void;
   beforeClose?: () => void;
@@ -1007,7 +1009,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         : 0;
     let live = deps.getLiveSession(sessionId);
     let rehydratedColdPi = false;
-    if (sessionRow.agentKind === 'pi' && !live) {
+    const allowPersistedColdPiHandoff =
+      target.allowPersistedColdPiHandoff === true &&
+      sessionRow.agentKind === 'pi' &&
+      !sessionRow.remoteHostId;
+    if (sessionRow.agentKind === 'pi' && !live && !allowPersistedColdPiHandoff) {
       if (sessionRow.remoteHostId) {
         if (persistedContextTokens === 0 &&
             !modelSwitchPreservesContextWindow(sessionRow.contextWindow, target.contextWindow)) {
@@ -1078,18 +1084,28 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             reportedCurrentWindow,
             verifiedCurrentWindow,
           );
-    if (contextTokens === 0 && !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)) {
+    const forceUnknownUsageRebuild =
+      allowPersistedColdPiHandoff &&
+      target.forceRebuildWhenUsageUnknown === true &&
+      contextTokens === 0 &&
+      !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow);
+    if (
+      contextTokens === 0 &&
+      !forceUnknownUsageRebuild &&
+      !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)
+    ) {
       return 'unknown-context';
     }
     const targetPressureRequiresRebuild =
-      target.recheckTargetPressure === true &&
-      shouldHandoffAfterContextAssessment(
-        assessModelSwitchContext({
-          contextTokens,
-          targetContextWindow: target.contextWindow,
-          autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
-        }),
-      );
+      forceUnknownUsageRebuild ||
+      (target.recheckTargetPressure === true &&
+        shouldHandoffAfterContextAssessment(
+          assessModelSwitchContext({
+            contextTokens,
+            targetContextWindow: target.contextWindow,
+            autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
+          }),
+        ));
     if (currentContextWindow <= 0 && !targetPressureRequiresRebuild) return 'not-needed';
     if (
       !targetPressureRequiresRebuild &&
