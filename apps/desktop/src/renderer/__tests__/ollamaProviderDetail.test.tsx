@@ -756,6 +756,95 @@ describe('Ollama requests that outlive a generation of the same account', () => 
     expect(list).toHaveBeenCalledTimes(2);
   });
 
+  const beginPause = async () => {
+    const pause = deferred<void>();
+    abort.mockReturnValueOnce(pause.promise);
+    list.mockResolvedValueOnce(snapshot([progress(25)]));
+    await mount();
+    fireEvent.click(button('pause')!);
+    expect(abort).toHaveBeenCalledWith('pause', model.libraryName);
+    return pause;
+  };
+
+  it.each([
+    ['resolves', 'before'],
+    ['resolves', 'after'],
+    ['rejects', 'before'],
+    ['rejects', 'after'],
+  ])('recovers a hidden checkpoint when pause %s %s the empty list arrives', async (outcome, order) => {
+    const pause = await beginPause();
+    const next = deferred<ReturnType<typeof snapshot>>();
+    list.mockReturnValueOnce(next.promise).mockResolvedValueOnce(snapshot([{ ...paused, name: 'test' }]));
+    if (outcome === 'resolves') act(() => onProgress(paused));
+    await act(async () => renew());
+    const settle = () => act(async () => {
+      if (outcome === 'rejects') pause.reject(new Error('owner changed'));
+      else pause.resolve();
+    });
+    if (order === 'before') await settle();
+    expect(list).toHaveBeenCalledTimes(2);
+    await act(async () => next.resolve(snapshot()));
+    if (order === 'after') {
+      expect(screen.queryByTestId('progress')).toBeNull();
+      await settle();
+    }
+    expectResumable();
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it('restores only the missing checkpoint when the old pull and pause both settle', async () => {
+    const running = deferred<{ stopped: 'pause' }>();
+    const pause = deferred<void>();
+    pull.mockReturnValueOnce(running.promise);
+    abort.mockReturnValueOnce(pause.promise);
+    await mount();
+    fireEvent.click(download());
+    act(() => onProgress(progress(25)));
+    fireEvent.click(button('pause')!);
+    await act(async () => renew());
+    const other = { ...progress(60), name: 'other:latest' };
+    act(() => onProgress(other));
+    list.mockResolvedValueOnce(snapshot([paused, { ...other, percent: 10 }]));
+    await act(async () => {
+      running.resolve({ stopped: 'pause' });
+      pause.resolve();
+    });
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(screen.getAllByTestId('progress').map((el) => el.textContent)).toEqual(['25', '60']);
+    expect(button('resume')).toBeTruthy();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each(['other account', 'progress', 'success', 'unmount'])('skips pause recovery after %s', async (event) => {
+    const pause = await beginPause();
+    await act(async () => setDataOwnerGeneration(event === 'other account' ? 'other' : 'account', 2));
+    if (event === 'progress') act(() => onProgress(progress(60)));
+    if (event === 'success') act(() => onProgress(progress(100, 'success')));
+    if (event === 'unmount') cleanup();
+    list.mockResolvedValue(snapshot([paused]));
+    await act(async () => pause.resolve());
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(button('resume')).toBeNull();
+    if (event === 'progress') expect(screen.getByTestId('progress').textContent).toBe('60');
+  });
+
+  it.each(['progress', 'list', 'account'])('ignores a late recovered checkpoint after newer %s', async (event) => {
+    const pause = await beginPause();
+    await act(async () => renew());
+    const recovery = deferred<ReturnType<typeof snapshot>>();
+    list.mockReturnValueOnce(recovery.promise);
+    await act(async () => pause.resolve());
+    expect(list).toHaveBeenCalledTimes(3);
+    if (event === 'progress') act(() => onProgress(progress(60)));
+    else {
+      list.mockResolvedValueOnce(snapshot([progress(60)]));
+      await act(async () => event === 'list' ? onCatalog() : setDataOwnerGeneration('other'));
+    }
+    await act(async () => recovery.resolve(snapshot([paused])));
+    expect(screen.getByTestId('progress').textContent).toBe('60');
+    expect(button('resume')).toBeNull();
+  });
+
   it('ignores an old list that arrives before the new generation renders', async () => {
     const old = deferred<ReturnType<typeof snapshot>>();
     abort.mockResolvedValueOnce(undefined);

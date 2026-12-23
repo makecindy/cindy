@@ -185,7 +185,6 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const cancellations = ownerCancellations(owner);
 
-  const refreshGeneration = useRef(0);
   const progressRevision = useRef(0);
   const statusRevision = useRef(0);
   const updatedPulls = useRef(new Map<string, number>());
@@ -237,13 +236,22 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     });
   }, [owner]);
 
+  const latestList = useRef<{
+    owner: DataOwnerGeneration;
+    since: number;
+    pageApi: typeof pageApi;
+    request: ReturnType<typeof pageApi.maker.localModelList>;
+    upsertPull: typeof upsertPull;
+  } | null>(null);
+
   const refresh = useCallback(async (finished?: FinishedCancellation) => {
     if (!isDataOwnerGenerationCurrent(owner)) return;
-    const generation = ++refreshGeneration.current;
     const since = progressRevision.current;
     const statusSince = statusRevision.current;
-    const result = await pageApi.maker.localModelList();
-    if (generation !== refreshGeneration.current || !isDataOwnerGenerationCurrent(owner)) return;
+    const read = { owner, since, pageApi, request: pageApi.maker.localModelList(), upsertPull };
+    latestList.current = read;
+    const result = await read.request;
+    if (read !== latestList.current || !isDataOwnerGenerationCurrent(owner)) return;
     if (statusSince === statusRevision.current) setStatus(result.status);
     setModels(result.models);
     setCatalog(result.catalog ?? []);
@@ -253,7 +261,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     setAppleSilicon(result.appleSilicon === true);
     replaceListedPulls(result.pulls ?? [], since, finished);
     if (result.catalogDirty) onChanged();
-  }, [onChanged, owner, pageApi, replaceListedPulls]);
+  }, [onChanged, owner, pageApi, replaceListedPulls, upsertPull]);
   const latestRefresh = useRef(refresh);
   latestRefresh.current = refresh;
 
@@ -292,7 +300,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
       upsertPull(progress);
     });
     return () => {
-      refreshGeneration.current += 1;
+      latestList.current = null;
       offCatalog();
       offStatus();
       offPull();
@@ -369,6 +377,24 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     }
   };
 
+  const refreshAfterPause = async (key: string) => {
+    const read = latestList.current;
+    if (!read) return;
+    if (isDataOwnerGenerationCurrent(owner)) return refresh();
+    if (!owner.dataOwnerId || read.owner.dataOwnerId !== owner.dataOwnerId) return;
+    const canRecover = () =>
+      latestList.current === read &&
+      isDataOwnerGenerationCurrent(read.owner) &&
+      (updatedPulls.current.get(key) ?? 0) <= read.since &&
+      pendingPulls.current.get(key)?.owner !== read.owner;
+    const matches = (item: { name: string }) => canonicalOllamaModelRef(item.name) === key;
+    const listed = await read.request;
+    if (!canRecover() || listed.pulls?.some(matches) || listed.models.some(matches)) return;
+    const result = await read.pageApi.maker.localModelList();
+    const checkpoint = result.pulls?.find(matches);
+    if (canRecover() && checkpoint?.phase === 'paused') read.upsertPull(checkpoint);
+  };
+
   const handleAbort = async (reason: 'pause' | 'cancel', name: string) => {
     const key = canonicalOllamaModelRef(name);
     const current = pulls[key];
@@ -389,7 +415,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
       if (isDataOwnerGenerationCurrent(owner)) toast.error(t('settings.providers.local.pullFailed'));
     } finally {
       if (reason === 'cancel') cancellations.finish(key, failed);
-      else await refresh().catch(() => undefined);
+      else await refreshAfterPause(key).catch(() => undefined);
     }
   };
 
