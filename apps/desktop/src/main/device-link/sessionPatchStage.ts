@@ -7,6 +7,11 @@ export interface SessionPatch {
 }
 
 const SESSION_PATCH_STAGE_DELAY_MS = 250;
+const SESSION_PATCH_STAGE_DEFAULT_MAX_KEYS = 2_048;
+
+function isTerminalSessionPatch(item: SessionPatch): boolean {
+  return item.patch.status === 'deleted' || item.patch.status === 'archived';
+}
 
 export class SessionPatchStage {
   private readonly pending = new Map<string, SessionPatch>();
@@ -18,6 +23,7 @@ export class SessionPatchStage {
     private readonly send: (payload: SessionPatch, isCurrent: () => boolean) => Promise<void>,
     private readonly failed: (error: unknown) => void,
     canParkOnStall: () => boolean = () => true,
+    private readonly maxKeys = SESSION_PATCH_STAGE_DEFAULT_MAX_KEYS,
   ) {
     this.pacer = new PushStagePacer(
       SESSION_PATCH_STAGE_DELAY_MS,
@@ -32,6 +38,17 @@ export class SessionPatchStage {
   enqueue(payload: SessionPatch): void {
     if (this.pacer.isDisposed) return;
     const previous = this.pending.get(payload.sessionId);
+    if (!previous && this.pending.size >= this.maxKeys) {
+      let evictKey: string | undefined;
+      for (const [key, candidate] of this.pending) {
+        if (!isTerminalSessionPatch(candidate)) {
+          evictKey = key;
+          break;
+        }
+      }
+      if (evictKey === undefined) evictKey = this.pending.keys().next().value;
+      if (evictKey !== undefined) this.pending.delete(evictKey);
+    }
     this.pending.set(payload.sessionId, {
       sessionId: payload.sessionId,
       patch: { ...previous?.patch, ...payload.patch },
