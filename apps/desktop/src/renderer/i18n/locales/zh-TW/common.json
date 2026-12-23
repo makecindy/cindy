@@ -20855,8 +20855,8 @@
       "breakdownCategoryTools": "工具",
       "breakdownCategoryMedia": "媒體",
       "breakdownCategoryUnattributed": "未歸因",
-      "breakdownTruncatedBadge": "已截斷",
-      "breakdownTruncatedNote": "部分工具輸出在儲存時已截斷，僅按已保存片段估算；未計入部分歸入「未歸因」。",
+      "breakdownTruncatedBadge": "部分內容",
+      "breakdownTruncatedNote": "部分工具結果不完整，相關用量為估算值。",
       "breakdownJumpHint": "前往對話中的對應訊息"
     },
     "contextWindowBudget": {

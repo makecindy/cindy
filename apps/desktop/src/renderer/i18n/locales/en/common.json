@@ -20968,8 +20968,8 @@
       "breakdownCategoryTools": "Tools",
       "breakdownCategoryMedia": "Media",
       "breakdownCategoryUnattributed": "Unattributed",
-      "breakdownTruncatedBadge": "Truncated",
-      "breakdownTruncatedNote": "Some persisted tool outputs were truncated and are partially estimated; remaining runtime usage is shown under Unattributed.",
+      "breakdownTruncatedBadge": "Partial",
+      "breakdownTruncatedNote": "Some tool results are incomplete. The related usage is estimated.",
       "breakdownJumpHint": "Jump to message in chat"
     },
     "contextWindowBudget": {

@@ -20970,8 +20970,8 @@
       "breakdownCategoryTools": "Werkzeuge",
       "breakdownCategoryMedia": "Medien",
       "breakdownCategoryUnattributed": "Nicht zugeordnet",
-      "breakdownTruncatedBadge": "Gekürzt",
-      "breakdownTruncatedNote": "Einige gespeicherte Tool-Ausgaben wurden gekürzt und sind teilweise geschätzt; die verbleibende Laufzeitnutzung wird unter Nicht zugeordnet aufgeführt.",
+      "breakdownTruncatedBadge": "Teilinhalt",
+      "breakdownTruncatedNote": "Von einigen Tool-Ergebnissen liegt nur ein Teil vor. Die zugehörige Nutzung ist geschätzt.",
       "breakdownJumpHint": "Zur Nachricht im Chat springen"
     },
     "contextWindowBudget": {

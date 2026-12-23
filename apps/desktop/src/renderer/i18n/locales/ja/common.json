@@ -20855,8 +20855,8 @@
       "breakdownCategoryTools": "ツール",
       "breakdownCategoryMedia": "メディア",
       "breakdownCategoryUnattributed": "未分類",
-      "breakdownTruncatedBadge": "切り詰め済み",
-      "breakdownTruncatedNote": "保存時に一部のツール出力が切り詰められたため、保存された断片のみで推定されています。未計上分は「未分類」に含まれます。",
+      "breakdownTruncatedBadge": "一部の内容",
+      "breakdownTruncatedNote": "一部のツール結果は不完全です。該当する使用量は推定値です。",
       "breakdownJumpHint": "チャット内のメッセージへ移動"
     },
     "contextWindowBudget": {

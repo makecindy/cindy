@@ -21188,8 +21188,8 @@
       "breakdownCategoryTools": "Outils",
       "breakdownCategoryMedia": "Médias",
       "breakdownCategoryUnattributed": "Non attribué",
-      "breakdownTruncatedBadge": "Tronqué",
-      "breakdownTruncatedNote": "Certaines sorties d'outils enregistrées ont été tronquées et sont partiellement estimées; l'utilisation restante à l'exécution est indiquée sous Non attribué.",
+      "breakdownTruncatedBadge": "Partiel",
+      "breakdownTruncatedNote": "Certains résultats d’outils sont incomplets. L’utilisation correspondante est estimée.",
       "breakdownJumpHint": "Aller au message dans la discussion"
     },
     "contextWindowBudget": {

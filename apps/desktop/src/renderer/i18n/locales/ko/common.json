@@ -20855,8 +20855,8 @@
       "breakdownCategoryTools": "도구",
       "breakdownCategoryMedia": "미디어",
       "breakdownCategoryUnattributed": "미분류",
-      "breakdownTruncatedBadge": "잘림",
-      "breakdownTruncatedNote": "일부 도구 출력이 저장 시 잘려 보존된 부분만으로 추정되었습니다. 미포함 사용량은 '미분류'에 반영됩니다.",
+      "breakdownTruncatedBadge": "일부 내용",
+      "breakdownTruncatedNote": "일부 도구 결과가 불완전합니다. 관련 사용량은 추정치입니다.",
       "breakdownJumpHint": "채팅 내 해당 메시지로 이동"
     },
     "contextWindowBudget": {

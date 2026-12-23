@@ -21188,8 +21188,8 @@
       "breakdownCategoryTools": "Herramientas",
       "breakdownCategoryMedia": "Medios",
       "breakdownCategoryUnattributed": "No atribuido",
-      "breakdownTruncatedBadge": "Truncado",
-      "breakdownTruncatedNote": "Algunas salidas de herramientas guardadas se truncaron y se estiman parcialmente; el uso restante en ejecución se muestra en No atribuido.",
+      "breakdownTruncatedBadge": "Parcial",
+      "breakdownTruncatedNote": "Algunos resultados de herramientas están incompletos. El uso correspondiente es estimado.",
       "breakdownJumpHint": "Ir al mensaje en el chat"
     },
     "contextWindowBudget": {

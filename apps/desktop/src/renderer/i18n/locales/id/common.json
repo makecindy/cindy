@@ -20949,8 +20949,8 @@
       "breakdownCategoryMedia": "Media",
       "breakdownCategoryUnattributed": "Belum teratribusi",
       "breakdownJumpHint": "Lompat ke pesan terkait dalam percakapan",
-      "breakdownTruncatedBadge": "Terpotong",
-      "breakdownTruncatedNote": "Sebagian output alat dipotong saat disimpan sehingga hanya diestimasi sebagian; selisih runtime lainnya masuk ke Belum teratribusi."
+      "breakdownTruncatedBadge": "Sebagian",
+      "breakdownTruncatedNote": "Beberapa hasil alat tidak lengkap. Penggunaan terkait merupakan estimasi."
     },
     "contextWindowBudget": {
       "menuTitle": "Jendela konteks tugas",
