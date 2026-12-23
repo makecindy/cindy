@@ -5166,6 +5166,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       hostAutoCompactInFlight = false;
       if (queuedBridgeTurns > 0) {
         queuedBridgeTurns -= 1;
+        autoCompactController?.onUserInputAccepted();
         log.debug('onTurnEnd: consumed one bridge turn, keeping turnInFlight + plan state', {
           queuedBridgeTurns,
           planTurnActive,
@@ -5649,8 +5650,8 @@ export class ClaudeCodeAgent extends BaseAgent {
                       if (usageTracker.contextPredatesCompact) return;
                       autoCompactController.onUsageUpdate(used, window);
                     },
-                    onCompactBoundary: () => {
-                      autoCompactController.onCompactBoundary();
+                    onCompactBoundary: (postTokens) => {
+                      autoCompactController.onCompactBoundary(postTokens);
                     },
                   }
                 : {}),
@@ -6541,6 +6542,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             throw new Error('Claude input queue is closed');
           }
           userInputAccepted = true;
+          autoCompactController?.onUserInputAccepted();
           for (const message of invalidImageNotices) {
             eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
           }
