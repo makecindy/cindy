@@ -1412,6 +1412,7 @@ var cindyMail = (function () {
           edit.fields.bodyHtml += '<p><img src="cid:' + message.mailAttachment.contentId + '" alt="' + alt + '" style="max-width:100%"></p>';
         }
         edit.revision++;
+        const attachmentRevision = edit.revision;
         await showMailDraft(
           { callId: record.callId },
           selected,
@@ -1422,7 +1423,7 @@ var cindyMail = (function () {
           true,
           false,
           undefined,
-          () => isLiveDraft(key, edit),
+          () => isLiveDraft(key, edit) && edit.revision === attachmentRevision,
         );
         scheduleMailSave(key, record.callId, copy.failed);
         return { ok: true, accepted: true };

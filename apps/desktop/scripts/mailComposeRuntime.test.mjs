@@ -2197,3 +2197,48 @@ test('a queued attachment stays accepted when another edit advances the revision
   assert.equal(f.current().attachments[0]?.filename, 'race.txt');
   assert.equal(f.current().headers.subject, 'Other edit');
 });
+
+test('an attachment render does not republish a stale card after a concurrent edit', async () => {
+  const held = [];
+  let holdAfter = -1;
+  let armOnSelect = true;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armOnSelect) {
+        armOnSelect = false;
+        holdAfter = 0;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (holdAfter < 0) return;
+      if (holdAfter > 0) { holdAfter--; return; }
+      holdAfter = -1;
+      await new Promise((resolve) => held.push(resolve));
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-stale-render',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'race.txt', bytes: 8 },
+  });
+  while (held.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  await f.card('change', { ...f.cardValues(), subject: 'New subject' });
+  held.shift()();
+  await pending;
+  assert.deepEqual(f.receipts.find((receipt) => receipt.clickId === 'attach-stale-render'), {
+    type: 'card-action-ack', clickId: 'attach-stale-render', status: 'accepted',
+  });
+  const shown = f.cards.findLast((card) => card.draft).draft.fields;
+  assert.equal(shown.find((field) => field.name === 'subject').value, 'New subject');
+  await f.advance(2000);
+  assert.equal(f.current().headers.subject, 'New subject');
+  assert.equal(f.current().attachments[0]?.filename, 'race.txt');
+});
