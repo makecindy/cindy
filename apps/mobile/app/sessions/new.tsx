@@ -602,6 +602,7 @@ import { rememberModelChoice, type ModelChoice, type ModelSource } from '@/sessi
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
 import { isModelCatalogPending, recordModelDisplayName, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
+import { useStandaloneHost } from '@/session/useStandaloneHost';
 import { restoredRemoteAgentUnusable as restoredRemoteAgentUnusableCheck } from '@/session/remoteAgentCatalogs';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, navigationChrome, radius, spacing, typeScale } from '@/theme/tokens';
@@ -1598,6 +1599,20 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     && deviceProviders.providers.some(
       (provider) => typeof (provider as { remoteInvocationEnabled?: unknown }).remoteInvocationEnabled === 'boolean',
     );
+  const standaloneHost = useStandaloneHost({
+    deviceId: selectedDeviceId,
+    enabled:
+      (remoteAgentSupported && (modelSheetOpen || remoteAgentPick !== null))
+      || (pluginEngineDraftEligible && (modelSheetOpen || pluginEngineKeepDeviceIds.length > 0)),
+    connectionEpoch,
+    devicePresenceEpoch: worktreePresenceEpoch,
+    invoke,
+  });
+  const remoteAgentNeedsReselection = standaloneHost && !effectiveModelGroupId && (
+    (!!remoteAgentPick && !pluginEnginePick)
+    || Boolean(pluginEnginePick?.agentDeviceId)
+    || pluginEngineKeepDeviceIds.length > 0
+  );
   const remoteAgentKeepDeviceIds = useMemo(
     () => [...new Set([
       remoteAgentPick?.deviceId,
@@ -1745,6 +1760,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const draftModelWarning = useMemo(() => {
     if (boundByokNeedsReselection && deviceProviders.ready) return t('session.common.boundByokReselect');
+    if (remoteAgentNeedsReselection) return t('models.unified.draftModelUnavailable');
     if (
       !deviceProviders.ready
       || remoteAgentPick
@@ -1773,6 +1789,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     return null;
   }, [
     boundByokNeedsReselection,
+    remoteAgentNeedsReselection,
     activeDraftSourceRouteId,
     effectiveModelGroupId,
     deviceProviders.error,
@@ -3222,24 +3239,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
     return true;
   }, [boundByokEngines, creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.permissionMode, persistModelPreferences]);
-  const draftPluginEngineOptions = useMemo(() => (
-    pluginEngineDraftEligible && allDraftPluginEngines.length
+  const draftPluginEngineOptions = useMemo(() => {
+    const engines = standaloneHost
+      ? allDraftPluginEngines.filter((engine) => !engine.deviceId)
+      : allDraftPluginEngines;
+    if (!pluginEngineDraftEligible || !engines.length) return undefined;
+    const active = activePluginEngine && !(standaloneHost && activePluginEngine.engine.deviceId)
       ? {
-          engines: allDraftPluginEngines,
-          active: activePluginEngine
-            ? {
-                providerId: activePluginEngine.providerId,
-                modelId: activePluginEngine.modelId,
-                ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
-                ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
-              }
-            : null,
-          onSelect: selectPluginEngineForDraft,
-          onConfigure: configurePluginEngineForDraft,
-          onOpen: pluginEngines.refresh,
+          providerId: activePluginEngine.providerId,
+          modelId: activePluginEngine.modelId,
+          ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
+          ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
         }
-      : undefined
-  ), [activePluginEngine, allDraftPluginEngines, configurePluginEngineForDraft, pluginEngineDraftEligible, pluginEngines.refresh, selectPluginEngineForDraft]);
+      : null;
+    return {
+      engines,
+      active,
+      onSelect: selectPluginEngineForDraft,
+      onConfigure: configurePluginEngineForDraft,
+      onOpen: pluginEngines.refresh,
+    };
+  }, [activePluginEngine, allDraftPluginEngines, configurePluginEngineForDraft, pluginEngineDraftEligible, pluginEngines.refresh, selectPluginEngineForDraft, standaloneHost]);
   const selectModelGroupForDraft = useCallback((id: string, effort?: string): boolean => {
     if (creating || !selectedDeviceId || isSharedTaskPeer(selectedDeviceId)) return false;
     const normalizedId = sanitizeCustomModelGroupId(id);
@@ -5181,6 +5201,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setModelSheetOpen(true);
       return;
     }
+    if (remoteAgentNeedsReselection) {
+      setError(t('models.unified.draftModelUnavailable'));
+      setModelSheetOpen(true);
+      return;
+    }
     if (runtimePendingRef.current) return;
     if (
       !pluginEnginePick
@@ -6172,6 +6197,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     draft,
     remoteAgentPick,
     boundByokNeedsReselection,
+    remoteAgentNeedsReselection,
     pluginEnginePick,
     effectiveModelGroupId,
     effectiveModelGroupName,
@@ -6233,6 +6259,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     }
     if (boundByokNeedsReselection) {
       setGoalError(t('session.common.boundByokReselect'));
+      setModelSheetOpen(true);
+      return;
+    }
+    if (remoteAgentNeedsReselection) {
+      setGoalError(t('models.unified.draftModelUnavailable'));
       setModelSheetOpen(true);
       return;
     }
@@ -6944,6 +6975,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     draft,
     remoteAgentPick,
     boundByokNeedsReselection,
+    remoteAgentNeedsReselection,
     pluginEnginePick,
     effectiveModelGroupId,
     effectiveModelGroupName,
@@ -7986,7 +8018,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           onSelect: selectUnifiedModel,
           ...(draftPluginEngineOptions ? { pluginEngines: draftPluginEngineOptions } : {}),
           ...(draftModelGroupOptions ? { modelGroups: draftModelGroupOptions } : {}),
-          ...(remoteAgentSupported && (!collabDraft || workerAgentLocationSupported)
+          ...(remoteAgentSupported && !standaloneHost && (!collabDraft || workerAgentLocationSupported)
             ? {
               remote: {
                 catalogs: remoteAgentCatalogs,
@@ -7996,7 +8028,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             }
             : { remote: undefined }),
         }}
-        activeModelId={remoteAgentPick?.model ?? (hasResolvedDraftModel ? draft.model : '')}
+        activeModelId={remoteAgentNeedsReselection ? '' : remoteAgentPick?.model ?? (hasResolvedDraftModel ? draft.model : '')}
         activePermissionMode={displayPermissionMode}
         agentKind={draft.agentKind}
         apiKeyStatus={deviceApiKeyStatus}

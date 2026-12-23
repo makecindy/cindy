@@ -56,7 +56,7 @@ const voiceDictationBindings = () => ({
 function pageCallback(name: string, bindings: Record<string, unknown>) {
   const compiled = pageCallbacks.get(name);
   if (!compiled) throw new Error(`Missing page callback: ${name}`);
-  return runInNewContext(compiled, { boundByokNeedsReselection: false, ...bindings });
+  return runInNewContext(compiled, { boundByokNeedsReselection: false, remoteAgentNeedsReselection: false, ...bindings });
 }
 
 const bridge = vi.hoisted(() => ({
