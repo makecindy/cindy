@@ -181,10 +181,9 @@ export function RemoteMediaPlayerWebView({
           onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
         }}
         onContentProcessDidTerminate={() => {
+          if (!renderer.finish()) return;
           logPlayerFailure('media player process terminated', {});
-          if (externalAudioControls || kind === 'video') {
-            onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
-          }
+          onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
         }}
         onRenderProcessGone={() => {
           if (!renderer.finish()) return;
