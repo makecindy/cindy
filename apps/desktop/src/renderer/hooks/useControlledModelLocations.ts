@@ -518,6 +518,16 @@ function createEntry(
     });
   };
 
+  const verifyRevokedPeer = (): boolean => {
+    if (!accessRevoked && !isModelCatalogTargetRevoked(deviceId)) return false;
+    needsReconnectRefresh = true;
+    probeLinkState(
+      { destructive: hasResolved, refreshCachedRoutes: 'none', recoverRoutes: true },
+      { allowWhileRevoked: true },
+    );
+    return true;
+  };
+
   const refresh = async (mode: RefreshRequest): Promise<void> => {
     const { destructive, refreshCachedRoutes, recoverRoutes } = mode;
     if (subscribers.size === 0 || activeRequest !== null || !canInvoke() || !isDataOwnerGenerationCurrent(owner)) return;
@@ -860,6 +870,7 @@ function createEntry(
         return;
       }
       if (prev === 'ready' && !needsReconnectRefresh) return;
+      if (verifyRevokedPeer()) return;
       if (!canInvoke()) {
         needsReconnectRefresh = true;
         return;
@@ -880,10 +891,7 @@ function createEntry(
           handleUnavailable(true);
           return;
         }
-        if (accessRevoked || isModelCatalogTargetRevoked(deviceId)) {
-          needsReconnectRefresh = true;
-          return;
-        }
+        if (verifyRevokedPeer()) return;
         if (hasResolved) reload();
         else revalidate('none', true);
         return;
@@ -907,10 +915,7 @@ function createEntry(
           handleUnavailable(true);
           return;
         }
-        if (accessRevoked || isModelCatalogTargetRevoked(deviceId)) {
-          needsReconnectRefresh = true;
-          return;
-        }
+        if (verifyRevokedPeer()) return;
         reload();
       } else if (sourceIds.has(event.deviceId)) {
         const route = modelCatalogKey(event.deviceId, deviceId);
@@ -951,14 +956,7 @@ function createEntry(
         handleUnavailable(prevControl, modelCatalogTransportErrorMessage('control-disabled'));
         return;
       }
-      if (accessRevoked || isModelCatalogTargetRevoked(deviceId)) {
-        needsReconnectRefresh = true;
-        probeLinkState(
-          { destructive: hasResolved, refreshCachedRoutes: 'none', recoverRoutes: true },
-          { allowWhileRevoked: true },
-        );
-        return;
-      }
+      if (verifyRevokedPeer()) return;
       if (hasResolved) reload();
       else revalidate('none', true);
     });
@@ -1006,10 +1004,7 @@ function createEntry(
         needsReconnectRefresh = true;
         return;
       }
-      if (accessRevoked || isModelCatalogTargetRevoked(deviceId)) {
-        needsReconnectRefresh = true;
-        return;
-      }
+      if (verifyRevokedPeer()) return;
       if (needsReconnectRefresh || !hasResolved) {
         if (hasResolved) reload();
         else revalidate('none', true);

@@ -2259,4 +2259,46 @@ describe('remote peer revocation fail-fast, routed settlement, and per-peer reco
     expect(locHook.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
     await locHook.unmount();
   });
+
+  it('verifies a revoked peer again when it becomes reachable after the earlier verification was skipped as unreachable', async () => {
+    resetControlledModelLocationsForTests();
+    const hLoc = createDeviceLinkHarness({
+      initialState: {
+        linkStatus: 'online',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: ['peer-q'],
+      },
+      invoke: async (_deviceId, channel, args) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations') {
+          return { status: 'complete', locations: [{ agentDeviceId: 'share:a', name: 'Share A' }] };
+        }
+        return sampleCapabilities;
+      },
+    });
+    const locHook = await renderHookFixture(() => useControlledModelLocations('peer-q', 'self'));
+    await flushMicrotasks();
+    expect(locHook.result.current).toEqual([]);
+
+    await act(async () => {
+      hLoc.emitPresence({ deviceId: 'peer-q', online: false, remoteControlEnabled: true });
+    });
+    await act(async () => {
+      hLoc.emitPeerReopened('peer-q');
+    });
+    await flushMicrotasks();
+    hLoc.getState.mockResolvedValue({
+      linkStatus: 'online',
+      directDataDeviceIds: [],
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: [],
+    });
+    await act(async () => {
+      hLoc.emitPresence({ deviceId: 'peer-q', online: true, remoteControlEnabled: true });
+    });
+    await flushMicrotasks();
+
+    expect(locHook.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    await locHook.unmount();
+  });
 });
