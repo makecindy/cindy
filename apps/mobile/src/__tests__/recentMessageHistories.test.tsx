@@ -81,6 +81,7 @@ vi.mock('@/session/NativeResidentHistory', () => {
 });
 vi.mock('expo-router', () => ({ useIsFocused: () => state.focused, useRouter: () => ({ push: companionQueries.push }),
   useSegments: () => state.onTask ? ['sessions', '[sessionId]'] : ['index'],
+  usePathname: () => state.onTask ? '/sessions/test-task' : '/',
   useGlobalSearchParams: () => state.sheetParams }));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => state.focused,
   NavigationContext: createContext(null), NavigationRouteContext: createContext(null) }));

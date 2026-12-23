@@ -2,7 +2,7 @@ vi.mock('@/platform/AdaptiveWindowContext', () => ({ PaneViewportProvider: ({ ch
   regularWidth: true, regularHeight: true, barEdge: 'none', regions: [], reservedRegionsSupported: false,
   insets: { top: 0, bottom: 0, left: 0, right: 0 }, ...native.window,
 }) }));
-vi.mock('expo-router', () => ({ useSegments: () => native.segments }));
+vi.mock('expo-router', () => ({ useSegments: () => native.segments, usePathname: () => `/${native.segments.join('/')}` }));
 vi.mock('@/hooks/useLoopingAnimation', () => ({ AnimationVisibilityProvider: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/remoteSessionStore', () => ({ RemoteSessionStoreSubscriptionGate: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/TaskDrawerPresentation', async () => {

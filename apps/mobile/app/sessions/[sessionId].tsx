@@ -64,7 +64,7 @@ import { sessionNavigationTitleMaxWidth } from '@/platform/chrome/navigationTitl
 import { useAdaptiveWindow, useAdaptiveWindowDimensions, PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
 import { useSessionHeaderHeight } from '@/session/useSessionHeaderHeight';
 import { useDoubleTap } from '@/session/useDoubleTap';
-import { useSessionPaneLayout, useSessionSidebarWidthPreference } from '@/session/ResidentHomeList';
+import { useSessionPaneLayout, useSessionSidebarToggle, useSessionSidebarWidthPreference } from '@/session/ResidentHomeList';
 import { nativeComposerAvailable, nativeComposerEarlyEditsAvailable } from '@/session/ComposerNativeInput';
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { FailedScheduleNotice } from '@/session/FailedScheduleNotice';
@@ -3466,6 +3466,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return name && name !== deviceId ? name : null;
   })();
   const paneLayout = useSessionPaneLayout();
+  const setSessionSidebarCollapsed = useSessionSidebarToggle();
   const { selected: wallpaper } = useWallpaper();
   const blurOutsets = !paneLayout.persistent && wallpaper !== 'none' ? insets : undefined;
   const horizontalSystemHeader = Platform.OS === 'ios' && adaptiveWindow.barEdge === 'none'
@@ -13643,6 +13644,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && (sessionOperationLayout.composerSlot === 'editable' || pendingInteractionDock)
     && !shareSelectionActive && !isSharedTaskAccessRevoked;
   const companionHeaderShown = companionChat && !!companionResource && !shareSelectionActive;
+  useEffect(() => {
+    if (companionChat && paneLayout.sidebarCollapsed) setSessionSidebarCollapsed?.(false);
+  }, [companionChat, paneLayout.sidebarCollapsed, setSessionSidebarCollapsed]);
   const headerNode = (
     <>
     <Stack.Screen options={{ gestureEnabled: stackGestureEnabled }} />
@@ -13690,6 +13694,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               noticeOverride={currentSession?.source === 'side-chat'
                 ? t('session.sideChat.fromMain', { title: sideChatParent?.title || t('session.sideChat.mainTask') }) : undefined}
               onOpenSessionList={!paneLayout.persistent && wideSessionNav.enabled ? openSessionListDrawer : undefined}
+              onToggleSessionSidebar={!companionChat && setSessionSidebarCollapsed
+                ? () => setSessionSidebarCollapsed(!paneLayout.sidebarCollapsed) : undefined}
+              sessionSidebarCollapsed={paneLayout.sidebarCollapsed}
               onNewSession={paneLayout.persistent ? handleDrawerNewSession : undefined}
               shortcuts={taskTools.header}
               onOpenSettings={() => openSessionMenu('menu')}
@@ -15737,6 +15744,8 @@ function SessionHeaderBar({
   onBack,
   onNewSession,
   onOpenSessionList,
+  onToggleSessionSidebar,
+  sessionSidebarCollapsed,
   onOpenSettings,
   shortcuts,
   automation,
@@ -15761,6 +15770,8 @@ function SessionHeaderBar({
   onBack(): void;
   onNewSession?: () => void;
   onOpenSessionList?: () => void;
+  onToggleSessionSidebar?: () => void;
+  sessionSidebarCollapsed: boolean;
   onOpenSettings(): void;
   shortcuts: TaskShortcut[];
   automation?: { label: string; onPress(): void };
@@ -15875,6 +15886,15 @@ function SessionHeaderBar({
       {projectSettings}
       <SystemNavigationBack label={t('shared.back')} onPress={onBack} hideBackButton={listOnly} />
       {sessionListButton}
+      {onToggleSessionSidebar && !nativeHeader ? (
+        <SessionHeaderIconButton
+          accessibilityLabel={t(sessionSidebarCollapsed ? 'home.drawer.openA11y' : 'home.drawer.closeA11y')}
+          active={!sessionSidebarCollapsed}
+          icon={Menu}
+          onPress={onToggleSessionSidebar}
+          testID="session.persistentSidebarToggle"
+        />
+      ) : null}
       {systemBack ? (
         <SessionStackActions available={!!currentSession} detailsOnly={workerHeader}
           onDetails={onOpenSettings} shortcuts={visibleShortcuts} />

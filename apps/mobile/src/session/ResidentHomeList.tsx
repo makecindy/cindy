@@ -2,7 +2,7 @@ import type { ViewInstance } from 'react-native';
 import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import Animated from 'react-native-reanimated';
-import { useSegments } from 'expo-router';
+import { usePathname, useSegments } from 'expo-router';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { AnimationVisibilityProvider } from '@/hooks/useLoopingAnimation';
@@ -16,6 +16,11 @@ import { PaneEdgeInsetProvider, useSessionPaneDivider } from './SessionPaneDivid
 const PaneLayoutContext = createContext<ReturnType<typeof sessionPaneLayout> | null>(null);
 type SidebarWidthPreference = { width: number | null; setWidth(width: number): void };
 const SidebarWidthContext = createContext<SidebarWidthPreference | null>(null);
+const SidebarToggleContext = createContext<((collapsed: boolean) => void) | undefined>(undefined);
+
+export function useSessionSidebarToggle() {
+  return useContext(SidebarToggleContext);
+}
 
 export function useSessionPaneLayout() {
   const geometry = useAdaptiveWindow();
@@ -58,14 +63,22 @@ export function useSessionSidebarWidthPreference(): SidebarWidthPreference {
 export function ResidentHomeListProvider({ children }: { children: ReactNode }) {
   const geometry = useAdaptiveWindow();
   const [sidebarWidth, setSidebarWidth] = useState<number | null>(null);
-  const paneLayout = useMemo(() => sessionPaneLayout(geometry, sidebarWidth), [geometry, sidebarWidth]);
-  const { persistent } = paneLayout;
   const segments = useSegments() as string[];
+  const pathname = usePathname();
+  const sidebarScope = segments[0] === 'sessions' && segments[1] === '[sessionId]' ? pathname : null;
+  const [collapsedSidebarScope, setCollapsedSidebarScope] = useState<string | null>(null);
+  const collapseSidebar = !!sidebarScope && collapsedSidebarScope === sidebarScope;
+  const paneLayout = useMemo(() => sessionPaneLayout(geometry, sidebarWidth, collapseSidebar), [geometry, sidebarWidth, collapseSidebar]);
+  const { persistent, canCollapseSidebar, sidebarCollapsed } = paneLayout;
+  const setSidebarCollapsed = useCallback((collapsed: boolean) => {
+    if (!sidebarScope || !canCollapseSidebar) return;
+    setCollapsedSidebarScope(current => collapsed ? sidebarScope : current === sidebarScope ? null : current);
+  }, [sidebarScope, canCollapseSidebar]);
   const homeRoute = segments.length === 0 || segments[0] === 'index'
     || (segments[0] === 'devices' && (segments.length === 1 || segments[1] === 'index'));
   const rootHome = Platform.OS !== 'ios';
   const visible = (rootHome && homeRoute)
-    || (persistent && isPaneDetailRoute(segments));
+    || (persistent && !sidebarCollapsed && isPaneDetailRoute(segments));
   const host = useRef<ViewInstance>(null);
   const mounted = useRef(false);
   const [entry, setEntry] = useState<Entry | null>(null);
@@ -83,7 +96,8 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     enabled: visible && !homeRoute, width: paneLayout.sidebarWidth, bounds: paneLayout.resizeBounds ?? null,
     left: paneLayout.detail.x, top: geometry.insets.top, bottom: geometry.insets.bottom, onResize: setSidebarWidth,
   });
-  return <SidebarWidthContext.Provider value={widthPreference}>
+  return <SidebarToggleContext.Provider value={sidebarScope && canCollapseSidebar ? setSidebarCollapsed : undefined}>
+    <SidebarWidthContext.Provider value={widthPreference}>
     <PaneLayoutContext.Provider value={paneLayout}><Context.Provider value={context}>
     <PaneEdgeInsetProvider value={divider.rowInset}>
     <GestureDetector gesture={divider.gesture}>
@@ -105,7 +119,7 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     </GestureDetector>
     </PaneEdgeInsetProvider>
   </Context.Provider></PaneLayoutContext.Provider>
-  </SidebarWidthContext.Provider>;
+  </SidebarWidthContext.Provider></SidebarToggleContext.Provider>;
 }
 
 export function ResidentHomeList({ children, focused, top, left, right }: {
