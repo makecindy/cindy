@@ -514,7 +514,7 @@ const baseComponents: Components = {
 
   p({ children, ...props }) {
     return (
-      <p className="my-2 first:mt-0 last:mb-0" {...props}>
+      <p className="my-2 first:mt-0 last:mb-0 [overflow-wrap:anywhere]" {...props}>
         {children}
       </p>
     );

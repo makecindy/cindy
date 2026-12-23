@@ -129,6 +129,37 @@ function LongInlineCodeFixture() {
   </main>;
 }
 
+function LongPlainTextFixture() {
+  const json = JSON.stringify({
+    ok: true,
+    details: 'a'.repeat(450),
+    longDetails: 'b'.repeat(800),
+    mixed: '中文字段MixedEnglish'.repeat(18),
+    end: 'END',
+  });
+  const content = [
+    json,
+    '',
+    `https://${'x'.repeat(180)}.example/path`,
+    '',
+    '```text',
+    'z'.repeat(800),
+    '```',
+  ].join('\n');
+  return <main className="p-4" data-ui-page-subject>
+    <section data-testid="long-plain-text">
+      <AssistantMessage
+        pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+        content={content}
+        workingDir=""
+        currentSessionId="fixture-bidi"
+        messageClientId="long-plain-text"
+        agentKind="cc"
+      />
+    </section>
+  </main>;
+}
+
 void mountPage({
   route: '/bots/fixture-bidi',
   host: {
@@ -153,5 +184,6 @@ void mountPage({
     : ctx.case === 'context' ? <HookContextFixture /> : ctx.case === 'orca' ? <OrcaMessagesFixture />
     : ctx.case === 'sources' ? <SourceMessagesFixture />
     : ctx.case === 'long-inline-code' ? <LongInlineCodeFixture />
+    : ctx.case === 'long-plain-text' ? <LongPlainTextFixture />
     : <Fixture composerOnly={ctx.case === 'lists' || ctx.case === 'slash-pill-wrap'} />,
 });
