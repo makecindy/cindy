@@ -165,11 +165,16 @@ export function ContextWindowBudgetChip({
     () => agentDeviceId ? undefined : getModelsForVendor(agentKind, deviceId).find((entry) => entry.id === model),
     [agentKind, agentDeviceId, deviceId, model],
   );
+  const routeWindowSource = providerShareIdOfAgentDeviceId(agentDeviceId)
+    ? 'share'
+    : agentDeviceId
+      ? 'remote'
+      : 'catalog';
   const catalogBounds = useMemo(
     () => (providers && (agentDeviceId || !deviceId)
-      ? resolveRouteContextWindowBounds(providers, makerAgent, providerId, model, agentDeviceId ? 'remote' : 'catalog')
+      ? resolveRouteContextWindowBounds(providers, makerAgent, providerId, model, routeWindowSource)
       : null),
-    [providers, agentDeviceId, deviceId, makerAgent, providerId, model],
+    [providers, agentDeviceId, deviceId, makerAgent, providerId, model, routeWindowSource],
   );
   const {
     bounds: taskBounds,

@@ -6927,7 +6927,13 @@ assertRouteCurrent();
           ? { 'mcp_servers.cindy_memory.enabled': false }
           : {}),
         ...(typeof threadContextWindow === 'number' && threadContextWindow > 0
-          && (useTargetBudget || !usesCustomContextHost || localToolCatalog || threadContextWindow !== initialCustomContextWindow)
+          && (
+            useTargetBudget
+            || !usesCustomContextHost
+            || localToolCatalog
+            || threadContextWindow !== initialCustomContextWindow
+            || mutableCompactionPolicy !== undefined
+          )
           ? {
               model_context_window: Math.floor(threadContextWindow),
               model_auto_compact_token_limit: Math.max(
