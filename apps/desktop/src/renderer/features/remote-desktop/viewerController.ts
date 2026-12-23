@@ -2184,7 +2184,7 @@ export class DesktopViewerController {
         break;
       }
       case 'inputOverflow':
-        this.fail(new Error('DESKTOP_INPUT_UNAVAILABLE'), 'input-overflow');
+        this.fail(new Error('DESKTOP_INPUT_OVERFLOW'), 'input-overflow');
         break;
       case 'fileDrop': {
         const point = message.point as { x?: unknown; y?: unknown } | undefined;

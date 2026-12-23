@@ -1277,13 +1277,48 @@ it('sends workspace actions on the current lease only while controlling', async 
   expect(pendingRequest.mock.calls.some(([, value]) => value.op === 'windowAction')).toBe(false);
 });
 
-it('stops input and viewing after input queue overflow', async () => {
-  await fixture();
+it('reconnects after a local input queue overflow and resumes control on the rebuilt connection', async () => {
+  const f = await fixture();
   present();
+  expect(snapshot).toMatchObject({ status: 'live', ready: true, controlling: true });
+  const request = vi.spyOn(f.api, 'request');
+  runtime.receive.mockClear();
   runtime.post?.({ type: 'inputOverflow', epoch: 'lease' });
-  expect(snapshot).toMatchObject({ controlling: false, ready: false, error: 'controlUnavailable' });
+  expect(snapshot).toMatchObject({ status: 'reconnecting', ready: false, controlling: false, error: null });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: true });
+  expect(runtime.receive).not.toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(request.mock.calls.filter(([, operation]) => operation.op === 'start')).toHaveLength(1);
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ status: 'live', ready: true, controlling: true, error: null });
+  expect(inputEnabled()).toBe(true);
+  runtime.post?.({
+    type: 'input', epoch: 'lease', sequence: 1, events: [{ kind: 'move', x: 0.4, y: 0.6 }],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    request.mock.calls.flatMap(([, operation]) =>
+      operation.op === 'input' ? [operation.sequence] : [],
+    ),
+  ).toEqual([1]);
+});
+
+it('still stops control when the host reports input unavailable', async () => {
+  const f = await fixture();
+  present();
+  const original = f.api.request;
+  vi.spyOn(f.api, 'request').mockImplementation(async (generation, request) => {
+    if (request.op === 'input') throw new Error('[PRECONDITION_FAILED] DESKTOP_INPUT_UNAVAILABLE');
+    return original(generation, request);
+  });
+  runtime.receive.mockClear();
+  runtime.post?.({
+    type: 'input', epoch: 'lease', sequence: 1, events: [{ kind: 'release' }],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ status: 'stopped', ready: false, controlling: false, error: 'controlUnavailable' });
   expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
-  await expect(controller.clipboard('paste')).rejects.toThrow('DESKTOP_VIEW_ONLY');
 });
 
 it('ignores a pre-transition heartbeat without briefly disabling newly granted control', async () => {
