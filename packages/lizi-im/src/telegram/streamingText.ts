@@ -144,6 +144,7 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
   private updateIntervalMs = TELEGRAM_UPDATE_THROTTLE_MS;
   private nextFrameAt = 0;
   private rateLimitedUntilValue = 0;
+  private rateLimitedFrame: string | null = null;
   private readonly flusher: SingleFlightFlusher;
 
   private constructor(
@@ -401,19 +402,26 @@ class TelegramStreamingTextHandle implements StreamingTextHandle {
       const behind = err instanceof TelegramProgressBehindError ? err : null;
       if (behind) this.messageIdValue = behind.messageId;
       const cause = behind ? behind.rateLimit : err;
-      if (!isTelegramRateLimited(cause)) throw err;
-      this.slowDownAfterRateLimit(cause);
+      if (!isTelegramRateLimited(cause)) {
+        this.nextFrameAt = Date.now() + this.updateIntervalMs;
+        throw err;
+      }
+      this.slowDownAfterRateLimit(cause, snapshot);
       return;
     }
     this.nextFrameAt = Date.now() + this.updateIntervalMs;
+    this.rateLimitedFrame = null;
     this.flushed = snapshot;
     this.flushedPlan = hasPlan;
   }
 
-  private slowDownAfterRateLimit(rateLimit: unknown): void {
+  private slowDownAfterRateLimit(rateLimit: unknown, frame: string): void {
+    const now = Date.now();
     this.updateIntervalMs = Math.min(this.updateIntervalMs * 2, TELEGRAM_UPDATE_INTERVAL_MAX_MS);
-    this.rateLimitedUntilValue = Date.now() + telegramRateLimitWaitMs(rateLimit);
-    this.nextFrameAt = this.rateLimitedUntilValue;
-    this.flusher.markDirty();
+    this.rateLimitedUntilValue = now + telegramRateLimitWaitMs(rateLimit);
+    this.nextFrameAt = Math.max(this.rateLimitedUntilValue, now + this.updateIntervalMs);
+    const alreadyResent = this.rateLimitedFrame === frame;
+    this.rateLimitedFrame = frame;
+    if (!alreadyResent) this.flusher.markDirty();
   }
 }

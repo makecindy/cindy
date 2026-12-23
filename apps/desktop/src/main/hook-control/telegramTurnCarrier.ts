@@ -192,6 +192,7 @@ export function createOfficialTelegramTurnCarrier(
   }
 
   async function finalOp(part: number, action: MessageOpAction): Promise<MessageOpResultPayload> {
+    handBackIfOutlastsDeadline(carrier.rateLimitedUntil);
     const attempt = finalAttempt.get(part) ?? 0;
     const opId = `${requestId}${TELEGRAM_OP_MARKER.final}${part}:${attempt}`;
     let result = await request(opId, 'turn-final', action, part);

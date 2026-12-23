@@ -113,6 +113,7 @@ type StatusHandler = (s: IMStatus) => void;
 type GroupWindowHandler = (entry: TelegramGroupWindowEntry) => void;
 
 type ReplyTargetLease = { userId: string; messageId: string } | null;
+type LeasedReplyTarget = { params: TelegramReplyParams; lease: ReplyTargetLease };
 
 interface StreamRoundIdentity {
   generation: number;
@@ -1249,26 +1250,42 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           ? mode.turnReplyTargetId
           : (this.turnReplyTargets.get(userId) ?? null),
     };
+    let firstFrameReply: LeasedReplyTarget | null = null;
+    const sendFinalInRound = async <T extends string | null>(
+      reuseReplyTarget: boolean | undefined,
+      send: (reuse: boolean) => Promise<T>,
+    ): Promise<T> => {
+      const unsentReply = reuseReplyTarget ? null : firstFrameReply;
+      const sent = await send(reuseReplyTarget === true || unsentReply !== null);
+      if (sent !== null && unsentReply) this.commitReplyTarget(unsentReply.lease);
+      return sent;
+    };
     return startTelegramStreaming(
       {
         send: async (markdown) => {
           this.assertRoundStillLive(round);
+          firstFrameReply ??= detached
+            ? { params: {}, lease: null }
+            : this.leaseReplyTarget(userId);
           const { messageId } = await this.sendRenderedChunk(
             userId,
             markdown,
-            detached ? null : undefined,
-            { recordEcho: false, rateLimit: 'throw' },
+            undefined,
+            { recordEcho: false, rateLimit: 'throw', leased: firstFrameReply },
           );
           return messageId;
         },
         sendFinalChunk: async (markdown, part, reuseReplyTarget) => {
           this.assertRoundStillLive(round);
-          const { messageId } = await this.sendRenderedChunk(
-            userId,
-            markdown,
-            part === 0 && reuseReplyTarget ? round.replyTargetId : undefined,
-          );
-          return messageId;
+          if (part > 0) return (await this.sendRenderedChunk(userId, markdown)).messageId;
+          return sendFinalInRound(reuseReplyTarget, async (reuse) => {
+            const { messageId } = await this.sendRenderedChunk(
+              userId,
+              markdown,
+              reuse ? round.replyTargetId : undefined,
+            );
+            return messageId;
+          });
         },
         edit: async (messageId, markdown) => {
           this.assertRoundStillLive(round);
@@ -1289,10 +1306,12 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         extractImageUrls: (markdown) => markdownToTelegramHtml(markdown).imageUrls,
         sendFinal: async (markdown, reuseReplyTarget) => {
           this.assertRoundStillLive(round);
-          return this.sendRichFinal(
-            userId,
-            markdown,
-            detached ? null : turnScoped || reuseReplyTarget ? round.replyTargetId : undefined,
+          return sendFinalInRound(reuseReplyTarget, (reuse) =>
+            this.sendRichFinal(
+              userId,
+              markdown,
+              detached ? null : turnScoped || reuse ? round.replyTargetId : undefined,
+            ),
           );
         },
         deleteMessage: async (messageId) => {
@@ -2590,10 +2609,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     return wrapped;
   }
 
-  private leaseReplyTarget(userId: string): {
-    params: TelegramReplyParams;
-    lease: ReplyTargetLease;
-  } {
+  private leaseReplyTarget(userId: string): LeasedReplyTarget {
     const target = this.turnReplyTargets.get(userId);
     if (!target) return { params: {}, lease: null };
     return { params: replyParamsFor(target), lease: { userId, messageId: target } };
@@ -2720,13 +2736,17 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     userId: string,
     markdownChunk: string,
     reuseReplyTargetId?: string | null,
-    opts?: { recordEcho?: boolean; rateLimit?: RateLimitHandling },
+    opts?: {
+      recordEcho?: boolean;
+      rateLimit?: RateLimitHandling;
+      leased?: LeasedReplyTarget;
+    },
   ): Promise<{ messageId: string; imageUrls: string[] }> {
     const target = this.targetOf(userId);
     const reusing = reuseReplyTargetId !== undefined;
     const { params: replyParams, lease } = reusing
       ? { params: replyParamsFor(reuseReplyTargetId), lease: null }
-      : this.leaseReplyTarget(userId);
+      : (opts?.leased ?? this.leaseReplyTarget(userId));
     const { html, imageUrls } = markdownToTelegramHtml(markdownChunk);
     const sent = await sendTelegramHtmlWithFallback(html, markdownChunk, (text, parseHtml) =>
       this.callSend<TgMessage>('sendMessage', {
