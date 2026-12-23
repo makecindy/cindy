@@ -3359,7 +3359,12 @@ export class AcpSession {
       return rejectDecision(formatPermissionDenial('system', 'Agent did not offer an allow option for this tool call.'));
     };
     const registerAcceptedToolCall = (): void => {
-      if (fields) (child?.translator ?? this.translator).acceptToolCall(fields, !wasTrackedBeforePermission);
+      if (!fields) return;
+      const owner = child?.translator ?? this.translator;
+      const events = owner.acceptToolCall(fields, !wasTrackedBeforePermission);
+      if (!events.length) return;
+      if (child) this.subagents.tools(child, events);
+      else this.emit(events);
     };
     const allowDecision = async (): Promise<AcpPermissionOutcome> => {
       if (!allowOnce) return rejectMissingAllowOption();

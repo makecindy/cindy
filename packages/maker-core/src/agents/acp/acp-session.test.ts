@@ -5175,6 +5175,80 @@ describe('AcpAgent (the acp engine)', () => {
     });
   });
 
+  it('keeps remote backfill receipts bound to the invocation ID emitted by the translator', () => {
+    const invocationA = '1a1b2c3d-4e5f-4678-9abc-def012345678';
+    const invocationB = '2a1b2c3d-4e5f-4678-9abc-def012345678';
+    const input = { ghost_id: 'cindy-github', tool: 'pr_card', args: { pr: '18596' } };
+    const bucket = createMcpToolResultBucket();
+    bucket.record({ serverName: 'cindy', toolName: 'ghost_call', invocationId: invocationA, input, fullText: 'A', isError: false });
+    bucket.record({ serverName: 'cindy', toolName: 'ghost_call', invocationId: invocationB, input, fullText: 'B', isError: false });
+
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'remote-tagged-backfill', mcpServerNames: ['cindy'] });
+    const use = translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'remote-tagged',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: input,
+      _meta: { 'cindy/acpInvocationId': invocationB },
+    }).find(event => event.type === 'tool_use');
+    expect(use?.data).toMatchObject({ toolUseId: 'remote-tagged', mcpInvocationId: invocationB });
+
+    const mapEvent = createAcpMcpResultBackfiller({ takeMcpToolResult: bucket.take, serverNames: ['cindy'] });
+    mapEvent(use!);
+    expect(mapEvent({ type: 'tool_result_full', data: { toolUseId: 'remote-tagged', fullText: '', isError: false } }).data)
+      .toEqual({ toolUseId: 'remote-tagged', fullText: 'B', isError: false });
+    expect(bucket.take({ serverName: 'cindy', toolName: 'ghost_call', invocationId: invocationA, input }))
+      .toEqual({ fullText: 'A', isError: false });
+  });
+
+  it('emits invocation metadata when an accepted permission introduces an MCP tool', () => {
+    const invocationId = '3a1b2c3d-4e5f-4678-9abc-def012345678';
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'permission-tagged-backfill', mcpServerNames: ['cindy'] });
+    const fields = {
+      toolCallId: 'permission-tagged',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: { value: 'permission' },
+      status: 'in_progress' as const,
+    };
+    translator.noteToolCall(fields);
+    const accepted = translator.acceptToolCall({ ...fields, mcpInvocationId: invocationId }, true);
+    expect(accepted.find(event => event.type === 'tool_use')?.data).toMatchObject({
+      toolUseId: fields.toolCallId,
+      mcpInvocationId: invocationId,
+      acpInputPatch: true,
+    });
+  });
+
+  it('keeps invocation metadata in remote subagent transcript backfill', () => {
+    const invocationId = '4a1b2c3d-4e5f-4678-9abc-def012345678';
+    const input = { ghost_id: 'cindy-github', tool: 'pr_card', args: { pr: '18596' } };
+    const bucket = createMcpToolResultBucket();
+    bucket.record({ serverName: 'cindy', toolName: 'ghost_call', invocationId, input, fullText: 'child receipt', isError: false });
+    const mapEvent = createAcpMcpResultBackfiller({ takeMcpToolResult: bucket.take, serverNames: ['cindy'] });
+    mapEvent({
+      type: 'agent_task_update',
+      data: {
+        provider: 'acp',
+        subagentTranscript: [{
+          role: 'tool', childId: 'child', toolCallId: 'call', toolPhase: 'start',
+          toolName: 'mcp__cindy__ghost_call', toolInputJson: JSON.stringify(input), mcpInvocationId: invocationId,
+        }],
+      },
+    });
+    const ended = mapEvent({
+      type: 'agent_task_update',
+      data: {
+        provider: 'acp',
+        subagentTranscript: [{
+          role: 'tool', childId: 'child', toolCallId: 'call', toolPhase: 'end', content: '', isError: false,
+        }],
+      },
+    });
+    expect((ended.data as { subagentTranscript: Array<{ content: string }> }).subagentTranscript[0]?.content)
+      .toBe('child receipt');
+    expect(bucket.size()).toBe(0);
+  });
+
   it.each(['local', 'remote'] as const)('keeps complete MCP bodies and requires corroborated failure on the %s path', mode => {
     const failure = '{"ok":false,"message":"denied"}';
     const cases = [

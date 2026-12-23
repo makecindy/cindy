@@ -248,6 +248,7 @@ export class AcpSubagents {
           toolName: String(data.mcpToolName ?? data.toolName ?? ''),
           content: String(data.toolName ?? ''),
           toolInputJson: JSON.stringify(data.input),
+          ...(typeof data.mcpInvocationId === 'string' ? { mcpInvocationId: data.mcpInvocationId } : {}),
         });
       else if (event.type === 'tool_result_full')
         entries.push({

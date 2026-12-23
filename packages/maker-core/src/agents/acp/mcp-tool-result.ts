@@ -658,9 +658,14 @@ export function createAcpMcpResultBackfiller(opts: {
   const openTools = new Map<string, McpToolResultQuery>();
   const failedByBackfill = new Set<string>();
 
-  function remember(key: string, name: unknown, input: unknown): void {
+  function remember(key: string, name: unknown, input: unknown, rawInvocationId?: unknown): void {
     const tool = typeof name === 'string' && parseAcpMcpToolName(name, opts.serverNames);
     if (!tool) {
+      openTools.delete(key);
+      return;
+    }
+    const invocationId = rawInvocationId === undefined ? undefined : normalizeInvocationId(rawInvocationId);
+    if (rawInvocationId !== undefined && invocationId === null) {
       openTools.delete(key);
       return;
     }
@@ -668,7 +673,7 @@ export function createAcpMcpResultBackfiller(opts: {
       const oldest = openTools.keys().next().value;
       if (oldest !== undefined) openTools.delete(oldest);
     }
-    openTools.set(key, { ...tool, input });
+    openTools.set(key, { ...tool, input, ...(invocationId ? { invocationId } : {}) });
   }
 
   function take(key: string, requireExactInput: boolean): McpToolResultReceipt | null {
@@ -688,7 +693,7 @@ export function createAcpMcpResultBackfiller(opts: {
         const key = JSON.stringify([entry.childId, entry.toolCallId]);
         if (entry.toolPhase === 'start' && typeof entry.toolInputJson === 'string') {
           try {
-            remember(key, entry.toolName, JSON.parse(entry.toolInputJson));
+            remember(key, entry.toolName, JSON.parse(entry.toolInputJson), entry.mcpInvocationId);
           } catch {
             openTools.delete(key);
           }
@@ -712,7 +717,7 @@ export function createAcpMcpResultBackfiller(opts: {
 
     if (event.type === 'tool_use') {
       if (typeof data.toolUseId === 'string' && data.toolUseId) {
-        remember(JSON.stringify([data.toolUseId]), data.mcpToolName ?? data.toolName, data.input);
+        remember(JSON.stringify([data.toolUseId]), data.mcpToolName ?? data.toolName, data.input, data.mcpInvocationId);
       }
       return event;
     }
