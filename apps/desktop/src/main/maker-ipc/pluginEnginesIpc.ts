@@ -288,7 +288,11 @@ export function refreshPluginEngineModelsForAdmission(providerId: string | null 
   if (!key || !accounts || pluginEngineHostProviderIdFromProviderId(providerId)) return;
   const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
   const harness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
-  if (!harness?.accounts?.methods.length || harness.models?.length || harness.availability.state === 'unavailable') return;
+  if (
+    !harness?.accounts?.methods.length
+    || (harness.models?.length && harness.models.every(model => model.efforts?.length))
+    || harness.availability.state === 'unavailable'
+  ) return;
   const owner = getDataOwnerLifetime();
   const pending: Promise<unknown>[] = [];
   accounts.models(pluginEngineProviderId(key), pending);
