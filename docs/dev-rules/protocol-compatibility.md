@@ -137,6 +137,12 @@ try {
 
 任务错误照旧携带回退 `message`，新增 `reason: "acp-action-required"` 和可选 `actionRequired: { userMessages?, action? }`。原任务事件、消息内容和输入投影均可传递该对象，旧客户端可忽略它并使用 `message`。不新增通道或能力位，中转继续透传现有载荷。宿主日志只记录分类、已识别动作和是否提供翻译。
 
+## ACP 插件自动压缩阈值
+
+- 可选 ACP 扩展：插件引擎可在 `session/update` 的 `usage_update` 载荷中通过 `_meta.cindy.autoCompactThreshold` 附带实际自动压缩门槛（须为正安全整数且严格小于同条上报的 `size`）。不增加 ACP 方法、能力位或 manifest 字段。
+- 解析与清理：同一上下文窗口内后续省略该字段时沿用已记录的阈值；显式传入 `null`、非法值或上下文窗口 `size` 变化时立即清除，不做单模型静态估算回退。未上报该字段的插件在本次运行中触发自动 `compact_boundary` 后，桌面端可回退展示会话内实测阈值（`observed`），窗口变化或实测用量显著越过该值时自动失效。
+- 首期边界与滚动兼容：首期仅在桌面端运行态内存透传（`UsageSnapshot` / `status` / `getContextUsage`），不持久化到 SQLite，不新增或扩展 Device Link / Host / Mobile 协议与中转帧；重开任务或跨端远控查看时已上报或已实测的阈值会回退直至下一次运行态事件。旧宿主忽略未知 `_meta.cindy.autoCompactThreshold`，旧插件不发送该字段时沿用实测或通用兜底说明。
+
 ## 远程桌面跨设备会话管控与独立锁屏
 
 - `RemoteDesktopCapabilities` 追加可选能力位 `sessionControl?: boolean` 与 `standaloneLock?: boolean`；`REMOTE_DESKTOP_CHANNEL` 追加同账号请求 `op: "sessions"`（标记为 background 调用，不抢占前台队列）、`op: "forceStop"`（可选 `peerDeviceId` 与 `lockScreen?: boolean`）及 `op: "lockScreen"`。

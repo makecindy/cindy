@@ -504,3 +504,23 @@ export function readAcpCindyRequestUsage(update: unknown): AcpCindyRequestUsage 
     ...(duration !== undefined ? { durationMs: duration } : {}),
   };
 }
+
+export function readAcpCindyAutoCompactThreshold(
+  update: unknown,
+  contextWindow: number,
+): { present: boolean; value?: number } {
+  const cindy = asRecord(asRecord(asRecord(update)._meta).cindy);
+  if (!('autoCompactThreshold' in cindy)) return { present: false };
+  const raw = cindy.autoCompactThreshold;
+  if (
+    typeof raw === 'number'
+    && Number.isSafeInteger(raw)
+    && raw > 0
+    && Number.isFinite(contextWindow)
+    && contextWindow > 0
+    && raw < contextWindow
+  ) {
+    return { present: true, value: raw };
+  }
+  return { present: true };
+}
