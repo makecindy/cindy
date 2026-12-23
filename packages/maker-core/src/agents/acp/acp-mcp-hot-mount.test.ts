@@ -193,6 +193,35 @@ describe('ACP session MCP hot-mount', () => {
     await session.close();
   });
 
+  it('keeps the internal display name out of the native hot-reload request', async () => {
+    const fake = createFakeAcpAgent({ mcpHotReload: true, resume: true });
+    const labelledHelper: AcpMcpServer = { ...helperServer, displayName: 'Cindy 助手' };
+    let currentServers: AcpMcpServer[] = [labelledHelper];
+
+    const session = await openAcpSession({
+      transport: fake.transport,
+      cwd: '/repo',
+      clientInfo: { name: 'cindy-test', version: '1.0.0' },
+      mcpServers: currentServers,
+      resolveMcpServers: async () => ({
+        servers: currentServers,
+        commit: vi.fn(),
+        discard: vi.fn(),
+      }),
+    });
+
+    currentServers = [labelledHelper, { ...slackServer, displayName: 'Slack 助手' }];
+    await expect(session.syncMcpServers()).resolves.toMatchObject({ status: 'synced' });
+
+    const rpc = fake.sent.find((msg) => msg.method === ACP_SET_MCP_SERVERS_METHOD);
+    const params = rpc?.params as AcpRecord;
+    expect((params.mcpServers as AcpMcpServer[]).map((server) => [server.name, server.displayName])).toEqual([
+      ['cindy_helper', undefined],
+      ['cindy_slack', undefined],
+    ]);
+    await session.close();
+  });
+
   it('falls back to requires-recycle when native _session/set_mcp_servers RPC fails on a resumable harness', async () => {
     const fake = createFakeAcpAgent({ mcpHotReload: true, resume: true, failSetMcpServers: true });
     const commit = vi.fn();

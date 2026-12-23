@@ -1364,7 +1364,7 @@ export class AcpSession {
       try {
         await this.connection.request(ACP_SET_MCP_SERVERS_METHOD, {
           sessionId: this.id,
-          mcpServers: accepted,
+          mcpServers: accepted.map(toWireMcpServer),
         });
       } catch (error) {
         this.logger?.warn('acp: native MCP hot-reload failed; falling back to recycle if resumable', {
