@@ -352,8 +352,7 @@ export class WindowsDisplayModesManager {
       }
 
       if (saved && saved.device.toLowerCase() !== parsed.device.toLowerCase()) {
-        this.savedRestore.delete(displayId);
-        saved = undefined;
+        throw new Error('DESKTOP_DISPLAY_CHANGED');
       }
 
       const matchingSavedOriginal =

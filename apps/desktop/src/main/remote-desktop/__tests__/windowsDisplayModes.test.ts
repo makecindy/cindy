@@ -365,6 +365,10 @@ describe('windowsDisplayModesCore', () => {
     ).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
     currentDevice = '\\\\.\\DISPLAY2';
     await expect(
+      manager.set('disp-1', currentRect, '384002160', vi.fn(), { temporary: true }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_CHANGED');
+    expect(calls.filter((args) => args[0] === '--display-mode')).toHaveLength(1);
+    await expect(
       manager.set('disp-1', currentRect, '384002160', vi.fn(), { restoringOriginal: true }),
     ).rejects.toThrow('DESKTOP_DISPLAY_CHANGED');
 
@@ -523,6 +527,92 @@ describe('windowsDisplayModesCore', () => {
     ).resolves.toMatchObject({ display: { width: 1920, height: 1080 } });
     expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(0);
     expect(calls.filter((args) => args[0] === '--display-mode' && args[1] === currentDevice)).toHaveLength(0);
+  });
+
+  it('rejects a second temporary switch after a device change and preserves the replacement device', async () => {
+    let rect: WindowsDisplayRect = { x: 0, y: 0, width: 3840, height: 2160 };
+    let currentDevice = '\\\\.\\DISPLAY1';
+    const calls: string[][] = [];
+    const run = vi.fn<WindowsDisplayModesExec>(async (_file, args) => {
+      calls.push(args);
+      if (args[0] === '--display-modes') {
+        const value = JSON.parse(modesJson(rect.width, rect.height)) as Record<string, unknown>;
+        value.device = currentDevice;
+        return { stdout: JSON.stringify(value) };
+      }
+      if (args[0] === '--display-mode') {
+        if (args[2] === '192001080') rect = { x: 0, y: 0, width: 1920, height: 1080 };
+        if (args[2] === '256001440') rect = { x: 0, y: 0, width: 2560, height: 1440 };
+        return { stdout: 'ready\n' };
+      }
+      if (args[0] === '--display-mode-restore') {
+        rect = { x: 0, y: 0, width: Number(args[2]), height: Number(args[3]) };
+        return { stdout: 'ready\n' };
+      }
+      throw new Error(`unexpected args: ${args.join(' ')}`);
+    });
+    const manager = new WindowsDisplayModesManager(() => 'C:\\win-input.exe', run);
+    const controller = new RemoteDesktopController({
+      authorized: () => true,
+      capabilities: async () => ({
+        version: 1,
+        enabled: true,
+        canControl: true,
+        platform: 'win32',
+        displayModes: true,
+        displays: [{ id: '1', name: 'Display 1', width: rect.width, height: rect.height }],
+      }),
+      frame: async () => null,
+      startInput: async () => {},
+      input: async () => true,
+      stopInput: () => {},
+      stopVideo: () => {},
+      offer: async () => 'answer',
+      changed: () => {},
+      displayModes: (id) => manager.read(id, rect),
+      displayPresent: async () => true,
+      resolution: async (id, modeId, beforeChange, expected) => {
+        await manager.set(id, rect, modeId, beforeChange, { temporary: Boolean(expected) });
+        if (expected) await waitForWindowsDisplayRect(() => rect, expected, beforeChange);
+      },
+      restoreResolution: async (id, modeId, beforeChange, expected) => {
+        await manager.set(id, rect, modeId, beforeChange, { restoringOriginal: true });
+        await waitForWindowsDisplayRect(() => rect, expected, beforeChange);
+      },
+    });
+
+    const started = (await controller.request('peer', {
+      op: 'start',
+      displayId: '1',
+      control: true,
+    })) as { lease: string };
+    await controller.request('peer', {
+      op: 'resolution',
+      lease: started.lease,
+      modeId: '192001080',
+      temporary: true,
+      control: true,
+    });
+    currentDevice = '\\\\.\\DISPLAY2';
+
+    await expect(
+      controller.request('peer', {
+        op: 'resolution',
+        lease: started.lease,
+        modeId: '256001440',
+        temporary: true,
+        control: true,
+      }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_CHANGED');
+
+    await controller.stopAndRestore();
+    expect(rect).toEqual({ x: 0, y: 0, width: 1920, height: 1080 });
+    expect(calls.filter((args) => args[0] === '--display-mode' && args[1] === currentDevice)).toHaveLength(0);
+    expect(calls.filter((args) => args[0] === '--display-mode-restore')).toHaveLength(0);
+
+    await expect(
+      controller.request('peer', { op: 'start', displayId: '1', control: true }),
+    ).resolves.toMatchObject({ display: { width: 1920, height: 1080 } });
   });
 
   it('rejects a mode-id mismatch when the restore rectangle is unavailable', async () => {
