@@ -5,6 +5,10 @@ import type { ProviderGroupEligibilityContext } from '../../../../../desktop/src
 
 type EligibilityDeps = Parameters<typeof createAutomaticContinueEligibility>[0];
 type SessionSnapshot = Awaited<ReturnType<EligibilityDeps['readSession']>>;
+type Failure = Extract<ProviderGroupEligibilityContext, { kind: 'failure' }>;
+
+export type ProviderGroupHostEligibilityContext = Exclude<ProviderGroupEligibilityContext, Failure>
+  | (Omit<Failure, 'token'> & { token?: number });
 
 export interface ProviderGroupLocalLoadSources {
   listTurnRunningSessions(): readonly string[];
@@ -46,7 +50,7 @@ export function createProviderGroupLocalLoad(sources: ProviderGroupLocalLoadSour
 }
 
 export function createProviderGroupRebalanceEligibility(sources: ProviderGroupEligibilitySources, live: () => boolean) {
-  const eligibility = createAutomaticContinueEligibility({
+  const create = (owned: boolean) => createAutomaticContinueEligibility({
     ownerEpoch: sources.ownerKey,
     isPaused: sources.isPaused,
     readSession: sources.readSession,
@@ -59,12 +63,15 @@ export function createProviderGroupRebalanceEligibility(sources: ProviderGroupEl
       const shadowed = sources.companionShadow();
       return shadowed ? await sources.readCompanion(sessionId, shadowed) : null;
     },
-    ownsCompanionInput: sources.ownsCompanionInput,
-    ownsScheduledQuotaInput: sources.ownsScheduledQuotaInput,
+    ownsCompanionInput: owned ? sources.ownsCompanionInput : () => false,
+    ownsScheduledQuotaInput: owned ? sources.ownsScheduledQuotaInput : () => false,
   });
-  return async (sessionId: string, context: ProviderGroupEligibilityContext = { kind: 'rebalance' }): Promise<boolean> => {
+  const proven = create(true), unproven = create(false);
+  return async (sessionId: string, context: ProviderGroupHostEligibilityContext = { kind: 'rebalance' }): Promise<boolean> => {
     if (!live()) return false;
-    const eligible = await eligibility.providerGroup(sessionId, context);
+    const eligible = context.kind !== 'failure' ? await proven.providerGroup(sessionId, context)
+      : context.token !== undefined && context.lease ? await proven.providerGroup(sessionId, { ...context, token: context.token })
+        : await unproven.providerGroup(sessionId, { kind: 'failure', token: Number.NaN, lease: null, ...(context.reason ? { reason: context.reason } : {}) });
     return eligible && live();
   };
 }

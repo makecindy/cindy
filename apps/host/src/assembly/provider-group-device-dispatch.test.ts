@@ -231,7 +231,7 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
     profileDir: host.profile, admission: () => host.lease, held: () => state.held,
     holdGeneration: () => state.generation, assertExclusiveWriter() {}, live: () => true,
     assertDeviceAuthorized() { assert.fail('local task has no controller'); },
-    isMakerTurnRunning: () => false, storage, scheduling,
+    isMakerTurnRunning: () => false, isEligible: async () => true, storage, scheduling,
     locator: { resolveImplicitProvider: async () => null },
     rebalance: { plan: async () => state.plan, failed() {} },
     ...(options.moves ? {

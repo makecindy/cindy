@@ -35,6 +35,7 @@ export interface ProviderGroupContinuityTurn {
   readonly signal: AbortSignal;
   check(): void;
   cool(memberKey: string, decision: Switching, signals: InterruptedTurnErrorSignals): void;
+  returned(agentDeviceId: string): void;
 }
 
 export type ProviderGroupTargetMove<T> = { moved: true; value: T } | { moved: false; error: unknown };
@@ -107,7 +108,17 @@ export function createProviderGroupContinuity(sleep: ProviderGroupSleep = pause,
       return { reason: cooling ? 'cooling' : state.state };
     }
 
-    async function awaitReturn(target: ProviderGroupContinuityTarget, options: { knownOffline?: boolean; connectionLost?: boolean; knownDown?: boolean }) {
+    type Wait = { knownOffline?: boolean; connectionLost?: boolean; knownDown?: boolean };
+    async function awaitReturn(target: ProviderGroupContinuityTarget, options: Wait) {
+      const outcome = await waitFor(target, options);
+      if (outcome === 'back' && target.agentDeviceId) {
+        turn.returned(target.agentDeviceId);
+        settle();
+      }
+      return outcome;
+    }
+
+    async function waitFor(target: ProviderGroupContinuityTarget, options: Wait) {
       if (!target.agentDeviceId) return 'gone' as const;
       if (!options.knownOffline) {
         const first = await probe(target);

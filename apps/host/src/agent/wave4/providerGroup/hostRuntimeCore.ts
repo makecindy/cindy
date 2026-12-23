@@ -264,6 +264,8 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
             isMakerTurnRunning: executionSources.isMakerTurnRunning,
             ...(executionSources.relocate ? { relocate: executionSources.relocate } : {}),
             ...(executionSources.sleep ? { sleep: executionSources.sleep } : {}),
+            ...(executionSources.readBoundSubscriptionBelowReserve
+              ? { readBoundSubscriptionBelowReserve: executionSources.readBoundSubscriptionBelowReserve } : {}),
             isEligible: (sessionId, context) => inputs.session.isEligible(sessionId, context),
             profileDir: sources.profileDir,
             admission: () => scope.admission(),

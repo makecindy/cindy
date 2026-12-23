@@ -29,6 +29,7 @@ import { captureDomainAdmission, type DomainAdmissionLease } from '../../../asse
 import { isMixedOpenAiPoolRoute } from '../../send-preflight.js';
 import { reserveMixedAccount, type AcquireMixedAccount } from './mixedPoolCore.js';
 import { createProviderGroupContinuity, type ProviderGroupSleep } from './continuityCore.js';
+import type { ProviderGroupHostEligibilityContext } from './ownerLoadCore.js';
 import type { ProviderGroupHostRebalance } from './rebalanceCore.js';
 import { moveForRebalance, moveToMember, type ProviderGroupMemberMove, type ProviderGroupRebalanceMove, type ProviderGroupRelocation } from './rebalanceMoveCore.js';
 
@@ -87,10 +88,12 @@ export interface ProviderExecutionSources {
   isMakerTurnRunning(sessionId: string): boolean;
   relocate?(sessionId: string, route: ProviderGroupRelocation, check: Check): Promise<void>;
   sleep?: ProviderGroupSleep;
+  readBoundSubscriptionBelowReserve?(providerId: string, sessionId: string, model: string, reservePercent: number,
+    nativeSessionId?: string | null): Promise<boolean | undefined>;
 }
 
 export interface ProviderExecutionPorts extends ProviderExecutionSources {
-  isEligible(sessionId: string, context: ProviderGroupEligibilityContext): Promise<boolean>;
+  isEligible(sessionId: string, context: ProviderGroupHostEligibilityContext): Promise<boolean>;
   profileDir: string;
   admission(): Lease | null;
   held(): boolean;
@@ -273,6 +276,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       const turn = config && relocate ? continuity.open({
         sessionId: id, providerId, config, agentKind, model, pick: { reservePercent, ...scoped },
         router, directory: runtime.directory, signal: AbortSignal.any([signal, stopping.signal]), check: current, cool,
+        returned: device => connections.set(device, runtime.captureRemoteAccess(device)),
       }) : null;
       const member = (key: string) => config?.members.some(entry => entry.key === key) === true;
       function moveTo(from: string, restorable: (key: string) => boolean) {
@@ -292,13 +296,19 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         };
       }
       const belowReserve = (): never => throwIpcError('MODEL_SELECTION_UNAVAILABLE', formatUnavailableModelGroup('', ['belowReserve']));
+      const failure = (signals: InterruptedTurnErrorSignals): ProviderGroupHostEligibilityContext =>
+        ({ kind: 'failure', ...(signals.reason ? { reason: signals.reason } : {}) });
+      let cleared = null as { binding: typeof expected; access: () => boolean } | null;
       async function moveAway(bound: ProviderGroupMember, eligible: boolean) {
         if (!turn || (!eligible && !reserve)) return;
         let below: boolean | undefined;
-        if (reserve && bound.agentDeviceId && !isProviderShareAgentDeviceId(bound.agentDeviceId)) {
-          below = await withTimeout(runtime.remoteClient().boundReserve(bound.agentDeviceId, bound.providerId, id, model, reserve.percent),
-            PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
+        const device = bound.agentDeviceId, local = ports.readBoundSubscriptionBelowReserve;
+        const access = device ? runtime.captureRemoteAccess(device) : () => true;
+        if (reserve && (device ? !isProviderShareAgentDeviceId(device) : local && !row.agentDeviceId)) {
+          below = await withTimeout(device ? runtime.remoteClient().boundReserve(device, bound.providerId, id, model, reserve.percent)
+            : local!(row.providerId!, id, model, reserve.percent, nativeId), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
           current();
+          if (below === false) cleared = { binding: expected, access };
         }
         const away = below ? { reason: 'below-reserve' } : await turn.moveAwayReason(bound.key, below === false ? undefined : reserve?.percent);
         if (away === null) return;
@@ -318,23 +328,17 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         if (outcome.failed) await settleMove({ moved: false });
         if (reserveBlocked) belowReserve();
       }
-      async function recover(failure: Recovery) {
-        const { route: failed, decision, signals } = failure;
+      async function recover({ route: failed, decision, signals, error }: Recovery) {
         const target = { key: failed.memberKey, providerId: failed.providerId, agentDeviceId: failed.agentDeviceId };
-        const eligible = await ports.isEligible(id, context);
+        const eligible = await ports.isEligible(id, failure(signals));
         current();
-        if (!turn || !eligible) throw failure.error;
-        if (decision.connection && target.agentDeviceId) {
-          const outcome = await turn.awaitReturn(target, { connectionLost: decision.connection === 'lost', knownDown: true });
-          if (outcome === 'back') {
-            connections.set(target.agentDeviceId, runtime.captureRemoteAccess(target.agentDeviceId));
-            return;
-          }
-        }
+        if (!turn || !eligible) throw error;
+        if (decision.connection && target.agentDeviceId
+          && await turn.awaitReturn(target, { connectionLost: decision.connection === 'lost', knownDown: true }) === 'back') return;
         if (decision.cool) cool(target.key, decision, signals);
         runtime.directory.invalidate(target.agentDeviceId ?? '', { providerIds: [target.providerId] });
         const outcome = await turn.switchAway(target.key, moveTo(target.key, member));
-        if (!outcome.moved) throw failure.error;
+        if (!outcome.moved) throw error;
         await settleMove(outcome.value);
       }
       let rebalanced = false;
@@ -379,9 +383,9 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         handOff ??= track();
         current();
         if (recovery) {
-          const failure: Recovery = recovery;
+          const failed: Recovery = recovery;
           recovery = null;
-          await recover(failure);
+          await recover(failed);
         }
         const route: ExecutionRoute = { providerId, agentDeviceId: null };
         if (config) {
@@ -392,7 +396,9 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           if (resuming || (original && !excluded.size)) {
             for (const member of config.members) if (member.key !== (original?.memberKey ?? 'local')) exclude.add(member.key);
           }
-          const pick = await router.pick({ providerId, model, agentKind, reservePercent, exclude,
+          const release = cleared !== null && isDeepStrictEqual(bindings.readProviderGroupBinding(id), cleared.binding) && cleared.access();
+          cleared = null;
+          const pick = await router.pick({ providerId, model, agentKind, reservePercent: release ? undefined : reservePercent, exclude,
             ...(peer ? { ownComputer: true } : { localTask: true }), fresh: true, reserveFor: id });
           current();
           if (pick.kind === 'unavailable') throw providerGroupUnavailableError(pick);
@@ -468,6 +474,10 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             return result.result;
           }
           if (result.kind !== 'not-started') refused();
+          if (sent) {
+            try { account?.failure(result.error); } catch {}
+            throw result.error;
+          }
           if (route.agentDeviceId) {
             if (destination?.()) check();
             live = false;
@@ -481,7 +491,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           const retryAccount = account?.failure(result.error);
           if (decision.action !== 'switch') throw result.error;
           if (resuming) {
-            if (sent || !turn || !config?.autoSwitch || !route.memberKey) throw result.error;
+            if (!turn || !config?.autoSwitch || !route.memberKey) throw result.error;
             recovery = { route: { ...route, memberKey: route.memberKey }, decision, signals, error: result.error };
             continue;
           }
@@ -490,6 +500,9 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             continue;
           }
           if (!config?.autoSwitch || !route.memberKey) throw result.error;
+          const eligible = await ports.isEligible(id, failure(signals));
+          current();
+          if (!eligible) throw result.error;
           excluded.add(route.memberKey);
           router.markTried(id, route.memberKey);
           if (decision.cool) cool(route.memberKey, decision, signals);

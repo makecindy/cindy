@@ -40,6 +40,7 @@ import {
   createProviderExecutionCore, type ExecutionTurn, type ProviderExecutionPorts, type ProviderExecutionSources,
 } from './executionCore.js';
 import { createProviderGroupHostInputs, type ProviderGroupOwnerInputs, type ProviderGroupOwnerServices } from './hostInputsCore.js';
+import { createProviderGroupRebalanceEligibility, type ProviderGroupEligibilitySources } from './ownerLoadCore.js';
 import { createProviderGroupHostRuntime, createProviderGroupWriterSlot } from './hostRuntimeCore.js';
 
 async function openProfile(ownerId = 'owner-a') {
@@ -93,6 +94,7 @@ const codex = { id: 'openai', name: 'OpenAI', source: 'builtin', connected: true
 } as unknown as ReturnType<typeof claude>;
 
 const SHARE = { ...LOCAL, key: 'share:a:anthropic', kind: 'share', agentDeviceId: 'share:a' } as const;
+const COMPANION = { role: 'canonical', profileStatus: 'active', hiddenAt: null, shadowed: false };
 const DESK = { ...MINI, key: 'device:desk:anthropic-desk', agentDeviceId: 'desk', providerId: 'anthropic-desk' };
 
 function attachGuest(t: TestContext, state: { generation: number; held: boolean; lease: boolean }) {
@@ -132,7 +134,7 @@ const DAY = 24 * 60 * 60_000;
 const week = (used: number) => ({ updatedAt: Date.now(), fiveHour: null, sevenDay: { utilization: used, resetsAt: (Date.now() + DAY) / 1000 },
   scoped: [], rateLimitStatus: 'allowed', representativeClaim: null });
 
-interface Sources { execution?: boolean; relocate?: boolean; unusable?: boolean }
+interface Sources { execution?: boolean; relocate?: boolean; unusable?: boolean; localReserve?: boolean }
 
 async function fixture(t: TestContext, mixed = false, withGuest = false, sources: Sources = {}) {
   const id = 'turn-' + crypto.randomUUID(), ownerId = 'owner-' + id;
@@ -146,6 +148,8 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
     localWeek: null as number | null, miniWeek: null as number | null, beforeMiniUsage: () => {},
     relocations: [] as string[], relocateFails: false, relocateFailures: 0, beforeRelocate: () => {}, queued: new Set<string>(),
     miniOnline: true, miniSeenAgo: 0, miniStale: false, desk: false, boundReserve: undefined as boolean | undefined, paused: false,
+    afterBoundReserve: async () => {}, localReserve: undefined as boolean | undefined, localReads: [] as unknown[][],
+    relocateError: null as Error | null, source: 'user',
     sleeps: [] as number[], onSleep: async (_ms: number, _signal: AbortSignal) => {},
     cooling: [] as Promise<void>[], opened: [] as ProviderGroupOwnerInputs[], warnings: [] as string[], commands: [] as HostProviderGroupCommandSources[],
   };
@@ -174,7 +178,10 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
         if (name === 'maker:usage:claude-subscription') return { ok: true as const, result: { providerId: DESK.providerId, ...week(20) } };
       }
       assert.equal(peer, 'mini');
-      if (name === PROVIDER_GROUP_REMOTE_CHANNEL && state.boundReserve !== undefined) return { ok: true as const, result: { belowReserve: state.boundReserve } };
+      if (name === PROVIDER_GROUP_REMOTE_CHANNEL && state.boundReserve !== undefined) {
+        await state.afterBoundReserve();
+        return { ok: true as const, result: { belowReserve: state.boundReserve } };
+      }
       if (mixed && name === 'maker:provider:list') return { ok: true as const, result: { providers: [codex] } };
       if (name === 'maker:usage:claude-subscription' && state.miniWeek !== null) {
         state.beforeMiniUsage();
@@ -214,9 +221,9 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
     readPoolView: async () => ({ accounts: [] }),
     readLocalLoadRoutes: async () => [],
     eligibility: {
-      isPaused: () => state.paused, readSession: async () => ({ source: 'user', status: 'active' }) as never, isShared: () => false,
-      goal: () => ({ ownsAutomaticRecovery: async () => false }), companionShadow: () => null, readCompanion: async () => null,
-      ownsCompanionInput: () => false, ownsScheduledQuotaInput: () => false,
+      isPaused: () => state.paused, readSession: async () => ({ source: state.source, status: 'active' }) as never, isShared: () => false,
+      goal: () => ({ ownsAutomaticRecovery: async () => false }), companionShadow: () => () => false, readCompanion: async () => COMPANION,
+      ownsCompanionInput: () => state.source === 'bot', ownsScheduledQuotaInput: () => false,
     },
     ownerKey: activeOwnerScopeKey,
     currentDeviceId: () => 'fixture-device',
@@ -272,6 +279,12 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
       state.sleeps.push(ms);
       await state.onSleep(ms, signal);
     },
+    ...(sources.localReserve === false ? {} : {
+      async readBoundSubscriptionBelowReserve(...args) {
+        state.localReads.push(args);
+        return state.localReserve;
+      },
+    }),
     ...(sources.relocate === false ? {} : {
       async relocate(sessionId, route, check) {
         state.beforeRelocate();
@@ -280,7 +293,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
         if (state.relocateFails) throw new Error('history copy failed');
         if (state.relocateFailures > 0) {
           state.relocateFailures--;
-          throw new Error('history copy failed');
+          throw state.relocateError ?? new Error('history copy failed');
         }
         db.update(sessions).set({ providerId: route.providerId, agentDeviceId: route.agentDeviceId }).where(eq(sessions.id, sessionId)).run();
         check();
@@ -478,8 +491,9 @@ test('mixed pool switches API key to subscription and pins the native continuati
     assert.equal(state.running, 1);
     assert.equal(readAccountBinding('task:' + id, 'openai')?.accountId, route.accountId);
     attempts.push(route.apiConnectionId ?? route.accountId!);
+    if (route.apiConnectionId) return limited;
     send();
-    return route.apiConnectionId ? limited : accepted('ok');
+    return accepted('ok');
   });
   assert.deepEqual(attempts, ['work-key', 'default']);
   assert.deepEqual([state.accounts, state.running, state.failures, state.successes], [2, 0, 1, 1]);
@@ -1066,11 +1080,11 @@ test('a turn already handed to the send path does not hold up the owner change, 
   assert.deepEqual([f.state.releases, f.core.isRunning(f.id)], [1, false]);
 });
 
-async function continuing(t: TestContext, group: { members?: (typeof LOCAL | typeof MINI)[]; autoSwitch?: boolean } = {}, sources: Sources = {}) {
+async function continuing(t: TestContext, group: { members?: (typeof LOCAL | typeof MINI)[]; autoSwitch?: boolean } = {}, sources: Sources = {}, on = MINI_KEY) {
   const f = await fixture(t, false, false, sources);
   await f.storage.groups.writeProviderGroup('anthropic', { members: [LOCAL, MINI], autoSwitch: true, ...group });
-  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: MINI_KEY }, Date.now(), host.lease.assertCurrent);
-  host.db.drizzle.update(sessions).set({ providerId: MINI.providerId, agentDeviceId: 'mini' }).where(eq(sessions.id, f.id)).run();
+  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: on }, Date.now(), host.lease.assertCurrent);
+  if (on === MINI_KEY) host.db.drizzle.update(sessions).set({ providerId: MINI.providerId, agentDeviceId: 'mini' }).where(eq(sessions.id, f.id)).run();
   f.core.runtime.directory.invalidate('mini');
   const sent: string[] = [];
   const turnFor = async (extra: Partial<ExecutionTurn> = {}): Promise<ExecutionTurn> => ({ ...f.turn, phase: 'continue', row: await f.row(), ...extra });
@@ -1134,22 +1148,66 @@ test('a continuation below its smart-routing reserve moves away, and with no mem
   }
 });
 
-test('the bound computer decides its own reserve: below moves even with spare usage here, and not below never moves the task', async t => {
-  for (const below of [true, false]) {
+test('the bound computer decides its own reserve: below moves even with spare usage here, not below sends there even when read below here, and no answer leaves the reading here in charge', async t => {
+  for (const [answer, used, stays] of [[true, 10, false], [false, 10, true], [false, 80, true], [undefined, 80, false]] as const) {
     const f = await continuing(t);
     f.reserve(30);
-    f.state.miniWeek = 10;
-    f.state.boundReserve = below;
+    f.state.miniWeek = used;
+    f.state.boundReserve = answer;
     assert.equal(await f.core.execute(await f.turnFor(), f.send('sent')), 'sent');
-    assert.deepEqual([f.sent, f.state.relocations.length, await f.where()], below ? [['local'], 1, ON_LOCAL] : [[MINI_KEY], 0, ON_MINI]);
+    assert.deepEqual([f.sent, f.state.relocations.length, await f.where()], stays ? [[MINI_KEY], 0, ON_MINI] : [['local'], 1, ON_LOCAL], String(answer));
+    assert.deepEqual(f.state.localReads, []);
   }
-  const f = await continuing(t);
-  f.reserve(30);
-  f.state.miniWeek = 80;
-  f.state.boundReserve = false;
-  await assert.rejects(f.core.execute(await f.turnFor(), f.send('sent')), /REMOTE_AGENT_GROUP_UNAVAILABLE/);
-  assert.deepEqual([f.sent, f.state.relocations.length, await f.where()], [[], 0, ON_MINI]);
 });
+
+test('this computer answers for its own reserve the same way, and without an answer or a reader the usage read here decides', async t => {
+  for (const [answer, used, reader, stays] of [[true, 10, true, false], [false, 80, true, true], [undefined, 80, true, false], [undefined, 80, false, false]] as const) {
+    const f = await continuing(t, {}, reader ? {} : { localReserve: false }, 'local');
+    f.reserve(30);
+    f.state.localWeek = used;
+    f.state.miniWeek = 10;
+    f.state.localReserve = answer;
+    assert.equal(await f.core.execute(await f.turnFor(), f.send('sent')), 'sent');
+    assert.deepEqual([f.sent, f.state.relocations.length, await f.where()], stays ? [['local'], 0, ON_LOCAL] : [[MINI_KEY], 1, ON_MINI], String(answer));
+    assert.deepEqual(f.state.localReads, reader ? [['anthropic', f.id, 'claude-fable-5-2', 30, null]] : []);
+  }
+});
+
+for (const lost of ['the binding is replaced', 'the link to that computer closes'] as const) {
+  test(`a computer that says it is above its reserve is held to the reserve read here when ${lost} after it answers`, async t => {
+    const f = await continuing(t);
+    f.reserve(30);
+    f.state.miniWeek = 80;
+    f.state.boundReserve = false;
+    f.state.afterBoundReserve = async () => {
+      if (lost === 'the link to that computer closes') f.state.peerEpoch++;
+      else await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: 'local' }, Date.now(), host.lease.assertCurrent, f.binding());
+    };
+    await assert.rejects(f.core.execute(await f.turnFor(), f.send('bad')), lost === 'the binding is replaced' ? /UNSUPPORTED_CAPABILITY/ : /REMOTE_AGENT_GROUP_UNAVAILABLE/);
+    assert.deepEqual([f.sent, f.state.relocations, f.binding()?.memberKey], [[], [], lost === 'the binding is replaced' ? 'local' : MINI_KEY]);
+  });
+}
+
+for (const elsewhere of ['the history moves to another computer first', 'the computer refuses before sending and another is picked'] as const) {
+  test(`a computer's own word on its reserve does not carry over when ${elsewhere}`, async t => {
+    const f = await continuing(t);
+    f.reserve(30);
+    f.state.boundReserve = false;
+    f.state.miniWeek = 80;
+    const attempts: string[] = [];
+    let turn = await f.turnFor();
+    if (elsewhere === 'the history moves to another computer first') {
+      f.state.miniOnline = false;
+      f.state.miniSeenAgo = 10 * 60_000;
+      f.state.beforeRelocate = () => { f.state.localWeek = 90; };
+    } else {
+      f.state.localWeek = 90;
+      turn = { ...turn, phase: 'retry' };
+    }
+    await assert.rejects(f.core.execute(turn, async route => { attempts.push(route.memberKey!); return limited; }), /REMOTE_AGENT_GROUP_UNAVAILABLE/);
+    assert.deepEqual([attempts, f.state.relocations.length], elsewhere === 'the history moves to another computer first' ? [[], 1] : [[MINI_KEY], 0]);
+  });
+}
 
 test('a continuation on a computer out of quota moves before sending, but not while that computer reports a stale catalog', async t => {
   for (const stale of [false, true]) {
@@ -1314,5 +1372,73 @@ for (const stop of ['the user stops the task', 'the core closes', 'the owner ret
     await assert.rejects(running);
     assert.deepEqual([f.state.sleeps.length, f.sent, f.state.relocations, await f.where()], [1, [], [], ON_MINI]);
     assert.equal(f.core.isRunning(f.id), false);
+  });
+}
+
+for (const kind of ['another account', 'another computer', 'a moved history'] as const) {
+  test(`a refusal that comes after the send point is never retried on ${kind}: the error passes through and every hold is released`, async t => {
+    const f = kind === 'another account' ? await fixture(t, true) : kind === 'another computer' ? await fixture(t) : await continuing(t);
+    const attempts: string[] = [];
+    await assert.rejects(f.core.execute({ ...f.turn, phase: kind === 'a moved history' ? 'continue' : 'retry', row: await f.row() }, async (route, send) => {
+      attempts.push(route.memberKey ?? route.accountId!);
+      send();
+      return limited;
+    }), error => error === limited.error);
+    assert.deepEqual([attempts.length, f.state.releases, f.state.running, f.state.relocations, f.core.isRunning(f.id)], [1, 1, 0, [], false]);
+    assert.deepEqual([f.state.accounts, f.state.failures], kind === 'another account' ? [1, 1] : [0, 0]);
+    for (const key of ['local', MINI_KEY]) assert.equal(f.core.runtime.router.running('anthropic', key), 0);
+  });
+}
+
+test('a bot task refused before sending is not moved without the recovery token and lease, whatever the reason, and the error passes through', async t => {
+  for (const reason of [undefined, 'remote_agent_lost', 'remote_agent_closed']) {
+    for (const phase of ['continue', 'retry'] as const) {
+      const f = await continuing(t);
+      f.state.source = 'bot';
+      const error = Object.assign(new Error('quota'), { sdkError: 'rate_limit' }, reason ? { reason } : {});
+      const attempts: string[] = [];
+      await assert.rejects(f.core.execute(await f.turnFor({ phase }), async route => {
+        attempts.push(route.memberKey!);
+        return { kind: 'not-started', error };
+      }), thrown => thrown === error);
+      assert.deepEqual([attempts, f.state.relocations, await f.where()], [[MINI_KEY], [], ON_MINI], `${reason} ${phase}`);
+    }
+  }
+});
+
+test('failure eligibility follows the desktop: a bot task needs both the recovery token and lease and never moves after its route was lost, other tasks need neither', async () => {
+  const lease = {};
+  const source = { value: 'bot' };
+  const sources: ProviderGroupEligibilitySources = {
+    ownerKey: () => 'owner', isPaused: () => false, readSession: async () => ({ source: source.value, status: 'active' }), isShared: () => false,
+    goal: () => ({ ownsAutomaticRecovery: async () => false }), companionShadow: () => () => false, readCompanion: async () => COMPANION,
+    ownsCompanionInput: (_, context) => context.kind === 'failure' && (context.token === 7 || context.lease === lease), ownsScheduledQuotaInput: () => true,
+  };
+  const eligible = createProviderGroupRebalanceEligibility(sources, () => true);
+  const contexts = [
+    { kind: 'failure', token: 7, lease }, { kind: 'failure', token: 7, lease, reason: 'remote_agent_lost' },
+    { kind: 'failure', token: 7, lease, reason: 'remote_agent_closed' }, { kind: 'failure', token: 7 }, { kind: 'failure', lease }, { kind: 'failure' },
+  ] as const;
+  assert.deepEqual(await Promise.all(contexts.map(context => eligible('s', context))), [true, false, false, false, false, false]);
+  source.value = 'user';
+  assert.deepEqual(await Promise.all(contexts.map(context => eligible('s', context))), [true, true, true, true, true, true]);
+});
+
+for (const path of ['waiting for the bound computer', 'waiting for a target that dropped mid-move'] as const) {
+  test(`a computer that comes back on a new link after ${path} gets the message on that link`, async t => {
+    const back = path === 'waiting for the bound computer';
+    const f = back ? await continuing(t) : await continuing(t, {}, {}, 'local');
+    if (back) f.state.miniOnline = false;
+    else {
+      f.state.localWeek = 100;
+      f.state.relocateFailures = 1;
+      f.state.relocateError = unreachable().error;
+    }
+    f.state.onSleep = async () => {
+      f.state.miniOnline = true;
+      f.state.peerEpoch++;
+    };
+    assert.equal(await f.core.execute(await f.turnFor(), f.send('sent')), 'sent');
+    assert.deepEqual([f.state.sleeps.length, f.sent, f.state.relocations.length, await f.where()], [1, [MINI_KEY], back ? 0 : 2, ON_MINI]);
   });
 }
