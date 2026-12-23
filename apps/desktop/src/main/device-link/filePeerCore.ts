@@ -37,6 +37,8 @@ import {
   type FilePeerRequest,
   type NormalizedFilePeerPreview,
   shortDeviceRef,
+  parseChunkTransferCaps,
+  type ChunkTransferCaps,
 } from '@cindy/device-link';
 import { FILE_PEER_LOCAL, type FilePeerCommand } from '../../shared/filePeer';
 import {
@@ -1641,6 +1643,7 @@ interface PeerAttachmentCaps {
   taskCopy?: boolean;
   taskMaxBytes?: number;
   largeAttachments?: boolean;
+  chunk?: ChunkTransferCaps;
 }
 async function peerAttachmentCaps(
   peer: string,
@@ -1672,6 +1675,7 @@ async function requestPeerAttachmentCaps(
     taskCopy: taskReply,
     ...(taskMaxBytes ? { taskMaxBytes } : {}),
     largeAttachments: result.largeAttachments === true,
+    ...(taskReply ? { chunk: parseChunkTransferCaps(result) } : {}),
   };
 }
 
@@ -1680,6 +1684,13 @@ async function taskCopyPeerPartLimit(peer: string, invoke: Invoke, signal?: Abor
   if (cooldown.remaining(taskCopyCooldownKey(peer))) return null;
   const caps = await untilAborted(requestPeerAttachmentCaps(peer, invoke, true), signal).catch(() => undefined);
   return caps?.taskCopy && caps.taskMaxBytes ? caps.taskMaxBytes : null;
+}
+
+async function taskCopyPeerChunkCaps(peer: string, invoke: Invoke, signal?: AbortSignal): Promise<ChunkTransferCaps | null> {
+  refreshCooldownOwner();
+  if (cooldown.remaining(taskCopyCooldownKey(peer))) return null;
+  const caps = await untilAborted(requestPeerAttachmentCaps(peer, invoke, true), signal).catch(() => undefined);
+  return caps?.taskCopy && caps.chunk ? caps.chunk : null;
 }
 
 function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -1876,6 +1887,7 @@ return {
   tryPeerFileRange,
   tryUploadPeerAttachment,
   taskCopyPeerPartLimit,
+  taskCopyPeerChunkCaps,
   tryPeerInvoke,
   __filePeerTesting,
   ipc: {

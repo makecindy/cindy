@@ -41,6 +41,7 @@ export * from "./filePeer.js";
 export * from "./peerTransferCooldown.js";
 export * from "./peerInvoke.js";
 export * from "./peerAttachment.js";
+export * from "./chunkedTransfer.js";
 export * from "./fileAccess.js";
 export * from "./fileTransferPolicy.js";
 export * from "./filePeerRuntime.js";

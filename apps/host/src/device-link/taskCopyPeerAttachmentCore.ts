@@ -4,7 +4,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   DeviceLinkError, FILE_PEER_CHANNEL, FILE_PEER_MAX_CONNECTIONS, FILE_PEER_VERSION,
-  RPC_BODY_MAX_BYTES, buildPeerAttachmentRef, createFileReadQueue, isAttachmentOssRef,
+  CHUNK_PROBE_MAX_PARTS, RPC_BODY_MAX_BYTES, SNAPSHOT_RETENTION_MS, buildChunkProbeRequest, buildPeerAttachmentRef,
+  chunkTransferCapsFields, createFileReadQueue, isAttachmentOssRef, parseChunkProbeReply, parseChunkProbeRequest,
+  parseChunkTransferCaps, type ChunkProbePart, type ChunkTransferCapsFields,
   isProviderSharePeer, isScopedPeer, isSharedTaskMediaKey, isSharedTaskPeer,
   parseFilePeerRequest, parsePeerAttachmentRef, peerAttachmentFinishTimeoutMs,
   type FilePeerRequest, type InvokePayload, type InvokeResultPayload, type PeerAttachment,
@@ -68,6 +70,12 @@ export interface TaskMigrationUploadOptions {
   timeoutMs?: number;
 }
 
+export interface TaskMigrationProbeOptions {
+  preSend(): void;
+  signal: AbortSignal;
+  handoffId?: string;
+}
+
 export interface TaskMigrationDiscardOptions {
   preSend(): void;
   signal?: AbortSignal;
@@ -97,6 +105,9 @@ export interface TaskCopyPeerAttachmentCaps {
   maxBytes: number;
   taskAttachmentMaxBytes: number;
   idleMs: number;
+  chunkTransfer?: ChunkTransferCapsFields['chunkTransfer'];
+  partProbe?: true;
+  maxParallelParts?: number;
 }
 
 export class TaskCopyPeerUploadError extends Error {
@@ -449,6 +460,63 @@ async function readManifestFileStrict(manifestPath: string): Promise<StoredInbox
   } finally {
     await handle?.close().catch(() => {});
   }
+}
+
+export async function probeInboxAttachments(params: {
+  inboxRoot: string;
+  peer: string;
+  parts: ChunkProbePart[];
+  now?: number;
+  assertDelivery: () => void;
+}): Promise<{ present: string[] }> {
+  const { inboxRoot, peer, parts, assertDelivery } = params;
+  const now = params.now ?? Date.now();
+  const present: string[] = [];
+  for (const part of parts) {
+    assertDelivery();
+    const filePath = path.join(inboxRoot, part.ticket);
+    const manifestPath = `${filePath}.json`;
+    let entry: StoredInboxEntry | null;
+    try {
+      entry = await readManifestFileStrict(manifestPath);
+    } catch {
+      continue;
+    }
+    if (
+      !entry
+      || entry.ticket !== part.ticket
+      || entry.peer !== peer
+      || entry.sha256 !== part.sha256
+      || entry.size !== part.size
+    ) continue;
+    if (entry.complete && now - entry.createdAt >= SNAPSHOT_RETENTION_MS) {
+      await ticketQueue(`${inboxRoot}:${part.ticket}`, async () => {
+        try {
+          const current = await readManifestFileStrict(manifestPath);
+          if (
+            !current
+            || !current.complete
+            || current.ticket !== part.ticket
+            || current.peer !== peer
+            || current.sha256 !== part.sha256
+            || current.size !== part.size
+            || now - current.createdAt < SNAPSHOT_RETENTION_MS
+          ) return;
+          pinTransferEntry(inboxRoot, true)();
+          await unlinkIfPresentStrict(filePath);
+          await unlinkIfPresentStrict(manifestPath);
+        } catch {
+        }
+      }).catch(() => {});
+      continue;
+    }
+    if (!entry.complete || now - entry.createdAt >= SNAPSHOT_RETENTION_MS) continue;
+    const stat = await fs.lstat(filePath).catch(() => null);
+    if (!stat || !stat.isFile() || stat.nlink !== 1 || stat.size !== part.size) continue;
+    present.push(part.ticket);
+  }
+  assertDelivery();
+  return { present };
 }
 
 async function completeInboxAttachment(params: {
@@ -886,6 +954,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       maxBytes: maxAttachmentBytes,
       taskAttachmentMaxBytes: maxAttachmentBytes,
       idleMs,
+      ...chunkTransferCapsFields(),
     };
   }
 
@@ -992,6 +1061,15 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       lease.ticketHandoffs.delete(ticket);
       if (lease.uncommittedTickets.size === 0) lease.completedTerminalOp = true;
       return receipt;
+    }
+
+    if (op === 'probe') {
+      return probeInboxAttachments({
+        inboxRoot: lease.inboxRoot,
+        peer: lease.peer,
+        parts: parseChunkProbeRequest(rawRequest),
+        assertDelivery: () => assertLeaseDelivery(lease),
+      });
     }
 
     if (op === 'begin') {
@@ -1767,6 +1845,106 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
     return track(work);
   }
 
+  async function probeTaskMigrationParts(
+    device: string,
+    parts: ChunkProbePart[],
+    options: TaskMigrationProbeOptions,
+  ): Promise<Set<string>> {
+    if (!Array.isArray(parts)) {
+      throw migrationError('MIGRATION_INVALID_REQUEST', 'Task migration probe parts must be an array');
+    }
+    if (!options || typeof options.preSend !== 'function' || !(options.signal instanceof AbortSignal)) {
+      throw migrationError('MIGRATION_INVALID_REQUEST', 'Task migration probe requires preSend and signal');
+    }
+    if (options.handoffId !== undefined && !isValidTaskCopyHandoffId(options.handoffId)) {
+      throw migrationError('MIGRATION_INVALID_REQUEST', 'Optional handoffId must be a valid UUID');
+    }
+    const asked: ChunkProbePart[] = [];
+    try {
+      for (let start = 0; start < parts.length; start += CHUNK_PROBE_MAX_PARTS) {
+        asked.push(...parseChunkProbeRequest({ op: 'probe', parts: parts.slice(start, start + CHUNK_PROBE_MAX_PARTS) }));
+      }
+    } catch (error) {
+      throw migrationError('MIGRATION_INVALID_REQUEST', 'Task migration probe parts are invalid', error);
+    }
+    if (!asked.length) return new Set();
+    const scope = createOutboundScope(device, options.preSend, options.signal, DEFAULT_UPLOAD_TIMEOUT_MS);
+    let remoteConnection: string | null = null;
+    const work = (async () => {
+      try {
+        await scope.ensureConnectedAndPin();
+        const capsReply = await scope.invokeFilePeer(
+          { action: 'caps', purpose: 'task-copy' },
+          CONTROL_RPC_TIMEOUT_MS,
+        );
+        scope.assertBeforeSend();
+        if (!capsReply.ok) {
+          if (capsReply.error?.code === 'ACCESS_REVOKED' || capsReply.error?.code === 'REMOTE_DISABLED') {
+            throw migrationError('MIGRATION_ACCESS_REVOKED', capsReply.error?.message ?? 'Target peer authorization revoked');
+          }
+          return new Set<string>();
+        }
+        const caps = capsReply.result as {
+          version?: unknown;
+          attachments?: unknown;
+          streamTransport?: unknown;
+        } | null;
+        if (
+          !caps
+          || caps.version !== FILE_PEER_VERSION
+          || caps.attachments !== true
+          || caps.streamTransport !== true
+          || !parseChunkTransferCaps(caps).partProbe
+        ) return new Set<string>();
+        const openReply = await scope.invokeFilePeer(
+          { action: 'stream-open', purpose: 'task-copy' },
+          CONTROL_RPC_TIMEOUT_MS,
+        );
+        const opened = openReply.ok ? (openReply.result as { connection?: unknown } | null) : null;
+        if (opened && typeof opened.connection === 'string' && UUID_PATTERN.test(opened.connection)) {
+          remoteConnection = opened.connection;
+        }
+        scope.assertBeforeSend();
+        if (!remoteConnection) {
+          if (!openReply.ok && (openReply.error?.code === 'ACCESS_REVOKED' || openReply.error?.code === 'REMOTE_DISABLED')) {
+            throw migrationError('MIGRATION_ACCESS_REVOKED', openReply.error?.message ?? 'Target peer authorization revoked');
+          }
+          return new Set<string>();
+        }
+        const present = new Set<string>();
+        for (let start = 0; start < asked.length; start += CHUNK_PROBE_MAX_PARTS) {
+          scope.assertBeforeSend();
+          const batch = asked.slice(start, start + CHUNK_PROBE_MAX_PARTS);
+          const reply = await scope.invokeFilePeer(
+            {
+              action: 'stream-rpc',
+              connection: remoteConnection,
+              payload: JSON.stringify({
+                channel: FILE_PEER_CHANNEL,
+                args: [{ action: 'attachment', connection: remoteConnection, request: buildChunkProbeRequest(batch) }],
+              }),
+              timeoutMs: CONTROL_RPC_TIMEOUT_MS,
+            },
+            CONTROL_RPC_TIMEOUT_MS,
+          );
+          scope.assertBeforeSend();
+          const parsed = parseInnerStreamRpcReply(reply);
+          if (!parsed.ok) {
+            if (parsed.code === 'MIGRATION_ACCESS_REVOKED') throw migrationError(parsed.code, parsed.detail);
+            return present;
+          }
+          for (const ticket of parseChunkProbeReply(parsed.result, batch)) present.add(ticket);
+        }
+        scope.assertDelivery();
+        return present;
+      } finally {
+        await scope.bestEffortClose(remoteConnection);
+        scope.dispose();
+      }
+    })();
+    return track(work);
+  }
+
   async function discardTaskMigrationFileVerified(
     device: string,
     ref: string,
@@ -2037,6 +2215,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
     request: (peer: string, raw: unknown) => track(handleInboundRequest(peer, raw)),
     ownsConnection: (connectionId: string) => leases.has(connectionId),
     uploadTaskMigrationFile,
+    probeTaskMigrationParts,
     discardTaskMigrationFile,
     discardTaskMigrationFileVerified,
     inspectPolicy,

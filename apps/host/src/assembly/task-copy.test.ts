@@ -111,6 +111,18 @@ function fakePeer() {
       options.preSend();
       return ref;
     },
+    async probeTaskMigrationParts(device: string, parts: Array<{ ticket: string; sha256: string; size: number }>, options: { preSend(): void }) {
+      assert.equal(device, 'peer');
+      options.preSend();
+      state.calls.push('probe');
+      const present = new Set<string>();
+      for (const part of parts) {
+        const body = stored.get(part.ticket);
+        if (!body || body.length !== part.size || createHash('sha256').update(body).digest('hex') !== part.sha256) continue;
+        present.add(part.ticket);
+      }
+      return present;
+    },
     async discardTaskMigrationFile(device: string, ref: string, options: { preSend(): void }) {
       assert.equal(device, 'peer');
       options.preSend();
@@ -578,6 +590,94 @@ test('Host cancels an interrupted upload by tombstoning the peer and discarding 
   assert.equal(f.remote.cancelled, true);
   assert.equal(f.stored.size, 0);
   assert.equal(f.record()!.stage, 'cancelled');
+});
+
+test('Host resumes an interrupted copy on retry and uploads only the missing part', async t => {
+  const f = await copyFixture(t);
+  f.remote.failAfterFinish = 2;
+  await assert.rejects(f.open()(null, f.start), /MIGRATION_TRANSFER_FAILED/);
+  const pending = f.record()!;
+  assert.equal(Array.isArray(pending.peerCleanup?.files) && pending.peerCleanup.files.length, 2);
+  assert.deepEqual([f.remote.uploads, f.stored.size], [2, 2]);
+  f.remote.failAfterFinish = 0;
+  const call = f.open();
+  assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+  const settled = await call(null, { action: 'retry', sessionId: 'task' });
+  assert.equal(settled.stage, 'complete');
+  assert.deepEqual([f.remote.uploads, f.remote.calls.filter(action => action === 'probe').length], [3, 1]);
+  assert.equal(f.stored.size, 0);
+  assert.equal(f.record()!.peerCleanup, undefined);
+});
+
+test('Host resumes an interrupted copy by re-uploading only parts the peer no longer holds', async t => {
+  const f = await copyFixture(t);
+  f.remote.failAfterFinish = 2;
+  await assert.rejects(f.open()(null, f.start), /MIGRATION_TRANSFER_FAILED/);
+  assert.equal(f.stored.size, 2);
+  const [missing] = [...f.stored.keys()];
+  assert.ok(missing);
+  f.stored.delete(missing);
+  f.remote.failAfterFinish = 0;
+  const call = f.open();
+  assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+  const settled = await call(null, { action: 'retry', sessionId: 'task' });
+  assert.equal(settled.stage, 'complete');
+  assert.deepEqual([f.remote.uploads, f.remote.calls.filter(action => action === 'probe').length], [4, 1]);
+  assert.equal(f.stored.size, 0);
+  assert.equal(f.record()!.peerCleanup, undefined);
+});
+
+test('Host keeps later reusable parts in the journal if an earlier replacement upload fails again', async t => {
+  const f = await copyFixture(t);
+  f.remote.failAfterFinish = 2;
+  await assert.rejects(f.open()(null, f.start), /MIGRATION_TRANSFER_FAILED/);
+  const [missing] = [...f.stored.keys()];
+  assert.ok(missing);
+  f.stored.delete(missing);
+  const retry = async () => {
+    const call = f.open();
+    await call(null, { action: 'status', sessionId: 'task' });
+    return call(null, { action: 'retry', sessionId: 'task' });
+  };
+  f.remote.failAfterFinish = 3;
+  await assert.rejects(retry(), /MIGRATION_TRANSFER_FAILED/);
+  assert.equal(f.stored.size, 2);
+  assert.equal((await retry()).stage, 'complete');
+  assert.deepEqual([f.remote.uploads, f.stored.size], [4, 0]);
+});
+
+test('Host discards obsolete parts when the workspace changes before retry', async t => {
+  const f = await copyFixture(t);
+  f.remote.failAfterFinish = 2;
+  await assert.rejects(f.open()(null, f.start), /MIGRATION_TRANSFER_FAILED/);
+  const old = [...f.stored.keys()];
+  assert.equal(old.length, 2);
+  await fs.writeFile(path.join(f.project, 'note.md'), 'updated');
+  f.remote.failAfterFinish = 0;
+  const call = f.open();
+  await call(null, { action: 'status', sessionId: 'task' });
+  assert.equal((await call(null, { action: 'retry', sessionId: 'task' })).stage, 'complete');
+  const workspace = f.remote.received!.files.workspace;
+  assert.ok('ref' in workspace);
+  assert.notEqual(parsePeerAttachmentRef(workspace.ref)!.ticket, old[1]);
+  assert.equal(f.stored.size, 0);
+});
+
+test('Host re-sends every part on retry when the peer exposes no part probe', async t => {
+  const peer = fakePeer();
+  const host = await taskCopyHost(t, { ...peer.link, probeTaskMigrationParts: undefined });
+  const f = { ...await sourceHost(t, host), ...peer };
+  f.remote.failAfterFinish = 2;
+  await assert.rejects(f.open()(null, f.start), /MIGRATION_TRANSFER_FAILED/);
+  f.remote.failAfterFinish = 0;
+  const call = f.open();
+  assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+  const settled = await call(null, { action: 'retry', sessionId: 'task' });
+  assert.equal(settled.stage, 'complete');
+  assert.equal(f.remote.calls.includes('probe'), false);
+  assert.equal(f.remote.uploads, 5);
+  assert.equal(f.stored.size, 0);
+  assert.equal(f.record()!.peerCleanup, undefined);
 });
 
 test('Host cancels a copy locally once its peer cannot be reached, but never while the profile is held', async t => {

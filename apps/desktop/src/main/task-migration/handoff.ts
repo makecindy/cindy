@@ -28,6 +28,9 @@ export interface MigrationHandoff {
   restoredBindings?: { schedules: string[]; goals: string[] };
   bindingBasis?: TaskMoveBindingBasis;
   finalized?: true;
+  retainedUntil?: number;
+  expireAttempts?: number;
+  sourceRevision?: string;
 }
 export interface HandoffDependencies {
   save(record: MigrationHandoff): Promise<void>;
@@ -50,6 +53,7 @@ export async function advanceHandoff(
       errorPath: undefined,
       errorSize: undefined,
       confirming: undefined,
+      expireAttempts: undefined,
     };
     await deps.save(next);
     Object.assign(record, next);

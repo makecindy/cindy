@@ -49,6 +49,7 @@ import {
   SHARED_TASK_CAPABILITY, SHARED_TASK_HOST_CHANNEL,
   parseRemoteResourceManifestRequest, parseRemoteCollectionListRequest, parseRemoteResourceGetRequest, parseRemoteActionInvokeRequest,
   botGroupViewTopic,
+  type ChunkProbePart,
 } from '@cindy/device-link';
 import type { Maker } from '@cindy/maker-core';
 import { createRemoteAgentHost, type RemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.js';
@@ -249,6 +250,7 @@ import {
   type TaskCopyPeerAttachmentPolicySnapshot,
   type TaskCopyPeerDiscardReceipt,
   type TaskMigrationDiscardOptions,
+  type TaskMigrationProbeOptions,
   type TaskMigrationUploadOptions,
 } from './device-link/taskCopyPeerAttachmentCore.ts';
 
@@ -264,6 +266,7 @@ export type {
   TaskMigrationInboundAdmission,
   TaskMigrationInboundHandler,
   TaskMigrationOutboundOptions,
+  TaskMigrationProbeOptions,
   TaskMigrationTimeoutResolver,
   TaskMigrationUploadOptions,
 };
@@ -3859,6 +3862,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     uploadTaskMigrationFile(deviceId: string, body: Buffer, options: TaskMigrationUploadOptions) {
       if (!taskCopyPeerAttachments) return Promise.reject(new Error('MIGRATION_HOST_NOT_READY'));
       const work = taskCopyPeerAttachments.uploadTaskMigrationFile(deviceId, body, options);
+      pending.add(work);
+      void work.then(() => pending.delete(work), () => pending.delete(work));
+      return work;
+    },
+    probeTaskMigrationParts(deviceId: string, parts: ChunkProbePart[], options: TaskMigrationProbeOptions) {
+      if (!taskCopyPeerAttachments) return Promise.reject(new Error('MIGRATION_HOST_NOT_READY'));
+      const work = taskCopyPeerAttachments.probeTaskMigrationParts(deviceId, parts, options);
       pending.add(work);
       void work.then(() => pending.delete(work), () => pending.delete(work));
       return work;

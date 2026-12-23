@@ -38,6 +38,12 @@ export function abortedUpload(record: OutgoingCopy, owner: string, refs: string[
   return withCopyCleanup({ ...record, peerCopyDigest: unsentDigest(refs) }, owner, { files: refs, next: 0 });
 }
 
+export function interruptedUploadRefs(record: PendingCopy, owner: string): readonly string[] | undefined {
+  if (!record.peerCleanup || !Array.isArray(record.peerCleanup.files)) return undefined;
+  const plan = checkManifest(record, owner);
+  return plan.outcome ? undefined : plan.refs;
+}
+
 function checkManifest(record: PendingCopy, owner: string) {
   const pending = record.peerCleanup ?? invalid();
   const { files, next, outcome, checksum } = pending;

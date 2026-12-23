@@ -43,6 +43,7 @@ export async function assertPortableMessages(db: Reader, sessionId: string, chec
 
 function restrictedExporter(input: Snapshot) {
   const { db, member, check } = input;
+  const evidence = createHash('sha256');
   let urls = new Set<string>();
   const pins = new Map<string, () => void>();
   const refs: Array<{ hash: string }> = [];
@@ -60,6 +61,7 @@ function restrictedExporter(input: Snapshot) {
       if (source?.id !== member.id || source.agentKind !== 'acp' || source.status !== 'active' ||
           source.providerId !== member.providerId || source.orcaRole || source.remoteHostId || source.agentDeviceId ||
           source.workspaceKind !== 'project' || source.workingDir !== member.workingDir) unsupported();
+      evidence.update(JSON.stringify(row));
       const snapshot = structuredClone(row);
       queries.push(async () => {
         if (!isDeepStrictEqual(snapshot, await db.queryOne<T>(sql, params))) changed();
@@ -72,6 +74,7 @@ function restrictedExporter(input: Snapshot) {
       check();
       urls = taskImageUrls(rows as Array<{ content: string; agentMeta?: string | null }>);
       const snapshot = createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+      evidence.update(snapshot);
       queries.push(async () => {
         const fresh = await db.query<T>(sql, params);
         if (snapshot !== createHash('sha256').update(JSON.stringify(fresh)).digest('hex')) changed();
@@ -99,6 +102,7 @@ function restrictedExporter(input: Snapshot) {
     ...exporter,
     checkImages,
     images: () => [...pins.keys()],
+    fingerprint: () => evidence.update(JSON.stringify(refs)).digest('hex'),
     async verify() {
       if (queries.length !== 2 || pins.size !== urls.size) unsupported();
       for (const query of queries) {
@@ -169,7 +173,11 @@ export async function captureTaskSnapshot(input: Snapshot) {
       };
       await confirm();
       const repositoryBytes = repository?.length ?? 0;
-      return { manifest, session, workspace, repository, confirm, checkAssets, images: capture.images(), resources: {
+      const fingerprint = createHash('sha256').update(JSON.stringify([
+        activeOwnerScopeKey(), input.profile, member.id, input.version, input.move, capture.fingerprint(), captured.description.archive.files,
+        captured.description.git, repository && createHash('sha256').update(repository).digest('hex'),
+      ])).digest('hex');
+      return { fingerprint, manifest, session, workspace, repository, confirm, checkAssets, images: capture.images(), resources: {
         unpackedBytes: captured.description.unpackedBytes, contextBytes: result.unpackedBytes,
         manifestBytes: manifest.length, transferBytes: session.length + manifest.length + workspace.length + repositoryBytes,
         entries: captured.entries, repositoryBytes,

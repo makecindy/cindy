@@ -1,4 +1,4 @@
-import { DeviceLinkError, parseTaskMigrationRequest } from '@cindy/device-link';
+import { DeviceLinkError, isRawNetworkTransferError, parseTaskMigrationRequest } from '@cindy/device-link';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { createTaskMigrationService } from './serviceCore.js';
 
@@ -7,7 +7,9 @@ export const migrationErrorCode = (error: unknown): string => {
   if (error instanceof DeviceLinkError && error.code === 'DEVICE_OFFLINE') return 'DEVICE_OFFLINE';
   const message = error instanceof Error ? error.message : '';
   if (/\bDEVICE_LINK_DEVICE_OFFLINE\b/.test(message)) return 'DEVICE_LINK_DEVICE_OFFLINE';
-  return /\bMIGRATION_[A-Z_]+\b/.exec(message)?.[0] ?? 'MIGRATION_FAILED';
+  const code = /\bMIGRATION_[A-Z_]+\b/.exec(message)?.[0];
+  if (code) return code;
+  return isRawNetworkTransferError(error) ? 'MIGRATION_TRANSFER_FAILED' : 'MIGRATION_FAILED';
 };
 
 export function createTaskMigrationWindowHandler(
