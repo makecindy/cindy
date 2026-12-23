@@ -892,7 +892,7 @@
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Mensagem não enviada. O Cindy não conseguiu confirmar o registro de segurança a tempo.",
     "HARNESS_SWITCH_NOT_READY": "A troca de Harness ainda não está pronta. Tente novamente em instantes.",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "As contas disponíveis para este modelo atingiram o limite de uso. Troque de modelo ou continue quando a cota for renovada.",
-    "REMOTE_AGENT_GROUP_UNAVAILABLE": "Nenhum computador no grupo do provedor pode executar esta tarefa agora. Eles podem estar offline, pausados, em espera ou sem este modelo. Verifique o grupo na página Acesso remoto e compartilhamento deste provedor no computador.",
+    "REMOTE_AGENT_GROUP_UNAVAILABLE": "Nenhum computador no grupo de computadores pode executar esta tarefa agora. Eles podem estar offline, pausados, em espera ou sem este modelo. Verifique o grupo na página Acesso remoto e compartilhamento deste provedor no computador.",
     "REMOTE_DAEMON_CLOSED": "A conexão remota caiu, possivelmente durante uma atualização. Este turno foi encerrado. Envie a mensagem novamente.",
     "REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED": "Anexos de arquivos/imagens locais não estão acessíveis em tarefas remotas. Cole o conteúdo diretamente.",
     "AUTO_REVIEW_UNAVAILABLE_QUOTA": "A cota de um modelo de revisão automática se esgotou. Confira o uso ou a cobrança, ou personalize os modelos auxiliares nas configurações do computador que executa o Agent. As ações que precisam de revisão ainda exigem sua confirmação.",

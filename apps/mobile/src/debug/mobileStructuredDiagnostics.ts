@@ -250,8 +250,9 @@ export function setMobileDiagnosticsAuthScope(scope: AutoDiagnosticsAuthScope): 
 }
 
 export function setMobileDiagnosticsDeviceLinkStatus(status: string | null): void {
-  if (deviceLinkStatus !== status) sceneSampler?.work();
+  if (deviceLinkStatus === status) return;
   deviceLinkStatus = status;
+  sceneSampler?.work();
 }
 
 export function markMobileStartupEndpointsResolved(): void {
