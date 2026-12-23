@@ -2953,6 +2953,64 @@ describe('Bot canonical Session lifecycle', () => {
     expect(read(roLane.sessionId)).toMatchObject({ permission_mode: 'ask', status: 'active' });
   });
 
+  it('resolves modelGroup overrides dynamically and resets agentDeviceId and fastMode when returning to follow-buddy', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ permissions: 'trusted', harness: 'codex', model: 'gpt-5-primary', providerId: 'openai' }));
+    const readFull = (id: string) => h.sqlite!
+      .prepare('SELECT model, agent_kind, provider_id, agent_device_id, fast_mode, status FROM sessions WHERE id = ?')
+      .get(id);
+    const resolved: BotModelRoute = {
+      harness: 'codex',
+      model: 'gpt-5-primary',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      agentDeviceId: 'share:studio',
+    };
+    const preview = vi.fn(async (): Promise<BotModelRoute | null> => resolved);
+    modelSettings.setBotModelGroupPreview(preview);
+    try {
+      const overridden = await ensureBotGroupLaneSession({
+        botId: 'bot-1',
+        groupId: 'room',
+        title: 'Group',
+        chatAccess: { mode: 'owner', revision: 1 },
+        modelRoute: { agentKind: 'claude-code', model: 'placeholder', providerId: null, modelGroup: 'smart-auto' },
+      });
+      if (!overridden.ok) throw new Error(overridden.message);
+      expect(preview).toHaveBeenCalledWith('smart-auto', undefined);
+      expect(readFull(overridden.sessionId)).toMatchObject({
+        model: 'gpt-5-primary',
+        agent_kind: 'codex',
+        provider_id: 'openai',
+        agent_device_id: 'share:studio',
+        fast_mode: 1,
+        status: 'active',
+      });
+
+      const reset = await ensureBotGroupLaneSession({
+        botId: 'bot-1',
+        groupId: 'room',
+        title: 'Group',
+        chatAccess: { mode: 'owner', revision: 1 },
+        modelRoute: null,
+      });
+      if (!reset.ok) throw new Error(reset.message);
+      expect(reset.sessionId).not.toBe(overridden.sessionId);
+      expect(readFull(overridden.sessionId)).toMatchObject({ status: 'archived' });
+      expect(readFull(reset.sessionId)).toMatchObject({
+        model: 'gpt-5-primary',
+        agent_kind: 'codex',
+        agent_device_id: null,
+        fast_mode: 0,
+        status: 'active',
+      });
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
   it('picks a read-only guest lane model group route on this computer and moves a lane stranded elsewhere back', async () => {
     h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
     h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({

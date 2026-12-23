@@ -14,6 +14,7 @@ import { Switch } from '@/components/ui/switch';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { ProfileEditDialog } from '@/components/settings/ProfileEditDialog';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { cn } from '@/lib/utils';
 import { chatGroupHumanDisplayName } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupInvitePermission, BotGroupJoinScope, BotGroupJoinVerification, BotGroupMemberView, BotGroupSummary, ChatGroupAction } from '../../../shared/botGroupChat';
@@ -86,7 +87,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
   const cloud = useCompanionCloud();
   const devices = useDeviceLinkDeviceList();
   const localProfiles = useMemo(() => new Map(withoutShadowedBots(profiles, cloud).map(bot => [bot.id, bot])), [profiles, cloud]);
-  const selfDeviceId = cloud.selfDeviceId ?? group.assistantSelfDeviceId;
+  const authDeviceId = useCurrentAuthDeviceId();
+  const selfDeviceId = cloud.selfDeviceId ?? group.assistantSelfDeviceId ?? authDeviceId;
   const profileForMember = useCallback((member: BotGroupMemberView) =>
     !member.homeDeviceId || member.homeDeviceId === selfDeviceId ? localProfiles.get(member.botId) : undefined, [localProfiles, selfDeviceId]);
   const cloudActorForMember = useCallback((member: BotGroupMemberView) => {
