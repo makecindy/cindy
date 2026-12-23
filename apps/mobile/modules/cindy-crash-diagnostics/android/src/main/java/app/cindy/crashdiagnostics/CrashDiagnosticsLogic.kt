@@ -27,6 +27,7 @@ data class HistoricalExitSnapshot(
   val scene: String? = null,
   val origin: String? = null,
   val work: String? = null,
+  val resource: String? = null,
 )
 
 data class NativeCrashRecord(
@@ -47,6 +48,7 @@ data class NativeCrashRecord(
   val scene: String? = null,
   val origin: String? = null,
   val work: String? = null,
+  val resource: String? = null,
 )
 
 data class CrashHistoryState(
@@ -94,6 +96,38 @@ object CrashDiagnosticsLogic {
   internal val NATIVE_PRIORITY_LIBRARY = Regex("""lib(?:hermes|react|jsi|fabric|turbomodule|reanimated|worklets|cindy|onnx|webrtc|yoga|fbjni)[\w.-]{0,48}\.so|lib(?:appmodules|expo-modules-(?:core|jsi|v2|worklets)|expo-updates|gesturehandler|rnscreens)\.so""")
   internal val SYSTEM_LIBRARY = Regex("""lib(?:c|art|android_runtime|log|utils|c\+\+_shared|hwui|GLESv[23]|EGL|binder|m|dl|vulkan|gui|ui|webviewchromium|monochrome(?:_64|_32|_64_32|_32_64|_trichrome)?|skia|android|nativewindow|surfaceflinger|renderengine)\.so""")
   private val NATIVE_SYMBOL_TOKEN = Regex("(_Z[A-Za-z0-9_$.]{4,120}|Java_[A-Za-z0-9_]{4,120})")
+  private val EXCESSIVE_CPU = Regex("""^(?:\[EXCESSIVE CPU USAGE] )?excessive cpu (\d{1,12}) during (\d{1,12}) dur=(\d{1,13}) limit=(\d{1,3})$""")
+  internal val RESOURCE_SUMMARY = Regex("""(?:main|webview|other|unknown)\|(?:cpu=\d{1,3}%\|win=\d{1,9}s\|bg=\d{1,9}s\|limit=\d{1,3}%|cpu|binder|other|none)""")
+
+  fun processClass(processName: String?, packageName: String): String = when {
+    processName.isNullOrBlank() -> "unknown"
+    processName == packageName -> "main"
+    processName.contains(":sandboxed_process") || processName.contains("webview", ignoreCase = true) -> "webview"
+    else -> "other"
+  }
+
+  fun summarizeExcessiveResource(description: String?, processName: String?, packageName: String): String {
+    val process = processClass(processName, packageName)
+    val text = description?.trim().orEmpty()
+    val match = EXCESSIVE_CPU.matchEntire(text)
+    if (match != null) {
+      val (used, window, since, limit) = match.destructured
+      val windowMs = window.toLong()
+      if (windowMs > 0L) {
+        val percent = minOf(999L, used.toLong() * 100L / windowMs)
+        val windowSeconds = minOf(999_999_999L, windowMs / 1000L)
+        val backgroundSeconds = minOf(999_999_999L, since.toLong() / 1000L)
+        return "$process|cpu=$percent%|win=${windowSeconds}s|bg=${backgroundSeconds}s|limit=${limit.toInt()}%"
+      }
+    }
+    val detail = when {
+      text.isEmpty() -> "none"
+      text.contains("binder", ignoreCase = true) -> "binder"
+      text.contains("cpu", ignoreCase = true) -> "cpu"
+      else -> "other"
+    }
+    return "$process|$detail"
+  }
 
   fun classifyExitReason(reasonCode: Int): String? = when (reasonCode) {
     EXIT_REASON_CRASH -> "java_crash"
@@ -423,6 +457,7 @@ object CrashDiagnosticsLogic {
         origin = snapshot.origin ?: existing?.origin,
         work = snapshot.work ?: existing?.work,
         anr = snapshot.anr ?: existing?.anr,
+        resource = snapshot.resource ?: existing?.resource,
         summaryMs = existing?.summaryMs ?: nowMs,
       )
     }
@@ -558,6 +593,7 @@ object CrashDiagnosticsLogic {
             origin = item.optString("origin", "").ifEmpty { null },
             work = item.optString("work", "").ifEmpty { null },
             anr = item.optString("anr", "").ifEmpty { null },
+            resource = item.optString("resource", "").takeIf(RESOURCE_SUMMARY::matches),
             scene = item.optString("scene", "").ifEmpty { null },
             pssBucket = item.optString("pssBucket", "").ifEmpty { null },
             exceptionClass = item.optString("exceptionClass", "").ifEmpty { null },
@@ -600,6 +636,7 @@ object CrashDiagnosticsLogic {
     if (record.exceptionClass != null) obj.put("exceptionClass", record.exceptionClass)
     if (record.threadName != null) obj.put("threadName", record.threadName)
     if (record.detailTrace != null) obj.put("detailTrace", record.detailTrace)
+    if (record.resource != null) obj.put("resource", record.resource)
     return obj
   }
 }

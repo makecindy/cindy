@@ -220,6 +220,27 @@ function pluginUsageClockKey(
     .join('|');
 }
 
+function pickerQuotaUsage(engine: PluginEngineChoice, usage: GhostHarnessUsage | null) {
+  if (!usage?.windows?.some((row) => row.models?.length)) return usage;
+  if (engine.defaultModelAllowed === false && !engine.disabledModels?.length) return usage;
+  const catalog = new Map<string, string | null>();
+  for (const { id } of engine.models) {
+    const key = id.toLowerCase();
+    if (!catalog.has(key)) catalog.set(key, id);
+    else if (catalog.get(key) !== id) catalog.set(key, null);
+  }
+  for (const { id } of engine.disabledModels ?? []) catalog.set(id.toLowerCase(), null);
+  let changed = false;
+  const windows = usage.windows.map((row) => {
+    if (!row.models?.length) return row;
+    const models = row.models.map((id) => catalog.get(id.toLowerCase()) ?? id);
+    if (models.every((id, index) => id === row.models?.[index])) return row;
+    changed = true;
+    return { ...row, models };
+  });
+  return changed ? { ...usage, windows } : usage;
+}
+
 function usePluginEngineUsage(
   engine: PluginEngineChoice,
   usageScope: ProviderUsageScope | null | undefined,
@@ -789,9 +810,10 @@ function EngineBlockContent({
   const account = sharedAccount === undefined ? localAccount : sharedAccount;
   const { usage: defaultUsage, now } = usePluginEngineUsage(engine, usageScope, previewAccounts && !!account);
   const members = account?.members;
-  const usage = previewAccounts && account
+  const rawUsage = previewAccounts && account
     ? (members ? (members.length === 1 ? members[0].usage?.plugin ?? null : null) : account.usage?.plugin ?? null)
     : defaultUsage;
+  const usage = pickerQuotaUsage(engine, rawUsage);
   const [flyout, setFlyout] = useState<{ rowId: string; anchor: HTMLElement } | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const quickMenu = useEffortQuickMenuState<string>((a, b) => a === b, {
@@ -1307,9 +1329,10 @@ export function PluginEngineFavoriteRow({
   const { usage: defaultUsage, now } = usePluginEngineUsage(resolved.engine, usageScope,
     measurementOnly || (pooled && account !== null));
   const members = account?.members;
-  const usage = pooled && account
+  const rawUsage = pooled && account
     ? (members ? (members.length === 1 ? members[0].usage?.plugin ?? null : null) : account.usage?.plugin ?? null)
     : defaultUsage;
+  const usage = pickerQuotaUsage(resolved.engine, rawUsage);
   const label = labelOf(resolved.row);
   const adjustable = configurationEnabled && resolved.row.efforts.length > 1;
   const rootProps = measurementOnly

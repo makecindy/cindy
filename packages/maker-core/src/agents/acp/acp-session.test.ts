@@ -352,7 +352,12 @@ describe('openAcpSession handshake', () => {
     expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
   });
 
-  it.each(['local', 'remote'] as const)('recovers an omitted child MCP result on the %s path', async mode => {
+  it.each([
+    ['local', ''],
+    ['remote', ''],
+    ['local', 'missing key'],
+    ['remote', 'missing key'],
+  ] as const)('recovers child MCP failure on the %s path with body %j', async (mode, content) => {
     const agent = createFakeAgent();
     const bucket = createMcpToolResultBucket();
     const server = 'fixture_tools';
@@ -370,7 +375,8 @@ describe('openAcpSession handshake', () => {
     bucket.record({ serverName: server, toolName: 'read', input: { key: 'sibling-output' },
       fullText: 'sibling receipt', isError: false });
     bucket.record({ serverName: server, toolName: 'read', input, fullText: 'missing key', isError: true });
-    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' }, 'child');
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed',
+      ...(content ? { content: [{ type: 'content', content: { type: 'text', text: content } }] } : {}) }, 'child');
     agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed',
       content: [{ type: 'content', content: { type: 'text', text: 'native sibling output' } }] }, 'sibling');
     await session.close();
@@ -384,7 +390,7 @@ describe('openAcpSession handshake', () => {
       childId: 'child', toolPhase: 'end', content: 'missing key', isError: true,
     }));
     expect(entries).toContainEqual(expect.objectContaining({
-      childId: 'sibling', toolPhase: 'end', content: 'native sibling output',
+      childId: 'sibling', toolPhase: 'end', content: 'native sibling output', isError: false,
     }));
     expect(bucket.size()).toBe(0);
   });
@@ -4600,6 +4606,53 @@ describe('AcpAgent (the acp engine)', () => {
     });
   });
 
+  it.each(['local', 'remote'] as const)('keeps complete MCP bodies and requires corroborated failure on the %s path', mode => {
+    const failure = '{"ok":false,"message":"denied"}';
+    const cases = [
+      { id: 'same-json', receipt: failure, receiptError: true,
+        body: '{ "message": "denied", "ok": false }', expected: true },
+      { id: 'near-input', receipt: 'denied', receiptError: true, body: 'denied', otherInput: true, expected: false },
+      { id: 'same-input-different-output', receipt: 'denied', receiptError: true, body: 'Exit code 1', expected: false },
+      { id: 'different-json', receipt: failure, receiptError: true,
+        body: '{"ok":true,"message":"denied"}', expected: false },
+      { id: 'different-text', receipt: 'denied', receiptError: true, body: ' denied ', expected: false },
+      { id: 'printed-exit', receipt: 'Exit code 1', receiptError: false, body: 'Exit code 1', expected: false },
+      { id: 'already-failed', receipt: 'denied', receiptError: false, body: 'native failure', status: 'failed', expected: true },
+      { id: 'interrupted', receipt: 'denied', receiptError: true, body: 'partial output', status: 'interrupted', expected: true },
+    ] as const;
+    for (const fixture of cases) {
+      const bucket = createMcpToolResultBucket();
+      const translator = new AcpUpdateTranslator({
+        blockIdPrefix: 'receipt-status', mcpServerNames: ['fixture'],
+        ...(mode === 'local' ? { takeMcpToolResult: bucket.take } : {}),
+      });
+      const input = { key: 'original' };
+      const started = translator.handleUpdate({
+        sessionUpdate: 'tool_call', toolCallId: fixture.id, name: 'fixture___read', rawInput: input,
+      });
+      bucket.record({
+        serverName: 'fixture', toolName: 'read',
+        input: 'otherInput' in fixture ? { key: 'different' } : input,
+        fullText: fixture.receipt, isError: fixture.receiptError,
+      });
+      const status = 'status' in fixture ? fixture.status : 'completed';
+      const update = translator.handleUpdate({
+        sessionUpdate: 'tool_call_update', toolCallId: fixture.id,
+        status: status === 'interrupted' ? 'in_progress' : status,
+        content: [{ type: 'content', content: { type: 'text', text: fixture.body } }],
+      });
+      const ended = status === 'interrupted' ? translator.settleOpenTools('interrupted') : [];
+      const events = [...started, ...update, ...ended];
+      const delivered = mode === 'local' ? events : events.map(createAcpMcpResultBackfiller({
+        takeMcpToolResult: bucket.take, serverNames: ['fixture'],
+      }));
+      expect(delivered.find(event => event.type === 'tool_result_full')?.data, fixture.id)
+        .toEqual({ toolUseId: fixture.id, fullText: fixture.body, isError: fixture.expected });
+      expect(delivered.find(event => event.type === 'tool_result')?.data, fixture.id)
+        .toEqual({ summary: fixture.expected ? 'failed' : 'done', toolUseIds: [fixture.id] });
+    }
+  });
+
   it('recovers Host presentation tokens when an ACP engine truncates/wraps large MCP output and clips >limit receipts as valid JSON', () => {
     const mailReceipt = JSON.stringify({
       ok: true,
@@ -4787,6 +4840,11 @@ describe('AcpAgent (the acp engine)', () => {
       xdt_card_turn_end: true,
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
     });
+    const files = [{ url: 'xdt-file://open?path=%2Ftask%2Fa.pdf', size: 1024 }];
+    for (const key of ['xdt_delivered_files', 'xdt_saved_files']) {
+      const clippedFiles = clipMcpToolResultText(JSON.stringify({ ok: true, [key]: files, output: 'x'.repeat(5000) }), 2048);
+      expect(JSON.parse(clippedFiles)).toMatchObject({ ok: true, [key]: files });
+    }
     const clipped = clipMcpToolResultText(hugeReceipt, 2048);
     expect(clipped.length).toBeLessThanOrEqual(2048);
     expect(JSON.parse(clipped)).not.toHaveProperty('xdt_image_url');
@@ -8048,6 +8106,18 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectLogLevel: 'warn' as const,
       expectCause: 'no-resolver',
     },
+    ...(['owner_changed', 'session_replaced'] as const).map(reason => ({
+      name: reason,
+      mode: 'ask' as const,
+      reviewDecision: null,
+      resolverDecision: { kind: 'permission' as const, behavior: 'deny' as const, reason },
+      expectNoticePrefix: '[MCP_APPROVAL_CONFIRMATION_UNAVAILABLE]',
+      expectNoticeContains: 'No user rejection was received.',
+      expectNoticeOmits: 'SECRET_ARG_VALUE',
+      expectResultContains: `Cindy could not approve this tool call: ${reason}`,
+      expectLogLevel: 'warn' as const,
+      expectCause: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE',
+    })),
     {
       name: 'user-deny',
       mode: 'ask' as const,
@@ -8970,5 +9040,121 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     });
     await standaloneSession.close();
     expect(capabilitiesSeen).toEqual([['agy:agy', ['gemini-4-neon']]]);
+  });
+
+  it('distinguishes cross-device ghost tool receipts by device and blocks untargeted fallback from stealing targeted receipts', () => {
+    const bucket = createMcpToolResultBucket();
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', device: 'dev-b', args: { limit: 5 } },
+      fullText: '{"ok":true,"from":"dev-b"}',
+      isError: false,
+    });
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', args: { limit: 5 } },
+      fullText: '{"ok":true,"from":"local"}',
+      isError: false,
+    });
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', device: 'dev-b' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"from":"dev-b"}', isError: false });
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', device: 'dev-c' },
+      }),
+    ).toBeNull();
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: {},
+      }),
+    ).toBeNull();
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"from":"local"}', isError: false });
+
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_list',
+      input: { device: 'dev-b' },
+      fullText: '{"ok":true,"device":"dev-b"}',
+      isError: false,
+    });
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_list',
+        input: {},
+      }),
+    ).toBeNull();
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_list',
+        input: { device: 'dev-b' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"device":"dev-b"}', isError: false });
+
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_manual',
+      input: { query: 'local-only' },
+      fullText: '{"ok":true,"scope":"local"}',
+      isError: false,
+    });
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_manual',
+      input: { device: 'dev-b' },
+      fullText: '{"ok":false,"errorCode":"MANUAL_INVALID_ARGUMENT"}',
+      isError: true,
+    });
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_manual',
+        input: { device: 'dev-b' },
+      }),
+    ).toEqual({ fullText: '{"ok":false,"errorCode":"MANUAL_INVALID_ARGUMENT"}', isError: true });
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_manual',
+        input: { query: 'other-local-query' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"scope":"local"}', isError: false });
+
+    bucket.record({
+      serverName: 'cindy_helper',
+      toolName: 'call_tool',
+      input: { name: 'history', args: { limit: 1 } },
+      fullText: '{"ok":true,"tool":"history"}',
+      isError: false,
+    });
+    expect(
+      bucket.take({
+        serverName: 'cindy_helper',
+        toolName: 'call_tool',
+        input: {},
+      }),
+    ).toEqual({ fullText: '{"ok":true,"tool":"history"}', isError: false });
   });
 });

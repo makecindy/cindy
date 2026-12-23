@@ -5,31 +5,26 @@ import {
   createProviderGroupHostRuntime, type ProviderGroupCutoverSources, type ProviderGroupHostRuntimeSources, type ProviderGroupHostScope,
   type ProviderGroupSharePorts, type ProviderGroupWriterSlot,
 } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
-import { createHostOpenAiAccountSources, type HostOpenAiAccountSourcesOptions } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
+import { createHostOpenAiAccountSources } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
 import { createHostProviderGroupCommand } from './provider-group-command.js';
+import { hostProviderGroupInputs, type ProviderGroupInputServices, type ProviderGroupOwnerHostServices } from './provider-group-inputs.js';
+import { hostProviderGroupScheduling } from './provider-group-scheduling.js';
 import type { SharedWiringServices } from './wiring/services.js';
 
-export interface ProviderGroupWiringSources {
+export interface ProviderGroupWiringSources extends ProviderGroupOwnerHostServices {
   readonly storage: ProviderGroupHostRuntimeSources['storage'];
   readonly writer: ProviderGroupWriterSlot;
   deviceLink: ProviderGroupHostScope['deviceLink'];
   withAvailabilityPolicyMutation: ProviderGroupHostRuntimeSources['withAvailabilityPolicyMutation'];
-  readonly runtime: ProviderGroupHostRuntimeSources['runtime'];
-  readonly command: ProviderGroupHostRuntimeSources['command'];
-  readonly accounts: HostOpenAiAccountSourcesOptions;
   readonly share: ProviderGroupSharePorts;
   cutover(lifetime: AbortSignal): ProviderGroupCutoverSources;
   onChanged?(listener: () => void): () => void;
 }
 
 export type ProviderGroupWiringServices = Pick<SharedWiringServices,
-  'profileDir' | 'sessionControlAdmission' | 'taskWriteAdmission' | 'profileHolds' | 'hostLog'> & {
-  readonly inputQueue: Pick<SharedWiringServices['inputQueue'], 'isHeldForDesktop'>;
-  readonly providerGroup: ProviderGroupWiringSources;
-};
+  'profileDir' | 'sessionControlAdmission' | 'taskWriteAdmission' | 'profileHolds' | 'hostLog'> & ProviderGroupInputServices;
 
-export function wireProviderGroup(services: ProviderGroupWiringServices) {
-  const group = services.providerGroup;
+export function wireProviderGroup(services: ProviderGroupWiringServices, group: ProviderGroupWiringSources) {
   const admission = services.taskWriteAdmission;
   const runtime = createProviderGroupHostRuntime({
     profileDir: services.profileDir,
@@ -51,9 +46,9 @@ export function wireProviderGroup(services: ProviderGroupWiringServices) {
     storage: group.storage,
     writer: group.writer,
     withAvailabilityPolicyMutation: (providerId, work) => group.withAvailabilityPolicyMutation(providerId, work),
-    runtime: group.runtime,
-    command: group.command,
-    accounts: () => createHostOpenAiAccountSources(group.accounts),
+    inputs: hostProviderGroupInputs(services, group, group.storage.bindings),
+    scheduling: hostProviderGroupScheduling(services.eventHub, group.storage),
+    createAccounts: createHostOpenAiAccountSources,
     share: group.share,
     cutover: lifetime => group.cutover(lifetime),
     createRuntime: createHostProviderGroupRuntime,

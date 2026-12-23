@@ -1,3 +1,9 @@
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
 import { remoteProjectsStore } from './remoteProjectsStore';
 
@@ -11,8 +17,112 @@ const PERMANENT_REMOTE_REJECTION_CODES: ReadonlySet<string> = new Set([
   'DEVICE_LINK_VERSION_MISMATCH',
 ]);
 
+const STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS = [
+  'CINDY_UPSTREAM_DISCONNECTED',
+  'REMOTE_DAEMON_STOPPED',
+] as const;
+
+const NON_UPSTREAM_DISCONNECT_MARKERS = [
+  'REMOTE_DISABLED',
+  'CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_ACCESS_REVOKED',
+  'DEVICE_LINK_CONTROL_DISABLED',
+] as const;
+
+export interface PeerUpstreamAttemptFence {
+  owner: DataOwnerGeneration;
+  lifecycleEpoch: number;
+  generation: number;
+}
+
 const unsupportedChannelsByDevice = new Map<string, { lifecycleEpoch: number; at: number }>();
 const sessionSyncResumeGenerations = new Map<string, number>();
+const peerUpstreamDisconnectedByDevice = new Map<
+  string,
+  { owner: DataOwnerGeneration; lifecycleEpoch: number; generation: number }
+>();
+const peerUpstreamGenerations = new Map<string, number>();
+let peerUpstreamGenerationSeq = 0;
+let peerUpstreamFloor = 0;
+
+function errorCodeAndMessage(error: unknown): string {
+  if (typeof error === 'string') return error;
+  const code =
+    error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : '';
+  const message =
+    error instanceof Error
+      ? error.message
+      : error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : String(error ?? '');
+  return code ? `${code} ${message}` : message;
+}
+
+export function isPeerUpstreamDisconnectedError(error: unknown): boolean {
+  const text = errorCodeAndMessage(error);
+  if (NON_UPSTREAM_DISCONNECT_MARKERS.some((marker) => text.includes(marker))) return false;
+  return STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS.some((marker) => text.includes(marker));
+}
+
+function currentPeerUpstreamGeneration(deviceId: string): number {
+  return Math.max(peerUpstreamGenerations.get(deviceId) ?? 0, peerUpstreamFloor);
+}
+
+export function capturePeerUpstreamAttempt(deviceId: string): PeerUpstreamAttemptFence {
+  return {
+    owner: getDataOwnerGeneration(),
+    lifecycleEpoch: remoteProjectsStore.getDeviceLifecycleEpoch(deviceId),
+    generation: currentPeerUpstreamGeneration(deviceId),
+  };
+}
+
+export function recordPeerUpstreamDisconnected(
+  deviceId: string,
+  error: unknown,
+  fence: PeerUpstreamAttemptFence,
+): boolean {
+  if (!isPeerUpstreamDisconnectedError(error)) return false;
+  if (!isDataOwnerGenerationCurrent(fence.owner)) return false;
+  if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== fence.lifecycleEpoch) return false;
+  if (currentPeerUpstreamGeneration(deviceId) !== fence.generation) return false;
+  peerUpstreamDisconnectedByDevice.set(deviceId, {
+    owner: fence.owner,
+    lifecycleEpoch: fence.lifecycleEpoch,
+    generation: fence.generation,
+  });
+  return true;
+}
+
+export function isPeerUpstreamDisconnected(deviceId: string): boolean {
+  const entry = peerUpstreamDisconnectedByDevice.get(deviceId);
+  if (!entry) return false;
+  if (
+    !isDataOwnerGenerationCurrent(entry.owner) ||
+    remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== entry.lifecycleEpoch ||
+    currentPeerUpstreamGeneration(deviceId) !== entry.generation
+  ) {
+    peerUpstreamDisconnectedByDevice.delete(deviceId);
+    return false;
+  }
+  return true;
+}
+
+export function clearPeerUpstreamDisconnected(deviceId: string): void {
+  peerUpstreamDisconnectedByDevice.delete(deviceId);
+  peerUpstreamGenerations.set(deviceId, ++peerUpstreamGenerationSeq);
+}
+
+export function clearAllPeerUpstreamDisconnected(): void {
+  peerUpstreamDisconnectedByDevice.clear();
+  peerUpstreamGenerations.clear();
+  peerUpstreamFloor = ++peerUpstreamGenerationSeq;
+}
+
+subscribeDataOwnerGeneration(() => {
+  clearAllPeerUpstreamDisconnected();
+});
 
 function unsupportedChannelKey(deviceId: string, channel: string): string {
   return `${deviceId}\0${channel}`;

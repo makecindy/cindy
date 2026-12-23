@@ -34,7 +34,7 @@ import {
   computerResultOutcome, computerPointerTargetError, getComputerTool, isDesktopComputerTarget,
   isTextEntryStep, isUnavailableDesktopObservation, isUnavailableWindowObservation, SECURE_FIELD_MESSAGES,
 } from '@cindy/mcps/computer';
-import { probeWindowsInputTarget } from './windowsSecureInput.js';
+import { probeWindowsInputTarget, type WindowsInputRefusalReason } from './windowsSecureInput.js';
 import { callComputerToolWithOutputValidation } from './computer-output.js';
 import { resolveCuaMcpArgs } from './computer-mcp-args.js';
 import { getPluginHostToolCaller } from './hostToolCaller.js';
@@ -2664,9 +2664,16 @@ function isWindowsTextEntry(name: ComputerMcpToolName, args: Record<string, unkn
   return isTextEntryStep('press_key', { key, modifiers });
 }
 
-function windowsInputRefusal(code: keyof typeof SECURE_FIELD_MESSAGES) {
+const WINDOWS_INPUT_REFUSAL_DETAILS: Record<WindowsInputRefusalReason, string> = {
+  'focus-unconfirmed': ' Keyboard focus could not be confirmed on a single control in the target window.',
+  'password-property-unsupported': ' The focused control does not report whether it is a password field.',
+  'control-type-unsupported': ' The focused control does not identify itself as a text field or document.',
+  unavailable: '',
+};
+
+function windowsInputRefusal(code: keyof typeof SECURE_FIELD_MESSAGES, reason: WindowsInputRefusalReason = 'unavailable') {
   return {
-    ok: false, code, message: SECURE_FIELD_MESSAGES[code],
+    ok: false, code, message: `${SECURE_FIELD_MESSAGES[code]}${WINDOWS_INPUT_REFUSAL_DETAILS[reason]}`,
     hint: 'Leave this window as it is and ask the user to enter the text manually.',
   };
 }
@@ -2719,7 +2726,7 @@ async function callCuaMcpToolWithTypeTextChunks(
       const verdict = await probeWindowsInputTarget(target.pid, target.windowId, signal);
       signal?.throwIfAborted();
       if (verdict === 'password') return windowsInputRefusal('SECURE_FIELD');
-      if (verdict !== 'ordinary') return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE');
+      if (verdict !== 'ordinary') return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE', verdict);
     }
     const dispatchActive = assertActive();
     if (dispatchActive) await dispatchActive;
