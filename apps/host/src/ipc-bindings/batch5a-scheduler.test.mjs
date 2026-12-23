@@ -1590,3 +1590,33 @@ test('maker-schedule: remote run-now returns runId on durable acceptance while e
   assert.deepEqual(runStatuses(production, created.id), ['success']);
   assert.equal(await remoteOps['maker:schedule:get-inflight-count'](created.id), 0);
 });
+
+test('maker-schedule: a usage.read script is saved, updated and run on the Host while Desktop-only capabilities stay refused', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const create = production.runtime.localWriteOperations['maker:schedule:create'];
+  const update = production.runtime.localWriteOperations['maker:schedule:update'];
+  const base = {
+    name: 'Usage digest', prompt: '', executionMode: 'script', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
+    expireAt: null, recurring: true, manual: true, agentKind: 'claude-code', workspaceKind: 'project',
+    workingDir: production.profileDir, useWorktree: false,
+    persistentSession: false, silentWhenIdle: false, preRunPlugin: null, webhookTrigger: null,
+    notify: { desktop: false, feishu: false, wecomGroup: false },
+  };
+  const script = capabilities => ({ scriptConfig: { command: 'node --version', capabilities } });
+  for (const capabilities of [['settings.read'], ['sessions.dispatch'], ['usage.read', 'settings.read'], ['github.read', 'sessions.dispatch']]) {
+    await assert.rejects(create({ ...base, name: capabilities.join('+'), ...script(capabilities) }), /Desktop-only script capabilities/);
+  }
+  assert.equal(production.countSchedules(), 0);
+  const created = await create({ ...base, ...script(['usage.read', 'github.read']) });
+  assert.deepEqual(created.scriptConfig.capabilities, ['usage.read', 'github.read']);
+  const plain = await create({ ...base, name: 'Plain script', ...script([]) });
+  const widened = await update(plain.id, script(['usage.read']));
+  assert.deepEqual(widened.scriptConfig.capabilities, ['usage.read']);
+  await assert.rejects(update(plain.id, script(['usage.read', 'settings.read'])), /Desktop-only script capabilities/);
+  const stored = production.sqlite.prepare('SELECT script_config AS config FROM schedules WHERE id = ?').get(plain.id);
+  assert.deepEqual(JSON.parse(stored.config).capabilities, ['usage.read']);
+  await production.runtime.localWriteOperations['maker:schedule:run-now'](created.id);
+  const runs = production.sqlite.prepare('SELECT status, result_text AS resultText FROM schedule_runs WHERE schedule_id = ?').all(created.id);
+  assert.equal(runs.length, 1);
+  assert.doesNotMatch(String(runs[0].resultText), /Desktop-only|UNSUPPORTED/);
+});
