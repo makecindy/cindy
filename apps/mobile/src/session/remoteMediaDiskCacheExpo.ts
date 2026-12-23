@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { Directory, File, Paths } from "expo-file-system";
 import { isCanonicalBase64, isLooseBase64Chars, parseBase64DataUrl } from "@cindy/maker-shared";
 import { releasePeerMedia } from '@/device-link/peerFileRegistry';
@@ -11,6 +12,7 @@ const CACHE_DIR_NAME = "remote-media";
 const INDEX_FILE_NAME = "index.json";
 const INDEX_TMP_NAME = "index.json.tmp";
 const SHARE_TMP_DIR_NAME = "remote-media-share";
+const activeDirectShareDownloads = new Set<string>();
 
 async function downloadCancellable(
   url: string,
@@ -119,9 +121,12 @@ export async function downloadRemoteMediaShareTemp(
   signal?: AbortSignal,
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<string | null> {
+  let ownedDownload: File | undefined;
   try {
     if (signal?.aborted) return null;
-    const dir = new Directory(Paths.cache, SHARE_TMP_DIR_NAME);
+    const directDownload = Platform.OS === 'android' && !signal && !onProgress && /^https?:\/\//i.test(url);
+    const root = new Directory(Paths.cache, SHARE_TMP_DIR_NAME);
+    const dir = directDownload ? new Directory(root, 'direct-downloads') : root;
     dir.create({ intermediates: true, idempotent: true });
     const unique = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const safeName = fileName?.replace(/[\\/:*?"<>|]/g, "_").trim();
@@ -133,6 +138,12 @@ export async function downloadRemoteMediaShareTemp(
     } else {
       target = new File(dir, `share-${unique}.${extOfMime(mimeType)}`);
     }
+    if (directDownload) {
+      if (activeDirectShareDownloads.has(target.uri)) return null;
+      target.create({ overwrite: false });
+      ownedDownload = target;
+      activeDirectShareDownloads.add(target.uri);
+    }
     const file = await copyRemoteFile(url, target, signal, undefined, onProgress);
     if (signal?.aborted) {
       if (file.exists) file.delete();
@@ -140,8 +151,10 @@ export async function downloadRemoteMediaShareTemp(
     }
     return file.exists ? file.uri : null;
   } catch {
+    try { if (ownedDownload?.exists) ownedDownload.delete(); } catch { }
     return null;
   } finally {
+    if (ownedDownload) activeDirectShareDownloads.delete(ownedDownload.uri);
     if (url.startsWith('file://')) releasePeerMedia(url);
   }
 }

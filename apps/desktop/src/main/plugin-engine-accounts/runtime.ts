@@ -789,6 +789,7 @@ async function readUsage(
   accountId: string,
   force: boolean | 'usage-only' = false,
   firstReading = force === 'usage-only',
+  treatAsActive = false,
 ): Promise<GhostHarnessUsage | null> {
   if (!liveEngine(ref.engineKey)?.reportsUsage) return null;
   const key = accountKey(ref.engineKey, accountId);
@@ -819,6 +820,7 @@ async function readUsage(
     try {
       usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
         force: Boolean(force),
+        ...(treatAsActive ? { treatAsActive: true } : {}),
         onWorkerFailure: () => { failed = true; },
         onTimeout: () => { timedOut = true; },
         onPreview: value => {
@@ -951,6 +953,12 @@ function localQuotaModels(state: RuntimeState, key: string, nowMs: number): read
   }
   if (running.size) return [...running];
   return login.recent && nowMs - login.recent.at < QUOTA_FOCUS_MAX_AGE_MS ? login.recent.models : [];
+}
+
+function hasDispatchedCurrentLogin(state: RuntimeState, key: string): boolean {
+  const snapshot = state.status.get(key);
+  if (!snapshot?.quotaLogin || snapshot.failed) return false;
+  return [...state.running.get(key)?.values() ?? []].some(dispatch => dispatch?.login === snapshot.quotaLogin);
 }
 
 function reconcileCoolingWithUsage(
@@ -1799,7 +1807,10 @@ export async function readPluginEngineTaskUsage(
   const binding = readPluginEngineTaskAccount(ref.engineKey, sessionId);
   if (!binding) return options.fallbackToOriginal ? readPluginHarnessUsage(ref.engineKey) : null;
   const state = currentRuntime();
-  const usage = await readUsage(state, ref, binding.accountId);
+  const treatAsActive = !options.fallbackToOriginal
+    && isAntigravityProviderId(pluginEngineProviderId(ref.engineKey))
+    && hasDispatchedCurrentLogin(state, accountKey(ref.engineKey, binding.accountId));
+  const usage = await readUsage(state, ref, binding.accountId, false, false, treatAsActive);
   assertOwner(state);
   return usage;
 }
