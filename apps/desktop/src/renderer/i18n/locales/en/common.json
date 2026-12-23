@@ -11004,6 +11004,7 @@
       "errors": {
         "fileInvalid": "Not a valid .cindy plugin file",
         "hostUnsupported": "This Cindy version cannot read this plugin's manifest format.",
+        "restartRequired": "Enabled but currently unavailable. Restart Cindy to use this plugin again.",
         "reinstallCleanupPending": "The previous uninstall didn’t finish. Try installing the plugin again later.",
         "reinstallStartupCleanupPending": "The previous uninstall didn’t finish. Cindy will resume cleanup the next time it starts. You can reinstall the plugin after cleanup is complete.",
         "alreadyInstalled": "This plugin is already installed",

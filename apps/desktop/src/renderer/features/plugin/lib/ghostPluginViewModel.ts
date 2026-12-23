@@ -34,6 +34,7 @@ export interface GhostPluginListItem {
   hasMainView: boolean;
   mainViewTitle: string | null;
   retirement?: InstalledGhost['retirement'];
+  restartRequired?: true;
   oauthAuthorizationExpired?: boolean;
   installedAt?: number;
   updatedAt?: number;
@@ -288,6 +289,7 @@ export function toGhostPluginListItem(
     hasMainView: manifest.mainView !== undefined,
     mainViewTitle: manifest.mainView ? (manifest.mainView.title ?? manifest.name) : null,
     retirement: ghost.retirement,
+    restartRequired: ghost.restartRequired,
     oauthAuthorizationExpired: ghost.oauthAuthorizationExpired !== undefined,
     ...(ghost.installedAt !== undefined ? { installedAt: ghost.installedAt } : {}),
     ...(ghost.updatedAt !== undefined ? { updatedAt: ghost.updatedAt } : {}),
