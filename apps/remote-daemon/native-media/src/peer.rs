@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use webrtc::api::interceptor_registry::register_default_interceptors;
-use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264};
+use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264, MIME_TYPE_OPUS};
 use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
@@ -58,6 +58,71 @@ async fn send_h264_child_cmd(stdin_slot: &Arc<Mutex<Option<ChildStdin>>>, cmd: &
         if stdin.write_all(cmd).await.is_ok() {
             let _ = stdin.flush().await;
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum H264VideoQueueStatus {
+    Sent,
+    Full,
+    Closed,
+}
+
+fn h264_video_queue_status<T>(
+    result: Result<(), mpsc::error::TrySendError<T>>,
+) -> H264VideoQueueStatus {
+    match result {
+        Ok(()) => H264VideoQueueStatus::Sent,
+        Err(mpsc::error::TrySendError::Full(_)) => H264VideoQueueStatus::Full,
+        Err(mpsc::error::TrySendError::Closed(_)) => H264VideoQueueStatus::Closed,
+    }
+}
+
+#[derive(Default)]
+struct H264VideoQueueRecovery {
+    pending_keyframe: bool,
+    last_request: Option<std::time::Instant>,
+}
+
+impl H264VideoQueueRecovery {
+    fn request_if_allowed(&mut self, now: std::time::Instant) -> bool {
+        if self
+            .last_request
+            .is_some_and(|last| now.saturating_duration_since(last) < RTCP_KEYFRAME_MIN_INTERVAL)
+        {
+            return false;
+        }
+        self.last_request = Some(now);
+        true
+    }
+
+    fn on_queue_result(
+        &mut self,
+        status: H264VideoQueueStatus,
+        keyframe: bool,
+        now: std::time::Instant,
+    ) -> bool {
+        match status {
+            H264VideoQueueStatus::Closed => false,
+            H264VideoQueueStatus::Sent if keyframe => {
+                self.pending_keyframe = false;
+                self.last_request = None;
+                false
+            }
+            H264VideoQueueStatus::Sent => false,
+            H264VideoQueueStatus::Full => {
+                self.pending_keyframe = true;
+                self.request_if_allowed(now)
+            }
+        }
+    }
+
+    fn request_when_capacity_available(
+        &mut self,
+        capacity: usize,
+        now: std::time::Instant,
+    ) -> bool {
+        self.pending_keyframe && capacity > 0 && self.request_if_allowed(now)
     }
 }
 
@@ -577,9 +642,102 @@ impl Drop for WindowsTimerPeriod {
     }
 }
 
+fn offered_opus_codec(description: &RTCSessionDescription) -> Option<(u8, String)> {
+    let sdp = description.unmarshal().ok()?;
+    let media = sdp
+        .media_descriptions
+        .iter()
+        .find(|media| media.media_name.media == "audio")?;
+    if media.media_name.port.value == 0
+        || media
+            .attributes
+            .iter()
+            .any(|attr| attr.key == "inactive" || attr.key == "sendonly")
+    {
+        return None;
+    }
+    let mut opus_pt: Option<(u8, String)> = None;
+    for attr in media.attributes.iter().filter(|a| a.key == "rtpmap") {
+        let Some(value) = attr.value.as_deref() else {
+            continue;
+        };
+        let mut fields = value.split_whitespace();
+        let Some(pt_str) = fields.next() else {
+            continue;
+        };
+        let Some(codec) = fields.next() else {
+            continue;
+        };
+        let is_opus = codec.eq_ignore_ascii_case("opus/48000/2")
+            || codec.eq_ignore_ascii_case("opus/48000");
+        if is_opus && media.media_name.formats.iter().any(|fmt| fmt == pt_str) {
+            if let Ok(pt) = pt_str.parse::<u8>() {
+                opus_pt = Some((pt, pt_str.to_owned()));
+                break;
+            }
+        }
+    }
+    let (pt, pt_str) = opus_pt?;
+    let fmtp = media
+        .attributes
+        .iter()
+        .filter(|a| a.key == "fmtp")
+        .find_map(|attr| {
+            let value = attr.value.as_deref()?;
+            let mut parts = value.splitn(2, char::is_whitespace);
+            let fmtp_pt = parts.next()?;
+            if fmtp_pt == pt_str {
+                Some(parts.next().unwrap_or("").trim().to_owned())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
+    Some((pt, fmtp))
+}
+
+fn register_offered_opus(media_engine: &mut MediaEngine, payload_type: u8, fmtp: &str) -> Result<()> {
+    use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecParameters;
+
+    media_engine
+        .register_codec(
+            RTCRtpCodecParameters {
+                capability: RTCRtpCodecCapability {
+                    mime_type: MIME_TYPE_OPUS.to_owned(),
+                    clock_rate: crate::audio_encoder::AUDIO_SAMPLE_RATE,
+                    channels: crate::audio_encoder::AUDIO_CHANNELS as u16,
+                    sdp_fmtp_line: fmtp.to_owned(),
+                    rtcp_feedback: vec![],
+                },
+                payload_type,
+                ..Default::default()
+            },
+            RTPCodecType::Audio,
+        )
+        .context("register offered Opus audio codec")
+}
+
+fn source_provides_audio(
+    video_source: &Option<VideoSourceConfig>,
+    settings: &VideoSettings,
+) -> bool {
+    if !settings.audio {
+        return false;
+    }
+    match video_source {
+        Some(VideoSourceConfig::H264Command { args, .. }) => {
+            args.iter().any(|arg| arg == "--audio")
+        }
+        Some(VideoSourceConfig::WindowsDisplay { .. }) => cfg!(target_os = "windows"),
+        Some(VideoSourceConfig::Synthetic { audio, .. }) => *audio,
+        _ => false,
+    }
+}
+
 struct ActiveSession {
     stream_id: Uuid,
     writes: Arc<VideoWrites>,
+    audio_packets_sent: Arc<AtomicU64>,
     transport: crate::video_feedback::VideoFeedback,
     lease: String,
     attempt_id: Option<String>,
@@ -743,11 +901,13 @@ fn validate_loopback_sdp(description: &RTCSessionDescription) -> Result<()> {
     Ok(())
 }
 
+const MAX_MEDIA_SESSIONS: usize = 8;
+
 pub struct MediaHost {
     ice_mode: IceMode,
     events_tx: mpsc::UnboundedSender<HostEvent>,
     failure_tx: mpsc::UnboundedSender<MediaFailure>,
-    active: Option<ActiveSession>,
+    sessions: HashMap<String, ActiveSession>,
 }
 
 pub struct MediaFailure {
@@ -777,26 +937,26 @@ impl MediaHost {
             ice_mode: IceMode::current(),
             events_tx,
             failure_tx,
-            active: None,
+            sessions: HashMap::new(),
         }
     }
 
     pub async fn handle_failure(&mut self, failure: MediaFailure) {
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(&active.stopped, &failure.session))
-        {
-            self.stop(None, failure.reason).await;
+        let failed_lease = self
+            .sessions
+            .iter()
+            .find(|(_, active)| Arc::ptr_eq(&active.stopped, &failure.session))
+            .map(|(lease, _)| lease.clone());
+        if let Some(lease) = failed_lease {
+            self.stop(Some(&lease), failure.reason).await;
         }
     }
 
     pub async fn video_stats(&self, lease: &str) -> Value {
-        let Some(session) = &self.active else {
+        let Some(session) = self.sessions.get(lease) else {
             return Value::Null;
         };
-        if session.lease != lease
-            || session.stopped.load(Ordering::SeqCst)
+        if session.stopped.load(Ordering::SeqCst)
             || session.pc.connection_state() != RTCPeerConnectionState::Connected
         {
             return Value::Null;
@@ -810,19 +970,25 @@ impl MediaHost {
                 && !session.background.load(Ordering::Relaxed),
             "directUhdFrames": session.writes.direct_uhd.load(Ordering::Relaxed),
             "otherFrames": session.writes.other.load(Ordering::Relaxed),
+            "audioPackets": session.audio_packets_sent.load(Ordering::Relaxed),
             "twcc": session.transport.stats(),
         })
     }
 
     pub async fn stop(&mut self, lease: Option<&str>, reason: &str) {
-        if let Some(current) = &self.active {
-            if let Some(target) = lease {
-                if current.lease != target {
-                    return;
-                }
+        if let Some(target) = lease {
+            if let Some(session) = self.sessions.remove(target) {
+                let ended_lease = session.lease.clone();
+                session.shutdown().await;
+                let _ = self.events_tx.send(HostEvent::Stopped {
+                    lease: ended_lease,
+                    reason: reason.to_string(),
+                });
             }
+            return;
         }
-        if let Some(session) = self.active.take() {
+        let drained: Vec<ActiveSession> = self.sessions.drain().map(|(_, s)| s).collect();
+        for session in drained {
             let ended_lease = session.lease.clone();
             session.shutdown().await;
             let _ = self.events_tx.send(HostEvent::Stopped {
@@ -845,15 +1011,24 @@ impl MediaHost {
         background: bool,
         video_source: Option<VideoSourceConfig>,
     ) -> Result<String> {
-        if let Some(previous) = self.active.take() {
+        if let Some(previous) = self.sessions.remove(&lease) {
             previous.shutdown().await;
+        }
+        if self.sessions.len() >= MAX_MEDIA_SESSIONS {
+            return Err(anyhow!("DESKTOP_VIDEO_BUSY"));
         }
 
         let offer = self.ice_mode.offer(sdp, &ice_servers, relay_only)?;
+        let offered_opus = source_provides_audio(&video_source, &settings)
+            .then(|| offered_opus_codec(&offer))
+            .flatten();
         let mut media_engine = MediaEngine::default();
         media_engine
             .register_default_codecs()
             .context("register default codecs")?;
+        if let Some((opus_pt, ref opus_fmtp)) = offered_opus {
+            register_offered_opus(&mut media_engine, opus_pt, opus_fmtp)?;
+        }
         #[cfg(target_os = "windows")]
         let high_h264_fmtp = matches!(video_source, Some(VideoSourceConfig::WindowsDisplay { .. }))
             .then(crate::windows_nvenc::is_available)
@@ -946,6 +1121,28 @@ impl MediaHost {
             .await
             .context("add H.264 video track")?;
 
+        let audio_packets_sent = Arc::new(AtomicU64::new(0));
+        let (audio_track, audio_sender) = if let Some((_, opus_fmtp)) = offered_opus {
+            let track = Arc::new(TrackLocalStaticSample::new(
+                RTCRtpCodecCapability {
+                    mime_type: MIME_TYPE_OPUS.to_owned(),
+                    clock_rate: crate::audio_encoder::AUDIO_SAMPLE_RATE,
+                    channels: crate::audio_encoder::AUDIO_CHANNELS as u16,
+                    sdp_fmtp_line: opus_fmtp,
+                    ..Default::default()
+                },
+                "cindy-desktop-audio".to_owned(),
+                "cindy-desktop-stream".to_owned(),
+            ));
+            let sender = pc
+                .add_track(Arc::clone(&track) as Arc<dyn TrackLocal + Send + Sync>)
+                .await
+                .context("add Opus audio track")?;
+            (Some(track), Some(sender))
+        } else {
+            (None, None)
+        };
+
         let stopped = Arc::new(AtomicBool::new(false));
         #[cfg(target_os = "windows")]
         let stop_capture = Arc::new(tokio::sync::Notify::new());
@@ -987,6 +1184,17 @@ impl MediaHost {
         let input_order = Arc::new(Mutex::new(crate::input_order::InputOrder::default()));
         let disconnect_task: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
         let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
+
+        if let Some(sender) = audio_sender {
+            let stopped_ref = Arc::clone(&stopped);
+            tasks.lock().await.push(tokio::spawn(async move {
+                while !stopped_ref.load(Ordering::SeqCst) {
+                    if sender.read_rtcp().await.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
 
         {
             let transport = transport.clone();
@@ -1489,8 +1697,20 @@ impl MediaHost {
                 .context("set remote description")?;
             for transceiver in pc.get_transceivers().await {
                 if transceiver.kind() == RTPCodecType::Audio {
+                    let is_bound_audio = audio_track.is_some()
+                        && transceiver
+                            .sender()
+                            .await
+                            .track()
+                            .await
+                            .map(|track| track.id() == "cindy-desktop-audio")
+                            .unwrap_or(false);
                     transceiver
-                        .set_direction(RTCRtpTransceiverDirection::Inactive)
+                        .set_direction(if is_bound_audio {
+                            RTCRtpTransceiverDirection::Sendonly
+                        } else {
+                            RTCRtpTransceiverDirection::Inactive
+                        })
                         .await;
                 }
             }
@@ -1545,7 +1765,52 @@ impl MediaHost {
             let pacing = transport.clone();
             match source {
                 VideoSourceConfig::External => {}
-                VideoSourceConfig::Synthetic { width, height, fps } => {
+                VideoSourceConfig::Synthetic {
+                    width,
+                    height,
+                    fps,
+                    audio: _,
+                } => {
+                    if let Some(audio_track_ref) = audio_track.as_ref() {
+                        let audio_track_ref = Arc::clone(audio_track_ref);
+                        let stopped_ref = Arc::clone(&stopped);
+                        let sent_ref = Arc::clone(&audio_packets_sent);
+                        tasks.lock().await.push(tokio::spawn(async move {
+                            let Ok(mut framer) = crate::audio_encoder::OpusAudioFramer::new() else {
+                                return;
+                            };
+                            let mut tone =
+                                crate::audio_encoder::SyntheticToneGenerator::new(440.0, 0.25);
+                            let mut interval = tokio::time::interval(
+                                crate::audio_encoder::AUDIO_FRAME_DURATION,
+                            );
+                            interval
+                                .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                            while !stopped_ref.load(Ordering::SeqCst) {
+                                interval.tick().await;
+                                if stopped_ref.load(Ordering::SeqCst) {
+                                    break;
+                                }
+                                let frame = tone.next_frame();
+                                if let Ok(packets) = framer.push_interleaved_f32(&frame) {
+                                    for data in packets {
+                                        if audio_track_ref
+                                            .write_sample(&Sample {
+                                                data,
+                                                duration:
+                                                    crate::audio_encoder::AUDIO_FRAME_DURATION,
+                                                ..Default::default()
+                                            })
+                                            .await
+                                            .is_ok()
+                                        {
+                                            sent_ref.fetch_add(1, Ordering::Relaxed);
+                                        }
+                                    }
+                                }
+                            }
+                        }));
+                    }
                     let track_ref = Arc::clone(&video_track);
                     let enc_ref = Arc::clone(&encoder);
                     let stopped_ref = Arc::clone(&stopped);
@@ -1586,7 +1851,101 @@ impl MediaHost {
                     }));
                 }
                 VideoSourceConfig::H264Command { executable, args } => {
-                    let track_ref = Arc::clone(&video_track);
+                    let audio_pcm_tx = if let Some(audio_track_ref) = audio_track.as_ref() {
+                        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
+                        let audio_track_ref = Arc::clone(audio_track_ref);
+                        let stopped_ref = Arc::clone(&stopped);
+                        let sent_ref = Arc::clone(&audio_packets_sent);
+                        tasks.lock().await.push(tokio::spawn(async move {
+                            let Ok(mut framer) = crate::audio_encoder::OpusAudioFramer::new() else {
+                                return;
+                            };
+                            const IDLE_SILENCE_THRESHOLD: Duration = Duration::from_millis(60);
+                            let mut idle_tick = tokio::time::interval(
+                                crate::audio_encoder::AUDIO_FRAME_DURATION,
+                            );
+                            idle_tick
+                                .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                            let mut last_real_pcm = std::time::Instant::now();
+                            let mut in_idle_silence = false;
+                            while !stopped_ref.load(Ordering::SeqCst) {
+                                tokio::select! {
+                                    biased;
+                                    maybe_pcm = rx.recv() => {
+                                        let Some(pcm) = maybe_pcm else { break; };
+                                        last_real_pcm = std::time::Instant::now();
+                                        in_idle_silence = false;
+                                        if let Ok(packets) = framer.push_f32_le_bytes(&pcm) {
+                                            for data in packets {
+                                                if audio_track_ref
+                                                    .write_sample(&Sample {
+                                                        data,
+                                                        duration: crate::audio_encoder::AUDIO_FRAME_DURATION,
+                                                        ..Default::default()
+                                                    })
+                                                    .await
+                                                    .is_ok()
+                                                {
+                                                    sent_ref.fetch_add(1, Ordering::Relaxed);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _ = idle_tick.tick() => {
+                                        if last_real_pcm.elapsed() >= IDLE_SILENCE_THRESHOLD {
+                                            if !in_idle_silence {
+                                                framer.clear_pending();
+                                                in_idle_silence = true;
+                                            }
+                                            if let Ok(data) = framer.encode_silence_frame() {
+                                                if audio_track_ref
+                                                    .write_sample(&Sample {
+                                                        data,
+                                                        duration: crate::audio_encoder::AUDIO_FRAME_DURATION,
+                                                        ..Default::default()
+                                                    })
+                                                    .await
+                                                    .is_ok()
+                                                {
+                                                    sent_ref.fetch_add(1, Ordering::Relaxed);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }));
+                        Some(tx)
+                    } else {
+                        None
+                    };
+                    let (video_tx, mut video_rx) = mpsc::channel::<(Vec<u8>, Duration, bool)>(8);
+                    {
+                        let track_ref = Arc::clone(&video_track);
+                        let stopped_ref = Arc::clone(&stopped);
+                        let stdin_slot = Arc::clone(&h264_stdin);
+                        let written_ref = Arc::clone(&written);
+                        tasks.lock().await.push(tokio::spawn(async move {
+                            let mut clock = CaptureClock::default();
+                            while !stopped_ref.load(Ordering::SeqCst) {
+                                let Some((payload, duration, hardware_uhd)) = video_rx.recv().await
+                                else {
+                                    break;
+                                };
+                                let outcome = write_captured_frame(
+                                    &track_ref,
+                                    &mut clock,
+                                    Some(payload),
+                                    duration,
+                                )
+                                .await;
+                                written_ref.record(&outcome, hardware_uhd);
+                                if matches!(outcome, FrameOutcome::WriteFailed) {
+                                    send_h264_child_cmd(&stdin_slot, b"k").await;
+                                }
+                            }
+                        }));
+                    }
                     let stopped_ref = Arc::clone(&stopped);
                     let hidden_ref = Arc::clone(&viewer_hidden);
                     let cursor_ref = Arc::clone(&latest_cursor);
@@ -1594,13 +1953,15 @@ impl MediaHost {
                     let failure_tx = self.failure_tx.clone();
                     let background = Arc::clone(&bg_flag);
                     let mut args = args;
+                    if audio_track.is_none() {
+                        args.retain(|arg| arg != "--audio");
+                    }
                     #[cfg(target_os = "macos")]
                     crate::mac_capture::apply_h264_profile(
                         &mut args,
                         mac_h264_profile_for_fmtp(high_h264_fmtp),
                     );
                     tasks.lock().await.push(tokio::spawn(async move {
-                        let mut clock = CaptureClock::default();
                         for retry in [false, true] {
                             if stopped_ref.load(Ordering::SeqCst) {
                                 return;
@@ -1638,11 +1999,12 @@ impl MediaHost {
                             );
                             let mut timed_out = false;
                             let mut framer = H264StreamFramer::new();
+                            let mut video_queue_recovery = H264VideoQueueRecovery::default();
                             let mut buf = vec![0u8; 64 * 1024];
                             let interaction_started = input_order.lock().await.interaction_started.clone();
                             let mut tick = tokio::time::interval(Duration::from_millis(16));
                             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                            while !stopped_ref.load(Ordering::SeqCst) {
+                            'capture: while !stopped_ref.load(Ordering::SeqCst) {
                                 let read = tokio::select! {
                                     _ = async {
                                         tokio::select! {
@@ -1655,6 +2017,15 @@ impl MediaHost {
                                         if startup.timed_out(now, hidden) {
                                             timed_out = true;
                                             break;
+                                        }
+                                        if !hidden
+                                            && video_queue_recovery
+                                                .request_when_capacity_available(
+                                                    video_tx.capacity(),
+                                                    now,
+                                                )
+                                        {
+                                            send_h264_child_cmd(&stdin_slot, b"k").await;
                                         }
                                         let bg = background.load(Ordering::Relaxed);
                                         let CaptureActivity { interacting, draining, refresh } =
@@ -1681,6 +2052,12 @@ impl MediaHost {
                                             break;
                                         };
                                         for pkt in packets {
+                                            if pkt.is_audio {
+                                                if let Some(tx) = &audio_pcm_tx {
+                                                    let _ = tx.try_send(pkt.payload);
+                                                }
+                                                continue;
+                                            }
                                             if pkt.is_cursor {
                                                 if let Ok(val) =
                                                     serde_json::from_slice::<Value>(&pkt.payload)
@@ -1700,15 +2077,20 @@ impl MediaHost {
                                                 }
                                             }
                                             let duration = Duration::from_millis(u64::from(pkt.duration_ms));
-                                            let outcome = write_captured_frame(
-                                                &track_ref,
-                                                &mut clock,
-                                                Some(pkt.payload),
+                                            let keyframe = pkt.keyframe;
+                                            let queue_status = h264_video_queue_status(video_tx.try_send((
+                                                pkt.payload,
                                                 duration,
-                                            )
-                                            .await;
-                                            written.record(&outcome, pkt.hardware_uhd);
-                                            if matches!(outcome, FrameOutcome::WriteFailed) {
+                                                pkt.hardware_uhd,
+                                            )));
+                                            if queue_status == H264VideoQueueStatus::Closed {
+                                                break 'capture;
+                                            }
+                                            if video_queue_recovery.on_queue_result(
+                                                queue_status,
+                                                keyframe,
+                                                std::time::Instant::now(),
+                                            ) {
                                                 send_h264_child_cmd(&stdin_slot, b"k").await;
                                             }
                                         }
@@ -1737,6 +2119,37 @@ impl MediaHost {
                 } => {
                     #[cfg(target_os = "windows")]
                     {
+                        if let Some(audio_track_ref) = audio_track.as_ref() {
+                            let (pkt_tx, mut pkt_rx) = mpsc::channel::<Bytes>(32);
+                            let capture_stopped = Arc::clone(&stopped);
+                            tasks.lock().await.push(tokio::task::spawn_blocking(move || {
+                                crate::windows_audio::run_wasapi_loopback(
+                                    capture_stopped,
+                                    pkt_tx,
+                                );
+                            }));
+                            let audio_track_ref = Arc::clone(audio_track_ref);
+                            let writer_stopped = Arc::clone(&stopped);
+                            let sent_ref = Arc::clone(&audio_packets_sent);
+                            tasks.lock().await.push(tokio::spawn(async move {
+                                while !writer_stopped.load(Ordering::SeqCst) {
+                                    let Some(data) = pkt_rx.recv().await else {
+                                        break;
+                                    };
+                                    if audio_track_ref
+                                        .write_sample(&Sample {
+                                            data,
+                                            duration: crate::audio_encoder::AUDIO_FRAME_DURATION,
+                                            ..Default::default()
+                                        })
+                                        .await
+                                        .is_ok()
+                                    {
+                                        sent_ref.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                }
+                            }));
+                        }
                         let track_ref = Arc::clone(&video_track);
                         let enc_ref = Arc::clone(&encoder);
                         let stopped_ref = Arc::clone(&stopped);
@@ -1939,9 +2352,11 @@ impl MediaHost {
             }
         }
 
-        self.active = Some(ActiveSession {
+        let lease_key = lease.clone();
+        self.sessions.insert(lease_key, ActiveSession {
             stream_id: Uuid::new_v4(),
             writes,
+            audio_packets_sent,
             transport,
             lease,
             attempt_id,
@@ -1979,10 +2394,10 @@ impl MediaHost {
         after: usize,
     ) -> Result<IceReplyPayload> {
         let session = self
-            .active
-            .as_ref()
+            .sessions
+            .get(lease)
             .ok_or_else(|| anyhow!("DESKTOP_VIDEO_STOPPED"))?;
-        if session.lease != lease || session.attempt_id.as_deref() != Some(attempt_id) {
+        if session.attempt_id.as_deref() != Some(attempt_id) {
             return Err(anyhow!("DESKTOP_VIDEO_STOPPED"));
         }
 
@@ -2035,10 +2450,10 @@ impl MediaHost {
         duration_ms: u64,
         cursor: Option<Value>,
     ) -> Result<()> {
-        let Some(session) = self.active.as_ref() else {
+        let Some(session) = self.sessions.get(lease) else {
             return Ok(());
         };
-        if session.lease != lease || session.stopped.load(Ordering::SeqCst) {
+        if session.stopped.load(Ordering::SeqCst) {
             return Ok(());
         }
         if let Some(c) = cursor {
@@ -2071,10 +2486,10 @@ impl MediaHost {
         duration_ms: u64,
         cursor: Option<Value>,
     ) -> Result<()> {
-        let Some(session) = self.active.as_ref() else {
+        let Some(session) = self.sessions.get(lease) else {
             return Ok(());
         };
-        if session.lease != lease || session.stopped.load(Ordering::SeqCst) {
+        if session.stopped.load(Ordering::SeqCst) {
             return Ok(());
         }
         if let Some(c) = cursor {
@@ -2107,20 +2522,15 @@ impl MediaHost {
     }
 
     pub async fn update_cursor(&mut self, lease: &str, cursor: Value) {
-        if let Some(session) = self.active.as_ref() {
-            if session.lease == lease {
-                *session.latest_cursor.lock().await = Some(cursor);
-            }
+        if let Some(session) = self.sessions.get(lease) {
+            *session.latest_cursor.lock().await = Some(cursor);
         }
     }
 
     pub async fn set_viewer_hidden(&mut self, lease: &str, hidden: bool) -> bool {
-        let Some(session) = self.active.as_ref() else {
+        let Some(session) = self.sessions.get(lease) else {
             return false;
         };
-        if session.lease != lease {
-            return false;
-        }
         session.viewer_hidden.store(hidden, Ordering::SeqCst);
         if hidden {
             send_h264_child_cmd(&session.h264_stdin, b"p").await;
@@ -2135,12 +2545,9 @@ impl MediaHost {
     }
 
     pub async fn set_background_viewing(&mut self, lease: &str, background: bool) -> bool {
-        let Some(session) = self.active.as_ref() else {
+        let Some(session) = self.sessions.get(lease) else {
             return false;
         };
-        if session.lease != lease {
-            return false;
-        }
         let was_background = session.background.swap(background, Ordering::SeqCst);
         let settings = session.settings.lock().await.clone();
         session.encoder.lock().await.reconfigure(
@@ -2158,12 +2565,9 @@ impl MediaHost {
     }
 
     pub async fn send_channel_reply(&mut self, lease: &str, reply: Value) {
-        let Some(session) = self.active.as_ref() else {
+        let Some(session) = self.sessions.get(lease) else {
             return;
         };
-        if session.lease != lease {
-            return;
-        }
         session
             .pending_channel_requests
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
@@ -2317,6 +2721,78 @@ mod tests {
         writes.record(&FrameOutcome::Sent, false);
         assert_eq!(writes.direct_uhd.load(Ordering::Relaxed), 2);
         assert_eq!(writes.other.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn h264_video_queue_distinguishes_full_from_closed() {
+        let (tx, rx) = mpsc::channel(1);
+        assert_eq!(
+            h264_video_queue_status(tx.try_send(vec![1u8])),
+            H264VideoQueueStatus::Sent
+        );
+        assert_eq!(
+            h264_video_queue_status(tx.try_send(vec![2u8])),
+            H264VideoQueueStatus::Full
+        );
+        drop(rx);
+        assert_eq!(
+            h264_video_queue_status(tx.try_send(vec![3u8])),
+            H264VideoQueueStatus::Closed
+        );
+    }
+
+    #[test]
+    fn h264_video_queue_retries_after_a_dropped_idr() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let start = std::time::Instant::now();
+        let mut recovery = H264VideoQueueRecovery::default();
+        let frame = || (vec![1u8], Duration::from_millis(16), false);
+
+        assert_eq!(
+            h264_video_queue_status(tx.try_send(frame())),
+            H264VideoQueueStatus::Sent
+        );
+        assert!(recovery.on_queue_result(H264VideoQueueStatus::Full, false, start));
+        assert!(!recovery.on_queue_result(
+            H264VideoQueueStatus::Full,
+            true,
+            start + Duration::from_millis(1)
+        ));
+        assert!(!recovery.request_when_capacity_available(
+            tx.capacity(),
+            start + Duration::from_millis(599)
+        ));
+
+        rx.try_recv().unwrap();
+        assert!(recovery.request_when_capacity_available(
+            tx.capacity(),
+            start + RTCP_KEYFRAME_MIN_INTERVAL
+        ));
+        assert!(!recovery.on_queue_result(
+            H264VideoQueueStatus::Sent,
+            true,
+            start + RTCP_KEYFRAME_MIN_INTERVAL
+        ));
+        assert!(!recovery.request_when_capacity_available(
+            tx.capacity(),
+            start + RTCP_KEYFRAME_MIN_INTERVAL + Duration::from_secs(1)
+        ));
+    }
+
+    #[test]
+    fn h264_video_queue_keeps_recovery_pending_after_a_p_frame() {
+        let mut recovery = H264VideoQueueRecovery::default();
+        let start = std::time::Instant::now();
+        assert!(recovery.on_queue_result(H264VideoQueueStatus::Full, false, start));
+        assert!(!recovery.on_queue_result(
+            H264VideoQueueStatus::Sent,
+            false,
+            start + Duration::from_millis(1)
+        ));
+        assert!(recovery.request_when_capacity_available(
+            1,
+            start + RTCP_KEYFRAME_MIN_INTERVAL
+        ));
     }
 
     #[tokio::test]
@@ -2715,6 +3191,7 @@ mod tests {
                     width: 320,
                     height: 180,
                     fps: 15,
+                    audio: false,
                 }),
             )
             .await
@@ -2744,9 +3221,9 @@ mod tests {
             "requested but unsupported audio must be answered as a=inactive"
         );
 
-        let capture_keyframe = Arc::clone(&host.active.as_ref().unwrap().keyframe_needed);
+        let capture_keyframe = Arc::clone(&host.sessions.get("lease-test").unwrap().keyframe_needed);
         capture_keyframe.store(false, Ordering::SeqCst);
-        assert_loopback_gathering(&host.active.as_ref().unwrap().pc).await;
+        assert_loopback_gathering(&host.sessions.get("lease-test").unwrap().pc).await;
         let answer = RTCSessionDescription::answer(answer_sdp).unwrap();
         validate_loopback_sdp(&answer).unwrap();
         viewer_pc.set_remote_description(answer).await.unwrap();
@@ -2897,16 +3374,16 @@ mod tests {
         let stale = Arc::new(AtomicBool::new(false));
         fail_session(&failure_tx, &stale, "stale-session");
         host.handle_failure(failures.try_recv().unwrap()).await;
-        assert!(host.active.is_some());
+        assert!(host.sessions.contains_key("lease-test"));
         assert!(host.video_stats("different-lease").await.is_null());
         let stats = host.video_stats("lease-test").await;
         assert_eq!(stats["directUhdFrames"], 0);
         assert_eq!(stats["hd60"], false);
         assert_eq!(stats["pid"], std::process::id());
-        let session = Arc::clone(&host.active.as_ref().unwrap().stopped);
+        let session = Arc::clone(&host.sessions.get("lease-test").unwrap().stopped);
         let (task_started_tx, task_started_rx) = tokio::sync::oneshot::channel();
         let (task_ended_tx, task_ended_rx) = tokio::sync::oneshot::channel::<()>();
-        host.active.as_ref().unwrap().tasks.lock().await.push(tokio::spawn(async move {
+        host.sessions.get("lease-test").unwrap().tasks.lock().await.push(tokio::spawn(async move {
             let _ = task_started_tx.send(());
             std::future::pending::<()>().await;
             let _ = task_ended_tx.send(());
@@ -2916,7 +3393,7 @@ mod tests {
         fail_session(&failure_tx, &session, "duplicate");
         host.handle_failure(failures.try_recv().unwrap()).await;
         assert!(failures.try_recv().is_err());
-        assert!(host.active.is_none());
+        assert!(host.sessions.is_empty());
         assert!(host.video_stats("lease-test").await.is_null());
         assert!(task_ended_rx.await.is_err());
         assert!(matches!(
@@ -2924,6 +3401,144 @@ mod tests {
             Some(HostEvent::Stopped { lease, reason }) if lease == "lease-test" && reason == "failed"
         ));
         let _ = viewer_pc.close().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_multi_display_leases_stream_and_stop_independently() {
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let (failure_tx, mut _failures) = mpsc::unbounded_channel();
+        let mut host = MediaHost::new(events_tx, failure_tx);
+
+        let make_viewer_offer = || async {
+            let mut m = MediaEngine::default();
+            m.register_default_codecs().unwrap();
+            let api = APIBuilder::new()
+                .with_media_engine(m)
+                .with_setting_engine(IceMode::current().settings())
+                .build();
+            let pc = Arc::new(
+                api.new_peer_connection(RTCConfiguration {
+                    bundle_policy: RTCBundlePolicy::MaxBundle,
+                    ..Default::default()
+                })
+                .await
+                .unwrap(),
+            );
+            pc.add_transceiver_from_kind(
+                RTPCodecType::Video,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+            let dc = pc.create_data_channel("input-v1", None).await.unwrap();
+            let (open_tx, open_rx) = tokio::sync::oneshot::channel();
+            let open_tx = Arc::new(tokio::sync::Mutex::new(Some(open_tx)));
+            dc.on_open(Box::new(move || {
+                let open_tx = Arc::clone(&open_tx);
+                Box::pin(async move {
+                    if let Some(tx) = open_tx.lock().await.take() {
+                        let _ = tx.send(());
+                    }
+                })
+            }));
+            let offer = pc.create_offer(None).await.unwrap();
+            let mut gather = pc.gathering_complete_promise().await;
+            pc.set_local_description(offer).await.unwrap();
+            let _ = gather.recv().await;
+            let sdp = pc.local_description().await.unwrap().sdp;
+            (pc, sdp, open_rx)
+        };
+
+        let (viewer_a, sdp_a, open_a) = make_viewer_offer().await;
+        let (viewer_b, sdp_b, open_b) = make_viewer_offer().await;
+
+        let answer_a = host
+            .handle_offer(
+                "lease-display-1".to_string(),
+                Some("attempt-a".to_string()),
+                sdp_a,
+                vec![],
+                false,
+                VideoSettings {
+                    fps: 15,
+                    quality: "saver".to_string(),
+                    audio: false,
+                },
+                false,
+                false,
+                Some(VideoSourceConfig::Synthetic {
+                    width: 320,
+                    height: 180,
+                    fps: 15,
+                    audio: false,
+                }),
+            )
+            .await
+            .expect("first display offer succeeds");
+        let answer_b = host
+            .handle_offer(
+                "lease-display-2".to_string(),
+                Some("attempt-b".to_string()),
+                sdp_b,
+                vec![],
+                false,
+                VideoSettings {
+                    fps: 15,
+                    quality: "saver".to_string(),
+                    audio: false,
+                },
+                false,
+                false,
+                Some(VideoSourceConfig::Synthetic {
+                    width: 320,
+                    height: 180,
+                    fps: 15,
+                    audio: false,
+                }),
+            )
+            .await
+            .expect("second display offer succeeds");
+
+        assert!(answer_a.contains("m=video"));
+        assert!(answer_b.contains("m=video"));
+        viewer_a
+            .set_remote_description(RTCSessionDescription::answer(answer_a).unwrap())
+            .await
+            .unwrap();
+        viewer_b
+            .set_remote_description(RTCSessionDescription::answer(answer_b).unwrap())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(8), open_a)
+            .await
+            .expect("first display DataChannel opens")
+            .expect("open signal");
+        tokio::time::timeout(Duration::from_secs(8), open_b)
+            .await
+            .expect("second display DataChannel opens")
+            .expect("open signal");
+
+        assert_eq!(host.sessions.len(), 2);
+        assert!(host.sessions.contains_key("lease-display-1"));
+        assert!(host.sessions.contains_key("lease-display-2"));
+        assert!(!host.video_stats("lease-display-1").await.is_null());
+        assert!(!host.video_stats("lease-display-2").await.is_null());
+
+        host.stop(Some("lease-display-1"), "stopped").await;
+        assert_eq!(host.sessions.len(), 1);
+        assert!(!host.sessions.contains_key("lease-display-1"));
+        assert!(host.sessions.contains_key("lease-display-2"));
+        assert!(host.video_stats("lease-display-1").await.is_null());
+        assert!(!host.video_stats("lease-display-2").await.is_null());
+
+        host.stop(Some("lease-display-2"), "stopped").await;
+        assert!(host.sessions.is_empty());
+
+        let _ = viewer_a.close().await;
+        let _ = viewer_b.close().await;
     }
 
     #[test]
@@ -3107,6 +3722,453 @@ mod tests {
         assert!(answer.sdp.contains("nack pli"));
         let _ = host_pc.close().await;
         let _ = viewer_pc.close().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_webrtc_opus_audio_streams_when_requested_and_supported() {
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let (failure_tx, _failures) = mpsc::unbounded_channel();
+        let mut host = MediaHost::new(events_tx, failure_tx);
+
+        let mut viewer_me = MediaEngine::default();
+        viewer_me.register_default_codecs().unwrap();
+        let mut viewer_reg = Registry::new();
+        viewer_reg = register_default_interceptors(viewer_reg, &mut viewer_me).unwrap();
+        let viewer_api = APIBuilder::new()
+            .with_media_engine(viewer_me)
+            .with_interceptor_registry(viewer_reg)
+            .with_setting_engine(IceMode::current().settings())
+            .build();
+        let viewer_pc = Arc::new(
+            viewer_api
+                .new_peer_connection(RTCConfiguration {
+                    bundle_policy: RTCBundlePolicy::MaxBundle,
+                    ..Default::default()
+                })
+                .await
+                .unwrap(),
+        );
+        let _dc = viewer_pc.create_data_channel("input-v1", None).await.unwrap();
+        viewer_pc
+            .add_transceiver_from_kind(
+                RTPCodecType::Video,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+        viewer_pc
+            .add_transceiver_from_kind(
+                RTPCodecType::Audio,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+
+        let (audio_tx, mut audio_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        viewer_pc.on_track(Box::new(move |track, _, _| {
+            let audio_tx = audio_tx.clone();
+            Box::pin(async move {
+                if track.kind() != RTPCodecType::Audio {
+                    return;
+                }
+                let mut buf = vec![0u8; 4096];
+                for _ in 0..8 {
+                    if let Ok((pkt, _)) = track.read(&mut buf).await {
+                        let _ = audio_tx.send(pkt.payload.to_vec());
+                    }
+                }
+            })
+        }));
+
+        let offer = viewer_pc.create_offer(None).await.unwrap();
+        let mut gather = viewer_pc.gathering_complete_promise().await;
+        viewer_pc.set_local_description(offer).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), gather.recv())
+            .await
+            .expect("viewer ICE gathering timed out");
+        let offer_sdp = viewer_pc.local_description().await.unwrap().sdp;
+
+        let answer_sdp = host
+            .handle_offer(
+                "lease-audio-test".to_string(),
+                None,
+                offer_sdp.clone(),
+                vec![],
+                false,
+                VideoSettings {
+                    fps: 15,
+                    quality: "auto".to_string(),
+                    audio: true,
+                },
+                false,
+                false,
+                Some(VideoSourceConfig::Synthetic {
+                    width: 320,
+                    height: 180,
+                    fps: 15,
+                    audio: true,
+                }),
+            )
+            .await
+            .expect("host creates audio answer");
+
+        let audio_section = answer_sdp
+            .split("m=audio")
+            .nth(1)
+            .and_then(|rest| rest.split("m=").next())
+            .expect("answer contains m=audio section");
+        assert!(
+            audio_section.contains("a=sendonly"),
+            "supported audio must be answered as a=sendonly: {audio_section}"
+        );
+        assert!(
+            audio_section.contains("cindy-desktop-stream"),
+            "audio track must share cindy-desktop-stream msid with video: {audio_section}"
+        );
+
+        let answer = RTCSessionDescription::answer(answer_sdp).unwrap();
+        viewer_pc.set_remote_description(answer).await.unwrap();
+
+        let mut decoder = rusty_opus::OpusDecoder::new(
+            crate::audio_encoder::AUDIO_SAMPLE_RATE as i32,
+            crate::audio_encoder::AUDIO_CHANNELS,
+        )
+        .unwrap();
+        let mut pcm = vec![0.0_f32; crate::audio_encoder::AUDIO_FRAME_FLOATS];
+        let mut decoded_packets = 0usize;
+        let mut max_rms = 0.0_f32;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while decoded_packets < 5 && tokio::time::Instant::now() < deadline {
+            if let Ok(Some(payload)) =
+                tokio::time::timeout(Duration::from_millis(500), audio_rx.recv()).await
+            {
+                let samples = decoder
+                    .decode(&payload, crate::audio_encoder::AUDIO_FRAME_SAMPLES, &mut pcm)
+                    .expect("decode received Opus RTP payload");
+                assert_eq!(samples, crate::audio_encoder::AUDIO_FRAME_SAMPLES);
+                let energy: f32 = pcm.iter().map(|s| s * s).sum();
+                max_rms = max_rms.max((energy / pcm.len() as f32).sqrt());
+                decoded_packets += 1;
+            }
+        }
+        assert!(
+            decoded_packets >= 5,
+            "expected at least 5 Opus audio RTP packets, got {decoded_packets}"
+        );
+        assert!(
+            max_rms > 0.1,
+            "expected audible decoded tone over WebRTC, got max_rms={max_rms}"
+        );
+
+        let disabled_answer = host
+            .handle_offer(
+                "lease-audio-off".to_string(),
+                None,
+                offer_sdp,
+                vec![],
+                false,
+                VideoSettings {
+                    fps: 15,
+                    quality: "auto".to_string(),
+                    audio: false,
+                },
+                false,
+                false,
+                Some(VideoSourceConfig::Synthetic {
+                    width: 320,
+                    height: 180,
+                    fps: 15,
+                    audio: true,
+                }),
+            )
+            .await
+            .expect("host creates audio-disabled answer");
+        let disabled_audio = disabled_answer
+            .split("m=audio")
+            .nth(1)
+            .and_then(|rest| rest.split("m=").next())
+            .expect("answer contains m=audio section");
+        assert!(
+            disabled_audio.contains("a=inactive"),
+            "disabled audio must be answered as a=inactive: {disabled_audio}"
+        );
+
+        host.stop(None, "test-done").await;
+        let _ = viewer_pc.close().await;
+    }
+
+    #[test]
+    fn offered_opus_codec_validates_direction_port_and_extracts_fmtp() {
+        let base_sdp = |audio_block: &str| {
+            RTCSessionDescription::offer(format!(
+                "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 127.0.0.1\r\na=rtpmap:96 H264/90000\r\na=recvonly\r\n{audio_block}"
+            ))
+            .unwrap()
+        };
+
+        assert_eq!(
+            offered_opus_codec(&base_sdp(
+                "m=audio 9 UDP/TLS/RTP/SAVPF 109 0\r\nc=IN IP4 127.0.0.1\r\na=recvonly\r\na=rtpmap:109 opus/48000/2\r\na=fmtp:109 minptime=20;useinbandfec=1\r\na=rtpmap:0 PCMU/8000\r\n"
+            )),
+            Some((109, "minptime=20;useinbandfec=1".to_owned()))
+        );
+        assert_eq!(
+            offered_opus_codec(&base_sdp(
+                "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=sendrecv\r\na=rtpmap:111 opus/48000/2\r\n"
+            )),
+            Some((111, String::new()))
+        );
+        assert_eq!(
+            offered_opus_codec(&base_sdp(
+                "m=audio 9 UDP/TLS/RTP/SAVPF 0 8\r\nc=IN IP4 127.0.0.1\r\na=recvonly\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000\r\n"
+            )),
+            None
+        );
+        assert_eq!(
+            offered_opus_codec(&base_sdp(
+                "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=sendonly\r\na=rtpmap:111 opus/48000/2\r\n"
+            )),
+            None
+        );
+        assert_eq!(
+            offered_opus_codec(&base_sdp(
+                "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=inactive\r\na=rtpmap:111 opus/48000/2\r\n"
+            )),
+            None
+        );
+        assert_eq!(
+            offered_opus_codec(&base_sdp(
+                "m=audio 0 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=recvonly\r\na=rtpmap:111 opus/48000/2\r\n"
+            )),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_offer_handles_non_opus_and_custom_opus_fmtp_audio_offers() {
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let (failure_tx, _failures) = mpsc::unbounded_channel();
+        let mut host = MediaHost::new(events_tx, failure_tx);
+
+        let pcmu_only_offer = {
+            let mut me = MediaEngine::default();
+            me.register_codec(
+                webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecParameters {
+                    capability: RTCRtpCodecCapability {
+                        mime_type: MIME_TYPE_H264.to_owned(),
+                        clock_rate: 90_000,
+                        sdp_fmtp_line: H264_BASELINE_FMTP.to_owned(),
+                        ..Default::default()
+                    },
+                    payload_type: 102,
+                    ..Default::default()
+                },
+                RTPCodecType::Video,
+            )
+            .unwrap();
+            me.register_codec(
+                webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecParameters {
+                    capability: RTCRtpCodecCapability {
+                        mime_type: webrtc::api::media_engine::MIME_TYPE_PCMU.to_owned(),
+                        clock_rate: 8_000,
+                        ..Default::default()
+                    },
+                    payload_type: 0,
+                    ..Default::default()
+                },
+                RTPCodecType::Audio,
+            )
+            .unwrap();
+            let api = APIBuilder::new()
+                .with_media_engine(me)
+                .with_setting_engine(IceMode::current().settings())
+                .build();
+            let pc = api
+                .new_peer_connection(RTCConfiguration {
+                    bundle_policy: RTCBundlePolicy::MaxBundle,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let _ = pc.create_data_channel("input-v1", None).await.unwrap();
+            pc.add_transceiver_from_kind(
+                RTPCodecType::Video,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+            pc.add_transceiver_from_kind(
+                RTPCodecType::Audio,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+            let offer = pc.create_offer(None).await.unwrap();
+            let mut gather = pc.gathering_complete_promise().await;
+            pc.set_local_description(offer).await.unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(3), gather.recv()).await;
+            let sdp = pc.local_description().await.unwrap().sdp;
+            let _ = pc.close().await;
+            sdp
+        };
+
+        let answer = host
+            .handle_offer(
+                "lease-pcmu-only".to_string(),
+                None,
+                pcmu_only_offer,
+                vec![],
+                false,
+                VideoSettings {
+                    fps: 15,
+                    quality: "auto".to_string(),
+                    audio: true,
+                },
+                false,
+                false,
+                Some(VideoSourceConfig::Synthetic {
+                    width: 320,
+                    height: 180,
+                    fps: 15,
+                    audio: true,
+                }),
+            )
+            .await
+            .expect("PCMU-only offer must gracefully degrade to video-only");
+        let audio_section = answer
+            .split("m=audio")
+            .nth(1)
+            .and_then(|rest| rest.split("m=").next())
+            .expect("answer contains m=audio");
+        assert!(audio_section.contains("a=inactive"), "{audio_section}");
+
+        let custom_opus_offer = {
+            let mut me = MediaEngine::default();
+            me.register_codec(
+                webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecParameters {
+                    capability: RTCRtpCodecCapability {
+                        mime_type: MIME_TYPE_H264.to_owned(),
+                        clock_rate: 90_000,
+                        sdp_fmtp_line: H264_BASELINE_FMTP.to_owned(),
+                        ..Default::default()
+                    },
+                    payload_type: 102,
+                    ..Default::default()
+                },
+                RTPCodecType::Video,
+            )
+            .unwrap();
+            me.register_codec(
+                webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecParameters {
+                    capability: RTCRtpCodecCapability {
+                        mime_type: MIME_TYPE_OPUS.to_owned(),
+                        clock_rate: 48_000,
+                        channels: 2,
+                        sdp_fmtp_line: "minptime=20;useinbandfec=1".to_owned(),
+                        ..Default::default()
+                    },
+                    payload_type: 109,
+                    ..Default::default()
+                },
+                RTPCodecType::Audio,
+            )
+            .unwrap();
+            me.register_codec(
+                webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecParameters {
+                    capability: RTCRtpCodecCapability {
+                        mime_type: webrtc::api::media_engine::MIME_TYPE_PCMU.to_owned(),
+                        clock_rate: 8_000,
+                        ..Default::default()
+                    },
+                    payload_type: 0,
+                    ..Default::default()
+                },
+                RTPCodecType::Audio,
+            )
+            .unwrap();
+            let api = APIBuilder::new()
+                .with_media_engine(me)
+                .with_setting_engine(IceMode::current().settings())
+                .build();
+            let pc = api
+                .new_peer_connection(RTCConfiguration {
+                    bundle_policy: RTCBundlePolicy::MaxBundle,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let _ = pc.create_data_channel("input-v1", None).await.unwrap();
+            pc.add_transceiver_from_kind(
+                RTPCodecType::Video,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+            pc.add_transceiver_from_kind(
+                RTPCodecType::Audio,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+            let offer = pc.create_offer(None).await.unwrap();
+            let mut gather = pc.gathering_complete_promise().await;
+            pc.set_local_description(offer).await.unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(3), gather.recv()).await;
+            let sdp = pc.local_description().await.unwrap().sdp;
+            let _ = pc.close().await;
+            sdp
+        };
+
+        let custom_answer = host
+            .handle_offer(
+                "lease-custom-opus".to_string(),
+                None,
+                custom_opus_offer,
+                vec![],
+                false,
+                VideoSettings {
+                    fps: 15,
+                    quality: "auto".to_string(),
+                    audio: true,
+                },
+                false,
+                false,
+                Some(VideoSourceConfig::Synthetic {
+                    width: 320,
+                    height: 180,
+                    fps: 15,
+                    audio: true,
+                }),
+            )
+            .await
+            .expect("custom Opus fmtp must negotiate cleanly");
+        let custom_audio = custom_answer
+            .split("m=audio")
+            .nth(1)
+            .and_then(|rest| rest.split("m=").next())
+            .expect("answer contains m=audio");
+        assert!(custom_audio.contains("a=sendonly"), "{custom_audio}");
+        assert!(custom_audio.contains("opus/48000/2"), "{custom_audio}");
+
+        host.stop(None, "test-done").await;
     }
 
     #[cfg(target_os = "windows")]

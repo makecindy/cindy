@@ -17,7 +17,7 @@ import type {
 } from '../../shared/menubarQuota.js';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { providerWeeklyQuotaSource } from '../../shared/providerQuotaSource.js';
-import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../shared/providerShare.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { getAppCapabilities, requireAppCapability } from '../appCapabilities.js';
@@ -28,6 +28,7 @@ import { getClientEndpoint } from '../clientEndpointsService.js';
 import { onDeviceLinkConnectivitySignal, remoteBackgroundInvoke } from '../device-link/index.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { getReceivedShares, onProviderShareReceivedChanged, providerShareAccessEpoch } from '../device-link/providerShareGuest.js';
+import { providerShareReceivedNotes } from '../device-link/providerShareMemberNotes.js';
 import { readReceivedProviderShareQuota } from '../device-link/providerShareRuntime.js';
 import { deviceName } from '../device-link/deviceName.js';
 import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i18n.desktop.js';
@@ -430,6 +431,7 @@ export class QuotaOverviewService {
       onSubscriptionCapacityChanged(() => {
         this.scheduleRebuild();
       }),
+      providerShareReceivedNotes.onChanged(() => this.republishCached(Date.now())),
       authManager.onAuthStateChange((state) => {
         if (!state.isAuthenticated) {
           this.balance = null;
@@ -545,13 +547,14 @@ export class QuotaOverviewService {
 
   private sharedSources(t: MenubarBuildInput['t']): MenubarSubscriptionInput[] {
     const shared = this.shared;
-    if (!shared || shared.scope !== sharedQuotaScope()) return [];
+    if (!shared?.sources.length || shared.scope !== sharedQuotaScope()) return [];
+    const notes = providerShareReceivedNotes.read();
     return shared.sources.map((source) => ({
       ...source,
       plan: t(source.shared?.highestWeekly ? 'shared.highestWeekly' : 'shared.label'),
       shared: {
         ...source.shared,
-        label: source.shared?.label ?? source.brand,
+        label: notes[providerShareIdOfAgentDeviceId(source.id) ?? ''] || source.shared?.label || source.brand,
         note: t(source.shared?.highestWeekly ? 'shared.highestWeeklyNote' : 'shared.note'),
       },
     }));

@@ -76,6 +76,10 @@ export function setModelGroupSourceCatalog(value: SourceCatalog, retryOnDisplay 
   for (const listener of remoteCatalogListeners) listener();
 }
 
+export function readModelGroupSourceCatalog(): SourceCatalog | null {
+  return catalog?.scope === ownerScope() ? catalog.value : null;
+}
+
 export function onModelGroupsStoredChanged(listener: () => void): () => void {
   return store.onChanged(listener);
 }

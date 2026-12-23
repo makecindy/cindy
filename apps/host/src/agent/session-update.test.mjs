@@ -29,6 +29,7 @@ import { setSessionProvider, getSessionProvider, clearSessionProvider } from '..
 import { createHostSessionUpdate } from './session-update.ts';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../../desktop/src/main/localDb/archiveBusyGuard.ts';
 import { createHostService } from '../service.mjs';
+import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import { createInputQueue } from './input-queue.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createEventHub } from '../events.mjs';
@@ -1016,6 +1017,30 @@ test('archive and soft-delete use terminal transaction, guard deleteTarget, stop
   assert.deepEqual(softDeleted, ['del', 'child']);
   await assert.rejects(f.update('del', { status: 'archived', pinnedAt: null }), { code: 'PRECONDITION_FAILED' });
   assert.equal((await f.row('del')).status, 'deleted');
+});
+
+test('desktop contract deletes a follow-up and its independent task, and refuses the wrong target', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const invoke = createHostService({ updateSession: f.update });
+  const contract = HOST_CONTRACT_CHANNELS.find(channel => channel.desktopChannel === 'local-db:sessions:update');
+  const remove = (id, deleteTarget) => invoke(contract.hostPath,
+    JSON.parse(JSON.stringify(contract.body([id, { status: 'deleted', deleteTarget }]))));
+  for (const id of ['parent', 'follow-up', 'promoted']) await f.task(id);
+  await f.database.drizzle.update(sessions).set({ parentSessionId: 'parent', source: 'side-chat', sideChatPromoted: false }).where(eq(sessions.id, 'follow-up'));
+  await f.database.drizzle.update(sessions).set({ parentSessionId: 'parent', source: 'side-chat', sideChatPromoted: true }).where(eq(sessions.id, 'promoted'));
+
+  await assert.rejects(remove('parent', 'side-chat'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(remove('promoted', 'side-chat'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(remove('parent', 'other'), { code: 'INVALID_PARAMS' });
+  for (const id of ['parent', 'follow-up', 'promoted']) assert.equal((await f.row(id)).status, 'active');
+
+  for (const [id, target] of [['follow-up', 'side-chat'], ['promoted', 'task']]) {
+    const { status, body } = await remove(id, target);
+    assert.equal(status, 200);
+    assert.equal(body.status, 'deleted');
+    assert.equal((await f.row(id)).status, 'deleted');
+  }
+  assert.equal((await f.row('parent')).status, 'active');
 });
 
 test('soft delete releases the route lock before draining and isolates parent cleanup failure', { timeout: 10_000 }, async t => {

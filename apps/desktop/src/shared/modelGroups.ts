@@ -292,8 +292,17 @@ export interface ModelGroupCandidate {
   tier?: ModelGroupTier;
   effort?: string;
   allowCredits?: true;
+  reservePercent?: number;
   merged?: { id: string; model: string };
-  via?: { key: string; strategy: ModelGroupStrategy; name: string; weight?: number; tier?: ModelGroupTier; reservePercent?: number };
+  via?: {
+    key: string;
+    sourceRouteId?: string;
+    strategy: ModelGroupStrategy;
+    name: string;
+    weight?: number;
+    tier?: ModelGroupTier;
+    reservePercent?: number;
+  };
 }
 
 export type ModelGroupException =
@@ -802,6 +811,14 @@ export function modelGroupCandidateAccountId(key: string): string | undefined {
   return marker >= 0 ? key.slice(marker + CANDIDATE_ACCOUNT_MARKER.length) || undefined : undefined;
 }
 
+export function modelGroupMergedSourceId(key: string): string | undefined {
+  if (!key.startsWith(CANDIDATE_MERGED_MARKER)) return undefined;
+  const rest = key.slice(CANDIDATE_MERGED_MARKER.length);
+  const sep = rest.indexOf('\u0000');
+  const id = sep >= 0 ? rest.slice(0, sep) : rest;
+  return id || undefined;
+}
+
 function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Record<string, unknown>;
@@ -1127,7 +1144,7 @@ export function expandMergedSources(route: ModelGroupRoute, config: Pick<ModelGr
       continue;
     }
     const via = {
-      key: modelGroupCandidateKey(candidate), strategy: child.strategy, name: owner.name,
+      key: modelGroupCandidateKey(candidate), sourceRouteId: owner.id, strategy: child.strategy, name: owner.name,
       ...(row.weight !== undefined ? { weight: row.weight } : {}),
       ...(row.tier !== undefined ? { tier: row.tier } : {}),
       ...(child.reservePercent !== undefined ? { reservePercent: child.reservePercent } : {}),

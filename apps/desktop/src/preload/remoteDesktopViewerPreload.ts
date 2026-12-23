@@ -105,6 +105,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onLocale: (cb) => onPayload(REMOTE_VIEWER.LOCALE, cb),
     onCloseRequested: (cb) => onPayload(REMOTE_VIEWER.CLOSE_REQUESTED, cb),
     onHidden: (cb) => onPayload(REMOTE_VIEWER.HIDDEN, cb),
+    onSystemKey: (cb) => onPayload(REMOTE_VIEWER.SYSTEM_KEY, cb),
+    openShortcutPermission: () => ipcRenderer.invoke(REMOTE_VIEWER.SHORTCUT_PERMISSION),
     inputFocus: (generation, focused) =>
       ipcRenderer.invoke(REMOTE_VIEWER.INPUT_FOCUS, generation, focused),
     preferences: (generation, patch) =>
@@ -119,5 +121,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(REMOTE_VIEWER.CHANNEL_REPLY, generation, id, outcome),
     credential: (generation, action, enabled) =>
       ipcRenderer.invoke(REMOTE_VIEWER.CREDENTIAL, generation, action, enabled),
+    openDisplay: (generation, displayId, position) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, {
+        generation,
+        displayId,
+        ...(position ? { screenX: position.screenX, screenY: position.screenY } : {}),
+      }),
+    mergeDisplay: (generation, displayId) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, { generation, action: 'merge', displayId }),
+    mergeAllDisplays: (generation) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, { generation, action: 'mergeAll' }),
+    dragDisplayHover: (generation, position) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, {
+        generation,
+        action: position ? 'dragHover' : 'dragClear',
+        ...(position ? { screenX: position.screenX, screenY: position.screenY } : {}),
+      }),
   } satisfies RemoteDesktopViewerApi,
 });

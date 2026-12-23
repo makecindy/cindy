@@ -43,6 +43,7 @@ import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { useRemoteSyncTask } from '@/device-link/remoteSyncTask';
+import { useDeviceSessionListVersionSync } from '@/session/useDeviceSessionListVersionSync';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { resolveMobileProjectRouteTitle } from '@/session/projectAliasPresentation';
 import {
@@ -190,7 +191,11 @@ function DeviceDetailScreenContent() {
   const allSessions = useRemoteSessions();
   const projectAliases = useRemoteProjectAliases();
   const homeStatusVersion = useRemoteHomeStatusVersion();
-  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } = useOrcaQuestionRows(allSessions, homeStatusVersion);
+  const isOrcaLeadVisible = useCallback((row: RemoteSession) =>
+    (row.canonicalDeviceId ?? row.deviceLinkDeviceId) === deviceId
+    && (!projectWorkingDir || sessionMatchesProjectDir(row, projectWorkingDir)), [deviceId, projectWorkingDir]);
+  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } =
+    useOrcaQuestionRows(allSessions, homeStatusVersion, isOrcaLeadVisible);
   const sessions = useMemo(
     () => selectVisibleDeviceSessions(allSessions, deviceId, projectWorkingDir, visibleWorkerIds),
     [allSessions, deviceId, projectWorkingDir, visibleWorkerIds],
@@ -407,9 +412,12 @@ function DeviceDetailScreenContent() {
     void loadSessions();
   }, [loadSessions, listQueryScope]);
 
-  useEffect(() => {
-    if (screenFocused && appStateActive && scheduleEventSnapshot.sessionListVersion > 0) void loadSessions();
-  }, [appStateActive, loadSessions, scheduleEventSnapshot.sessionListVersion, screenFocused]);
+  useDeviceSessionListVersionSync({
+    loadSessions,
+    screenFocused,
+    appStateActive,
+    sessionListVersion: scheduleEventSnapshot.sessionListVersion,
+  });
 
   useEffect(() => {
     if (!screenFocused || !appStateActive) return;

@@ -68,6 +68,7 @@ import { relayKeyFor, relaySessionIdFor } from '../host/groupRelay';
 import { createNativeHistoryTransfer, NATIVE_HISTORY_CHECKPOINT } from '../nativeHistoryTransfer';
 import { hostedAttachmentPreservation } from '../../maker-host/attachmentPreservation';
 import { hostedStartOptions } from '../host/service';
+import * as modelGroupBindings from '../../model-groups/sessionBindings.js';
 import { mcpTargets } from '../controller/localEnvironment';
 import { createProviderGroupService, type ProviderGroupServiceDeps } from '../../provider-group/service';
 import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupUsageLimitError,
@@ -2155,6 +2156,36 @@ describe('remote agent round trip', () => {
         expect(settle).toHaveBeenLastCalledWith('pi', 'bound-route', 'm', 500_000);
       }
     } finally {
+      await handle.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
+  it('forwards runtimeSelectionDeviceId so own-computer remote dispatches include subscriptionReservePercent', async () => {
+    const hostInputs: HostedStartInput[] = [];
+    const host = createRemoteAgentHost({
+      readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        hostInputs.push(input);
+        return fakeHostedAgent(input);
+      },
+      isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: hostRoot,
+    });
+    const reserveSpy = vi.spyOn(modelGroupBindings, 'readModelGroupReserveForDispatch').mockResolvedValue(15);
+    const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await makeDeps(host).invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      ghostRosterPrompt: () => '', captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: log,
+    });
+    const handle = await start({ agentKind: 'codex', deviceId: 'agent-computer', options: {
+      sessionId: 'reserve-open-session', workingDir: project, model: 'gpt-6.2-sol', providerId: 'openai',
+    } });
+    try {
+      expect(reserveSpy).toHaveBeenCalledWith('reserve-open-session', 'openai', 'gpt-6.2-sol', 'agent-computer');
+      expect(hostInputs.at(-1)!.options.subscriptionReservePercent).toBe(15);
+    } finally {
+      reserveSpy.mockRestore();
       await handle.close({ reason: 'navigation' });
       await host.dispose();
     }

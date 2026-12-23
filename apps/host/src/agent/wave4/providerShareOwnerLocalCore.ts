@@ -88,20 +88,25 @@ export function createProviderShareOwnerLocal(sources: ProviderShareOwnerLocalSo
     current();
     const owner = createProviderShareOwnerViews(views);
     let result: unknown;
-    switch (command.action) {
-      case 'shared-provider-ids':
-        result = owner.sharedProviderIds();
-        break;
-      case 'owned':
-        if (views.running() && command.includeUsage !== false) views.markActive(PROVIDER_SHARE_OWNER_ACTIVE_MS);
-        result = await owner.ownerState(command.range, command.includeUsage);
-        break;
-      case 'own-usage':
-        result = await owner.ownUsage(command.providerId, command.range);
-        break;
-      case 'usage-history':
-        result = await owner.usageHistory(command.providerId);
-        break;
+    try {
+      switch (command.action) {
+        case 'shared-provider-ids':
+          result = owner.sharedProviderIds();
+          break;
+        case 'owned':
+          if (command.includeUsage !== false) views.markActive(PROVIDER_SHARE_OWNER_ACTIVE_MS);
+          result = await owner.ownerState(command.range, command.includeUsage);
+          break;
+        case 'own-usage':
+          result = await owner.ownUsage(command.providerId, command.range);
+          break;
+        case 'usage-history':
+          result = await owner.usageHistory(command.providerId);
+          break;
+      }
+    } catch (error) {
+      current();
+      throw error;
     }
     current();
     return result;

@@ -1,5 +1,5 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import type { ModelGroupSelection } from '../../../../shared/modelGroups';
@@ -78,6 +78,7 @@ import {
   buildPreRunHook,
   canSubmitSessionBinding,
   isExplicitScheduleModelUnavailable,
+  keepsUnconfirmedSchedulePluginModel,
   missingRequiredTemplateParamLabel,
   needsBoundSessionGenerationRouteResolution,
   parsePreRunHookTimeoutMs,
@@ -181,6 +182,17 @@ interface Props {
 }
 
 const FIELD_LABEL = 'w-[4.5rem] shrink-0 text-xs leading-[1.33] text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]';
+
+function FrozenWhileClosed({ open, children }: { open: boolean; children: ReactNode }) {
+  const openRef = useRef(open);
+  openRef.current = open;
+  const frozenRef = useRef<ReactNode>(null);
+  if (open) frozenRef.current = children;
+  useEffect(() => () => {
+    if (!openRef.current) frozenRef.current = null;
+  }, []);
+  return open ? children : frozenRef.current;
+}
 
 export function ScheduleFormDialog({
   open,
@@ -516,7 +528,8 @@ export function ScheduleFormDialog({
   const pluginEngineUnavailable = !!pluginEngineChoice
     && !hostPluginCatalogueUnknown
     && !remotePluginCatalogueUnknown
-    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers);
+    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers)
+    && (isRemoteHost || !keepsUnconfirmedSchedulePluginModel(initial, pluginEngineChoice, pluginEngineChoices));
   const schedulePluginEngines = useMemo(
     () => pluginEnginesAllowed && (pluginEngineChoices.length > 0 || remotePluginCatalogueKeys.length > 0 || !!pluginEngineChoice)
       ? {
@@ -1262,6 +1275,8 @@ export function ScheduleFormDialog({
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
+          <FrozenWhileClosed open={open}>
+            <>
           <header
             inert={promptExpanded || undefined}
             className="flex min-h-[72px] shrink-0 items-center gap-4 pt-4 pr-4 pb-3.5 pl-6"
@@ -2681,6 +2696,8 @@ export function ScheduleFormDialog({
               </div>
             </div>
           )}
+            </>
+          </FrozenWhileClosed>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

@@ -44,6 +44,27 @@ public final class CindyIncomingShareModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("CindyIncomingShare")
+    AsyncFunction("shareFiles") { (urls: [URL], promise: Promise) in
+      let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+        .appendingPathComponent("remote-media-share").resolvingSymlinksInPath()
+      guard (2...20).contains(urls.count), urls.allSatisfy({ url in
+        url.isFileURL && url.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().path == cache.path
+          && (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+      }), let presenter = self.appContext?.utilities?.currentViewController(),
+        presenter.view.window != nil, !presenter.isBeingDismissed, presenter.presentedViewController == nil
+      else { throw POSIXError(.EINVAL) }
+      let sheet = UIActivityViewController(activityItems: urls, applicationActivities: nil)
+      sheet.completionWithItemsHandler = { _, _, _, error in
+        if let error { promise.reject(error) } else { promise.resolve(nil) }
+      }
+      if let popover = sheet.popoverPresentationController {
+        popover.sourceView = presenter.view
+        popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+        popover.permittedArrowDirections = []
+      }
+      presenter.present(sheet, animated: true)
+    }.runOnQueue(.main)
+
     let read = { (wait: Bool) throws -> String? in
       try self.withBackgroundLockGuard(wait: wait) { storage in
         IncomingShareSlot.read(try storage.snapshot()) {

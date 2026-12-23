@@ -205,10 +205,18 @@ describe('remote invoke policy boundaries', () => {
     }
     expect(resolveRemoteInvokeTimeoutMs('unknown:read', [], 'mobile')).toBeUndefined();
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true }], 'mobile')).toBe(30_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true }], 'desktop')).toBeUndefined();
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: false }], 'mobile')).toBe(120_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true, videoCompat: 'mp4' }], 'mobile')).toBe(120_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true, videoCompat: 'mp4' }], 'desktop')).toBe(120_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: false }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-image://s/a.png' }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-image://s/a.png', skipCache: true }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-image://s/a.png' }], 'mobile')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.mp4', fileExport: { action: 'status', transferId: 't1' } }], 'desktop')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.mp4', fileExport: { action: 'status', transferId: 't1' } }], 'mobile')).toBe(30_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{}], 'desktop')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{}], 'mobile')).toBe(30_000);
     expect(resolveRemoteInvokeTimeoutMs(FILE_PEER_CHANNEL, [{ action: 'open', connection: 'a', url: 'xdt-file://open?path=/a.webm', videoCompat: 'mp4' }], 'mobile')).toBe(120_000);
   });
   it('gives the read-only task copy estimate a longer budget than other copy requests', () => {

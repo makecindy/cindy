@@ -12,6 +12,7 @@ import { errorCode } from './apply.js';
 import type { createSetupApplyFence } from './setupApplyWriterCore.js';
 import type { SetupCheck } from './setupExecutionCore.js';
 import type { SetupMigrationService } from './service.js';
+import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { SetupActionScope } from './setupMigrationActionsCore.js';
 import { createSetupWindowHandoff, SETUP_HOST_EXECUTION_CHANNEL } from './setupWindowHandoffCore.js';
 
@@ -52,8 +53,9 @@ type Routed = {
 };
 
 export function dispatchSetupApply(event: IpcMainInvokeEvent, raw: unknown, emit: (progress: SetupMigrationProgress) => void,
-  local: (continuation?: SetupApplyContinuation) => Promise<SetupMigrationApplyResponse>): Promise<SetupMigrationApplyResponse> {
-  const hosted = routeSetupApply(event, raw, emit);
+  local: (continuation?: SetupApplyContinuation) => Promise<SetupMigrationApplyResponse>,
+  consent?: GhostInstallConsentPrompt): Promise<SetupMigrationApplyResponse> {
+  const hosted = routeSetupApply(event, raw, emit, consent);
   return hosted ? hosted.then(routed => routed ? continueSetupApply(routed, local) : local()) : local();
 }
 
@@ -77,7 +79,7 @@ async function continueSetupApply(routed: Routed,
 }
 
 function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
-  emit: (progress: SetupMigrationProgress) => void): Promise<Routed | null> | null {
+  emit: (progress: SetupMigrationProgress) => void, consent?: GhostInstallConsentPrompt): Promise<Routed | null> | null {
   const native = windowServices;
   const port = hostApply;
   const owner = native?.owner();
@@ -113,6 +115,7 @@ function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
         }
       },
       progress: item => emit({ ...item, planId: request.planId }),
+      ...(consent ? { consent } : {}),
     });
     const close = async () => {
       open = false;
@@ -171,6 +174,18 @@ export function answerSetupWindow(op: Request, signal: AbortSignal) {
   signal.throwIfAborted();
   if (typeof op.ticket !== 'string') expired();
   return (requests.get(op.ticket) ?? expired())(op, signal);
+}
+
+function readTargetSkills(skills: readonly { name: string }[], states: unknown) {
+  const result = new Map<string, { enabled: boolean }>();
+  if (!Array.isArray(states) || states.length !== skills.length) return null;
+  for (const [index, skill] of skills.entries()) {
+    const enabled = states[index];
+    if (enabled === null) continue;
+    if (typeof enabled !== 'boolean') return null;
+    result.set(skill.name, { enabled });
+  }
+  return result;
 }
 
 export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { id: string; signal: AbortSignal },
@@ -238,7 +253,7 @@ export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { i
     if (op.document !== document.id || op.channel !== channel || op.deviceId !== (guide ? undefined : deviceId)) expired();
     if (op.action === 'open' && !opened) {
       opened = true;
-      return { legacyMigrated: guide && native.service.legacyMigrated() };
+      return guide ? { legacyMigrated: native.service.legacyMigrated() } : { legacyMigrated: false, targetSkillsVersion: 1 };
     }
     if (!opened || used) expired();
     used = true;
@@ -249,8 +264,9 @@ export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { i
       return { looksNew };
     }
     if (guide || op.action !== 'plan' || typeof deviceId !== 'string' || typeof op.name !== 'string') expired();
-    plan = await native.service.buildPreview({ deviceId, name: op.name }, parseSetupSnapshot(op.snapshot),
-      owner, sender.id, scope, authorize);
+    const snapshot = parseSetupSnapshot(op.snapshot);
+    plan = await native.service.buildPreview({ deviceId, name: op.name }, snapshot,
+      owner, sender.id, scope, authorize, readTargetSkills(snapshot.skills, op.targetSkillsV1));
     signal.throwIfAborted();
     scope.assertCurrent();
     return { planId: plan.planId, proof };

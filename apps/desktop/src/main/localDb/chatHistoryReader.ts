@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, lt, inArray, isNotNull, isNull, ne, not, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lt, inArray, isNotNull, isNull, ne, not, or, sql } from 'drizzle-orm';
 
 import type { HistoryCompanion } from '@cindy/mcps';
 import { COMPANION_DIRECT_CLIENT_PREFIX, COMPANION_HISTORY_CLIENT_PREFIX } from '../companion-cloud/mirror.js';
@@ -449,26 +449,11 @@ export async function getMessagesForHistory(
   if (roomOrder) pageConds.push(excludeRoomCopies(roomOrder));
 
   if (params.cursor) {
-    const { createdAt: c, id, rowid } = params.cursor;
-    const compare = params.order === 'desc' ? lt : gt;
-    const tieBreaker = useRowidOrder && rowid !== undefined
-      ? compare(messageRowid, rowid)
-      : compare(sql<string>`${idOrder}`, id);
-    if (params.order === 'desc') {
-      pageConds.push(
-        or(
-          lt(messages.createdAt, c),
-          and(eq(messages.createdAt, c), tieBreaker),
-        ),
-      );
-    } else {
-      pageConds.push(
-        or(
-          gt(messages.createdAt, c),
-          and(eq(messages.createdAt, c), tieBreaker),
-        ),
-      );
-    }
+    const { createdAt, id, rowid } = params.cursor;
+    const past = sql.raw(params.order === 'desc' ? '<' : '>');
+    pageConds.push(useRowidOrder && rowid !== undefined
+      ? sql`(${messages.createdAt}, ${messageRowid}) ${past} (${createdAt}, ${rowid})`
+      : sql`(${messages.createdAt}, ${idOrder}) ${past} (${createdAt}, ${id})`);
   }
 
   const fetchLimit = params.limit + 1;

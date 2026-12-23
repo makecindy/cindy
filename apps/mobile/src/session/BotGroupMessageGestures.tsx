@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { GlassView } from 'expo-glass-effect';
@@ -15,6 +15,7 @@ import { playHaptic } from '@/platform/haptics';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { BlurBackdrop } from './BlurBackdrop';
 import { BotGroupChildLongPressContext, BotGroupMessageLongPressTriggerContext, BotGroupSwipeSuppressionContext } from './botGroupMessageGestureContext';
+import { HorizontalSwipeClaimContext, type HorizontalSwipeClaimDetector } from './horizontalSwipeClaim';
 import { useQuickGroupReactions } from '@/chat/optimisticReactions';
 import type { ChatReaction } from '@cindy/maker-shared/optimistic-reactions';
 import { useNativeSheetPresentation } from './nativeModalPresentation';
@@ -32,6 +33,8 @@ const OVERLAY_CLOSE_MS = 140;
 const SWIPE_RETURN_MS = 140;
 const SWIPE_ARM_MS = 110;
 const SWIPE_BADGE_SIZE = 36;
+const QUICK_REACTION_SIZE = 40;
+const QUICK_MORE_SIZE = 36;
 
 export type BotGroupMessageAnchorRect = { x: number; y: number; width: number; height: number };
 
@@ -137,6 +140,13 @@ export function BotGroupPressableMessage({ variant = 'row', disabled = false, on
   );
 }
 
+function createScrollClaimDetector(swipe: ReturnType<typeof Gesture.Pan>): HorizontalSwipeClaimDetector {
+  return function ScrollClaimDetector({ claims, children }: { claims: boolean; children: ReactElement }) {
+    const gesture = useMemo(() => Gesture.Native().enabled(claims).blocksExternalGesture(swipe), [claims]);
+    return <GestureDetector gesture={gesture}>{children}</GestureDetector>;
+  };
+}
+
 export function BotGroupSwipeToReply({ enabled, onReply, children }: {
   enabled: boolean;
   onReply?: () => void;
@@ -204,6 +214,7 @@ export function BotGroupSwipeToReply({ enabled, onReply, children }: {
         }
       });
   }, [enabled, hasReply, translateX, crossed, armed, animateMotionSv]);
+  const ScrollClaimDetector = useMemo(() => (pan ? createScrollClaimDetector(pan) : null), [pan]);
 
   const rowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: translateX.value }] }));
   const badgeStyle = useAnimatedStyle(() => {
@@ -216,17 +227,19 @@ export function BotGroupSwipeToReply({ enabled, onReply, children }: {
   if (!pan) return <>{children}</>;
   return (
     <BotGroupSwipeSuppressionContext.Provider value={suppressorsRef.current}>
-      <View style={styles.swipeContainer}>
-        <Animated.View pointerEvents="none" style={[styles.swipeBadge, badgeStyle]}>
-          <Reply size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.textSecondary} />
-          <Animated.View style={[styles.swipeBadgeArmed, armedBadgeStyle]}>
-            <Reply size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.swipeActionText} />
+      <HorizontalSwipeClaimContext.Provider value={ScrollClaimDetector}>
+        <View style={styles.swipeContainer}>
+          <Animated.View pointerEvents="none" style={[styles.swipeBadge, badgeStyle]}>
+            <Reply size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.textSecondary} />
+            <Animated.View style={[styles.swipeBadgeArmed, armedBadgeStyle]}>
+              <Reply size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.swipeActionText} />
+            </Animated.View>
           </Animated.View>
-        </Animated.View>
-        <GestureDetector gesture={pan}>
-          <Animated.View style={rowStyle}>{children}</Animated.View>
-        </GestureDetector>
-      </View>
+          <GestureDetector gesture={pan}>
+            <Animated.View style={rowStyle}>{children}</Animated.View>
+          </GestureDetector>
+        </View>
+      </HorizontalSwipeClaimContext.Provider>
     </BotGroupSwipeSuppressionContext.Provider>
   );
 }
@@ -400,7 +413,30 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
     ...(onDelete && !readOnly ? [{ id: 'delete', label: t('groupChat.thread.deleteMessage'), destructive: true, disabled: !online, icon: <Trash2 size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.destructive : colors.textTertiary} />, onPress: runAction(onDelete) }] : []),
   ];
 
+  const menuPaddingLeft = Math.max(0, pane.x) + spacing.lg;
+  const menuPaddingRight = Math.max(0, windowWidth - pane.x - pane.width) + spacing.lg;
+  const quickBarWidth = Math.max(0, windowWidth - menuPaddingLeft - menuPaddingRight - StyleSheet.hairlineWidth * 2);
+  const scrollQuickReactions = Platform.OS === 'android'
+    && quickBarWidth < spacing.sm * 2 + QUICK_MORE_SIZE + quickReactions.length * (QUICK_REACTION_SIZE + spacing.xs);
   const showQuickBar = canReact && !readOnly;
+  const quickButtons = showQuickBar ? quickReactions.map(emoji => {
+    const selected = activeEmojis.has(emoji);
+    return (
+      <Pressable
+        key={emoji}
+        accessibilityRole="button"
+        accessibilityLabel={emoji}
+        accessibilityState={{ selected }}
+        hitSlop={2}
+        onPressIn={() => playHaptic('selection')}
+        onPress={() => { playHaptic('commit'); onReact(message.id, emoji, !selected); onClose(); }}
+        style={({ pressed }) => [styles.quickEmojiButton, selected && styles.quickEmojiSelected, pressed && styles.quickButtonPressed, pressed && !selected && styles.quickEmojiPressed]}
+        testID={`botGroup.messageMenu.react.${emoji}`}
+      >
+        <Text style={styles.quickEmoji}>{emoji}</Text>
+      </Pressable>
+    );
+  }) : null;
   const quickBarHeight = showQuickBar ? 56 : 0;
   const estimatedHeight = quickBarHeight + actions.length * 44;
   const minTop = Math.max(insets.top, spacing.xl) + spacing.sm;
@@ -410,7 +446,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   if (anchorRect) {
     const below = anchorRect.y + anchorRect.height + spacing.sm;
     const above = anchorRect.y - estimatedHeight - spacing.sm;
-    anchoredTop = below <= maxTop ? Math.max(minTop, below) : above >= minTop ? above : Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
+    anchoredTop = below <= maxTop ? Math.max(minTop, below) : above >= minTop ? Math.min(maxTop, above) : Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
   }
 
   const maxActionHeight = Math.max(0, bottom - (anchoredTop ?? minTop) - quickBarHeight);
@@ -428,32 +464,20 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
           justifyContent: anchoredTop !== null ? 'flex-start' : 'center',
           paddingTop: anchoredTop ?? Math.max(insets.top, spacing.xl),
           paddingBottom: Math.max(insets.bottom, spacing.xl),
-          paddingLeft: Math.max(0, pane.x) + spacing.lg,
-          paddingRight: Math.max(0, windowWidth - pane.x - pane.width) + spacing.lg,
+          paddingLeft: menuPaddingLeft,
+          paddingRight: menuPaddingRight,
           alignItems: alignRight ? 'flex-end' : 'flex-start',
         }]}>
           <Animated.View style={[styles.overlayStack, alignRight && styles.overlayStackRight, panelStyle]}>
             {showQuickBar ? (
               <GlassCard pill style={styles.quickBarWrap} testID="botGroup.messageMenu.quickReactions">
-                <View style={styles.quickBar}>
-                  {quickReactions.map(emoji => {
-                    const selected = activeEmojis.has(emoji);
-                    return (
-                      <Pressable
-                        key={emoji}
-                        accessibilityRole="button"
-                        accessibilityLabel={emoji}
-                        accessibilityState={{ selected }}
-                        hitSlop={2}
-                        onPressIn={() => playHaptic('selection')}
-                        onPress={() => { playHaptic('commit'); onReact(message.id, emoji, !selected); onClose(); }}
-                        style={({ pressed }) => [styles.quickEmojiButton, selected && styles.quickEmojiSelected, pressed && styles.quickButtonPressed, pressed && !selected && styles.quickEmojiPressed]}
-                        testID={`botGroup.messageMenu.react.${emoji}`}
-                      >
-                        <Text style={styles.quickEmoji}>{emoji}</Text>
-                      </Pressable>
-                    );
-                  })}
+                <View style={[styles.quickBar, scrollQuickReactions && { width: quickBarWidth }]}>
+                  {scrollQuickReactions ? (
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" style={styles.quickBarScroll}
+                      contentContainerStyle={styles.quickBarScrollContent} testID="botGroup.messageMenu.quickReactionsScroll">
+                      {quickButtons}
+                    </ScrollView>
+                  ) : quickButtons}
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('groupChat.reactions.morePicker')}
@@ -550,12 +574,14 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   solidShell: { overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
   quickBarWrap: { maxWidth: '100%' },
   quickBar: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
-  quickEmojiButton: { width: 40, height: 40, borderRadius: radius.pill, borderWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
+  quickBarScroll: { flex: 1, minWidth: 0 },
+  quickBarScrollContent: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  quickEmojiButton: { width: QUICK_REACTION_SIZE, height: QUICK_REACTION_SIZE, borderRadius: radius.pill, borderWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
   quickEmojiSelected: { backgroundColor: `${colors.botUnread}24`, borderColor: `${colors.botUnread}80` },
   quickEmojiPressed: { backgroundColor: colors.surfaceChip },
   quickButtonPressed: { transform: [{ scale: 0.9 }] },
   quickEmoji: { fontSize: typeScale.title, lineHeight: lineHeight.subtitle },
-  quickMoreButton: { width: 36, height: 36, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
+  quickMoreButton: { width: QUICK_MORE_SIZE, height: QUICK_MORE_SIZE, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
   actionCard: { width: 236, maxWidth: '100%' },
   separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.borderTranslucent },
   actionRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },

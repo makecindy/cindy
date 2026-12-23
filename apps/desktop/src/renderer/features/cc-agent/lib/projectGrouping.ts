@@ -5,7 +5,7 @@ export { extractDisplayName } from '../../../../shared/projectDisplayName';
 
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
 import { resolveProjectAliasForSessions, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
-import { isArchivedOrcaWorkerSession, isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, isOrcaWorkerHistory, isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { normalizeWorkingDirForGrouping } from '../../../../shared/workingDir';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import {
@@ -62,10 +62,8 @@ export function attachArchivedWorkerSearchSessionIds(
   if (projects.length === 0 || sessions.length === 0) return projects as ProjectNode[];
   const extraIdsByComparisonKey = new Map<string, string[]>();
   for (const session of sessions) {
-    const isArchivedSearchOnlyWorker = isArchivedOrcaWorkerSession(session) ||
-      (session.status === 'archived' && session.orcaRemoteLead != null);
     if (
-      !isArchivedSearchOnlyWorker ||
+      !isOrcaWorkerHistory(session) ||
       session.deviceLinkDeviceId != null ||
       (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir)
     ) {
@@ -149,7 +147,7 @@ export function buildPersistentLocalProjects(
   for (const session of sessions) {
     if (
       (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) ||
-      isOrcaWorkerSession(session) ||
+      !isTaskListSession(session) ||
       session.remoteHostId != null ||
       session.deviceLinkDeviceId != null
     ) {
@@ -398,7 +396,7 @@ export const comparePinnedByStatusThenPinnedDesc = (a: Session, b: Session): num
 
 export function pinnedSessionIdsInDisplayOrder(sessions: readonly Session[]): string[] {
   return sessions
-    .filter((s) => s.pinnedAt != null && !isOrcaWorkerSession(s))
+    .filter((s) => s.pinnedAt != null && isTaskListSession(s))
     .slice()
     .sort(comparePinnedByStatusThenPinnedDesc)
     .map((s) => s.id);
@@ -443,7 +441,7 @@ export function groupSessions(
     const deviceId = member.deviceLinkDeviceId;
     if (!deviceId || options.remoteProjectAliases?.get(deviceId)?.platform !== 'win32'
       || member.status === 'deleted' || (member.workspaceKind === 'dialogue' && !member.companion?.taskProjectDir)
-      || isOrcaWorkerSession(member)) continue;
+      || !isTaskListSession(member)) continue;
     const workingDir = normalizeWorkingDir(sessionTaskProjectDirectory(member));
     if (!workingDir?.startsWith('//')) continue;
     const comparisonKey = remoteComparisonKey(deviceId, workingDir);
@@ -473,7 +471,7 @@ export function groupSessions(
 
   const aliasMembersByProject = new Map<string, Session[]>();
   for (const member of aliasMembers) {
-    if (member.status === 'deleted' || (member.workspaceKind === 'dialogue' && !member.companion?.taskProjectDir) || isOrcaWorkerSession(member)
+    if (member.status === 'deleted' || (member.workspaceKind === 'dialogue' && !member.companion?.taskProjectDir) || !isTaskListSession(member)
       || !member.deviceLinkDeviceId) continue;
     const dir = normalizeWorkingDir(sessionTaskProjectDirectory(member));
     if (!dir) continue;
@@ -484,7 +482,7 @@ export function groupSessions(
   }
 
   const pinned = sessions
-    .filter((s) => s.pinnedAt != null && !isOrcaWorkerSession(s))
+    .filter((s) => s.pinnedAt != null && isTaskListSession(s))
     .slice()
     .sort(comparePinnedByStatusThenPinnedDesc);
 
@@ -511,7 +509,7 @@ export function groupSessions(
   const groups = new Map<string, Session[]>();
   const identityByKey = new Map<string, ProjectIdentity>();
   for (const s of remaining) {
-    if (isOrcaWorkerSession(s)) continue;
+    if (!isTaskListSession(s)) continue;
     if (s.workspaceKind === 'dialogue' && !s.companion?.taskProjectDir) {
       dialogues.push(s);
       continue;

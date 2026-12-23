@@ -28,6 +28,10 @@ import {
 } from '../sessionRuntimeSelectionLanding.js';
 import { createHandleSetModel, type SessionRuntimeSelectionPorts } from '../sessionRuntimeSelectionApply.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
+import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
+import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 
 const limits = vi.hoisted(() => ({ target: 272_000 as number | null }));
 vi.mock('../../maker-host/model-context-limit-store.js', () => ({
@@ -110,6 +114,7 @@ async function selectPoolModel(
   const { createCanApplyAutomaticRuntimeSelection } = await import('../sessionRuntimeSelectionLanding.js');
   const pendingSwitches = createPendingAgentSwitchRegistry(choices);
   const select = createHandleSetModel(() => ({
+    markRemoteSettingPersistedInsideHandler: vi.fn(),
     maker: {
       getSession: () => active, getSessionMeta: async () => row, closeSession, requiresCodexThreadHostTransfer,
       listActiveSessions: () => active ? [active] : [],
@@ -124,7 +129,7 @@ async function selectPoolModel(
     readStoredSessionContextWindowBudget: async () => null,
     resolveConfiguredContextWindow: resolveWindow,
     getDesktopProviderService: () => ({ listProviders: async () => catalog.providers }),
-    localModelWindowSwitchErrorCode: (code: string) => code,
+    localModelWindowSwitchErrorCode: (code: string) => isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : code,
     clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
     getPendingCredentialSwitchTarget: vi.fn(), recordSessionContextSnapshot: vi.fn(async () => {}),
     rehydrateColdPiRuntimeForWindowVerification: rehydrate,
@@ -247,6 +252,131 @@ describe('remembering a local model', () => {
       expect(fixture.row.model).toBe(current);
     },
   );
+});
+
+describe('automatic selection with unknown usage on a phone send', () => {
+  const automatic = { targetAgentKind: 'pi' as const, providerId: 'openai', model: target,
+    sameAgentSelection: true, fastMode: false, configStaged: true };
+
+  async function phoneFixture(origin: 'automatic' | 'user' | 'agent' = 'automatic') {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    const { id } = f.row;
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const { configStaged: _automatic, ...explicit } = automatic;
+    await f.pendingSwitches.set(id, origin === 'automatic' ? { ...automatic }
+      : origin === 'agent' ? { ...explicit, runtimeSource: 'agent' } : explicit);
+    const selectSameAgentModel = vi.fn(createSelectSameAgentModel({
+      applySessionRuntimeSelection: (task, next, source, selection, options) =>
+        f.select(task, next, source, undefined, selection, options),
+    }));
+    const onPendingSwitchChanged = vi.fn();
+    const deps = { pendingSwitches: f.pendingSwitches, getLiveSession: f.getSession, log: f.log,
+      selectSameAgentModel, onPendingSwitchChanged } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const phone = <T,>(run: () => T) => runDeviceLinkInvokeContext({
+      controllerDeviceId: 'phone', channel: 'maker:input:enqueue', controllerPlatform: 'ios' }, run);
+    return { ...f, id, deps, selectSameAgentModel, onPendingSwitchChanged, phone,
+      send: () => phone(() => applyPendingAgentSwitchIfIdle(deps, id)) };
+  }
+
+  it('lets the next phone send through after one failed send without replaying or switching', async () => {
+    const f = await phoneFixture();
+    const outcomes: { controller: string | undefined; error: unknown }[] = [];
+    const delivered = vi.fn();
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (_id, _message, _opts, sendOpts) => {
+        const outcome = { controller: getDeviceLinkInvokeContext()?.controllerDeviceId, error: null as unknown };
+        outcomes.push(outcome);
+        try {
+          await applyPendingAgentSwitchIfIdle(f.deps, f.id);
+        } catch (error) {
+          outcome.error = error;
+          throw error;
+        }
+        delivered(sendOpts.persistUserMessage?.clientId);
+        await sendOpts.persistUserMessage?.onPersisted?.();
+        return { kind: 'session-dispatch', source: 'fixture', dispatched: true };
+      },
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'pi',
+      getSdkSessionId: async () => 'native-history', emitProjection: vi.fn(), touchUserSend: async () => {},
+      createUserMessage: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
+    });
+    const { enqueue } = createInputEnqueueHarness(coordinator, { mobile: true, controllerDeviceId: 'phone' });
+    const clientId = 'phone-input';
+    await f.phone(() => enqueue({}, f.id, { clientId, text: 'hello', persistedContent: 'hello', model: current,
+      effort: '', permissionMode: 'default', workingDir: '/fixture',
+      chatMessage: { clientId, role: 'user', content: 'hello', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'pi', model: current, workingDir: '/fixture' },
+    } as Parameters<typeof enqueue>[2]));
+    await vi.waitFor(() => expect(coordinator.getProjection(f.id).recovery).toMatchObject({ kind: 'queue-head', clientId }));
+    expect(outcomes).toEqual([{ controller: 'phone', error: expect.objectContaining({ code: 'PRECONDITION_FAILED',
+      message: '[PRECONDITION_FAILED] current context usage is unknown and the target window cannot be verified to retain it' }) }]);
+    expect(Reflect.ownKeys(outcomes[0]!.error as object).sort()).toEqual(['code', 'message', 'stack']);
+    expect(f.pendingSwitches.get(f.id)).toBeUndefined();
+    expect(f.onPendingSwitchChanged).toHaveBeenLastCalledWith(f.id, null);
+    expect(delivered).not.toHaveBeenCalled();
+
+    await f.phone(() => coordinator.retryLastError(f.id, clientId));
+    await vi.waitFor(() => expect(delivered).toHaveBeenCalledExactlyOnceWith(clientId));
+    expect(outcomes).toHaveLength(2);
+    expect(f.selectSameAgentModel).toHaveBeenCalledOnce();
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it.each(['user', 'agent'] as const)('keeps the %s choice when phone usage is unknown', async origin => {
+    const f = await phoneFixture(origin);
+    const staged = f.pendingSwitches.get(f.id);
+    await expect(f.send()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(f.pendingSwitches.get(f.id)).toBe(staged);
+    expect(staged?.requiresModelReselection).toBeUndefined();
+  });
+
+  it.each([
+    'app session changed during runtime selection; request dropped',
+    'current context usage is unknown and the target window cannot be verified to retain it',
+  ])('keeps an automatic choice after an unidentified precondition failure (%s)', async message => {
+    const f = await phoneFixture();
+    const staged = f.pendingSwitches.get(f.id);
+    f.selectSameAgentModel.mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', message));
+    await expect(f.send()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(f.pendingSwitches.get(f.id)).toBe(staged);
+  });
+
+  it.each(['phone', 'desktop'] as const)('keeps a user choice still being saved when a %s send fails', async entry => {
+    const f = await phoneFixture();
+    const select = f.selectSameAgentModel.getMockImplementation()!;
+    const next = { targetAgentKind: 'pi' as const, providerId: 'openai', model: current, sameAgentSelection: true,
+      targetAgentDeviceId: null, rememberLocalSelection: true as const };
+    let saving: void | Promise<void> = undefined;
+    f.selectSameAgentModel.mockImplementationOnce(async (...args) => {
+      try {
+        return await select(...args);
+      } catch (error) {
+        saving = f.pendingSwitches.set(f.id, next);
+        throw error;
+      }
+    });
+    const send = entry === 'phone' ? f.send() : applyPendingAgentSwitchIfIdle(f.deps, f.id);
+    await expect(send).rejects.toMatchObject({
+      code: entry === 'phone' ? 'PRECONDITION_FAILED' : 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    await saving;
+    await f.pendingSwitches.restore?.(f.id);
+    expect(f.pendingSwitches.get(f.id)).toMatchObject({ model: current, rememberLocalSelection: true });
+    expect((await f.choices.read(f.id))?.choice.kind).toBe('manual');
+    expect(f.onPendingSwitchChanged).not.toHaveBeenCalledWith(f.id, null);
+  });
+
+  it('still applies an automatic choice when earlier usage is available', async () => {
+    const f = await phoneFixture();
+    Object.assign(f.row, { contextTokens: 147_988 });
+    await f.send();
+    expect(f.pendingSwitches.get(f.id)).toBeUndefined();
+    expect(f.row.model).toBe(target);
+  });
 });
 
 describe('Pi account-pool model window selection', () => {

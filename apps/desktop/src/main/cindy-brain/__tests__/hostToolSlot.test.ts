@@ -21,7 +21,7 @@ import { authorizePluginHostToolCall, clearHostToolProviders, createHostToolRunt
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
-import { createGhostProductionCallbacks, hostCardDelivery } from './ghostProductionCallbacksFixture.js';
+import { createGhostProductionCallbacks, hostAgentRequests, hostCardDelivery } from './ghostProductionCallbacksFixture.js';
 import { findGhostTargetForInstanceIdIn } from '../ghostAvailability.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import type { HostToolCaller, HostToolRuntime, SchedulerMcpDeps, SshHostSnapshotLike } from '@cindy/mcps';
@@ -500,6 +500,7 @@ describe('plugin Host tool entry', () => {
     const handles: Array<SandboxHandle & { gone(): void }> = [];
     const noop = () => {};
     const retire = vi.fn(async () => {});
+    const cancelMediaPreferences = vi.fn();
     const gate = { admit: () => null, retire };
     const deps = { GhostRuntime, pluginRetirement: gate,
       electronSandboxAdapter: { create() {
@@ -523,7 +524,8 @@ describe('plugin Host tool entry', () => {
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
       dispatcher: { onRuntimeState: noop },
       isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
-      cardDelivery: hostCardDelivery(), routineEvents: { stateChanged: noop },
+      cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
+      routineEvents: { stateChanged: noop },
     }).runtime;
     const ghost = fixture().ghost;
     try {
@@ -531,9 +533,11 @@ describe('plugin Host tool entry', () => {
       expect((await old.call('status')).content[0]).toMatchObject({ text: '1' });
       await runtime.spawn(ghost);
       expect((await old.call('status')).content[0]).toMatchObject({ text: '2' });
+      expect(cancelMediaPreferences).not.toHaveBeenCalled();
       if (action === 'stop') runtime.stop('dashboard');
       if (action === 'crash') handles.at(-1)!.gone();
       if (action === 'update') await runtime.spawn({ ...ghost, manifest: { ...ghost.manifest, version: '2.0.0' }, approval: { state: 'approved', revision: 'r2' } });
+      if (environment === 'host') expect(cancelMediaPreferences).toHaveBeenCalledWith('dashboard');
       expect(retire).not.toHaveBeenCalled();
       await expect(old.call('status')).rejects.toThrow('CONNECTION_CLOSED');
       if (action !== 'update') await runtime.spawn(ghost);

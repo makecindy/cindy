@@ -9,14 +9,16 @@ import { RichContentRuntime } from '@/session/richContentRuntime';
 import { VideoSitePreview } from '@/session/VideoSitePreview';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
+import { buildMediaPlayerWebViewCommand } from '@/session/mediaPlayerWebViewHtml';
 import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
 import type { ReadingScale } from '@/theme/tokens';
 
 const state = vi.hoisted(() => ({
   props: {} as any, image: null as any, layout: null as any, mounts: 0, live: 0, imageLive: 0, height: 0,
   dark: false, inject: vi.fn(), play: null as any, openURL: vi.fn().mockResolvedValue(undefined),
+  postMessage: vi.fn(), stopLoading: vi.fn(),
   appState: 'active' as 'active' | 'background',
-  onAppStateChange: undefined as ((state: 'active' | 'background') => void) | undefined,
+  onAppStateChange: undefined as ((state: 'active' | 'background' | 'inactive') => void) | undefined,
 }));
 vi.mock('react-native', async () => {
   const { useEffect } = await import('react');
@@ -51,7 +53,7 @@ vi.mock('react-native-webview', async () => {
   const { forwardRef, useEffect, useImperativeHandle } = await import('react');
   return { WebView: forwardRef((props: any, ref) => {
     state.props = props;
-    useImperativeHandle(ref, () => ({ injectJavaScript: state.inject, postMessage: vi.fn(), stopLoading: vi.fn() }));
+    useImperativeHandle(ref, () => ({ injectJavaScript: state.inject, postMessage: state.postMessage, stopLoading: state.stopLoading }));
     useEffect(() => { state.mounts++; state.live++; return () => { state.live--; }; }, []);
     return null;
   }) };
@@ -90,6 +92,7 @@ beforeEach(() => {
   state.appState = 'active';
   state.mounts = 0; state.live = 0; state.imageLive = 0; state.image = null; state.layout = null; state.dark = false;
   state.openURL.mockClear(); state.play = null;
+  state.postMessage.mockClear(); state.stopLoading.mockClear();
   container = document.createElement('div');
   root = createRoot(container);
 });
@@ -122,6 +125,34 @@ it('preserves one video renderer retry after resuming an interrupted load and re
   act(() => state.props.onRenderProcessGone());
   expect(state.mounts).toBe(5);
   expect(onStatusChange).toHaveBeenCalledTimes(1);
+});
+
+it('keeps playing and loading through a transient inactive state and stops only when the app is backgrounded', () => {
+  act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio', url: 'https://fixture.invalid/recording.mp3',
+  })));
+  act(() => state.onAppStateChange!('inactive'));
+  expect(state.postMessage).not.toHaveBeenCalled();
+  expect(state.stopLoading).not.toHaveBeenCalled();
+  act(() => state.onAppStateChange!('active'));
+  expect(state.mounts).toBe(1);
+  act(() => state.onAppStateChange!('background'));
+  expect(state.postMessage).toHaveBeenCalledExactlyOnceWith(buildMediaPlayerWebViewCommand('pause'));
+  expect(state.stopLoading).toHaveBeenCalledOnce();
+  act(() => state.onAppStateChange!('active'));
+  expect(state.mounts).toBe(2);
+});
+
+it('does not reload on return when the load had already finished before backgrounding', () => {
+  act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio', url: 'https://fixture.invalid/recording.mp3',
+  })));
+  act(() => state.props.onLoadEnd());
+  act(() => state.onAppStateChange!('background'));
+  act(() => state.onAppStateChange!('active'));
+  expect(state.postMessage).toHaveBeenCalledExactlyOnceWith(buildMediaPlayerWebViewCommand('pause'));
+  expect(state.stopLoading).toHaveBeenCalledOnce();
+  expect(state.mounts).toBe(1);
 });
 
 it('uses the loopback HTTP origin as baseUrl for local audio streams to avoid Android mixed-content blocking', () => {
@@ -383,6 +414,30 @@ it('reuses formula markup without restarting the current document and rejects la
   expect(state.props.source.html).not.toContain('script.textContent =');
   expect(state.props.source.html).toContain('overflow-x: auto');
   expect(state.props.source.html).not.toContain('wrong');
+});
+
+it('restores a visible iOS formula after WebKit termination and shows its source after the retry is exhausted', () => {
+  const show = (source: string) => act(() => root.render(createElement(MathFormulaWebView, { source })));
+  show('x^2 + y^2 = z^2');
+  expect(state.live).toBe(1);
+  const first = state.props;
+  act(() => first.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.mounts).toBe(2);
+  expect(state.live).toBe(1);
+  expect(state.props.source.html).toContain('x^2 + y^2 = z^2');
+  act(() => first.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(1);
+
+  const replacement = state.props;
+  act(() => replacement.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(0);
+  expect(container.textContent).toContain('x^2 + y^2 = z^2');
+
+  show('E = mc^2');
+  expect(state.live).toBe(1);
+  act(() => replacement.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(1);
+  expect(state.props.source.html).toContain('E = mc^2');
 });
 
 it('shows formula source after bounded recovery and exposes retry for mermaid when the Android renderer exits', () => {

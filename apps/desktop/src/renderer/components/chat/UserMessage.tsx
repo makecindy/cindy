@@ -35,7 +35,12 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { cn } from '@/lib/utils';
-import { resolveLocalPath, resolveLocalPathSmart, toLocalFileUrl } from '@/lib/localPathResolver';
+import {
+  resolveLocalPath,
+  resolveLocalPathSmart,
+  resolveLocalPathSmartCached,
+  toLocalFileUrl,
+} from '@/lib/localPathResolver';
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { toast } from '@/lib/toast';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
@@ -127,6 +132,7 @@ import { UserAgentMessage } from './UserAgentMessage';
 import { UserMessageUrlLink } from './UserMessageUrlLink';
 import { InlineReferenceChip } from './InlineReferenceChip';
 import { QuoteChip } from './QuoteChip';
+import type { AnnotationMark } from '@cindy/maker-shared/image-annotation-marks';
 import { SentAgentReferenceChip, sentAgentReferenceDisplayLabel } from './SentAgentReferenceChip';
 import {
   parseOrcaCommunicationContent,
@@ -140,7 +146,7 @@ type UserImageItem =
       mimeType: string;
       originalName: string;
       annotationSourceUrl?: string;
-      annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+      annotationStrokes?: AnnotationMark[];
     }
   | { base64: string; mimeType: string; originalName?: string };
 
@@ -209,6 +215,41 @@ function UserFileChip({
   onClick: (e: React.MouseEvent<HTMLElement>) => void | Promise<void>;
 }) {
   const chipRemote = isRemoteFileOrigin(useChatSessionFile().origin);
+  const [resolvedPath, setResolvedPath] = useState<string | null>(null);
+  const resolutionVersionRef = useRef(0);
+  useEffect(() => {
+    let cancelled = false;
+    const version = ++resolutionVersionRef.current;
+    setResolvedPath(null);
+    if (chipRemote) return () => {
+      cancelled = true;
+    };
+    void resolveLocalPathSmartCached(refText, workingDir).then((result) => {
+      if (
+        cancelled ||
+        resolutionVersionRef.current !== version ||
+        result.status !== 'unique' ||
+        result.kind === 'directory'
+      ) return;
+      setResolvedPath(result.absPath);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [chipRemote, refText, workingDir]);
+  const refreshResolvedPath = () => {
+    if (chipRemote) return;
+    const version = ++resolutionVersionRef.current;
+    setResolvedPath(null);
+    void resolveLocalPathSmart(refText, workingDir, { refresh: true }).then((result) => {
+      if (resolutionVersionRef.current !== version) return;
+      if (result.status === 'unique' && result.kind !== 'directory') {
+        setResolvedPath(result.absPath);
+        return;
+      }
+      setResolvedPath(null);
+    });
+  };
   const ctxMenu = useFileChipContextMenu({
     fileName: refText,
     getAbsPath: async () => {
@@ -218,6 +259,7 @@ function UserFileChip({
       if (r.status === 'multiple') return r.candidates[0] ?? refText;
       return r.fallbackAbsPath;
     },
+    location: resolvedPath ? { absPath: resolvedPath } : undefined,
     canOpenInBrowser: isBrowserOpenablePath(refText),
   });
   return (
@@ -232,7 +274,10 @@ function UserFileChip({
         onAuxClick={(event) => {
           if (event.button === 1) ctxMenu.onActivate(event, () => onClick(event));
         }}
-        onContextMenu={ctxMenu.onContextMenu}
+        onContextMenu={(event) => {
+          ctxMenu.onContextMenu(event);
+          refreshResolvedPath();
+        }}
         className="relative top-[-1px] -my-px max-w-[min(240px,55vw)] align-middle"
       />
       {ctxMenu.menu}

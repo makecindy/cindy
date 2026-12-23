@@ -192,5 +192,5 @@ export function createProviderGroupCommandCore(ports: ProviderGroupCommandPorts)
   }
   owners.add(slot);
   lifetime.addEventListener('abort', close, { once: true });
-  return { command, close };
+  return { command, close, captureShareRecovery: () => management.captureShareRecovery() };
 }

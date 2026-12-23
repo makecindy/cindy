@@ -361,6 +361,15 @@ void mountPage({
       getPluginEngineUsage: async (engineKey: string) => {
         const now = Date.now();
         if (engineKey === '_root__cindy-antigravity-acp:agy') {
+          if (ctx.case === 'scoped-quota') {
+            return {
+              updatedAt: now,
+              windows: [
+                { label: 'Pro · weekly', remainingPercent: 78, resetsAt: now + 150 * 60_000, models: ['gemini-4-neon'] },
+                { label: 'Pro · 5h', remainingPercent: 0, resetsAt: now + 60 * 60_000, models: ['Claude-Sonnet-5-5'] },
+              ],
+            };
+          }
           if (ctx.case === 'shared-quota') {
             return {
               updatedAt: now,
@@ -405,7 +414,7 @@ void mountPage({
       ? <AntigravityQuotaPicker />
       : ctx.case === 'quick-draft'
       ? <AntigravityQuotaPicker quick />
-      : ctx.case === 'quick-task'
+      : ctx.case === 'quick-task' || ctx.case === 'scoped-quota'
       ? <AntigravityTask />
       : ctx.case === 'task-icons'
       ? <TaskIcons />

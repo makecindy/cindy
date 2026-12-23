@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { MessageSquarePlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import type { ChatQuote } from '@/lib/chatQuotes';
 import { appendQuoteToDraft } from '@/lib/composerDraftStore';
 import { CHAT_SELECTION_EXCLUDE_SELECTOR, hasChatSelectionGap, isChatSelectionRow } from './chatSelectionClipboard';
@@ -240,7 +241,7 @@ export function SelectionQuoteButton({
         : selectionAnchor.text;
     const metadata = getQuoteMetadata?.() ?? null;
     appendQuoteToDraft(
-      draftKey,
+      composerDraftKeyForRightSidebarSession(draftKey),
       sourcePath ? { text, sourcePath, ...(metadata ?? {}) } : { text },
     );
     window.getSelection()?.removeAllRanges();
@@ -345,7 +346,14 @@ export function SelectionQuoteButton({
           setOpeningSideChat(true);
           try {
             if (await onAskInSideChat(anchor.text.slice(0, QUOTE_MAX_CHARS))) {
-              window.getSelection()?.removeAllRanges();
+              const sel = window.getSelection();
+              const container = containerRef.current;
+              if (sel && sel.rangeCount > 0 && container) {
+                const range = sel.getRangeAt(0);
+                if (container.contains(range.startContainer) && container.contains(range.endContainer)) {
+                  sel.removeAllRanges();
+                }
+              }
               setAnchor(null);
             }
           } finally { setOpeningSideChat(false); }

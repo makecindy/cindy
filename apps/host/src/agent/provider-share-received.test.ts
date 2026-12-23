@@ -11,6 +11,8 @@ import {
   ACCESS_FAILURE_SCENARIOS, PARITY_SCENARIOS, PARITY_START_MS, createParityServer, runAccessFailureScenario, runParityScenario,
   type ParityServer,
 } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.ts';
+import { parityRow } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.ts';
+import type { ProviderShareListAgentNet } from './wave4/providerShareListMergeCore.ts';
 import { PARITY_GOLDEN } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParityGolden.ts';
 import { assembleHostReceivedShares } from '../test-support/received-shares.ts';
 
@@ -65,6 +67,25 @@ test('with encrypted-only or Agent-Net sharing on, the Host reports the list una
   assert.equal(guest.state(), 'unavailable');
 });
 
+test('with an Agent-Net list port, encrypted-only sharing lists received shares over the relay and confirms the list', async t => {
+  const server = createParityServer();
+  const relay = { server: 'https://relay.fixture.invalid', networkId: 'account:fixture', rootPublicKey: 'r'.repeat(43) };
+  const reads: string[] = [];
+  const agentNet = (): ProviderShareListAgentNet => ({
+    device: () => 'host-fixture-device',
+    selected: () => ({ v: 2, kind: 'provider-share', resourceId: 'pending-resource', ...relay, region: 'global', hostDeviceId: 'host-fixture-device' }),
+    active: () => true, allowsLegacy: () => false, known: () => [], services: () => [], hosts: () => true,
+    read: async (_route, listPath) => { reads.push(listPath); return { shares: [{ ...parityRow('relayed'), hostDeviceId: 'owner-mac' }] }; },
+    rememberHost: () => null, rememberGuest: () => null, rememberAliases: () => {}, retireGuest: () => {},
+  });
+  const { guest, policy } = hostShares(t, server, { agentNet });
+  policy.set(true);
+  guest.start();
+  await settle();
+  assert.deepEqual([guest.state(), guest.list().map(share => share.shareId), server.hits], ['confirmed', ['relayed'], 0]);
+  assert.deepEqual(reads, ['/api/device-link/provider-shares/received']);
+});
+
 const HOST_ACCESS_FAILURE_TAIL: Record<string, { epochs: number[]; events: string[] }[]> = {
   'refusal of a listed share': [{ epochs: [1, 0, 0], events: ['get', 'notify false'] }],
   'refusal without a share id': [{ epochs: [1, 0, 0], events: ['get', 'notify false'] }],
@@ -98,3 +119,120 @@ for (const name of ACCESS_FAILURE_SCENARIOS) {
     assert.deepEqual(trace.map(step => ({ epochs: step.epochs, events: step.events })), HOST_ACCESS_FAILURE_TAIL[name]);
   });
 }
+
+test('guest requests read the confirmed list and forward settled requests and preference retries to the Host ports', async t => {
+  const server = createParityServer();
+  const settled: string[] = [];
+  let retries = 0;
+  const { guest } = hostShares(t, server, {
+    guestPrefs: { isCredentialConsentSkipped: () => false, retryRemovals: () => { retries++; } },
+    guestEvents: { settled: state => { settled.push(`${state.requestId}:${state.status}`); } },
+  });
+  server.reply({ rows: ['a'] });
+  guest.start();
+  await settle();
+  assert.equal(guest.requests.notifies(), true);
+  assert.equal(guest.requests.find('a')?.memberId, 'member-a');
+  assert.equal(guest.requests.find('missing'), null);
+  assert.ok(retries > 0, 'a confirmed list retries pending preference removals');
+  const session = guest.requests.session();
+  assert.equal(session.shareOfMember('member-a'), 'a');
+  session.settled({ requestId: 'request-1', status: 'approved', pairingCode: '1234', expiresAt: '2030-01-01T00:00:00.000Z' }, null);
+  assert.deepEqual(settled, ['request-1:approved']);
+});
+
+test('without Host request ports the guest stays quiet and reports that request updates cannot be delivered', async t => {
+  const server = createParityServer();
+  const { guest } = hostShares(t, server);
+  server.reply({ rows: ['a'] });
+  guest.start();
+  await settle();
+  assert.equal(guest.requests.notifies(), false);
+  guest.requests.session().settled({ requestId: 'request-1', status: 'approved', pairingCode: '1234', expiresAt: '2030-01-01T00:00:00.000Z' }, null);
+  assert.equal(guest.requests.find('a')?.shareId, 'a');
+});
+
+test('when one relay fails after a policy change, the shares it last confirmed stay hidden while the other sources show theirs', async t => {
+  const server = createParityServer();
+  const relay = { server: 'https://relay.fixture.invalid', networkId: 'account:fixture', rootPublicKey: 'r'.repeat(43) };
+  let relayReply: () => Promise<unknown> = async () => ({ shares: [{ ...parityRow('relayed-old'), hostDeviceId: 'owner-mac' }] });
+  let generation = 0;
+  const agentNet = (): ProviderShareListAgentNet => ({
+    device: () => 'host-fixture-device',
+    selected: () => ({ v: 2, kind: 'provider-share', resourceId: 'pending-resource', ...relay, region: 'global', hostDeviceId: 'host-fixture-device' }),
+    active: () => false, allowsLegacy: () => true, known: () => [], services: () => [], hosts: () => true,
+    read: () => relayReply(),
+    rememberHost: () => null, rememberGuest: () => null, rememberAliases: () => {}, retireGuest: () => {},
+  });
+  const { guest, authority } = hostShares(t, server, { agentNet, sharingPolicyGeneration: () => generation });
+  const visible = () => guest.list().map(share => share.shareId).sort();
+  server.reply({ rows: ['legacy'] });
+  guest.start();
+  await settle();
+  assert.deepEqual([guest.state(), visible()], ['confirmed', ['legacy', 'relayed-old']]);
+
+  generation++;
+  relayReply = async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); };
+  server.reply({ rows: ['legacy'] });
+  await guest.refresh('policy changed');
+  await settle();
+  assert.deepEqual(visible(), ['legacy'], 'the healthy server list is shown under the new policy');
+  assert.equal(guest.requests.find('relayed-old'), null, 'a row the failed relay confirmed under the old policy is not released');
+  assert.equal(guest.requests.find('legacy')?.shareId, 'legacy');
+  assert.deepEqual(['legacy', 'relayed-old', 'never-listed'].map(authority.confirmedShares()), [true, false, false],
+    'a share no current list holds is never treated as confirmed');
+  assert.deepEqual([guest.snapshot().unavailableShareIds, guest.state()], [['relayed-old'], 'unavailable']);
+
+  relayReply = async () => ({ shares: [] });
+  server.reply({ rows: ['legacy'] });
+  await guest.refresh('relay back');
+  await settle();
+  assert.deepEqual([guest.state(), visible()], ['confirmed', ['legacy']], 'the revoked relay share never comes back');
+});
+
+test('a received share counts as removed only on removal evidence or a confirmed list, never while offline or before the first list', async t => {
+  const server = createParityServer();
+  const { guest } = hostShares(t, server);
+  server.reply({ offline: true });
+  guest.start();
+  await settle();
+  assert.deepEqual([guest.state(), guest.removed('a'), guest.removed('never-listed')], ['unavailable', false, false],
+    'an offline start with no confirmed list proves nothing');
+
+  server.reply({ rows: ['a', 'b'] });
+  await guest.refresh('online');
+  await settle();
+  assert.deepEqual([guest.state(), guest.removed('a'), guest.removed('b'), guest.removed('never-listed')],
+    ['confirmed', false, false, true], 'a confirmed list is the fallback evidence for a share it does not hold');
+
+  server.reply({ rows: ['a'] });
+  await guest.refresh('b removed');
+  await settle();
+  assert.equal(guest.removed('b'), true, 'a share dropped from a confirmed list is removed');
+
+  server.reply({ offline: true });
+  await guest.refresh('offline');
+  await settle();
+  assert.deepEqual([guest.state(), guest.removed('a'), guest.removed('never-listed')], ['unavailable', false, false],
+    'a failed read keeps a listed share and an unknown share out of removed');
+});
+
+test('the Host reports no confirmed received set until every region is confirmed, so group pruning never runs on a partial list', async t => {
+  const server = createParityServer();
+  let agentNet = false;
+  const { guest } = hostShares(t, server, { encryptedSharing: () => agentNet });
+  assert.equal(guest.confirmedIds(), null, 'before the first list');
+  server.reply({ rows: ['a', 'b'] });
+  guest.start();
+  await settle();
+  assert.equal(guest.state(), 'confirmed', 'the local list itself is confirmed');
+  assert.equal(guest.confirmedIds(), null, 'the other region is not confirmed on the Host yet');
+  server.reply({ offline: true });
+  await guest.refresh('offline');
+  await settle();
+  assert.equal(guest.confirmedIds(), null, 'after the list could not be fetched');
+  agentNet = true;
+  await guest.refresh('agent-net');
+  await settle();
+  assert.equal(guest.confirmedIds(), null, 'while the list source is unavailable');
+});

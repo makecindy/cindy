@@ -10,6 +10,12 @@ import {
   HOST_CINDY_IMAGE_KINDS,
   type HostPluginCindyImagePorts,
 } from './pluginCindyImageCore.js';
+import { createHostPluginCindyEmbed, HOST_CINDY_EMBED_KINDS, type HostPluginCindyEmbedPorts } from './pluginCindyEmbedCore.js';
+import {
+  HOST_CINDY_EVALUATE_KINDS,
+  hostPluginEvaluationDeps,
+  type HostPluginEvaluation,
+} from './pluginCindyEvaluateCore.js';
 import {
   createHostPluginMediaRequests,
   HOST_CINDY_MEDIA_REQUEST_KIND,
@@ -46,6 +52,12 @@ export interface HostPluginCindyRequestPorts {
   sniff(buffer: Uint8Array): string | null;
   oneshot?: HostPluginOneshotTextPorts;
   images?: HostPluginCindyImagePorts & { sessionIdFor(ghostId: string, callId: string): string | undefined };
+  embed?: HostPluginCindyEmbedPorts;
+  evaluation?: {
+    service: HostPluginEvaluation;
+    inflightLimit(ghostId: string): number | null;
+    sessionIdFor(ghostId: string, callId: string): string | undefined;
+  };
   videos?: HostPluginCindyVideoPorts & {
     holdCall(ghostId: string, callId: string, budgetMs: number): void;
     releaseCall(ghostId: string, callId: string): void;
@@ -112,6 +124,8 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
     ...HOST_CINDY_REQUEST_KINDS,
     ...(ports.oneshot ? ['oneshot_text'] : []),
     ...(images ? HOST_CINDY_IMAGE_KINDS : []),
+    ...(ports.embed ? HOST_CINDY_EMBED_KINDS : []),
+    ...(ports.evaluation ? HOST_CINDY_EVALUATE_KINDS : []),
     ...(videos ? HOST_CINDY_VIDEO_KINDS : []),
     ...(search ? HOST_CINDY_SEARCH_KINDS : []),
     ...(mediaRequests ? [HOST_CINDY_MEDIA_REQUEST_KIND] : []),
@@ -157,6 +171,8 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
     },
     ...(ports.oneshot ? createHostPluginOneshotText(ports.oneshot, id => ports.getGhost(id), captureOneshotGuard) : {}),
     ...(images ? images.deps : {}),
+    ...(ports.embed ? createHostPluginCindyEmbed(ports.embed) : {}),
+    ...(ports.evaluation ? hostPluginEvaluationDeps(ports.evaluation.service, ports.evaluation.inflightLimit, () => calls.getStore()) : {}),
     ...(images && videos && ports.videos ? {
       ...videos.deps,
       invokeMedia: request => (request.kind.endsWith('_video') ? videos.invokeMedia(request) : images.deps.invokeMedia(request)),
@@ -174,6 +190,10 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
       const request = payload as { kind?: unknown; callId?: unknown } | null;
       const callId = typeof request?.callId === 'string' ? request.callId : undefined;
       return calls.run({ isLive, ...(signal ? { signal } : {}), ghostId: id, ...(callId !== undefined ? { callId } : {}) }, async () => {
+        if (ports.evaluation && typeof request?.kind === 'string' && HOST_CINDY_EVALUATE_KINDS.has(request.kind)) {
+          const sessionId = callId !== undefined ? ports.evaluation.sessionIdFor(id, callId) : undefined;
+          return slot.handleModelRequest(id, payload, sessionId);
+        }
         const kind = typeof request?.kind === 'string' ? request.kind : '';
         const media = HOST_CINDY_IMAGE_KINDS.has(kind) ? images
           : kind === 'gen_video' || kind === 'edit_video' ? videos : null;

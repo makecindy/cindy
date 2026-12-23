@@ -11,7 +11,7 @@ import {
 } from '@cindy/model-providers';
 import type { resolveNewMakerDefaultTuple } from '../../shared/newMakerDefaultTuple.js';
 import type { CompanionModelRoute, ModelRoute } from '@cindy/maker-shared/model-route';
-import { listPluginEngineViews } from './pluginEnginesIpc.js';
+import { listPluginEngineViews, listPluginEngineViewsForAdmission } from './pluginEnginesIpc.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
@@ -374,16 +374,17 @@ async function readLocationsSafe(): Promise<AppDefaultModelLocation[]> {
   return locationDeps.listLocations().catch(() => []);
 }
 
-async function readLocalSelection(options: { includeLocations?: boolean } = {}) {
+async function readLocalSelection(options: { includeLocations?: boolean; includePlugins?: boolean } = {}) {
   const owner = activeOwnerScopeKey();
   const assertOwner = () => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('账号已变化，请重新查询');
   };
   assertOwner();
   await waitForModelVisibilityMirror();
-  const [providers, locations] = await Promise.all([
+  const [providers, locations, engines] = await Promise.all([
     getDesktopProviderService().listProviders({ allowSideEffects: false }),
     options.includeLocations ? readLocationsSafe() : Promise.resolve(undefined),
+    options.includePlugins === false ? [] : listPluginEngineViewsForAdmission(),
   ]);
   assertOwner();
   const current = getSelectedAppDefaultRoute(owner) ?? null;
@@ -397,7 +398,7 @@ async function readLocalSelection(options: { includeLocations?: boolean } = {}) 
     enabled: (agent, providerId, model) => isModelVisible(getModelVisibilityOverride(agent, providerId, model.id), model.defaultEnabled),
   } satisfies Parameters<typeof availableAppDefaultModels>[0];
   const builtinAvailable = availableAppDefaultModels(inputs);
-  const pluginAvailable = pluginEngineModelChoices(listPluginEngineViews(), {
+  const pluginAvailable = pluginEngineModelChoices(engines, {
     currentRoute: current,
     hostCatalog: { providers, enabled: inputs.enabled },
   });
@@ -451,7 +452,7 @@ async function readRemoteSelection(
       )
       : Promise.resolve(null),
     wantPlugin
-      ? readRemotePluginEngines(agentDeviceId, remoteReadOptions).then(
+      ? readRemotePluginEngines(agentDeviceId, { ...remoteReadOptions, forAdmission: true }).then(
         engines => ({ ok: true as const, engines }),
         error => ({ ok: false as const, error }),
       )
@@ -680,7 +681,7 @@ export interface TaskModelSelection {
 }
 
 export async function resolveTaskModelSelection(selection: TaskModelSelection): Promise<ModelRoute> {
-  const { builtinAvailable } = await readLocalSelection();
+  const { builtinAvailable } = await readLocalSelection({ includePlugins: false });
   const option = builtinAvailable.find(entry => entry.id === selection.id);
   if (!option) throw new Error('任务模型已不可用，请重新查询可用模型');
   if (selection.effort !== undefined && !option.efforts.some(effort => effort === selection.effort)) {
@@ -702,13 +703,14 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
   };
   let localPromise: Promise<Awaited<ReturnType<typeof readLocalSelection>>> | null = null;
   const readLocal = () => (localPromise ??= readLocalSelection());
-  const localEngines = routes.some(route => route.harness === 'acp' && !route.agentDeviceId) ? listPluginEngineViews() : [];
+  const localEngines = routes.some(route => route.harness === 'acp' && !route.agentDeviceId)
+    ? await listPluginEngineViewsForAdmission() : [];
   const remoteEngineCatalogs = new Map<string, Promise<typeof localEngines>>();
   const readEngines = (deviceId: string) => {
     let pending = remoteEngineCatalogs.get(deviceId);
     if (!pending) {
       assertOwner();
-      pending = readRemotePluginEngines(deviceId).catch(() => []);
+      pending = readRemotePluginEngines(deviceId, { forAdmission: true }).catch(() => []);
       remoteEngineCatalogs.set(deviceId, pending);
     }
     return pending;
@@ -811,7 +813,7 @@ export async function changeAppDefaultModel(
       live: true,
       preSend,
     })
-    : await readLocalSelection();
+    : await readLocalSelection({ includePlugins: parsed?.harness === 'acp' });
   await assertCaller();
   let choice: AppDefaultModelChoice | undefined = state.available.find(item => item.id === id);
   if (!choice && isCustomRouteId && 'inputs' in state) {

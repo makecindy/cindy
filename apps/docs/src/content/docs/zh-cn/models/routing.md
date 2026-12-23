@@ -20,6 +20,8 @@ sources:
   - "apps/mobile/app/usage.tsx"
   - "apps/mobile/src/widgets/UsageDashboard.tsx"
   - "apps/mobile/src/widgets/usageWidgetSync.ts"
+  - "apps/mobile/plugins/usage-widgets/ComputerIntent.swift"
+  - "apps/mobile/plugins/usage-widgets/UsageWidgetModel.swift"
 verified: 2026-12-18
 verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
 ---
@@ -50,4 +52,4 @@ verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
 
 如果有多台电脑，点页面上方的电脑名，可以切换到另一台、查看 **全部电脑** 或切回 **自动**。临时切换不会更改小组件的自动选择。Token 图表上的 **全部设备** 只表示所选电脑的用量统计范围。
 
-小组件通常跟随电脑菜单栏或托盘中选中的余量页签。如果你在小组件里置顶或隐藏了账号，它会按账号显示。
+小组件通常跟随电脑菜单栏或托盘中选中的余量页签，同一供应商的多个账号合成一根液柱。编辑手机小组件时，**排在前面的账号** 和 **隐藏的账号** 也按这些合并后的条目来选，条目下方会列出包含的账号；电脑桌面小组件仍按账号来选。在 iPhone 主屏上点合并的液柱可以展开查看每个账号，点左上角返回。

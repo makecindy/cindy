@@ -176,4 +176,114 @@ describe('a mode picks the first source of a new task and is settled when its fi
       t,
     )).toBe('Gemini 4 Neon · Google Gemini · Bob');
   });
+
+  it('retries the next healthy candidate via retryNext after attach and preserves binding on unavailable fallbackRoute', async () => {
+    const first: ModelGroupResolveResult = {
+      outcome: 'routed',
+      decisionId: 'd-first',
+      groupName: 'Sol',
+      modelName: 'Sol',
+      sourceName: 'Local',
+      route: { agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6.2-sol' },
+      why: 'order',
+      quota: null,
+      trace: [],
+    };
+    const second: ModelGroupResolveResult = {
+      outcome: 'routed',
+      decisionId: 'd-second',
+      groupName: 'Sol',
+      modelName: 'Sol',
+      sourceName: 'Company Studio',
+      route: { agentKind: 'codex', providerId: 'openai', agentDeviceId: 'studio', model: 'gpt-6.2-sol' },
+      why: 'order',
+      quota: null,
+      trace: [],
+    };
+    const discardDecision = vi.fn();
+    const recordFailure = vi.fn();
+    const bind = vi.fn();
+    let resolveCount = 0;
+    const base = ports(first);
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      bind,
+      discardDecision,
+      recordFailure,
+      resolve: async (_req, limits) => {
+        resolveCount += 1;
+        if (resolveCount === 1) return first;
+        expect(limits?.autoSwitchCandidate?.({
+          agentKind: 'codex', providerId: 'openai', accountId: 'a2', model: 'gpt-6.2-sol',
+        })).toBe(false);
+        expect(limits?.autoSwitchCandidate?.(second.route)).toBe(true);
+        return second;
+      },
+    });
+    const prepared = await start.prepare('sol-group', { keptModelName: 'gpt-saved', scheduled: true });
+    expect(prepared?.route).toMatchObject({ providerId: 'openai', accountId: 'a1', agentDeviceId: null });
+    start.attach('sched-1', prepared!.token);
+    expect(bind).toHaveBeenCalledTimes(1);
+
+    const retried = await start.retryNext(prepared!.token, new Set(), {
+      accountUnavailable: true,
+      connectionUnreachable: true,
+    });
+    expect(retried?.route).toMatchObject({ providerId: 'openai', agentDeviceId: 'studio', model: 'gpt-6.2-sol' });
+    expect(discardDecision).toHaveBeenCalledWith('d-first');
+    expect(recordFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'openai', accountId: 'a1', agentDeviceId: null }),
+      expect.objectContaining({ accountUnavailable: true, connectionUnreachable: true }),
+    );
+    expect(bind).toHaveBeenCalledTimes(2);
+    expect(bind).toHaveBeenLastCalledWith(
+      'sched-1',
+      { type: 'route', id: 'sol-group' },
+      'codex\u0000openai\u0000gpt-6.2-sol\u0000studio',
+    );
+    start.dispatched('sched-1', 'msg-1');
+    expect(base.calls.commit).toHaveBeenCalledWith('d-second');
+
+    const unavailableBind = vi.fn();
+    const unavailableStart = createModelGroupSessionStart({
+      ...ports({ outcome: 'unavailable', groupName: 'Sol', trace: [] }).value,
+      bind: unavailableBind,
+    });
+    const unavailablePrepared = await unavailableStart.prepare('sol-group', { keptModelName: 'gpt-saved' });
+    unavailableStart.attach('sched-2', unavailablePrepared!.token, {
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-saved',
+      agentDeviceId: null,
+    });
+    expect(unavailableBind).toHaveBeenCalledWith(
+      'sched-2',
+      { type: 'route', id: 'sol-group' },
+      'codex\u0000openai\u0000gpt-saved',
+    );
+  });
+
+  it('keeps an attached decision committable when finally calls discard(token) after attach', async () => {
+    const discardDecision = vi.fn();
+    const base = ports({
+      outcome: 'routed',
+      groupName: 'Ordered',
+      decisionId: 'd-attached',
+      route: { agentKind: 'acp', model: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy', agentDeviceId: 'share:B' },
+      modelName: 'Neon',
+      sourceName: 'ACP',
+      why: 'order',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({ ...base.value, discardDecision });
+    const prepared = await start.prepare('ordered', { keptModelName: 'gemini-4-neon' });
+    start.attach('sess-attached', prepared!.token);
+    start.discard(prepared!.token);
+    expect(discardDecision).not.toHaveBeenCalled();
+
+    start.dispatched('sess-attached', 'msg-attached');
+    expect(base.calls.commit).toHaveBeenCalledTimes(1);
+    expect(base.calls.commit).toHaveBeenCalledWith('d-attached');
+  });
 });

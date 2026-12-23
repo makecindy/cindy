@@ -232,6 +232,50 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server workspace projection'
   });
 });
 
+describe.runIf(fs.existsSync(CODEX) && process.platform === 'darwin')('native exec-server pkill guard', () => {
+  it('resolves pkill to the guard in the login shell reported by exec-server', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-exec-pkill-')));
+    const messages: Array<Record<string, any>> = [];
+    let parts = '';
+    const relay = new ExecServerRelay({
+      codexPath: CODEX,
+      cwd: root,
+      workspace: new ExecutorWorkspace({ workingDir: root }),
+      authorize: () => ({ ok: true }),
+      env: { HOME: root, CODEX_HOME: root, PATH: '/usr/bin:/bin' },
+      push: async (frames) => {
+        for (const frame of frames) {
+          if (frame.kind !== 'message') continue;
+          parts += frame.data;
+          if (!frame.more) { messages.push(JSON.parse(parts)); parts = ''; }
+        }
+      },
+    });
+    const send = (message: unknown) => relay.handle({ t: 'ws', connId: 'pkill', kind: 'message', data: JSON.stringify(message) });
+    try {
+      relay.handle({ t: 'ws', connId: 'pkill', kind: 'open', path: '/ws/exec-server' });
+      send({ id: 1, method: 'initialize', params: { clientName: 'cindy-test', clientVersion: '1' } });
+      await expect.poll(() => messages.find((item) => item.id === 1), { timeout: 5000 }).toBeDefined();
+      send({ method: 'initialized', params: {} });
+      send({ id: 2, method: 'process/start', params: {
+        processId: 'pkill',
+        argv: [messages.find((item) => item.id === 1)!.result.environmentInfo.shell.path, '-lc', 'command -v pkill'],
+        cwd: pathToFileURL(root).href,
+        env: {},
+        envPolicy: { inherit: 'all', ignoreDefaultExcludes: true, exclude: [], set: {}, includeOnly: [] },
+        tty: false,
+      } });
+      await expect.poll(() => messages.some((item) => item.method === 'process/closed'), { timeout: 5000 }).toBe(true);
+      const output = messages.filter((item) => item.method === 'process/output')
+        .map((item) => Buffer.from(item.params.chunk, 'base64').toString()).join('');
+      expect(output).toMatch(/\/cindy-pkill-guard-[^/]+\/bin\/pkill$/m);
+    } finally {
+      relay.close();
+      await fsp.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+});
+
 describe.skipIf(!fs.existsSync(CODEX) || process.platform === 'win32')('exec-server relay busy tracking', () => {
   it('is busy while a started process runs, idle after it closes or its connection is dropped, and reset drops the exec-server', async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-exec-busy-')));

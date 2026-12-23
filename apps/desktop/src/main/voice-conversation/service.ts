@@ -1802,7 +1802,9 @@ export class VoiceConversationService {
     if (call.selection.mode === 'realtime') return false;
     if (!call.dialogue || call.kind !== "conversation") return false;
     call.userSpoke = true;
-    return call.dialogue.submit(inputId, text, forceHandoff);
+    return typeof sender === 'number'
+      ? call.dialogue.submit(inputId, text, forceHandoff, true)
+      : call.dialogue.submit(inputId, text, forceHandoff);
   }
 
   playOpeningGreeting(sender: VoiceCallSender, id: string): VoiceOpeningGreetingResult {

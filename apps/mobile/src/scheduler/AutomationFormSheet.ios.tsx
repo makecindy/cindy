@@ -197,7 +197,7 @@ export function AutomationFormSheet({
   useEffect(() => {
     if (!visible || mode !== 'create' || selectedDeviceId) return;
     const fallback = onlineTargets[0]?.deviceId ?? '';
-    if (fallback) setSelectedDeviceId(fallback);
+    if (fallback) setSelectedDeviceId((current) => current || fallback);
   }, [visible, mode, selectedDeviceId, onlineTargets]);
 
   const nameField = useNativeTextDraft(draft.name, (name) =>
@@ -217,6 +217,13 @@ export function AutomationFormSheet({
 
   const isScriptMode = draft.executionMode === 'script';
   const targetName = targets.find((item) => item.deviceId === selectedDeviceId)?.deviceName ?? '';
+  const selectedMissing =
+    mode === 'create' &&
+    Boolean(selectedDeviceId) &&
+    !targets.some((item) => item.deviceId === selectedDeviceId);
+  const computerLabel = selectedMissing
+    ? t('session.collab.deviceUnavailable')
+    : targetName || onlineTargets[0]?.deviceName || '';
   const clockDate = useMemo(() => clockToDate(cadence.clock), [cadence.clock]);
   const activeIntervalMinutes = Number(cadence.intervalMinutes) || 15;
 
@@ -244,7 +251,7 @@ export function AutomationFormSheet({
 
   const handleSave = async () => {
     if (saving) return;
-    if (!selectedDeviceId) {
+    if (!selectedDeviceId || selectedMissing) {
       setErrorText(t('automations.form.selectComputerRequired'));
       return;
     }
@@ -383,7 +390,7 @@ export function AutomationFormSheet({
                 testID="automations.form.submit"
                 modifiers={[
                   ...confirmButtonStyle,
-                  disabled(saving || !selectedDeviceId),
+                  disabled(saving || !selectedDeviceId || selectedMissing),
                   accessibilityLabel(submitLabel),
                 ]}
               >
@@ -414,9 +421,9 @@ export function AutomationFormSheet({
                 </Section>
               ) : null}
 
-              {targetName || onlineTargets.length > 0 ? (
+              {targetName || selectedMissing || onlineTargets.length > 0 ? (
                 <Section>
-                  {mode === 'edit' || onlineTargets.length <= 1 ? (
+                  {mode === 'edit' || onlineTargets.length <= (selectedMissing ? 0 : 1) ? (
                     <LabeledContent label={t('automations.form.computer')}>
                       <Text
                         modifiers={[
@@ -425,17 +432,22 @@ export function AutomationFormSheet({
                           lineLimit(1),
                         ]}
                       >
-                        {targetName || onlineTargets[0]?.deviceName || ''}
+                        {computerLabel}
                       </Text>
                     </LabeledContent>
                   ) : (
                     <Picker<string>
                       label={t('automations.form.computer')}
-                      selection={selectedDeviceId}
-                      onSelectionChange={(next) => handleSelectDevice(next)}
+                      selection={selectedMissing ? '' : selectedDeviceId}
+                      onSelectionChange={(next) => {
+                        if (next) handleSelectDevice(next);
+                      }}
                       modifiers={[pickerStyle('menu'), disabled(saving)]}
                       testID="automations.form.deviceDropdown"
                     >
+                      {selectedMissing ? (
+                        <Text modifiers={[tag('')]}>{computerLabel}</Text>
+                      ) : null}
                       {onlineTargets.map((target) => (
                         <Text key={target.deviceId} modifiers={[tag(target.deviceId)]}>
                           {target.deviceName}
@@ -622,7 +634,7 @@ export function AutomationFormSheet({
                 ) : null}
               </Section>
 
-              {!isScriptMode && selectedDeviceId ? (
+              {!isScriptMode && selectedDeviceId && !selectedMissing ? (
                 <Section title={t('models.picker.title')}>
                   <Button
                     onPress={() => {

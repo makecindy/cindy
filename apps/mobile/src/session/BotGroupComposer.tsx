@@ -59,6 +59,7 @@ import { canBrowsePhotoLibraryDirectly } from './photoLibraryPolicy';
 import type { RemoteSerializedAttachment } from './types';
 import { useBotGroupComposerAttachments } from './useBotGroupComposerAttachments';
 import { useIncomingShareComposer } from './useIncomingShareComposer';
+import { useRecentPhotosPrefetch } from './useRecentPhotosPrefetch';
 import type { UseMobileLocalAttachmentsOptions } from './useMobileLocalAttachments';
 import { incomingShareSlotOrder } from './mobileLocalAttachmentUpload';
 import type {
@@ -153,7 +154,7 @@ export function BotGroupComposer({
   const [caret, setCaret] = useState(0);
   const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [focused, setFocused] = useState(false);
-  const [tracked, setTracked] = useState<BotGroupTrackedMention[]>([]);
+  const trackedMentions = useRef<BotGroupTrackedMention[]>([]);
   const [alsoSendToMain, setAlsoSendToMain] = useState(false);
   const [sending, setSending] = useState(false);
   const [waitingUploads, setWaitingUploads] = useState(false);
@@ -207,6 +208,7 @@ export function BotGroupComposer({
   const pasteAllowedRef = useRef(attachmentsSupported);
   pasteAllowedRef.current = attachmentsSupported;
   const mediaLibraryEnabled = canBrowsePhotoLibraryDirectly(Platform.OS);
+  useRecentPhotosPrefetch();
 
   const activeMembers = useMemo(() => members.filter(isActiveBotGroupMember), [members]);
   const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind, assistantEnabled), [members, conversationKind, assistantEnabled]);
@@ -240,8 +242,9 @@ export function BotGroupComposer({
   const tooLong = trimmed.length > BOT_GROUP_MESSAGE_MAX_CHARS;
   const hasMembers = activeMembers.length > 0;
   const hasAttachments = tray.count > 0;
-  const canSend = online && !slowmodeCooldown.active && (trimmed.length > 0 || hasAttachments) && !tooLong && hasMembers
-    && (attachmentsSupported || !hasAttachments);
+  const canSendDraft = (draft: string) => online && !slowmodeCooldown.active && (draft.length > 0 || hasAttachments)
+    && draft.length <= BOT_GROUP_MESSAGE_MAX_CHARS && hasMembers && (attachmentsSupported || !hasAttachments);
+  const canSend = canSendDraft(trimmed);
   const showStop = canStop && running && trimmed.length === 0 && !hasAttachments;
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -306,13 +309,13 @@ export function BotGroupComposer({
   const insertMention = (option: MentionOption, draft: string, range: { start: number; end: number }) => {
     const next = insertBotGroupMention(draft, range, option.label);
     editTextAndCaret(next);
-    setTracked(current => {
-      const remaining = retainBotGroupTrackedMentions(draft, next.text, {
-        members: mentionMembers,
-        allLabels: [allLabel], allBotLabels, tracked: current, editStart: range.start, editEnd: range.end,
-      });
-      return option.kind === 'member' ? [...remaining, { botId: option.member.botId, label: option.label, start: range.start }] : remaining;
+    const remaining = retainBotGroupTrackedMentions(draft, next.text, {
+      members: mentionMembers,
+      allLabels: [allLabel], allBotLabels, tracked: trackedMentions.current, editStart: range.start, editEnd: range.end,
     });
+    trackedMentions.current = option.kind === 'member'
+      ? [...remaining, { botId: option.member.botId, label: option.label, start: range.start }]
+      : remaining;
   };
 
   const choose = (option: MentionOption) => {
@@ -326,10 +329,10 @@ export function BotGroupComposer({
       if (showTopicTitleControls) setTopicComposerOpen(true);
       if (online && conversationKind !== 'direct') {
         const author = mentionCandidates.find(member => member.botId === authorId);
-        const next = botGroupReplyMention(textRef.current, tracked, author);
+        const next = botGroupReplyMention(textRef.current, trackedMentions.current, author);
         if (next) {
           editTextAndCaret(next);
-          setTracked(next.tracked);
+          trackedMentions.current = next.tracked;
         }
       }
       focusFromTimeline(inputRef.current);
@@ -348,13 +351,13 @@ export function BotGroupComposer({
   }));
 
   const send = async (keepFocus = false) => {
-    if (!canSend || sendingRef.current) return;
-    const draft = text;
-    const draftText = trimmed;
-    const draftTitle = showTopicTitleControls ? title : '';
+    const draft = textRef.current;
+    const draftText = draft.trim();
+    if (!canSendDraft(draftText) || sendingRef.current) return;
+    const draftTitle = showTopicTitleControls ? titleRef.current : '';
     const draftComposerOpen = showTopicTitleControls && topicComposerOpen;
     const normalizedTitle = showTopicTitleControls ? normalizeBotGroupTopicTitle(draftTitle) : null;
-    const draftTracked = tracked;
+    const draftTracked = trackedMentions.current;
     const [ambiguousName] = ambiguousBotGroupMentionLabels(draft, {
       members: mentionMembers,
       allLabels: [allLabel], allBotLabels, tracked: draftTracked,
@@ -374,13 +377,13 @@ export function BotGroupComposer({
     updateTitle('');
     setTopicComposerOpen(false);
     setCaret(0);
-    setTracked([]);
+    trackedMentions.current = [];
     const restoreDraft = () => {
       if (textRef.current) return;
       updateText(draft);
       if (draftTitle) updateTitle(draftTitle);
       if (draftComposerOpen) setTopicComposerOpen(true);
-      setTracked(draftTracked);
+      trackedMentions.current = draftTracked;
     };
     let release: (() => void) | null = null;
     let handoff: MobileAttachmentHandoff | null = null;
@@ -428,7 +431,9 @@ export function BotGroupComposer({
         allLabels: [allLabel], allBotLabels,
         tracked: draftTracked,
       });
-      const attempt = nextBotGroupSendAttempt(attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId);
+      const attempt = nextBotGroupSendAttempt(
+        attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId, normalizedTitle ?? undefined,
+      );
       attemptRef.current = attempt;
       release = tray.holdForSend(attachmentIds);
       const commitHandoff = (adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => {
@@ -621,13 +626,13 @@ export function BotGroupComposer({
         const { start: editStart, end: editEnd } = selectionRef.current;
         const previous = textRef.current;
         updateText(value);
-        setTracked(current => retainBotGroupTrackedMentions(previous, value, {
+        trackedMentions.current = retainBotGroupTrackedMentions(previous, value, {
           members: mentionMembers,
           allLabels: [allLabel], allBotLabels,
-          tracked: current,
+          tracked: trackedMentions.current,
           editStart,
           editEnd,
-        }));
+        });
       })}
       onSelectionChange={(event) => {
         selectionRef.current = event.nativeEvent.selection;
