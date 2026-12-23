@@ -416,7 +416,7 @@ async function fixture(t: TestContext, separate = false, production = false) {
     } };
   }
   const identity = { id: 'peer', pid: peer?.pid ?? process.pid };
-  return { scans, bridge, identity, send, profile, controllers, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
+  return { ports, scans, bridge, identity, send, profile, controllers, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
 }
 
 const cycle = ['begin', 'clear', 'finish', 'clear', 'delete'];
@@ -1011,4 +1011,14 @@ test('the reboot witness, profile lock files and the ledger manifest stay outsid
   assert.equal(reply.body.result.cacheEvicted.deleted, 1);
   f.item.exists(false);
   for (const name of names) assert.ok(fs.existsSync(path.join(f.profile, name)), name);
+});
+
+test('remote cleanup stays complete after releasing a drained traffic pause before removal', async t => {
+  const f = await fixture(t);
+  f.ports.base.beginRemoteMediaCacheCleanup = () => remoteMediaTraffic.pause();
+  const reply = await f.a.call();
+  assert.equal(reply.status, 200);
+  assert.equal(reply.body.result.protectionComplete, true);
+  assert.equal(reply.body.result.cacheEvicted.deleted, 1);
+  f.item.exists(false);
 });

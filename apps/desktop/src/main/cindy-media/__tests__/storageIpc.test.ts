@@ -559,6 +559,52 @@ describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
     }
   });
 
+  it.each(['draft', 'memory'] as const)(
+    'reports interrupted remote-media cleanup when %s protection changes mid-eviction',
+    async (cause) => {
+      const removed = await seedBlob(`remote-free-${cause}`, { isCache: true });
+      const retained = await seedBlob(`remote-keep-${cause}`, { isCache: true });
+      for (const row of [removed, retained]) await ledger.addRef({
+        hash: row.hash, refKind: 'integration-cache', refId: `remote-media:${row.hash}`,
+        originId: 'remote-media', originKind: 'integration',
+      }, db);
+      const removeBlobFile = blobStore.deleteBlobFile;
+      let draftRevision = 0;
+      let memoryVersion = 0;
+      const deleteBlobFile = vi.spyOn(blobStore, 'deleteBlobFile').mockImplementation(async (...args) => {
+        await removeBlobFile(...args);
+        if (cause === 'draft') draftRevision++;
+        else memoryVersion++;
+      });
+      try {
+        const handlers = createStorageIpcHandlers({
+          db, legacyRootDir: legacyRoot,
+          getQueueScanTexts: () => [],
+          loadSnapshotPayloads: async () => [],
+          getRegisteredDraftUrls: () => draftRevision ? [retained.url] : [],
+          draftRevision: () => draftRevision,
+          clearRemoteMediaMemory: () => {
+            const stamp = memoryVersion;
+            return () => { if (memoryVersion !== stamp) throw new Error('memory repopulated'); };
+          },
+        });
+        const result = await handlers.cleanup({
+          scope: 'remote-media', draftUrls: [], zeroRefHashes: [],
+          evictCacheHashes: [removed.hash, retained.hash], deadDirNames: [], cleanTmpFiles: false,
+        });
+        expect(result.protectionComplete).toBe(false);
+        expect(result.cacheEvicted).toEqual({ deleted: 1, freedBytes: removed.bytes, skipped: 1 });
+        expect(result.freedBytes).toBe(removed.bytes);
+        expect(await ledger.getBlobInfo(retained.hash, db)).not.toBeNull();
+        expect(fs.readFileSync(blobStore.resolveHashRef(retained.hash, retained.ext).absPath, 'utf8'))
+          .toBe(`remote-keep-${cause}`);
+        expect(deleteBlobFile).toHaveBeenCalledTimes(1);
+      } finally {
+        deleteBlobFile.mockRestore();
+      }
+    },
+  );
+
   it('params 缺失抛 INVALID_PARAMS(规则 13)', async () => {
     await expect(
       makeHandlers().cleanup(undefined as never),
