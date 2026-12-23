@@ -817,9 +817,10 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     });
     const secretVerdictReason = 'Denied prompt containing Bearer sk-ant-api03-SECRET999 at /Users/alice/.ssh/id_rsa';
     const tokenLikeReason = 'ghp_1234567890SECRETTOKEN';
+    const secretHostErrorCode = 'private host error code';
     const secretHostError = Object.assign(
       new Error('SQLITE_BUSY on /Users/alice/private.db with token sk-live-SECRET888'),
-      { name: 'CustomError sk-leak-name', code: 'AKIA1234567890SECRET' },
+      { name: 'CustomError sk-leak-name', code: secretHostErrorCode },
     );
     const screen = vi.fn(async (_point: string, data: GhostControlPointData) => {
       const id = 'sessionId' in data ? data.sessionId : '';
@@ -927,7 +928,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
       'ghp_1234567890SECRETTOKEN',
       'sk-live-SECRET888',
       'sk-leak-name',
-      'AKIA1234567890SECRET',
+      secretHostErrorCode,
       '/Users/alice/private.db',
     ]) {
       expect(serializedLogs).not.toContain(forbidden);
