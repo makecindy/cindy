@@ -144,6 +144,7 @@ async function replay(
       listCandidates: () => listInterruptedResumeCandidateRows(() => false),
       isEligible: async () => true, isStillEligible: async () => true, isAutoResumeStopped: async () => false,
       probeConnectivity: async () => true, resumeSessionNow: entry.online, parkForNetworkRecovery: entry.offline,
+      now: () => Date.now(),
       setTimer: setTimeout, clearTimer: handle => clearTimeout(handle as NodeJS.Timeout), log() {},
     });
     const cancel = () => {
