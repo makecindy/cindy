@@ -618,7 +618,7 @@ export class AgentNetWebRtcOverlay {
         (resetBackoff || (peer.failures === 0 && (!peer.retryTimer || this.waitsOnRuntimeOnly(peer))))
       ) {
         if (resetBackoff) this.startOffer(peer);
-        else this.resumeOffer(peer);
+        else this.resumeOffer(peer, 'runtime-recovery');
       }
     }
   }
@@ -650,7 +650,7 @@ export class AgentNetWebRtcOverlay {
         !peer.attempt &&
         !peer.retryTimer
       ) {
-        this.resumeOffer(peer);
+        this.resumeOffer(peer, 'runtime-recovery');
       }
     }
   }
@@ -666,8 +666,9 @@ export class AgentNetWebRtcOverlay {
     return peer.runtimeFailures > 0 && peer.failures === 0 && peer.slowerFailures === 0;
   }
 
-  private resumeOffer(peer: PeerRtcState): void {
-    if (peer.failures > 0 || (peer.slowerFailures > 0 && peer.retryAt !== null)) {
+  private resumeOffer(peer: PeerRtcState, source: 'control' | 'runtime-recovery' = 'control'): void {
+    const keepRuntimeDelay = source === 'control' && peer.runtimeFailures > 0;
+    if (peer.failures > 0 || (peer.retryAt !== null && (peer.slowerFailures > 0 || keepRuntimeDelay))) {
       const remaining = peer.retryAt !== null
         ? Math.max(0, Math.ceil(peer.retryAt - this.now()))
         : this.computeFailureRetryDelayMs(peer.failures, '');

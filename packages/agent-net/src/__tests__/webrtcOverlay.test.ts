@@ -142,7 +142,7 @@ function createRejectedOfferFixture(beforeCreate?: (events: AgentNetRtcSessionEv
     },
   });
   const attempts = new Map<string, number[]>();
-  const attach = (deviceId: string) => {
+  const attach = (deviceId: string, reason?: 'capacity') => {
     const port: AgentNetRtcPeerPort = {
       sendControl(message) {
         const signal = parseAgentNetRtcSignal(message.rtcSignal);
@@ -151,7 +151,7 @@ function createRejectedOfferFixture(beforeCreate?: (events: AgentNetRtcSessionEv
         times.push(Date.now());
         attempts.set(deviceId, times);
         queueMicrotask(() => overlay.onControl(deviceId, {
-          rtcSignal: { v: 1, id: signal.id, action: 'close' },
+          rtcSignal: { v: 1, id: signal.id, action: 'close', reason },
         }, port));
       },
       deliverDatagram() {},
@@ -223,6 +223,31 @@ it('keeps the first negotiation retry short after the runtime was unavailable', 
     expect(offers('phone')).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(offers('phone')).toHaveLength(2);
+  } finally {
+    overlay.close();
+    vi.useRealTimers();
+  }
+});
+
+it('keeps the capacity deadline on control replay but allows explicit runtime recovery', async () => {
+  vi.useFakeTimers();
+  const { overlay, attach, offers } = createRejectedOfferFixture();
+  try {
+    const port = attach('phone', 'capacity');
+    await vi.advanceTimersByTimeAsync(1_000);
+    overlay.detachPeer('phone', port);
+    attach('phone', 'capacity');
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(offers('phone')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(offers('phone')).toHaveLength(2);
+
+    attach('phone', 'capacity');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(offers('phone')).toHaveLength(2);
+    overlay.networkChanged({ resetBackoff: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offers('phone')).toHaveLength(3);
   } finally {
     overlay.close();
     vi.useRealTimers();
