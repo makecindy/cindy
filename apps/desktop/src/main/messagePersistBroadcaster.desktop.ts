@@ -84,6 +84,7 @@ export const {
   preserveTurnPersistStateForBackground,
   onToolUseEvent,
   persistAcpPlanTerminal,
+  markPiToolResultsUnconfirmed,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   prepareSyntheticToolEventForBroadcast,

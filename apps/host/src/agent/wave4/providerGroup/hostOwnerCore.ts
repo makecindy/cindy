@@ -3,6 +3,7 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 export interface ProviderGroupHostCommandOwner {
   command(ctx: HostIpcHandlerContext, raw: unknown): Promise<unknown>;
   close(): Promise<void>;
+  captureShareRecovery?(): (agentDeviceIds: readonly string[]) => Promise<void>;
 }
 
 export interface ProviderGroupHostOwnerSources<Owner extends { close(): Promise<void> }> {
