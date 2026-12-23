@@ -13093,6 +13093,15 @@ describe('AgentInputCoordinator steer transaction', () => {
       await h.coordinator.steer('resource-steer', { ...makeItem(clientId, '', { persistedContent: files }), autoReviewUserText });
       expect(h.steerToAgent.mock.calls.at(-1)![2][AUTO_REVIEW_USER_INTENT]).toBe(expected);
     }
+    const captioned = JSON.stringify({ text: 'Send this.', files: [{ name: 'new.pdf' }] });
+    for (const [clientId, extra, expected] of [
+      ['verified-caption', {}, undefined],
+      ['guest-caption', { channelGuestInput: true as const }, 'Send this.'],
+      ['shared-caption', { sharedTaskAuthor: { name: 'Guest' } as never }, 'Send this.'],
+    ] as const) {
+      await h.coordinator.steer('resource-steer', { ...makeItem(clientId, 'Send this.', { persistedContent: captioned }), autoReviewUserText: 'Send this.', ...extra });
+      expect(h.steerToAgent.mock.calls.at(-1)![2][AUTO_REVIEW_USER_INTENT]).toBe(expected);
+    }
   });
 
   it('keeps delegated steer distinct from an empty human resource replacement', async () => {

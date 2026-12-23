@@ -233,7 +233,9 @@ function queuedAutoReviewText(item: AgentInputQueuedMessage): string {
 }
 
 function hasVerifiedAutoReviewInput(item: AgentInputQueuedMessage): boolean {
-  return typeof item.autoReviewUserText === 'string'
+  return !item.sharedTaskAuthor && !item.sourcePlugin && !item.feishuGuestScope
+    && !item.peerInbox && !item.channelGuestInput
+    && typeof item.autoReviewUserText === 'string'
     && (item.autoReviewUserText.trim().length > 0 || isAttachmentOnlyContent(item.persistedContent));
 }
 
@@ -3225,7 +3227,7 @@ export class AgentInputCoordinator {
           ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } : {}),
         ...(typeof item.autoReviewUserText !== 'object' && readAutoReviewUserText(item.persistedContent) === null
           && !hasVerifiedAutoReviewInput(item)
-          ? { [AUTO_REVIEW_USER_INTENT]: '' } : {}),
+          ? { [AUTO_REVIEW_USER_INTENT]: queuedAutoReviewText(item) } : {}),
         ...(typeof item.persistedContent === 'string' ? { [REPLY_QUOTE_SOURCE_CONTENT]: item.persistedContent } : {}),
         messageUuid,
         userName: item.userName,

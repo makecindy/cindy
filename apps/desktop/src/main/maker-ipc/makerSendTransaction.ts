@@ -147,6 +147,7 @@ import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_INTERRUPTED_CONTINUATION,
   extractAutoReviewComposerQuotes,
+  readAutoReviewUserText,
   restoreAutoReviewUserIntent,
   restoreDelegatedAutoReviewIntent,
   restoreInterruptedContinuationScope,
@@ -2249,8 +2250,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           && persistUserMessage[AUTO_REVIEW_SOURCE_CONTENT] === undefined;
         restoredAutoReviewIntent = restoreAutoReviewUserIntent(history, {
           clientId: persistUserMessage?.clientId ?? '',
-          content: unverifiedInput || !persistUserMessage ? { text: trustedUserText } : persistUserMessage.content,
+          content: persistUserMessage?.content ?? { text: trustedUserText },
           authoredText: trustedUserText,
+          discardEarlier: unverifiedInput && readAutoReviewUserText(persistUserMessage?.content) === null,
         });
         if (
           !persistUserMessage?.sharedTaskAuthor &&

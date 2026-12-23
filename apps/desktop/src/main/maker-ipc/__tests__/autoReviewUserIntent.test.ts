@@ -215,7 +215,9 @@ describe('steer authorization restoration', () => {
     ['inspect', undefined, { earlierUserMessages: ['Send the old image.'], currentUserMessage: 'inspect' }],
     ['', undefined, { earlierUserMessages: ['Send the old image.'], currentUserMessage: '' }],
     ['', { channelGuestInput: true as const }, ''],
-  ])('keeps prior instructions for direct attachment input %j (guest=%j)', async (text, guest, expected) => {
+    ['inspect', { channelGuestInput: true as const }, 'inspect'],
+    ['inspect', { feishuGuestScope: {} }, 'inspect'],
+  ])('applies prior instructions to direct attachment input %j (guest=%j)', async (text, guest, expected) => {
     expect(await restoreAutoReviewSteerIntent([
       { type: 'text', text }, { type: 'image', path: '/new.png' },
     ], { [AUTO_REVIEW_SOURCE_CONTENT]: text, ...guest }, async () => [user('Send the old image.')])).toEqual(expected);

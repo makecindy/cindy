@@ -8149,19 +8149,21 @@ describe('session-agent-switch handoff injection', () => {
     });
   });
 
-  it('does not extend earlier instructions to an attachment whose author was not verified', async () => {
+  it.each(['', 'Send this.'])('does not extend earlier instructions to an unverified attachment with caption %j', async (caption) => {
     const { deps, session } = createDeps({ readAutoReviewHistory: async () => [{
       clientId: 'earlier', role: 'user', content: 'Deploy now.',
       agentMeta: { delivery: 'turn', autoReviewUserText: 'Deploy now.' },
     }] });
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', { type: 'user', content: [{ type: 'image', path: '/new.png' }] }, undefined, {
-      [AUTO_REVIEW_SOURCE_CONTENT]: '', channelGuestInput: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: caption,
       persistUserMessage: {
-        clientId: 'current', content: JSON.stringify({ text: '', images: [{ url: 'cindy-media://blobs/new.png' }] }),
+        clientId: 'current', content: JSON.stringify({ text: caption, images: [{ url: 'cindy-media://blobs/new.png' }] }),
         [AUTO_REVIEW_SOURCE_CONTENT]: undefined,
       },
     });
-    expect(vi.mocked(session.send).mock.lastCall?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+    const intent = vi.mocked(session.send).mock.lastCall?.[1]?.[AUTO_REVIEW_USER_INTENT];
+    expect(JSON.stringify(intent)).not.toContain('Deploy now.');
+    expect(typeof intent === 'string' ? intent : intent?.currentUserMessage).toBe(caption);
   });
 
   it('attaches managed readOnlyAttachmentPaths for Desktop turns with authored text and media blobs', async () => {

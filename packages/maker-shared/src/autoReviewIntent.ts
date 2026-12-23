@@ -617,7 +617,7 @@ export function createAutoReviewIntentProjection() {
 
   function restoreAutoReviewUserIntent(
     history: readonly AutoReviewHistoryMessage[],
-    current?: { clientId: string; content: unknown; authoredText?: string },
+    current?: { clientId: string; content: unknown; authoredText?: string; discardEarlier?: boolean },
     options?: {
       interruptedTurnContinuation?: boolean;
       latestTurnStart?: AutoReviewHistoryMessage;
@@ -760,6 +760,7 @@ export function createAutoReviewIntentProjection() {
       intent = appendAutoReviewUserIntent(intent, text, isAttachmentOnlyMessage(message));
     }
     if (replayed || !current) return withOmission(intent, omitted);
+    if (current.discardEarlier) intent = "";
     return withOmission(
       latest !== null
         ? appendAutoReviewUserIntent(intent, latest, isAttachmentOnlyContent(current.content))

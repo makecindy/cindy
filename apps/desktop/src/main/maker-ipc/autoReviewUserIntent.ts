@@ -58,7 +58,12 @@ export async function restoreAutoReviewSteerIntent(
   );
   const attachments = typeof content === 'string' || thirdPartyInput
     ? [] : content.filter((block) => block.type === 'image' || block.type === 'file');
-  const current = { clientId: '', authoredText: text, content: { text, files: attachments } };
+  const hasAttachments = typeof content !== 'string'
+    && content.some((block) => block.type === 'image' || block.type === 'file');
+  const current = {
+    clientId: '', authoredText: text, content: { text, files: attachments },
+    discardEarlier: thirdPartyInput && hasAttachments,
+  };
   if ('messages' in history && history.activeTurnInterrupted === true) {
     if (thirdPartyInput) return restoreInterruptedContinuationIntent(history);
     return restoreInterruptedContinuationIntent(history, current);
