@@ -676,6 +676,14 @@ export interface ProviderRuntimeModelConfig extends ModelMetadata {
   contextWindow?: number;
   /** 模型未被用户显式开关时的可见性；缺省保持历史行为（默认可见）。 */
   defaultEnabled?: boolean;
+  /** Original fields saved by the media capability editor so Follow catalog can restore them after restart. */
+  mediaCapabilityEditBaseline?: {
+    mode?: string;
+    modalities?: { input: string[]; output: string[] };
+    supportsImageInput?: boolean;
+    imageOverride: boolean | null;
+    applied: boolean | null;
+  };
   /** Pi 自定义模型是否支持原生图片输入；缺省保守视为不支持。 */
   supportsImageInput?: boolean;
   /** 该 runtime 模型是否支持 reasoning；缺省表示未声明（由投影层决定 fallback）。 */
