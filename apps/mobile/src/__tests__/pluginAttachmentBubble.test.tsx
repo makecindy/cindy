@@ -110,6 +110,7 @@ import {
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { attachCompanionStartedTasks, companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
 import type { RemoteMessage } from '@/session/types';
+import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 const msg = (id: string, role: RemoteMessage['role'], content: unknown, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ id, clientId: id, sessionId: 's', role, content, toolUseId: null, agentMeta: null, createdAt: '2026-01-01T00:00:00Z', ...extra });
 
 it('keeps dispatch request text separate from a compact, interactive Worker sentence', async () => {
@@ -1072,3 +1073,31 @@ describe('companion native read position', () => {
 vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: () => null }));
 
 vi.mock('expo-blur', () => ({ BlurView: () => null }));
+
+it('lets earlier renders of the message list go while a reply and the page around it keep changing', async () => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement('div'));
+  const pages: WeakRef<object>[] = [];
+  const replies: WeakRef<object>[] = [];
+  const props: Parameters<typeof MessageRenderer>[0] = { items: [] };
+  const refreshOneInput = [
+    (turn: number) => {
+      props.items = buildMobileMessageRenderItems([msg('ask', 'user', 'Hi'), msg('reply', 'assistant', `Part ${turn}`)]);
+      replies.push(new WeakRef(props.items));
+    },
+    (turn: number) => {
+      const page = { turn };
+      pages.push(new WeakRef(page));
+      props.readingTailFresh = () => page.turn >= 0;
+    },
+  ];
+  for (let turn = 0; turn < 24; turn += 1) {
+    refreshOneInput[turn % refreshOneInput.length]!(turn);
+    await act(async () => root.render(<MessageRenderer {...props} />));
+  }
+  await collectGarbage();
+  expect(countAlive(pages)).toBeLessThanOrEqual(4);
+  expect(countAlive(replies)).toBeLessThanOrEqual(4);
+  act(() => root.unmount());
+});
