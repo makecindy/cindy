@@ -1,55 +1,62 @@
 import type { Scheduler } from '@cindy/maker-scheduler';
 import { ghAccountEnv } from '../../git-context/ghCliTokenSource.js';
-import { currentGhBinary } from '../../git-context/ghInstall.desktop.js';
-import { createFailureStreakLog } from './failureLogCore.js';
-import { createGhEventSource } from './ghEventSourceCore.js';
-import { followedGithubPrs } from './github.js';
-import { GithubPrEventWatch, type GithubPrEventWatchDeps } from './githubPrEventWatchCore.js';
-import { runDetached, type WebhookLogger } from './scheduleWebhookCore.js';
+import { currentGhBinary, ghFailureCode } from '../../git-context/ghInstall.desktop.js';
+import { onQuit } from '../../lifecycle.js';
+import { listenToGithubPr } from './ghEventListenerCore.js';
+import { followedGithubPrs, type GithubPrRefresh } from './github.js';
+import { getScheduleWebhookHost, notifyGithubPrs } from './runtime.js';
+import type { WebhookLogger } from './scheduleWebhookCore.js';
 
-const RECHECK_MS = 30_000;
+const SYNC_INTERVAL_MS = 30_000;
 
-export interface GithubPrEventsDeps {
-  scheduler: Pick<Scheduler, 'list' | 'on' | 'off'>;
-  logger: WebhookLogger;
-  coveredByApp(url: string): boolean;
-  notify: GithubPrEventWatchDeps['notify'];
+let stop: (() => void) | undefined;
+
+export function stopGithubPrEvents(): void {
+  stop?.();
+  stop = undefined;
 }
+onQuit('github-pr-events', stopGithubPrEvents, 'sync');
 
-export function startGithubPrEvents({ scheduler, logger, coveredByApp, notify }: GithubPrEventsDeps): () => void {
-  const refreshLog = createFailureStreakLog(logger, 'refresh');
-  const readLog = createFailureStreakLog(logger, 'schedule-read');
-  const watch = new GithubPrEventWatch({
-    source: createGhEventSource({
-      binary: currentGhBinary,
-      env: () => ({ ...ghAccountEnv(), NO_COLOR: '1', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' }),
-      logger,
-    }),
-    notify,
-    onNotified: refreshLog.recovered,
-    onNotifyFailed: refreshLog.failed,
-  });
-  let revision = 0;
-  const read = async () => {
-    const current = ++revision;
-    try {
-      const schedules = await scheduler.list();
-      if (current !== revision) return;
-      watch.sync(followedGithubPrs(schedules), coveredByApp);
-      readLog.recovered();
-    } catch (error) {
-      if (current === revision) readLog.failed(error);
+export function startGithubPrEvents(scheduler: Pick<Scheduler, 'list'>, logger: WebhookLogger): void {
+  stopGithubPrEvents();
+  const listeners = new Map<string, () => void>();
+  let followed = new Set<string>();
+  let stopped = false;
+  const reported = new Set<string>();
+  const onFailed = (error: unknown) => {
+    const code = ghFailureCode(error);
+    if (stopped || reported.has(code)) return;
+    reported.add(code);
+    logger.warn?.('[github-pr-events] failed, polling continues', { code });
+  };
+  const deps = {
+    binary: currentGhBinary,
+    env: () => ({ ...ghAccountEnv(), NO_COLOR: '1', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' }),
+    refresh: (url: string, refresh: GithubPrRefresh) =>
+      notifyGithubPrs([url], () => followed.has(url.toLowerCase()), refresh),
+    onFailed,
+  };
+  const sync = async () => {
+    const urls = followedGithubPrs(await scheduler.list());
+    if (stopped) return;
+    followed = new Set(urls.map((url) => url.toLowerCase()));
+    const app = getScheduleWebhookHost();
+    const wanted = new Map(urls.filter((url) => !app?.githubEventsHealthy(url)).map((url) => [url.toLowerCase(), url]));
+    for (const [key, close] of listeners) {
+      if (wanted.has(key)) continue;
+      listeners.delete(key);
+      close();
+    }
+    for (const [key, url] of wanted) {
+      if (!listeners.has(key)) listeners.set(key, listenToGithubPr(url, deps));
     }
   };
-  const reload = () => { void runDetached(read); };
-  scheduler.on('changed', reload);
-  const timer = setInterval(reload, RECHECK_MS);
+  const timer = setInterval(() => void sync().catch(onFailed), SYNC_INTERVAL_MS);
   timer.unref();
-  reload();
-  return () => {
-    scheduler.off('changed', reload);
+  stop = () => {
+    stopped = true;
+    followed.clear();
     clearInterval(timer);
-    revision += 1;
-    watch.stop();
+    for (const close of listeners.values()) close();
   };
 }

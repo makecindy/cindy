@@ -87,6 +87,7 @@ import { isGithubPrTriggerUrl, schedulePrTriggers, type Schedule, type ScheduleR
 import { pluginAutomationAccount } from '../device-link/pluginAutomationHost.desktop.js';
 import { companionHomes } from '../companion-cloud/homes.js';
 import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
+import { startGithubPrEvents, stopGithubPrEvents } from './webhook/githubPrEvents.desktop.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
 import { createSleepSchedulerGate, didSystemSuspendSince } from '../sleepAware.js';
@@ -278,11 +279,14 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),
   onStarted(scheduler, deps, passive) {
     startRewoundSchedulerPromptCleanup({ logger: deps.logger });
-    if (!passive) void runDesktopSchedulerInBackground(() => startScheduleWebhooks(scheduler, deps.logger)).catch(error =>
+    if (passive) return;
+    runDesktopSchedulerInBackground(() => startGithubPrEvents(scheduler, deps.logger));
+    void runDesktopSchedulerInBackground(() => startScheduleWebhooks(scheduler, deps.logger)).catch(error =>
       deps.logger.warn?.(`[scheduler-host] schedule webhooks failed to start (non-fatal): ${String(error)}`));
   },
   async beforeReset() {
     stopRewoundSchedulerPromptCleanup();
+    stopGithubPrEvents();
     await stopScheduleWebhooks();
   },
 });

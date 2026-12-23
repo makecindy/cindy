@@ -1,7 +1,6 @@
 import '../downloader/transport.desktop.js';
 import { onQuit } from '../lifecycle.js';
 import { createLogger } from '../logger.js';
-import { failureCode } from '../scheduler-host/webhook/failureLogCore.js';
 import { installTool } from '../managed-tools/installer.js';
 import { GH_VERSION, ghArtifact } from './ghArtifact.js';
 import { exposeManagedGhOnPath, managedGhNeedsUpgrade, managedGhRoot, resolveGhBinary } from './ghBinary.js';
@@ -12,6 +11,11 @@ const UPGRADE_RETRY_MS = 60 * 60_000;
 const log = createLogger('git-context/gh-install');
 const lifetime = new AbortController();
 onQuit('managed-gh-install', () => lifetime.abort(), 'sync');
+
+export function ghFailureCode(error: unknown): string {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return [code, message].find((value): value is string => typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,47}$/.test(value)) ?? 'UNEXPECTED';
+}
 
 let installing: Promise<string> | undefined;
 
@@ -50,7 +54,7 @@ async function upgradeManagedGh(): Promise<void> {
     log.info('managed gh upgraded', { version: GH_VERSION });
   } catch (error) {
     if (lifetime.signal.aborted) return;
-    log.warn('managed gh upgrade failed, keeping the installed version', { version: GH_VERSION, code: failureCode(error) });
+    log.warn('managed gh upgrade failed, keeping the installed version', { version: GH_VERSION, code: ghFailureCode(error) });
     scheduleManagedGhUpgrade(UPGRADE_RETRY_MS);
   }
 }
