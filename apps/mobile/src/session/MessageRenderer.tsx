@@ -6286,13 +6286,16 @@ function ProjectedToolInputButton({
   const styles = useThemedStyles(makeStyles);
   const [status, setStatus] = useState<'error' | 'idle' | 'loading'>('idle');
   const requestSeqRef = useRef(0);
+  const pendingRef = useRef(false);
 
   useEffect(() => () => {
     requestSeqRef.current += 1;
+    pendingRef.current = false;
   }, []);
 
   const openFullInput = useCallback(() => {
-    if (!actions.onLoadToolInput || !actions.onOpenPayload || status === 'loading') return;
+    if (!actions.onLoadToolInput || !actions.onOpenPayload || pendingRef.current) return;
+    pendingRef.current = true;
     const requestSeq = requestSeqRef.current + 1;
     requestSeqRef.current = requestSeq;
     setStatus('loading');
@@ -6305,8 +6308,10 @@ function ProjectedToolInputButton({
       ));
     }).catch(() => {
       if (requestSeqRef.current === requestSeq) setStatus('error');
+    }).finally(() => {
+      if (requestSeqRef.current === requestSeq) pendingRef.current = false;
     });
-  }, [actions, projection, status, t]);
+  }, [actions, projection, t]);
 
   const label = status === 'loading'
     ? t('message.renderer.loadingToolInput')
@@ -12423,12 +12428,12 @@ function GeneratedImageRetry({ imageId, onRetry }: { imageId: string; onRetry?: 
   const [failed, setFailed] = useState(false);
   return (
     <View>
-    <Text style={styles.imageDeliveryHint}>{t(failed ? 'chat:imageDelivery.retryFailed' : 'chat:imageDelivery.failed')}</Text>
+    <Text style={styles.imageDeliveryHint}>{t(failed ? 'chat.imageDelivery.retryFailed' : 'chat.imageDelivery.failed')}</Text>
     {onRetry && (
         <Pressable accessibilityRole="button" disabled={pending} style={styles.imageDeliveryRetry} onPress={async () => {
       setPending(true); setFailed(false);
       try { await onRetry(imageId); } catch { setFailed(true); } finally { setPending(false); }
-    }}><Text style={styles.imageDeliveryRetryText}>{t(pending ? 'chat:imageDelivery.retrying' : 'chat:imageDelivery.retry')}</Text></Pressable>
+    }}><Text style={styles.imageDeliveryRetryText}>{t(pending ? 'chat.imageDelivery.retrying' : 'chat.imageDelivery.retry')}</Text></Pressable>
       )}
   </View>
   );
