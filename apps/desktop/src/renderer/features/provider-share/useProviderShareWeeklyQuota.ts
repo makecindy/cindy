@@ -52,7 +52,7 @@ function isGeminiShareWindow(window: { label: string | null; models?: string[] }
   const group = parsePluginQuotaWindowLabel(window.label ?? '').groupName ?? '';
   if (/\bgemini\b/i.test(group)) return true;
   return Boolean(
-    window.models?.some((id) => isGeminiModel({ id })),
+    window.models?.some((id) => isGeminiModel({ id: id.slice(id.lastIndexOf('/') + 1) })),
   );
 }
 
