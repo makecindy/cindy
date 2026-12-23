@@ -63,6 +63,7 @@ export interface ModelGroupRuntimePorts {
   localSubscriptionQuota: NonNullable<ModelGroupResolverDeps['localSubscriptionQuota']>;
   taskAccount?: ModelGroupTurnRoutingDeps['readTaskAccount'];
   pluginEngines?(): readonly PluginEngineView[];
+  refreshPluginEngineModels?: ModelGroupResolverDeps['refreshPluginEngineModels'];
   localAgents(): readonly string[];
   harnessInstalled(agent: string, agentDeviceId?: string): Promise<boolean>;
   quotaWindows: ModelGroupResolverDeps['quotaWindows'];
@@ -329,6 +330,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     recordDecision: recordModelGroupDecision,
     views: readLocalViews,
     pluginEngines: ports.pluginEngines ? () => ports.pluginEngines!() : undefined,
+    refreshPluginEngineModels: ports.refreshPluginEngineModels,
     remoteInvocable: ports.remoteInvocable ? (providerId, model) => ports.remoteInvocable!(providerId, model) : undefined,
     agents: () => ports.localAgents(),
     harnessInstalled: (agent, agentDeviceId) => ports.harnessInstalled(agent, agentDeviceId),

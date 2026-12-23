@@ -3,8 +3,22 @@ import { Profiler, act, createElement, useEffect, useRef, useState, useSyncExter
 import { createRoot, type Root } from 'react-dom/client';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CindyMakeSessionGate, CompanionHomeEntryResolver, SESSION_ENTRY_LOOKUP_TIMEOUT_MS } from '@/session/CindyMakeSessionGate';
+import {
+  CindyMakeSessionGate,
+  CompanionHomeEntryResolver,
+  SESSION_ENTRY_LOOKUP_TIMEOUT_MS,
+} from '@/session/CindyMakeSessionGate';
+import { SESSION_DEVICE_PROBE_TIMEOUT_MS } from '@/session/coldStartSessionDeviceResolver';
 import { clearRememberedCompanionSessions } from '@/session/companionHomeResolution';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
+import {
+  BACKGROUND_TOUCH_SETTLE_MS,
+  getEffectiveAppState,
+  noteUserForegroundInteraction,
+  reconcileForegroundStateFromNative,
+  resetAppForegroundStateForTests,
+} from '@/platform/appForegroundState';
 import type { NewSessionCreationTask } from '@/session/newSessionCreation';
 import type { MainWindowAction } from '@/components/MobilePrimitives';
 import { createDurableOutbox, isPendingHostDialogueCreation, type DurableOutboxRecord, type DurableOutboxStore } from '@/session/durableOutbox';
@@ -19,8 +33,10 @@ const state = vi.hoisted(() => ({
   cachedCompanion: false,
   cachedHistory: false,
   forgetCachedSessionHistory: vi.fn(),
-  sessions: [] as Array<{ id: string; source?: string | null; deviceLinkDeviceId?: string; canonicalDeviceId?: string }>,
+  sessions: [] as Array<{ id: string; source?: string | null; deviceLinkDeviceId?: string; deviceLinkDeviceName?: string; canonicalDeviceId?: string }>,
   listeners: new Set<() => void>(),
+  findCachedHomeSession: vi.fn(),
+  readDeviceList: vi.fn(),
   maker: { getSession: vi.fn() },
   invoke: vi.fn(),
   getRemoteResource: vi.fn(),
@@ -29,10 +45,16 @@ const state = vi.hoisted(() => ({
   openLink: vi.fn(),
   unsubscribe: vi.fn(),
   connectionEpoch: 0,
+  availabilityVersion: 0,
+  rosterVersion: 0,
   status: 'online',
   presence: null as boolean | null,
+  presenceByDevice: new Map<string, boolean | null>(),
+  getPresenceAvailability: (deviceId: string): boolean | null =>
+    state.presenceByDevice.has(deviceId) ? (state.presenceByDevice.get(deviceId) ?? null) : state.presence,
   focused: true,
   appState: 'active',
+  readNativeForegroundState: vi.fn(),
   appListeners: new Set<(value: string) => void>(),
   accountGeneration: 1,
   task: null as NewSessionCreationTask | null,
@@ -102,16 +124,34 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-safe-area-context', () => ({
   SafeAreaView: ({ children }: { children?: ReactNode }) => createElement('div', {}, children),
 }));
+vi.mock('expo-modules-core', () => ({
+  requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
+    ? { getForegroundState: state.readNativeForegroundState } : null,
+}));
 vi.mock('@/components/MobilePrimitives', () => ({
   MainWindowEmptyState: ({ title, copy, children }: { title: string; copy: string; children?: ReactNode }) => createElement('section', {}, title, copy, children),
   MainWindowActionButton: ({ action }: { action: MainWindowAction }) => createElement('button', {
     'data-testid': action.testID, disabled: action.disabled || action.busy, onClick: action.onPress,
   }, action.label),
 }));
+vi.mock('@/session/mobileHomeListCache', () => ({
+  findCachedHomeSession: (...args: unknown[]) => state.findCachedHomeSession(...args),
+}));
 vi.mock('@/session/remoteSessionStore', () => ({
   remoteSessionStore: {
     getSessions: () => state.sessions,
     getSessionDeviceId: (sessionId: string) => state.sessions.find(session => session.id === sessionId)?.deviceLinkDeviceId,
+    upsertDeviceSession: (
+      deviceId: string,
+      deviceName: string,
+      session: { id: string; source?: string | null },
+    ) => {
+      state.sessions = [
+        ...state.sessions.filter(item => !(item.id === session.id && item.deviceLinkDeviceId === deviceId)),
+        { ...session, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceName },
+      ];
+      for (const listener of state.listeners) listener();
+    },
     subscribe: (listener: () => void) => { state.listeners.add(listener); return () => { state.listeners.delete(listener); }; },
   },
   useRemoteSessionDetail: (deviceId: string, sessionId: string) =>
@@ -122,10 +162,13 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: stat
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
   openLink: state.openLink,
   invoke: state.invoke,
+  readDeviceList: state.readDeviceList,
   unsubscribe: state.unsubscribe,
   connectionEpoch: state.connectionEpoch,
+  availabilityVersion: state.availabilityVersion,
+  rosterVersion: state.rosterVersion,
   status: state.status,
-  getPresenceAvailability: () => state.presence,
+  getPresenceAvailability: state.getPresenceAvailability,
 }) }));
 vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => state.maker }));
 vi.mock('expo-router', () => ({
@@ -150,6 +193,8 @@ beforeEach(async () => {
   state.sessions = []; state.cachedCompanion = false; state.cachedHistory = false;
   state.screenOptions = [];
   state.forgetCachedSessionHistory.mockReset();
+  state.findCachedHomeSession.mockReset().mockResolvedValue(null);
+  state.readDeviceList.mockReset().mockResolvedValue({ devices: [] });
   state.maker.getSession.mockReset().mockResolvedValue(null);
   state.invoke.mockReset().mockResolvedValue(null);
   state.getRemoteResource.mockReset().mockResolvedValue(null);
@@ -158,11 +203,18 @@ beforeEach(async () => {
   state.openLink.mockReset().mockResolvedValue(undefined);
   state.unsubscribe.mockReset().mockResolvedValue(undefined);
   clearRememberedCompanionSessions();
+  revokedDevicesStore.clearAll();
+  unresponsiveDevicesStore.clearAll();
+  resetAppForegroundStateForTests();
   state.connectionEpoch = 0;
+  state.availabilityVersion = 0;
+  state.rosterVersion = 0;
   state.status = 'online';
   state.presence = null;
+  state.presenceByDevice.clear();
   state.focused = true;
   state.appState = 'active';
+  state.readNativeForegroundState.mockReset().mockResolvedValue(null);
   state.appListeners.clear();
   state.accountGeneration = 1;
   state.task = null;
@@ -185,6 +237,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  resetAppForegroundStateForTests();
   vi.useRealTimers();
   container.remove(); state.listeners.clear();
   reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = originalActEnvironment;
@@ -774,10 +827,11 @@ describe('mobile Cindy Make links', () => {
     expect(Content).not.toHaveBeenCalled();
   });
 
-  it('waits for mirror metadata without mounting the task screen', () => {
+  it('waits for mirror metadata without mounting the task screen while cold discovery is pending', () => {
+    state.status = 'connecting';
     const Content = vi.fn(() => createElement('span', {}, 'Composer'));
     act(() => root.render(<CindyMakeSessionGate sessionId="old-task"><Content /></CindyMakeSessionGate>));
-    expect(container.textContent).toContain('session.entry.failed');
+    expect(container.textContent).toContain('session.entry.loading');
     expect(Content).not.toHaveBeenCalled();
     act(() => {
       state.sessions = [{ id: 'old-task', source: 'cindy-make' }];
@@ -788,6 +842,497 @@ describe('mobile Cindy Make links', () => {
       state.sessions = [{ id: 'old-task', source: 'desktop' }];
       for (const listener of state.listeners) listener();
     });
+    expect(container.textContent).toBe('Composer');
+  });
+
+  const makeDesktopDevice = (
+    deviceId: string,
+    overrides: Partial<{
+      name: string;
+      online: boolean;
+      busy: boolean;
+      remoteControlEnabled: boolean;
+      isSelf: boolean;
+      platform: string | null;
+      lastSeenAt: string | null;
+    }> = {},
+  ) => ({
+    deviceId,
+    name: overrides.name ?? `Desktop ${deviceId}`,
+    online: overrides.online ?? true,
+    busy: overrides.busy ?? false,
+    remoteControlEnabled: overrides.remoteControlEnabled ?? true,
+    isSelf: overrides.isSelf ?? false,
+    platform: overrides.platform ?? 'darwin',
+    lastSeenAt: overrides.lastSeenAt ?? '2026-12-15T15:46:00.000Z',
+  });
+
+  it('resolves a cold link without deviceId from home cache on a single desktop without listing devices', async () => {
+    state.findCachedHomeSession.mockResolvedValueOnce({
+      deviceId: 'mac-home',
+      deviceName: 'Test Mac',
+      session: { id: 'cold-task', source: 'desktop' },
+    });
+    state.invoke.mockResolvedValueOnce({ id: 'cold-task', source: 'desktop' });
+    const Content = vi.fn(() => createElement('span', {}, 'Composer'));
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="cold-task"><Content /></CindyMakeSessionGate>));
+    expect(state.findCachedHomeSession).toHaveBeenCalledWith('alice', 'cold-task');
+    expect(state.readDeviceList).not.toHaveBeenCalled();
+    expect(state.openLink).toHaveBeenCalledExactlyOnceWith('mac-home');
+    expect(state.invoke).toHaveBeenCalledExactlyOnceWith(
+      'mac-home',
+      'local-db:sessions:get',
+      ['cold-task'],
+      expect.objectContaining({ preSend: expect.any(Function) }),
+    );
+    expect(state.sessions).toContainEqual(expect.objectContaining({
+      id: 'cold-task',
+      deviceLinkDeviceId: 'mac-home',
+      deviceLinkDeviceName: 'Test Mac',
+      source: 'desktop',
+    }));
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('redirects a cold cindy-make link without deviceId without storing it in remoteSessionStore', async () => {
+    state.findCachedHomeSession.mockResolvedValueOnce({
+      deviceId: 'mac-home',
+      deviceName: 'Test Mac',
+      session: { id: 'make-task', source: 'cindy-make' },
+    });
+    state.invoke.mockResolvedValueOnce({ id: 'make-task', source: 'cindy-make' });
+    const Content = vi.fn(() => createElement('span', {}, 'Composer'));
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="make-task"><Content /></CindyMakeSessionGate>));
+    expect(state.sessions).toEqual([]);
+    expect(state.forgetCachedSessionHistory).toHaveBeenCalledWith('mac-home', 'make-task');
+    expect(container.textContent).toBe('redirect:/');
+    expect(Content).not.toHaveBeenCalled();
+  });
+
+  it('probes online desktops concurrently on cache miss and unlocks immediately on first match', async () => {
+    state.status = 'connecting';
+    const slowPeer = deferred<{ id: string; source: string } | null>();
+    const fastPeer = deferred<{ id: string; source: string } | null>();
+    state.readDeviceList.mockResolvedValue({
+      devices: [
+        makeDesktopDevice('mac-slow', { name: 'SlowMac' }),
+        makeDesktopDevice('mac-fast', { name: 'FastMac' }),
+        makeDesktopDevice('iphone-self', { isSelf: true, platform: 'ios' }),
+      ],
+    });
+    state.invoke.mockImplementation((deviceId: string) => {
+      if (deviceId === 'mac-slow') return slowPeer.promise;
+      if (deviceId === 'mac-fast') return fastPeer.promise;
+      return Promise.resolve(null);
+    });
+    const Content = vi.fn(() => createElement('span', {}, 'Composer'));
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="brand-new"><Content /></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.loading');
+    expect(state.openLink).not.toHaveBeenCalled();
+
+    state.status = 'online';
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="brand-new"><Content /></CindyMakeSessionGate>));
+    expect(state.readDeviceList).toHaveBeenCalledTimes(1);
+    expect(state.openLink).toHaveBeenCalledWith('mac-slow');
+    expect(state.openLink).toHaveBeenCalledWith('mac-fast');
+    expect(state.openLink).not.toHaveBeenCalledWith('iphone-self');
+
+    await act(async () => fastPeer.resolve({ id: 'brand-new', source: 'desktop' }));
+    expect(container.textContent).toBe('Composer');
+    expect(state.sessions).toContainEqual(expect.objectContaining({
+      id: 'brand-new',
+      deviceLinkDeviceId: 'mac-fast',
+      deviceLinkDeviceName: 'FastMac',
+    }));
+    expect(state.maker.getSession).not.toHaveBeenCalled();
+  });
+
+  it('falls back to other online desktops when the cached desktop reports NOT_FOUND', async () => {
+    state.findCachedHomeSession.mockResolvedValueOnce({
+      deviceId: 'mac-old',
+      deviceName: 'OldMac',
+      session: { id: 'moved-task', source: 'desktop' },
+    });
+    state.readDeviceList.mockResolvedValueOnce({
+      devices: [
+        makeDesktopDevice('mac-old', { name: 'OldMac' }),
+        makeDesktopDevice('mac-new', { name: 'NewMac' }),
+      ],
+    });
+    state.invoke.mockImplementation((deviceId: string) => {
+      if (deviceId === 'mac-old') {
+        return Promise.reject(Object.assign(new Error('[NOT_FOUND] missing'), { code: 'NOT_FOUND' }));
+      }
+      if (deviceId === 'mac-new') {
+        return Promise.resolve({ id: 'moved-task', source: undefined });
+      }
+      return Promise.resolve(null);
+    });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="moved-task"><span>Composer</span></CindyMakeSessionGate>));
+    expect(state.openLink).toHaveBeenCalledWith('mac-old');
+    expect(state.openLink).toHaveBeenCalledWith('mac-new');
+    expect(state.openLink).toHaveBeenCalledTimes(2);
+    expect(state.maker.getSession).not.toHaveBeenCalled();
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('bounds slow single-device probes with the short timeout and lets retry recover', async () => {
+    vi.useFakeTimers();
+    const slowPeer = deferred<{ id: string; source: string } | null>();
+    state.readDeviceList.mockResolvedValue({
+      devices: [
+        makeDesktopDevice('mac-fast'),
+        makeDesktopDevice('mac-slow'),
+      ],
+    });
+    state.invoke.mockImplementation((deviceId: string) => {
+      if (deviceId === 'mac-fast') return Promise.resolve(null);
+      return slowPeer.promise;
+    });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="waking-task"><span>Composer</span></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.loading');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS);
+    });
+    expect(container.textContent).toContain('session.entry.failed');
+    expect(container.textContent).not.toContain('session.entry.missing');
+    const lateRequest = state.invoke.mock.calls.find(([id]) => id === 'mac-slow')!;
+    expect(lateRequest[3].preSend).toThrow();
+
+    state.invoke.mockImplementation((deviceId: string) =>
+      deviceId === 'mac-slow' ? Promise.resolve({ id: 'waking-task', source: 'desktop' }) : Promise.resolve(null));
+    const retry = container.querySelector('[data-testid="session.entryRetry"]') as HTMLButtonElement | null;
+    expect(retry).not.toBeNull();
+    await act(async () => retry!.click());
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('does not issue a late read when the cached link opens after its probe has expired', async () => {
+    vi.useFakeTimers();
+    const lateLink = deferred<void>();
+    const roster = deferred<{ devices: ReturnType<typeof makeDesktopDevice>[] }>();
+    state.findCachedHomeSession.mockResolvedValue({ deviceId: 'old', deviceName: 'Old' });
+    state.readDeviceList.mockReturnValue(roster.promise);
+    state.openLink.mockReturnValueOnce(lateLink.promise);
+    state.invoke.mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    await act(async () => lateLink.resolve());
+    expect(state.invoke).not.toHaveBeenCalled();
+    await act(async () => roster.resolve({ devices: [makeDesktopDevice('old'), makeDesktopDevice('new')] }));
+    expect(state.openLink.mock.calls).toEqual([['old'], ['new']]);
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('runs at most four probes and cancels remaining reads on a match', async () => {
+    const pending = deferred<void>();
+    state.readDeviceList.mockResolvedValue({ devices: ['a', 'b', 'c', 'd', 'e', 'f'].map(id => makeDesktopDevice(id)) });
+    state.openLink.mockReturnValue(pending.promise);
+    state.openLink.mockResolvedValueOnce(undefined);
+    const first = deferred<null>();
+    state.invoke.mockReturnValueOnce(first.promise).mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    expect(state.openLink).toHaveBeenCalledTimes(4);
+    state.openLink.mockResolvedValueOnce(undefined);
+    await act(async () => first.resolve(null));
+    expect(state.openLink).toHaveBeenCalledTimes(5);
+    expect(container.textContent).toBe('Composer');
+    await act(async () => pending.resolve());
+    expect(state.invoke).toHaveBeenCalledTimes(2);
+    expect(state.sessions).toHaveLength(1);
+  });
+
+  it('retries a transient device directory failure before probing a cold start session', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockRejectedValueOnce({ status: 503 }).mockResolvedValue({ devices: [makeDesktopDevice('mac')] });
+    state.invoke.mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    expect(state.openLink).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenCalledTimes(2);
+    expect(state.openLink).toHaveBeenCalledExactlyOnceWith('mac');
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('locates the desktop after a stale offline snapshot without a presence event', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValueOnce({ stale: true, devices: [makeDesktopDevice('mac', { online: false })] })
+      .mockResolvedValue({ devices: [makeDesktopDevice('mac')] });
+    state.invoke.mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenLastCalledWith({ waitForRefresh: true });
+    expect(state.openLink).toHaveBeenCalledExactlyOnceWith('mac');
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('uses an already connected desktop before waiting for the directory refresh', async () => {
+    state.readDeviceList.mockResolvedValue({ stale: true, devices: [makeDesktopDevice('mac')] });
+    state.invoke.mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('probes only newly available desktops when the directory refreshes', async () => {
+    state.readDeviceList.mockResolvedValueOnce({ stale: true, devices: [makeDesktopDevice('other')] })
+      .mockResolvedValue({ devices: [makeDesktopDevice('other'), makeDesktopDevice('mac')] });
+    state.invoke.mockResolvedValueOnce(null).mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    expect(state.openLink.mock.calls.map(([id]) => id)).toEqual(['other', 'mac']);
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('ignores a directory refresh that finishes after the original lookup deadline', async () => {
+    vi.useFakeTimers();
+    const refresh = deferred<{ devices: ReturnType<typeof makeDesktopDevice>[] }>();
+    state.readDeviceList.mockResolvedValueOnce({ stale: true, devices: [] }).mockReturnValue(refresh.promise);
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenCalledTimes(2);
+    await act(async () => refresh.resolve({ devices: [makeDesktopDevice('mac')] }));
+    expect(state.openLink).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('session.entry.timedOut');
+  });
+
+  it('retries a partial directory without a presence event and probes only new desktops', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValueOnce({ partial: true, devices: [makeDesktopDevice('other')] })
+      .mockResolvedValue({ devices: [makeDesktopDevice('other'), makeDesktopDevice('mac')] });
+    state.invoke.mockResolvedValueOnce(null).mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenCalledTimes(2);
+    expect(state.openLink.mock.calls.map(([id]) => id)).toEqual(['other', 'mac']);
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('preserves a failed probe when a partial directory also contains an offline desktop', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValueOnce({ partial: true, devices: [makeDesktopDevice('mac'), makeDesktopDevice('old', { online: false })] })
+      .mockResolvedValue({ devices: [makeDesktopDevice('mac')] });
+    state.invoke.mockResolvedValue({ id: 'another-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(state.openLink).toHaveBeenCalledExactlyOnceWith('mac');
+    expect(container.textContent).toContain('session.entry.failed');
+  });
+
+  it('bounds partial directory retries and never treats incomplete results as missing', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValue({ partial: true, devices: [] });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS - 1));
+    expect(state.readDeviceList).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain('session.entry.loading');
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(container.textContent).toContain('session.entry.timedOut');
+  });
+
+  it('cancels a partial directory retry at the original deadline', async () => {
+    vi.useFakeTimers();
+    const directory = deferred<{ partial: true; devices: [] }>();
+    state.readDeviceList.mockReturnValueOnce(directory.promise);
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS - 1));
+    await act(async () => directory.resolve({ partial: true, devices: [] }));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('session.entry.timedOut');
+  });
+
+  it('bounds retries when the device directory stays unavailable', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockRejectedValue({ statusCode: 503 });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenCalledTimes(3);
+    expect(state.openLink).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('session.entry.failed');
+  });
+
+  it('does not retry a denied device directory read even with a transient status', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockRejectedValue({ code: 'ACCESS_REVOKED', statusCode: 503 });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.failed');
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS));
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    expect(state.openLink).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending device directory retry at the original lookup deadline', async () => {
+    vi.useFakeTimers();
+    const directory = deferred<{ devices: ReturnType<typeof makeDesktopDevice>[] }>();
+    state.readDeviceList.mockReturnValueOnce(directory.promise);
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS - 1));
+    await act(async () => directory.reject(Object.assign(new Error('Unavailable'), { statusCode: 503 })));
+    expect(container.textContent).toContain('session.entry.loading');
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(container.textContent).toContain('session.entry.timedOut');
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    expect(state.openLink).not.toHaveBeenCalled();
+  });
+
+  it('retries a transient session read within the original device probe', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValue({ devices: [makeDesktopDevice('mac')] });
+    state.invoke.mockRejectedValueOnce(new Error('[BACKPRESSURE]')).mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS - 1));
+    expect(state.invoke).toHaveBeenCalledTimes(2);
+    expect(state.readDeviceList).toHaveBeenCalledOnce();
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('resumes discovery when a device recovers without a presence or roster change', async () => {
+    unresponsiveDevicesStore.markUnresponsive('mac');
+    state.readDeviceList.mockResolvedValue({ devices: [makeDesktopDevice('mac')] });
+    state.invoke.mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    expect(state.openLink).not.toHaveBeenCalled();
+    await act(async () => unresponsiveDevicesStore.clearUnresponsive('mac'));
+    expect(state.openLink).toHaveBeenCalledExactlyOnceWith('mac');
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('skips unavailable devices and ignores a reply after access is revoked during a probe', async () => {
+    const pending = deferred<{ id: string; source: string }>();
+    revokedDevicesStore.markRevoked('old');
+    unresponsiveDevicesStore.markUnresponsive('silent');
+    state.presenceByDevice.set('offline', false);
+    state.findCachedHomeSession.mockResolvedValue({ deviceId: 'old', deviceName: 'Old' });
+    state.readDeviceList.mockResolvedValue({ devices: ['old', 'silent', 'offline', 'mac'].map(id => makeDesktopDevice(id)) });
+    state.invoke.mockReturnValueOnce(pending.promise);
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    expect(state.openLink).toHaveBeenCalledExactlyOnceWith('mac');
+    revokedDevicesStore.markRevoked('mac');
+    await act(async () => pending.resolve({ id: 'new-task', source: 'desktop' }));
+    expect(state.sessions).toEqual([]);
+    expect(container.textContent).toContain('session.entry.loading');
+  });
+
+  it.each(['stale', 'partial'])('keeps the original timeout when the relay connects with a %s roster', async (flag) => {
+    vi.useFakeTimers();
+    state.status = 'connecting';
+    const render = () => act(async () => root.render(<CindyMakeSessionGate sessionId="new-task"><Content /></CindyMakeSessionGate>));
+    await render();
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    state.status = 'online';
+    state.connectionEpoch++;
+    state.readDeviceList.mockResolvedValue({ devices: [makeDesktopDevice('mac')], [flag]: true });
+    await render();
+    expect(container.textContent).toContain('session.entry.loading');
+    await act(() => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS - 5000));
+    expect(container.textContent).toContain('session.entry.timedOut');
+  });
+
+  it('reports missing when all online desktops confirm absence, and waits then recovers when an offline desktop comes online', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValueOnce({
+      devices: [makeDesktopDevice('mac-only')],
+    });
+    state.invoke.mockResolvedValueOnce(null);
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="deleted-task"><span>Composer</span></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.missing');
+
+    state.readDeviceList.mockResolvedValueOnce({
+      devices: [
+        makeDesktopDevice('mac-online'),
+        makeDesktopDevice('mac-offline', { online: false }),
+      ],
+    });
+    state.invoke.mockResolvedValueOnce(null);
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="offline-task"><span>Composer</span></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.loading');
+
+    state.readDeviceList.mockResolvedValueOnce({
+      devices: [
+        makeDesktopDevice('mac-online'),
+        makeDesktopDevice('mac-offline', { online: true }),
+      ],
+    });
+    state.invoke.mockImplementation((deviceId: string) =>
+      deviceId === 'mac-offline' ? Promise.resolve({ id: 'offline-task', source: 'desktop' }) : Promise.resolve(null));
+    state.availabilityVersion += 1;
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="offline-task"><span>Composer</span></CindyMakeSessionGate>));
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('enforces the overall lookup timeout across offline waiting retries without resetting the budget', async () => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValue({
+      devices: [makeDesktopDevice('mac-offline', { online: false })],
+    });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="always-offline"><span>Composer</span></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.loading');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS / 2);
+    });
+    state.availabilityVersion += 1;
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="always-offline"><span>Composer</span></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.loading');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS / 2);
+    });
+    expect(container.textContent).toContain('session.entry.timedOut');
+  });
+
+  it('discards late cold-start discovery responses after switching accounts and fails immediately on empty sessionId', async () => {
+    const pendingSession = deferred<{ id: string; source: string } | null>();
+    state.readDeviceList.mockResolvedValue({
+      devices: [makeDesktopDevice('mac-a')],
+    });
+    state.invoke.mockReturnValueOnce(pendingSession.promise);
+    const Content = vi.fn(() => createElement('span', {}, 'Composer'));
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="acct-task"><Content /></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.loading');
+
+    setMobileAuthOwner('bob', 'global');
+    state.accountGeneration += 1;
+    state.invoke.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="acct-task"><Content /></CindyMakeSessionGate>));
+    await act(async () => pendingSession.resolve({ id: 'acct-task', source: 'desktop' }));
+    expect(state.sessions).toEqual([]);
+    expect(container.textContent).toContain('session.entry.loading');
+    expect(Content).not.toHaveBeenCalled();
+
+    await act(async () => root.render(<CindyMakeSessionGate sessionId=""><Content /></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.failed');
+  });
+
+  it.each(['scene', 'touch'])('wakes cold lookup on %s reconciliation while raw AppState stays background', async (trigger) => {
+    vi.useFakeTimers();
+    expect(getEffectiveAppState()).toBe('active');
+    state.appState = 'background';
+    state.maker.getSession.mockResolvedValueOnce({ id: 'uiscene-task', source: 'desktop' });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="uiscene-task" deviceId="device-a"><span>Composer</span></CindyMakeSessionGate>));
+    expect(state.maker.getSession).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('session.entry.loading');
+
+    if (trigger === 'scene') {
+      state.readNativeForegroundState.mockResolvedValue({
+        appState: 'active', windowSceneState: 'foregroundActive', hasVisibleWindow: true, hasKeyWindow: true,
+      });
+      await act(async () => {
+        expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+      });
+    } else {
+      expect(noteUserForegroundInteraction('touch')).toBe(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BACKGROUND_TOUCH_SETTLE_MS);
+        expect(noteUserForegroundInteraction('touch')).toBe(true);
+      });
+    }
+    expect(state.appState).toBe('background');
+    expect(state.maker.getSession).toHaveBeenCalledExactlyOnceWith('uiscene-task');
     expect(container.textContent).toBe('Composer');
   });
 

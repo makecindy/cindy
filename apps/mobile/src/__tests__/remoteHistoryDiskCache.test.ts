@@ -382,6 +382,33 @@ describe('persistent history integration', () => {
     }
   });
 
+  it('saves the open task and registered caches while Android holds JS timers in the background', async () => {
+    setMobileAuthOwner('paused-timers');
+    const source = transport();
+    const entry = getRemoteHistoryView('d', 'paused-task', source);
+    mount(entry, source);
+    await entry.view.refresh();
+    const extraFlushed = vi.fn();
+    const unregisterExtra = registerBackgroundCacheFlusher('paused-extra', extraFlushed);
+    const end = vi.fn();
+    const stop = startHistoryDiskBackgroundFlush({ beginWork: async () => ({ budgetMs: 10_000, end }) });
+    const page = (state: string) => { if (state !== 'active') findRemoteHistoryView('d', 'paused-task')?.setActive(false); };
+    appState.add(page);
+    vi.useFakeTimers();
+    try {
+      for (const listener of [...appState]) listener('background');
+      for (let turn = 0; turn < 20 && !end.mock.calls.length; turn += 1) await nextEventLoopTurn();
+      expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'paused-task')))).toContain('network');
+      expect(extraFlushed).toHaveBeenCalledTimes(1);
+      expect(end).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      appState.delete(page);
+      unregisterExtra();
+      stop();
+    }
+  });
+
   it('skips background disk flush on resume transition background -> inactive -> active', async () => {
     vi.useFakeTimers();
     setMobileAuthOwner('resume-no-flush');

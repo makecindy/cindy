@@ -13,7 +13,7 @@ import {
 } from './protocol.js';
 import { isCodexResponseTimingLine, parseCodexResponseTiming, type CodexResponseTiming } from './response-timing.js';
 import { normalizeRustTracingLine, parseRustTracingEvent, readRustTracingField, type RustTracingEvent } from './rust-tracing.js';
-import type { Transport } from './transport.js';
+import type { BoundedLineReader, Transport } from './transport.js';
 
 const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024;
 const OVERSIZED_ENVELOPE_PEEK_CHARS = 4_096;
@@ -471,9 +471,16 @@ export class AppServerClient {
       throw new Error('AppServerClient: cannot start after close()');
     }
     this.started = true;
-    const transport = this.createTransport();
+    const transport: Transport & Partial<BoundedLineReader> = this.createTransport();
     this.transport = transport;
-    transport.onLine((line) => this.handleLine(line));
+    if (transport.readBoundedLines) {
+      transport.readBoundedLines((line, originalLength) => this.handleLine(line, originalLength), {
+        maxLength: this.maxLineBytes,
+        peekChars: OVERSIZED_ENVELOPE_PEEK_CHARS,
+      });
+    } else {
+      transport.onLine((line) => this.handleLine(line));
+    }
     transport.onStderr?.((line) => this.handleStderrLine(line));
     transport.onClose((info) => this.handleTransportClose(info.reason));
   }
@@ -647,10 +654,10 @@ export class AppServerClient {
     this.requestHandlers.set(method, handler);
   }
 
-  private handleLine(line: string): void {
+  private handleLine(line: string, length = line.length): void {
     if (!line) return;
-    if (line.length > this.maxLineBytes) {
-      this.handleOversizedLine(line);
+    if (length > this.maxLineBytes) {
+      this.handleOversizedLine(line, length);
       return;
     }
 
@@ -686,8 +693,7 @@ export class AppServerClient {
     this.logger.warn('unrecognized incoming message', { length: line.length });
   }
 
-  private handleOversizedLine(line: string): void {
-    const length = line.length;
+  private handleOversizedLine(line: string, length: number): void {
     const limit = this.maxLineBytes;
     const { id, method, ...scope } = peekOversizedEnvelope(line);
     if (id !== undefined && method !== undefined) {
