@@ -76,12 +76,18 @@ type StartupEvent = {
 
 function startupEvents(): StartupEvent[] {
   const events: StartupEvent[] = [];
-  for (const call of log.info.mock.calls) {
+  for (const call of log.debug.mock.calls) {
     const line = call[0];
     if (typeof line !== 'string' || !line.startsWith('im-session-startup ')) continue;
     events.push(JSON.parse(line.slice('im-session-startup '.length)) as StartupEvent);
   }
   return events;
+}
+
+function expectNoStartupDiagnosticsAtInfo(): void {
+  const infoCalls = JSON.stringify(log.info.mock.calls);
+  expect(infoCalls).not.toContain('im-session-startup');
+  expect(infoCalls).not.toContain('PRIVATE_EXCEPTION');
 }
 
 function makeFreshStartDeps(
@@ -309,6 +315,7 @@ describe('IM startup diagnostics', () => {
       ['im.bootstrap.start-session', 'success'],
     ]);
     expectSanitizedEvents(events, rawSessionId);
+    expectNoStartupDiagnosticsAtInfo();
   });
 
   it('records active reuse without preparing or starting a new bootstrap', async () => {
@@ -338,6 +345,7 @@ describe('IM startup diagnostics', () => {
       ['im.bootstrap.active-reuse', 'success'],
     ]);
     expectSanitizedEvents(events, rawSessionId);
+    expectNoStartupDiagnosticsAtInfo();
   });
 
   it('records the init stage when IM session startup is not initialized and rethrows the original error', () => {
@@ -360,6 +368,7 @@ describe('IM startup diagnostics', () => {
       }),
     ]);
     expectSanitizedEvents(events, rawSessionId);
+    expectNoStartupDiagnosticsAtInfo();
   });
 
   it('records the snapshot stage when the strict snapshot throws without leaking the original error', async () => {
@@ -387,7 +396,7 @@ describe('IM startup diagnostics', () => {
       at: expect.any(Number),
     }));
     expectSanitizedEvents(events, rawSessionId);
-    expect(JSON.stringify(log.info.mock.calls)).not.toContain('PRIVATE_EXCEPTION');
+    expectNoStartupDiagnosticsAtInfo();
   });
 
   it('records the account precheck stage when the new account precheck throws', async () => {
@@ -415,7 +424,7 @@ describe('IM startup diagnostics', () => {
       at: expect.any(Number),
     }));
     expectSanitizedEvents(events, rawSessionId);
-    expect(JSON.stringify(log.info.mock.calls)).not.toContain('PRIVATE_EXCEPTION');
+    expectNoStartupDiagnosticsAtInfo();
   });
 
   it('records the startup stage and allowed error code when session bootstrap throws', async () => {
@@ -446,7 +455,7 @@ describe('IM startup diagnostics', () => {
     }));
     expect(events.some(event => event.stage === 'im.bootstrap.session-entry' && event.outcome === 'success')).toBe(true);
     expectSanitizedEvents(events, rawSessionId);
-    expect(JSON.stringify(log.info.mock.calls)).not.toContain('PRIVATE_EXCEPTION');
+    expectNoStartupDiagnosticsAtInfo();
   });
 
   it('does not emit IM startup diagnostics for the non-IM scheduled bootstrap path', async () => {
@@ -469,6 +478,7 @@ describe('IM startup diagnostics', () => {
     expect(session).toBe(started);
     expect(starter).toHaveBeenCalledOnce();
     expect(startupEvents()).toEqual([]);
+    expectNoStartupDiagnosticsAtInfo();
   });
 
   it('keeps cancellation and ownership failures unchanged while recording fixed stages', async () => {
@@ -489,6 +499,7 @@ describe('IM startup diagnostics', () => {
     ]);
 
     log.info.mockClear();
+    log.debug.mockClear();
     const startWithOwner = createImSessionBootstrap({
       getLiveSession: () => undefined,
       wireLiveSession: vi.fn(),
@@ -508,6 +519,7 @@ describe('IM startup diagnostics', () => {
       }),
     ]);
     expectSanitizedEvents(events, rawSessionId);
+    expectNoStartupDiagnosticsAtInfo();
   });
 });
 

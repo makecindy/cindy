@@ -570,12 +570,16 @@ type StartupDiagnosticEvent = {
 
 function startupDiagnosticEvents(): StartupDiagnosticEvent[] {
   const events: StartupDiagnosticEvent[] = [];
-  for (const call of mocks.logger.info.mock.calls) {
+  for (const call of mocks.logger.debug.mock.calls) {
     const line = call[0];
     if (typeof line !== 'string' || !line.startsWith('im-session-startup ')) continue;
     events.push(JSON.parse(line.slice('im-session-startup '.length)) as StartupDiagnosticEvent);
   }
   return events;
+}
+
+function expectNoStartupDiagnosticsAtInfo(): void {
+  expect(JSON.stringify(mocks.logger.info.mock.calls)).not.toContain('im-session-startup');
 }
 
 function expectSafeSendOutcomeLog(expected: { source: string; reason: string }): void {
@@ -817,6 +821,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     const serialized = JSON.stringify(events);
     expect(serialized).not.toContain('feishu-session');
     expect(serialized).not.toContain('ou_user');
+    expectNoStartupDiagnosticsAtInfo();
     h.emit({ type: 'done', data: {} });
     await flushMicrotasks();
   });
@@ -861,6 +866,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     expect(serialized).not.toContain('PROMPT_SECRET');
     expect(serialized).not.toContain('feishu-session');
     expect(serialized).not.toContain('ou_user');
+    expectNoStartupDiagnosticsAtInfo();
   });
 
   it('explains an iMessage image budget rejection, retains input and accepts the next small image', async () => {

@@ -80,7 +80,7 @@ function emitImStartupEvent(
     at: Date.now(),
     ...(errorCode ? { errorCode } : {}),
   };
-  log.info(`im-session-startup ${JSON.stringify(payload)}`);
+  log.debug(`im-session-startup ${JSON.stringify(payload)}`);
 }
 
 export function recordImStartupSuccess(sessionId: string | undefined, stage: ImStartupStage): void {
