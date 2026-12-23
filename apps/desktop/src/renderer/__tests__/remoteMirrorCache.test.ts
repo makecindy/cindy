@@ -1421,6 +1421,32 @@ describe('cancelSessionListPersist 不丢 owner token(relay-stopped 非账号边
       vi.useRealTimers();
     }
   });
+
+  it('连续排程完全相同的 session-list 快照时不重复跨 IPC 序列化写入', async () => {
+    vi.useFakeTimers();
+    try {
+      await readCachedSessionList();
+      const snapshot = [
+        { deviceId: 'dev-A', deviceName: 'Mac A', sessions: [{ id: 's-a', title: 'Task A' }] as never },
+      ];
+      scheduleSessionListPersist(() => snapshot);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(putSessionList).toHaveBeenCalledTimes(1);
+
+      scheduleSessionListPersist(() => snapshot);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(putSessionList).toHaveBeenCalledTimes(1);
+
+      scheduleSessionListPersist(() => [
+        { deviceId: 'dev-A', deviceName: 'Mac A', sessions: [{ id: 's-a', title: 'Task A updated' }] as never },
+      ]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(putSessionList).toHaveBeenCalledTimes(2);
+    } finally {
+      cancelSessionListPersist();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('会话作废计数补读的等待纪律', () => {
