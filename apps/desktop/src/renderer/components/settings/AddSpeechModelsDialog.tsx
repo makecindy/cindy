@@ -9,6 +9,8 @@ import { providerViewToCustomProviderConfig } from '@/lib/customProviders';
 import { toast } from '@/lib/toast';
 import {
   providerSpeechSetup,
+  speechModelRetirementNoticeKey,
+  speechServiceForUrl,
   speechReferenceModels,
   realtimeReferenceModels,
   isSpeechModel,
@@ -76,6 +78,7 @@ export function AddSpeechModelsDialog({
     ];
   });
   const [loading, setLoading] = useState(true);
+  const speechService = target && speechServiceForUrl(config.runtimes[target.agent]?.baseUrl ?? '');
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -230,7 +233,12 @@ export function AddSpeechModelsDialog({
                 )}
                 <SpeechModelChoices
                   mode={mode}
-                  choices={choices}
+                  choices={mode === 'audio_speech'
+                    ? choices.map((choice) => {
+                        const noticeKey = speechModelRetirementNoticeKey(choice.id, speechService);
+                        return noticeKey ? { ...choice, notice: t(noticeKey) } : choice;
+                      })
+                    : choices}
                   loading={saving}
                   onToggle={(id) =>
                     setChoices((previous) =>
