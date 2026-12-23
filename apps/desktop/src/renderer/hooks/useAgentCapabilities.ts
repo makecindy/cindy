@@ -395,6 +395,7 @@ async function fetchCapabilities(
     cache.delete(key);
     displayCache.delete(key);
     expiry.forget(key);
+    inflight.delete(key);
     notifyRemoteCapabilities(deviceId, agentKind, {
       status: 'error',
       error: MODEL_CATALOG_TARGET_ACCESS_REVOKED,
@@ -434,7 +435,7 @@ async function fetchCapabilities(
       }
       const refreshedCache = expiry.valid(key) ? cache.get(key) : undefined;
       if (status !== 'access-revoked' && refreshedCache && refreshedCache !== cached) return refreshedCache;
-      const activeInflight = inflight.get(key);
+      const activeInflight = status === 'access-revoked' ? undefined : inflight.get(key);
       if (activeInflight) return activeInflight;
       if ((deviceGen.get(deviceId) ?? 0) !== startGen) {
         return null;
@@ -449,6 +450,7 @@ async function fetchCapabilities(
           cache.delete(key);
           displayCache.delete(key);
           expiry.forget(key);
+          inflight.delete(key);
         }
         notifyRemoteCapabilities(deviceId, agentKind, {
           status: 'error',

@@ -1095,6 +1095,35 @@ describe('remote peer revocation fail-fast, routed settlement, and per-peer reco
     expect(h.invoke).not.toHaveBeenCalled();
   });
 
+  it('discards a capabilities read started before revocation so it cannot rewrite the cache or notify ready', async () => {
+    const read = deferred<unknown>();
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'online', directDataDeviceIds: [], disabledControlDeviceIds: [] },
+      invoke: async () => read.promise,
+    });
+    const events: string[] = [];
+    const unsubscribe = subscribeDeviceCapabilities('peer-late', 'claude-code', (event) => {
+      events.push(event.status);
+    });
+
+    const startedBeforeRevoke = prefetchDeviceCapabilities('peer-late', ['claude-code']);
+    await flushMicrotasks();
+    expect(h.invoke).toHaveBeenCalledOnce();
+
+    revokedDevicesStore.markRevoked('peer-late');
+    await prefetchDeviceCapabilities('peer-late', ['claude-code']);
+    await flushMicrotasks();
+
+    read.resolve(sampleCapabilities);
+    await startedBeforeRevoke;
+    await flushMicrotasks();
+
+    expect(getCachedCapabilities('claude-code', 'peer-late')).toBeNull();
+    expect(events).not.toContain('ready');
+    expect(events).toContain('error');
+    unsubscribe();
+  });
+
   it('never leaves routed B@A providers or capabilities stuck loading when A is revoked on initial getState, mid-flight, or under queued pushes, while preserving A@C', async () => {
     const initialProbe = deferred<LinkStatePayload>();
     const h = createDeviceLinkHarness({
