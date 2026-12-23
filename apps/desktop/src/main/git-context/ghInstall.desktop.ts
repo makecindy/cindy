@@ -28,7 +28,8 @@ async function upgradeManagedGh(): Promise<void> {
   try {
     if (await managedGhNeedsUpgrade()) await installManagedGh(lifetime.signal, () => undefined);
   } catch {
-    if (!lifetime.signal.aborted) log.warn('managed gh upgrade failed, keeping the installed version', { version: GH_VERSION });
+    if (lifetime.signal.aborted) return;
+    log.warn('managed gh upgrade failed, keeping the installed version', { version: GH_VERSION });
   }
 }
 

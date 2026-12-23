@@ -2,7 +2,7 @@ import type { ToolArtifact } from '../managed-tools/types.js';
 
 export const GH_VERSION = '2.108.0';
 export const PREVIOUS_GH_VERSION = '2.101.0';
-type GhVersion = typeof GH_VERSION | typeof PREVIOUS_GH_VERSION;
+export type GhVersion = typeof GH_VERSION | typeof PREVIOUS_GH_VERSION;
 const hashes: Record<GhVersion, Record<string, string>> = {
   [PREVIOUS_GH_VERSION]: {
     'darwin-arm64': 'e4303e39d8f07141c4bad4b99b01079f05029c59b27076e8fbc825c985ecdd8b',

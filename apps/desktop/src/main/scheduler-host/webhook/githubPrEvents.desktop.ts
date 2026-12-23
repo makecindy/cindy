@@ -5,6 +5,7 @@ import { onQuit } from '../../lifecycle.js';
 import { listenToGithubPr, type GhEventListenerDeps } from './ghEventListenerCore.js';
 import type { WebhookLogger } from './scheduleWebhookCore.js';
 
+const LOGGABLE_CODE = /^[A-Z][A-Z0-9_]{1,47}$/;
 const listeners = new Map<string, () => void>();
 const reported = new Set<string>();
 let quitting = false;
@@ -15,7 +16,7 @@ onQuit('github-pr-events', () => {
 }, 'sync');
 
 export function stopGithubPrListeners(): void {
-  for (const close of listeners.values()) close();
+  for (const stop of listeners.values()) stop();
   listeners.clear();
 }
 
@@ -27,15 +28,25 @@ async function recentGhBinary(): Promise<string> {
 
 function failureCode(error: unknown): string {
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  return [code, message].find((value): value is string => typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,47}$/.test(value)) ?? 'UNEXPECTED';
+  const text = typeof code === 'string' ? code : message;
+  return typeof text === 'string' && LOGGABLE_CODE.test(text) ? text : 'UNEXPECTED';
 }
 
-export function syncGithubPrListeners(urls: readonly string[], logger: WebhookLogger, refresh: GhEventListenerDeps['refresh']): void {
+function reportOnce(error: unknown, logger: WebhookLogger): void {
+  const code = failureCode(error);
+  if (reported.has(code)) return;
+  reported.add(code);
+  logger.warn?.('[github-pr-events] failed, polling continues', { code });
+}
+
+export function syncGithubPrListeners(
+  urls: readonly string[], logger: WebhookLogger, refresh: GhEventListenerDeps['refresh'],
+): void {
   if (quitting) return;
-  for (const [url, close] of listeners) {
+  for (const [url, stop] of listeners) {
     if (urls.includes(url)) continue;
     listeners.delete(url);
-    close();
+    stop();
   }
   for (const url of urls) {
     if (listeners.has(url)) continue;
@@ -43,11 +54,7 @@ export function syncGithubPrListeners(urls: readonly string[], logger: WebhookLo
       binary: recentGhBinary,
       env: () => ({ ...ghAccountEnv(), NO_COLOR: '1', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' }),
       refresh,
-      onFailed: (error) => {
-        const code = failureCode(error);
-        if (!reported.has(code)) logger.warn?.('[github-pr-events] failed, polling continues', { code });
-        reported.add(code);
-      },
+      onFailed: (error) => reportOnce(error, logger),
     }));
   }
 }

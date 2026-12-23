@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { installedTool } from '../managed-tools/installed.js';
-import { GH_VERSION, PREVIOUS_GH_VERSION, ghArtifact } from './ghArtifact.js';
+import { GH_VERSION, PREVIOUS_GH_VERSION, ghArtifact, type GhVersion } from './ghArtifact.js';
 
 let managedRoot: string | undefined;
 export function configureManagedGhRoot(root: string): void {
@@ -54,7 +54,7 @@ export function exposeManagedGhOnPath(
   env[key] = entries.join(paths.delimiter);
 }
 
-async function installedVersion(root: string, version: typeof GH_VERSION | typeof PREVIOUS_GH_VERSION): Promise<string | undefined> {
+async function installedVersion(root: string, version: GhVersion): Promise<string | undefined> {
   const artifact = ghArtifact(process.platform, process.arch, version);
   return artifact && installedTool(root, artifact);
 }
@@ -64,8 +64,8 @@ async function installedManagedGh(root: string): Promise<string | undefined> {
 }
 
 export async function managedGhNeedsUpgrade(): Promise<boolean> {
-  return !!managedRoot && !await installedVersion(managedRoot, GH_VERSION)
-    && !!await installedVersion(managedRoot, PREVIOUS_GH_VERSION);
+  if (!managedRoot || await installedVersion(managedRoot, GH_VERSION)) return false;
+  return !!await installedVersion(managedRoot, PREVIOUS_GH_VERSION);
 }
 
 export async function exposeInstalledManagedGh(): Promise<void> {
