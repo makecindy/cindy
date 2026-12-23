@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
-import { classifyError } from '../worktree/errorClassifier';
+import { classifyError, sanitizeWorktreeErrorSummary } from '../worktree/errorClassifier';
 
 describe('classifyError', () => {
   it.each([
@@ -159,6 +159,7 @@ describe('classifyError', () => {
     const err = classifyError({
       stderr: 'fatal: fetch failed from https://alice:ghp_secret@example.com/org/repo.git at /Users/alice/repo',
     });
+    expect(err.rawStderr).toBe('fatal: fetch failed from https://[REDACTED]@example.com/org/repo.git at <path>');
     expect(err.rawStderr).not.toContain('ghp_secret');
     expect(err.rawStderr).not.toContain('alice:ghp_secret');
     expect(err.rawStderr).not.toContain('/Users/alice/repo');
@@ -169,5 +170,60 @@ describe('classifyError', () => {
     expect(fromCause.rawStderr!.length).toBeLessThanOrEqual(200);
     expect(fromCause.rawStderr).not.toContain('/Users/alice/repo');
     expect(fromCause.rawStderr).not.toContain('abc123');
+  });
+
+  it('preserves URLs, trailing error reasons, git refs, and multiline fatal lines while redacting paths', () => {
+    expect(
+      classifyError({
+        stderr: "fatal: unable to access 'https://example.com/org/repo.git/': Could not resolve host: example.com",
+      }).rawStderr,
+    ).toBe("fatal: unable to access 'https://example.com/org/repo.git/': Could not resolve host: example.com");
+
+    expect(
+      classifyError({
+        stderr: "Preparing worktree (new branch 'feature/foo/bar')\nfatal: unable to read sha1 file of app.ts",
+      }).rawStderr,
+    ).toBe("Preparing worktree (new branch 'feature/foo/bar') fatal: unable to read sha1 file of app.ts");
+
+    expect(
+      classifyError({
+        stderr: 'fatal: unable to read sha1 file of /private/Client Records/Payroll April.xlsx\nfatal: checkout failed',
+      }).rawStderr,
+    ).toBe('fatal: unable to read sha1 file of <path> fatal: checkout failed');
+
+    expect(
+      classifyError({
+        stderr: "fatal: cannot create directory at '/Users/alice/my repo/foo': Permission denied",
+      }).kind,
+    ).toBe('permission-denied');
+    expect(
+      sanitizeWorktreeErrorSummary("fatal: cannot create directory at '/Users/alice/my repo/foo': Permission denied"),
+    ).toBe("fatal: cannot create directory at '<path>': Permission denied");
+
+    expect(
+      sanitizeWorktreeErrorSummary('fatal: unable to read sha1 file of /Users/alice/my repo/foo: No such file or directory'),
+    ).toBe('fatal: unable to read sha1 file of <path>: No such file or directory');
+
+    expect(
+      sanitizeWorktreeErrorSummary("fatal: unable to access 'file:///Users/alice/my repo': Couldn't open file"),
+    ).toBe("fatal: unable to access '<path>': Couldn't open file");
+
+    expect(
+      classifyError({
+        stderr: 'fatal: bad object refs/heads/feature/my-branch',
+      }).rawStderr,
+    ).toBe('fatal: bad object refs/heads/feature/my-branch');
+  });
+
+  it('preserves built-in error hints through sanitizeWorktreeErrorSummary', () => {
+    const hints = [
+      classifyError({ cause: { code: 'ENOENT', syscall: 'spawn git' } }).hint,
+      classifyError({ stderr: 'Smudge error: Error downloading object from git-lfs' }).hint,
+      classifyError({ cause: { code: 'EACCES' }, stderr: '' }).hint,
+    ];
+    for (const hint of hints) {
+      expect(hint).toBeTruthy();
+      expect(sanitizeWorktreeErrorSummary(hint!)).toBe(hint);
+    }
   });
 });

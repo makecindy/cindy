@@ -26,10 +26,30 @@ function getErrno(cause: unknown): NodeErrno | null {
   return c;
 }
 
+const NON_FILE_URL_RE = /\b(?:git\+https?|git\+ssh|https?|ssh|ftps?|sftp|git):\/\/(?:[^\s'"`<>|)\]]|\[REDACTED\])+/gi;
+const QUOTED_LOCAL_PATH_RE = /(['"`])(?:file:\/\/|[A-Za-z]:[\\/]|\\\\[^\s'"`<>|\\]+\\|~[\\/]|\/(?=[^\s'"`<>|/]))[^\r\n]*?\1/g;
+const UNQUOTED_LOCAL_PATH_RE = /(?<=^|[\s'"`(<[=:])(?:file:\/\/|[A-Za-z]:[\\/]|\\\\[^\s'"`<>|\\]+\\|~[\\/]|\/(?=[^\s'"`<>|/]))(?:(?!:\s|:$)[^\r\n'"`<>|);\]}])*/g;
+
+function redactLocalPathLine(line: string): string {
+  const urls: string[] = [];
+  const masked = line.replace(/\0/g, '').replace(NON_FILE_URL_RE, (match) => {
+    urls.push(match);
+    return `\u0000URL${urls.length - 1}\u0000`;
+  });
+  return masked
+    .replace(QUOTED_LOCAL_PATH_RE, '$1<path>$1')
+    .replace(UNQUOTED_LOCAL_PATH_RE, '<path>')
+    .replace(/\u0000URL(\d+)\u0000/g, (_, index: string) => urls[Number(index)] ?? '<path>');
+}
+
 function redactLocalPathText(text: string): string {
-  const singleLine = text.replace(/\s+/g, ' ').trim();
-  return singleLine
-    .replace(/(?:(?<=^|[\s'"`(<\[=])(?:~|[A-Za-z]:)?[\\/]|~[\\/]|(?:[A-Za-z]:)?[\\/][^\s'"`<>|]+[\\/]).*$/u, '<path>');
+  return text
+    .split(/\r?\n/)
+    .map((line) => redactLocalPathLine(line.trim()))
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function sanitizeWorktreeErrorSummary(raw: string, max = 200): string {

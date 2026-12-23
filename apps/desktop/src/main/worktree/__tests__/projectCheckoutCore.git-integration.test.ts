@@ -336,6 +336,42 @@ it('preserves sanitized git summary and incomplete checkout warning when createW
   }
 }, 30_000);
 
+it('preserves built-in hints when formatting incomplete checkout errors', async () => {
+  const { id, meta, request } = await reserve();
+  const cases = [
+    {
+      error: {
+        kind: 'git-not-installed' as const,
+        message: '未检测到 git 命令',
+        hint: '请先安装 git(https://git-scm.com/downloads)后重试',
+      },
+    },
+    {
+      error: {
+        kind: 'lfs-error' as const,
+        message: 'LFS 操作失败',
+        hint: '请检查 git-lfs 安装与认证(git lfs install / git lfs pull)',
+      },
+    },
+    {
+      error: {
+        kind: 'permission-denied' as const,
+        message: '文件或目录权限不足或被占用',
+        hint: '请关闭可能占用文件的程序(编辑器/终端/杀毒软件)后重试',
+      },
+    },
+  ];
+  try {
+    for (const { error } of cases) {
+      failure.createWorktreeOverride = async () => ({ ok: false, error });
+      const opts = { workingDir: meta.path, agentKind: request.agentKind, reviewMode: true } as CreateSessionOptions;
+      await expect(prepareProjectCheckout(id, opts, guard)).rejects.toThrow(error.hint);
+    }
+  } finally {
+    failure.createWorktreeOverride = null;
+  }
+}, 30_000);
+
 it('surfaces timeout reason and incomplete checkout warning when git worktree add times out', async () => {
   const { id, repo, meta, snapshot } = await reserve();
   failure.onAdd = () => {
