@@ -75,6 +75,75 @@ it('opens the picker from scrubbed disk rows, still requires fresh submit, and i
   expect(getCachedDeviceProviders(device)?.providers).toEqual([]);
 });
 
+it('keeps choices and display rows across long restarts without extending access or automatic navigation', async () => {
+  const runtime = { agentKind: agent, model: model.id, providerId: 'source', effort: 'high' } as const;
+  const favorite = { uid: 'one', agent, providerId: 'source', modelId: model.id };
+  cacheNewSessionHostDefaults({ deviceId: device, byAgent: { codex: runtime } }, null);
+  putColdStartValue('favorites', device, [favorite]);
+  putColdStartValue('directories', device, [
+    { workingDir: '/repo', title: 'Project', lastActivityAt: '2026-01-02', sessionCount: 1 },
+  ]);
+  putColdStartValue('route', 'last', { accountKey: owner, deviceId: device, sessionId: 's', viewedAt: Date.now() }, Date.now() + LAST_SESSION_WINDOW_MS);
+  putColdStartValue('modelMeta', device, { apiKeyStatus: 'present' });
+  await flushColdStartCache();
+  await vi.advanceTimersByTimeAsync(LAST_SESSION_WINDOW_MS + 500);
+  await flushColdStartCache();
+  vi.setSystemTime(Date.now() + 365 * LAST_SESSION_WINDOW_MS);
+  await start();
+  const display = { allowRetainedDisplay: true };
+  expect(getNewSessionHostDefaults(device)?.byAgent.codex).toEqual(runtime);
+  expect(getColdStartValue('directories', device)).toBeNull();
+  expect(getColdStartValue('directories', device, display)?.[0].workingDir).toBe('/repo');
+  expect(getColdStartValue('favorites', device, display)).toEqual([favorite]);
+  expect(getColdStartValue('route', 'last', display)).toBeNull();
+  expect(getColdStartValue('modelMeta', device, display)).toBeNull();
+  expect(getNewSessionHostDefaults('other')).toBeNull();
+  await start(owner, 'different-relay');
+  expect(getNewSessionHostDefaults(device)).toBeNull();
+  await start(other);
+  expect(getNewSessionHostDefaults(device)).toBeNull();
+  await start();
+  cacheNewSessionHostDefaults({ deviceId: device, byAgent: { codex: null } }, getNewSessionHostDefaults(device));
+  await flushColdStartCache();
+  await start();
+  expect(getNewSessionHostDefaults(device)?.byAgent.codex).toBeNull();
+});
+
+it('merges a late disk snapshot per engine without overriding a live clear or a later refresh', async () => {
+  const codex = { agentKind: agent, model: model.id, providerId: 'source', effort: 'high' } as const;
+  cacheNewSessionHostDefaults({ deviceId: device, byAgent: { codex, pi: { ...codex, agentKind: 'pi' } },
+    selectedModelGroup: { type: 'route', id: 'saved' } }, null);
+  await flushColdStartCache();
+  await activateColdStartScope('', '');
+  clearNewSessionHostDefaults();
+  const reading = activateColdStartScope(owner, 'official');
+  cacheNewSessionHostDefaults({ deviceId: device, byAgent: { pi: null }, selectedModelGroup: null }, null);
+  await reading;
+  expect(getNewSessionHostDefaults(device)).toEqual({ deviceId: device, byAgent: { codex, pi: null }, selectedModelGroup: null });
+  cacheNewSessionHostDefaults({ deviceId: device, byAgent: { codex: { ...codex, model: 'fresh' } } }, null);
+  await flushColdStartCache();
+  await start();
+  expect(getNewSessionHostDefaults(device)?.byAgent).toEqual({ codex: { ...codex, model: 'fresh' }, pi: null });
+});
+
+it('keeps the saved model route when memory was written before hydration without one', async () => {
+  const codex = { agentKind: agent, model: model.id, providerId: 'source', effort: 'high' } as const;
+  cacheNewSessionHostDefaults({ deviceId: device, byAgent: { codex }, selectedModelGroup: { type: 'route', id: 'saved' } }, null);
+  await flushColdStartCache();
+  await activateColdStartScope('', '');
+  clearNewSessionHostDefaults();
+  const reading = activateColdStartScope(owner, 'official');
+  cacheNewSessionHostDefaults({ deviceId: device, byAgent: { pi: null } }, null);
+  await reading;
+  const expected = getNewSessionHostDefaults(device);
+  expect(expected?.selectedModelGroup).toEqual({ type: 'route', id: 'saved' });
+  const refreshed = cacheNewSessionHostDefaults({ deviceId: device, byAgent: { codex } }, expected);
+  expect(refreshed.selectedModelGroup).toEqual({ type: 'route', id: 'saved' });
+  await flushColdStartCache();
+  await start();
+  expect(getNewSessionHostDefaults(device)?.selectedModelGroup).toEqual({ type: 'route', id: 'saved' });
+});
+
 it('does not serve or write persisted capabilities while no account is signed in', async () => {
   const caps = { availableModels: [model], effortLevels: [], permissionModes: [], hasFastMode: true, planModeSupported: true };
   commitAgentCapabilities(device, agent, getAgentCapabilitiesGeneration(device), caps, payload);

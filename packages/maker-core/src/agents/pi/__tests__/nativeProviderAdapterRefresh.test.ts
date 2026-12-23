@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { completedPiResponsesMessage } from '../responses-completion.js';
 import { CINDY_BRIDGE_EXTENSION_SOURCE, CINDY_PI_RESPONSES_COMPLETION_PREFIX } from '../cindy-bridge-source.js';
 import { nativeProviderAdapterAliases, PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from '../native-provider-adapter-source.js';
+import { piRetryBranch } from '../session-tree.js';
 
 type RegisteredProvider = { id: string; auth: { apiKey?: unknown; oauth?: unknown }; getModels: () => unknown[]; filterModels?: () => unknown;
   streamSimple(model: unknown, context: unknown, options: unknown): Promise<unknown> | AsyncIterable<unknown> };
@@ -58,8 +59,8 @@ function loadAdapter(initialAliases: Alias[] = [], network?: { fetch: unknown; s
   const sandbox: Record<string, unknown> = {
     process: { env },
     CINDY_HOSTED: network?.local ? null : { guest: network?.guest ?? true, url: 'http://127.0.0.1:9', token: 'run-token' },
-    CINDY_PI_RESPONSES_COMPLETION_PREFIX, completedPiResponsesMessage, createHash, createHmac, Headers, URL,
-    fetch: network?.fetch, AbortSignal,
+    CINDY_PI_RESPONSES_COMPLETION_PREFIX, completedPiResponsesMessage, createHash, createHmac, Headers, Response, URL,
+    fetch: network?.fetch, AbortController, AbortSignal, TextDecoder,
     __loadPiAi: async (name: string) => name.endsWith('/compat')
       ? { getApiProvider: () => network ? { stream: network.stream, streamSimple: network.stream } : undefined }
       : { lazyStream: network ? (_model: unknown, factory: () => unknown) => factory() : () => undefined,
@@ -78,6 +79,168 @@ function loadAdapter(initialAliases: Alias[] = [], network?: { fetch: unknown; s
 }
 
 describe('Cindy native provider refresh bridge', () => {
+  const responsesModel = { provider: 'fixture', id: 'old', api: 'openai-responses', baseUrl: 'http://127.0.0.1:9/v1' };
+  const responsesUrl = responsesModel.baseUrl + '/responses';
+  const staleReasoning = { type: 'reasoning', id: 'rs_fixture' };
+  const missingReasoning = () => Response.json({ error: {
+    code: 'item_not_found', message: "Item with id 'rs_fixture' not found.",
+  } }, { status: 404 });
+
+  async function responsesTransport(fetch: typeof globalThis.fetch, alias = false) {
+    let requestOptions: { fetch: typeof globalThis.fetch } | undefined;
+    const stream = (_model: unknown, _context: unknown, options: unknown) => {
+      requestOptions = options as typeof requestOptions;
+      return (async function* () {})();
+    };
+    const aliases = alias ? [{ id: 'fixture', name: 'Fixture', provider: 'openai' }] : [];
+    const h = loadAdapter(aliases, { stream, fetch, local: true });
+    h.setModels([responsesModel]);
+    const controller = await h.adapter.registerCindyNativeProviderAdapters(h.pi);
+    await controller.refresh({ nonce: 'fixture', env: {}, aliases }, h.ctx, new Set());
+    const prepared = await h.ctx.modelRegistry.runtime.prepareRequest(responsesModel, {});
+    const events = await prepared.provider.streamSimple(responsesModel, { messages: [] }, {});
+    for await (const _event of events as AsyncIterable<unknown>) { }
+    return { ...h, fetch: requestOptions!.fetch,
+      refreshRoute: () => controller.refresh({ nonce: 'fixture', env: {}, aliases }, h.ctx, new Set()) };
+  }
+
+  it.each([
+    [false, missingReasoning],
+    [true, missingReasoning],
+    [false, () => Response.json({ error: {
+      message: "Item with id 'rs_fixture' not found. Items are not persisted when `store` is set to false.",
+    } }, { status: 404 })],
+    [false, () => Response.json({ error: {
+      type: 'invalid_request_error', message: "Item with id 'rs_fixture' not found. Items are not persisted when `store` is set to false.",
+    } }, { status: 404 })],
+  ] as const)('retries one stateless request with only the named reasoning removed (alias=%s)', async (alias, response) => {
+    const wireFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(response()).mockResolvedValueOnce(new Response('ok'));
+    const transport = await responsesTransport(wireFetch, alias);
+    const retained = [
+      { type: 'reasoning', id: 'rs_other' },
+      { type: 'reasoning', id: 'rs_sealed', encrypted_content: 'fixture-ciphertext' },
+      { type: 'message', role: 'user', content: 'Completed collaboration report' },
+      { type: 'function_call', name: 'lookup', call_id: 'call_completed' },
+      { type: 'function_call_output', call_id: 'call_completed', output: 'fixture result' },
+    ];
+    const body = JSON.stringify({ store: false, model: 'old', input: [staleReasoning, ...retained] });
+    await expect(transport.fetch(responsesUrl, { method: 'POST', body, signal: new AbortController().signal,
+      headers: { 'x-fixture-route': 'fixed' } })).resolves.toMatchObject({ status: 200 });
+    expect(wireFetch).toHaveBeenCalledTimes(2);
+    expect(wireFetch.mock.calls[0]?.[1]?.body).toBe(body);
+    expect(wireFetch.mock.calls[1]?.[0]).toBe(responsesUrl);
+    expect(new Headers(wireFetch.mock.calls[1]?.[1]?.headers).get('x-fixture-route')).toBe('fixed');
+    expect(JSON.parse(String(wireFetch.mock.calls[1]?.[1]?.body))).toEqual({ store: false, model: 'old', input: retained });
+  });
+
+  it.each([
+    ['stateful', true, staleReasoning, missingReasoning],
+    ['sealed', false, { ...staleReasoning, encrypted_content: 'fixture-ciphertext' }, missingReasoning],
+    ['other item', false, { ...staleReasoning, id: 'rs_other' }, missingReasoning],
+    ['route 404', false, staleReasoning, () => Response.json({ error: { code: 'route_not_found' } }, { status: 404 })],
+    ['model 404', false, staleReasoning, () => Response.json({ error: {
+      code: 'model_not_found', message: "Item with id 'rs_fixture' not found.",
+    } }, { status: 404 })],
+    ['model type 404', false, staleReasoning, () => Response.json({ error: {
+      type: 'model_not_found', message: "Item with id 'rs_fixture' not found. Items are not persisted when `store` is set to false.",
+    } }, { status: 404 })],
+    ['route type 404', false, staleReasoning, () => Response.json({ error: {
+      type: 'route_not_found', message: "Item with id 'rs_fixture' not found. Items are not persisted when `store` is set to false.",
+    } }, { status: 404 })],
+    ['model 400', false, staleReasoning, () => Response.json({ error: {
+      code: 'model_not_found', message: "Item with id 'rs_fixture' not found. Items are not persisted when `store` is set to false.",
+    } }, { status: 400 })],
+    ['unnamed 404', false, staleReasoning, () => Response.json({ error: { code: 'item_not_found' } }, { status: 404 })],
+    ['accepted stream', false, staleReasoning, () => new Response('data: {"type":"error"}\\n\\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    })],
+  ])('preserves the native response for %s', async (_name, store, item, response) => {
+    const original = response();
+    const wireFetch = vi.fn<typeof fetch>().mockResolvedValue(original);
+    const transport = await responsesTransport(wireFetch);
+    const body = JSON.stringify({ store, input: [item] });
+    await expect(transport.fetch(responsesUrl, { method: 'POST', body, signal: new AbortController().signal })).resolves.toBe(original);
+    expect(wireFetch).toHaveBeenCalledOnce();
+  });
+
+  it.each(['abort', 'model_select'])('drops a late 404 after %s', async invalidation => {
+    const original = missingReasoning();
+    let deliver!: (response: Response) => void;
+    const wireFetch = vi.fn<typeof fetch>(() => new Promise(resolve => { deliver = resolve; }));
+    const transport = await responsesTransport(wireFetch);
+    const controller = new AbortController();
+    const request = transport.fetch(responsesUrl, { method: 'POST', signal: controller.signal,
+      body: JSON.stringify({ store: false, input: [staleReasoning] }) });
+    if (invalidation === 'abort') controller.abort();
+    else transport.handlers.get(invalidation)?.({}, transport.ctx);
+    deliver(original);
+    await expect(request).resolves.toBe(original);
+    expect(wireFetch).toHaveBeenCalledOnce();
+  });
+
+  it.each(['abort', 'model_select', 'second 404'])('keeps the original rejection when the retry ends with %s', async outcome => {
+    const original = missingReasoning();
+    let retryStarted!: (signal: AbortSignal) => void;
+    const started = new Promise<AbortSignal>(resolve => { retryStarted = resolve; });
+    let deliver!: (response: Response) => void;
+    const wireFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(original).mockImplementationOnce((_url, init) =>
+      new Promise(resolve => { deliver = resolve; retryStarted(init!.signal!); }));
+    const transport = await responsesTransport(wireFetch);
+    const controller = new AbortController();
+    const request = transport.fetch(responsesUrl, { method: 'POST', signal: controller.signal,
+      body: JSON.stringify({ store: false, input: [staleReasoning] }) });
+    const retrySignal = await started;
+    if (outcome === 'abort') controller.abort();
+    if (outcome === 'model_select') transport.handlers.get(outcome)?.({}, transport.ctx);
+    expect(retrySignal.aborted).toBe(outcome !== 'second 404');
+    deliver(outcome === 'second 404' ? missingReasoning() : new Response('late success'));
+    await expect(request).resolves.toBe(original);
+    expect(wireFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['model_select', 'provider refresh'])('keeps the accepted recovery tied to turn cancellation after %s', async invalidation => {
+    const retry = new Response('accepted recovery');
+    const wireFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(missingReasoning()).mockResolvedValueOnce(retry);
+    const transport = await responsesTransport(wireFetch);
+    const controller = new AbortController();
+    const response = await transport.fetch(responsesUrl, { method: 'POST', signal: controller.signal,
+      body: JSON.stringify({ store: false, input: [staleReasoning] }) });
+    expect(response).toBe(retry);
+    const retrySignal = wireFetch.mock.calls[1]?.[1]?.signal;
+    if (invalidation === 'provider refresh') await transport.refreshRoute();
+    else transport.handlers.get(invalidation)!({}, transport.ctx);
+    expect(retrySignal?.aborted).toBe(false);
+    controller.abort();
+    expect(retrySignal?.aborted).toBe(true);
+    expect(wireFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['item_not_found', null])('preserves a rejection naming two missing reasoning items (code=%s)', async code => {
+    const second = { type: 'reasoning', id: 'rs_other' };
+    const original = Response.json({ error: { code,
+      message: "Item with id 'rs_fixture' not found. Items are not persisted when `store` is set to false. Item with id 'rs_other' not found.",
+    } }, { status: 404 });
+    const wireFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(original).mockResolvedValueOnce(new Response('unexpected replay'));
+    const transport = await responsesTransport(wireFetch);
+    await expect(transport.fetch(responsesUrl, { method: 'POST', signal: new AbortController().signal,
+      body: JSON.stringify({ store: false, input: [staleReasoning, second] }) })).resolves.toBe(original);
+    expect(wireFetch).toHaveBeenCalledOnce();
+  });
+
+  it('makes the original 404 terminal when it asks the SDK to retry and recovery fails', async () => {
+    const original = new Response(missingReasoning().body, { status: 404, headers: {
+      'content-type': 'application/json', 'x-should-retry': 'true',
+    } });
+    const wireFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(original).mockResolvedValueOnce(new Response(null, { status: 502 }));
+    const transport = await responsesTransport(wireFetch);
+    const response = await transport.fetch(responsesUrl, { method: 'POST', signal: new AbortController().signal,
+      body: JSON.stringify({ store: false, input: [staleReasoning] }) });
+    expect(response.status).toBe(404);
+    expect(response.headers.get('x-should-retry')).toBe('false');
+    await expect(response.json()).resolves.toEqual(await missingReasoning().json());
+    expect(wireFetch).toHaveBeenCalledTimes(2);
+  });
+
   it.each([false, true])('validates Responses arguments in the native stream (alias=%s)', async alias => {
     const model = { provider: 'fixture', id: 'old', api: 'openai-responses', baseUrl: 'http://127.0.0.1:9/v1' };
     let requestOptions: any;
@@ -259,6 +422,42 @@ describe('Cindy native provider refresh bridge', () => {
     await expect(request()).rejects.toThrow('disconnected');
     expect(stream).toHaveBeenCalledTimes(1);
   });
+  const itemLimit = 'Invalid input: Maximum of 1000 items allowed in input.';
+  const limitError = (provider: string, status = 400) => provider + ' API error (' + status + '): ' + JSON.stringify({ message: itemLimit });
+  it.each([
+    { spelling: 'the adapter JSON body', raw: limitError('opencode-go'), saved: limitError('saved-go'), retry: true },
+    { spelling: 'the adapter text body', raw: 'opencode-go API error (400): 400 ' + itemLimit, saved: 'saved-go API error (400): 400 ' + itemLimit, retry: true },
+    { spelling: 'the fixed OpenAI prefix', raw: limitError('OpenAI'), retry: true },
+    { spelling: 'another provider', raw: limitError('Other'), retry: false },
+    { spelling: 'a longer provider name', raw: limitError('opencode-go-2'), retry: false },
+    { spelling: 'a shorter provider name', raw: limitError('opencode'), retry: false },
+    { spelling: 'a quoted adapter failure', raw: 'tool failed: ' + limitError('opencode-go'), retry: false },
+    { spelling: 'an adapter 429', raw: limitError('opencode-go', 429), retry: false },
+    { spelling: 'another adapter 400', raw: 'opencode-go API error (400): {"message":"Invalid input: expected string"}', retry: false },
+    { spelling: 'an adapter 413', raw: 'opencode-go API error (413): {"message":"length limit exceeded"}', retry: true },
+  ])('keeps the saved connection identity on an input item limit for $spelling', async ({ raw, saved, retry }) => {
+    const alias = { id: 'saved-go', name: 'Saved Go', provider: 'opencode-go' };
+    const seen: string[] = [];
+    const h = loadAdapter([alias], { local: true, fetch: vi.fn(), stream: async function* (model: any) {
+      seen.push(model.provider);
+      yield { type: 'error', reason: 'error', error: { role: 'assistant', stopReason: 'error', content: [], provider: model.provider, errorMessage: raw } };
+    } });
+    await h.adapter.registerCindyNativeProviderAdapters(h.pi);
+    await h.handlers.get('session_start')!({}, h.ctx);
+    const events: any[] = [];
+    const stream = await h.providers.get('saved-go')!.streamSimple({ provider: 'saved-go', id: 'old', api: 'openai-responses' }, { messages: [] }, {});
+    for await (const event of stream as AsyncIterable<unknown>) events.push(event);
+    expect(seen).toEqual(['opencode-go']);
+    expect(events).toHaveLength(1);
+    expect(events[0].error).toEqual({ role: 'assistant', stopReason: 'error', content: [], provider: 'saved-go', errorMessage: saved ?? raw });
+    const history = (provider?: string) => ({ leafId: provider ? 'm' : 'f', tree: [{
+      entry: { id: 'u', parentId: null, type: 'message', message: { role: 'user', content: 'draft' } },
+      children: [{ entry: { id: 'f', parentId: 'u', type: 'message', message: events[0].error },
+        children: provider ? [{ entry: { id: 'm', parentId: 'f', type: 'model_change', provider, modelId: 'm' }, children: [] }] : [] }],
+    }] });
+    expect(piRetryBranch(history(), 'u')).toEqual({ parentId: null, requestTooLarge: retry });
+    if (saved) expect(piRetryBranch(history('opencode-go'), 'u')).toEqual({ parentId: null, requestTooLarge: false });
+  });
   it('filters inherited models and authorizes each guest native stream before calling the SDK', async () => {
     let allowed = true;
     const fetchGrant = vi.fn(async () => ({ ok: true, json: async () => ({ allowed }) }));
@@ -316,8 +515,10 @@ describe('Cindy native provider refresh bridge', () => {
     expect([...h.providers.keys()]).toEqual(['package-owned', 'next']);
     expect(h.env.CINDY_PI_KEY_OLD).toBeUndefined();
     expect(h.env.CINDY_PI_KEY_NEXT).toBe('next-secret');
+    expect(JSON.parse(h.env.CINDY_PI_NATIVE_PROVIDER_ADAPTERS!)).toEqual([next]);
+    expect(JSON.parse(h.env.CINDY_PI_SECRET_ENV_NAMES!)).toEqual(['CINDY_PI_KEY_NEXT']);
     expect([...secrets]).toEqual(['CINDY_PI_KEY_NEXT']);
-    expect(h.handlers.size).toBe(1);
+    expect([...h.handlers.keys()].sort()).toEqual(['model_select', 'session_shutdown', 'session_start', 'session_switch']);
   });
 
   it('registers proxy-authenticated providers at startup and after changing auth routes', async () => {
@@ -341,6 +542,8 @@ describe('Cindy native provider refresh bridge', () => {
     expect(h.providers.get(proxy.id)?.auth).toEqual({});
     expect(h.providers.get(proxy.id)?.getModels()).toEqual([{ provider: proxy.id, id: 'MiniMax-M3' }]);
     expect(h.env.CINDY_PI_KEY_NEXT).toBeUndefined();
+    expect(JSON.parse(h.env.CINDY_PI_NATIVE_PROVIDER_ADAPTERS!)).toEqual([proxy]);
+    expect(JSON.parse(h.env.CINDY_PI_SECRET_ENV_NAMES!)).toEqual([]);
     expect(secrets.size).toBe(0);
   });
 
@@ -393,14 +596,16 @@ describe('Cindy native provider refresh bridge', () => {
     const setup = sandbox.setup as (
       pi: unknown, controller: unknown, parse: (raw: unknown, nonce: string) => unknown,
     ) => Promise<void>;
-    let handler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
+    const handlers = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
     const applied: unknown[] = [];
     let loaded = false;
     await setup({ getSettings: () => {
       if (!loaded) throw new Error('Action methods cannot be called during extension loading');
       return { compaction: { reserveTokens: 1234 } };
     },
-      registerCommand: (_name: string, command: { handler: typeof handler }) => { handler = command.handler; } },
+      registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) => {
+        handlers.set(name, command.handler);
+      } },
       { refresh: async (snapshot: unknown) => { applied.push(snapshot); } },
       (raw, nonce) => raw === 'valid' ? { nonce, env: {}, aliases: [] } : undefined);
     loaded = true;
@@ -410,7 +615,7 @@ describe('Cindy native provider refresh bridge', () => {
       calls.push({ title, payload });
       return title === 'cindy:provider-refresh' ? 'valid' : undefined;
     } } };
-    await handler?.('abcdefghijklmnop', ctx);
+    await handlers.get('cindy-native-provider-refresh')?.('abcdefghijklmnop', ctx);
     expect(applied).toHaveLength(1);
     expect(calls).toEqual([
       { title: 'cindy:provider-refresh', payload: { nonce: 'abcdefghijklmnop' } },
@@ -418,7 +623,7 @@ describe('Cindy native provider refresh bridge', () => {
         runtimeSettings: { version: '1.0.0', compaction: { reserveTokens: 1234 } } } },
     ]);
     calls.length = 0;
-    await handler?.('abcdefghijklmnop', { ui: { input: async (title: string, raw: string) => {
+    await handlers.get('cindy-native-provider-refresh')?.('abcdefghijklmnop', { ui: { input: async (title: string, raw: string) => {
       calls.push({ title, payload: JSON.parse(raw) });
       return title === 'cindy:provider-refresh'
         ? JSON.stringify({ nonce: 'abcdefghijklmnop', operation: 'inspect' }) : undefined;

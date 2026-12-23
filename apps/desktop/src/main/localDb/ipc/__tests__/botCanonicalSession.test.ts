@@ -48,6 +48,12 @@ import { CustomMcpProvider } from '../../../mcp-integrations/custom-mcp-provider
 import type { McpProvider } from '@cindy/maker-core';
 import type { CustomMcpConfig } from '../../../../shared/customMcp';
 import { Session } from '@cindy/maker-core';
+import { createXdtHelperMcpServer, type LiziMcpSessionContext } from '@cindy/mcps';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createBotDmThreadToolCallbacks } from '../../botDmThreadToolCore.js';
+import { resolveHelperSurface } from '../../../mcp-integrations/helperSurface.js';
+import { getCurrentDbClientSnapshot } from '../../client/current.js';
 import { withSessionPermissionChange } from '../../../maker-ipc/sessionPermissionChange';
 import { getMaker, getPluginRegistry, isBotToolsetAvailable } from '../../../maker-host/index';
 import { getBuiltinMcpServerNames, refreshCustomMcpProviders, registerCustomMcpArrays, resetCustomMcpRegistry } from '../../../mcp-integrations/custom-mcp-registry.desktop';
@@ -82,7 +88,11 @@ vi.mock('electron-store', () => ({ default: class {
 const pluginEngineViews = vi.hoisted(() => ({ list: null as null | (() => unknown[]) }));
 vi.mock('../../../maker-ipc/pluginEnginesIpc.js', async importOriginal => {
   const real = await importOriginal<typeof import('../../../maker-ipc/pluginEnginesIpc.js')>();
-  return { ...real, listPluginEngineViews: () => (pluginEngineViews.list ? pluginEngineViews.list() : real.listPluginEngineViews()) };
+  return {
+    ...real,
+    listPluginEngineViewsForAdmission: async (...args: Parameters<typeof real.listPluginEngineViewsForAdmission>) =>
+      pluginEngineViews.list?.() ?? real.listPluginEngineViewsForAdmission(...args),
+  };
 });
 vi.mock('../../../maker-ipc/appDefaultModelControl.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../../maker-ipc/appDefaultModelControl.js')>(),
@@ -99,7 +109,7 @@ const h = await vi.hoisted(async () => {
   dbReady: true,
   db: null as ReturnType<typeof drizzle> | null,
   sqlite: null as Database.Database | null,
-  tx: null as null | ((name: string, args: unknown) => Promise<unknown>),
+  tx: null as null | ((name: string, args: unknown, assertCommit?: () => void) => Promise<unknown>),
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   nextSession: 0,
   worktrees: [] as Array<{
@@ -172,8 +182,9 @@ vi.mock('../../client/current', () => ({
   getCurrentDbClientSnapshot: (() => {
     let current: { key: string; userId: string; client: {
       readonly drizzle: typeof h.db;
-      tx: (name: string, args: unknown) => Promise<unknown>;
+      tx: (name: string, args: unknown, transferList?: unknown[], assertCommit?: () => void) => Promise<unknown>;
       query: (sql: string, params: unknown[]) => Promise<unknown[]>;
+      queryOne: (sql: string, params: unknown[]) => Promise<unknown>;
     } } | null = null;
     return () => {
       if (!current || current.key !== h.ownerScopeKey) current = {
@@ -181,15 +192,16 @@ vi.mock('../../client/current', () => ({
         userId: h.ownerScopeKey.replace(/:\d+$/, ''),
         client: {
           get drizzle() { return h.db; },
-          tx: (name, args) => h.tx!(name, args),
+          tx: (name, args, _transferList, assertCommit) => h.tx!(name, args, assertCommit),
           query: async (sql, params) => h.sqlite!.prepare(sql).all(...params),
+          queryOne: async (sql, params) => h.sqlite!.prepare(sql).get(...params),
         },
       };
       return current;
     };
   })(),
-  getDbClient: () => ({ drizzle: h.db, tx: h.tx }),
-  tryGetDbClient: () => h.dbReady ? ({ drizzle: h.db, tx: h.tx }) : null,
+  getDbClient: () => ({ drizzle: h.db, tx: h.tx, query: async (sql: string, params: unknown[]) => h.sqlite!.prepare(sql).all(...params) }),
+  tryGetDbClient: () => h.dbReady ? ({ drizzle: h.db, tx: h.tx, query: async (sql: string, params: unknown[]) => h.sqlite!.prepare(sql).all(...params) }) : null,
 }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -530,6 +542,10 @@ function createDb(filename = ':memory:'): void {
     );
   `);
   sqlite.exec(readFileSync(resolve(__dirname, '../../../../../drizzle/0070_woozy_harpoon.sql'), 'utf8'));
+  attachFixtureDatabase(sqlite);
+}
+
+function attachFixtureDatabase(sqlite: Database.Database): void {
   h.sqlite = sqlite;
   const rawDb = drizzle(sqlite, {
     schema: {
@@ -544,7 +560,7 @@ function createDb(filename = ':memory:'): void {
     },
   });
   h.db = rawDb;
-  h.tx = async (name, args) => runWorkerTx(sqlite, { name: name as never, args } as never);
+  h.tx = async (name, args, assertCommit) => runWorkerTx(sqlite, { name: name as never, args } as never, assertCommit);
 }
 
 async function invoke(channel: string, body: unknown): Promise<any> {
@@ -2978,6 +2994,34 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
+  it('starts a source-routed group lane on the saved effort without replacing an existing lane', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({
+      harness: 'codex', model: 'gpt', providerId: 'openai',
+      modelChain: [{ harness: 'codex', model: 'gpt', providerId: 'openai', effort: 'max', fastMode: false, modelGroup: 'src:openai' }],
+    }));
+    modelSettings.setBotModelGroupPreview(async (_groupId, pick) => (
+      { harness: 'codex', model: 'gpt', providerId: 'openai', effort: pick?.savedEffort ?? '', fastMode: false }));
+    const effort = (id: string) => (h.sqlite!.prepare('SELECT effort FROM sessions WHERE id = ?').get(id) as { effort: string | null }).effort;
+    const ensure = () => ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null });
+    try {
+      const lane = await ensure();
+      if (!lane.ok) throw new Error(lane.message);
+      expect(effort(lane.sessionId)).toBe('max');
+      h.sqlite!.prepare("UPDATE sessions SET effort = 'low' WHERE id = ?").run(lane.sessionId);
+      expect(await ensure()).toMatchObject({ ok: true, sessionId: lane.sessionId, created: false });
+      expect(effort(lane.sessionId)).toBe('low');
+      h.sqlite!.prepare("UPDATE sessions SET model = 'old-model' WHERE id = ?").run(lane.sessionId);
+      const moved = await ensure();
+      if (!moved.ok) throw new Error(moved.message);
+      expect(moved.sessionId).not.toBe(lane.sessionId);
+      expect(effort(moved.sessionId)).toBe('max');
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
   it('refuses a read-only guest lane on an engine that cannot open the project read-only, before creating a session', async () => {
     h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
     h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
@@ -3177,10 +3221,12 @@ describe('Bot canonical Session lifecycle', () => {
     insert.run('m-root', 'bot-opening:inv-1', chatId, 'user', JSON.stringify({ text: 'Plan the launch post' }), 1_000);
     const root = { botId: 'bot-1', rootSessionId: chatId, rootClientId: 'bot-opening:inv-1' };
 
+    vi.mocked(emitSessionCreated).mockClear();
     await expect(topicInvoke('local-db:bots:dm-thread:ensure', { ...root, rootClientId: 'missing' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
     const first = await topicInvoke('local-db:bots:dm-thread:ensure', { ...root, title: 'Plan the launch post' });
     expect(first).toMatchObject({ ok: true, created: true });
+    expect(emitSessionCreated).toHaveBeenCalledWith(first.sessionId);
     expect(h.sqlite!.prepare('SELECT title FROM sessions WHERE id = ?').get(first.sessionId))
       .toEqual({ title: 'Plan the launch post' });
     await expect(topicInvoke('local-db:bots:dm-thread:ensure', root))
@@ -3223,6 +3269,180 @@ describe('Bot canonical Session lifecycle', () => {
     expect(note?.text).toContain('不可用');
     expect(note?.imageUrls).toEqual([]);
     expect(note?.text).not.toContain('Plan the launch post');
+  });
+
+  it('rejects hidden failed assistant anchors and removes topics when their root becomes a failed reply', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const chatId = created.session.id;
+    const db = h.sqlite!;
+    const failedMeta = JSON.stringify({ failedSamplingAttempt: { threadId: 'thread', turnId: 'turn', attempt: 1, itemId: 'failed' } });
+    const insert = db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    insert.run('failed-root', 'failed-root', chatId, 'assistant', JSON.stringify('Failed output'), 1_000, failedMeta);
+    insert.run('visible-root', 'visible-root', chatId, 'assistant', JSON.stringify('Visible answer'), 2_000, null);
+    const root = { botId: 'bot-1', rootSessionId: chatId };
+    const ensure = (rootClientId: string) => invoke('local-db:bots:dm-thread:ensure', { ...root, rootClientId });
+    const snapshot = () => ({ sessions: db.prepare('SELECT * FROM sessions ORDER BY id').all(),
+      messages: db.prepare('SELECT * FROM messages ORDER BY id').all(), links: db.prepare('SELECT * FROM bot_session_links ORDER BY id').all() });
+    const before = snapshot();
+    await expect(ensure('failed-root')).resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
+    expect(snapshot()).toEqual(before);
+    insert.run('racing-root', 'racing-root', chatId, 'assistant', JSON.stringify('Output during topic creation'), 2_500, null);
+    const beforeRace = snapshot();
+    const write = h.tx!;
+    h.tx = async (name, args, assertCommit) => {
+      if (name === 'bots.createThreadLane') db.prepare('UPDATE messages SET agent_meta = ? WHERE id = ?').run(failedMeta, 'racing-root');
+      return write(name, args, assertCommit);
+    };
+    try {
+      await expect(ensure('racing-root')).resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
+      expect(snapshot()).toEqual({ ...beforeRace, messages: beforeRace.messages.map(row =>
+        (row as { id: string }).id === 'racing-root' ? { ...row as object, agent_meta: failedMeta } : row) });
+    } finally { h.tx = write; }
+    const topic = await ensure('visible-root');
+    expect(topic).toMatchObject({ ok: true, created: true });
+    insert.run('reply', 'reply', topic.sessionId, 'user', JSON.stringify({ text: 'First reply' }), 3_000, null);
+    await expect(invoke('local-db:bots:dm-thread:list', root)).resolves.toMatchObject([{ sessionId: topic.sessionId, replyCount: 1 }]);
+    await expect(invoke('local-db:bots:get', 'bot-1')).resolves.toMatchObject({ sessions: expect.arrayContaining([expect.objectContaining({ id: topic.sessionId })]) });
+    db.prepare('UPDATE messages SET agent_meta = ? WHERE id = ?').run(failedMeta, 'visible-root');
+    const invalidated = snapshot();
+    const withoutInvalidatedTopic = { sessions: expect.not.arrayContaining([expect.objectContaining({ id: topic.sessionId })]) };
+    await expect(invoke('local-db:bots:get', 'bot-1')).resolves.toMatchObject(withoutInvalidatedTopic);
+    await expect(invoke('local-db:bots:list', {})).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ id: 'bot-1', ...withoutInvalidatedTopic })]));
+    const remoteProfile = await runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel: 'local-db:bots:get' },
+      () => h.handlers.get('local-db:bots:get')!({}, 'bot-1'));
+    expect(remoteProfile).toMatchObject({ sessions: expect.not.arrayContaining([expect.objectContaining({ id: topic.sessionId })]) });
+    await expect(ensure('visible-root')).resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
+    await expect(invoke('local-db:bots:dm-thread:list', root)).resolves.toEqual([]);
+    expect(snapshot()).toEqual(invalidated);
+  });
+
+  it('creates and recovers private topics through MCP and publishes the committed anchor', async () => {
+    const canonical = async (botId: string) => (await invoke('local-db:bots:create-canonical-session', {
+      botId, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    })).session.id as string;
+    const chatId = await canonical('bot-1');
+    await invoke('local-db:bots:create', { id: 'bot-2', name: 'Other teammate' });
+    const otherChatId = await canonical('bot-2');
+    let db = h.sqlite!;
+    const insert = db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+    insert.run('own', 'own', chatId, 'user', JSON.stringify({ text: 'Own message' }), 1000);
+    insert.run('foreign', 'foreign', otherChatId, 'user', JSON.stringify({ text: 'Other message' }), 1000);
+    db.prepare("INSERT INTO sessions (id, source, status, created_at, updated_at) VALUES ('task', 'maker', 'active', 1, 1)").run();
+    const context: LiziMcpSessionContext = { agentKind: 'pi', workingDir: h.userDataDir, sessionId: chatId, sessionInstanceId: 'turn' };
+    let guest = false;
+    const created = vi.fn();
+    const anchor = vi.fn((message: { id: string }) => {
+      expect(h.sqlite!.prepare('SELECT id FROM messages WHERE id = ?').get(message.id)).toBeDefined();
+    });
+    const open = async () => {
+      const server = createXdtHelperMcpServer({
+        resolveSurface: ({ sessionId }) => resolveHelperSurface(getCurrentDbClientSnapshot()!.client, sessionId),
+        async sendToSession({ targetSessionId, dispatcherSessionId }) {
+          expect(dispatcherSessionId).toBe(chatId);
+          const target = db.prepare("SELECT title FROM sessions WHERE id = ? AND status = 'active'").get(targetSessionId) as
+            { title: string } | undefined;
+          if (!target || !targetSessionId) return { ok: false, errorCode: 'NOT_FOUND', message: 'Topic unavailable' };
+          return { ok: true, targetSessionId, agentKind: 'pi', wakeKind: 'queued', targetTitle: target.title, targetLastUserSendAt: null };
+        },
+        botDmThreads: createBotDmThreadToolCallbacks({
+          capture: () => guest ? undefined : { assertCurrent() {}, assertOwnerCurrent() {} },
+          createPorts: () => ({
+            userDataDir: h.userDataDir,
+            readPrimaryRoute: async () => ({ harness: 'pi', providerId: 'xd', model: 'z-ai/glm-5.3-flash', effort: 'high', fastMode: false }),
+            async syncBotLanePermission() {},
+            async syncBotLinkedLanePermissions() {},
+            onCreated: created,
+            onAnchor: anchor,
+          }),
+        }),
+      }, { agentKind: 'pi', workingDir: h.userDataDir, getSessionContext: () => context });
+      const client = new Client({ name: 'buddy-topic-regression', version: '1' });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+      return {
+        async call(name: string, args: object = {}) {
+          const response = await client.callTool({ name: 'call_tool', arguments: { name, args } });
+          const content = (response.content as Array<{ text: string }>)[0];
+          return JSON.parse(content.text);
+        },
+        async close() { await client.close(); await server.close(); },
+      };
+    };
+    let mcp = await open();
+    try {
+      await expect(mcp.call('list_dm_threads')).resolves.toMatchObject({ ok: true, threads: [] });
+      for (const root_client_id of ['missing', 'foreign']) {
+        await expect(mcp.call('ensure_dm_thread', { root_client_id }))
+          .resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
+      }
+      context.sessionId = 'task';
+      await expect(mcp.call('list_dm_threads')).resolves.toMatchObject({ ok: false });
+      context.sessionId = chatId;
+      guest = true;
+      await expect(mcp.call('ensure_dm_thread', { root_client_id: 'own' })).resolves.toMatchObject({ ok: false });
+      guest = false;
+      const args = { summary: 'Plan the launch', idempotency_key: 'launch' };
+      db.exec(`CREATE TEMP TRIGGER reject_topic BEFORE INSERT ON bot_session_links
+        WHEN NEW.role = 'thread' BEGIN SELECT RAISE(ABORT, 'test rollback'); END`);
+      const failed = await mcp.call('ensure_dm_thread', args);
+      expect(failed).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+      expect(db.prepare('SELECT id FROM messages WHERE session_id = ? AND role = ?').all(chatId, 'assistant')).toEqual([]);
+      expect(db.prepare("SELECT id FROM sessions WHERE title = 'Plan the launch'").all()).toEqual([]);
+      expect(anchor).not.toHaveBeenCalled();
+      expect(created).not.toHaveBeenCalled();
+      db.exec('DROP TRIGGER reject_topic');
+      const write = h.tx!;
+      h.tx = async (name, payload, assertCommit) => {
+        let checks = 0;
+        return write(name, payload, () => {
+          if (++checks === 2) throw Object.assign(new Error('Turn changed at commit'), { code: 'PERMISSION_DENIED' });
+          assertCommit?.();
+        });
+      };
+      try {
+        await expect(mcp.call('ensure_dm_thread', args)).resolves.toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+        expect(db.prepare('SELECT id FROM messages WHERE session_id = ? AND role = ?').all(chatId, 'assistant')).toEqual([]);
+        expect(db.prepare("SELECT id FROM sessions WHERE title = 'Plan the launch'").all()).toEqual([]);
+        expect(created).not.toHaveBeenCalled();
+      } finally { h.tx = write; }
+      const [first, second] = await Promise.all([mcp.call('ensure_dm_thread', args), mcp.call('ensure_dm_thread', args)]);
+      expect(first).toMatchObject({ ok: true, root_session_id: chatId, session_url: expect.stringContaining('cindy://') });
+      expect(second).toMatchObject({ ok: true, thread_session_id: first.thread_session_id, root_client_id: first.root_client_id });
+      expect([first.created, second.created].sort()).toEqual([false, true]);
+      expect(anchor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: chatId, clientId: first.root_client_id, content: args.summary }));
+      expect(created).toHaveBeenCalledExactlyOnceWith(first.thread_session_id, args.summary, args.summary);
+      await expect(mcp.call('send_to_session', { target_session_id: first.thread_session_id, message: 'Continue in the topic' }))
+        .resolves.toMatchObject({ ok: true, target_session_id: first.thread_session_id });
+      await expect(invoke('local-db:bots:dm-thread:list', { botId: 'bot-1', rootSessionId: chatId }))
+        .resolves.toMatchObject([{ sessionId: first.thread_session_id, replyCount: 0 }]);
+      await expect(mcp.call('ensure_dm_thread', { ...args, summary: 'Different plan' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+      context.sessionId = first.thread_session_id;
+      const existing = await mcp.call('ensure_dm_thread', { root_client_id: 'own' });
+      expect(existing).toMatchObject({ ok: true, created: true, root_client_id: 'own', root_session_id: chatId });
+      await mcp.close();
+      const filename = join(h.userDataDir, 'dm-topic-restart.sqlite');
+      await db.backup(filename);
+      db.close();
+      db = new Database(filename);
+      attachFixtureDatabase(db);
+      h.ownerScopeKey = 'owner-a:2';
+      mcp = await open();
+      await expect(mcp.call('ensure_dm_thread', args)).resolves.toMatchObject({ ok: true, created: false, thread_session_id: first.thread_session_id });
+      await expect(mcp.call('list_dm_threads')).resolves.toMatchObject({ ok: true, threads: expect.arrayContaining([
+        expect.objectContaining({ thread_session_id: first.thread_session_id }),
+        expect.objectContaining({ thread_session_id: existing.thread_session_id }),
+      ]) });
+      db.prepare("UPDATE messages SET rewind_at = 5000 WHERE client_id = 'own'").run();
+      await expect(mcp.call('ensure_dm_thread', { root_client_id: 'own' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
+      db.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(Date.now(), chatId);
+      await expect(mcp.call('list_dm_threads')).resolves.toMatchObject({ ok: false });
+      context.sessionId = chatId;
+      await expect(mcp.call('ensure_dm_thread', args)).resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
+    } finally { await mcp.close(); }
   });
 
   it('gives the companion the quoted message of a quote reply, re-read from its own chat', async () => {
@@ -5954,6 +6174,33 @@ describe('Bot avatar sentinel persistence', () => {
     }
   });
 
+  it('rejects a stale avatar on a versioned edit even when the requested avatar already matches', async () => {
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    for (const avatar of ['🦊', before.avatar]) {
+      await expect(updateStoredBotProfile({
+        id: before.id, avatar, expectedAvatar: '🐼', name: 'Stale name', capabilities: { memory: false },
+      }, before.currentVersion)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    }
+    expect(await invoke('local-db:bots:get', before.id)).toMatchObject({
+      avatar: before.avatar, name: before.name, currentVersion: before.currentVersion, capabilities: before.capabilities,
+    });
+  });
+
+  it('checks the avatar again at commit when a concurrent edit leaves the version unchanged', async () => {
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    await expect(updateStoredBotProfile({
+      id: before.id, avatar: '🦊', expectedAvatar: before.avatar, description: 'Stale description',
+    }, before.currentVersion, async () => {
+      await updateStoredBotProfile({ id: before.id, avatar: '🚀' }, before.currentVersion);
+    })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(await invoke('local-db:bots:get', before.id)).toMatchObject({
+      avatar: '🚀', description: before.description, currentVersion: before.currentVersion,
+    });
+    await expect(updateStoredBotProfile({
+      id: before.id, avatar: '🦊', expectedAvatar: ' 🚀 ',
+    }, before.currentVersion)).resolves.toMatchObject({ avatar: '🦊', currentVersion: before.currentVersion });
+  });
+
   it('ignores a stale full-form autosave instead of rolling back a newer avatar', async () => {
     await invoke('local-db:bots:update', {
       id: 'bot-1',
@@ -6439,6 +6686,25 @@ describe('Teammate model selection shares profile persistence and route reconcil
       configureTaskModelGroupPreview(null);
       writeModelGroupsConfig(previous);
     }
+  });
+
+  it('saves a plugin model for an existing companion Lead', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const sessionId = created.session.id;
+    h.sqlite!.prepare("UPDATE sessions SET orca_role = 'lead' WHERE id = ?").run(sessionId);
+    const plugin: BotModelRoute = {
+      harness: 'acp', providerId: 'acp-plugin:fixture:echo', model: 'default', effort: '', fastMode: false,
+    };
+
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { modelChainOverride: [plugin] } });
+
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({
+      canonicalSessionId: sessionId,
+      capabilities: { modelChain: [plugin], modelChainOverride: [plugin] },
+    });
+    expect(h.requestRuntimeRefresh).toHaveBeenCalledWith(sessionId, 'model');
   });
 
   it('reaccepts the same model through the teammate tool without treating a rename as recovery', async () => {

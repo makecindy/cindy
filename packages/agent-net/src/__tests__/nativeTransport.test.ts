@@ -17,6 +17,41 @@ import { NativeTransport, encodeNativeIo, type NativeEnginePort } from '../nativ
 import { CoreChannel } from '../transport.js';
 import { AGENT_NET_SESSION_V2, type PeerChannel } from '../types.js';
 
+it.each(['poll', 'idle read', 'shutdown'] as const)('reports native engine failure only for unexpected shutdown: %s', async mode => {
+  vi.useFakeTimers();
+  const local = generateIdentity('native');
+  const onFatal = vi.fn(), destroy = vi.fn(async () => {});
+  let rejectRead!: (error: Error) => void;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'poll') throw new Error('poll failed');
+      return (command.op === 'identity' ? { deviceId: local.deviceId, transportKey: local.transportKey,
+        udpPort: null, features: mode === 'poll' ? [] : ['binary-io', 'native-wait'] } : undefined) as T;
+    },
+    async wait() { return false; },
+    async io(_input, waitMs) {
+      if (!waitMs) return encodeNativeIo({ ok: true, value: { written: [], poll: { packets: [], connections: [] } } });
+      return new Promise<Uint8Array>((_, reject) => { rejectRead = reject; });
+    },
+    destroy,
+  };
+  let transport: NativeTransport | undefined;
+  try {
+    transport = await NativeTransport.create(engine, { admit: () => true, admittedPeers: () => [], onIncoming() {}, onFatal });
+    await vi.advanceTimersByTimeAsync(20);
+    if (mode !== 'poll') {
+      if (mode === 'shutdown') await transport.close();
+      rejectRead(new Error('idle read failed'));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(onFatal).toHaveBeenCalledTimes(mode === 'shutdown' ? 0 : 1);
+    expect(destroy).toHaveBeenCalledTimes(1);
+  } finally {
+    await transport?.close();
+    vi.useRealTimers();
+  }
+});
+
 it('does not offer TURN on an older relay-UDP engine before late relay discovery', async () => {
   const local = generateIdentity('phone');
   const engine: NativeEnginePort = {

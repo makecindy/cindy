@@ -15,6 +15,9 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { XdtHelperToolRegistry } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperToolRegistry.js';
 import { registerSendToWorkerTool } from '../../../../../../packages/lizi-mcps/src/xdt-helper/send_to_worker.js';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import { newRuntimeState, translateSdkMessage } from '../../../../../../packages/maker-core/src/agents/claude-code/translator.js';
+import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker.js';
+import { resolveModelSwitchContextTokens } from '../modelSwitchGateInput.js';
 import { createPiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import { openAcpSession } from '../../../../../../packages/maker-core/src/agents/acp/session.js';
 import type { AcpLineTransport } from '../../../../../../packages/maker-core/src/agents/acp/line-transport.js';
@@ -371,7 +374,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     deferUnsuccessfulProductTurn: (owner: Parameters<typeof failureGate.defer>[0]) => failureGate.defer(owner),
     log,
     botCompactRuntimeRefreshCoordinator: { noteBoundary: vi.fn() },
-    wireNoteMemory: { reset: vi.fn() },
+    wireNoteMemory: { compact: vi.fn() },
     attemptBotCompactRuntimeRefresh: vi.fn(),
     isFencedStaleSessionTerminal: vi.fn(() => false),
     redactEventForRenderer: vi.fn((value: AgentEvent): AgentEvent => ({ ...value, data: { redacted: true } })),
@@ -895,6 +898,7 @@ describe('production Session event pipeline', () => {
         { startedAtMs: 5_000, createdForSilentDispatch: true },
         'silent-tok',
         'quiet-run',
+        undefined,
       );
       expect(onPresetSilentTurnNotified).not.toHaveBeenCalled();
       expect(recordTurnInboxPolicy).toHaveBeenCalledExactlyOnceWith('task', 'silent');
@@ -1623,6 +1627,53 @@ describe('production Session event pipeline', () => {
       await h.dispose();
     },
   );
+
+  it('retains the persisted Claude context when a resumed turn stops before usage', async () => {
+    const h = harness(undefined, 'claude-code');
+    const { sqlite, db, writes } = captureContextWrites();
+    const tracker = new UsageTracker();
+    tracker.setContextWindow(1_048_576);
+    const queue = createAsyncQueue<AgentEvent>();
+    try {
+      sqlite.prepare('UPDATE sessions SET context_tokens = ?, context_window = ?, context_window_runtime = ?').run(320_000, 1_048_576, 1_048_576);
+      translateSdkMessage({
+        type: 'result', subtype: 'success', result: 'stopped', total_cost_usd: 0,
+        usage: { input_tokens: 0, output_tokens: 0 },
+      }, queue, {
+        rt: newRuntimeState(),
+        turn: {
+          text: '', toolUses: 0, apiCalls: 0, sawCompactBoundary: false,
+          hasEmittedText: false, uiEmittedText: '', pendingApiError: null,
+          interruptRequested: true, generation: 0, interruptGeneration: 0,
+          lastAssistantMsgHadSubstance: false,
+        },
+        log: h.deps.log,
+        getModel: () => 'claude-opus-4-6',
+        getEffort: () => 'high', getPermissionMode: () => 'acceptEdits',
+        getSdkSessionId: () => 'native-history', onSessionId: vi.fn(), getLogTitle: () => undefined,
+        getModelContextWindow: () => 1_048_576,
+        tracker, preserveUnmeasuredContext: true,
+      });
+      queue.end();
+      h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+      for await (const translated of queue) h.emit(translated);
+      await Promise.all(writes);
+      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      const reopened = new Database(sqlite.serialize());
+      try {
+        const row = reopened.prepare('SELECT context_tokens AS contextTokens, context_window AS contextWindow FROM sessions').get() as { contextTokens: number; contextWindow: number };
+        expect(row).toEqual({ contextTokens: 320_000, contextWindow: 1_048_576 });
+        expect(resolveModelSwitchContextTokens(row, tracker.snapshot().contextTokens)).toEqual({
+          contextTokensKnown: true, contextTokens: 320_000,
+        });
+      } finally { reopened.close(); }
+    } finally {
+      await Promise.all(writes);
+      clearCurrentDbClient(db);
+      sqlite.close();
+      await h.dispose();
+    }
+  });
 
   it.each([false, true])('persists remote Pi compaction across split delivery (state first=%s)', async (stateFirst) => {
     const oldUsage = { tokenUsage: 0, costUsd: 0, contextTokens: 579216, contextWindow: 272000 };
@@ -2396,7 +2447,7 @@ describe('plugin engine automatic compaction through the production event pipeli
       const boundary = forwarded().find(value => value.type === 'compact_boundary')!;
       expect(boundary.data).toEqual({ trigger: 'auto', preTokens: 486_723, postTokens: 45_177 });
       expect(boundary.turnScope).toBeUndefined();
-      expect(h.deps.wireNoteMemory.reset).toHaveBeenCalledWith('task');
+      expect(h.deps.wireNoteMemory.compact).toHaveBeenCalledWith('task');
       expect(h.activity.isSessionInTurn('task')).toBe(true);
       expect(h.deps.onSuccessfulProductTurn).not.toHaveBeenCalled();
       expect(forwarded().some(value => value.type === 'done')).toBe(false);
@@ -5569,7 +5620,7 @@ describe('Bot adapters in the shared event pipeline', () => {
     h.deps.attemptBotCompactRuntimeRefresh.mockImplementation(() => { void coordinator.attempt(h.session); });
     h.emit(event('compact_boundary'));
     expect(h.deps.botCompactRuntimeRefreshCoordinator.noteBoundary).not.toHaveBeenCalled();
-    expect(h.deps.wireNoteMemory.reset).toHaveBeenCalledWith('task');
+    expect(h.deps.wireNoteMemory.compact).toHaveBeenCalledWith('task');
     expect(h.deps.attemptBotCompactRuntimeRefresh).not.toHaveBeenCalled();
     h.deps.agentInputCoordinatorHolder.getQueueControlSnapshot.mockReturnValue({ pendingQueue: [{}] });
     h.emit(event('done', { result: 'first result' }));

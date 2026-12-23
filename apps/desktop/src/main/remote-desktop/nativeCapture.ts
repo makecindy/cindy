@@ -52,7 +52,9 @@ interface DrainingMacScProcess {
 const exitedChildren = new WeakSet<ChildProcessWithoutNullStreams>();
 const childExitPromises = new WeakMap<ChildProcessWithoutNullStreams, Promise<void>>();
 const macScDraining = new Set<DrainingMacScProcess>();
-let activeMacScCapture: NativeDesktopCapture | null = null;
+const activeMacScCaptures = new Set<NativeDesktopCapture>();
+const firstActiveMacScCapture = (): NativeDesktopCapture | null =>
+  activeMacScCaptures.values().next().value ?? null;
 let macScQueue: Promise<void> = Promise.resolve();
 let nextWindowPhotoId = 1;
 
@@ -306,26 +308,27 @@ async function runMacWindowPhoto(
   windowId: number,
   allowRetry: boolean,
 ): Promise<Buffer | null> {
-  if (activeMacScCapture) {
-    const reused = await activeMacScCapture.captureWindowPhoto(windowId);
+  const existingActive = firstActiveMacScCapture();
+  if (existingActive) {
+    const reused = await existingActive.captureWindowPhoto(windowId);
     if (reused !== 'retry') return reused;
     if (!allowRetry) return null;
     return runMacWindowPhoto(displayId, windowId, false);
   }
   let fallbackToActive: NativeDesktopCapture | null = null;
   const result = await withMacScGate(async () => {
-    if (activeMacScCapture) {
-      fallbackToActive = activeMacScCapture;
+    if (firstActiveMacScCapture()) {
+      fallbackToActive = firstActiveMacScCapture();
       return null;
     }
     const executable = await binary();
-    if (activeMacScCapture) {
-      fallbackToActive = activeMacScCapture;
+    if (firstActiveMacScCapture()) {
+      fallbackToActive = firstActiveMacScCapture();
       return null;
     }
     if (!(await drainMacScProcesses())) return null;
-    if (activeMacScCapture) {
-      fallbackToActive = activeMacScCapture;
+    if (firstActiveMacScCapture()) {
+      fallbackToActive = firstActiveMacScCapture();
       return null;
     }
     return photographMacWindowStandalone(executable, displayId, windowId);
@@ -847,7 +850,7 @@ export class NativeDesktopCapture {
           this.stdoutBuffer = '';
           this.frameLineLimit = 0;
           this.onFrame = null;
-          if (usesMacSc) activeMacScCapture = this;
+          if (usesMacSc) activeMacScCaptures.add(this);
           this.display = display;
           this.config = config;
           return child;
@@ -1056,7 +1059,7 @@ export class NativeDesktopCapture {
     this.child = null;
     this.childUsesMacSc = false;
     this.onStdoutData = null;
-    if (activeMacScCapture === this) activeMacScCapture = null;
+    activeMacScCaptures.delete(this);
     this.display = '';
     this.busy = false;
     this.lastJpeg = '';

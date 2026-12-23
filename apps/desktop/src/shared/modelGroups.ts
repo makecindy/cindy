@@ -1,6 +1,7 @@
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { clampEffortToSupported, nearestSupportedEffort, type Effort as CatalogEffort } from '@cindy/model-providers';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
+import type { ProviderShareQuotaAccount } from './providerShareInsights.js';
 import { isProviderShareAgentDeviceId } from './providerShare.js';
 import { ROUTE_STRATEGIES, type RouteStrategy } from './routeStrategy.js';
 
@@ -113,6 +114,7 @@ export interface ModelGroupAlignmentTaskView {
   activeAt: number;
   running: boolean;
   providerId?: string;
+  source?: string;
   destination?: { source: string; model: string; providerId?: string; agentDeviceId?: string; accountId?: string };
   reasons?: ModelGroupAlignmentMoveReason[];
   fromDisabledSource?: true;
@@ -290,8 +292,17 @@ export interface ModelGroupCandidate {
   tier?: ModelGroupTier;
   effort?: string;
   allowCredits?: true;
+  reservePercent?: number;
   merged?: { id: string; model: string };
-  via?: { key: string; strategy: ModelGroupStrategy; name: string; weight?: number; tier?: ModelGroupTier; reservePercent?: number };
+  via?: {
+    key: string;
+    sourceRouteId?: string;
+    strategy: ModelGroupStrategy;
+    name: string;
+    weight?: number;
+    tier?: ModelGroupTier;
+    reservePercent?: number;
+  };
 }
 
 export type ModelGroupException =
@@ -423,12 +434,13 @@ export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 export type ModelGroupEffort = (typeof MODEL_GROUP_EFFORTS)[number];
 export const DEFAULT_MODEL_GROUP_EFFORT: ModelGroupEffort = 'medium';
 
-export const MODEL_GROUP_RESERVE_PERCENTS = [10, 15, 20, 25, 30] as const;
+export const MAX_MODEL_GROUP_RESERVE_PERCENT = 99;
+export const MODEL_GROUP_RESERVE_PERCENTS = [10, 20, 30, 50] as const;
 export const RECOMMENDED_MODEL_GROUP_RESERVE_PERCENT = 10;
 
 export function sanitizeModelGroupReservePercent(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isInteger(value)) return undefined;
-  return value >= 1 && value <= 99 ? value : undefined;
+  return value >= 1 && value <= MAX_MODEL_GROUP_RESERVE_PERCENT ? value : undefined;
 }
 
 export const MODEL_GROUP_SOURCE_PREFERENCE_LIMIT = 512;
@@ -506,6 +518,7 @@ export interface ModelGroupAppliedException {
 }
 
 export type ModelGroupResolveResult = {
+  sharedQuotaAccounts?: Record<string, Pick<ProviderShareQuotaAccount, 'state' | 'windows'>[]>;
   decisionId?: string;
   supportsDeferredSessionSelection?: true;
 } & (
@@ -796,6 +809,14 @@ export function modelGroupCandidateRowKey(candidate: ModelGroupCandidate): strin
 export function modelGroupCandidateAccountId(key: string): string | undefined {
   const marker = key.indexOf(CANDIDATE_ACCOUNT_MARKER);
   return marker >= 0 ? key.slice(marker + CANDIDATE_ACCOUNT_MARKER.length) || undefined : undefined;
+}
+
+export function modelGroupMergedSourceId(key: string): string | undefined {
+  if (!key.startsWith(CANDIDATE_MERGED_MARKER)) return undefined;
+  const rest = key.slice(CANDIDATE_MERGED_MARKER.length);
+  const sep = rest.indexOf('\u0000');
+  const id = sep >= 0 ? rest.slice(0, sep) : rest;
+  return id || undefined;
 }
 
 function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
@@ -1123,7 +1144,7 @@ export function expandMergedSources(route: ModelGroupRoute, config: Pick<ModelGr
       continue;
     }
     const via = {
-      key: modelGroupCandidateKey(candidate), strategy: child.strategy, name: owner.name,
+      key: modelGroupCandidateKey(candidate), sourceRouteId: owner.id, strategy: child.strategy, name: owner.name,
       ...(row.weight !== undefined ? { weight: row.weight } : {}),
       ...(row.tier !== undefined ? { tier: row.tier } : {}),
       ...(child.reservePercent !== undefined ? { reservePercent: child.reservePercent } : {}),

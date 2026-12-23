@@ -6,6 +6,7 @@ import {
   hasSendToSessionLock,
   trackSendToSessionLockRun,
   withSendToSessionLock,
+  withSendToSessionLockAndWake,
   withSessionRestartLock,
 } from '../sendToSessionLock';
 
@@ -24,6 +25,26 @@ vi.mock('../../logger.js', () => ({
 const warnMock = h.warn;
 
 describe('sendToSessionLock', () => {
+  it('runs the wake callback after releasing the target lock', async () => {
+    let lockHeldDuringWake = false;
+
+    await withSendToSessionLockAndWake('wake-after-release', async () => {}, () => {
+      lockHeldDuringWake = hasSendToSessionLock('wake-after-release');
+    });
+
+    expect(lockHeldDuringWake).toBe(false);
+  });
+
+  it('defers the wake callback for same-session re-entry until the owner releases', async () => {
+    let woke = false;
+
+    await withSendToSessionLock('reentrant-wake', async () => {
+      await withSendToSessionLockAndWake('reentrant-wake', async () => {}, () => { woke = true; });
+      expect(woke).toBe(false);
+    });
+    await vi.waitFor(() => expect(woke).toBe(true));
+  });
+
   it('removes a cancelled waiting send without breaking FIFO', async () => {
     const reason = 'cancelled';
     const id = 'cancel-wait';

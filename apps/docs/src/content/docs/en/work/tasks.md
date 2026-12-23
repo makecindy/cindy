@@ -4,6 +4,13 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
+  - "apps/desktop/src/renderer/state/newMakerDraft.ts"
+  - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
+  - "apps/desktop/src/renderer/features/bots/useRemoteBots.ts"
+  - "apps/desktop/src/renderer/features/bots/remoteBotRoster.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -20,18 +27,35 @@ sources:
   - "apps/mobile/src/session/WorktreeBranchSheet.tsx"
   - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
+  - "apps/desktop/src/renderer/components/chat/PendingQueueBubble.tsx"
+  - "apps/desktop/src/renderer/lib/makerChatStore.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
+  - "apps/mobile/src/session/useSessionListActions.ts"
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
+  - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/AgentActionRow.tsx"
+  - "apps/desktop/src/renderer/components/chat/TurnChangesCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/UserMessageImageLink.tsx"
+  - "apps/desktop/src/main/cindy-brain/fileOpenerSlot.ts"
+  - "apps/desktop/src/main/bootstrap-electron.ts"
+  - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
+  - "apps/desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/renderer/components/new-chat/BranchWorkspaceSubpanes.tsx"
   - "apps/desktop/src/renderer/components/status/WorktreeStorageChip.tsx"
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
+  - "apps/host/src/agent/wave4/taskSendCore.ts"
+  - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
+  - "apps/host/src/agent/wave4/taskCopyCore.ts"
+  - "apps/host/src/agent/wave4/taskWaitingCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
@@ -40,14 +64,17 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
+  - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-16
-verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
+verified: 2026-12-22
+verifiedRevision: 825d9da90b382f389a11fa93b36afd6b770a2179
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
 2. Open the branch menu in a Git project. Turn off **New separate copy** to use the current directory and its uncommitted edits. Turn it on to select a local branch or a remote branch fetched on this computer, such as `origin/feature/example`. On a phone, check **worktree**, then tap the branch name on the left.
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
+
+When starting a local task on desktop, Cindy remembers the model you choose. If the saved model is unavailable, choose another available model below the input box to update the default for future tasks. When selecting a model from Recent, its historical reasoning effort applies only to the current task.
 
 ### Choose when to create a separate copy
 
@@ -56,13 +83,19 @@ When you turn on a separate copy on desktop or mobile, Cindy defaults to **On de
 - **On demand** lets you ask about code first. Cindy reads the commit selected when you start the session. For edits, builds or tests, Cindy checks out that same commit in an isolated workspace and continues your request. The copy excludes uncommitted changes from the main folder.
 - **Immediately** prepares the copy before you start. Choose this if you want to pick files with `@` from the start. Both options respect the selected sparse checkout profile when creating the copy.
 
-The desktop and mobile apps each remember your choice for the project. For remote work, each app keeps separate preferences per computer and uses the remote computer’s default until you choose a mode for the project. If past checkouts were slow, the menu recommends creating the copy on demand. Read-only queries work with Claude Code, Codex and Pi on the computer running the session. Other engines and older hosts prepare the isolated copy up front. If preparation fails, check the project folder and available disk space, then resend.
+In local Claude Code tasks, Cindy asks you to confirm before creating an isolated copy from a read-only snapshot. If the snapshot blocks a repository lookup, switching to Auto keeps the snapshot in place. Ask Cindy to “request an isolated copy and continue the lookup” in the same task. Once you confirm, Cindy checks out the same commit and continues. Commands and network requests still follow your current permissions. Declining keeps the snapshot read-only. If GitHub queries are unavailable, check that the cindy-github plugin is installed, enabled and authorized.
+
+When you select a subfolder of a Git repository on desktop, Cindy uses the selected folder directly by default. If the folder contains several repositories, select the root of the one you want to edit and turn on **New separate copy** to isolate your changes. Turning this on for a subfolder creates a copy of the enclosing repository with only the contents of the selected commit.
+
+The desktop and mobile apps each remember your choice for the project. For remote work, each app keeps separate preferences per computer and uses the remote computer’s default for a repository root until you choose a mode for that project. If past checkouts were slow, the menu recommends creating the copy on demand. Read-only queries work with Claude Code, Codex and Pi on the computer running the session. Other engines and older hosts prepare the isolated copy up front. If preparation fails, check the project folder and available disk space, then resend.
 
 With automatic cleanup enabled, an idle worktree used by one session may hibernate after the selected period. Cindy keeps copies with uncommitted changes, active or queued work, pending replies, automations or other sessions using them. It also skips large file backups that would leave little space to reclaim. Send another message to restore the copy.
 
 **Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry.
 
-You can select **Done** in your phone’s inbox while disconnected from the computer. If the session has new activity when you reconnect, Cindy keeps it open and briefly shows a notice at the bottom of the list. For multiple sessions, the notice shows the total. Review the updates and select **Done** again if you’re finished.
+In your phone’s inbox, swipe left on a pinned session, a session linked to a chat, or one with an active automation and tap **Done**. If the computer has newer activity, Cindy refreshes the list, keeps the session open and leaves new replies unread. A brief notice appears at the bottom of the list. Review the updates and tap **Done** again if you’re finished.
+
+You can also tap **Done** while disconnected. When you reconnect, Cindy keeps sessions with new activity open. If several sessions have updates, the notice shows the total.
 
 On desktop, the red dot on the branch control can also appear when a project has many local branches. **Direct clean** lists worktrees and can be empty in that case. Snoozing the red dot for seven days applies to the selected repository.
 
@@ -88,13 +121,15 @@ If you enable automatic worktree cleanup, processed tasks may hibernate after yo
 
 Select a model beside the message box and send your next message. If the engine changes, select the switch notice in the conversation to inspect the handoff. If a work log count appears, select the heading below it for details. When you switch back, the notice distinguishes a resumed session with updates from one with condensed updates. You can still scroll up to read the original messages.
 
+On desktop, if Cindy can’t verify how much context your Pi task uses, your message stays in the queue. Click **Select a model and provider** and choose the original model or one with an equally large or larger context window. Retry the queued message when you’re ready. To use a smaller window, start a new task.
+
 If a model reaches its usage limit on your phone, the notice may show an automatic retry time. Wait until then or tap **Cancel Auto-Retry** to stop this retry. Tap the heading to see error details, retry manually, or open diagnostics.
 
 To use another model, tap **Change Model**, choose an available model, then tap **Retry Send**. Opening the picker alone does not resend your message. If the notice offers a specific replacement model, tapping that option switches models and attempts to continue.
 
 On your phone, if a route switch fails, expand the error in the picker to see why each source was unavailable. If later messages are paused while the current session waits for an automatic retry, you can resume the queue separately.
 
-- If creating a session or sending a message fails, follow the prompt to retry, change models, or edit the message. You can delete a saved message from its More menu. If delivery is uncertain, check its status before resending.
+- If creating a session or sending a message fails, follow the prompt to retry, change models, or edit the message. You can delete a saved message from its More menu. After a brief disconnection, Cindy tries to recover automatically. If delivery is still unconfirmed, tap **Retry** once. Cindy checks the delivery status and resends the original message if needed.
 - When a `/` or `@` list loads only partly, you can still select available items or tap **Retry**. If an attachment preview fails, check the computer connection, file location, or access permissions and try fetching it again.
 - Tap **View automation** on a failure notice to check recent runs. If you didn’t receive confirmation after tapping **Run now**, check whether the automation started before running it again.
 
@@ -103,6 +138,12 @@ If Claude Code says the current sign-in can’t resume the session, switch back 
 ## Restore an archived task’s worktree
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
+
+## Open a file with a plugin
+
+On desktop, right-click a local file link in a message. Choose **Open with** followed by the plugin name. If several plugins support the extension, you can choose one each time. This leaves your default and click behavior unchanged.
+
+Only enabled plugins with permission to open that file type appear. If the selected plugin can’t open it, choose another option from the menu. Files on another computer and cached attachments don’t offer plugin actions.
 
 ## Return to an earlier question
 
@@ -125,10 +166,18 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 - By default the task continues as soon as it arrives. To have it wait for your next message instead, clear **Continue automatically when it arrives** in the dialog; Cindy remembers your choice.
 - If a moved Pi task reports that its model source is disconnected, open the task on the destination computer, choose a connected source in the model picker, and select **Retry**. The original continuation is still at the front of the queue.
 - If the task is running, choose whether to move it when the current turn ends or to stop it now and move it. Sending a new message while it waits keeps the task where it is.
+- If the banner says the move was interrupted after the turn ended or stopped, check the reason it shows. If the other computer is offline or Cindy is undergoing maintenance, select **Try again** once it is available. To cancel the move, select **Keep it here**. If you lost permission to control the other computer, the task stays here. Restore access before starting a new move.
 - The model, reasoning effort and permission mode stay the same. If the other computer doesn’t have the same model, the task continues with one that is available, and the divider in the conversation says so.
 - Automations and the goal attached to the task move with it and keep working on the new computer; on the original computer those automations are removed and the goal stops. Script automations and automations that run a command before starting, use a custom webhook, or send results to a configured Cindy group stay paused on the original computer. Teammate routines also stay there and skip the moved task when they run. The dialog lists what moves along and what stays.
 - Messages other tasks send to the original task are forwarded to the task on the new computer, and the sender is told the new address. Messages to the original task from an IM conversation, an official bot or a Feishu / Lark card get a reply saying which computer the task moved to. Share links are closed when the task moves.
 - When the project is a Git repository with a remote, only the code changes go: commits not yet pushed, staged and unstaged edits, new files, and the ignored files listed in `.worktreeinclude` (such as `.env`). If the other computer already has the same repository, the task gets a new worktree in it; otherwise the repository is cloned there first. Dependencies, build output and other files Git ignores stay behind, and the task reinstalls what it needs. If the other computer can’t get the repository (for example, it has no access), the whole project folder goes instead.
 - Anything outside the project folder, running processes and servers, and the original computer’s sign-ins and settings stay behind.
 - Both computers need remote control turned on and a version of Cindy that supports moving tasks. Tasks from a Feishu / Lark chat can’t move yet.
-- If a move fails, the task stays on the original computer and works as before, so you can keep using it or try again. On your phone, a moved task’s input box says it now continues on another computer.
+- If the destination computer declines the session, check its remote control permissions. If it’s low on space, free up space there. If the version is too old, update Cindy on both computers. Then try again.
+- If a self-hosted relay blocks attachments, check the relay settings and use a connection that supports attachments. Cindy won’t switch routes automatically.
+- If delivery is unconfirmed, wait for the destination computer to come online and look for the session there. Then select **Retry** on the original computer. Cindy checks the receipt first. The original session may stay locked until delivery is resolved.
+- If the move is cancelled, you can keep working on the original computer. On your phone, a moved task’s input box says it now continues on another computer.
+
+## Pin a buddy
+
+Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.

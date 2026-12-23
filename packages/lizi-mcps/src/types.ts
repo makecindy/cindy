@@ -309,6 +309,7 @@ export interface SchedulerHookScriptService {
     scheduleName?: string;
     workingDir?: string;
     currentCommand?: string;
+    keepCurrentLocation?: boolean;
     providerId?: string;
     agentKind?: AgentKind;
     model?: string;
@@ -569,6 +570,7 @@ export interface BrowserMcpDeps {
   backendCapabilities?(): BrowserBackendCapabilities;
   supportsResourceDownloads?(): boolean;
   supportsSemanticQueries?(): boolean;
+  pluginMarketSearchAvailable?(context?: LiziMcpSessionContext): boolean;
   recipeSecrets?: { read(key: string): string | null; write(key: string, value: string): boolean };
   recipeFiles?: (sessionId?: string) => Promise<{ read(file: string): Buffer; open(file: string): number }>;
   pageReadsRestricted?(target: { profile?: string; targetId?: string }): Promise<boolean>;

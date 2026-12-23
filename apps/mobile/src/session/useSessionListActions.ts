@@ -3,7 +3,7 @@ import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { isRemoteSessionDeletionUnknown, isSharedTaskPeer } from '@cindy/device-link';
 import { extractForkErrorCode } from '@cindy/maker-shared/fork-request';
 import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
@@ -17,9 +17,14 @@ import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
-import { cacheConfirmedHomeSessionStatus, removeMissingHomeSession } from '@/session/mobileHomeListCache';
+import {
+  cacheConfirmedHomeSessionStatus,
+  getHomeDeviceDirectoryScopeKey,
+  removeMissingHomeSession,
+} from '@/session/mobileHomeListCache';
 import {
   getMobileOfflineInboxIntent,
+  isInboxActivityConflict,
   isOfflineInboxTransientError,
   queueMobileOfflineInboxComplete,
   queueMobileOfflineInboxSnooze,
@@ -49,6 +54,7 @@ import {
   type SessionOptionsContext,
 } from '@/session/swipeRowRegistry';
 import type { RemoteSession } from '@/session/types';
+import { HomePopupsDismissedContext, useHomePopupState } from '@/session/homePopupState';
 import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { playHaptic, type HapticKind } from '@/platform/haptics';
@@ -107,6 +113,7 @@ export function useSessionListActions(options?: {
   animateListChange?: (apply: () => void) => void;
   preferredRpcDeviceId?: string;
   forkNavigation?: { scope: string; open(session: RemoteSession): void };
+  onInboxActivityChanged?: (session: RemoteSession) => void;
   hasActiveAutomation?: (session: RemoteSession) => boolean;
   inboxMode?: boolean;
   isInboxMode?: () => boolean;
@@ -120,10 +127,13 @@ export function useSessionListActions(options?: {
   getCachedUnreadRunIds?: (sessionId: string) => readonly string[];
 }) {
   const animateListChange = options?.animateListChange;
+  const onInboxActivityChangedRef = useRef(options?.onInboxActivityChanged);
+  onInboxActivityChangedRef.current = options?.onInboxActivityChanged;
   const hasActiveAutomationRef = useRef(options?.hasActiveAutomation);
   hasActiveAutomationRef.current = options?.hasActiveAutomation;
+  const inboxMode = options?.inboxMode === true;
   const isInboxModeRef = useRef<() => boolean>(() => false);
-  isInboxModeRef.current = options?.isInboxMode ?? (() => options?.inboxMode === true);
+  isInboxModeRef.current = options?.isInboxMode ?? (() => inboxMode);
   const userIdRef = useRef(options?.userId ?? '');
   userIdRef.current = options?.userId ?? '';
   const isDeviceOfflineRef = useRef(options?.isDeviceOffline);
@@ -148,9 +158,9 @@ export function useSessionListActions(options?: {
   const { status: linkStatus, connectionEpoch } = useDeviceLinkPeerConnection();
   const getConnectionState = useDeviceLinkConnectionReader();
   const swipeRegistry = useMemo(() => createSwipeRowRegistry(), []);
-  const [actionSheetSession, setActionSheetSession] = useState<RemoteSession | null>(null);
+  const [actionSheetSession, setActionSheetSession] = useHomePopupState<RemoteSession | null>(null);
   const [actionSheetContext, setActionSheetContext] = useState<SessionOptionsContext | undefined>(undefined);
-  const [renameSessionTarget, setRenameSessionTarget] = useState<RemoteSession | null>(null);
+  const [renameSessionTarget, setRenameSessionTarget] = useHomePopupState<RemoteSession | null>(null);
   const [renameSessionDraft, setRenameSessionDraft] = useState('');
   const [generatingFor, setGeneratingFor] = useState<string | null>(null);
   const pendingGeneration = useRef<{ sessionId: string; draftOnly: boolean } | null>(null);
@@ -187,7 +197,11 @@ export function useSessionListActions(options?: {
       setGeneratingFor(null);
     }
   }, []);
-  const [snoozeSessionTarget, setSnoozeSessionTarget] = useState<RemoteSession | null>(null);
+  const popupsDismissed = useContext(HomePopupsDismissedContext);
+  useEffect(() => {
+    if (popupsDismissed) discardRenameDraft();
+  }, [discardRenameDraft, popupsDismissed]);
+  const [snoozeSessionTarget, setSnoozeSessionTarget] = useHomePopupState<RemoteSession | null>(null);
   const pendingSnoozeActionRef = useRef<(() => void) | null>(null);
   const pendingSheetActionRef = useRef<(() => void) | null>(null);
   const forkMenuScope = useRef<(() => boolean) | null>(null);
@@ -204,6 +218,9 @@ export function useSessionListActions(options?: {
     const { rpcDeviceId, shardId } = devices;
     const cacheOwner = getMobileAuthOwner();
     const cacheUserId = cacheOwner.accountId;
+    const cacheScopeKey = cacheOwner.accountKey
+      ? getHomeDeviceDirectoryScopeKey(cacheOwner.accountKey)
+      : cacheUserId;
     const removing = patch.status === 'deleted' || patch.status === 'archived';
     const deletionCurrent = removing ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
     if (!deletionCurrent()) return false;
@@ -300,7 +317,7 @@ export function useSessionListActions(options?: {
       ).then(confirmed => {
         if (confirmed && (patch.status === 'archived' || patch.status === 'active')) {
           void cacheConfirmedHomeSessionStatus(cacheUserId, shardId, session.id, confirmed,
-            () => isMobileAuthOwnerCurrent(cacheOwner) && deletionCurrent());
+            () => isMobileAuthOwnerCurrent(cacheOwner) && deletionCurrent(), cacheScopeKey);
         }
         return confirmed;
       })), () => write.isLatest() && deletionCurrent(), error => !!missingTargetError && error === missingTargetError);
@@ -334,7 +351,7 @@ export function useSessionListActions(options?: {
           if (missingTargetError && err === missingTargetError) {
             remoteSessionStore.applySessionPatch(shardId, session.id, { status: 'deleted' });
             await removeMissingHomeSession(cacheUserId, shardId, session.id,
-              () => write.isLatest() && deletionCurrent());
+              () => write.isLatest() && deletionCurrent(), cacheScopeKey);
             return write.isLatest() && deletionCurrent();
           }
           if (!removing && isExplicitRemoteNotFoundError(err)) {
@@ -660,7 +677,14 @@ export function useSessionListActions(options?: {
     if (action === 'delete') {
       const title = projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')).trim()
         || t('devices.list.untitled');
-      Alert.alert(t('devices.list.alert.deleteTitle'), t('devices.list.alert.deleteMessage', { title }), [
+      const message = t('devices.list.alert.deleteMessage', { title });
+      const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+      const { orcaRole } = (
+        devices
+          ? remoteSessionStore.getDeviceSessions(devices.rpcDeviceId).find((row) => row.id === session.id)
+          : undefined
+      ) ?? session;
+      Alert.alert(t('devices.list.alert.deleteTitle'), orcaRole === 'lead' ? `${message}\n\n${t('session.menu.deleteCollabHint')}` : message, [
         { style: 'cancel', text: t('devices.common.cancel') },
         { onPress: () => runSwipeAction(session, 'delete'), style: 'destructive', text: t('devices.common.delete') },
       ]);
@@ -698,8 +722,8 @@ export function useSessionListActions(options?: {
       void markSessionUnreadRef.current(session);
       return;
     }
-    runSwipeAction(session, action);
-  }, [applyOfflineInboxAction, discardRenameDraft, generateTitle, isSessionHostOffline, patchSession, runSwipeAction, t]);
+    runSwipeAction(session, action, action === 'pin' || action === 'unpin' ? { hapticOnSuccess: 'selection' } : undefined);
+  }, [applyOfflineInboxAction, discardRenameDraft, generateTitle, isSessionHostOffline, patchSession, preferredRpcDeviceId, runSwipeAction, t]);
 
   const handleSessionSheetAction = useCallback((action: SessionSwipeAction) => {
     const session = actionSheetSession;
@@ -743,16 +767,22 @@ export function useSessionListActions(options?: {
   }, [closeRenameSession, patchSession, renameSessionDraft, renameSessionTarget, t]);
 
   const toggleSessionPinned = useCallback((session: RemoteSession) => {
-    runSwipeAction(session, session.pinnedAt ? 'unpin' : 'pin');
+    runSwipeAction(session, session.pinnedAt ? 'unpin' : 'pin', { hapticOnSuccess: 'selection' });
   }, [runSwipeAction]);
 
-  const recordInboxHandled = useCallback(async (session: RemoteSession, reopen = false): Promise<boolean> => {
+  const recordInboxHandled = useCallback(async (
+    session: RemoteSession,
+    reopen = false,
+    onRequestWritten?: () => void,
+  ): Promise<boolean> => {
     if (session.inboxHandledAt === undefined) return true;
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) {
       Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.error.sessionDeviceNotFound'));
       return false;
     }
+    const current = captureMobileRemoteControlScope(devices.rpcDeviceId);
+    if (!current()) return false;
     const inboxHandled = reopen && session.inboxHandledAt
       ? { reopen: session.inboxHandledAt }
       : session.lastActivityAt ?? session.userSendAt ?? null;
@@ -761,7 +791,14 @@ export function useSessionListActions(options?: {
         devices.rpcDeviceId,
         'local-db:sessions:patch-meta',
         [session.id, { inboxHandled }],
+        {
+          preSend: () => {
+            if (!current()) throw new Error('RECEIPT_SUPERSEDED');
+          },
+          onRequestWritten,
+        },
       ));
+      if (!current()) return false;
       if (reopen ? updated?.inboxHandledAt !== null : typeof updated?.inboxHandledAt !== 'string') {
         Alert.alert(t('devices.list.alert.actionFailed'));
         return false;
@@ -769,6 +806,12 @@ export function useSessionListActions(options?: {
       remoteSessionStore.applySessionPatch(devices.shardId, session.id, { inboxHandledAt: updated.inboxHandledAt });
       return true;
     } catch (err) {
+      if (!current()) return false;
+      if (isInboxActivityConflict(err)) {
+        remoteSessionStore.requestReseed(devices.shardId);
+        if (!reopen) onInboxActivityChangedRef.current?.(session);
+        return false;
+      }
       Alert.alert(t('devices.list.alert.actionFailed'), humanizeRemoteError(err));
       return false;
     }
@@ -1111,15 +1154,28 @@ export function useSessionListActions(options?: {
       }
       return;
     }
+    const swipeEpoch = remoteSessionStore.getSessionActivityIncomingEpoch(session.id);
+    const completeInPlace = async (endPreview: (succeeded: boolean) => void) => {
+      const stillSameTurn = () => remoteSessionStore.getSessionActivityIncomingEpoch(session.id) === swipeEpoch;
+      let succeeded = false;
+      try {
+        if (!stillSameTurn()) return;
+        if (session.inboxHandledAt !== undefined) {
+          if (!await recordInboxHandled(session, false, haptic.fireOnce) || !stillSameTurn()) return;
+          const latest = remoteSessionStore.getSessions().find(row => row.id === session.id);
+          if (!latest || latest.status !== 'active'
+            || (latest.lastActivityAt ?? latest.userSendAt) !== (session.lastActivityAt ?? session.userSendAt)) return;
+        }
+        succeeded = await executeMarkSessionRead(session, haptic.fireOnce, { clearAttentionLocally: true })
+          && stillSameTurn();
+      } finally {
+        endPreview(succeeded);
+        if (!succeeded || staysInCurrentListOnRead) closeRow?.();
+        finishComplete(succeeded);
+      }
+    };
     if (session.imInboxBound || session.pinnedAt || hasActiveAutomationRef.current?.(session)) {
-      const endPreview = beginInboxPreview();
-      void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true })
-        .then(async (read) => read && recordInboxHandled(session))
-        .then((succeeded) => {
-          endPreview(succeeded);
-          if (!succeeded || staysInCurrentListOnRead) closeRow?.();
-          finishComplete(succeeded);
-        });
+      void completeInPlace(beginInboxPreview());
       return;
     }
     if (session.orcaRole === 'lead') {
@@ -1135,13 +1191,7 @@ export function useSessionListActions(options?: {
         })
           .then((names) => {
             if (names.length > 0) {
-              void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true })
-                .then(async (read) => read && recordInboxHandled(session))
-                .then((succeeded) => {
-                  endPreview(succeeded);
-                  if (!succeeded || staysInCurrentListOnRead) closeRow?.();
-                  finishComplete(succeeded);
-                });
+              void completeInPlace(endPreview);
               return;
             }
             runSwipeAction(session, 'archive', {

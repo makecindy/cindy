@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { MAKER_INVOKE } from '../channels.js';
 import type { IpcHandlerRegistry } from '../ipcHandlerRegistry.js';
 import { registerMakerSessionCreateHandler } from '../sessionCreateHandler.js';
+import { acceptModelGroupRouteNote } from '../../model-groups/routeNote.js';
+import { createMainI18n } from '../../i18n.js';
+import { modelGroupResolveResultForRemote, sanitizeModelGroupRouteNote, type ModelGroupResolveResult } from '../../../shared/modelGroups.js';
 import {
   createAsyncAutoTitleCommitter,
   createDispatchBackedSessionCreateAndEnqueuePorts,
@@ -19,6 +22,13 @@ vi.mock('../../logger.js', async (importOriginal) => {
       : actual.createLogger(scope),
   };
 });
+
+const i18n = createMainI18n(() => ['en']);
+const modelGroupNoteText = {
+  t: i18n.t,
+  locale: i18n.getResolvedMainLocale,
+  locationName: (id: string) => id === 'desk-2' ? 'Studio' : 'Unknown',
+};
 
 function baseRequest(overrides: Record<string, unknown> = {}) {
   return {
@@ -40,6 +50,7 @@ function baseRequest(overrides: Record<string, unknown> = {}) {
 
 function makePorts(overrides: Partial<SessionCreateAndEnqueuePorts> = {}): SessionCreateAndEnqueuePorts {
   return {
+    writeModelGroupRouteNote: vi.fn(async () => undefined),
     assertOwnerCurrent: vi.fn(),
     getExistingSession: vi.fn(async () => null),
     prepareDeferredSession: vi.fn(async (opts) => ({
@@ -269,6 +280,7 @@ describe('runSessionCreateAndEnqueue', () => {
       return {};
     });
     const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
       assertOwnerCurrent: vi.fn(),
       getExistingSession: vi.fn(async () => null),
       dispatchLocal,
@@ -373,6 +385,7 @@ describe('runSessionCreateAndEnqueue', () => {
     });
     const beginWorktreeProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
     const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
       assertOwnerCurrent: vi.fn(),
       getExistingSession: vi.fn(async () => null),
       dispatchLocal,
@@ -412,6 +425,7 @@ describe('runSessionCreateAndEnqueue', () => {
       return null;
     });
     const failingPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
       assertOwnerCurrent: vi.fn(),
       getExistingSession: vi.fn(async () => null),
       dispatchLocal: failingDispatch,
@@ -844,6 +858,7 @@ describe('runSessionCreateAndEnqueue', () => {
       retryProvisioning,
     };
     const dispatchRetryPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
       assertOwnerCurrent,
       getExistingSession: vi.fn(async () => null),
       dispatchLocal: vi.fn(async () => null),
@@ -1031,6 +1046,7 @@ describe('runSessionCreateAndEnqueue', () => {
     expect(lookupErrorPorts.enqueueInput).not.toHaveBeenCalled();
 
     const busyDispatchPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
       assertOwnerCurrent: vi.fn(),
       getExistingSession: vi.fn(async () => {
         throw new Error('SQLITE_BUSY: database is locked');
@@ -1105,6 +1121,7 @@ describe('runSessionCreateAndEnqueue', () => {
     expect(concurrentBegin).toHaveBeenCalledOnce();
 
     const transientResolvePorts = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
       assertOwnerCurrent: vi.fn(),
       getExistingSession: vi.fn(async () => null),
       dispatchLocal: vi.fn(async (channel) => {
@@ -1182,6 +1199,7 @@ describe('runSessionCreateAndEnqueue', () => {
     const reconcileMock = vi.fn(async () => {});
     const retryProvisioningMock = vi.fn(async () => ({ ok: true }));
     const dispatchPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
       assertOwnerCurrent: assertOwner,
       getExistingSession: async () => null,
       dispatchLocal: async () => ({}),
@@ -1251,6 +1269,103 @@ describe('runSessionCreateAndEnqueue', () => {
     expect(failedMovedRetry).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { selection: 'explicit group', isSourceRoute: false, model: '', device: 'desk-2' },
+    { selection: 'saved source', isSourceRoute: true, model: 'saved', device: 'desk-2' },
+    { selection: 'host-local source', isSourceRoute: true, model: 'saved', device: undefined },
+  ])('persists the $selection decision once after acceptance, including a concurrent retry', async ({ isSourceRoute, model, device }) => {
+    const result: ModelGroupResolveResult = {
+      outcome: 'routed', decisionId: 'decision', groupName: 'Daily', modelName: 'Astra', sourceName: 'Work',
+      route: { agentKind: 'codex', providerId: 'work', model: 'astra', effort: 'high', agentDeviceId: device },
+      why: 'autoBalance', quota: null, trace: [],
+    };
+    const request = baseRequest({ model, modelRoute: { routeId: 'daily', isSourceRoute } });
+    const createNote = vi.fn(async () => undefined);
+    const inputs: string[] = [];
+    const order: string[] = [];
+    let session: { id: string } | null = null;
+    const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: async () => session,
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: async (_, clientId) => inputs.includes(clientId),
+      async dispatchLocal(channel, args) {
+        order.push(channel);
+        if (channel === 'model-groups:resolve') return modelGroupResolveResultForRemote(result);
+        if (channel === 'maker:create-session') {
+          session = args[0] as { id: string };
+          return { sessionId: session.id, session };
+        }
+        if (channel === 'maker:input:enqueue') inputs.push((args[1] as { clientId: string }).clientId);
+        if (channel === 'model-groups:route-note') {
+          const { sessionId, note } = args[0] as { sessionId: string; note: unknown };
+          const sanitized = sanitizeModelGroupRouteNote(note);
+          if (!sanitized) throw new Error('invalid note');
+          await acceptModelGroupRouteNote({
+            sessionExists: async id => id === session?.id,
+            firstUserMessageAt: async () => inputs.includes(request.firstMessage.clientId) ? 1000 : null,
+            createNote, sleep: async () => undefined,
+          }, sessionId, sanitized, () => true);
+        }
+        return {};
+      },
+    });
+    const receipts = await Promise.all([runSessionCreateAndEnqueue(request, ports), runSessionCreateAndEnqueue(request, ports)]);
+    expect(receipts[0]).toMatchObject({ status: 'accepted', modelRouteApplied: true, session: { model: 'astra' } });
+    expect(receipts[1].status).toBe('accepted');
+    expect(inputs).toEqual([request.firstMessage.clientId, request.firstMessage.clientId]);
+    expect(order.filter(channel => channel === 'maker:create-session')).toHaveLength(1);
+    expect(order.filter(channel => channel.startsWith('model-groups:'))).toEqual([
+      'model-groups:resolve', 'model-groups:bind-session', 'model-groups:commit', 'model-groups:route-note',
+    ]);
+    expect(order.indexOf('model-groups:route-note')).toBeGreaterThan(order.indexOf('maker:input:enqueue'));
+    expect(createNote).toHaveBeenCalledExactlyOnceWith(request.id, {
+      clientId: `model-group-route:${request.id}`,
+      createdAt: 1001,
+      note: {
+        pluginName: 'Daily', outcome: 'routed', source: 'model-group', effort: 'high',
+        modelName: device ? 'Astra · Work · Studio · Codex' : 'Astra · Work · Codex',
+        reason: i18n.t('modelGroups.why.autoBalance'),
+      },
+    });
+  });
+
+  it('does not announce a fallback or a route whose owner changed during enqueue', async () => {
+    let current = true;
+    const ports = makePorts({
+      assertOwnerCurrent: () => { if (!current) throw new Error('owner changed'); },
+      resolveModelGroup: vi.fn()
+        .mockResolvedValueOnce({ outcome: 'missing' })
+        .mockResolvedValueOnce({ outcome: 'unavailable' })
+        .mockResolvedValueOnce({ outcome: 'routed', model: 'astra' }),
+    });
+    const request = baseRequest({ modelRoute: { routeId: 'daily' } });
+    await runSessionCreateAndEnqueue(request, ports);
+    await runSessionCreateAndEnqueue(request, ports);
+    vi.mocked(ports.enqueueInput).mockImplementationOnce(async () => { current = false; return {}; });
+    await expect(runSessionCreateAndEnqueue(request, ports)).rejects.toThrow('owner changed');
+    expect(ports.writeModelGroupRouteNote).not.toHaveBeenCalled();
+  });
+
+  it('never announces a rejected input or a direct model and never retries an accepted input on note failure', async () => {
+    const writeModelGroupRouteNote = vi.fn().mockRejectedValue(Object.assign(new Error('private details'), { code: 'ECONNRESET' }));
+    const ports = makePorts({
+      resolveModelGroup: async () => ({ outcome: 'routed', agentDeviceId: 'desk-2', model: 'astra' }),
+      applyModelGroupBinding: async () => undefined,
+      writeModelGroupRouteNote,
+    });
+    const request = baseRequest({ modelRoute: { routeId: 'daily' } });
+    vi.mocked(ports.enqueueInput).mockRejectedValueOnce(new Error('queue rejected'));
+    await expect(runSessionCreateAndEnqueue(request, ports)).rejects.toThrow('queue rejected');
+    await runSessionCreateAndEnqueue(baseRequest(), ports);
+    expect(writeModelGroupRouteNote).not.toHaveBeenCalled();
+    await expect(runSessionCreateAndEnqueue(request, ports)).resolves.toMatchObject({ status: 'accepted', modelRouteApplied: true });
+    expect(writeModelGroupRouteNote).toHaveBeenCalledOnce();
+    expect(ports.enqueueInput).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledWith('session create model group route note failed %j', { code: 'ECONNRESET' });
+  });
+
   it('binds a routed ACP model group before creating the session and commits only after create succeeds', async () => {
     const order: string[] = [];
     let failCreate = false;
@@ -1284,6 +1399,7 @@ describe('runSessionCreateAndEnqueue', () => {
       return undefined;
     });
     const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
       assertOwnerCurrent: vi.fn(),
       getExistingSession: vi.fn(async () => null),
       dispatchLocal,

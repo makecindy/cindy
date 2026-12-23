@@ -1,8 +1,5 @@
 // @vitest-environment jsdom
-import { resolve } from 'node:path';
-import { readFileSync } from 'node:fs';
-
-import { act, cleanup, fireEvent, render, screen, waitFor, type RenderResult } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -122,6 +119,19 @@ const routeCatalog = {
     },
   ],
 } as unknown as React.ComponentProps<typeof ContextWindowBudgetChip>['providers'];
+
+function sharedCodexCatalog(
+  override = 536_000,
+  maximum = 1_000_000,
+): React.ComponentProps<typeof ContextWindowBudgetChip>['providers'] {
+  return { providers: [{
+    id: 'xd', name: 'Shared', source: 'user', agents: ['codex'], auth: { method: 'apiKey' }, routing: {},
+    models: { codex: [{
+      id: 'gpt-6.3-astra', name: 'Astra', contextWindow: 272_000, contextWindowOverride: override,
+      contextWindowMax: maximum, contextWindowVerified: true, efforts: [], defaultEffort: null,
+    }] },
+  }] };
+}
 
 function tierTokens(): Array<string | null> {
   return (screen.queryAllByRole('radio') as HTMLElement[]).map((el) => el.getAttribute('data-token'));
@@ -261,6 +271,120 @@ describe('ContextWindowBudgetChip', () => {
       }]);
     }
   });
+  it('uses the shared provider window, keeps native usage and saves the tier on the local task', async () => {
+    const getBounds = vi.fn().mockResolvedValue(boundsView({
+      defaultWindow: 272_000, maxWindow: 1_000_000, modelLimit: 272_000,
+      defaultEffectiveWindow: 272_000, maxEffectiveWindow: 1_000_000,
+    }));
+    installElectronApi(getBounds);
+    const getModelContextLimit = vi.fn().mockResolvedValue({
+      codexContext: { contextWindow: 536_000, usableContextWindow: 509_200, autoCompactTokenLimit: 482_400 },
+    });
+    Object.assign(window.electronAPI.maker, { getModelContextLimit });
+    mockModelContextLimit.mockReturnValue({ limit: 272_000, isCustomized: true });
+    render(<ContextCapacityRing sessionId={SESSION_ID} contextTokens={53_600} model="gpt-6.3-astra"
+      providerId="xd" vendorKey="codex" sdkContextWindow={509_200} agentDeviceId="share:team"
+      providers={sharedCodexCatalog()} />);
+    expect(await screen.findByText('10%')).toBeTruthy();
+    const rows = await openTierCard();
+    expect(tierTokens()).toEqual(['268000', '536000']);
+    expect(checkedOf(document, '536000')).toBe(true);
+    expect(screen.getByText('ccAgent.contextRingPanel.remoteModelSettings')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'ccAgent.contextRingPanel.modelSettings' })).toBeNull();
+    expect(mockModelContextLimitTarget).toHaveBeenLastCalledWith(null);
+    expect(mockGetModelsForVendor).not.toHaveBeenCalled();
+    getBounds.mockResolvedValue(boundsView({ defaultWindow: 272_000, budget: 268_000 }));
+    fireEvent.click(rows[0]);
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(SESSION_ID, { contextWindowBudget: 268_000 }));
+    await waitFor(() => expect(checkedOf(document, '268000')).toBe(true));
+    expect(window.electronAPI.deviceLink.invoke).not.toHaveBeenCalled();
+  });
+
+  it('uses the shared catalog for the Claude ring until the executor reports the applied window', async () => {
+    mockGetModelsForVendor.mockReturnValue([{ id: 'grok-4.6', contextWindow: 272_000 }]);
+    const ring = (sdkContextWindow: number) => <ContextCapacityRing sessionId={SESSION_ID}
+      contextTokens={100_000} model="grok-4.6" vendorKey="cc" providerId="xd" agentDeviceId="share:team"
+      sdkContextWindow={sdkContextWindow} verifiedContextWindow={272_000} providers={routeCatalog} />;
+    const view = render(ring(0));
+    expect(await screen.findByText('10%')).toBeTruthy();
+    view.rerender(ring(400_000));
+    expect(screen.getByText('25%')).toBeTruthy();
+    expect(mockGetModelsForVendor).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'task-computer'])('keeps the saved tier without a matching model on task computer %s', async deviceId => {
+    const budgetOnly = boundsView({ defaultWindow: null, maxWindow: null, budget: 268_000, budgetCustomized: true });
+    const getBounds = vi.fn().mockResolvedValue(budgetOnly);
+    installElectronApi(getBounds);
+    const invoke = vi.mocked(window.electronAPI.deviceLink.invoke).mockResolvedValue(budgetOnly);
+    renderChip({ deviceId, agentDeviceId: 'share:group', agentKind: 'codex', model: 'gpt-6.3-astra',
+      providers: sharedCodexCatalog() });
+    const rows = await openTierCard();
+    await waitFor(() => expect(checkedOf(document, '268000')).toBe(true));
+    expect(tierTokens()).toEqual(['268000', '536000']);
+    fireEvent.click(rows[1]);
+    if (deviceId) {
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith(deviceId, 'maker:set-context-window-budget', [SESSION_ID, null]));
+      expect(invoke.mock.calls.every(([target]) => target === deviceId)).toBe(true);
+      expect(mockUpdate).not.toHaveBeenCalled();
+      expect(getBounds).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(SESSION_ID, { contextWindowBudget: null }));
+      expect(invoke).not.toHaveBeenCalled();
+    }
+  });
+
+  it('reloads the task tier when returning to a cached share after changing the budget on another share', async () => {
+    const getBounds = vi.fn().mockResolvedValue(boundsView({ defaultWindow: null, budget: 400_000 }));
+    installElectronApi(getBounds);
+    const show = (agentDeviceId: string, limit: number) => renderChip({
+      agentKind: 'codex', model: 'gpt-6.3-astra', agentDeviceId, providers: sharedCodexCatalog(limit),
+    });
+    const first = show('share:first', 800_000);
+    await openTierCard();
+    await waitFor(() => expect(checkedOf(document, '400000')).toBe(true));
+    first.unmount();
+    const second = show('share:second', 536_000);
+    const rows = await openTierCard();
+    await waitFor(() => expect(checkedOf(document, '400000')).toBe(true));
+    getBounds.mockResolvedValue(boundsView({ defaultWindow: null, budget: 268_000 }));
+    fireEvent.click(rows[0]);
+    await waitFor(() => expect(checkedOf(document, '268000')).toBe(true));
+    second.unmount();
+    show('share:first', 800_000);
+    await openTierCard();
+    await waitFor(() => expect(checkedOf(document, '268000')).toBe(true));
+    expect(checkedOf(document, '800000')).toBe(false);
+  });
+
+  it('can reselect a saved remote tier after another window cleared it on a task with no local model', async () => {
+    const getBounds = vi.fn().mockResolvedValue(boundsView({ defaultWindow: null, budget: 268_000 }));
+    installElectronApi(getBounds);
+    renderChip({ agentDeviceId: 'share:team', agentKind: 'codex', model: 'gpt-6.3-astra', providers: sharedCodexCatalog() });
+    const rows = await openTierCard();
+    await waitFor(() => expect(checkedOf(document, '268000')).toBe(true));
+    getBounds.mockResolvedValue(boundsView({ defaultWindow: null, budget: null }));
+    fireEvent.click(rows[0]);
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(SESSION_ID, { contextWindowBudget: 268_000 }));
+  });
+
+  it('never borrows local tiers while the execution catalog is missing, and respects its physical limit when it arrives', async () => {
+    installElectronApi(vi.fn().mockResolvedValue(boundsView({ modelLimit: 272_000 })));
+    const chip = (providers: React.ComponentProps<typeof ContextWindowBudgetChip>['providers']) => (
+      <ContextWindowBudgetChip sessionId={SESSION_ID} contextTokens={0} model="gpt-6.3-astra"
+        providerId="xd" agentKind="codex" agentDeviceId="other-computer" providers={providers}>
+        <span>12%</span>
+      </ContextWindowBudgetChip>
+    );
+    const view = render(chip({ providers: [] }));
+    fireEvent.click(document.querySelector('[data-context-window-budget-chip]')!);
+    await act(async () => {});
+    expect(document.querySelector('[data-context-window-options]')).toBeNull();
+    view.rerender(chip(sharedCodexCatalog(800_000, 536_000)));
+    expandWindowOptions();
+    expect(tierTokens()).toEqual(['268000', '536000']);
+  });
+
   it('keeps a remote native window unknown even when adjustable budget tiers are known', async () => {
     vi.mocked(window.electronAPI.deviceLink.invoke).mockImplementation(async (_device, channel) =>
       channel === 'maker:model-context-limit:get' ? { codexContext: null } : boundsView({ modelLimit: 800_000 }));

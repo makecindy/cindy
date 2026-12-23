@@ -176,10 +176,12 @@ export interface RemoteSessionScheduleInfo {
   hasActiveFollowUp?: boolean;
   unreadRunIds: string[];
   unreadFailedRunIds?: readonly string[];
+  failedScheduleIds?: readonly string[];
   hasUnreadFailedRun?: boolean;
   latestFailedRun?: FailedScheduleRunSnapshot;
   unreadCount: number;
   running: boolean;
+  runningBeforeOffline?: boolean;
   latestRunAt: number;
 }
 
@@ -635,6 +637,7 @@ export function buildSessionScheduleIndex(
 ): Map<string, RemoteSessionScheduleInfo> {
   const schedulesById = new Map(schedules.map((schedule) => [schedule.id, schedule]));
   const scheduleIdsBySession = new Map<string, Set<string>>();
+  const failedScheduleIdsBySession = new Map<string, Set<string>>();
   const index = new Map<string, RemoteSessionScheduleInfo>();
   const activeFailures = activeScheduleFailures([...runsBySchedule.values()].flat());
   const recordScheduleBinding = (sessionId: string, scheduleId: string) => {
@@ -674,6 +677,11 @@ export function buildSessionScheduleIndex(
         : existing?.unreadFailedRunIds;
       if (isUnreadScheduleRun(run) && (run.status === 'success' || isUnreadFailure)) {
         unreadRunIds.push(run.id);
+      }
+      if (activeFailures.has(run.id)) {
+        const failedIds = failedScheduleIdsBySession.get(run.sessionId) ?? new Set<string>();
+        failedIds.add(run.scheduleId);
+        failedScheduleIdsBySession.set(run.sessionId, failedIds);
       }
       const candidate = activeFailures.has(run.id) ? {
         runId: run.id, firedAt, finishedAt: toMillis(run.finishedAt) || undefined, scheduleId: run.scheduleId,
@@ -719,7 +727,13 @@ export function buildSessionScheduleIndex(
       const schedule = schedulesById.get(scheduleId);
       return schedule?.status === 'active' && schedule.targetSessionId === sessionId;
     });
-    index.set(sessionId, { ...info, allSchedulesStopped, hasActiveFollowUp });
+    const failedIds = failedScheduleIdsBySession.get(sessionId);
+    index.set(sessionId, {
+      ...info,
+      allSchedulesStopped,
+      hasActiveFollowUp,
+      ...(failedIds?.size ? { failedScheduleIds: [...failedIds].sort() } : {}),
+    });
   }
   return index;
 }
@@ -927,6 +941,7 @@ export const IM_SESSION_SOURCES: ReadonlySet<string> = new Set([
   'dingtalk',
   'wecom',
   'wecom-hook',
+  'dingtalk-hook',
   'imessage',
 ]);
 
@@ -939,6 +954,7 @@ export function getImSidebarSessionChannel(
   if (typeof session.source === 'string' && IM_SESSION_SOURCES.has(session.source)) {
     if (session.source === 'discord-hook') return 'discord';
     if (session.source === 'wecom-hook') return 'wecom';
+    if (session.source === 'dingtalk-hook') return 'dingtalk';
     return session.source;
   }
   if (session.source === 'bot' && session.companion?.role === 'channel') {

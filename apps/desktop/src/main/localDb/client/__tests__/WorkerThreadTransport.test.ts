@@ -109,6 +109,45 @@ describe('WorkerThreadTransport', () => {
     }
   });
 
+  it.each(['file', 'inline'])('reads a lease-shaped account database and skips a verified lease through the %s worker', async (worker) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-lease-'));
+    const drizzleDir = path.join(dir, 'drizzle');
+    const dbPath = path.join(dir, 'xdt-inline.db');
+    let transport: WorkerThreadTransport | undefined;
+    try {
+      fs.mkdirSync(drizzleDir);
+      fs.writeFileSync(path.join(drizzleDir, '0000_init.sql'), 'CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);', 'utf8');
+      createMigratedSmokeDb(dbPath);
+      const Database = (await import('better-sqlite3')).default;
+      const db = new Database(dbPath);
+      db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, working_dir TEXT, worktree_path TEXT, source TEXT, remote_host_id TEXT)');
+      db.close();
+      const peer = new Database(path.join(dir, 'cindy-host-runtime-inactive-fixture.lock.db'));
+      try {
+        peer.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, working_dir TEXT, worktree_path TEXT, source TEXT, remote_host_id TEXT)');
+        peer.prepare('INSERT INTO sessions (id, status, working_dir, worktree_path, source, remote_host_id) VALUES (?, ?, ?, ?, ?, NULL)')
+          .run('peer-task', 'archived', '/peer/repo/.cindy-worktrees/two', '/peer/repo/.cindy-worktrees/two', 'desktop');
+      } finally { peer.close(); }
+      const lease = new Database(path.join(dir, 'cindy-host-service.lock.db'));
+      try { lease.exec('CREATE TABLE ownership_lock (id INTEGER PRIMARY KEY NOT NULL)'); } finally { lease.close(); }
+      transport = new WorkerThreadTransport({
+        ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(path.join(dir, 'build')) }),
+        dbPath,
+        drizzleDir,
+        betterSqliteModulePath: require.resolve('better-sqlite3'),
+      });
+      const rows = await transport.send('worktreeReferences') as Array<{ id: string }>;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toEqual({
+        id: 'peer-task', status: 'archived', source: 'desktop',
+        workingDir: '/peer/repo/.cindy-worktrees/two', worktreePath: '/peer/repo/.cindy-worktrees/two', currentDatabase: false,
+      });
+    } finally {
+      if (transport) await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['file', 'inline'])('commits an admitted history-writer rewind through the %s worker', async (worker) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-rewind-'));
     const transport = new WorkerThreadTransport({

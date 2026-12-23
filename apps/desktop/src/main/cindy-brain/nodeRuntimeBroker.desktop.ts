@@ -9,14 +9,17 @@ import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolv
 import { toolchainThreadCapEnv } from '../maker-host/toolchain-thread-cap.js';
 import {
   adaptPluginNodeProcess,
-  applyHarnessModelEnv,
+  applyHarnessChildEnv,
   mergeMissingEnv,
   pluginNodeEnvironment,
   resolvePluginProcessCwd,
 } from './nodeRuntimeProcessAdapter.js';
 import path from 'node:path';
 import { GHOST_NODE_CHILD_MODE_FLAG } from '../../shared/ghost.js';
-import { GhostNodeRuntimeBroker as SharedGhostNodeRuntimeBroker } from './nodeRuntimeBroker.js';
+import {
+  GhostNodeRuntimeBroker as SharedGhostNodeRuntimeBroker,
+  resolvePluginChildCwd,
+} from './nodeRuntimeBroker.js';
 import type { GhostNodeRuntimeBrokerDeps as SharedBrokerDeps, NodeWorkerProcess,
   NodeWorkerStartupObservation, NodeWorkerStartupState, ResolvePluginChildExtraEnv } from './nodeRuntimeBroker.js';
 export type { NodeWorkerProcess, NodeWorkerStartupObservation, NodeWorkerStartupState,
@@ -82,13 +85,13 @@ export function createUtilityNodeWorkerProcess(
   const isChild = childArgs !== undefined;
   const env = desktopPluginEnvironment(ghostId, inheritEnv, harnessProxy);
   mergeMissingEnv(env, resolveExtraEnv?.(env));
-  if (isChild) applyHarnessModelEnv(env, overrideEnv);
+  if (isChild) applyHarnessChildEnv(env, overrideEnv);
   const workerEntry = path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js');
   const forkArgs = isChild
     ? [entryPath, GHOST_NODE_CHILD_MODE_FLAG, ...childArgs]
     : [entryPath];
   const child = fork(workerEntry, forkArgs, {
-    cwd: resolvePluginProcessCwd(),
+    cwd: isChild ? resolvePluginChildCwd(cwd, path.dirname(entryPath)) : resolvePluginProcessCwd(),
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
     serviceName: `cindy-ghost-node:${ghostId}${isChild ? ':child' : ''}`,

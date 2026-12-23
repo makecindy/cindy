@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import type { RemoteSession } from '@/session/types';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -127,15 +128,15 @@ function formatDeviceNames(names: readonly string[]): string {
   }
 }
 
-export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | 'orcaRole'>>(
+export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'orcaRemoteLead'>>(
   sessions: readonly T[],
   visibleWorkers?: ReadonlySet<string>,
 ): T[] {
-  return sessions.filter((session) => session.orcaRole !== 'worker' || visibleWorkers?.has(session.id));
+  return sessions.filter((session) => isTaskListSession(session) || visibleWorkers?.has(session.id));
 }
 
 export function selectVisibleDeviceSessions<
-  T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'workingDir' | 'projectDir'>,
+  T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'orcaRemoteLead' | 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'workingDir' | 'projectDir'>,
 >(
   sessions: readonly T[],
   deviceId: string,

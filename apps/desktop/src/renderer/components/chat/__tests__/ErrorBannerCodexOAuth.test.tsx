@@ -553,6 +553,7 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     ['runtime auth-required', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, undefined, true],
     ['startup login-required', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, engineProvider, undefined, true],
     ['session open auth-required', 'LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session', undefined, engineProvider, undefined, true],
+    ['source unavailable', 'The current model source is unavailable.', 'provider_auth_or_access', engineProvider, undefined, false],
     ['verification', 'Google account verification is required.', 'acp-auth-required', engineProvider, undefined, false],
     ['shared task', 'The agent needs you to sign in again.', 'acp-auth-required', boundProvider, sharedTaskHostPeer('shared-task', 'owner-device'), false],
     ['remote BYOK task', 'The agent needs you to sign in again.', 'acp-auth-required', boundProvider, 'other-computer', false],
@@ -704,6 +705,35 @@ describe('ErrorBanner OpenAI connection recovery', () => {
       expect(screen.queryByRole('button', { name: 'logic.confirm.goToSettings' })).toBeNull();
     },
   );
+
+  it('shows the authorization guidance for an unsent rehydrate failure and retries the same input', () => {
+    const onRetry = vi.fn();
+    render(<MemoryRouter><ErrorBanner error="REHYDRATE_FAILED: codex not authenticated: no_oauth"
+      agentKind="codex" providerId="openai" errorSourceProviderId="openai" queuedSendRecovery inputNotDispatched
+      retryText="original message" onRetry={onRetry} getRecoveryClientId={() => 'original-id'} /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.codexStartupAuthBlocked')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'logic.confirm.goToSettings' })).toBeNull();
+    expect(onRetry).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(onRetry.mock.calls).toEqual([['original message', 'original-id']]);
+  });
+
+  it.each([
+    { error: 'codex not authenticated: no_oauth' },
+    { error: 'REHYDRATE_FAILED codex not authenticated: no_oauth' },
+    { error: 'upstream: REHYDRATE_FAILED: codex not authenticated: no_oauth' },
+    { error: '[IPC_ERROR] REHYDRATE_FAILED: codex not authenticated: no_oauth' },
+    { error: 'REHYDRATE_FAILED: codex not authenticated: no_oauth (retry)' },
+    { error: 'REHYDRATE_FAILED: codex not authenticated: no_credentials' },
+    { error: 'RESTART_FAILED: codex not authenticated: no_oauth' },
+    { error: 'REHYDRATE_FAILED: codex not authenticated: no_oauth', inputNotDispatched: false },
+    { error: 'REHYDRATE_FAILED: codex not authenticated: no_oauth', isRecoverable: true },
+    { error: 'REHYDRATE_FAILED: codex not authenticated: no_oauth', agentKind: 'pi' as const },
+  ])('does not infer startup authorization guidance from %j', props => {
+    render(<MemoryRouter><ErrorBanner agentKind="codex" inputNotDispatched queuedSendRecovery
+      retryText="original message" onRetry={vi.fn()} {...props} /></MemoryRouter>);
+    expect(screen.queryByText('chat.errorBanner.codexStartupAuthBlocked')).toBeNull();
+  });
 
   it('replaces an unsettled account boundary error with retry guidance', () => {
     const error =

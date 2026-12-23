@@ -653,7 +653,7 @@ export class NativeTransport implements Transport {
           await this.poll();
           if (this.again && !this.closed) { this.again = false; await this.writeFirst(); await this.poll(); }
         }
-      } catch { this.polling = false; await this.close(); return; }
+      } catch { this.polling = false; this.fail('poll'); return; }
       this.polling = false;
       this.again = false;
       if (this.closed) return;
@@ -773,8 +773,14 @@ export class NativeTransport implements Transport {
       }
     }).catch(() => {
       this.resting = false;
-      if (!this.closed) void this.close();
+      this.fail('idle read');
     });
+  }
+  private fail(stage: 'poll' | 'idle read'): void {
+    if (this.closed) return;
+    try { this.options.onLog?.('warn', `agent-net native transport failed during ${stage}; closing transport`); } catch {}
+    try { this.options.onFatal?.(); } catch {}
+    void this.close().catch(() => undefined);
   }
   private kickRest(): void {
     if (this.engine.kick) { try { this.engine.kick(); return; } catch { } }

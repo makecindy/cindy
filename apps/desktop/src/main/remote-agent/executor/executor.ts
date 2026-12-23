@@ -25,10 +25,10 @@ import {
 import type { ExecutorAction, ExecutorGate, ExecutorGateDecision, ExecutorGateMode } from './gate';
 import type { GitCredentialHistory } from './gitCredentials';
 import type { BackgroundTaskSnapshot, CatastrophicDeleteMatch } from '@cindy/maker-core';
+import { applyMacOsPkillGuardEnv } from '@cindy/maker-core/macos-pkill-guard';
 import { piGrep, type PiGrepInput } from './search';
 import {
   resolveExecutorShell,
-  runOnce,
   ShellSession,
   type LocalBackgroundJobReconnectSummary,
   type LocalBackgroundTaskLifecycleUpdate,
@@ -466,7 +466,7 @@ export class RemoteExecutor {
             ? Math.min(timeoutSeconds, PI_BASH_MAX_TIMEOUT_SECONDS) * 1000
             : undefined;
           try {
-            const result = await runOnce(command, { cwd, timeoutMs, signal });
+            const result = await this.shell.runForeground(command, { cwd, timeoutMs, signal, env: this.guardedCommandEnv() });
             return {
               output: this.workspace.mapOutputForAgent(result.output).toString('base64'),
               exitCode: result.exitCode,
@@ -613,16 +613,24 @@ export class RemoteExecutor {
     return fetchWebPage(fetchImpl, { url, startIndex, allowPrivateNetwork: decision.elevated === true, signal });
   }
 
+  private guardedCommandEnv(): NodeJS.ProcessEnv {
+    const env = { ...process.env };
+    applyMacOsPkillGuardEnv(env, { mode: 'path-only' });
+    return env;
+  }
+
   private forwardedBashEnv(): NodeJS.ProcessEnv {
+    const env = this.guardedCommandEnv();
     const dir = path.dirname(this.opts.rgPath);
-    if (!path.isAbsolute(dir) || dir.includes(path.delimiter)) return process.env;
+    if (!path.isAbsolute(dir) || dir.includes(path.delimiter)) return env;
     const key = process.platform === 'win32'
-      ? Object.keys(process.env).find(name => name.toLowerCase() === 'path') ?? 'Path'
+      ? Object.keys(env).find(name => name.toLowerCase() === 'path') ?? 'Path'
       : 'PATH';
-    const inherited = process.env[key];
-    if (inherited === undefined || inherited.split(path.delimiter).includes(dir)) return process.env;
+    const inherited = env[key];
+    if (inherited === undefined || inherited.split(path.delimiter).includes(dir)) return env;
     if (this.workspace.toAgentPath(dir) === dir) this.workspace.virtualizeDirs([dir]);
-    return { ...process.env, [key]: inherited ? inherited + path.delimiter + dir : dir };
+    env[key] = inherited ? inherited + path.delimiter + dir : dir;
+    return env;
   }
 
   private async bash(args: Record<string, unknown>, signal?: AbortSignal, startedEpoch?: number): Promise<ToolResult> {

@@ -1,0 +1,13 @@
+{
+  "botImConnection:archive-lane": "0ba19a190b6258b8",
+  "botImConnection:list-lanes": "dfe56a95a3976ca4",
+  "botImConnection:reset-lane": "34a8fffa12597a55",
+  "discordBot:set-lifecycle-announcement": "7c09812ba6154516",
+  "feishuBot:set-lifecycle-announcement": "c26aff701c639e26",
+  "maker:im-chat-settings:list": "d353cd6bc58f735a",
+  "maker:im-chat-settings:resume-members": "9d265f9aa0d65531",
+  "maker:im-chat-settings:set": "a300a795736f226d",
+  "telegramBot:set-behavior": "3181096f8e7eff10",
+  "telegramBot:set-group-activation": "8efe29ebe5bcfcaf",
+  "telegramBot:set-persona": "7dac0a48ecab89a8"
+}

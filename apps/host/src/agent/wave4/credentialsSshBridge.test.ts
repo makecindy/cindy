@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -12,13 +12,18 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import Database from 'better-sqlite3';
-import { MANAGED_CONFIG_MARKER, readSshConfigDetailed } from '@cindy/maker-remote-ssh';
+import { addManagedHostWithInclude, MANAGED_CONFIG_MARKER, readSshConfigDetailed } from '@cindy/maker-remote-ssh';
+import { checkHostIpcValue, findHostIpcEntry, type HostIpcSchema } from '@cindy/maker-shared/host-ipc-registry';
 import { Session } from '../../../../../packages/maker-core/src/session.js';
+import { CLIENT_REGISTRY_DIRECTORY } from '../../../../desktop/src/main/host-cutover-launch.js';
 import { createCloudLoginWindowAdapter } from '../../../../desktop/src/main/host-window-adapters/m8CloudLoginWindow.js';
 import { createM7LocalSettingsSnapshot, type LocalSettingsWriter } from '../../../../desktop/src/main/host-window-adapters/m7LocalSettingsSnapshot.js';
 import { createCloudClientHttp } from '../../../../desktop/src/main/cloud-settings-client/transport.js';
 import { tx } from '../../../../desktop/src/main/localDb/worker/opHandlers/tx.js';
 import { PluginWriteAccessGate } from '../../../../desktop/src/main/maker-ipc/pluginWriteAccessGate.js';
+import { createProfileHostKeyStore } from '../../../../desktop/src/main/remote-ssh/profileHostKeyStore.js';
+import { sshDirectoryWriterLockPath, withSshDirectoryWriterLock } from '../../../../desktop/src/main/remote-ssh/sshDirectoryWriterLockCore.js';
+import { commitSshHostPrefs, readSshHostPrefsSnapshot, sshHostPrefsPath } from '../../../../desktop/src/main/remote-ssh/sshHostPrefsCore.js';
 import { createSshAccessController } from '../../../../desktop/src/main/ssh-access/sshAccessController.js';
 import { emptySshDeviceTarget } from '../../../../desktop/src/main/ssh-access/sshDeviceAccessRecord.js';
 import { acceptLegalTerms, createLspPreferences } from '../../../../desktop/src/main/stage5LocalPreferencesCore.js';
@@ -28,8 +33,10 @@ import { settingsWebCommandSchema } from '../../../../desktop/src/shared/setting
 import type { CloudLoginWindowState } from '../../../../desktop/src/shared/cloudLoginWindow.js';
 import { LEGAL_TERMS_VERSION } from '../../../../desktop/src/shared/legalTermsVersion.js';
 import { createCredentialStore } from '../../credentials/store.mjs';
+import { lockDomainKey } from '../../device-link/fsDomainKey.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { resolveHostRegion } from '../../profile-path.mjs';
+import { createReleasedSshLaunchFence } from '../../ssh/sshLaunchFenceCore.js';
 import { admitHostProfile } from '../handover-admission.js';
 import type { TaskRecoveryRuntime } from '../m7/taskRecoveryOwner.js';
 import {
@@ -127,7 +134,7 @@ test('registers exactly the bridged keys and fails closed when no original execu
   const bridge = createWave4CredentialsSshBridge({ window: h.window });
   const keys = Object.keys(bridge.handlers).sort();
   assert.deepEqual(keys, [...WAVE4_CREDENTIALS_CHANNELS, ...WAVE4_SSH_CHANNELS, ...WAVE4_CLOUD_WINDOW_CHANNELS].sort());
-  assert.equal(new Set(keys).size, 31);
+  assert.equal(new Set(keys).size, 32);
   for (const absent of ['auth:enter-local', 'auth:exit-local', 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade',
     'safe-storage-store', 'maker:claude-oauth:login', 'local-agent:connections', 'maker:remote-ssh:generate-key'])
     assert.equal(absent in bridge.handlers, false, absent);
@@ -218,11 +225,12 @@ async function recovery(t: TestContext) {
   db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, permission_mode TEXT, status TEXT, plan_mode_enabled INTEGER,
     updated_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, source TEXT,
     remote_host_id TEXT, orca_role TEXT, agent_kind TEXT);
-    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT, revision INTEGER);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT, revision INTEGER,
+      request_key TEXT, fingerprint TEXT, target_id TEXT, created_at INTEGER);
     CREATE TABLE messages(session_id TEXT, role TEXT);
     CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
     INSERT INTO sessions VALUES ('task','ask','active',0,1,NULL,NULL,'plugin',NULL,NULL,'codex');
-    INSERT INTO plugin_task_requests VALUES ('task','plugin','create','{}',1)`);
+    INSERT INTO plugin_task_requests VALUES ('task','plugin','create','{}',1,'key','fp','target',1)`);
   const saved = () => db.prepare('SELECT permission_mode FROM sessions').pluck().get();
   const configFile = path.join(h.dir, 'plugin-settings.json');
   fs.writeFileSync(configFile, JSON.stringify({ mode: 'ask', revision: 'cfg' }));
@@ -288,6 +296,7 @@ test('task recovery grants through the original window and live runtime', async 
 for (const reason of ['installation', 'epoch', 'navigation', 'account', 'hold'] as const) {
   test('task recovery confirmation followed by ' + reason + ' dispatches nothing', async t => {
     const f = await recovery(t);
+    assert.deepEqual(await invoke(f.h, f.bridge, 'maker:get-plugin-write-access-recovery', 'task', 'task'), { granted: false, available: true });
     f.state.atConfirm = () => {
       if (reason === 'installation') f.state.install = 'approval-2';
       else if (reason === 'epoch') f.runtime.clientEpoch++;
@@ -372,6 +381,197 @@ for (const reason of ['hold', 'navigation', 'account', 'lease'] as const) {
     assert.equal(f.counts.reloads, 0);
   });
 }
+
+const packagedRelease = { version: '0.1.200', commit: 'c'.repeat(40) };
+
+function attachToPackagedHost(f: Awaited<ReturnType<typeof sshFixture>>, release: { version: string; commit: string } | null = packagedRelease) {
+  Object.assign(f.ports.directory, { captureLaunchFence: createReleasedSshLaunchFence(() => release) });
+  const homeDir = path.dirname(f.sshDir);
+  const lockPath = sshDirectoryWriterLockPath(homeDir)!;
+  const hostKeys = createProfileHostKeyStore(f.h.root);
+  const prefsFile = sshHostPrefsPath(f.h.root);
+  const files = [f.userConfig, f.managed, prefsFile, hostKeys.filePath];
+  const bytes = () => Promise.all(files.map(file => fsp.readFile(file, 'utf8').catch(() => null)));
+  const desktopPin = (i: number, hold?: { entered(): void; until: Promise<void> }) => withSshDirectoryWriterLock(async () => {
+    hostKeys.reload();
+    const alias = 'cindy-device-' + i;
+    hold?.entered();
+    await hold?.until;
+    await hostKeys.pin(alias, 'SHA256:device-' + i, await hostKeys.get(alias));
+    await addManagedHostWithInclude({ id: 'device-' + i, hostname: 'device-' + i + '.invalid', port: 22, user: 'someuser',
+      authMethod: 'key', identityFile: path.join(f.h.root, 'ssh-access', 'id_ed25519'), hostKeyAlias: alias,
+      strictHostKeyChecking: true, source: 'ssh-config', managedByCindy: true }, f.userConfig, f.managed);
+    await commitSshHostPrefs(f.h.root, { type: 'patch', hostId: 'device-' + i, patch: { displayName: 'Device ' + i } },
+      { warn() {} }, { assertWritable() {} });
+  }, { lockPath });
+  return { lockPath, hostKeys, bytes, desktopPin };
+}
+
+const code = (error: unknown) => (error as { code?: unknown }).code;
+
+test('the attached Desktop and a packaged Host contend for the same SSH directory lock', async t => {
+  const f = await sshFixture(t);
+  const homeDir = path.dirname(f.sshDir);
+  const { lockPath } = attachToPackagedHost(f);
+  const domain = lockDomainKey('ssh-directory-writer', () => ({ homedir: homeDir }));
+  assert.equal(domain.kind, 'key');
+  assert.equal(domain.kind === 'key' && domain.lockPath, lockPath);
+});
+
+test('Host SSH edits and attached Desktop device pins interleave without losing entries', async t => {
+  const f = await sshFixture(t);
+  const { hostKeys, desktopPin } = attachToPackagedHost(f);
+  const original = f.ports.pool.get('fixture')!;
+  const known = new Map<string, unknown>();
+  Object.assign(f.ports.pool, { get: (id: string) => id === 'fixture' ? original : known.get(id) });
+  let sawBusy!: () => void;
+  const busySeen = new Promise<void>(resolve => { sawBusy = resolve; });
+  let busy = 0;
+  const hostWrite = async (channel: 'maker:remote-ssh:add' | 'maker:remote-ssh:update' | 'maker:remote-ssh:remove', payload: { id: string }) => {
+    for (;;) {
+      try {
+        await invoke(f.h, f.bridge, channel, 'ssh', payload);
+        break;
+      } catch (error) {
+        if (code(error) !== 'SSH_CONFIG_CONCURRENT_MODIFICATION' || busy > 500) throw error;
+        busy++;
+        sawBusy();
+        await new Promise(resolve => setTimeout(resolve, 2));
+      }
+    }
+    if (channel !== 'maker:remote-ssh:add') return;
+    const parsed = await readSshConfigDetailed(f.userConfig, { managedConfigPath: f.managed });
+    const config = parsed.hosts.find(entry => entry.id === payload.id)!;
+    known.set(payload.id, { ...original, id: payload.id, config });
+  };
+  let entered!: () => void;
+  const inside = new Promise<void>(resolve => { entered = resolve; });
+  const desktop = (async () => {
+    await desktopPin(0, { entered, until: busySeen });
+    for (const i of [1, 2, 3]) {
+      await desktopPin(i);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  })();
+  const host = (async () => {
+    await inside;
+    await hostWrite('maker:remote-ssh:add', { id: 'host-0', hostname: 'host-0.invalid', user: 'someuser' } as { id: string });
+    await hostWrite('maker:remote-ssh:add', { id: 'host-1', hostname: 'host-1.invalid', user: 'someuser' } as { id: string });
+    await hostWrite('maker:remote-ssh:update', f.edit);
+    await hostWrite('maker:remote-ssh:add', { id: 'host-2', hostname: 'host-2.invalid', user: 'someuser' } as { id: string });
+    await hostWrite('maker:remote-ssh:remove', { id: 'host-0' });
+  })();
+  await Promise.all([host, desktop]);
+  assert.ok(busy > 0);
+  const parsed = await readSshConfigDetailed(f.userConfig, { managedConfigPath: f.managed });
+  assert.equal(parsed.diagnostic, null);
+  assert.deepEqual(parsed.hosts.map(entry => entry.id).sort(),
+    ['device-0', 'device-1', 'device-2', 'device-3', 'fixture', 'host-1', 'host-2']);
+  assert.equal(parsed.hosts.find(entry => entry.id === 'fixture')!.hostname, 'edited.invalid');
+  assert.equal((await fsp.readFile(f.userConfig, 'utf8')).split(/\r?\n/).filter(line => /^Include\s/.test(line)).length, 1);
+  hostKeys.reload();
+  assert.deepEqual([...(await hostKeys.readSnapshot()).entries()].sort(),
+    [0, 1, 2, 3].map(i => ['cindy-device-' + i, 'SHA256:device-' + i]));
+  const { prefs } = readSshHostPrefsSnapshot(f.h.root, { warn() {} }, true);
+  for (const i of [0, 1, 2, 3]) assert.equal(prefs['device-' + i]?.displayName, 'Device ' + i);
+  assert.equal(prefs['host-0'], undefined);
+  assert.equal(f.counts.connects, 0);
+});
+
+test('Host SSH edits fail closed without writing while the attached Desktop holds the SSH directory lock', async t => {
+  const f = await sshFixture(t);
+  const { bytes, desktopPin, lockPath } = attachToPackagedHost(f);
+  const before = await bytes();
+  let release!: () => void;
+  let entered!: () => void;
+  const inside = new Promise<void>(resolve => { entered = resolve; });
+  const held = withSshDirectoryWriterLock(async () => {
+    entered();
+    await new Promise<void>(resolve => { release = resolve; });
+  }, { lockPath });
+  await inside;
+  try {
+    for (const [channel, payload] of [['maker:remote-ssh:update', f.edit], ['maker:remote-ssh:add', { ...f.edit, id: 'other' }],
+      ['maker:remote-ssh:remove', { id: 'fixture' }]] as const) {
+      await assert.rejects(invoke(f.h, f.bridge, channel, 'ssh', payload), error => code(error) === 'SSH_CONFIG_CONCURRENT_MODIFICATION');
+    }
+    assert.deepEqual(await bytes(), before);
+    assert.equal(f.counts.reloads, 0);
+  } finally {
+    release();
+    await held;
+  }
+  await desktopPin(0);
+  await invoke(f.h, f.bridge, 'maker:remote-ssh:update', 'ssh', f.edit);
+  assert.match(await fsp.readFile(f.managed, 'utf8'), /edited\.invalid[\s\S]*device-0\.invalid|device-0\.invalid[\s\S]*edited\.invalid/);
+  assert.equal(f.counts.reloads, 1);
+});
+
+test('Host SSH edits accept an attached client registration and refuse a live standalone Desktop on the same profile', async t => {
+  const f = await sshFixture(t);
+  const { bytes } = attachToPackagedHost(f);
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
+  t.after(() => { child.kill(); });
+  await once(child, 'spawn');
+  const register = async (directory: string, record: object) => {
+    await fsp.mkdir(path.join(directory, '.dev-instances'), { recursive: true, mode: 0o700 });
+    const file = path.join(directory, '.dev-instances', child.pid + '.json');
+    await fsp.writeFile(file, JSON.stringify({ pid: child.pid, userDataDir: directory, ...record }));
+    return file;
+  };
+  await register(path.join(f.h.root, CLIENT_REGISTRY_DIRECTORY), { runtime: 'client' });
+  await invoke(f.h, f.bridge, 'maker:remote-ssh:update', 'ssh', f.edit);
+  assert.match(await fsp.readFile(f.managed, 'utf8'), /edited\.invalid/);
+  const standalone = await register(f.h.root, {});
+  const before = await bytes();
+  for (const [channel, payload] of [['maker:remote-ssh:add', { ...f.edit, id: 'other' }], ['maker:remote-ssh:remove', { id: 'fixture' }]] as const) {
+    await assert.rejects(invoke(f.h, f.bridge, channel, 'ssh', payload), error => code(error) === 'UNSUPPORTED_CAPABILITY');
+  }
+  assert.deepEqual(await bytes(), before);
+  await fsp.rm(standalone);
+  await invoke(f.h, f.bridge, 'maker:remote-ssh:add', 'ssh', { ...f.edit, id: 'other' });
+  assert.match(await fsp.readFile(f.managed, 'utf8'), /Host other/);
+});
+
+for (const release of [null, { version: '0.1.200', commit: '' }, { version: '', commit: 'c'.repeat(40) }]) {
+  test('Host SSH edits stay unavailable without a packaged release identity (' + JSON.stringify(release) + ')', async t => {
+    const f = await sshFixture(t);
+    const { bytes } = attachToPackagedHost(f, release);
+    const before = await bytes();
+    for (const [channel, payload] of [['maker:remote-ssh:update', f.edit], ['maker:remote-ssh:add', { ...f.edit, id: 'other' }],
+      ['maker:remote-ssh:remove', { id: 'fixture' }]] as const) {
+      await assert.rejects(invoke(f.h, f.bridge, channel, 'ssh', payload), error => code(error) === 'UNSUPPORTED_CAPABILITY');
+    }
+    assert.deepEqual(await bytes(), before);
+    assert.equal(f.counts.reloads, 0);
+  });
+}
+
+test('SSH host write contracts accept the settings page payloads and reply with the list host shape', () => {
+  const entry = (channel: string) => findHostIpcEntry(channel)!;
+  const [add, update, remove, list] = ['maker:remote-ssh:add', 'maker:remote-ssh:update', 'maker:remote-ssh:remove',
+    'maker:remote-ssh:list'].map(entry);
+  const base = { id: 'studio', displayName: 'Studio', hostname: '192.0.2.10', user: 'someuser', port: 22, authMethod: 'key' as const,
+    identityFile: '~/.ssh/id_ed25519' };
+  const proxies = [null, { enabled: true, mode: 'env', proxyUrl: 'http://127.0.0.1:7890' },
+    { enabled: true, mode: 'tunnel', localHost: '127.0.0.1', localPort: 7890, remotePort: 17890 }];
+  for (const agentProxy of proxies) {
+    assert.equal(checkHostIpcValue(add!.params[0]!, { ...base, identityFile: undefined, agentProxy }), null);
+    assert.equal(checkHostIpcValue(update!.params[0]!, { ...base, identityFileUnchanged: true, agentProxy }), null);
+  }
+  assert.notEqual(checkHostIpcValue(add!.params[0]!, { ...base, identityFileUnchanged: true }), null);
+  assert.notEqual(checkHostIpcValue(add!.params[0]!, { ...base, agentProxy: { enabled: true, mode: 'tunnel', proxyUrl: 'x' } }), null);
+  assert.equal(checkHostIpcValue(remove!.params[0]!, { id: 'studio' }), null);
+  assert.notEqual(checkHostIpcValue(remove!.params[0]!, { id: 'studio', force: true }), null);
+  assert.equal(checkHostIpcValue(remove!.result, { ok: true }), null);
+  const listHost = (list!.result as unknown as { properties: { hosts: { items: HostIpcSchema } } }).properties.hosts.items;
+  for (const saved of [add!, update!]) {
+    const variants = (saved.result as { variants: readonly HostIpcSchema[] }).variants;
+    assert.deepEqual((variants[0] as unknown as { properties: { host: HostIpcSchema } }).properties.host, listHost);
+    assert.equal(checkHostIpcValue(saved.result, { ok: true }), null);
+    assert.equal(saved.access, 'write');
+  }
+});
 
 test('SSH device hosts restore requires the same device authority instance until publication', async t => {
   const f = await sshFixture(t);
@@ -788,7 +988,7 @@ test('SSH settings refuse an absent launch fence before reading the user configu
   const read = t.mock.method(fsp, 'readFile');
   const bridge = createWave4CredentialsSshBridge({ window: f.h.window, ssh: f.ports });
   for (const action of ['add', 'update', 'remove'] as const)
-    await assert.rejects(invoke(f.h, bridge, `maker:remote-ssh:${action}`, 'ssh', f.edit), /disabled/);
+    await assert.rejects(invoke(f.h, bridge, `maker:remote-ssh:${action}`, 'ssh', f.edit), /UNSUPPORTED_CAPABILITY/);
   assert.ok(!read.mock.calls.some(call => String(call.arguments[0]) === f.managed));
   assert.equal(f.counts.reloads, 0);
 });
@@ -962,6 +1162,38 @@ test('SSH add detects a same-byte managed file replacement before publication', 
   assert.equal(f.counts.reloads, 0);
 });
 
+for (const pattern of ['cindy.conf', '*.conf']) {
+  test('SSH first add accepts its own new Include match for ' + pattern, async t => {
+    const f = await sshFixture(t);
+    fs.unlinkSync(f.managed);
+    fs.writeFileSync(f.userConfig, 'Include ' + pattern + '\n');
+    fs.writeFileSync(path.join(f.sshDir, 'team.conf'), 'Host other\n    HostName other.invalid\n');
+    await invoke(f.h, f.bridge, 'maker:remote-ssh:add', 'ssh', { ...f.edit, id: 'another' });
+    const view = await readSshConfigDetailed(f.userConfig, { managedConfigPath: f.managed });
+    assert.equal(view.hosts.filter(host => host.id === 'another' && host.managedByCindy).length, 1);
+    assert.equal(f.counts.reloads, 1);
+    assert.equal(f.counts.connects, 0);
+  });
+}
+
+test('SSH first add rejects a second new Include match during publication', async t => {
+  const f = await sshFixture(t);
+  fs.unlinkSync(f.managed);
+  fs.writeFileSync(f.userConfig, 'Include *.conf\n');
+  const other = path.join(f.sshDir, 'other.conf');
+  const rename = fsp.rename;
+  t.mock.method(fsp, 'rename', async (...args: Parameters<typeof rename>) => {
+    await rename(...args);
+    if (args[1] === f.managed) fs.writeFileSync(other, 'Host other\n');
+  });
+  await assert.rejects(invoke(f.h, f.bridge, 'maker:remote-ssh:add', 'ssh', { ...f.edit, id: 'another' }),
+    /SSH_CONFIG_CONCURRENT_MODIFICATION/);
+  assert.equal(fs.readFileSync(other, 'utf8'), 'Host other\n');
+  assert.equal(fs.readFileSync(f.managed, 'utf8'), '');
+  assert.equal(fs.readFileSync(f.userConfig, 'utf8'), 'Include *.conf\n');
+  assert.equal(f.counts.reloads, 0);
+});
+
 for (const alias of [false, true]) {
   test('SSH add accepts its own publication and retains an unrelated Include, alternate spelling ' + alias, async t => {
     const f = await sshFixture(t);
@@ -1020,4 +1252,18 @@ test('SSH add rejects a replacement with identical bytes during Include publicat
   assert.deepEqual(fs.readFileSync(f.managed), fs.readFileSync(f.managed + '.prior'));
   assert.equal(fs.readFileSync(f.userConfig, 'utf8'), original);
   assert.equal(f.counts.reloads, 0);
+});
+
+test('the task bridge cannot borrow another registered window observation', async t => {
+  const f = await recovery(t);
+  f.h.open('other');
+  const get = 'maker:get-plugin-write-access-recovery';
+  const retry = 'maker:retry-plugin-write-access';
+  assert.deepEqual(await invoke(f.h, f.bridge, get, 'task', 'task'), { granted: false, available: true });
+  await assert.rejects(invoke(f.h, f.bridge, retry, 'other', 'task'), /Task permission request changed/);
+  assert.equal(f.effects.confirms, 0);
+  assert.equal(f.saved(), 'ask');
+  assert.deepEqual(await invoke(f.h, f.bridge, retry, 'task', 'task'),
+    { granted: true, available: false, mode: 'acceptEdits' });
+  assert.equal(f.effects.confirms, 1);
 });

@@ -34,6 +34,8 @@ import {
   getReviewCommitDropdownCompletionEffect,
   getReviewCommitActionDisabledReason,
   getReviewToolbarLayout,
+  getTurnReviewPartialNotice,
+  LastTurnEmptyState,
   lastTurnDiscardableDiffs,
   lastTurnStageableTargets,
   partialAllowed,
@@ -560,6 +562,49 @@ describe('ReviewTabBody branch base dropdown', () => {
 });
 
 describe('ReviewTabBody refresh control', () => {
+  it('retries an incomplete empty turn and offers the branch only after a confirmed empty read', () => {
+    const actions = { onRefresh: vi.fn(), onBranch: vi.fn(), error: null };
+    const view = render(createElement(LastTurnEmptyState, { ...actions, partial: true }));
+    expect(screen.getByText('rightSidebar.review.errorTitle')).toBeTruthy();
+    expect(screen.queryByText('rightSidebar.review.lastTurnEmpty.title')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.refresh' }));
+    expect(actions.onRefresh).toHaveBeenCalledTimes(1);
+    expect(actions.onBranch).not.toHaveBeenCalled();
+    view.rerender(createElement(LastTurnEmptyState, { ...actions, partial: false }));
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.lastTurnEmpty.action' }));
+    expect(actions.onBranch).toHaveBeenCalledTimes(1);
+    view.rerender(createElement(LastTurnEmptyState, { ...actions, partial: false, outsideWorkspace: true }));
+    expect(screen.getByText('chat.turnChanges.outsideWorkingDirectory')).toBeTruthy();
+    expect(screen.queryByText('rightSidebar.review.lastTurnEmpty.desc')).toBeNull();
+  });
+
+  it('classifies turn review partial notices by actual reason and failure severity', () => {
+    expect(getTurnReviewPartialNotice('last-turn', [])).toEqual({
+      key: 'chat.turnChanges.partial',
+      isWarning: true,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['opaque-tool'])).toEqual({
+      key: 'rightSidebar.review.turn.partialNotice',
+      isWarning: false,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['outside-workspace'])).toEqual({
+      key: 'chat.turnChanges.outsideWorkingDirectory',
+      isWarning: false,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['concurrent-workspace'])).toEqual({
+      key: 'chat.turnChanges.partial',
+      isWarning: false,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['outside-workspace', 'turn-failed'])).toEqual({
+      key: 'chat.turnChanges.partial',
+      isWarning: true,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['opaque-tool', 'read-failed'])).toEqual({
+      key: 'rightSidebar.review.turn.partialNotice',
+      isWarning: true,
+    });
+  });
+
   it('uses a descriptive aria label and shows pending state', () => {
     const onRefresh = vi.fn();
     render(

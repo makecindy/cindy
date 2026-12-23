@@ -1,10 +1,12 @@
+import { clearComposerDraft, saveComposerDraft } from '@/session/composerDraftStore';
+import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { clampLiveRowCreatedAt, listMessagesWithPayloadRetry } from '@/session/messagePaging';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
-import { MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
+import { buildMobileToolInputDetail, MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
-import { remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { countRemoteSessionStoreSubscribers, remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSessionLinkDeviceId } from '@/session/sessionLinks';
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
@@ -450,6 +452,26 @@ describe('remoteSessionStore', () => {
       },
     });
   });
+
+  it.each(['setMessages', 'setLatestMessageWindow', 'mergeMessages'] as const)(
+    'keeps large completed inputs compact when %s receives the same source rows again', (write) => {
+      const full = { payload: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) };
+      const rows: RemoteMessage[] = [
+        { ...message('use', 's1'), role: 'tool_use', toolUseId: 'tool-1',
+          content: { toolName: 'WebFetch', toolUseId: 'tool-1', input: full } },
+        { ...message('result', 's1'), role: 'tool_result', toolUseId: 'tool-1', content: 'finished',
+          createdAt: '2026-01-01T00:00:01.000Z' },
+      ];
+      for (let i = 0; i < 2; i += 1) {
+        remoteSessionStore[write]('s1', rows);
+        const stored = remoteSessionStore.getMessages('s1')[0];
+        expect(stored.mobileToolInputProjection?.toolUseMessageId).toBe('use');
+        expect(stored.content).toMatchObject({ input: null, mobilePayloadProjected: true });
+        expect(buildMobileToolInputDetail(rows, stored.mobileToolInputProjection!)?.body)
+          .toBe(JSON.stringify(full, null, 2));
+      }
+    },
+  );
 
   it('normalizes same-timestamp messages by host rowid', () => {
     const createdAt = '2026-01-01T00:00:00.000Z';
@@ -4145,6 +4167,62 @@ describe('remoteSessionStore', () => {
     unsubscribe();
   });
 
+  describe('state remembered for grouping while a computer is offline', () => {
+    const remembered = () => [...remoteSessionStore.getOfflineInboxSignals().keys()].sort();
+
+    beforeEach(() => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1'), session('s2')]);
+      remoteSessionStore.setDeviceSessions('dev-2', 'Mac mini', [session('s3')]);
+      for (const [id, deviceId] of [['s1', 'dev-1'], ['s2', 'dev-1'], ['s3', 'dev-2']]) {
+        pushMakerStatus(id, { isRunning: true }, deviceId);
+      }
+      remoteSessionStore.markDevicesOffline(['dev-1', 'dev-2']);
+      expect(remembered()).toEqual(['s1', 's2', 's3']);
+    });
+
+    it.each([
+      ['a complete list of active tasks', { format: 'active-sessions-v2', sessions: [] }],
+      ['the older partial list', [{ sessionId: 's1', isTurnRunning: true }]],
+      ['an older list with nothing active', []],
+    ])('is dropped for that computer only once it answers with %s', (_answer, response) => {
+      const notify = vi.fn();
+      const unsubscribe = remoteSessionStore.subscribeHomeStatus(notify);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', response);
+      expect(remembered()).toEqual(['s3']);
+      expect(notify).toHaveBeenCalled();
+      unsubscribe();
+    });
+
+    it('is kept when the computer is reachable but its active tasks could not be read', () => {
+      const notify = vi.fn();
+      const unsubscribe = remoteSessionStore.subscribeHomeStatus(notify);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', null);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', { format: 'unreadable' });
+      expect(remembered()).toEqual(['s1', 's2', 's3']);
+      expect(notify).not.toHaveBeenCalled();
+      unsubscribe();
+    });
+
+    it.each([
+      ['a run status', () => pushMakerStatus('s1', { isRunning: false })],
+      ['an activity push', () => remoteSessionStore.applySessionActivity('dev-1', {
+        sessionId: 's1', phase: 'completed', attention: true,
+      })],
+      ['a message sent from this phone', () => remoteSessionStore.setSessionRunning('s1', true)],
+      ['its removal', () => remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s2')])],
+    ])('is dropped for one task by %s', (_event, apply) => {
+      apply();
+      expect(remembered()).toEqual(['s2', 's3']);
+    });
+
+    it('is dropped with the computer and with the account', () => {
+      remoteSessionStore.removeDevice('dev-1');
+      expect(remembered()).toEqual(['s3']);
+      remoteSessionStore.clear();
+      expect(remembered()).toEqual([]);
+    });
+  });
+
   it('still zeros leftover live metrics when a new turn starts without them', () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     pushMakerStatus('s1', {
@@ -4887,6 +4965,7 @@ describe('remoteSessionStore', () => {
   });
 
   it('applies realtime message and interaction pushes', () => {
+    expect(remoteSessionStore.hasKnownPendingInteractions('s1', 'dev-1')).toBe(false);
     remoteSessionStore.applyRemotePush('dev-1', 'local-db:messages:created', {
       sessionId: 's1',
       message: message('m1', 's1'),
@@ -4905,6 +4984,8 @@ describe('remoteSessionStore', () => {
     });
 
     expect(remoteSessionStore.getPendingInteractions('s1')).toHaveLength(0);
+    expect(remoteSessionStore.hasKnownPendingInteractions('s1', 'dev-1')).toBe(true);
+    expect(remoteSessionStore.hasKnownPendingInteractions('s1', 'other-device')).toBe(false);
   });
 
   it('reconciles untouched requests while preserving a push and a dismissal not yet in the store', async () => {
@@ -6359,9 +6440,9 @@ describe('remoteSessionStore', () => {
 });
 
 describe('maker:session-model-pref:changed push 路由', () => {
-  it('路由进 sessionModelMirror(镜像可读),非法 payload 静默忽略', async () => {
-    const { makeSessionMirrorAccessors, clearSessionMirror } = await import('@/session/sessionModelMirror');
-    const acc = makeSessionMirrorAccessors('s-pref', vi.fn());
+  it('记到发来推送的那台电脑名下，之后在它上面开的任务都能读到', async () => {
+    const { draftModelMemoryFor, __resetForTest } = await import('@/session/draftModelMemory');
+    __resetForTest();
     remoteSessionStore.applyRemotePush('dev-1', 'maker:session-model-pref:changed', {
       sessionId: 's-pref',
       agent: 'codex',
@@ -6370,12 +6451,10 @@ describe('maker:session-model-pref:changed push 路由', () => {
       effort: 'xhigh',
       fast: true,
     });
-    expect(acc.getEffort('codex', 'xd', 'gpt-5.5')).toBe('xhigh');
-    expect(acc.getFast('codex', 'xd', 'gpt-5.5')).toBe(true);
-
-    remoteSessionStore.applyRemotePush('dev-1', 'maker:session-model-pref:changed', { nope: 1 });
-    expect(acc.getEffort('codex', 'xd', 'nope')).toBeUndefined();
-    clearSessionMirror('s-pref');
+    expect(draftModelMemoryFor('dev-1').getEffort('codex', 'xd', 'gpt-5.5')).toBe('xhigh');
+    expect(draftModelMemoryFor('dev-1').getFast('codex', 'xd', 'gpt-5.5')).toBe(true);
+    expect(draftModelMemoryFor('dev-2').getEffort('codex', 'xd', 'gpt-5.5')).toBeUndefined();
+    __resetForTest();
   });
 });
 
@@ -6955,6 +7034,47 @@ describe('任务消息内存治理', () => {
       sessionId: 's1', listMessage: true, message: messageAt('s1-new', 's1', '2026-01-01T01:00:00.000Z'),
     });
     expect(remoteSessionStore.getMessages('s1')).toHaveLength(121);
+  });
+
+  it('reclaims only idle message windows under memory pressure, retaining visible, running, interactive, draft and unsent work', () => {
+    const ids = ['visible', 'busy', 'interactive', 'draft', 'unsent', 'queued', 'local', 'idle'];
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', ids.map(id => session(id)));
+    remoteSessionStore.enterSessionMessageDetail('visible');
+    remoteSessionStore.setSessionRunning('busy', true);
+    remoteSessionStore.setPendingInteractions('interactive', [pending('plan_review', 'review')]);
+    remoteSessionStore.setInputProjection('queued', projection('queued'));
+    saveComposerDraft('draft', 'not sent');
+    const work = remoteSessionStore.acquireSessionMessageWork('unsent', true);
+    try {
+      for (const id of ids) remoteSessionStore.setMessages(id, manyMessages(id, 10));
+      const local = { ...message('local-only', 'local'), id: '', role: 'user' as const };
+      remoteSessionStore.setMessages('local', [local]);
+      expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(1);
+      expect(remoteSessionStore.getMessages('idle')).toHaveLength(0);
+      expect(remoteSessionStore.getMessages('local')).toEqual([local]);
+      expect(remoteSessionStore.getInputProjection('queued').pendingQueue[0]?.clientId).toBe('q-1');
+      for (const id of ['visible', 'busy', 'interactive', 'draft', 'unsent', 'queued']) {
+        expect(remoteSessionStore.getMessages(id), id).toHaveLength(10);
+      }
+      expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(0);
+    } finally {
+      clearComposerDraft('draft');
+      work.release();
+    }
+  });
+
+  it('protects the focused task while its detail lease is being reacquired on resume', () => {
+    const release = focusRecoverySession('dev-1', 'focus');
+    try {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('focus'), session('idle')]);
+      for (const id of ['focus', 'idle']) remoteSessionStore.setMessages(id, manyMessages(id, 4));
+      expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(1);
+      expect(remoteSessionStore.getMessages('focus')).toHaveLength(4);
+      expect(remoteSessionStore.getMessages('idle')).toHaveLength(0);
+    } finally {
+      release();
+    }
+    expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(1);
   });
 
   it('regular 全局 LRU 不淘汰当前详情，且总量压回约 800 条', () => {
@@ -8707,4 +8827,39 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       off();
     }
   });
+});
+
+it('keeps the raw remote Worker and invalidates list membership when the binding is cleared', () => {
+  remoteSessionStore.clear();
+  try {
+    const row = {
+      ...session('entity'), orcaRole: null,
+      orcaRemoteLead: { leadDeviceId: 'a', leadDeviceName: 'A', leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
+    };
+    remoteSessionStore.setDeviceSessions('exec', 'Execution', [row]);
+    expect(remoteSessionStore.getDeviceSessions('exec')[0].orcaRemoteLead).toEqual(row.orcaRemoteLead);
+    const epoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch('exec');
+    remoteSessionStore.applySessionPatch('exec', row.id, { orcaRemoteLead: null });
+    expect(remoteSessionStore.captureDeviceSessionListMembershipEpoch('exec')).toBeGreaterThan(epoch);
+    expect(remoteSessionStore.getDeviceSessions('exec')[0].orcaRemoteLead).toBeNull();
+  } finally {
+    remoteSessionStore.clear();
+  }
+});
+
+it('counts every kind of store subscriber and forgets the ones that left', () => {
+  const before = countRemoteSessionStoreSubscribers();
+  const listener = () => undefined;
+  const releases = [
+    remoteSessionStore.subscribe(listener),
+    remoteSessionStore.subscribeHomeStatus(listener),
+    remoteSessionStore.subscribeSessionCatalog(listener),
+    remoteSessionStore.subscribeSessionMessages('held', listener),
+    remoteSessionStore.subscribeSessionRunning('held', listener),
+    remoteSessionStore.subscribeSessionUsage('held', listener),
+    remoteSessionStore.subscribeSessionMessagePreview('held', listener),
+  ];
+  expect(countRemoteSessionStoreSubscribers()).toBe(before + releases.length);
+  releases.forEach(release => release());
+  expect(countRemoteSessionStoreSubscribers()).toBe(before);
 });

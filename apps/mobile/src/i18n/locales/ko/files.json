@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "모두 공유 / 저장",
+    "showAll": "모든 파일 보기",
     "titleFallback": "원격 파일",
     "workdirSuffix": " · 작업 디렉터리",
     "footerOnline": "연결됨 · 실시간 동기화",
@@ -101,6 +103,9 @@
     "downloadFailed": "다운로드에 실패했습니다",
     "fetchingVideo": "컴퓨터에서 동영상을 가져오는 중…",
     "fetchingAudio": "컴퓨터에서 오디오를 가져오는 중…",
+    "pauseVideo": "동영상 일시 정지",
+    "fullscreenVideo": "전체 화면",
+    "videoControls": "재생 컨트롤 표시 또는 숨기기",
     "videoBuffering": "버퍼링 중…",
     "videoBufferingPercent": "버퍼링 중 {{percent}}%",
     "fetchAvFailed": "가져오기에 실패했습니다: {{detail}}",
@@ -116,6 +121,7 @@
     "readFailed": "읽기에 실패했습니다",
     "truncated2mb": "파일이 2 MB를 초과합니다. 처음 2 MB만 표시합니다",
     "truncatedLines": "처음 {{lines}}줄만 표시합니다",
+    "truncatedLongLines": "긴 줄은 처음 {{limit}}자만 표시합니다",
     "htmlUpdateMobile": "웹페이지를 미리 보려면 이 휴대폰의 Cindy를 업데이트하세요. 소스는 계속 볼 수 있습니다.",
     "htmlUpdateDesktop": "웹페이지를 미리 보려면 연결된 컴퓨터의 Cindy를 업데이트하세요.",
     "htmlSnapshotTooLarge": "폴더가 너무 큽니다. 웹페이지와 리소스를 더 작은 폴더로 옮긴 후 다시 시도하세요.",

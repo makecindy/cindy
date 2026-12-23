@@ -132,6 +132,7 @@ vi.mock('@/hooks/useCodexAuth', () => ({
 }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }),
 }));
 

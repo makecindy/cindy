@@ -41,8 +41,8 @@ import { bindLinkedProviderShares, ensureLinkedProviderShares, linkedProviderSha
   linkedProviderShareSessionSocket, stopLinkedProviderShares } from './agentNetLinkedShares.js';
 import { createProviderShareApi, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
 import {
-  isTransientProviderListFailure, providerListConfirmationAfterFailure, providerListTime,
-  remainingAuthorityGraceMs, type ProviderListConfirmed, type ProviderListTime,
+  captureProviderShareMemberCommitFrom, isTransientProviderListFailure, matchesProviderShareMember, providerListConfirmationAfterFailure,
+  providerListTime, remainingAuthorityGraceMs, type ProviderListConfirmed, type ProviderListTime, type ProviderShareMemberIdentity,
 } from './providerShareListAuthority.js';
 import { createLogger } from '../logger.js';
 import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
@@ -434,6 +434,7 @@ function dropConnection(state: Session, key: string): void {
 function reviveMemberConnection(state: Session, route: AgentNetSharingRoute): void {
   const key = keyOf(route.kind, route.resourceId);
   if (!route.memberId || route.retired || state.connections.get(key)?.getConnectionIssue()?.kind !== 'device-removed') return;
+  if ((state.transportControls.get(key)?.serverRetryAt ?? 0) > Date.now()) return;
   dropConnection(state, key); installRoute(state, route);
 }
 function signer(identity: Identity) {
@@ -1266,58 +1267,17 @@ export function invalidateAgentNetProviderListAuthority(received: boolean): void
   }
 }
 
-export interface ProviderShareMemberIdentity {
-  sourceKey: string;
-  shareId: string;
-  providerId: string;
-  hostDeviceId: string;
-  memberId: string;
-  joinedAt: string;
-}
-export interface ProviderShareMemberCommit {
-  member?: ProviderShareMemberIdentity;
-  isCurrent(): boolean;
-  allowsResume(): boolean;
-}
-function matchesMemberShare(share: ProviderShareOwned, member: ProviderShareMemberIdentity): boolean {
-  return share.shareId === member.shareId && share.providerId === member.providerId && share.hostDeviceId === member.hostDeviceId;
-}
+export type { ProviderShareMemberCommit, ProviderShareMemberIdentity } from './providerShareListAuthority.js';
 export function captureAgentNetProviderShareMemberCommit(memberId: string, route?: AgentNetSharingRoute | null) {
   const key = providerListKey(false, route), state = providerAuthority;
-  const health = state?.providerListHealth.get(key), revision = health?.revision;
-  const original = (state?.lists.get(key) as ProviderShareOwned[] | undefined)?.find(share => share.members.some(member => member.memberId === memberId));
-  const saved = original?.members.find(member => member.memberId === memberId);
-  const member = original && saved ? { sourceKey: key, shareId: original.shareId, providerId: original.providerId,
-    hostDeviceId: original.hostDeviceId, memberId, joinedAt: saved.joinedAt } : undefined;
-  const matchesCached = () => !!member && providerAuthority === state && state?.key === providerAuthorityOwnerKey()
-    && (state.lists.get(key) as ProviderShareOwned[] | undefined)?.some(share => matchesMemberShare(share, member)
-      && share.members.some(row => row.memberId === memberId && row.joinedAt === member.joinedAt)) === true;
-  const removalCurrent = () => !!member && providerAuthority === state && state?.key === providerAuthorityOwnerKey()
-    && !(state.lists.get(key) as ProviderShareOwned[] | undefined)?.some(share => share.shareId === member.shareId
-      && share.members.some(row => row.memberId === memberId && (!matchesMemberShare(share, member) || row.joinedAt !== member.joinedAt)));
-  const quiescent = health?.confirmed && revision === health.evidenceRevision;
-  return (status: 'active' | 'paused' | 'removed'): ProviderShareMemberCommit => {
-    if (!state || !member || !(status === 'removed' ? removalCurrent() : matchesCached())) {
-      return { member, isCurrent: () => false, allowsResume: () => false };
-    }
-    const current = state.providerListHealth.get(key);
-    const resume = !!quiescent && current === health && current?.revision === revision;
-    const next = current && { ...current, revision: current.revision + 1, invalidatedRevision: current.revision + 1 };
-    if (next) state.providerListHealth.set(key, next);
-    if (status !== 'active' || resume) {
-      state.lists.set(key, ((state.lists.get(key) ?? []) as ProviderShareOwned[]).map(share => !matchesMemberShare(share, member) ? share : ({ ...share,
-        members: share.members.flatMap(row => row.memberId !== memberId || row.joinedAt !== member.joinedAt ? [row]
-          : status === 'removed' ? [] : [{ ...row, status }]),
-      })));
-      if (status !== 'active' && session?.providerListHealth === state.providerListHealth) {
-        for (const read of session.providerListReads) if (read.key === key) (read.memberChanges ??= []).push({ member, status });
-      }
-    }
-    const isCurrent = status === 'removed' ? removalCurrent : matchesCached;
-    return { member, isCurrent, allowsResume: () => resume && isCurrent() && !!next?.confirmed
-      && state.providerListHealth.get(key) === next && next.revision === (revision ?? 0) + 1
-      && remainingAuthorityGraceMs(next.confirmed) > 0 };
-  };
+  return captureProviderShareMemberCommitFrom(state && {
+    key, state,
+    current: () => providerAuthority === state && state.key === providerAuthorityOwnerKey(),
+    recordChange(member, status) {
+      if (session?.providerListHealth !== state.providerListHealth) return;
+      for (const read of session.providerListReads) if (read.key === key) (read.memberChanges ??= []).push({ member, status });
+    },
+  }, memberId);
 }
 
 async function listLegacyProviderSharesWithoutVault(
@@ -1605,7 +1565,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
       }
       let listed = result.value as unknown[];
       if (!received) for (const change of (source as ProviderListRead).memberChanges ?? []) {
-        listed = (listed as ProviderShareOwned[]).map(share => !matchesMemberShare(share, change.member) ? share : ({ ...share,
+        listed = (listed as ProviderShareOwned[]).map(share => !matchesProviderShareMember(share, change.member) ? share : ({ ...share,
           members: share.members.flatMap(member => member.memberId !== change.member.memberId || member.joinedAt !== change.member.joinedAt
             ? [member] : change.status === 'removed' ? [] : [{ ...member, status: change.status }]),
         }));
@@ -1616,7 +1576,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
       for (const item of items) {
         const row = item as { shareId: string; hostDeviceId: string; memberId?: string; status?: string;
           hostDeviceOnline?: boolean; hostOnline?: boolean;
-          members?: { memberId: string }[]; requests?: { requestId: string; linkId?: string }[] };
+          members?: { memberId: string }[]; requests?: { requestId: string; linkId?: string }[]; links?: { linkId?: string }[] };
         if (ids.has(row.shareId) || originsByShare.has(row.shareId) && originsByShare.get(row.shareId) !== source.key) {
           throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
         }
@@ -1635,7 +1595,11 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         }
         if (route) rememberAgentNetSharingAliases(route, { members: row.memberId ? [row.memberId] : row.members?.map(m => m.memberId) ?? [],
           requests: row.requests?.map(r => r.requestId) ?? route.aliases?.requests ?? [],
-          invitations: [...new Set([...(route.aliases?.invitations ?? []), ...(row.requests?.flatMap(r => r.linkId ? [r.linkId] : []) ?? [])])] });
+          invitations: [...new Set([
+            ...(route.aliases?.invitations ?? []),
+            ...(row.requests?.flatMap(r => r.linkId ? [r.linkId] : []) ?? []),
+            ...(row.links?.flatMap(l => l.linkId ? [l.linkId] : []) ?? []),
+          ])] });
         if (received && row.memberId) {
           const shareKey = keyOf('provider-share', row.shareId);
           const online = Boolean(row.hostDeviceOnline ?? row.hostOnline);
@@ -1973,6 +1937,7 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
           retireAgentNetSharingGuest('shared-task', route.resourceId);
         } else {
           state.listedGuestTasks.set(route.resourceId, listed);
+          reviveMemberConnection(state, route);
           const taskKey = keyOf('shared-task', route.resourceId);
           if (state.transportControls.get(taskKey)?.parked) {
             wakeTransportControl(state, taskKey, true);

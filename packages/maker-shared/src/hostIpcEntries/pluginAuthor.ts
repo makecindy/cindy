@@ -93,13 +93,15 @@ const submission = object({ submissionId: nullable(text), releaseId: text, versi
   approvedAt: optional(nullable(text)), cancelledAt: optional(nullable(text)), actions: optional(object({ canCancelReview: boolean })),
   publishSource: text, source: nullable(text), revision, revisionState: text, reviewStatus: nullable(reviewStatus),
   decidedAt: nullable(text), reason: nullable(text) });
-const contribution = object({
+export const CONTRIBUTION_PREPARED_RESULT = object({ preparedId: text, instanceId: text, pluginId: nullable(text), ghostId: text,
+  name: text, description: text, version: text, sha256: text, sizeBytes: number, releaseNotes: optional(text),
+  permissionLabels: optional(array(text)),
+  preflight: optional(object({ subject, queriedAt: text, policyVersion: number, target: draftTarget,
+    pendingRelease: nullable(object({ releaseId: text, version: text })), blockers: array(object({ code: text, message: text })),
+    actions: object({ canSubmit: boolean }) })), expiresAt: text });
+export const CONTRIBUTION_TRANSFER_RESULT = object({
   localId: text, stage: enumText('prepared', 'uploading', 'processing', 'complete'), errorCode: nullable(text),
-  prepared: object({ preparedId: text, instanceId: text, pluginId: nullable(text), ghostId: text, name: text, description: text,
-    version: text, sha256: text, sizeBytes: number, releaseNotes: optional(text), permissionLabels: optional(array(text)),
-    preflight: optional(object({ subject, queriedAt: text, policyVersion: number, target: draftTarget,
-      pendingRelease: nullable(object({ releaseId: text, version: text })), blockers: array(object({ code: text, message: text })),
-      actions: object({ canSubmit: boolean }) })), expiresAt: text }),
+  prepared: CONTRIBUTION_PREPARED_RESULT,
   operation: nullable(object({ subject, operationId: text, status: text, createdAt: text, updatedAt: text, expiresAt: text,
     receipt: nullable(object({ submissionId: text, operationId: text, pluginId: text, releaseId: text, ghostId: text,
       version: text, source: text, submittedAt: text, uploadedPackage: object({ sha256: text, sizeBytes: number }),
@@ -265,6 +267,6 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
     ],
     result: pluginDetail,
   },
-  { ...transferRead, channel: 'plugin-contributions:status', result: contribution },
-  { ...transferRead, channel: 'plugin-publisher:status', result: publishing },
+  { ...transferRead, documentScope: 'connection', channel: 'plugin-contributions:status', result: CONTRIBUTION_TRANSFER_RESULT },
+  { ...transferRead, documentScope: 'connection', channel: 'plugin-publisher:status', result: publishing },
 ];

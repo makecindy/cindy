@@ -16,6 +16,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
 import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStatus';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
+import { startForegroundInterval } from '@/platform/startForegroundInterval';
 import { NewTaskSelectionRow } from '@/session/NewTaskSelectionRow';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
@@ -136,9 +137,7 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
 
   useEffect(() => {
     if (!focused) return;
-    setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), NOW_TICK_INTERVAL_MS);
-    return () => clearInterval(timer);
+    return startForegroundInterval(() => setNowMs(Date.now()), NOW_TICK_INTERVAL_MS);
   }, [focused]);
 
   useEffect(() => {
@@ -561,8 +560,8 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   }, []);
 
   const handleOpenConnectComputer = useCallback(() => {
-    router.push('/devices/manage');
-  }, [router]);
+    guardedPush('/devices/manage');
+  }, [guardedPush]);
 
   const handleOpenComputerPicker = useCallback(() => {
     setDevicePickerSnap('half');

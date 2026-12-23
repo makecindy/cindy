@@ -680,3 +680,87 @@ it('isolates Android native badge identity in filtered mode without flashing emp
   }
   expect(setIdentity).toHaveBeenLastCalledWith('', '');
 });
+
+it('collapses five rapid foregrounds into one server fetch plus one trailing refresh', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.fetch).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 5; i++) {
+      await act(async () => { h.stateListeners.forEach(fn => fn('active')); });
+    }
+    expect(h.fetch).toHaveBeenCalledTimes(2);
+    await act(async () => h.received.forEach(fn => fn({ request: { content: { data: { taskActivity: summary('2', 9) } } } })));
+    expect(h.badge).toHaveBeenLastCalledWith(9);
+    expect(h.fetch).toHaveBeenCalledTimes(2);
+    h.fetch.mockResolvedValue(summary('3', 0));
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+    expect(h.fetch).toHaveBeenCalledTimes(3);
+    expect(h.badge).toHaveBeenLastCalledWith(0);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+  }
+});
+
+it('fetches immediately again once the throttle window has elapsed', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    await act(async () => h.stateListeners.forEach(fn => fn('active')));
+    expect(h.fetch).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+    expect(h.fetch).toHaveBeenCalledTimes(2);
+    await act(async () => h.stateListeners.forEach(fn => fn('active')));
+    expect(h.fetch).toHaveBeenCalledTimes(3);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+  }
+});
+
+it('clears the pending trailing refresh when the bridge unmounts', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    await act(async () => h.stateListeners.forEach(fn => fn('active')));
+    await act(async () => h.stateListeners.forEach(fn => fn('active')));
+    await act(async () => root.unmount());
+    expect(h.stateListeners.size).toBe(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(h.fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps local session-store unread changes immediate while the server fetch stays throttled', async () => {
+  await saveHomeViewPreferences({ hideAutomations: true });
+  receiveHomeList('mac-studio', 'Mac Studio', [makeSession('local-1', { deviceLinkDeviceId: 'mac-studio' })]);
+  remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: 'local-1', phase: 'needs-interaction', attention: true,
+  });
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.badge).toHaveBeenLastCalledWith(1);
+    expect(h.fetch).not.toHaveBeenCalled();
+    await act(async () => {
+      h.stateListeners.forEach(fn => fn('active'));
+      remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
+        sessionId: 'local-1', phase: 'completed', attention: false,
+      });
+    });
+    expect(h.badge).toHaveBeenLastCalledWith(0);
+    expect(h.fetch).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(h.fetch).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+  }
+});

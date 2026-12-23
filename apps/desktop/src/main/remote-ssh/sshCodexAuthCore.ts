@@ -9,7 +9,7 @@ const log = createLogger('remote-ssh:codex-auth');
 
 type Connection = Pick<RemoteHost, 'exec' | 'id'>;
 type Check = () => void;
-type Restart = { ok: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
+type Restart = { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
 
 export interface SshCodexAuthExecutor {
   select(current: Check): Promise<null | { current: Check; publish(host: Connection, current: Check): Promise<void> }>;
@@ -89,7 +89,8 @@ export function sshCodexAuthActions(host: Connection, current: Check, executor: 
       try { daemonRestart = await executor.restart(connection, current); }
       catch { current(); daemonRestart = { ok: false, reason: 'pkill_failed' }; }
       current();
-      return { ok: true as const, daemonRestart: daemonRestart.ok ? { ok: true as const }
+      return { ok: true as const, daemonRestart: daemonRestart.ok
+        ? daemonRestart.deferred ? { ok: true as const, deferred: true as const } : { ok: true as const }
         : { ok: false as const, reason: daemonRestart.reason } };
     },
   };

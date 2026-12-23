@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
+import { finalizeAppliedSessionModelChoice } from '../../localDb/sessionModelChoice';
 import * as ownerContext from '../../ownerContext';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -172,6 +173,38 @@ describe('persistent local manual model choices', () => {
 
     await expect(clearFailed?.()).resolves.toBe(false);
     expect((await store.read('s1'))?.choice).toMatchObject({ kind: 'manual', intent: { model: 'gpt-5.4' } });
+  });
+
+  it('preserves a landed Codex handoff through restoration until the model choice is canceled or replaced', async () => {
+    const store = testModelChoiceStore(() => 'owner');
+    const pending = createPendingAgentSwitchRegistry(store);
+    for (const sessionId of ['cancel', 'replace']) {
+      await pending.set(sessionId, { ...local, reselectBuiltinCodexSource: true });
+      const saved = (await store.read(sessionId))!;
+      const codexSourceReselection = {
+        dataOwnerId: 'owner', model: local.model, accountId: 'account-a',
+        accountProvider: 'openai-sub-12345678', nativeSessionId: 'thread-a',
+      };
+      store.land(sessionId, { expected: saved.raw, binding: null, codexSourceReselection });
+      const applyBinding = vi.fn();
+      await finalizeAppliedSessionModelChoice(store, sessionId, applyBinding);
+      expect(applyBinding).toHaveBeenCalledWith(null);
+      expect(await store.read(sessionId)).toMatchObject({
+        revision: saved.revision, choice: { kind: 'applied', binding: null, codexSourceReselection },
+      });
+      const restarted = createPendingAgentSwitchRegistry(store);
+      await restarted.restore!(sessionId);
+      expect(restarted.get(sessionId)).toBeUndefined();
+      if (sessionId === 'cancel') {
+        await restarted.clear(sessionId);
+        expect(await store.read(sessionId)).toBeNull();
+      } else {
+        await restarted.set(sessionId, { ...local, providerId: 'openai-sub-12345678' });
+        const replacement = await store.read(sessionId);
+        expect(replacement?.revision).not.toBe(saved.revision);
+        expect(replacement?.choice).toMatchObject({ kind: 'manual', intent: { providerId: 'openai-sub-12345678' } });
+      }
+    }
   });
 
   it('restores only the latest choice for its owner, then clears it on send', async () => {
@@ -406,6 +439,53 @@ it.each([
   expect(boundary).not.toHaveProperty('toAgentDeviceId');
   expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
 });
+
+it.each(['deferred', 'automatic'] as const)(
+  'starts the selected model on return to the task computer after group switching (%s)',
+  async mode => {
+    const {
+      acceptSessionRuntimeMutation, applySessionRuntimeOverrideForStart, clearSessionRuntimeControlState,
+      getSessionRuntimeControlSnapshot, recordUserSessionRuntimeMutation,
+    } = await import('../sessionRuntimeControl.js');
+    const sessionId = `group-return-${mode}`;
+    const local = { agentKind: 'codex' as const, model: 'selected', providerId: 'openai', agentDeviceId: null };
+    const remote = { ...local, agentDeviceId: 'other-computer' };
+    const fallback = { ...local, model: 'fallback', providerId: 'byok', effort: 'high' as const, fastMode: true };
+    let row = makeRow({ id: sessionId, ...(mode === 'deferred' ? fallback : remote), sdkSessionId: null });
+    const { deps } = makeDeps({
+      getSessionRow: async () => ({ ...row }),
+      applyAgentSwitchToDb: async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; },
+    });
+    try {
+      acceptSessionRuntimeMutation({ sessionId, source: 'fallback', profile: fallback, deferred: false });
+      if (mode === 'deferred') {
+        recordUserSessionRuntimeMutation(sessionId, { preserveEffective: true });
+        await expect(performSessionAgentSwitch(deps, {
+          sessionId, targetAgentKind: remote.agentKind, ...remote, applyNow: true, skipBootstrap: true,
+          configStaged: true, preserveModelGroupBinding: true,
+          modelChoiceCommit: {
+            expected: 'saved-choice',
+            binding: { selection: { type: 'route', id: 'group' }, pickedKey: ['codex', remote.providerId, remote.model, remote.agentDeviceId].join('\0') },
+          },
+        })).resolves.toMatchObject({ switched: true });
+        expect(getSessionRuntimeControlSnapshot(sessionId).effectiveOverride).toBeNull();
+      }
+      await expect(performSessionAgentSwitch(deps, {
+        sessionId, targetAgentKind: local.agentKind, ...local, applyNow: true, skipBootstrap: true,
+        configStaged: true, preserveModelGroupBinding: true,
+        routeChangeAttribution: { by: 'model-group', reason: 'preflight-unavailable' },
+      })).resolves.toMatchObject({ switched: true });
+      const start = {
+        id: sessionId, agentKind: local.agentKind, agentDeviceId: row.agentDeviceId,
+        model: row.model ?? undefined, providerId: row.providerId, fastMode: false,
+      };
+      applySessionRuntimeOverrideForStart(start, false);
+      expect(start).toMatchObject({ ...local, fastMode: false });
+    } finally {
+      clearSessionRuntimeControlState(sessionId);
+    }
+  },
+);
 
 it.each(['applied', 'guarded', 'pending', 'write-failed', 'newer-selection'] as const)(
   'uses the committed Claude source on the next send after a deferred local account switch (%s)',
@@ -1647,6 +1727,13 @@ describe('same-engine selection at send', () => {
     return { deps, pending, apply, calls, row: () => row };
   }
 
+  it('returns the pending revision when a same-engine selection is staged', async () => {
+    const h = selectionHarness();
+    const result = await performSessionAgentSwitch(h.deps, { ...validParams, model: 'gpt-5.6-sol' });
+    expect(result).toMatchObject({ switched: false, deferred: true, pendingSwitchRevision: 1 });
+    expect(h.pending.revision?.('s1')).toBe(1);
+  });
+
   function sharedSelectionHarness(sessionId = 's1') {
     const h = selectionHarness();
     let current = true;
@@ -1825,24 +1912,47 @@ describe('same-engine selection at send', () => {
     expect(h.pending.get('s1')).toBeUndefined();
   });
 
-  it('holds a rejected non-Pi selection after a window mismatch and lets the next pick land', async () => {
+  it.each([
+    ['claude-code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'],
+    ['pi', 'MODEL_CONTEXT_USAGE_UNKNOWN'],
+  ] as const)('holds a rejected %s window selection and lets the next pick land', async (targetAgentKind, code) => {
     const h = selectionHarness();
     h.pending.set('s1', {
-      sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B',
+      sameAgentSelection: true, targetAgentKind, model: 'a', providerId: 'B',
     });
     h.apply.mockRejectedValueOnce(Object.assign(
       new Error('confirmed context window 200000 cannot be verified for model "a"'),
-      { code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' },
+      { code },
     ));
     await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
-      .rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+      .rejects.toHaveProperty('code', code);
     await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
-      .rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+      .rejects.toHaveProperty('code', code);
     expect(h.apply).toHaveBeenCalledTimes(1);
-    h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'b', providerId: 'B' });
+    h.pending.set('s1', { sameAgentSelection: true, targetAgentKind, model: 'b', providerId: 'B' });
     await applyPendingAgentSwitchIfIdle(h.deps, 's1');
     expect(h.row()).toMatchObject({ model: 'b', providerId: 'B' });
     expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  it('holds a rejected selection after unknown context usage without retrying the same apply', async () => {
+    const h = selectionHarness();
+    h.pending.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'pi', model: 'a', providerId: 'B',
+    });
+    h.apply.mockRejectedValueOnce(Object.assign(
+      new Error('current context usage is unknown'),
+      { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' },
+    ));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(h.pending.get('s1')).toMatchObject({
+      requiresModelReselection: true,
+      reselectionFailureCode: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+    });
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(h.apply).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a plain INVALID_PARAMS selection retryable until the model returns', async () => {
@@ -1862,6 +1972,7 @@ describe('same-engine selection at send', () => {
   it.each([
     { label: 'agent', code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' as const, overrides: { runtimeSource: 'agent' as const } },
     { label: 'config-staged', code: 'MODEL_SELECTION_UNAVAILABLE' as const, overrides: { configStaged: true as const } },
+    { label: 'config-staged context', code: 'MODEL_CONTEXT_USAGE_UNKNOWN' as const, overrides: { configStaged: true as const } },
   ])('drops a $label deterministic failure ($code) instead of blocking later sends', async ({ code, overrides }) => {
     const h = selectionHarness();
     h.pending.set('s1', {
@@ -1872,6 +1983,23 @@ describe('same-engine selection at send', () => {
     expect(h.pending.get('s1')).toBeUndefined();
     await applyPendingAgentSwitchIfIdle(h.deps, 's1');
     expect(h.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not clear a newer config-staged selection after a stale context failure', async () => {
+    const h = selectionHarness();
+    h.pending.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'pi', model: 'old', providerId: 'B', configStaged: true,
+    });
+    h.apply.mockImplementationOnce(async () => {
+      h.pending.set('s1', {
+        sameAgentSelection: true, targetAgentKind: 'pi', model: 'new', providerId: 'B', configStaged: true,
+      });
+      throw Object.assign(new Error('context usage is unknown'), { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    });
+
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(h.pending.get('s1')?.model).toBe('new');
   });
 
   it('does not apply before a running turn settles, or when send has been canceled', async () => {
@@ -4250,6 +4378,31 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
     expect((await store.read('s2'))?.choice.kind).toBe('manual');
     expect(onDeferredRouteCleared).toHaveBeenCalledWith('s2');
   });
+});
+
+it.each(['cancel', 'owner'] as const)('does not mutate a local session after plugin admission is interrupted by %s', async cause => {
+  let owner = 1;
+  const controller = new AbortController();
+  const beforeMutation = vi.fn(async () => {});
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({
+      source: 'desktop', agentKind: 'acp', providerId: 'acp-plugin:example:ag', model: 'test',
+      agentDeviceId: null, sdkSessionId: 'native-local',
+    })),
+    readOwnerGeneration: () => owner,
+    admitPluginEngineTarget: async () => {
+      await Promise.resolve();
+      if (cause === 'cancel') controller.abort(new Error('switch cancelled'));
+      else owner++;
+      return { model: 'test', effort: 'high', permissionMode: 'default', engineName: 'Example' };
+    },
+  });
+  await expect(performSessionAgentSwitch(deps, {
+    sessionId: 's1', targetAgentKind: 'acp', model: 'test', providerId: 'acp-plugin:_root__example:ag',
+    agentDeviceId: null, applyNow: true, skipBootstrap: true, signal: controller.signal, beforeMutation,
+  })).rejects.toThrow(cause === 'cancel' ? 'switch cancelled' : 'signed-in account changed');
+  expect(beforeMutation).not.toHaveBeenCalled();
+  expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
 });
 
 it.each([true, false])('switches a plugin engine to another computer with an explicit handoff (keeps group: %s)', async group => {

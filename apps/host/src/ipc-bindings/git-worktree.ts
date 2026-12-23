@@ -2,7 +2,9 @@ import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/wor
 import { CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
 import { legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { MANAGED_WORKTREE_DIR_NAMES } from '@cindy/maker-shared/worktree-paths';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
@@ -25,7 +27,7 @@ import {
 import { isDeviceLinkInvoke } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { listAllPrRefs, listPrRefs, listRemoteListablePrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
-import { isDirectManagedWorktreeChild } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
+import { isConfirmedNonRepository, isDirectManagedWorktreeChild, isVanishedGitDir, logRepositoryCheckFailure, runOverviewDirectoryCheck } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
@@ -401,6 +403,8 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     physical: string,
     scope: Awaited<ReturnType<typeof readOwnerWorktreeScope>>,
     budget: ReadOnlyGitBudget,
+    onUnavailable?: () => void,
+    onVanishedGitDir?: (physical: string) => void,
   ): Promise<WorktreeBrowseRepository | null> {
     let output: string;
     try {
@@ -409,6 +413,18 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         physical, budget,
       ));
     } catch (error) {
+      if (onUnavailable && error instanceof GitExecError) {
+        if (!(await isConfirmedNonRepository(error, physical, budget.signal))) {
+          if (!budget.signal?.aborted) logRepositoryCheckFailure(error);
+          onUnavailable();
+        }
+        return null;
+      }
+      if (onVanishedGitDir && isVanishedGitDir(error)) {
+        logRepositoryCheckFailure(error);
+        onVanishedGitDir(physical);
+        return null;
+      }
       if (/not a git repository/i.test((error as { stderr?: string }).stderr ?? '')) return null;
       throw error;
     }
@@ -452,24 +468,28 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       }
       activeSignal.throwIfAborted();
     };
-    const readRepository = async (physical: string, scanSignal?: AbortSignal) => {
+    const readRepository = async (physical: string, scanSignal?: AbortSignal, onUnavailable?: () => void, onVanishedGitDir?: (physical: string) => void) => {
       const activeSignal = scanSignal ?? signal;
       const scanBudget = scanSignal ? { ...backgroundGitBudget(), signal: scanSignal } : budget;
       await assertCheckout(physical, activeSignal);
-      const repo = await browseRepository(physical, { ...scope, signal: activeSignal }, scanBudget);
+      const repo = await browseRepository(physical, { ...scope, signal: activeSignal }, scanBudget, onUnavailable, onVanishedGitDir);
       if (repo && repo.root !== physical) await assertCheckout(repo.root, activeSignal);
       return repo;
     };
-    const resolveCheckout = async (candidate: string, scanSignal?: AbortSignal) => {
+    const resolveCheckout = async (candidate: string, scanSignal?: AbortSignal, onUnavailable?: () => void, onVanishedGitDir?: (physical: string) => void) => {
       const activeSignal = scanSignal ?? signal;
       activeSignal.throwIfAborted();
       const physical = path.isAbsolute(candidate) ? await resolveOwnedDirectory(candidate, { ...scope, signal: activeSignal }) : null;
-      if (!physical) return null;
+      if (!physical) {
+        onUnavailable?.();
+        return null;
+      }
       try {
-        return await readRepository(physical, scanSignal);
+        return await readRepository(physical, scanSignal, onUnavailable, onVanishedGitDir);
       } catch (error) {
-        if (isIpcError(error) && error.code === 'PERMISSION_DENIED') return null;
-        throw error;
+        if (!isIpcError(error) || error.code !== 'PERMISSION_DENIED') throw error;
+        onUnavailable?.();
+        return null;
       }
     };
     const resolveMissingCheckout = async (candidate: string, scanSignal?: AbortSignal) => {
@@ -506,14 +526,28 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     const primary = repo.commonDir === repo.gitDir ? repo
       : await input.resolveCheckout(path.dirname(repo.commonDir));
     if (!primary || primary.commonDir !== repo.commonDir || primary.gitDir !== repo.commonDir) return null;
+    const unverifiable = new Map<string, string>();
+    const lostManagedGitLink = async (candidate: string, checkout: WorktreeBrowseRepository, scanSignal?: AbortSignal) => {
+      if (checkout.root !== primary.root || checkout.gitDir !== repo.commonDir
+        || !isDirectManagedWorktreeChild(primary.root, checkout.physical)) return false;
+      const entry = await runBoundedWorkdirOperation(candidate, 'worktree-entry-lstat:' + candidate, 5_000, () => lstat(candidate))
+        .catch(() => null);
+      return entry?.isDirectory() === true
+        && await input.resolveMissingCheckout(path.join(checkout.physical, '.git'), scanSignal) !== null;
+    };
     return {
       root: primary.root,
       input: {
         ...input,
         async resolveCheckout(candidate: string, scanSignal?: AbortSignal) {
-          const checkout = await input.resolveCheckout(candidate, scanSignal);
-          return checkout?.commonDir === repo.commonDir && checkout.physical === checkout.root ? checkout : null;
+          unverifiable.delete(candidate);
+          const checkout = await input.resolveCheckout(candidate, scanSignal, undefined, physical => { unverifiable.set(candidate, physical); });
+          if (checkout?.commonDir !== repo.commonDir) return null;
+          if (checkout.physical === checkout.root) return checkout;
+          if (await lostManagedGitLink(candidate, checkout, scanSignal)) unverifiable.set(candidate, checkout.physical);
+          return null;
         },
+        unverifiableCheckout: (candidate: string) => unverifiable.get(candidate),
         async resolveMissingCheckout(candidate: string, scanSignal?: AbortSignal) {
           if (!path.isAbsolute(candidate) || !isDirectManagedWorktreeChild(primary.root, candidate)) return null;
           const physical = await input.resolveMissingCheckout(candidate, scanSignal);
@@ -521,6 +555,37 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         },
       },
     };
+  }
+
+  async function countDeniedManagedDirectories(roots: readonly string[], requestSignal: AbortSignal): Promise<number> {
+    if (process.platform === 'win32' || roots.length === 0) return 0;
+    let denied = 0;
+    const isDenied = async (directory: string, signal: AbortSignal) => {
+      try {
+        if (!(await lstat(directory)).isDirectory() || signal.aborted) return false;
+        if (await realpath(directory) !== directory || signal.aborted) return false;
+      } catch {
+        return false;
+      }
+      return lstat(directory + path.sep + '.').then(() => false,
+        error => ['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? ''));
+    };
+    try {
+      await runOverviewDirectoryCheck(roots[0], requestSignal, async signal => {
+        for (const root of roots) {
+          for (const name of MANAGED_WORKTREE_DIR_NAMES) {
+            if (signal.aborted) return;
+            if (await isDenied(path.join(root, name), signal)) {
+              if (!signal.aborted) denied += 1;
+              break;
+            }
+          }
+        }
+      });
+    } catch {
+      return denied;
+    }
+    return denied;
   }
 
   const storageOwner = (ctx: HostIpcHandlerContext) => JSON.stringify([ctx.owner.dataOwnerId, ctx.owner.ownerGeneration]);
@@ -575,22 +640,35 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     }
     const demand = viewId ? beginWorktreeProbeDemand(storageOwner(ctx), viewId) : boundedWorktreeProbeSignal();
     const requestedRepo = includeSizeTimestamp && typeof args[3] === 'string' ? requireWorkdir(args[3]) : undefined;
-    if (scoped && !requestedRepo) return { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
+    const unchecked = { repos: [], unavailableCount: 1, totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
+    if (scoped && !requestedRepo) return unchecked;
     const input = await browseScope(ctx, admission, { allowRegisteredProjects: requestedRepo !== undefined, signal: demand });
     const repos = new Map<string, typeof input>();
     const commonDirs = new Set<string>();
     for (const dir of requestedRepo ? [requestedRepo] : input.scope.roots) {
-      if (demand?.aborted) break;
-      const repo = await input.resolveCheckout(dir);
+      if (demand.aborted) {
+        if (repos.size === 0) return unchecked;
+        break;
+      }
+      let unavailable = false;
+      const repo = await input.resolveCheckout(dir, undefined, requestedRepo ? () => { unavailable = true; } : undefined);
+      if (unavailable) return unchecked;
       if (!repo || commonDirs.has(repo.commonDir)) continue;
       const scan = await scanPrimaryRepo(repo, input);
-      if (!scan) continue;
+      if (!scan) {
+        if (requestedRepo) return unchecked;
+        continue;
+      }
       commonDirs.add(repo.commonDir);
       repos.set(scan.root, scan.input);
       if (repos.size === (demand ? 1 : 24)) break;
     }
-    return deps.getWorktree().browse.storageOverview(repos, includeSizeTimestamp, 'background', demand,
-      (args[4] as WorktreeStoragePageRequest | undefined) ?? { forceRefresh: !viewId && args[0] === true });
+    const [overview, deniedCount] = await Promise.all([
+      deps.getWorktree().browse.storageOverview(repos, includeSizeTimestamp, 'background', demand,
+        (args[4] as WorktreeStoragePageRequest | undefined) ?? { forceRefresh: !viewId && args[0] === true }),
+      countDeniedManagedDirectories([...repos.keys()], input.budget.signal),
+    ]);
+    return deniedCount ? { ...overview, unavailableCount: (overview.unavailableCount ?? 0) + deniedCount } : overview;
   }));
 
   const bindings: Record<string, HostIpcBinding> = {
@@ -651,14 +729,23 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     'worktree:branch-sync-status': (args, ctx) => read(ctx, async (admission) => {
       const request: BranchSyncRequest = parseBranchSyncRequest(args[0]);
       const shared = budgetFor(ctx);
-      const { physical, scope } = await authorizedDirectory(request.baseRepo, ctx, admission);
-      await repoInsideScope(physical, scope, shared);
+      const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+      const owned = await resolveOwnedDirectory(request.baseRepo, scope);
+      const physical = owned ?? await runBoundedWorkdirOperation(
+        request.baseRepo, Symbol('worktree-branch-sync-base'), 5_000,
+        () => deps.getWorktree().browse.branchSyncBase(request.baseRepo, { scope, owner: admission.owner }),
+      ).catch(() => null);
+      ctx.signal.throwIfAborted();
+      if (!physical) throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
+      const gitScope = owned ? scope : { ...scope, roots: [...scope.roots, physical] };
+      await repoInsideScope(physical, gitScope, shared);
       try {
         return await deps.getWorktree().branchSyncStatus({ ...request, baseRepo: physical }, {
           ...shared,
           resolveAuthorizedCheckout: async (checkout) => {
+            if (path.isAbsolute(checkout) && path.relative(path.resolve(checkout), physical) === '') return physical;
             const directory = path.isAbsolute(checkout) ? await resolveOwnedDirectory(checkout, scope) : null;
-            if (!directory || (directory !== physical && !(await repoInsideScope(directory, scope, shared)))) {
+            if (!directory || (directory !== physical && !(await repoInsideScope(directory, gitScope, shared)))) {
               throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
             }
             return directory;

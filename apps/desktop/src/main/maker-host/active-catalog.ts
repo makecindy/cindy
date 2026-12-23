@@ -92,6 +92,7 @@ import {
 
 let base: Catalog | null = null;
 let piGatewayAuthorityCatalog: Catalog | null = null;
+let publishedProviderPresets: Catalog['presets'];
 let baseCapabilityEvidence: CatalogCapabilityEvidence = 'fallback';
 let baseUnverifiedXdMediaKinds: ReadonlySet<CatalogXdMediaKind> = new Set([
   'image',
@@ -1775,6 +1776,10 @@ export function getBaseOfficialCatalog(): Catalog {
   return base ?? BUNDLED_CATALOG;
 }
 
+export function getPublishedProviderPresets(): Catalog['presets'] {
+  return publishedProviderPresets;
+}
+
 export function getMagpieDiscoveredProviderIds(
   providerId?: string | null,
 ): ReadonlyMap<string, readonly string[]> {
@@ -1846,6 +1851,7 @@ export function getCatalogModelContextWindow(
 function installActiveCatalog(
   catalog: Catalog,
   authorityCatalog: Catalog | null,
+  publishedPresets: Catalog['presets'],
   capabilityEvidence: CatalogCapabilityEvidence,
   unverifiedXdMediaKinds: readonly CatalogXdMediaKind[],
   force: boolean,
@@ -1858,6 +1864,7 @@ function installActiveCatalog(
     baseCapabilityEvidence === capabilityEvidence &&
     isDeepStrictEqual(baseUnverifiedXdMediaKinds, nextUnverifiedXdMediaKinds) &&
     isDeepStrictEqual(piGatewayAuthorityCatalog, authorityCatalog) &&
+    isDeepStrictEqual(publishedProviderPresets, publishedPresets) &&
     isDeepStrictEqual(base, catalog)
   ) {
     return false;
@@ -1867,11 +1874,17 @@ function installActiveCatalog(
   trustedCustomProviderRegistry = projectionRegistry;
   base = catalog;
   piGatewayAuthorityCatalog = authorityCatalog;
+  publishedProviderPresets = publishedPresets;
   baseCapabilityEvidence = capabilityEvidence;
   baseUnverifiedXdMediaKinds = nextUnverifiedXdMediaKinds;
   if (customConfigs) {
     custom = customConfigs.map((config) =>
-      buildUserProvider(config, { modelRegistry: projectionRegistry, presets: catalog.presets, getDiscoveredModelMetadata }),
+      buildUserProvider(config, {
+        modelRegistry: projectionRegistry,
+        presets: catalog.presets,
+        publishedPresets,
+        getDiscoveredModelMetadata,
+      }),
     );
   }
   markChanged();
@@ -1882,6 +1895,7 @@ export function setActiveCatalog(
   catalog: Catalog,
   options: {
     authorityCatalog?: Catalog | null;
+    publishedPresets?: Catalog['presets'];
     capabilityEvidence?: CatalogCapabilityEvidence;
     unverifiedXdMediaKinds?: readonly CatalogXdMediaKind[];
   } = {},
@@ -1890,6 +1904,7 @@ export function setActiveCatalog(
   installActiveCatalog(
     catalog,
     options.authorityCatalog ?? null,
+    options.publishedPresets ?? options.authorityCatalog?.presets,
     capabilityEvidence,
     options.unverifiedXdMediaKinds ??
       (capabilityEvidence === 'fallback' ? ['image', 'video', 'embedding'] : []),
@@ -1901,6 +1916,7 @@ export function commitActiveCatalogSnapshot(
   catalog: Catalog,
   options: {
     authorityCatalog?: Catalog | null;
+    publishedPresets?: Catalog['presets'];
     capabilityEvidence?: CatalogCapabilityEvidence;
     unverifiedXdMediaKinds?: readonly CatalogXdMediaKind[];
   } = {},
@@ -1909,6 +1925,7 @@ export function commitActiveCatalogSnapshot(
   return installActiveCatalog(
     catalog,
     options.authorityCatalog ?? null,
+    options.publishedPresets ?? options.authorityCatalog?.presets,
     capabilityEvidence,
     options.unverifiedXdMediaKinds ??
       (capabilityEvidence === 'fallback' ? ['image', 'video', 'embedding'] : []),
@@ -1946,6 +1963,7 @@ export function commitModelPlaneFromCatalog(
       buildUserProvider(config, {
         modelRegistry: trustedCustomProviderRegistry,
         presets: (base ?? BUNDLED_CATALOG).presets,
+        publishedPresets: publishedProviderPresets,
         getDiscoveredModelMetadata,
       }),
     );
@@ -1991,6 +2009,7 @@ export function setCustomProviderConfigs(configs: CustomProviderConfig[]): void 
     buildUserProvider(config, {
       modelRegistry: trustedCustomProviderRegistry,
       presets: (base ?? BUNDLED_CATALOG).presets,
+      publishedPresets: publishedProviderPresets,
       getDiscoveredModelMetadata,
     }),
   );

@@ -63,6 +63,9 @@ const eventScenario = z.discriminatedUnion('name', [
   z.strictObject({ ...event, name: z.literal(['did-session-created', 'did-session-archived', 'did-session-switched',
     'did-thinking-start', 'did-thinking-end', 'did-approval-start', 'did-approval-end',
     'did-user-input-start', 'did-user-input-end']), data: z.strictObject({}) }),
+  z.strictObject({ ...event, name: z.literal('did-session-updated'), data: z.strictObject({
+    changes: z.strictObject({ title: text.optional() }).optional(),
+  }) }),
   z.strictObject({ ...event, name: z.literal('did-message-created'), data: z.strictObject({
     role: z.enum(['user', 'assistant']), content: text,
   }) }),

@@ -25,21 +25,21 @@ import { conversationRows } from './companionTimeline';
 import { editAttachments, updateEditRanges } from './messageEdit';
 import { Companions, resolveCompanion } from './companions';
 import { HomeDevices } from './homeDevices';
-import { readHomeDisplay, homeTask, cachedHomeTitle } from './homeList';
+import { readHomeDisplay, homeTask, cachedHomeTitle, isHomeTaskListSession } from './homeList';
 import { modelBrand, providerBrand } from './modelBrand';
 import { mergeRetainedCatalog, missingPickerChannel, modelControls, modelParameters, needsRetainedModel, orderProviderCatalog, retainedRoute, selectedModel } from './modelPicker';
-import { buildFavoriteMutation, buildUnifiedPickerCatalog, computeModelWarning, formatContextWindow, MODEL_GROUPS_FILTER_ID, normalizeFavorites, normalizeModelGroups, normalizePluginEngines, providerDisplayTitle, providerSectionTitle, safeParseFavorites } from './unifiedModelPicker';
+import { buildFavoriteMutation, buildUnifiedPickerCatalog, computeModelWarning, formatContextWindow, MODEL_GROUPS_FILTER_ID, normalizeFavorites, normalizeModelGroups, normalizePluginEngines, pluginEnginePermissionModes, providerDisplayTitle, providerSectionTitle, safeParseFavorites } from './unifiedModelPicker';
 import { messageMedia } from './media';
 import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { TaskTextStream } from './taskTextStream';
-import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, actualSourceIdForModel, nativeDefaultSourceId, modelKey, modelNeedsReselection, mobileQuotaSource, MODEL_FAVORITES_GET, MODEL_FAVORITES_APPLY, parseModelFavorites, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent, dbToMakerEngineKind } from './protocol.generated';
+import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, actualSourceIdForModel, nativeDefaultSourceId, modelKey, modelNeedsReselection, mobileQuotaSource, MODEL_FAVORITES_GET, MODEL_FAVORITES_APPLY, parseModelFavorites, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent, dbToMakerAgentKind, dbToMakerEngineKind } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
-const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], taskError: undefined, sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, modelWarning: '', agentDeviceId: '', modelGroupId: '', modelGroupName: '', effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
+const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], taskError: undefined, taskItem: undefined, sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, modelWarning: '', agentDeviceId: '', modelGroupId: '', modelGroupName: '', effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
 const sortHomeDevices = rows => rows.slice().sort((a, b) =>
   (!!a.offline !== !!b.offline ? (a.offline ? 1 : -1) : compareDevicesByName({ name: a.title || '', deviceId: a.id }, { name: b.title || '', deviceId: b.id })));
@@ -137,7 +137,7 @@ export class Workspace {
       if (this.state.manualUnsyncedHosts?.length) patch.manualUnsyncedHosts = this.state.manualUnsyncedHosts.filter(id => allowed.has(id));
       for (const host of devices) {
         if (!owner || this.home.peers.get(host.id)?.loaded) continue;
-        Promise.all([this.cache.read([owner, host.id, '', 'tasks']), this.cache.draftTasks?.(owner, host.id)])
+        Promise.all([this.cache.read([owner, host.id, '', 'tasks-v2']), this.cache.draftTasks?.(owner, host.id)])
           .then(([rows, drafts]) => {
             if (!rows || this.session?.id !== owner || this.state.devices !== devices) return;
             const peer = this.home.peers.get(host.id);
@@ -146,7 +146,7 @@ export class Workspace {
               if (!cached.some(row => !peer.fetched.has(row.status === 'archived' ? 'archived' : 'active') && !peer.rows.has(row.id))) return;
               const merged = this.home.mergeCached(peer, cached);
               this.putHomeRows(host.id, merged);
-              return this.cache.write([owner, host.id, '', 'tasks'], merged);
+              return this.cache.write([owner, host.id, '', 'tasks-v2'], this.home.cacheableRows(peer, merged));
             }
             this.putHomeRows(host.id, cached);
           }).catch(() => {});
@@ -388,9 +388,13 @@ export class Workspace {
     const homeIndex = [...(this.state.homeIndex || []).filter(row => row.host !== host), ...tasks.map(row => ({ ...row, host }))];
     this.show(host === this.state.device ? { tasks, homeIndex } : { homeIndex });
   }
+  historicalWorkerRows(status, query, scope) {
+    return this.home?.historicalWorkerRows(status, query, scope) ?? [];
+  }
   setHomeScope(id) {
     if (!this.home || this.home.scope === id) return;
     this.home.scope = id;
+    this.home.refreshRemoteWorkersForLeadDevice();
     this.show({});
     if (this.directoryReady) this.home.sync();
   }
@@ -654,6 +658,7 @@ export class Workspace {
     const homeDisplay = readHomeDisplay(serialized);
     this.homePreferences.putSync(owner + '/list-display', JSON.stringify(homeDisplay));
     this.show({ homeDisplay });
+    this.home?.refreshRemoteWorkersForLeadDevice();
     this.homePreferences.flush().catch(e => { if (this.session?.id === owner) this.report(e); });
   }
   setCompanionDisplay(key, value) {
@@ -832,8 +837,10 @@ export class Workspace {
       this.peerRecovery.cancel(id);
       if (this.home.peers.has(id) || id === this.state.device && this.state.linked) this.peerClosed(id, 'offline');
     }
-    if (Boolean(device.offline) !== offline) this.show({ devices: sortHomeDevices(this.state.devices.map(row => row.id === id ? { ...row, offline } : row)) });
-    else this.show({ connectionSignal: true });
+    if (Boolean(device.offline) !== offline) {
+      this.show({ devices: sortHomeDevices(this.state.devices.map(row => row.id === id ? { ...row, offline } : row)) });
+      if (!online) this.home.refreshRemoteWorkersForLeadDevice(id);
+    } else this.show({ connectionSignal: true });
     if (online && !this.home.peers.get(id)?.loaded) this.requestPeerRecovery(id);
   }
   cancelDiscovery() {
@@ -986,9 +993,9 @@ export class Workspace {
       throw error;
     }
   }
-  async requestHost(client, host, channel, args, guard) {
+  async requestHost(client, host, channel, args, guard, timeoutMs) {
     guard();
-    const timeout = (['maker:fork','maker:regenerate-title','maker:goal:set','maker:goal:resume','maker:session:enable-orca','maker:session:disable-orca','maker:worker:create'].includes(channel) || channel.startsWith('maker:rewind:')) ? resolveRemoteInvokeTimeoutMs(channel, args, 'mobile') : undefined;
+    const timeout = timeoutMs ?? ((['maker:fork','maker:regenerate-title','maker:goal:set','maker:goal:resume','maker:session:enable-orca','maker:session:disable-orca','maker:worker:create'].includes(channel) || channel.startsWith('maker:rewind:')) ? resolveRemoteInvokeTimeoutMs(channel, args, 'mobile') : undefined);
     const response = await client.invoke(host, { channel, args }, timeout, { beforeDispatch: guard });
     guard();
     if (!response.ok) {
@@ -1049,10 +1056,10 @@ export class Workspace {
   }
   async listTasks(version, limit) {
     const rows = await this.invoke('local-db:sessions:list', [limit, 'all'], version);
-    const tasks = rows.filter(row => row?.id && row.status !== 'deleted' && !row.hiddenAt && row.orcaRole !== 'worker' && row.source !== 'side-chat' && !(row.source === 'bot' && !isTeammateTask(row)) && (CINDY_MAKE_ENABLED || !isCindyMakeSource(row.source))).map(row => homeTask(row));
+    const tasks = rows.filter(row => row?.id && row.status !== 'deleted' && !row.hiddenAt && isHomeTaskListSession(row) && row.source !== 'side-chat' && !(row.source === 'bot' && !isTeammateTask(row)) && (CINDY_MAKE_ENABLED || !isCindyMakeSource(row.source))).map(row => homeTask(row));
     this.limit = limit;
     this.show({ tasks, moreTasks: rows.length >= limit && limit < 1000 });
-    await this.cache.write(this.key('tasks', this.state.device, ''), tasks);
+    await this.cache.write(this.key('tasks-v2', this.state.device, ''), tasks);
   }
   async more() {
     if (!this.home && this.state.moreTasks && this.state.linked) await this.listTasks(this.version, Math.min(1000, this.limit + 40));
@@ -1067,7 +1074,7 @@ export class Workspace {
     this.guard(version);
     if (this.home && this.directoryReady) this.home.sync();
     if (this.available(id)) return this.connectDevice(id, version);
-    const [tasks, drafts] = await Promise.all([this.cache.read(this.key('tasks')), this.home && this.cache.draftTasks?.(this.session.id, id)]);
+    const [tasks, drafts] = await Promise.all([this.cache.read(this.key('tasks-v2')), this.home && this.cache.draftTasks?.(this.session.id, id)]);
     if (version === this.version) this.show({ tasks: (tasks || []).map(row => drafts ? { ...row, localDraft: drafts.has(row.id) } : row) });
   }
   async reconnect() {
@@ -1174,7 +1181,9 @@ export class Workspace {
     this.cachedCount = 0;
   }
   async openTask(id) {
-    if (!this.state.tasks.some(r => r.id === id)) throw new Error('请选择当前电脑上的任务');
+    if (!this.state.tasks.some(r => r.id === id) && !this.home?.canOpenRow(this.state.device, id)) {
+      throw new Error('请选择当前电脑上的任务');
+    }
     await this.enterTask(id);
   }
   async refreshCompanions() {
@@ -1483,7 +1492,7 @@ export class Workspace {
       const directory = tools ? row.workingDir : undefined;
       const initialIntent = pendingIntentOrNull(row.agentSwitchIntent);
       this.switchIntent = initialIntent;
-      this.show({ sideAvailable:!!this.taskActions().sideAllowed(), canMove:tools && !row.remoteHostId && row.status === 'active' && !['bot','review'].includes(row.source), planEnabled: !!row.planModeEnabled || row.permissionMode === 'plan', sideParent: row.source === 'side-chat' ? row.parentSessionId : undefined, extraDirs: Array.isArray(row.extraDirs) ? row.extraDirs : [], taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !initialIntent, ...preferenceState(row, initialIntent), permission: row.permissionMode || '' });
+      this.show({ taskItem: homeTask(row), sideAvailable:!!this.taskActions().sideAllowed(), canMove:tools && !row.remoteHostId && row.status === 'active' && !['bot','review'].includes(row.source), planEnabled: !!row.planModeEnabled || row.permissionMode === 'plan', sideParent: row.source === 'side-chat' ? row.parentSessionId : undefined, extraDirs: Array.isArray(row.extraDirs) ? row.extraDirs : [], taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !initialIntent, ...preferenceState(row, initialIntent), permission: row.permissionMode || '' });
       this.show({collabActive:row.orcaRole === 'lead'});
       if (tools && !this.botSession) this.taskActions().goal('read','').catch(() => {});
       this.turnStart = row.activeTurnStartedAt > (row.lastTurnEndedAt || 0) ? row.activeTurnStartedAt : undefined;
@@ -1540,7 +1549,7 @@ export class Workspace {
         this.home?.metadata(this.state.device, id, { status: 'deleted' });
         const tasks = this.state.tasks.filter(r => r.id !== id);
         this.show({ ...taskView, tasks, error: '任务已不可访问' });
-        await Promise.all([...keys.map(key => this.cache.write(key, null)), this.cache.write(this.key('tasks'), tasks)]);
+        await Promise.all([...keys.map(key => this.cache.write(key, null)), this.cache.write(this.key('tasks-v2'), this.cacheableTasks(this.state.device, tasks))]);
       }
       throw error;
     }
@@ -1566,8 +1575,11 @@ export class Workspace {
     }
     const event = payload.event;
     if (channel === 'local-db:sessions:patched') {
-      if (this.taskRow && payload.patch) Object.assign(this.taskRow, payload.patch);
       const prefs = {};
+      if (this.taskRow && payload.patch) {
+        Object.assign(this.taskRow, payload.patch);
+        prefs.taskItem = homeTask(this.taskRow);
+      }
       if (payload.patch && ('planModeEnabled' in payload.patch || 'permissionMode' in payload.patch)) prefs.planEnabled = !!this.taskRow?.planModeEnabled || this.taskRow?.permissionMode === 'plan';
       if (payload.patch && 'permissionMode' in payload.patch) prefs.permission = payload.patch.permissionMode || '';
       if (payload.patch && 'orcaRole' in payload.patch) prefs.collabActive = this.taskRow?.orcaRole === 'lead';
@@ -1924,9 +1936,14 @@ export class Workspace {
     this.guard(v);
     if (row?.id !== task || !row.title) throw new Error('无法确认任务标题');
     this.home?.metadata(this.state.device, task, { title: row.title });
+    if (this.taskRow?.id === task) this.taskRow = { ...this.taskRow, title: row.title };
     const tasks = this.state.tasks.map(item => item.id === task ? { ...item, title: row.title } : item);
-    this.show({ tasks });
-    await this.cache.write(this.key('tasks', this.state.device, ''), tasks);
+    this.show({ tasks, ...(this.taskRow?.id === task ? { taskItem: homeTask(this.taskRow) } : {}) });
+    await this.cache.write(this.key('tasks-v2', this.state.device, ''), this.cacheableTasks(this.state.device, tasks));
+  }
+  cacheableTasks(host, tasks) {
+    const peer = this.home?.peers.get(host);
+    return peer ? this.home.cacheableRows(peer, tasks) : tasks;
   }
   async changeHomeTask(host, id, action, title, confirmArchive) {
     const onTask = this.state.task && this.state.task === id && this.state.device === host && this.state.taskTools;
@@ -1982,11 +1999,18 @@ export class Workspace {
     await this.applyHomeMetadata(host, { ...current, ...confirmed });
   }
   async applyHomeMetadata(host, row) {
-    if (row.status === 'deleted') {
+    const peer = this.home?.peers.get(host);
+    const activeTask = this.state.device === host && this.state.task === row.id && this.taskRow?.id === row.id;
+    if (activeTask) this.taskRow = { ...this.taskRow, ...row };
+    const activePatch = activeTask ? { taskItem: homeTask(this.taskRow) } : {};
+    const hidden = row.status === 'deleted'
+      || (peer ? this.home.isHiddenRow(peer, { ...peer.rows.get(row.id), ...row }) : !isHomeTaskListSession(row));
+    if (hidden) {
       this.home?.metadata(host, row.id, row);
       const tasks = this.state.tasks.filter(item => item.id !== row.id);
-      this.show({ tasks, homeIndex: (this.state.homeIndex || []).filter(item => !(item.host === host && item.id === row.id)) });
-      await this.cache.write(this.key('tasks', host, ''), tasks);
+      const cached = peer ? this.home.cacheableRows(peer, tasks) : tasks;
+      this.show({ ...activePatch, tasks, homeIndex: (this.state.homeIndex || []).filter(item => !(item.host === host && item.id === row.id)) });
+      await this.cache.write(this.key('tasks-v2', host, ''), cached);
       return;
     }
     const mapped = homeTask(row);
@@ -1998,9 +2022,10 @@ export class Workspace {
     this.home?.metadata(host, row.id, row);
     const tasks = this.state.tasks.map(item => item.id === row.id ? { ...item, ...metadata } : item);
     if (!tasks.some(item => item.id === row.id)) tasks.push(mapped);
-    this.show({ tasks, homeIndex: [...(this.state.homeIndex || []).filter(item => item.host !== host),
+    const cached = peer ? this.home.cacheableRows(peer, tasks) : tasks;
+    this.show({ ...activePatch, tasks, homeIndex: [...(this.state.homeIndex || []).filter(item => item.host !== host),
       ...tasks.map(item => ({ ...item, host }))] });
-    await this.cache.write(this.key('tasks', host, ''), tasks);
+    await this.cache.write(this.key('tasks-v2', host, ''), cached);
   }
   async engines() {
     const list = await this.invoke('maker:list-available-agents', [], this.version);
@@ -2113,8 +2138,10 @@ export class Workspace {
       }
     }
     if (!options) {
-      const caps = await read('maker:get-capabilities', [agent]);
-      const reported = kind === 'model' ? caps?.availableModels : caps?.permissionModes;
+      const reported = agent === 'acp' ? (kind === 'permission' ? pluginEnginePermissionModes(await read('maker:list-plugin-engines', []).catch(err => {
+        if (!['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'NOT_FOUND'].includes(err?.code)) throw err;
+        return [];
+      }), this.state.provider || this.taskRow?.providerId) : []) : (await read('maker:get-capabilities', [agent]))?.[kind === 'model' ? 'availableModels' : 'permissionModes'];
       options = (reported || []).filter(o => o?.id && !(forWorker && this.taskRow?.remoteHostId && isSubscriptionDirectRoute(o.id))).map(o => {
         const currentSource = o.id === this.state.model && this.state.provider ? providerBrand({ id:this.state.provider }) : undefined;
         return { id: o.id, kind: kind === 'model' ? 'model' : undefined, title: o.displayName || o.label || o.id, summary: o.description || '', model: o.id,
@@ -2978,7 +3005,7 @@ export class Workspace {
     this.home?.metadata(this.state.device, intent.id, createdRow);
     const tasks = [homeTask(createdRow), ...this.state.tasks.filter(t => t.id !== intent.id)];
     this.show({ tasks });
-    await this.cache.write(this.key('tasks'), tasks);
+    await this.cache.write(this.key('tasks-v2'), this.cacheableTasks(this.state.device, tasks));
     this.guard(version);
     await this.openTask(intent.id);
     const opened = this.version;
@@ -3194,7 +3221,7 @@ export class Workspace {
     const { agentReferences, replyQuote, ...textMetadata } = metadata || {};
     const createdAt = new Date().toISOString();
     const createOpts = {
-      agentKind: row.agentKind === 'codex' || row.agentKind === 'pi' ? row.agentKind : 'claude-code', workingDir: row.workingDir,
+      agentKind: dbToMakerAgentKind(row.agentKind), workingDir: row.workingDir,
       model: row.model, effort: row.effort || '', permissionMode: permissionModeOrAsk(row.permissionMode),
       fastMode: row.fastMode, planMode: pending.modelText ? false : row.planMode, projectDir: row.projectDir || undefined,
       providerId: row.providerId || undefined, remoteHostId: row.remoteHostId || undefined,
@@ -3305,9 +3332,10 @@ export class Workspace {
     if (!row || row.id !== target.task || row.hiddenAt || row.status === 'deleted') throw new Error('通知对应的任务已不可访问');
     if (this.state.task === row.id) { await this.history(before); return; }
     if (this.state.task) await this.back();
+    if (this.notification || epoch !== this.authEpoch || this.state.device !== target.host || !this.state.linked) return;
     this.home?.metadata(target.host, row.id, row);
-    if (!this.state.tasks.some(r => r.id === row.id)) this.show({ tasks: [homeTask(row), ...this.state.tasks] });
-    await this.openTask(row.id);
+    if (isHomeTaskListSession(row) && !this.state.tasks.some(r => r.id === row.id)) this.show({ tasks: [homeTask(row), ...this.state.tasks] });
+    await this.enterTask(row.id);
   }
   background() {
     this.backgrounded = true;

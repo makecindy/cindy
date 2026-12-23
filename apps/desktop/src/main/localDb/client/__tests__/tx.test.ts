@@ -395,12 +395,14 @@ describe('db worker tx handlers', () => {
     await withClient(async client => {
       await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
       await client.exec('ALTER TABLE sessions ADD COLUMN plan_mode_enabled INTEGER DEFAULT 0');
+      await client.exec(`CREATE TABLE session_imports (session_id TEXT PRIMARY KEY, source TEXT, source_session_id TEXT,
+        mode TEXT, status TEXT, imported_at INTEGER, updated_at INTEGER, UNIQUE(source, source_session_id))`);
       for (const id of ['replaced', 'untouched']) {
         await seedSession(client, id);
         await client.exec("INSERT INTO messages (id,client_id,session_id,role,content,created_at) VALUES (?,?,?,'assistant','{}',1)", [id, id, id]);
         await client.exec("INSERT INTO mcp_app_view_states VALUES (?,?, 'fixture','revision',NULL,?,2)", [id, id, '{}']);
       }
-      const session = { id: 'imported', title: 'Imported task', workspaceKind: 'project', model: 'fixture',
+      const session = { id: 'imported', title: 'Imported task', workspaceKind: 'project', model: 'fixture', shareOriginId: 'cc:origin',
         workingDir: null, worktreePath: null, providerId: null, sdkSessionId: null,
         codexHistoryHasProductPrompt: null, clearedAt: null, userSendAt: null,
         effort: 'high', permissionMode: 'ask', status: 'active', totalTokenUsage: 0, totalCostUsd: 0,
@@ -416,6 +418,10 @@ describe('db worker tx handlers', () => {
         .toEqual([{ id: 'replaced', status: 'active' }, { id: 'untouched', status: 'active' }]);
       await client.exec('DROP TRIGGER fail_state_delete');
       await client.tx('session.importShare', args);
+      expect(await client.query("SELECT session_id FROM session_imports WHERE source='shared' AND source_session_id='cc:origin'"))
+        .toEqual([{ session_id: 'imported' }]);
+      await expect(client.tx('session.importShare', { session: { ...session, id: 'race' }, messages: [] })).rejects.toThrow('Share already imported');
+      expect(await client.query("SELECT id FROM sessions WHERE id='race'")).toEqual([]);
       expect(await client.query("SELECT status FROM sessions WHERE id='replaced'")).toEqual([{ status: 'deleted' }]);
       expect(await client.query('SELECT session_id FROM mcp_app_view_states')).toEqual([{ session_id: 'untouched' }]);
     }, { useInlineWorker });
@@ -796,6 +802,12 @@ describe('db worker tx handlers', () => {
           failedStep: 1, completed: 1, total: 2 } },
         { id: 'refused', text: '<tool_use_error>' + JSON.stringify({ ok: false, errorCode: 'STALE_SNAPSHOT',
           data: { message: 'PRIVATE' } }) + '</tool_use_error>', expected: { ok: false, isError: true, errorCode: 'STALE_SNAPSHOT' } },
+        { id: 'schema-reminder', text: '<tool_use_error>' + JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS',
+          data: { message: 'PRIVATE'.repeat(1800) } })
+          + "\n\nThis tool's input schema was not in your prompt when you called it. The input schema is: "
+          + '{"type":"object","properties":{"PRIVATE":{}}}'
+          + '\nIf your input does not match this schema, correct it and call the tool again. If it matches, the error above has another cause. If the corrected call fails the same way, call ToolSearch with query "select:mcp__cindy_computer__call_tool" to load the tool, then call it again.</tool_use_error>',
+          expected: { ok: false, isError: true, errorCode: 'INVALID_ARGS' } },
         { id: 'success', text: JSON.stringify({ ok: true }), expected: { ok: true } },
         { id: 'plain', text: 'PRIVATE session has ended', expected: undefined },
         { id: 'secret-code', text: JSON.stringify({ ok: false, errorCode: 'PRIVATE_KEY_VALUE', password: 'PRIVATE' }), expected: { ok: false } },
@@ -960,7 +972,7 @@ describe('db worker tx handlers', () => {
       await expect(client.queryOne('SELECT client_id, content, rewind_at FROM messages'))
         .resolves.toEqual({ client_id: 'private', content: 'private result', rewind_at: null });
       await expect(client.queryOne("SELECT list_preview, list_message_count FROM sessions WHERE id='s1'"))
-        .resolves.toEqual({ list_preview: null, list_message_count: null });
+        .resolves.toEqual({ list_preview: null, list_message_count: 8 });
       await expect(client.tx('message.insert', { ...args, publication: 'publish' })).resolves.toEqual({ changes: 0 });
     }, { useInlineWorker });
   });
@@ -1039,63 +1051,99 @@ describe('db worker tx handlers', () => {
   });
 
   it.each([false, true])(
-    'message.insert invalidates list projection in the same transaction (inline=%s)',
+    'message.insert keeps the list message count exact in the same transaction (inline=%s)',
     async (useInlineWorker) => {
       await withClient(
         async (client) => {
           await seedSession(client, 's1');
-          const seedCache = () =>
+          const seedCache = (count: number | null) =>
             client.exec(
               'UPDATE sessions SET list_preview = ?, list_preview_role = ?, list_message_count = ? WHERE id = ?',
-              ['keep me', 'user', 7, 's1'],
+              ['keep me', 'user', count, 's1'],
             );
           const readCache = () =>
             client.queryOne(
               'SELECT list_preview, list_preview_role, list_message_count FROM sessions WHERE id = ?',
               ['s1'],
             );
-
-          await seedCache();
-          await expect(
-            client.tx('message.insert', {
-              id: 'm1',
-              clientId: 'c1',
-              sessionId: 's1',
-              role: 'user',
-              content: JSON.stringify({ text: 'hi' }),
-              toolUseId: null,
-              agentMeta: null,
-              agentKind: 'cc',
-              createdAt: 1,
-              guarded: false,
-            }),
-          ).resolves.toEqual({ changes: 1 });
-          await expect(readCache()).resolves.toEqual({
-            list_preview: null,
-            list_preview_role: null,
-            list_message_count: null,
+          const message = (clientId: string, role: string, extra: Record<string, unknown> = {}) => ({
+            id: `m-${clientId}`,
+            clientId,
+            sessionId: 's1',
+            role,
+            content: role === 'user' ? JSON.stringify({ text: 'hi' }) : '[]',
+            toolUseId: role === 'tool_result' ? 't1' : null,
+            agentMeta: null,
+            agentKind: 'cc',
+            createdAt: 1,
+            guarded: false,
+            ...extra,
           });
+          const realCount = async () =>
+            ((await client.queryOne('SELECT count(*) AS n FROM messages WHERE session_id = ?', ['s1'])) as { n: number }).n;
 
-          await seedCache();
+          await seedCache(0);
+          await expect(client.tx('message.insert', message('c1', 'user'))).resolves.toEqual({ changes: 1 });
+          await expect(readCache()).resolves.toEqual({ list_preview: null, list_preview_role: null, list_message_count: 1 });
+
+          await seedCache(1);
+          await expect(client.tx('message.insert', message('c2', 'tool_result'))).resolves.toEqual({ changes: 1 });
+          await expect(readCache()).resolves.toEqual({ list_preview: 'keep me', list_preview_role: 'user', list_message_count: 2 });
+
           await expect(
-            client.tx('message.insert', {
-              id: 'm2',
-              clientId: 'c2',
-              sessionId: 's1',
-              role: 'tool_result',
-              content: '[]',
-              toolUseId: 't1',
-              agentMeta: null,
-              agentKind: 'cc',
-              createdAt: 2,
-              guarded: false,
-            }),
-          ).resolves.toEqual({ changes: 1 });
-          await expect(readCache()).resolves.toEqual({
-            list_preview: 'keep me',
-            list_preview_role: 'user',
-            list_message_count: null,
-          });
+            client.tx('message.insert', message('c2', 'tool_result', { id: 'm-dup', guarded: true, expectedClearBoundaryMs: null })),
+          ).resolves.toEqual({ changes: 0 });
+          await expect(readCache()).resolves.toEqual({ list_preview: 'keep me', list_preview_role: 'user', list_message_count: 2 });
+
+          await expect(client.tx('message.insert', message('c3', 'assistant', { publication: 'stage' }))).resolves.toEqual({ changes: 1 });
+          await expect(readCache()).resolves.toEqual({ list_preview: 'keep me', list_preview_role: 'user', list_message_count: 2 });
+          await expect(client.tx('message.insert', message('c3', 'assistant', { publication: 'publish' }))).resolves.toEqual({ changes: 1 });
+          await expect(readCache()).resolves.toEqual({ list_preview: null, list_preview_role: null, list_message_count: 3 });
+          await expect(realCount()).resolves.toBe(3);
+
+          await seedCache(3);
+          await expect(client.tx('message.insert', message('c3', 'assistant', { publication: 'rollback' }))).resolves.toEqual({ changes: 1 });
+          await expect(readCache()).resolves.toEqual({ list_preview: null, list_preview_role: null, list_message_count: null });
+
+          await seedCache(null);
+          await expect(client.tx('message.insert', message('c4', 'tool_result'))).resolves.toEqual({ changes: 1 });
+          await expect(readCache()).resolves.toEqual({ list_preview: 'keep me', list_preview_role: 'user', list_message_count: null });
+        },
+        { useInlineWorker },
+      );
+    },
+  );
+
+  it.each([false, true])(
+    'message.leaseMutate adjusts the list message count by the rows it changes (inline=%s)',
+    async (useInlineWorker) => {
+      await withClient(
+        async (client) => {
+          await seedSession(client, 's1');
+          const setCount = (count: number | null) =>
+            client.exec('UPDATE sessions SET list_message_count = ? WHERE id = ?', [count, 's1']);
+          const readCount = async () =>
+            ((await client.queryOne('SELECT list_message_count AS n FROM sessions WHERE id = ?', ['s1'])) as { n: number | null }).n;
+          const lease = (op: string, extra: Record<string, unknown>) =>
+            client.tx('message.leaseMutate', { op, sessionId: 's1', clientId: 'lease-a', ...extra });
+
+          await setCount(4);
+          await expect(lease('insert', { id: 'l1', content: 'token-1', agentMeta: null, createdAt: 1 })).resolves.toEqual({ changes: 1 });
+          await expect(readCount()).resolves.toBe(5);
+          await expect(lease('insert', { id: 'l2', content: 'token-2', agentMeta: null, createdAt: 2 })).resolves.toEqual({ changes: 0 });
+          await expect(readCount()).resolves.toBe(5);
+          await expect(lease('deleteByContent', { content: 'token-2' })).resolves.toEqual({ changes: 0 });
+          await expect(readCount()).resolves.toBe(5);
+          await expect(lease('deleteByContent', { content: 'token-1' })).resolves.toEqual({ changes: 1 });
+          await expect(readCount()).resolves.toBe(4);
+
+          await expect(lease('insert', { id: 'l3', content: 'token-3', agentMeta: null, createdAt: 3 })).resolves.toEqual({ changes: 1 });
+          await setCount(0);
+          await expect(lease('deleteById', { id: 'l3' })).resolves.toEqual({ changes: 1 });
+          await expect(readCount()).resolves.toBeNull();
+
+          await expect(lease('insert', { id: 'l4', content: 'token-4', agentMeta: null, createdAt: 4 })).resolves.toEqual({ changes: 1 });
+          await expect(readCount()).resolves.toBeNull();
         },
         { useInlineWorker },
       );
@@ -1147,6 +1195,7 @@ describe('db worker tx handlers', () => {
           await expect(readCache()).resolves.toEqual(stale);
 
           await seedCache();
+          await client.exec("UPDATE sessions SET im_channel = '' WHERE id = 's1'");
           await client.tx('session.treeRehydrate', {
             sessionId: 's1',
             now: 4000,
@@ -1166,6 +1215,7 @@ describe('db worker tx handlers', () => {
             ],
           });
           await expect(readCache()).resolves.toEqual(cleared);
+          await expect(client.queryOne('SELECT im_channel FROM sessions WHERE id = ?', ['s1'])).resolves.toEqual({ im_channel: null });
         },
         { useInlineWorker },
       );
@@ -3277,6 +3327,7 @@ describe('db worker tx handlers', () => {
 
       await client.exec(`INSERT INTO subagent_transcript_entries (run_id, event_id, revision, entry)
         SELECT id, 'entry', 1, 'private output' FROM subagent_runs`);
+      await client.exec("UPDATE sessions SET im_channel = '' WHERE id = 's1'");
 
       await expect(
         client.tx('message.delete', {
@@ -3305,6 +3356,7 @@ describe('db worker tx handlers', () => {
       });
       expect(await client.query('SELECT run_id FROM subagent_transcript_entries')).toEqual([{ run_id: 'next-claude' }]);
       expect(await client.query('SELECT message_id FROM mcp_app_view_states')).toEqual([{ message_id: 'after' }]);
+      await expect(client.queryOne('SELECT im_channel FROM sessions WHERE id = ?', ['s1'])).resolves.toEqual({ im_channel: null });
 
       const outputEvidence = (messageId: string, tool: string | null = null) => JSON.stringify({
         deleteEvidence: 1, messageId, head: false, round: 'before', tool,

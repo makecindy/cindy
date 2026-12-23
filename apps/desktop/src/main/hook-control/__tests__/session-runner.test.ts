@@ -646,6 +646,7 @@ describe('hook task model selection on next send', () => {
           creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -862,7 +863,7 @@ describe('hook task model selection on next send', () => {
     expect(h.readImDefaultSettings).toHaveBeenCalledWith();
   });
 
-  it.each(['discord', 'wecom'] as const)('官方 %s 只读共用项目配置: 不等并入, 也不吃服务端便签', async (im) => {
+  it.each(['discord', 'wecom', 'dingtalk'] as const)('官方 %s 只读共用项目配置: 不等并入, 也不吃服务端便签', async (im) => {
     h.useActualDefaults = true;
     h.isSharedPrefsAdopted.mockReturnValue(false);
     h.getWorkspacePref.mockImplementation((...args: unknown[]) => args[0] === 'shared'
@@ -1670,6 +1671,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     ['feishu', 'feishu:dm:cli_app:ou_user:g0', 'feishu-hook', 'feishu'],
     ['discord', 'discord:dm:100000000000000001:200000000000000002:g0', 'discord-hook', 'discord-hook'],
     ['wecom', 'wecom:dm:aib-bot-1:member-1:g0', 'wecom-hook', 'wecom-hook'],
+    ['dingtalk', 'dingtalk:dm:dingrobot1:staff-1:g0', 'dingtalk-hook', 'dingtalk-hook'],
   ] as const)('官方 %s 新会话保留 provider 标记并把包命令留给 Desktop 确认', async (im, externalKey, vendorSource, dbSource) => {
     const runner = createMakerHookSessionRunner({ log });
     const outcome = await runner.run(
@@ -1752,6 +1754,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     ['feishu', { kind: 'hook', source: 'feishu' }],
     ['discord', { kind: 'hook', source: 'discord' }],
     ['wecom', { kind: 'hook', source: 'wecom' }],
+    ['dingtalk', { kind: 'hook', source: 'dingtalk' }],
   ] as const)('线程来源 %s 使用 source.userText 作为确定性命令原文', async (im, expectedOrigin) => {
     const runner = createMakerHookSessionRunner({ log });
     const rawCommand = 'pi install npm:context-mode';
@@ -1884,6 +1887,35 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
       expect(h.createMessage).toHaveBeenCalledOnce();
     } finally {
       writeFile.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('passes a Telegram download to the session as a file under the host attachment root', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-download-'));
+    try {
+      const runner = createSessionRunner({ log, attachmentRoot: () => root });
+      const ref = { size: 2_000_000_000, id: 'example' };
+      const read = vi.fn(async (requestId: string, item: typeof ref, target: string) => {
+        expect(requestId).toBe('dispatch');
+        expect(item).toEqual(ref);
+        await fs.writeFile(target, 'sample');
+      });
+      const outcome = await runner.run(baseReq({
+        source: { im: 'telegram', userText: 'review' },
+        telegramDownload: { requestId: 'dispatch', read },
+        attachments: [{ name: '../../clip.mp4', mimeType: 'video/mp4', dataBase64: '', telegramDownload: ref }],
+      }));
+      expect(outcome.status).toBe('ok');
+      expect(read).toHaveBeenCalledOnce();
+      const session = await fakeMaker.createSession.mock.results[0].value;
+      const { content } = session.send.mock.calls[0][0] as { content: Array<{ type: string; path?: string }> };
+      const target = content.find(block => block.type === 'file')?.path;
+      expect(path.dirname(target!)).toBe(path.join(root, 'sess-new'));
+      expect(path.basename(target!)).toMatch(/-clip\.mp4$/);
+      expect(await fs.readFile(target!, 'utf8')).toBe('sample');
+      expect(cindyMock.ingestMedia).not.toHaveBeenCalled();
+    } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
@@ -2995,7 +3027,7 @@ describe('进度快照(turn.progress 链路)', () => {
     expect(session.setPermissionModeTracked).not.toHaveBeenCalled();
   });
 
-  it.each(['telegram', 'discord', 'wecom'] as const)('%s 群轮次仍取 turn lease, 且到 observer 收口(含后台任务)才释放', async (im) => {
+  it.each(['telegram', 'discord', 'wecom', 'dingtalk'] as const)('%s 群轮次仍取 turn lease, 且到 observer 收口(含后台任务)才释放', async (im) => {
     fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
       makeManualSession(opts.id ?? 'sess-x'),
     );
@@ -5322,6 +5354,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
           creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5353,6 +5386,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
           creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5385,6 +5419,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
           }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5408,6 +5443,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
     const bridge = {
       resolve: vi.fn(),
       prepare: vi.fn(),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(),
       dispatched: vi.fn(),
     };
@@ -6596,6 +6632,147 @@ describe('official hook plugin engine (acp) sessions', () => {
     );
   });
 
+  describe('new IM tasks with ordered shared ACP sources', () => {
+    const providerId = 'acp-plugin:agy-acp:agy';
+    const model = 'gemini-4-neon';
+    const request = () => baseReq({ source: { im: 'feishu', channelId: 'channel' } as never });
+    const unavailable = () => new Error('No subscription account is available');
+
+    async function setup({ autoSwitch = true, generated = false } = {}) {
+      const { createModelGroupResolver } = await import('../../model-groups/resolver.js');
+      const { createModelGroupSessionStart } = await import('../../model-groups/sessionStart.js');
+      h.isWorkspacePrefsMigrated.mockReturnValue(false);
+      h.readImDefaultSettings.mockReturnValue({ ...IM_DEFAULT_SETTINGS, modelGroup: 'ordered' });
+      const devices = ['share:A', 'share:B'];
+      const resolver = createModelGroupResolver({
+        config: () => ({ routes: [{
+          id: 'ordered', name: 'Ordered', strategy: 'order', ...(!autoSwitch ? { autoSwitch: false as const } : {}),
+          ...(generated ? { parent: { id: 'auto:acp', name: 'ACP', model } } : {}),
+          candidates: devices.map(agentDeviceId => ({ agentKind: 'acp' as const, providerId, model, agentDeviceId })),
+        }] }),
+        views: async () => [], agents: () => [], harnessInstalled: async () => true,
+        quotaWindows: async () => new Map(), scope: () => 'owner', now: () => 1000,
+        locations: async () => ({ locations: devices.map(agentDeviceId => ({ agentDeviceId })) }),
+        remotePluginEngines: async () => [{
+          key: 'agy-acp:agy', providerId, ghostId: 'agy-acp', harnessId: 'agy', name: 'ACP',
+          availability: { state: 'available' }, remoteUse: { supported: true, enabled: true },
+          models: [{ id: model, displayName: 'Neon', efforts: ['high'] }],
+          permissionModes: [{ id: 'ask' }], defaultPermissionMode: 'ask',
+        } as never],
+      });
+      const bind = vi.fn();
+      const commit = vi.fn(resolver.commit);
+      const writeNote = vi.fn();
+      const start = createModelGroupSessionStart({
+        resolve: resolver.resolve, discardDecision: resolver.discard, commit, bind, writeNote,
+        t: key => key, locale: () => 'en', locationName: id => id,
+        now: () => 1000, createToken: () => 'prepared',
+      });
+      registerModelGroupStartBridge({ ...start, resolve: resolver.resolve });
+      return { runner: createMakerHookSessionRunner({ log }), bind, commit, writeNote, start, resolver };
+    }
+
+    afterEach(() => registerModelGroupStartBridge(null));
+
+    it.each(['legacy', 'remote'] as const)('starts on B after a %s rejection, dispatches once and keeps A first', async kind => {
+      const { runner, bind, commit, writeNote, resolver } = await setup();
+      const live = { ...makeFakeSession('sess-new'), agentKind: 'acp' as const };
+      const rejection = kind === 'legacy' ? unavailable() : Object.assign(unavailable(), {
+        phase: 'start', name: 'AgentStartupStoppedError',
+      });
+      fakeMaker.createSession.mockRejectedValueOnce(rejection).mockResolvedValueOnce(live);
+      const outcome = await runner.run(request());
+      expect(outcome.status).toBe('ok');
+      expect(fakeMaker.createSession.mock.calls.map(([opts]) => opts)).toEqual(
+        ['share:A', 'share:B'].map(agentDeviceId => expect.objectContaining({
+          id: 'sess-new', agentKind: 'acp', agentDeviceId, providerId, model,
+        })),
+      );
+      expect(live.send).toHaveBeenCalledOnce();
+      expect(h.calls.filter(call => call === 'created:sess-new')).toHaveLength(1);
+      expect(bind).toHaveBeenCalledExactlyOnceWith('sess-new', { type: 'route', id: 'ordered' }, expect.stringContaining('share:B'));
+      expect(commit).toHaveBeenCalledOnce();
+      expect(writeNote).toHaveBeenCalledOnce();
+      expect(await resolver.resolve({ selection: { type: 'route', id: 'ordered' } })).toMatchObject({
+        outcome: 'routed', route: { agentDeviceId: 'share:A' },
+      });
+    });
+
+    it.each([
+      { generated: true, client: null, workspace: 'high', expected: 'high' },
+      { generated: true, client: 'low', workspace: 'high', expected: 'high' },
+      { generated: true, client: 'low', workspace: null, expected: undefined },
+      { generated: false, client: null, workspace: 'low', expected: 'high' },
+    ] as const)('keeps the effective effort across shared sources %j', async ({ generated, client, workspace, expected }) => {
+      const { runner } = await setup({ generated });
+      const { openSession } = await import('../../localDb/sessionOpening.js');
+      h.isWorkspacePrefsMigrated.mockReturnValue(true);
+      h.getWorkspacePref.mockReturnValue({ workspace: 'repo', effort: workspace });
+      fakeMaker.createSession.mockRejectedValueOnce(unavailable());
+      const outcome = await runner.run({ ...request(), workspaceAlias: 'repo', effort: client });
+      expect(outcome.status).toBe('ok');
+      expect(vi.mocked(openSession).mock.calls.map(([input]) => input.body.effort)).toEqual([expected, expected]);
+      expect(fakeMaker.createSession.mock.calls.map(([opts]) => 'effort' in opts ? opts.effort : undefined))
+        .toEqual([expected, expected]);
+    });
+
+    it('reports each fallback failure stage once without exposing diagnostics or replaying the request', async () => {
+      const { runner, start, resolver, bind, commit } = await setup();
+      const retrySharedAcp = vi.fn(start.retrySharedAcp);
+      registerModelGroupStartBridge({ ...start, resolve: resolver.resolve, retrySharedAcp });
+      const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+      const failure = Object.assign(new Error('private-detail'), { code: 'PRIVATE_CODE', cause: 'private-cause' });
+      for (const stage of ['abort', 'read', 'read', 'resolve', 'resolve']) {
+        fakeMaker.createSession.mockRejectedValueOnce(unavailable());
+        if (stage === 'read') vi.mocked(getSessionRowSnapshotStrict).mockRejectedValueOnce(failure);
+        else retrySharedAcp.mockRejectedValueOnce(stage === 'abort'
+          ? Object.assign(new Error('cancelled'), { name: 'AbortError' }) : 'private-route');
+        const outcome = await runner.run(request());
+        expect(outcome).toMatchObject({ status: 'error', errorMessage: imText('chat.subscriptionAccountError.poolUnavailable') });
+      }
+      expect(fakeMaker.createSession).toHaveBeenCalledTimes(5);
+      expect(bind).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+      expect(h.createMessage).not.toHaveBeenCalled();
+      expect(log.warn.mock.calls.filter(([message]) => message.startsWith('hook shared ACP startup fallback'))).toEqual([
+        ['hook shared ACP startup fallback failed stage=read-session code=SESSION_SNAPSHOT_FAILED'],
+        ['hook shared ACP startup fallback failed stage=resolve-route code=ROUTE_RESOLUTION_FAILED'],
+      ]);
+      expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/private-|PRIVATE_CODE/);
+    });
+
+    it.each(['disabled', 'exhausted', 'cancelled', 'persisted', 'unknown', 'dispatched', 'unconfirmed', 'live', 'unsettled', 'race', 'timeout'] as const)(
+      'does not replay or bind a failed start when %s', async scenario => {
+        const { runner, bind, commit, start } = await setup({ autoSwitch: scenario !== 'disabled' });
+        const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+        const controller = new AbortController();
+        fakeMaker.createSession.mockImplementationOnce(async () => {
+          if (scenario === 'cancelled') controller.abort();
+          if (scenario === 'persisted') vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({ status: 'active' } as never);
+          if (scenario === 'unknown') vi.mocked(getSessionRowSnapshotStrict).mockRejectedValueOnce(new Error('unreadable'));
+          if (scenario === 'race') vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ status: 'active' } as never);
+          if (scenario === 'unsettled') throw Object.assign(unavailable(), { phase: 'start', name: 'AgentStartupCleanupPendingError' });
+          if (scenario === 'timeout') throw new Error('[REMOTE_AGENT_TIMEOUT] timed out');
+          if (scenario === 'dispatched') throw Object.assign(unavailable(), { dispatched: true });
+          if (scenario === 'unconfirmed') throw Object.assign(unavailable(), { name: 'TurnDispatchUnconfirmedError' });
+          if (scenario === 'live') fakeMaker.getSession.mockReturnValueOnce(makeFakeSession('sess-new'));
+          throw unavailable();
+        });
+        if (scenario === 'exhausted') fakeMaker.createSession.mockRejectedValueOnce(unavailable());
+        const outcome = await runner.run({ ...request(), cancelSignal: controller.signal });
+        expect(outcome.status).toBe('error');
+        expect(fakeMaker.createSession).toHaveBeenCalledTimes(scenario === 'exhausted' ? 2 : 1);
+        start.attach('sess-new', 'prepared');
+        start.dispatched('sess-new', 'message');
+        expect(bind).not.toHaveBeenCalled();
+        expect(commit).not.toHaveBeenCalled();
+        expect(h.createMessage).not.toHaveBeenCalled();
+        expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it('attaches Smart Routing modelGroupStart for new and createOnly acp hook sessions before startSession', async () => {
     const pluginProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     h.isWorkspacePrefsMigrated.mockReturnValue(false);
@@ -6607,6 +6784,7 @@ describe('official hook plugin engine (acp) sessions', () => {
     const bridge = {
       resolve: vi.fn(),
       prepare: vi.fn(),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn((sessionId: string, token: string) => {
         order.push(`attach:${sessionId}:${token}`);
       }),
@@ -6893,7 +7071,7 @@ describe('official hook external-IM cindy-ui degradation', () => {
     { seq: 6, op: 'create', id: 'link', kind: 'button', props: { label: '打开看板', open: 'https://example.com/board' } },
   ].map((op) => JSON.stringify(op)).join('\n') + '\n```';
 
-  it.each(['telegram', 'slack', 'feishu', 'discord', 'wecom', 'x'] as const)(
+  it.each(['telegram', 'slack', 'feishu', 'discord', 'wecom', 'dingtalk', 'x'] as const)(
     'degrades cindy-ui final replies for official %s while keeping native session events intact',
     async (im) => {
       const manual = makeManualSession('sess-new');

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SharedTaskApi, SharedTaskListItem } from '@cindy/device-link';
-import { executeSharedTaskAccountCommand, executeSharedTaskSettingsCommand, isSharedTaskSettingsCommand } from '../sharedTaskCommands.js';
+import { dispatchSharedTaskAccountCommand, executeSharedTaskAccountCommand, executeSharedTaskSettingsCommand, isSharedTaskSettingsCommand } from '../sharedTaskCommands.js';
 
 function listItem(sharedTaskId: string, overrides: Partial<SharedTaskListItem> = {}): SharedTaskListItem {
   return {
@@ -98,6 +98,37 @@ describe('sharedTask account commands', () => {
 });
 
 describe('sharedTask settings command', () => {
+  it('keeps the standby account path read-only without a window or an active writer', async () => {
+    const inspect = vi.fn()
+      .mockReturnValueOnce({ status: 'ready', value: { sharedTaskGuestDelegation: true } })
+      .mockReturnValueOnce({ status: 'ready', value: {} })
+      .mockReturnValueOnce({ status: 'unreadable' });
+    const ports = {
+      isStandby: () => true, inspect, run: vi.fn(),
+      settings: { readGuestDelegation: vi.fn(), writeGuestDelegation: vi.fn() },
+      waitForRelay: vi.fn(), available: vi.fn(), forgetList: vi.fn(), execute: vi.fn(),
+    };
+    const invoke = (raw: unknown) => dispatchSharedTaskAccountCommand(raw, ports);
+    for (const command of [
+      { action: 'settings', guestDelegation: false }, { action: 'settings', guestDelegation: null },
+      { action: 'list', fresh: true }, { action: 'owned' }, { action: 'join' }, null,
+    ]) {
+      await expect(invoke(command)).rejects.toMatchObject({ code: 'DEVICE_LINK_STANDBY' });
+    }
+    expect(inspect).not.toHaveBeenCalled();
+    const read = () => invoke({ action: 'settings' });
+    await expect(read()).resolves.toEqual({ guestDelegation: true });
+    await expect(read()).resolves.toEqual({ guestDelegation: false });
+    await expect(read()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(inspect).toHaveBeenCalledTimes(3);
+    expect(ports.run).not.toHaveBeenCalled();
+    expect(ports.settings.readGuestDelegation).not.toHaveBeenCalled();
+    expect(ports.settings.writeGuestDelegation).not.toHaveBeenCalled();
+    expect(ports.waitForRelay).not.toHaveBeenCalled();
+    expect(ports.forgetList).not.toHaveBeenCalled();
+    expect(ports.execute).not.toHaveBeenCalled();
+  });
+
   function store(initial = false) {
     let value = initial;
     return {

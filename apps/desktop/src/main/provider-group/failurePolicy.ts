@@ -4,15 +4,16 @@ import {
   ACP_ACTION_REQUIRED_REASON,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   isProviderSafetyRefusalError,
+  isAcpSourceUnavailableError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   readProviderBillingCode,
   REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 
 import type { AutoResumeAgentSwitchCause } from '../../shared/agentInputQueue.js';
-import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
+import { providerGroupCoolingMessage, readProviderGroupCoolingInfo, type ProviderGroupCoolingInfo, type ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
-import { isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
+import { isGatewayBudgetRejection, isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../goal-host/usageLimit.js';
 import { isContextOverflowErrorData, isOversizedHistoryErrorData } from '../maker-ipc/contextOverflowRollover.js';
 import type { InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAutoResume.js';
@@ -43,7 +44,8 @@ export type ProviderGroupStayReason =
   | 'user'
   | 'local'
   | 'task-state'
-  | 'group-unavailable';
+  | 'group-unavailable'
+  | 'budget-exhausted';
 
 export const PROVIDER_GROUP_SUPERSEDED_ERROR = 'provider group: superseded by user action';
 
@@ -57,6 +59,13 @@ export class ProviderGroupUsageLimitError extends Error {
   constructor(readonly limit: ProviderGroupUsageLimit) {
     super(PROVIDER_GROUP_USAGE_LIMIT_MESSAGE
       + (limit.resetAtMs === null ? '' : `; resets_at: ${limit.resetAtMs}`));
+  }
+}
+
+export class ProviderGroupCoolingError extends Error {
+  constructor(readonly cooling: ProviderGroupCoolingInfo) {
+    super(providerGroupCoolingMessage(cooling));
+    this.name = 'ProviderGroupCoolingError';
   }
 }
 
@@ -79,9 +88,16 @@ export class ProviderGroupMemberBlockedError extends Error {
 export const PROVIDER_GROUP_FULL_ERROR =
   '[REMOTE_AGENT_GROUP_FULL] every computer in the provider group that can run this task has reached its concurrency limit';
 
-export function providerGroupUnavailableError(pick: { usageLimit?: ProviderGroupUsageLimit; full?: true }): Error {
+export function providerGroupUnavailableError(pick: {
+  usageLimit?: ProviderGroupUsageLimit;
+  cooling?: ProviderGroupCoolingInfo;
+  full?: true;
+}): Error {
   if (pick.full) return new Error(PROVIDER_GROUP_FULL_ERROR);
-  return pick.usageLimit ? new ProviderGroupUsageLimitError(pick.usageLimit) : new Error(PROVIDER_GROUP_UNAVAILABLE_ERROR);
+  if (pick.usageLimit) return new ProviderGroupUsageLimitError(pick.usageLimit);
+  const cooling = readProviderGroupCoolingInfo(pick.cooling);
+  if (cooling) return new ProviderGroupCoolingError(cooling);
+  return new Error(PROVIDER_GROUP_UNAVAILABLE_ERROR);
 }
 
 export function readRemoteProviderGroupUsageLimit(error: unknown): ProviderGroupUsageLimitError | undefined {
@@ -243,7 +259,11 @@ export function decideProviderGroupFailure(
   if (message.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)) return { action: 'stay', why: 'local' };
   const code = errorCodeOf(message);
   if (code === 'REMOTE_AGENT_HISTORY_UNAVAILABLE') return { action: 'stay', why: 'local' };
-  if (code === 'REMOTE_AGENT_GROUP_UNAVAILABLE' || code === 'REMOTE_AGENT_GROUP_USAGE_LIMIT') return { action: 'stay', why: 'group-unavailable' };
+  if (
+    code === 'REMOTE_AGENT_GROUP_UNAVAILABLE'
+    || code === 'REMOTE_AGENT_GROUP_USAGE_LIMIT'
+    || code === 'REMOTE_AGENT_GROUP_COOLING'
+  ) return { action: 'stay', why: 'group-unavailable' };
   if (phase !== 'run' && code && TASK_STATE_CODES.has(code)) return { action: 'stay', why: 'task-state' };
   const subscriptionCause = code ? SUBSCRIPTION_ACCOUNT_COOL_CAUSES.get(code) : undefined;
   if (subscriptionCause) return switchTo(subscriptionCause, null);
@@ -264,8 +284,9 @@ export function decideProviderGroupFailure(
   }
 
   if (reason === 'account_access_denied' || signals.sdkError === 'account_on_hold') return switchTo('auth', null);
+  if (isGatewayBudgetRejection(signals)) return { action: 'stay', why: 'budget-exhausted' };
   if (isProviderSpendLimitError(signals)) return switchTo('usage-limit', null);
-  if (reason === 'acp-auth-required') return switchTo('auth', null);
+  if (reason === 'acp-auth-required' || isAcpSourceUnavailableError(message, reason)) return switchTo('auth', null);
   if (classifyTurnOverload(signals)) return switchTo('overload', null);
   if (classifyTurnUsageLimit(signals)) return switchTo('usage-limit', null);
   if (

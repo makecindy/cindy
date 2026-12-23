@@ -1,6 +1,12 @@
-import { and, eq, gt, lt, gte, desc, isNull, or, inArray, sql } from 'drizzle-orm';
+import { and, eq, gt, lt, gte, desc, isNull, or, inArray, notInArray, sql, type SQL } from 'drizzle-orm';
 import { createAutoReviewIntentProjection, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
-import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
+import { readAgentInputReferences } from '@cindy/maker-shared/agent-input-projection';
+import { formatQuoteForSend, parseChatQuoteSegments } from '@cindy/maker-shared/chat-quotes';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, answeredAsyncQuestionRequestId, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
+import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
+import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
+import { currentAutoReviewResourceIntent, extractAutoReviewComposerQuotes } from '../maker-ipc/autoReviewUserIntent.js';
+import { isHandoffSafetyRefusal, userAttachmentMarker } from '../maker-ipc/agentHandoff.js';
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient, type CurrentDbClientSnapshot } from './client/current.js';
 import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
@@ -8,6 +14,18 @@ import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
 const messageRowid = sql<number>`rowid`;
 type HistoryDb = DbClient['drizzle'];
 const { isSharedGuest } = createAutoReviewIntentProjection();
+
+function authorityRolePredicate() {
+  return sql`${messages.role} IN ('user', 'ask_user', 'plan_review')`;
+}
+
+function boundaryRolePredicate() {
+  return sql`${messages.role} IN ('context_rebuild', 'agent_switch')`;
+}
+
+function errorRolePredicate() {
+  return sql`${messages.role} = 'error'`;
+}
 
 function hasSharedTaskAuthor() {
   return sql`json_type(${messages.agentMeta}, '$.sharedTaskAuthor') IS NOT NULL`;
@@ -35,9 +53,76 @@ function isStructuredPersistedUserContent(value: unknown): boolean {
   );
 }
 
+const replayReceiptKeys = new Set([
+  'delivery', 'autoReviewUserText', 'dispatchRoute', 'sourceDevice', 'uuid', 'sdkSessionId', 'piEntryId',
+  'voiceDictation', 'queuedBatchHeadClientId', 'origin', 'agentFacingWireContent', 'executionModel',
+  'transcriptParentUuid', 'cindyLearnInvocation', 'cindyLearnInvocationConsumed', 'mediaCosts', 'mediaCostDetails', 'videoSettlements',
+  'mediaValueEstimates', 'mediaValueDetails',
+]);
+
+function sameTextAcrossMergedQuotes(left: string, right: string): boolean {
+  const normalize = (text: string) => text.replace(/\n{2,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+  return normalize(left) === normalize(right);
+}
+
+function isManuallyMergedQuotePair({ text, images, files, quotesEncoded, ...extra }: Record<string, unknown>): boolean {
+  if (typeof text !== 'string' || quotesEncoded !== true || Object.keys(extra).length
+    || !Array.isArray(images) || images.length || !Array.isArray(files) || files.length) return false;
+  const parts = parseChatQuoteSegments(text);
+  if (parts.length !== 2 || !parts.every(part => part.kind === 'quote')) return false;
+  return parts.every(part => part.quote.text.trim()) && parts.map(part => formatQuoteForSend(part.quote)).join('\n\n') === text;
+}
+
+function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMeta: string | null; content: string }): boolean {
+  if (!row.agentMeta) return false;
+  try {
+    const meta = JSON.parse(row.agentMeta);
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta) || !Object.keys(meta).every(key => replayReceiptKeys.has(key))
+      || ('origin' in meta && (meta.origin?.kind !== 'desktop' || Object.keys(meta.origin).length !== 1))
+      || isRemoteExecBackgroundWakeupClientId(row.clientId)
+      || !isEditableVisibleUserRow({ role: row.role, content: row.content, agentMeta: meta })
+      || ('piEntryId' in meta && (typeof meta.piEntryId !== 'string' || !meta.piEntryId))
+      || (meta.delivery !== 'turn' && meta.delivery !== 'steer')
+      || typeof meta.autoReviewUserText !== 'string') return false;
+    const receipt = meta.autoReviewUserText;
+    if (receipt.trim() && receipt === row.content) return true;
+    const envelope = JSON.parse(row.content);
+    if (typeof envelope?.text !== 'string' || envelope.orcaSource) return false;
+    const intent = currentAutoReviewResourceIntent(envelope, envelope.text);
+    const references = envelope.agentReferences;
+    if (receipt.trim()) {
+      return intent === receipt || (envelope.quotesEncoded === true && !(Array.isArray(references) && references.length)
+        && sameTextAcrossMergedQuotes(intent, receipt));
+    }
+    if (!userAttachmentMarker(envelope)) {
+      if (receipt === '\n\n') {
+        return intent === '' && !isAsyncQuestionReplyClientId(row.clientId) && isManuallyMergedQuotePair(envelope);
+      }
+      return receipt === '' && intent === ''
+        && [envelope.images, envelope.files, references].every(value => value === undefined || (Array.isArray(value) && value.length === 0))
+        && extractAutoReviewComposerQuotes(envelope).length > 0;
+    }
+    if (Array.isArray(references) && readAgentInputReferences(references, envelope.text).length !== references.length) return false;
+    return intent === receipt || (envelope.quotesEncoded === true && !intent.trim());
+  } catch {
+    return false;
+  }
+}
+
+function closesReplayReceiptHistory(row: { role: string; content: string; createdAt: number }): boolean {
+  if (row.role !== 'plan_review') return isHandoffSafetyRefusal(row);
+  try {
+    const status = JSON.parse(row.content)?.status;
+    return status === 'cancelled' || status === 'revised';
+  } catch {
+    return false;
+  }
+}
+
 export interface AgentHandoffHistoryRow {
   rowid?: number;
   inheritedFromLead?: true;
+  historyOnly?: true;
   refusedTurnStart?: HistoryCursor;
   clientId: string;
   role: (typeof messages.$inferSelect)['role'];
@@ -73,6 +158,10 @@ export function readAgentHandoffHistoryPage(
   },
 ): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
   return readHistoryPage(sessionId, options);
+}
+
+export function readReplayHistoryPage(sessionId: string, before?: HistoryCursor) {
+  return readHistoryPage(sessionId, { limit: 2000, role: 'replay', before });
 }
 
 function parseRawHistoryRow(r: {
@@ -152,6 +241,7 @@ async function readLatestTurnStartMetadata(
   const [sessRow] = await readHistorySession(db, sessionId);
   const baseScope = and(
     visibleHistoryScope(sessionId, sessRow, 'authorization'),
+    authorityRolePredicate(),
     eq(messages.role, 'user'),
     sql`(NOT json_valid(${messages.agentMeta}) OR (
       COALESCE(json_extract(${messages.agentMeta}, '$.delivery'), '') != 'steer'
@@ -314,7 +404,7 @@ export async function readLatestVisibleLeadGuest(db: HistoryDb, sessionId: strin
   const [guest] = await db
     .select({ rowid: messageRowid, clientId: messages.clientId, createdAt: messages.createdAt })
     .from(messages)
-    .where(and(visibleHistoryScope(sessionId, session, 'authorization'), eq(messages.role, 'user'), isVisibleGuestMetadata))
+    .where(and(visibleHistoryScope(sessionId, session, 'authorization'), authorityRolePredicate(), eq(messages.role, 'user'), isVisibleGuestMetadata))
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(1);
   return guest ?? null;
@@ -339,16 +429,14 @@ async function readHistoryPage(
   const afterWatermark =
     after === undefined
       ? undefined
-      : or(
-          gt(messages.createdAt, after.createdAt),
-          and(eq(messages.createdAt, after.createdAt), gt(messageRowid, after.rowid)),
-        );
-  const authorityTime = sql<number>`CASE WHEN ${messages.role} IN ('ask_user', 'plan_review')
+      : sql`(${messages.createdAt}, ${messageRowid}) > (${after.createdAt}, ${after.rowid})`;
+  const receiptAcceptedAt = sql<number | null>`CASE WHEN ${messages.role} IN ('ask_user', 'plan_review')
     AND json_valid(${messages.agentMeta}) THEN CASE
       WHEN json_type(${messages.agentMeta}, '$.autoReviewUserText.acceptedAt') IN ('integer', 'real')
       AND json_type(${messages.agentMeta}, '$.autoReviewUserText.text') = 'text'
       THEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.acceptedAt')
-      ELSE ${messages.createdAt} END ELSE ${messages.createdAt} END`;
+    END END`;
+  const authorityTime = sql<number>`coalesce(${receiptAcceptedAt}, ${messages.createdAt})`;
   const notScheduledExecution = sql`CASE WHEN ${messages.role} = 'user'
     AND json_valid(${messages.agentMeta}) THEN CASE
       WHEN ${hasSharedTaskAuthor()} THEN 1
@@ -368,9 +456,10 @@ async function readHistoryPage(
           )
         THEN 1 ELSE 0 END
       ELSE 1 END ELSE 1 END`;
-  const scope = and(visibleHistoryScope(sessionId, sessRow, role), afterWatermark,
-    before && or(lt(messages.createdAt, before.createdAt),
-      and(eq(messages.createdAt, before.createdAt), lt(messageRowid, before.rowid))));
+  const baseScope = and(visibleHistoryScope(sessionId, sessRow, role), afterWatermark,
+    role === 'replay' && before ? or(eq(authorityTime, messages.createdAt), lt(authorityTime, before.createdAt)) : undefined);
+  const scope = and(baseScope,
+    before && sql`(${messages.createdAt}, ${messageRowid}) < (${before.createdAt}, ${before.rowid})`);
   const replayRoleFilter = inArray(messages.role, ['user', 'assistant', 'tool_use', 'tool_result', 'error', 'ask_user', 'plan_review', 'agent_switch']);
   const answeredDelivery = and(eq(messages.role, 'user'),
     sql`${messages.clientId} GLOB ${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX + '*'}`);
@@ -390,12 +479,14 @@ async function readHistoryPage(
       and(
         scope,
         role === 'authorization'
-          ? and(inArray(messages.role, ['user', 'ask_user', 'plan_review']), notScheduledExecution)
+          ? and(authorityRolePredicate(), notScheduledExecution)
           : role === 'replay'
             ? replayRoleFilter
-            : role
-              ? eq(messages.role, role)
-              : undefined,
+            : role === 'user'
+              ? and(authorityRolePredicate(), eq(messages.role, 'user'))
+              : role
+                ? eq(messages.role, role)
+                : undefined,
       ),
     )
     .orderBy(desc(role === 'authorization' ? authorityTime : messages.createdAt), desc(messageRowid));
@@ -405,39 +496,167 @@ async function readHistoryPage(
   const overflow = complete ? undefined : rows.pop();
   let orderedRows = rows.reverse();
   const refusedTurnStarts = new Map<string, HistoryCursor>();
-  if (!complete && role === 'replay' && orderedRows.length > 0) {
+  const truncatedReplay = !complete && role === 'replay' && orderedRows.length > 0;
+  const hasDirectInput = truncatedReplay && orderedRows.some(row => row.role === 'user'
+    && !isAnsweredAsyncQuestionClientId(row.clientId) && hasMatchingReplayReceipt(row));
+  const historicalStarts = new Set<number>();
+  let allowLegacyHistory = false;
+  if (truncatedReplay) {
     const earliest = orderedRows[0]!;
-    const earlierDecisions = await db
-      .select(selectColumns)
-      .from(messages)
-      .where(
-        and(
-          scope,
-          or(
-            lt(messages.createdAt, earliest.createdAt),
-            and(eq(messages.createdAt, earliest.createdAt), lt(messageRowid, earliest.rowid)),
-          ),
-          or(inArray(messages.role, ['ask_user', 'plan_review', 'error']), answeredDelivery),
-        ),
-      )
-      .orderBy(desc(messages.createdAt), desc(messageRowid))
-      .limit(200);
-    if (earlierDecisions.length > 0) {
-      const oldest = earlierDecisions[earlierDecisions.length - 1]!;
-      const decisionPoints = sql.join(earlierDecisions.map(row =>
+    const olderThan = (cursor: HistoryCursor) =>
+      sql`(${messages.createdAt}, ${messageRowid}) < (${cursor.createdAt}, ${cursor.rowid})`;
+    const newerThan = (cursor: HistoryCursor) =>
+      sql`(${messages.createdAt}, ${messageRowid}) > (${cursor.createdAt}, ${cursor.rowid})`;
+    const historyScope = and(baseScope,
+      sessRow?.source === 'side-chat' ? gte(messages.createdAt, sessRow.createdAt) : undefined);
+    const olderScope = and(historyScope, olderThan(earliest));
+    const readOlderBatch = async (cursor: HistoryCursor, filter: SQL | undefined, size: number) => {
+      const read = (range: SQL | undefined, count: number) => db.select(selectColumns).from(messages)
+        .where(and(historyScope, filter, range)).orderBy(desc(messages.createdAt), desc(messageRowid)).limit(count);
+      const tied = await read(and(eq(messages.createdAt, cursor.createdAt), lt(messageRowid, cursor.rowid)), size);
+      if (tied.length === size) return tied;
+      const previous = await read(lt(messages.createdAt, cursor.createdAt), size - tied.length);
+      return [...tied, ...previous];
+    };
+    const hasAnswerDelivery = orderedRows.some(row => row.role === 'user' && isAnsweredAsyncQuestionClientId(row.clientId));
+    const decisionLimit = 200;
+    const earlier = !hasDirectInput || (!before && hasAnswerDelivery)
+      ? await db.select(selectColumns).from(messages)
+        .where(and(olderScope, authorityRolePredicate(), or(inArray(messages.role, ['ask_user', 'plan_review']), answeredDelivery)))
+        .unionAll(
+          db.select(selectColumns).from(messages)
+            .where(and(olderScope, errorRolePredicate())),
+        )
+        .orderBy(sql`created_at DESC, rowid DESC`)
+        .limit(decisionLimit)
+      : [];
+    const decisionFloor = earlier.length === decisionLimit ? earlier[decisionLimit - 1] : undefined;
+    const seededErrors = decisionFloor ? [] : earlier.filter(row => row.role === 'error');
+    const deliveredQuestionIds = before && hasDirectInput && hasAnswerDelivery ? orderedRows.flatMap(row => {
+      const id = row.role === 'user' && answeredAsyncQuestionRequestId(row.clientId);
+      return id && hasMatchingReplayReceipt(row) ? [id] : [];
+    }) : [];
+    const pairedQuestion = deliveredQuestionIds.length ? and(eq(messages.role, 'ask_user'),
+      inArray(sql<string>`CASE WHEN json_valid(${messages.content}) THEN json_extract(${messages.content}, '$.requestId') END`, deliveredQuestionIds)) : undefined;
+    const acceptedScope = and(olderScope, authorityRolePredicate(), inArray(messages.role, ['ask_user', 'plan_review']),
+      hasDirectInput ? and(before ? or(and(gte(receiptAcceptedAt, messages.createdAt), lt(receiptAcceptedAt, before.createdAt)), pairedQuestion) : undefined, sql`CASE WHEN json_valid(${messages.content}) THEN CASE ${messages.role}
+        WHEN 'ask_user' THEN json_extract(${messages.content}, '$.status') = 'answered'
+        ELSE json_extract(${messages.content}, '$.status') IN ('approved', 'revised', 'cancelled') END ELSE 0 END`)
+        : and(gt(authorityTime, messages.createdAt), gte(authorityTime, earliest.createdAt)));
+    const [oldestCard] = await db.select({
+      createdAt: sql<number | null>`min(${messages.createdAt})`,
+      hasSwitch: sql<number>`exists(select 1 from ${messages} where ${olderScope} and ${boundaryRolePredicate()} and ${messages.role} = 'agent_switch')`,
+    }).from(messages).where(acceptedScope);
+    if (oldestCard && oldestCard.createdAt !== null) {
+      let refusalBoundary: HistoryCursor | undefined;
+      let cursor = earliest;
+      for (;;) {
+        const errors = await readOlderBatch(cursor, and(errorRolePredicate(), gte(messages.createdAt, oldestCard.createdAt)), 200);
+        const refusal = errors.find(isHandoffSafetyRefusal);
+        if (refusal) {
+          refusalBoundary = refusal;
+          earlier.push(refusal);
+          break;
+        }
+        if (errors.length < 200) break;
+        cursor = errors[errors.length - 1]!;
+      }
+      const accepted = await db.select(selectColumns).from(messages)
+        .where(and(acceptedScope, refusalBoundary && newerThan(refusalBoundary)))
+        .orderBy(desc(authorityTime), desc(messageRowid)).limit(200);
+      earlier.push(...accepted);
+    }
+    const batchSize = 32;
+    let searchReceipts = !hasDirectInput && !orderedRows.some(row => closesReplayReceiptHistory(row)
+      || (isAnsweredAsyncQuestionClientId(row.clientId) && row.role === 'user' && hasMatchingReplayReceipt(row)));
+    if (searchReceipts) {
+      const receiptAuthorityFilter = and(
+        authorityRolePredicate(),
+        or(eq(messages.role, 'plan_review'), and(eq(messages.role, 'user'), sql`json_valid(${messages.agentMeta})`)),
+      );
+      let authorityCursor: HistoryCursor = earliest;
+      let authorityBuf: typeof orderedRows = [];
+      let authorityIndex = 0;
+      let authorityDone = false;
+      let errorCursor: HistoryCursor = earliest;
+      let errorBuf: typeof orderedRows = seededErrors;
+      let errorIndex = 0;
+      let errorDone = !decisionFloor;
+      while (searchReceipts) {
+        if (authorityIndex >= authorityBuf.length && !authorityDone) {
+          authorityBuf = await readOlderBatch(authorityCursor, receiptAuthorityFilter, batchSize);
+          authorityIndex = 0;
+          if (authorityBuf.length < batchSize) authorityDone = true;
+          else authorityCursor = authorityBuf[authorityBuf.length - 1]!;
+        }
+        if (errorIndex >= errorBuf.length && !errorDone) {
+          errorBuf = await readOlderBatch(errorCursor, errorRolePredicate(), batchSize);
+          errorIndex = 0;
+          if (errorBuf.length < batchSize) errorDone = true;
+          else errorCursor = errorBuf[errorBuf.length - 1]!;
+        }
+        const nextAuthority = authorityBuf[authorityIndex];
+        const nextError = errorBuf[errorIndex];
+        if (!nextAuthority && !nextError) break;
+        const candidate = !nextError || (nextAuthority && (
+          nextAuthority.createdAt > nextError.createdAt
+          || (nextAuthority.createdAt === nextError.createdAt && nextAuthority.rowid > nextError.rowid)
+        ))
+          ? (authorityIndex += 1, nextAuthority!)
+          : (errorIndex += 1, nextError);
+        if (closesReplayReceiptHistory(candidate)) {
+          searchReceipts = false;
+          break;
+        }
+        if (candidate.role === 'user' && !isAnsweredAsyncQuestionClientId(candidate.clientId) && hasMatchingReplayReceipt(candidate)) {
+          searchReceipts = false;
+          const superseded = [...orderedRows, ...earlier].some(row => {
+            if (row.role !== 'plan_review' || !row.agentMeta || !closesReplayReceiptHistory(row)) return false;
+            try {
+              const acceptedAt = JSON.parse(row.agentMeta)?.autoReviewUserText?.acceptedAt;
+              return typeof acceptedAt === 'number' && acceptedAt >= candidate.createdAt;
+            } catch {
+              return true;
+            }
+          });
+          if (superseded) break;
+          if (decisionFloor) {
+            const laterAnswerDelivery = hasAnswerDelivery || earlier.some(row => isAnsweredAsyncQuestionClientId(row.clientId)
+              && (row.createdAt > candidate.createdAt || (row.createdAt === candidate.createdAt && row.rowid > candidate.rowid)));
+            const [missingDecision] = await db.select({ rowid: messageRowid }).from(messages)
+              .where(and(historyScope, olderThan(decisionFloor), notInArray(messageRowid, earlier.map(row => row.rowid)),
+                authorityRolePredicate(),
+                or(inArray(messages.role, ['ask_user', 'plan_review']), answeredDelivery),
+                or(newerThan(candidate),
+                  and(gt(authorityTime, messages.createdAt), gte(authorityTime, candidate.createdAt)),
+                  laterAnswerDelivery ? eq(messages.role, 'ask_user') : undefined)))
+              .limit(1);
+            if (missingDecision) break;
+          }
+          earlier.push(candidate);
+          break;
+        }
+      }
+    }
+    const uniqueEarlier = [...new Map(earlier.map(row => [row.rowid, row])).values()];
+    uniqueEarlier.sort((left, right) => left.createdAt - right.createdAt || left.rowid - right.rowid);
+    allowLegacyHistory = sessRow?.source === 'desktop' && !before && !hasDirectInput && !hasAnswerDelivery && !decisionFloor
+      && !uniqueEarlier.some(row => row.role === 'user' && hasMatchingReplayReceipt(row))
+      && !uniqueEarlier.some(closesReplayReceiptHistory) && !orderedRows.some(closesReplayReceiptHistory);
+    if (oldestCard?.hasSwitch && uniqueEarlier.length > 0) {
+      const oldest = uniqueEarlier[0]!;
+      const decisionPoints = sql.join(uniqueEarlier.map(row =>
         sql`SELECT ${row.rowid} AS point_rowid, ${row.createdAt} AS point_at, 0 AS is_boundary`), sql` UNION ALL `);
-      const boundaries = await db.select(selectColumns).from(messages).where(and(scope,
+      const boundaries = await db.select(selectColumns).from(messages).where(and(historyScope, boundaryRolePredicate(),
         sql`${messageRowid} IN (
           WITH points AS (
             ${decisionPoints}
             UNION ALL
             SELECT rowid AS point_rowid, ${messages.createdAt} AS point_at, 1 AS is_boundary
             FROM ${messages}
-            WHERE ${scope} AND ${messages.role} = 'agent_switch'
-              AND (${messages.createdAt} > ${oldest.createdAt}
-                OR (${messages.createdAt} = ${oldest.createdAt} AND rowid > ${oldest.rowid}))
-              AND (${messages.createdAt} < ${earliest.createdAt}
-                OR (${messages.createdAt} = ${earliest.createdAt} AND rowid < ${earliest.rowid}))
+            WHERE ${historyScope} AND ${boundaryRolePredicate()} AND ${messages.role} = 'agent_switch'
+              AND (${messages.createdAt}, rowid) > (${oldest.createdAt}, ${oldest.rowid})
+              AND (${messages.createdAt}, rowid) < (${earliest.createdAt}, ${earliest.rowid})
               AND CASE WHEN json_valid(${messages.content}) THEN
                 json_type(${messages.content}, '$.refusedTurnClientId') = 'text'
                 AND length(trim(json_extract(${messages.content}, '$.refusedTurnClientId'))) > 0 ELSE 0 END
@@ -448,9 +667,9 @@ async function readHistoryPage(
           )
           SELECT point_rowid FROM adjacent WHERE is_boundary = 1 AND previous_boundary = 0
         )`));
-      orderedRows = [...earlierDecisions, ...boundaries, ...orderedRows]
+      orderedRows = [...uniqueEarlier, ...boundaries, ...orderedRows]
         .sort((a, b) => a.createdAt - b.createdAt || a.rowid - b.rowid);
-    }
+    } else orderedRows = [...uniqueEarlier, ...orderedRows];
   }
   if (role === 'replay' || role === undefined) {
     const userIds = new Set(orderedRows.filter(row => row.role === 'user').map(row => row.clientId));
@@ -468,9 +687,18 @@ async function readHistoryPage(
       } catch {
       }
     }
-    if (role === 'replay' && missingRefusedUserIds.size > 0) {
-      const refusedUsers = await db.select(selectColumns).from(messages)
-        .where(and(scope, eq(messages.role, 'user'), inArray(messages.clientId, [...missingRefusedUserIds])));
+    if (allowLegacyHistory && missingRefusedUserIds.size > 0) {
+      const starts = await db.select(selectColumns).from(messages)
+        .where(and(scope, eq(messages.role, 'user'), isNull(messages.agentMeta), inArray(messages.clientId, [...missingRefusedUserIds])));
+      const refusedUsers = starts.filter(row => {
+        const text = row.content.trimStart();
+        if (!text || text.startsWith('{') || text.startsWith('[') || isRemoteExecBackgroundWakeupClientId(row.clientId)
+          || !isEditableVisibleUserRow(row)) return false;
+        if (!orderedRows.some(boundary => refusedUserBySwitch.get(boundary.clientId) === row.clientId
+          && (boundary.createdAt > row.createdAt || (boundary.createdAt === row.createdAt && boundary.rowid > row.rowid)))) return false;
+        historicalStarts.add(row.rowid);
+        return true;
+      });
       orderedRows = [...orderedRows, ...refusedUsers]
         .sort((a, b) => a.createdAt - b.createdAt || a.rowid - b.rowid);
     }
@@ -494,6 +722,7 @@ async function readHistoryPage(
       if ((role === 'replay' || role === undefined) && message && message.agentMeta === null && r.agentMeta !== null) {
         message.agentMeta = { invalidHandoffMetadata: true };
       }
+      if (message && historicalStarts.has(r.rowid)) message.historyOnly = true;
       const refusedTurnStart = refusedTurnStarts.get(r.clientId);
       return message && refusedTurnStart ? { ...message, refusedTurnStart } : message;
     })

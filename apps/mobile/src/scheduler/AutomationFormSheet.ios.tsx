@@ -46,6 +46,7 @@ import { NativeErrorNotice } from '@/components/NativeErrorNotice.ios';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useNativeGlassButtonStyle } from '@/platform/chrome/nativeGlassButtonStyle.ios';
 import { ComposerNativeSection as Section } from '@/session/ComposerNativeSection';
+import { useNativeSheetPresentation } from '@/session/nativeModalPresentation';
 import { useNativeTextDraft } from '@/session/nativeTextDraft';
 import { iconSize, useTheme } from '@/theme';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
@@ -132,6 +133,13 @@ export function AutomationFormSheet({
   const [saving, setSaving] = useState(false);
   const [modelPickerStage, setModelPickerStage] = useState<'closed' | 'opening' | 'open' | 'closing'>('closed');
   const [modelDisplay, setModelDisplay] = useState<AutomationModelDisplayOverride | null>(null);
+  const sheetPresented = visible && modelPickerStage === 'closed';
+  const presentation = useNativeSheetPresentation({
+    kind: 'form-sheet',
+    name: 'automation-form',
+    visible: sheetPresented,
+    awaitDismiss: true,
+  });
 
   const onlineTargetsRef = useRef(onlineTargets);
   onlineTargetsRef.current = onlineTargets;
@@ -189,7 +197,7 @@ export function AutomationFormSheet({
   useEffect(() => {
     if (!visible || mode !== 'create' || selectedDeviceId) return;
     const fallback = onlineTargets[0]?.deviceId ?? '';
-    if (fallback) setSelectedDeviceId(fallback);
+    if (fallback) setSelectedDeviceId((current) => current || fallback);
   }, [visible, mode, selectedDeviceId, onlineTargets]);
 
   const nameField = useNativeTextDraft(draft.name, (name) =>
@@ -209,6 +217,13 @@ export function AutomationFormSheet({
 
   const isScriptMode = draft.executionMode === 'script';
   const targetName = targets.find((item) => item.deviceId === selectedDeviceId)?.deviceName ?? '';
+  const selectedMissing =
+    mode === 'create' &&
+    Boolean(selectedDeviceId) &&
+    !targets.some((item) => item.deviceId === selectedDeviceId);
+  const computerLabel = selectedMissing
+    ? t('session.collab.deviceUnavailable')
+    : targetName || onlineTargets[0]?.deviceName || '';
   const clockDate = useMemo(() => clockToDate(cadence.clock), [cadence.clock]);
   const activeIntervalMinutes = Number(cadence.intervalMinutes) || 15;
 
@@ -236,7 +251,7 @@ export function AutomationFormSheet({
 
   const handleSave = async () => {
     if (saving) return;
-    if (!selectedDeviceId) {
+    if (!selectedDeviceId || selectedMissing) {
       setErrorText(t('automations.form.selectComputerRequired'));
       return;
     }
@@ -313,9 +328,13 @@ export function AutomationFormSheet({
       style={{ position: 'absolute' }}
     >
       <BottomSheet
-        isPresented={visible && modelPickerStage === 'closed'}
+        isPresented={sheetPresented}
+        onDismiss={presentation.markDismissed}
         onIsPresentedChange={(presented) => {
-          if (!presented && visible && !saving && modelPickerStage === 'closed') onClose();
+          if (!presented && visible && !saving && modelPickerStage === 'closed') {
+            presentation.markCloseRequested();
+            onClose();
+          }
         }}
       >
         <Group
@@ -371,7 +390,7 @@ export function AutomationFormSheet({
                 testID="automations.form.submit"
                 modifiers={[
                   ...confirmButtonStyle,
-                  disabled(saving || !selectedDeviceId),
+                  disabled(saving || !selectedDeviceId || selectedMissing),
                   accessibilityLabel(submitLabel),
                 ]}
               >
@@ -402,9 +421,9 @@ export function AutomationFormSheet({
                 </Section>
               ) : null}
 
-              {targetName || onlineTargets.length > 0 ? (
+              {targetName || selectedMissing || onlineTargets.length > 0 ? (
                 <Section>
-                  {mode === 'edit' || onlineTargets.length <= 1 ? (
+                  {mode === 'edit' || onlineTargets.length <= (selectedMissing ? 0 : 1) ? (
                     <LabeledContent label={t('automations.form.computer')}>
                       <Text
                         modifiers={[
@@ -413,17 +432,22 @@ export function AutomationFormSheet({
                           lineLimit(1),
                         ]}
                       >
-                        {targetName || onlineTargets[0]?.deviceName || ''}
+                        {computerLabel}
                       </Text>
                     </LabeledContent>
                   ) : (
                     <Picker<string>
                       label={t('automations.form.computer')}
-                      selection={selectedDeviceId}
-                      onSelectionChange={(next) => handleSelectDevice(next)}
+                      selection={selectedMissing ? '' : selectedDeviceId}
+                      onSelectionChange={(next) => {
+                        if (next) handleSelectDevice(next);
+                      }}
                       modifiers={[pickerStyle('menu'), disabled(saving)]}
                       testID="automations.form.deviceDropdown"
                     >
+                      {selectedMissing ? (
+                        <Text modifiers={[tag('')]}>{computerLabel}</Text>
+                      ) : null}
                       {onlineTargets.map((target) => (
                         <Text key={target.deviceId} modifiers={[tag(target.deviceId)]}>
                           {target.deviceName}
@@ -610,7 +634,7 @@ export function AutomationFormSheet({
                 ) : null}
               </Section>
 
-              {!isScriptMode && selectedDeviceId ? (
+              {!isScriptMode && selectedDeviceId && !selectedMissing ? (
                 <Section title={t('models.picker.title')}>
                   <Button
                     onPress={() => {
@@ -641,33 +665,35 @@ export function AutomationFormSheet({
                 </Section>
               ) : null}
 
-              <Section
-                title={t('automations.form.options')}
-                footer={
-                  <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>
-                    {t('automations.form.optionsHint')}
-                  </Text>
-                }
-              >
-                <Toggle
-                  label={t('automations.form.persistentSession')}
-                  isOn={draft.persistentSession}
-                  onIsOnChange={(persistentSession) =>
-                    setDraft((prev) => ({ ...prev, persistentSession }))
+              {!isScriptMode ? (
+                <Section
+                  title={t('automations.form.options')}
+                  footer={
+                    <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>
+                      {t('automations.form.optionsHint')}
+                    </Text>
                   }
-                  modifiers={[tint(colors.inputCaret), disabled(saving)]}
-                  testID="automations.form.persistent"
-                />
-                <Toggle
-                  label={t('automations.form.silentWhenIdle')}
-                  isOn={draft.silentWhenIdle}
-                  onIsOnChange={(silentWhenIdle) =>
-                    setDraft((prev) => ({ ...prev, silentWhenIdle }))
-                  }
-                  modifiers={[tint(colors.inputCaret), disabled(saving)]}
-                  testID="automations.form.silentWhenIdle"
-                />
-              </Section>
+                >
+                  <Toggle
+                    label={t('automations.form.persistentSession')}
+                    isOn={draft.persistentSession}
+                    onIsOnChange={(persistentSession) =>
+                      setDraft((prev) => ({ ...prev, persistentSession }))
+                    }
+                    modifiers={[tint(colors.inputCaret), disabled(saving)]}
+                    testID="automations.form.persistent"
+                  />
+                  <Toggle
+                    label={t('automations.form.silentWhenIdle')}
+                    isOn={draft.silentWhenIdle}
+                    onIsOnChange={(silentWhenIdle) =>
+                      setDraft((prev) => ({ ...prev, silentWhenIdle }))
+                    }
+                    modifiers={[tint(colors.inputCaret), disabled(saving)]}
+                    testID="automations.form.silentWhenIdle"
+                  />
+                </Section>
+              ) : null}
             </Form>
           </VStack>
         </Group>

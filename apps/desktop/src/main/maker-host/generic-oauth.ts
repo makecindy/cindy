@@ -29,8 +29,13 @@ export interface GenericOAuthStorage {
   remove(providerId: string): boolean;
 }
 
+export interface GuardedOAuthStorage extends GenericOAuthStorage {
+  write(providerId: string, value: string, guard?: () => void): boolean;
+  remove(providerId: string, guard?: () => void): boolean;
+}
+
 interface GenericOAuthIo {
-  storage: GenericOAuthStorage;
+  storage: GuardedOAuthStorage;
   fetchImpl: typeof fetch;
   openExternal: (url: string) => Promise<void>;
   now: () => number;
@@ -66,6 +71,12 @@ export interface GenericOAuthDeviceCodeProgress {
 }
 
 export interface GenericOAuthLoginOptions {
+  window?: {
+    check(): void;
+    open(url: string): Promise<void>;
+    device(code: GenericOAuthDeviceCodeProgress): Promise<void>;
+    beforeCommit?(): Promise<void>;
+  };
   onProgress?: (progress: GenericOAuthDeviceCodeProgress) => void;
   onCredentialPersisted?: (rollback: () => boolean) => void;
 }
@@ -166,8 +177,8 @@ function readBlob(providerId: string): OAuthTokenBlob | null {
   return blob;
 }
 
-function writeBlob(providerId: string, b: OAuthTokenBlob): boolean {
-  const persisted = io.storage.write(providerId, JSON.stringify(b));
+function writeBlob(providerId: string, b: OAuthTokenBlob, guard?: () => void): boolean {
+  const persisted = io.storage.write(providerId, JSON.stringify(b), guard);
   blobCache.set(providerId, b);
   return persisted;
 }
@@ -176,8 +187,8 @@ function hasGenericOAuthLogin(providerId: string): boolean {
   return readBlob(providerId) !== null;
 }
 
-function logoutGenericOAuth(providerId: string): boolean {
-  if (!io.storage.remove(providerId)) return false;
+function logoutGenericOAuth(providerId: string, guard?: () => void): boolean {
+  if (!io.storage.remove(providerId, guard)) return false;
   blobCache.set(providerId, null);
   loginGenerations.set(providerId, ++nextLoginGeneration);
   refreshInFlight.delete(providerId);
@@ -575,6 +586,7 @@ async function runDeviceCodeGrant(
   }
   requestBody.set('client_id', oauth.clientId);
   if (oauth.scopes) requestBody.set('scope', oauth.scopes);
+  options?.window?.check();
   const authorizationResponse = await io.fetchImpl(oauth.deviceAuthorizationUrl, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -603,6 +615,7 @@ async function runDeviceCodeGrant(
     throw new Error('invalid_device_authorization_response');
   }
   const expiresAt = io.now() + expiresInMs;
+  if (options?.window) await options.window.device({ phase: 'device-code', verificationUrl, userCode, expiresAt });
   presentManagementDeviceCode({ verificationUrl, userCode, expiresAt });
   try {
     options?.onProgress?.({
@@ -626,6 +639,7 @@ async function runDeviceCodeGrant(
     await io.sleep(Math.min(intervalMs, Math.max(0, expiresAt - io.now())), abort.signal);
     if (abort.signal.aborted) throw new Error('login_cancelled');
 
+    options?.window?.check();
     const response = await io.fetchImpl(oauth.tokenUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -727,8 +741,9 @@ async function runGenericOAuthLogin(
         providerId: provider.id,
         port: listener!.port,
       });
-      await openManagementAuthorization(authUrl.toString(), io.openExternal);
+      await openManagementAuthorization(authUrl.toString(), options?.window?.open ?? io.openExternal);
       const code = await codePromise;
+      options?.window?.check();
 
       const response = await io.fetchImpl(oauth.tokenUrl, {
         method: 'POST',
@@ -749,10 +764,12 @@ async function runGenericOAuthLogin(
     }
 
     if (abort.signal.aborted) throw new Error('login_cancelled');
+    if (options?.window?.beforeCommit) await options.window.beforeCommit();
     assertManagementAuthorizationCurrent();
+    options?.window?.check();
     const persistedBlob = blobFromTokenResponse(tok);
     loginGenerations.set(provider.id, ++nextLoginGeneration);
-    if (!writeBlob(provider.id, persistedBlob)) {
+    if (!writeBlob(provider.id, persistedBlob, options?.window?.check)) {
       blobCache.set(provider.id, null);
       throw new Error('凭证写入本机安全存储失败,请检查系统钥匙串/加密服务后重试');
     }
@@ -775,7 +792,7 @@ async function runGenericOAuthLogin(
     log.info('generic oauth login success', { providerId: provider.id, scope: tok.scope });
     return { ok: true };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = options?.window ? 'login_failed' : err instanceof Error ? err.message : String(err);
     listener?.fail(msg);
     log.warn('generic oauth login failed', { providerId: provider.id, error: msg });
     return { ok: false, reason: abort.signal.aborted ? 'login_cancelled' : msg };
@@ -805,8 +822,10 @@ async function discoverGenericOAuthModels(
   oauth: OAuthProviderDescriptor,
   discoveryUrl?: string,
   agent?: AgentKind,
-  isCurrent: () => boolean = () => true,
+  isOwnerCurrent: () => boolean = () => true,
 ): Promise<DiscoveredModel[] | null> {
+  const login = getGenericOAuthLoginGeneration(providerId);
+  const isCurrent = () => isOwnerCurrent() && getGenericOAuthLoginGeneration(providerId) === login;
   const configuredUrl = discoveryUrl ?? oauth.modelsDiscoveryUrl;
   if (!configuredUrl || !isCurrent()) return null;
   let token: string | null;

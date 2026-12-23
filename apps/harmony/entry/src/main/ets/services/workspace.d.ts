@@ -93,13 +93,13 @@ export interface PicturePoint { x: number; y: number }
 export interface PictureRegion { x0: number; y0: number; x1: number; y1: number }
 export interface PreparedPicture { annotation?:DraftAnnotation; replaceId?:string; uri: string; name: string; regions?: PictureRegion[]; annotated?: boolean }
 export interface PreviewAsset { url: string; path?: string; dispose?: () => Promise<void> }
-export interface DesktopConnection { displays:Row[];displayId:string;clipboard:boolean; canControl: boolean; controlling: boolean; width: number; height: number }
+export interface DesktopConnection { displays:Row[];displayId:string;clipboard:boolean; canControl: boolean; controlling: boolean; width: number; height: number; platform?: string; switchInputSourceSupported?: boolean; extendedKeys?: boolean }
 export interface DesktopPoint { x: number; y: number }
 export interface DesktopInput { kind: string; x?: number; y?: number; dx?: number; dy?: number; button?: number; down?: boolean; code?: string; text?: string }
 export interface DesktopViewer {
   offer(sdp:string):Promise<string>;iceServers():Promise<string>;clipboard(action:string,text?:string):Promise<string>;
   connect(displayId?:string): Promise<DesktopConnection>; control(enabled: boolean): Promise<boolean>; heartbeat(): Promise<boolean>;
-  input(events: DesktopInput[]): Promise<void>; frame(): Promise<string>; stop(): Promise<void>;
+  input(events: DesktopInput[]): Promise<void>; switchInputSource(): Promise<boolean>; frame(): Promise<string>; stop(): Promise<void>;
 }
 export interface ProjectMark { image?: string; emoji?: string; letters?: string; color?: string }
 export interface GuestMember { id: string; name: string; joinedAt: number }
@@ -107,7 +107,7 @@ export interface GuestDetail { id: string; title: string; guest: boolean; owner:
 export interface GuestApproval { id: string; title: string; detail: string; risk?: string; approvalKey?: string }
 export interface GuestPage {title:string; rows:Row[]; before?:string; guest?:boolean}
 export interface CallTurn { id: string; role: string; text: string; at: number; failed?: boolean }
-export interface ViewState {savedAccounts?:Row[]; callPhase?:string;callMuted?:boolean;callError?:string;callText?:string;callTurns?:CallTurn[];callModelName?:string;callVoice?:string; invitationRevision?:number; guestLost?:number; guestRevision?:number; goalTitle?:string; goalStatus?:string; collabActive?:boolean; queue?:import('./taskActions').QueuedRow[]; taskError?: TaskError; sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
+export interface ViewState {savedAccounts?:Row[]; callPhase?:string;callMuted?:boolean;callError?:string;callText?:string;callTurns?:CallTurn[];callModelName?:string;callVoice?:string; invitationRevision?:number; guestLost?:number; guestRevision?:number; goalTitle?:string; goalStatus?:string; collabActive?:boolean; queue?:import('./taskActions').QueuedRow[]; taskError?: TaskError; taskItem?: Row; sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
   taskDirectory?: string; extraDirs?: string[]; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   cloudRoot?: Row; cloudThread?: string; cloudPending?: RoomPending; homeMove?: string; homeTarget?: string; companionQuote?: ReplyQuote;
   editingMessage?: string; editSubmitting?: boolean; editFileCount?: number; editRecoverable?: boolean;
@@ -235,6 +235,7 @@ export class Workspace {
   removeUpload(id: string): void;
   retryFile(id?: string): Promise<boolean | undefined>;
   reconnect(): Promise<void>;
+  historicalWorkerRows(status: string, query: string, scope: string): Row[];
   setHomeScope(id: string): void;
   setHomeStatus(status: string): Promise<void> | void;
   more(): Promise<void>;

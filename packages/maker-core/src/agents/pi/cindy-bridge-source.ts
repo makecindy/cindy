@@ -25,9 +25,28 @@ import {
 import { projectPiPackageCommandDiagnostic, projectPiManagedCommandFailure } from "../base-agent.js";
 import { shellInputRedirectionParserSource } from "../shared/shell-input-redirections.js";
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
+import { isInputItemLimitRejection } from "@cindy/maker-shared/context-overflow-error";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
+import { limitSkillPromptDescriptions } from './skill-prompt-budget.js';
+
+export function normalizePiBalanceRejection(message: string): string | undefined {
+  const match = /^(\s*(?:HTTP\s+)?429:\s*)(\{[\s\S]*\})\s*$/i.exec(message);
+  if (!match) return;
+  try {
+    type ProviderError = { code?: unknown; type?: unknown };
+    const response = JSON.parse(match[2]) as ProviderError & { error?: ProviderError };
+    const error = response.error ?? response;
+    if (error.code === 'rate_limit_exceeded' || error.type === 'rate_limit_exceeded' || error.type === 'rate_limit_error') return;
+    if (error.type !== 'insufficient_balance_error' && error.code !== 'insufficient_balance_error') return;
+    error.type = 'insufficient_balance_error';
+    error.code = 'insufficient_quota';
+    return match[1] + JSON.stringify(response);
+  } catch {
+    return;
+  }
+}
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
 const CREDENTIAL_WORD_BOUNDARY = '\u0001';
@@ -47,6 +66,7 @@ const SENSITIVE_CREDENTIAL_SELECTOR_GLOBS = [...new Set(
 
 export const CINDY_BRIDGE_EXTENSION_FILENAME = "cindy-bridge.ts";
 export const CINDY_PI_PLAN_CALL_STATUS = 'cindy:plan-call';
+export const CINDY_PI_QUESTION_SELECT_STATUS = 'cindy:question-select';
 export const CINDY_PI_TEXT_ONLY_INPUT_PREFIX = '[CINDY_TEXT_ONLY_INPUT]:';
 export const CINDY_PI_MODEL_REQUEST_INPUT_PREFIX = '[CINDY_MODEL_REQUEST]:';
 export const CINDY_PI_TEXT_ONLY_READY_PREFIX = 'cindy:text-only-ready:';
@@ -1957,9 +1977,25 @@ function installRuntimeModelControl(pi: any) {
   let dispatched: any;
   let requestFast: boolean | undefined;
   let registered = false;
+  let registeredContextWindow: unknown;
+  let registeredMaxTokens: unknown;
+  const restoreBaseline = (ctx: any): any => {
+    const branch = ctx.sessionManager?.getBranch?.();
+    if (!Array.isArray(branch)) return undefined;
+    for (let index = branch.length - 1; index >= 0; index -= 1) {
+      const entry = branch[index];
+      if (entry?.type !== 'model_change' || typeof entry.provider !== 'string'
+          || entry.provider === provider || typeof entry.modelId !== 'string') continue;
+      const restored = ctx.modelRegistry?.find?.(entry.provider, entry.modelId);
+      if (restored) return restored;
+    }
+    return undefined;
+  };
   const prepare = (ctx: any): Promise<void> | undefined => {
     if (ctx.model?.provider !== provider) {
       baseline = ctx.model;
+    } else if (!baseline) {
+      baseline = restoreBaseline(ctx);
     }
     baselineThinking = ctx.thinkingLevel;
     dispatched = undefined;
@@ -1973,11 +2009,13 @@ function installRuntimeModelControl(pi: any) {
       }
       return;
     }
-    if (!registered) {
+    if (!registered || (baseline && (baseline.contextWindow !== registeredContextWindow
+        || baseline.maxTokens !== registeredMaxTokens))) {
       pi.registerVirtualModel({ provider, id, name: 'Selected task routing',
         thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
         contextWindow: baseline?.contextWindow, maxTokens: baseline?.maxTokens,
         route: async (request: any, routeCtx: any) => {
+          if (!baseline) throw new Error('Selected model is unavailable');
           const response = await runtimeModelControl(routeCtx, {
             phase: 'select', provider: baseline.provider, model: baseline.id,
             thinkingLevel: request.thinkingLevel,
@@ -1991,6 +2029,8 @@ function installRuntimeModelControl(pi: any) {
         },
       });
       registered = true;
+      registeredContextWindow = baseline?.contextWindow;
+      registeredMaxTokens = baseline?.maxTokens;
     }
     const router = ctx.modelRegistry.find(provider, id);
     if (!router) throw new Error('Model request routing is unavailable');
@@ -3576,7 +3616,13 @@ class CindyMcpGateway {
     }
   }
 
+  private disposed = false;
+
   add(serverName: string, client: McpHttpClient, tools: any[], displayName?: string): void {
+    if (this.disposed) {
+      try { void client.close(); } catch { }
+      return;
+    }
     const previous = this.clients.get(serverName);
     const resolvedDisplayName = mcpServerDisplayName(serverName, displayName, client.serverInfoName);
     this.serverDisplayNames.set(serverName, resolvedDisplayName);
@@ -3621,10 +3667,12 @@ class CindyMcpGateway {
   }
 
   registerReconnect(serverName: string, connect: () => Promise<{ client: McpHttpClient; tools: any[]; displayName?: string }>): void {
+    if (this.disposed) return;
     this.reconnectors.set(serverName, connect);
   }
 
   remove(serverName: string): void {
+    if (this.disposed) return;
     const previous = this.clients.get(serverName);
     this.clients.delete(serverName);
     if (previous) void previous.close();
@@ -3636,6 +3684,20 @@ class CindyMcpGateway {
     this.unavailableServers.delete(serverName);
     this.innerListingCache.delete(serverName);
     this.serverDisplayNames.delete(serverName);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const client of this.clients.values()) {
+      try { void client.close(); } catch { }
+    }
+    this.clients.clear();
+    this.tools.clear();
+    this.reconnectors.clear();
+    this.reconnecting.clear();
+    this.unavailableServers.clear();
+    this.innerListingCache.clear();
+    this.serverDisplayNames.clear();
   }
 
   private needsRecovery(serverName: string): boolean {
@@ -3673,13 +3735,24 @@ class CindyMcpGateway {
     const server = typeof record.server === 'string' ? this.resolveServerName(record.server) : null;
     const tool = server && typeof record.tool === 'string'
       ? this.tools.get(mcpGatewayKey(server, record.tool)) : undefined;
-    // Only the host plugin gateway is in scope. Other MCP tools retain their
-    // server-owned validation and the generic call_tool envelope diagnostics.
-    if (!tool || tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
+    if (!tool) return null;
+    const args = recordInput(record.args);
+    if (tool.serverName === 'cindy_helper' && tool.name === 'call_tool'
+      && args.name === 'send_to_session' && !Object.hasOwn(args, 'args')) {
+      const declared = recordInput(tool.inputSchema.properties);
+      const misplaced = Object.keys(args).filter(key => key !== 'name' && !Object.hasOwn(declared, key));
+      if (misplaced.length > 0) {
+        const named = misplaced.filter(key => /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/.test(key)).sort().slice(0, 5);
+        return 'Invalid send_to_session call: no message was sent. Received '
+          + (named.length > 0 ? named.map(key => 'args.' + key).join(', ') : 'unrecognized keys') + ' instead of args.args. '
+          + 'Retry cindy_mcp_call_tool with the original parameters under the key "args" next to "name". '
+          + 'Keep the outer args unchanged.';
+      }
+    }
+    if (tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
     const schema = tool.inputSchema;
     const required = Array.isArray(schema.required)
       ? schema.required.filter((key): key is string => typeof key === 'string') : [];
-    const args = recordInput(record.args);
     const missing = required.filter(key => !Object.prototype.hasOwnProperty.call(args, key));
     if (missing.length === 0) return null;
     return 'Invalid ' + tool.serverName + '/' + tool.name + ' parameters: missing '
@@ -4327,7 +4400,7 @@ class CindyMcpGateway {
     return this.executeResolvedCall(resolved, signal);
   }
 
-  register(pi: any, options: { botMemoryFacade?: boolean } = {}): void {
+  register(pi: any, options: { botMemoryFacade?: boolean; directGhostCall?: boolean } = {}): void {
     // Aborted turns may approve a call that Pi never executes.
     pi.on?.('agent_end', () => { this.approvedDefinitions.clear(); });
     pi.on?.('tool_result', (event: any) => {
@@ -4436,7 +4509,7 @@ class CindyMcpGateway {
       });
     }
 
-    const ghostCall = this.resolveDirectGhostCall({});
+    const ghostCall = options.directGhostCall === false ? null : this.resolveDirectGhostCall({});
     if (ghostCall) {
       pi.registerTool({
         name: CINDY_GHOST_CALL_TOOL,
@@ -4756,7 +4829,7 @@ function registerCindyQuestionTool(pi: any): void {
         } },
       }, required: ['questions'], additionalProperties: false,
     },
-    execute: async (_id: string, params: any, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: any) => {
+    execute: async (toolCallId: string, params: any, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: any) => {
       const questions = params?.questions;
       if (!Array.isArray(questions) || questions.length < 1 || questions.length > 3
         || questions.some((q: any) => !q || typeof q.question !== 'string'
@@ -4773,6 +4846,7 @@ function registerCindyQuestionTool(pi: any): void {
       let cancelled = false;
       for (const q of questions) {
         if (signal?.aborted) { cancelled = true; break; }
+        if (q.options) ctx.ui.setStatus?.(${JSON.stringify(CINDY_PI_QUESTION_SELECT_STATUS)}, toolCallId);
         const answer = q.options
           ? await ctx.ui.select(q.question, q.options)
           : await ctx.ui.input(q.question);
@@ -4830,6 +4904,15 @@ function reserveLargeCompletionHeadroom(payload, model, ctx) {
   const ceiling = Math.max(16_384, model.contextWindow - usage.tokens - margin);
   if (requested <= ceiling) return undefined;
   return { ...payload, [field]: ceiling };
+}
+
+function lunaChatToolPayload(payload, model) {
+  if (model?.api !== 'openai-completions' || !Array.isArray(payload?.tools)
+      || typeof payload.reasoning_effort !== 'string' || !payload.reasoning_effort || payload.reasoning_effort === 'none') return payload;
+  const id = payload.model ?? model.id;
+  if (typeof id !== 'string' || !/(^|\/)gpt-6-luna(?:\[1m\])?$/.test(id)
+      || !payload.tools.some(tool => tool?.type === 'function')) return payload;
+  return { ...payload, reasoning_effort: 'none' };
 }
 
 // A completed stream can still leave Pi with an empty tool id/name (#14523).
@@ -4968,6 +5051,7 @@ ${PI_CACHE_RECOVERY_SOURCE}
 
 const CINDY_PI_RESPONSES_COMPLETION_PREFIX = ${JSON.stringify(CINDY_PI_RESPONSES_COMPLETION_PREFIX)};
 const completedPiResponsesMessage = ${completedPiResponsesMessage.toString()};
+const normalizePiBalanceRejection = ${normalizePiBalanceRejection.toString()};
 ${PI_NATIVE_PROVIDER_ADAPTER_SOURCE}
 
 ${PI_NATIVE_TOOL_CATALOG_SOURCE}
@@ -5165,12 +5249,18 @@ export default async function cindyBridge(piApi: any) {
     : null;
   const pi = guestToolGate ? guestToolGate.pi : piApi;
   const taskSystemPromptFile = process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE;
+  const limitSkillPromptDescriptions = ${limitSkillPromptDescriptions.toString()};
   // switch_session reloads extensions. Keep the launch path in this Pi only;
   // shell environments and independent subagents strip it before spawning.
   const taskSystemPrompt = taskSystemPromptFile ? readFileSync(taskSystemPromptFile, 'utf8') : '';
   if (taskSystemPrompt) pi.on('before_agent_start', (event: any) => ({
     systemPrompt: event.systemPrompt + '\n\n' + taskSystemPrompt,
   }));
+  pi.on('before_agent_start', (event: any) => {
+    const systemPrompt = typeof event.systemPrompt === 'string' ? event.systemPrompt : '';
+    const limited = limitSkillPromptDescriptions(systemPrompt);
+    return limited === undefined ? undefined : { systemPrompt: limited };
+  });
   if (localHostToolsOnly) {
     const allowed = new Set(['cindy_mcp_list_tools', 'cindy_mcp_call_tool']);
     const isolate = () => pi.setActiveTools([...allowed]);
@@ -5214,7 +5304,7 @@ export default async function cindyBridge(piApi: any) {
         const raw = await ctx.ui.input('cindy:provider-refresh', JSON.stringify({ nonce }));
         let inspect = false;
         let toolRequest;
-        let mcpSync: { token?: string; servers?: McpServerRef[] } | undefined;
+        let mcpSync: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean; directGhostCall?: boolean } | undefined;
         let mcpSyncEnv: Record<string, string> | undefined;
         try {
           const request = JSON.parse(raw);
@@ -5260,6 +5350,12 @@ export default async function cindyBridge(piApi: any) {
       } catch { /* A missing receipt forces the host to retire this process. */ }
     },
   });
+  pi.registerCommand('cindy-runtime-settings-reload', {
+    description: 'Cindy internal native compaction settings reload',
+    handler: async (_args: string, ctx: any) => {
+      await ctx.reload();
+    },
+  });
   const imWorktreeToken = !guestToolGate && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
     && currentPermissionState().reviewOnly && process.env.CINDY_PI_TURN_TOOL_POLICY;
   const snapshotQuery = process.env.CINDY_PI_IM_QUERY_TOOLS === 'snapshot';
@@ -5301,6 +5397,249 @@ export default async function cindyBridge(piApi: any) {
     registerCindyQuestionTool(pi);
     if (!localHostToolsOnly) registerCindyPlanTool(pi);
   }
+
+  const REJECTED_TOOL_CALL_TEXT = 'Validation failed for tool "';
+  const GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER = 'skip_thought_signature_validator';
+  const googleThoughtSignatureRepairIds = new Set<string>();
+  let googleMergeRejectedRecovery = false;
+  const substantiveUserEntry = (message: any): boolean => {
+    if (!message || typeof message !== 'object') return false;
+    if (message.role === 'bashExecution') return message.excludeFromContext !== true;
+    if (message.role === 'custom' || message.role === 'branchSummary' || message.role === 'compactionSummary') {
+      return true;
+    }
+    if (message.role !== 'user') return false;
+    if (typeof message.content === 'string') return message.content.trim().length > 0;
+    if (!Array.isArray(message.content)) return false;
+    return message.content.some((block: any) => block?.type === 'image'
+      || (block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0));
+  };
+  const substantiveAssistantEntry = (message: any): boolean => {
+    if (message?.role !== 'assistant') return false;
+    if (message.stopReason === 'error' || message.stopReason === 'aborted') return false;
+    if (typeof message.content === 'string') return message.content.trim().length > 0;
+    if (!Array.isArray(message.content)) return false;
+    return message.content.some((block: any) =>
+      (block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0)
+      || block?.type === 'thinking' || block?.type === 'toolCall');
+  };
+  const rejectedToolCallText = (content: any): string => (Array.isArray(content) ? content : [])
+    .filter((block: any) => block && block.type === 'text' && typeof block.text === 'string')
+    .map((block: any) => block.text)
+    .join('\n')
+    .trim();
+  const isValidatorRejectionText = (text: string, toolName: unknown): boolean => {
+    if (typeof text !== 'string' || !text || typeof toolName !== 'string') return false;
+    if (!text.startsWith(REJECTED_TOOL_CALL_TEXT + toolName + '":')) return false;
+    const tailAt = text.indexOf('\n\nReceived arguments:\n');
+    if (tailAt < 0) return false;
+    try {
+      JSON.parse(text.slice(tailAt + '\n\nReceived arguments:\n'.length));
+    } catch {
+      return false;
+    }
+    return true;
+  };
+  const rejectedToolCallRecoveryText = (name: unknown, detail?: string): string => {
+    const label = typeof name === 'string' && name ? 'The previous ' + name + ' call' : 'A previous tool call';
+    const raw = typeof detail === 'string' ? detail.trim() : '';
+    const normalized = raw
+      .replace(/Validation failed for tool "([^"]+)":/g, 'The validator rejected tool "$1":')
+      .slice(0, 4000);
+    return label + ' was rejected by client-side argument validation and removed from this request.'
+      + (normalized ? '\n\n' + normalized : '')
+      + '\n\nRetry the call with arguments that satisfy the tool schema.';
+  };
+  function filterRejectedToolCallsInContext(messages: any[]): {
+    messages: any[];
+    googleThoughtSignatureRepairIds: Set<string>;
+    googleMerge: boolean;
+  } | undefined {
+    if (!Array.isArray(messages) || !messages.length) return undefined;
+    if (!messages.some((message) => message?.role === 'toolResult' && message.isError === true)) return undefined;
+    const pendingCalls = new Map<string, Array<{ msgIndex: number; blockIndex: number; block: any }>>();
+    const removedBlocksByMsg = new Map<number, Set<number>>();
+    const removedResultMsgs = new Set<number>();
+    const rejectedBatches = new Map<number, { notes: Set<string>; lastIndex: number }>();
+    for (let i = 0; i < messages.length; i++) {
+      const message = messages[i];
+      if (!message || typeof message !== 'object') continue;
+      if (message.role === 'user') {
+        pendingCalls.clear();
+        continue;
+      }
+      if (message.role === 'assistant') {
+        pendingCalls.clear();
+        if (message.stopReason === 'error' || message.stopReason === 'aborted' || !Array.isArray(message.content)) {
+          continue;
+        }
+        for (let b = 0; b < message.content.length; b++) {
+          const block = message.content[b];
+          if (block?.type !== 'toolCall' || typeof block.id !== 'string') continue;
+          let queue = pendingCalls.get(block.id);
+          if (!queue) pendingCalls.set(block.id, queue = []);
+          queue.push({ msgIndex: i, blockIndex: b, block });
+        }
+        continue;
+      }
+      if (message.role !== 'toolResult') continue;
+      const call = typeof message.toolCallId === 'string'
+        ? pendingCalls.get(message.toolCallId)?.shift()
+        : undefined;
+      if (message.isError !== true) continue;
+      const text = rejectedToolCallText(message.content);
+      if (!isValidatorRejectionText(text, message.toolName)) continue;
+      removedResultMsgs.add(i);
+      const batchKey = call ? call.msgIndex : i;
+      if (call) {
+        let removed = removedBlocksByMsg.get(call.msgIndex);
+        if (!removed) removedBlocksByMsg.set(call.msgIndex, removed = new Set());
+        removed.add(call.blockIndex);
+      }
+      let batch = rejectedBatches.get(batchKey);
+      if (!batch) {
+        rejectedBatches.set(batchKey, batch = { notes: new Set(), lastIndex: i });
+      }
+      batch.notes.add(rejectedToolCallRecoveryText(message.toolName ?? call?.block?.name, text));
+      batch.lastIndex = Math.max(batch.lastIndex, i);
+    }
+    if (!removedResultMsgs.size) return undefined;
+    let latestBatchKey = -1;
+    for (const key of rejectedBatches.keys()) {
+      if (key > latestBatchKey) latestBatchKey = key;
+    }
+    const latestBatch = rejectedBatches.get(latestBatchKey)!;
+    let resolved = false;
+    for (let i = latestBatch.lastIndex + 1; i < messages.length; i++) {
+      if (substantiveUserEntry(messages[i]) || substantiveAssistantEntry(messages[i])) {
+        resolved = true;
+        break;
+      }
+    }
+    const repairSignatureIds = new Set<string>();
+    const rebuilt: any[] = [];
+    const lostToolCallTurns = new Set<number>();
+    for (let i = 0; i < messages.length; i++) {
+      if (removedResultMsgs.has(i)) continue;
+      const message = messages[i];
+      const removed = removedBlocksByMsg.get(i);
+      if (!removed || !Array.isArray(message?.content)) {
+        rebuilt.push(message);
+        continue;
+      }
+      const lostThoughtSignature = [...removed].some((idx) => {
+        const block = message.content[idx];
+        return block?.type === 'toolCall' && typeof block.thoughtSignature === 'string'
+          && block.thoughtSignature.length > 0;
+      });
+      const filtered = message.content.filter((_: unknown, idx: number) => !removed.has(idx));
+      let hasFollowingOutput = false;
+      const keptReversed: any[] = [];
+      for (let idx = filtered.length - 1; idx >= 0; idx--) {
+        const block = filtered[idx];
+        if (block?.type === 'thinking') {
+          if (hasFollowingOutput) keptReversed.push(block);
+          continue;
+        }
+        if (block?.type === 'text') {
+          const substantive = (typeof block.text === 'string' && block.text.trim().length > 0)
+            || Boolean(block.textSignature);
+          if (!substantive) continue;
+          hasFollowingOutput = true;
+          keptReversed.push(block);
+          continue;
+        }
+        if (block?.type === 'toolCall' || (block && typeof block === 'object')) {
+          hasFollowingOutput = true;
+        }
+        keptReversed.push(block);
+      }
+      const keptContent = keptReversed.reverse();
+      if (!keptContent.length) continue;
+      const firstCallIdx = keptContent.findIndex((block: any) => block?.type === 'toolCall');
+      if (lostThoughtSignature && firstCallIdx >= 0 && !keptContent[firstCallIdx].thoughtSignature) {
+        const survivingId = keptContent[firstCallIdx].id;
+        if (typeof survivingId === 'string' && survivingId) {
+          repairSignatureIds.add(survivingId);
+          repairSignatureIds.add(survivingId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64));
+        }
+      }
+      if (firstCallIdx < 0) lostToolCallTurns.add(rebuilt.length);
+      rebuilt.push({ ...message, content: keptContent });
+    }
+    const willAppendRecovery = !resolved && latestBatch.notes.size > 0;
+    const keptMessages = lostToolCallTurns.size
+      ? rebuilt.filter((_entry, index) => {
+        if (!lostToolCallTurns.has(index)) return true;
+        const next = rebuilt[index + 1];
+        return next ? next.role !== 'assistant' : willAppendRecovery;
+      })
+      : rebuilt;
+    if (willAppendRecovery) {
+      const note = [...latestBatch.notes].join('\n\n');
+      const last = keptMessages[keptMessages.length - 1];
+      if (last?.role === 'user') {
+        const nextContent = typeof last.content === 'string'
+          ? (last.content ? last.content + '\n\n' + note : note)
+          : Array.isArray(last.content)
+            ? [...last.content, { type: 'text', text: note }]
+            : note;
+        keptMessages[keptMessages.length - 1] = { ...last, content: nextContent };
+      } else {
+        keptMessages.push({
+          role: 'user',
+          content: [{ type: 'text', text: note }],
+          timestamp: Date.now(),
+        });
+      }
+    }
+    return {
+      messages: keptMessages,
+      googleThoughtSignatureRepairIds: repairSignatureIds,
+      googleMerge: true,
+    };
+  }
+  function repairGoogleRejectedTurnPayload(
+    payload: any,
+    signatureIds?: Set<string>,
+    mergeSameRole?: boolean,
+  ): any {
+    if (!Array.isArray(payload?.contents)) return payload;
+    let contents = payload.contents;
+    if (signatureIds?.size) {
+      let updated = false;
+      const repaired = contents.map((entry: any) => {
+        if (entry?.role !== 'model' || !Array.isArray(entry.parts)) return entry;
+        const firstCall = entry.parts.findIndex((part: any) => part?.functionCall);
+        if (firstCall < 0 || entry.parts[firstCall].thoughtSignature) return entry;
+        const id = entry.parts[firstCall].functionCall?.id;
+        if (typeof id !== 'string' || !signatureIds.has(id)) return entry;
+        updated = true;
+        const nextParts = entry.parts.slice();
+        nextParts[firstCall] = {
+          ...nextParts[firstCall],
+          thoughtSignature: GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER,
+        };
+        return { ...entry, parts: nextParts };
+      });
+      if (updated) contents = repaired;
+    }
+    if (mergeSameRole) {
+      const merged: any[] = [];
+      let mergedAny = false;
+      for (const entry of contents) {
+        const last = merged[merged.length - 1];
+        if (last && last?.role === entry?.role && Array.isArray(last.parts) && Array.isArray(entry.parts)) {
+          merged[merged.length - 1] = { ...last, parts: [...last.parts, ...entry.parts] };
+          mergedAny = true;
+        } else {
+          merged.push(entry);
+        }
+      }
+      if (mergedAny) contents = merged;
+    }
+    return contents === payload.contents ? payload : { ...payload, contents };
+  }
   pi.on('before_provider_request', async (event, ctx) => {
     const preparationStarted = performance.now();
     const runtimeRequest = runtimeRequestModel();
@@ -5308,6 +5647,15 @@ export default async function cindyBridge(piApi: any) {
     const payload = astraResponsesPayload(event.payload, model) ?? event.payload;
     let next = (await nativeFastPayload(payload, model, ctx, runtimeRequest?.fast)) ?? payload;
     next = reserveLargeCompletionHeadroom(next, model, ctx) ?? next;
+    const repairSignatureIds = googleThoughtSignatureRepairIds.size
+      ? new Set(googleThoughtSignatureRepairIds)
+      : undefined;
+    const mergeGoogle = googleMergeRejectedRecovery;
+    googleThoughtSignatureRepairIds.clear();
+    googleMergeRejectedRecovery = false;
+    if ((repairSignatureIds || mergeGoogle) && Array.isArray(next?.contents)) {
+      next = repairGoogleRejectedTurnPayload(next, repairSignatureIds, mergeGoogle);
+    }
     if (modelRequestControlActive) {
       const geminiConfig = model.api === 'google-generative-ai' ? next?.config : undefined;
       const request = geminiConfig ? { ...next, config: { ...geminiConfig } } : next;
@@ -5322,6 +5670,7 @@ export default async function cindyBridge(piApi: any) {
     }
     next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
+    next = lunaChatToolPayload(next, model);
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.
     const token = process.env.CINDY_PI_TURN_TOOL_POLICY;
@@ -5340,7 +5689,16 @@ export default async function cindyBridge(piApi: any) {
     }
     return next;
   });
-  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
+  pi.on('context', (event: any) => {
+    googleThoughtSignatureRepairIds.clear();
+    googleMergeRejectedRecovery = false;
+    const filtered = filterRejectedToolCallsInContext(event?.messages);
+    if (!filtered) return undefined;
+    for (const id of filtered.googleThoughtSignatureRepairIds) googleThoughtSignatureRepairIds.add(id);
+    googleMergeRejectedRecovery = filtered.googleMerge;
+    return { messages: filtered.messages };
+  });
+  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean; directGhostCall?: boolean }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
   const finalizeSubagentControlEcho = createSubagentControlEchoFinalizer();
@@ -5350,6 +5708,12 @@ export default async function cindyBridge(piApi: any) {
       return echoMessage ? { message: echoMessage } : undefined;
     });
   }
+  pi.on('message_end', (event: any) => {
+    const message = event?.message;
+    if (message?.role !== 'assistant' || message.stopReason !== 'error' || typeof message.errorMessage !== 'string') return;
+    const terminal = normalizePiBalanceRejection(message.errorMessage);
+    if (terminal) return { message: { ...message, errorMessage: terminal } };
+  });
   const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,
   // 扩展重载(#3070)经双重验证取回,而不是拿到 undefined 让 bash 永久 fail-closed)。
@@ -5646,6 +6010,7 @@ export default async function cindyBridge(piApi: any) {
   // RPC 没有 navigate_tree command；ExtensionCommandContext 才暴露 navigateTree。
   // 参数用 percent-encoded JSON，避免 prompt 命令的空格/斜杠解析污染 payload。
   const retryBranch = ${piRetryActiveBranch.toString()};
+  const inputItemLimit = ${isInputItemLimitRejection.toString()};
   pi.registerCommand('cindy-retry-history', {
     description: 'Cindy internal retry branch inspection',
     handler: async (args: string, ctx: any) => {
@@ -5656,7 +6021,7 @@ export default async function cindyBridge(piApi: any) {
       let result;
       try {
         const branch = entryId === undefined ? null
-          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)});
+          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit);
         const entries = manager.getBranch();
         const lastAssistantIndex = entries.findLastIndex((entry: any) =>
           entry.type === 'message' && entry.message?.role === 'assistant');
@@ -6043,7 +6408,7 @@ export default async function cindyBridge(piApi: any) {
   // ── MCP 桥 ────────────────────────────────────────────────────────────────
   const raw = process.env.CINDY_PI_MCP_BRIDGE;
   if (!raw) return;
-  let cfg: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean };
+  let cfg: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean; directGhostCall?: boolean };
   try {
     cfg = JSON.parse(raw);
   } catch {
@@ -6103,7 +6468,7 @@ export default async function cindyBridge(piApi: any) {
   }));
   if (servers.length > 0) {
     try {
-      mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true });
+      mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true, directGhostCall: cfg.directGhostCall !== false });
       syncMcpGateway = async (nextCfg, nextEnv) => {
         const incomingEnv = nextEnv ?? {};
         const nextSecretNames = new Set<string>();
@@ -6119,6 +6484,7 @@ export default async function cindyBridge(piApi: any) {
           delete process.env[oldKey];
           mcpRemoteSecretEnvNames.delete(oldKey);
         }
+        process.env.CINDY_PI_SECRET_ENV_NAMES = JSON.stringify([...SECRET_ENV_NAMES]);
         const nextToken = typeof nextCfg.token === 'string' ? nextCfg.token : '';
         const rawServers = Array.isArray(nextCfg.servers) ? nextCfg.servers : [];
         const deduped: McpServerRef[] = [];
@@ -6134,6 +6500,16 @@ export default async function cindyBridge(piApi: any) {
           mcpServerFingerprints.delete(existingName);
           mcpTrackedServerNames.delete(existingName);
         }
+        const nextDirectGhostCall = typeof nextCfg.directGhostCall === 'boolean'
+          ? nextCfg.directGhostCall : cfg.directGhostCall !== false;
+        const nextBotMemoryFacade = typeof nextCfg.botMemoryFacade === 'boolean'
+          ? nextCfg.botMemoryFacade : cfg.botMemoryFacade === true;
+        process.env.CINDY_PI_MCP_BRIDGE = JSON.stringify({
+          token: nextToken,
+          servers: deduped,
+          ...(nextBotMemoryFacade ? { botMemoryFacade: true } : {}),
+          ...(nextDirectGhostCall === false ? { directGhostCall: false } : {}),
+        });
         const failedServers: string[] = [];
         await Promise.all(deduped.map(async (server) => {
           const fp = serverDescriptorFingerprint(server, nextToken);
@@ -6143,6 +6519,9 @@ export default async function cindyBridge(piApi: any) {
         }));
         return { failedServers };
       };
+      pi.on('session_shutdown', () => {
+        mcpGateway.dispose();
+      });
       console.error('[cindy-bridge] MCP gateway ready (' + mcpGateway.size + ' tools; companion facade=' + (cfg.botMemoryFacade === true) + ')');
     } catch (err) {
       console.error('[cindy-bridge] MCP gateway registration failed: ' + String(err));

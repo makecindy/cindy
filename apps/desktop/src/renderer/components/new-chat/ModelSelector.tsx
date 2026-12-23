@@ -1,3 +1,4 @@
+import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
 import { ModelIconMark } from './ModelIconMark';
 export { ModelIconMark, ProviderMark } from './ModelIconMark';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
@@ -118,6 +119,7 @@ import {
   isHostModelXaiSubscription,
   isPluginEngineEffort,
   pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
   supportsPluginEngineHostProvider,
 } from '../../../shared/pluginEngines';
 import {
@@ -159,6 +161,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { retryProviderShareCatalog } from '@/lib/remoteCatalogSnapshot';
+import { clearRoutedCatalogNegativeCache } from '@/lib/routedCatalogAvailability';
 import { useModelAccessStatus } from '@/hooks/useModelAccessStatus';
 import { requestPluginEnginesRefresh, retainActivePluginEnginePicker } from '@/hooks/usePluginEngines';
 import { useProviders } from '@/hooks/useProviders';
@@ -250,14 +253,37 @@ const REMOTE_CATALOG_WARM_RETRY_MS = 15_000;
 const failedRemoteCatalogWarmAt = new WeakMap<DataOwnerGeneration, Map<string, number>>();
 const warmingRemoteCatalogKeys = new WeakMap<DataOwnerGeneration, Set<string>>();
 
+function shareProviderIdOfDevice(
+  device: { deviceId: string; favoriteSource?: { providerId: string } },
+  receivedShares?: readonly { shareId: string; providerId: string }[],
+): string {
+  if (!isProviderShareAgentDeviceId(device.deviceId)) return '';
+  return device.favoriteSource?.providerId
+    || receivedShares?.find((share) => providerShareAgentDeviceId(share.shareId) === device.deviceId)?.providerId
+    || '';
+}
+
+function isPluginEngineShareDevice(
+  device: { deviceId: string; favoriteSource?: { providerId: string } },
+  receivedShares?: readonly { shareId: string; providerId: string }[],
+  pluginEngines?: readonly { deviceId?: string }[],
+): boolean {
+  if (!isProviderShareAgentDeviceId(device.deviceId)) return false;
+  const providerId = shareProviderIdOfDevice(device, receivedShares);
+  if (providerId !== '') return pluginEngineKeyFromProviderId(providerId) !== null;
+  return !!pluginEngines?.some((engine) => engine.deviceId === device.deviceId);
+}
+
 function orderedRemoteCatalogKeys(
-  devices: readonly { deviceId: string }[] | undefined,
+  devices: readonly { deviceId: string; favoriteSource?: { providerId: string } }[] | undefined,
   catalogHostDeviceId?: string,
+  pluginEngines?: readonly { deviceId?: string }[],
 ): string[] {
   if (!devices?.length) return [];
   const shares: string[] = [];
   const others: string[] = [];
   for (const device of devices) {
+    if (isPluginEngineShareDevice(device, undefined, pluginEngines)) continue;
     const key = modelCatalogKey(device.deviceId, catalogHostDeviceId);
     if (!key) continue;
     if (isProviderShareAgentDeviceId(device.deviceId)) shares.push(key);
@@ -550,7 +576,8 @@ interface RowModel {
   codexCompatibilityWireProtocol?: 'openai-chat' | 'anthropic-messages';
   icon?: string;
   availability?: 'available' | 'requires_payment';
-  upstreamAccess?: { applyUrl?: string };
+  upstreamAccess?: CatalogModel['upstreamAccess'];
+  upstreamGuide?: CatalogModel['upstreamGuide'];
 }
 
 type Translate = (key: string, options?: { defaultValue?: string }) => string;
@@ -869,6 +896,8 @@ export interface ModelSelectorContentBaseProps {
   onNavigateToProviders?: (target?: ProvidersNavigationTarget) => void;
   followSession?: FollowOption & { onFollow: () => void | boolean | Promise<void | boolean> };
   configurationEnabled?: UnifiedModelPanelProps['configurationEnabled'];
+  revealSelectedConfig?: number | null;
+  onRevealSelectedConfigConsumed?: (request: number) => void;
   fastModeConfigurable?: boolean | readonly AgentKind[];
   unifiedPanel?: boolean;
   sessionEngineFilter?: UnifiedModelPanelProps['sessionEngineFilter'];
@@ -1042,6 +1071,8 @@ function ModelSelectorContentView({
   onNavigateToProviders,
   followSession,
   configurationEnabled = true,
+  revealSelectedConfig = null,
+  onRevealSelectedConfigConsumed,
   fastModeConfigurable = true,
   unifiedPanel: useUnifiedPanel = true,
   sessionEngineFilter,
@@ -1124,8 +1155,20 @@ function ModelSelectorContentView({
   const { activeSourceRouteAtOpen, customModelGroupActiveAtOpen } = routingMode;
   const homeDeviceId = remoteAgent?.homeDeviceId;
   const rememberView = recordRecentUsage && !homeDeviceId && !deviceIdProp;
+  const remoteAgentDevices = remoteAgent?.devices;
+  const remoteProviderAgentDevices = useMemo(
+    () => remoteAgentDevices?.filter((device) => !isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines)),
+    [remoteAgentDevices, receivedShares, pluginEngines?.engines],
+  );
+  const remoteAgentDeviceIsPluginShare = !!remoteAgentDeviceId && !!remoteAgentDevices?.some(
+    (device) => device.deviceId === remoteAgentDeviceId
+      && isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines),
+  );
   const selectionCatalogDeviceId = activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
-  const preferredBrowseDeviceId = pluginEngines?.active || activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
+  const preferredBrowseDeviceId =
+    pluginEngines?.active || remoteAgentDeviceIsPluginShare || activeSourceRouteAtOpen || customModelGroupActiveAtOpen
+      ? null
+      : remoteAgentDeviceId;
   const [remoteBrowse, setRemoteBrowse] = useState<{
     deviceId: string;
     providerId: string | null;
@@ -1354,6 +1397,7 @@ function ModelSelectorContentView({
       void retryProviderShareCatalog(catalogDeviceId).catch(() => undefined);
       return;
     }
+    clearRoutedCatalogNegativeCache(catalogDeviceId);
     evictDeviceCapabilities(catalogDeviceId);
     evictDeviceProviders(catalogDeviceId);
     void Promise.allSettled([
@@ -1497,14 +1541,13 @@ function ModelSelectorContentView({
   const unifiedScope: 'draft' | 'session' = actualRoute ? 'session' : 'draft';
   const unifiedAgentsKey = unifiedAgents ? unifiedAgents.join(',') : 'all';
 
-  const remoteAgentDevices = remoteAgent?.devices;
   const routedFavoriteSources = useMemo(() => remoteAgent?.catalogHostDeviceId
     ? new Map((remoteAgentDevices ?? []).flatMap(device => device.favoriteSource
       ? [[device.deviceId, device.favoriteSource] as const] : []))
     : undefined, [remoteAgentDevices, remoteAgent?.catalogHostDeviceId]);
   const remoteAgentDeviceIds = useMemo(
-    () => (remoteAgentDevices ?? []).map((device) => device.deviceId),
-    [remoteAgentDevices],
+    () => (remoteProviderAgentDevices ?? []).map((device) => device.deviceId),
+    [remoteProviderAgentDevices],
   );
   const remoteCatalogKeys = useMemo(
     () => remoteAgentDeviceIds.map(id => modelCatalogKey(id, remoteAgent?.catalogHostDeviceId)!),
@@ -1517,7 +1560,7 @@ function ModelSelectorContentView({
   const remoteProviderGroups = useMemo(
     () => collectRemoteProviderGroups(
       [
-        ...(remoteAgentDevices ?? []).flatMap((device) => {
+        ...(remoteProviderAgentDevices ?? []).flatMap((device) => {
           const catalog = remoteDeviceCatalogs.get(device.deviceId);
           return catalog ? [{ deviceId: device.deviceId, providers: catalog.providers }] : [];
         }),
@@ -1525,7 +1568,7 @@ function ModelSelectorContentView({
       ],
       homeDeviceId ? {} : localProviderGroups,
     ),
-    [remoteAgentDevices, remoteDeviceCatalogs, homeDeviceId, homeDeviceProviders.providers, localProviderGroups],
+    [remoteProviderAgentDevices, remoteDeviceCatalogs, homeDeviceId, homeDeviceProviders.providers, localProviderGroups],
   );
   const groupEntryAt = useCallback(
     (entry: RemoteProviderGroupEntry | undefined | null): RemoteProviderGroupEntry | null =>
@@ -1627,10 +1670,8 @@ function ModelSelectorContentView({
     localProviders.providers, localProviderGroups, remoteDeviceCatalogs,
     remoteAgentDeviceId, currentProviderIdProp, remoteDisable, remoteProviderGroups.hidden, remoteProviderGroups.groups, t]);
   const remoteAgentGroups = useMemo(() => {
-    if (!remoteAgentDevices) return [];
-    const shareProviderIdOf = (deviceId: string) =>
-      receivedShares.find((share) => providerShareAgentDeviceId(share.shareId) === deviceId)?.providerId ?? '';
-    return remoteAgentDevices.flatMap((device) => {
+    if (!remoteProviderAgentDevices) return [];
+    return remoteProviderAgentDevices.flatMap((device) => {
       const catalog = remoteDeviceCatalogs.get(device.deviceId);
       const shared = catalog
         ? remoteAgentProviders(catalog.providers).filter(
@@ -1641,7 +1682,7 @@ function ModelSelectorContentView({
         : [];
       if (shared.length === 0 && isProviderShareAgentDeviceId(device.deviceId)
         && (!catalog || catalog.loading || catalog.error || catalog.providers.length === 0)) {
-        return [{ deviceId: device.deviceId, providers: [], providerIds: [shareProviderIdOf(device.deviceId)], entries: [] }];
+        return [{ deviceId: device.deviceId, providers: [], providerIds: [shareProviderIdOfDevice(device, receivedShares)], entries: [] }];
       }
       if (!catalog || shared.length === 0) return [];
       const entries = unifiedModelEntries({
@@ -1669,7 +1710,7 @@ function ModelSelectorContentView({
       }
       return [];
     });
-  }, [remoteAgentDevices, remoteDeviceCatalogs, remoteProviderGroups, runLocationFold, remoteDisable, remoteAgentDeviceId, currentProviderIdProp,
+  }, [remoteProviderAgentDevices, remoteDeviceCatalogs, remoteProviderGroups, runLocationFold, remoteDisable, remoteAgentDeviceId, currentProviderIdProp,
     receivedShares, homeSourceRoutes]);
   useEffect(() => {
     if (!remoteAgent || !remoteBrowse || remoteBrowseTouched) return;
@@ -2749,35 +2790,7 @@ function ModelSelectorContentView({
       });
   };
 
-  const showUpstreamApplicationRequired = (access: { applyUrl?: string } | undefined) => {
-    if (!confirmDialog) return;
-    const applyUrl = access?.applyUrl;
-    void confirmDialog
-      .confirm({
-        title: t('newChat.modelSelector.upstreamApplication.title'),
-        description: t(
-          applyUrl
-            ? 'newChat.modelSelector.upstreamApplication.description'
-            : 'newChat.modelSelector.upstreamApplication.descriptionNoLink',
-        ),
-        ...(applyUrl
-          ? {
-              confirmText: t('newChat.modelSelector.upstreamApplication.action'),
-              cancelText: t('newChat.modelSelector.upstreamApplication.dismiss'),
-            }
-          : {
-              confirmText: t('newChat.modelSelector.upstreamApplication.dismiss'),
-              showCancel: false,
-            }),
-      })
-      .then((accepted) => {
-        if (accepted && applyUrl) void window.electronAPI.openExternal(applyUrl);
-      });
-  };
-  const showLockedModel = (model: Pick<RowModel, 'upstreamAccess'> | undefined) => {
-    if (model?.upstreamAccess) showUpstreamApplicationRequired(model.upstreamAccess);
-    else showPaymentRequired();
-  };
+  const showUpstreamApplicationRequired = useUpstreamApplicationDialog();
 
   const sourceRouteLabel = (providerId: string, modelId: string): string | undefined => {
     const route = sourceRoutes.hit(providerId, modelId)?.route;
@@ -2787,7 +2800,7 @@ function ModelSelectorContentView({
       count: sourceRouteSourceCount(route),
     });
   };
-  const renderModelItem = (provider: ProviderView | null, model: RowModel) => {
+  const renderModelItem = (provider: ProviderView | null, model: RowModel, grouped = false) => {
     const providerId = provider?.id ?? null;
     const isSelected = isSelectedRow(providerId, model.id);
     const statusProvider = provider ?? (isSelected ? currentModelProvider : undefined);
@@ -2816,17 +2829,11 @@ function ModelSelectorContentView({
           }));
     const disabled = interactionDisabled || modelDisabledOf(provider, model.id);
     const paymentRequired = model.availability === 'requires_payment';
-    const upstreamApplication = paymentRequired && !!model.upstreamAccess;
-    const lockedBadgeLabel = t(
-      upstreamApplication
-        ? 'newChat.modelSelector.upstreamApplication.badge'
-        : 'newChat.modelSelector.paymentRequired.badge',
-    );
-    const lockedUnlockLabel = t(
-      upstreamApplication
-        ? 'newChat.modelSelector.upstreamApplication.unlock'
-        : 'newChat.modelSelector.paymentRequired.unlock',
-    );
+    const upstreamAccess = provider ? upstreamApplicationForModel(provider.id, model) : undefined;
+    const lockedUnlockLabel = t('newChat.modelSelector.paymentRequired.unlock');
+    const openLocked = () => provider && upstreamAccess
+      ? showUpstreamApplicationRequired(displayName, providerDisplayName(provider, t), upstreamAccess)
+      : showPaymentRequired();
     const disabledReason = subscriptionDirectDisabledReason(model.id);
     const rowEffort = configurationEnabled === true ? rowEffortOf(providerId, model) : null;
     const rowFastOn = configurationEnabled === true ? fastOnOf(providerId, model) : false;
@@ -2890,11 +2897,12 @@ function ModelSelectorContentView({
             aria-selected={isSelected}
             aria-disabled={disabled ? true : undefined}
             aria-label={
-              paymentRequired
+              upstreamAccess ? displayName : paymentRequired
                 ? [displayName, showModelId ? model.id : null, lockedUnlockLabel].filter(Boolean).join(' · ')
                 : undefined
             }
             title={disabledReason ?? undefined}
+            data-upstream-application-row={upstreamAccess ? true : undefined}
             data-model-selected={isSelected ? 'true' : undefined}
             data-model-options-active={isEditingThis ? 'true' : undefined}
             tabIndex={disabled ? -1 : 0}
@@ -2909,7 +2917,7 @@ function ModelSelectorContentView({
             onClick={() => {
               if (disabled) return;
               if (paymentRequired) {
-                showLockedModel(model);
+                openLocked();
                 return;
               }
               handleRowSelect(providerId, model.id);
@@ -2918,7 +2926,7 @@ function ModelSelectorContentView({
               if (ev.target !== ev.currentTarget || disabled) return;
               if (paymentRequired && (ev.key === 'Enter' || ev.key === ' ')) {
                 ev.preventDefault();
-                showLockedModel(model);
+                openLocked();
                 return;
               }
               if (ev.key === 'ArrowLeft' && hasOptions) {
@@ -2941,7 +2949,7 @@ function ModelSelectorContentView({
               COMPOSER_MENU_ROW,
               'group/row flex w-full cursor-pointer flex-col px-3 py-2',
               isSelected && 'bg-sidebar-item-hover data-[menu-active]:bg-transparent',
-              (disabled || paymentRequired) && 'opacity-50',
+              upstreamAccess ? 'text-[var(--text-disabled-tertiary)]' : (disabled || paymentRequired) && 'opacity-50',
             )}
           >
             <div className="flex w-full items-center justify-between">
@@ -2954,19 +2962,19 @@ function ModelSelectorContentView({
                     providerId={provider.id}
                     name={provider.name}
                     routing={provider.routing}
-                    logoKind={provider.logoKind}
-                    customIcon={provider.customIcon}
-                    colorClass="text-[var(--text-secondary)]"
+                    logoKind={upstreamAccess && provider.logoKind === 'openai-spectrum' ? 'openai' : provider.logoKind}
+                    customIcon={upstreamAccess ? undefined : provider.customIcon}
+                    colorClass={upstreamAccess ? 'text-[var(--text-disabled-tertiary)]' : 'text-[var(--text-secondary)]'}
                     withMargin={false}
                     dense
                   />
                 )}
                 <span className="flex min-w-0 flex-1 items-center gap-1.5">
                   <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <span className="truncate font-medium leading-5">
+                    <span className={cn('truncate font-medium leading-5', upstreamAccess && 'text-[var(--text-secondary)]')}>
                       {displayName}
                     </span>
-                    {rowEffort && (
+                    {!upstreamAccess && rowEffort && (
                       <span
                         aria-label={effortLabelFor(model, rowEffort)}
                         title={effortLabelFor(model, rowEffort)}
@@ -2975,7 +2983,7 @@ function ModelSelectorContentView({
                         {compactEffortLabelFor(model, rowEffort)}
                       </span>
                     )}
-                    {rowFastOn && (
+                    {!upstreamAccess && rowFastOn && (
                       <Zap
                         size={13}
                         className="shrink-0 text-[var(--text-tertiary)]"
@@ -2983,7 +2991,7 @@ function ModelSelectorContentView({
                       />
                     )}
                   </span>
-                  {(paymentRequired ||
+                  {!upstreamAccess && (paymentRequired ||
                     isHiddenSelectedModel ||
                     showSubscriptionTag ||
                     showPromotionTag) && (
@@ -2998,7 +3006,7 @@ function ModelSelectorContentView({
                       )}
                       {paymentRequired && (
                         <Badge data-payment-required-badge icon={<Lock size={11} />}>
-                          {lockedBadgeLabel}
+                          {t('newChat.modelSelector.paymentRequired.badge')}
                         </Badge>
                       )}
                       {isHiddenSelectedModel && (
@@ -3026,13 +3034,15 @@ function ModelSelectorContentView({
                   )}
                 </span>
               </span>
-              {isSelected && (
+              {upstreamAccess && <Lock size={12} className="ml-2 shrink-0" aria-hidden />}
+              {!upstreamAccess && isSelected && (
                 <span className="ml-2 flex shrink-0 items-center">
                   <Check size={15} className="shrink-0 text-[var(--model-item-check)]" />
                 </span>
               )}
             </div>
-            {(routeLabel || showModelId) && (
+            {upstreamAccess && !grouped && <UpstreamApplicationGuide access={upstreamAccess} className="pl-[26px] pt-1" disabled={disabled} />}
+            {!upstreamAccess && (routeLabel || showModelId) && (
               <div className="w-0 min-w-full break-words pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                 {routeLabel ?? model.id}
               </div>
@@ -3265,6 +3275,16 @@ function ModelSelectorContentView({
         }
         return applied;
       });
+    const activateRemoteSource = (target: { deviceId: string; providerId: string } | null) => {
+      closeOptionsPanel();
+      setRemoteBrowseTouched(true);
+      setRemoteBrowse(target && !target.providerId ? { deviceId: target.deviceId, providerId: null } : target);
+      if (!target) return;
+      const catalog = remoteDeviceCatalogs.get(target.deviceId);
+      if (!catalog?.providers.length || catalog.retained) return;
+      const key = modelCatalogKey(target.deviceId, remoteAgent?.catalogHostDeviceId);
+      if (key) void prefetchDeviceProviders(key, { revalidate: true });
+    };
     const selectDeviceFavorite: NonNullable<
       NonNullable<UnifiedModelPanelProps['remoteSources']>['onSelectDeviceFavorite']
     > = ({ deviceId: targetDeviceId, providerId, modelId: id, effort: rowEffort, config: rowConfig }) => {
@@ -3310,9 +3330,7 @@ function ModelSelectorContentView({
           }),
         ).then(dismissIfApplied);
       }
-      closeOptionsPanel();
-      setRemoteBrowseTouched(true);
-      setRemoteBrowse({ deviceId: targetDeviceId, providerId });
+      activateRemoteSource({ deviceId: targetDeviceId, providerId });
       return false;
     };
     const baseSessionEngineFilter =
@@ -3372,6 +3390,7 @@ function ModelSelectorContentView({
             enabled={pickerOpen && !homeDeviceId && !deviceIdProp && !remoteAgent?.catalogHostDeviceId && !providersOverride && !sshCatalogProviders}
           >
           <UnifiedModelPanel
+            quotaOpen={pickerOpen && !deviceId && !providersOverride && !sshCatalogProviders && !remoteAgent?.catalogHostDeviceId}
             onQueryChange={setQuery}
             {...(browsedShareOffline && !query.trim() ? { emptyCatalogNotice: <></> } : {})}
             {...(!deviceId && !providersOverride && localProviders.loading && !localProviders.error && providers.length === 0
@@ -3623,11 +3642,7 @@ function ModelSelectorContentView({
                           ),
                         }
                       : {}),
-                    onActivate: (target: { deviceId: string; providerId: string } | null) => {
-                      closeOptionsPanel();
-                      setRemoteBrowseTouched(true);
-                      setRemoteBrowse(target && !target.providerId ? { deviceId: target.deviceId, providerId: null } : target);
-                    },
+                    onActivate: activateRemoteSource,
                   },
                 }
               : {})}
@@ -3647,10 +3662,9 @@ function ModelSelectorContentView({
             paymentRequiredLabel={t('newChat.modelSelector.paymentRequired.badge')}
             paymentRequiredUnlockLabel={t('newChat.modelSelector.paymentRequired.unlock')}
             onPaymentRequired={showPaymentRequired}
-            upstreamApplicationLabel={t('newChat.modelSelector.upstreamApplication.badge')}
-            upstreamApplicationUnlockLabel={t('newChat.modelSelector.upstreamApplication.unlock')}
-            onUpstreamApplicationRequired={showUpstreamApplicationRequired}
             configurationEnabled={configurationEnabled}
+            revealSelectedConfig={revealSelectedConfig}
+            onRevealSelectedConfigConsumed={onRevealSelectedConfigConsumed}
             selectionPolicy={unifiedSelectionPolicy}
             recordRecentUsage={recordRecentModelsOnSelect}
             rememberView={rememberView}
@@ -3933,8 +3947,9 @@ function ModelSelectorContentView({
         ) : sections ? (
           sections
             .filter((sec) => sec.models.length > 0)
-            .map((sec, index) => (
-              <div
+            .map((sec, index) => {
+              const access = getGroupedUpstreamAccess(sec.models, model => upstreamApplicationForModel(sec.provider.id, model));
+              return <div
                 key={sec.provider.id}
                 role="group"
                 aria-label={providerDisplayName(sec.provider, t)}
@@ -3948,11 +3963,14 @@ function ModelSelectorContentView({
                     </Badge>
                   )}
                 </div>
+                {access && <div className="px-3 pb-1">
+                  <UpstreamApplicationGuide access={access} provider={providerDisplayName(sec.provider, t)} disabled={interactionDisabled} />
+                </div>}
                 <div className="flex flex-col gap-0.5">
-                  {sec.models.map((m) => renderModelItem(sec.provider, m))}
+                  {sec.models.map((m) => renderModelItem(sec.provider, m, !!access))}
                 </div>
               </div>
-            ))
+            })
         ) : (
           (flatModels ?? []).map((m) => renderModelItem(null, m))
         )}
@@ -4019,7 +4037,95 @@ function ModelSelectorContentView({
 
 const TAIL_RETRY_WIDTH_DELTA = 16;
 
-function useTailCollapse(
+export interface TriggerTailResetKeyInput {
+  dense: boolean;
+  compactToolbar: boolean;
+  ultraCompactToolbar: boolean;
+  engineIconOnly: boolean;
+  showSourceWarning: boolean;
+  showSourceIssue?: boolean;
+  sourceIssueLabel?: string | null;
+  showingPlaceholder: boolean;
+  isBudget: boolean;
+  selectionPreparation?: 'pending' | 'preparing' | 'failed' | null;
+  draftModelWarning?: boolean;
+  draftModelPending?: boolean;
+  triggerRemoteModelLoading?: boolean;
+  triggerRemoteModelLoadFailed?: boolean;
+  followResolved?: boolean;
+  showEffortShortcut?: boolean;
+  language: string;
+  displayedEngineMarkVendor: string | null | undefined;
+  modelId: string;
+  modelLabelContent: string;
+  effort: string | null | undefined;
+  effortLabel?: string | null;
+  triggerFastOn: boolean | string;
+  fallbackBadge: string | null | undefined;
+  triggerEngineProviderId: string | null | undefined;
+  triggerEngineName: string | null | undefined;
+  triggerEngineKnownModelName?: boolean;
+  triggerEngineModelId: string | null | undefined;
+  triggerEngineModelLabel: string | null | undefined;
+  triggerEngineEffort: string | null | undefined;
+  triggerEngineEffortLabel: string | null | undefined;
+  triggerEnginePending: boolean;
+  activePluginModelName: string | null | undefined;
+  shownModelGroupRowName: string | null | undefined;
+  shownModelGroupName?: string | null;
+  agentName: string | null | undefined;
+  managedCustomCompactModelName: string | null | undefined;
+  shownModelGroupEffortLabel: string | null | undefined;
+}
+
+export function buildTriggerTailResetKey(input: TriggerTailResetKeyInput): string {
+  const preparationIndicator =
+    input.selectionPreparation === 'preparing' || input.selectionPreparation === 'failed'
+      ? input.selectionPreparation
+      : '';
+  return [
+    input.dense ? '1' : '0',
+    input.compactToolbar ? '1' : '0',
+    input.ultraCompactToolbar ? '1' : '0',
+    input.engineIconOnly ? '1' : '0',
+    input.showSourceWarning ? '1' : '0',
+    input.showSourceIssue ? '1' : '0',
+    input.sourceIssueLabel ?? '',
+    input.showingPlaceholder ? '1' : '0',
+    input.isBudget ? '1' : '0',
+    preparationIndicator,
+    input.draftModelWarning ? '1' : '0',
+    input.draftModelPending ? '1' : '0',
+    input.triggerRemoteModelLoading ? '1' : '0',
+    input.triggerRemoteModelLoadFailed ? '1' : '0',
+    input.followResolved ? '1' : '0',
+    input.showEffortShortcut ? '1' : '0',
+    input.language,
+    input.displayedEngineMarkVendor ?? '',
+    input.modelId,
+    input.modelLabelContent,
+    input.effort ?? '',
+    input.effortLabel ?? '',
+    String(input.triggerFastOn),
+    input.fallbackBadge ?? '',
+    input.triggerEngineProviderId ?? '',
+    input.triggerEngineName ?? '',
+    input.triggerEngineKnownModelName ? '1' : '0',
+    input.triggerEngineModelId ?? '',
+    input.triggerEngineModelLabel ?? '',
+    input.triggerEngineEffort ?? '',
+    input.triggerEngineEffortLabel ?? '',
+    input.triggerEnginePending ? '1' : '0',
+    input.activePluginModelName ?? '',
+    input.shownModelGroupRowName ?? '',
+    input.shownModelGroupName ?? '',
+    input.agentName ?? '',
+    input.managedCustomCompactModelName ?? '',
+    input.shownModelGroupEffortLabel ?? '',
+  ].join('|');
+}
+
+export function useTailCollapse(
   enabled: boolean,
   composerRef: { readonly current: HTMLElement | null } | undefined,
   labelRef: { current: HTMLElement | null },
@@ -4027,37 +4133,98 @@ function useTailCollapse(
 ): boolean {
   const [collapsed, setCollapsedState] = useState(false);
   const collapsedRef = useRef(false);
+  const lastResetKeyRef = useRef(resetKey);
+  const lastMeasuredLabelRef = useRef<HTMLElement | null>(null);
+  const observerRef = useRef<ResizeObserver | null>(null);
+  const observedComposerRef = useRef<HTMLElement | null>(null);
+  const observedLabelRef = useRef<HTMLElement | null>(null);
+  const composerWidthRef = useRef(0);
   const setCollapsed = useCallback((next: boolean) => {
     if (collapsedRef.current === next) return;
     collapsedRef.current = next;
     setCollapsedState(next);
   }, []);
-  useEffect(() => {
-    if (enabled) setCollapsed(false);
-  }, [enabled, resetKey, setCollapsed]);
   useLayoutEffect(() => {
-    if (!enabled || collapsed) return;
+    if (!enabled) {
+      lastResetKeyRef.current = resetKey;
+      lastMeasuredLabelRef.current = null;
+      setCollapsed(false);
+      return;
+    }
+    if (lastResetKeyRef.current !== resetKey) {
+      lastResetKeyRef.current = resetKey;
+      if (collapsed) {
+        setCollapsed(false);
+        return;
+      }
+    }
+    if (collapsed) return;
     const label = labelRef.current;
+    lastMeasuredLabelRef.current = label;
     if (label && label.scrollWidth > label.clientWidth + 1) setCollapsed(true);
+  }, [enabled, collapsed, resetKey, labelRef, setCollapsed]);
+  useLayoutEffect(() => {
+    const observer = observerRef.current;
+    if (!observer) return;
+    const currentComposer = enabled ? (composerRef?.current ?? null) : null;
+    if (observedComposerRef.current !== currentComposer) {
+      if (observedComposerRef.current) observer.unobserve(observedComposerRef.current);
+      observedComposerRef.current = currentComposer;
+      if (currentComposer) {
+        composerWidthRef.current = currentComposer.clientWidth;
+        observer.observe(currentComposer);
+      }
+    }
+    const currentLabel = enabled ? labelRef.current : null;
+    if (observedLabelRef.current !== currentLabel) {
+      if (observedLabelRef.current) observer.unobserve(observedLabelRef.current);
+      observedLabelRef.current = currentLabel;
+      if (currentLabel) {
+        observer.observe(currentLabel);
+        if (
+          !collapsedRef.current &&
+          lastMeasuredLabelRef.current !== currentLabel &&
+          currentLabel.scrollWidth > currentLabel.clientWidth + 1
+        ) {
+          lastMeasuredLabelRef.current = currentLabel;
+          setCollapsed(true);
+        }
+      }
+    }
   });
   useEffect(() => {
-    const composer = composerRef?.current;
-    if (!enabled || !composer || typeof ResizeObserver === 'undefined') return;
-    let width = composer.clientWidth;
+    if (!enabled || typeof ResizeObserver === 'undefined') return;
+    const initialComposer = composerRef?.current ?? null;
+    const initialLabel = labelRef.current;
+    composerWidthRef.current = initialComposer ? initialComposer.clientWidth : 0;
     const observer = new ResizeObserver(() => {
       const label = labelRef.current;
       if (!label) return;
-      const nextWidth = composer.clientWidth;
-      const widened = nextWidth - width >= TAIL_RETRY_WIDTH_DELTA;
-      width = nextWidth;
+      const composer = observedComposerRef.current;
+      const nextWidth = composer ? composer.clientWidth : composerWidthRef.current;
+      const widened = composer ? nextWidth - composerWidthRef.current >= TAIL_RETRY_WIDTH_DELTA : false;
+      composerWidthRef.current = nextWidth;
       if (collapsedRef.current) {
         if (widened) setCollapsed(false);
       } else if (label.scrollWidth > label.clientWidth + 1) {
         setCollapsed(true);
       }
     });
-    observer.observe(composer);
-    return () => observer.disconnect();
+    observerRef.current = observer;
+    if (initialComposer) {
+      observedComposerRef.current = initialComposer;
+      observer.observe(initialComposer);
+    }
+    if (initialLabel) {
+      observedLabelRef.current = initialLabel;
+      observer.observe(initialLabel);
+    }
+    return () => {
+      observer.disconnect();
+      observerRef.current = null;
+      observedComposerRef.current = null;
+      observedLabelRef.current = null;
+    };
   }, [composerRef, enabled, labelRef, setCollapsed]);
   return enabled && collapsed;
 }
@@ -4199,10 +4366,16 @@ export function ModelSelector({
       }
     };
   }, [discovery.pending, resetDiscoveryPresentation]);
+  const revealConfigCounterRef = useRef(0);
+  const [revealConfigRequest, setRevealConfigRequest] = useState<number | null>(null);
+  const handleRevealSelectedConfigConsumed = useCallback((request: number) => {
+    setRevealConfigRequest((current) => (current === request ? null : current));
+  }, []);
   const setOpenWithoutAutoRefresh = useCallback(
     (next: boolean): void => {
       openRef.current = next;
       if (!next) {
+        setRevealConfigRequest(null);
         resetDiscovery();
         resetDiscoveryPresentation();
       }
@@ -4249,6 +4422,7 @@ export function ModelSelector({
         void window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open').catch(() => undefined);
       }
       if (!nextOpen) {
+        setRevealConfigRequest(null);
         discovery.reset();
         resetDiscoveryPresentation();
       }
@@ -4718,8 +4892,11 @@ export function ModelSelector({
   const pendingRouteModelId = pendingMergedRoute?.candidates.some((candidate) => !candidate.off && candidate.agentKind !== 'acp')
     ? pendingMergedRoute.parent?.model : undefined;
   const pendingRouteModelName = pendingRouteModelId ? sourceRouteCatalogName(pendingRouteModelId) : undefined;
+  const triggerRouteName = purpose === 'task-config' && currentSelection && !modelGroups?.active?.deviceId
+    && pendingMergedRoute?.candidates.every(candidate => candidate.off)
+    ? modelGroups?.managedMeta?.routeName : shownModelGroupRow?.name;
   const shownModelGroupName = pendingRouteModelName
-    ? localizedModelName(pendingRouteModelName, t) : shownModelGroupRow?.name;
+    ? localizedModelName(pendingRouteModelName, t) : triggerRouteName;
   const routeCatalogHostId = remoteAgent?.catalogHostDeviceId ?? remoteAgent?.homeDeviceId ?? deviceId;
   const pendingRouteCatalogKeys = [...new Set((pendingMergedRoute?.candidates ?? []).flatMap((candidate) => {
     if (candidate.off || candidate.agentKind === 'acp' || !candidate.agentDeviceId) return [];
@@ -5035,7 +5212,46 @@ export function ModelSelector({
     showTriggerTail && !isFieldTrigger,
     composerRef,
     pillLabelRef,
-    `${dense}|${compactToolbar}|${ultraCompactToolbar}|${displayedEngineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}|${managedCustomCompactModelName ?? ''}|${shownModelGroupEffortLabel ?? ''}`,
+    buildTriggerTailResetKey({
+      dense,
+      compactToolbar,
+      ultraCompactToolbar,
+      engineIconOnly,
+      showSourceWarning,
+      showSourceIssue,
+      sourceIssueLabel,
+      showingPlaceholder,
+      isBudget,
+      selectionPreparation,
+      draftModelWarning: Boolean(draftModelWarning),
+      draftModelPending,
+      triggerRemoteModelLoading,
+      triggerRemoteModelLoadFailed,
+      followResolved,
+      showEffortShortcut,
+      language: resolvedTranslationLanguage(i18n),
+      displayedEngineMarkVendor,
+      modelId,
+      modelLabelContent,
+      effort,
+      effortLabel,
+      triggerFastOn,
+      fallbackBadge: fallbackOption?.badge,
+      triggerEngineProviderId: triggerEngine?.engine?.providerId,
+      triggerEngineName: triggerEngine?.name,
+      triggerEngineKnownModelName: Boolean(triggerEngineKnownModelName),
+      triggerEngineModelId: triggerEngine?.modelId,
+      triggerEngineModelLabel,
+      triggerEngineEffort: triggerEngine?.effort,
+      triggerEngineEffortLabel,
+      triggerEnginePending: Boolean(triggerEngine?.pending),
+      activePluginModelName: activePluginModel?.name,
+      shownModelGroupRowName: shownModelGroupRow?.name,
+      shownModelGroupName,
+      agentName,
+      managedCustomCompactModelName,
+      shownModelGroupEffortLabel,
+    }),
   );
   const showTriggerTailContent = showTriggerTail && !collapseTriggerTail;
   const engineMarkLabel = engineIconOnly && engineMarkOption
@@ -5407,6 +5623,10 @@ export function ModelSelector({
     if (modelGroups?.managedMeta?.pendingSwitch) return null;
     if (!effortLabel || shortcutEfforts.length < (effortField ? 1 : 2) || !shortcutEfforts.some((level) => level === effort) ||
       !triggerProvider?.connected) return null;
+    const canRevealEngines =
+      morphEnabled &&
+      unifiedPanel &&
+      !(pluginEngineSession && pluginEngineSessionActive);
     return {
       kind: 'model' as const,
       label: effortLabel,
@@ -5424,6 +5644,18 @@ export function ModelSelector({
             onChange: onFastModeChange,
           }
         : null,
+      ...(canRevealEngines
+        ? {
+            action: {
+              label: t('newChat.modelSelector.viewAvailableEngines'),
+              onClick: () => {
+                const nextRequest = ++revealConfigCounterRef.current;
+                setRevealConfigRequest(nextRequest);
+                handleOpenChange(true);
+              },
+            },
+          }
+        : {}),
     };
   })();
   const splitEffortTrigger = effortShortcut !== null;
@@ -5516,9 +5748,9 @@ export function ModelSelector({
 
   const controlledWarmKeys = useMemo(
     () => (!actualRoute && remoteAgent?.catalogHostDeviceId
-      ? orderedRemoteCatalogKeys(remoteAgent.devices, remoteAgent.catalogHostDeviceId)
+      ? orderedRemoteCatalogKeys(remoteAgent.devices, remoteAgent.catalogHostDeviceId, pluginEngines?.engines)
       : []),
-    [actualRoute, remoteAgent?.catalogHostDeviceId, remoteAgent?.devices],
+    [actualRoute, remoteAgent?.catalogHostDeviceId, remoteAgent?.devices, pluginEngines?.engines],
   );
   const controlledWarmKeysKey = controlledWarmKeys.join('\n');
   useEffect(() => {
@@ -5526,8 +5758,8 @@ export function ModelSelector({
     warmRemoteModelCatalogs(controlledWarmKeysKey.split('\n'));
   }, [disabled, controlledWarmKeysKey]);
   const triggerWarmKeys = useMemo(
-    () => orderedRemoteCatalogKeys(remoteAgent?.devices, remoteAgent?.catalogHostDeviceId),
-    [remoteAgent?.devices, remoteAgent?.catalogHostDeviceId],
+    () => orderedRemoteCatalogKeys(remoteAgent?.devices, remoteAgent?.catalogHostDeviceId, pluginEngines?.engines),
+    [remoteAgent?.devices, remoteAgent?.catalogHostDeviceId, pluginEngines?.engines],
   );
   const handleTriggerWarmIntent = useCallback(() => {
     if (disabled || switching || openRef.current || triggerWarmKeys.length === 0) return;
@@ -5728,7 +5960,7 @@ export function ModelSelector({
       ) : shownModelGroupRow ? (
         <>
           {engineIconOnly ? (
-            <span className="inline-flex shrink-0" role="img" aria-label={shownModelGroupRow.name} title={shownModelGroupRow.name}>
+            <span className="inline-flex shrink-0" role="img" aria-label={triggerRouteName} title={triggerRouteName}>
               <PluginEngineIcon size={14} className="text-current" />
             </span>
           ) : (() => {
@@ -6120,6 +6352,8 @@ export function ModelSelector({
       onProviderChange={onProviderChange}
       onNavigateToProviders={onNavigateToProviders}
       configurationEnabled={configurationEnabled}
+      revealSelectedConfig={revealConfigRequest}
+      onRevealSelectedConfigConsumed={handleRevealSelectedConfigConsumed}
       fastModeConfigurable={fastModeConfigurable}
       providersOverride={providersOverride}
       providersOverrideState={providersOverrideState}

@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import * as deviceLink from '@cindy/device-link';
 import { DeviceLinkError, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
 import { routeLinkCloseForReopen } from '../transportTimeoutReopen';
-import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, requiresSessionLink } from '../linkRecovery';
+import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, requiresSessionLink, MEMBER_LINK_NOT_OPEN_MESSAGE } from '../linkRecovery';
 
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const entries = new Set([
@@ -41,7 +41,7 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
   const deps = {
     ...deviceLink,
     routeLinkCloseForReopen, primaryPeerRestartObserver: { onLinkClose() {} }, handleProviderMetadataSourcePush() {},
-    ensureInvokeLinkReady, invokeWithClosedLinkRecovery, requiresSessionLink,
+    ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, requiresSessionLink,
     readDeviceLinkSettings: () => settings, activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
     acceptedHandshakeByPeer: new Map(), openLinkCloseEpochs: epochs, revokedByRemote: revoked, openLinkInFlight: new Map(), peerAccessRevision: 0,
     daemonOutboundLinks: new Set(), isDelegatedToLiveDaemon: () => daemon,
@@ -55,7 +55,8 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     snapshotSubscriptions: (deviceId: string) => [{ deviceId, topics: ['sessions', 'session:detail'] }],
     sharedTaskTopics: (_id: string, topics: string[]) => topics, replayActiveSubscriptions: vi.fn(), shortDeviceRef: String,
     deviceName: () => 'test', app: { getVersion: () => '1' }, linkOpenCapabilities: () => [], CONTROLLER_CAPABILITIES: [],
-    invalidateProviderMetadataContinuity() {}, remoteControlConsent: { peerRevoked() {} }, linkedShareUpgrade: null,
+    invalidateProviderMetadataContinuity() {}, remoteControlConsent: { peerRevoked() {} },
+    remotePluginCallService: { onPeerRevoked() {} }, linkedShareUpgrade: null,
     sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, broadcast() {},
     DEVICE_LINK_PUSH: {}, notifyRemoteLinkClosed() {}, transportTimeoutReopen: { cancel: vi.fn() }, cancelSubscriptionReplay() {},
   };
@@ -85,6 +86,21 @@ it.each([false, true])('stops new automatic work after remote revocation, retain
   await h.api.openRemoteLink('host', { explicit: true });
   expect(h.revoked.has('host')).toBe(false);
   await expect(h.read()).resolves.toMatchObject({ ok: true });
+});
+
+it.each([false, true])('does not reopen for a late member recovery reply after revocation (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  await h.api.openRemoteLink('host');
+  h.open.mockClear();
+  h.invoke.mockImplementationOnce(async () => {
+    h.revoke();
+    return { ok: false, error: { code: 'LINK_NOT_OPEN', message: MEMBER_LINK_NOT_OPEN_MESSAGE } };
+  });
+
+  await expect(h.api.remoteInvoke('host', 'maker:worker:update', ['worker']))
+    .rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.invoke).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])('only accepts a current sessions grant and cancels retries on denial (daemon=%s)', async daemon => {

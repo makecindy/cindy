@@ -41,6 +41,7 @@ export interface ApiFetchOptions {
   prepareHop?: () => Promise<void> | void;
   beforeDispatch?: () => void;
   onRetryAfter?: (retryAt: number, servedBaseUrl: string, statusCode?: number) => void;
+  onResponseDate?: (rawDate: string, statusCode: number) => void;
   timeoutMs?: number;
   signal?: AbortSignal;
   redactErrorDetails?: boolean;
@@ -195,6 +196,16 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
         : undefined;
     responseRetryAt = retryAt;
     responseStatus = response.ok ? undefined : response.status;
+    if (!response.redirected) {
+      const responseDate = response.headers?.get?.('date');
+      if (responseDate) {
+        try {
+          opts.onResponseDate?.(responseDate, response.status);
+        } catch {
+          log.warn('response date observer failed', opts.logLabel ?? redactedLogPath(apiPath));
+        }
+      }
+    }
     if (retryAt !== undefined) {
       try {
         opts.onRetryAfter?.(retryAt, baseUrl, response.status);
