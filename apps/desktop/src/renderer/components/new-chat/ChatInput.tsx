@@ -1397,7 +1397,11 @@ export function ChatInput({
     clearFiles,
   } = attachmentState;
   const latestAttachmentsRef = useRef(attachments);
-  latestAttachmentsRef.current = attachments;
+  const prevAttachmentsPropRef = useRef(attachments);
+  if (prevAttachmentsPropRef.current !== attachments) {
+    prevAttachmentsPropRef.current = attachments;
+    latestAttachmentsRef.current = attachments;
+  }
   const [browserComments, setBrowserComments] = useState<BrowserCommentDraftItem[]>([]);
   const browserCommentsRef = useRef<BrowserCommentDraftItem[]>(browserComments);
   browserCommentsRef.current = browserComments;
@@ -5691,7 +5695,9 @@ export function ChatInput({
               isRestoringRef.current = false;
             }
             clearFiles();
-            restoreFiles(next.attachments);
+            latestAttachmentsRef.current = next.attachments.length > 0
+              ? restoreFiles(next.attachments)
+              : [];
             browserCommentsRef.current = [...next.browserComments];
             setBrowserComments([...next.browserComments]);
             if (sourceStorageKey) {
@@ -5716,6 +5722,7 @@ export function ChatInput({
             isRestoringRef.current = false;
           }
           clearFiles();
+          latestAttachmentsRef.current = [];
           browserCommentsRef.current = [];
           setBrowserComments([]);
           historyIndexRef.current = -1;
@@ -5799,7 +5806,11 @@ export function ChatInput({
           } finally {
             isRestoringRef.current = false;
           }
-          restoreFiles(restored.attachments);
+          if (restored.attachments.length > 0) {
+            latestAttachmentsRef.current = restoreFiles(restored.attachments);
+          } else {
+            restoreFiles(restored.attachments);
+          }
           const restoredComments = [...(restored.browserComments ?? [])];
           browserCommentsRef.current = restoredComments;
           setBrowserComments(restoredComments);

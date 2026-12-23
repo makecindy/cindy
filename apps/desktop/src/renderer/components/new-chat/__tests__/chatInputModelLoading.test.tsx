@@ -2683,6 +2683,85 @@ it.each([
   }
 });
 
+it('restores a local /clear and its attachment when effort preflight rejects before React commits clearFiles', async () => {
+  const source = 'clear-dirty-effort-source';
+  const command = '/clear with image';
+  const image = {
+    id: 'sent-image', name: 'screenshot.png', path: 'clipboard://sent-image',
+    mimeType: 'image/png', ext: '.png', size: 1, category: 'image' as const, base64: 'AA==',
+  };
+  const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>().mockResolvedValue(true);
+  const inputProps = { ...companionProps(), onSend };
+
+  const clearFilesSpy = vi.fn();
+  const restoreFilesSpy = vi.fn();
+  let deferredClear: (() => void) | undefined;
+  const flushClear = () => {
+    const run = deferredClear;
+    deferredClear = undefined;
+    run?.();
+  };
+  function Composer() {
+    const [files, setFiles] = useState<ComponentProps<typeof ChatInput>['attachmentState']['attachments']>([image]);
+    const attachmentState: ComponentProps<typeof ChatInput>['attachmentState'] = {
+      ...attachments,
+      attachments: files,
+      hasAttachments: files.length > 0,
+      clearFiles: () => {
+        clearFilesSpy(files.map(({ id }) => id));
+        deferredClear = () => setFiles([]);
+      },
+      restoreFiles: (next) => {
+        restoreFilesSpy(next.map(({ id }) => id));
+        flushClear();
+        setFiles([...next]);
+        return [...next];
+      },
+    };
+    return <ChatInput {...inputProps} sessionId={source} draftKey={source} attachmentState={attachmentState} />;
+  }
+
+  roster.commands = [{ kind: 'desktop', name: 'clear' }];
+  h.listening = true;
+  const stopVoice = Promise.withResolvers<void>();
+  h.stop.mockImplementationOnce(() => stopVoice.promise);
+  saveComposerDraft(source, { text: plainTextToTiptapDoc(command), attachments: [image] });
+  const coordinator = getEffortChangeCoordinator();
+  coordinator.publishRuntimeEffort(source, 'high', async () => {
+    throw new Error('effort failed');
+  });
+  await coordinator.awaitRuntimeSettled(source);
+  expect(coordinator.isRuntimeDirty(source)).toBe(true);
+
+  const view = render(<Composer />);
+  await act(async () => {});
+  try {
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    expect(h.editor!.getText()).toBe(command);
+    await act(async () => {
+      fireEvent.keyDown(view.container.querySelector('[contenteditable]') as HTMLElement, { key: 'Enter', code: 'Enter' });
+      stopVoice.resolve();
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    });
+    await act(async () => {
+      flushClear();
+    });
+    expect(h.stop).toHaveBeenCalledOnce();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(clearFilesSpy).toHaveBeenCalledOnce();
+    expect(clearFilesSpy.mock.calls[0]).toEqual([[image.id]]);
+    expect(restoreFilesSpy).toHaveBeenCalledOnce();
+    expect(restoreFilesSpy.mock.calls[0]).toEqual([[image.id]]);
+    expect(h.editor!.getText({ blockSeparator: '\n' }).split('\n').filter(Boolean)).toEqual([command]);
+    expect(getComposerDraft(source)?.attachments.map(({ id }) => id)).toEqual([image.id]);
+  } finally {
+    coordinator.suppressRuntimeEffort(source);
+    view.unmount();
+    roster.commands = null;
+    clearDraft(source);
+  }
+});
+
 it.each([
   { scenario: 'runtime skills pending', stage: 'effort', status: 'pending', switchTask: false },
   { scenario: 'command roster still loading', stage: 'effort', status: null, switchTask: false },
