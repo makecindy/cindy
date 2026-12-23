@@ -71,6 +71,7 @@ import {
   CodexAgent,
   configureDefaultImageResizer,
   type AgentKind,
+  type ClaudeCommandGateAdapter,
   type EngineKind,
   type InteractionRequest,
   type AutoReviewDelegate,
@@ -252,8 +253,8 @@ import {
   mergeClaudeHooks,
 } from './claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from './claude-hooks/read-image-hook.js';
-import { createDesktopInputShellGuardHooks } from './claude-hooks/desktop-input-shell-guard-hook.js';
-import { createMacosHeadlessChromeShellGuardHooks } from './claude-hooks/macos-headless-chrome-shell-guard-hook.js';
+import { createDesktopInputShellGuardEvaluator } from './claude-hooks/desktop-input-shell-guard-hook.js';
+import { createMacosHeadlessChromeShellGuardEvaluator } from './claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from './agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from './command-concurrency-gate.js';
 import {
@@ -1387,6 +1388,34 @@ export function getMaker(): Maker {
       readMaxConcurrent: () => readAgentResourceSettings().maxConcurrentCommands,
       log: desktopMakerLogger.child('command-gate'),
     });
+    const claudeCommandGate: ClaudeCommandGateAdapter = {
+      bindQuery: (queryScope) => ({
+        hooks: mergeClaudeHooks(
+          {
+            PreToolUse: [
+              {
+                matcher: 'Read',
+                hooks: [createReadImageHook(desktopMakerLogger)],
+              },
+            ],
+          },
+          createBashConcurrencyHooks(commandConcurrencyGate, desktopMakerLogger, {
+            beforeAcquireGuards: [
+              createDesktopInputShellGuardEvaluator(
+                () => getPluginRegistry().isEnabled('computer'),
+                desktopMakerLogger,
+              ),
+              createMacosHeadlessChromeShellGuardEvaluator(desktopMakerLogger),
+            ],
+            queryScope,
+          }),
+        ),
+        releaseTool: (toolUseId, reason) =>
+          commandConcurrencyGate.release(toolUseId, reason, queryScope.scopeId),
+        releaseScope: (reason, options) =>
+          commandConcurrencyGate.releaseSession(queryScope.scopeId, reason, options),
+      }),
+    };
     const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
     const desktopPluginEngineSkillLister = createPluginEngineSkillLister({
       listManagedSkills: listCindyManagedSkills,
@@ -1446,22 +1475,7 @@ export function getMaker(): Maker {
         getCatalog: getDesktopSelectableCatalog,
         resolveContextProviderId: resolveDesktopModelContextProviderId,
       }),
-      claudeHooks: mergeClaudeHooks(
-        {
-          PreToolUse: [
-            {
-              matcher: 'Read',
-              hooks: [createReadImageHook(desktopMakerLogger)],
-            },
-          ],
-        },
-        createBashConcurrencyHooks(commandConcurrencyGate, desktopMakerLogger),
-        createDesktopInputShellGuardHooks(
-          () => getPluginRegistry().isEnabled('computer'),
-          desktopMakerLogger,
-        ),
-        createMacosHeadlessChromeShellGuardHooks(desktopMakerLogger),
-      ),
+      claudeCommandGate,
       registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
       getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),
       resolveRemoteClaudeRoute,

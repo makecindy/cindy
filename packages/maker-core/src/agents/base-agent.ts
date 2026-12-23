@@ -994,6 +994,8 @@ export interface AgentDeps {
 
   claudeHooks?: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
 
+  claudeCommandGate?: ClaudeCommandGateAdapter;
+
   toolLifecycleControl?: import('./shared/tool-lifecycle.js').ToolLifecycleControl;
   nativeRecoveryObserver?: import('./shared/native-recovery-observer.js').NativeRecoveryObserver;
 
@@ -1019,6 +1021,22 @@ export interface AgentDeps {
     providerId?: string | null;
     model: string;
   }) => Promise<RemoteClaudeRoute | null>;
+}
+
+export interface ClaudeQueryCommandGateBinding {
+  readonly hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
+  releaseTool(toolUseId: string, reason: string): void;
+  releaseScope(
+    reason: string,
+    options?: { mainThreadOnly?: boolean; subagentId?: string },
+  ): void;
+}
+
+export interface ClaudeCommandGateAdapter {
+  bindQuery(scope: {
+    readonly scopeId: string;
+    readonly signal: AbortSignal;
+  }): ClaudeQueryCommandGateBinding;
 }
 
 export interface RemoteClaudeRoute {

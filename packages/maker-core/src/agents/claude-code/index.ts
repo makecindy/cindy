@@ -66,6 +66,7 @@ import {
   DEVICE_HOSTED_GUEST_ROUTE_HEADER,
   type AgentSessionHandle,
   type AgentDeps,
+  type ClaudeQueryCommandGateBinding,
   type StartSessionOptions,
   type OneShotOptions,
   type RefreshLocalModelsOptions,
@@ -186,7 +187,7 @@ import {
 } from './claude-projects-fs.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
-import { claudeDoneUsageSnapshot, translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
+import { claudeDoneUsageSnapshot, mapTaskUpdatedStatus, translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
 import { resetClaudeGenerationTiming } from './generation-timing.js';
 import { classifyBackgroundCommand, type BackgroundCommandKind } from './background-command-kind.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
@@ -2933,6 +2934,16 @@ export class ClaudeCodeAgent extends BaseAgent {
     const nativeAutoQueries = new WeakSet<Query>();
     const queryLongLivedTokenVersions = new WeakMap<Query, { version: string | null }>();
     const processExitDiagnostics = new WeakMap<Query, ClaudeProcessExitDiagnostics>();
+    interface QueryCommandGateContext {
+      readonly scopeId: string;
+      readonly fence: AbortController;
+      readonly binding: ClaudeQueryCommandGateBinding;
+      readonly foregroundLocalBashToolByTaskId: Map<string, string>;
+      readonly settledTaskIds: Set<string>;
+      retired: boolean;
+      retire: (reason: string) => void;
+    }
+    const queryCommandGates = new WeakMap<Query, QueryCommandGateContext>();
 
     const currentTurnSdkPermissionMode = (): SdkPermissionMode =>
       planTurnActive ? 'plan' : toSdkPermissionMode(mutablePermissionMode);
@@ -3966,6 +3977,45 @@ export class ClaudeCodeAgent extends BaseAgent {
       };
       const querySignal = abortController.signal;
       if (managedPlugins) querySignal.addEventListener('abort', releaseManagedPlugins, { once: true });
+      let queryGate: QueryCommandGateContext | undefined;
+      let retireOnQueryAbort: (() => void) | undefined;
+      if (!hardReadOnly && this.deps.claudeCommandGate) {
+        const gateScopeId = `cc-query-${randomUUID()}`;
+        const gateFence = new AbortController();
+        const gateBinding = this.deps.claudeCommandGate.bindQuery({
+          scopeId: gateScopeId,
+          signal: gateFence.signal,
+        });
+        const foregroundLocalBashToolByTaskId = new Map<string, string>();
+        queryGate = {
+          scopeId: gateScopeId,
+          fence: gateFence,
+          binding: gateBinding,
+          foregroundLocalBashToolByTaskId,
+          settledTaskIds: new Set<string>(),
+          retired: false,
+          retire(reason: string) {
+            if (this.retired) return;
+            this.retired = true;
+            if (retireOnQueryAbort) {
+              querySignal.removeEventListener('abort', retireOnQueryAbort);
+            }
+            this.foregroundLocalBashToolByTaskId.clear();
+            this.settledTaskIds.clear();
+            this.fence.abort();
+            this.binding.releaseScope(reason);
+          },
+        };
+        retireOnQueryAbort = () => queryGate?.retire('query-aborted');
+        if (querySignal.aborted) {
+          queryGate.retire('query-aborted');
+        } else {
+          querySignal.addEventListener('abort', retireOnQueryAbort, { once: true });
+        }
+      }
+      const queryHooks = queryGate
+        ? mergeClaudeHookSets(localClaudeHooks, queryGate.binding.hooks)
+        : localClaudeHooks;
       const botOwnSkillPluginRoots = reviewMode
         ? []
         : [...new Set([
@@ -4146,8 +4196,8 @@ export class ClaudeCodeAgent extends BaseAgent {
               }
             : {}),
           ...(mcpServers ? { mcpServers } : {}),
-          ...(Object.keys(localClaudeHooks).length > 0
-            ? { hooks: localClaudeHooks }
+          ...(Object.keys(queryHooks).length > 0
+            ? { hooks: queryHooks }
             : {}),
         },
       });
@@ -4165,12 +4215,22 @@ export class ClaudeCodeAgent extends BaseAgent {
       } catch (error) {
         if (sdkSessionId === newSdkSessionId) sdkSessionId = previousSdkSessionId;
         querySignal.removeEventListener('abort', releaseManagedPlugins);
+        queryGate?.retire('query-start-failed');
         if (managedPlugins) await managedPlugins.dispose();
         if (flagSettingsFile) await flagSettingsFile.dispose();
         flagSettingsFile = null;
         throw error;
       }
+      if (queryGate) {
+        queryCommandGates.set(query, queryGate);
+        const closeQueryForGate = query.close.bind(query);
+        query.close = () => {
+          queryGate.retire('query-closed');
+          return closeQueryForGate();
+        };
+      }
       if (closed) {
+        queryGate?.retire('session-closed');
         const closeQueryAfterHandleClose = query.close.bind(query);
         query.close = () => {
           try { return closeQueryAfterHandleClose(); }
@@ -4915,6 +4975,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     let deferResumeFailureBoundary = false;
     let deferredResumeFailureEvents: AgentEvent[] = [];
     let deferredResumeTurnEnd = false;
+    let deferredResumeTurnQuery: Query | undefined;
     let deferredResumeFailureTimer: NodeJS.Timeout | null = null;
     function flushDeferredResumeFailure(): void {
       if (deferredResumeFailureTimer) {
@@ -4923,11 +4984,13 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       const events = deferredResumeFailureEvents;
       const shouldFinishTurn = deferredResumeTurnEnd;
+      const completedQuery = deferredResumeTurnQuery;
       deferredResumeFailureEvents = [];
       deferredResumeTurnEnd = false;
+      deferredResumeTurnQuery = undefined;
       deferResumeFailureBoundary = false;
       for (const event of events) forwardEventSink.push(event);
-      if (shouldFinishTurn) completeTranslatedTurnEnd();
+      if (shouldFinishTurn) completeTranslatedTurnEnd(completedQuery);
     }
     function discardDeferredResumeFailure(): void {
       if (deferredResumeFailureTimer) {
@@ -4936,6 +4999,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       deferredResumeFailureEvents = [];
       deferredResumeTurnEnd = false;
+      deferredResumeTurnQuery = undefined;
       deferResumeFailureBoundary = false;
     }
     let pendingTerminalStatusEvent: AgentEvent | undefined;
@@ -5085,8 +5149,18 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     const registerClaudeSubagentTask = this.deps.registerClaudeSubagentTask;
     const getClaudeSubagentTaskUsage = this.deps.getClaudeSubagentTaskUsage;
-    function completeTranslatedTurnEnd(): void {
+    function completeTranslatedTurnEnd(completedQuery?: Query): void {
       pendingToolIds.clear();
+      const gateForTurn = completedQuery ? queryCommandGates.get(completedQuery) : undefined;
+      if (gateForTurn) {
+        const hasRunningSubagent = [...runningBackgroundTasks.values()].some(
+          (task) => task.taskType !== 'local_bash',
+        );
+        gateForTurn.binding.releaseScope(
+          'turn-end',
+          hasRunningSubagent ? { mainThreadOnly: true } : undefined,
+        );
+      }
       const endingHostAutoCompact = hostAutoCompactInFlight;
       hostAutoCompactInFlight = false;
       if (queuedBridgeTurns > 0) {
@@ -5169,6 +5243,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     function startForwardLoop(currentQ: Query): void {
       const exitDiagnostics = processExitDiagnostics.get(currentQ);
+      const currentQueryGate = queryCommandGates.get(currentQ);
       turnState.interruptRequested = false;
       continuationCancellationGeneration = null;
       lastSteerTurnGeneration = null;
@@ -5388,6 +5463,97 @@ export class ClaudeCodeAgent extends BaseAgent {
               (resumeValidationPending ||
                 (freshSessionValidationPending && !!sdkSessionId && isClaudeResumeSessionNotFound(rawMsg, sdkSessionId)));
             if (shouldCorrelateResumeFailure) deferResumeFailureBoundary = true;
+            if (currentQueryGate && rawType === 'system') {
+              const sysMsg = rawMsg as {
+                task_id?: unknown;
+                task_type?: unknown;
+                tool_use_id?: unknown;
+                is_backgrounded?: unknown;
+                status?: unknown;
+                patch?: { is_backgrounded?: unknown; status?: unknown; error?: unknown };
+              };
+              const sysTaskId = typeof sysMsg.task_id === 'string' && sysMsg.task_id ? sysMsg.task_id : undefined;
+              const releaseTaskTool = (toolUseId: string, reason: string) => {
+                if (sysTaskId) {
+                  if (currentQueryGate.settledTaskIds.has(sysTaskId)) return;
+                  currentQueryGate.settledTaskIds.add(sysTaskId);
+                }
+                currentQueryGate.binding.releaseTool(toolUseId, reason);
+              };
+              if (rawSubtype === 'task_started' && sysMsg.task_type === 'local_bash') {
+                const bashToolUseId =
+                  typeof sysMsg.tool_use_id === 'string' && sysMsg.tool_use_id ? sysMsg.tool_use_id : undefined;
+                if (bashToolUseId) {
+                  if (sysMsg.is_backgrounded === false && sysTaskId) {
+                    currentQueryGate.foregroundLocalBashToolByTaskId.set(sysTaskId, bashToolUseId);
+                  } else if (sysMsg.is_backgrounded !== false) {
+                    releaseTaskTool(bashToolUseId, 'background-task-started');
+                  }
+                }
+              } else if (rawSubtype === 'task_updated' && sysTaskId) {
+                if (sysMsg.patch?.is_backgrounded === true) {
+                  const bashToolUseId = currentQueryGate.foregroundLocalBashToolByTaskId.get(sysTaskId);
+                  if (bashToolUseId) {
+                    currentQueryGate.foregroundLocalBashToolByTaskId.delete(sysTaskId);
+                    releaseTaskTool(bashToolUseId, 'background-task-updated');
+                  }
+                }
+                const rawPatchStatus =
+                  typeof sysMsg.patch?.status === 'string' && sysMsg.patch.status.length > 0
+                    ? sysMsg.patch.status
+                    : undefined;
+                const patchHasError =
+                  typeof sysMsg.patch?.error === 'string' && sysMsg.patch.error.length > 0;
+                if (
+                  (rawPatchStatus !== undefined || patchHasError) &&
+                  mapTaskUpdatedStatus(rawPatchStatus, patchHasError) !== 'running'
+                ) {
+                  const bashToolUseId = currentQueryGate.foregroundLocalBashToolByTaskId.get(sysTaskId);
+                  if (bashToolUseId) {
+                    currentQueryGate.foregroundLocalBashToolByTaskId.delete(sysTaskId);
+                    releaseTaskTool(bashToolUseId, 'background-task-ended');
+                  } else {
+                    const tracked = runningBackgroundTasks.get(sysTaskId);
+                    if (tracked?.taskType === 'local_bash') {
+                      if (tracked.toolUseId) {
+                        releaseTaskTool(tracked.toolUseId, 'background-task-ended');
+                      }
+                    } else {
+                      currentQueryGate.binding.releaseScope('subagent-ended', {
+                        subagentId: sysTaskId,
+                      });
+                    }
+                  }
+                }
+              } else if (
+                rawSubtype === 'task_notification' &&
+                sysTaskId &&
+                (sysMsg.status === 'completed' ||
+                  sysMsg.status === 'failed' ||
+                  sysMsg.status === 'stopped')
+              ) {
+                const bashToolUseId = currentQueryGate.foregroundLocalBashToolByTaskId.get(sysTaskId);
+                if (bashToolUseId) {
+                  currentQueryGate.foregroundLocalBashToolByTaskId.delete(sysTaskId);
+                  releaseTaskTool(bashToolUseId, 'background-task-ended');
+                } else {
+                  const tracked = runningBackgroundTasks.get(sysTaskId);
+                  if (tracked?.taskType === 'local_bash') {
+                    const resolvedToolUseId =
+                      typeof sysMsg.tool_use_id === 'string' && sysMsg.tool_use_id
+                        ? sysMsg.tool_use_id
+                        : tracked.toolUseId;
+                    if (resolvedToolUseId) {
+                      releaseTaskTool(resolvedToolUseId, 'background-task-ended');
+                    }
+                  } else {
+                    currentQueryGate.binding.releaseScope('subagent-ended', {
+                      subagentId: sysTaskId,
+                    });
+                  }
+                }
+              }
+            }
             translateSdkMessage(rawMsg, forwardEventSink, {
               rt: runtimeState,
               turn: turnState,
@@ -5424,9 +5590,10 @@ export class ClaudeCodeAgent extends BaseAgent {
               onTurnEnd: () => {
                 if (deferResumeFailureBoundary) {
                   deferredResumeTurnEnd = true;
+                  deferredResumeTurnQuery = currentQ;
                   return;
                 }
-                completeTranslatedTurnEnd();
+                completeTranslatedTurnEnd(currentQ);
               },
               onToolUseStart: (
                 id: string,
@@ -5448,6 +5615,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                 isError?: boolean,
                 toolResultBatchId?: string,
               ) => {
+                if (currentQueryGate) {
+                  currentQueryGate.binding.releaseTool(id, 'tool-result');
+                  for (const [taskId, toolUseId] of currentQueryGate.foregroundLocalBashToolByTaskId) {
+                    if (toolUseId !== id) continue;
+                    currentQueryGate.foregroundLocalBashToolByTaskId.delete(taskId);
+                    currentQueryGate.settledTaskIds.add(taskId);
+                  }
+                }
                 pendingToolIds.delete(id);
                 if (turnInFlight) {
                   const verdict = getToolLoopMonitor(parentToolUseId).onToolResult(
@@ -5617,6 +5792,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             }
           }
         } finally {
+          currentQueryGate?.retire('query-stream-ended');
           if (closed || isCurrentQuery(currentQ)) {
             clearUpstreamResponseIdle();
             pendingToolIds.clear();
@@ -6201,6 +6377,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           });
           inputQueue.end();
           inputQueue = createAsyncQueue<SdkUserInput>();
+          queryCommandGates.get(q)?.retire('query-replaced');
           abortController = new AbortController();
           runtimeState.lastResultUsageAggregate = null;
           runtimeState.settledProxyUsage = undefined;
