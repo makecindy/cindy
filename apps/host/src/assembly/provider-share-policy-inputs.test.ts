@@ -510,6 +510,7 @@ test('the dormant assembly reuses the command lifecycle and its lease for all te
     token: () => 'synthetic-policy-test', refresh: async () => false, invalidate: async () => {}, locale: () => 'en',
   });
   const lease = { profile: 'test', assertCurrent() { if (f.state.revoked) throw new Error('lease lost'); } };
+  const relayListeners = new Set<() => void>();
   let command: ReturnType<typeof createHostProviderShareCommand>;
   const bundle = createHostSharePolicyInputs({
     ...f.inputs, serverApi,
@@ -522,6 +523,10 @@ test('the dormant assembly reuses the command lifecycle and its lease for all te
   command = createHostProviderShareCommand({
     policy: bundle.policy, quota: bundle.quota,
     authority: { lease: () => lease, leaseProfile: () => 'test' },
+    relay: {
+      online: () => true,
+      onChanged(listener) { relayListeners.add(listener); return () => { relayListeners.delete(listener); }; },
+    },
     lifecycle: {
       userDataDir: f.root, connected: () => true,
       effects: {
@@ -553,8 +558,10 @@ test('the dormant assembly reuses the command lifecycle and its lease for all te
     return 'commit' in result ? result.commit(() => {}) : result.result;
   }
   try {
+    assert.equal(relayListeners.size, 1);
     assert.equal(bundle.execution.ownerTokenLimitAllows('openai'), false);
     await command.start();
+    assert.equal(command.reconnect.open(), true);
     assert.deepEqual(command.lifecycle.complete()?.map(row => row.shareId), ['s1']);
     for (const write of [ownerWrite, memberWrite, rangeWrite, runWrite]) {
       const saved = await send(write);
@@ -576,6 +583,7 @@ test('the dormant assembly reuses the command lifecycle and its lease for all te
   } finally {
     await command.stop();
   }
+  assert.equal(relayListeners.size, 0);
   assert.equal(bundle.execution.ownerTokenLimitAllows(engine), false);
 });
 
