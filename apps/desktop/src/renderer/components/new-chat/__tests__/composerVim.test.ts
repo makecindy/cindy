@@ -94,14 +94,16 @@ function pressKey(
 }
 
 function setCursor(editor: Editor, pos: number): void {
-  editor.view.dispatch(
-    editor.state.tr.setSelection(TextSelection.create(editor.state.doc, pos)),
-  );
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, pos)));
 }
 
 function docPlainText(editor: Editor): string {
   return editor.state.doc.textBetween(0, editor.state.doc.content.size, '\n', (node) =>
-    node.type.name === 'hardBreak' ? '\n' : node.type.name === 'testMention' ? String(node.attrs.label) : '',
+    node.type.name === 'hardBreak'
+      ? '\n'
+      : node.type.name === 'testMention'
+        ? String(node.attrs.label)
+        : '',
   );
 }
 
@@ -532,6 +534,38 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     expect(docPlainText(editor)).toBe('你好世界');
   });
 
+  it('does not route captured IME commands while the editor is read-only', () => {
+    const editor = track(createTestEditor('<p>abc</p>', true));
+    setCursor(editor, 2);
+    pressKey(editor, 'Escape');
+    editor.view.setProps({ editable: () => false });
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'Process',
+      code: 'KeyH',
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    editor.view.dom.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(editor.state.selection.head).toBe(1);
+    expect(docPlainText(editor)).toBe('abc');
+  });
+
+  it('maps the Visual anchor through document-changing transactions', () => {
+    const editor = track(createTestEditor('<p>abc</p>', true));
+    setCursor(editor, 4);
+    pressKey(editor, 'Escape');
+    pressKey(editor, 'v');
+    editor.view.dispatch(editor.state.tr.delete(1, 4));
+
+    expect(() => pressKey(editor, 'o')).not.toThrow();
+    expect(editor.state.selection.head).toBeLessThanOrEqual(editor.state.doc.content.size);
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('visual');
+  });
+
   it('delegates boundary j/k to main pane scroll while preserving multi-line movement and dj', () => {
     const onScroll = vi.fn();
     const editor = track(
@@ -881,7 +915,9 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
 
     expect(editor.getJSON()).toMatchObject({
       type: 'doc',
-      content: [{ type: 'bulletList', content: [listItem('alpha'), nestedItem, listItem('alpha')] }],
+      content: [
+        { type: 'bulletList', content: [listItem('alpha'), nestedItem, listItem('alpha')] },
+      ],
     });
   });
 
