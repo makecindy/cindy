@@ -7,6 +7,7 @@ export { discoveredVideoModelMaxOutput } from './videoModelLimits.js';
 
 export {
   BYOK_CREDENTIALS_PATH,
+  BYOK_MEDIA_PASSTHROUGH_CAPABILITY,
   BYOK_PLUGIN_ENGINES_CAPABILITY,
   BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY,
   BYOK_PROVIDERS_PATH,
@@ -21,6 +22,7 @@ export {
 export type {
   ByokCredential,
   ByokPluginEngineBinding,
+  ByokMediaModel,
   ByokModel,
   ByokProvider,
   ByokProvidersResponse,

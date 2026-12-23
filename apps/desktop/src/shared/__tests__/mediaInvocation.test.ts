@@ -15,6 +15,39 @@ const operation = {
 };
 const protocol = { schemaVersion: 1, guideId: 'opaque-server-id', revision: 'server-revision' };
 
+describe('usageTokensPath', () => {
+  const guide = (response: Record<string, unknown>) => ({ ...protocol, operations: [{ ...operation, response }] });
+  const sync = { ...operation.response, usageTokensPath: ['tokenhub_usage', 'total_tokens'] };
+  const asyncResponse = {
+    mode: 'async', taskIdPath: ['id'],
+    poll: { method: 'GET', path: '/tasks/{taskId}', statusPath: ['status'], successValues: ['succeeded'], failureValues: ['failed'],
+      recommendedIntervalMs: 1_000, timeoutMs: 1_000, maxResponseBytes: 1_024,
+      media: [{ path: ['url'], encoding: 'url', kind: 'video', allowedUrlHosts: ['example.com'] }],
+      usageTokensPath: ['task', 'usage', 'total_tokens'] },
+  };
+
+  it('keeps an exact path on sync responses and on poll results, in both modes', () => {
+    for (const strict of [true, false]) {
+      expect(parseMediaInvocationGuide(guide(sync), { strict })).toMatchObject({ ok: true,
+        value: { operations: [{ response: { usageTokensPath: ['tokenhub_usage', 'total_tokens'] } }] } });
+      expect(parseMediaInvocationGuide(guide(asyncResponse), { strict })).toMatchObject({ ok: true,
+        value: { operations: [{ response: { poll: { usageTokensPath: ['task', 'usage', 'total_tokens'] } } }] } });
+    }
+  });
+
+  it('rejects a wildcard or malformed path strictly and drops it leniently, keeping the Guide usable', () => {
+    for (const usageTokensPath of [['data', '*', 'tokens'], 'usage.total_tokens', []]) {
+      expect(parseMediaInvocationGuide(guide({ ...sync, usageTokensPath }), { strict: true })).toMatchObject({ ok: false,
+        error: expect.stringContaining('usageTokensPath') });
+      const lenient = parseMediaInvocationGuide(guide({ ...sync, usageTokensPath }));
+      expect(lenient).toMatchObject({ ok: true });
+      expect(lenient.ok && lenient.value.operations[0]!.response).not.toHaveProperty('usageTokensPath');
+    }
+    expect(parseMediaInvocationGuide(guide({ ...asyncResponse, usageTokensPath: ['x'] }), { strict: true }))
+      .toMatchObject({ ok: false, error: expect.stringContaining('usageTokensPath is not allowed') });
+  });
+});
+
 describe('媒体协议说明与本地执行绑定', () => {
   it('roundtrips a shared image generation binding through the persisted decoder', () => {
     const providerId = 'share:6ddff7c1-bda2-4bb7-a350-c090c5f63747';

@@ -1,3 +1,4 @@
+import { readPresetMedia } from './mediaDirectory.js';
 import { expandPresetModels } from './presetModels.js';
 import { projectProviderMediaModels } from './providerMediaModels.js';
 import { mimoPresetName } from './mimoPresentation.js';
@@ -600,7 +601,7 @@ function normalizePresetRuntimeOptions(p: ProviderPreset): ProviderPreset {
       changed = true;
     }
     const models = next.models.map((model) => {
-      if (p.id === 'openrouter' && agent === 'pi' && model.id === 'z-ai/glm-5.4' &&
+      if ((p.id === 'tencent-tokenhub' || (p.id === 'openrouter' && agent === 'pi' && model.id === 'z-ai/glm-5.4')) &&
           model.maxOutputTokens === undefined && 'maxOutput' in model &&
           typeof model.maxOutput === 'number' && Number.isFinite(model.maxOutput) && model.maxOutput > 0) {
         model = { ...model, maxOutputTokens: model.maxOutput };
@@ -615,6 +616,12 @@ function normalizePresetRuntimeOptions(p: ProviderPreset): ProviderPreset {
     });
     if (models.some((model, index) => model !== next.models[index])) {
       next = { ...next, models };
+    }
+    if (next.media !== undefined) {
+      const { media, ...rest } = next;
+      const parsed = agent === 'pi' ? readPresetMedia(media, next.models) : undefined;
+      next = parsed ? { ...rest, media: parsed } : rest;
+      changed = true;
     }
     if (next.modelsUrl !== undefined && !isHttpUrl(next.modelsUrl)) {
       const { modelsUrl: _drop, ...rest } = next;
