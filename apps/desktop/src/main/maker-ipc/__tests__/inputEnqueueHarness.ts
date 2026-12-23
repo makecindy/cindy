@@ -126,7 +126,13 @@ export function createSavedQuotaRestoreHarness(coordinator: AgentInputCoordinato
     (sid: string) => Promise<void>;
 }
 
-export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
+export function createInputRetryHarness(
+  coordinator: AgentInputCoordinator,
+  desktopCodexAuthAdapter = {
+    hasSharedCodexAuthLinkBackoff: () => false,
+    retrySharedCodexAuthLink: async () => {},
+  },
+) {
   const channel = source.indexOf('    MAKER_INVOKE.INPUT_RETRY_LAST_ERROR,');
   const start = source.lastIndexOf('  ipcMain.handle(', channel);
   const end = source.indexOf('\n  );', channel);
@@ -141,6 +147,7 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
     MAKER_INVOKE, inputCoordinator: coordinator, requireSessionId: (id: string) => id,
     isDeviceLinkInvoke: () => false, assertRemoteInputControlBoundary: async () => {},
     readExpectedTailRecoveryId, throwIpcError,
+    desktopCodexAuthAdapter,
   };
   new Function(...Object.keys(bindings), program)(...Object.values(bindings));
   return (sessionId: string, options: unknown) => handler({}, sessionId, options);

@@ -1114,7 +1114,9 @@ export function ErrorBanner({
               disabled={sharedLinkLoginBusy}
             >
               <Spinner icon={RefreshCw} size={12} spinning={sharedLinkLoginBusy} />
-              {t('chatgptAuthRecovery.relogin')}
+              {isCodexSharedAuthLinkUnavailable
+                ? t('chatgptAuthRecovery.independentLogin')
+                : t('chatgptAuthRecovery.relogin')}
             </Button>
           )}
           {isClaudeGatewayOpusPlanMismatch && onSwitchToClaudeSubscription && (

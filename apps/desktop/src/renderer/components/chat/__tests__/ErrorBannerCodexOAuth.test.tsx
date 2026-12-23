@@ -604,9 +604,9 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   });
 
   it.each([
-    ['codex_shared_auth_link_unavailable', 'chat.errorBanner.codexSharedAuthLinkUnavailable', 'local'],
-    ['user_disconnected', 'chat.errorBanner.codexTaskLoginDisconnected', 'browser'],
-  ])('opens the expected Codex login for %s', async (reason, message, mode) => {
+    ['codex_shared_auth_link_unavailable', 'chat.errorBanner.codexSharedAuthLinkUnavailable', 'local', 'chatgptAuthRecovery.independentLogin'],
+    ['user_disconnected', 'chat.errorBanner.codexTaskLoginDisconnected', 'browser', 'chatgptAuthRecovery.relogin'],
+  ])('opens the expected Codex login for %s', async (reason, message, mode, label) => {
     const error = `LAZY_CREATE_FAILED: codex not authenticated: ${reason}`;
     render(
       <MemoryRouter>
@@ -618,7 +618,7 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.queryByText('chat.errorBanner.replyFailed')).toBeNull();
     expect(screen.queryByText(error)).toBeNull();
     expect(screen.getByRole('button', { name: 'chat.errorBanner.retry' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'chatgptAuthRecovery.relogin' }));
+    fireEvent.click(screen.getByRole('button', { name: label }));
     await waitFor(() =>
       expect(mocks.triggerLogin).toHaveBeenCalledWith(
         'codex',
@@ -643,6 +643,7 @@ describe('ErrorBanner OpenAI connection recovery', () => {
       );
 
       expect(screen.getByText('chat.errorBanner.codexSharedAuthLinkUnavailable')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.independentLogin' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.relogin' })).toBeNull();
     },
   );
