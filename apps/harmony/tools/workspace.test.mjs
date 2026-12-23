@@ -4716,7 +4716,27 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
     invoke: async (host, { channel, args }) => {
       peerCalls.push([host, channel, args]);
       if (channel === 'device-link:voice:dictionary:mutate') return { ok: true, result: { ok: true } };
-      if (channel === 'maker:provider:list') return { ok: true, result: [{ id: 'prov-1', name: 'OpenAI', kind: 'openai' }] };
+      if (channel === 'maker:provider:list') {
+        return {
+          ok: true,
+          result: {
+            providers: host === 'mac-empty'
+              ? [
+                  { id: 'prov-disconnected', name: 'Anthropic', source: 'builtin', connected: false, remoteInvocationEnabled: true },
+                  { id: 'prov-no-remote', name: 'Local Only', source: 'builtin', connected: true, remoteInvocationEnabled: false },
+                ]
+              : [
+                  { id: 'prov-1', name: 'OpenAI', source: 'builtin', connected: true, remoteInvocationEnabled: true },
+                  { id: 'prov-disconnected', name: 'Anthropic', source: 'builtin', connected: false, remoteInvocationEnabled: true },
+                  { id: 'prov-suspended', name: 'Suspended', source: 'custom', connected: true, suspended: true, remoteInvocationEnabled: true },
+                  { id: 'prov-removed', name: 'Removed', source: 'custom', connected: true, removed: true, remoteInvocationEnabled: true },
+                  { id: 'prov-no-remote', name: 'Local Only', source: 'builtin', connected: true, remoteInvocationEnabled: false },
+                  { id: 'acp-plugin:gh:claude', name: 'Plugin Engine', source: 'custom', connected: true, remoteInvocationEnabled: true },
+                  { id: 'openai-pool', name: 'Pool Alias', source: 'builtin', connected: true, subscriptionPoolAlias: true, remoteInvocationEnabled: true },
+                ],
+          },
+        };
+      }
       if (channel === 'provider-group:remote') {
         const cmd = args[0]?.command?.action;
         if (cmd === 'owned') {
@@ -4749,7 +4769,14 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   assert.equal(shareGroups.length, 1);
   assert.equal(shareGroups[0].shares[0].shareId, 'sh-1');
   const providers = await app.settings.listShareableProviders('mac-1');
-  assert.equal(providers[0].id, 'prov-1');
+  assert.deepEqual(providers, [{ id: 'prov-1', name: 'OpenAI' }]);
+  app.show({
+    devices: [
+      { id: 'mac-1', title: 'Mac Studio', appVersion: '1.2.3', platform: 'darwin', offline: false },
+      { id: 'mac-empty', title: 'Mac Empty', appVersion: '1.2.3', platform: 'darwin', offline: false },
+    ],
+  });
+  assert.deepEqual(await app.settings.listShareableProviders('mac-empty'), []);
   const link = await app.settings.createProviderShareLink('mac-1', 'prov-1');
   assert.equal(link.link, 'https://cindy.cn/s/abc');
   await app.settings.decideProviderShareRequest('mac-1', 'req-1', 'approve');

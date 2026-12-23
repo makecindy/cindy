@@ -8714,7 +8714,7 @@
       "title": "Tautan perangkat",
       "description": "Perangkat yang masuk dengan akun Feishu yang sama bisa saling menemukan; setelah “Izinkan kontrol” diaktifkan, perangkatmu yang lain bisa mengendalikan {{appName}} di komputer ini dari jarak jauh.",
       "allowControl": "Izinkan perangkat dengan akun sama mengendalikan komputer ini",
-      "allowControlHint": "Setelah diaktifkan, perangkat lain yang masuk dengan akun yang sama bisa mengendalikan komputer ini tanpa konfirmasi tiap kali; di komputer ini akan muncul indikator kontrol jarak jauh, dan kamu bisa memutusnya kapan saja.",
+      "allowControlHint": "Pengaturan ini disimpan di komputer ini dan tidak berubah saat kamu berganti akun. Jika diaktifkan, perangkat lain di akun saat ini bisa mengendalikan komputer ini tanpa konfirmasi tiap kali; di komputer ini akan muncul indikator kontrol jarak jauh, dan kamu bisa memutusnya kapan saja.",
       "keepAwake": "Jaga komputer tetap bangun",
       "linkStatus": {
         "stopped": "Tidak tersambung",

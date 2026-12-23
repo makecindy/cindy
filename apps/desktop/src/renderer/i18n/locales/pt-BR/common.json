@@ -8819,7 +8819,7 @@
       "title": "Vinculação de dispositivos",
       "description": "Dispositivos conectados à mesma conta do Feishu podem se descobrir. Quando “Permitir controle” estiver ativado, seus outros dispositivos poderão controlar remotamente o {{appName}} nesta máquina.",
       "allowControl": "Permitir que dispositivos da mesma conta controlem esta máquina",
-      "allowControlHint": "Quando ativado, outros dispositivos conectados à mesma conta podem controlar esta máquina sem aprovação por conexão. Um indicador visível é exibido durante o controle, e você pode desconectar a qualquer momento.",
+      "allowControlHint": "Esta configuração é salva nesta máquina e permanece igual ao trocar de conta. Quando ativada, outros dispositivos da conta atual podem controlar esta máquina sem aprovação por conexão. Um indicador visível é exibido durante o controle, e você pode desconectar a qualquer momento.",
       "keepAwake": "Manter computador ativo",
       "linkStatus": {
         "stopped": "Não conectado",

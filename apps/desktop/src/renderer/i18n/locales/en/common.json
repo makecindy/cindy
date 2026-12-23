@@ -8729,7 +8729,7 @@
       "title": "Device Link",
       "description": "Devices signed in with the same Feishu account can discover each other. Once “Allow control” is on, your other devices can remotely control {{appName}} on this machine.",
       "allowControl": "Allow same-account devices to control this machine",
-      "allowControlHint": "When enabled, other devices signed in with the same account can control this machine without per-connection approval. A visible indicator is shown while being controlled, and you can disconnect at any time.",
+      "allowControlHint": "This setting is saved on this machine and stays the same when you switch accounts. When enabled, other devices on the current account can control this machine without per-connection approval. A visible indicator is shown while being controlled, and you can disconnect at any time.",
       "keepAwake": "Keep computer awake",
       "linkStatus": {
         "stopped": "Not connected",
