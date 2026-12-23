@@ -484,7 +484,6 @@ function lastActivityTime(session: RemoteSession): string {
 function truncateText(value: string): string {
   const limit = MAX_CACHED_HOME_TEXT_CHARS;
   if (value.length <= limit) return value;
-  // A supplementary character starting in the last slot needs two UTF-16 code units.
   const end = (value.codePointAt(limit - 1) ?? 0) > 0xffff ? limit - 1 : limit;
   return value.slice(0, end);
 }
