@@ -12,6 +12,7 @@ import {
 export const HOST_NETWORK_RECOVERY_ASSEMBLY_NOTES = {
   dormant: '休眠装配：不进 hostIpcEntries、不被生产模块加载。合装时由 main.ts 用 startupNetworkWaits 建唯一一份，把 onNetworkRecoverableError 交给协调器、onRecoverableError 交给额度等待，并按合装条件接上 note* 与生命周期。',
   lifecycle: '属主会话失效即 suspend，会话稳定且未 hold 时 resume；hold 由输入队列的 hold 与解除回调驱动；close 解除订阅并 dispose。',
+  readRow: 'readRow 接 getSessionRowSnapshotStrict：读失败要抛出才算「无法判断」，非 Strict 版吞错返回 null 会被当成会话已不在。',
 } as const;
 
 export interface HostNetworkRecoveryInputQueue {

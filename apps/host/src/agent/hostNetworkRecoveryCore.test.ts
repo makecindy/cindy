@@ -6,12 +6,12 @@ import test, { type TestContext } from 'node:test';
 import { REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { eq } from 'drizzle-orm';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import {
   getPersistedInputClientIds, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot,
 } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
-import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
-import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import { NETWORK_RECOVERY_MAX_WAIT_MS } from '../../../desktop/src/main/maker-ipc/networkRecoveryAutoResume.js';
@@ -83,6 +83,7 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
   const state = {
     scope: 'owner' as string | null, held: false, online: false, probes: 0, sent: [] as string[], running: false,
     autoResume: true, recovery: null as HostNetworkRecovery | null, failSends: 0, eligibilityFault: null as null | 'throw' | 'reject', duringGoalProbe: null as null | (() => void),
+    persistBeforeFailure: false, duringRowRead: null as null | (() => void),
   };
   client.drizzle.insert(sessions).values({
     id: SID, source: 'desktop', status: 'active', title: SID, workingDir: '/project', agentKind: 'codex', model: 'gpt-5',
@@ -100,13 +101,19 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
     touchUserSend: async (sessionId: string) => {
       client.drizzle.update(sessions).set({ userSendAt: clock.now() }).where(eq(sessions.id, sessionId)).run();
     },
-    sendToAgent: async (_sessionId, wire, _create, sendOpts) => {
+    sendToAgent: async (sessionId, wire, _create, sendOpts) => {
       state.sent.push(JSON.stringify(wire));
+      client.drizzle.update(sessions).set({ activeTurnStartedAt: clock.now() }).where(eq(sessions.id, sessionId)).run();
+      const persist = sendOpts.persistUserMessage as { clientId?: string; onPersisting?: () => void; onPersisted?: () => unknown } | undefined;
       if (state.failSends > 0) {
         state.failSends--;
+        if (state.persistBeforeFailure && persist?.clientId) {
+          client.drizzle.insert(messages).values({
+            id: `persisted-${persist.clientId}`, clientId: persist.clientId, sessionId, role: 'user', content: 'persisted before the failure', createdAt: clock.now(),
+          }).run();
+        }
         throw new Error(NETWORK_ERROR);
       }
-      const persist = sendOpts.persistUserMessage as { onPersisting?: () => void; onPersisted?: () => unknown } | undefined;
       persist?.onPersisting?.();
       await persist?.onPersisted?.();
       state.running = true;
@@ -115,6 +122,7 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
     steerToAgent: async () => {},
     abortSession: async () => {},
     onUserAction: id => state.recovery?.noteUserAction(id),
+    hasAssistantProgressAfter: async () => false,
     onNetworkRecoverableError: (...args) => state.recovery?.onNetworkRecoverableError(...args),
     persistQueueSnapshot: saveAgentInputQueueSnapshot,
     loadQueueSnapshot: sessionId => loadAgentInputQueueSnapshotState(sessionId),
@@ -132,7 +140,14 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
     store: () => store,
     scope: () => state.scope,
     held: () => state.held,
-    readRow: getSessionRowSnapshot,
+    readRow: async (sessionId: string) => {
+      const hook = state.duringRowRead;
+      if (hook) {
+        state.duringRowRead = null;
+        hook();
+      }
+      return getSessionRowSnapshotStrict(sessionId);
+    },
     autoResumeEnabled: () => state.autoResume,
     isSharedTaskActive: () => {
       if (state.eligibilityFault === 'throw') throw new Error('database is closed');
@@ -161,6 +176,7 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
   return {
     state, liveStore: store, store: ownerStore, clock, settle, waitsFile: waitsFile('owner'), scopeFile: waitsFile,
     get coordinator() { return live; },
+    rebuild() { live = coordinator(); return live; },
     async send(text = 'build the report') {
       live.enqueue(SID, item(`input-${state.sent.length}`, text), { manualUiSend: true });
       await settle();
@@ -594,4 +610,175 @@ test('saveUnless decides against the record on disk under the store lock: a newe
   assert.equal(fileState(file), before, 'and leaves the file untouched');
   assert.equal(await host.saveUnless({ ...older, savedAt: 3 }, () => false), 'saved', 'a caller may still replace what it does not keep');
   assert.equal(desktop.readAll()[0]?.id, 'host-old');
+});
+
+
+for (const acts of [false, true]) {
+  test(`queue-head: the Host takes the wait and is held, the desktop ${acts ? 'resumes the queue and runs the input' : 'does nothing'}; after release the input has run exactly once`, async t => {
+    const f = await fixture(t);
+    await f.coordinator.ensureQueueRestored(SID);
+    await f.dropSend('only once');
+    const old = f.saved()[0];
+    assert.ok(old);
+    const original = f.liveStore.take.bind(f.liveStore);
+    let interrupted = 0;
+    f.liveStore.take = async (...args) => {
+      const taken = await original(...args);
+      if (taken && interrupted++ === 0) {
+        f.state.held = true;
+        f.state.recovery!.suspend();
+      }
+      return taken;
+    };
+    f.state.online = true;
+    f.state.recovery!.notifyConnectivityConfirmed();
+    f.state.recovery!.notifyNetworkChanged();
+    await f.advance(5000);
+    assert.equal(interrupted, 1);
+    assert.equal(f.saved().length, 0);
+    assert.equal(f.state.sent.length, 1, 'only the failed attempt so far');
+
+    const recovery = f.state.recovery;
+    let desktopSends = 0;
+    if (acts) {
+      f.state.recovery = null;
+      const desktop = f.rebuild();
+      await desktop.ensureQueueRestored(SID);
+      await f.settle();
+      const queued = desktop.getProjection(SID).pendingQueue.map(entry => entry.clientId);
+      assert.deepEqual(queued, [old.item.clientId], 'the desktop restored the input from the queue snapshot');
+      desktop.resume(SID);
+      await f.settle();
+      desktopSends = f.state.sent.length - 1;
+      if (desktopSends > 0) {
+        getCurrentDbClientSnapshot()!.client.drizzle.insert(messages).values({
+          id: 'desktop-sent', clientId: old.item.clientId, sessionId: SID, role: 'user', content: 'only once', createdAt: f.clock.now(),
+        }).run();
+        f.state.running = false;
+        desktop.onTurnEvent(SID, 'done');
+        await f.settle();
+      }
+      f.state.recovery = recovery;
+    }
+    f.rebuild();
+    f.state.held = false;
+    await f.state.recovery!.resume();
+    await f.settle();
+    f.state.recovery!.notifyConnectivityConfirmed();
+    f.state.recovery!.notifyNetworkChanged();
+    await f.advance(60_000);
+    const row = await getSessionRowSnapshot(SID);
+    assert.equal(old.kind, 'queue-head');
+    assert.equal(row?.userSendAt, old.savedAt, 'resuming the queue does not touch userSendAt, so it cannot tell the run apart');
+    if (acts) assert.equal(desktopSends, 1, 'scenario check: desktop must have sent it');
+    assert.equal(f.state.sent.length, 2, 'one failed attempt plus exactly one real run');
+  });
+}
+
+for (const acts of [false, true]) {
+  test(`active-turn: the Host takes the wait and is held, the desktop ${acts ? 'retries the failed turn' : 'does nothing'}; after release the input has run exactly once`, async t => {
+    const f = await fixture(t);
+    await f.send('only once');
+    await f.fail(NETWORK_ERROR);
+    const failed = f.coordinator.getProjection(SID);
+    const failedItem = item('input-0', 'only once');
+    f.coordinator.resumeModelGroupNetworkWait(SID, failedItem, { message: NETWORK_ERROR });
+    await f.settle();
+    const old = f.saved()[0];
+    assert.ok(old, `an active-turn wait is saved (error: ${failed.error})`);
+    assert.equal(old.kind, 'active-turn');
+    assert.equal(f.state.sent.length, 1);
+
+    await takeThenHold(f);
+    const recovery = f.state.recovery;
+    if (acts) {
+      f.state.recovery = null;
+      const desktop = f.rebuild();
+      await desktop.ensureQueueRestored(SID);
+      const shown = desktop.restoreNetworkRecovery(SID, old, desktop.getGeneration(SID));
+      assert.notEqual(shown, null, 'the desktop shows the same failed turn');
+      desktop.cancelNetworkRecoveryWait(SID, shown!);
+      await desktop.retryLastError(SID);
+      await f.settle();
+      assert.equal(f.state.sent.length, 2, 'scenario check: the desktop retry ran the input');
+      f.state.running = false;
+      desktop.onTurnEvent(SID, 'done');
+      await f.settle();
+      f.state.recovery = recovery;
+    }
+    f.rebuild();
+    f.state.held = false;
+    await f.state.recovery!.resume();
+    await f.settle();
+    f.state.recovery!.notifyConnectivityConfirmed();
+    await f.advance(60_000);
+    assert.equal(f.state.sent.length, 2, 'one failed attempt plus exactly one real run');
+    assert.equal(f.saved().length, 0);
+  });
+}
+
+test('a queue-head send that persisted the user message before failing is still a normal wait and continues exactly once', async t => {
+  const f = await fixture(t);
+  await f.coordinator.ensureQueueRestored(SID);
+  f.state.persistBeforeFailure = true;
+  await f.dropSend('persisted first');
+  const old = f.saved()[0]!;
+  assert.equal(old.kind, 'queue-head');
+  const persisted = getCurrentDbClientSnapshot()!.client.drizzle.select().from(messages).where(eq(messages.clientId, old.item.clientId)).all();
+  assert.equal(persisted.length, 1, 'the user message is already in the database');
+
+  await takeThenHold(f);
+  f.rebuild();
+  await release(f, true);
+  await f.advance(60_000);
+  assert.equal(sentCount(f, 'persisted first'), 2, 'one failed attempt plus exactly one continuation');
+  assert.equal(f.saved().length, 0);
+
+  await f.restart();
+  await f.advance(60_000);
+  assert.equal(sentCount(f, 'persisted first'), 2);
+});
+
+for (const race of ['read-fails', 'held-again', 'owner-switch'] as const) test(`the reinstate check reads the session first; when that read ${race === 'read-fails' ? 'fails' : race === 'held-again' ? 'is overtaken by a new hold' : 'is overtaken by an owner switch'} nothing is written or sent, and a later release continues once`, async t => {
+  const f = await fixture(t);
+  await f.coordinator.ensureQueueRestored(SID);
+  await f.dropSend('checked input');
+  await takeThenHold(f);
+  const before = fileState(f.waitsFile);
+  f.state.duringRowRead = () => {
+    if (race === 'read-fails') throw new Error('database is locked');
+    if (race === 'held-again') f.state.held = true;
+    else f.state.scope = 'owner-2';
+  };
+  f.rebuild();
+  await release(f, true);
+  await f.advance(60_000);
+  assert.equal(f.state.duringRowRead, null, 'the check read the session');
+  assert.equal(fileState(f.waitsFile), before, 'nothing is written back');
+  assert.equal(fileState(f.scopeFile('owner-2')).includes('checked input'), false, 'nothing lands in another owner store');
+  assert.equal(sentCount(f, 'checked input'), 1, 'nothing is continued');
+
+  f.state.recovery!.suspend();
+  f.state.scope = 'owner';
+  await release(f, true);
+  await f.advance(60_000);
+  assert.equal(sentCount(f, 'checked input'), 2, 'the kept wait continues exactly once');
+  assert.equal(f.saved().length, 0);
+});
+
+test('a session read that fails during the restart restore keeps the saved wait without continuing, and the next restore continues once', async t => {
+  const f = await fixture(t);
+  await f.dropSend('restored input');
+  f.state.online = true;
+  f.state.duringRowRead = () => { throw new Error('database is locked'); };
+  await f.restart();
+  await f.advance(60_000);
+  assert.equal(f.state.duringRowRead, null);
+  assert.equal(sentCount(f, 'restored input'), 1, 'nothing is continued on a failed read');
+  assert.equal(f.saved().length, 1, 'the saved wait is kept');
+
+  await f.restart();
+  await f.advance(60_000);
+  assert.equal(sentCount(f, 'restored input'), 2, 'the next restore continues exactly once');
+  assert.equal(f.saved().length, 0);
 });
