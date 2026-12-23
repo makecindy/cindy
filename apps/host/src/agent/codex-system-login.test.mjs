@@ -646,15 +646,22 @@ test('Windows symlink EPERM backoff suppresses background getState while retrySh
 
   const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
   const origSymlink = fs.promises.symlink;
-  let symlinkCalls = 0;
+  let symlinkAttempts = 0;
   let denySymlink = true;
   Object.defineProperty(process, 'platform', { ...origPlatform, value: 'win32' });
-  fs.promises.symlink = async (_target, sidecarPath) => {
-    symlinkCalls += 1;
+  fs.promises.symlink = async (target, linkPath, type) => {
+    if (denySymlink || String(linkPath).includes('.linktmp')) {
+      symlinkAttempts += 1;
+    }
     if (denySymlink) {
       throw Object.assign(new Error('EPERM: symlink denied'), { code: 'EPERM', syscall: 'symlink' });
     }
-    fs.linkSync(systemAuth, String(sidecarPath));
+    try {
+      await origSymlink(target, linkPath, type);
+    } catch (error) {
+      if (error?.code !== 'EPERM') throw error;
+      fs.linkSync(systemAuth, String(linkPath));
+    }
   };
   t.after(() => {
     fs.promises.symlink = origSymlink;
@@ -672,29 +679,29 @@ test('Windows symlink EPERM backoff suppresses background getState while retrySh
     authenticated: false,
     errorReason: 'codex_shared_auth_link_unavailable',
   });
-  assert.equal(symlinkCalls, 1);
+  assert.equal(symlinkAttempts, 1);
 
   assert.deepEqual(await auth.getState({ credentialMode: 'oauth-bearer' }), {
     authenticated: false,
     errorReason: 'codex_shared_auth_link_unavailable',
   });
-  assert.equal(symlinkCalls, 1);
+  assert.equal(symlinkAttempts, 1);
 
   assert.deepEqual(await auth.getState({ credentialMode: 'oauth-bearer', retrySharedLink: true }), {
     authenticated: false,
     errorReason: 'codex_shared_auth_link_unavailable',
   });
-  assert.equal(symlinkCalls, 2);
+  assert.equal(symlinkAttempts, 2);
 
   assert.deepEqual(await auth.getState({ credentialMode: 'oauth-bearer' }), {
     authenticated: false,
     errorReason: 'codex_shared_auth_link_unavailable',
   });
-  assert.equal(symlinkCalls, 2);
+  assert.equal(symlinkAttempts, 2);
 
   denySymlink = false;
   const recovered = await auth.getState({ credentialMode: 'oauth-bearer', retrySharedLink: true });
-  assert.equal(symlinkCalls, 3);
+  assert.equal(symlinkAttempts, 3);
   assert.equal(recovered.authenticated, true);
   assert.equal(recovered.authSource, 'oauth');
   assert.equal(recovered.credentialScope, 'system-shared');
