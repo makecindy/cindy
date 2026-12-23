@@ -102,7 +102,14 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     }
   }, []);
   const enterStandby = useCallback(() => {
+    epoch.current++;
     invalidateLists();
+    pending.current = false;
+    setBusy(false);
+    setTarget(null);
+    setConfirm(null);
+    setManualOpen(false);
+    setSuccess(null);
     setOwned(null);
     setJoined(null);
     setListErrors({ owned: false, joined: false });

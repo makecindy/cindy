@@ -245,6 +245,29 @@ async function manageOwned() {
   await act(async () => { fireEvent.click(button); });
 }
 
+it.each([false, true])('dismisses loaded share management on standby (with confirmation: %s)', async confirm => {
+  ownedItems = [owned[0]];
+  let change: (value: { standby: boolean }) => void = vi.fn();
+  window.electronAPI.deviceLink.onOwnershipChanged = listener => { change = listener; return vi.fn(); };
+  state.host.mockResolvedValue({
+    available: true, detail: { ...owned[0], status: 'active', guests: [], memberLabels: [] },
+  });
+  await manageOwned();
+  await screen.findByRole('button', { name: 'sharedTask.invite' });
+  if (confirm) click('cancelSharing');
+
+  await act(async () => change({ standby: true }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText('settings.devices.standbyHint')).toBeTruthy();
+  fireEvent(window, new Event('focus'));
+  expect(state.host).toHaveBeenCalledTimes(1);
+
+  await act(async () => change({ standby: false }));
+  fireEvent.click(await screen.findByRole('button', { name: 'sharedTask.manage' }));
+  await screen.findByRole('button', { name: 'sharedTask.invite' });
+  expect(state.host).toHaveBeenCalledTimes(2);
+});
+
 it('keeps an unaccepted share cancellable without granting host controls', async () => {
   ownedItems = [owned[0]];
   state.host.mockResolvedValue({ available: true, detail: null });
