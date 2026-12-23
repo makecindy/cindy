@@ -17941,6 +17941,8 @@ function respondToPluginSetup(
     .catch((err) => {
       if (remoteOauth) { recordRemoteFailure(command, err); return; }
       log.error('Failed to respond to plugin setup:', err);
+      if (sessions.get(sessionId)?.pluginSetupCommandInFlight !== command) return;
+      toast.warning(i18n.t('newChat.pluginSetup.error.ACTION_FAILED'));
       setState(sessionId, (s) =>
         s.pluginSetupCommandInFlight === command ? { ...s, pluginSetupCommandInFlight: null } : s,
       );

@@ -6,10 +6,12 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createLiziMcpProviders, type SlackToolBridgeLike } from '@cindy/mcps';
 import { slackShareJournal } from '../slackShareReceipt.js';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GhostSetupInteractionBridge } from '../../cindy-brain/ghostSetupInteractionBridge.js';
-import { openDeviceAuthorizationCard } from '../../plugin-oauth/deviceCard.js';
-import { SlackUploadAuthorizer } from '../slackUploadConsent.js';
+import { openRetryableAuthorizationCard } from '../../plugin-oauth/deviceCard.js';
+import { assistPluginOauth } from '../../plugin-oauth/controller.js';
+import { OauthTransactions } from '../../plugin-oauth/transactions.js';
+import { SlackUploadAuthorizer, type SlackUploadConsentEvent } from '../slackUploadConsent.js';
 import type { SlackHookView } from '../../../shared/hookControlIpc.js';
 import type { BindUpdatePayload } from '@cindy/slack-hook-protocol';
 
@@ -19,7 +21,6 @@ describe('Slack upload authorization in the task', () => {
     'replayed_pending',
     'early',
     'denied',
-    'expired',
     'cancelled',
     'other_user',
     'scope_missing',
@@ -49,6 +50,7 @@ describe('Slack upload authorization in the task', () => {
     const manager = {
       snapshot: () => view,
       cancelPendingBind: vi.fn(() => true),
+      renewPendingBind: (value: string) => view.pendingBind?.authorizeUrl === value,
       callSlackTool: vi.fn(async (tool: string) => {
         if (tool === 'status')
           return {
@@ -100,7 +102,7 @@ describe('Slack upload authorization in the task', () => {
       },
       manager,
       (input) =>
-        openDeviceAuthorizationCard(input, {
+        openRetryableAuthorizationCard(input, {
           bridge: cards,
           openExternal: browser,
           copy: { title: 'Allow Slack uploads', description: 'Billing' },
@@ -112,7 +114,7 @@ describe('Slack upload authorization in the task', () => {
       expect(cards.pendingSnapshots()).toEqual([]);
       return;
     }
-    await Promise.resolve();
+    await vi.waitFor(() => expect(cards.pendingSnapshots('task')).toHaveLength(1));
     const card = cards.pendingSnapshots('task')[0].request;
     expect(JSON.stringify(frames)).not.toContain('private-value');
     expect(browser).not.toHaveBeenCalled();
@@ -135,12 +137,11 @@ describe('Slack upload authorization in the task', () => {
           },
           target,
         );
-        expect(browser).toHaveBeenCalledExactlyOnceWith(address);
-        await Promise.resolve();
+        await vi.waitFor(() => expect(browser).toHaveBeenCalledExactlyOnceWith(address));
       }
       view.pendingBind = null;
       update(
-        scenario === 'expired' || scenario === 'denied' ? scenario : 'confirmed',
+        scenario === 'denied' ? scenario : 'confirmed',
         scenario === 'other_user' ? 'U2' : 'U1',
       );
       if (scenario === 'confirmed') update('confirmed', 'U1');
@@ -150,7 +151,6 @@ describe('Slack upload authorization in the task', () => {
       replayed_pending: 'authorized',
       early: 'account_changed',
       denied: 'denied',
-      expired: 'expired',
       cancelled: 'cancelled',
       other_user: 'account_changed',
       scope_missing: 'account_changed',
@@ -158,6 +158,276 @@ describe('Slack upload authorization in the task', () => {
     expect(await done).toBe(expected[scenario]);
     expect(cards.pendingSnapshots()).toEqual([]);
     expect(JSON.stringify(frames)).not.toContain('private-value');
+  });
+});
+
+const releases: Array<() => void> = [];
+afterEach(() => {
+  releases.splice(0).forEach((release) => release());
+  vi.useRealTimers();
+});
+
+function consent() {
+  const events: SlackUploadConsentEvent[] = [];
+  const authorizer = new SlackUploadAuthorizer((event) => events.push(event));
+  const cards = new GhostSetupInteractionBridge({ broadcast: () => {} });
+  const view = {
+    pendingBind: null,
+    bindings: [{ teamId: 'T1', slackUserId: 'U1', teamName: 'Billing', communicationsEnabled: true }],
+  } as unknown as SlackHookView;
+  const link = (serial: number) =>
+    `https://slack.com/oauth/v2/authorize?state=private-${serial}&team=T1&user_scope=files:write`;
+  let issued = 0;
+  const server = { refuse: false, granted: false };
+  const update = (state: BindUpdatePayload['state'], extra: Partial<BindUpdatePayload> = {}) =>
+    authorizer.onUpdate({
+      state,
+      teamId: 'T1',
+      purpose: 'communications',
+      slackUserId: null,
+      slackUserName: null,
+      message: null,
+      ...extra,
+    });
+  const manager = {
+    snapshot: () => view,
+    cancelPendingBind: vi.fn(() => {
+      view.pendingBind = null;
+      return true;
+    }),
+    renewPendingBind: vi.fn((value: string) => view.pendingBind?.authorizeUrl === value),
+    callSlackTool: vi.fn(async (tool: string) => {
+      if (tool === 'status')
+        return {
+          ok: true as const,
+          result: {
+            teamId: 'T1',
+            slackUserId: 'U1',
+            communicationsEnabled: true,
+            scopes: server.granted ? ['files:write'] : [],
+          },
+        };
+      if (server.refuse) return { ok: false as const, error: { code: 'INTERNAL', message: 'down' } };
+      if (server.granted) return { ok: true as const, result: { status: 'already_authorized' } };
+      issued += 1;
+      const authorizeUrl = link(issued);
+      view.pendingBind = {
+        state: 'pending',
+        authorizeUrl,
+        teamId: 'T1',
+        purpose: 'communications',
+        reason: null,
+        installUrl: null,
+        intent: 'add',
+        message: null,
+      };
+      update('pending', { authorizeUrl });
+      return {
+        ok: true as const,
+        result: { status: 'authorization_required', teamId: 'T1', scope: 'files:write' },
+      };
+    }),
+  };
+  const task = new AbortController();
+  const browser = vi.fn(async (_url: string) => {});
+  const done = authorizer.request(
+    { sessionId: 'task', teamId: 'T1', slackUserId: 'U1', current: () => true, signal: task.signal },
+    manager,
+    (input) =>
+      openRetryableAuthorizationCard(input, {
+        bridge: cards,
+        openExternal: browser,
+        copy: { title: 'Allow Slack uploads', description: 'Billing' },
+      }),
+  );
+  const card = () => cards.pendingSnapshots('task')[0]?.request;
+  const action = () => ({
+    requestId: card().requestId,
+    actionId: card().steps[0].action!.id,
+    expectedRevision: card().revision,
+  });
+  const phones = new OauthTransactions({
+    owner: () => 'member',
+    available: () => true,
+    bind: async () => ({ ghostId: 'cindy_slack', current: () => cards.pendingSnapshots().length === 1 }),
+    run: (request) => cards.resolve(request.requestId, { kind: 'plugin_setup', action: 'run_action', ...request }),
+  });
+  releases.push(() => {
+    task.abort();
+    phones.cancelPeer();
+  });
+  return {
+    authorizer,
+    events,
+    cards,
+    manager,
+    server,
+    browser,
+    phones,
+    done,
+    card,
+    link,
+    step: () => card().steps[0],
+    click: () =>
+      cards.resolve(
+        card().requestId,
+        { kind: 'plugin_setup', action: 'run_action', ...action() },
+        { id: 1, isDestroyed: () => false, send: vi.fn() },
+      ),
+    phone: (openExternal: (url: string) => Promise<void>) =>
+      assistPluginOauth(
+        {
+          invoke: (request) => phones.request('phone', request),
+          assertCurrent: () => {},
+          openExternal,
+          pause: () => new Promise((resolve) => setTimeout(resolve, 1)),
+        },
+        action(),
+      ),
+    expire: () => {
+      view.pendingBind = null;
+      update('expired');
+    },
+    approve: () => {
+      view.pendingBind = null;
+      server.granted = true;
+      update('confirmed', { slackUserId: 'U1' });
+    },
+  };
+}
+
+describe('Slack upload authorization survives a dead link or attempt', () => {
+  it('opens a fresh link when the card is clicked after the first link expired', async () => {
+    const h = consent();
+    await vi.waitFor(() => expect(h.card()).toBeDefined());
+    h.expire();
+    expect(h.step()).toMatchObject({ phase: 'pending' });
+    h.click();
+    await vi.waitFor(() => expect(h.browser).toHaveBeenCalledExactlyOnceWith(h.link(2)));
+    h.approve();
+    expect(await h.done).toBe('authorized');
+    expect(h.events).toEqual(['link_expired', 'link_requested', 'result_authorized']);
+  });
+
+  it('restarts the link window on a click and offers another try when it still runs out', async () => {
+    const h = consent();
+    await vi.waitFor(() => expect(h.card()).toBeDefined());
+    h.click();
+    await vi.waitFor(() => expect(h.browser).toHaveBeenCalledExactlyOnceWith(h.link(1)));
+    expect(h.manager.renewPendingBind).toHaveBeenCalledExactlyOnceWith(h.link(1));
+    expect(h.step().phase).toBe('waiting_external');
+    h.expire();
+    expect(h.step()).toMatchObject({ phase: 'failed', errorCode: 'TIMEOUT' });
+    expect(h.card().terminal).toBeUndefined();
+    h.click();
+    await vi.waitFor(() => expect(h.browser).toHaveBeenLastCalledWith(h.link(2)));
+    expect(h.step().errorCode).toBeUndefined();
+    h.approve();
+    expect(await h.done).toBe('authorized');
+  });
+
+  it.each(['browser', 'server'] as const)('keeps the card usable when the %s fails once', async (broken) => {
+    const h = consent();
+    await vi.waitFor(() => expect(h.card()).toBeDefined());
+    if (broken === 'browser') h.browser.mockRejectedValueOnce(new Error('no browser'));
+    else {
+      h.expire();
+      h.server.refuse = true;
+    }
+    h.click();
+    await vi.waitFor(() => expect(h.step()).toMatchObject({ phase: 'failed', errorCode: 'AUTH_FAILED' }));
+    h.server.refuse = false;
+    h.click();
+    await vi.waitFor(() =>
+      expect(h.browser).toHaveBeenLastCalledWith(h.link(broken === 'browser' ? 1 : 2)),
+    );
+    h.approve();
+    expect(await h.done).toBe('authorized');
+  });
+
+  it('continues without another page when access was granted meanwhile', async () => {
+    const h = consent();
+    await vi.waitFor(() => expect(h.card()).toBeDefined());
+    h.expire();
+    h.server.granted = true;
+    h.click();
+    expect(await h.done).toBe('authorized');
+    expect(h.browser).not.toHaveBeenCalled();
+  });
+
+  it.each(['before_approval', 'after_approval'] as const)(
+    'finishes when the phone drops after opening the page, %s',
+    async (order) => {
+      const h = consent();
+      await vi.waitFor(() => expect(h.card()).toBeDefined());
+      let shown!: (url: string) => void;
+      const page = new Promise<string>((resolve) => {
+        shown = resolve;
+      });
+      const phone = h.phone(async (url) => {
+        shown(url);
+        await new Promise(() => {});
+      });
+      phone.catch(() => {});
+      expect(await page).toBe(h.link(1));
+      if (order === 'after_approval') {
+        h.approve();
+        expect(h.card().terminal).toBeUndefined();
+      }
+      h.phones.cancelPeer('phone');
+      if (order === 'before_approval') {
+        expect(h.step()).toMatchObject({ phase: 'failed', errorCode: 'AUTH_CANCELLED' });
+        expect(h.manager.cancelPendingBind).not.toHaveBeenCalled();
+        h.approve();
+      }
+      expect(await h.done).toBe('authorized');
+    },
+  );
+
+  it('lets the desktop take over after the phone gives up', async () => {
+    const h = consent();
+    await vi.waitFor(() => expect(h.card()).toBeDefined());
+    await expect(
+      h.phone(async () => {
+        throw new Error('declined');
+      }),
+    ).rejects.toThrow();
+    expect(h.step()).toMatchObject({ phase: 'failed', errorCode: 'AUTH_CANCELLED' });
+    h.click();
+    await vi.waitFor(() => expect(h.browser).toHaveBeenCalledExactlyOnceWith(h.link(1)));
+    h.approve();
+    expect(await h.done).toBe('authorized');
+  });
+
+  it('reports success to a phone that finished in its browser', async () => {
+    const h = consent();
+    await vi.waitFor(() => expect(h.card()).toBeDefined());
+    const phone = h.phone(async () => h.approve());
+    expect(await h.done).toBe('authorized');
+    await expect(phone).resolves.toEqual({ accepted: true });
+  });
+
+  it('ends as expired only after the user stays away, counted from the last click', async () => {
+    vi.useFakeTimers();
+    const h = consent();
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    h.click();
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(h.card().terminal).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await h.done).toBe('expired');
+    expect(h.card()).toBeUndefined();
+    expect(h.manager.cancelPendingBind).toHaveBeenCalledOnce();
+    expect(h.events).toEqual(['cancelled_by_idle', 'result_expired']);
+  });
+
+  it('does not blame the user when the Slack connection drops', async () => {
+    const h = consent();
+    await vi.waitFor(() => expect(h.card()).toBeDefined());
+    h.authorizer.cancel();
+    expect(await h.done).toBe('unavailable');
+    expect(h.events).toEqual(['cancelled_by_connection', 'result_unavailable']);
+    expect(JSON.stringify(h.events)).not.toContain('private-');
   });
 });
 
@@ -247,14 +517,19 @@ it('resumes the original file after a click and reuses the receipt when the gate
       expect(args?.arguments).toEqual({ file_id: 'F1', channel_id: 'D1', thread_ts: '123.456' });
       return ok({ structuredContent: { ok: true, files: [{ id: 'F1' }] } });
     };
-    const mgr = { snapshot: () => serviceView, cancelPendingBind: () => true, callSlackTool: call };
+    const mgr = {
+      snapshot: () => serviceView,
+      cancelPendingBind: () => true,
+      renewPendingBind: (value: string) => serviceView.pendingBind?.authorizeUrl === value,
+      callSlackTool: call,
+    };
     const browser = vi.fn(async () => {});
     const bridge: SlackToolBridgeLike = {
       availability: () => ({ bound: true, connected: true, serverSupportsTools: true }),
       callTool: call,
       authorizeUpload: (input) =>
         authorization.request(input, mgr, (card) =>
-          openDeviceAuthorizationCard(card, {
+          openRetryableAuthorizationCard(card, {
             bridge: gateway,
             openExternal: browser,
             copy: { title: 'Slack', description: input.filename! },
@@ -307,7 +582,7 @@ it('resumes the original file after a click and reuses the receipt when the gate
       },
       { id: 1, isDestroyed: () => false, send: vi.fn() },
     );
-    expect(browser).toHaveBeenCalledExactlyOnceWith(address);
+    await vi.waitFor(() => expect(browser).toHaveBeenCalledExactlyOnceWith(address));
     serviceView.pendingBind = null;
     granted = true;
     authorization.onUpdate({
