@@ -209,6 +209,7 @@ describe('win32NativeProbe terminatePinnedProcessTree', () => {
     disableNtQuery?: boolean;
     disableTerminateProcess?: boolean;
     disableWaitForSingleObject?: boolean;
+    onSnapshot?: () => void;
     closeHandleFailureOnCall?: number;
     closeHandleError?: number;
     closeHandleThrowOnCall?: number;
@@ -225,6 +226,7 @@ describe('win32NativeProbe terminatePinnedProcessTree', () => {
     const openedHandles = new Map<bigint, { pid: number; access: number }>();
     const openHandles = new Set<bigint>();
     const terminatedPids: number[] = [];
+    const waitTimeouts: number[] = [];
     const layout = getWin32StructLayouts(8);
     const log = options.log ?? { warn: vi.fn() };
 
@@ -320,6 +322,7 @@ describe('win32NativeProbe terminatePinnedProcessTree', () => {
             }
             if (sig.includes('CreateToolhelp32Snapshot')) {
               return () => {
+                options.onSnapshot?.();
                 const currentPass = snapshotIndex;
                 snapshotIndex += 1;
                 activeSnapshotPass = currentPass;
@@ -386,6 +389,7 @@ describe('win32NativeProbe terminatePinnedProcessTree', () => {
                 throw new Error('WaitForSingleObject symbol missing');
               }
               return (handle, timeoutMs) => {
+                waitTimeouts.push(Number(timeoutMs));
                 const entry = openedHandles.get(BigInt(handle as number | bigint));
                 const proc = entry ? options.procs.get(entry.pid) : undefined;
                 if (!proc) return 0xffffffff;
@@ -415,7 +419,7 @@ describe('win32NativeProbe terminatePinnedProcessTree', () => {
       }),
     });
 
-    return { probe, terminatedPids, openHandles, openedHandles, log };
+    return { probe, terminatedPids, waitTimeouts, openHandles, openedHandles, log };
   }
 
   it('verifies pinned identity, kills genuine multi-pass descendants, skips older PID-reused orphans, and closes all handles', () => {
@@ -705,6 +709,38 @@ describe('win32NativeProbe terminatePinnedProcessTree', () => {
     expect(harness.terminatedPids).toEqual([800]);
     expect(harness.terminatedPids).not.toContain(801);
     expect(harness.openHandles.size).toBe(0);
+  });
+
+  it('grants the full exit wait budget to confirmations after slow termination and sweeps', () => {
+    const exe = 'C:\\Tools\\node.exe';
+    const cmd = '"C:\\Tools\\node.exe" app.js';
+    const expected = {
+      start: (FILETIME_TO_DOTNET_TICKS_OFFSET + 9000n).toString(),
+      executable: exe,
+      commandHash: hashCommand(cmd),
+    };
+    const root: FakeProc = { pid: 900, ppid: 1, creationTicks: 9000n, executablePath: exe, commandLine: cmd };
+    const child: FakeProc = { pid: 901, ppid: 900, creationTicks: 9010n };
+    let fakeNow = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    try {
+      const harness = createPinnedTerminationHarness({
+        procs: new Map([
+          [900, root],
+          [901, child],
+        ]),
+        snapshots: [[root, child]],
+        onSnapshot: () => {
+          fakeNow += 5_000;
+        },
+      });
+      const result = harness.probe.terminatePinnedProcessTree(900, expected, { exitWaitMs: 100 });
+      expect(result).toEqual({ status: 'terminated' });
+      expect(harness.waitTimeouts.filter((ms) => ms > 0)).toEqual([100, 100]);
+      expect(harness.openHandles.size).toBe(0);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('ignores undefined nonzero lpExitTime when WaitForSingleObject reports WAIT_TIMEOUT for live root and descendant', () => {

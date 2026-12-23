@@ -1276,7 +1276,6 @@ export function createWin32NativeProbe(
           }
 
           const exitWaitMs = terminateOptions.exitWaitMs ?? DEFAULT_PINNED_EXIT_WAIT_MS;
-          const waitDeadlineMs = Date.now() + exitWaitMs;
           rootMutationStarted = true;
           native.setLastError(0);
           const rootTerminated = Number(terminateProcess(rootHandle, 1)) !== 0;
@@ -1324,6 +1323,7 @@ export function createWin32NativeProbe(
             if (sweep.collected.length === 0 || sweep.failure) break;
           }
 
+          const waitDeadlineMs = Date.now() + exitWaitMs;
           if (!rootConfirmedExited) {
             const rootRemainingMs = Math.max(0, waitDeadlineMs - Date.now());
             const waitResult = Number(waitForSingleObject(rootHandle, rootRemainingMs)) >>> 0;
