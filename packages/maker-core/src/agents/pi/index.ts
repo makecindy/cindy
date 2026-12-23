@@ -293,6 +293,7 @@ import {
 } from './project-resource-cli.js';
 import {
   beginPiModelRequest,
+  recordPiRequestStartedAt,
   createPiTranslateContext,
   disposePiTranslateContext,
   isCurrentTurnHostAbortRequested,
@@ -4252,6 +4253,9 @@ export class PiAgent extends BaseAgent {
             cacheReadTokens: seg.cacheRead,
             cacheCreateTokens: seg.cacheWrite,
             ...(seg.cost > 0 ? { costUsd: seg.cost } : {}),
+            ...(seg.requestedAt !== undefined && Number.isFinite(seg.requestedAt) && seg.requestedAt > 0
+              ? { requestedAt: seg.requestedAt }
+              : {}),
             recordedAt,
           });
         }
@@ -5532,6 +5536,7 @@ export class PiAgent extends BaseAgent {
             if (event.message.startsWith(prefix) && event.message.length <= prefix.length + 1024) {
               try {
                 const metadata = projectPiRequestDiagnostics(JSON.parse(event.message.slice(prefix.length)));
+                recordPiRequestStartedAt(ctx);
                 providerRequestObservedAt = performance.now();
                 providerTurnObservedAt ??= providerRequestObservedAt;
                 providerFirstOutputLogged = false;

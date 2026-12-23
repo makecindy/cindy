@@ -22,6 +22,12 @@ const fail = () => {
 };
 const text = (value, locale) => (value ? resolveRemoteText(value, locale) : '');
 const row = (id, title, detail = '', actions = []) => ({ id, title, detail, actions });
+const formatRunTime = (value, locale) => {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return new Date(value).toLocaleString(locale);
+  }
+  return typeof value === 'string' ? value : '';
+};
 export const offlinePreviewCount = DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT;
 
 function directoryLanguage(locale = '') {
@@ -477,18 +483,22 @@ class ManagementView {
   async scheduleAction(action, id) {
     if (!this.rows.has(id) || !['history', 'pause', 'resume', 'run', 'delete'].includes(action)) fail();
     if (action === 'history')
-      return normalizeScheduleRuns(await this.peer('maker:schedule:list-runs', [id, 50])).map((r) => ({
-        ...row(r.id, r.status, String(r.startedAt || r.createdAt || '')),
-        run: {
-          id: String(r.id || ''),
-          status: String(r.status || ''),
-          startedAt: String(r.startedAt || r.createdAt || ''),
-          finishedAt: String(r.finishedAt || r.completedAt || ''),
-          sessionId: String(r.sessionId || ''),
-          summary: String(r.summary || r.resultSummary || ''),
-          error: String(r.error || r.errorMessage || ''),
-        },
-      }));
+      return normalizeScheduleRuns(await this.peer('maker:schedule:list-runs', [id, 50])).map((r) => {
+        const startedAt = formatRunTime(r.firedAt ?? r.startedAt ?? r.createdAt, this.app.locale);
+        const finishedAt = formatRunTime(r.finishedAt ?? r.completedAt, this.app.locale);
+        return {
+          ...row(r.id, r.status, startedAt),
+          run: {
+            id: String(r.id || ''),
+            status: String(r.status || ''),
+            startedAt,
+            finishedAt,
+            sessionId: String(r.sessionId || ''),
+            summary: String(r.resultText || r.summary || r.resultSummary || ''),
+            error: String(r.errorMsg || r.error || r.errorMessage || ''),
+          },
+        };
+      });
     await this.peer('maker:schedule:' + (action === 'run' ? 'run-now' : action), [id]);
     return [];
   }
@@ -546,7 +556,7 @@ class ManagementView {
       if (!g) fail();
       const resourceId = g.instanceKey || g.manifest?.id || g.id;
       const manifestId = g.manifest?.id || g.id || resourceId;
-      const permissions = Array.isArray(g.manifest?.permissions)
+      let permissions = Array.isArray(g.manifest?.permissions)
         ? g.manifest.permissions.map((p) => (typeof p === 'string' ? p : String(p?.id || p?.scope || p?.kind || ''))).filter(Boolean)
         : [];
       const tools = Array.isArray(g.manifest?.tools)
@@ -563,6 +573,11 @@ class ManagementView {
           resourceActions = this.actions(res);
           resourceDetail = (res.blocks || []).map((b) => b.fallbackMarkdown).filter(Boolean).join('\n');
           const capBlock = (res.blocks || []).find((b) => b && (b.id === 'capabilities' || b.primitive === 'plugin-capabilities'));
+          if (Array.isArray(capBlock?.data?.permissions)) {
+            permissions = capBlock.data.permissions
+              .map((p) => (typeof p?.title === 'string' ? p.title.trim() : ''))
+              .filter(Boolean);
+          }
           hasReadme = capBlock?.data?.readme === true || res.capabilities?.readme === true || (res.actions || []).some((a) => a.id === 'readme:get');
         }
       } catch { }

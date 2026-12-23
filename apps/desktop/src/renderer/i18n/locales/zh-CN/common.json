@@ -4855,6 +4855,7 @@
           "inconclusive": "暂时无法确认连接。请检查地址或网络后重试；上一条请求可能已执行。",
           "exhausted": "已尝试所有候选接口，暂未找到可用连接。",
           "model": "测试模型：{{model}}",
+          "responsesNotFound": "连接测试收到 HTTP 404",
           "costHint": "测试会发送简短生成请求，可能产生少量费用。",
           "details": "查看尝试结果",
           "stop": "停止测试"
@@ -5036,7 +5037,12 @@
           "saved": "API 估价已保存",
           "invalid": "请输入有效且不小于 0 的输入、输出价格",
           "loadFailed": "API 估价加载失败，请重试",
-          "saveFailed": "API 估价保存失败，请重试"
+          "saveFailed": "API 估价保存失败，请重试",
+          "timeOfUse": "分时计价（峰谷单价）",
+          "peakRates": "高峰时段单价",
+          "offPeakRates": "低谷时段单价",
+          "deepseekScheduleNote": "按北京时间（UTC+8），周一至周五 09:00–12:00、14:00–18:00 为高峰（中国法定节假日除外），其余时间为低谷。仅用于客户端估算，实际扣款以供应商账单为准。",
+          "invalidTimeOfUse": "请输入有效且不小于 0 的高峰与低谷输入、输出价格"
         },
         "advanced": {
           "open": "高级设置",
@@ -8411,7 +8417,7 @@
           "clearFilter": "清除筛选",
           "expand": "展开",
           "collapse": "收起",
-          "groupTitle": "{{provider}} 供应商组",
+          "groupTitle": "{{provider}} 电脑组",
           "groupCount": "共 {{count}} 台",
           "groupIdleSummary": "其余 {{count}} 台组内成员：{{online}} 在线 · {{offline}} 离线",
           "filter": {
@@ -10631,7 +10637,7 @@
         "hostTools_handoff": "任务投递",
         "hostTools_handoffDetail": "通过 Cindy 的任务工具给已有任务发送消息。需要当前任务上下文的操作必须显式指定任务。",
         "hostTools_usage": "读取用量与电脑组状态",
-        "hostTools_usageDetail": "读取当前 Cindy 账号在本机已连接的 Claude/Codex 账号标识、套餐、配额窗口和更新时间，以及本机或同账号已授权其他电脑上已记录的每日/型号用量、估算费用、电脑组配置与状态、可见的成员和设备标识、名称及头像。不能读取订阅登录邮箱、账号目录、内部指纹、凭证或文件，也不能修改账号或设置。还可读取有权访问的任务的配额，包括同账号已授权电脑及允许查看配额的分享供应商。",
+        "hostTools_usageDetail": "读取当前 Cindy 账号在本机或同账号已授权其他电脑上连接的 Claude/Codex 账号标识、套餐、配额窗口和更新时间，以及这些电脑上已记录的每日/型号用量、估算费用、电脑组配置与状态、可见的成员和设备标识、名称及头像。不能读取订阅登录邮箱、账号目录、内部指纹、凭证或文件，也不能修改账号或设置。还可读取有权访问的任务的配额，包括同账号已授权电脑及允许查看配额的分享供应商。",
         "hostTools_github": "GitHub PR 与任务关联",
         "hostTools_githubDetail": "在本机或同一 Cindy 账号下已连接的其他电脑上，读取 GitHub PR 的状态、变化和详情，并查找或管理任务的 PR 关联。",
         "hostTools_settings": "应用设置",
@@ -12530,7 +12536,7 @@
     "confirm": "继续",
     "migrating": "正在迁移数据，请稍候…",
     "failedTitle": "迁移未完成",
-    "failedDescription": "本次数据迁移未能完成。你可以继续使用 {{appName}}，下次登录时会自动重试。",
+    "failedDescription": "本次数据迁移未能完成。你可以继续使用 {{appName}}。",
     "continueUsing": "继续使用",
     "stage": {
       "db": "正在迁移数据库…",
@@ -14747,7 +14753,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "请发起请求的成员在群设置中确认自己的执行电脑，在那台电脑的「新建任务」中选择可用模型或智能路由，然后到新话题重试。",
-          "buddy": "请在伙伴设置中选择已连接的可用模型后重新发送。",
+          "buddy": "请伙伴所属成员检查模型设置。若在「本群运行设置」中单独选过模型，请在那里调整。否则请到「模型供应商 → 智能路由 → 伙伴的模型」选择可用模型，再重新发送。",
           "unknown": "请确认是哪位成员在回复，检查该成员的模型可用后再发送。"
         },
         "runtimeFailure": {
@@ -15604,6 +15610,7 @@
       },
       "learned": {
         "group": "学会的技能",
+        "loadFailed": "无法加载学会的技能。",
         "empty": "还没有学会的技能。夜间学习会把反复用到的做法整理成技能，你也可以在对话里让它记下来。",
         "meta": "自己学会的 · 更新于 {{date}}",
         "metaUndated": "自己学会的",
@@ -19500,6 +19507,9 @@
       "inputItemLimit": "这次请求的输入条目过多。可以新建任务，只带上继续所需的信息。",
       "contextOverflow": "本次请求超过了模型的上下文上限。可以新建任务，写明目标和继续所需的信息。如果输入或附件较大，可以分段发送。",
       "attachmentAccessDeniedTitle": "Cindy 无法读取源附件，消息未发送。",
+      "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
+      "attachmentSourceUnavailable": "有附件已不可用",
+      "attachmentSourceUnavailableRecovery": "请移除或重新添加该附件后发送。",
       "attachmentAccessDeniedRecovery": "请将文件另存到「下载」或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
       "overloadRetryingWithProvider": "{{provider}} 暂时繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
@@ -22824,7 +22834,7 @@
           "sessions_dispatch": "创建或唤醒 {{appName}} 任务并投递消息",
           "feishu_read": "列出最近活跃的对话；拉取指定对话（群聊或单聊）的最近消息",
           "settings_read": "读取自己分享的成员及模型范围，含同账号已授权电脑；不修改",
-          "usage_read": "读取当前 Cindy 账号在本机已连接的 Claude/Codex 账号标识、套餐、配额窗口和更新时间，以及本机或同账号已授权其他电脑上已记录的每日/型号用量、估算费用、电脑组配置与状态、可见的成员和设备标识、名称及头像。不能读取订阅登录邮箱、账号目录、内部指纹、凭证或文件，也不能修改账号或设置"
+          "usage_read": "读取当前 Cindy 账号在本机或同账号已授权其他电脑上连接的 Claude/Codex 账号标识、套餐、配额窗口和更新时间，以及这些电脑上已记录的每日/型号用量、估算费用、电脑组配置与状态、可见的成员和设备标识、名称及头像。不能读取订阅登录邮箱、账号目录、内部指纹、凭证或文件，也不能修改账号或设置"
         },
         "capabilityWarn": {
           "ghostMissing": "依赖「{{name}}」插件，但该插件未安装——运行时此能力会失败",
@@ -28165,6 +28175,7 @@
     "boundUnavailable": "账号已不可用",
     "codexLoginUnconfirmed": "未能确认 ChatGPT 登录状态。请检查 Codex 是否使用 ChatGPT 账号登录，然后重试。",
     "providerManagedAuth": "当前 Codex 供应商未提供 ChatGPT 账号信息。请在添加供应商时选择「$t(subscriptionAccounts.signIn.anotherAccount)」，以使用独立目录。",
+    "providerManagedAuthRow": "当前 Codex 供应商未提供 ChatGPT 账号信息。恢复使用 ChatGPT 登录的配置后，可重新登录。",
     "signIn": {
       "checking": "正在检测本机账号…",
       "useAccount": "使用这台电脑上的 {{cli}} 账号",
