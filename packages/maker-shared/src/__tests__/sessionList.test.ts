@@ -1386,6 +1386,11 @@ it('lists the timed automations bound to a task and drops them while a failure i
   expect(inboxAutoRuns({ ...info, latestFailedRun: { runId: 'r', firedAt: 1 } })).toBeUndefined();
   expect(inboxAutoRuns(null)).toBeUndefined();
 
+  const headless = buildSessionScheduleIndex(bound, new Map([
+    ['soon', [run('lost', 'soon', { sessionId: undefined, status: 'failed' })]],
+  ])).get('s1');
+  expect(headless?.autoRuns).toEqual([{ scheduleId: 'unknown' }]);
+
   const later = applyAutoRunTimings(info?.autoRuns, new Map([['soon', { nextFireAt: 9_000 }], ['other', { nextFireAt: 1 }]]));
   expect(later).toEqual([{ scheduleId: 'soon', nextFireAt: 9_000 }, { scheduleId: 'unknown' }]);
   expect(applyAutoRunTimings(later, new Map([['soon', { nextFireAt: 7_000 }]]))).toBe(later);

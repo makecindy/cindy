@@ -646,6 +646,10 @@ export function buildSessionScheduleIndex(
   const failedScheduleIdsBySession = new Map<string, Set<string>>();
   const index = new Map<string, RemoteSessionScheduleInfo>();
   const activeFailures = activeScheduleFailures([...runsBySchedule.values()].flat());
+  const failedAnyScheduleIds = new Set<string>();
+  for (const [scheduleId, runs] of runsBySchedule) {
+    if (runs.some((run) => activeFailures.has(run.id))) failedAnyScheduleIds.add(scheduleId);
+  }
   const recordScheduleBinding = (sessionId: string, scheduleId: string) => {
     const scheduleIds = scheduleIdsBySession.get(sessionId) ?? new Set<string>();
     scheduleIds.add(scheduleId);
@@ -733,7 +737,7 @@ export function buildSessionScheduleIndex(
       const schedule = schedulesById.get(scheduleId);
       return schedule?.status === 'active' && schedule.targetSessionId === sessionId ? [schedule] : [];
     });
-    const autoRuns = followUps.filter(isTimedAutoRun)
+    const autoRuns = followUps.filter((schedule) => isTimedAutoRun(schedule) && !failedAnyScheduleIds.has(schedule.id))
       .map((schedule) => ({ scheduleId: schedule.id, ...nextFireAtField(schedule) }));
     const failedIds = failedScheduleIdsBySession.get(sessionId);
     index.set(sessionId, {
