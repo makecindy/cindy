@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   createMessage: vi.fn(async (..._args: Parameters<typeof import('../../localDb/ipc/messages.js').createMessage>) => ({ id: 'anchor' })),
   broadcastMessageRow: vi.fn(),
   broadcastMessageDeleted: vi.fn(),
+  maybeBroadcastSessionListPreview: vi.fn(),
 }));
 
 vi.mock('../../localDb/client/current.js', () => ({
@@ -23,6 +24,7 @@ vi.mock('../../localDb/ipc/messages.js', () => ({
   createMessage: h.createMessage,
   broadcastMessageRow: h.broadcastMessageRow,
   broadcastMessageDeleted: h.broadcastMessageDeleted,
+  maybeBroadcastSessionListPreview: h.maybeBroadcastSessionListPreview,
 }));
 
 import { createBotDirectMessageService } from '../botDirectMessageService.js';
@@ -43,7 +45,8 @@ function createDatabase(): Database.Database {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       source TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'active'
+      status TEXT NOT NULL DEFAULT 'active',
+      cleared_at INTEGER
     );
     CREATE TABLE bot_profiles (
       id TEXT PRIMARY KEY,
@@ -107,7 +110,7 @@ function createDatabase(): Database.Database {
       ('bot-b', 'Dash Bot', 'active', 2),
       ('bot-paused', '暂停伙伴', 'paused', 1),
       ('bot-missing', '缺主任务伙伴', 'active', 1);
-    INSERT INTO sessions VALUES
+    INSERT INTO sessions (id, source, status) VALUES
       ('a-main', 'bot', 'active'),
       ('a-routine', 'bot', 'active'),
       ('a-route', 'bot', 'active'),
@@ -166,7 +169,7 @@ describe('botDirectMessageService', () => {
   });
 
   it('sends a group owner a real assistant message in their private chat, with stable retry receipts', async () => {
-    sqlite.exec("INSERT INTO sessions VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
+    sqlite.exec("INSERT INTO sessions (id, source, status) VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
     const release = registerGroupToolAuthority('a-group', { botId: 'bot-a', sourceGroup: { groupId: 'group-1', name: 'Design' }, mode: 'owner', isCurrent: () => true, validate: async () => {} });
     h.createMessage.mockImplementationOnce(async (sessionId, body) => {
       sqlite.prepare('INSERT INTO messages (id,session_id,client_id,content) VALUES (?,?,?,?)').run('private-message', sessionId, body.clientId, body.content);
@@ -187,7 +190,7 @@ describe('botDirectMessageService', () => {
   });
 
   it.each(['deleted', 'archived'])('keeps the original private receipt after canonical recovery from %s', async status => {
-    sqlite.exec("INSERT INTO sessions VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
+    sqlite.exec("INSERT INTO sessions (id, source, status) VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
     const release = registerGroupToolAuthority('a-group', { botId: 'bot-a', sourceGroup: { groupId: 'group-1' },
       mode: 'owner', isCurrent: () => true, validate: async () => {} });
     const input = { callerSessionId: 'a-group', message: 'Private reply', idempotencyKey: 'stable-recovery-key' };
@@ -204,7 +207,7 @@ describe('botDirectMessageService', () => {
     const ensureCanonicalSession = vi.fn(async (_botId: string, beforeRecovery?: () => Promise<void>) => {
       if (recover) {
         await beforeRecovery?.();
-        sqlite.exec("UPDATE bot_session_links SET role='history', archived_at=1 WHERE session_id='a-main'; INSERT INTO sessions VALUES('a-restored','bot','active'); INSERT INTO bot_session_links VALUES('a-restored-link','bot-a','a-restored','canonical',NULL)");
+        sqlite.exec("UPDATE bot_session_links SET role='history', archived_at=1 WHERE session_id='a-main'; INSERT INTO sessions (id, source, status) VALUES('a-restored','bot','active'); INSERT INTO bot_session_links VALUES('a-restored-link','bot-a','a-restored','canonical',NULL)");
         recover = false;
       }
       const target = sqlite.prepare("SELECT session_id AS sessionId FROM bot_session_links WHERE bot_id='bot-a' AND role='canonical'").get() as { sessionId: string };
@@ -227,7 +230,7 @@ describe('botDirectMessageService', () => {
 
   it.each(['unregistered', 'tools', 'chat', 'revoked', 'other-bot', 'account'])(
     'refuses a group private send with %s authority without changing messages', async condition => {
-      sqlite.exec("INSERT INTO sessions VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
+      sqlite.exec("INSERT INTO sessions (id, source, status) VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
       const release = condition === 'unregistered' ? () => {} : registerGroupToolAuthority('a-group', {
         botId: condition === 'other-bot' ? 'bot-b' : 'bot-a', mode: condition === 'tools' || condition === 'chat' ? condition : 'owner',
         isCurrent: () => condition !== 'revoked', validate: async () => {},
@@ -241,7 +244,7 @@ describe('botDirectMessageService', () => {
     });
 
   it('allows owner-authorized local peer messaging while retaining its group source', async () => {
-    sqlite.exec("INSERT INTO sessions VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
+    sqlite.exec("INSERT INTO sessions (id, source, status) VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
     const release = registerGroupToolAuthority('a-group', { botId: 'bot-a', sourceGroup: { groupId: 'group-1', name: 'Design' }, mode: 'owner', isCurrent: () => true, validate: async () => {} });
     const service = createBotDirectMessageService({ dispatch });
     try {
@@ -302,7 +305,7 @@ describe('botDirectMessageService', () => {
   });
 
   it('keeps a live queued group-source DM when reading its private thread', async () => {
-    sqlite.exec("INSERT INTO sessions VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
+    sqlite.exec("INSERT INTO sessions (id, source, status) VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
     const release = registerGroupToolAuthority('a-group', { botId: 'bot-a', mode: 'owner',
       isCurrent: () => true, validate: async () => {} });
     const queued = new Set<string>();
@@ -340,7 +343,7 @@ describe('botDirectMessageService', () => {
   });
 
   it.each(['valid', 'server-revoked', 'execution-ended'] as const)('uses the host cancellation adapter when a queued group DM drains: %s', async condition => {
-    sqlite.exec("INSERT INTO sessions VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
+    sqlite.exec("INSERT INTO sessions (id, source, status) VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
     let draining = false;
     const release = registerGroupToolAuthority('a-group', { botId: 'bot-a', mode: 'owner',
       isCurrent: () => !draining || condition !== 'execution-ended',
@@ -398,7 +401,7 @@ describe('botDirectMessageService', () => {
   });
 
   it.each(['group', 'group-receipt', 'missing-link', 'deleted-source', 'canonical'] as const)('checks durable sender provenance before restored DM dispatch: %s', async identity => {
-    sqlite.exec("INSERT INTO sessions VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
+    sqlite.exec("INSERT INTO sessions (id, source, status) VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
     const release = registerGroupToolAuthority('a-group', { botId: 'bot-a', mode: 'owner', isCurrent: () => true, validate: async () => {} });
     const enqueue = vi.fn(async (_params: Parameters<Parameters<typeof createBotDirectMessageService>[0]['dispatch']>[0]) =>
       ({ ok: true as const, targetSessionId: 'b-main', wakeKind: 'queued' as const }));
@@ -449,7 +452,7 @@ describe('botDirectMessageService', () => {
   });
 
   it.each(['expiry', 'new-thread', 'cooldown', 'reservations', 'recent'] as const)('rejects group peer thread changes/state after revocation during %s read', async boundary => {
-    sqlite.exec("INSERT INTO sessions VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
+    sqlite.exec("INSERT INTO sessions (id, source, status) VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
     let revoked = false;
     const release = registerGroupToolAuthority('a-group', { botId: 'bot-a', mode: 'owner', isCurrent: () => true,
       validate: async () => { if (revoked) throw new GroupToolAuthorizationError(); } });
@@ -489,7 +492,7 @@ describe('botDirectMessageService', () => {
   });
 
   it.each(['list', 'failed-send'] as const)('revalidates group authority after the private roster read for %s', async operation => {
-    sqlite.exec("INSERT INTO sessions VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
+    sqlite.exec("INSERT INTO sessions (id, source, status) VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
     let serverAuthorized = true;
     let revokeDuringRead = false;
     const validate = vi.fn(async () => { if (!serverAuthorized) throw new GroupToolAuthorizationError(); });
@@ -903,6 +906,47 @@ describe('botDirectMessageService', () => {
       threadId: sent.threadId, participantBotIds: ['bot-a', 'bot-b'],
     }, undefined);
   });
+
+  // Persistence: a restored receipt may settle after /clear or rewind. Only
+  // the still visible participant may receive the delivered anchor and preview.
+  it.each(['persisted-clear', 'in-memory-clear', 'rewind'] as const)(
+    'does not publish a restored anchor behind %s',
+    async (boundary) => {
+      let memoryClear: number | null = null;
+      dispatch.mockImplementationOnce(async () => ({ ok: true as const, targetSessionId: 'b-main', wakeKind: 'queued' as const }));
+      h.createMessage.mockImplementation(async (sessionId, body, options) => {
+        expect(options?.shouldBroadcast?.()).toBe(false);
+        const id = `anchor-${body.clientId}`;
+        sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at, rewind_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(session_id, client_id) DO NOTHING`)
+          .run(id, sessionId, body.clientId, body.role, body.content, JSON.stringify(body.agentMeta), body.createdAt ?? 1);
+        const row = sqlite.prepare('SELECT * FROM messages WHERE session_id = ? AND client_id = ?').get(sessionId, body.clientId) as {
+          id: string; session_id: string; client_id: string; role: string; content: string; agent_meta: string; created_at: number; rewind_at: number | null;
+        };
+        return { id: row.id, sessionId: row.session_id, clientId: row.client_id, role: row.role, content: row.content,
+          agentMeta: JSON.parse(row.agent_meta), createdAt: row.created_at, rewindAt: row.rewind_at } as never;
+      });
+      const service = createBotDirectMessageService({ dispatch, hasQueuedDelivery: async () => true,
+        getClearBoundaryMs: (id) => id === 'a-main' ? memoryClear : null });
+      const sent = await service.messageAgent({ callerSessionId: 'a-main', targetBotId: 'bot-b', message: 'Keep the clear boundary.' });
+      if (!sent.ok) throw new Error(sent.errorCode);
+      await service.restore();
+      const senderAnchorId = `bot-dm-thread:${sent.threadId}:${sent.messageId}:a-main`;
+      const sender = sqlite.prepare('SELECT created_at FROM messages WHERE session_id = ? AND client_id = ?')
+        .get('a-main', senderAnchorId) as { created_at: number };
+      if (boundary === 'persisted-clear') sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(sender.created_at, 'a-main');
+      else if (boundary === 'in-memory-clear') memoryClear = sender.created_at;
+      else sqlite.prepare('UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ?').run(2, 'a-main', senderAnchorId);
+      const params = dispatch.mock.calls[0]![0];
+      sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
+        VALUES ('boundary-receipt', 'b-main', ?, 'user', '', 1, NULL)`).run(params.clientId);
+      h.broadcastMessageRow.mockClear();
+      h.maybeBroadcastSessionListPreview.mockClear();
+      await service.acceptRestoredQueuedDelivery('b-main', params.clientId);
+      expect(h.broadcastMessageRow.mock.calls.map(([id]) => id)).toEqual(['b-main']);
+      expect(h.maybeBroadcastSessionListPreview.mock.calls.map(([id]) => id)).toEqual(['b-main']);
+    },
+  );
 
   it('does not rebroadcast an unchanged queue-owned pending thread on every read', async () => {
     dispatch.mockImplementationOnce(async () => ({ ok: true as const, targetSessionId: 'b-main', wakeKind: 'queued' as const }));
