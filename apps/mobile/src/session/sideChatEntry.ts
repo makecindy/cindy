@@ -14,6 +14,12 @@ export type SideChatEntry =
 
 const UNSUPPORTED_HOST = /CHANNEL_NOT_ALLOWED|CHANNEL_UNSUPPORTED|UNSUPPORTED_CHANNEL|UNSUPPORTED_CAPABILITY|No handler/i;
 
+function isUnsupportedHostError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return UNSUPPORTED_HOST.test(`${typeof code === 'string' ? code : ''} ${message}`);
+}
+
 function activityMs(row: RemoteSession): number {
   return Math.max(...[row.lastActivityAt, row.userSendAt, row.createdAt].map(value => Date.parse(value ?? '') || 0));
 }
@@ -83,7 +89,7 @@ export async function resolveSideChatEntry({ parent, deviceId, maker, remoteAvai
     try {
       hostIds = (await maker.listSideChats(parent.id)).map(row => row.id);
     } catch (error) {
-      if (!UNSUPPORTED_HOST.test(String(error instanceof Error ? error.message : error))) return { kind: 'list' };
+      if (!isUnsupportedHostError(error)) return { kind: 'list' };
     }
   }
   const wanted = new Set(hostIds);

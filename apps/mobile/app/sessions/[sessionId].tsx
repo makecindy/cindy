@@ -6139,7 +6139,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     Keyboard.dismiss();
     const target = { sessionId: row.id, deviceId, deviceName };
     const switchesPeer = insideSideChat && row.source === 'side-chat' && row.id !== sessionId
-      && !hasAttachmentInput() && attachmentsRef.current.length === 0 && !findStackedSessionRoute(navigation.getState(), target);
+      && !hasAttachmentInput() && attachmentsRef.current.length === 0
+      && !(queueEditingRef.current?.stashedAttachments.length) && !findStackedSessionRoute(navigation.getState(), target);
     if (!switchesPeer) {
       openCollabSession(row.id, undefined, row.pendingLocalCreation);
       return;

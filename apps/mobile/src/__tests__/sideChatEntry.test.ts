@@ -94,6 +94,12 @@ describe('entering side chats from the main task', () => {
     await expect(resolve(maker)).resolves.toEqual({ kind: 'list' });
   });
 
+  it('treats a rejected list channel reported only through the error code as an older computer', async () => {
+    const maker = host();
+    maker.listSideChats.mockRejectedValue(Object.assign(new Error('Request rejected'), { code: 'CHANNEL_NOT_ALLOWED' }));
+    await expect(resolve(maker)).resolves.toEqual({ kind: 'create' });
+  });
+
   it('lists when only some side chats could be read, so the latest one is not skipped', async () => {
     const maker = host(chat('old', 1), chat('new', 3));
     maker.getSession.mockImplementation(async (id: string) => {
