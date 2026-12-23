@@ -400,6 +400,11 @@ function normalizeWorkingDirSet(value: string[] | null | undefined): Set<string>
   return out.size > 0 ? out : null;
 }
 
+export function createConversationSearchProjectMatcher(workingDirs: string[] | null | undefined) {
+  const allowed = normalizeWorkingDirSet(workingDirs);
+  return (directory: string | null | undefined) => matchesWorkingDirSet(directory, allowed);
+}
+
 function matchesWorkingDirSet(
   workingDir: string | null | undefined,
   allowed: Set<string> | null,
