@@ -2038,6 +2038,7 @@ import {
   createProjectSkillPreparation,
   toAgentSkillListFailure,
 } from './agentSkillListIpcBoundary.js';
+import { agentSkillListCache, invalidateAgentSkillListCache } from './agentSkillListCacheCore.js';
 import { isPalettePreviewRead } from './palettePreviewRead.js';
 
 import {
@@ -2648,6 +2649,10 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
     if (hadUsageLimitRecovery) settleTerminalChildTaskFailure(sessionId);
   },
   continueSession: async (sessionId, token, info) => {
+    const coordinator = agentInputCoordinatorHolder;
+    if (coordinator?.isDirectAcpLeadUsageLimitRecovery(sessionId, token)) {
+      return usageLimitRecoverySuspended ? 'superseded' : coordinator.continueAfterUsageLimitReset(sessionId, token, info);
+    }
     const scope = activeOwnerScopeKey();
     const saved = savedUsageLimitWaits.get(sessionId);
     if (saved?.token !== token || !await isSavedUsageLimitWaitValid(saved.record) ||
@@ -6524,6 +6529,12 @@ export async function tryGoalModelGroupRecovery(
 
 export { startSessionRuntimeFallbackTurn };
 
+let isChannelBoundSourceDisabledHolder: ((sessionId: string) => Promise<boolean>) | null = null;
+
+export async function isChannelBoundSourceDisabled(sessionId: string): Promise<boolean> {
+  return await isChannelBoundSourceDisabledHolder?.(sessionId) ?? false;
+}
+
 let canUseModelGroupOverloadFallbackHolder: ((sessionId: string) => Promise<boolean>) | null = null;
 let canUseBotRuntimeFallbackHolder: ((sessionId: string) => Promise<boolean>) | null = null;
 let tryChannelModelGroupOverloadFallbackHolder:
@@ -9310,6 +9321,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   disposePiPackagesChangedBroadcast?.();
   disposePiPackagesChangedBroadcast = onPiPackagesChanged((origin) => {
+    invalidateAgentSkillListCache();
     void invalidateLocalPiPackageRuntimesForObservedChange(maker, origin)
       .then((invalidation) => {
         if (invalidation && invalidation.failedSessionIds.length > 0) {
@@ -10562,8 +10574,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
   );
 
-  const inFlightAgentSkillLists = new Map<string, Promise<unknown>>();
-
   ipcMain.handle(
     MAKER_INVOKE.LIST_AGENT_SKILLS,
     async (event, agentKind: unknown, params: unknown) => {
@@ -10583,22 +10593,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           sessionId?: string;
           palettePreview?: boolean;
         }) };
-        const coalesceKey =
-          skillParams.forceReload === true || isAppSessionBoundaryPending()
-            ? null
-            : JSON.stringify([
-                captureDataOwnerBroadcastScope(),
-                isDeviceLinkInvoke(),
-                kind,
-                skillParams.workingDir ?? null,
-                skillParams.remoteHostId ?? null,
-                skillParams.sessionId ?? null,
-              ]);
-        if (coalesceKey !== null) {
-          const existing = inFlightAgentSkillLists.get(coalesceKey);
-          if (existing) return await existing;
-        }
-        const runPromise = runWithManagedSkillsRequestScope(async () => {
+        const ownerScopeKey = JSON.stringify(captureDataOwnerBroadcastScope());
+        const palettePreview = !isDeviceLinkInvoke() && isPalettePreviewRead(skillParams.forceReload);
+        return await agentSkillListCache.getOrLoad(
+          {
+            ownerScopeKey,
+            kind,
+            workingDir: skillParams.workingDir,
+            remoteHostId: skillParams.remoteHostId,
+            sessionId: skillParams.sessionId,
+            forceReload: skillParams.forceReload,
+            isDeviceLinkInvoke: isDeviceLinkInvoke(),
+            isBoundaryPending: isAppSessionBoundaryPending(),
+            palettePreview,
+          },
+          {
+            currentOwnerScopeKey: () => JSON.stringify(captureDataOwnerBroadcastScope()),
+            isBoundaryPending: isAppSessionBoundaryPending,
+            isActiveSession: (id) => Boolean(maker.getSession(id)),
+            readSessionMeta: (id) => maker.getSessionMeta(id),
+            userDataDir: () => app.getPath('userData'),
+          },
+          () => runWithManagedSkillsRequestScope(async () => {
           const resolvedHomeDir = path.resolve(os.homedir());
           const resolvedWorkingDir =
             typeof skillParams.workingDir === 'string' && skillParams.workingDir.trim().length > 0
@@ -10664,19 +10680,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...result,
             skills: await markCindyOfficialSkills(activeSkills, skillParams.remoteHostId),
           };
-        });
-        const trackedPromise =
-          coalesceKey === null
-            ? runPromise
-            : runPromise.finally(() => {
-                if (inFlightAgentSkillLists.get(coalesceKey) === trackedPromise) {
-                  inFlightAgentSkillLists.delete(coalesceKey);
-                }
-              });
-        if (coalesceKey !== null) {
-          inFlightAgentSkillLists.set(coalesceKey, trackedPromise);
-        }
-        return await trackedPromise;
+        }));
       } catch (err) {
         return toAgentSkillListFailure(err, {
           reportError: (error) => {
@@ -14769,6 +14773,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     isBusy: (sessionId) => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning() ||
       isUserPendingAgentSwitchIntent(agentSwitchPending.get(sessionId)),
+    recoverDisabledBaseline: async (sessionId, expectedScheduledBaseline, options) => {
+      if (agentSwitchPending.get(sessionId)) return false;
+      const result = await runDesktopModelGroupBeforeSend(sessionId, {
+        ...options, expectedScheduledBaseline, hardDisabledOnly: true,
+      });
+      return result.switched;
+    },
     resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,
     apply: (sessionId, profile) => applyScheduledProfile(sessionId, profile, undefined, undefined, { restoring: true }),
     restorePriorTaskAccounts: restoreScheduledPriorTaskAccounts,
@@ -14815,7 +14826,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   prepareScheduledModelPreferencesHolder = async (sessionId, override, modelGroupId) => {
     if (override) await scheduledModelScope.begin(sessionId, { modelGroupId: modelGroupId ?? null });
-    else await scheduledModelScope.restoreBeforeSend(sessionId);
+    else await scheduledModelScope.restoreBeforeSend(sessionId, { scheduled: true });
   };
   applyScheduledModelSelectionUnderLockHolder = async (sessionId, selection, signal, assertModelCurrent) => {
     await takeOverLocalAgentVisibleSession(sessionId, true);
@@ -14887,7 +14898,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const release = await acquireSendToSessionLock(sessionId, undefined, () => stage, signal);
     try {
       signal?.throwIfAborted();
-      if (!selection && !scheduledModelOverride) await scheduledModelScope.restoreBeforeSend(sessionId);
+      if (!selection && !scheduledModelOverride) await scheduledModelScope.restoreBeforeSend(sessionId, {
+        hasImages: hasImagesInput, signal, scheduled: scheduledInput,
+      });
       await agentSwitchPending.restore?.(sessionId);
       const pendingSelection = agentSwitchPending.get(sessionId);
       if (!signal?.aborted && isUserPendingAgentSwitchIntent(pendingSelection)) {
@@ -16597,7 +16610,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertInboxCurrent?.();
       const rejected = await rejectUnsupportedTarget(targetSessionId);
       if (rejected) return rejected;
-      await scheduledModelScope.restoreBeforeSend(targetSessionId);
+      await scheduledModelScope.restoreBeforeSend(targetSessionId, { hasImages: params.files?.some(f => f?.category === 'image') });
       const savedChoice = await modelChoiceStore.read(targetSessionId);
       let deferredRouteUntilIdle = deferredBeforeSendUntilIdle
         || savedChoice?.choice.kind === 'manual' || savedChoice?.choice.kind === 'route';
@@ -22701,6 +22714,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return parseScheduledModelBaseline(raw)?.pendingBotProfileVersion ? raw : null;
   };
 
+  isChannelBoundSourceDisabledHolder = async (sessionId) => {
+    const row = await getSessionRowSnapshot(sessionId);
+    if (!row || row.status !== 'active' || row.scheduledModelBaseline || !row.providerId || !row.model
+      || (row.agentKind !== 'cc' && row.agentKind !== 'codex' && row.agentKind !== 'pi' && row.agentKind !== 'acp')) return false;
+    if (await hasExplicitSessionTaskModel(sessionId)) return false;
+    if (row.source === 'bot' && await isReadOnlyGuestLaneSession(sessionId)) return false;
+    return desktopModelGroupRuntime.isBoundSourceDisabled(sessionId, {
+      ...row, agentKind: row.agentKind, providerId: row.providerId, model: row.model, fastMode: false,
+    });
+  };
+
   canUseModelGroupOverloadFallbackHolder = async (sessionId) => {
     const row = await getSessionRowSnapshot(sessionId);
     if (!row || row.status !== 'active' || hasActiveScheduledModelBaseline(row.scheduledModelBaseline) || !isModelGroupRecoverySource(row.source)) {
@@ -24297,9 +24321,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
     maker, runtimePluginControl, readSessionRuntimeProfiles, isPluginModelRouteAvailableNow, log,
     readClaudeApiKey,
+    readPendingSelection: sessionId => agentSwitchPending.get(sessionId),
     managedAcpRequestSupported: async sessionId => {
-      const profiles = await readAcpSessionRuntimeProfiles(sessionId, id => maker.getSession(id));
-      const route = profiles?.pendingMutation?.profile ?? profiles?.effective;
+      const profiles = await readSessionRuntimeProfiles(sessionId);
+      const pendingAcp = profiles?.pendingMutation?.profile.agentKind === 'acp'
+        ? profiles.pendingMutation.profile : null;
+      const acpProfiles = pendingAcp ? null : await readAcpSessionRuntimeProfiles(sessionId, id => maker.getSession(id));
+      const route = pendingAcp ?? acpProfiles?.pendingMutation?.profile ?? acpProfiles?.effective;
       if (route?.agentKind !== 'acp' || route.agentDeviceId || maker.getSession(sessionId)?.remoteHostId) return false;
       const provider = pluginEngineHostProviderIdFromProviderId(route.providerId);
       if (!provider || provider.startsWith('byok-')) return false;
@@ -24654,7 +24682,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!isQuotaScheduleCurrent(schedule, sessionId)) throwIpcError('PRECONDITION_FAILED', 'Schedule is no longer active for this task');
       }
       if (!scheduled) {
-        await scheduledModelScope.restoreBeforeSend(sessionId);
+        await scheduledModelScope.restoreBeforeSend(sessionId, { hasImages: options?.hasImages, signal: options?.signal });
         await applySilentGatewaySwitchForSend(sessionId, options?.signal);
       }
       const expectedSwitch = agentInputCoordinatorHolder?.takeRetrySwitchRevision(sessionId, options?.clientId);
@@ -26021,6 +26049,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     claimExternalAutomaticRecovery: (sessionId) =>
       interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(sessionId).action === 'allow',
     onUsageLimitedTurnError: (sessionId, signals, item, candidateToken, providerGroupOnly) => {
+      if (inputCoordinator.isDirectAcpLeadUsageLimitRecovery(sessionId, candidateToken)) {
+        const resetAt = readStructuredUsageResetAt(signals);
+        if (resetAt !== null) void usageLimitAutoResume.onTurnError(sessionId, signals, candidateToken, { liveAcpResetAt: resetAt });
+        return;
+      }
       let schedulerPending: SchedulerAutoResumePending | undefined;
       if (item.origin?.kind === 'scheduler' && item.origin.runId) {
         schedulerPending = {

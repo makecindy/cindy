@@ -2285,6 +2285,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!deps.bindGuestProviderRoute || !run.providerId) failProviderNotAllowed();
         const checkRelayModel = async (model?: string): Promise<unknown> => {
           const reply = await reverse(run, { type: 'model-access', ...(model ? { model } : {}) }, AbortSignal.timeout(10_000));
+          if (model && reply.type !== 'callback') throw new Error('relay model access check failed');
           const value = reply.type === 'callback' ? reply.value : undefined;
           if (value && typeof value === 'object' && !Array.isArray(value)) {
             const code = (value as { code?: unknown }).code;
