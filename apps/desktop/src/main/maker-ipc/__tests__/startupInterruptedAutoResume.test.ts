@@ -3,7 +3,8 @@ import {
   StartupInterruptedAutoResumeRunner,
   type StartupInterruptedAutoResumeDeps,
 } from '../startupInterruptedAutoResume.js';
-import { NETWORK_RECOVERY_STAGGER_STEP_MS } from '../networkRecoveryAutoResume.js';
+import { StartupAutoContinuePending } from '../startupAutoContinuePending.js';
+import { NETWORK_RECOVERY_MAX_WAIT_MS, NETWORK_RECOVERY_STAGGER_STEP_MS } from '../networkRecoveryAutoResume.js';
 
 interface FakeTimer {
   fn: () => void;
@@ -31,6 +32,7 @@ function createHarness(overrides: Partial<StartupInterruptedAutoResumeDeps> = {}
     clearTimer: (handle) => {
       (handle as FakeTimer).cleared = true;
     },
+    now: () => now,
     log: () => {},
     ...overrides,
   };
@@ -167,6 +169,181 @@ describe('StartupInterruptedAutoResumeRunner', () => {
 
     expect(await h.runner.run()).toEqual({ mode: 'waiting-network', count: 2 });
     expect(h.deps.parkForNetworkRecovery).toHaveBeenCalledTimes(2);
+    expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
+  });
+
+  it('keeps Workers in memory while ordinary tasks and Leads park, then wakes on the network signal', async () => {
+    let online = false;
+    const refreshed = vi.fn();
+    const batch = vi.fn();
+    const h = createHarness({
+      listCandidates: async () => [
+        { sessionId: 'worker-local', interruptedAt: 4 },
+        { sessionId: 'worker-remote', interruptedAt: 3 },
+        { sessionId: 'lead', interruptedAt: 2 },
+        { sessionId: 'ordinary', interruptedAt: 1 },
+      ],
+      isEligible: async id => id.startsWith('worker-') ? 'worker' : true,
+      probeConnectivity: vi.fn(async () => online),
+      isStillEligible: vi.fn(async () => online),
+      onNetworkRestored: refreshed,
+      onBatchScheduled: batch,
+    });
+    expect(await h.runner.run()).toEqual({ mode: 'waiting-network', count: 4 });
+    expect(h.deps.parkForNetworkRecovery).toHaveBeenCalledTimes(2);
+    expect(h.deps.parkForNetworkRecovery).toHaveBeenCalledWith('lead');
+    expect(h.deps.parkForNetworkRecovery).toHaveBeenCalledWith('ordinary');
+    expect(batch).toHaveBeenCalledExactlyOnceWith(['worker-local', 'worker-remote']);
+    expect(h.runner.isCovering('worker-remote')).toBe(true);
+    expect(h.deps.isStillEligible).not.toHaveBeenCalled();
+    await h.runner.whenDispatchesSettled();
+    await h.advanceBy(250);
+    online = true;
+    h.runner.notifyNetworkChanged();
+    await h.advanceBy(0);
+    expect(h.deps.resumeSessionNow).toHaveBeenCalledExactlyOnceWith('worker-local');
+    await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
+    expect(h.deps.resumeSessionNow).toHaveBeenNthCalledWith(2, 'worker-remote');
+    expect(h.deps.resumeSessionNow).toHaveBeenCalledTimes(2);
+    expect(refreshed).toHaveBeenCalledOnce();
+  });
+
+  it('releases an offline Worker that is still ineligible after connectivity returns', async () => {
+    const probeConnectivity = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const settled = vi.fn();
+    const h = createHarness({
+      listCandidates: async () => [{ sessionId: 'worker', interruptedAt: 1 }],
+      isEligible: async () => 'worker',
+      isStillEligible: vi.fn(async () => false),
+      probeConnectivity,
+      onDispatchSettled: settled,
+    });
+    await h.runner.run();
+    expect(h.runner.isCovering('worker')).toBe(true);
+    h.runner.notifyNetworkChanged();
+    await h.advanceBy(0);
+    expect(h.runner.isCovering('worker')).toBe(false);
+    expect(settled).toHaveBeenCalledExactlyOnceWith('worker', false);
+    expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
+  });
+
+  it.each(['user', 'owner', 'expired'] as const)('drops offline Worker timers after %s', async reason => {
+    const settled = vi.fn();
+    const h = createHarness({
+      listCandidates: async () => [{ sessionId: 'worker', interruptedAt: 1 }],
+      isEligible: async () => 'worker',
+      probeConnectivity: vi.fn(async () => false),
+      onDispatchSettled: settled,
+    });
+    expect(await h.runner.run()).toEqual({ mode: 'waiting-network', count: 1 });
+    expect(h.deps.parkForNetworkRecovery).not.toHaveBeenCalled();
+    if (reason === 'user') h.runner.cancelSession('worker');
+    if (reason === 'owner') h.runner.cancel();
+    await h.advanceBy(NETWORK_RECOVERY_MAX_WAIT_MS);
+    expect(h.runner.isCovering('worker')).toBe(false);
+    expect(h.timers.every(timer => timer.cleared)).toBe(true);
+    expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
+    if (reason !== 'owner') expect(settled).toHaveBeenCalledExactlyOnceWith('worker', false);
+  });
+
+  it('does not revive a Worker taken over while the network probe was in flight', async () => {
+    const probe = Promise.withResolvers<boolean>();
+    const settled = vi.fn();
+    const h = createHarness({
+      listCandidates: async () => [{ sessionId: 'worker', interruptedAt: 1 }],
+      isEligible: async () => 'worker',
+      probeConnectivity: vi.fn().mockResolvedValueOnce(false).mockReturnValue(probe.promise),
+      onDispatchSettled: settled,
+    });
+    await h.runner.run();
+    expect(h.deps.parkForNetworkRecovery).not.toHaveBeenCalled();
+    h.runner.notifyNetworkChanged();
+    await h.advanceBy(0);
+    expect(h.deps.probeConnectivity).toHaveBeenCalledTimes(2);
+    h.runner.cancelWaitingWorker('worker');
+    probe.resolve(true);
+    await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
+    expect(h.runner.isCovering('worker')).toBe(false);
+    expect(settled).toHaveBeenCalledExactlyOnceWith('worker', false);
+    expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
+  });
+
+  it('keeps the pending marker during network wait and reveals the interruption on expiry', async () => {
+    const broadcastPatch = vi.fn();
+    const registry = new StartupAutoContinuePending({
+      currentScope: () => 'owner',
+      isEnabled: () => true,
+      readBootInterruption: async () => 1,
+      broadcastPatch,
+      setTimer: () => undefined,
+      clearTimer: () => {},
+      log: () => {},
+    });
+    expect(registry.isPending('worker', 1)).toBe(true);
+    const h = createHarness({
+      listCandidates: async () => [{ sessionId: 'worker', interruptedAt: 1 }],
+      isEligible: async () => 'worker',
+      probeConnectivity: async () => false,
+      onBatchScheduled: ids => registry.decide('owner', ids),
+      onDispatchSettled: id => registry.release(id),
+    });
+    await h.runner.run();
+    await h.advanceBy(120_000);
+    expect(registry.isPending('worker', 1)).toBe(true);
+    expect(broadcastPatch).not.toHaveBeenCalled();
+    await h.advanceBy(NETWORK_RECOVERY_MAX_WAIT_MS - 120_000);
+    expect(registry.isPending('worker', 1)).toBe(false);
+    expect(broadcastPatch).toHaveBeenCalledExactlyOnceWith('worker', {
+      interruptedTurnStartedAt: 1, autoContinuePending: false,
+    });
+    expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
+  });
+
+  it('starts only one continuation after another boot while a Worker was waiting', async () => {
+    const listCandidates = async () => [{ sessionId: 'worker', interruptedAt: 1 }];
+    const isEligible = async () => 'worker' as const;
+    const resumeSessionNow = vi.fn(async () => true);
+    const beforeRestart = createHarness({
+      listCandidates, isEligible, resumeSessionNow, probeConnectivity: async () => false,
+    });
+    expect(await beforeRestart.runner.run()).toEqual({ mode: 'waiting-network', count: 1 });
+    expect(beforeRestart.deps.parkForNetworkRecovery).not.toHaveBeenCalled();
+    beforeRestart.runner.cancel();
+
+    let online = false;
+    const afterRestart = createHarness({
+      listCandidates, isEligible, resumeSessionNow, probeConnectivity: async () => online,
+    });
+    expect(await afterRestart.runner.run()).toEqual({ mode: 'waiting-network', count: 1 });
+    expect(afterRestart.deps.parkForNetworkRecovery).not.toHaveBeenCalled();
+    online = true;
+    afterRestart.runner.notifyNetworkChanged();
+    await afterRestart.advanceBy(0);
+    await beforeRestart.advanceBy(NETWORK_RECOVERY_MAX_WAIT_MS);
+    expect(resumeSessionNow).toHaveBeenCalledExactlyOnceWith('worker');
+  });
+
+  it('leaves a stopped Worker out of the offline wait', async () => {
+    const h = createHarness({
+      listCandidates: async () => [{ sessionId: 'worker', interruptedAt: 1 }],
+      isEligible: async () => 'worker',
+      isAutoResumeStopped: async () => true,
+      probeConnectivity: async () => false,
+    });
+    expect(await h.runner.run()).toEqual({ mode: 'none', count: 0 });
+    expect(h.runner.isCovering('worker')).toBe(false);
+    expect(h.deps.parkForNetworkRecovery).not.toHaveBeenCalled();
+    expect(h.timers).toHaveLength(0);
+  });
+
+  it('keeps the ordinary online Worker eligibility check before scheduling', async () => {
+    const h = createHarness({
+      listCandidates: async () => [{ sessionId: 'worker', interruptedAt: 1 }],
+      isEligible: async () => 'worker',
+      isStillEligible: vi.fn(async () => false),
+    });
+    expect(await h.runner.run()).toEqual({ mode: 'none', count: 0 });
+    expect(h.runner.isCovering('worker')).toBe(false);
     expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
   });
 

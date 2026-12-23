@@ -2,6 +2,7 @@ import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON } from 
 import { parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
 import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity } from '../../remote-agent/controller/readRecovery.js';
 import { EventEmitter } from 'node:events';
+import { StartupInterruptedAutoResumeRunner } from '../startupInterruptedAutoResume.js';
 import { loadStartupInterruptedEntry } from './startupInterruptedEntry.fixture.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,6 +39,46 @@ import {
   type AgentInputProjection,
   type AgentInputQueuedMessage,
 } from '../../../shared/agentInputQueue.js';
+
+describe('host outbound connectivity probe diagnostics', () => {
+  it.each([
+    ['system-offline', null, false],
+    ['gateway-5xx', 503, false],
+    ['timeout', null, false],
+    ['transport', null, false],
+    [null, 500, true],
+    [null, 401, true],
+  ] as const)('preserves the verdict and only logs the controlled reason %s (%s)', async (reason, status, online) => {
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('let activeConnectivityProbe:');
+    const end = source.indexOf('const networkRecoveryStore =', start);
+    const body = transpileModule(source.slice(start, end).replace('export async function', 'async function')
+      + 'return checkHostOutboundConnectivity;', { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
+    const info = vi.fn();
+    const outboundFetch = vi.fn(async () => {
+      if (reason === 'timeout') throw new DOMException('sensitive endpoint', 'TimeoutError');
+      if (reason === 'transport') throw new Error('sensitive endpoint');
+      return { status };
+    });
+    const ports = {
+      net: { isOnline: () => reason !== 'system-offline' },
+      getClientEndpoint: () => 'https://sensitive-endpoint.invalid/private',
+      outboundFetch,
+      OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS: 4_000,
+      log: { info },
+    };
+    const check: () => Promise<boolean> = new Function(...Object.keys(ports), body)(...Object.values(ports));
+    expect(await check()).toBe(online);
+    if (reason) {
+      expect(info).toHaveBeenCalledExactlyOnceWith('outbound connectivity probe failed', { reason });
+      expect(await check()).toBe(false);
+      expect(info).toHaveBeenCalledOnce();
+    } else {
+      expect(info).not.toHaveBeenCalled();
+    }
+    if (reason === 'system-offline') expect(outboundFetch).not.toHaveBeenCalled();
+  });
+});
 
 interface FakeTimer {
   fn: () => void;
@@ -1896,6 +1937,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'local',
     'local remote-provider online',
     'local remote-provider offline',
+    'offline start with remote provider recovering',
+    'offline start with remote provider still unreachable',
     'local shared-provider reachable',
     'local shared-provider unreachable',
     'held after enqueue',
@@ -1907,10 +1950,13 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'crash-restored Lead input',
     'user-paused Lead input',
     'queued startup continuation',
+    'fresh Lead input dispatched',
+    'fresh Lead input behind restored queue',
   ] as const)('classifies startup continuation through the Lead: %s', async (placement) => {
     const sessionId = 'interrupted-worker';
     const dispatched = vi.fn();
-    const hasLeadInput = placement === 'crash-restored Lead input' || placement === 'user-paused Lead input';
+    const freshLeadQueued = placement === 'fresh Lead input behind restored queue';
+    const hasLeadInput = placement === 'crash-restored Lead input' || placement === 'user-paused Lead input' || freshLeadQueued;
     const leadOrigin = { kind: 'orca' as const, senderLabel: 'Lead', senderSessionId: 'lead' };
     const leadInput: AgentInputQueuedMessage = {
       ...makeQueuedItem('lead-input', 'new instruction from Lead'),
@@ -1942,6 +1988,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       executionDevice: placement === 'other computer' ? { deviceId: 'mac-mini' } : null,
       session: {
         agentDeviceId: placement === 'local remote-provider online' || placement === 'local remote-provider offline'
+          || placement.startsWith('offline start with remote provider')
           ? 'provider-mac'
           : placement === 'local shared-provider reachable' || placement === 'local shared-provider unreachable'
             ? 'share:shared-openai'
@@ -1997,10 +2044,78 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const isWorkerProviderReachable = async (agentDeviceId: string) =>
       (agentDeviceId === 'provider-mac' && placement === 'local remote-provider online')
       || (agentDeviceId === 'share:shared-openai' && placement === 'local shared-provider reachable');
+    if (placement.startsWith('offline start with remote provider')) {
+      const peerRestored = placement === 'offline start with remote provider recovering';
+      let online = false;
+      const probeProvider = vi.fn(async () => online && peerRestored);
+      const timers = new Set<() => void>();
+      const settled = Promise.withResolvers<boolean>();
+      const runner = new StartupInterruptedAutoResumeRunner({
+        isAutoResumeEnabled: () => true,
+        listCandidates: async () => [{ sessionId, interruptedAt: row.activeTurnStartedAt }],
+        isEligible: async id => {
+          await coordinator.ensureQueueRestored(id);
+          return entry.classify(id);
+        },
+        isAutoResumeStopped: async () => false,
+        probeConnectivity: async () => online,
+        isStillEligible: async id => await probeProvider() && id === sessionId,
+        resumeSessionNow: id => entry.online(id, probeProvider),
+        parkForNetworkRecovery: entry.offline,
+        onDispatchSettled: (_id, continued) => settled.resolve(continued),
+        now: Date.now,
+        setTimer: callback => { timers.add(callback); return callback; },
+        clearTimer: callback => { timers.delete(callback as () => void); },
+        log: () => {},
+      });
+      expect(await runner.run()).toEqual({ mode: 'waiting-network', count: 1 });
+      expect(runner.isCovering(sessionId)).toBe(true);
+      expect(probeProvider).not.toHaveBeenCalled();
+      expect(saved.size).toBe(0);
+      online = true;
+      runner.notifyNetworkChanged();
+      const tick = () => {
+        const [callback] = timers;
+        expect(callback).toBeTypeOf('function');
+        timers.delete(callback!);
+        callback!();
+      };
+      tick();
+      await vi.waitFor(() => expect(timers.size).toBe(1));
+      tick();
+      expect(await settled.promise).toBe(peerRestored);
+      expect(runner.isCovering(sessionId)).toBe(peerRestored);
+      if (peerRestored) {
+        await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+        expect(dispatched.mock.calls[0]?.[0].content).toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
+        expect(dispatchWorkerTask).toHaveBeenCalledOnce();
+      } else {
+        expect(dispatched).not.toHaveBeenCalled();
+        expect(dispatchWorkerTask).not.toHaveBeenCalled();
+      }
+      runner.cancel();
+      return;
+    }
+    const newLeadText = 'fresh instruction from Lead';
+    const newLeadInput: AgentInputQueuedMessage = {
+      ...makeQueuedItem('fresh-lead', newLeadText),
+      origin: { ...leadOrigin, displayText: newLeadText },
+    };
+    if (freshLeadQueued || placement === 'fresh Lead input dispatched') {
+      await coordinator.ensureQueueRestored(sessionId);
+      coordinator.enqueue(sessionId, newLeadInput);
+      if (!freshLeadQueued) await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+    }
     expect(await entry.online(sessionId, isWorkerProviderReachable)).toBe(admitted);
+    if (placement === 'fresh Lead input dispatched') {
+      expect(dispatched.mock.calls.map(([wire]) => wire.content)).toEqual([newLeadInput.text]);
+    }
     if (!admitted) expect(dispatched.mock.calls.flat()).not.toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
     if (hasLeadInput) {
-      const expectedQueue = [{ clientId: leadInput.clientId }, { clientId: laterInput.clientId }];
+      const expectedQueue = [
+        { clientId: leadInput.clientId }, { clientId: laterInput.clientId },
+        ...(freshLeadQueued ? [{ clientId: newLeadInput.clientId }] : []),
+      ];
       if (admitted) {
         await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(true));
         expect(dispatched).toHaveBeenCalledOnce();

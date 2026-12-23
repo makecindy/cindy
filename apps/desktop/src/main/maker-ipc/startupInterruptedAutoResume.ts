@@ -1,4 +1,7 @@
 import {
+  NETWORK_RECOVERY_EVENT_DEBOUNCE_MS,
+  NETWORK_RECOVERY_MAX_WAIT_MS,
+  NETWORK_RECOVERY_PROBE_BACKOFF_MS,
   NETWORK_RECOVERY_STAGGER_MAX_MS,
   NETWORK_RECOVERY_STAGGER_STEP_MS,
 } from './networkRecoveryAutoResume.js';
@@ -16,7 +19,7 @@ export interface StartupInterruptedCandidate {
 export interface StartupInterruptedAutoResumeDeps {
   isAutoResumeEnabled(): boolean;
   listCandidates(): Promise<readonly StartupInterruptedCandidate[]>;
-  isEligible(sessionId: string): Promise<boolean>;
+  isEligible(sessionId: string): Promise<boolean | 'worker'>;
   isAutoResumeStopped(sessionId: string): Promise<boolean>;
   probeConnectivity(): Promise<boolean>;
   isStillEligible(sessionId: string): Promise<boolean>;
@@ -24,6 +27,9 @@ export interface StartupInterruptedAutoResumeDeps {
   parkForNetworkRecovery(sessionId: string): Promise<boolean>;
   onBatchScheduled?(sessionIds: readonly string[]): void;
   onDispatchSettled?(sessionId: string, continued: boolean): void;
+  onNetworkWaiting?(sessionId: string): void;
+  onNetworkRestored?(): void;
+  now(): number;
   setTimer(fn: () => void, delayMs: number): unknown;
   clearTimer(handle: unknown): void;
   log(message: string, fields?: Record<string, unknown>): void;
@@ -33,6 +39,12 @@ export class StartupInterruptedAutoResumeRunner {
   private readonly timers = new Map<string, unknown>();
   private readonly stopped = new Set<string>();
   private readonly covering = new Set<string>();
+  private readonly waitingWorkers = new Set<string>();
+  private networkTimer: unknown = null;
+  private networkProbePending = false;
+  private networkChangedDuringProbe = false;
+  private networkProbeStep = 0;
+  private networkDeadline = 0;
   private pendingDispatches = 0;
   private settledWaiters: Array<() => void> = [];
   private cancelled = false;
@@ -45,6 +57,9 @@ export class StartupInterruptedAutoResumeRunner {
       this.deps.clearTimer(handle);
     }
     this.timers.clear();
+    this.waitingWorkers.clear();
+    this.covering.clear();
+    this.clearNetworkTimer();
     this.pendingDispatches = 0;
     this.flushSettledWaiters();
   }
@@ -52,10 +67,32 @@ export class StartupInterruptedAutoResumeRunner {
   cancelSession(sessionId: string): void {
     this.stopped.add(sessionId);
     this.covering.delete(sessionId);
+    if (this.waitingWorkers.delete(sessionId)) {
+      if (this.waitingWorkers.size === 0) this.clearNetworkTimer();
+      this.deps.onDispatchSettled?.(sessionId, false);
+      return;
+    }
     if (!this.timers.has(sessionId)) return;
     this.deps.clearTimer(this.timers.get(sessionId));
     this.timers.delete(sessionId);
     this.settle(sessionId, false);
+  }
+
+  cancelWaitingWorker(sessionId: string): void {
+    if (this.isWaitingForNetwork(sessionId)) this.cancelSession(sessionId);
+  }
+
+  isWaitingForNetwork(sessionId: string): boolean {
+    return this.waitingWorkers.has(sessionId);
+  }
+
+  notifyNetworkChanged(): void {
+    if (this.waitingWorkers.size === 0) return;
+    if (this.networkProbePending) {
+      this.networkChangedDuringProbe = true;
+      return;
+    }
+    this.scheduleNetworkProbe(0);
   }
 
   isCovering(sessionId: string): boolean {
@@ -86,11 +123,12 @@ export class StartupInterruptedAutoResumeRunner {
     if (rawCandidates.length === 0) return { mode: 'none', count: 0 };
 
     const ordered = [...rawCandidates].sort((a, b) => b.interruptedAt - a.interruptedAt);
-    const verdicts = await Promise.all(ordered.map(async ({ sessionId }) => (
-      await this.deps.isEligible(sessionId).catch(() => false)
-      && !(await this.deps.isAutoResumeStopped(sessionId).catch(() => false))
-    )));
+    const verdicts = await Promise.all(ordered.map(async ({ sessionId }) => {
+      const verdict = await this.deps.isEligible(sessionId).catch(() => false);
+      return verdict && !(await this.deps.isAutoResumeStopped(sessionId).catch(() => false)) ? verdict : false;
+    }));
     const candidates = ordered.filter((_, index) => verdicts[index]).map(({ sessionId }) => sessionId);
+    const workers = new Set(ordered.filter((_, index) => verdicts[index] === 'worker').map(({ sessionId }) => sessionId));
     if (this.cancelled || candidates.length === 0) {
       return { mode: 'none', count: 0 };
     }
@@ -100,31 +138,32 @@ export class StartupInterruptedAutoResumeRunner {
     if (this.cancelled || !eligible.length) return { mode: 'none', count: 0 };
 
     if (online) {
-      this.pendingDispatches = eligible.length;
-      this.deps.onBatchScheduled?.(eligible);
-      eligible.forEach((sessionId, index) => {
-        if (this.stopped.has(sessionId)) { this.settle(sessionId, false); return; }
-        this.covering.add(sessionId);
-        const delayMs = Math.min(
-          index * NETWORK_RECOVERY_STAGGER_STEP_MS,
-          NETWORK_RECOVERY_STAGGER_MAX_MS,
-        );
-        const handle = this.deps.setTimer(() => {
-          if (!this.timers.delete(sessionId)) return;
-          void this.dispatchStaggeredResume(sessionId);
-        }, delayMs);
-        this.timers.set(sessionId, handle);
-      });
-      this.deps.log('startup interrupted auto-resume scheduled (online)', {
-        count: eligible.length,
-      });
-      return { mode: 'resumed', count: eligible.length };
+      const reachable = await Promise.all(eligible.map(id =>
+        !workers.has(id) || this.deps.isStillEligible(id).catch(() => false)));
+      const batch = eligible.filter((id, index) => reachable[index] && !this.stopped.has(id));
+      if (this.cancelled || batch.length === 0) return { mode: 'none', count: 0 };
+      this.deps.onBatchScheduled?.(batch);
+      this.scheduleDispatches(batch);
+      this.deps.log('startup interrupted auto-resume scheduled (online)', { count: batch.length });
+      return { mode: 'resumed', count: batch.length };
+    }
+
+    const waiting = eligible.filter(id => workers.has(id));
+    if (waiting.length > 0) {
+      this.networkDeadline = this.deps.now() + NETWORK_RECOVERY_MAX_WAIT_MS;
+      for (const id of waiting) {
+        this.waitingWorkers.add(id);
+        this.covering.add(id);
+      }
+      this.deps.onBatchScheduled?.(waiting);
+      for (const id of waiting) this.deps.onNetworkWaiting?.(id);
+      this.scheduleNetworkProbe(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
     }
 
     let parked = 0;
     for (const sessionId of eligible) {
       if (this.cancelled) break;
-      if (this.stopped.has(sessionId)) continue;
+      if (workers.has(sessionId) || this.stopped.has(sessionId)) continue;
       const ok = await this.deps.parkForNetworkRecovery(sessionId).catch((error) => {
         this.deps.log('startup interrupted auto-resume park failed', {
           sessionId,
@@ -132,16 +171,73 @@ export class StartupInterruptedAutoResumeRunner {
         });
         return false;
       });
-      if (ok && !this.stopped.has(sessionId)) {
+      if (ok && !this.cancelled && !this.stopped.has(sessionId)) {
         parked += 1;
         this.covering.add(sessionId);
       }
     }
+    const waitingWorkers = waiting.filter(id => this.covering.has(id)).length;
     this.deps.log('startup interrupted auto-resume parked for network recovery (offline)', {
       eligible: eligible.length,
       parked,
+      waitingWorkers,
     });
-    return parked > 0 ? { mode: 'waiting-network', count: parked } : { mode: 'none', count: 0 };
+    const count = parked + waitingWorkers;
+    return count > 0 ? { mode: 'waiting-network', count } : { mode: 'none', count: 0 };
+  }
+
+  private clearNetworkTimer(): void {
+    if (this.networkTimer === null) return;
+    this.deps.clearTimer(this.networkTimer);
+    this.networkTimer = null;
+  }
+
+  private scheduleNetworkProbe(delay: number): void {
+    this.clearNetworkTimer();
+    this.networkTimer = this.deps.setTimer(() => {
+      this.networkTimer = null;
+      void this.probeWaitingWorkers();
+    }, Math.max(0, Math.min(delay, this.networkDeadline - this.deps.now())));
+  }
+
+  private releaseExpiredOrDisabledWorkers(): boolean {
+    if (this.deps.now() < this.networkDeadline && this.deps.isAutoResumeEnabled()) return false;
+    for (const id of this.waitingWorkers) this.cancelSession(id);
+    return true;
+  }
+
+  private async probeWaitingWorkers(): Promise<void> {
+    if (this.waitingWorkers.size === 0 || this.releaseExpiredOrDisabledWorkers()) return;
+    this.networkProbePending = true;
+    const online = await this.deps.probeConnectivity().catch(() => false);
+    this.networkProbePending = false;
+    if (this.waitingWorkers.size === 0 || this.releaseExpiredOrDisabledWorkers()) return;
+    if (online) {
+      const workers = [...this.waitingWorkers];
+      this.waitingWorkers.clear();
+      this.deps.onNetworkRestored?.();
+      this.scheduleDispatches(workers);
+      return;
+    }
+    const delay = this.networkChangedDuringProbe ? NETWORK_RECOVERY_EVENT_DEBOUNCE_MS
+      : NETWORK_RECOVERY_PROBE_BACKOFF_MS[this.networkProbeStep]!;
+    this.networkChangedDuringProbe = false;
+    this.networkProbeStep = Math.min(this.networkProbeStep + 1, NETWORK_RECOVERY_PROBE_BACKOFF_MS.length - 1);
+    this.scheduleNetworkProbe(delay);
+  }
+
+  private scheduleDispatches(sessionIds: readonly string[]): void {
+    this.pendingDispatches += sessionIds.length;
+    sessionIds.forEach((sessionId, index) => {
+      if (this.stopped.has(sessionId)) { this.settle(sessionId, false); return; }
+      this.covering.add(sessionId);
+      const delayMs = Math.min(index * NETWORK_RECOVERY_STAGGER_STEP_MS, NETWORK_RECOVERY_STAGGER_MAX_MS);
+      const handle = this.deps.setTimer(() => {
+        if (!this.timers.delete(sessionId)) return;
+        void this.dispatchStaggeredResume(sessionId);
+      }, delayMs);
+      this.timers.set(sessionId, handle);
+    });
   }
 
   private async dispatchStaggeredResume(sessionId: string): Promise<void> {

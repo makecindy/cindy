@@ -4,6 +4,7 @@ import { ScriptTarget, transpileModule } from 'typescript';
 interface StartupInterruptedEntry {
   online(id: string, isWorkerProviderReachable?: (agentDeviceId: string) => Promise<boolean>): Promise<boolean>;
   offline(id: string): Promise<boolean>;
+  classify(id: string): Promise<boolean | 'worker'>;
 }
 
 export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): StartupInterruptedEntry {
@@ -19,7 +20,9 @@ export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): 
     : '';
   const program = transpileModule(
     source.slice(start, end) + workerBinding
-      + 'return {online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery};',
+      + 'return {online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery,'
+      + 'classify: typeof classifyStartupInterruptedCandidate === "function" '
+      + '? classifyStartupInterruptedCandidate : isStartupInterruptedCandidateEligible};',
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
   return new Function(...Object.keys(bindings), program)(...Object.values(bindings)) as StartupInterruptedEntry;
