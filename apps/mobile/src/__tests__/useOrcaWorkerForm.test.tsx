@@ -25,6 +25,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 vi.mock('@/session/ContextSheetCollabView', () => ({ canSubmitOrcaWorkerForm: () => true }));
 
 const { orcaLeadModelDefaultFromSession, useOrcaWorkerForm } = await import('@/session/useSessionOrcaCollab');
+const { resetAgentCapabilitiesCache } = await import('@/session/agentCapabilitiesCache');
 const { resetOrcaWorkerCreationPrefsMemory, saveOrcaWorkerCreationPrefs, defaultOrcaWorkerCreationPrefs, readOrcaWorkerCreationPrefs } =
   await import('@/session/orcaWorkerPrefs');
 
@@ -414,6 +415,7 @@ const workerRow = (id: string) => ({
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   storage.clear();
+  resetAgentCapabilitiesCache();
   resetOrcaWorkerCreationPrefsMemory();
   latest = null;
   root = createRoot(document.createElement('div'));

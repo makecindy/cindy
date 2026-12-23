@@ -327,13 +327,28 @@ test('a background tidy run that saw a hold come and go refuses its remaining wr
   assert.deepEqual([f.demoted.length, f.warnings.length], [2, 1]);
 });
 
-test('the runtime exposes only the restore, policy and tidy surfaces and never the startup, scan or run controls', async t => {
-  const f = await fixture(t);
+test('the runtime exposes only the restore, policy and authorized manual tidy surfaces and never startup or scan controls', async t => {
+  const f = await fixture(t, { inspectModel: true });
+  const commands = f.runtime.forCall(f.call());
   assert.deepEqual(Object.keys(f.runtime).sort(), ['forCall', 'handlers', 'retire', 'startTidy']);
   assert.deepEqual(Object.keys(f.runtime.handlers), [TURN_CHANGE_SET_APPLY]);
-  assert.deepEqual(Object.keys(f.runtime.forCall(f.call())).sort(), ['getPolicy', 'setPolicy', 'tidyCadence', 'tidyStatus']);
+  assert.deepEqual(Object.keys(commands).sort(), ['getPolicy', 'setPolicy', 'tidyCadence', 'tidyRun', 'tidyStatus']);
+  await assert.rejects(commands.tidyRun(), /Memory tidy scheduler unavailable/);
+  assert.equal(fs.existsSync(f.tidyFile), false);
+  f.runtime.startTidy();
+  assert.throws(() => f.runtime.forCall(f.call('retired-doc')), /Original document retired/);
+  f.setHold('Desktop is using this profile');
+  await assert.rejects(f.runtime.forCall(f.call()).tidyRun(), /WRITER_STILL_RUNNING/);
+  assert.deepEqual([f.demoted.length, fs.existsSync(f.tidyFile)], [0, false]);
+  f.setHold(null);
+  const ran = await f.runtime.forCall(f.call()).tidyRun();
+  assert.equal(ran.outcome, 'skipped');
+  assert.deepEqual([f.demoted.length, fs.existsSync(f.tidyFile)], [1, true]);
+  assert.equal(typeof JSON.parse(fs.readFileSync(f.tidyFile, 'utf8')).baselineAt, 'number');
+  const stale = f.runtime.forCall(f.call());
   f.dropLease();
   assert.throws(() => f.runtime.forCall(f.call()), /retired/);
+  await assert.rejects(stale.tidyRun(), /retired/);
 });
 
 test('a new sign-in generation for the same account retires the runtime before any policy write', async t => {

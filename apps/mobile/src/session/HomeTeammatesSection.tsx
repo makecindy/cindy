@@ -25,7 +25,7 @@ import { useChatClient } from '@/chat/useChatServer';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
-import { CLOUD_ROW_REVISION, cloudActorForRow, cloudCompanionRows } from '@/chat/cloudCompanion';
+import { cloudActorForRow, cloudCompanionRows } from '@/chat/cloudCompanion';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { isRemoteResourceUnread, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
@@ -59,7 +59,14 @@ import { SwipeableSectionHeader } from './SwipeableSectionHeader';
 import type { SwipeRowRegistry } from './swipeRowRegistry';
 import { useTeammateCreateController } from './TeammateCreateController';
 import { useTeammateEntries, useTeammateRowRenderer, type TeammateListEntry } from './TeammateList';
-import { cloudCompanionRoute, hostSupportsTeammatePin, hostTeammatePinState, type TeammatePinState } from './teammateNavigation';
+import {
+  cloudCompanionRoute,
+  hasTeammateConversation,
+  hostSupportsTeammatePin,
+  hostTeammatePinState,
+  shouldOpenCloudCompanionRoute,
+  type TeammatePinState,
+} from './teammateNavigation';
 import { botPinFallbackKey, useTeammateLocalPins } from './teammatePinStore';
 import { dedupeMigratedTeammateRows } from './companionHomeResolution';
 import { taskTeammateKey } from './teammateTaskSource';
@@ -354,13 +361,21 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     const onOpened = summary && summary.unreadDoneCount > 0
       ? () => { acknowledgeMobilePartnerTaskDone(user?.id ?? '', ackKey, summary.unreadDoneKeys); }
       : undefined;
-    const actor = cloud.supported && (row.item.revision === CLOUD_ROW_REVISION || !roster.isOnline(row.host))
-      ? cloudActorForRow(cloud.actors, row) : null;
-    if (actor) {
+    const actor = cloud.supported ? cloudActorForRow(cloud.actors, row) : null;
+    const online = roster.isOnline(row.host);
+    const pending = roster.isHostPending?.(row.host);
+    if (actor && shouldOpenCloudCompanionRoute(row, {
+      cloudSupported: cloud.supported,
+      hasCloudActor: true,
+      online,
+      pending,
+    })) {
       Keyboard.dismiss();
       const route = cloudCompanionRoute(row, actor.id, i18n.language);
       if (onOpened) push(route, onOpened);
       else push(route);
+    } else if (!online && hasTeammateConversation(row)) {
+      void navigation.openTeammate(row, { watchForOffline: true, onOpened });
     } else if (onOpened) void navigation.openTeammate(row, { onOpened });
     else void navigation.openTeammate(row);
   };
@@ -498,7 +513,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     if (groups.error) void groups.refresh();
     if (cloud.error) void refreshCloud();
   }, [cloud.error, groups, refreshCloud, roster]);
-  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [optionsPresentation, setOptionsPresentation] = useState<symbol | null>(null);
+  const optionsOpen = optionsPresentation !== null;
   const [hiddenGroupsOwner, setHiddenGroupsOwner] = useState<string | null>(null);
   const hiddenGroupsOpen = canRecoverGroups && hiddenGroupsOwner === owner;
   const openHiddenGroups = useCallback(() => {
@@ -514,10 +530,11 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   }, [owner, closeHiddenGroups]);
   const openOptions = useCallback(() => {
     swipeRegistry?.closeOpenRow();
-    setOptionsOpen(true);
+    pendingOptionsAction.current = null;
+    setOptionsPresentation(Symbol());
   }, [swipeRegistry]);
   const closeOptions = useCallback(() => {
-    setOptionsOpen(false);
+    setOptionsPresentation(null);
   }, []);
   const handleOptionsClosed = useCallback(() => {
     const action = pendingOptionsAction.current;
@@ -526,7 +543,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   }, []);
   const runAfterOptionsClose = useCallback((action: () => void) => {
     pendingOptionsAction.current = action;
-    setOptionsOpen(false);
+    setOptionsPresentation(null);
   }, []);
   const selectViewMode = useCallback((mode: HomeTeammatesViewMode) => {
     if (!onChangeViewMode) return;
@@ -575,6 +592,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           sfSymbol: 'eye',
           icon: Eye,
           testID: 'home.teammatesOptions.hiddenGroups',
+          closesOnSelect: true,
           onPress: () => runAfterOptionsClose(openHiddenGroups),
         }],
       });
@@ -590,6 +608,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           icon: RefreshCw,
           disabled: retrying,
           testID: 'home.teammatesOptions.retry',
+          closesOnSelect: true,
           onPress: () => runAfterOptionsClose(retry),
         }],
       });
@@ -793,6 +812,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             title={title}
             sections={optionSections}
             testID="home.teammatesOptionsSheet"
+            presentationKey={optionsPresentation}
             onClose={closeOptions}
             onClosed={handleOptionsClosed}
           />

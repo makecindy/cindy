@@ -5,6 +5,7 @@ import {
   parseSharedTaskPeer,
   sharedTaskHostPeer,
   startSharedTaskListPoller,
+  type SharedTaskGuestList,
   type SharedTaskListItem,
 } from '@cindy/device-link';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -50,9 +51,13 @@ export function useSharedTaskTasks(): void {
       const bypassAllCooldown = bypassNextPoll;
       bypassNextPoll = false;
       try {
-        const sharedTasks = await window.electronAPI.sharedTask.account({ action: 'list', ...(fresh ? { fresh: true } : {}) }) as SharedTaskListItem[];
+        const result = await window.electronAPI.sharedTask.account({
+          action: 'list', includePendingGuests: true, ...(fresh ? { fresh: true } : {}),
+        }) as SharedTaskGuestList | SharedTaskListItem[];
         if (!currentOwner()) return null;
+        const sharedTasks = Array.isArray(result) ? result : result.sharedTasks;
         const current = new Set(sharedTasks.map((sharedTask) => sharedTaskHostPeer(sharedTask.sharedTaskId, sharedTask.hostDeviceId)));
+        if (!Array.isArray(result)) for (const peer of result.pendingGuestPeers) current.add(peer);
         for (const id of remoteProjectsStore.getAllDeviceIds()) {
           if (!parseSharedTaskPeer(id) || current.has(id)) continue;
           linked.delete(id);

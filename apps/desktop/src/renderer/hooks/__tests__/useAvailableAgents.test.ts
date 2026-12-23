@@ -67,6 +67,33 @@ describe('useAvailableAgents roster cache', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
+  it('offers a retry only after an enabled lookup has failed and recovers without a focus change', async () => {
+    const pending = deferred<RuntimeAgentKind[]>();
+    const { api } = installMakerApi();
+    api.listAvailableAgents.mockRejectedValueOnce(new Error('initial roster unavailable'))
+      .mockReturnValueOnce(pending.promise);
+    const { useAvailableAgents } = await import('../useAvailableAgents');
+    const view = renderHook(({ enabled }) => useAvailableAgents(null, enabled), { initialProps: { enabled: false } });
+    expect(view.result.current.retry).toBeUndefined();
+    expect(api.listAvailableAgents).not.toHaveBeenCalled();
+    view.rerender({ enabled: true });
+    expect(view.result.current.loading).toBe(true);
+    expect(view.result.current.retry).toBeUndefined();
+    await waitFor(() => expect(view.result.current.loading).toBe(false));
+    expect(view.result.current.loaded).toBe(false);
+    expect(view.result.current.retry).toEqual(expect.any(Function));
+    expect(api.listAvailableAgents).toHaveBeenCalledTimes(1);
+    act(() => view.result.current.retry?.());
+    expect(view.result.current.loading).toBe(true);
+    expect(view.result.current.retry).toBeUndefined();
+    expect(api.listAvailableAgents).toHaveBeenCalledTimes(2);
+    await act(async () => { pending.resolve(['pi']); });
+    await waitFor(() => expect(view.result.current.loaded).toBe(true));
+    expect(view.result.current.availableVendors).toEqual(new Set(['pi']));
+    expect(view.result.current.retry).toBeUndefined();
+    expect(api.listAvailableAgents).toHaveBeenCalledTimes(2);
+  });
+
   it('finishes failed lookups without treating the unknown roster as authoritative', async () => {
     const pending = deferred<RuntimeAgentKind[]>();
     const { api, listeners } = installMakerApi();

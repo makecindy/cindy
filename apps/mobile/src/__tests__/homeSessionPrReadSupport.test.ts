@@ -798,6 +798,34 @@ describe('PR status synchronization, push updates and periodic refresh clock', (
     expect(acceptMobilePrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: 1 }, 'u1')).toBe(true);
   });
 
+  it('bounds truncated fallback reads, skips hidden rows and reuses only the size hint across relinks', async () => {
+    const batch = Array.from({ length: 2_000 }, () => ref);
+    let visible = true;
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const remote = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'git-context:pr-refs:list-all') return batch;
+      await wait;
+      return [];
+    });
+    const invoke = guardPrReads(remote as never, () => 'gen-big');
+    const read = (session: string, generation: string) => loadHomeSessionPr(
+      invoke, 'large-pc', session, null, false, false, false,
+      { batchGenerationKey: generation, shouldContinue: () => visible },
+    );
+    const requests = Array.from({ length: 17 }, (_, i) => read('s' + i, 'gen-big'));
+    await vi.waitFor(() => expect(remote.mock.calls.filter(([, c]) => c === REFS)).toHaveLength(2));
+    visible = false;
+    release();
+    await Promise.all(requests);
+    expect(remote.mock.calls.filter(([, c]) => c === REFS)).toHaveLength(2);
+    expect(requests[16].isCancelled()).toBe(true);
+    visible = true;
+    await read('s16', 'gen-reconnected');
+    expect(remote.mock.calls.filter(([, c]) => c === REFS)).toHaveLength(3);
+    expect(remote.mock.calls.filter(([, c]) => c === 'git-context:pr-refs:list-all')).toHaveLength(1);
+  });
+
   it('caches truncated list-all responses past 10s so large hosts do not re-download 2000 rows every 10s', async () => {
     vi.useFakeTimers();
     try {

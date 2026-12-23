@@ -1,5 +1,7 @@
+import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 
+import { isGatewayBudgetRejection } from '../../shared/usageLimitRecovery.js';
 import { hasUserVisibleText } from '../../shared/visibleText.js';
 import type { AgentInputToolLoopDetails, ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
@@ -18,6 +20,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 
 export interface InterruptedTurnErrorSignals {
+  actionRequired?: AcpActionRequiredDetails;
   errorInstanceId?: string;
   message?: string;
   sdkError?: string;
@@ -310,7 +313,8 @@ export function shouldPreserveWaitingRuntimeRebuildAutoResume(input: {
 }
 
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
-  if (isOAuthAccountPoolUnavailableError(signals)) return false;
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (isOAuthAccountPoolUnavailableError(signals) || isGatewayBudgetRejection(signals)) return false;
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||

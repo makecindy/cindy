@@ -1,3 +1,4 @@
+import { ModelSwitchFailure } from "./ModelSwitchFailure";
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { knownMobileDeviceName } from "@/device-link/deviceName";
@@ -87,16 +88,14 @@ import {
   type MobileModelConfiguration,
   type MobileModelFavorite,
 } from "./unifiedMobileModels";
-import {
-  useDraftModelMemoryVersion,
-  type MobileModelMemoryAccessors,
-} from "./draftModelMemory";
+import { useDraftModelMemoryVersion } from "./draftModelMemory";
+import { mergedModelMemory, modelSourceOf } from "./mergedModelMemory";
+import type { MobileModelMemoryAccessors } from "./modelMemoryStore";
 import {
   hydrateRemoteAgentModelMemory,
   remoteAgentModelMemoryFor,
   useRemoteAgentModelMemoryVersion,
 } from "./remoteAgentModelMemory";
-import { useSessionModelMirrorVersion } from "./sessionModelMirror";
 import { UnifiedModelPickerView } from "./UnifiedModelPickerView";
 import { budgetRowDisabled, presentPickerPrice } from "./modelPickerRows";
 import { mobileCycleQuota, mobileWeeklyQuota } from "./mobileModelRowPresentation";
@@ -122,6 +121,14 @@ import {
   type HostModelGroupsPayload,
 } from "./sourceRouteProviders";
 
+type PluginEngineModelChoice = Pick<UnifiedMobilePluginEngineRow, "providerId" | "deviceId" | "modelId">;
+
+interface FavoriteTarget {
+  source: string | null;
+  modelId: string;
+  matches(item: MobileModelFavorite): boolean;
+}
+
 const NO_REMOTE_CATALOGS: readonly RemoteAgentCatalog[] = [];
 const BRAND_ALL = "all";
 const MODEL_BRAND_TABS_FROM = 3;
@@ -135,50 +142,70 @@ function scopeDeviceId(scope: string): string {
   }
 }
 
-function remoteParameterOverride(
+function seedCapsFromCache(
+  deviceId: string,
+  agents: readonly AgentKind[],
+  activeAgentKind: AgentKind,
+  activeCapabilities: MobileAgentCapabilities | null,
+): Partial<Record<AgentKind, MobileAgentCapabilities>> {
+  const seeded: Partial<Record<AgentKind, MobileAgentCapabilities>> = {};
+  if (deviceId) {
+    for (const agent of agents) {
+      const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agent));
+      if (cached) seeded[agent] = cached;
+    }
+  }
+  if (activeCapabilities) {
+    seeded[activeAgentKind] = activeCapabilities;
+  }
+  return seeded;
+}
+
+const wireModelIdOf = (entry: UnifiedModelEntry, agent: AgentKind) =>
+  entry.capabilities[agent]?.wireModelId ?? entry.modelId;
+
+function hasRememberedParameters(
   memory: MobileModelMemoryAccessors | undefined,
   entry: UnifiedModelEntry,
   agents: readonly AgentKind[],
-  target?: { providerId: string; modelId: string },
 ): boolean {
-  if (!memory) return false;
-  return agents.some((agent) => {
-    const capability = entry.capabilities[agent];
-    if (!capability) return false;
-    const providerId = target?.providerId ?? entry.providerId;
-    const modelId = target?.modelId ?? capability.wireModelId;
-    const effort = memory.getEffort(agent, providerId, modelId);
-    const fast = memory.getFast(agent, providerId, modelId);
-    return (
-      (effort !== undefined &&
-        (!!memory.clearEffort ||
-          effort !== (capability.defaultEffort ?? capability.efforts[0] ?? ""))) ||
-      (fast !== undefined && (!!memory.clearFast || fast))
+  return !!memory && agents.some((agent) => {
+    const modelId = entry.capabilities[agent]?.wireModelId;
+    return modelId !== undefined && (
+      memory.getEffort(agent, entry.providerId, modelId) !== undefined ||
+      memory.getFast(agent, entry.providerId, modelId) !== undefined
     );
   });
 }
 
-function rememberRemoteParameters(
+function rememberParameters(
   memory: MobileModelMemoryAccessors | undefined,
-  entry: UnifiedModelEntry,
-  config: MobileModelConfiguration,
-  agents: readonly AgentKind[],
-  reset: boolean,
+  next: MobileModelConfiguration,
+  previous: MobileModelConfiguration,
 ): void {
   if (!memory) return;
-  if (reset) {
-    for (const agent of agents) {
-      const capability = entry.capabilities[agent];
-      if (!capability) continue;
-      memory.clearEffort?.(agent, entry.providerId, capability.wireModelId);
-      memory.clearFast?.(agent, entry.providerId, capability.wireModelId);
-    }
-    return;
+  const { agent, providerId, modelId, effort, fast } = next;
+  const switchedAgent = agent !== previous.agent;
+  if (effort && (switchedAgent || effort !== previous.effort)) memory.setEffort(agent, providerId, modelId, effort);
+  if (switchedAgent || fast !== previous.fast) memory.setFast(agent, providerId, modelId, fast);
+}
+
+function forgetParameters(
+  memory: MobileModelMemoryAccessors | undefined,
+  entry: UnifiedModelEntry,
+  agents: readonly AgentKind[],
+): void {
+  for (const agent of agents) {
+    const capability = entry.capabilities[agent];
+    if (!capability) continue;
+    memory?.clearEffort(
+      agent,
+      entry.providerId,
+      capability.wireModelId,
+      capability.defaultEffort ?? capability.efforts[0],
+    );
+    memory?.clearFast(agent, entry.providerId, capability.wireModelId, false);
   }
-  if (config.effort) {
-    memory.setEffort(config.agent, entry.providerId, config.modelId, config.effort);
-  }
-  memory.setFast(config.agent, entry.providerId, config.modelId, config.fast);
 }
 const NO_PROVIDER_GROUPS: MobileProviderGroups = {
   hidden: new Set(),
@@ -241,8 +268,9 @@ export interface UnifiedMobilePickerBaseOptions {
     | "selectedFastMode"
   >;
   scope: string;
+  capabilitiesDeviceId?: string | null;
   agents: readonly AgentKind[];
-  loadCapabilities(agent: AgentKind): Promise<MobileAgentCapabilities>;
+  loadCapabilities(agent: AgentKind, isCurrent: () => boolean): Promise<MobileAgentCapabilities>;
   onSelect(
     configuration: MobileModelConfiguration,
     source?: { deviceId: string | null },
@@ -332,6 +360,10 @@ export interface UnifiedMobileQuickOptions {
   efforts: readonly string[];
   speeds: readonly ("standard" | "fast" | "ultrafast")[];
 }
+export interface UnifiedMobileRowFavorite<Row> {
+  savedOf(row: Row): boolean | null;
+  onToggle(row: Row): void;
+}
 export interface UnifiedMobileQuota {
   remaining?: number;
   cycleRemaining?: number;
@@ -417,6 +449,7 @@ export interface UnifiedMobilePickerViewProps {
     onSelect(row: UnifiedMobilePluginEngineRow, effort?: PluginEngineEffort): void;
     onOptions?(row: UnifiedMobilePluginEngineRow): void;
     onQuickEffort?(row: UnifiedMobilePluginEngineRow, effort: PluginEngineEffort): void;
+    favorite?: UnifiedMobileRowFavorite<UnifiedMobilePluginEngineRow>;
   };
   subTabs?: {
     label: string;
@@ -427,10 +460,12 @@ export interface UnifiedMobilePickerViewProps {
   rowQuick?: {
     optionsOf(row: UnifiedMobileRow): UnifiedMobileQuickOptions | null;
     onChange(row: UnifiedMobileRow, config: MobileModelConfiguration): void;
+    favorite?: UnifiedMobileRowFavorite<UnifiedMobileRow>;
   };
   busy: boolean;
   selectingModelKey?: string;
   error: string | null;
+  errorDisclosure?: { label: string; onPress(): void; expanded: boolean };
   loading: boolean;
   emptyHint: string;
   onSelect(row: UnifiedMobileRow): void;
@@ -562,7 +597,6 @@ function UnifiedModelPickerSheetBody(
   const prefs = useMobileModelPreferences(p.unified.scope, p.visible, p.unified.preferenceScope === 'request');
   const rememberRemote = p.unified.preferenceScope !== 'request';
   const draftMemoryVersion = useDraftModelMemoryVersion();
-  const sessionMirrorVersion = useSessionModelMirrorVersion();
   const remoteMemoryVersion = useRemoteAgentModelMemoryVersion();
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
@@ -599,20 +633,27 @@ function UnifiedModelPickerSheetBody(
     original: MobileModelFavorite;
     effort: PluginEngineEffort | null;
   } | null>(null);
+  const capabilityDeviceId = p.unified.capabilitiesDeviceId ?? (p.unified.remote?.hostDeviceId || scopeDeviceId(p.unified.scope));
   const [notice, setNotice] = useState<string | null>(null);
   const [caps, setCaps] = useState<
     Partial<Record<AgentKind, MobileAgentCapabilities>>
-  >({});
+  >(() => seedCapsFromCache(capabilityDeviceId, p.unified.agents, p.agentKind, p.capabilities));
   const [pendingAction, setPendingAction] = useState<{ modelKey?: string } | null>(null);
   const lock = p.lockRef;
   const opening = useRef(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | ModelSwitchFailure | null>(null);
+  const [expandedFailure, setExpandedFailure] = useState<ModelSwitchFailure | null>(null);
+  const failure = error instanceof ModelSwitchFailure ? error : null;
+  const expanded = !!failure && failure === expandedFailure;
   const customModelGroupManaged = !!p.unified.modelGroups?.managedMeta && !p.unified.modelGroups.managedMeta.isSourceRoute;
   const modelGroupActive = customModelGroupManaged
     || (!!p.unified.modelGroups?.rows.some((row) => row.selected) && !p.unified.modelGroups?.managedMeta);
-  const pluginEngineOptions = p.unified.pluginEngines
-    ? (modelGroupActive ? { ...p.unified.pluginEngines, active: null } : p.unified.pluginEngines)
-    : undefined;
+  const pluginEngineOptions = useMemo(
+    () => p.unified.pluginEngines
+      ? (modelGroupActive ? { ...p.unified.pluginEngines, active: null } : p.unified.pluginEngines)
+      : undefined,
+    [modelGroupActive, p.unified.pluginEngines],
+  );
   const onPluginEnginesOpen = pluginEngineOptions?.onOpen;
   const onPluginEnginesOpenRef = useRef(onPluginEnginesOpen);
   onPluginEnginesOpenRef.current = onPluginEnginesOpen;
@@ -627,7 +668,6 @@ function UnifiedModelPickerSheetBody(
     pluginEnginesOpenedScopeRef.current = p.unified.scope;
     onPluginEnginesOpenRef.current?.();
   }, [p.visible, p.unified.scope, hasOnPluginEnginesOpen]);
-  const capabilityDeviceId = p.unified.remote?.hostDeviceId || scopeDeviceId(p.unified.scope);
   const hasHostProviders = p.providers.length > 0;
   const agentsKey = p.unified.agents.join(",");
   const loadCapabilitiesRef = useRef(p.unified.loadCapabilities);
@@ -663,20 +703,12 @@ function UnifiedModelPickerSheetBody(
     setPluginFavoriteEdit(null);
     setNotice(null);
     setError(null);
-    const seededCaps: Partial<Record<AgentKind, MobileAgentCapabilities>> = {};
-    if (capabilityDeviceId) {
-      for (const agent of p.unified.agents) {
-        const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(capabilityDeviceId, agent));
-        if (cached) seededCaps[agent] = cached;
-      }
-    }
-    if (p.capabilities) seededCaps[p.agentKind] = p.capabilities;
-    setCaps(seededCaps);
+    setCaps(seedCapsFromCache(capabilityDeviceId, p.unified.agents, p.agentKind, p.capabilities));
     return () => {
       opening.current += 1;
       clearCapabilityRetryTimers();
     };
-  }, [p.visible, p.unified.scope, rememberRemote, clearCapabilityRetryTimers]);
+  }, [p.visible, p.unified.scope, capabilityDeviceId, rememberRemote, clearCapabilityRetryTimers]);
   useEffect(() => {
     if (!p.visible || !capabilityDeviceId) return;
     const openGen = opening.current;
@@ -726,7 +758,7 @@ function UnifiedModelPickerSheetBody(
       }
       loadedCapabilityAgentsRef.current.add(agent);
       void loadCapabilitiesRef
-        .current(agent)
+        .current(agent, () => opening.current === openGen)
         .then((value) => {
           if (opening.current !== openGen) return;
           capabilityRetryAttemptsRef.current.delete(agent);
@@ -1219,12 +1251,27 @@ function UnifiedModelPickerSheetBody(
   };
   const routedEnginePrefIdentity = (entry: UnifiedModelEntry) =>
     isMobileSourceRouteProviderId(entry.providerId)
-      ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, entry.providerId, entry.modelId, entry.recommended)
+      ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, entry.providerId, wireModelIdOf(entry, entry.recommended), entry.recommended)
       : { providerId: entry.providerId, modelId: entry.modelId, agentDeviceId: null };
-  const routedAgentMemoryIdentity = (entry: UnifiedModelEntry, agent: AgentKind) =>
+  const memoryAt = (agentDeviceId: string | null): MobileModelMemoryAccessors | undefined =>
+    agentDeviceId
+      ? (rememberRemote ? remoteAgentModelMemoryFor(agentDeviceId) : undefined)
+      : p.modelMemory;
+  const memoryOf = (entry: UnifiedModelEntry, agentDeviceId?: string) =>
     isMobileSourceRouteProviderId(entry.providerId)
-      ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, entry.providerId, entry.modelId, agent)
-      : { providerId: entry.providerId, modelId: entry.capabilities[agent]?.wireModelId ?? entry.modelId, agentDeviceId: null };
+      ? mergedModelMemory((agent) => {
+          if (agent === "acp") return null;
+          const hit = sourceRoutes.hit(entry.providerId, wireModelIdOf(entry, agent), agent);
+          return hit && { current: { ...modelSourceOf(hit.candidate), agent }, route: hit.route };
+        }, memoryAt)
+      : memoryAt(agentDeviceId ?? null);
+  const pluginMemoryOf = ({ providerId, deviceId, modelId }: PluginEngineModelChoice) =>
+    isMobileSourceRouteProviderId(providerId)
+      ? mergedModelMemory(() => {
+          const hit = sourceRoutePluginEngines.hit(providerId, modelId);
+          return hit && { current: modelSourceOf(hit.candidate), route: hit.route };
+        }, memoryAt)
+      : memoryAt(deviceId ?? null);
   const makeRow = (
     entry: UnifiedModelEntry,
     favorite?: MobileModelFavorite,
@@ -1232,44 +1279,6 @@ function UnifiedModelPickerSheetBody(
     const provider = displayProviderById.get(entry.providerId);
     const routed = isMobileSourceRouteProviderId(entry.providerId);
     const enginePrefStored = routed ? routedEnginePrefIdentity(entry) : null;
-    const rowMemory: MobileModelMemoryAccessors | undefined = routed
-      ? (() => {
-          const targetFor = (agent: AgentKind) => {
-            const identity = routedAgentMemoryIdentity(entry, agent);
-            if (!identity) return null;
-            const baseMemory = identity.agentDeviceId
-              ? (rememberRemote ? remoteAgentModelMemoryFor(identity.agentDeviceId) : undefined)
-              : p.modelMemory;
-            return baseMemory ? { identity, baseMemory } : null;
-          };
-          return {
-            getEffort: (agent, _pid, _mid) => {
-              const target = targetFor(agent);
-              return target?.baseMemory.getEffort(agent, target.identity.providerId, target.identity.modelId);
-            },
-            setEffort: (agent, _pid, _mid, effort) => {
-              const target = targetFor(agent);
-              target?.baseMemory.setEffort(agent, target.identity.providerId, target.identity.modelId, effort);
-            },
-            getFast: (agent, _pid, _mid) => {
-              const target = targetFor(agent);
-              return target?.baseMemory.getFast(agent, target.identity.providerId, target.identity.modelId);
-            },
-            setFast: (agent, _pid, _mid, fast) => {
-              const target = targetFor(agent);
-              target?.baseMemory.setFast(agent, target.identity.providerId, target.identity.modelId, fast);
-            },
-            clearEffort: (agent, _pid, _mid) => {
-              const target = targetFor(agent);
-              target?.baseMemory.clearEffort?.(agent, target.identity.providerId, target.identity.modelId);
-            },
-            clearFast: (agent, _pid, _mid) => {
-              const target = targetFor(agent);
-              target?.baseMemory.clearFast?.(agent, target.identity.providerId, target.identity.modelId);
-            },
-          };
-        })()
-      : p.modelMemory;
     const selected =
       entry.providerId === sourceId && matchesEntry(entry, activeModelIdForMatch);
     const pendingLive =
@@ -1287,7 +1296,7 @@ function UnifiedModelPickerSheetBody(
             ? prefs.value.engines[modelKey(enginePrefStored.providerId, enginePrefStored.modelId)]
             : undefined)
         : prefs.value.engines[modelKey(entry.providerId, entry.modelId)],
-      memory: rowMemory,
+      memory: memoryOf(entry),
       fastCapable,
     });
     return {
@@ -1428,7 +1437,6 @@ function UnifiedModelPickerSheetBody(
     remoteListedProviderIdsByCatalog,
   } = useMemo(() => {
     void draftMemoryVersion;
-    void sessionMirrorVersion;
     void remoteMemoryVersion;
     const allRowsBuilt = entries.map((entry) => makeRow(entry));
     const hiddenIndividuallyRowsBuilt = hiddenIndividuallyEntries.map((entry) => makeRow(entry));
@@ -1468,7 +1476,7 @@ function UnifiedModelPickerSheetBody(
             ? { ...selection, providerId: directory.sourceId ?? "" }
             : undefined,
           pinned: p.existingSessionRoute ? p.agentKind : undefined,
-          memory: rememberRemote ? remoteAgentModelMemoryFor(catalog.deviceId) : undefined,
+          memory: memoryAt(catalog.deviceId),
           fastCapable: () => true,
         });
       const details = describe(entry, config, catalog.providers, catalog.deviceId);
@@ -1545,10 +1553,10 @@ function UnifiedModelPickerSheetBody(
       modelQuota: pluginEngineModelQuotaLocal,
     };
     const mergedFavoriteRow = (item: MobileModelFavorite, entry: UnifiedModelEntry, deviceId?: string) => {
-      const merged = sourceRoutes.mergedOf(entry.providerId, entry.capabilities[item.agent]?.wireModelId ?? entry.modelId, deviceId);
+      const merged = sourceRoutes.mergedOf(entry.providerId, wireModelIdOf(entry, item.agent), deviceId);
       if (!merged) return null;
       const mergedEntry = resolveStoredModelEntry(entries, merged.providerId, merged.modelId);
-      return mergedEntry && sourceRoutes.hit(mergedEntry.providerId, mergedEntry.modelId, item.agent)
+      return mergedEntry && sourceRoutes.hit(mergedEntry.providerId, wireModelIdOf(mergedEntry, item.agent), item.agent)
         ? makeRow(mergedEntry, item)
         : null;
     };
@@ -1676,7 +1684,6 @@ function UnifiedModelPickerSheetBody(
     rememberRemote,
     remoteConfigs,
     draftMemoryVersion,
-    sessionMirrorVersion,
     remoteMemoryVersion,
     prefs.value,
     quotas,
@@ -1930,8 +1937,11 @@ function UnifiedModelPickerSheetBody(
     t,
   ]);
   const showOther = otherExpanded ?? (!!deferredTrimmed || selectedInOther);
-  const pluginEffortKey = (choice: { providerId: string; deviceId?: string | null }, modelId: string) =>
-    `${pluginEngineChoiceKey(choice)}#${modelId}`;
+  const pluginEffortKey = (choice: PluginEngineModelChoice) =>
+    `${pluginEngineChoiceKey(choice)}#${choice.modelId}`;
+  const rememberedPluginEffort = (choice: PluginEngineModelChoice) =>
+    pluginEfforts.get(pluginEffortKey(choice))
+      ?? pluginMemoryOf(choice)?.getEffort("acp", choice.providerId, choice.modelId);
   const pluginEngineQuotaOf = (choiceKey: string, focus?: Parameters<typeof formatPluginEnginePickerQuota>[5]) =>
     formatPluginEnginePickerQuota(
       pluginEngineQuotas?.[choiceKey],
@@ -1999,14 +2009,12 @@ function UnifiedModelPickerSheetBody(
           modelQuota: pluginEngineModelQuota,
         },
       ).map((group) => {
-        const rowsWithOverrides = pluginEfforts.size
-          ? group.rows.map((pluginRow) => {
-              if (pluginRow.selected) return pluginRow;
-              const override = pluginEfforts.get(pluginEffortKey(pluginRow, pluginRow.modelId));
-              if (!override || !pluginRow.efforts.includes(override)) return pluginRow;
-              return { ...pluginRow, effort: override, effortLabel: pluginEngineLabels.effort(override) };
-            })
-          : group.rows;
+        const rowsWithOverrides = group.rows.map((pluginRow) => {
+          if (pluginRow.selected) return pluginRow;
+          const remembered = rememberedPluginEffort(pluginRow);
+          const effort = pluginRow.efforts.find((offered) => offered === remembered);
+          return effort ? { ...pluginRow, effort, effortLabel: pluginEngineLabels.effort(effort) } : pluginRow;
+        });
         const mixedPlugin = !group.deviceId ? mixedQuota(group.providerId) : undefined;
         const quota = mixedPlugin
           ? {
@@ -2031,6 +2039,11 @@ function UnifiedModelPickerSheetBody(
       matchingPluginEngines,
       deferredQuery,
       pluginEfforts,
+      sourceRoutePluginEngines,
+      p.modelMemory,
+      rememberRemote,
+      draftMemoryVersion,
+      remoteMemoryVersion,
       pluginEngineQuotas,
       mixedBalances,
       now,
@@ -2075,73 +2088,54 @@ function UnifiedModelPickerSheetBody(
       return null;
     }
   };
-  const storedRowIdentity = row && !row.remoteDevice && isMobileSourceRouteProviderId(row.entry.providerId)
-    ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, row.entry.providerId, row.entry.modelId, row.config.agent)
-    : null;
-  const favoriteSourceOf = (value: UnifiedMobileRow): string | null => {
-    const device = value.remoteDevice;
-    if (device) return encodeRemoteFavoriteSource(device.deviceId, value.entry.providerId);
-    if (isMobileSourceRouteProviderId(value.entry.providerId)) {
-      const stored = resolveMobileSourceRouteStoredIdentity(sourceRoutes, value.entry.providerId, value.entry.modelId, value.config.agent);
-      if (!stored) return null;
-      return stored.agentDeviceId
-        ? encodeRemoteFavoriteSource(stored.agentDeviceId, stored.providerId)
-        : stored.providerId;
-    }
-    return value.entry.providerId;
-  };
-  const useMergedOriginFavoriteIdentity = !!(
-    row &&
-    !row.remoteDevice &&
-    isMobileSourceRouteProviderId(row.entry.providerId) &&
-    originFavorite
-  );
-  const favoriteSource = useMergedOriginFavoriteIdentity
-    ? originFavorite.providerId
-    : row
-      ? favoriteSourceOf(row)
+  const favoriteTargetOf = (value: UnifiedMobileRow): FavoriteTarget => {
+    const { entry, config, favorite: origin, remoteDevice } = value;
+    const merged = !remoteDevice && isMobileSourceRouteProviderId(entry.providerId);
+    const member = merged && !origin
+      ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, entry.providerId, wireModelIdOf(entry, config.agent), config.agent)
       : null;
-  const storedFavoriteModelId = useMergedOriginFavoriteIdentity
-    ? originFavorite.modelId
-    : row
-      ? (storedRowIdentity?.modelId ?? (row.entry.enginePreferenceId ?? row.entry.modelId))
-      : "";
-  const favoriteEntries = row?.remoteDevice
-    ? remoteDirectories.find(directory => directory.catalog.deviceId === row.remoteDevice!.deviceId)?.entries ?? []
-    : storedRowIdentity?.agentDeviceId
-      ? remoteDirectories.find(directory => directory.catalog.deviceId === storedRowIdentity.agentDeviceId)?.entries ?? []
-      : resolvableEntries;
-  const storedFavoriteMatches = (item: MobileModelFavorite): boolean => {
-    if (!row || favoriteSource === null || item.providerId !== favoriteSource) return false;
-    if (useMergedOriginFavoriteIdentity) {
-      if (item.modelId !== storedFavoriteModelId) {
-        const originEntry = resolveStoredModelEntry(resolvableEntries, originFavorite.providerId, storedFavoriteModelId);
-        const itemEntry = originEntry
-          ? resolveStoredModelEntry(resolvableEntries, originFavorite.providerId, item.modelId)
-          : undefined;
-        if (!originEntry || itemEntry !== originEntry) return false;
-      }
-    } else if (storedRowIdentity) {
-      const concreteEntry = resolveStoredModelEntry(favoriteEntries, storedRowIdentity.providerId, item.modelId);
-      const matchesConcrete = item.modelId === storedRowIdentity.modelId
-        || (concreteEntry !== undefined && concreteEntry.modelId === storedRowIdentity.modelId);
-      if (!matchesConcrete) return false;
-    } else if (resolveStoredModelEntry(favoriteEntries, row.entry.providerId, item.modelId) !== row.entry) {
-      return false;
-    }
-    const capability = row.entry.capabilities[item.agent];
-    const effort = item.effort
-      ? item.effort
-      : capability?.defaultEffort ?? capability?.efforts[0] ?? "";
-    return sameConfiguration(
-      { ...item, providerId: row.config.providerId, modelId: row.config.modelId, effort },
-      row.config,
-    );
+    const providerId = member?.providerId ?? entry.providerId;
+    const deviceId = remoteDevice?.deviceId ?? member?.agentDeviceId;
+    const source = merged && !member
+      ? origin?.providerId ?? null
+      : deviceId ? encodeRemoteFavoriteSource(deviceId, providerId) : providerId;
+    const modelId = merged
+      ? (origin?.modelId ?? member?.modelId ?? entry.modelId)
+      : entry.enginePreferenceId ?? entry.modelId;
+    return {
+      source,
+      modelId,
+      matches: (item) => {
+        if (merged && favoriteItemsAll.some((shown) =>
+          shown.kind === "model"
+          && shown.row.favorite?.uid === item.uid
+          && shown.row.entry === entry
+          && sameConfiguration(shown.row.config, config))) return true;
+        if (item.providerId !== source || (merged && !member)) return false;
+        const listed = deviceId
+          ? remoteDirectories.find((directory) => directory.catalog.deviceId === deviceId)?.entries ?? []
+          : resolvableEntries;
+        const storedEntry = (stored: string) => resolveStoredModelEntry(listed, providerId, stored);
+        const itemEntry = storedEntry(item.modelId);
+        const sameModel = item.modelId === member?.modelId
+          || (itemEntry !== undefined && itemEntry === (member ? storedEntry(member.modelId) : entry));
+        if (!sameModel) return false;
+        const capability = entry.capabilities[item.agent];
+        return sameConfiguration({
+          ...item,
+          providerId: config.providerId,
+          modelId: config.modelId,
+          effort: item.effort || (capability?.defaultEffort ?? capability?.efforts[0] ?? ""),
+        }, config);
+      },
+    };
   };
-  const matchingFavorite =
-    row && favoriteSource !== null
-      ? prefs.value.favorites.find(storedFavoriteMatches)
-      : undefined;
+  const savedFavoriteOf = ({ source, matches }: FavoriteTarget) =>
+    source === null ? undefined : prefs.value.favorites.find(matches);
+  const favoritedOf = (target: FavoriteTarget) =>
+    target.source === null ? null : savedFavoriteOf(target) !== undefined;
+  const favoritesInMenu = prefs.favoritesReady && p.unified.preferenceScope !== "request";
+  const favoriteTarget = row && favoriteTargetOf(row);
   const favoriteToRemove =
     row && originFavorite && sameConfiguration(
       resolveMobileModelConfig(row.entry, {
@@ -2149,7 +2143,7 @@ function UnifiedModelPickerSheetBody(
         fastCapable: row.remoteDevice ? () => true : fastCapable,
       }),
       row.config,
-    ) ? originFavorite : matchingFavorite;
+    ) ? originFavorite : favoriteTarget && savedFavoriteOf(favoriteTarget);
   const recommendedConfig =
     row &&
     resolveMobileModelConfig(row.entry, {
@@ -2165,52 +2159,14 @@ function UnifiedModelPickerSheetBody(
         return identity && !identity.agentDeviceId ? identity : null;
       })()
     : null;
-  const localCanReset =
+  const canReset =
     !!row &&
     (!sameConfiguration(row.config, recommendedConfig!) ||
       (enginePrefResetTarget !== null &&
         prefs.value.engines[
           modelKey(enginePrefResetTarget.providerId, enginePrefResetTarget.modelId)
         ] !== undefined) ||
-      resetAgents.some((agent) => {
-        const capability = row.entry.capabilities[agent];
-        if (!capability) return false;
-        const memoryTarget = routedAgentMemoryIdentity(row.entry, agent);
-        if (!memoryTarget) return false;
-        if (memoryTarget.agentDeviceId) {
-          return remoteParameterOverride(
-            rememberRemote ? remoteAgentModelMemoryFor(memoryTarget.agentDeviceId) : undefined,
-            row.entry,
-            [agent],
-            { providerId: memoryTarget.providerId, modelId: memoryTarget.modelId },
-          );
-        }
-        const effort = p.modelMemory?.getEffort(
-          agent,
-          memoryTarget.providerId,
-          memoryTarget.modelId,
-        );
-        const fast = p.modelMemory?.getFast(
-          agent,
-          memoryTarget.providerId,
-          memoryTarget.modelId,
-        );
-        return (
-          (effort !== undefined &&
-            (!!p.modelMemory?.clearEffort ||
-              effort !==
-                (capability.defaultEffort ?? capability.efforts[0] ?? ""))) ||
-          (fast !== undefined && (!!p.modelMemory?.clearFast || fast))
-        );
-      }));
-  const canReset = row?.remoteDevice
-    ? !sameConfiguration(row.config, recommendedConfig!) ||
-      remoteParameterOverride(
-        rememberRemote ? remoteAgentModelMemoryFor(row.remoteDevice.deviceId) : undefined,
-        row.entry,
-        resetAgents,
-      )
-    : localCanReset;
+      hasRememberedParameters(memoryOf(row.entry, row.remoteDevice?.deviceId), row.entry, resetAgents));
   const pluginEngineFavoriteWireKey = (engine: MobilePluginEngine): string | null => {
     if (!engine.deviceId) return engine.providerId;
     if (isProviderShareAgentDeviceId(engine.deviceId)) {
@@ -2244,10 +2200,6 @@ function UnifiedModelPickerSheetBody(
     const selected =
       isSamePluginEngineChoice(effectivePluginEngineOptions?.active, activePluginEngine) &&
       effectivePluginEngineOptions?.active?.modelId === pluginTarget.modelId;
-    const rememberedEffort =
-      !originPluginFavorite && !selected
-        ? pluginEfforts.get(pluginEffortKey(activePluginEngine, pluginTarget.modelId))
-        : undefined;
     const effort = pluginFavoriteEdit
       ? pluginFavoriteEdit.effort
       : pluginTarget.effort !== undefined
@@ -2257,7 +2209,7 @@ function UnifiedModelPickerSheetBody(
           : resolvePluginEngineEffort(
               activePluginEngine,
               pluginTarget.modelId,
-              selected ? effectivePluginEngineOptions?.active?.effort : rememberedEffort,
+              selected ? effectivePluginEngineOptions?.active?.effort : rememberedPluginEffort(pluginTarget),
             );
     const choiceKey = pluginEngineChoiceKey(activePluginEngine);
     const deviceLabel = activePluginEngine.deviceId
@@ -2284,33 +2236,32 @@ function UnifiedModelPickerSheetBody(
       ...(originPluginFavorite ? { favorite: originPluginFavorite } : {}),
     };
   })();
-  const storedPluginFavoriteTarget = (() => {
-    if (!activePluginEngine || !activePluginRow) return null;
-    if (!isMobileSourceRouteProviderId(activePluginEngine.providerId)) {
-      const source = pluginEngineFavoriteWireKey(activePluginEngine);
-      return source ? { source, modelId: activePluginRow.modelId } : null;
-    }
-    const mergedHit = sourceRoutePluginEngines.hit(activePluginEngine.providerId, activePluginRow.modelId);
-    if (!mergedHit) return null;
-    const concreteEngine = pluginEngineOptions?.engines.find(
-      (engine) =>
-        engine.providerId === mergedHit.candidate.providerId
-        && (engine.deviceId ?? null) === (mergedHit.candidate.agentDeviceId ?? null),
-    );
+  const pluginFavoriteTargetOf = (value: UnifiedMobilePluginEngineRow): FavoriteTarget => {
+    const engine = effectivePluginEngineOptions?.engines.find((item) => isSamePluginEngineChoice(item, value));
+    const merged = isMobileSourceRouteProviderId(value.providerId);
+    const member = merged ? sourceRoutePluginEngines.hit(value.providerId, value.modelId)?.candidate : undefined;
+    const concreteEngine = merged
+      ? member && pluginEngineOptions?.engines.find((item) =>
+          isSamePluginEngineChoice(item, { providerId: member.providerId, deviceId: member.agentDeviceId }))
+      : engine;
     const source = concreteEngine ? pluginEngineFavoriteWireKey(concreteEngine) : null;
-    return source ? { source, modelId: mergedHit.candidate.model } : null;
-  })();
-  const pluginFavoriteSource = storedPluginFavoriteTarget?.source ?? null;
-  const pluginFavoriteModelId = storedPluginFavoriteTarget?.modelId ?? activePluginRow?.modelId ?? "";
-  const pluginFavoriteMatches = (item: MobileModelFavorite): boolean => {
-    if (!activePluginRow || !activePluginEngine || pluginFavoriteSource === null) return false;
-    if (item.providerId !== pluginFavoriteSource || item.modelId !== pluginFavoriteModelId) return false;
-    const itemEffort = resolvePluginEngineEffort(activePluginEngine, activePluginRow.modelId, item.effort);
-    return itemEffort === activePluginRow.effort;
+    const modelId = member?.model ?? value.modelId;
+    return {
+      source,
+      modelId,
+      matches: (item) =>
+        (merged && favoriteItemsAll.some((shown) =>
+          shown.kind === "pluginEngine"
+          && shown.row.favorite?.uid === item.uid
+          && isSamePluginEngineChoice(shown.row, value)
+          && shown.row.modelId === value.modelId
+          && shown.row.effort === value.effort))
+        || (item.providerId === source
+          && item.modelId === modelId
+          && resolvePluginEngineEffort(engine, value.modelId, item.effort) === value.effort),
+    };
   };
-  const pluginMatchingFavorite = activePluginRow
-    ? prefs.value.favorites.find(pluginFavoriteMatches)
-    : undefined;
+  const pluginFavoriteTarget = activePluginRow && pluginFavoriteTargetOf(activePluginRow);
   const pluginFavoriteToRemove =
     activePluginRow &&
     activePluginEngine &&
@@ -2318,7 +2269,7 @@ function UnifiedModelPickerSheetBody(
     resolvePluginEngineEffort(activePluginEngine, activePluginRow.modelId, originPluginFavorite.effort) ===
       activePluginRow.effort
       ? originPluginFavorite
-      : pluginMatchingFavorite;
+      : pluginFavoriteTarget && savedFavoriteOf(pluginFavoriteTarget);
 
   useEffect(() => {
     if (target && !row) {
@@ -2341,12 +2292,15 @@ function UnifiedModelPickerSheetBody(
     const generation = opening.current;
     const isCurrent = () => generation === opening.current;
     setPendingAction({ modelKey: options?.modelKey });
+    setExpandedFailure(null);
     setError(null);
     setNotice(null);
     try {
       await action(isCurrent);
-    } catch {
-      if (isCurrent()) setError(t(options?.modelKey ? "models.switchOutcome.failed" : "models.unified.saveFailed"));
+    } catch (cause) {
+      if (cause instanceof ModelSwitchFailure) {
+        if (isCurrent()) setError(cause);
+      } else if (isCurrent()) setError(t(options?.modelKey ? "models.switchOutcome.failed" : "models.unified.saveFailed"));
     } finally {
       lock.current = false;
       setPendingAction(null);
@@ -2369,7 +2323,7 @@ function UnifiedModelPickerSheetBody(
     if (row.disabled) return;
     void transact(async (isCurrent) => {
       const mergedHit = !row.remoteDevice
-        ? sourceRoutes.hit(row.entry.providerId, row.entry.modelId, row.config.agent)
+        ? sourceRoutes.hit(row.entry.providerId, wireModelIdOf(row.entry, row.config.agent), row.config.agent)
         : null;
       if (mergedHit) {
         const concreteConfig: MobileModelConfiguration = {
@@ -2440,27 +2394,42 @@ function UnifiedModelPickerSheetBody(
         });
       }
     : undefined;
-  const toggleModelGroupFavorite = (id: string) => {
-    if (!prefs.favoritesReady) return;
-    void transact(async () => {
-      const existing = prefs.value.favorites.find(
-        (item) => isModelGroupFavoriteProviderId(item.providerId) && item.modelId === id,
+  const toggleFavorite = (
+    { source, modelId }: Pick<FavoriteTarget, "source" | "modelId">,
+    config: Pick<MobileModelConfiguration, "agent" | "effort" | "fast">,
+    saved: MobileModelFavorite | undefined,
+  ) => {
+    if (!prefs.favoritesReady || source === null) return;
+    void transact(async (isCurrent) => {
+      await prefs.save(
+        saved
+          ? { ...prefs.value, favorites: prefs.value.favorites.filter((item) => item.uid !== saved.uid) }
+          : addModelFavorite(prefs.value, { ...config, providerId: source, modelId }, createFavoriteUid()),
       );
-      const favorites = existing
-        ? prefs.value.favorites.filter((item) => item.uid !== existing.uid)
-        : [
-            ...prefs.value.favorites,
-            {
-              uid: createFavoriteUid(),
-              providerId: MODEL_GROUP_FAVORITE_PROVIDER_ID,
-              modelId: id,
-              agent: MODEL_GROUP_MOBILE_WIRE_AGENT,
-              effort: "",
-              fast: false as const,
-            },
-          ];
-      await prefs.save({ ...prefs.value, favorites });
+      if (isCurrent()) setNotice(t(saved ? "models.unified.favoriteRemoved" : "models.unified.favoriteSaved"));
     }, { requirePrefsReady: true });
+  };
+  const toggleModelGroupFavorite = (id: string) =>
+    toggleFavorite(
+      { source: MODEL_GROUP_FAVORITE_PROVIDER_ID, modelId: id },
+      { agent: MODEL_GROUP_MOBILE_WIRE_AGENT, effort: "", fast: false },
+      prefs.value.favorites.find((item) => isModelGroupFavoriteProviderId(item.providerId) && item.modelId === id),
+    );
+  const pluginFavoriteConfig = (value: UnifiedMobilePluginEngineRow) =>
+    ({ agent: PLUGIN_ENGINE_MOBILE_WIRE_AGENT, effort: value.effort ?? "", fast: false }) as const;
+  const rowFavorite: UnifiedMobileRowFavorite<UnifiedMobileRow> = {
+    savedOf: (value) => favoritedOf(favoriteTargetOf(value)),
+    onToggle: (value) => {
+      const target = favoriteTargetOf(value);
+      toggleFavorite(target, value.config, savedFavoriteOf(target));
+    },
+  };
+  const pluginRowFavorite: UnifiedMobileRowFavorite<UnifiedMobilePluginEngineRow> = {
+    savedOf: (value) => favoritedOf(pluginFavoriteTargetOf(value)),
+    onToggle: (value) => {
+      const target = pluginFavoriteTargetOf(value);
+      toggleFavorite(target, pluginFavoriteConfig(value), savedFavoriteOf(target));
+    },
   };
   const detachModelGroup = modelGroupOptions?.onDetach
     ? () => {
@@ -2474,6 +2443,16 @@ function UnifiedModelPickerSheetBody(
         });
       }
     : undefined;
+  const rememberPluginEffort = (choice: PluginEngineModelChoice, effort: PluginEngineEffort) =>
+    pluginMemoryOf(choice)?.setEffort("acp", choice.providerId, choice.modelId, effort);
+  const forgetPluginEffortOverride = (choice: PluginEngineModelChoice) =>
+    setPluginEfforts((current) => {
+      const key = pluginEffortKey(choice);
+      if (!current.has(key)) return current;
+      const next = new Map(current);
+      next.delete(key);
+      return next;
+    });
   const selectPluginEngine = (row: UnifiedMobilePluginEngineRow, effort?: PluginEngineEffort) => {
     if (row.disabled || !pluginEngineOptions) return;
     void transact(async (isCurrent) => {
@@ -2523,14 +2502,9 @@ function UnifiedModelPickerSheetBody(
           modelGroupOptions?.onAttach?.(null);
         }
       }
+      if (applied !== false && effort !== undefined) rememberPluginEffort(row, effort);
       if (applied !== false && isCurrent()) {
-        setPluginEfforts((current) => {
-          const key = pluginEffortKey(row, row.modelId);
-          if (!current.has(key)) return current;
-          const next = new Map(current);
-          next.delete(key);
-          return next;
-        });
+        forgetPluginEffortOverride(row);
         if (effort === undefined) p.onClose();
       } else if (applied === false && isCurrent()) {
         setError(t("models.unified.saveFailed"));
@@ -2544,7 +2518,8 @@ function UnifiedModelPickerSheetBody(
       return;
     }
     if (lock.current || p.disabled) return;
-    setPluginEfforts((current) => new Map(current).set(pluginEffortKey(pluginRow, pluginRow.modelId), effort));
+    setPluginEfforts((current) => new Map(current).set(pluginEffortKey(pluginRow), effort));
+    rememberPluginEffort(pluginRow, effort);
   };
   const openPluginEngineOptions = (pluginRow: UnifiedMobilePluginEngineRow) => {
     if (lock.current || pluginRow.disabled) return;
@@ -2569,7 +2544,6 @@ function UnifiedModelPickerSheetBody(
       }
       return;
     }
-    const key = pluginEffortKey(activePluginRow, activePluginRow.modelId);
     const liveFavorite =
       !!originPluginFavorite &&
       isSamePluginEngineChoice(effectivePluginEngineOptions?.active, activePluginRow) &&
@@ -2613,13 +2587,9 @@ function UnifiedModelPickerSheetBody(
             modelGroupOptions?.onAttach?.(mergedHit ? mergedHit.route.id : null);
           }
         }
+        if (applied !== false) rememberPluginEffort(activePluginRow, nextEffort);
         if (applied !== false && isCurrent()) {
-          setPluginEfforts((current) => {
-            if (!current.has(key)) return current;
-            const next = new Map(current);
-            next.delete(key);
-            return next;
-          });
+          forgetPluginEffortOverride(activePluginRow);
           setPluginTarget((current) => (current ? { ...current, effort: nextEffort } : current));
           setNotice(savedNotice);
         } else if (applied === false && isCurrent()) {
@@ -2629,11 +2599,8 @@ function UnifiedModelPickerSheetBody(
       return;
     }
     if (lock.current || p.disabled) return;
-    setPluginEfforts((current) => {
-      const next = new Map(current);
-      next.set(key, nextEffort);
-      return next;
-    });
+    setPluginEfforts((current) => new Map(current).set(pluginEffortKey(activePluginRow), nextEffort));
+    rememberPluginEffort(activePluginRow, nextEffort);
     setPluginTarget((current) => (current ? { ...current, effort: nextEffort } : current));
     setNotice(savedNotice);
   };
@@ -2673,15 +2640,8 @@ function UnifiedModelPickerSheetBody(
           return;
         }
         if (!isCurrent()) return;
-        if (rememberRemote) {
-          rememberRemoteParameters(
-            remoteAgentModelMemoryFor(remoteDevice.deviceId),
-            row.entry,
-            config,
-            resetAgents,
-            reset,
-          );
-        }
+        if (reset) forgetParameters(memoryAt(remoteDevice.deviceId), row.entry, resetAgents);
+        else rememberParameters(memoryAt(remoteDevice.deviceId), config, row.config);
         if (detail) {
           if (target?.config) setTarget({ ...target, config });
           setNotice(
@@ -2707,7 +2667,7 @@ function UnifiedModelPickerSheetBody(
       return;
     }
     const apply = async (next: MobileModelConfiguration) => {
-      const mergedHit = sourceRoutes.hit(row.entry.providerId, row.entry.modelId, next.agent);
+      const mergedHit = sourceRoutes.hit(row.entry.providerId, wireModelIdOf(row.entry, next.agent), next.agent);
       if (mergedHit) {
         const concreteConfig: MobileModelConfiguration = {
           ...next,
@@ -2757,61 +2717,8 @@ function UnifiedModelPickerSheetBody(
           else engines[key] = config.agent;
           await prefs.save({ ...prefs.value, engines }, reset ? { removeEngineKey: key } : undefined);
         }
-        if (reset) {
-          for (const agent of resetAgents) {
-            const capability = row.entry.capabilities[agent];
-            if (!capability) continue;
-            const memoryTarget = routedAgentMemoryIdentity(row.entry, agent);
-            if (!memoryTarget) continue;
-            if (memoryTarget.agentDeviceId) {
-              if (!rememberRemote) continue;
-              const memory = remoteAgentModelMemoryFor(memoryTarget.agentDeviceId);
-              memory.clearEffort?.(agent, memoryTarget.providerId, memoryTarget.modelId);
-              memory.clearFast?.(agent, memoryTarget.providerId, memoryTarget.modelId);
-            } else {
-              const effort =
-                capability.defaultEffort ?? capability.efforts[0] ?? "";
-              if (p.modelMemory?.clearEffort)
-                p.modelMemory.clearEffort(agent, memoryTarget.providerId, memoryTarget.modelId);
-              else if (effort)
-                p.modelMemory?.setEffort(
-                  agent,
-                  memoryTarget.providerId,
-                  memoryTarget.modelId,
-                  effort,
-                );
-              if (p.modelMemory?.clearFast)
-                p.modelMemory.clearFast(agent, memoryTarget.providerId, memoryTarget.modelId);
-              else
-                p.modelMemory?.setFast(agent, memoryTarget.providerId, memoryTarget.modelId, false);
-            }
-          }
-        } else {
-          const memoryTarget = routedAgentMemoryIdentity(row.entry, config.agent);
-          if (memoryTarget) {
-            if (memoryTarget.agentDeviceId) {
-              if (rememberRemote) {
-                const memory = remoteAgentModelMemoryFor(memoryTarget.agentDeviceId);
-                if (config.effort) memory.setEffort(config.agent, memoryTarget.providerId, memoryTarget.modelId, config.effort);
-                memory.setFast(config.agent, memoryTarget.providerId, memoryTarget.modelId, config.fast);
-              }
-            } else {
-              if (config.effort)
-                p.modelMemory?.setEffort(
-                  config.agent,
-                  memoryTarget.providerId,
-                  memoryTarget.modelId,
-                  config.effort,
-                );
-              p.modelMemory?.setFast(
-                config.agent,
-                memoryTarget.providerId,
-                memoryTarget.modelId,
-                config.fast,
-              );
-            }
-          }
-        }
+        if (reset) forgetParameters(memoryOf(row.entry), row.entry, resetAgents);
+        else rememberParameters(memoryOf(row.entry), config, row.config);
         if (!isCurrent() || !detail) return;
         if (target?.config) setTarget({ ...target, config });
         setNotice(
@@ -3014,7 +2921,17 @@ function UnifiedModelPickerSheetBody(
       const ext = extractedMembers[index];
       const wm = weightedMemberOf(index);
       const resetSoon = overview.members[index].resetSoon;
-      const cycleResetsAt = overviewInputs[index]!.resetsAt;
+      const showCycleCountdown = resetSoon || !weightedPool.shortThrottled;
+      let memberResetsAt = member.resetsAt;
+      let countdownWindowMinutes = member.windowMinutes;
+      if (showCycleCountdown) {
+        memberResetsAt = overviewInputs[index]!.resetsAt;
+        countdownWindowMinutes = ext?.mainWindow?.windowMinutes ?? (member.shortThrottled ? null : member.windowMinutes);
+      } else if (ext?.shortWindow && ext.lockedByShortPercent > 0) {
+        const { resetsAtMs, windowMinutes } = ext.shortWindow;
+        memberResetsAt = resetsAtMs === null ? null : resetsAtMs / 1000;
+        countdownWindowMinutes = windowMinutes;
+      }
       const memberRemaining = overview.members[index].remaining === null ? null : shownRemaining[index]!;
       const memberCycle = !weightedPool.shortThrottled || memberRemaining !== 0
         ? undefined
@@ -3036,9 +2953,9 @@ function UnifiedModelPickerSheetBody(
           memberRemaining === null ? '—' : t('session.menu.usage.remaining', { percent: memberRemaining }),
           memberCycle !== undefined ? t('models.unified.mixed.cycleRemaining', { percent: memberCycle }) : null,
           resetSoon ? t('models.unified.quotaResetSoon') : null,
-          resetSoon && cycleResetsAt
-            ? formatQuotaResetCountdown(cycleResetsAt, now, t)
-            : member.resetsAt ? formatQuotaResetCountdown(member.resetsAt, now, t, member.windowMinutes ?? null) : null,
+          memberResetsAt
+            ? formatQuotaResetCountdown(memberResetsAt, now, t, countdownWindowMinutes)
+            : null,
         ].filter(Boolean).join(' · '),
       };
     });
@@ -3424,12 +3341,22 @@ function UnifiedModelPickerSheetBody(
   changeRef.current = change;
   const selectRef = useRef(select);
   selectRef.current = select;
+  const rowFavoriteRef = useRef(rowFavorite);
+  rowFavoriteRef.current = rowFavorite;
   const rowQuick = useMemo<NonNullable<UnifiedMobilePickerViewProps["rowQuick"]>>(
     () => ({
       optionsOf: (item) => quickOptionsRef.current(item),
       onChange: (item, config) => changeRef.current(config, false, item),
+      ...(favoritesInMenu
+        ? {
+            favorite: {
+              savedOf: (item) => rowFavoriteRef.current.savedOf(item),
+              onToggle: (item) => rowFavoriteRef.current.onToggle(item),
+            },
+          }
+        : {}),
     }),
-    [],
+    [favoritesInMenu],
   );
   const handleSelectRow = useCallback((item: UnifiedMobileRow) => {
     selectRef.current(item);
@@ -3784,12 +3711,20 @@ function UnifiedModelPickerSheetBody(
               onSelect: selectPluginEngine,
               onOptions: openPluginEngineOptions,
               onQuickEffort: quickPluginEngineEffort,
+              ...(favoritesInMenu ? { favorite: pluginRowFavorite } : {}),
             },
           }
         : {})}
       busy={!!pendingAction || !!p.disabled}
       selectingModelKey={pendingAction?.modelKey}
-      error={error ?? (
+      errorDisclosure={failure?.detail ? {
+        label: t(expanded ? "session.tail.hideErrorDetails" : "session.tail.showErrorDetails"),
+        onPress: () => setExpandedFailure(expanded ? null : failure),
+        expanded,
+      } : undefined}
+      error={error instanceof ModelSwitchFailure
+        ? expanded && error.detail ? error.message + "\n\n" + error.detail : error.message
+        : error ?? (
         selectedDeviceId === null
         && !modelGroupActive
         && !shownMergedSourceId
@@ -3832,7 +3767,7 @@ function UnifiedModelPickerSheetBody(
                 .filter(Boolean)
                 .join(" · "),
               price: price ? `${price.title}\n${price.amountsLine}` : null,
-              favoritesDisabled: !prefs.favoritesReady || favoriteSource === null,
+              favoritesDisabled: !prefs.favoritesReady || favoriteTarget!.source === null,
               isFavorite: !!favoriteToRemove,
               canReset,
               configurationSummary: [
@@ -3889,7 +3824,7 @@ function UnifiedModelPickerSheetBody(
                   if (
                     prefs.value.favorites.some(
                       (item) =>
-                        item.uid !== original.uid && storedFavoriteMatches(item),
+                        item.uid !== original.uid && favoriteTarget!.matches(item),
                     )
                   ) {
                     setError(t("models.unified.favoriteExists"));
@@ -3903,8 +3838,8 @@ function UnifiedModelPickerSheetBody(
                         ? {
                             ...config,
                             providerId: item.providerId,
-                            modelId: item.providerId === favoriteSource
-                              ? storedFavoriteModelId
+                            modelId: item.providerId === favoriteTarget!.source
+                              ? favoriteTarget!.modelId
                               : item.modelId,
                             uid: item.uid,
                           }
@@ -3918,34 +3853,7 @@ function UnifiedModelPickerSheetBody(
                 }, { requirePrefsReady: true });
               },
               onFavorite: () => {
-                if (!prefs.favoritesReady || favoriteEdit || favoriteSource === null)
-                  return;
-                void transact(async (isCurrent) => {
-                  if (favoriteToRemove) {
-                    await prefs.save({
-                      ...prefs.value,
-                      favorites: prefs.value.favorites.filter(
-                        (item) => item.uid !== favoriteToRemove.uid,
-                      ),
-                    });
-                    if (isCurrent())
-                      setNotice(t("models.unified.favoriteRemoved"));
-                  } else {
-                    await prefs.save(
-                      addModelFavorite(
-                        prefs.value,
-                        {
-                          ...row.config,
-                          providerId: favoriteSource,
-                          modelId: storedFavoriteModelId,
-                        },
-                        createFavoriteUid(),
-                      ),
-                    );
-                    if (isCurrent())
-                      setNotice(t("models.unified.favoriteSaved"));
-                  }
-                }, { requirePrefsReady: true });
+                if (!favoriteEdit) toggleFavorite(favoriteTarget!, row.config, favoriteToRemove);
               },
               onReset: () => change(recommendedConfig!, true),
             }
@@ -3964,7 +3872,7 @@ function UnifiedModelPickerSheetBody(
               effort: activePluginRow.effort,
               efforts: activePluginRow.efforts,
               onChangeEffort: changePluginEngineEffort,
-              favoritesDisabled: !prefs.favoritesReady || pluginFavoriteSource === null,
+              favoritesDisabled: !prefs.favoritesReady || pluginFavoriteTarget!.source === null,
               isFavorite: !!pluginFavoriteToRemove,
               configurationSummary: [
                 activePluginEngine.name,
@@ -4017,7 +3925,7 @@ function UnifiedModelPickerSheetBody(
                   if (
                     prefs.value.favorites.some(
                       (item) =>
-                        item.uid !== original.uid && pluginFavoriteMatches(item),
+                        item.uid !== original.uid && pluginFavoriteTarget!.matches(item),
                     )
                   ) {
                     setError(t("models.unified.favoriteExists"));
@@ -4044,37 +3952,8 @@ function UnifiedModelPickerSheetBody(
                 }, { requirePrefsReady: true });
               },
               onFavorite: () => {
-                if (!prefs.favoritesReady || pluginFavoriteEdit || pluginFavoriteSource === null) return;
-                void transact(async (isCurrent) => {
-                  if (pluginFavoriteToRemove) {
-                    await prefs.save({
-                      ...prefs.value,
-                      favorites: prefs.value.favorites.filter(
-                        (item) => item.uid !== pluginFavoriteToRemove.uid,
-                      ),
-                    });
-                    if (isCurrent()) setNotice(t("models.unified.favoriteRemoved"));
-                  } else {
-                    if (prefs.value.favorites.some(pluginFavoriteMatches)) {
-                      if (isCurrent()) setNotice(t("models.unified.favoriteSaved"));
-                      return;
-                    }
-                    await prefs.save(
-                      addModelFavorite(
-                        prefs.value,
-                        {
-                          providerId: pluginFavoriteSource,
-                          modelId: pluginFavoriteModelId,
-                          agent: PLUGIN_ENGINE_MOBILE_WIRE_AGENT,
-                          effort: activePluginRow.effort ?? "",
-                          fast: false,
-                        },
-                        createFavoriteUid(),
-                      ),
-                    );
-                    if (isCurrent()) setNotice(t("models.unified.favoriteSaved"));
-                  }
-                }, { requirePrefsReady: true });
+                if (pluginFavoriteEdit) return;
+                toggleFavorite(pluginFavoriteTarget!, pluginFavoriteConfig(activePluginRow), pluginFavoriteToRemove);
               },
             }
           : undefined

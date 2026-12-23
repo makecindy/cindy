@@ -105,12 +105,13 @@ export function normalizeUsageCostRows(value: unknown): UsageCostRow[] {
 
 export function groupUsageCostRows(
   rows: readonly UsageCostRow[],
+  modelKey?: (model: string) => string,
 ): UsageCostRow[] {
   const groups = new Map<string, UsageCostRow>();
   for (const row of rows) {
     const key = JSON.stringify([
       row.category,
-      row.model,
+      modelKey ? modelKey(row.model) : row.model,
       row.providerId,
       row.providerName,
       row.billingSource,

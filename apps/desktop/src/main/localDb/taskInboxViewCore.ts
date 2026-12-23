@@ -6,6 +6,7 @@ import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-prese
 import {
   isTeammateOwnInboxTask,
   liveTaskPriorityRank,
+  parseTurnInboxPolicy,
   taskInboxSection,
   taskSnoozeUntil,
   type TaskInboxSection,
@@ -83,6 +84,7 @@ export interface TaskInboxRow {
   inboxHandledAt: number | null;
   activeTurnStartedAt: number | null;
   lastTurnEndedAt: number | null;
+  lastTurnInboxPolicy?: string | null;
   clearedAt: number | null;
   createdAt: number;
   updatedAt?: number | null;
@@ -475,13 +477,11 @@ export async function queryVisibleTaskInboxRows(
     isNull(sessions.hiddenAt),
     sourceFilter,
     or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+    isNull(sessions.orcaRemoteLead),
     sql.raw(remoteVisibleSessionSql('sessions')),
   ];
   if (options.sessionIds) {
     conds.push(inArray(sessions.id, [...options.sessionIds]));
-  }
-  if (options.remoteVisibleOnly) {
-    conds.push(isNull(sessions.orcaRemoteLead));
   }
   const baseQuery = db
     .select({
@@ -506,6 +506,7 @@ export async function queryVisibleTaskInboxRows(
       inboxHandledAt: sessions.inboxHandledAt,
       activeTurnStartedAt: sessions.activeTurnStartedAt,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
+      lastTurnInboxPolicy: sessions.lastTurnInboxPolicy,
       clearedAt: sessions.clearedAt,
       createdAt: sessions.createdAt,
       updatedAt: sessions.updatedAt,
@@ -683,6 +684,7 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
                 lastActivityAt: toIso(row.lastActivityAt),
                 inboxHandledAt: toIso(row.inboxHandledAt),
                 imInboxBound: isBoundInboxSession(row),
+                lastTurnInboxPolicy: parseTurnInboxPolicy(row.lastTurnInboxPolicy),
               },
               {
                 waiting: waiting || errored,
@@ -953,7 +955,7 @@ export async function readTaskInboxViewFromDb(
         conds.push(inArray(sessions.id, [...args.sessionIds]));
       }
     }
-    if (remoteVisibleOnly) conds.push(isNull(sessions.orcaRemoteLead));
+    conds.push(isNull(sessions.orcaRemoteLead));
     if (archivedCountSql === undefined) {
       const [counted] = await db
         .select({ total: sql<number>`count(*)` })

@@ -511,6 +511,57 @@ it('reuses focused topic subscriptions across brief drawer close and reopen, the
   expect(h.link.unsubscribe).toHaveBeenCalledTimes(8);
 });
 
+it('marks a host pending during initial sync and reconnect, but not when explicitly offline or failed', async () => {
+  vi.useFakeTimers();
+  let resolveMac!: (value: unknown) => void;
+  h.list.mockImplementation((_invoke, host) => host.deviceId === 'mac'
+    ? new Promise(resolve => { resolveMac = resolve; })
+    : Promise.resolve({ items: [item('pc-live')] }));
+  await render();
+  expect(result.isOnline(targets[0])).toBe(false);
+  expect(result.isHostPending(targets[0])).toBe(true);
+  expect(result.isOnline(targets[1])).toBe(true);
+  expect(result.isHostPending(targets[1])).toBe(false);
+
+  await act(async () => resolveMac({ items: [item('mac-live')] }));
+  expect(result.isOnline(targets[0])).toBe(true);
+  expect(result.isHostPending(targets[0])).toBe(false);
+
+  h.link.connectionEpoch += 1;
+  let resolveMacReconnect!: (value: unknown) => void;
+  h.list.mockImplementation((_invoke, host) => host.deviceId === 'mac'
+    ? new Promise(resolve => { resolveMacReconnect = resolve; })
+    : Promise.reject(new Error('CHANNEL_NOT_ALLOWED')));
+  await render();
+  expect(result.isOnline(targets[0])).toBe(false);
+  expect(result.isHostPending(targets[0])).toBe(true);
+
+  await act(async () => resolveMacReconnect({ items: [item('mac-live-2')] }));
+  expect(result.isOnline(targets[0])).toBe(true);
+  expect(result.isHostPending(targets[0])).toBe(false);
+  expect(result.isOnline(targets[1])).toBe(false);
+  expect(result.isHostPending(targets[1])).toBe(false);
+
+  h.link.getPresenceAvailability.mockImplementation((deviceId) => deviceId !== 'mac');
+  h.link.presenceVersion += 1;
+  h.link.connectionEpoch += 1;
+  h.list.mockReturnValue(new Promise(() => {}));
+  await render();
+  expect(result.isHostPending(targets[0])).toBe(false);
+  expect(result.isHostPending(targets[1])).toBe(true);
+});
+
+it('keeps hosts pending while connecting until the startup timeout expires', async () => {
+  vi.useFakeTimers();
+  h.link.status = 'connecting';
+  await render();
+  expect(result.isOnline(targets[0])).toBe(false);
+  expect(result.isHostPending(targets[0])).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_STARTUP_TIMEOUT_MS));
+  expect(result.isHostPending(targets[0])).toBe(false);
+});
+
+
 it('skips host refresh attempts while link is connecting or stopped after roster is settled and refreshes once online', async () => {
   h.list.mockImplementation(async (_invoke, host) => ({ items: [item(`${host.deviceId}-settled`)] }));
   await render();

@@ -1,3 +1,4 @@
+import { profileWitnessScope } from '../profileHandoverRecoveryCore';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -730,4 +731,9 @@ posix('Windows profile alias preserves a literal dev~1 and rejects a symbolic an
   symlinkSync(literal, link);
   expect(readManagedReceipt(join(literal, 'handover-reboot.sqlite'), true).transport.owner).toBe('owner');
   expect(() => readManagedReceipt(join(link, 'handover-reboot.sqlite'), true)).toThrow();
+});
+
+posix('Windows profile alias has one recovery scope across spellings', async () => {
+  const f = await windowsAlias();
+  expect(profileWitnessScope(f.sourceAlias, 'win32')).toBe(profileWitnessScope(f.source, 'win32'));
 });

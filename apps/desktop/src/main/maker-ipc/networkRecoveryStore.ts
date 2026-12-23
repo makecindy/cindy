@@ -8,7 +8,7 @@ import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.j
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { readSavedChildTaskFailureKind, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
 
-export const NETWORK_RECOVERY_WAITS_FILENAME = 'network-recovery-waits.json';
+export { NETWORK_RECOVERY_WAITS_FILENAME } from './recoveryWaitFiles.js';
 
 export interface NetworkRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';

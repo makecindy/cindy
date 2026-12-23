@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getRandomBytes } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
-import { DeviceLinkClient, parseSharedTaskPeer, sharedTaskDeviceId, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi, type SharedTaskIdentity } from '@cindy/device-link';
+import { DeviceLinkClient, parseSharedTaskPeer, sharedTaskDeviceId, sharedTaskHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi, type SharedTaskIdentity } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingTransport, AgentNetSocket, NativeTransport, PortableAgentNetClient,
   encodeAgentNetSharingInvitation, parseAgentNetSharingInvitation, syncAgentNetSharingOrigins, toBase64Url, utf8,
   type AgentNetSharingInvitation, type BinarySocket, type SessionConfig, type SessionHandle, type SharingRequestOptions } from '@cindy/agent-net/portable';
@@ -41,8 +41,9 @@ interface State {
   ordinaryOwnedTaskSources: { sequence: number; tasks: Map<string, OrdinaryOwnedTaskSource> };
   listSequence: number;
   live: Map<string, Live>; pins: Map<string, () => void>; connections: Map<string, DeviceLinkClient>;
-  transportBackoff: Map<string, { failures: number; retryAt: number; parked?: boolean }>;
+  transportBackoff: Map<string, { failures: number; retryAt: number; serverRetryAt?: number; parked?: boolean }>;
   unlistedGuestRoutes: Set<string>;
+  listedGuestTasks: Map<string, unknown>;
   binding?: { client: RoutedDeviceLinkClient; options: Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> };
   writes: Promise<void>;
   livePending: Map<string, Promise<Live>>;
@@ -61,6 +62,10 @@ function mobileSharingStatusOf(error: unknown): number | undefined {
     : typeof row?.httpStatus === 'number' ? row.httpStatus
     : undefined;
   return value !== undefined && Number.isFinite(value) ? value : undefined;
+}
+function mobileSharingRetryAtOf(error: unknown): number | undefined {
+  const value = (error as { retryAt?: unknown } | null | undefined)?.retryAt;
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 const hash = (text: string) => bytesToHex(sha256(utf8(text)));
 const id = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
@@ -150,7 +155,26 @@ function closeState(state: State): void {
   for (const connection of state.connections.values()) connection.stop();
   for (const { api, signer } of state.business.values()) { api.close(); void signer.destroy(); }
   for (const live of state.live.values()) { live.lease.close(); live.socket?.close(); void live.signer.destroy(); }
-  state.pins.clear(); state.connections.clear(); state.business.clear(); state.live.clear(); state.transportBackoff.clear();
+  state.pins.clear(); state.connections.clear(); state.business.clear(); state.live.clear(); state.livePending.clear(); state.transportBackoff.clear();
+}
+function dropLive(state: State, key: string): void {
+  state.livePending.delete(key);
+  const live = state.live.get(key);
+  if (!live) return;
+  state.live.delete(key);
+  live.lease.close();
+  live.socket?.close();
+  void live.signer.destroy();
+}
+function resetScopedConnection(state: State, route: Route): void {
+  const key = routeKey(route);
+  state.transportBackoff.delete(key);
+  state.connections.get(key)?.stop();
+  state.connections.delete(key);
+  state.pins.get(key)?.();
+  state.pins.delete(key);
+  dropLive(state, key);
+  install(state, route);
 }
 export function stopMobileAgentNetSharing(): void { lifecycle++; const old = current; current = null; pending = null; if (old) closeState(old); }
 subscribeMobileAuthOwner(stopMobileAgentNetSharing);
@@ -185,7 +209,7 @@ async function stateFor(context: MobileSharingContext): Promise<State> {
     if (!/^[A-Za-z0-9_-]{43}$/.test(seed)) throw new Error('AGENT_NET_SHARING_SEED_UNREADABLE');
     const state: State = { key, context, book, storage, seed, guard, business: new Map(), ownedPrivateTasks: new Map(),
       ordinaryOwnedTaskSources: { sequence: 0, tasks: new Map() }, listSequence: 0,
-      live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), unlistedGuestRoutes: new Set(), livePending: new Map(), writes: Promise.resolve() };
+      live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), unlistedGuestRoutes: new Set(), listedGuestTasks: new Map(), livePending: new Map(), writes: Promise.resolve() };
     guard(); current = state; return state;
   })();
   pending = { key, value }; try { return await value; } finally { if (pending?.value === value) pending = null; }
@@ -227,8 +251,10 @@ async function remember(state: State, route: Route, seed?: string): Promise<void
     if (seed) { await setSecureItem(state.storage[route.v] + '.' + route.seedId, seed, { thisDeviceOnly: true }); state.guard(); }
     await saveBook(state, { ...state.book, routes: [...state.book.routes.filter(r => routeKey(r) !== key), route] }, route.v);
     if (!old || old.memberId !== route.memberId || old.seedId !== route.seedId || old.retired !== route.retired) {
+      state.listedGuestTasks.delete(route.resourceId);
       state.transportBackoff.delete(key);
       state.connections.get(key)?.stop(); state.connections.delete(key); state.pins.get(key)?.(); state.pins.delete(key);
+      state.livePending.delete(key);
       const live = state.live.get(key); live?.lease.close(); live?.socket?.close(); if (live) await live.signer.destroy(); state.live.delete(key);
     }
     install(state, route);
@@ -269,13 +295,9 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
         && privateMember.rootPublicKey === route.rootPublicKey) {
         const unlistedKey = routeKey(route), backoff = state.transportBackoff.get(unlistedKey);
         unlistedGuestRoutes.add(unlistedKey);
-        if (backoff?.parked && backoff.retryAt !== Number.MAX_SAFE_INTEGER) {
-          state.transportBackoff.delete(unlistedKey);
-          state.connections.get(unlistedKey)?.stop();
-          state.connections.delete(unlistedKey);
-          state.pins.get(unlistedKey)?.();
-          state.pins.delete(unlistedKey);
-          install(state, route);
+        if (!route.retired && backoff?.parked && backoff.retryAt !== Number.MAX_SAFE_INTEGER
+          && (backoff.serverRetryAt ?? 0) <= Date.now()) {
+          resetScopedConnection(state, route);
         }
         continue;
       }
@@ -297,6 +319,8 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
     const sources: Array<{ route?: SharingSource; read(signal: AbortSignal): Promise<unknown> }> =
       [...origins.values()].map(route => ({ route, read: async signal => (await business(state, route)).request(path, { ...options, signal }) }));
     if (mobileAgentNetAllowsLegacy()) sources.push({ read: legacy });
+    const admission = (r: Route) => JSON.stringify([r.memberId ?? null, r.seedId ?? null, r.retired === true]);
+    const requestedAdmissions = new Map(state.book.routes.map(r => [routeKey(r), admission(r)]));
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12_000);
     const results: PromiseSettledResult<unknown>[] = new Array(sources.length); let cursor = 0;
     try {
@@ -311,25 +335,35 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
     } finally { clearTimeout(timer); controller.abort(); }
     state.guard();
     if (results.every(r => r.status === 'rejected')) throw new Error('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
-    const rows = new Map<string, unknown>(), unavailable: string[] = [];
+    const rows = new Map<string, unknown>(), unavailable = new Set<string>();
     const ownedPrivateTasks = new Map<string, OwnedPrivateTask>();
+    const retainedRows = new Map<string, unknown>();
+    const pendingGuestPeers = new Set<string>();
+    let incomplete = results.some(r => r.status === 'rejected');
     for (let i = 0; i < results.length; i++) {
       const result = results[i], route = sources[i].route;
       if (result.status === 'rejected') {
-        if (route) unavailable.push(...state.book.routes.filter(r => originKey(r) === originKey(route)).map(r => r.resourceId));
+        if (route) for (const r of state.book.routes) if (originKey(r) === originKey(route)) unavailable.add(r.resourceId);
         continue;
       }
-      const items = (result.value as { sharedTasks?: unknown })?.sharedTasks;
+      const page = result.value as { sharedTasks?: unknown; unavailableSharedTaskIds?: unknown; authorityIncomplete?: unknown } | null;
+      const items = page?.sharedTasks;
       if (!Array.isArray(items) || items.length > 10_000) throw new Error('INVALID_AGENT_NET_SHARED_TASK_LIST');
+      const pageUnavailable = page?.unavailableSharedTaskIds;
+      if (pageUnavailable !== undefined && (!Array.isArray(pageUnavailable) || pageUnavailable.length > 10_000
+        || pageUnavailable.some(value => typeof value !== 'string'))) throw new Error('INVALID_AGENT_NET_SHARED_TASK_LIST');
+      for (const id of pageUnavailable ?? []) unavailable.add(id);
+      const pageIncomplete = page?.authorityIncomplete === true;
+      incomplete ||= pageIncomplete;
       const accountId = getMobileAuthOwner().accountId;
       const subject = route?.privateMember ? privateMember?.certificate.subject
         : route?.v === 3 ? 'guest:' + (await business(state, route)).options.signer.identity.signingKey
         : route ? agentNetSharingSubject(accountId, getActiveMobileSessionRealm() === 'cn' ? 'cn' : 'global', route.region) : accountId;
-      const originIds = new Set<string>();
+      const originRows = new Map<string, unknown>();
       for (const item of items) {
         const row = item as { sharedTaskId?: unknown; hostDeviceId?: unknown; ownerAccountId?: unknown; sessionId?: unknown }, rid = row?.sharedTaskId;
         if (!id(rid) || rows.has(rid)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-        originIds.add(rid);
+        originRows.set(rid, item);
         if (route?.privateMember && typeof subject === 'string' && row.ownerAccountId === subject && id(row.hostDeviceId)) {
           ownedPrivateTasks.set(rid, { origin: route, subject, hostDeviceId: row.hostDeviceId });
           rows.set(rid, { ...row, ownerAccountId: accountId });
@@ -345,41 +379,50 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
               '/api/device-link/shared-tasks/' + encodeURIComponent(rid), { method: 'GET', signal: AbortSignal.timeout(3000) });
             const member = detail.status === 'active' && detail.guests?.find(g => g.accountId === subject);
             if (!member || !id(member.memberId)) throw new Error('AGENT_NET_SHARING_ADMISSION_REQUIRED');
-            await remember(state, { ...route, v: route.v ?? 2, kind: 'shared-task', resourceId: rid, hostDeviceId: row.hostDeviceId,
-              memberId: member.memberId, seedId: toBase64Url(getRandomBytes(18)) }, toBase64Url(getRandomBytes(32)));
-          } catch { unavailable.push(rid); rows.delete(rid); }
+            const admitted: Route = { ...route, v: route.v ?? 2, kind: 'shared-task', resourceId: rid, hostDeviceId: row.hostDeviceId,
+              memberId: member.memberId, seedId: toBase64Url(getRandomBytes(18)) };
+            await remember(state, admitted, toBase64Url(getRandomBytes(32)));
+            requestedAdmissions.set(routeKey(admitted), admission(admitted));
+          } catch { unavailable.add(rid); rows.delete(rid); }
         }
       }
       if (route && !route.privateMember) {
         for (const existing of [...state.book.routes]) {
-          if (existing.kind !== 'shared-task' || existing.retired || originKey(existing) !== originKey(route)) continue;
+          if (existing.kind !== 'shared-task' || existing.retired || originKey(existing) !== originKey(route)
+            || requestedAdmissions.get(routeKey(existing)) !== admission(existing)) continue;
           const existingKey = routeKey(existing);
-          if (!originIds.has(existing.resourceId)) {
+          const listed = originRows.get(existing.resourceId);
+          if (listed === undefined && pageIncomplete) {
+            unavailable.add(existing.resourceId);
+            const retained = state.listedGuestTasks.get(existing.resourceId);
+            if (retained !== undefined) retainedRows.set(existing.resourceId, retained);
+            else if (!state.transportBackoff.get(existingKey)?.parked) pendingGuestPeers.add(sharedTaskHostPeer(existing.resourceId, existing.hostDeviceId));
+            continue;
+          }
+          if (listed === undefined) {
+            state.listedGuestTasks.delete(existing.resourceId);
+            const previousServerRetryAt = state.transportBackoff.get(existingKey)?.serverRetryAt ?? 0;
             state.transportBackoff.set(existingKey, {
               failures: MOBILE_SHARING_4XX_BACKOFF_MS.length,
               retryAt: Number.MAX_SAFE_INTEGER,
+              ...(previousServerRetryAt > Date.now() ? { serverRetryAt: previousServerRetryAt } : {}),
               parked: true,
             });
             state.connections.get(existingKey)?.stop();
             state.connections.delete(existingKey);
-            const live = state.live.get(existingKey);
-            live?.lease.close();
-            live?.socket?.close();
-            if (live) {
-              void live.signer.destroy();
-              state.live.delete(existingKey);
-            }
-          } else if (state.transportBackoff.get(existingKey)?.parked) {
-            state.transportBackoff.delete(existingKey);
-            state.connections.get(existingKey)?.stop();
-            state.connections.delete(existingKey);
-            state.pins.get(existingKey)?.();
-            state.pins.delete(existingKey);
-            install(state, existing);
+            dropLive(state, existingKey);
+            continue;
+          }
+          state.listedGuestTasks.set(existing.resourceId, listed);
+          const backoff = state.transportBackoff.get(existingKey);
+          const deviceRemoved = state.connections.get(existingKey)?.getConnectionIssue()?.kind === 'device-removed';
+          if ((backoff?.parked || deviceRemoved) && (backoff?.serverRetryAt ?? 0) <= Date.now()) {
+            resetScopedConnection(state, existing);
           }
         }
       }
     }
+    for (const [resourceId, row] of retainedRows) if (!rows.has(resourceId)) rows.set(resourceId, row);
     publishOrdinaryOwnedTaskSources();
     for (const [resourceId, task] of ownedPrivateTasks) {
       state.ownedPrivateTasks.delete(resourceId);
@@ -389,7 +432,8 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
       if (state.ownedPrivateTasks.size <= 10_000) break;
       state.ownedPrivateTasks.delete(resourceId);
     }
-    return { sharedTasks: [...rows.values()], unavailableSharedTaskIds: unavailable, ...(results.some(r => r.status === 'rejected') ? { authorityIncomplete: true } : {}) };
+    return { sharedTasks: [...rows.values()], unavailableSharedTaskIds: [...unavailable],
+      ...(pendingGuestPeers.size ? { pendingGuestPeers } : {}), ...(incomplete ? { authorityIncomplete: true } : {}) };
   }
   const match = /^\/api\/device-link\/shared-tasks\/([^/]+)/.exec(path);
   const resourceId = match && decodeURIComponent(match[1]);
@@ -450,33 +494,38 @@ function binarySocket(url: string, headers: Record<string, string>): BinarySocke
 }
 function liveFor(state: State, route: Route): Promise<Live> {
   const key = routeKey(route), pending = state.livePending.get(key); if (pending) return pending;
-  const work = prepareLive(state, route).finally(() => { if (state.livePending.get(key) === work) state.livePending.delete(key); });
+  let work!: Promise<Live>;
+  work = prepareLive(state, route, () => {
+    if (state.livePending.get(key) !== work) throw new Error('AGENT_NET_SHARING_SUPERSEDED');
+  }).finally(() => { if (state.livePending.get(key) === work) state.livePending.delete(key); });
   state.livePending.set(key, work); return work;
 }
-async function prepareLive(state: State, route: Route): Promise<Live> {
+async function prepareLive(state: State, route: Route, assertCurrentPending: () => void): Promise<Live> {
   state.guard(); const key = routeKey(route), saved = state.live.get(key);
   if (saved && (saved.api.delegation?.expiresAt ?? 0) - Date.now() > 60_000) return saved;
   const guard = () => { state.guard(); const pin = state.book.routes.find(r => routeKey(r) === key);
     if (!mobileAgentNetSharingEnabled() || !pin || pin.retired || pin.seedId !== route.seedId) throw new Error('AGENT_NET_SHARING_RETIRED'); };
   if (saved) {
-    const delegation = await saved.lease.acquire(); guard(); saved.signer.assertCurrent();
+    const delegation = await saved.lease.acquire(); guard(); assertCurrentPending(); saved.signer.assertCurrent();
     saved.api = guestApi(route, saved.signer, delegation, guard); return saved;
   }
-  guard(); const seed = await getSecureItem(state.storage[route.v] + '.' + route.seedId); guard();
+  guard(); const seed = await getSecureItem(state.storage[route.v] + '.' + route.seedId); guard(); assertCurrentPending();
   if (!seed) throw new Error('AGENT_NET_SHARING_SEED_UNAVAILABLE');
-  const api = await business(state, route);
+  const api = await business(state, route); assertCurrentPending();
   const guestId = 'guest:' + api.options.signer.identity.signingKey;
   const native = { seed, context: JSON.stringify(['cindy-agent-net/sharing-transport/2', route.rootPublicKey, route.kind, route.resourceId]), deviceId: route.v === 3 ? guestId : state.context.deviceId };
   const signer = await MobileAgentNetEngine.create(native, guard);
-  const lease = new AgentNetSharingTransport({ client: api, applicant: signer, assertCurrent: guard,
-    verifyCertificate: verifyMobileAgentNetCertificate, verifyDelegation: verifyMobileAgentNetDelegation,
-    scope: { ...route, guestSubject: route.v === 3 ? guestId : agentNetSharingSubject(getMobileAuthOwner().accountId, getActiveMobileSessionRealm() === 'cn' ? 'cn' : 'global', route.region) } });
+  let lease: AgentNetSharingTransport | undefined;
   try {
-    const delegation = await lease.acquire(); guard();
-    const api = guestApi(route, signer, delegation, guard);
-    const result = { api, signer, native, lease }; state.live.set(key, result);
+    assertCurrentPending();
+    lease = new AgentNetSharingTransport({ client: api, applicant: signer, assertCurrent: guard,
+      verifyCertificate: verifyMobileAgentNetCertificate, verifyDelegation: verifyMobileAgentNetDelegation,
+      scope: { ...route, guestSubject: route.v === 3 ? guestId : agentNetSharingSubject(getMobileAuthOwner().accountId, getActiveMobileSessionRealm() === 'cn' ? 'cn' : 'global', route.region) } });
+    const delegation = await lease.acquire(); guard(); assertCurrentPending();
+    const guest = guestApi(route, signer, delegation, guard);
+    const result = { api: guest, signer, native, lease }; state.live.set(key, result);
     return result;
-  } catch (error) { lease.close(); await signer.destroy(); throw error; }
+  } catch (error) { lease?.close(); await signer.destroy(); throw error; }
 }
 function guestApi(route: Route, signer: MobileAgentNetEngine, delegation: Delegation, guard: () => void) {
   return new PortableAgentNetClient(route.server, signer, delegation.issuerCertificate, route.rootPublicKey, {
@@ -505,26 +554,48 @@ function install(state: State, route: Route): void {
     createWebSocket: async () => {
       const backoff = state.transportBackoff.get(key);
       if (backoff?.parked || (backoff && backoff.retryAt > Date.now())) {
-        throw new Error('AGENT_NET_SHARING_BACKOFF');
+        throw Object.assign(new Error('AGENT_NET_SHARING_BACKOFF'), { retryAt: backoff.retryAt });
       }
       let live: Live;
       try {
         live = await liveFor(state, route);
-        state.transportBackoff.delete(key);
+        if (state.connections.get(key) === scoped) state.transportBackoff.delete(key);
       } catch (error) {
-        const status = mobileSharingStatusOf(error);
-        if (status === 400 || status === 403 || status === 404) {
-          const failures = (backoff?.failures ?? 0) + 1;
-          const delayMs = MOBILE_SHARING_4XX_BACKOFF_MS[Math.min(failures - 1, MOBILE_SHARING_4XX_BACKOFF_MS.length - 1)];
-          const parked = status === 404 && failures >= 3 && !state.unlistedGuestRoutes.has(key);
-          state.transportBackoff.set(key, { failures, retryAt: Date.now() + delayMs, ...(parked ? { parked: true } : {}) });
+        if (state.connections.get(key) === scoped) {
+          const status = mobileSharingStatusOf(error);
+          const now = Date.now();
+          const currentBackoff = state.transportBackoff.get(key);
+          const mergedServerRetryAt = Math.max(currentBackoff?.serverRetryAt ?? 0, mobileSharingRetryAtOf(error) ?? 0);
+          if (status === 400 || status === 403 || status === 404) {
+            const failures = (currentBackoff?.failures ?? 0) + 1;
+            const delayMs = MOBILE_SHARING_4XX_BACKOFF_MS[Math.min(failures - 1, MOBILE_SHARING_4XX_BACKOFF_MS.length - 1)];
+            const parked = status === 404 && failures >= 3 && !state.unlistedGuestRoutes.has(key);
+            state.transportBackoff.set(key, {
+              failures,
+              retryAt: Math.max(mergedServerRetryAt, now + delayMs),
+              ...(mergedServerRetryAt > 0 ? { serverRetryAt: mergedServerRetryAt } : {}),
+              ...(parked ? { parked: true } : {}),
+            });
+          } else if (mergedServerRetryAt > now) {
+            state.transportBackoff.set(key, {
+              failures: currentBackoff?.failures ?? 0,
+              retryAt: Math.max(currentBackoff?.retryAt ?? 0, mergedServerRetryAt),
+              serverRetryAt: mergedServerRetryAt,
+              ...(currentBackoff?.parked ? { parked: true } : {}),
+            });
+          }
         }
         throw error;
       }
-      const guard = () => { state.guard(); live.signer.assertCurrent(); };
+      const guard = () => {
+        state.guard();
+        if (state.live.get(key) !== live || state.connections.get(key) !== scoped) throw new Error('AGENT_NET_SHARING_SUPERSEDED');
+        live.signer.assertCurrent();
+      };
       const engine = await MobileAgentNetEngine.create({ ...live.native, udp: true, enhancedTransport: true }, guard);
+      let socket: AgentNetSocket | undefined;
       try {
-        const socket = await AgentNetSocket.openWithBindings({ client: live.api, scoped: true, assertCurrent: guard,
+        socket = await AgentNetSocket.openWithBindings({ client: live.api, scoped: true, assertCurrent: guard,
           userId: getMobileAuthOwner().accountId, bindings: { verifyCertificate: verifyMobileAgentNetCertificate,
             verifyDelegation: verifyMobileAgentNetDelegation, createTransport: opts => NativeTransport.create(engine, opts) } });
         guard(); live.socket = socket;
@@ -539,32 +610,46 @@ function install(state: State, route: Route): void {
             guard(); if (ended || state.live.get(key) !== live || state.transportBackoff.get(key)?.parked) return;
             const delegation = await live.lease.acquire(); guard(); if (ended) return;
             const next = guestApi(route, live.signer, delegation, guard);
-            await socket.replaceClient(next); guard(); live.api = next;
+            await socket!.replaceClient(next); guard(); live.api = next;
             renewTransientFailures = 0; renewRejectedFailures = 0;
             state.transportBackoff.delete(key);
             schedule();
           } catch (error) {
-            if (ended || state.live.get(key) !== live) return;
+            if (state.live.get(key) !== live || state.connections.get(key) !== scoped) return;
+            const now = Date.now();
+            const currentBackoff = state.transportBackoff.get(key);
+            const mergedServerRetryAt = Math.max(currentBackoff?.serverRetryAt ?? 0, mobileSharingRetryAtOf(error) ?? 0);
+            if (mergedServerRetryAt > now) {
+              state.transportBackoff.set(key, {
+                failures: currentBackoff?.failures ?? 0,
+                retryAt: Math.max(currentBackoff?.retryAt ?? 0, mergedServerRetryAt),
+                serverRetryAt: mergedServerRetryAt,
+                ...(currentBackoff?.parked ? { parked: true } : {}),
+              });
+            }
+            if (ended) return;
             const status = mobileSharingStatusOf(error);
+            const serverWait = mergedServerRetryAt > now ? mergedServerRetryAt - now : 0;
             if (status === 400 || status === 403 || status === 404) {
               renewRejectedFailures += 1;
               if (status === 404 && renewRejectedFailures >= 3 && !state.unlistedGuestRoutes.has(key)) {
                 state.transportBackoff.set(key, {
                   failures: renewRejectedFailures,
-                  retryAt: Date.now() + MOBILE_SHARING_4XX_BACKOFF_MS[MOBILE_SHARING_4XX_BACKOFF_MS.length - 1],
+                  retryAt: Math.max(mergedServerRetryAt, now + MOBILE_SHARING_4XX_BACKOFF_MS[MOBILE_SHARING_4XX_BACKOFF_MS.length - 1]),
+                  ...(mergedServerRetryAt > 0 ? { serverRetryAt: mergedServerRetryAt } : {}),
                   parked: true,
                 });
                 return;
               }
-              schedule(MOBILE_SHARING_4XX_BACKOFF_MS[Math.min(renewRejectedFailures - 1, MOBILE_SHARING_4XX_BACKOFF_MS.length - 1)]);
+              schedule(Math.max(serverWait, MOBILE_SHARING_4XX_BACKOFF_MS[Math.min(renewRejectedFailures - 1, MOBILE_SHARING_4XX_BACKOFF_MS.length - 1)]));
             } else {
               renewTransientFailures += 1;
-              schedule(MOBILE_RENEW_TRANSIENT_BACKOFF_MS[Math.min(renewTransientFailures - 1, MOBILE_RENEW_TRANSIENT_BACKOFF_MS.length - 1)]);
+              schedule(Math.max(serverWait, MOBILE_RENEW_TRANSIENT_BACKOFF_MS[Math.min(renewTransientFailures - 1, MOBILE_RENEW_TRANSIENT_BACKOFF_MS.length - 1)]));
             }
           }
         };
         schedule(); socket.once('close', () => { ended = true; if (timer) clearTimeout(timer); }); return socket;
-      } catch (error) { await engine.destroy(); throw error; }
+      } catch (error) { socket?.close(); await engine.destroy(); throw error; }
     } });
   state.connections.set(key, scoped); state.pins.set(key, client.registerScopedConnection(route, scoped));
 }

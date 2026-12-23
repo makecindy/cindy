@@ -386,6 +386,11 @@ class FakeStorage implements GoalStorageLike {
   async set(state: GoalState): Promise<void> {
     this.rows.set(state.sessionId, { ...state });
   }
+  async updateIf(expected: GoalState, patch: Partial<GoalState>): Promise<GoalState | null> {
+    const existing = this.rows.get(expected.sessionId);
+    if (!existing || JSON.stringify(existing) !== JSON.stringify(expected)) return null;
+    return this.update(expected.sessionId, patch);
+  }
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 10));
@@ -1849,6 +1854,34 @@ describe('GoalController', () => {
     const cont = buildContinuationDirective('think about it', null);
     expect(cont).not.toContain('refined_objective');
     expect(cont).toContain('goal_status');
+  });
+
+  it('pauses a moved-away goal only when it still matches what was packed', async () => {
+    await h.storage.set(seededGoal({ status: 'active', objective: 'old objective', turnsUsed: 2 }));
+    const packed = (state: GoalState | null) => (state?.objective === 'old objective' ? 'pause' as const : 'keep' as const);
+    expect(await h.controller.settleMovedGoal('s1', packed, 'paused: task moved to another computer')).toBe('paused');
+    expect(await h.storage.get('s1')).toMatchObject({
+      status: 'paused', objective: 'old objective', turnsUsed: 2, lastReason: 'paused: task moved to another computer',
+    });
+    expect(h.updates.at(-1)?.goal).toMatchObject({ status: 'paused' });
+
+    const editOn = (call: number, objective: string) => {
+      let calls = 0;
+      return (state: GoalState | null) => {
+        const decision = packed(state);
+        if (++calls === call) void h.storage.update('s1', { objective });
+        return decision;
+      };
+    };
+    await h.storage.set(seededGoal({ status: 'active', objective: 'old objective' }));
+    expect(await h.controller.settleMovedGoal('s1', editOn(1, 'edited while stopping'), 'paused: task moved to another computer'))
+      .toBe('kept');
+    expect(await h.storage.get('s1')).toMatchObject({ status: 'active', objective: 'edited while stopping' });
+
+    await h.storage.set(seededGoal({ status: 'active', objective: 'old objective' }));
+    await expect(h.controller.settleMovedGoal('s1', editOn(2, 'edited at the last moment'), 'paused: task moved to another computer'))
+      .rejects.toThrow('MIGRATION_TASK_CHANGED');
+    expect(await h.storage.get('s1')).toMatchObject({ status: 'active', objective: 'edited at the last moment' });
   });
 
   it('updateGoal changes objective on an active goal without changing counters or firing an extra turn', async () => {
@@ -5252,6 +5285,36 @@ describe('GoalController', () => {
     expect(st?.status).toBe('active');
     expect(st?.usageResetAt).toBeNull();
     expect(h.session.sends.length).toBe(before + 1);
+  });
+
+  it.each([
+    'Check quota settings',
+    'Your usage limit has been reached',
+    'HTTP 529 overloaded_error',
+    'Your subscription was cancelled. Check settings.',
+  ])('blocks a goal without retrying when the plugin asks for action: %s', async (message) => {
+    const session = new FakeSession('s1', 'acp');
+    const tryModelGroupRecovery = vi.fn(async () => true);
+    const local = makeController({ getSession: () => session, ensureSession: async () => session, tryModelGroupRecovery });
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'Check the workspace' });
+      session.emit({
+        type: 'error', turnOrigin: { kind: 'goal' },
+        data: {
+          type: 'acp/prompt_end', isTerminal: true, reason: 'acp-action-required', message,
+          actionRequired: { action: 'open-plugin-settings' },
+        },
+      });
+      await tick();
+      expect(await local.storage.get('s1')).toMatchObject({
+        status: 'blocked', turnsUsed: 1, lastReason: `turn failed: ${message}`, usageResetAt: null,
+      });
+      await local.controller.resumeRestoredQuota(async () => true);
+      expect(tryModelGroupRecovery).not.toHaveBeenCalled();
+      expect(session.sends).toHaveLength(1);
+    } finally {
+      await local.controller.dispose();
+    }
   });
 
   it('reactive: an upstream-capacity turn error → usageLimited with a short resume window', async () => {

@@ -526,13 +526,22 @@ describe('independent V2 relay', () => {
       const joined = await call('/shared-tasks/join', 'POST', { invitation: invite.body.invitation, displayName: 'Unit guest' });
       expect(joined.body.status).toBe('joined'); memberId = joined.body.memberId;
     } else {
+      const revokedLink = await call('/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider',
+        deviceName: 'Host', identityCard: 'unit-verified-card' }, true);
+      expect(revokedLink.status).toBe(200);
+      const revoked = await call('/provider-shares/links/' + revokedLink.body.linkId + '/revoke', 'POST', {}, true);
+      expect(revoked.status).toBe(200); expect(revoked.body).toEqual({ linkId: revokedLink.body.linkId, status: 'withdrawn' });
+      const blocked = await call('/provider-shares/requests', 'POST', { invitation: revokedLink.body.invitation, identityCard: 'unit-verified-card' });
+      expect(blocked.status).toBe(409);
+
       const link = await call('/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider',
         deviceName: 'Host', identityCard: 'unit-verified-card' }, true);
       expect(link.status).toBe(200); resourceId = link.body.shareId;
       const request = await call('/provider-shares/requests', 'POST', { invitation: link.body.invitation, identityCard: 'unit-verified-card' });
-      expect(request.body.status).toBe('pending');
+      expect(request.status).toBe(200); expect(request.body.status).toBe('approved');
+      expect(request.body.shareId).toBe(resourceId); memberId = request.body.memberId;
       const approved = await call('/provider-shares/requests/' + request.body.requestId + '/approve', 'POST', {}, true);
-      expect(approved.status).toBe(200); expect(approved.body.shareId).toBe(resourceId); memberId = approved.body.memberId;
+      expect(approved.status).toBe(200); expect(approved.body).toEqual({ shareId: resourceId, memberId });
     }
     const csr = { kind, resourceId, memberId, signingKey: visitor.signingKey, transportKey: visitor.transportKey };
     identityNetwork = 'private:another-network';

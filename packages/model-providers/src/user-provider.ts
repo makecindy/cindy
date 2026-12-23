@@ -1,4 +1,5 @@
-import { copilotModelsUrl, openAiSpecializedModelDefaults } from './modelDiscovery.js';
+import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDefaults } from './modelDiscovery.js';
+import { isImplicitEmbeddingModel } from './classification.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
@@ -311,6 +312,7 @@ function toCatalogModel(
     registryEfforts !== undefined ||
     resolved.efforts !== undefined;
   const projected = applyModelMetadata(model, resolved);
+  if (isImplicitEmbeddingModel(projected)) projected.mode = 'embedding';
   return effortsDeclared ? projected : { ...projected, effortsUnknown: true };
 }
 
@@ -532,6 +534,14 @@ export function buildUserProvider(
         m.route?.baseUrl === presetModel?.route?.baseUrl &&
         m.route?.wireProtocol === presetModel?.route?.wireProtocol &&
         m.route?.requestPath === presetModel?.route?.requestPath;
+      const automaticPresetWindow =
+        presetModel?.contextWindow !== undefined && !presetModel.route && !rt.requestPath &&
+        !storedModel.route && !storedModel.api && !storedModel.piApi &&
+        (!storedModel.interfaceId || storedModel.interfaceId === 'auto') &&
+        m.selectedInterface && m.selectedInterface !== boundConfiguredModel.selectedInterface &&
+        m.selectedInterface.providerId === preset?.id
+          ? { contextWindow: presetModel.contextWindow }
+          : undefined;
       const presetDefaults =
         presetModel && sameRoute
           ? mergeModelMetadata(presetModel.discoveredMetadata, pickModelMetadata({
@@ -542,7 +552,7 @@ export function buildUserProvider(
                   : presetModel.reasoningEfforts,
               defaultEffort: presetModel.reasoningDefaultEffort,
             }))
-          : undefined;
+          : automaticPresetWindow;
       const catalogDefaults =
         agent === "pi" && rt.piCatalogProviderId && !m.route &&
         piNativeCatalogRouteMatches(rt.piCatalogProviderId, resolvedBaseUrl, rt.wireProtocol)
@@ -571,10 +581,16 @@ export function buildUserProvider(
           : !m.route && presetApi ? presetApi
           : wire === 'google-generative-ai' ? 'google-generative-ai' : undefined);
       const protocol = m.api ?? m.piApi ?? importedApi ?? (wire === 'openai-chat' ? 'openai-completions' : wire);
-      return { storedModel, m, sameRoute, presetDefaults, catalogDefaults, wire, imported, importedApi, protocol };
+      const automaticInterface = storedModel.interfaceId === 'auto' ||
+        (!storedModel.interfaceId && !storedModel.api && !storedModel.piApi && !storedModel.route);
+      const automaticProfile = agent !== 'pi' && followsPreset && presetModel && sameRoute && automaticInterface &&
+        !m.opaqueModelId && !m.interfaceUnavailable && !m.route?.requestPath && m.selectedInterface?.preferred &&
+        m.selectedInterface.defaults.supportsReasoning !== false
+        ? m.selectedInterface.profileId : undefined;
+      return { storedModel, m, sameRoute, presetDefaults, catalogDefaults, wire, imported, importedApi, protocol, automaticProfile };
     });
     models[agent] = resolvedModels.slice(generationModels.length - rt.models.length).map(({
-      storedModel, m, sameRoute, presetDefaults, catalogDefaults, wire, imported, importedApi, protocol,
+      storedModel, m, sameRoute, presetDefaults, catalogDefaults, wire, imported, importedApi, protocol, automaticProfile,
     }) => {
       const generationCandidates: Array<{ id: string; metadata: ModelMetadata }> =
         publicGenerationCandidates.filter(candidate => candidate.protocol === protocol);
@@ -602,7 +618,14 @@ export function buildUserProvider(
         ? [...previousModelGenerations(baseId, codingPlanModels, id => id), baseId].map(id =>
             generationCapabilities(findBaseModel(interfaceRegistry, id)?.defaults))
         : [];
+      const liveMetadata = options.getDiscoveredModelMetadata?.(agent, m, routing[agent]!);
+      const supportsReasoning = m.supportsReasoning ?? liveMetadata?.supportsReasoning ?? m.discoveredMetadata?.supportsReasoning;
+      const glmPredecessor = m.id === 'glm-5.4' && automaticProfile && supportsReasoning !== false
+        ? resolvedModels.findLast(candidate => candidate.m.id === 'glm-5.3') : undefined;
+      const glmDefaults = glmPredecessor && glmPredecessor.automaticProfile === automaticProfile && glmPredecessor.protocol === protocol
+        ? findBaseModel(interfaceRegistry, glmPredecessor.m.id)?.defaults : undefined;
       const generationDefaults = mergeModelMetadata(
+        glmDefaults?.efforts ? { efforts: glmDefaults.efforts, defaultEffort: glmDefaults.defaultEffort } : undefined,
         ...codingPlanDefaults,
         ...previousModelGenerations(m.id, generationCandidates, candidate => candidate.id)
           .map(candidate => generationCapabilities(candidate.metadata)),
@@ -636,7 +659,6 @@ export function buildUserProvider(
         return routeNativeApi !== undefined ? routeNativeApi
           : resolveCatalogModelNativeApi(source, baseModel?.id ?? m.id, projected.mode);
       };
-      const liveMetadata = options.getDiscoveredModelMetadata?.(agent, m, routing[agent]!);
       const projected = toCatalogModel(
         m,
         m.selectedInterface?.providerId ?? (followsPreset && sameRoute ? preset!.id : config.id),
@@ -656,6 +678,8 @@ export function buildUserProvider(
       return {
         ...(imported?.cost ? { cost: imported.cost } : {}),
         ...projected,
+        ...(storedModel.mode === undefined && projected.discoveredMetadata?.mode === 'image_generation'
+          && isOpenRouterChatImageModel(m.route?.baseUrl ?? resolvedBaseUrl, projected) ? { supportsChatOutput: true as const } : {}),
         ...(openAiSpecialized?.mode === 'web_search'
           ? { mode: openAiSpecialized.mode, interfaceUnavailable: true } : {}),
         ...(agent === 'pi' && m.thinkingToggle === undefined && m.reasoning !== false &&
@@ -727,11 +751,6 @@ export function buildUserProvider(
       imageDefaults: undefined,
     };
   }
-  for (const agent of agents) for (const model of models[agent] ?? []) {
-    if (!providerMediaField(model.mode) && model.userModelConfig?.defaultEnabled === undefined) {
-      model.defaultEnabled = nativeModelAgents({ id: config.id, routing, source: 'user' }, { [agent]: model }).includes(agent);
-    }
-  }
   const mediaLists: Partial<
     Pick<
       Provider,
@@ -768,6 +787,11 @@ export function buildUserProvider(
           ...(model.modalities ? { modalities: model.modalities } : {}),
           ...(model.description ? { description: model.description } : {}),
         });
+    }
+  }
+  for (const agent of agents) for (const model of models[agent] ?? []) {
+    if (model.userModelConfig?.defaultEnabled === undefined && (!providerMediaField(model.mode) || model.supportsChatOutput)) {
+      model.defaultEnabled = nativeModelAgents({ id: config.id, routing, source: 'user' }, { [agent]: model }).includes(agent);
     }
   }
   return {
