@@ -26,6 +26,7 @@ import { Download, Maximize, MessageSquarePlus, Pen, Share as ShareIcon, Undo2,
 } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { Gesture, GestureDetector, GestureHandlerRootView } from '@/platform/gestureHandler';
 import Animated, {
   cancelAnimation,
@@ -108,8 +109,6 @@ import {
   shouldDiscardInterruptedStroke,
   type AnnotationStroke,
 } from '@/session/imageAnnotationModel';
-
-const AnimatedImage = Animated.createAnimatedComponent(Image);
 
 const LIGHTBOX_SETTLE_SPRING = { damping: 30, stiffness: 260, mass: 1 } as const;
 
@@ -819,7 +818,7 @@ export const ImageLightbox = memo(function ImageLightbox({
           pageIndex={activeIndex}
           pageWidth={width}
           isVideo={item => item.payload ? item.payload.media.kind === 'video' : !!item.video}
-          style={{ height, flexGrow: 0 }}
+          style={{ width, height, flexGrow: 0 }}
           data={images}
           decelerationRate="fast"
           getItemLayout={(_, index) => ({ length: width, offset: width * index, index })}
@@ -1251,9 +1250,7 @@ const LightboxPage = memo(function LightboxPage({
     }
   };
 
-  const reportZoomed = useCallback((value: boolean) => {
-    onZoomChange(value);
-  }, [onZoomChange]);
+  const reportZoomed = useStableCallback(onZoomChange);
 
   const springToTransform = useCallback((target: { scale: number; x: number; y: number }) => {
     'worklet';
@@ -1794,47 +1791,49 @@ const LightboxPage = memo(function LightboxPage({
       {!pageFailed ? (
         <GestureDetector gesture={gesture}>
           <Animated.View collapsable={false} style={styles.pageFill}>
-            {layers.showPreview && previewUri ? (
-              <AnimatedImage
-                onDisplay={() => imageOpen?.record('preview')}
-                onError={() => setFailedPreviewUri(previewUri)}
-                onLoad={(event) => {
-                  const source = event.source;
-                  if (source && source.width > 0 && source.height > 0) {
-                    setPreviewSize({ uri: previewUri, width: source.width, height: source.height });
-                  }
-                }}
-                contentFit="contain"
-                recyclingKey={previewUri}
-                source={{ uri: previewUri }}
-                style={[styles.pagePreviewLayer, imageStyle]}
-                testID="message.imageLightboxPreviewLayer"
-              />
-            ) : null}
-            {uri && !fullFailed ? (
-              <AnimatedImage
-              onDisplay={() => imageOpen?.record('full')}
-              onError={() => {
-                imageOpen?.record('failed');
-                setFailedFullUri(uri);
-                setFailedFullMedia(resolveState?.media);
-                setLoadedUri(null);
-                if (onImageError && retryable) onImageError(image);
-              }}
-              onLoad={(event) => {
-                setLoadedUri(uri);
-                onImageLoaded(image, resolveState?.status === 'ready' ? resolveState.media : undefined);
-                const source = event.source;
-                if (source && source.width > 0 && source.height > 0) {
-                  onNaturalSize(image.key, { width: source.width, height: source.height });
-                }
-              }}
-              contentFit="contain"
-              recyclingKey={uri}
-              source={{ uri }}
-              style={[styles.pageFill, imageStyle]}
-            />
-            ) : null}
+            <Animated.View style={[styles.pageFill, imageStyle]} testID="message.imageLightboxTransformLayer">
+              {layers.showPreview && previewUri ? (
+                <Image
+                  onDisplay={() => imageOpen?.record('preview')}
+                  onError={() => setFailedPreviewUri(previewUri)}
+                  onLoad={(event) => {
+                    const source = event.source;
+                    if (source && source.width > 0 && source.height > 0) {
+                      setPreviewSize({ uri: previewUri, width: source.width, height: source.height });
+                    }
+                  }}
+                  contentFit="contain"
+                  recyclingKey={previewUri}
+                  source={{ uri: previewUri }}
+                  style={styles.pagePreviewLayer}
+                  testID="message.imageLightboxPreviewLayer"
+                />
+              ) : null}
+              {uri && !fullFailed ? (
+                <Image
+                  onDisplay={() => imageOpen?.record('full')}
+                  onError={() => {
+                    imageOpen?.record('failed');
+                    setFailedFullUri(uri);
+                    setFailedFullMedia(resolveState?.media);
+                    setLoadedUri(null);
+                    if (onImageError && retryable) onImageError(image);
+                  }}
+                  onLoad={(event) => {
+                    setLoadedUri(uri);
+                    onImageLoaded(image, resolveState?.status === 'ready' ? resolveState.media : undefined);
+                    const source = event.source;
+                    if (source && source.width > 0 && source.height > 0) {
+                      onNaturalSize(image.key, { width: source.width, height: source.height });
+                    }
+                  }}
+                  contentFit="contain"
+                  recyclingKey={uri}
+                  source={{ uri }}
+                  style={styles.pageFill}
+                />
+              ) : null}
+            </Animated.View>
             {layers.showSpinner ? (
               <View pointerEvents="none" style={styles.pageSpinnerLayer}>
                 <ActivityIndicator color={colors.textSecondary}
@@ -1944,6 +1943,13 @@ const LightboxPage = memo(function LightboxPage({
   );
 });
 
+function videoFailureKey(state: PageResolveState | null) {
+  if (state?.status !== 'error') return 'files.presentation.preview.failure.default';
+  const key = mediaLoadFailureKey(state.error);
+  if (key === 'message.lightbox.sourceMissing') return 'files.presentation.preview.failure.notFound';
+  return key === 'message.lightbox.loadFailed' ? 'deviceLink.remoteError.mediaFetchFailed' : key;
+}
+
 const LightboxVideoPage = memo(function LightboxVideoPage({
   active,
   timing,
@@ -2027,7 +2033,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
     body = (
       <Pressable accessible={false} onPress={onToggleChrome} style={[styles.pageFill, styles.pageCenter]}>
         <Text style={styles.stateText}>
-          {t(mediaLoadFailureKey(resolveState?.status === 'error' ? resolveState.error : undefined))}
+          {t(videoFailureKey(resolveState))}
         </Text>
         {retryable || playbackFailed ? (
           <Pressable

@@ -5,8 +5,10 @@ import {
   IM_CHAT_LEGACY_MEMBER_CHANNELS,
   IM_CHAT_TRANSPORT_MEMBER_CHANNELS,
   isImChatId,
+  isImChatMemberLimit,
   isImChatSettingsKey,
   parseImChatRoute,
+  type ImChatMemberLimit,
   type ImChatRoute,
   type ImChatSettingsChannel,
 } from '../../../shared/imChatSettings.js';
@@ -32,6 +34,7 @@ export interface StoredImChatSettings {
   permissionMode: ImDefaultPermissionMode | null;
   members: boolean | null;
   membersPaused: boolean;
+  memberLimit: ImChatMemberLimit | null;
 }
 
 interface StoredBot {
@@ -50,6 +53,7 @@ export interface ImChatSettingsUpdate {
   permissionMode?: ImDefaultPermissionMode | null;
   members?: boolean | null;
   membersPaused?: boolean;
+  memberLimit?: ImChatMemberLimit | null;
 }
 
 function fileName(channel: ImChatSettingsChannel): string {
@@ -69,7 +73,7 @@ function emptyDocument(): StoredDocument {
 }
 
 function hasContent(entry: StoredImChatSettings): boolean {
-  return Boolean(entry.projectDir || entry.route || entry.permissionMode || entry.members !== null || entry.membersPaused);
+  return Boolean(entry.projectDir || entry.route || entry.permissionMode || entry.members !== null || entry.membersPaused || entry.memberLimit !== null);
 }
 
 function normalizeEntry(raw: unknown): StoredImChatSettings | null {
@@ -83,6 +87,7 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     permissionMode: isImDefaultPermissionMode(r.permissionMode) ? r.permissionMode : null,
     members: typeof r.members === 'boolean' ? r.members : null,
     membersPaused: r.membersPaused === true && r.members !== false,
+    memberLimit: isImChatMemberLimit(r.memberLimit) ? r.memberLimit : null,
   };
   return hasContent(entry) ? entry : null;
 }
@@ -224,6 +229,7 @@ export function writeImChatSettings(
     membersPaused: update.members !== undefined
       ? false
       : members === false ? false : update.membersPaused ?? previous?.membersPaused ?? false,
+    memberLimit: update.memberLimit === undefined ? previous?.memberLimit ?? null : update.memberLimit,
   };
   const keep = hasContent(next);
   const nextGroups = { ...groups };
@@ -260,6 +266,7 @@ export function seedImChatMembers(
       permissionMode: previous?.permissionMode ?? null,
       members: true,
       membersPaused: false,
+      memberLimit: previous?.memberLimit ?? null,
     };
   }
   writeDocument(channel, { version: VERSION, bots: { ...doc.bots, [botId]: { groups, seeded: true } } }, rootPath);

@@ -39,9 +39,10 @@ import {
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
 import { canWriteReasoningOverride, isReasoningOverride, type ReasoningOverride } from '../../shared/modelReasoningOverride.js';
 import type { LocalCliDetection } from '../../shared/localCliDetect.js';
-import type {
-  CustomProviderUpdateOptions,
-  CustomProviderUpdateResult,
+import {
+  MODEL_DISCOVERY_CONTEXT_CHANGED,
+  type CustomProviderUpdateOptions,
+  type CustomProviderUpdateResult,
 } from '../../shared/customProviderUpdate.js';
 import { notifyManagedOllamaRemoved } from '../local-model-runtime/ipc.js';
 import { stopManagedLlamaCppService } from '../local-model-runtime/llamaCppService.js';
@@ -1230,6 +1231,46 @@ export function registerProviderHandlers(
     ) {
       throwIpcError('INVALID_PARAMS', 'invalid price override quote');
     }
+    let timeOfUse: ModelPriceOverrideDesiredQuote['timeOfUse'];
+    if (quote.timeOfUse === null) {
+      timeOfUse = null;
+    } else if (quote.timeOfUse !== undefined) {
+      if (!quote.timeOfUse || typeof quote.timeOfUse !== 'object' || Array.isArray(quote.timeOfUse)) {
+        throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+      }
+      const rawTimeOfUse = quote.timeOfUse as Record<string, unknown>;
+      const rawOffPeak = rawTimeOfUse.offPeak;
+      if (
+        rawTimeOfUse.schedule !== 'deepseek-official' ||
+        !rawOffPeak ||
+        typeof rawOffPeak !== 'object' ||
+        Array.isArray(rawOffPeak)
+      ) {
+        throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+      }
+      const offPeak = rawOffPeak as Record<string, unknown>;
+      if (
+        !validNumber(offPeak.inputPerMtok) ||
+        !validNumber(offPeak.outputPerMtok) ||
+        !validNullableNumber(offPeak.cacheReadPerMtok) ||
+        !validNullableNumber(offPeak.cacheCreatePerMtok)
+      ) {
+        throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+      }
+      timeOfUse = {
+        schedule: 'deepseek-official',
+        offPeak: {
+          inputPerMtok: offPeak.inputPerMtok,
+          outputPerMtok: offPeak.outputPerMtok,
+          ...(offPeak.cacheReadPerMtok === null || validNumber(offPeak.cacheReadPerMtok)
+            ? { cacheReadPerMtok: offPeak.cacheReadPerMtok }
+            : {}),
+          ...(offPeak.cacheCreatePerMtok === null || validNumber(offPeak.cacheCreatePerMtok)
+            ? { cacheCreatePerMtok: offPeak.cacheCreatePerMtok }
+            : {}),
+        },
+      };
+    }
     return {
       currency: quote.currency,
       inputPerMtok: quote.inputPerMtok,
@@ -1240,6 +1281,7 @@ export function registerProviderHandlers(
       ...(quote.cacheCreatePerMtok === null || validNumber(quote.cacheCreatePerMtok)
         ? { cacheCreatePerMtok: quote.cacheCreatePerMtok }
         : {}),
+      ...(timeOfUse !== undefined ? { timeOfUse } : {}),
     };
   };
   const requirePriceTargetModel = async (
@@ -1297,6 +1339,9 @@ export function registerProviderHandlers(
           try {
             deps.writeModelPriceOverride(target, desired);
           } catch (err) {
+            if (err instanceof Error && err.name === 'ModelPriceTimeOfUseUnsupportedError') {
+              throwIpcError('INVALID_PARAMS', err.message);
+            }
             log.warn('model price override persist failed', {
               providerId: target.providerId,
               agent: target.agent,
@@ -1813,7 +1858,7 @@ export function registerProviderHandlers(
       parsed.probeGlmFlash = () => current() ? probeGlmFlash(headers, current, batch) : Promise.resolve('unknown');
     }
     let result = await deps.fetchModels(parsed);
-    if (!current()) return { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
+    if (!current()) return { ok: false, code: 'UNKNOWN', detail: MODEL_DISCOVERY_CONTEXT_CHANGED };
     const knownGateway = id && (deps.getModelCatalog().providers ?? []).some(provider =>
       provider.id === runtimeCustomProviderId(id) && Object.values(provider.models).some(models =>
         models?.some(model => model.opaqueModelId || model.discoveredSource)));
@@ -1823,7 +1868,7 @@ export function registerProviderHandlers(
         result.models.map(model => ({ ...model, opaqueModelId: true as const })), parsed.agent,
         modelSourceRequestSignature(request.url, request.init), true) };
     }
-    if (!current() || (id && providerConfigMutationCounts.has(id))) return { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
+    if (!current() || (id && providerConfigMutationCounts.has(id))) return { ok: false, code: 'UNKNOWN', detail: MODEL_DISCOVERY_CONTEXT_CHANGED };
     if (id && !result.ok) {
       log.warn('saved provider model refresh failed', {
         agent: parsed.agent,

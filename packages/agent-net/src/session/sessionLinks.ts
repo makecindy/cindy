@@ -8,7 +8,7 @@ import {
   type Envelope, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkCloseReason, type OutboundSendGuard, type PresenceSnapshot,
   type PushPayload, diagnosticChannel, diagnosticRef, invokeIntendedHoldMs, shortDeviceRef,
 } from '@cindy/device-link';
-import { SessionError, newSessionRequestId, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionResult } from './peer.js';
+import { EXPIRED_BEFORE_DELIVERY, SessionError, newSessionRequestId, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionResult } from './peer.js';
 import type { SessionLane } from './lanes.js';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinkMergedMethod, type PeerLinkRoutedMethod, type PeerLinks } from './peerLinks.js';
 
@@ -134,6 +134,10 @@ const transportFailure: Record<string, DeviceLinkErrorCode> = {
   NOT_SENT: 'LINK_NOT_OPEN', INVOKE_TIMEOUT: 'INVOKE_TIMEOUT', LINK_TIMEOUT: 'INVOKE_TIMEOUT', DEVICE_OFFLINE: 'DEVICE_OFFLINE',
   SESSION_REPLACED: 'DEVICE_OFFLINE', PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE', UNAUTHORIZED: 'ACCESS_REVOKED',
 };
+
+function expiredBeforeDelivery(outcome: SessionResult): boolean {
+  return !outcome.ok && outcome.error.code === 'INVOKE_TIMEOUT' && outcome.error.message === EXPIRED_BEFORE_DELIVERY;
+}
 
 function toDeviceLinkError(code: string, message: string): DeviceLinkError {
   return new DeviceLinkError(transportFailure[code] ?? (code as DeviceLinkErrorCode), message);
@@ -1043,6 +1047,13 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           }
         }
         if (outcome.ok || cancelledByCaller) break;
+        if (expiredBeforeDelivery(outcome) && attempt === 0 && !isScopedPeer(dst) && isPeerResetRetryableReadChannel(channel)
+          && !this.stopped && !peer.outboundClosed && this.live(dst) === activeSession && peer.generation === generation
+          && performance.now() - startedAt < effectiveTimeoutMs / 2) {
+          this.options.log.debug(`agent-net session read expired before delivery, retrying dst=${shortDeviceRef(dst)} channel=${diagnosticChannel(channel)}`);
+          id = newSessionRequestId();
+          continue;
+        }
         const lost = outcome.error.code === 'DEVICE_OFFLINE' || outcome.error.code === 'SESSION_REPLACED';
         if (lost && continuable) {
           const next = await this.awaitReopened(dst, generation, deadline);
@@ -1102,6 +1113,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         ? new DeviceLinkError('PEER_RESET', `Agent-Net session lost: ${outcome.error.message}`)
         : toDeviceLinkError(code, outcome.error.message);
       if (code !== 'NOT_SENT') error.inFlight = true;
+      if (expiredBeforeDelivery(outcome)) error.expiredBeforeDelivery = true;
       throw error;
     }
     peer.receivedAt = performance.now();
@@ -1124,6 +1136,10 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         if (elapsedMs >= Math.max(SUSPEND_WAKE_ELAPSED_FLOOR_MS, timeoutMs * 2)) {
           this.options.log.debug(`agent-net session request expired across suspend ${description} elapsed=${elapsedMs}ms`);
           if (this.live(dst) === session) this.options.onSuspendWakeDetected?.();
+          return;
+        }
+        if (expiredBeforeDelivery(outcome)) {
+          this.options.log.debug(`agent-net session request expired before delivery ${description} elapsed=${elapsedMs}ms`);
           return;
         }
         this.options.log.warn(`agent-net session request timeout ${description} elapsed=${elapsedMs}ms`);
