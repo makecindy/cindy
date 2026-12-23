@@ -1816,8 +1816,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pluginMarket: {
     reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest): Promise<import('../shared/pluginMarket').PluginReviewTarget> =>
       ipcRenderer.invoke('plugin-market:review-target', request),
-    reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null): Promise<import('@cindy/plugin-protocol').PluginReviewsPage> =>
-      ipcRenderer.invoke('plugin-market:reviews', target, cursor),
+    reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor: string | null = null, textOnly = false): Promise<import('@cindy/plugin-protocol').PluginReviewsPage> =>
+      ipcRenderer.invoke('plugin-market:reviews:v2', target, cursor, textOnly),
     myReview: (target: import('../shared/pluginMarket').PluginReviewTarget): Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse> =>
       ipcRenderer.invoke('plugin-market:my-review', target),
     putMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget, input: Pick<import('@cindy/plugin-protocol').PutMyPluginReview, 'anonymous' | 'stars' | 'text'>): Promise<import('@cindy/plugin-protocol').PutMyPluginReviewResponse> =>

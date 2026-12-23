@@ -1,3 +1,5 @@
+import { createElement } from 'react';
+import { PluginQuickReview } from '../PluginQuickReview';
 import { useTranslation } from 'react-i18next';
 import { ghostInstallErrorKey } from '@/cindy-brain/installErrorKey';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -21,9 +23,14 @@ export function useUninstallPlugin() {
       ...(ghost.approval.state === 'invalid' ? { fingerprint: ghost.approval.fingerprint } : {}),
       version: ghost.manifest.version,
     };
+    let submitReview: (() => Promise<boolean>) | undefined;
     const ok = await confirm({
       title: t('settings.ghosts.uninstallConfirm.title', { name }),
       description: t('settings.ghosts.uninstallConfirm.description'),
+      content: marketId ? createElement(PluginQuickReview, {
+        pluginId: marketId, scene: 'uninstall',
+        onPendingChange: submit => { submitReview = submit; },
+      }) : undefined,
       confirmText: t('settings.ghosts.uninstall'),
       cancelText: t('settings.ghosts.uninstallConfirm.cancel'),
       confirmVariant: 'destructive',
@@ -31,6 +38,11 @@ export function useUninstallPlugin() {
     if (!ok || !isDataOwnerGenerationCurrent(owner)) return;
     try {
       if (marketId) {
+        if (submitReview) {
+          const submitted = await submitReview();
+          if (!isDataOwnerGenerationCurrent(owner)) return;
+          if (!submitted) toast.warning(t('settings.ghosts.reviews.submitFailed'));
+        }
         await window.electronAPI.pluginMarket.uninstall(marketId, confirmed);
         if (isDataOwnerGenerationCurrent(owner)) await refreshMarket?.();
       } else {

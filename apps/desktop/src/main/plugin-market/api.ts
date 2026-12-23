@@ -291,8 +291,9 @@ export class PluginMarketApi {
     return response;
   }
 
-  async reviews(pluginId: string, cursor: string | null, context: PluginReviewRequestContext) {
+  async reviews(pluginId: string, cursor: string | null, context: PluginReviewRequestContext, textOnly?: boolean) {
     const query = new URLSearchParams({ limit: '20' });
+    if (textOnly !== undefined) query.set('textOnly', String(textOnly));
     if (cursor) query.set('cursor', cursor);
     return parsePluginReviewsPage(await this.reviewRequest(pluginId, `?${query}`, 'GET', context));
   }

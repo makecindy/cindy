@@ -1985,37 +1985,9 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-.plugin-review-motion {
-  --review-travel: 260ms;
-  --review-ease: cubic-bezier(0.22, 0, 0.28, 1);
-}
-
-.plugin-review-collapse.plugin-review-collapse {
-  transition-duration: var(--review-travel);
-  transition-timing-function: var(--review-ease);
-}
-
-.plugin-review-collapse > :first-child {
-  transition-duration: var(--review-travel);
-  transition-timing-function: var(--review-ease);
-}
-
 .plugin-review-glyph,
 .plugin-review-star {
   display: inline-flex;
-}
-
-.plugin-review-motion[data-review-closing='true'] {
-  --review-ease: cubic-bezier(0.72, 0, 0.78, 1);
-}
-
-.plugin-review-detail-saved {
-  position: absolute;
-  right: 100%;
-  display: inline-flex;
-  pointer-events: none;
-  color: var(--status-success);
-  animation: plugin-review-confirm var(--review-travel) var(--review-ease) both;
 }
 
 .plugin-detail-reviews-scroll {
@@ -2032,10 +2004,6 @@ body.resizing-pane [data-ghost-webview] {
 
 .plugin-detail-reviews-scroll[data-scrolled] {
   mask-image: linear-gradient(transparent 2px, black 16px);
-}
-
-.plugin-review-motion[data-reduced='true'] .plugin-review-detail-saved {
-  animation-duration: var(--motion-instant);
 }
 
 .plugin-review-star {
@@ -2062,11 +2030,6 @@ body.resizing-pane [data-ghost-webview] {
   pointer-events: none;
   content: '';
   animation: plugin-review-halo 175ms var(--motion-ease-out) calc(var(--review-i) * 26ms) both;
-}
-
-@keyframes plugin-review-confirm {
-  0%, 100% { opacity: 0; }
-  25%, 64% { opacity: 1; }
 }
 
 @keyframes plugin-review-ink {
@@ -2143,8 +2106,6 @@ body.resizing-pane [data-ghost-webview] {
 @media (prefers-reduced-motion: reduce) {
   [data-five-entered='true']:not([data-reduced='true']) .plugin-review-star-icon { animation: none; }
   .plugin-review-five-echo { display: none; }
-  .plugin-review-collapse.plugin-review-collapse,
-  .plugin-review-collapse > :first-child { transition: none; }
   .plugin-review-star:is([data-preview], [data-pop]),
   .plugin-review-star:is([data-preview], [data-pop]) svg,
   .plugin-review-star[data-halo]::after {

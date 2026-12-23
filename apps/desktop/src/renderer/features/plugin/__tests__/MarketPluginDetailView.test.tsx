@@ -426,7 +426,7 @@ describe('MarketPluginDetailView', () => {
       const score = screen.getByRole('button', { name: '4.0 settings.ghosts.reviews.score' });
       const title = screen.getByRole('heading', { name: detail.name, level: 1 });
       const action = screen.getByRole('button', { name: 'settings.ghosts.market.install' });
-      const reviewTab = screen.getByRole('tab', { name: 'settings.ghosts.reviews.tab' });
+      const reviewTab = screen.getByRole('tab', { name: 'settings.ghosts.reviews.tabWithCount' });
       expect(reviews).not.toHaveBeenCalled();
       const detailKey = router.state.location.key;
       fireEvent.click(score);
@@ -434,7 +434,7 @@ describe('MarketPluginDetailView', () => {
       expect(document.activeElement).toBe(reviewTab);
       expect(screen.getByRole('heading', { name: detail.name, level: 1 })).toBe(title);
       expect(screen.getByRole('button', { name: 'settings.ghosts.market.install' })).toBe(action);
-      const panel = screen.getByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+      const panel = screen.getByRole('tabpanel', { name: 'settings.ghosts.reviews.tabWithCount' });
       expect(await within(panel).findByText('First public comment')).toBeTruthy();
       expect(within(panel).getByText('Third public comment')).toBeTruthy();
       expect(within(panel).queryByText('Hidden')).toBeNull();
@@ -445,7 +445,7 @@ describe('MarketPluginDetailView', () => {
       expect(router.state.location.key).toBe(detailKey);
       expect(document.activeElement).toBe(score);
       await act(() => router.navigate(1));
-      expect(screen.getByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' })).toBeTruthy();
+      expect(screen.getByRole('tabpanel', { name: 'settings.ghosts.reviews.tabWithCount' })).toBeTruthy();
       fireEvent.click(screen.getByRole('tab', { name: 'settings.ghosts.market.details' }));
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'settings.ghosts.market.details' })));
     } finally {

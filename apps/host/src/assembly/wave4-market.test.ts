@@ -222,7 +222,12 @@ async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoClea
       });
     }
     if (hop.path === mine) return Response.json(hop.method === 'PUT' ? reviews.created : reviews.unrated);
-    if (hop.path.endsWith('/reviews')) return Response.json(reviews.page);
+    if (hop.path.endsWith('/reviews')) {
+      const written = reviews.page.items.filter((review: { text: string }) => review.text);
+      const mode = dest.searchParams.get('textOnly');
+      if (mode === null) return Response.json(reviews.page);
+      return Response.json({ ...reviews.page, items: mode === 'true' ? written : reviews.page.items, textCount: written.length });
+    }
     if (hop.path.endsWith('/resolve')) {
       const targets = (hop.body as { targets: { key: string }[] }).targets;
       return Response.json({ schemaVersion: 2, results: targets.map(({ key }) => ({ key, status: 'available', plugin, matchesQuery: true })) });
@@ -472,7 +477,7 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow,
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 18);
+  assert.equal(entries.length, 19);
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -788,6 +793,9 @@ test('the account catalog, installation and reviews round trip across native doc
   const target = await result(first, 'review-target', [{ pluginId: id }]);
   assert.equal(target.installedVersion, version);
   assert.deepEqual(await result(second, 'reviews', [target, null]), reviews.page);
+  const written = reviews.page.items.filter((review: { text: string }) => review.text);
+  assert.deepEqual(await result(second, 'reviews:v2', [target, null, true]), { ...reviews.page, items: written, textCount: written.length });
+  assert.deepEqual(await result(second, 'reviews:v2', [target, null, false]), { ...reviews.page, textCount: written.length });
   assert.deepEqual(await result(second, 'my-review', [target]), reviews.unrated);
   await denied(await second.call('my-review', [target], first.ticket));
   await denied(await second.call('my-review', [{ ...target, ownerKey: 'other' }]));
@@ -899,7 +907,7 @@ test('a Device Link execution cannot borrow a registered native window', async t
   const prior = f.prepared!.sent.length;
   for (const [suffix, args] of Object.entries({
     'list-sources': [], snapshot: [], query: [{}], lookup: [[ghostId]], recommendations: [], detail: [id],
-    'review-target': [{ pluginId: id }], reviews: [target], 'my-review': [target],
+    'review-target': [{ pluginId: id }], reviews: [target], 'reviews:v2': [target, null, true], 'my-review': [target],
     'put-my-review': [target, draft], 'local-icons': [[]], 'local-share-detail': [snapshotId],
     'prepare-share': [id, { includeAttribution: false }],
     'prepare-local-share': [f.prepared!.localShareTarget.instanceId, shareOperationId, { includeAttribution: false }, f.prepared!.localShareTarget.expected, false],

@@ -3,6 +3,7 @@ import { Share2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { Spinner } from '@/components/ui/spinner';
+import { PluginQuickReview } from './PluginQuickReview';
 import { ShareDialog } from '@/features/share/ShareDialog';
 import { useAuth } from '@/contexts/AuthContext';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost';
@@ -61,6 +62,7 @@ export function PluginShareButton({ pluginId, ghost }: PluginShareButtonProps) {
         <ShareDialog
           key={sourceKey}
           load={load}
+          footer={pluginId && isAuthenticated ? <PluginQuickReview pluginId={pluginId} scene="share" /> : null}
           allowAttribution={isAuthenticated}
           onPreparingChange={setPreparing}
           confirmation={ghost ? {

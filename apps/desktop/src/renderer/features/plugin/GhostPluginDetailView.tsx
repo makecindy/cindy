@@ -299,7 +299,7 @@ export function GhostPluginDetailView({
 
   return (
     <PluginDetailReviewNavigation identity={`installed:${detail.id}`}
-      onShowDetails={onShowDetails}
+      marketItem={marketItem} onShowDetails={onShowDetails}
       pluginId={!remote && marketItem?.sourceType === 'server' ? marketItem.pluginId : undefined}
       name={detail.name} installedVersion={detail.version} onChanged={onReviewChanged}>
     {({ openReviews, showShortcut, leaveDetail, renderDetails }) => (
