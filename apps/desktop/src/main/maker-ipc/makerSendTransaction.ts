@@ -486,6 +486,7 @@ export interface MakerSendTransactionDeps {
   prepareProductTurn?: (sessionId: string) => (() => void) | undefined;
   assertBeforeVendorDispatch?: (sessionId: string, sendOpts: unknown, scheduled: boolean) => void;
   onProviderDispatch?: (sessionId: string) => void;
+  onProviderDispatchRejected?: (sessionId: string) => void;
   beforeProviderStart?: (sessionId: string, sendOpts: unknown) => Promise<void>;
   assertQuotaContinuation?: (sessionId: string, sendOpts: unknown) => Promise<void>;
   onUndispatchedDirectUserTurn?: (sessionId: string) => void;
@@ -1848,6 +1849,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let userMessagePersisted = !!recovery || alreadyPersistedUserMessage;
       let providerDispatchStarted = false;
       let awaitingSendAck = false;
+      let providerDispatchRejected = false;
       let reservedRetryGeneration: number | undefined;
       let undoSchedulerRetryDispatch: (() => void) | undefined;
       let sendAccepted = false;
@@ -2751,7 +2753,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           },
           onProviderDispatch: () => {
             awaitingSendAck = true;
+            providerDispatchRejected = false;
             deps.onProviderDispatch?.(sessionId);
+          },
+          onProviderDispatchRejected: () => {
+            providerDispatchRejected = true;
+            deps.onProviderDispatchRejected?.(sessionId);
           },
         }));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
@@ -2761,7 +2768,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         if (sendResult.accepted) {
           wireNotePlan?.commit();
           rosterNote?.accept();
-        } else if (awaitingSendAck && sendResult.reason === 'cancelled-before-dispatch' && !sendEvidence?.failure) {
+        } else if (awaitingSendAck && !providerDispatchRejected && sendResult.reason === 'cancelled-before-dispatch' && !sendEvidence?.failure) {
           wireNotePlan?.markDeviceUncertain();
         } else {
           wireNotePlan?.[Symbol.dispose]();

@@ -133,6 +133,7 @@ import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/mak
 import { listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { AgentStartupStoppedError, Maker, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
+import { RemoteAgentRemoteError } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
 import { createHostSessionMovePorts } from './session-move.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostService } from '../service.mjs';
@@ -9557,6 +9558,89 @@ test('real send transaction: TurnDispatchRejectedError closes an ordinary marker
   }
 });
 
+test('real send transaction: a remote send the transaction knows was never written closes an ordinary marker and preserves an interrupted turn', async t => {
+  for (const resumed of [false, true]) {
+    const id = `real-tx-remote-unwritten-${resumed}`;
+    const task = await undispatchedMarkerTask(id, { previousStart: resumed ? Date.now() - 60_000 : null });
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async () => { throw new RemoteAgentRemoteError({ code: 'TURN_DISPATCH_REJECTED', message: 'peer refused' }); },
+    });
+    const h = createHarness({ ...task.deps, getMaker: () => maker });
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+    await waitFor(() => Boolean(h.queue.projection(id).error));
+    assert.equal(task.state.markerWritten, 1);
+    assert.equal(handles[0]?.sent.length ?? 0, 0);
+    assert.equal(isMarkerOpen(await task.marker()), resumed, `resumed=${resumed} ${JSON.stringify(await task.marker())}`);
+    assert.equal(await task.restartContinuations(), resumed ? 1 : 0, `resumed=${resumed}`);
+  }
+});
+
+test('real send transaction: cancelled TurnDispatchRejectedError closes an ordinary marker and preserves an interrupted turn', async t => {
+  for (const resumed of [false, true]) {
+    const id = `real-tx-shutdown-rejected-${resumed}`;
+    const task = await undispatchedMarkerTask(id, { previousStart: resumed ? Date.now() - 60_000 : null });
+    const entered = Promise.withResolvers();
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async (_handle, _msg, sendOpts) => {
+        entered.resolve();
+        await new Promise((_resolve, reject) => {
+          sendOpts.signal.addEventListener('abort', () => reject(new TurnDispatchRejectedError('pi send cancelled before acceptance')), { once: true });
+        });
+      },
+    });
+    const h = createHarness({ ...task.deps, getMaker: () => maker });
+    await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+    await entered.promise;
+    await h.queue.dispose();
+    assert.equal(handles[0]?.sent.length ?? 0, 0);
+    assert.equal(isMarkerOpen(await task.marker()), resumed, `resumed=${resumed} ${JSON.stringify(await task.marker())}`);
+    assert.equal(await task.restartContinuations(), resumed ? 1 : 0, `resumed=${resumed}`);
+  }
+});
+
+test('real send transaction: active user stop after onProviderDispatch with an unknown error still closes the marker', async t => {
+  for (const timing of ['sync-abort', 'async-after-abort']) {
+    for (const resumed of [false, true]) {
+      const id = `real-tx-user-stop-mid-send-${timing}-${resumed}`;
+      const task = await undispatchedMarkerTask(id, { previousStart: resumed ? Date.now() - 60_000 : null });
+      const entered = Promise.withResolvers();
+      const releaseSend = Promise.withResolvers();
+      const sendSettled = Promise.withResolvers();
+      const { maker, handles } = createRealMarkerMaker(t, {
+        send: async (_handle, _msg, sendOpts) => {
+          entered.resolve();
+          try {
+            if (timing === 'sync-abort') {
+              await new Promise((_resolve, reject) => {
+                sendOpts.signal.addEventListener('abort', () => reject(new Error('transport interrupted after user stop')), { once: true });
+              });
+            } else {
+              await releaseSend.promise;
+              throw new Error('transport interrupted after user stop');
+            }
+          } finally {
+            sendSettled.resolve();
+          }
+        },
+      });
+      const h = createHarness({ ...task.deps, getMaker: () => maker });
+      t.after(() => h.queue.dispose());
+      await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+      await entered.promise;
+      await h.queue.stop(id);
+      if (timing === 'async-after-abort') {
+        releaseSend.resolve();
+        await sendSettled.promise;
+      }
+      await settle();
+      assert.equal(handles[0]?.sent.length ?? 0, 0);
+      assert.equal(isMarkerOpen(await task.marker()), false, `timing=${timing} resumed=${resumed} ${JSON.stringify(await task.marker())}`);
+      assert.equal(await task.restartContinuations(), 0, `timing=${timing} resumed=${resumed}`);
+    }
+  }
+});
+
 test('real send transaction: unknown handle.send failure cancelled by shutdown keeps the marker open', async t => {
   const id = 'real-tx-shutdown-mid-send';
   const task = await undispatchedMarkerTask(id);
@@ -9579,15 +9663,19 @@ test('real send transaction: unknown handle.send failure cancelled by shutdown k
 });
 
 test('real send transaction: replay settles undispatched failures, preserves unknown/interrupted markers, and closes after delivery', async t => {
-  for (const mode of ['undispatched', 'rejected', 'interrupted-rejected', 'unknown', 'shutdown-unknown', 'delivered', 'interrupted-undispatched']) {
+  for (const mode of ['undispatched', 'rejected', 'interrupted-rejected', 'cancelled-rejected', 'interrupted-cancelled-rejected', 'unknown', 'shutdown-unknown', 'delivered', 'interrupted-undispatched']) {
     const id = `real-tx-replay-${mode}`;
     const task = await undispatchedMarkerTask(id, {
-      previousStart: mode === 'interrupted-undispatched' || mode === 'interrupted-rejected' ? Date.now() - 60_000 : null,
+      previousStart: mode.startsWith('interrupted-') ? Date.now() - 60_000 : null,
     });
     const controller = new AbortController();
     const { maker, handles } = createRealMarkerMaker(t, {
       send: async (handle, msg) => {
         if (mode === 'rejected' || mode === 'interrupted-rejected') throw new TurnDispatchRejectedError('replay rejected before dispatch');
+        if (mode === 'cancelled-rejected' || mode === 'interrupted-cancelled-rejected') {
+          controller.abort(new Error('replay cancelled before acceptance'));
+          throw new TurnDispatchRejectedError('pi send cancelled before acceptance');
+        }
         if (mode === 'unknown') throw new Error('replay transport error');
         if (mode === 'shutdown-unknown') {
           controller.abort(new Error('service stopping'));
@@ -9637,11 +9725,13 @@ test('real send transaction: replay settles undispatched failures, preserves unk
       await settle();
       assert.equal(isMarkerOpen(await task.marker()), false);
       assert.equal(await task.restartContinuations(), 0);
-    } else if (mode === 'rejected' || mode === 'interrupted-rejected' || mode === 'shutdown-unknown') {
-      const result = await executor.replay(id, 'replayed prompt', createOpts, mode === 'shutdown-unknown' ? { signal: controller.signal } : {});
+    } else if (mode === 'rejected' || mode === 'interrupted-rejected' || mode === 'cancelled-rejected' || mode === 'interrupted-cancelled-rejected' || mode === 'shutdown-unknown') {
+      const withSignal = mode === 'shutdown-unknown' || mode === 'cancelled-rejected' || mode === 'interrupted-cancelled-rejected';
+      const result = await executor.replay(id, 'replayed prompt', createOpts, withSignal ? { signal: controller.signal } : {});
       assert.equal(result.accepted, false);
+      if (withSignal) assert.equal(result.reason, 'cancelled-before-dispatch');
       assert.equal(handles[0]?.sent.length ?? 0, 0);
-      const expectOpen = mode !== 'rejected';
+      const expectOpen = mode !== 'rejected' && mode !== 'cancelled-rejected';
       assert.equal(isMarkerOpen(await task.marker()), expectOpen, `mode=${mode} ${JSON.stringify(await task.marker())}`);
       assert.equal(await task.restartContinuations(), expectOpen ? 1 : 0, `mode=${mode}`);
     } else {

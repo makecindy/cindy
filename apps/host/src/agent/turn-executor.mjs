@@ -18,6 +18,7 @@ import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ip
 import { readAutoReviewHistoryPage, readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
 import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
+import { isUndispatchedRemoteInput } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
@@ -1269,7 +1270,14 @@ export function createTurnExecutor(deps) {
     },
     onProviderDispatch: id => {
       const turn = turns.get(id);
-      if (turn?.running) turn.vendorDispatchStarted = true;
+      if (turn?.running) {
+        turn.vendorDispatchStarted = true;
+        turn.providerDispatchRejected = false;
+      }
+    },
+    onProviderDispatchRejected: id => {
+      const turn = turns.get(id);
+      if (turn?.vendorDispatchStarted) turn.providerDispatchRejected = true;
     },
     ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
     peekPendingHandoff: deps.pendingHandoff
@@ -1426,6 +1434,7 @@ export function createTurnExecutor(deps) {
         ...turn.sendOpts,
         onUndispatchedRetry: () => {
           turn.vendorDispatchStarted = false;
+          turn.providerDispatchRejected = false;
           turn.sendOpts.onUndispatchedRetry?.();
         },
         onVendorTurnReserved: generation => {
@@ -1444,15 +1453,23 @@ export function createTurnExecutor(deps) {
   }
 
   async function settleUndispatchedMarker(sessionId, turn, error, rejectedBeforeDispatch = false) {
+    if (turns.get(sessionId) === turn && turn.userAbortSettled && turn.abortRequested && !deps.isStoppingRuntime()
+      && !turn.terminal && deps.getMaker()?.getSession(sessionId)?.isTurnRunning?.() !== true) {
+      await finish(sessionId, turn);
+      return;
+    }
     const confirmedUndispatched = !turn.vendorDispatchStarted
+      || turn.providerDispatchRejected
       || rejectedBeforeDispatch
       || error instanceof TurnDispatchRejectedError
-      || error instanceof TurnPermissionPolicyUnsupportedError;
-    if (turns.get(sessionId) !== turn || turn.terminal || !turn.markerWritten || !confirmedUndispatched
+      || error instanceof TurnPermissionPolicyUnsupportedError
+      || isUndispatchedRemoteInput(error);
+    if (turns.get(sessionId) !== turn || (turn.terminal && !turn.interruptedByShutdown) || !turn.markerWritten || !confirmedUndispatched
       || error instanceof TurnDispatchUnconfirmedError || turn.reopensInterruptedTurn) return;
     turn.undispatchedMarkerCleanup = true;
     turn.endedAt = Date.now();
-    turn.settlement = markOrdinaryTurnEnded(sessionId, turn).catch(failure => {
+    const previous = turn.settlement;
+    turn.settlement = Promise.resolve(previous).then(() => markOrdinaryTurnEnded(sessionId, turn)).catch(failure => {
       log.warn('undispatched turn marker end failed', { sessionId, error: errorText(failure) });
     });
     await turn.settlement;
@@ -1886,6 +1903,7 @@ export function createTurnExecutor(deps) {
           throw error;
         }
         deps.hub.publish({ type: 'turn_stopped', sessionId: id });
+        if (turn && !deps.isStoppingRuntime()) turn.userAbortSettled = true;
         if (turn && session?.isTurnRunning?.() !== true &&
             !(turn.exclusiveKind === 'Learn' && session?.hasStartedClosing?.())) await finish(id, turn);
         if (session) confirmLearnDrain(turn, session, histories.get(id));

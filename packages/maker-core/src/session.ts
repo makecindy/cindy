@@ -263,6 +263,7 @@ export interface SessionSendOptions extends SendOptions {
   onTurnReserved?: (turnGeneration: number) => void;
   onDispatching?: () => void;
   onProviderDispatch?: () => void;
+  onProviderDispatchRejected?: () => void;
 }
 
 export interface SessionTurnLifecycleObserver {
@@ -875,6 +876,7 @@ export class Session {
       onAccepted,
       onDispatching,
       onProviderDispatch,
+      onProviderDispatchRejected,
       onTurnReserved,
       resolveAutoReviewUserIntent,
       ...handleOpts
@@ -1105,6 +1107,7 @@ export class Session {
       } catch (e) {
         if (e instanceof TurnDispatchRejectedError) {
           dispatchConfirmedUndispatched = true;
+          onProviderDispatchRejected?.();
           if (remotePolicyMode && !reservation.cancelled) {
             const unsupported = new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
             if (e.message === unsupported.message) throw unsupported;
