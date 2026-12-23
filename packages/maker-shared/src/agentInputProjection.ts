@@ -663,7 +663,9 @@ function formatReference(reference: AgentInputReference): string {
       `Name: ${quotedMetadata(oneLine(reference.name))}`,
       `Bot ID: ${quotedMetadata(reference.botId)}`,
       'Intent: the user explicitly selected this Bot as a collaboration target.',
-      'Resolution: the host already resolved this exact stable Bot ID. Do not list Bots, search chat history, or inspect another task runtime merely to identify or locate it.',
+      snapshot
+        ? 'Resolution: the host already resolved this exact stable Bot ID. Do not list Bots, search chat history, or inspect another task runtime merely to identify or locate it.'
+        : 'Resolution: this reference contains a stable Bot ID. Its current status and contact route have not been refreshed.',
       ...(snapshot
         ? [
             `Host status: availability=${snapshot.availability}; activity=${snapshot.activity}.`,
@@ -676,7 +678,9 @@ function formatReference(reference: AgentInputReference): string {
         ? `call send_to_agent once with target_id ${quotedMetadata(reference.botId)} to preserve the private Bot-to-Bot conversation.`
         : snapshot?.mainSessionId
           ? `call send_to_session once with target_session_id ${quotedMetadata(snapshot.mainSessionId)} (its main chat).`
-          : 'report that the host could not resolve an active main chat; do not guess a session ID or use list_agents to resolve it.'}`,
+          : !snapshot
+            ? `the contact route was not saved with this historical reference. If send_to_agent is available in this Bot conversation, call it once with target_id ${quotedMetadata(reference.botId)}. Otherwise request a fresh reference to resolve the main chat; do not guess a session ID.`
+            : 'report that the host could not resolve an active main chat; do not guess a session ID or use list_agents to resolve it.'}`,
       "Boundary: Do not blindly forward the surrounding user text. A teammate message only confirms delivery and must never stand in for a tracked task.",
       '[/Referenced Cindy Bot]',
     ].join('\n');
