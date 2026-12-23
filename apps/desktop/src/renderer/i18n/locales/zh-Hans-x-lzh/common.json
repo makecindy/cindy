@@ -28172,6 +28172,7 @@
     "boundUnavailable": "账号已不可用",
     "codexLoginUnconfirmed": "未能核实 Codex 之 ChatGPT 登录。请查 Codex 是否以 ChatGPT 账号登录，再试。",
     "providerManagedAuth": "Codex 目前供方未提供 ChatGPT 账号资讯。请于新增供方时选「$t(subscriptionAccounts.signIn.anotherAccount)」，另用独立目录",
+    "providerManagedAuthRow": "Codex 目前供方未提供 ChatGPT 账号资讯。复用 ChatGPT 登录之配置，即可重登。",
     "signIn": {
       "checking": "正察本机账号…",
       "useAccount": "用此机 {{cli}} 之账号",

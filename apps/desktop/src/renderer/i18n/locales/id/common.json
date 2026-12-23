@@ -28289,6 +28289,7 @@
     "boundUnavailable": "Akun tidak tersedia",
     "codexLoginUnconfirmed": "Login ChatGPT di Codex tidak dapat dikonfirmasi. Pastikan Anda masuk ke Codex dengan akun ChatGPT, lalu coba lagi.",
     "providerManagedAuth": "Penyedia Codex saat ini tidak menyediakan info akun ChatGPT. Saat menambahkan penyedia, pilih “$t(subscriptionAccounts.signIn.anotherAccount)” agar memakai folder terpisah.",
+    "providerManagedAuthRow": "Penyedia Codex saat ini tidak menyediakan info akun ChatGPT. Setelah kembali ke konfigurasi yang login dengan ChatGPT, Anda bisa masuk lagi.",
     "signIn": {
       "checking": "Memeriksa akun di komputer ini…",
       "useAccount": "Pakai akun {{cli}} di komputer ini",

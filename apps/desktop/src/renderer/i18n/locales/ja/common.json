@@ -28172,6 +28172,7 @@
     "boundUnavailable": "アカウントを利用できません",
     "codexLoginUnconfirmed": "Codex での ChatGPT へのログインを確認できませんでした。ChatGPT アカウントで Codex にログインしているか確認し、もう一度お試しください。",
     "providerManagedAuth": "現在の Codex プロバイダーでは ChatGPT アカウント情報を取得できません。プロバイダーの追加時に「$t(subscriptionAccounts.signIn.anotherAccount)」を選ぶと、別のフォルダーを使用できます。",
+    "providerManagedAuthRow": "現在の Codex プロバイダーでは ChatGPT アカウント情報を取得できません。ChatGPT でログインする設定に戻すと、再ログインできます。",
     "signIn": {
       "checking": "ローカルアカウントを確認中…",
       "useAccount": "このコンピュータの {{cli}} アカウントを使う",
