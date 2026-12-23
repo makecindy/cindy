@@ -1,10 +1,10 @@
 import type { ToolArtifact } from '../managed-tools/types.js';
 
-export const GH_VERSION = '2.101.0';
-export const GH_EVENT_VERSION = '2.108.0';
-type GhVersion = typeof GH_VERSION | typeof GH_EVENT_VERSION;
+export const GH_VERSION = '2.108.0';
+export const PREVIOUS_GH_VERSION = '2.101.0';
+type GhVersion = typeof GH_VERSION | typeof PREVIOUS_GH_VERSION;
 const hashes: Record<GhVersion, Record<string, string>> = {
-  [GH_VERSION]: {
+  [PREVIOUS_GH_VERSION]: {
     'darwin-arm64': 'e4303e39d8f07141c4bad4b99b01079f05029c59b27076e8fbc825c985ecdd8b',
     'darwin-x64': 'a6fd66c88e2f07d6e4e058173db341d07dd74d58cf8f19ae668293d2bb614ca3',
     'linux-arm64': 'b57e8063f18862647c9d22727c32e9da1b963f8bf9db648fe123a6975695640f',
@@ -12,7 +12,7 @@ const hashes: Record<GhVersion, Record<string, string>> = {
     'win32-arm64': 'e6cbb2d4afdad3e70f3d38b8d1ebaa3a0870a897cfc0e4cf569826710b96b4fd',
     'win32-x64': 'bc6c814367b193cd8e713611d61e36013c0ef843b8f516458fe3eda039192794',
   },
-  [GH_EVENT_VERSION]: {
+  [GH_VERSION]: {
     'darwin-arm64': '1d64e18a3b08c9c22109179b4c7e71efee59851afdcf36a67f0dbedbb77dc509',
     'darwin-x64': '6cbee34b495083414c5d24539741b1cd0628ac96f8ee1007ca205f1a4a3f50c4',
     'linux-arm64': '46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02',

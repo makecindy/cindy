@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { installedTool } from '../managed-tools/installed.js';
-import { ghArtifact } from './ghArtifact.js';
+import { GH_VERSION, PREVIOUS_GH_VERSION, ghArtifact } from './ghArtifact.js';
 
 let managedRoot: string | undefined;
 export function configureManagedGhRoot(root: string): void {
@@ -54,19 +54,21 @@ export function exposeManagedGhOnPath(
   env[key] = entries.join(paths.delimiter);
 }
 
+async function installedManagedGh(root: string): Promise<string | undefined> {
+  for (const version of [GH_VERSION, PREVIOUS_GH_VERSION] as const) {
+    const artifact = ghArtifact(process.platform, process.arch, version);
+    const installed = artifact && await installedTool(root, artifact);
+    if (installed) return installed;
+  }
+}
+
 export async function exposeInstalledManagedGh(): Promise<void> {
   const root = managedRoot;
-  const artifact = ghArtifact(process.platform, process.arch);
-  if (!root || !artifact) return;
-  const installed = await installedTool(root, artifact);
+  if (!root) return;
+  const installed = await installedManagedGh(root);
   if (installed && managedRoot === root) exposeManagedGhOnPath(root, installed);
 }
 
 export async function resolveGhBinary(): Promise<string> {
-  const artifact = ghArtifact(process.platform, process.arch);
-  if (managedRoot && artifact) {
-    const installed = await installedTool(managedRoot, artifact);
-    if (installed) return installed;
-  }
-  return systemGhBinary();
+  return (managedRoot && await installedManagedGh(managedRoot)) || systemGhBinary();
 }
