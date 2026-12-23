@@ -99,7 +99,7 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
   assert.deepEqual(events.map(e => e.type), ['playing']);
 });
 
-test('register, rotate and unbind one device and import only granted share URIs', async () => {
+async function nativeInputs(name) {
   const modules = {
     '@ohos.bundle.bundleManager': 'export default globalThis.nativeInputTest.bundleManager;',
     '@hms.core.push.pushService': 'export default globalThis.nativeInputTest.push;',
@@ -117,6 +117,10 @@ test('register, rotate and unbind one device and import only granted share URIs'
       b.onResolve({filter:/.*/},a=>a.path in modules?{namespace:'port',path:a.path}:null);
       b.onLoad({filter:/.*/,namespace:'port'},a=>({contents:modules[a.path]}));
     }}]});
+  return import('data:text/javascript;base64,' + Buffer.from(files.outputFiles[0].text).toString('base64') + '#' + name);
+}
+
+test('register, rotate and unbind one device and import only granted share URIs', async () => {
   const store=new Map(), calls=[], rotations=[], events=[];
   let rotate, permission=false, deleted=0, tokenError=false, failDelete=false, interrupted;
   const tasks = 'https://test.invalid/api/device-link/push-token', chat = 'https://chat.test.invalid/v1/push-token';
@@ -145,7 +149,7 @@ test('register, rotate and unbind one device and import only granted share URIs'
     }
   };
   try {
-    const {installInputs,launch}=await import('data:text/javascript;base64,'+Buffer.from(files.outputFiles[0].text).toString('base64'));
+    const {installInputs,launch}=await nativeInputs('register');
     const ws={session:{id:'owner'},token:async()=>'access',refreshPush:t=>rotations.push(t)};
     const ability={context:{abilityInfo:{bundleName:'org.test.cindy'}}};
     launch({},ability);installInputs(ws);ws.native.listen(e=>events.push(e));
@@ -229,6 +233,60 @@ test('register, rotate and unbind one device and import only granted share URIs'
       {chatActorId:'invalid',deepLink}, {accountId:'owner',deepLink}]) launch({parameters},ability);
     assert.equal(events.length,5);
   } finally {delete globalThis.nativeInputTest;}
+});
+
+async function legacyPushFixture(t, name, preview = true) {
+  const calls = [];
+  const records = new Map([['cn.push.owner', { enabled: true, token: 'legacy' }]]);
+  let online = false;
+  globalThis.nativeInputTest = {
+    notificationPreferences: () => ({ getSync: () => preview }),
+    notification: { isNotificationEnabled: async () => true },
+    push: { getToken: async () => 'legacy', deleteToken: async () => calls.push('invalidate'), on() {} },
+    readSession: async key => records.get(key),
+    saveSession: async (value, key) => records.set(key, value),
+    request: async (url, body, access, method) => {
+      calls.push(method);
+      if (method === 'DELETE') return url.includes('device-link') ? { deleted: true } : { registered: false };
+      if (!online) throw new Error('offline');
+      return { registered: true, deliveryConfigured: true };
+    },
+  };
+  t.after(() => { delete globalThis.nativeInputTest; });
+  const { installInputs } = await nativeInputs(name);
+  const launch = () => {
+    const app = { session: { id: 'owner' }, token: async () => 'access' };
+    installInputs(app);
+    return app;
+  };
+  return { launch, calls, records, recover: () => { online = true; } };
+}
+
+test('legacy push opt-in survives a failed refresh and is confirmed only after recovery', async t => {
+  const { launch, calls, records, recover } = await legacyPushFixture(t, 'upgrade');
+  const app = launch();
+  assert.equal(await app.native.restorePush('owner'), 'enabled');
+  await assert.rejects(app.native.enablePush(app, 'owner', false), { feedbackKey: 'push_unavailable' });
+  assert.deepEqual(calls, ['PUT', 'PUT']);
+  assert.deepEqual(records.get('cn.push.owner'), { enabled: true, token: 'legacy' });
+  const restarted = launch();
+  assert.equal(await restarted.native.restorePush('owner'), 'enabled');
+  recover();
+  assert.equal(await restarted.native.enablePush(restarted, 'owner', false, 'rotated'), 'push_enabled');
+  assert.deepEqual(records.get('cn.push.owner'), { enabled: true, confirmed: true, token: 'rotated', preview: true });
+  assert.deepEqual(calls, ['PUT', 'PUT', 'PUT', 'PUT']);
+});
+
+test('legacy push migration preserves preview protection and excludes incomplete registrations', async t => {
+  const { launch, calls, records } = await legacyPushFixture(t, 'upgrade-preview', false);
+  const app = launch();
+  await assert.rejects(app.native.enablePush(app, 'owner', false), { feedbackKey: 'push_unavailable' });
+  assert.deepEqual(calls, ['PUT', 'PUT', 'DELETE', 'DELETE', 'invalidate']);
+  assert.equal(await app.native.restorePush('owner'), 'disabled');
+  records.set('cn.push.owner', { enabled: true });
+  assert.equal(await app.native.restorePush('owner'), 'disabled');
+  records.set('cn.push.owner', { enabled: false, confirmed: false, token: 'interrupted' });
+  assert.equal(await app.native.restorePush('owner'), 'pending');
 });
 
 test('retry an ambiguous PUT against one private object and release staging files', async () => {

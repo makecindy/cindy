@@ -44,6 +44,11 @@ export function launch(want, owner) {
 }
 
 const pushUrls = [deviceLinkApiBaseUrl + '/api/device-link/push-token', chatApiBaseUrl + '/v1/push-token'];
+const validPushToken = token => typeof token === 'string' && /^[!-~]{1,512}$/.test(token);
+function pushRegistration(stored) {
+  if (stored?.confirmed === false && stored.token) return 'pending';
+  return stored?.enabled === true && validPushToken(stored.token) ? 'enabled' : 'disabled';
+}
 async function unbindPush(token, access) {
   if (!access || !token) return false;
   const [tasks, chat] = await Promise.allSettled(pushUrls.map(url => request(url, { token }, access, 'DELETE')));
@@ -81,9 +86,7 @@ export function installInputs(workspace) {
       catch (error) { prefs.putSync('preview', previous); throw error; }
     },
     async restorePush(owner) {
-      const stored = await readSession(setting(owner));
-      if (stored?.enabled === true) return 'enabled';
-      return stored?.confirmed === false && stored.token ? 'pending' : 'disabled';
+      return pushRegistration(await readSession(setting(owner)));
     },
     async enablePush(ws, owner, prompt, rotatedToken) {
       if (prompt) {
@@ -96,14 +99,15 @@ export function installInputs(workspace) {
       }
       if (ws.session?.id !== owner) return;
       const pushToken = typeof rotatedToken === 'string' && rotatedToken ? rotatedToken : await pushService.getToken();
-      if (typeof pushToken !== 'string' || !/^[!-~]{1,512}$/.test(pushToken)) throw feedbackError('push_token');
+      if (!validPushToken(pushToken)) throw feedbackError('push_token');
       if (ws.session?.id !== owner) return;
       const access = await ws.token();
       const previous = await readSession(setting(owner));
       if (ws.session?.id !== owner) return;
       const body = { token: pushToken, platform: 'harmonyos', provider: 'huawei', appVariant: 'cn', preview: this.readPushPreview(ws.context) };
-      const active = previous?.confirmed === true && previous.enabled === true;
-      await saveSession({ enabled: active, confirmed: active, token: pushToken, preview: previous?.preview }, setting(owner));
+      const active = pushRegistration(previous) === 'enabled';
+      const registration = active ? { ...previous, token: pushToken } : { enabled: false, confirmed: false, token: pushToken };
+      await saveSession(registration, setting(owner));
       if (ws.session?.id !== owner) return;
       const replies = await Promise.allSettled(pushUrls.map(url => request(url, body, access, 'PUT')));
       const [tasks, chat] = replies.map(reply => reply.status === 'fulfilled' &&
@@ -120,7 +124,7 @@ export function installInputs(workspace) {
           reply.status === 'rejected' && [400, 503].includes(reply.reason?.httpStatus))) throw feedbackError('push_unconfigured');
         throw feedbackError('push_unavailable');
       }
-      if (!active || body.preview !== previous.preview) {
+      if (registration.confirmed !== true || body.preview !== registration.preview) {
         try { await saveSession({ enabled: true, confirmed: true, token: pushToken, preview: body.preview }, setting(owner)); }
         catch (error) { await this.disablePush(owner, access); throw error; }
       }
