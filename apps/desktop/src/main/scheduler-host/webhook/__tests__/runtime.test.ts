@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Scheduler } from '@cindy/maker-scheduler';
 
 const mocks = vi.hoisted(() => ({
+  quit: undefined as undefined | (() => void), authChanged: undefined as undefined | ((state: unknown) => void),
   startPrEvents: vi.fn(), stopPrEvents: vi.fn(),
   construct: vi.fn(), start: vi.fn(async () => {}), stop: vi.fn(async () => {}), unwatch: vi.fn(),
 }));
@@ -11,13 +12,15 @@ vi.mock('../index.js', () => ({ ScheduleWebhookHost: class {
   start = mocks.start;
   stop = mocks.stop;
   receiver = () => 'cloud';
+  authChanged = () => undefined;
 } }));
+vi.mock('../../../lifecycle.js', () => ({ onQuit: (_name: string, stop: () => void) => { mocks.quit = stop; } }));
 vi.mock('../githubPrEvents.desktop.js', () => ({
   startGithubPrEvents: (deps: unknown) => { mocks.startPrEvents(deps); return mocks.stopPrEvents; },
 }));
 vi.mock('../../../device-link/deviceName.js', () => ({ deviceName: () => 'fixture' }));
 vi.mock('../../../authManager.js', () => ({
-  getAuthState: () => ({ ownerGeneration: 1 }), onAuthStateChange: () => mocks.unwatch,
+  getAuthState: () => ({ ownerGeneration: 1 }), onAuthStateChange: (listener: (state: unknown) => void) => { mocks.authChanged = listener; return mocks.unwatch; },
 }));
 vi.mock('../../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyAccountServices: true }) }));
 vi.mock('../../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.test' }));
@@ -118,4 +121,23 @@ it('watches PR events only for a host that finished starting, and stops with it'
   expect(mocks.stopPrEvents).not.toHaveBeenCalled();
   await stopScheduleWebhooks();
   expect(mocks.stopPrEvents).toHaveBeenCalledOnce();
+});
+
+it('replaces the PR listeners when the account changes, but not on other auth updates', async () => {
+  await startScheduleWebhooks({} as Scheduler, {});
+  mocks.authChanged!({ ownerGeneration: 1, isAuthenticated: false });
+  expect(mocks.stopPrEvents).not.toHaveBeenCalled();
+  mocks.authChanged!({ ownerGeneration: 2, isAuthenticated: true });
+  expect(mocks.stopPrEvents).toHaveBeenCalledOnce();
+  expect(mocks.startPrEvents).toHaveBeenCalledTimes(2);
+});
+
+it('stops PR listeners on quit and never starts them from a startup that finishes afterwards', async () => {
+  await startScheduleWebhooks({} as Scheduler, {});
+  mocks.quit!();
+  expect(mocks.stopPrEvents).toHaveBeenCalledOnce();
+  await stopScheduleWebhooks();
+  mocks.startPrEvents.mockClear();
+  await startScheduleWebhooks({} as Scheduler, {});
+  expect(mocks.startPrEvents).not.toHaveBeenCalled();
 });

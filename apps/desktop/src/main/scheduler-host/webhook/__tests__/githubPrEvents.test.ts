@@ -33,11 +33,10 @@ class FakeScheduler extends EventEmitter {
 }
 
 let stop: (() => void) | undefined;
-function start(schedules: Schedule[], covered = { value: false }) {
-  const scheduler = new FakeScheduler();
+function start(schedules: Schedule[], covered = { value: false }, scheduler = new FakeScheduler(), logger = {}) {
   scheduler.schedules = schedules;
   stop = startGithubPrEvents({
-    scheduler: scheduler as unknown as Scheduler, logger: {}, coveredByApp: () => covered.value, notify: async () => {},
+    scheduler: scheduler as unknown as Scheduler, logger, coveredByApp: () => covered.value, notify: async () => {},
   });
   return { scheduler, covered };
 }
@@ -98,4 +97,33 @@ it('does nothing on platforms without an event release', async () => {
   await vi.advanceTimersByTimeAsync(60_000);
   expect(mocks.source).not.toHaveBeenCalled();
   expect(scheduler.listenerCount('changed')).toBe(0);
+});
+
+it('ignores a schedule read that was overtaken by a pause', async () => {
+  const { scheduler } = start([]);
+  await vi.advanceTimersByTimeAsync(0);
+  let finish!: (schedules: Schedule[]) => void;
+  vi.spyOn(scheduler, 'list').mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  scheduler.emit('changed');
+  scheduler.schedules = [follow('a', 'paused')];
+  scheduler.emit('changed');
+  finish([follow('a')]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(mocks.source).not.toHaveBeenCalled();
+});
+
+it('retries a failed schedule read and logs only a code, once, plus the recovery', async () => {
+  const close = vi.fn();
+  mocks.source.mockReturnValueOnce(close);
+  const logger = { warn: vi.fn(), info: vi.fn() };
+  const { scheduler } = start([follow('a')], undefined, undefined, logger);
+  await vi.advanceTimersByTimeAsync(30_000);
+  const list = vi.spyOn(scheduler, 'list');
+  list.mockRejectedValueOnce(new Error('/private/path')).mockRejectedValueOnce(new Error('/private/path'));
+  scheduler.schedules = [];
+  scheduler.emit('changed');
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(close).toHaveBeenCalledOnce();
+  expect(logger.warn.mock.calls).toEqual([[expect.any(String), { stage: 'schedule-read', code: 'UNEXPECTED' }]]);
+  expect(logger.info).toHaveBeenCalledOnce();
 });

@@ -5,6 +5,7 @@ import { ScheduleWebhookHost, type ScheduleWebhookReceiver } from './index.js';
 import type { RemoteWebhookQuota } from './remote.js';
 import type { GithubPrRefresh } from './github.js';
 import { startGithubPrEvents } from './githubPrEvents.desktop.js';
+import { onQuit } from '../../lifecycle.js';
 import { deviceName } from '../../device-link/deviceName.js';
 import { showLocalDesktopNotification } from '../../localDesktopNotification.js';
 
@@ -14,6 +15,13 @@ let host: ScheduleWebhookHost | null = null;
 let generation = 0;
 let stopWatchingAuth: (() => void) | null = null;
 let stopGithubPrEvents: (() => void) | null = null;
+let quitting = false;
+
+onQuit('github-pr-events', () => {
+  quitting = true;
+  stopGithubPrEvents?.();
+  stopGithubPrEvents = null;
+}, 'sync');
 
 async function notifyGithubPrs(urls: readonly string[], isCurrent: () => boolean, refresh: GithubPrRefresh): Promise<void> {
   const { notifyGithubPrEvents } = await import('../../git-context/ipc.js');
@@ -90,8 +98,19 @@ export async function startScheduleWebhooks(scheduler: Scheduler, logger: Logger
   host = next;
   configureGithubAppRefresh(credential => next.refreshGithubAuthorization(credential));
   let ownerGeneration = authManager.getAuthState().ownerGeneration;
+  const watchGithubPrs = () => {
+    if (host !== next || quitting) return;
+    stopGithubPrEvents?.();
+    stopGithubPrEvents = startGithubPrEvents({
+      scheduler,
+      logger,
+      coveredByApp: (url) => next.githubEventsHealthy(url),
+      notify: notifyGithubPrs,
+    });
+  };
   stopWatchingAuth = authManager.onAuthStateChange((state) => {
     const changed = ownerGeneration !== state.ownerGeneration || !state.isAuthenticated;
+    if (ownerGeneration !== state.ownerGeneration && stopGithubPrEvents) watchGithubPrs();
     ownerGeneration = state.ownerGeneration;
     next.authChanged(changed);
   });
@@ -107,13 +126,7 @@ export async function startScheduleWebhooks(scheduler: Scheduler, logger: Logger
     }
     throw error;
   }
-  if (host !== next) return;
-  stopGithubPrEvents = startGithubPrEvents({
-    scheduler,
-    logger,
-    coveredByApp: (url) => next.githubEventsHealthy(url),
-    notify: notifyGithubPrs,
-  });
+  watchGithubPrs();
 }
 
 export async function stopScheduleWebhooks(): Promise<void> {

@@ -139,17 +139,16 @@ describe('GitHub setup', () => {
       }
     expect(ghArtifact('linux', 'ia32')).toBeUndefined();
   });
-  it('pins a separate event release for macOS and Linux without moving the default one', () => {
-    for (const [os, arch] of [['darwin', 'arm64'], ['darwin', 'x64'], ['linux', 'arm64'], ['linux', 'x64']]) {
-      const main = ghArtifact(os!, arch!)!;
-      const event = ghArtifact(os!, arch!, GH_EVENT_VERSION)!;
-      expect(main.version).toBe('2.101.0');
-      expect(event.version).toBe('2.108.0');
-      expect(event.sha256).not.toBe(main.sha256);
-      expect(event.url).toContain('/v2.108.0/gh_2.108.0_');
-      expect(event.executable).toContain('gh_2.108.0_');
-    }
-    expect(ghArtifact('win32', 'x64', GH_EVENT_VERSION)).toBeUndefined();
+  it('pins a separate event release for every platform without moving the default one', () => {
+    for (const os of ['darwin', 'win32', 'linux'])
+      for (const arch of ['arm64', 'x64']) {
+        const main = ghArtifact(os, arch)!;
+        const event = ghArtifact(os, arch, GH_EVENT_VERSION)!;
+        expect(main.version).toBe('2.101.0');
+        expect(event.version).toBe('2.108.0');
+        expect(event.sha256).not.toBe(main.sha256);
+        expect(event.url).toContain('/v2.108.0/gh_2.108.0_');
+      }
   });
   it('invalidates negative token reads without letting an old flight re-poison the cache', async () => {
     const callbacks: Array<(err: Error | null, stdout: string, stderr: string) => void> = [];

@@ -1,6 +1,7 @@
 import '../../downloader/transport.desktop.js';
 import type { Scheduler } from '@cindy/maker-scheduler';
 import { ghAccountEnv } from '../../git-context/ghCliTokenSource.js';
+import { createFailureStreakLog } from './failureLogCore.js';
 import { createGhEventBinary, ghEventsSupported } from './ghEventBinary.js';
 import { createGhEventSource } from './ghEventSourceCore.js';
 import { followedGithubPrs } from './github.js';
@@ -19,6 +20,8 @@ export interface GithubPrEventsDeps {
 export function startGithubPrEvents({ scheduler, logger, coveredByApp, notify }: GithubPrEventsDeps): () => void {
   if (!ghEventsSupported()) return () => undefined;
   const lifetime = new AbortController();
+  const refreshLog = createFailureStreakLog(logger, 'refresh');
+  const readLog = createFailureStreakLog(logger, 'schedule-read');
   const watch = new GithubPrEventWatch({
     source: createGhEventSource({
       binary: createGhEventBinary(lifetime.signal),
@@ -26,22 +29,41 @@ export function startGithubPrEvents({ scheduler, logger, coveredByApp, notify }:
       logger,
     }),
     notify,
-    onNotifyFailed: (error) => logger.warn?.('[github-pr-events] refresh failed, polling continues', { error: String(error) }),
+    onNotified: refreshLog.recovered,
+    onNotifyFailed: refreshLog.failed,
   });
   let followed: string[] = [];
-  const syncCoverage = () => watch.sync(followed.filter((url) => !coveredByApp(url)));
-  const reload = () => {
-    void runDetached(async () => {
-      try {
-        followed = followedGithubPrs(await scheduler.list());
+  let stale = false;
+  let reading = false;
+  const syncCoverage = () => watch.sync(followed, coveredByApp);
+  const read = async () => {
+    if (reading) return;
+    reading = true;
+    try {
+      while (stale && !lifetime.signal.aborted) {
+        stale = false;
+        const schedules = await scheduler.list();
+        if (stale) continue;
+        followed = followedGithubPrs(schedules);
         syncCoverage();
-      } catch (error) {
-        logger.warn?.('[github-pr-events] schedule read failed', { error: String(error) });
+        readLog.recovered();
       }
-    });
+    } catch (error) {
+      stale = true;
+      if (!lifetime.signal.aborted) readLog.failed(error);
+    } finally {
+      reading = false;
+    }
+  };
+  const reload = () => {
+    stale = true;
+    void runDetached(read);
   };
   scheduler.on('changed', reload);
-  const coverageTimer = runDetached(() => setInterval(syncCoverage, COVERAGE_CHECK_MS));
+  const coverageTimer = runDetached(() => setInterval(() => {
+    if (stale) void read();
+    else syncCoverage();
+  }, COVERAGE_CHECK_MS));
   coverageTimer.unref();
   reload();
   return () => {

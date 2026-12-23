@@ -19,7 +19,7 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function setup(binary = vi.fn(async () => '/managed/gh')) {
+function setup(binary = vi.fn(async () => '/managed/gh'), platform: NodeJS.Platform = 'darwin') {
   const children: FakeChild[] = [];
   const spawned = vi.fn<(...args: unknown[]) => FakeChild>(() => {
     const child = new FakeChild();
@@ -29,7 +29,7 @@ function setup(binary = vi.fn(async () => '/managed/gh')) {
   const warn = vi.fn();
   const onSignal = vi.fn();
   const source = createGhEventSource({
-    binary, env: () => ({ HOME: '/home' }), logger: { warn }, spawn: spawned as unknown as typeof spawn,
+    binary, env: () => ({ HOME: '/home' }), logger: { warn }, spawn: spawned as unknown as typeof spawn, platform,
   });
   const stop = source(URL, onSignal);
   return { children, spawned, warn, onSignal, stop, binary };
@@ -55,9 +55,9 @@ it('listens with the managed binary and maps attach and event lines to signals',
   await vi.waitFor(() => expect(onSignal).toHaveBeenCalledTimes(1));
   const review = event('review.submitted');
   child.stdout.write(review.slice(0, 20));
-  child.stdout.write(`${review.slice(20)}not json\nnull\n${event('unknown')}${event('state.changed')}${event('head.changed')}`);
-  await vi.waitFor(() => expect(onSignal).toHaveBeenCalledTimes(4));
-  expect(onSignal.mock.calls.map(([signal]) => signal)).toEqual(['attached', 'review', 'state', 'activity']);
+  child.stdout.write(`${review.slice(20)}not json\nnull\n${event('unknown')}${event('state.changed')}${event('head.changed')}${event('check_suite.status.changed')}${event('merge_conflict')}`);
+  await vi.waitFor(() => expect(onSignal).toHaveBeenCalledTimes(6));
+  expect(onSignal.mock.calls.map(([signal]) => signal)).toEqual(['attached', 'review', 'state', 'activity', 'status', 'status']);
 });
 
 it('backs off on repeated failures, then retries hourly, warning once', async () => {
@@ -121,7 +121,7 @@ it('repeats the stop signal until gh exits and never restarts or kills it hard',
   await tick();
   const child = children[0]!;
   stop();
-  await tick(5_000);
+  await tick(1_000);
   expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGTERM']]);
   child.stdout.write(event('head.changed'));
   child.finish(null);
@@ -138,4 +138,50 @@ it('does not start gh when stopped while the binary is still being prepared', as
   ready('/managed/gh');
   await tick(5_000);
   expect(spawned).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: 'at once while it is only waiting for events', before: ['Listening for events.'], after: [], killedAtStop: true },
+  { name: 'once the first connection is up', before: [], after: ['Listening for events.'], killedAtStop: false },
+  { name: 'in the pause before a reconnect', before: ['Listening for events.', 'Subscription expired, creating it again.'],
+    after: ['Could not create the subscription, retrying: timeout'], killedAtStop: false },
+])('on Windows stops gh $name, never while it may be rotating the login', async ({ before, after, killedAtStop }) => {
+  const { children, stop } = setup(undefined, 'win32');
+  await tick();
+  const child = children[0]!;
+  const send = async (lines: string[]) => {
+    for (const line of lines) child.stderr.write(`${line}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  await send(before);
+  stop();
+  await tick(60_000);
+  expect(child.kill).toHaveBeenCalledTimes(killedAtStop ? 1 : 0);
+  await send(after);
+  expect(child.kill).toHaveBeenCalledTimes(1);
+});
+
+it('retries once per failure when gh cannot be spawned, without leaking details', async () => {
+  const { spawned, warn } = setup();
+  spawned.mockImplementationOnce(() => { throw Object.assign(new Error('secret argument'), { code: 'E2BIG' }); });
+  const pipeless = Object.assign(new FakeChild(), { stdout: undefined, stderr: undefined }) as unknown as FakeChild;
+  spawned.mockImplementationOnce(() => pipeless);
+  await tick();
+  await tick(5_000);
+  expect(spawned).toHaveBeenCalledTimes(2);
+  pipeless.emit('error', Object.assign(new Error('too many files'), { code: 'EMFILE' }));
+  await tick(30_000);
+  expect(spawned).toHaveBeenCalledTimes(3);
+  expect(warn.mock.calls).toEqual([[expect.any(String), { stage: 'spawn', code: 'E2BIG' }]]);
+});
+
+it('survives a broken output pipe', async () => {
+  const { children, spawned } = setup();
+  await tick();
+  children[0]!.stdout.destroy(new Error('EPIPE'));
+  children[0]!.stderr.destroy(new Error('EPIPE'));
+  await new Promise((resolve) => setImmediate(resolve));
+  children[0]!.finish(1);
+  await tick(5_000);
+  expect(spawned).toHaveBeenCalledTimes(2);
 });

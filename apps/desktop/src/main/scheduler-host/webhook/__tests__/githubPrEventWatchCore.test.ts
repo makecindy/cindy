@@ -13,8 +13,10 @@ function setup(notify = vi.fn<Notify>(async () => {})) {
     return () => stopSource(url);
   });
   const onNotifyFailed = vi.fn();
-  const watch = new GithubPrEventWatch({ source, notify, onNotifyFailed });
-  return { watch, source, stopSource, notify, onNotifyFailed, send: (url: string, signal: GithubPrSignal) => emit.get(url)!(signal) };
+  const covered = new Set<string>();
+  const core = new GithubPrEventWatch({ source, notify, onNotified: () => undefined, onNotifyFailed });
+  const watch = { sync: (urls: string[]) => core.sync(urls, (url) => covered.has(url)), stop: () => core.stop() };
+  return { watch, covered, source, stopSource, notify, onNotifyFailed, send: (url: string, signal: GithubPrSignal) => emit.get(url)!(signal) };
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -97,7 +99,7 @@ it('keeps a deferred retry valid while other PRs change, and invalidates it once
   expect(notify).toHaveBeenCalledTimes(1);
 });
 
-it('survives failed refreshes and reports a streak once', async () => {
+it('keeps refreshing after failed refreshes', async () => {
   const notify = vi.fn<Notify>(async () => {});
   notify.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
   const { watch, onNotifyFailed, send } = setup(notify);
@@ -108,7 +110,7 @@ it('survives failed refreshes and reports a streak once', async () => {
     await vi.advanceTimersByTimeAsync(1_000);
   }
   expect(notify).toHaveBeenCalledTimes(3);
-  expect(onNotifyFailed).toHaveBeenCalledOnce();
+  expect(onNotifyFailed).toHaveBeenCalledTimes(2);
 });
 
 it('stops everything and ignores later syncs', async () => {
@@ -120,4 +122,32 @@ it('stops everything and ignores later syncs', async () => {
   await vi.advanceTimersByTimeAsync(60_000);
   expect(stopSource).toHaveBeenCalledExactlyOnceWith(pr(1));
   expect(source).toHaveBeenCalledOnce();
+});
+
+it('keeps a deferred retry valid when the GitHub App takes over a PR that is still followed', async () => {
+  const { watch, covered, notify, send, stopSource } = setup();
+  watch.sync([pr(1)]);
+  await vi.advanceTimersByTimeAsync(30_000);
+  send(pr(1), 'activity');
+  await vi.advanceTimersByTimeAsync(1_000);
+  const isCurrent = notify.mock.calls[0]![1] as () => boolean;
+  covered.add(pr(1));
+  watch.sync([pr(1)]);
+  expect(stopSource).toHaveBeenCalledOnce();
+  expect(isCurrent()).toBe(true);
+  watch.stop();
+  expect(isCurrent()).toBe(false);
+});
+
+it.each([
+  { signals: ['status'], refresh: { reason: 'event', notify: [] } },
+  { signals: ['attached', 'status'], refresh: { reason: 'reconnect', notify: [pr(1)] } },
+  { signals: ['status', 'activity'], refresh: { reason: 'event', notify: [pr(1)] } },
+] as const)('turns $signals into the matching refresh', async ({ signals, refresh }) => {
+  const { watch, notify, send } = setup();
+  watch.sync([pr(1)]);
+  await vi.advanceTimersByTimeAsync(30_000);
+  for (const signal of signals) send(pr(1), signal);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(notify).toHaveBeenCalledExactlyOnceWith([pr(1)], expect.any(Function), refresh);
 });

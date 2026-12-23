@@ -17,6 +17,8 @@ const hashes: Record<GhVersion, Record<string, string>> = {
     'darwin-x64': '6cbee34b495083414c5d24539741b1cd0628ac96f8ee1007ca205f1a4a3f50c4',
     'linux-arm64': '46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02',
     'linux-x64': '09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e',
+    'win32-arm64': 'b5c83ab9c836e89ebbe779902495565903b9eddf98688c7bf4af8898693c087e',
+    'win32-x64': 'fbf16c540c4c167fd0b55da15e52cd62ee47a36bdb54e3092583699eff301ef7',
   },
 };
 export function ghArtifact(
