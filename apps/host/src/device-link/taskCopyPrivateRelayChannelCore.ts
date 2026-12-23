@@ -257,6 +257,18 @@ function invokeWireErrorCode(code: string): InvokeWireErrorCode {
   return 'IPC_ERROR';
 }
 
+export function schedulePrivateRelayExpiry(expiresAt: number, now: () => number, expire: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function check() {
+    const remaining = expiresAt - now();
+    if (remaining <= 0) return expire();
+    timer = setTimeout(check, Math.min(2_147_483_647, remaining));
+    timer.unref?.();
+  }
+  check();
+  return () => clearTimeout(timer);
+}
+
 export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRelayManagerPorts) {
   const now = ports.now ?? Date.now;
   let stopped = false;
@@ -374,7 +386,7 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
     let helloOnline = false;
     let closed = false;
     let closeEpoch = 0;
-    let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+    let cancelExpiry: (() => void) | undefined;
     let offFrame: (() => void) | null = null;
     let offRoute: (() => void) | null = null;
     let offInbound: (() => void) | null = null;
@@ -432,7 +444,8 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
     };
 
     const allowedPeer = (peer: string): boolean => {
-      if (!isOrdinaryPeer(peer) || !socket) return false;
+      if (!isOrdinaryPeer(peer) || !socket || closed || !shouldRun(ownerId, selfDeviceId)
+        || validated.certificate.expiresAt <= now()) return false;
       const certificate = socket.certificateFor(peer);
       return Boolean(certificate
         && certificate.deviceId === peer
@@ -479,8 +492,8 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
       closeEpoch += 1;
       relayUp = false;
       helloOnline = false;
-      if (expiryTimer) clearTimeout(expiryTimer);
-      expiryTimer = null;
+      cancelExpiry?.();
+      cancelExpiry = undefined;
       try { offFrame?.(); } catch { }
       try { offRoute?.(); } catch { }
       try { offInbound?.(); } catch { }
@@ -520,7 +533,7 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
           && other.role === active.role;
       },
       isUsable(): boolean {
-        return !closed && helloOnline && relayUp && socket?.relayConnected() === true && client?.getStatus() === 'online';
+        return !closed && validated.certificate.expiresAt > now() && helloOnline && relayUp && socket?.relayConnected() === true && client?.getStatus() === 'online';
       },
       isPeerOnline(peer: string): boolean {
         return this.isUsable() && allowedPeer(peer) && socket!.supports(peer);
@@ -677,7 +690,7 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
             deviceName: ports.deviceName(),
             platform: process.platform,
             appVersion: ports.appVersion(),
-            remoteControlEnabled: false,
+            remoteControlEnabled: ports.remoteControlEnabled(),
             remoteDesktopEnabled: false,
             busy: false,
           }),
@@ -726,9 +739,7 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
         if (linkClient.getSelfDeviceId() !== active.deviceId) throw new Error('PRIVATE_RELAY_DEVICE_MISMATCH');
         helloOnline = true;
         relayUp = true;
-        expiryTimer = setTimeout(() => { if (!closed) close('expired'); },
-          Math.max(1_000, Math.min(2_147_483_647, validated.certificate.expiresAt - now())));
-        expiryTimer.unref?.();
+        cancelExpiry = schedulePrivateRelayExpiry(validated.certificate.expiresAt, now, () => close('expired'));
       } catch (error) {
         if (!closed) close('error');
         throw error;

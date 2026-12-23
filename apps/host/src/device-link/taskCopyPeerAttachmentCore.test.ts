@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { createHash, generateKeyPairSync, type KeyObject, randomBytes, randomUUID } from 'node:crypto';
 import fsSync, { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -8,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { WebSocket, WebSocketServer } from 'ws';
-import { AgentNetSessionLinks, AgentNetWorkerSocket, agentNetSessionLane, type AgentNetSessionLinksOptions } from '@cindy/agent-net';
+import { AgentNetSessionLinks, AgentNetWorkerSocket, agentNetSessionLane, routeSessionPeers, type AgentNetSessionLinksOptions } from '@cindy/agent-net';
 import {
   approveJoin, createJoinRequest, generateIdentity, issueCertificate, publicBytes, startAgentNetRelay,
 } from '@cindy/agent-net-relay';
@@ -29,6 +30,7 @@ import type { ProfileHold } from '../agent/profile-hold.js';
 import {
   TaskCopyPeerDiscardError, TaskCopyPeerUploadError, createHostDeviceLink, type HostDeviceLinkPorts,
 } from '../device-link.ts';
+import { schedulePrivateRelayExpiry } from './taskCopyPrivateRelayChannelCore.ts';
 import { evaluateTaskCopyPeerAttachmentPolicy } from './taskCopyPeerAttachmentCore.ts';
 
 const sha256Hex = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
@@ -1251,7 +1253,7 @@ function privateRelaySecretJson(identity: ReturnType<typeof generateIdentity>, c
 interface PrivateRelayNetwork {
   relayId: string;
   networkId: string;
-  root: ReturnType<typeof generateKeyPairSync>['privateKey'];
+  root: KeyObject;
   rootPublicKey: string;
   relayUrl: string;
   ownerId: string;
@@ -1265,6 +1267,11 @@ interface PrivateRelayNetwork {
 }
 
 async function startPrivateRelayNetwork(t: test.TestContext, ownerId: string, memberDeviceId: string): Promise<PrivateRelayNetwork> {
+  for (const asset of [privateRelayCoreFile, privateRelayWorkerFile]) {
+    if (!fsSync.existsSync(asset)) {
+      execFileSync(process.execPath, ['build.mjs'], { cwd: path.resolve(path.dirname(asset), '..') });
+    }
+  }
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-private-task-relay-'));
   const root = generateKeyPairSync('ed25519').privateKey;
   const rootPublicKey = publicBytes(root);
@@ -1368,9 +1375,15 @@ async function openPrivateRelayProbe(t: test.TestContext, network: PrivateRelayN
     log: silentLog,
   });
   opened.useSessions({ laneFor: agentNetSessionLane, handlers: peer => links.handlers(peer) });
+  const routed = routeSessionPeers(linkClient, links);
+  const online = new Set<string>();
+  linkClient.onPresenceChanged(snapshot => {
+    if (snapshot.online) online.add(snapshot.deviceId);
+    else online.delete(snapshot.deviceId);
+  });
   linkClient.start();
   await linkClient.waitUntilOnline(8_000);
-  return { socket: opened, links, linkClient };
+  return { socket: opened, links: routed, online };
 }
 
 async function preparePrivateRelayPair(t: test.TestContext, ownerId: string) {
@@ -1608,11 +1621,32 @@ test('a receiver with an active self-hosted relay rejects task attachment reques
   assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
 });
 
+test('private relay expiry rechecks long deadlines and stops checking after cancellation', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const limit = 2_147_483_647;
+  let expired = 0;
+  const deadline = Date.now() + limit + 500;
+  const longClock = t.mock.fn(() => Date.now());
+  const cancel = schedulePrivateRelayExpiry(Number.MAX_SAFE_INTEGER, longClock, () => { expired++; });
+  schedulePrivateRelayExpiry(deadline, Date.now, () => { expired++; });
+  t.mock.timers.tick(limit);
+  assert.equal(expired, 0);
+  assert.equal(longClock.mock.callCount(), 2);
+  cancel();
+  t.mock.timers.tick(499);
+  assert.equal(expired, 0);
+  t.mock.timers.tick(1);
+  assert.equal(expired, 1);
+  t.mock.timers.tick(limit);
+  assert.equal(expired, 1);
+  assert.equal(longClock.mock.callCount(), 2);
+});
+
 test('the private relay channel accepts only task-copy FILE_PEER_CHANNEL requests and rejects other channels', async t => {
   const { env, network } = await preparePrivateRelayPair(t, 'owner-private-relay-channel-policy');
   const probe = await openPrivateRelayProbe(t, network, 'device-probe');
   await until(() => env.hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-probe').allowed, 20_000);
-  await until(() => probe.socket.supports('device-alpha'), 20_000);
+  await until(() => probe.online.has('device-alpha') && probe.socket.supports('device-alpha'), 20_000);
   await until(async () => {
     if (!probe.socket.supports('device-alpha')) return false;
     await probe.socket.connectSession('device-alpha').catch(() => false);
