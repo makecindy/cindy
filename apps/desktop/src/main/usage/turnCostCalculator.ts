@@ -12,6 +12,10 @@ import type { UsageBillingSource } from '@cindy/maker-shared/usage-cost-details'
 
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
 import {
+  DEEPSEEK_TIME_OF_USE_SCHEDULE,
+  resolveDeepSeekPricingPeriod,
+} from '../../shared/deepseekTimeOfUse.js';
+import {
   sumMoneyByCurrency,
   usdMoney,
   type ModelPriceQuote,
@@ -40,6 +44,7 @@ export interface TurnUsageSegment extends TurnTokenDeltas {
   priceVariant?: PriceVariant;
   ambiguousPriceVariant?: true;
   costUsd?: number;
+  requestedAt?: number;
   requestBoundaryUnknown?: true;
   complete?: boolean;
 }
@@ -91,6 +96,9 @@ export function normalizeTurnUsageSegments(value: unknown): TurnUsageSegment[] {
     );
     if (cacheCreate1hTokens > 0) segment.cacheCreate1hTokens = cacheCreate1hTokens;
     if (costUsd > 0) segment.costUsd = costUsd;
+    if (typeof raw.requestedAt === 'number' && Number.isFinite(raw.requestedAt) && raw.requestedAt > 0) {
+      segment.requestedAt = raw.requestedAt;
+    }
     if (raw.requestBoundaryUnknown === true) segment.requestBoundaryUnknown = true;
     if (raw.complete === true || raw.complete === false) segment.complete = raw.complete;
     segments.push(segment);
@@ -376,6 +384,39 @@ export function computeGatewayTurnCost(
   );
 }
 
+function resolveEffectiveSegmentPrice(
+  price: ModelPriceQuote,
+  segment: Pick<TurnUsageSegment, 'requestedAt' | 'requestBoundaryUnknown'>,
+): ModelPriceQuote {
+  const timeOfUse = price.timeOfUse;
+  if (!timeOfUse || segment.requestBoundaryUnknown || segment.requestedAt === undefined) {
+    return price;
+  }
+  if (
+    timeOfUse.schedule === DEEPSEEK_TIME_OF_USE_SCHEDULE &&
+    resolveDeepSeekPricingPeriod(segment.requestedAt) === 'off-peak'
+  ) {
+    const offPeak = timeOfUse.offPeak;
+    return {
+      providerId: price.providerId,
+      modelId: price.modelId,
+      currency: price.currency,
+      source: price.source,
+      approximate: price.approximate,
+      inputPerMtok: offPeak.inputPerMtok,
+      outputPerMtok: offPeak.outputPerMtok,
+      ...(offPeak.cacheReadPerMtok !== undefined ? { cacheReadPerMtok: offPeak.cacheReadPerMtok } : {}),
+      ...(offPeak.cacheCreatePerMtok !== undefined ? { cacheCreatePerMtok: offPeak.cacheCreatePerMtok } : {}),
+      ...(offPeak.cacheCreate1hPerMtok !== undefined
+        ? { cacheCreate1hPerMtok: offPeak.cacheCreate1hPerMtok }
+        : {}),
+      ...(price.costDiscount !== undefined ? { costDiscount: price.costDiscount } : {}),
+      ...(price.currencyInferred !== undefined ? { currencyInferred: price.currencyInferred } : {}),
+    };
+  }
+  return price;
+}
+
 export function computeGatewaySegmentedTurnCost(
   segments: readonly TurnUsageSegment[],
   price: ModelPriceQuote | undefined,
@@ -383,7 +424,8 @@ export function computeGatewaySegmentedTurnCost(
   if (!price || segments.length === 0) return null;
   let total = 0;
   for (const segment of segments) {
-    const amount = computeGatewayTurnCost(segment, price, segment.priceVariant ?? 'standard');
+    const segmentPrice = resolveEffectiveSegmentPrice(price, segment);
+    const amount = computeGatewayTurnCost(segment, segmentPrice, segment.priceVariant ?? 'standard');
     if (amount == null) return null;
     total += amount;
   }

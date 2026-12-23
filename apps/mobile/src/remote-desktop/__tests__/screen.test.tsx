@@ -314,7 +314,8 @@ vi.mock("react-native", async () => {
   };
 });
 vi.mock("@/components/AppText", () => ({
-  Text: (p: any) => createElement("span", {}, p.children),
+  Text: (p: any) =>
+    createElement("span", { "aria-label": p.accessibilityLabel }, p.children),
   TextInput: () => createElement("input"),
 }));
 vi.mock("expo-router", () => ({
@@ -10116,6 +10117,68 @@ describe("live screen controls", () => {
     expect(await tick(90)).toBe(true);
     expect(host.textContent).toContain("remoteDesktop.live · 90 ms");
     expect(host.textContent).not.toContain("40 ms");
+  });
+
+  it("names a live screen's video latency as a network round trip for screen readers", async () => {
+    await open();
+    openPanel();
+    const named = () =>
+      [...host.querySelectorAll("[aria-label]")].filter((element) =>
+        element.getAttribute("aria-label")!.includes("remoteDesktop.networkRoundTrip"),
+      );
+    await viewerMessage({ type: "streaming" });
+    expect(named()).toHaveLength(0);
+    for (const transport of ["video", "direct", "relay"]) {
+      await viewerMessage({ type: "network", transport, latencyMs: 40 });
+      expect(named()).toHaveLength(1);
+      expect(named()[0].getAttribute("aria-label")).toBe(
+        "remoteDesktop.live · remoteDesktop.networkRoundTrip",
+      );
+      expect(named()[0].textContent).toBe("remoteDesktop.live · 40 ms");
+    }
+    await viewerMessage({ type: "network", transport: "direct" });
+    expect(named()).toHaveLength(0);
+    await viewerMessage({ type: "network", transport: "direct", latencyMs: 40 });
+    await viewerMessage({ type: "fallback" });
+    expect(named()).toHaveLength(0);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(named()).toHaveLength(0);
+  });
+
+  it("names screenshot latency as frame fetch time while a quality change falls back to screenshots", async () => {
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const op = args[2][0].op;
+      if (op === "frame")
+        return new Promise((resolve) => setTimeout(() => resolve({ jpeg: "QUJD" }), 40));
+      const result = await original(...args);
+      return op === "capabilities" ? { ...result, videoSettings: true } : result;
+    });
+    await open();
+    openPanel();
+    const names = () =>
+      [...host.querySelectorAll("[aria-label]")]
+        .map((element) => element.getAttribute("aria-label")!)
+        .filter((label) => label.startsWith("remoteDesktop.live ·"));
+    await viewerMessage({ type: "streaming" });
+    await viewerMessage({ type: "network", transport: "direct", latencyMs: 40 });
+    expect(names()).toEqual(["remoteDesktop.live · remoteDesktop.networkRoundTrip"]);
+    await act(async () => control("liveScreen.settings")!.click());
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="remoteDesktop.hd"]')!
+        .click(),
+    );
+    expect(sent().findLast((m) => m.type === "videoSettings")).toBeTruthy();
+    expect(names()).toEqual([]);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    await act(async () => button("close").click());
+    openPanel();
+    expect(host.textContent).toContain("remoteDesktop.live · 40 ms");
+    expect(names()).toEqual(["remoteDesktop.live · remoteDesktop.frameFetchTime"]);
+    await viewerMessage({ type: "streaming" });
+    await viewerMessage({ type: "network", transport: "relay", latencyMs: 40 });
+    expect(names()).toEqual(["remoteDesktop.live · remoteDesktop.networkRoundTrip"]);
   });
 
   describe("the device shape in a heartbeat", () => {
