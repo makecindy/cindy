@@ -6667,7 +6667,7 @@ export function handleStreamEvent(
           Date.parse(update.createdAt ?? '') > clearBoundary)
         merged = { ...merged, createdAt: update.createdAt };
       for (const key of keys) nextMap.set(key, merged);
-      if (clear && clearBoundary !== undefined && isFinishedAgentTask(merged) &&
+      if (clear && clearBoundary !== undefined && merged.status !== 'running' &&
           Date.parse(merged.createdAt ?? '') <= clearBoundary) {
         clear.finishedTaskKeys ??= new Map();
         for (const key of keys) {

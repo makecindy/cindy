@@ -513,6 +513,7 @@ describe('local history during clear', () => {
         run('running', -500);
         clearAt(s, 0);
         run(listed, -500);
+        expect(state(s).rows).toEqual(listed === 'stopped' ? [] : ['pi-task:running']);
         run('running', 300);
         expect(state(s).rows).toEqual(['pi-task:running']);
         run('completed', 300);
@@ -634,7 +635,7 @@ describe('local history during clear', () => {
       }));
     });
 
-    it.each(['completed', 'completed unseen', 'closed'])('does not revive a task that %s while a list requested after the clear is still pending', async end => {
+    it.each(['completed', 'completed unseen', 'stopped', 'closed'])('does not revive a task that %s while a list requested after the clear is still pending', async end => {
       const s = sid();
       await openSession(s);
       try {
@@ -642,7 +643,7 @@ describe('local history during clear', () => {
         clearAt(s, 0);
         const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(s);
         if (end === 'closed') onStatusCb?.({ sessionId: s, status: 'closed' }, OWNER_STAMP);
-        else report(s, 'old', 'completed', { createdAt: at(-500) });
+        else report(s, 'old', end === 'stopped' ? 'stopped' : 'completed', { createdAt: at(-500) });
         const tasks = [{ taskId: 'old', toolUseId: 'tool-old', taskType: 'local_agent' }];
         makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates });
         expect(state(s).rows).toEqual([]);
