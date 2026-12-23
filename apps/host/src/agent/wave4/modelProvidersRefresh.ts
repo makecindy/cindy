@@ -14,7 +14,7 @@ type Execution = ReturnType<Parameters<typeof createHostModelRefreshSources>[1]>
 type Context = Parameters<typeof createHostModelRefreshSources>[0];
 type Access = Pick<ReturnType<typeof createHostModelAccess>, 'gateway' | 'rotateForOwner'>;
 
-export interface OwnerRefreshPorts extends Pick<Execution, 'maker' | 'subscription' | 'fallback'> {
+export interface OwnerRefreshPorts extends Pick<Execution, 'maker' | 'subscription' | 'prepareCodexRediscovery' | 'fallback'> {
   modelAccess: Access;
   listProviders(options: CredentialsRotationScope & { ownerId: string; gateway: { endpoint: string; credential: string } | null; force?: boolean }): Promise<{ providers: ProviderView[]; error?: string }>;
   modelGroups: Pick<HostModelGroups, 'projectBinding'> & { handlers: Pick<HostModelGroups['handlers'], 'switchOffer'> };

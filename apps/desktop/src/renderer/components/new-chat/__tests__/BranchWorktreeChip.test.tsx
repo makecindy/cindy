@@ -133,6 +133,36 @@ const toggleWorktreeSwitch = async () => {
 };
 const refreshButton = () => screen.getByTestId('workspace-sync-header-btn');
 const syncButton = () => screen.getByRole('button', { name: 'newChat.workspaceCapsule.syncNow' });
+it('changes the global worktree default separately from the current project and can restore following it', async () => {
+  const defaults = { mode: 'main' as const, overridden: true, onChange: vi.fn(), onReset: vi.fn() };
+  const view = render(<BranchWorktreeChip {...props} perProjectScope worktreeDefaults={defaults} />);
+  await openPopover();
+  const select = screen.getByRole('combobox', { name: 'newChat.workspaceCapsule.globalDefault' });
+  fireEvent.keyDown(select, { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('option', { name: 'newChat.workspaceCapsule.isolateOnDemand' }));
+  expect(defaults.onChange).toHaveBeenCalledWith('on-demand');
+  expect(defaults.onReset).not.toHaveBeenCalled();
+  expect(screen.getByText('newChat.workspaceCapsule.projectOverride')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.workspaceCapsule.followDefault' }));
+  expect(defaults.onReset).toHaveBeenCalledOnce();
+  expect(props.onToggle).not.toHaveBeenCalled();
+  view.rerender(<BranchWorktreeChip {...props} perProjectScope worktreeDefaults={{ ...defaults, mode: 'on-demand', overridden: false }} />);
+  expect(screen.getByText('newChat.workspaceCapsule.followsDefault')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'newChat.workspaceCapsule.followDefault' })).toBeNull();
+});
+
+it('keeps the global worktree default out of one-off and remote choices', async () => {
+  const defaults = { mode: 'main' as const, overridden: false, onChange: vi.fn(), onReset: vi.fn() };
+  const view = render(<BranchWorktreeChip {...props} perProjectScope isOneOff worktreeDefaults={defaults} />);
+  await openPopover();
+  expect(screen.queryByLabelText('newChat.workspaceCapsule.globalDefault')).toBeNull();
+  await act(async () => {
+    view.rerender(<BranchWorktreeChip {...props} perProjectScope deviceId="other" worktreeDefaults={defaults} />);
+  });
+  expect(screen.queryByLabelText('newChat.workspaceCapsule.globalDefault')).toBeNull();
+  expect(screen.getByText('newChat.workspaceCapsule.perProjectScopeHint')).toBeTruthy();
+});
+
 it('continues waiting for the same remote fetch and shows its final result', async () => {
   const operationId = '8a7768e7-e652-4458-9c15-96af310bc9cb';
   const replies = [
@@ -2667,5 +2697,36 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     await waitFor(() => expect(onBaseRepoChange).toHaveBeenLastCalledWith('/repo'));
     expect(detect).toHaveBeenCalledTimes(3);
     expect(screen.queryByTestId('worktree-detect-error')).toBeNull();
+  });
+
+  it('does not steal focus to branch search when branches finish loading after interacting with the worktree switch', async () => {
+    const onToggle = vi.fn();
+    const { rerender } = render(
+      <BranchWorktreeChip {...props} branches={[]} branchesLoading onToggle={onToggle} />,
+    );
+    fireEvent.click(branchButton());
+    const toggle = await screen.findByRole('switch', { name: 'newChat.worktree.toggleAria' });
+    fireEvent.pointerDown(toggle, { button: 0, pointerId: 1 });
+    act(() => toggle.focus());
+    rerender(<BranchWorktreeChip {...props} branchesLoading={false} onToggle={onToggle} />);
+    const searchInput = await screen.findByRole('combobox');
+    expect(document.activeElement).toBe(toggle);
+    expect(document.activeElement).not.toBe(searchInput);
+    fireEvent.pointerUp(toggle, { pointerId: 1 });
+    fireEvent.click(toggle, { detail: 1 });
+    expect(onToggle).toHaveBeenCalledWith(false);
+  });
+
+  it('restores branch search focus when returning from a secondary pane', async () => {
+    render(<BranchWorktreeChip {...props} />);
+    await openPopover();
+    const guideBtn = screen.getByTestId('workspace-guide-icon-btn');
+    fireEvent.pointerDown(guideBtn, { button: 0, pointerId: 1 });
+    fireEvent.click(guideBtn);
+    const backBtn = await screen.findByRole('button', { name: 'newChat.workspaceCapsule.back' });
+    fireEvent.pointerDown(backBtn, { button: 0, pointerId: 1 });
+    fireEvent.click(backBtn);
+    const searchInput = await screen.findByRole('combobox');
+    expect(document.activeElement).toBe(searchInput);
   });
 });

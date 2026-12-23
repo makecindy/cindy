@@ -15,6 +15,14 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { startDeviceLinkFirstConnectionWatch } from '@/features/device-link/deviceLinkFirstConnection';
+import {
+  getRemoteResourcePeerEpoch,
+  invalidateRemoteResourcePeer,
+  normalizeRemotePeerAppVersion,
+  noteRemoteResourcePeerVersion,
+  remoteResourceCollectionCooldown,
+  subscribeRemoteResourcePeerEvents,
+} from '@/features/device-link/remoteResourceCollectionCooldown';
 import { useCompanionCloud, companionCloudApi } from './companionCloudStore';
 import { parseRemoteBots, remoteBotCreatedTaskIds, type RemoteBot } from './remoteBotRoster';
 import { setRemoteBotsSnapshot } from './remoteBotsSnapshot';
@@ -133,11 +141,26 @@ export async function setRemoteBotPinned(deviceId: string, botId: string, pinned
   if (isDataOwnerGenerationCurrent(requestOwner)) retryRemoteBotRoster(deviceId);
 }
 
+interface RemoteBotSyncHostEntry {
+  online: boolean;
+  name: string;
+  appVersion: string;
+}
+
+interface RemoteBotSyncController {
+  reconcile(
+    nextDevices: readonly DeviceLinkDeviceView[] | null,
+    nextRevoked: ReadonlySet<string>,
+  ): void;
+}
+
 export function useRemoteBotSync(): void {
   const { dataOwnerId, isAuthenticated } = useAuth();
   const devices = useDeviceLinkDeviceList();
   const cloud = useCompanionCloud();
   const dataOwner = getDataOwnerGeneration();
+  const nextOwner = isAuthenticated ? (dataOwnerId ?? null) : null;
+  const controllerRef = useRef<RemoteBotSyncController | null>(null);
   const actorsKey = cloud.actors.map(actor => `${actor.externalId}:${actor.homeDeviceId ?? ''}`).join(',');
   useEffect(startDeviceLinkFirstConnectionWatch, []);
   useEffect(() => {
@@ -156,7 +179,6 @@ export function useRemoteBotSync(): void {
     revokedDevicesStore.getSnapshot,
   );
   useEffect(() => {
-    const nextOwner = isAuthenticated ? (dataOwnerId ?? null) : null;
     const updateRoster = (next: RemoteBot[], immediate = false) => publishRoster(next, dataOwner, immediate);
     if (owner !== nextOwner) {
       cancelCacheWrite();
@@ -197,35 +219,57 @@ export function useRemoteBotSync(): void {
       for (const bot of cached) if (bot.delegatedSessionIds !== undefined) restoredAttribution.add(`${bot.deviceId}\n${bot.id}`);
       updateRoster(cached);
     }
-    if (!nextOwner) return;
-    if (!devices) {
-      const retained = snapshot.filter(bot => !revoked.has(bot.deviceId));
-      updateRoster(
-        retained.map(bot => ({ ...bot, online: false, connectionKnown: false, generation: undefined })),
-        retained.length !== snapshot.length,
-      );
+    if (!nextOwner) {
+      controllerRef.current = null;
+      return;
+    }
+    const deviceLink = window.electronAPI?.deviceLink;
+    if (!deviceLink) {
+      controllerRef.current = null;
       return;
     }
     let disposed = false;
     let relayAvailable: boolean | undefined;
     let statusRevision = 0;
-    const hosts = devices.filter(
-      (d) => !d.isSelf && d.controlEnabled && d.remoteControlEnabled && !revoked.has(d.deviceId),
-    );
-    const byId = new Map(hosts.map((d) => [d.deviceId, d]));
-    const retained = snapshot.filter((bot) => byId.has(bot.deviceId));
-    updateRoster(
-      retained
-        .map((bot) => ({ ...bot, online: bot.online && byId.get(bot.deviceId)!.online, connectionKnown: byId.get(bot.deviceId)!.online ? bot.connectionKnown : true, deviceName: byId.get(bot.deviceId)!.name })),
-      retained.length !== snapshot.length,
-    );
+    const ownerScope = JSON.stringify([dataOwner.dataOwnerId, dataOwner.generation]);
+    const eligibleHosts = new Map<string, RemoteBotSyncHostEntry>();
     const generations = new Map<string, number>();
     const rosterRefreshes = new Map<string, ReturnType<typeof createCoalescedRefresh<void>>>();
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const restoredCheckTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const cooldownWakeTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; until: number }>();
     const taskRefreshes = new Set<string>();
     const delegationPushes = new Map<string, number>();
+    const refreshedAtPeerEpoch = new Map<string, number>();
+    let previousRevoked: ReadonlySet<string> = new Set();
     const current = () => !disposed && owner === nextOwner && isDataOwnerGenerationCurrent(dataOwner);
+    const clearCooldownWake = (deviceId: string) => {
+      const wake = cooldownWakeTimers.get(deviceId);
+      if (wake !== undefined) {
+        clearTimeout(wake.timer);
+        cooldownWakeTimers.delete(deviceId);
+      }
+    };
+    const clearAllCooldownWakes = () => {
+      for (const wake of cooldownWakeTimers.values()) clearTimeout(wake.timer);
+      cooldownWakeTimers.clear();
+    };
+    const scheduleCooldownWake = (deviceId: string, remainingMs: number, now: number) => {
+      const targetUntil = now + remainingMs;
+      const existing = cooldownWakeTimers.get(deviceId);
+      if (existing && existing.until === targetUntil) return;
+      if (existing) clearTimeout(existing.timer);
+      const timer = setTimeout(() => {
+        cooldownWakeTimers.delete(deviceId);
+        if (!current() || !relayAvailable || !eligibleHosts.get(deviceId)?.online || revokedDevicesStore.has(deviceId)) return;
+        if (timers.has(deviceId)) {
+          if (legacyDelegationHosts.has(deviceId)) taskRefreshes.add(deviceId);
+          return;
+        }
+        void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+      }, Math.max(1, Math.ceil(remainingMs)));
+      cooldownWakeTimers.set(deviceId, { timer, until: targetUntil });
+    };
     const awaitingFirstRead = (deviceId: string) => {
       const restoredDue = Date.now() >= (restoredCheckAt.get(deviceId) ?? Infinity);
       return snapshot.some(bot => {
@@ -235,9 +279,44 @@ export function useRemoteBotSync(): void {
           || (restoredDue && restoredAttribution.has(`${deviceId}\n${bot.id}`))));
       });
     };
+
+    const cancelHost = (deviceId: string) => {
+      const timer = timers.get(deviceId);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timers.delete(deviceId);
+      }
+      const restoredTimer = restoredCheckTimers.get(deviceId);
+      if (restoredTimer !== undefined) {
+        clearTimeout(restoredTimer);
+        restoredCheckTimers.delete(deviceId);
+      }
+      clearCooldownWake(deviceId);
+      rosterRefreshes.delete(deviceId);
+      refreshedAtPeerEpoch.delete(deviceId);
+      generations.set(deviceId, (generations.get(deviceId) ?? 0) + 1);
+    };
+
     function refresh(deviceId: string, refreshTasks = false) {
-      const host = byId.get(deviceId);
+      const host = eligibleHosts.get(deviceId);
       if (!host?.online || !relayAvailable || !current() || revokedDevicesStore.has(deviceId)) return;
+      const prePeerEpoch = getRemoteResourcePeerEpoch(deviceId);
+      const preNow = Date.now();
+      const preRemainingMs = remoteResourceCollectionCooldown.remainingMs(
+        {
+          ownerScope,
+          deviceId,
+          collectionId: 'teammates',
+          epoch: prePeerEpoch,
+        },
+        preNow,
+      );
+      if (preRemainingMs > 0) {
+        scheduleCooldownWake(deviceId, preRemainingMs, preNow);
+        return;
+      }
+      clearCooldownWake(deviceId);
+      refreshedAtPeerEpoch.set(deviceId, prePeerEpoch);
       if (refreshTasks) taskRefreshes.add(deviceId);
       const existingSchedule = rosterRefreshes.get(deviceId);
       const schedule = typeof existingSchedule === 'function' ? existingSchedule : createCoalescedRefresh<void>();
@@ -245,7 +324,32 @@ export function useRemoteBotSync(): void {
       const epoch = (generations.get(deviceId) ?? 0) + 1;
       generations.set(deviceId, epoch);
       return schedule(async () => {
-        if (!relayAvailable || !current() || rosterRefreshes.get(deviceId) !== schedule) return;
+        const liveHost = eligibleHosts.get(deviceId);
+        if (
+          !relayAvailable
+          || !current()
+          || rosterRefreshes.get(deviceId) !== schedule
+          || !liveHost?.online
+          || revokedDevicesStore.has(deviceId)
+        ) {
+          return;
+        }
+        const callEpoch = getRemoteResourcePeerEpoch(deviceId);
+        const cooldownScope = {
+          ownerScope,
+          deviceId,
+          collectionId: 'teammates',
+          epoch: callEpoch,
+        };
+        const callNow = Date.now();
+        const remainingMs = remoteResourceCollectionCooldown.remainingMs(cooldownScope, callNow);
+        if (remainingMs > 0) {
+          scheduleCooldownWake(deviceId, remainingMs, callNow);
+          return;
+        }
+        clearCooldownWake(deviceId);
+        refreshedAtPeerEpoch.set(deviceId, callEpoch);
+        const cooldownSince = remoteResourceCollectionCooldown.begin();
         updateRoster(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, online: true, connectionKnown: true } : bot));
         const onReadFailure = () => {
           if (!current() || generations.get(deviceId) !== epoch) return;
@@ -257,16 +361,35 @@ export function useRemoteBotSync(): void {
             collectionId: 'teammates',
             limit: 200,
           };
-          const result = await window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [request]);
-          void applyRoster(deviceId, host.name, epoch, result).catch(onReadFailure);
-        } catch {
+          const result = await deviceLink.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+          if (getRemoteResourcePeerEpoch(deviceId) !== callEpoch) return;
+          void applyRoster(deviceId, eligibleHosts.get(deviceId)?.name ?? liveHost.name, epoch, callEpoch, result).catch(onReadFailure);
+        } catch (error) {
+          if (
+            current()
+            && generations.get(deviceId) === epoch
+            && !revokedDevicesStore.has(deviceId)
+            && getRemoteResourcePeerEpoch(deviceId) === callEpoch
+          ) {
+            remoteResourceCollectionCooldown.recordMiss(cooldownScope, error, Date.now(), cooldownSince);
+          }
           onReadFailure();
         }
       });
     }
 
-    async function applyRoster(deviceId: string, deviceName: string, epoch: number, result: unknown) {
-      const rosterCurrent = () => current() && generations.get(deviceId) === epoch && !revokedDevicesStore.has(deviceId);
+    async function applyRoster(
+      deviceId: string,
+      deviceName: string,
+      epoch: number,
+      callEpoch: number,
+      result: unknown,
+    ) {
+      const rosterCurrent = () =>
+        current()
+        && generations.get(deviceId) === epoch
+        && !revokedDevicesStore.has(deviceId)
+        && getRemoteResourcePeerEpoch(deviceId) === callEpoch;
       if (!rosterCurrent()) return;
       const pushesSeen = delegationPushes.get(deviceId) ?? 0;
       const refreshTasks = taskRefreshes.has(deviceId);
@@ -277,6 +400,11 @@ export function useRemoteBotSync(): void {
         templateId: previous.get(bot.id)?.templateId,
         readAt: Math.max(snapshot.find((old) => old.deviceId === deviceId && old.id === bot.id)?.readAt ?? bot.lastReplyAt ?? 0, bot.hostReadAt ?? 0),
       }));
+      remoteResourceCollectionCooldown.clearScope({
+        ownerScope,
+        deviceId,
+        collectionId: 'teammates',
+      });
       for (const bot of bots) {
         seedRemoteBotReadState(deviceId, bot.id, bot.lastReplyAt ?? 0);
         if (bot.hostReadAt !== undefined) acknowledgeRemoteBotRead(deviceId, bot.id, bot.hostReadAt);
@@ -343,22 +471,151 @@ export function useRemoteBotSync(): void {
         taskRefreshes.delete(deviceId);
       }
     }
+
+    const reconcile = (
+      nextDevices: readonly DeviceLinkDeviceView[] | null,
+      nextRevoked: ReadonlySet<string>,
+    ) => {
+      if (!current()) return;
+      if (!nextDevices) {
+        for (const deviceId of [...eligibleHosts.keys()]) cancelHost(deviceId);
+        eligibleHosts.clear();
+        for (const deviceId of nextRevoked) {
+          if (!previousRevoked.has(deviceId)) invalidateRemoteResourcePeer(deviceId);
+        }
+        const retained = snapshot.filter(bot => !nextRevoked.has(bot.deviceId));
+        const removed = retained.length !== snapshot.length;
+        const changed = removed || retained.some(bot => bot.online || bot.connectionKnown !== false || bot.generation !== undefined);
+        if (changed) {
+          updateRoster(
+            retained.map(bot => ({ ...bot, online: false, connectionKnown: false, generation: undefined })),
+            removed,
+          );
+        }
+        previousRevoked = nextRevoked;
+        return;
+      }
+
+      const nextDevicesById = new Map<string, DeviceLinkDeviceView>();
+      const nextEligible = new Map<string, DeviceLinkDeviceView>();
+      for (const device of nextDevices) {
+        nextDevicesById.set(device.deviceId, device);
+        if (!device.isSelf && device.controlEnabled && device.remoteControlEnabled && !nextRevoked.has(device.deviceId)) {
+          nextEligible.set(device.deviceId, device);
+        }
+      }
+
+      const newlyRevoked = new Set<string>();
+      for (const deviceId of nextRevoked) {
+        if (!previousRevoked.has(deviceId)) {
+          newlyRevoked.add(deviceId);
+          invalidateRemoteResourcePeer(deviceId);
+        }
+      }
+
+      for (const deviceId of [...eligibleHosts.keys()]) {
+        if (!nextEligible.has(deviceId)) {
+          cancelHost(deviceId);
+          const nextDevice = nextDevicesById.get(deviceId);
+          const isTransientOffline =
+            !!nextDevice
+            && !nextDevice.isSelf
+            && nextDevice.controlEnabled
+            && !nextRevoked.has(deviceId)
+            && !nextDevice.online;
+          if (!isTransientOffline && !newlyRevoked.has(deviceId)) {
+            invalidateRemoteResourcePeer(deviceId);
+          }
+          eligibleHosts.delete(deviceId);
+        }
+      }
+
+      const toRefresh: string[] = [];
+      for (const [deviceId, device] of nextEligible) {
+        const rawAppVersion = normalizeRemotePeerAppVersion(device.appVersion);
+        const prev = eligibleHosts.get(deviceId);
+        const appVersion = rawAppVersion || prev?.appVersion || '';
+        eligibleHosts.set(deviceId, { online: device.online, name: device.name, appVersion });
+        if (!device.online) {
+          if (prev?.online) cancelHost(deviceId);
+          continue;
+        }
+        const unrevoked = previousRevoked.has(deviceId) && !nextRevoked.has(deviceId);
+        if (!prev) {
+          if (unrevoked) invalidateRemoteResourcePeer(deviceId);
+          noteRemoteResourcePeerVersion(deviceId, rawAppVersion);
+          toRefresh.push(deviceId);
+          continue;
+        }
+        if (!prev.online) {
+          noteRemoteResourcePeerVersion(deviceId, rawAppVersion);
+          toRefresh.push(deviceId);
+          continue;
+        }
+        if (rawAppVersion && prev.appVersion !== rawAppVersion) {
+          noteRemoteResourcePeerVersion(deviceId, rawAppVersion);
+          if (refreshedAtPeerEpoch.get(deviceId) !== getRemoteResourcePeerEpoch(deviceId)) {
+            toRefresh.push(deviceId);
+          }
+        }
+      }
+
+      const retained = snapshot.filter((bot) => nextEligible.has(bot.deviceId));
+      const removed = retained.length !== snapshot.length;
+      let changed = removed;
+      const projected = retained.map((bot) => {
+        const host = nextEligible.get(bot.deviceId)!;
+        const nextOnline = bot.online && host.online;
+        const nextConnectionKnown = host.online ? bot.connectionKnown : true;
+        const nextDeviceName = host.name;
+        if (
+          nextOnline !== bot.online
+          || nextConnectionKnown !== bot.connectionKnown
+          || nextDeviceName !== bot.deviceName
+        ) {
+          changed = true;
+          return {
+            ...bot,
+            online: nextOnline,
+            connectionKnown: nextConnectionKnown,
+            deviceName: nextDeviceName,
+          };
+        }
+        return bot;
+      });
+      if (changed) updateRoster(projected, removed);
+      previousRevoked = nextRevoked;
+
+      if (relayAvailable) {
+        for (const deviceId of toRefresh) void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+      }
+    };
+
+    controllerRef.current = { reconcile };
+
     const retryHost = async (deviceId: string) => {
-      if (!current() || !byId.get(deviceId)?.online) return;
+      if (!current() || !eligibleHosts.get(deviceId)?.online) return;
+      clearCooldownWake(deviceId);
+      remoteResourceCollectionCooldown.clearScope({
+        ownerScope,
+        deviceId,
+        collectionId: 'teammates',
+      });
       if (relayAvailable === undefined) {
         const revision = statusRevision;
-        const state = await window.electronAPI.deviceLink.getState().catch(() => null);
+        const state = await deviceLink.getState().catch(() => null);
         if (!current() || revision !== statusRevision || !state) return;
         relayAvailable = state.linkStatus === 'online';
       }
       await refresh(deviceId);
     };
     retryRoster = retryHost;
-    const offPush = window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
+    const offPush = deviceLink.onRemotePush((push, stamp) => {
       if (
         !current() ||
         (push.channel !== REMOTE_RESOURCE_CHANGED_CHANNEL && push.channel !== 'maker:bot-delegation:changed') ||
-        !byId.has(push.deviceId) ||
+        !eligibleHosts.has(push.deviceId) ||
+        revokedDevicesStore.has(push.deviceId) ||
         !isDeviceLinkRemotePushCurrent(push, stamp)
       )
         return;
@@ -369,6 +626,14 @@ export function useRemoteBotSync(): void {
       } else {
         const changed = parseRemoteResourceChangedPayload(push.payload);
         if (changed && changed.collectionId !== 'teammates') return;
+        if (changed?.collectionId === 'teammates') {
+          clearCooldownWake(push.deviceId);
+          remoteResourceCollectionCooldown.clearScope({
+            ownerScope,
+            deviceId: push.deviceId,
+            collectionId: 'teammates',
+          });
+        }
       }
       if (relayAvailable === false || timers.has(push.deviceId)) return;
       timers.set(
@@ -380,41 +645,77 @@ export function useRemoteBotSync(): void {
         }, 500),
       );
     });
-    const offStatus = window.electronAPI.deviceLink.onStatusChanged((state) => {
-      if (!current()) return;
-      statusRevision += 1;
-      relayAvailable = state.status === 'online';
-      if (state.status === 'online') {
-        for (const host of hosts) if (host.online) void refresh(host.deviceId, legacyDelegationHosts.has(host.deviceId));
-      } else {
-        timers.forEach(clearTimeout);
-        timers.clear();
-        rosterRefreshes.clear();
-        for (const id of byId.keys()) generations.set(id, (generations.get(id) ?? 0) + 1);
-        updateRoster(
-          snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: state.status === 'stopped' || !byId.get(bot.deviceId)?.online, generation: undefined })),
-        );
-      }
+    const offPeerEvents = subscribeRemoteResourcePeerEvents(deviceLink, {
+      onStatus: (state) => {
+        if (!current()) return;
+        const wasOnline = relayAvailable === true;
+        statusRevision += 1;
+        relayAvailable = state.status === 'online';
+        if (state.dataPathChangedDeviceId && wasOnline && relayAvailable) {
+          const changedId = state.dataPathChangedDeviceId.trim();
+          if (changedId && eligibleHosts.get(changedId)?.online) {
+            void refresh(changedId, legacyDelegationHosts.has(changedId));
+          }
+          return;
+        }
+        if (relayAvailable) {
+          for (const [deviceId, host] of eligibleHosts) {
+            if (host.online) void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+          }
+        } else {
+          timers.forEach(clearTimeout);
+          timers.clear();
+          clearAllCooldownWakes();
+          rosterRefreshes.clear();
+          refreshedAtPeerEpoch.clear();
+          for (const id of eligibleHosts.keys()) generations.set(id, (generations.get(id) ?? 0) + 1);
+          updateRoster(
+            snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: state.status === 'stopped' || !eligibleHosts.get(bot.deviceId)?.online, generation: undefined })),
+          );
+        }
+      },
+      onPeerReopen: (deviceId) => {
+        if (!current() || !relayAvailable) return;
+        if (eligibleHosts.get(deviceId)?.online) {
+          void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+        }
+      },
+      onOwnershipResume: () => {
+        if (!current()) return;
+        clearAllCooldownWakes();
+        if (!relayAvailable) return;
+        for (const [deviceId, host] of eligibleHosts) {
+          if (host.online) void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+        }
+      },
     });
     const revision = statusRevision;
-    void window.electronAPI.deviceLink.getState().then((state) => {
+    void deviceLink.getState().then((state) => {
       if (!current() || revision !== statusRevision) return;
       relayAvailable = state.linkStatus === 'online';
       if (relayAvailable) {
-        for (const host of hosts) if (host.online) void refresh(host.deviceId, legacyDelegationHosts.has(host.deviceId));
-      } else updateRoster(snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: state.linkStatus === 'stopped' || !byId.get(bot.deviceId)?.online, generation: undefined })));
+        for (const [deviceId, host] of eligibleHosts) {
+          if (host.online) void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+        }
+      } else updateRoster(snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: state.linkStatus === 'stopped' || !eligibleHosts.get(bot.deviceId)?.online, generation: undefined })));
     }).catch(() => {
       if (current() && revision === statusRevision) updateRoster(snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: false, generation: undefined })));
     });
     return () => {
       disposed = true;
+      controllerRef.current = null;
       if (retryRoster === retryHost) retryRoster = undefined;
       offPush();
-      offStatus();
+      offPeerEvents();
       timers.forEach(clearTimeout);
       restoredCheckTimers.forEach(clearTimeout);
+      clearAllCooldownWakes();
     };
-  }, [dataOwnerId, isAuthenticated, devices, revoked, dataOwner]);
+  }, [nextOwner, dataOwner]);
+
+  useEffect(() => {
+    controllerRef.current?.reconcile(devices, revoked);
+  }, [devices, revoked, nextOwner, dataOwner]);
   const cloudActorsKey = cloud.enabled ? actorsKey : '';
   const previousCloudActorsKeyRef = useRef(cloudActorsKey);
   useEffect(() => {

@@ -237,6 +237,7 @@ import { tryBeginSessionWrite } from '../../../maker-ipc/clearSessionBoundary.js
 import {
   applyAgentSwitchToSessionRow,
   broadcastSessionPatched,
+  clearSessionContextInDb,
   deleteBotProfileAndDetachSessionsInDb,
   patchSessionMetaInDb,
   promoteSideChatLeadInDb,
@@ -791,6 +792,17 @@ it('archives only still-eligible project members from a complete project preview
 });
 
 describe('local-db:sessions:update handler wiring', () => {
+  it('drops the cached list count on every clear so rows removed by the clear trigger are recounted', async () => {
+    const seed = h.sqlite!.prepare("UPDATE sessions SET list_preview = 'old', list_message_count = 4 WHERE id = ?");
+    const read = h.sqlite!.prepare('SELECT cleared_at, list_preview, list_message_count FROM sessions WHERE id = ?');
+    seed.run('codex-local');
+    await updateSessionInDb('codex-local', { clearedAt: new Date(500).toISOString(), sdkSessionId: null });
+    expect(read.get('codex-local')).toEqual({ cleared_at: 500, list_preview: null, list_message_count: null });
+    seed.run('cc-local');
+    await clearSessionContextInDb('cc-local', 700);
+    expect(read.get('cc-local')).toEqual({ cleared_at: 700, list_preview: null, list_message_count: null });
+  });
+
   it('blocks the renderer fallback clear during handover without changing the stored boundary', async () => {
     const release = tryBeginSessionWrite('codex-local', 'handover');
     const patch = { clearedAt: new Date(500).toISOString(), sdkSessionId: null };
@@ -3735,6 +3747,62 @@ describe('task snooze persistence', () => {
         sessionId,
         patch: { modelGroupBinding: null, modelGroupCurrentBinding: null },
       });
+    } finally {
+      setSessionRuntimeProjector(null);
+    }
+  });
+
+  it('passes sdkSessionId to projectModelGroupBinding for both broadcast and row projection', async () => {
+    const acpId = 'acp-legacy-native';
+    const unstartedId = 'acp-unstarted';
+    const ccId = 'cc-mapped-native';
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, model, provider_id, sdk_session_id, created_at, updated_at)
+       VALUES (?, 'ACP legacy', 'active', 'acp', 'default', 'acp-plugin:echo:echo', 'legacy-native', 1, 1),
+              (?, 'ACP unstarted', 'active', 'acp', 'default', 'acp-plugin:echo:echo', NULL, 1, 1),
+              (?, 'CC mapped', 'active', 'cc', 'claude-sonnet-5', 'openai', 'cc-native', 1, 1)`,
+    ).run(acpId, unstartedId, ccId);
+    const seen = new Map<string, string | null | undefined>();
+    const projectModelGroupBinding = vi.fn(
+      (id: string, target: { sdkSessionId?: string | null }) => {
+        seen.set(id, target.sdkSessionId);
+        return {
+          modelGroupBinding: {
+            selection: { type: 'route' as const, id: 'r-source' },
+            routeName: 'Source',
+            autoSwitch: true,
+            currentAccountId: target.sdkSessionId ? 'default' : 'manual-b',
+          },
+          modelGroupCurrentBinding: null,
+        };
+      },
+    );
+    const projection = createSessionRuntimeProjection({
+      broadcastSessionPatched,
+      projectModelGroupBinding,
+    });
+    const projector = createSessionRuntimeProjector({
+      projectScheduledPreferences: projection.projectScheduledPreferences,
+      runtimePluginsSelected: () => false,
+      projectModelGroupBinding,
+    });
+    setSessionRuntimeProjector(projector);
+    try {
+      await projection.broadcastSessionRuntimeProjection(acpId);
+      expect(seen.get(acpId)).toBe('legacy-native');
+      await projection.broadcastSessionRuntimeProjection(unstartedId);
+      expect(seen.get(unstartedId)).toBeNull();
+      await projection.broadcastSessionRuntimeProjection(ccId);
+      expect(seen.get(ccId)).toBe('cc-native');
+
+      seen.clear();
+      const acpRow = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, acpId);
+      const unstartedRow = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, unstartedId);
+      const ccRow = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, ccId);
+      expect(sessionToCamel(acpRow!).modelGroupBinding?.currentAccountId).toBe('default');
+      expect(sessionToCamel(unstartedRow!).modelGroupBinding?.currentAccountId).toBe('manual-b');
+      sessionToCamel(ccRow!);
+      expect(seen.get(ccId)).toBe('cc-native');
     } finally {
       setSessionRuntimeProjector(null);
     }

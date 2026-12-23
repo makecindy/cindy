@@ -1,5 +1,6 @@
-import { useCallback, useContext, useRef } from 'react';
+import { useCallback, useContext } from 'react';
 import { useRouter, type Href } from 'expo-router';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { useGuardedPush, type GuardedNavigationAction } from '@/utils/useGuardedPush';
 import { SessionDrawerNavigationContext, TaskListTransitionContext } from './SessionDrawerNavigationContext';
 import { existingDrawerConversationState, isTaskListConversation, taskListDestination } from './taskListNavigationPolicy';
@@ -30,11 +31,9 @@ export function useTaskListNavigation({ sidebar, runNavigation }: {
     else dispatch();
   }, [sidebar, router, handleHref, switchWithoutAnimation]);
   const push = useGuardedPush(navigate);
-  const host = useRef(runNavigation);
-  host.current = runNavigation;
-  return useCallback((href: Href, onAccepted?: () => void) => {
+  return useStableCallback((href: Href, onAccepted?: () => void) => {
     const dispatch = () => push(href, onAccepted);
-    if (host.current) host.current(dispatch);
+    if (runNavigation) runNavigation(dispatch);
     else dispatch();
-  }, [push]);
+  });
 }

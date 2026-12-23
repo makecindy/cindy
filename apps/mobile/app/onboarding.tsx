@@ -9,10 +9,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import {
-  SafeAreaView,
-  useSafeAreaInsets,
-} from "react-native-safe-area-context";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -63,7 +60,6 @@ export default function OnboardingScreen() {
   const router = useRouter();
   const accountId = user?.id ?? null;
   const onboardingState = useMobileOnboardingState(accountId);
-  const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const translateX = useRef(new Animated.Value(0)).current;
   const activePageRef = useRef(0);
@@ -99,10 +95,8 @@ export default function OnboardingScreen() {
         colors,
         width,
         height,
-        topInset: insets.top,
-        bottomInset: insets.bottom,
       }),
-    [colors, height, insets.bottom, insets.top, width],
+    [colors, height, width],
   );
 
   const stopDemo = useCallback(() => {
@@ -131,6 +125,7 @@ export default function OnboardingScreen() {
   );
 
   const startDemo = useCallback(() => {
+    if (activePageRef.current >= pages.length - 1) return;
     stopDemo();
     setDemoPlaying(true);
     let next = activePageRef.current;
@@ -169,7 +164,12 @@ export default function OnboardingScreen() {
           translateX.stopAnimation();
         },
         onPanResponderMove: (_, gesture) => {
-          translateX.setValue(-activePageRef.current * width + gesture.dx);
+          const minTranslateX = -(pages.length - 1) * width;
+          const requestedTranslateX =
+            -activePageRef.current * width + gesture.dx;
+          translateX.setValue(
+            Math.max(minTranslateX, Math.min(0, requestedTranslateX)),
+          );
         },
         onPanResponderRelease: (_, gesture) => {
           const threshold = width * 0.18;
@@ -193,6 +193,7 @@ export default function OnboardingScreen() {
   const buttonLabel = t(
     isLastPage ? "onboarding.cindy3d.start" : "onboarding.cindy3d.next",
   );
+  const demoDisabled = isLastPage && !demoPlaying;
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
@@ -222,24 +223,23 @@ export default function OnboardingScreen() {
               onPress={() => {
                 void setPreference(mode === "dark" ? "light" : "dark");
               }}
-              style={({ pressed }) => [
-                styles.iconButton,
-                pressed && styles.pressed,
-              ]}
+              style={({ pressed }) => [styles.hit, pressed && styles.pressed]}
             >
-              {mode === "dark" ? (
-                <Sun
-                  size={iconSize.md}
-                  color={styles.icon.color}
-                  strokeWidth={iconStroke.regular}
-                />
-              ) : (
-                <Moon
-                  size={iconSize.md}
-                  color={styles.icon.color}
-                  strokeWidth={iconStroke.regular}
-                />
-              )}
+              <View style={styles.iconButton}>
+                {mode === "dark" ? (
+                  <Sun
+                    size={iconSize.md}
+                    color={styles.icon.color}
+                    strokeWidth={iconStroke.regular}
+                  />
+                ) : (
+                  <Moon
+                    size={iconSize.md}
+                    color={styles.icon.color}
+                    strokeWidth={iconStroke.regular}
+                  />
+                )}
+              </View>
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -247,14 +247,13 @@ export default function OnboardingScreen() {
               onPress={() => {
                 void finish();
               }}
-              style={({ pressed }) => [
-                styles.skipButton,
-                pressed && styles.pressed,
-              ]}
+              style={({ pressed }) => [styles.hit, pressed && styles.pressed]}
             >
-              <Text style={styles.skipText}>
-                {t("onboarding.cindy3d.skip")}
-              </Text>
+              <View style={styles.skipButton}>
+                <Text style={styles.skipText}>
+                  {t("onboarding.cindy3d.skip")}
+                </Text>
+              </View>
             </Pressable>
           </View>
         </View>
@@ -337,14 +336,17 @@ export default function OnboardingScreen() {
           </Pressable>
           <Pressable
             accessibilityRole="button"
+            accessibilityState={{ disabled: demoDisabled }}
             accessibilityLabel={t(
               demoPlaying
                 ? "onboarding.cindy3d.stopDemo"
                 : "onboarding.cindy3d.demo",
             )}
+            disabled={demoDisabled}
             onPress={demoPlaying ? stopDemo : startDemo}
             style={({ pressed }) => [
               styles.demoButton,
+              demoDisabled && styles.demoDisabled,
               pressed && styles.pressed,
             ]}
           >
@@ -366,14 +368,10 @@ function makeStyles({
   colors,
   width,
   height,
-  topInset,
-  bottomInset,
 }: {
   colors: ThemeColors;
   width: number;
   height: number;
-  topInset: number;
-  bottomInset: number;
 }) {
   const pad = Math.min(32, Math.max(20, width * 0.065));
   const compact = height < 740;
@@ -387,10 +385,15 @@ function makeStyles({
       justifyContent: "space-between",
       minHeight: compact ? 54 : 64,
       paddingHorizontal: pad,
-      paddingTop: Math.max(0, topInset - 4),
     },
     wordmark: { height: compact ? 22 : 25, width: compact ? 70 : 79 },
-    headerActions: { alignItems: "center", flexDirection: "row", gap: 9 },
+    headerActions: { alignItems: "center", flexDirection: "row", gap: 4.5 },
+    hit: {
+      alignItems: "center",
+      justifyContent: "center",
+      minHeight: 44,
+      minWidth: 44,
+    },
     iconButton: {
       alignItems: "center",
       backgroundColor: colors.surfaceTranslucent,
@@ -470,10 +473,10 @@ function makeStyles({
     },
     dotHit: {
       alignItems: "center",
-      height: 40,
+      height: 44,
       justifyContent: "center",
       paddingHorizontal: 5,
-      width: 28,
+      width: 44,
     },
     dot: {
       backgroundColor: colors.surfaceChip,
@@ -482,7 +485,7 @@ function makeStyles({
       width: 7,
     },
     dotActive: { backgroundColor: colors.brandSplashBackground, width: 22 },
-    footer: { paddingBottom: Math.max(8, bottomInset), paddingHorizontal: pad },
+    footer: { paddingBottom: 8, paddingHorizontal: pad },
     primaryButton: {
       alignItems: "center",
       backgroundColor: colors.cta,
@@ -504,6 +507,7 @@ function makeStyles({
       height: compact ? 45 : 54,
       justifyContent: "center",
     },
+    demoDisabled: { opacity: 0.5 },
     demoText: {
       color: colors.textSecondary,
       fontSize: typeScale.footnote,
