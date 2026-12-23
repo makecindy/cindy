@@ -9972,11 +9972,13 @@ export class AgentInputCoordinator {
 
   isUnclaimedRemoteTurn(sessionId: string): boolean {
     const state = this.states.get(sessionId);
-    // Must mirror the direct-input recovery gate in onTurnEvent: any queued item (even an automatic one),
-    // a pause, a pending abort or an existing recovery means someone else owns the next step.
-    return !state?.activeTurn && !state?.pendingQueue.length && !state?.recovery
-      && !state?.queuePaused && !state?.queueAbortPending
-      && !state?.queueInteractionLocks.includes('execution-pause');
+    if (state?.activeTurn || hasPendingUserInput(state)
+      || state?.queueInteractionLocks.includes('execution-pause')) return false;
+    // A remembered direct input is recovered by onTurnEvent, which needs an idle queue; without that it would
+    // be dropped, so leave the run to manual recovery. Channel turns (no receipt) are recovered by the hook runner.
+    const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
+    const directOwned = Boolean(runtime && this.directInputReceipts.has(runtime));
+    return !(directOwned && (state?.pendingQueue.length || state?.recovery || state?.queuePaused || state?.queueAbortPending));
   }
 
   remoteReadSchedulerOrigin(sessionId: string, owner: SuppressedTurnErrorOwner): AgentInputQueuedMessage['origin'] {

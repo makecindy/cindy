@@ -23968,6 +23968,21 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(h.coordinator.getProjection(sid).recovery?.kind).toBe(recovers ? 'active-turn' : undefined);
   });
 
+  it('keeps a remembered direct input claimed while automatic work is queued behind it', () => {
+    const sid = 'direct-remote-run-ended-queued-auto';
+    const runtime = { instanceId: 'live-direct-auto' };
+    const h = createHarness({});
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(2);
+    h.coordinator.rememberDirectSessionInput(runtime, 2, makeItem('mail-direct', 'follow up', {
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'follow up' },
+    }), h.coordinator.getInputAbortSignal(sid), { permissionMode: 'auto', planMode: false });
+    expect(h.coordinator.isUnclaimedRemoteTurn(sid)).toBe(true);
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem('auto-1', 'keep going', { autoResume: true }));
+    expect(h.coordinator.isUnclaimedRemoteTurn(sid)).toBe(false);
+  });
+
   it('falls back to resumable auto-resume when provider-group overload cannot claim a switch hold', async () => {
     const sid = 'provider-group-overload-budget-fallback';
     const claimExternalAutomaticRecovery = vi.fn(() => false);
@@ -24229,7 +24244,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(adopted).toHaveBeenCalledWith(1);
   });
 
-  it('leaves an ended remote run unclaimed only while no coordinator turn, pause or queued input owns the task', async () => {
+  it('leaves an ended remote run unclaimed only while no coordinator turn, pause or user input owns the task', async () => {
     const h = createHarness();
     const sid = 'direct-remote-run';
     expect(h.coordinator.isUnclaimedRemoteTurn(sid)).toBe(true);
@@ -24241,9 +24256,8 @@ describe('usage-limit wait (ordinary tasks)', () => {
     h.coordinator.enqueue(sid, makeItem('automatic', 'scheduled work', {
       origin: { kind: 'scheduler', scheduleId: 'sch', scheduleName: 'Check', runId: 'run' },
     }));
-    // Queued automatic work also keeps the run claimed: direct-input recovery needs an empty queue, so
-    // calling it unclaimed would drop the remembered message instead of leaving manual recovery.
-    expect(h.coordinator.isUnclaimedRemoteTurn(sid)).toBe(false);
+    // Channel turns have no direct receipt, so queued automatic work does not claim them.
+    expect(h.coordinator.isUnclaimedRemoteTurn(sid)).toBe(true);
     h.coordinator.enqueue(sid, makeItem('typed', 'new instruction'));
     expect(h.coordinator.isUnclaimedRemoteTurn(sid)).toBe(false);
 
