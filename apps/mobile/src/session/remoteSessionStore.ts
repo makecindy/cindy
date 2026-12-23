@@ -5829,11 +5829,16 @@ export const remoteSessionStore = {
         }
       }
       if (!skipRunStatus) {
+        const keepProviderGuidance = current.isRunning
+          && activityPhase !== 'needs-interaction'
+          && Boolean(current.reconnectAttempt?.providerGuidance);
         const next = clearLiveGenerationOnWideRunStart(current, {
           ...current,
           isRunning: running,
           runtimeTurnRunning: running,
-          reconnectAttempt: running && hasNewerMakerActivity ? current.reconnectAttempt : null,
+          reconnectAttempt: running && (hasNewerMakerActivity || keepProviderGuidance)
+            ? current.reconnectAttempt
+            : null,
           sideTaskRunning: running ? current.sideTaskRunning : false,
           startedAt: running ? (current.startedAt ?? Date.now()) : null,
         });
