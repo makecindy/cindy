@@ -409,26 +409,21 @@ describe('sharedTask dispatch scope', () => {
     ).toBe(true);
   });
 
-  it('rejects shared-task guests resolving owner-only cindy_memory confirmation cards', () => {
-    setSharedTaskInteractionReader(() => ({
-      sessionId: 'task',
-      kind: 'permission',
-      toolName: 'mcp__cindy_memory__call_tool',
-    }));
-    expect(() => assertSharedTaskInvoke(capture(), {
-      channel: 'maker:resolve-interaction',
-      args: ['mem-1', { kind: 'permission', behavior: 'allow' }],
-    })).toThrow('PERMISSION_DENIED');
-
-    setSharedTaskInteractionReader(() => ({
-      sessionId: 'task',
-      kind: 'permission',
-      toolName: 'mcp:cindy_memory',
-    }));
-    expect(() => assertSharedTaskInvoke(capture(), {
-      channel: 'maker:resolve-interaction',
-      args: ['mem-2', { kind: 'permission', behavior: 'allow' }],
-    })).toThrow('PERMISSION_DENIED');
+  it('allows an authorized collaborator to resolve ordinary permission cards but rejects memory cards', () => {
+    const guest = capture();
+    const args = ['card', { kind: 'permission', behavior: 'allow' }];
+    expect(guest.authorize('approval.resolve')).toBe(true);
+    for (const toolName of ['Bash', 'mcp__cindy_memory__call_tool', 'mcp:cindy_memory']) {
+      setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName }));
+      const invoke = { channel: 'maker:resolve-interaction', args };
+      if (toolName === 'Bash') {
+        expect(() => assertSharedTaskInvoke(guest, invoke)).not.toThrow();
+        expect(() => assertSharedTaskInteractionResolveCurrent(guest, args)).not.toThrow();
+      } else {
+        expect(() => assertSharedTaskInvoke(guest, invoke)).toThrow('PERMISSION_DENIED');
+        expect(() => assertSharedTaskInteractionResolveCurrent(guest, args)).toThrow('PERMISSION_DENIED');
+      }
+    }
   });
 
   it('accepts optional videoCompat and reusable flags on shared-task media:fetch and rejects malformed values', () => {
