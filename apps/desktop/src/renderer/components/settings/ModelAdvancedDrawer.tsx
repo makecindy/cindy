@@ -1305,7 +1305,7 @@ export function ModelAdvancedDrawer({
                         { value: 'auto', label: reasoningToggle
                           ? t('settings.providers.models.advanced.reasoningToggle')
                           : t('settings.providers.connection.modelTypeAutomatic') },
-                        ...(canSpecify ? ['low-medium-high', 'low-high'].map(value => ({
+                        ...(canSpecify ? ['low-medium-high-xhigh-max', 'low-medium-high', 'low-high'].map(value => ({
                           value,
                           label: t('settings.providers.models.advanced.reasoningManual', {
                             levels: value.split('-').map(level => t(`effortLevels.${level}`)).join(' / '),

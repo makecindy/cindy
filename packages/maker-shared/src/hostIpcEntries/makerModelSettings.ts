@@ -297,6 +297,15 @@ export const MAKER_MODEL_SETTINGS_IPC: readonly HostIpcEntry[] = [
     result: OK_TRUE,
   },
   {
+    channel: 'maker:model-reasoning:set:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [IMAGE_INPUT_TARGET, { type: 'string', enum: ['low-high', 'low-medium-high', 'low-medium-high-xhigh-max', 'omit'], nullable: true }, OWNER_STAMP],
+    result: OK_TRUE,
+  },
+  {
     channel: 'maker:model-visibility:sync',
     contractVersion: 1,
     audience: ['local'],

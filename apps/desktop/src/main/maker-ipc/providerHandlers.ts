@@ -1421,6 +1421,10 @@ export function registerProviderHandlers(
     assertTrustedProviderMutationSender(event);
     return modelSettingsSetReasoning(input, value, ownerInput);
   });
+  registry.handle(MAKER_INVOKE.MODEL_REASONING_SET_V2, async (event, input: unknown, value: unknown, ownerInput: unknown) => {
+    assertTrustedProviderMutationSender(event);
+    return modelSettingsSetReasoning(input, value, ownerInput);
+  });
 
   const readImageInputTargets = (targets: ModelPriceOverrideTarget[]) => {
     if (!deps.readModelImageInputOverride) throwIpcError('INTERNAL', 'model image input override unavailable');

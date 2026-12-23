@@ -3,7 +3,7 @@ import { isOrganizationManagedProvider, type CatalogModel, type ProviderView } f
 export type ReasoningOverride = NonNullable<CatalogModel['reasoningOverride']>;
 
 export function isReasoningOverride(value: unknown): value is ReasoningOverride {
-  return value === 'low-high' || value === 'low-medium-high' || value === 'omit';
+  return value === 'low-high' || value === 'low-medium-high' || value === 'low-medium-high-xhigh-max' || value === 'omit';
 }
 
 export function supportsReasoningOverride(provider: ProviderView): boolean {
@@ -37,8 +37,15 @@ export function canWriteReasoningOverride(
   return supportsReasoningOverride(provider) && !!model && canSetReasoning(model, value);
 }
 
+const OVERRIDDEN_EFFORTS: Record<ReasoningOverride, CatalogModel['efforts'] | null> = {
+  'low-high': ['low', 'high'],
+  'low-medium-high': ['low', 'medium', 'high'],
+  'low-medium-high-xhigh-max': ['low', 'medium', 'high', 'xhigh', 'max'],
+  omit: null,
+};
+
 function overrideEfforts(value: ReasoningOverride): CatalogModel['efforts'] {
-  return value === 'omit' ? [] : value === 'low-high' ? ['low', 'high'] : ['low', 'medium', 'high'];
+  return OVERRIDDEN_EFFORTS[value] ?? [];
 }
 
 export function applyReasoningOverride(model: CatalogModel, value: ReasoningOverride): CatalogModel {

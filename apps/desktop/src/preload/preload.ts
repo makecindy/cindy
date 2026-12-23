@@ -7313,7 +7313,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       value: import('../shared/modelReasoningOverride').ReasoningOverride | null,
       owner: import('../shared/modelImageInputOverride').ModelImageInputOwner,
     ): Promise<{ ok: true }> =>
-      ipcRenderer.invoke('maker:model-reasoning:set', target, value, owner),
+      ipcRenderer.invoke('maker:model-reasoning:set:v2', target, value, owner),
     setModelImageInputOverride: (
       target: import('../shared/modelImageInputOverride').ModelImageInputTarget,
       value: boolean | null,
