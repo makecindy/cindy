@@ -437,6 +437,45 @@ describe('history read ahead', () => {
       }
     });
 
+  it.each(['UNSUPPORTED_CAPABILITY', 'CHANNEL_NOT_ALLOWED'])('keeps the latest page when the gap above it cannot be read (%s)', async (code) => {
+    const timedWork = (id: number): HistoryViewItem<HistoryMessageSource> => ({
+      type: 'work', key: 'w-' + id, summary: { ...summary('w-' + id, 'r1', id), startedAtMs: id },
+    });
+    vi.useFakeTimers();
+    try {
+      let available = false;
+      const diagnostic = vi.fn();
+      const page = vi.fn(async (before?: string): Promise<HistoryViewPage<HistoryMessageSource>> => {
+        if (!before) return { version: 1, items: [timedWork(20)], hasMore: true, nextCursor: '20' };
+        if (!available) throw new Error(`[${code}] History view scan budget exceeded`);
+        return { version: 1, items: [timedWork(5), timedWork(15)], hasMore: true, nextCursor: '5' };
+      });
+      const controller = new HistoryViewController<HistoryMessageSource>({
+        page, diagnostic, details: vi.fn(), expanded: vi.fn(async () => undefined),
+        publishLatestBeforeGap: true, fallbackOnGapError: true, maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+      });
+      await controller.restoreCachedView(async () => ({
+        items: [timedWork(4)], details: new Map(), expanded: new Set(), ready: true,
+        hasMore: false, nextCursor: null, loading: false, error: null,
+      }));
+      await controller.refresh();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(page.mock.calls).toEqual([[undefined], ['20'], ['20'], ['20']]);
+      expect(controller.isBridgingGap()).toBe(false);
+      expect(controller.getSnapshot()).toMatchObject({ ready: true, error: null, hasMore: true, nextCursor: '20' });
+      expect(controller.getSnapshot().items.map((item) => item.key)).toEqual(['w-20']);
+      expect(diagnostic.mock.calls.map(([event]) => event.source)).not.toContain('fallback');
+      expect(diagnostic).toHaveBeenLastCalledWith(expect.objectContaining({
+        source: 'older', gap: { pages: 1, capped: false, fallbackOnError: true, errorCode: code, reason: 'scan-budget' },
+      }));
+      available = true;
+      expect(await controller.loadOlder()).toBeNull();
+      expect(controller.getSnapshot().items.map((item) => item.key)).toEqual(['w-5', 'w-15', 'w-20']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('with publishLatestBeforeGap publishes fresh latest immediately without blocking, then bridges the gap and stitches prior cache', async () => {
     const timedWork = (id: number, rev = 'r1'): HistoryViewItem<HistoryMessageSource> => ({
       type: 'work',

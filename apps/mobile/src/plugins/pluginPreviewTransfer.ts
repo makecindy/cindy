@@ -9,7 +9,7 @@ export type PreviewReader = (
   url: string, offset: number, revision?: string, options?: PluginPreviewReadOptions, signal?: AbortSignal,
 ) => Promise<PluginPageFetchResult>;
 
-const maxBytes = 8 * 1024 * 1024;
+const maxCacheBytes = 16 * 1024 * 1024;
 const cache = new Map<string, { sha256: string; bytes: Uint8Array }>();
 let cacheBytes = 0;
 subscribeMobileAuthOwner(() => { cache.clear(); cacheBytes = 0; });
@@ -17,9 +17,10 @@ subscribeMobileAuthOwner(() => { cache.clear(); cacheBytes = 0; });
 function remember(key: string, sha256: string, bytes: Uint8Array) {
   cacheBytes -= cache.get(key)?.bytes.length ?? 0;
   cache.delete(key);
+  if (bytes.length > maxCacheBytes) return;
   cache.set(key, { sha256, bytes });
   cacheBytes += bytes.length;
-  while (cache.size > 128 || cacheBytes > 16 * 1024 * 1024) {
+  while (cacheBytes > maxCacheBytes) {
     const oldest = cache.keys().next().value!;
     cacheBytes -= cache.get(oldest)!.bytes.length;
     cache.delete(oldest);
@@ -55,7 +56,7 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
   const queue = createFileReadQueue();
   let nextLane = 0;
   const canCache = scope && owner.accountId && !isSharedTaskPeer(scope.deviceId);
-  return async (url: string, signal: AbortSignal, onBytes?: (count: number) => void, limit = maxBytes) => {
+  return async (url: string, signal: AbortSignal, onBytes?: (count: number) => void, limit = Infinity) => {
     const key = canCache && !new URL(url).search && /\.(?:m?js|css|wasm|webp|png|jpe?g|woff2?|mp3|ogg)$/i.test(url)
       ? JSON.stringify([owner.accountKey, scope.deviceId, scope.pluginId, url]) : undefined;
     const hit = key ? cache.get(key) : undefined;

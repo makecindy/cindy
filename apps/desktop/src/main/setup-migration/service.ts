@@ -42,6 +42,7 @@ import {
 import type { SetupSettingsGroup } from './settingsGroups.js';
 import { collectSetupSnapshot, type SetupSnapshotSourceDeps } from './snapshot.js';
 import { setupTransferKeys, type SetupTransferApplyDeps } from './transferApply.js';
+import type { SetupPreviewSkill } from './setupLocalSkillPortsCore.js';
 import { isSetupHostSettings, isSetupHostSkill, SETUP_PROFILE_WRITERS } from './setupWindowHandoffCore.js';
 
 function stringList(value: unknown, max: number): string[] {
@@ -100,7 +101,7 @@ export interface SetupMigrationServiceDeps {
   targetGhosts(): TargetGhostFact[];
   catalog(plugins: SetupSnapshotPlugin[]): Promise<Map<string, TargetCatalogFact>>;
   marketNames(): Promise<Set<string>>;
-  localSkills(): Promise<Map<string, { enabled: boolean }>>;
+  localSkills(wanted?: readonly SetupPreviewSkill[]): Promise<Map<string, { enabled: boolean }>>;
   mcpIds(): Promise<Set<string>>;
   providerIds(): Promise<Set<string>>;
   builtinTools(): Promise<Map<string, { enabled: boolean; userSet: boolean }>>;
@@ -508,7 +509,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     const [catalog, marketNames, localSkills, mcpIds, providerIds, builtinTools, sshHostIds, connectedBuiltinOAuthIds] = await Promise.all([
       deps.catalog(installable).catch(() => new Map<string, TargetCatalogFact>()),
       deps.marketNames().catch(() => new Set<string>()),
-      targetSkills === undefined ? deps.localSkills().catch(() => null) : targetSkills,
+      targetSkills === undefined ? deps.localSkills(snapshot.skills).catch(() => null) : targetSkills,
       deps.mcpIds().catch(() => new Set<string>()),
       deps.providerIds().catch(() => new Set<string>()),
       deps.builtinTools().catch(() => new Map<string, { enabled: boolean; userSet: boolean }>()),
