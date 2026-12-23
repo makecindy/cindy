@@ -84,7 +84,7 @@ import { giftCardOffersOf } from './giftCardPurchase';
 import { PurchasedGiftCardsCard } from './PurchasedGiftCardsCard';
 import { usePurchasedGiftCards } from './usePurchasedGiftCards';
 import { takePendingGiftCardCode } from './giftCardIntent';
-import { BILLING_CURRENCY, formatBillingAmount as formatMoney } from './money';
+import { BILLING_CURRENCY, formatBillingAmount as formatMoney, formatOutstandingDebt } from './money';
 import {
   PlanChangeStatusDialog,
   PlanChangeTargetDialog,
@@ -1943,6 +1943,7 @@ function BalanceOverviewCard({
   const { t, i18n } = useTranslation();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
   const available = usage?.available ?? balance?.available ?? null;
+  const debt = formatOutstandingDebt(usage ?? balance, billingLocale);
   const observedAt = usage?.observedAt ?? balance?.observedAt ?? null;
   const issueDescription =
     issue === 'NOT_PROVISIONED'
@@ -1964,7 +1965,7 @@ function BalanceOverviewCard({
           ) : available !== null ? (
             <>
               <p className="text-20 font-medium leading-7 tracking-[-0.02em] tabular-nums text-[var(--text-primary)]">
-                {formatMoney(available, BILLING_CURRENCY, billingLocale)}
+                {debt ?? formatMoney(available, BILLING_CURRENCY, billingLocale)}
               </p>
               {observedAt && (
                 <p className="mt-1 text-11 text-[var(--text-tertiary)]">

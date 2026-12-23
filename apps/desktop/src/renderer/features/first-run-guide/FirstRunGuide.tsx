@@ -36,7 +36,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { useAuth } from '@/contexts/AuthContext';
 import { billingApi } from '@/features/billing/api';
-import { BILLING_CURRENCY, formatBillingAmount } from '@/features/billing/money';
+import { BILLING_CURRENCY, formatBillingAmount, formatOutstandingDebt } from '@/features/billing/money';
 import {
   getSetupMigrationWalkthrough,
   openSetupMigration,
@@ -605,7 +605,7 @@ function FirstRunGuideBody({
                 {balance ? (
                   <div className="flex min-w-0 flex-col gap-0.5">
                     <span className="text-20 font-medium leading-[1.4] tabular-nums text-[var(--confirm-title)]">
-                      {money(balance.available)}
+                      {formatOutstandingDebt(balance, billingLocale) ?? money(balance.available)}
                     </span>
                     <span className="text-12 leading-relaxed text-[var(--confirm-desc)]">
                       {!paidBalance && giftedBalance

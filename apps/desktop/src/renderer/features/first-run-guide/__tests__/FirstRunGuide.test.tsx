@@ -60,6 +60,14 @@ async function showModels() {
   return view;
 }
 
+it('shows sub-cent debt as a negative available balance', async () => {
+  mock.balance.mockResolvedValue({ available: '0', promotionalCredits: '0', purchasedCredits: '0', planCredits: '0', debtCredits: '0.000000001' });
+  await showModels();
+  expect(screen.getByText('billing.balance.title')).toBeTruthy();
+  expect(screen.getByText(/^-\(<.+0[.]01\)$/)).toBeTruthy();
+  expect(screen.queryByText(/0[.]00$/)).toBeNull();
+});
+
 it('keeps billing parked even when a model was already usable', async () => {
   mock.balance.mockResolvedValue(null);
   await showModels();
