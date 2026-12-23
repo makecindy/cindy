@@ -171,6 +171,14 @@
       "throttled": "刚刚刷新过余额，请稍后重试。",
       "unknown": "Cindy 无法加载供应商余额，请稍后重试。"
     },
+    "vercel": {
+      "balance": "团队 API 余额 {{amount}}",
+      "passRemaining": "Token Pass 剩余 {{amount}}",
+      "passUnreadable": "Token Pass 余额暂时无法读取",
+      "passResetsAt": "Token Pass 恢复时间 {{at}}",
+      "windowUsed": "5 小时窗口已用 {{used}} / {{limit}}",
+      "windowResetsAt": "5 小时窗口恢复时间 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "剩余 {{remaining}} / {{total}} credits"
     },
@@ -4393,6 +4401,8 @@
         "modelFilterAll": "全部模型",
         "modelFilterTotal": "{{shown}} / {{total}} 个",
         "nextTurnTarget": "下一轮 → {{target}}",
+        "nextTurnDisabledSource": "来源已停用 · 下一轮将自动换源",
+        "nextTurnDisabledModel": "模型已停用 · 下一轮将自动换源",
         "count": {
           "running_other": "{{count}} 个运行中",
           "awaiting_other": "{{count}} 个等你处理",
@@ -6681,6 +6691,15 @@
       "options": {
         "sidebar": "内置浏览器",
         "external": "系统默认浏览器"
+      },
+      "preview": {
+        "label": "媒体与文件",
+        "description": "图片、视频、音频、文档、表格、PDF、流程图与 3D 模型的默认打开方式。",
+        "ariaLabel": "选择媒体与文件的默认打开方式",
+        "options": {
+          "modal": "弹窗预览",
+          "sidebar": "侧边栏"
+        }
       }
     },
     "streamFade": {
@@ -11419,7 +11438,19 @@
         "stars_other": "{{count}} 星",
         "textOptional": "评价文字（选填）",
         "howWasIt": "用起来怎么样？",
-        "experiencePrompt": "用它做了什么？哪一步顺手，或遇到了什么困难？（选填）",
+        "addExperience": "补一句使用感受…",
+        "experiencePrompt": "刚开始没弄明白，配好以后还挺顺手的",
+        "sharePrompt": "以前得开好几个窗口来回切，现在这儿就能搞定",
+        "uninstallPrompt": "本来想一次弄完，结果还得一个个来",
+        "quick": "评价插件（选填）",
+        "writeOne": "写一句",
+        "pickStars": "先选个星级吧",
+        "publicNote": "短评审核后公开",
+        "uninstallNote": "卸载时一并提交，公开插件的短评需审核",
+        "submitFailed": "评价未能提交。",
+        "sent": "已提交",
+        "tabWithCount": "评价（{{count}}）",
+        "textOnly": "只看有内容的评价（{{count}}）",
         "submit": "提交评价",
         "update": "更新评价",
         "cancel": "取消",
@@ -12672,6 +12703,7 @@
     "monthlyLimitLabel": "本周期 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "本任务 {{cost}}",
+    "sessionEstimateLabel": "本任务估算费用 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12759,6 +12791,7 @@
     "extraUsageEnabled": "额外用量已启用",
     "costLine": "本轮消耗：{{cost}}",
     "valueLine": "本轮 token 价值：{{cost}}",
+    "estimateLine": "本轮估算费用：{{cost}}",
     "noBilledCost": "本轮费用暂不可用，仅显示用量",
     "latestMessageTitle": "最近一轮",
     "turnCostUnavailable": "本轮费用暂无法估算",
@@ -15991,7 +16024,7 @@
         "reactions": "表情回应",
         "reactionsHint": "收到消息时，自动用表情回应。",
         "progressCard": "工作进度卡",
-        "progressCardHint": "关闭后，不显示工作进度，任务完成时用新消息发送结果。",
+        "progressCardHint": "关闭后不显示工作进度。通常等任务完成后以新消息发送回复。在提问或请求确认前，仍可能先发出部分回复文字。",
         "saveFailed": "没有保存成功，请重试。"
       },
       "externalNote": "Telegram 和飞书/Lark 绑定后只接收绑定用户的私聊。群聊按各平台的参与设置接收消息，工具沿用 {{name}} 的权限。独立任务共享资料与记忆。",
@@ -18324,6 +18357,7 @@
       "waitingForDevice": "尚未发送，等另一台电脑恢复连接后发送",
       "stopping": "停止处理中",
       "queued": "排队中",
+      "workdirMissing": "未发送，找不到工作目录",
       "editingInComposer": "正在下方输入框编辑…",
       "moveUp": "提前一位",
       "moveDown": "延后一位",
@@ -19303,6 +19337,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "{{count}} 次工具调用",
       "toolUses_other": "{{count}} 次工具调用",
+      "requestedCount": "请求 {{count}} 项",
       "lastTool": "最近工具：{{tool}}",
       "outputFile": "输出：{{path}}",
       "runningFor": "已运行 {{duration}}",
@@ -20220,6 +20255,10 @@
       "openLink": "打开链接",
       "anchorNotFound": "未找到对应标题",
       "openInSidebarBrowser": "在侧边栏打开",
+      "openInPopupPreview": "在弹窗中预览",
+      "openInSidebarBrowserTip": "在侧边栏打开（可在设置中切换默认）",
+      "sidebarPreviewSettingHint": "可在设置中将媒体与文件设为默认侧边栏打开",
+      "openPreviewSettings": "前往设置",
       "openInSidebarFileBrowser": "在文件列表中定位",
       "openInSidebarFileBrowserFailed": "在侧边栏文件浏览器中打开失败",
       "openInSidebarFileBrowserOutsideWorkdir": "该文件不在当前任务工作目录内，无法在侧边栏文件浏览器中定位",
@@ -21404,6 +21443,7 @@
       "confirmDelete": {
         "title": "删除任务",
         "description": "确定要删除这个任务吗？删除后无法恢复。",
+        "collaborationHint": "删除协同任务不会自动结束协同。若协同仍在进行，请先确认是否需要结束协同。",
         "dirtyWorktreeWarning": "该任务的 worktree 有未提交的更改；删除前会自动保存为 git 快照（分支保留，可用 git 找回）。",
         "gitOperationWorktreeWarning": "该任务的 worktree 有进行中的 Git 操作或未解决的冲突；删除前会自动保存为 git 快照（分支保留，可用 git 找回）。",
         "unknownWorktreeWarning": "未能确认该任务的 worktree 状态；删除前会自动保护其中可能存在的未提交更改。",
@@ -22896,7 +22936,7 @@
         "manually": "手动",
         "session": "任务",
         "silentRun": "静默运行",
-        "silentRunTooltip": "开启后，任务成功完成时默认不提醒。若任务说明中要求在特定情况提醒，AI 会在满足条件时主动上报；失败和异常仍会提醒。",
+        "silentRunTooltip": "静默运行时，成功结果默认不提醒，也不自动发到飞书、企业微信或群聊。任务说明要求在特定情况提醒时，AI 可申请通知。失败仍按通知设置提醒，相同错误未恢复前可能不再提醒。",
         "finishSendToFeishu": "完成时发送到飞书机器人",
         "finishSendToWecomGroup": "完成时发送到企业微信群",
         "configWecomGroup": "配置企业微信群通知",
@@ -25265,6 +25305,7 @@
       "enableBotCollabDescription": "开启一条由 {{name}} 统筹的独立协同任务，并选一位伙伴或 Worker 加入。",
       "companionLeadDefaultTitle": "{{name}} · 协同",
       "companionGoalLabel": "这次协同要做什么",
+      "companionGoalRequired": "请填写「这次协同要做什么」。",
       "carrySourceContext": "带上与 {{name}} 最近的对话上下文（{{count}} 条）",
       "companionGoalPlaceholderWithContext": "说明本次目标或分工（留空则沿用与 {{name}} 最近的对话继续）",
       "companionGoalPlaceholderNoContext": "描述这次想一起完成的任务或交给对方做的事…",
@@ -28049,6 +28090,7 @@
     "additional": "附加费用",
     "unknownModel": "未记录模型",
     "estimate": "估算价值",
+    "estimatedCost": "估算费用",
     "charged": "按量费用",
     "loading": "正在读取明细…",
     "unavailable": "这条记录暂无明细。",
@@ -28729,8 +28771,10 @@
     "turnSwitch": {
       "alignment": "按路由比例调整，从 {{from}} 换到 {{to}}",
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
-      "sourceDisabled": "你在智能路由里关掉了 {{source}}，已自动换来源",
-      "sourceDisabledCredits": "你在智能路由里关掉了 {{source}}，已自动换来源，这次用的是 credits",
+      "sourceDisabled": "{{source}} 已停用，已自动换来源",
+      "sourceDisabledCredits": "{{source}} 已停用，已自动换来源，这次用的是 credits",
+      "modelDisabled": "模型 {{source}} 已停用，已自动换来源",
+      "modelDisabledCredits": "模型 {{source}} 已停用，已自动换来源，这次用的是 credits",
       "imageInput": "本轮包含图片，自动切换到支持视觉的来源",
       "cacheExpired": "任务隔了较久才继续，按路由重新挑选来源"
     },

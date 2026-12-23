@@ -171,6 +171,14 @@
       "throttled": "O saldo acabou de ser atualizado. Tente daqui a pouco.",
       "unknown": "O Cindy não consegue carregar o saldo do fornecedor. Tente mais tarde."
     },
+    "vercel": {
+      "balance": "Saldo de API da equipa {{amount}}",
+      "passRemaining": "Token Pass restante {{amount}}",
+      "passUnreadable": "De momento, não é possível ler o saldo do Token Pass",
+      "passResetsAt": "Token Pass repõe em {{at}}",
+      "windowUsed": "Janela de 5 horas: {{used}} / {{limit}} utilizados",
+      "windowResetsAt": "A janela de 5 horas repõe em {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} créditos restantes"
     },
@@ -4501,6 +4509,8 @@
         "modelFilterAll": "Todos os modelos",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Próximo turno → {{target}}",
+        "nextTurnDisabledSource": "Fonte desativada · Mudança automática no próximo turno",
+        "nextTurnDisabledModel": "Modelo desativado · Mudança automática no próximo turno",
         "count": {
           "running_many": "{{count}} em execução",
           "running_one": "{{count}} em execução",
@@ -6857,6 +6867,15 @@
       "options": {
         "sidebar": "Navegador integrado",
         "external": "Navegador predefinido do sistema"
+      },
+      "preview": {
+        "label": "Multimédia e ficheiros",
+        "description": "Vista predefinida para imagens, vídeos, áudio, documentos, folhas de cálculo, PDFs, diagramas e modelos 3D.",
+        "ariaLabel": "Escolher vista predefinida para multimédia e ficheiros",
+        "options": {
+          "modal": "Pré-visualização",
+          "sidebar": "Barra lateral"
+        }
       }
     },
     "streamFade": {
@@ -11586,7 +11605,19 @@
         "stars_many": "{{count}} estrelas",
         "textOptional": "Texto da avaliação (opcional)",
         "howWasIt": "Como foi a experiência?",
-        "experiencePrompt": "Para que usou o plugin? O que ajudou ou dificultou a tarefa? (opcional)",
+        "addExperience": "Partilhe um pouco da sua experiência…",
+        "experiencePrompt": "Demorei um pouco a configurar, mas agora é fácil.",
+        "sharePrompt": "Antes andava sempre a mudar de janela.",
+        "uninstallPrompt": "Queria fazer tudo de uma vez, mas só dá para fazer um de cada vez.",
+        "quick": "Avaliar",
+        "writeOne": "Escrever algo",
+        "pickStars": "Escolha uma nota",
+        "publicNote": "Texto público após análise",
+        "uninstallNote": "Enviada ao desinstalar. Os comentários sobre plugins públicos são moderados.",
+        "submitFailed": "Não foi possível enviar a sua avaliação.",
+        "sent": "Enviado",
+        "tabWithCount": "Avaliações ({{count}})",
+        "textOnly": "Apenas avaliações com texto ({{count}})",
         "submit": "Enviar avaliação",
         "update": "Atualizar avaliação",
         "cancel": "Cancelar",
@@ -12839,6 +12870,7 @@
     "monthlyLimitLabel": "Ciclo {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarefa {{cost}}",
+    "sessionEstimateLabel": "Custo estimado da tarefa {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12926,6 +12958,7 @@
     "extraUsageEnabled": "Utilização adicional ativada",
     "costLine": "Custo desta mensagem: {{cost}}",
     "valueLine": "Valor dos tokens desta mensagem: {{cost}}",
+    "estimateLine": "Custo estimado desta mensagem: {{cost}}",
     "noBilledCost": "Custo indisponível para esta mensagem; apenas a utilização é apresentada",
     "latestMessageTitle": "Última mensagem",
     "turnCostUnavailable": "Custo indisponível para esta mensagem",
@@ -16217,7 +16250,7 @@
         "reactions": "Reações com emoji",
         "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
         "progressCard": "Cartão de progresso",
-        "progressCardHint": "Desative para ocultar o progresso e receber o resultado numa nova mensagem quando a tarefa terminar.",
+        "progressCardHint": "Desative para ocultar o progresso. Normalmente, a resposta chega numa nova mensagem quando a tarefa termina. Antes de fazer uma pergunta ou pedir confirmação, parte do texto da resposta poderá ainda assim ser enviada.",
         "saveFailed": "Não foi possível guardar. Tente novamente."
       },
       "externalNote": "Após a associação, Telegram e Feishu/Lark só aceitam mensagens privadas do proprietário. Os grupos seguem as definições de participação de cada plataforma e as permissões das ferramentas de {{name}}. Tarefas separadas partilham ficheiros e memória.",
@@ -18583,6 +18616,7 @@
       "waitingForDevice": "Por enviar · Será enviada quando o outro computador voltar a ligar-se",
       "stopping": "A parar",
       "queued": "Em fila",
+      "workdirMissing": "Não enviada, pasta de trabalho em falta",
       "editingInComposer": "A editar na caixa de entrada abaixo…",
       "moveUp": "Mover para antes",
       "moveDown": "Mover para depois",
@@ -19554,6 +19588,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "{{count}} utilização de ferramenta",
       "toolUses_other": "{{count}} utilizações de ferramentas",
+      "requestedCount": "Solicitadas: {{count}}",
       "lastTool": "Última ferramenta: {{tool}}",
       "outputFile": "Saída: {{path}}",
       "runningFor": "Em execução há {{duration}}",
@@ -20498,6 +20533,10 @@
       "openLink": "Abrir ligação",
       "anchorNotFound": "Título não encontrado",
       "openInSidebarBrowser": "Abrir na barra lateral",
+      "openInPopupPreview": "Abrir em pré-visualização",
+      "openInSidebarBrowserTip": "Abrir na barra lateral (alterável nas Definições)",
+      "sidebarPreviewSettingHint": "Defina a barra lateral como predefinição para multimédia e ficheiros nas Definições",
+      "openPreviewSettings": "Abrir Definições",
       "openInSidebarFileBrowser": "Localizar na lista de ficheiros",
       "openInSidebarFileBrowserFailed": "Não foi possível abrir no explorador de ficheiros da barra lateral",
       "openInSidebarFileBrowserOutsideWorkdir": "Este ficheiro está fora do diretório de trabalho da tarefa atual e não pode ser localizado no explorador de ficheiros da barra lateral",
@@ -21744,6 +21783,7 @@
       "confirmDelete": {
         "title": "Eliminar tarefa",
         "description": "Eliminar esta tarefa? Esta ação não pode ser anulada.",
+        "collaborationHint": "Eliminar uma tarefa de colaboração não para automaticamente a colaboração. Se a colaboração ainda estiver em curso, verifique primeiro se é necessário pará-la.",
         "dirtyWorktreeWarning": "O worktree desta tarefa tem alterações sem commit; serão guardadas como um snapshot git antes da eliminação (a branch é mantida e pode ser recuperada através do git).",
         "gitOperationWorktreeWarning": "O Worktree desta tarefa tem uma operação Git em curso ou conflitos por resolver; este estado será guardado como snapshot git antes da eliminação (o branch é mantido e recuperável via git).",
         "unknownWorktreeWarning": "Não foi possível verificar o estado do Worktree desta tarefa; quaisquer alterações sem commit serão protegidas antes da eliminação.",
@@ -23299,7 +23339,7 @@
         "manually": "Manualmente",
         "session": "Tarefa",
         "silentRun": "Execução silenciosa",
-        "silentRunTooltip": "Quando ativada, as execuções bem-sucedidas não notificam por predefinição. Se o prompt da tarefa pedir aviso em condições específicas, a IA avisará quando forem cumpridas. As falhas e os erros continuam a ser notificados.",
+        "silentRunTooltip": "Nas execuções silenciosas, por predefinição os resultados bem-sucedidos não geram notificação nem são enviados automaticamente para o Feishu, WeCom ou grupos. Se o prompt da tarefa pedir aviso em condições específicas, a IA pode solicitar uma notificação. As falhas continuam a ser notificadas de acordo com as definições de notificação; o mesmo erro pode não voltar a ser notificado até ser resolvido.",
         "finishSendToFeishu": "Enviar para FeishuBot ao terminar",
         "finishSendToWecomGroup": "Enviar resultado para o grupo WeCom",
         "configWecomGroup": "Configurar notificações de grupo WeCom",
@@ -25697,6 +25737,7 @@
       "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um amigo ou Worker.",
       "companionLeadDefaultTitle": "{{name}} · Colaboração",
       "companionGoalLabel": "No que vamos trabalhar em conjunto?",
+      "companionGoalRequired": "Indique em que pretendem trabalhar em conjunto.",
       "carrySourceContext": "Incluir conversa recente com {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Descreva o objetivo ou tarefa (deixe vazio para continuar a conversa recente com {{name}})",
       "companionGoalPlaceholderNoContext": "Descreva o que pretende realizar em conjunto ou delegar…",
@@ -28540,6 +28581,7 @@
     "additional": "Custos adicionais",
     "unknownModel": "Modelo não registado",
     "estimate": "Valor estimado",
+    "estimatedCost": "Custo estimado",
     "charged": "Custo de utilização",
     "loading": "A carregar detalhes…",
     "unavailable": "Os detalhes deste registo não estão disponíveis.",
@@ -29254,8 +29296,10 @@
     "turnSwitch": {
       "alignment": "Mudou de {{from}} para {{to}} para ajustar a proporção da rota",
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",
-      "sourceDisabled": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente",
-      "sourceDisabledCredits": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente. Desta vez, foram usados créditos",
+      "sourceDisabled": "{{source}} está desativada. A fonte foi alterada automaticamente",
+      "sourceDisabledCredits": "{{source}} está desativada. A fonte foi alterada automaticamente. Desta vez, foram usados créditos",
+      "modelDisabled": "O modelo {{source}} está desativado. A fonte foi alterada automaticamente",
+      "modelDisabledCredits": "O modelo {{source}} está desativado. A fonte foi alterada automaticamente. Desta vez, foram usados créditos",
       "imageInput": "A mensagem inclui imagens; alterado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reavaliada pela rota"
     },
