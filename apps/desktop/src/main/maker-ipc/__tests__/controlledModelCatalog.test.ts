@@ -255,7 +255,22 @@ describe('controlled model catalogs', () => {
   it('still reports a refused source as unavailable', async () => {
     const f = fixture();
     f.invoke.mockResolvedValue({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } });
-    await expect(f.read(request('share:b-only'))).rejects.toThrow('PRECONDITION_FAILED');
+    await expect(f.read(request('share:b-only'))).rejects.toThrow('[PRECONDITION_FAILED] Model source refused access on the task computer');
+    f.invoke.mockResolvedValue({ ok: false, error: { code: 'REMOTE_DISABLED', message: 'disabled' } });
+    await expect(f.read(request('share:b-only'))).rejects.toThrow('[PRECONDITION_FAILED] Model source refused access on the task computer');
+  });
+
+  it.each([
+    ['CINDY_APP_UPGRADING', 'DEVICE_LINK_NOT_CONNECTED'],
+    ['CINDY_UPSTREAM_DISCONNECTED', 'DEVICE_LINK_NOT_CONNECTED'],
+    ['REMOTE_DAEMON_STOPPED', 'DEVICE_LINK_NOT_CONNECTED'],
+    ['UPSTREAM_INVOKE_TIMEOUT', 'DEVICE_LINK_TIMEOUT'],
+    ['REQUEST_TIMEOUT', 'DEVICE_LINK_TIMEOUT'],
+  ] as const)('classifies bare upstream marker %s as temporary %s instead of PRECONDITION_FAILED', async (marker, expected) => {
+    const f = fixture();
+    f.invoke.mockResolvedValue({ ok: false, error: { code: 'IPC_ERROR', message: marker } });
+    const error = await f.read(request('share:b-only')).catch((caught: unknown) => caught);
+    expect(extractIpcError(error)?.code).toBe(expected);
   });
 
   it('answers a hung source read before the controller request times out', async () => {

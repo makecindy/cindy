@@ -23,6 +23,7 @@ import {
   capturePeerUpstreamAttempt,
   clearPeerUpstreamDisconnected,
   isPeerUpstreamDisconnectedError,
+  isPeerUpgradingError,
   isRemoteChannelBackedOff,
   markRemoteChannelUnsupported,
   recordPeerUpstreamDisconnected,
@@ -686,6 +687,9 @@ async function runRefreshRemoteDeviceSessions(
         timeoutAttempts < MAX_TIMEOUT_ATTEMPTS &&
         isTransientRemoteError(message);
       if (!canRetry) {
+        if (err === listRejection && isPeerUpgradingError(err)) {
+          recordPeerUpstreamDisconnected(deviceId, err, upstreamFence, { includeUpgrading: true });
+        }
         log.debug(`refreshRemoteDeviceSessions gave up for ${deviceId.slice(0, 8)}`, err);
         return 'gave-up';
       }
@@ -721,7 +725,8 @@ async function runRefreshRemoteDeviceSchedule(
     if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
       return { result: 'superseded' };
     let optionalIndexFailure = false;
-    let upstreamFence = capturePeerUpstreamAttempt(deviceId);
+    const indexUpstreamFence = capturePeerUpstreamAttempt(deviceId);
+    let upstreamFence = indexUpstreamFence;
     try {
       const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
       let scheduleIndexError: unknown;
@@ -785,6 +790,7 @@ async function runRefreshRemoteDeviceSchedule(
       }
       if (scheduleIndexError && !opts.tolerateIndexFailure) {
         optionalIndexFailure = true;
+        upstreamFence = indexUpstreamFence;
         throw scheduleIndexError;
       }
       return remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch)
@@ -808,6 +814,9 @@ async function runRefreshRemoteDeviceSchedule(
         timeoutAttempts < (opts.maxTimeoutAttempts ?? MAX_TIMEOUT_ATTEMPTS) &&
         isTransientRemoteError(message);
       if (!canRetry) {
+        if (isPeerUpgradingError(err)) {
+          recordPeerUpstreamDisconnected(deviceId, err, upstreamFence, { includeUpgrading: true });
+        }
         log.debug(`refreshRemoteDeviceSchedule gave up for ${deviceId.slice(0, 8)}`, err);
         return { result: 'gave-up', error: err, ...(optionalIndexFailure ? { failure: 'optional-index' } : {}) };
       }

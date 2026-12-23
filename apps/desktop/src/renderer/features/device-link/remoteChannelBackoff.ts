@@ -22,6 +22,11 @@ const STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS = [
   'REMOTE_DAEMON_STOPPED',
 ] as const;
 
+const PEER_UPGRADING_MARKERS = [
+  'CINDY_APP_UPGRADING',
+  'CINDY_DAEMON_UPGRADING',
+] as const;
+
 const NON_UPSTREAM_DISCONNECT_MARKERS = [
   'REMOTE_DISABLED',
   'CHANNEL_NOT_ALLOWED',
@@ -66,6 +71,12 @@ export function isPeerUpstreamDisconnectedError(error: unknown): boolean {
   return STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS.some((marker) => text.includes(marker));
 }
 
+export function isPeerUpgradingError(error: unknown): boolean {
+  const text = errorCodeAndMessage(error);
+  if (NON_UPSTREAM_DISCONNECT_MARKERS.some((marker) => text.includes(marker))) return false;
+  return PEER_UPGRADING_MARKERS.some((marker) => text.includes(marker));
+}
+
 function currentPeerUpstreamGeneration(deviceId: string): number {
   return Math.max(peerUpstreamGenerations.get(deviceId) ?? 0, peerUpstreamFloor);
 }
@@ -82,8 +93,12 @@ export function recordPeerUpstreamDisconnected(
   deviceId: string,
   error: unknown,
   fence: PeerUpstreamAttemptFence,
+  options?: { includeUpgrading?: boolean },
 ): boolean {
-  if (!isPeerUpstreamDisconnectedError(error)) return false;
+  const matches =
+    isPeerUpstreamDisconnectedError(error)
+    || (options?.includeUpgrading === true && isPeerUpgradingError(error));
+  if (!matches) return false;
   if (!isDataOwnerGenerationCurrent(fence.owner)) return false;
   if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== fence.lifecycleEpoch) return false;
   if (currentPeerUpstreamGeneration(deviceId) !== fence.generation) return false;
