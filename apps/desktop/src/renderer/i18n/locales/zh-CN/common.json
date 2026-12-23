@@ -3757,7 +3757,7 @@
           "failure": {
             "credentialsMissing": "缺少所需凭证，请先完成配置。",
             "authenticationFailed": "鉴权失败，请检查当前服务的凭证。",
-            "routeUnavailable": "AI 网关不支持或未启用所选实时 ASR 路由。",
+            "routeUnavailable": "语音服务不支持或未启用所选实时 ASR 路由。",
             "timeout": "连接超时，请检查网络和服务状态后重试。",
             "network": "无法连接服务，请检查网络、地址和证书配置。",
             "serviceError": "服务握手失败，请稍后重试或检查服务配置。",
@@ -3788,7 +3788,7 @@
             "label": "WebSocket 地址",
             "hint": "填写完整的 wss:// 地址；本机回环服务可以使用 ws://。",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "请输入不包含凭证的有效 wss:// 地址；只有本机回环服务可以使用 ws://。"
+            "invalid": "请输入有效的 wss:// 地址（仅本机回环服务可用 ws://），且不含凭证、#片段或不支持的查询参数。"
           },
           "model": {
             "label": "ASR 模型",

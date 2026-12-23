@@ -3792,7 +3792,7 @@
           "failure": {
             "credentialsMissing": "Kredensial yang diperlukan belum ada. Selesaikan pengaturannya dulu.",
             "authenticationFailed": "Autentikasi gagal. Periksa kredensial layanan ini.",
-            "routeUnavailable": "Gateway AI tidak mendukung atau belum mengaktifkan rute ASR real-time yang dipilih.",
+            "routeUnavailable": "Layanan suara tidak mendukung atau belum mengaktifkan rute ASR real-time yang dipilih.",
             "timeout": "Koneksi habis waktu. Periksa jaringan dan status layanan, lalu coba lagi.",
             "network": "Tidak bisa terhubung ke layanan. Periksa jaringan, alamat, dan pengaturan sertifikat.",
             "serviceError": "Handshake layanan gagal. Coba lagi nanti atau periksa pengaturan layanan.",
@@ -3823,7 +3823,7 @@
             "label": "Alamat WebSocket",
             "hint": "Isi alamat wss:// lengkap; layanan loopback lokal boleh memakai ws://.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Masukkan alamat wss:// yang valid tanpa kredensial di dalamnya; hanya layanan loopback lokal yang boleh memakai ws://."
+            "invalid": "Masukkan URL wss:// yang valid (ws:// hanya untuk loopback lokal), tanpa kredensial, #fragmen, atau parameter kueri yang tidak didukung."
           },
           "model": {
             "label": "Model ASR",

@@ -3843,7 +3843,7 @@
           "failure": {
             "credentialsMissing": "Des identifiants requis sont manquants. Terminez d'abord la configuration.",
             "authenticationFailed": "Échec de l'authentification. Vérifiez les identifiants de ce service.",
-            "routeUnavailable": "La passerelle IA ne prend pas en charge ou n'a pas activé cette route ASR en temps réel.",
+            "routeUnavailable": "Le service vocal ne prend pas en charge ou n'a pas activé cette route ASR en temps réel.",
             "timeout": "Délai de connexion dépassé. Vérifiez le réseau et l'état du service, puis réessayez.",
             "network": "Connexion impossible. Vérifiez le réseau, l'adresse et les paramètres de certificat.",
             "serviceError": "Échec de la négociation avec le service. Réessayez plus tard ou vérifiez la configuration du service.",
@@ -3874,7 +3874,7 @@
             "label": "URL WebSocket",
             "hint": "Une URL wss:// complète. Les services en boucle locale peuvent utiliser ws://.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Saisissez une URL wss:// valide sans identifiants intégrés. Seuls les services en boucle locale peuvent utiliser ws://."
+            "invalid": "Saisissez une URL wss:// valide (ws:// uniquement en boucle locale), sans identifiants, #fragment ni paramètres de requête non pris en charge."
           },
           "model": {
             "label": "Modèle ASR",

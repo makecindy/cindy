@@ -3795,7 +3795,7 @@
           "failure": {
             "credentialsMissing": "Erforderliche Zugangsdaten fehlen. Schließe zuerst die Einrichtung ab.",
             "authenticationFailed": "Authentifizierung fehlgeschlagen. Prüfe die Zugangsdaten für diesen Dienst.",
-            "routeUnavailable": "Das KI-Gateway unterstützt diese Echtzeit-ASR-Route nicht oder hat sie nicht aktiviert.",
+            "routeUnavailable": "Der Sprachdienst unterstützt diese Echtzeit-ASR-Route nicht oder hat sie nicht aktiviert.",
             "timeout": "Zeitüberschreitung bei der Verbindung. Prüfe das Netzwerk und den Dienststatus und versuch es erneut.",
             "network": "Verbindung konnte nicht hergestellt werden. Prüfe das Netzwerk, die Adresse und die Zertifikatseinstellungen.",
             "serviceError": "Der Handshake mit dem Dienst ist fehlgeschlagen. Versuch es später erneut oder prüfe die Diensteinrichtung.",
@@ -3826,7 +3826,7 @@
             "label": "WebSocket-URL",
             "hint": "Eine vollständige wss://-URL. Lokale Loopback-Dienste können ws:// verwenden.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Gib eine gültige wss://-URL ohne eingebettete Zugangsdaten ein. Nur lokale Loopback-Dienste dürfen ws:// verwenden."
+            "invalid": "Gib eine gültige wss://-URL ein (ws:// nur für lokales Loopback), ohne Zugangsdaten, #Fragment oder nicht unterstützte Abfrageparameter."
           },
           "model": {
             "label": "ASR-Modell",

@@ -3843,7 +3843,7 @@
           "failure": {
             "credentialsMissing": "Faltan las credenciales requeridas. Completa primero la configuración.",
             "authenticationFailed": "La autenticación falló. Revisa las credenciales de este servicio.",
-            "routeUnavailable": "La puerta de enlace de IA no admite esta ruta ASR en tiempo real o no la ha habilitado.",
+            "routeUnavailable": "El servicio de voz no admite esta ruta ASR en tiempo real o no la ha habilitado.",
             "timeout": "Se agotó el tiempo de conexión. Revisa el estado de la red y del servicio y vuelve a intentarlo.",
             "network": "No se pudo conectar. Revisa la configuración de red, dirección y certificado.",
             "serviceError": "El protocolo de enlace del servicio falló. Vuelve a intentarlo más tarde o revisa la configuración del servicio.",
@@ -3874,7 +3874,7 @@
             "label": "WebSocket URL",
             "hint": "Una URL wss:// completa. Los servicios locales de loopback pueden usar ws://.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Introduce una URL wss:// válida sin credenciales incrustadas. Solo los servicios locales de loopback pueden usar ws://."
+            "invalid": "Introduce una URL wss:// válida (ws:// solo para loopback local), sin credenciales, #fragmento ni parámetros de consulta no admitidos."
           },
           "model": {
             "label": "Modelo ASR",

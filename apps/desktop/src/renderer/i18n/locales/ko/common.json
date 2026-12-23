@@ -3757,7 +3757,7 @@
           "failure": {
             "credentialsMissing": "필요한 인증 정보가 없습니다. 먼저 설정을 완료하세요.",
             "authenticationFailed": "인증에 실패했습니다. 이 서비스의 인증 정보를 확인하세요.",
-            "routeUnavailable": "AI 게이트웨이가 이 실시간 ASR 경로를 지원하지 않거나 활성화하지 않았습니다.",
+            "routeUnavailable": "음성 서비스가 이 실시간 ASR 경로를 지원하지 않거나 활성화하지 않았습니다.",
             "timeout": "연결 시간이 초과되었습니다. 네트워크와 서비스 상태를 확인한 후 다시 시도하세요.",
             "network": "서비스에 연결할 수 없습니다. 네트워크, 주소 및 인증서 설정을 확인하세요.",
             "serviceError": "서비스 핸드셰이크에 실패했습니다. 나중에 다시 시도하거나 서비스 설정을 확인하세요.",
@@ -3788,7 +3788,7 @@
             "label": "WebSocket URL",
             "hint": "전체 wss:// URL입니다. 로컬 루프백 서비스는 ws://를 사용할 수 있습니다.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "인증 정보가 포함되지 않은 올바른 wss:// URL을 입력하세요. ws://는 로컬 루프백 서비스에서만 사용할 수 있습니다."
+            "invalid": "올바른 wss:// URL을 입력하세요(ws://는 로컬 루프백만 가능). 인증 정보, #프래그먼트, 지원하지 않는 쿼리 매개변수는 넣을 수 없습니다."
           },
           "model": {
             "label": "ASR 모델",
