@@ -76,6 +76,10 @@ import { getSessionProvider } from './maker-host/session-provider-store.js';
 import type { AgentMeta, Message } from '../renderer/lib/ccAgent.types';
 import { parseToolLoopErrorDetails, type ToolLoopErrorDetails } from '@cindy/maker-core';
 
+function stripNulChars(text: string): string {
+  return text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
+}
+
 export interface MessagePersistencePorts {
   onPersistenceError?: (error: unknown) => void;
   assistantSamplingSettlements: typeof assistantSamplingSettlements;
@@ -1940,7 +1944,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     agentMeta: AgentMeta | null,
     scope: 'turn' | 'background' = 'turn',
   ): { persistId: string; content: string } | null {
-    const summary = typeof data.summary === 'string' ? data.summary : '';
+    const summary = typeof data.summary === 'string' ? stripNulChars(data.summary) : '';
     const ids = Array.isArray(data.toolUseIds)
       ? data.toolUseIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
       : [];
@@ -2118,7 +2122,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     scope: 'turn' | 'background' = 'turn',
   ): { persistId: string; content: string } | null {
     const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
-    const rawText = typeof data.fullText === 'string' ? data.fullText : null;
+    const rawText = typeof data.fullText === 'string' ? stripNulChars(data.fullText) : null;
     const isError = data.isError === true;
     if (!toolUseId || rawText === null) return null;
 
