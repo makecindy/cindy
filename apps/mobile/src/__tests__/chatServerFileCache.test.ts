@@ -38,3 +38,11 @@ it.each([
   expect(disk.downloads).toHaveLength(1);
   expect(cachedFiles()).toEqual([]);
 });
+
+it('leaves no folder or index behind when the cache is cleared during a download', async () => {
+  const pending = read('first', () => { if (disk.downloads.length) clearChatServerFiles(); return true; });
+  expect(await pending).toBeNull();
+  await vi.waitFor(() => expect([...disk.files.keys()].filter(uri => uri.includes('/chat-files/'))).toEqual([]));
+  expect((await read('renewed'))?.url).toMatch(/^file:/);
+  expect(disk.downloads).toEqual(['https://media/first', 'https://media/renewed']);
+});

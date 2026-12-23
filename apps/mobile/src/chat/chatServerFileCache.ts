@@ -21,9 +21,22 @@ export interface ChatServerFileCopy extends ChatServerFile {
 }
 
 let cache: RemoteMediaDiskCache | null = null;
+let retireCache: (() => void) | null = null;
 
 function openCache(): RemoteMediaDiskCache {
-  return cache ??= createRemoteMediaDiskCache(createExpoRemoteMediaDiskCacheIO(NAMESPACE), {
+  if (cache) return cache;
+  const io = createExpoRemoteMediaDiskCacheIO(NAMESPACE);
+  let live = true;
+  const alive = () => {
+    if (!live) throw new Error('CHAT_FILE_CACHE_CLEARED');
+  };
+  retireCache = () => { live = false; };
+  return cache = createRemoteMediaDiskCache({
+    ...io,
+    ensureDir: () => { alive(); return io.ensureDir(); },
+    writeIndexText: text => { alive(); return io.writeIndexText(text); },
+    download: (url, name, expectedSize) => { alive(); return io.download(url, name, expectedSize); },
+  }, {
     maxBytes: MAX_BYTES,
     availableBytes: () => Paths.availableDiskSpace,
     reserveBytes: PEER_FILE_DISK_RESERVE_BYTES,
@@ -51,7 +64,7 @@ export async function readChatServerFile(
   if (!download) return null;
   try {
     if (!active()) return null;
-    const stored = await disk.store(source, download, authorized.mimeType, authorized.size);
+    const stored = await disk.store(source, download, authorized.mimeType, authorized.size).catch(() => false);
     if (!stored) return null;
     if (cache !== disk || !isCurrent()) {
       await disk.remove(source);
@@ -65,6 +78,8 @@ export async function readChatServerFile(
 }
 
 export function clearChatServerFiles(): void {
+  retireCache?.();
+  retireCache = null;
   cache = null;
   deleteRemoteMediaCacheNamespace(NAMESPACE);
 }

@@ -70,7 +70,7 @@ export function useMarkdownDocumentImages({
   deleteOssObjectRef.current = deleteOssObject;
 
   const fullImageResolver = useFileBrowserMedia({
-    fetchRemoteMedia: (url, opts) => maker.fetchRemoteMedia(url.replace(/&v=\d+$/, ''), { ...opts, latest: true }),
+    fetchRemoteMedia: (url, opts) => maker.fetchRemoteMedia(url.replace(/&v=\d+$/, ''), opts),
     presignGet,
     deleteOssObject,
     openLink: () => openLink(deviceId),

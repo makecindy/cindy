@@ -174,3 +174,14 @@ it('reopens a full-size image from the phone and leaves no cloud or temporary co
   await second.resolve(image, { latest: true });
   expect(uploads).toHaveBeenCalledTimes(2);
 });
+
+it('keeps the copy of an image open when the same image is opened again at the same time', async () => {
+  const image = { kind: 'image' as const, url: 'xdt-file://open?path=/out/photo.png&v=1', previewable: false };
+  const { browse, uploads } = computer({ mimeType: 'image/png' });
+  const files = browse();
+  const [one, two] = await Promise.all([files.resolve(image), files.resolve(image)]);
+  expect(two).toBe(one);
+  expect(one.isAvailable?.()).toBe(true);
+  expect(disk.files.has(one.url)).toBe(true);
+  expect(uploads).toHaveBeenCalledOnce();
+});
