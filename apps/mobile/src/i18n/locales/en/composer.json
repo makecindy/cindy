@@ -15,6 +15,10 @@
     "removeFailed": "Remove failed attachment {{name}}",
     "cancelUpload": "Cancel uploading {{name}}",
     "uploadFailed": "{{name}} · Upload failed",
+    "preparing": "Preparing…",
+    "uploadingPercent": "Uploading {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "Processing…",
     "collapsedBadge": "{{count}} attachments, tap to expand",
     "imageNotAnnotatable": "This image can't be annotated or forwarded.",
     "downloadOriginalFailed": "Couldn't download the original image. Try again later (HTTP {{status}}).",
@@ -144,7 +148,6 @@
     "preparing": "Preparing speech recognition…",
     "accessibilityAction": "Hold to talk",
     "notice": {
-      "notHeard": "Didn’t catch that. Try again",
       "micDenied": "Allow microphone access first",
       "unsupported": "On-device speech recognition isn’t available on this device",
       "failed": "Couldn’t start listening. Hold to try again"

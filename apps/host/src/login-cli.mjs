@@ -293,7 +293,7 @@ export async function runLoginCommand(argv, io = {}) {
   if (cloudGuest) await markCloudGuestSaved(cloudGuest.guest, guestStore);
   out(`Signed in (${result.realm}). Cindy host will reuse this login on restart.`);
   if (running.running === true) {
-    out('This sign-in takes effect after Cindy Host restarts. As a systemd user service (docs/host/systemd.md): '
+    out('This sign-in takes effect after Cindy Host restarts. As a systemd user service: '
       + 'systemctl --user restart cindy-host. Otherwise: cindy-host stop, then start cindy-host again.');
   }
   if (process.env.CINDY_HOST_DATA_DIR?.trim()) {

@@ -4,6 +4,8 @@ import type {
   BotImConnectionLanesPayload,
 } from '../../../desktop/src/shared/botImConnection.js';
 import type { TelegramPersonaConfig } from '../../../desktop/src/main/im/telegram/behaviorStore.js';
+import type { ImChatRoute, ImChatSettingsList, ImChatSettingsView } from '../../../desktop/src/shared/imChatSettings.js';
+import { createImChatSettingsCore } from '../agent/imChatSettingsCore.js';
 import {
   createImColdSettingsCore,
   type DiscordLifecycleSetResult,
@@ -57,6 +59,71 @@ const lanesFields = {
   } satisfies ResultFields<BotImConnectionLane>,
 };
 
+type ChatView = ImChatSettingsView;
+type ProjectConfig = NonNullable<NonNullable<ChatView['project']>['config']>;
+type ChannelProject = NonNullable<ImChatSettingsList['channelProject']>;
+
+const chatRouteFields = {
+  agentKind: required,
+  model: required,
+  providerId: required,
+  agentDeviceId: required,
+  effort: required,
+  modelGroup: optional,
+} satisfies ResultFields<ImChatRoute>;
+const projectConfigFields = { route: required, permissionMode: required } satisfies ResultFields<ProjectConfig>;
+
+const chatViewTables = (at: string): Record<string, Readonly<Record<string, typeof required | typeof optional>>> => ({
+  [at]: {
+    chatId: required,
+    kind: required,
+    name: required,
+    avatarUrl: required,
+    project: required,
+    route: required,
+    permissionMode: required,
+    members: required,
+    membersPaused: required,
+    memberLimit: optional,
+  } satisfies ResultFields<ChatView>,
+  [`${at}.project`]: {
+    token: required,
+    name: required,
+    available: required,
+    config: required,
+  } satisfies ResultFields<NonNullable<ChatView['project']>>,
+  [`${at}.project.config`]: projectConfigFields,
+  [`${at}.project.config.route`]: chatRouteFields,
+  [`${at}.route`]: chatRouteFields,
+});
+
+const chatViewFields = chatViewTables('result');
+
+const chatListFields = {
+  result: {
+    channel: required,
+    connected: required,
+    source: required,
+    listError: required,
+    chats: required,
+    projects: required,
+    channelProject: required,
+  } satisfies ResultFields<ImChatSettingsList>,
+  ...chatViewTables('result.chats[]'),
+  'result.projects[]': {
+    token: required,
+    name: required,
+    permissionMode: required,
+  } satisfies ResultFields<ImChatSettingsList['projects'][number]>,
+  'result.channelProject': {
+    name: required,
+    available: required,
+    config: required,
+  } satisfies ResultFields<ChannelProject>,
+  'result.channelProject.config': projectConfigFields,
+  'result.channelProject.config.route': chatRouteFields,
+};
+
 export const imColdSettingsFamily = {
   family: 'im-cold-settings',
   ports: { captureImColdSettings: 'lazy' },
@@ -70,20 +137,29 @@ export const imColdSettingsFamily = {
     'feishuBot:set-lifecycle-announcement': {
       result: { ok: required } satisfies ResultFields<{ ok: true }>,
     },
+    'maker:im-chat-settings:list': chatListFields,
+    'maker:im-chat-settings:resume-members': chatViewFields,
+    'maker:im-chat-settings:set': chatViewFields,
     'telegramBot:set-behavior': telegramBehaviorFields,
     'telegramBot:set-group-activation': telegramBehaviorFields,
     'telegramBot:set-persona': telegramPersonaSetFields,
   },
   bind(ctx) {
     const core = createImColdSettingsCore();
+    const chats = createImChatSettingsCore();
     const bind = <T>(run: (scope: ReturnType<Source['captureImColdSettings']>, payload: unknown) => Promise<T>): HostIpcBinding =>
       ([payload], caller) => run(ctx.captureImColdSettings(caller), payload);
+    const bindArgs = <T>(run: (scope: ReturnType<Source['captureImColdSettings']>, args: readonly unknown[]) => Promise<T>): HostIpcBinding =>
+      (args, caller) => run(ctx.captureImColdSettings(caller), args);
     return {
       'botImConnection:archive-lane': bind((scope, payload) => core.archiveBotImLane(scope, payload)),
       'botImConnection:list-lanes': bind((scope, payload) => core.listBotImLanes(scope, payload)),
       'botImConnection:reset-lane': bind((scope, payload) => core.resetBotImLane(scope, payload)),
       'discordBot:set-lifecycle-announcement': bind((scope, payload) => core.setDiscordLifecycleAnnouncement(scope, payload)),
       'feishuBot:set-lifecycle-announcement': bind((scope, payload) => core.setFeishuLifecycleAnnouncement(scope, payload)),
+      'maker:im-chat-settings:list': bindArgs((scope, args) => chats.list(scope, args)),
+      'maker:im-chat-settings:resume-members': bindArgs((scope, args) => chats.resumeMembers(scope, args)),
+      'maker:im-chat-settings:set': bindArgs((scope, args) => chats.set(scope, args)),
       'telegramBot:set-behavior': bind((scope, payload) => core.setTelegramBehavior(scope, payload)),
       'telegramBot:set-group-activation': bind((scope, payload) => core.setTelegramGroupActivation(scope, payload)),
       'telegramBot:set-persona': bind((scope, payload) => core.setTelegramPersona(scope, payload)),

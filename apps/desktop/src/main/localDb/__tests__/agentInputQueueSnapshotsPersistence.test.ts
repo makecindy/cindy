@@ -60,6 +60,8 @@ function queued(text = 'queued', clientId = `client-${text}`): AgentInputQueuedM
   };
 }
 
+const dropListCount = () => ({ set: () => ({ where: async () => undefined }) });
+
 function installDb(
   opts: {
     write?: () => void | Promise<void>;
@@ -70,7 +72,7 @@ function installDb(
   const insert = vi.fn(() => ({ values }));
   const where = vi.fn(() => Promise.resolve());
   const del = vi.fn(() => ({ where }));
-  const db = { insert, delete: del };
+  const db = { insert, delete: del, update: dropListCount };
   mocks.getDbClient.mockReturnValue({ drizzle: db });
   return { db, insert, onConflictDoUpdate };
 }
@@ -109,7 +111,8 @@ describe('agent input queue snapshot durability boundary', () => {
   it('reads the sender expiry receipt after queue removal and restart', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
-      tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));`);
+      tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, list_message_count INTEGER);`);
     mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
     try {
       await saveCancelledInputDelivery('receiver', 'A', { senderSessionId: 'sender', expiresAtMs: 1000 });
@@ -126,7 +129,7 @@ describe('agent input queue snapshot durability boundary', () => {
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
       CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
         tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
     `);
     const sid = `batch-failure-${failure}`;
     const db = { drizzle: drizzle(sqlite) };
@@ -164,8 +167,8 @@ describe('agent input queue snapshot durability boundary', () => {
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
       CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
-      INSERT INTO sessions VALUES ('stopped-lead', NULL);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
+      INSERT INTO sessions (id, cleared_at) VALUES ('stopped-lead', NULL);
     `);
     mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite),
       query: async (text: string, args: unknown[]) => sqlite.prepare(text).all(...args) });
@@ -199,7 +202,7 @@ describe('agent input queue snapshot durability boundary', () => {
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
       CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
     `);
     mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
     const sid = 'accepted-replay';
@@ -241,7 +244,8 @@ describe('agent input queue snapshot durability boundary', () => {
         archived_at INTEGER,
         cleared_at INTEGER,
         active_turn_started_at INTEGER,
-        last_turn_ended_at INTEGER
+        last_turn_ended_at INTEGER,
+        list_message_count INTEGER
       );
       INSERT INTO sessions (id, status, active_turn_started_at, last_turn_ended_at) VALUES
         ('resumable-older', 'active', 100, 200),
@@ -304,9 +308,9 @@ describe('agent input queue snapshot durability boundary', () => {
     try {
       sqlite.exec(
         'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER);' +
-        'CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);' +
+        'CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, list_message_count INTEGER);' +
         'CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER);' +
-        "INSERT INTO sessions VALUES ('task', 'active', NULL, 0, 100, 200);" +
+        "INSERT INTO sessions VALUES ('task', 'active', NULL, 0, 100, 200, NULL);" +
         "INSERT INTO messages VALUES ('task', 'error', 'legacy error', 200, NULL);",
       );
       sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 210)')
@@ -332,7 +336,7 @@ describe('agent input queue snapshot durability boundary', () => {
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
       CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
     `);
     const sid = `receipt-malformed-${allMalformed}`;
     const good = allMalformed ? [] : [queued('pending', 'valid'), queued('accepted', 'history')];
@@ -359,7 +363,7 @@ describe('agent input queue snapshot durability boundary', () => {
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
       CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
     `);
     const sid = 'acp-receipt';
     const acp = { ...queued('shared acp', 'acp-client'), createOpts: { ...queued().createOpts, agentKind: 'acp' as const } };
@@ -383,7 +387,7 @@ describe('agent input queue snapshot durability boundary', () => {
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
       CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
     `);
     const sid = 'orca-merged-unconfirmed-restart';
     const batch = {
@@ -407,14 +411,32 @@ describe('agent input queue snapshot durability boundary', () => {
       ]);
     } finally { sqlite.close(); }
   });
+  it.each(['cancellation', 'merge'] as const)('drops the cached session list count when a queued input is tombstoned by %s', async (writer) => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+        tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
+    `);
+    const sid = `count-${writer}`;
+    sqlite.prepare('INSERT INTO sessions (id, list_message_count) VALUES (?, 4)').run(sid);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    try {
+      if (writer === 'cancellation') await saveCancelledInputDelivery(sid, 'cancelled-id');
+      else await saveAgentInputQueueSnapshot(sid, [{ ...queued('lead'), mergedDeliveryClientIds: ['merged-id'] }]);
+      expect(sqlite.prepare('SELECT count(*) AS n FROM messages WHERE role = ?').get('message_tombstone')).toEqual({ n: 1 });
+      expect(sqlite.prepare('SELECT list_message_count AS n FROM sessions WHERE id = ?').get(sid)).toEqual({ n: null });
+    } finally { sqlite.close(); }
+  });
   it('reports cleared history as removed while preserving later messages and pending inputs', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
       CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
-      INSERT INTO sessions VALUES ('clear-receipts', NULL);
-      INSERT INTO sessions VALUES ('other-task', 999);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
+      INSERT INTO sessions (id, cleared_at) VALUES ('clear-receipts', NULL);
+      INSERT INTO sessions (id, cleared_at) VALUES ('other-task', 999);
       INSERT INTO messages VALUES ('clear-receipts', 'before', 'user', NULL, 99);
       INSERT INTO messages VALUES ('clear-receipts', 'at', 'user', NULL, 100);
       INSERT INTO messages VALUES ('clear-receipts', 'after', 'user', NULL, 101);
@@ -441,6 +463,7 @@ describe('agent input queue snapshot durability boundary', () => {
     const select = vi.fn(() => ({ from: () => ({ where: async () => [{ role: 'message_tombstone' }] }) }));
     mocks.getDbClient.mockReturnValue({ drizzle: {
       insert: () => ({ values: () => ({ onConflictDoUpdate: snapshotWrite, onConflictDoNothing: cancelWrite }) }),
+      update: dropListCount,
       select,
     } });
     const snapshot = saveAgentInputQueueSnapshot(sid, [queued()]);
@@ -666,7 +689,7 @@ describe('agent input queue snapshot durability boundary', () => {
       onConflictDoUpdate: async () => { inserted.push(row); },
     }) }));
     const where = vi.fn(async () => undefined);
-    mocks.getDbClient.mockReturnValue({ drizzle: { insert, delete: () => ({ where }) } });
+    mocks.getDbClient.mockReturnValue({ drizzle: { insert, update: dropListCount, delete: () => ({ where }) } });
     await expect(saveCancelledInputDelivery('cancel-retry', 'cancelled-id')).rejects.toThrow('disk full');
     await expect(saveAgentInputQueueSnapshot('cancel-retry', [])).rejects.toThrow('disk full');
     expect(where).not.toHaveBeenCalled();
@@ -689,6 +712,7 @@ describe('agent input queue snapshot durability boundary', () => {
         sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING')
           .run(row.sessionId, row.clientId, row.role, row.content, row.rewindAt);
       } }) }),
+      update: dropListCount,
       select: () => ({ from: () => ({ where: async () => sqlite.prepare('SELECT role FROM messages WHERE session_id = ? AND client_id = ?').all(sid, cid) }) }),
     } });
     try {
@@ -708,6 +732,7 @@ describe('agent input queue snapshot durability boundary', () => {
     where.mockResolvedValue([{ role: 'message_tombstone' }]);
     mocks.getDbClient.mockReturnValue({ drizzle: {
       insert: () => ({ values: () => ({ onConflictDoNothing: async () => undefined }) }),
+      update: dropListCount,
       select: () => ({ from: () => ({ where }) }),
     } });
     const sid = `cancel-unverified-${failure}`;

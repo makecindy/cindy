@@ -70,6 +70,7 @@ export interface ProviderShareDirectReceiptRoute {
   standbyOnly?: true;
   standbyLimit?: number | null;
   linkedShareAgentNet?: true;
+  delegationSource?: string;
 }
 
 export interface ProviderShareMemberGeneration {
@@ -229,6 +230,8 @@ function parseDirectReceiptRoute(value: unknown): ProviderShareDirectReceiptRout
     ...(route.memberJoinedAt !== undefined ? { memberJoinedAt: route.memberJoinedAt as string } : {}),
     ...(route.standbyOnly === true ? { standbyOnly: true as const } : {}),
     ...(route.standbyLimit === null || typeof route.standbyLimit === 'number' ? { standbyLimit: route.standbyLimit } : {}),
+    ...(typeof route.delegationSource === 'string' && /^(private|linked|legacy):[a-f0-9]{64}$/.test(route.delegationSource)
+      ? { delegationSource: route.delegationSource } : {}),
     ...(route.linkedShareAgentNet === true ? { linkedShareAgentNet: true as const } : {}),
   };
 }
@@ -305,6 +308,7 @@ function parseDirectCleanupTarget(value: unknown): ProviderShareDirectCleanupTar
 }
 
 export interface ProviderShareUsageStoreOptions {
+  transactionCheck?: () => void;
   now?: () => number;
   deltaMinBaseEntries?: number;
   maxDeltaEntries?: number;
@@ -529,6 +533,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
   }
 
   function ensureStaleTmpCleaned(): Promise<number> {
+    if (options.transactionCheck) return Promise.resolve(0);
     staleTmpCleanupPromise ??= cleanupStaleTmpFiles(filePath, { activeTmpFiles }).catch(() => 0);
     return staleTmpCleanupPromise;
   }
@@ -984,7 +989,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
 
     try {
       if (candidateDelta && deltaBody !== null) {
-        await writeAtomicJsonFile(deltaPath, deltaBody, { mode: 0o600, activeTmpFiles });
+        await writeAtomicJsonFile(deltaPath, deltaBody, { mode: 0o600, activeTmpFiles, assertWritable: options.transactionCheck });
         deltaState = candidateDelta;
         hadDeltaOnDisk = true;
         staleDeltaOnDisk = false;
@@ -1012,12 +1017,13 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         memberGenerations: [...memberGenerations.values()],
         ...(incompleteThroughDay ? { incomplete: true, incompleteThroughDay } : {}),
       });
-      await writeAtomicJsonFile(filePath, body, { mode: 0o600, activeTmpFiles });
+      await writeAtomicJsonFile(filePath, body, { mode: 0o600, activeTmpFiles, assertWritable: options.transactionCheck });
       baseSnapshotId = nextSnapshotId;
       deltaState = emptyDeltaState();
       cleanupPersistenceFailed = false;
       migrationNeedsBaseCompaction = false;
       if (hadDeltaOnDisk || staleDeltaOnDisk) {
+        options.transactionCheck?.();
         await fsp.rm(deltaPath, { force: true }).catch(() => undefined);
         hadDeltaOnDisk = false;
         staleDeltaOnDisk = false;
@@ -1037,7 +1043,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
 
   function scheduleFlush(): void {
     dirty = true;
-    if (timer) return;
+    if (options.transactionCheck || timer) return;
     timer = setTimeout(() => {
       timer = null;
       writing = writing.then(() => dirty ? writeChanges() : undefined).catch(() => undefined);

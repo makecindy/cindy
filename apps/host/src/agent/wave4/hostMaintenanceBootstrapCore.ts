@@ -6,7 +6,10 @@ import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { readDesktopProcessIdentity } from '../../../../desktop/src/main/desktopProcessIdentity.js';
 import type { OpenOwnerDatabaseOptions } from '../../../../desktop/src/main/localDb/startupCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import type { WorkspaceMaintenanceCheck } from '../../../../desktop/src/main/workspace-migration/service.js';
+import type {
+  WorkspaceMaintenanceCheck,
+  WorkspaceMaintenanceStartupCheck,
+} from '../../../../desktop/src/main/workspace-migration/service.js';
 import {
   createFixedMaintenanceControl,
   type MaintenanceControlView,
@@ -18,11 +21,14 @@ import {
   type MaintenanceMachine,
 } from '../../maintenance-exit-proof.js';
 import { createMaintenanceWriterCheck, type BoundReceipt } from '../../maintenance-launch.js';
+import type { DbMaintenanceStartupHandover } from './dbMaintenanceStartupCore.js';
 import { waitForMaintenanceRelease } from '../../maintenance-release.js';
 import type { MaintenanceTarget } from '../../maintenance-restart.js';
 import { openMaintenanceDirectory } from '../../../../desktop/src/main/utils/maintenanceDirectory.js';
 import {
   DEFAULT_MAINTENANCE_RECEIPT_KINDS,
+  DB_SLIMMING_MAINTENANCE_BOT_ID,
+  dbSlimmingMaintenanceReceiptKind,
   resolveMaintenanceReceiptKind,
   workspaceMaintenanceReceiptKind,
   type MaintenanceReceiptKind,
@@ -325,6 +331,10 @@ export interface HostMaintenanceBridgeOptions {
   readonly receiptKinds?: readonly MaintenanceReceiptKind[];
 }
 
+export type MaintenanceStopOutcome = 'accepted' | 'refused';
+
+const MAX_TRACKED_STOP_OUTCOMES = 32;
+
 export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOptions) {
   const { supervised } = options;
   const receiptKinds = options.receiptKinds ?? DEFAULT_MAINTENANCE_RECEIPT_KINDS;
@@ -347,13 +357,45 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
   let pendingCleanup: Promise<void> = Promise.resolve();
   let pendingCommit: { receiptId: string; ticket: string; attemptId?: symbol } | null = null;
   const commitAttemptStorage = new AsyncLocalStorage<{ readonly attemptId: symbol }>();
+  const stopOutcomes = new Map<symbol, {
+    readonly receiptId: string;
+    readonly ticket: string;
+    readonly result: PromiseWithResolvers<MaintenanceStopOutcome>;
+    settled: boolean;
+  }>();
   let disposed = false;
+
+  function settleStop(receiptId: string, ticket: string, outcome: MaintenanceStopOutcome): void {
+    if (outcome === 'refused' && (stopCommitted || disposed)) return;
+    for (const entry of stopOutcomes.values()) {
+      if (entry.settled || entry.receiptId !== receiptId || entry.ticket !== ticket) continue;
+      entry.settled = true;
+      entry.result.resolve(outcome);
+    }
+  }
+
+  function trackStopOutcome(attemptId: symbol, receiptId: string, ticket: string): void {
+    const entry = { receiptId, ticket, result: Promise.withResolvers<MaintenanceStopOutcome>(), settled: false };
+    stopOutcomes.set(attemptId, entry);
+    for (const key of stopOutcomes.keys()) {
+      if (stopOutcomes.size <= MAX_TRACKED_STOP_OUTCOMES) break;
+      stopOutcomes.delete(key);
+    }
+    if (!stopCommitted && !(heldDrain?.receiptId === receiptId && heldDrain.ticket === ticket)) {
+      settleStop(receiptId, ticket, 'refused');
+    }
+  }
+
+  function droppedHeldDrain(prior: HeldDrainState): void {
+    if (prior.ticket) settleStop(prior.receiptId, prior.ticket, 'refused');
+  }
 
   function releaseHeldDrain(): void {
     if (!heldDrain) return;
     const prior = heldDrain;
     heldDrain = undefined;
     prior.handle.cancel();
+    droppedHeldDrain(prior);
   }
 
   function releaseHeldDrainIf(token: symbol): void {
@@ -361,6 +403,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
     const prior = heldDrain;
     heldDrain = undefined;
     prior.handle.cancel();
+    droppedHeldDrain(prior);
   }
 
   function matchesLiveOwner(target: MaintenanceTarget): boolean {
@@ -418,6 +461,15 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       () => !disposed && !stopCommitted && options.isCurrentOwner(),
       () => {},
     ).catch(() => undefined);
+  }
+
+  function enqueueSupervisorCancel(receiptId: string, ticket: string): void {
+    const session = supervised;
+    if (!session) return;
+    pendingCleanup = pendingCleanup
+      .catch(() => undefined)
+      .then(() => session.cancelRestart(receiptId, ticket))
+      .catch(() => undefined);
   }
 
   function enqueueUndeliveredTicketCancel(receiptId: string, ticket: string, pinnedInstance: string): void {
@@ -512,7 +564,9 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
           detachReplyHooks();
           return null;
         }
+        const stale = heldDrain;
         heldDrain = undefined;
+        droppedHeldDrain(stale);
       }
       let nextDrain: PreparedDrain;
       try {
@@ -627,6 +681,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
           if (!matchingDrain.handle.commitIfDrained(() => currentOwner() && accept())) return false;
           stopCommitted = true;
           heldDrain = undefined;
+          settleStop(receiptId, reqTicket, 'accepted');
           return true;
         });
       } finally {
@@ -667,15 +722,14 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
   }
 
   function openDatabasePorts(ownerId: string): Pick<OpenOwnerDatabaseOptions, 'checkMaintenance'> {
-    const checkMaintenance: WorkspaceMaintenanceCheck = async (receipt) => {
-      if (!supervised) {
-        throw new Error('Missing writer handover');
-      }
+    const checkMaintenance: WorkspaceMaintenanceStartupCheck = async (receipt) => {
+      if (!supervised?.boundReceipts.some((item) => item.target.receipt.receiptId === receipt.id)) return 'hold';
       const verified = await resolveVerifiedBoundReceipt(ownerId, receipt.id);
+      if (!verified) throw new Error('Wrong writer handover');
       const checker = createMaintenanceWriterCheck(
         supervised.store,
         supervised.machine,
-        (id) => (verified && verified.target.receipt.receiptId === id ? verified : undefined),
+        (id) => (verified.target.receipt.receiptId === id ? verified : undefined),
       );
       await checker(receipt);
     };
@@ -716,16 +770,12 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       ) {
         releaseHeldDrainIf(heldDrain.token);
       }
-      if (supervised) {
-        void supervised.cancelRestart(commit.receiptId, commit.ticket).catch(() => undefined);
-      }
+      enqueueSupervisorCancel(commit.receiptId, commit.ticket);
       return;
     }
     pendingCommit = null;
     releaseHeldDrain();
-    if (commit && supervised) {
-      void supervised.cancelRestart(commit.receiptId, commit.ticket).catch(() => undefined);
-    }
+    if (commit) enqueueSupervisorCancel(commit.receiptId, commit.ticket);
   }
 
   function hasPendingCommit(attemptId?: symbol): boolean {
@@ -733,17 +783,19 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
     return attemptId === undefined || pendingCommit.attemptId === attemptId;
   }
 
-  async function registerWorkspaceReceipt(
+  async function registerReceiptOfKind(
+    expectedKind: string,
+    label: string,
     ownerId: string,
     ownerGeneration: number,
-    receipt: Parameters<WorkspaceMaintenanceCheck>[0],
+    receipt: { readonly id: string; readonly botId: string; readonly processToken: string },
   ): Promise<void> {
     if (!supervised || disposed) {
-      failClosed('Workspace migration schedule requires a registered Host maintenance supervisor');
+      failClosed(`${label} schedule requires a registered Host maintenance supervisor`);
     }
     const kind = resolveMaintenanceReceiptKind(receiptKinds, receipt.botId);
-    if (kind !== workspaceMaintenanceReceiptKind) {
-      failClosed('Workspace migration receipt kind unavailable');
+    if (!kind || kind.kind !== expectedKind) {
+      failClosed(`${label} receipt kind unavailable`);
     }
     const profileIdentity = readMaintenanceProfileIdentity(options.profileDir);
     const bound = await supervised.registerReceipt({
@@ -755,6 +807,34 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       registrarToken: receipt.processToken,
     });
     registered.set(receipt.id, { target: bound.target, stamp: bound.stamp, kind });
+  }
+
+  function registerWorkspaceReceipt(
+    ownerId: string,
+    ownerGeneration: number,
+    receipt: Parameters<WorkspaceMaintenanceCheck>[0],
+  ): Promise<void> {
+    return registerReceiptOfKind(workspaceMaintenanceReceiptKind.kind, 'Workspace migration', ownerId, ownerGeneration, receipt);
+  }
+
+  function registerDbSlimmingReceipt(
+    ownerId: string,
+    ownerGeneration: number,
+    receipt: { readonly id: string; readonly processToken: string },
+  ): Promise<void> {
+    return registerReceiptOfKind(dbSlimmingMaintenanceReceiptKind.kind, 'Database maintenance', ownerId, ownerGeneration, {
+      ...receipt,
+      botId: DB_SLIMMING_MAINTENANCE_BOT_ID,
+    });
+  }
+
+  function dbStartupHandover(): DbMaintenanceStartupHandover | null {
+    if (!supervised) return null;
+    const { store, machine } = supervised;
+    return {
+      resolveSuccessor: resolveVerifiedBoundReceipt,
+      writerCheck: (resolve) => createMaintenanceWriterCheck(store, machine, resolve),
+    };
   }
 
   async function discardRegisteredReceipt(receiptId: string): Promise<void> {
@@ -774,6 +854,11 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
     if (pendingCommit) {
       failClosed('Another maintenance restart is already pending');
     }
+    await pendingCleanup;
+    signal?.throwIfAborted();
+    if (!supervised || disposed || pendingCommit) {
+      failClosed('Another maintenance restart is already pending');
+    }
     const prepared = await supervised.prepareRestart(receiptId);
     if (signal?.aborted) {
       await supervised.cancelRestart(receiptId, prepared.ticket).catch(() => undefined);
@@ -791,6 +876,12 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       ticket: prepared.ticket,
       attemptId: commitAttemptStorage.getStore()?.attemptId,
     };
+    if (pendingCommit.attemptId) trackStopOutcome(pendingCommit.attemptId, receiptId, prepared.ticket);
+  }
+
+  function currentStopOutcome(): Promise<MaintenanceStopOutcome> | undefined {
+    const attemptId = commitAttemptStorage.getStore()?.attemptId;
+    return attemptId ? stopOutcomes.get(attemptId)?.result.promise : undefined;
   }
 
   return {
@@ -798,9 +889,13 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
     maintenanceControl: supervised ? maintenanceControl : undefined,
     openDatabasePorts,
     registerWorkspaceReceipt,
+    registerDbSlimmingReceipt,
+    hasRegisteredReceipt: (receiptId: string) => !disposed && registered.has(receiptId),
+    dbStartupHandover,
     discardRegisteredReceipt,
     prepareSupervisedRestart,
     withCommitAttempt,
+    currentStopOutcome,
     hasPendingCommit,
     flushPendingCommit,
     cancelPendingCommit,
@@ -808,6 +903,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       disposed = true;
       cancelPendingCommit();
       registered.clear();
+      stopOutcomes.clear();
     },
   };
 }
