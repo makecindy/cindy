@@ -206,7 +206,9 @@ async function setup(t: TestContext) {
     documents: () => [...liveDocs.values()].map(({ id, generation }) => ({ id, generation })),
     taskArchive: {
       runtime: () => ({ busy: () => false, waiting: () => false, pending: async () => false }),
-      remoteUnknown: () => state.remoteUnknown,
+      remoteProtection: () => ({ viewed: new Set(), remoteUnknown: state.remoteUnknown }),
+      hostDrafts: () => [],
+      onRemoteProtectionRelaxed: () => () => {},
       canRun: () => true,
       publish: event => { state.pushed.push(event); },
       warn() {},

@@ -1210,6 +1210,10 @@ function isAutomaticOriginItem(item: AgentInputQueuedMessage | null | undefined)
   return !isManualSchedulerContinuation(item) && isAutomaticInputOriginKind(item?.origin?.kind);
 }
 
+function hasPendingUserInput(state: SessionInputState | undefined): boolean {
+  return state?.pendingQueue.some(item => !isAutomaticOriginItem(item) && !item.originalSyntheticTrigger) === true;
+}
+
 const manualSchedulerContinuation = Symbol('manual-scheduler-continuation');
 const startupInterruptedContinuation = Symbol('startup-interrupted-continuation');
 export function markManualSchedulerContinuation(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
@@ -9999,13 +10003,27 @@ export class AgentInputCoordinator {
     }
     const reason = active.item.sharedTaskAuthor ? 'inbound-shared-turn'
       : isRemoteRunEndedContinuationPrompt(active.item.text) ? 'continuation-already-used'
-        : state?.pendingQueue.some(item => !isAutomaticOriginItem(item) && !item.originalSyntheticTrigger) ? 'pending-user-input'
+        : hasPendingUserInput(state) ? 'pending-user-input'
           : undefined;
     if (reason) {
       onRejected?.(reason);
       return null;
     }
     return { generation: active.generation, clientId: active.item.clientId };
+  }
+
+  isUnclaimedRemoteTurn(sessionId: string): boolean {
+    const state = this.states.get(sessionId);
+    if (state?.activeTurn || hasPendingUserInput(state)
+      || state?.queueInteractionLocks.includes('execution-pause')) return false;
+    return !this.rememberedDirectInputNeedsIdleQueue(sessionId, state);
+  }
+
+  private rememberedDirectInputNeedsIdleQueue(sessionId: string, state: SessionInputState | undefined): boolean {
+    const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
+    const hasRememberedDirectInput = Boolean(runtime && this.directInputReceipts.has(runtime));
+    return hasRememberedDirectInput
+      && Boolean(state?.pendingQueue.length || state?.recovery || state?.queuePaused || state?.queueAbortPending);
   }
 
   remoteReadSchedulerOrigin(sessionId: string, owner: SuppressedTurnErrorOwner): AgentInputQueuedMessage['origin'] {

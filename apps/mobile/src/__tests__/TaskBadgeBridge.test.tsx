@@ -264,6 +264,32 @@ it('follows Mobile Home filters locally, ignores unfiltered server totals, and r
   }
 });
 
+it.each([
+  ['completed', 1], ['needs-interaction', 2], ['error', 2],
+] as const)('counts only actionable cross-computer worker badge states under a device filter: %s', async (phase, count) => {
+  const deviceId = 'mac-studio';
+  await saveHomeViewPreferences({ selectedDevice: { deviceId, name: 'Studio' } });
+  const normal = makeSession('visible');
+  const worker = makeSession('delegated', {
+    orcaRole: null,
+    orcaRemoteLead: { leadDeviceId: 'other', leadDeviceName: 'Other', leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'Worker' },
+  });
+  receiveHomeList(deviceId, 'Studio', [normal, worker]);
+  remoteSessionStore.applyRemotePush(deviceId, SESSION_ACTIVITY_CHANNEL, {
+    sessionId: normal.id, phase: 'completed', attention: true,
+  });
+  remoteSessionStore.applyRemotePush(deviceId, SESSION_ACTIVITY_CHANNEL, {
+    sessionId: worker.id, phase, attention: true,
+    ...(phase === 'needs-interaction' ? { interactionKind: 'ask_user_question' } : {}),
+  });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.badge).toHaveBeenLastCalledWith(count);
+    expect(h.fetch).not.toHaveBeenCalled();
+  } finally { await act(async () => root.unmount()); }
+});
+
 it('preserves existing badge while offline or cache-seeded under filters, and clears immediately in archived view', async () => {
   await saveHomeViewPreferences({ selectedDevice: { deviceId: 'mac-studio', name: 'Mac Studio' } });
   h.link.status = 'offline';
