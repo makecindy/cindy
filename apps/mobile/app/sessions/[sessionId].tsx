@@ -84,6 +84,8 @@ import {
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { CompanionThreadRoot } from '@/session/CompanionThreads';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
+import { companionEntryUsesReadMark, useCompanionEntry } from '@/session/companionEntryPosition';
+import { peekRemoteResourceReadAt } from '@/device-link/remoteResourceCache';
 import { MakerMemoryEntrySheet, type MobileMemoryEntryTarget } from '@/session/MakerMemoryEntrySheet';
 import { CompanionHeader } from '@/session/CompanionHeader';
 import { usePartnerConversationVisit } from '@/session/partnerConversationVisits';
@@ -130,6 +132,7 @@ import {
   Camera,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronUp,
   Ellipsis,
@@ -144,7 +147,6 @@ import {
   Mic,
   Pencil,
   Plus,
-  RefreshCw,
   Settings,
   Square,
   Target,
@@ -162,7 +164,7 @@ import { renderConversationShareHtmlToPng } from 'xdt-screenshot-monitor';
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useTaskLiveScreens } from '@/remote-desktop/useTaskLiveScreens';
 import { liveScreenParam } from '@/remote-desktop/liveScreen';
-import { memo, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject, type SetStateAction } from 'react';
+import { memo, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject, type SetStateAction } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -258,7 +260,7 @@ import {
   runSessionPendingInteractionsSnapshotSingleFlight,
   runSessionProjectionSnapshotSingleFlight,
 } from '@/device-link/sessionSnapshotSingleFlight';
-import { isSessionReadingTailFresh, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
+import { isSessionReadingTailFresh, readReplacementCoveringSends, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import {
   isExplicitRemoteNotFoundError,
   isWorktreeChannelNotAllowedError,
@@ -291,6 +293,7 @@ import {
   type SideChatCloseOutcome,
 } from '@/session/sideChatClose';
 import { SideChatsSheet } from '@/session/SideChatsSheet';
+import { resolveSideChatEntry } from '@/session/sideChatEntry';
 import { useSideChatCount } from '@/session/useSideChatCount';
 import { SessionTaskLayout, type SessionTaskChrome } from '@/session/SessionTaskLayout';
 import { buildMobileSessionRenderWindow, mobileSessionHistoryBoundary } from '@/session/mobileHistoryRender';
@@ -958,6 +961,7 @@ import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents
 import { buildSessionNativeShellLayout } from '@/session/mobileNativeShellLayout';
 import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
 import { SessionFloatingDrawer } from '@/session/SessionTaskDrawer';
+import { SessionSyncPanel } from '@/session/SessionSyncPanel';
 import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import {
@@ -966,10 +970,12 @@ import {
   stackBackMatchesTaskListReturn,
   pushSessionDrillDown,
   switchDrawerSessionInPlace,
+  switchSideChatInPlace,
   taskListSessionTarget,
   type SessionRouteParamsNavigation,
 } from '@/session/sessionDrawerNavigation';
 import {
+  findStackedSessionRoute,
   navigateToCollabSession,
   resolveOrcaSourceSessionTarget,
   type CollabSessionStateLike,
@@ -1808,7 +1814,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const sideChatClosingIdsRef = useRef(new Set<string>());
   const sideChatMenuPendingRef = useRef<PendingSideChatMenuState>({ pending: false });
   const sideChatCreatingRef = useRef(false);
+  const sideChatEnteringRef = useRef(false);
+  const sideChatEnteringTokenRef = useRef(0);
+  const [sideChatEntering, setSideChatEntering] = useState(false);
   useEffect(() => {
+    sideChatEnteringTokenRef.current += 1;
+    sideChatEnteringRef.current = false;
+    setSideChatEntering(false);
     setSideChatsOpen(false);
     setSideChatClosing(sideChatClosingIdsRef.current.has(sessionId));
     sideChatMenuPendingRef.current.pending = false;
@@ -2648,6 +2660,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     false,
   );
   const lastAckKeyRef = useRef<string | null>(null);
+  const companionReadable = companionResource?.ref.kind === 'bot' && companionEntryUsesReadMark({
+    companionChat,
+    readOnly: !!companionEntry.readOnly,
+    thread: !!(companionEntry.threadRootSessionId || companionEntry.threadRootClientId),
+  });
+  const companionHistoryEntry = useCompanionEntry(
+    JSON.stringify([auth.accountGeneration, deviceId, sessionId]),
+    companionChat,
+    companionReadable ? companionResource.display.lastReadAt : undefined,
+    companionReadable ? peekRemoteResourceReadAt(auth.user?.id ?? '', deviceId, companionResource.ref.id) : undefined,
+    companionEntry.ready,
+  );
   const permanentReadFailureRef = useRef<{ owner: ReturnType<typeof getMobileAuthOwner>; key: string; epoch: number } | null>(null);
   const sessionResourceCards = useSessionResourceCards(
     deviceId, deviceName, sessionId, currentSession?.source, remoteSessionRunning,
@@ -4721,6 +4745,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           subscriptionIdentity: ackAtReadStart,
         });
       let usedHistoryView = false;
+      const replacement = options.replaceMessages ? remoteSessionStore.trackMessageReplacement(deviceId, sessionId) : null;
       if (!earlyPage || ackAtReadStart !== null) finishTaskSync?.sending();
       const messageRead = syncSessionMessageWindow({
         historyConfirmation: {
@@ -4751,16 +4776,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             return { messages: [], limit: 20, reducedByPayloadTooLarge: false };
           }
           if (viewState.error && !isHistoryViewUnavailable(viewState.error)) throw viewState.error;
-          const latest = await retryRead(() => listMessagesWithPayloadRetry(
-          (limit) => runSessionMessagesSnapshotSingleFlight(
-            snapshotScope,
-            limit,
-            { kind: 'detail', generation: messageAuthority.generation },
-            () => maker.listMessages(sessionId, { limit }),
-          ),
-          isReopen ? REOPEN_MESSAGE_WINDOW_LIMITS : undefined,
-        ));
-          if (options.replaceMessages) return latest;
+          const readPage = () => retryRead(() => listMessagesWithPayloadRetry(
+            (limit) => {
+              replacement?.begin();
+              return runSessionMessagesSnapshotSingleFlight(
+                snapshotScope,
+                limit,
+                { kind: 'detail', generation: messageAuthority.generation },
+                () => maker.listMessages(sessionId, { limit }),
+              );
+            },
+            isReopen ? REOPEN_MESSAGE_WINDOW_LIMITS : undefined,
+          ));
+          if (replacement) {
+            return readReplacementCoveringSends({
+              baseline: storedMessagesAtStart,
+              storedRows: () => remoteSessionStore.getMessages(sessionId),
+              read: readPage,
+              isCurrent,
+            });
+          }
+          const latest = await readPage();
           return bridgeLatestMessagePage(latest, {
             needsBridge: (rows, more) =>
               remoteSessionStore.latestMessageWindowNeedsBridge(sessionId, rows, more),
@@ -4776,10 +4812,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             messageWindowReconciledRef.current = true;
             return;
           }
-          const historyPage: RemoteMessage[] = Array.isArray(history.messages) ? history.messages : [];
+          const rows: RemoteMessage[] = Array.isArray(history.messages) ? history.messages : [];
+          const historyPage = replacement ? replacement.reconcile(rows) : rows;
           const moreBeyondWindow = shouldKeepOlderMessagesAffordance(history);
-          if (options.replaceMessages) {
+          if (replacement) {
             remoteSessionStore.setMessages(sessionId, historyPage, { authority: messageAuthority });
+            replacement.release();
           } else {
             remoteSessionStore.setLatestMessageWindow(sessionId, historyPage, {
               authority: messageAuthority,
@@ -4801,7 +4839,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ));
           }
         },
-      });
+      }).finally(() => replacement?.release());
       const commitRead = <T,>(phase: string, read: () => Promise<T>, commit: (value: T) => void | boolean) => {
         const startedAt = Date.now();
         return runConnectionScopedSessionMetadataRead(() => retryRead(read), isCurrent, (value) => {
@@ -6132,15 +6170,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     sessionId,
   ]);
 
-  const canUseSideChats = !!currentSession && !sessionManagedByHost && !currentSession.remoteHostId
-    && !isSharedTaskPeer(deviceId) && !['bot', 'review'].includes(currentSession.source ?? '')
-    && !currentSession.pendingLocalCreation;
+  const supportsSideChats = !!currentSession && !sessionManagedByHost && !currentSession.remoteHostId
+    && !isSharedTaskPeer(deviceId) && !['bot', 'review'].includes(currentSession.source ?? '');
+  const canUseSideChats = supportsSideChats && !currentSession.pendingLocalCreation;
+  const insideSideChat = currentSession?.source === 'side-chat';
+  const sideChatMainId = insideSideChat ? (currentSession.parentSessionId ?? '') : sessionId;
   const readSideChatDraftIds = useCallback(
-    (hostIds?: ReadonlySet<string>) => readPendingSideChatIds(deviceId, sessionId, hostIds),
-    [deviceId, sessionId],
+    (hostIds?: ReadonlySet<string>) => readPendingSideChatIds(deviceId, sideChatMainId, hostIds),
+    [deviceId, sideChatMainId],
   );
-  const sideChatCount = useSideChatCount({ deviceId, sessionId, maker, owner: outboxOwner,
-    enabled: !creationBlocksReads && canUseSideChats && currentSession?.source !== 'side-chat',
+  const sideChatCount = useSideChatCount({ deviceId, sessionId: sideChatMainId, maker, owner: outboxOwner,
+    enabled: !!sideChatMainId && (insideSideChat ? supportsSideChats : !creationBlocksReads && canUseSideChats),
     remoteAvailable: remoteHistoryAvailable,
     refreshKey: `${connectionEpoch}:${sideChatsOpen}`,
     readPendingIds: readSideChatDraftIds,
@@ -6153,15 +6193,30 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   [deviceId, invoke]);
   const sideChatSummaryAvailable = !companionChat && !shareSelectionActive
     && sessionOperationLayout.composerSlot === 'editable';
-  const useSideChatPickerFallback = !remoteHistoryAvailable || (!sideChatSummaryAvailable && sideChatCount > 0);
-  const openSideChat = useCallback((row: RemoteSession) => {
+  const openSideChat = useStableCallback((row: RemoteSession) => {
     if (!messageScreenFocusedRef.current || !isMobileAuthOwnerCurrent(outboxOwner)) return;
     const cached = row.pendingLocalCreation && remoteSessionStore.getSessions().find(s => s.id === row.id
       && (s.deviceLinkDeviceId === deviceId || s.canonicalDeviceId === deviceId));
     if (!cached) remoteSessionStore.upsertDeviceSession(deviceId, deviceName, row);
     Keyboard.dismiss();
-    openCollabSession(row.id, undefined, row.pendingLocalCreation);
-  }, [deviceId, deviceName, openCollabSession, outboxOwner]);
+    const target = { sessionId: row.id, deviceId, deviceName };
+    const switchesPeer = insideSideChat && row.source === 'side-chat' && row.id !== sessionId
+      && !hasAttachmentInput() && attachmentsRef.current.length === 0
+      && !(queueEditingRef.current?.stashedAttachments.length) && !findStackedSessionRoute(navigation.getState(), target);
+    if (!switchesPeer) {
+      openCollabSession(row.id, undefined, row.pendingLocalCreation);
+      return;
+    }
+    const switchPeer = () => {
+      discardAllPendingUploadsForScopeChange();
+      discardSessionComposerAttachmentStateRef.current();
+      switchSideChatInPlace(navigation, params, {
+        ...target,
+        ...(row.pendingLocalCreation ? { focusComposerRequestKey: row.id } : {}),
+      });
+    };
+    if (!deferSendNavigation(switchPeer)) switchPeer();
+  });
   const createSideChat = useCallback(async (quoteText?: string, draft?: ComposerDocument, pickerParent?: RemoteSession): Promise<RemoteSession | null> => {
     if (!canUseSideChats || !currentSession || sideChatCreatingRef.current) return null;
     const parentId = currentSession.source === 'side-chat' ? currentSession.parentSessionId : sessionId;
@@ -6191,23 +6246,50 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [canUseSideChats, capabilities?.supportsSideChatChildId, cleanupDiscardedSideChat, currentSession, deviceId, deviceName, maker, sessionId, sideChatParent, t]);
   const readSideChatDrafts = useCallback((parent: RemoteSession, hostIds: ReadonlySet<string>) =>
     readPendingSideChats(parent, deviceId, hostIds), [deviceId]);
-  const askInSideChat = useCallback((text?: string) => {
-    void createSideChat(text).then((child) => {
-      if (child && messageScreenFocusedRef.current) openSideChat(child);
-    });
+  const askInSideChat = useCallback(async (text?: string): Promise<void> => {
+    const child = await createSideChat(text);
+    if (child && messageScreenFocusedRef.current) openSideChat(child);
   }, [createSideChat, openSideChat]);
-  const sideChatMenuTargetRef = useRef({
-    canUseSideChats,
-    usePickerFallback: useSideChatPickerFallback,
-    session: currentSession,
-    askInSideChat,
+  const openSideChatList = useCallback(() => {
+    Keyboard.dismiss();
+    setModelSheetOpen(false);
+    setSideChatsOpen(true);
+  }, []);
+  const runSideChatEntry = useStableCallback((enter: () => Promise<void>) => {
+    if (sideChatEnteringRef.current) return;
+    const token = ++sideChatEnteringTokenRef.current;
+    sideChatEnteringRef.current = true;
+    const slow = setTimeout(() => {
+      if (sideChatEnteringTokenRef.current === token) setSideChatEntering(true);
+    }, 200);
+    void enter().finally(() => {
+      clearTimeout(slow);
+      if (sideChatEnteringTokenRef.current !== token) return;
+      sideChatEnteringRef.current = false;
+      setSideChatEntering(false);
+    });
   });
-  sideChatMenuTargetRef.current = {
-    canUseSideChats,
-    usePickerFallback: useSideChatPickerFallback,
-    session: currentSession,
-    askInSideChat,
-  };
+  const createPeerSideChat = useStableCallback(() => runSideChatEntry(() => askInSideChat()));
+  const enterSideChat = useStableCallback(() => {
+    if (!canUseSideChats || !currentSession) return;
+    const authority = messageAuthorityRef.current;
+    runSideChatEntry(async () => {
+      const entry = await resolveSideChatEntry({
+        parent: currentSession,
+        deviceId,
+        maker,
+        remoteAvailable: remoteHistoryAvailable,
+        readPending: readSideChatDrafts,
+      }).catch(() => ({ kind: 'list' as const }));
+      if (outboxSessionAliveRef.current !== sessionId || !messageScreenFocusedRef.current
+        || messageAuthorityRef.current !== authority) return;
+      if (entry.kind === 'open') openSideChat(entry.row);
+      else if (entry.kind === 'create') await askInSideChat();
+      else openSideChatList();
+    });
+  });
+  const sideChatMenuTargetRef = useRef({ canUseSideChats, session: currentSession });
+  sideChatMenuTargetRef.current = { canUseSideChats, session: currentSession };
   const handleSessionMenuClosed = useCallback(() => {
     const shortcut = pendingShortcut.current;
     pendingShortcut.current = null;
@@ -6220,16 +6302,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       void jumpToQuestion(question.clientId);
     }
     const action = consumePendingSideChatMenuAction(sideChatMenuPendingRef.current, sideChatMenuTargetRef.current);
-    if (action === 'create') {
-      sideChatMenuTargetRef.current.askInSideChat();
-    } else if (action === 'picker') {
-      setSideChatsOpen(true);
-    }
+    if (action === 'enter') enterSideChat();
+    else if (action === 'list') openSideChatList();
     if (sessionSearchPendingOpen) {
       setSessionSearchPendingOpen(false);
       setSearchOpen(true);
     }
-  }, [sessionSearchPendingOpen, deviceId, sessionId, jumpToQuestion, shortcutScope, taskTools.actions]);
+  }, [sessionSearchPendingOpen, deviceId, sessionId, enterSideChat, jumpToQuestion, openSideChatList, shortcutScope, taskTools.actions]);
   const selectSlashCommand = useCallback((command: MobileSlashCommand) => {
     pendingSkillSelectionRef.current = command.kind === 'agent-skill'
       ? { name: command.name, sid: sessionId }
@@ -14614,6 +14693,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ) : sessionOperationLayout.composerSlot === 'missing-session' && remoteUnavailableReason ? (
             <SessionSyncPlaceholder
               loading={loading}
+              topInset={messageListTopOverlayHeight}
               onSync={composerRemoteUnavailableReason
                 ? () => void requestSync({ reason: 'manual', replaceMessages: false })
                 : undefined}
@@ -14656,7 +14736,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     companionThreadOptions={companionThreadOptions} conversationHeader={companionThreadRoot}
                     onOpenCompanionSettings={openCompanionSettings}
                     onOpenMemoryEntry={deviceId && !isSharedTaskPeer(deviceId) ? openMemoryEntry : undefined}
-                    onCompanionReadThrough={companionChat ? companionEntry.markReadThrough : undefined} companionWorkingLabel={companionWorkGroupLabel}
+                    onCompanionReadThrough={companionChat ? companionEntry.markReadThrough : undefined}
+                    companionEntry={companionHistoryEntry} companionWorkingLabel={companionWorkGroupLabel}
                     companionAttentionLabel={activePendingKind ? (companionWorkGroupLabel ?? undefined)
                               : undefined}
                     companionAvatar={companionReplyAvatar}
@@ -15294,9 +15375,41 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       pressed && styles.collabBarPressed,
                     ]}
                     testID="session.sideChat.returnMain">
-                    <MessagesSquare color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                    <ChevronLeft color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
                     <Text numberOfLines={1} style={styles.queueEditBarText}>{t('session.sideChat.returnMain')}</Text>
-                    <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                  </Pressable>
+                  {sideChatCount > 1 ? (
+                    <>
+                      <View style={styles.sideChatActionBarDivider} />
+                      <Pressable
+                        accessibilityLabel={t('session.sideChat.summary', { count: sideChatCount })}
+                        accessibilityRole="button"
+                        onPress={openSideChatList}
+                        style={({ pressed }) => [styles.sideChatActionBarControl, pressed && styles.collabBarPressed]}
+                        testID="session.sideChat.switch"
+                      >
+                        <MessagesSquare color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                        <Text numberOfLines={1} style={styles.sideChatActionBarCount}>{sideChatCount}</Text>
+                      </Pressable>
+                    </>
+                  ) : null}
+                  <View style={styles.sideChatActionBarDivider} />
+                  <Pressable
+                    accessibilityLabel={t('session.sideChat.create')}
+                    accessibilityRole="button"
+                    accessibilityState={{ busy: sideChatEntering, disabled: !canUseSideChats || sideChatEntering }}
+                    disabled={!canUseSideChats || sideChatEntering}
+                    onPress={createPeerSideChat}
+                    style={({ pressed }) => [
+                      styles.sideChatActionBarControl,
+                      pressed && styles.collabBarPressed,
+                      !canUseSideChats && styles.sideChatActionBarDisabled,
+                    ]}
+                    testID="session.sideChat.createBar"
+                  >
+                    {sideChatEntering
+                      ? <ActivityIndicator color={colors.textSecondary} size="small" />
+                      : <Plus color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />}
                   </Pressable>
                   {canCloseCurrentSideChat ? (
                     <>
@@ -15467,16 +15580,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <Text style={styles.queueEditBarText}>{composerAgentAuthHint}</Text>
                 </View>
               ) : null}
-              {sideChatCount > 0 && sideChatSummaryAvailable ? (
+              {sideChatCount > 0 && !insideSideChat && sideChatSummaryAvailable ? (
                 <Pressable accessibilityRole="button" accessibilityLabel={t('session.sideChat.summary', { count: sideChatCount })}
-                  onPress={() => { Keyboard.dismiss(); setModelSheetOpen(false); setSideChatsOpen(true); }}
+                  accessibilityState={{ busy: sideChatEntering }}
+                  onPress={enterSideChat}
                   style={({ pressed }) => [styles.queueEditBar,
                     { marginHorizontal: composerTouchLayout.composerPaddingHorizontal },
                     pressed && styles.collabBarPressed]}
                   testID="session.sideChat.bar">
                   <MessagesSquare size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
                   <Text numberOfLines={1} style={styles.queueEditBarText}>{t('session.sideChat.summary', { count: sideChatCount })}</Text>
-                  <ChevronRight size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+                  {sideChatEntering
+                    ? <ActivityIndicator color={colors.textTertiary} size="small" />
+                    : <ChevronRight size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />}
                 </Pressable>
               ) : null}
               {companionChat && pendingCompanionReplyQuote && sessionId && !shareSelectionActive
@@ -17101,39 +17217,8 @@ function SessionSearchSheet({
   );
 }
 
-function SessionSyncPlaceholder({
-  loading,
-  onSync,
-}: {
-  loading: boolean;
-  onSync?: () => void;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  const { colors } = useTheme();
-  const { t } = useTranslation();
-  return (
-      <View style={styles.sessionSyncPlaceholder} testID="session.unsyncedState">
-      <View style={styles.sessionSyncRow}>
-        <Text style={styles.sessionSyncTitle}>{loading ? t('session.screen.syncingSession') : t('session.screen.awaitingSync')}</Text>
-        {onSync ? (
-          <RouteActionButton
-            accessibilityLabel={t('session.screen.resync')}
-            disabled={loading}
-            hitSlop={7}
-            onPress={onSync}
-            style={styles.sessionSyncButton}
-            testID="session.unsyncedSyncButton"
-          >
-            {loading ? (
-              <ActivityIndicator color={colors.textSecondary} size="small" />
-            ) : (
-              <RefreshCw color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-            )}
-          </RouteActionButton>
-        ) : null}
-      </View>
-    </View>
-  );
+function SessionSyncPlaceholder(props: Omit<ComponentProps<typeof SessionSyncPanel>, 'ActionButton'>) {
+  return <SessionSyncPanel {...props} ActionButton={RouteActionButton} />;
 }
 
 function MessageHistoryToggle({
@@ -17730,6 +17815,22 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     height: 18,
     width: StyleSheet.hairlineWidth,
   },
+  sideChatActionBarControl: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: spacing.xs,
+    justifyContent: 'center',
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: spacing.sm,
+  },
+  sideChatActionBarCount: {
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    fontVariant: ['tabular-nums'],
+    fontWeight: fontWeight.medium,
+    lineHeight: lineHeight.caption,
+  },
   sideChatActionBarClose: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -17947,34 +18048,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     fontWeight: fontWeight.medium,
-  },
-  sessionSyncPlaceholder: {
-    flex: 1,
-    justifyContent: 'flex-start',
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.lg,
-  },
-  sessionSyncRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: spacing.sm,
-  },
-  sessionSyncTitle: {
-    alignSelf: 'center',
-    color: colors.textPrimary,
-    flex: 1,
-    fontSize: typeScale.caption,
-    lineHeight: lineHeight.caption,
-    fontWeight: fontWeight.regular,
-  },
-  sessionSyncButton: {
-    alignItems: 'center',
-    borderColor: colors.borderStrong,
-    borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    justifyContent: 'center',
-    height: 30,
-    width: 30,
   },
   historyToggle: {
     alignItems: 'center',
