@@ -3,6 +3,7 @@ import { useModelViewer } from '@/components/chat/useModelViewer';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { Tip } from '@/components/ui/tooltip';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import {
   isRemoteMediaUrl,
@@ -101,7 +102,7 @@ export function MediaPreviewTabBody({
           />
           <div
             role="status"
-            className="absolute bottom-6 flex items-center gap-3 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-2 text-sm text-[var(--text-secondary)] shadow-[var(--shadow-menu)]"
+            className="absolute bottom-6 flex items-center gap-3 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-2 text-sm text-[var(--text-secondary)] shadow-[shadow:var(--shadow-menu)]"
           >
             <span>{t(unavailable.model)}</span>
             {retryControl}
@@ -118,6 +119,7 @@ export function MediaPreviewTabBody({
   }
 
   const Player = state.kind === 'audio' ? 'audio' : 'video';
+  const zoomLabel = t(actualSize ? 'attachmentPreview.fit' : 'attachmentPreview.actualSize');
   return (
     <div className="flex min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain">
       {state.kind === 'model' ? (
@@ -138,19 +140,21 @@ export function MediaPreviewTabBody({
           onError={() => setFailed(true)}
         />
       ) : (
-        <button
-          type="button"
-          aria-label={t(actualSize ? 'attachmentPreview.fit' : 'attachmentPreview.actualSize')}
-          className={actualSize ? 'm-auto shrink-0 cursor-zoom-out' : 'h-full w-full cursor-zoom-in'}
-          onClick={() => setActualSize(!actualSize)}
-        >
-          <img
-            src={src}
-            alt={state.name}
-            className={actualSize ? 'max-w-none' : 'h-full w-full object-contain'}
-            onError={() => setFailed(true)}
-          />
-        </button>
+        <Tip text={zoomLabel}>
+          <button
+            type="button"
+            aria-label={zoomLabel}
+            className={actualSize ? 'm-auto shrink-0 cursor-zoom-out' : 'h-full w-full cursor-zoom-in'}
+            onClick={() => setActualSize(!actualSize)}
+          >
+            <img
+              src={src}
+              alt={state.name}
+              className={actualSize ? 'max-w-none' : 'h-full w-full object-contain'}
+              onError={() => setFailed(true)}
+            />
+          </button>
+        </Tip>
       )}
     </div>
   );

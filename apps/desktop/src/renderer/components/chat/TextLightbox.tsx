@@ -111,6 +111,10 @@ type LoadState =
   | { phase: 'oversize'; size: number; limitMb: number }
   | { phase: 'error'; message: string };
 
+function hasInitialLineTarget(initialLine?: number): boolean {
+  return initialLine != null && Number.isFinite(initialLine) && initialLine >= 1;
+}
+
 export function TextLightbox(props: TextLightboxProps) {
   const collection = useContext(ActivePreviewCollection);
   const disabled = useAutoSidebarPreviewDisabled();
@@ -122,6 +126,7 @@ export function TextLightbox(props: TextLightboxProps) {
     !props.forceModal &&
     !disabled &&
     !collection &&
+    !hasInitialLineTarget(props.initialLine) &&
     getMediaPreviewOpenPreference() === 'sidebar';
   const directTarget = isDirectSidebarFileCandidate(props.filePath)
     ? resolveSidebarFileTarget({
@@ -275,6 +280,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       !forceModal &&
       !disabled &&
       !collection &&
+      targetLine === null &&
       getMediaPreviewOpenPreference() === 'sidebar' &&
       deferredSidebarTarget !== null,
     open: (isCurrent) => openResolvedFileInSidebar(deferredSidebarTarget!, isCurrent),

@@ -333,3 +333,18 @@ it('auto-opens video, audio, 3D model, and previewable files in sidebar when pre
     { kind: 'file-browser', state: { selectedFilePath: 'docs/spec.pdf' } },
   ]);
 });
+
+it('retains modal preview for line-qualified text references even when preference is sidebar', async () => {
+  localStorage.setItem(MEDIA_PREVIEW_OPEN_STORAGE_KEY, 'sidebar');
+  _resetMediaPreviewOpenPreferenceForTests();
+  const closeDoc = vi.fn();
+  render(
+    <ChatSessionFileProvider value={{ sessionId: 's', workingDir: '/work', origin: { kind: 'local' } }}>
+      <TextLightbox filePath="/work/src/app.ts" fileName="app.ts" initialLine={42} onClose={closeDoc} />
+    </ChatSessionFileProvider>,
+    { wrapper: Tooltip.Provider },
+  );
+  await waitFor(() => expect(document.querySelector('[data-text-lightbox-overlay]')).not.toBeNull());
+  expect(closeDoc).not.toHaveBeenCalled();
+  expect(getBucket('s').tabs).toEqual([]);
+});

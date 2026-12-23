@@ -194,6 +194,7 @@ export const personalizationDetailsSettings = defineSettings({
     targetId: 'settings-link-open-preview',
     titleKey: 'settings.linkOpen.preview.label',
     sectionKey: 'settings.sections.linkOpen',
+    keywordKeys: ['settings.linkOpen.preview.ariaLabel'],
     aliases: [
       'media preview',
       'file preview',
