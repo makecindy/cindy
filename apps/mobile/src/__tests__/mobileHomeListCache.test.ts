@@ -1098,6 +1098,97 @@ describe('cached Home display order', () => {
       await clearCachedHomeListSnapshot();
     }
   });
+
+  it('filters an in-flight deep-link read after deletion and preserves the same ID in another scope', async () => {
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const {
+      __testing,
+      cacheHomeListSnapshot,
+      findCachedHomeSession,
+      getHomeDeviceDirectoryScopeKey,
+      removeDeletedHomeDevice,
+    } = await import('@/session/mobileHomeListCache');
+    const accountId = 'delayed-deep-link-deletion';
+    const accountKey = 'global:delayed-deep-link-deletion';
+    const relay = {
+      relayId: 'delayed-deep-link-relay',
+      name: 'Delayed deep link relay',
+      baseUrl: 'https://delayed-deep-link-relay.example.invalid',
+      credential: null,
+      signing: null,
+    };
+    setActiveSelfHostedRelay(null);
+    const officialScope = getHomeDeviceDirectoryScopeKey(accountKey);
+    await cacheHomeListSnapshot(accountId, [makeSession('same-task', 'shared-device')], officialScope);
+    setActiveSelfHostedRelay(relay);
+    const relayScope = getHomeDeviceDirectoryScopeKey(accountKey);
+    await cacheHomeListSnapshot(accountId, [makeSession('same-task', 'shared-device')], relayScope);
+    setActiveSelfHostedRelay(null);
+    const officialKey = __testing.storageKeyForUser(accountId, officialScope);
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    let delayed = true;
+    const getItemSpy = vi.spyOn(storage, 'getItem').mockImplementation(async (key) => {
+      const stale = store.get(key) ?? null;
+      if (key === officialKey && delayed) {
+        delayed = false;
+        readStarted.resolve();
+        await releaseRead.promise;
+        return stale;
+      }
+      return stale;
+    });
+    try {
+      const lookup = findCachedHomeSession(accountId, 'same-task', officialScope);
+      await readStarted.promise;
+      await removeDeletedHomeDevice(accountId, 'shared-device', officialScope);
+      releaseRead.resolve();
+
+      await expect(lookup).resolves.toBeNull();
+      await expect(findCachedHomeSession(accountId, 'same-task', relayScope)).resolves.toMatchObject({
+        deviceId: 'shared-device',
+      });
+    } finally {
+      releaseRead.resolve();
+      getItemSpy.mockRestore();
+    }
+  });
+
+  it('filters a prefetched stale deep-link read after a queued deletion completes', async () => {
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const {
+      cacheHomeListSnapshot,
+      findCachedHomeSession,
+      getHomeDeviceDirectoryScopeKey,
+      prefetchCachedHomeListState,
+      removeDeletedHomeDevice,
+    } = await import('@/session/mobileHomeListCache');
+    const accountId = 'prefetched-deep-link-deletion';
+    const accountKey = 'global:prefetched-deep-link-deletion';
+    const scopeKey = getHomeDeviceDirectoryScopeKey(accountKey);
+    await cacheHomeListSnapshot(accountId, [makeSession('same-task', 'shared-device')], scopeKey);
+
+    const writeStarted = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementationOnce(async (key, value) => {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+      store.set(key, value);
+    });
+    try {
+      const blocker = cacheHomeListSnapshot('other-account', [makeSession('blocker', 'other-device')]);
+      await writeStarted.promise;
+      const removal = removeDeletedHomeDevice(accountId, 'shared-device', scopeKey);
+      prefetchCachedHomeListState(accountId, scopeKey);
+      releaseWrite.resolve();
+      await Promise.all([blocker, removal]);
+
+      await expect(findCachedHomeSession(accountId, 'same-task', scopeKey)).resolves.toBeNull();
+    } finally {
+      releaseWrite.resolve();
+      setItemSpy.mockRestore();
+    }
+  });
 });
 
 describe('scoped Home cache deletion persistence', () => {

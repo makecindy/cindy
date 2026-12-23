@@ -65,6 +65,7 @@ const state = vi.hoisted(() => ({
   confirm: null as (() => void) | null,
   router: { canGoBack: vi.fn(() => true), back: vi.fn(), replace: vi.fn() },
   screenOptions: [] as Array<Record<string, unknown>>,
+  deletedHomeDevices: new Set<string>(),
 }));
 vi.mock('@/session/useCachedCompanionSession', () => ({ useCachedCompanionSession: () => state.cachedCompanion ? { ref: { id: 'bot-a' } } : null }));
 vi.mock('@/session/useCachedSessionHistory', () => ({
@@ -137,6 +138,7 @@ vi.mock('@/components/MobilePrimitives', () => ({
 }));
 vi.mock('@/session/mobileHomeListCache', () => ({
   findCachedHomeSession: (...args: unknown[]) => state.findCachedHomeSession(...args),
+  getHomeDeviceDeletions: () => new Map([...state.deletedHomeDevices].map(deviceId => [deviceId, Symbol()])),
   getHomeDeviceDirectoryScopeKey: (accountKey: string) => JSON.stringify([accountKey, 'official']),
 }));
 vi.mock('@/session/remoteSessionStore', () => ({
@@ -223,6 +225,7 @@ beforeEach(async () => {
   state.pendingDialogueCreation = false;
   state.pendingRecords = [];
   state.confirm = null;
+  state.deletedHomeDevices.clear();
   setMobileAuthOwner('alice', 'global');
   const data = new Map<string, string>();
   state.outbox = createDurableOutbox({
@@ -949,6 +952,17 @@ describe('mobile Cindy Make links', () => {
       deviceLinkDeviceName: 'FastMac',
     }));
     expect(state.maker.getSession).not.toHaveBeenCalled();
+  });
+
+  it('does not probe a desktop deleted in the requested Home scope', async () => {
+    state.deletedHomeDevices.add('deleted-desktop');
+    state.readDeviceList.mockResolvedValue({ devices: [makeDesktopDevice('deleted-desktop')] });
+    const Content = vi.fn(() => createElement('span', {}, 'Composer'));
+
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="deleted-task"><Content /></CindyMakeSessionGate>));
+
+    expect(state.openLink).not.toHaveBeenCalledWith('deleted-desktop');
+    expect(state.invoke).not.toHaveBeenCalledWith('deleted-desktop', expect.anything(), expect.anything(), expect.anything());
   });
 
   it('falls back to other online desktops when the cached desktop reports NOT_FOUND', async () => {

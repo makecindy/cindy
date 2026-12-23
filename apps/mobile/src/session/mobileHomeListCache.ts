@@ -231,22 +231,7 @@ export function prefetchCachedHomeListState(userId: string, scopeKey = userId): 
 }
 
 export async function getCachedHomeListState(userId: string, scopeKey = userId): Promise<CachedHomeListState> {
-  const trimmed = userId.trim();
-  const deletionsAtReadStart = getHomeDeviceDeletions(scopeKey);
-  const key = JSON.stringify([trimmed, scopeKey]);
-  let read: Promise<CachedHomeListState>;
-  await pendingWrite;
-  if (trimmed && prefetchedHomeList?.key === key) {
-    read = prefetchedHomeList.promise;
-    prefetchedHomeList = null;
-  } else {
-    read = readCachedHomeListStateSafely(userId, scopeKey);
-  }
-  const state = await read;
-  const deletions = getHomeDeviceDeletions(scopeKey);
-  return deletionsAtReadStart.size || deletions.size
-    ? { ...state, devices: state.devices.filter(({ deviceId }) => !deletionsAtReadStart.has(deviceId) && !deletions.has(deviceId)) }
-    : state;
+  return readHomeListStateForLookup(userId, scopeKey);
 }
 
 export interface CachedHomeSessionMatch {
@@ -263,10 +248,7 @@ export async function findCachedHomeSession(
   const trimmedUserId = userId.trim();
   const trimmedSessionId = sessionId.trim();
   if (!trimmedUserId || !trimmedSessionId) return null;
-  const key = JSON.stringify([trimmedUserId, scopeKey]);
-  const state = prefetchedHomeList?.key === key
-    ? await prefetchedHomeList.promise
-    : await readCachedHomeListStateSafely(trimmedUserId, scopeKey);
+  const state = await readHomeListStateForLookup(trimmedUserId, scopeKey, false);
   for (const device of state.devices) {
     const session = device.sessions.find((row) => row.id === trimmedSessionId);
     if (session) return { deviceId: device.deviceId, deviceName: device.deviceName, session };
@@ -275,6 +257,40 @@ export async function findCachedHomeSession(
 }
 
 let pendingWrite = Promise.resolve();
+
+function filterHomeListStateForDeletions(
+  state: CachedHomeListState,
+  scopeKey: string,
+  deletionsAtReadStart: ReadonlyMap<string, symbol>,
+): CachedHomeListState {
+  const deletions = getHomeDeviceDeletions(scopeKey);
+  if (!deletionsAtReadStart.size && !deletions.size) return state;
+  return {
+    ...state,
+    devices: state.devices.filter(({ deviceId }) => !deletionsAtReadStart.has(deviceId) && !deletions.has(deviceId)),
+  };
+}
+
+async function readHomeListStateForLookup(
+  userId: string,
+  scopeKey: string,
+  consumePrefetch = true,
+): Promise<CachedHomeListState> {
+  const trimmed = userId.trim();
+  const deletionsAtReadStart = getHomeDeviceDeletions(scopeKey);
+  const key = JSON.stringify([trimmed, scopeKey]);
+  await pendingWrite;
+  const usePrefetch = trimmed.length > 0 && prefetchedHomeList?.key === key;
+  let read: Promise<CachedHomeListState>;
+  if (usePrefetch) {
+    read = prefetchedHomeList!.promise;
+    if (consumePrefetch) prefetchedHomeList = null;
+  } else {
+    read = readCachedHomeListStateSafely(userId, scopeKey);
+  }
+  return filterHomeListStateForDeletions(await read, scopeKey, deletionsAtReadStart);
+}
+
 function enqueueHomeCacheWrite(write: () => Promise<void>, preserveAcrossRouteChange = false): Promise<void> {
   const epoch = writeEpoch;
   const clearEpoch = cacheClearEpoch;

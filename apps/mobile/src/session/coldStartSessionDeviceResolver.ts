@@ -4,7 +4,7 @@ import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 import { retryRemoteSyncRead, waitForRemoteSync } from '@/device-link/remoteSyncTask';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
-import { findCachedHomeSession } from './mobileHomeListCache';
+import { findCachedHomeSession, getHomeDeviceDeletions } from './mobileHomeListCache';
 import type { RemoteSession } from './types';
 
 export const SESSION_DEVICE_PROBE_TIMEOUT_MS = 4_000;
@@ -58,7 +58,7 @@ async function* readSessionDirectories({ signal, isStale, readDeviceList }: Disc
 }
 
 async function probeDevice(
-  { sessionId, openLink, invoke, isStale }: Discovery,
+  { sessionId, scopeKey, openLink, invoke, isStale }: Discovery,
   { deviceId, deviceName }: Candidate,
   signal: AbortSignal,
 ): Promise<Resolution> {
@@ -67,7 +67,8 @@ async function probeDevice(
   const revocation = revokedDevicesStore.getRevocationToken(deviceId);
   const revoked = () => revokedDevicesStore.has(deviceId) || revokedDevicesStore.getRevocationToken(deviceId) !== revocation;
   const assertCurrent = () => {
-    if (controller.signal.aborted || signal.aborted || isStale() || revoked()) throw new Error('Session lookup cancelled');
+    if (controller.signal.aborted || signal.aborted || isStale() || revoked()
+      || getHomeDeviceDeletions(scopeKey).has(deviceId)) throw new Error('Session lookup cancelled');
   };
   signal.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(abort, SESSION_DEVICE_PROBE_TIMEOUT_MS);
@@ -128,14 +129,14 @@ async function probeDirectory(
   tried: Set<string>,
   unavailable: (id: string) => boolean,
 ): Promise<Resolution> {
-  const { signal, isStale } = request;
+  const { signal, isStale, scopeKey } = request;
   const cancelled = () => signal.aborted || isStale();
   let waiting = false;
   let failed = false;
   const candidates: Candidate[] = [];
   for (const { device, canOpen, state } of toDeviceListItems(roster.devices, Date.now(), revokedDevicesStore.getSnapshot())) {
     const id = device.deviceId;
-    if (!id || tried.has(id) || state === 'access_revoked') continue;
+    if (!id || tried.has(id) || state === 'access_revoked' || getHomeDeviceDeletions(scopeKey).has(id)) continue;
     if (!canOpen) {
       waiting = true;
       continue;
@@ -151,7 +152,7 @@ async function probeDirectory(
   const worker = async (): Promise<Match | undefined> => {
     while (!search.signal.aborted && !cancelled() && next < candidates.length) {
       const candidate = candidates[next++];
-      if (revokedDevicesStore.has(candidate.deviceId)) continue;
+      if (revokedDevicesStore.has(candidate.deviceId) || getHomeDeviceDeletions(scopeKey).has(candidate.deviceId)) continue;
       if (unavailable(candidate.deviceId)) {
         tried.delete(candidate.deviceId);
         waiting = true;
