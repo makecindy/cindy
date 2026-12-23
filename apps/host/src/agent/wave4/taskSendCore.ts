@@ -17,6 +17,7 @@ export type OutgoingCopy = Extract<MigrationRecord, { kind: 'outgoing' }> & {
   peerCopyDigest?: string; peerMove?: string; peerWait?: TaskWait; peerWaitError?: string;
   peerGit?: RepositoryProof; peerImages?: string[]; peerBindings?: string;
 };
+export type CopyProgress = NonNullable<TaskMigrationView['progress']>;
 type Guard = (() => void) & { assertDeliveryCurrent?(): void };
 type Reply = { ok: true; result: unknown } | { ok: false; error?: unknown };
 
@@ -25,7 +26,7 @@ export interface TaskCopySourceLink {
   captureRemoteAgentAccess(peer: string, readOnly?: boolean): Guard;
   invokeTaskMigration(device: string, channel: string, args: unknown[], options?: { preSend?(): void }): Promise<Reply>;
   uploadTaskMigrationFile(device: string, body: Buffer,
-    options: { preSend(): void; signal: AbortSignal; handoffId?: string; beforeFinish?(ref: string): void }): Promise<string>;
+    options: { preSend(): void; signal: AbortSignal; handoffId?: string; beforeFinish?(ref: string): void; onProgress?(bytes: number): void }): Promise<string>;
   discardTaskMigrationFile(device: string, ref: string, options: { preSend(): void; signal?: AbortSignal; handoffId?: string }): Promise<unknown>;
   trackTaskMigrationActivity?(admit: boolean): () => void;
 }
@@ -167,6 +168,7 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
   beginUpload(): void;
   beforeReceive(): void;
   settle(record: PendingCopy): Promise<OutgoingCopy>;
+  report?(progress: CopyProgress): void;
 }) {
   const { record, settlement, signal } = input;
   const { link } = settlement;
@@ -186,6 +188,17 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
   });
   await preflightTaskCopy(record, settlement, snapshot.resources, preSend, snapshot.images.length);
   const sending = () => { preSend(); snapshot.checkAssets(); };
+  const totalBytes = snapshot.resources.transferBytes;
+  const startedAt = Date.now();
+  let completed = 0;
+  let sentBytes = 0;
+  const sent = (partBytes: number) => {
+    sentBytes = Math.min(totalBytes, Math.max(sentBytes, completed + partBytes));
+    input.report?.({
+      phase: 'sending', sentBytes, totalBytes, bytesPerSecond: (sentBytes * 1000) / Math.max(1, Date.now() - startedAt),
+    });
+  };
+  sent(0);
   const issued = new Map<string, string>();
   let recorded = false;
   async function uploadPart(part: Buffer): Promise<MigrationFileRef> {
@@ -216,7 +229,10 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
     };
     let ref: string;
     try {
-      ref = await link.uploadTaskMigrationFile(peer, part, Object.freeze({ preSend: sending, signal, handoffId: id, beforeFinish }));
+      ref = await link.uploadTaskMigrationFile(peer, part, Object.freeze({
+        preSend: sending, signal, handoffId: id, beforeFinish,
+        onProgress: (bytes: number) => { if (open) sent(Math.min(size, bytes)); },
+      }));
     } catch (error) {
       open = false;
       if (!attempted) {
@@ -232,6 +248,8 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
       if (!prepared || ref !== prepared) failed();
     } else if (recorded) stage(ref);
     else issued.set(validate(ref), ref);
+    completed += size;
+    sent(0);
     return { ref, sha256, size };
   }
   async function send(bytes: Buffer): Promise<MigrationFile> {
@@ -253,6 +271,7 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
       manifest: await send(snapshot.manifest),
       ...(snapshot.repository && { repository: await send(snapshot.repository) }),
     };
+    input.report?.({ phase: 'finishing', sentBytes, totalBytes, bytesPerSecond: 0 });
     await snapshot.confirm();
     const receive = parseTaskMigrationRequest({ action: 'receive', id, sourceSessionId, targetProject: record.targetProject, files });
     if (receive.action !== 'receive') failed();

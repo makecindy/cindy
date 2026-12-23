@@ -3044,7 +3044,7 @@
       "macRestartNote": "On macOS, restart the app for changes to take effect.",
       "awayGuard": {
         "label": "Use privacy screen instead of locking",
-        "hint": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
+        "hint": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "permission": "Allow Cindy in System Settings > Privacy & Security > Accessibility so it can lock the screen as soon as someone touches this Mac. Until then, the screen sleeps and locks as usual.",
         "preview": "Try it now",
         "previewStarting": "Opening the privacy screen. Once it covers the screen, press any key to test locking.",
@@ -3058,7 +3058,7 @@
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
           "system": "Display-off time"
         },
-        "hintWindows": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
+        "hintWindows": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
