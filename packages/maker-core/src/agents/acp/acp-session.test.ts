@@ -9041,4 +9041,120 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     await standaloneSession.close();
     expect(capabilitiesSeen).toEqual([['agy:agy', ['gemini-4-neon']]]);
   });
+
+  it('distinguishes cross-device ghost tool receipts by device and blocks untargeted fallback from stealing targeted receipts', () => {
+    const bucket = createMcpToolResultBucket();
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', device: 'dev-b', args: { limit: 5 } },
+      fullText: '{"ok":true,"from":"dev-b"}',
+      isError: false,
+    });
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', args: { limit: 5 } },
+      fullText: '{"ok":true,"from":"local"}',
+      isError: false,
+    });
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', device: 'dev-b' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"from":"dev-b"}', isError: false });
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', device: 'dev-c' },
+      }),
+    ).toBeNull();
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: {},
+      }),
+    ).toBeNull();
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"from":"local"}', isError: false });
+
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_list',
+      input: { device: 'dev-b' },
+      fullText: '{"ok":true,"device":"dev-b"}',
+      isError: false,
+    });
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_list',
+        input: {},
+      }),
+    ).toBeNull();
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_list',
+        input: { device: 'dev-b' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"device":"dev-b"}', isError: false });
+
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_manual',
+      input: { query: 'local-only' },
+      fullText: '{"ok":true,"scope":"local"}',
+      isError: false,
+    });
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_manual',
+      input: { device: 'dev-b' },
+      fullText: '{"ok":false,"errorCode":"MANUAL_INVALID_ARGUMENT"}',
+      isError: true,
+    });
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_manual',
+        input: { device: 'dev-b' },
+      }),
+    ).toEqual({ fullText: '{"ok":false,"errorCode":"MANUAL_INVALID_ARGUMENT"}', isError: true });
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_manual',
+        input: { query: 'other-local-query' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"scope":"local"}', isError: false });
+
+    bucket.record({
+      serverName: 'cindy_helper',
+      toolName: 'call_tool',
+      input: { name: 'history', args: { limit: 1 } },
+      fullText: '{"ok":true,"tool":"history"}',
+      isError: false,
+    });
+    expect(
+      bucket.take({
+        serverName: 'cindy_helper',
+        toolName: 'call_tool',
+        input: {},
+      }),
+    ).toEqual({ fullText: '{"ok":true,"tool":"history"}', isError: false });
+  });
 });
