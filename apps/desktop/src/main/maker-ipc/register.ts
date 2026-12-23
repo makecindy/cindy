@@ -19226,6 +19226,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           onPersistenceStarted,
           permissionMode: permissionMode ?? configuredPermission,
           ...(workingDir ? { workingDir } : {}),
+          ...(targetContext?.projectDir ? { projectDir: targetContext.projectDir } : {}),
+          ...(targetContext?.worktreePath && workingDir ? { worktreePath: workingDir } : {}),
           ...(hidden ? { hidden: true } : {}),
           shouldContinue: () => getCurrentDbClientSnapshot() === snapshot && isPluginTaskAuthorized(pluginId) && configurationIsCurrent()
             && (!hidden || ghostDeclaresHiddenTasks(findGhostForInstanceId(pluginId)?.manifest)),
@@ -20038,13 +20040,61 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertProjectDispatch: async (pluginId, taskId) => {
       await pluginTaskServiceForCurrentOwner!().assertDispatch(pluginId, taskId);
     },
-    create: async (pluginId, project, taskId, title, route, guard, autoTitle, permissionMode) => {
+    create: async (pluginId, project, taskId, title, route, guard, autoTitle, permissionMode, worktree) => {
       guard();
-      await pluginTaskServiceForCurrentOwner!().create(pluginId, {
-        requestKey: `target-project:${taskId}`, ...(autoTitle ? { autoTitle: true } : { title }), route,
-        ...(permissionMode !== undefined ? { permissionMode } : {}),
-      }, { taskId, workingDir: project, assertCurrent: guard });
-      guard();
+      let worktreePath: string | undefined;
+      let cleanupWorktree = false;
+      try {
+        if (worktree) {
+          const checked = checkWorktreeBaseRefArg(worktree.baseRef, worktree.useWorktree);
+          if (!checked.ok) throw new PluginTaskError('INVALID_PARAMS', checked.message);
+          if (worktree.useWorktree === true) {
+            cleanupWorktree = true;
+            const prepared = await prepareHandoffWorktree(
+              {
+                getForSession: worktreeManager.getForSession,
+                listAll: worktreeManager.listAll,
+                detectCwd: worktreeManager.detectCwd,
+                suggestName: worktreeManager.suggestName,
+                listBranches: worktreeManager.listBranches,
+                resolveCommit: worktreeManager.revParseCommit,
+                createWorktree: worktreeManager.createWorktreeForHandoff,
+                createId: () => taskId,
+                ...handoffSourceResolvers,
+              },
+              undefined,
+              project,
+              checked.value !== undefined ? { sourceRef: checked.value } : undefined,
+            );
+            if (!prepared.ok) {
+              throw new PluginTaskError('WORKTREE_UNAVAILABLE', checked.value
+                ? `Could not create the worktree from base_ref "${checked.value}": ${prepared.message}`
+                : prepared.message);
+            }
+            worktreePath = prepared.meta.path;
+            guard();
+            if (!(await listPluginTargetCandidates('project')).some(item => item.id === project))
+              throw new PluginTaskError('TARGET_UNAVAILABLE', 'The target project is no longer available');
+            guard();
+          }
+        }
+        await pluginTaskServiceForCurrentOwner!().create(pluginId, {
+          requestKey: `target-project:${taskId}`, ...(autoTitle ? { autoTitle: true } : { title }), route,
+          ...(permissionMode !== undefined ? { permissionMode } : {}),
+        }, {
+          taskId, workingDir: worktreePath ?? project,
+          ...(worktreePath ? { projectDir: project, worktreePath } : {}),
+          assertCurrent: guard,
+        });
+        guard();
+      } catch (error) {
+        if (cleanupWorktree) {
+          await worktreeManager.removeWorktreeForSession(taskId).catch(() => {
+            log.warn('plugin target worktree cleanup failed', { sessionId: taskId, code: 'WORKTREE_CLEANUP_FAILED' });
+          });
+        }
+        throw error;
+      }
     },
     send: async (pluginId, taskId, clientId, text, guard, validateTarget, delivery, images = [], options) => {
       guard();
