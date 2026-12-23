@@ -605,6 +605,45 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     expect(docPlainText(editor)).toBe('bc');
   });
 
+  it('exposes the Visual range to native copy and cut', () => {
+    const editor = track(createTestEditor('<p>alpha beta</p>', true));
+    setCursor(editor, 1);
+    pressKey(editor, 'Escape');
+    pressKey(editor, 'v');
+    pressKey(editor, 'e');
+
+    const dispatchClipboard = (type: 'copy' | 'cut') => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      const data: Record<string, string> = {};
+      Object.defineProperty(event, 'clipboardData', {
+        value: {
+          clearData: () => {
+            for (const key of Object.keys(data)) delete data[key];
+          },
+          setData: (mime: string, value: string) => {
+            data[mime] = value;
+          },
+        },
+      });
+      editor.view.dom.dispatchEvent(event);
+      return { event, data };
+    };
+
+    const copied = dispatchClipboard('copy');
+    expect(copied.event.defaultPrevented).toBe(true);
+    expect(copied.data['text/html']).toBe('alpha');
+    expect(docPlainText(editor)).toBe('alpha beta');
+    expect(getComposerVimYankBuffer().text).toBe('');
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('visual');
+
+    const cut = dispatchClipboard('cut');
+    expect(cut.event.defaultPrevented).toBe(true);
+    expect(cut.data['text/html']).toBe('alpha');
+    expect(docPlainText(editor)).toBe(' beta');
+    expect(getComposerVimYankBuffer().text).toBe('');
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
+  });
+
   it('maps the Visual anchor through document-changing transactions', () => {
     const editor = track(createTestEditor('<p>abc</p>', true));
     setCursor(editor, 4);

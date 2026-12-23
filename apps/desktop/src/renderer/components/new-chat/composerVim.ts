@@ -1620,6 +1620,39 @@ function buildNormalCursorDecorations(
     : DecorationSet.empty;
 }
 
+function handleVisualClipboard(view: EditorView, event: ClipboardEvent, cut: boolean): boolean {
+  const pluginState = composerVimPluginKey.getState(view.state);
+  if (!pluginState?.enabled || pluginState.mode !== 'visual') return false;
+  if (cut && !view.editable) return false;
+  const clipboardData = event.clipboardData;
+  if (!clipboardData) return false;
+  const range = resolveVisualRange(
+    view.state.doc,
+    pluginState.visualAnchor,
+    view.state.selection.head,
+  );
+  if (!range || range.to <= range.from) return false;
+
+  const { dom, text } = view.serializeForClipboard(view.state.doc.slice(range.from, range.to));
+  event.preventDefault();
+  clipboardData.clearData();
+  clipboardData.setData('text/html', dom.innerHTML);
+  if (text !== dom.innerHTML) clipboardData.setData('text/plain', text);
+
+  if (cut) {
+    const tr = closeHistory(view.state.tr).delete(range.from, range.to);
+    tr.setSelection(
+      TextSelection.create(tr.doc, clampCursorAfterEdit(tr.doc, range.from, 'normal')),
+    );
+    tr.setMeta(composerVimPluginKey, {
+      type: 'set-state',
+      next: { mode: 'normal', visualAnchor: null, ...CLEARED_PENDING },
+    } satisfies ComposerVimMeta);
+    view.dispatch(tr.scrollIntoView());
+  }
+  return true;
+}
+
 export interface ComposerVimExtensionOptions {
   enabled: boolean;
   onStateChange?: (snapshot: ComposerVimSnapshot) => void;
@@ -1704,6 +1737,14 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
             const pluginState = composerVimPluginKey.getState(state);
             if (!pluginState) return DecorationSet.empty;
             return buildNormalCursorDecorations(state, pluginState);
+          },
+          handleDOMEvents: {
+            copy(view, event) {
+              return handleVisualClipboard(view, event, false);
+            },
+            cut(view, event) {
+              return handleVisualClipboard(view, event, true);
+            },
           },
         },
         view(editorView) {
