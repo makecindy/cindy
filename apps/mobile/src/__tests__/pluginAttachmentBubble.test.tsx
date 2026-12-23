@@ -110,6 +110,7 @@ import {
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { attachCompanionStartedTasks, companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
 import type { RemoteMessage } from '@/session/types';
+import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 const msg = (id: string, role: RemoteMessage['role'], content: unknown, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ id, clientId: id, sessionId: 's', role, content, toolUseId: null, agentMeta: null, createdAt: '2026-01-01T00:00:00Z', ...extra });
 
 it('keeps dispatch request text separate from a compact, interactive Worker sentence', async () => {
@@ -795,7 +796,7 @@ it.each([
     if (scenario !== 'before mount') {
       if (scenario === 'message link') {
         expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
-        expect(viewportHarness.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ animated: false, index: 1, viewPosition: 0.45 });
+        expect(viewportHarness.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ animated: false, index: 1, viewOffset: 16, viewPosition: 0 });
         viewportHarness.scrollToIndex.mockClear();
       } else {
         expect(viewportHarness.scrollToEnd).toHaveBeenCalled();
@@ -998,6 +999,26 @@ it.each([
 });
 
 describe('companion native read position', () => {
+  it.each([
+    ['ios', false, false],
+    ['ios', true, false],
+    ['android', false, true],
+    ['android', true, false],
+  ] as const)('tracks row visibility on %s with companion=%s when expected', async (os, companion, tracked) => {
+    const { Platform } = await import('react-native');
+    const previous = Platform.OS;
+    try {
+      Object.assign(Platform, { OS: os });
+      const items = buildMobileMessageRenderItems([msg('a', 'assistant', 'Task reply')], { isSessionStreaming: false });
+      renderClient(<MessageRenderer items={items} companion={companion} />);
+      const observers = viewportHarness.list.viewabilityConfigCallbackPairs ?? [];
+      expect(observers.some((pair: { viewabilityConfig: { id: string } }) =>
+        pair.viewabilityConfig.id === 'table-body-viewport')).toBe(tracked);
+    } finally {
+      Object.assign(Platform, { OS: previous });
+    }
+  });
+
   it('leaves ordinary task lists without the companion viewability observer', () => {
     const acknowledge = vi.fn();
     const items = buildMobileMessageRenderItems([msg('a', 'assistant', 'Task reply')], { isSessionStreaming: false });
@@ -1072,3 +1093,31 @@ describe('companion native read position', () => {
 vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: () => null }));
 
 vi.mock('expo-blur', () => ({ BlurView: () => null }));
+
+it('lets earlier renders of the message list go while a reply and the page around it keep changing', async () => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement('div'));
+  const pages: WeakRef<object>[] = [];
+  const replies: WeakRef<object>[] = [];
+  const props: Parameters<typeof MessageRenderer>[0] = { items: [] };
+  const refreshOneInput = [
+    (turn: number) => {
+      props.items = buildMobileMessageRenderItems([msg('ask', 'user', 'Hi'), msg('reply', 'assistant', `Part ${turn}`)]);
+      replies.push(new WeakRef(props.items));
+    },
+    (turn: number) => {
+      const page = { turn };
+      pages.push(new WeakRef(page));
+      props.readingTailFresh = () => page.turn >= 0;
+    },
+  ];
+  for (let turn = 0; turn < 24; turn += 1) {
+    refreshOneInput[turn % refreshOneInput.length]!(turn);
+    await act(async () => root.render(<MessageRenderer {...props} />));
+  }
+  await collectGarbage();
+  expect(countAlive(pages)).toBeLessThanOrEqual(4);
+  expect(countAlive(replies)).toBeLessThanOrEqual(4);
+  act(() => root.unmount());
+});

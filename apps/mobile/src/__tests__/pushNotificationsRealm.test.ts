@@ -88,6 +88,7 @@ import {
   configureForegroundNotificationBehavior,
   retryPendingUnregister,
   setPushTaskBadgePreferenceOwner,
+  shouldDeferAutomaticPushRegistration,
   syncPushRegistration,
   enablePushNotifications,
   writePushEnabled,
@@ -963,6 +964,48 @@ describe('push notification realm routing', () => {
         .not.toHaveProperty('taskBadgeVersion');
     } finally {
       getItemSpy.mockRestore();
+    }
+  });
+
+  it('logs structured iOS Agent-Net validation and Keychain OSStatus diagnostic codes without triggering server cooldown', async () => {
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const { installMobileAgentNetPush } = await import('@/device-link/agentNetPushRegistry');
+    const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => logs.push({ level, scope, args }));
+    const mutate = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('AGENT_NET_NOTIFICATION_CONFIG_INVALID:EXPIRED'), { code: 'ERR_UNEXPECTED' }))
+      .mockRejectedValueOnce(Object.assign(new Error("Calling the 'configureNotifications' function has failed\n→ Caused by: AGENT_NET_NOTIFICATION_KEYCHAIN_FAILED:UPDATE:-34018"), { code: 'ERR_UNEXPECTED' }));
+    installMobileAgentNetPush({
+      selected: () => true,
+      mutate,
+      clear: () => {},
+      scope: () => 'scope-1',
+      refreshPreferences: async () => {},
+    });
+    try {
+      await writePushEnabled(true);
+      await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn() })).rejects.toThrow('AGENT_NET_NOTIFICATION_CONFIG_INVALID:EXPIRED');
+      await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn() })).rejects.toThrow('AGENT_NET_NOTIFICATION_KEYCHAIN_FAILED:UPDATE:-34018');
+      expect(logs).toContainEqual(expect.objectContaining({
+        level: 'warn',
+        scope: 'network',
+        args: ['push registration', { stage: 'failed', code: 'AGENT_NET_NOTIFICATION_CONFIG_INVALID:EXPIRED' }],
+      }));
+      expect(logs).toContainEqual(expect.objectContaining({
+        level: 'warn',
+        scope: 'network',
+        args: ['push registration', { stage: 'failed', code: 'AGENT_NET_NOTIFICATION_KEYCHAIN_FAILED:UPDATE:-34018' }],
+      }));
+      expect(shouldDeferAutomaticPushRegistration()).toBe(false);
+    } finally {
+      setMobileDebugSink(undefined);
+      installMobileAgentNetPush({
+        selected: () => false,
+        mutate: async () => {},
+        clear: () => {},
+        scope: () => null,
+        refreshPreferences: async () => {},
+      });
     }
   });
 });

@@ -25,6 +25,7 @@ import {
   canDiscardUncreatedSession,
   captureOutboxTimelineAnchor,
   createDurableOutbox,
+  DURABLE_OUTBOX_PREFIX,
   hasUncreatedHostSession,
   isDurableOutboxTimelineAnchor,
   isDurableOutboxUnsent,
@@ -1409,6 +1410,92 @@ describe("durable mobile outbox ownership", () => {
     expect(store.getAccountId()).toBe('bob');
     expect(keys).toHaveBeenCalledTimes(2);
   });
+  it('issues every ledger key read before the first read settles', async () => {
+    const storage = disk();
+    const seed = createDurableOutbox(storage);
+    await seed.activate('alice');
+    await seed.add(message('id-1'));
+    await seed.add(message('id-2'));
+    await seed.add(message('id-3'));
+    const keys = [...storage.data.keys()].sort();
+    expect(keys).toHaveLength(3);
+    const calls: string[] = [];
+    const releases: Array<() => void> = [];
+    vi.spyOn(storage, 'getItem').mockImplementation((key) => {
+      calls.push(key);
+      const gate = deferred<void>();
+      releases.push(() => gate.resolve());
+      return gate.promise.then(() => storage.data.get(key) ?? null);
+    });
+    const store = createDurableOutbox(storage);
+    const activation = store.activate('alice');
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect([...calls].sort()).toEqual(keys);
+    for (const release of [...releases].reverse()) release();
+    await activation;
+    expect(store.getSnapshot().map((row) => row.item.clientId)).toEqual(['id-1', 'id-2', 'id-3']);
+    expect(store.getSnapshot().map((row) => row.localSeq)).toEqual([1, 2, 3]);
+    await store.add(message('id-4'));
+    expect(store.getSnapshot().map((row) => row.item.clientId)).toEqual(['id-1', 'id-2', 'id-3', 'id-4']);
+    expect(store.getSnapshot().map((row) => row.localSeq)).toEqual([1, 2, 3, 4]);
+  });
+  it('skips a corrupt ledger row while reading the remaining keys concurrently', async () => {
+    const storage = disk();
+    const seed = createDurableOutbox(storage);
+    await seed.activate('alice');
+    await seed.add(message('id-1'));
+    const corruptKey = `${DURABLE_OUTBOX_PREFIX}alice/mac-a/session-a/id-corrupt`;
+    storage.data.set(corruptKey, '{broken');
+    await seed.add(message('id-2'));
+    const keys = [...storage.data.keys()].sort();
+    expect(keys).toHaveLength(3);
+    const calls: string[] = [];
+    const releases: Array<() => void> = [];
+    vi.spyOn(storage, 'getItem').mockImplementation((key) => {
+      calls.push(key);
+      const gate = deferred<void>();
+      releases.push(() => gate.resolve());
+      return gate.promise.then(() => storage.data.get(key) ?? null);
+    });
+    const store = createDurableOutbox(storage);
+    const activation = store.activate('alice');
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect([...calls].sort()).toEqual(keys);
+    for (const release of [...releases].reverse()) release();
+    await activation;
+    expect(storage.data.get(corruptKey)).toBe('{broken');
+    expect(store.getSnapshot().map((row) => row.item.clientId)).toEqual(['id-1', 'id-2']);
+    expect(store.getSnapshot().map((row) => row.localSeq)).toEqual([1, 2]);
+    await store.add(message('id-3'));
+    expect(store.getSnapshot().map((row) => row.item.clientId)).toEqual(['id-1', 'id-2', 'id-3']);
+    expect(store.getSnapshot().map((row) => row.localSeq)).toEqual([1, 2, 3]);
+  });
+  it('rejects activation when one concurrent key read fails', async () => {
+    const storage = disk();
+    const seed = createDurableOutbox(storage);
+    await seed.activate('alice');
+    await seed.add(message('id-1'));
+    await seed.add(message('id-2'));
+    const keys = [...storage.data.keys()].sort();
+    const calls: string[] = [];
+    const releases: Array<(error?: Error) => void> = [];
+    vi.spyOn(storage, 'getItem').mockImplementation((key) => {
+      calls.push(key);
+      return new Promise<string | null>((resolve, reject) => {
+        releases.push((error) => {
+          if (error) reject(error);
+          else resolve(storage.data.get(key) ?? null);
+        });
+      });
+    });
+    const store = createDurableOutbox(storage);
+    const activation = store.activate('alice');
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect([...calls].sort()).toEqual(keys);
+    releases.forEach((release, index) => release(index === 1 ? new Error('row read failed') : undefined));
+    await expect(activation).rejects.toThrow('row read failed');
+    expect(store.getSnapshot()).toEqual([]);
+  });
   it('reconfirms a cancellation tombstone after its first response is lost', async () => {
     const { store, runner, deps } = await setup();
     await store.add({ ...message(), state: 'confirming', cancelRequested: true,
@@ -1955,6 +2042,43 @@ describe("app-owned delivery and reconciliation", () => {
       ...downgraded.deps, cacheHistory: async () => false, retryable: () => false,
     }).run();
     expect(downgraded.store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', historyConfirmed: true });
+  });
+  it('retires a pruned host-owned send when v1 receipts are unknown and history explicitly returns NOT_FOUND', async () => {
+    const { store, deps, runner } = await setup();
+    await store.add({ ...message('pruned'), state: 'host-owned', retrySafe: true, historyConfirmed: true });
+    deps.projection.mockResolvedValue(projection('pruned', 'unknown'));
+    deps.history.mockRejectedValue(Object.assign(new Error('Message 不存在'), { code: 'NOT_FOUND' }));
+    await createDurableOutboxDelivery({ ...deps, cacheHistory: async () => false }).run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledOnce();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+
+    await store.add({ ...message('still-pending'), state: 'host-owned', retrySafe: true });
+    deps.projection.mockResolvedValue(projection('still-pending', 'pending'));
+    deps.history.mockRejectedValue(Object.assign(new Error('Message 不存在'), { code: 'NOT_FOUND' }));
+    await runner.run();
+    expect(store.getSnapshot()[0]?.item.clientId).toBe('still-pending');
+  });
+  it('backfills historyAnchor for legacy retrySafe=false historyConfirmed rows from observedHistory without extra remote reads', async () => {
+    const anchor = { createdAt: '2026-12-05T07:44:36.000Z', rowid: 3929971 };
+    const { store, deps } = await setup();
+    await store.add({ ...message('legacy-aged'), state: 'host-owned', retrySafe: false, historyConfirmed: true });
+    let observed: boolean | typeof anchor = false;
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: () => observed,
+      cacheHistory: async (record, passedAnchor) => (passedAnchor ?? record.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(store.getSnapshot()[0]?.item.clientId).toBe('legacy-aged');
+    expect(deps.history).not.toHaveBeenCalled();
+
+    observed = anchor;
+    runner.wake();
+    await runner.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.cleanup).toHaveBeenCalledOnce();
   });
   it('skips a ledger row with a corrupt persisted historyAnchor', async () => {
     const first = await setup();

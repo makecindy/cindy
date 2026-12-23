@@ -22,11 +22,16 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import type { HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
+import type { HostPluginPickCall, HostPluginPickDialogs } from '../agent/wave4/pluginPickDialogsCore.js';
+import type { HostPluginWorkspaceCall, HostPluginWorkspaceRequests } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
+import type { HostPluginAgentRequests } from './pluginAgentRequestCore.js';
 import { maintenanceRetryMessage } from '../maintenance-drain.js';
 import type { HostPluginChangeChecks } from './pluginChangeChecksCore.js';
 import type { HostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import type { HostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginPipeQueries } from './pluginPipeQueryCore.js';
+import type { HostPluginRoutineEvents } from './pluginRoutineEventsCore.js';
+import type { HostPluginDeviceSync } from './pluginDeviceSyncCore.js';
 
 export interface HostPluginPipeCardRecord {
   ghostId: string;
@@ -55,7 +60,7 @@ export interface HostPluginPipePorts {
   mailCards: {
     restore(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
     handleRecords(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
-    handle(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
+    handle(ghost: InstalledGhost, payload: unknown, current: () => boolean): Promise<unknown>;
   };
   cards: {
     callInfoOf(callId: string): HostPluginPipeCardRecord | null | undefined;
@@ -80,9 +85,20 @@ export interface HostPluginPipePorts {
   hasScheduler?: boolean;
   hasModelRegistry?: boolean | (() => boolean);
   catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
-  pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'handleFormRequest' | 'handleModelPickerRequest' | 'handleConfirmRequest'>;
+  pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'liveScreens' | 'handleFormRequest' | 'handleModelPickerRequest' | 'handleConfirmRequest'>;
   windowOpens?: HostPluginWindowOpens;
+  pickDialogs?: {
+    dialogs: Pick<HostPluginPickDialogs, 'available' | 'handlePickRequest'>;
+    call: Omit<HostPluginPickCall, 'getGhost' | 'isLive' | 'signal'>;
+  };
+  workspaceRequests?: {
+    requests: Pick<HostPluginWorkspaceRequests, 'handleWorkspaceRequest'>;
+    call: Omit<HostPluginWorkspaceCall, 'getGhost' | 'isLive' | 'signal'>;
+  };
   cindyRequests?: HostPluginCindyRequests;
+  agentRequests?: Pick<HostPluginAgentRequests, 'handleAgentRequest' | 'handleErrandRequest'>;
+  routineEvents?: Pick<HostPluginRoutineEvents, 'handle'>;
+  deviceSync?: Pick<HostPluginDeviceSync, 'handle'>;
   focusedSessionOf?(document: string): string | null;
   nativeUi?: Pick<HostPluginNativeUi, 'consumers' | 'publish'>;
   changeChecks?: Pick<HostPluginChangeChecks, 'request' | 'result'>;
@@ -165,7 +181,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         card: true,
         mcpApps: true,
         nativeUi: Boolean(ports.nativeUi),
-        pick: false,
+        pick: ports.pickDialogs?.dialogs.available() === true,
         form: Boolean(ports.pluginWindowPrompts),
         mobileRelay: true,
       },
@@ -179,7 +195,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: typeof ports.hasModelRegistry === 'function'
           ? ports.hasModelRegistry()
           : ports.hasModelRegistry === true,
-        'tasks.hiddenTasks': false,
+        'tasks.hiddenTasks': true,
         'tasks.pluginDefaultModel': false,
         'card.liveSlots': true,
         'card.taskArchive': true,
@@ -313,7 +329,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
           ? await ports.mailCards.restore(id, payload, isMailCurrent)
           : type === 'mail-draft-records'
             ? await ports.mailCards.handleRecords(id, payload, isMailCurrent)
-            : await ports.mailCards.handle(id, payload, isMailCurrent);
+            : await ports.mailCards.handle(ghost, payload, isMailCurrent);
       }
       if (type === 'context-usage-request') {
         if (!isLive() || !ports.isDbOwnerCurrent()) {
@@ -335,7 +351,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         return buildCapabilities(ghost);
       }
       if (type === 'host-request' && ports.queries) {
-        return ports.queries.handleHostRequest(id, payload, queryCtx);
+        return ports.queries.handleHostRequest(id, payload, queryCtx, signal);
       }
       if (type === 'observe-request' && ports.queries) {
         return await ports.queries.handleObserveRequest(id, payload, queryCtx);
@@ -356,6 +372,10 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
       if (type === 'badge') {
         if (!canWrite()) throw new Error(rejectionMessage());
         return ports.handleBadge(id, payload);
+      }
+      if (type === 'live-screen-view-request') {
+        return ports.pluginWindowPrompts?.liveScreens?.handle(id, ghost, payload, canWrite)
+          ?? { ok: false, errorCode: 'HOST_NOT_READY' };
       }
       if (type === 'form-request' && ports.pluginWindowPrompts) {
         return await ports.pluginWindowPrompts.handleFormRequest(id, payload);
@@ -378,6 +398,24 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         if (type === 'task-view-request') return ports.windowOpens.handleTaskViewRequest(id, payload, call);
         return ports.windowOpens.handlePreviewRequest(id, payload, call);
       }
+      if (type === 'pick-request' && ports.pickDialogs) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return await ports.pickDialogs.dialogs.handlePickRequest(id, payload,
+          { ...ports.pickDialogs.call, getGhost: pluginId => ports.getGhost(pluginId), isLive: canWrite, signal });
+      }
+      if (type === 'workspace-request' && ports.workspaceRequests) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return await ports.workspaceRequests.requests.handleWorkspaceRequest(id, payload,
+          { ...ports.workspaceRequests.call, getGhost: pluginId => ports.getGhost(pluginId), isLive: canWrite, signal });
+      }
+      if (type === 'agent-request' && ports.agentRequests) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return await ports.agentRequests.handleAgentRequest(id, payload, { signal, isLive, canWrite });
+      }
+      if (type === 'agent-errand-request' && ports.agentRequests) {
+        if (!(request?.kind === 'query' ? isLive() : canWrite())) throw new Error(rejectionMessage());
+        return await ports.agentRequests.handleErrandRequest(id, payload, { signal, isLive, canWrite });
+      }
       if (type === 'recommendations-update') {
         const liveGhost = ports.getGhost(id);
         if (!liveGhost || !liveGhost.enabled) return { ok: false, errorCode: 'GHOST_ASLEEP' };
@@ -387,6 +425,10 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         const updated = ports.replaceRecommendations(id, request?.items);
         if (updated.ok) ports.publishRecommendationsChanged();
         return updated;
+      }
+      if (type === 'device-sync-request' && ports.deviceSync) return await ports.deviceSync.handle(id, payload);
+      if (type === 'routine-request' && ports.routineEvents) {
+        return await ports.routineEvents.handle(ghost, payload, () => isLive() && isWritable());
       }
       if ((type === 'cindy-request' || type === 'model-request') && ports.cindyRequests?.handles(payload)) {
         if (!canWrite()) throw new Error(rejectionMessage());

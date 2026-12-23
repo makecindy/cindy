@@ -152,6 +152,7 @@ function providerRecoveryHarness() {
     arbiter: { isOwner: () => owner }, hasOfflineDirectPath: (id: string) => id === retained,
     isDelegatedToLiveDaemon: () => false, daemonEdgeState: null,
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
+    remotePluginCallService: { onPeerOffline: () => {} },
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
     clearPeerUntrustedTransport: () => {},
     replayActiveSubscriptions: () => {}, deactivateAllControllers: () => {}, transportTimeoutReopen: { disposeWhere: () => {} },
@@ -507,7 +508,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
 
     expect(bootstrap).toMatch(/import \{[^}]*\binitDeviceLinkService\b[^}]*\} from '\.\/device-link';/);
     const serviceInit = bootstrap.search(/\binitDeviceLinkService\s*\(\s*\{/);
-    const ipcRegistration = bootstrap.search(/\bregisterDeviceLinkIpc\s*\(\s*\)\s*;/);
+    const ipcRegistration = bootstrap.search(/\bregisterDeviceLinkIpc\s*\(\s*undefined\s*,\s*viewerRelay\s*\)\s*;/);
     expect(serviceInit).toBeGreaterThanOrEqual(0);
     expect(ipcRegistration).toBeGreaterThanOrEqual(0);
     expect(serviceInit).toBeLessThan(ipcRegistration);

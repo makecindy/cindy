@@ -85,6 +85,9 @@ import '../../../../desktop/src/main/im/transportText.js';
 export const REGIONAL_REGISTRATION_CHANNELS = [
   'botImConnection:wecom-registration-begin',
   'botImConnection:wecom-registration-cancel',
+  'wechatBot:authorize',
+  'wechatBot:cancel-authorization',
+  'wechatBot:set-working-directory',
   'wecomBot:disconnect',
   'wecomBot:get-status',
   'wecomBot:reconnect',
@@ -98,6 +101,7 @@ export type RegionalRegistrationChannel = (typeof REGIONAL_REGISTRATION_CHANNELS
 
 export const REGIONAL_REGISTRATION_PUSH_CHANNELS = [
   'botImConnection:wecom-registration-status',
+  'wechatBot:authorization-url',
   'wecomBot:registration-status',
   'wecomBot:status-changed',
 ] as const;
@@ -1301,6 +1305,23 @@ export function createRegionalRegistrationRuntime(
     if (getDeviceLinkInvokeContext()) denied('Regional IM registration requires a local window');
     if (request.caller !== 'local' || !request.callerDocument || !request.registerReplyCheck || !request.assertCallerAuthorized) {
       denied('Original IM document required');
+    }
+    if (channel.startsWith('wechatBot:')) {
+      const delegatedWechat = ports.delegateRegional?.(request, channel);
+      if (delegatedWechat) {
+        const checkRequest = () => {
+          if (request.signal.aborted) unavailable('Request document retired');
+          request.assertCallerAuthorized!();
+        };
+        checkRequest();
+        request.registerReplyCheck(() => isValid(checkRequest));
+        return async (args: readonly unknown[]): Promise<unknown> => {
+          checkRequest();
+          return delegatedWechat(args);
+        };
+      }
+      if (ports.requireRegionalHandover?.() === true) unavailable('IM_REGIONAL_HANDOVER_REQUIRED');
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'WeChat authorization runtime unavailable');
     }
     const delegated = ports.delegateRegional?.(request, channel);
     if (delegated) {

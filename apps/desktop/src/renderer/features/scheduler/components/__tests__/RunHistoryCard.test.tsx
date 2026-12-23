@@ -205,21 +205,27 @@ describe('RunHistoryPane diagnosis ownership', () => {
     },
   );
 
-  it('displays status-only skip guidance in history without counting it as output', () => {
+  it.each([false, true])('displays status-only skip guidance without counting it as output (structured: %s)', (structured) => {
     const resultText = '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.';
     history.runsScheduleId = 'schedule-a';
     history.runs = [{
       id: 'pr-check', scheduleId: 'schedule-a', status: 'skipped',
       firedAt: 1, finishedAt: 2, readAt: 2, resultText,
+      ...(structured ? {
+        preRunHookResult: {
+          status: 'skipped', decision: 'skip', checkSource: 'pr-status', checkSucceeded: true,
+          exitCode: null, durationMs: 1, stdout: '', stderr: '',
+          stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+        },
+      } : {}),
     }];
     render(pane(schedule('schedule-a', 'target-a')));
     expect(screen.getByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeTruthy();
-    expect(screen.getByText(resultText)).toBeTruthy();
-    fireEvent.click(screen.getByRole('tab', { name: 'scheduler.runs.filter.actionable' }));
     expect(screen.queryByText(resultText)).toBeNull();
+    expect(screen.queryByText(/scheduler\.runs\.preRun\.status\.skipped/)).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'scheduler.runs.filter.actionable' }));
     expect(screen.queryByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: 'scheduler.runs.filter.all' }));
-    expect(screen.getByText(resultText)).toBeTruthy();
     expect(screen.getByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeTruthy();
   });
 
@@ -431,6 +437,35 @@ describe('RunHistoryCard 前置检查结果', () => {
     expect(screen.getByText(/scheduler\.runs\.preRun\.truncated/)).toBeTruthy();
   });
 
+  it('shows a skipped PR poll without inventing a script decision or hook guidance', () => {
+    renderRun({
+      id: 'poll', scheduleId: 'schedule-1', firedAt: 1, finishedAt: 2, readAt: 2,
+      triggerSource: 'pr-check', status: 'skipped',
+      preRunHookResult: {
+        status: 'skipped', decision: 'skip', checkSource: 'pr-status', checkSucceeded: true,
+        exitCode: null, durationMs: 1, stdout: '', stderr: '',
+        stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+      },
+    });
+    expect(screen.getByText('scheduler.runs.status.skipped')).toBeTruthy();
+    expect(screen.queryByText(/scheduler\.runs\.preRun\.status\.skipped/)).toBeNull();
+    expect(screen.queryByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeNull();
+  });
+
+  it('keeps diagnostics when a PR poll fails', () => {
+    renderRun({
+      id: 'failed-poll', scheduleId: 'schedule-1', firedAt: 1, finishedAt: 2, readAt: 2,
+      triggerSource: 'pr-check', status: 'failed',
+      preRunHookResult: {
+        status: 'failed', decision: 'block', checkSource: 'pr-status', error: 'Lookup failed',
+        exitCode: null, durationMs: 1, stdout: '', stderr: '',
+        stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+      },
+    });
+    expect(screen.getByText(/scheduler\.runs\.preRun\.status\.failed/)).toBeTruthy();
+    expect(screen.getByText('Lookup failed')).toBeTruthy();
+  });
+
   it('跳过结果默认折叠且隐藏零开销提示', () => {
     const { container } = renderRun({
       id: 'run-skipped',
@@ -456,6 +491,7 @@ describe('RunHistoryCard 前置检查结果', () => {
     });
 
     expect(container.querySelector('details')?.open).toBe(false);
+    expect(screen.getByText(/scheduler\.runs\.preRun\.status\.skipped/)).toBeTruthy();
     expect(screen.queryByText('scheduler.runs.runCost')).toBeNull();
   });
 });

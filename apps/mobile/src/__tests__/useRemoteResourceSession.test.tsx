@@ -13,6 +13,8 @@ import { createDeviceLinkStateStore, DeviceLinkStateStoreContext, type DeviceLin
 const h = vi.hoisted(() => ({
   get: vi.fn(),
   language: "en", focused: true,
+  appState: 'active' as 'active' | 'background' | 'inactive',
+  appStateListeners: new Set<(state: 'active' | 'background' | 'inactive') => void>(),
   t: (key: string) => key, metadataVerified: true,
   resourceId: 'bot-1', sessionId: 'task-1', openSearch: '', resourceHistorySessionId: '', resourceThreadRootSessionId: '', resourceThreadRootClientId: '',
   entry: {} as { sessionEntry?: string; taskListEntry?: string },
@@ -26,7 +28,15 @@ const h = vi.hoisted(() => ({
 vi.mock('@/session/useCachedCompanionSession', () => ({ useCachedCompanionSession: () => null }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: h.t, i18n: { language: h.language } }) }));
-vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }));
+vi.mock('react-native', () => ({
+  AppState: {
+    get currentState() { return h.appState; },
+    addEventListener: (_event: string, listener: (state: 'active' | 'background' | 'inactive') => void) => {
+      h.appStateListeners.add(listener);
+      return { remove: () => { h.appStateListeners.delete(listener); } };
+    },
+  },
+}));
 vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
   return {
@@ -477,6 +487,7 @@ it('does not save or clear a follow-up when cancellation starts during message r
     emptyComposerDocument: () => ({ version: 1, nodes: [] }), hydrateComposerMessageReferenceBodies: hydrate,
     composerDocumentsEqual: (left: unknown, right: unknown) => left === right,
     resolvePastedSessionLinkLabel: vi.fn(), applyComposerDocument, mobileDurableOutbox: { add },
+    exitQuestionReading: vi.fn(),
     requestMessageListFollowLatest: () => { throw new Error('send-continued-after-cancellation'); },
   };
   const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
@@ -701,5 +712,36 @@ describe('reporting reads to the computer', () => {
     await act(async () => result.markReadThrough(250));
     expect(h.reportRead).toHaveBeenLastCalledWith(...readRequest({ at: 250, threadSessionId: 'topic-1' }));
     expect(h.markRead).not.toHaveBeenCalled();
+  });
+
+  it('re-verifies companion readiness when appForegroundState reconciles active while raw AppState stays background', async () => {
+    vi.useFakeTimers();
+    const { noteUserForegroundInteraction, resetAppForegroundStateForTests } = await import('@/platform/appForegroundState');
+    h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Max' } });
+    try {
+      await render(true);
+      expect(result.ready).toBe(true);
+      expect(h.get).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        h.appState = 'background';
+        for (const listener of [...h.appStateListeners]) listener('background');
+      });
+      expect(result.ready).toBe(false);
+
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+        expect(noteUserForegroundInteraction('touch')).toBe(true);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(h.appState).toBe('background');
+      expect(h.get).toHaveBeenCalledTimes(2);
+      expect(result.ready).toBe(true);
+    } finally {
+      h.appState = 'active';
+      h.appStateListeners.clear();
+      resetAppForegroundStateForTests();
+    }
   });
 });

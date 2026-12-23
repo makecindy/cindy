@@ -236,6 +236,15 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
         return previous !== fingerprint;
       },
       pinned: async (alias: string) => (await trust.get(alias)) !== null,
+      trusted(key: string) {
+        trust.reload();
+        return trust.get(key);
+      },
+      async pinFirst(key: string, fingerprint: string, check: () => void) {
+        check();
+        trust.reload();
+        return trust.pin(key, fingerprint, null, () => { check(); return true; });
+      },
     },
     captureAdmission: captureDialAdmission,
     assertReplyIdentity,

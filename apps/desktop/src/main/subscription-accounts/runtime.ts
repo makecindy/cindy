@@ -1,3 +1,4 @@
+import { requireProviderIdle, runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import path from 'node:path';
 import { revokeOpenAiAccounts } from './openAiPause.js';
 import { parse as parseToml } from 'smol-toml';
@@ -299,6 +300,14 @@ interface OwnerRuntime {
   defaultClaudeAuthEpoch: number;
 }
 let runtime: OwnerRuntime | undefined;
+
+requireProviderIdle('subscription', () => {
+  if (runtime && (runtime.logins.size || runtime.tokenChecks.size || runtime.flights.size ||
+    runtime.pendingStarts.size || runtime.claudeModelFlights.size || runtime.codexModelFlights.size ||
+    [...runtime.running.values()].some(tokens => tokens.size))) {
+    throw new Error('[PRECONDITION_FAILED] Subscription activity not drained');
+  }
+});
 const listeners = new Set<(providerId: SubscriptionProvider, resetAccountId?: string, change?: 'usage' | 'load') => void>();
 const codexModelListeners = new Set<() => void>();
 const claudeModelListeners = new Set<() => void>();
@@ -466,8 +475,8 @@ async function persistUsage(state: OwnerRuntime, provider: SubscriptionProvider,
   } else if (provider === 'openai' && info.usage.codexUsage) {
     observeCodexCapacityQuota(id, info.usage.codexUsage, observedAt);
   }
-  await writeStoredAccountUsage(provider, id, payload, () => accountStillPresent(state, provider, id)
-    && state.cache.get(keyOf(provider, id)) === info).catch(() => log.warn('Account quota persistence unavailable'));
+  await runDesktopProviderWork(() => writeStoredAccountUsage(provider, id, payload, () => accountStillPresent(state, provider, id)
+    && state.cache.get(keyOf(provider, id)) === info)).catch(() => log.warn('Account quota persistence unavailable'));
 }
 
 function readSavedUsage(provider: SubscriptionProvider, id: string) {
@@ -2186,6 +2195,71 @@ export function readSubscriptionPoolClaudeModels(
   if (previous && previous.length === next.length && next.every((model, index) => previous[index] === model)) return previous;
   catalogs.set(cacheKey, next);
   return next;
+}
+
+interface CodexSourceModelRefreshOptions {
+  providerId: string;
+  credentialMode: 'oauth-bearer';
+  assertCurrent?: () => void;
+}
+
+export async function refreshCodexSourceModels(
+  options: CodexSourceModelRefreshOptions,
+  refresh: (options: CodexSourceModelRefreshOptions) => Promise<boolean>,
+): Promise<boolean> {
+  const { providerId } = options;
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  const pool = readPool('openai');
+  if (!pool || ref?.kind !== 'openai' || ref.apiKey || providerId === 'openai') return refresh(options);
+  const members = providerAccounts('openai', pool.accounts, providerId);
+  const usesExistingPath = ref.created
+    ? !members.some(account => readLegacyCodexProviderId(account.id))
+    : members.every(account => readLegacyCodexProviderId(account.id) === providerId);
+  if (usesExistingPath) return refresh(options);
+
+  const state = currentRuntime();
+  await refreshSubscriptionPool(providerId);
+  assertOwner(state);
+  options.assertCurrent?.();
+  const bound = readBoundSubscriptionAccountIds('openai');
+  const canQueryPaused = (id: string) => {
+    const legacyId = readLegacyCodexProviderId(id);
+    return legacyId ? legacyId === providerId : ref.created === true && bound.has(id);
+  };
+  const availableAccount = (id: string) => {
+    const latest = readPool('openai');
+    const info = state.cache.get(keyOf('openai', id));
+    const loggingIn = [...state.logins].some(([key, login]) => key.startsWith('openai:') && login.accountId === id);
+    return latest?.accounts.some(account => account.id === id && (!account.paused || canQueryPaused(id)))
+      && !disconnectedFor(latest, 'openai', id) && accountProviderId('openai', id) === providerId
+      && info?.auth.authenticated && !info.unavailable && !loggingIn ? info : undefined;
+  };
+  const targets = providerAccounts('openai', readPool('openai')?.accounts ?? [], providerId).flatMap(({ id }) => {
+    const info = availableAccount(id);
+    if (!info) return [];
+    const legacyId = readLegacyCodexProviderId(id);
+    const assertCurrent = () => {
+      assertOwner(state);
+      options.assertCurrent?.();
+      const latest = availableAccount(id);
+      if (!isCurrentRuntime(state) || !latest || latest.auth.identity !== info.auth.identity
+        || latest.accountKey !== info.accountKey || readLegacyCodexProviderId(id) !== legacyId)
+        throw new Error('Subscription account changed during model discovery');
+    };
+    return [{ id, legacyId, assertCurrent }];
+  });
+  const nativeIds = ref.created ? undefined
+    : new Set(targets.filter(target => !target.legacyId).map(target => target.id));
+  const results = await Promise.allSettled([
+    ...(!nativeIds || nativeIds.size ? [refreshSubscriptionPoolCodexModels(true, providerId, nativeIds).then(() => true)] : []),
+    ...targets.flatMap(({ legacyId, assertCurrent }) => legacyId
+      ? [refresh({ ...options, providerId: legacyId, assertCurrent })] : []),
+  ]);
+  for (const target of targets) target.assertCurrent();
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) throw failed.reason;
+  return targets.length > 0 && results.every(result => result.status === 'fulfilled' && result.value)
+    && !hasUnavailableSubscriptionPoolAccount(providerId);
 }
 
 export async function refreshSubscriptionPoolCodexModels(
@@ -4803,13 +4877,23 @@ async function changeAccountPlacement(
   assertCanMerge?: () => void,
 ): Promise<void> {
   const kind = ref.kind;
-  const pool = readPool(kind);
-  if (!pool) throw new Error('Account not found');
   const destination = (providerId: string) => {
     const target = resolveSubscriptionPoolProvider(providerId);
     if (!target || target.kind !== kind) throw new Error('Unknown subscription provider');
     return target.providerId;
   };
+  let pool = readPool(kind);
+  if (!pool && command.action === 'place' && ref.providerId === kind
+    && command.accountId === 'default' && defaultAccountBound(kind)) {
+    if (command.target !== null) destination(command.target);
+    await updatePool(kind, current => {
+      assertOwner(state);
+      return current;
+    });
+    assertOwner(state);
+    pool = readPool(kind);
+  }
+  if (!pool) throw new Error('Account not found');
   if (command.action === 'place') {
     const move = async (target: string) => {
       assertOwner(state);

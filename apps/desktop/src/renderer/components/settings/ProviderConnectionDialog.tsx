@@ -103,6 +103,7 @@ import {
 import {
   isProviderRequestPath,
   presetDisplayName,
+  resolvePiModelWireProtocol,
   sortPresetsForRegion,
 } from '@cindy/model-providers';
 import type {
@@ -277,6 +278,7 @@ function normalizeRuntimeImageGenerationCapability(
 interface TestState {
   status: 'idle' | 'testing' | 'ok' | 'fail';
   code?: string;
+  failureMessageKey?: 'settings.providers.custom.test.responsesNotFound';
   modelId?: string;
   latencyMs?: number;
   decision?: ProviderConnectionTestResult['decision'];
@@ -1573,11 +1575,23 @@ export function ProviderConnectionDialog({
             ? { ...model, api, piApi: api } : model),
         } }));
       }
+      const testedModel = useSaved && agent === 'pi' && result.status === 404 && result.code === 'ENDPOINT_NOT_FOUND'
+        ? (catalogModels?.pi ?? probeFields.models).find(model => model.id === result.modelId)
+        : undefined;
+      const savedResponsesNotFound = testedModel
+        && resolvePiModelWireProtocol(testedModel, rf.wireProtocol) === 'openai-responses';
       setTest((prev) => ({
         ...prev,
         [agent]: result.ok
           ? { status: 'ok', latencyMs: result.latencyMs }
-          : { status: 'fail', code: result.code ?? 'UNKNOWN', modelId: result.modelId ?? firstModel, decision: result.decision, attempts: result.attempts },
+          : {
+              status: 'fail',
+              code: result.code ?? 'UNKNOWN',
+              failureMessageKey: savedResponsesNotFound ? 'settings.providers.custom.test.responsesNotFound' : undefined,
+              modelId: result.modelId ?? firstModel,
+              decision: result.decision,
+              attempts: result.attempts,
+            },
       }));
     } catch (e) {
       if (requestId && connectionTestRef.current?.id !== requestId) return;
@@ -3234,7 +3248,7 @@ export function ProviderConnectionDialog({
                       ? t('settings.providers.custom.test.inconclusive')
                       : test[activeTab].decision === 'next'
                         ? t('settings.providers.custom.test.exhausted')
-                        : t(`providerError.${test[activeTab].code ?? 'UNKNOWN'}`)}
+                        : t(test[activeTab].failureMessageKey ?? `providerError.${test[activeTab].code ?? 'UNKNOWN'}`)}
                     {test[activeTab].modelId && (
                       <span className="block break-all text-[var(--text-secondary)]">
                         {t('settings.providers.custom.test.model', { model: test[activeTab].modelId })}
