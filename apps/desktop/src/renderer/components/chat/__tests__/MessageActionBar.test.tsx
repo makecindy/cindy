@@ -332,25 +332,34 @@ describe('MessageActionBar', () => {
     });
   });
 
-  it('keeps companion quote and copy visible and opens a topic from More with a persistent focus target', async () => {
+  it.each(['Start topic', 'Open topic'])('keeps companion copy, quote and %s as separate visible buttons', async (label) => {
     const onAddToChat = vi.fn();
-    let opener: Element | null = null;
-    const openTopic = vi.fn(() => { opener = document.activeElement; });
+    const openTopic = vi.fn();
     render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="private reply" align="left" 
       simplifiedBotConversation companionFooter onAddToChat={onAddToChat}
-      replyAction={{ label: 'Open topic', count: 3, onClick: openTopic }} />);
+      replyAction={{ label, onClick: openTopic }} />);
+    expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
+      'chat.messageActionBar.copy', 'chat.messageActionBar.reply', label, 'chat.messageActionBar.moreActions',
+    ]);
     fireEvent.click(screen.getByRole('button', { name: 'chat.messageActionBar.reply' }));
     expect(onAddToChat).toHaveBeenCalledOnce();
     expect(openTopic).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'chat.messageActionBar.copy' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('private reply'));
-    expect(screen.queryByRole('button', { name: 'Open topic' })).toBeNull();
-    const more = screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' });
-    fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Open topic' }));
-    await waitFor(() => expect(openTopic).toHaveBeenCalledOnce());
-    expect(opener).toBe(more);
-    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(openTopic).toHaveBeenCalledOnce();
+    expect(onAddToChat).toHaveBeenCalledOnce();
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
+    expect(screen.getByRole('menu')).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: label })).toBeNull();
+  });
+
+  it('shows one quote button when a companion message cannot open a topic', () => {
+    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="private reply" align="left"
+      simplifiedBotConversation companionFooter onAddToChat={vi.fn()} />);
+    expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
+      'chat.messageActionBar.copy', 'chat.messageActionBar.reply', 'chat.messageActionBar.moreActions',
+    ]);
   });
 
   it('keeps fork beside copy and groups the remaining actions under ellipsis', async () => {
