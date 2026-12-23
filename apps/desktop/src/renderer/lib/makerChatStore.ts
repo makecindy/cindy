@@ -6094,6 +6094,7 @@ function stopRunningAgentTasks(
 }
 
 function reconcileStaleRunningTasks(
+  sessionId: string,
   state: SessionChatState,
   snapshot: ReadonlyArray<{ taskId: string; toolUseId?: string }>,
   candidates: ReadonlySet<string>,
@@ -6127,7 +6128,7 @@ function reconcileStaleRunningTasks(
     next.set(key, stopped);
     changed = true;
   }
-  return changed ? { ...state, taskUpdates: next } : state;
+  return changed ? dropEndedClearedTasks(sessionId, { ...state, taskUpdates: next }) : state;
 }
 
 function isSameAgentTaskAlias(left: AgentTaskUpdate, right: AgentTaskUpdate): boolean {
@@ -19112,7 +19113,7 @@ export const makerChatStore = {
         } as CCAgentStreamEvent);
       }
       if (candidates && candidates.size > 0) {
-        next = reconcileStaleRunningTasks(next, tasks, candidates);
+        next = reconcileStaleRunningTasks(sessionId, next, tasks, candidates);
       }
       const capturedWakeBridge = opts?.reconcileWakeBridge;
       if (capturedWakeBridge && capturedWakeBridge.count > 0 && next.pendingTaskWake > 0) {

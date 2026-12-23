@@ -742,17 +742,29 @@ describe('background task reads across a clear from another window', () => {
     expect(running().map(row => row.taskId)).toEqual(['new']);
   });
 
-  it('rechecks known running tasks when a clear overtakes an empty sidebar read', async () => {
-    makerChatStore.seedBackgroundTaskSnapshots(sid, [task]);
-    expect(running().map(row => row.taskId)).toEqual(['new']);
+  it.each(['local_bash', 'local_agent'])('rechecks known %s tasks when a clear overtakes an empty sidebar read', async taskType => {
+    const old = { taskId: 'old', toolUseId: 'tool-old', taskType };
+    for (const entry of [old, { ...task, taskType }]) {
+      makerChatStore.__applyStreamEventForTest(sid, {
+        sessionId: sid, type: 'agent_task_update', source: 'claude-code',
+        data: { ...entry, parentToolUseId: entry.toolUseId, provider: 'claude-code',
+          status: 'running', createdAt: '2026-09-28T00:00:00.500Z' },
+      });
+    }
+    expect(makerChatStore.captureRunningClaudeTaskIds(sid)).toEqual(new Set(['old', 'new']));
     const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sid);
     clear();
     makerChatStore.seedBackgroundTaskSnapshots(sid, [], { staleRunningCandidates });
-    expect(running().map(row => row.taskId)).toEqual(['new']);
-    list.mockResolvedValueOnce({ tasks: [] });
+    expect(makerChatStore.captureRunningClaudeTaskIds(sid)).toEqual(new Set(['old', 'new']));
+    list.mockResolvedValueOnce({ tasks: [{ ...task, taskType }] });
     await vi.advanceTimersByTimeAsync(3000);
     expect(list.mock.calls).toEqual([[sid]]);
-    expect(running()).toEqual([]);
+    const { taskUpdates } = makerChatStore.getSnapshot(sid);
+    const rows = listSessionTasks({ messages: [], taskUpdates, isSessionStreaming: false });
+    expect(rows.running.map(row => row.taskId)).toEqual(['new']);
+    expect(rows.completed).toEqual([]);
+    expect(taskUpdates?.has('old')).toBe(false);
+    expect(taskUpdates?.has('tool-old')).toBe(false);
   });
 
   it.each(['closed', 'owner'])('ignores an in-flight refresh and late replies after %s', async change => {
