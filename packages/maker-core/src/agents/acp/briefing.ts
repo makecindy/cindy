@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { formatDirectoryGrants, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';
 
 export const CINDY_PLUGIN_GATEWAY_MCP_SERVER = 'cindy';
@@ -275,20 +276,54 @@ export function defusePluginEngineWireEnvelope(
   return changed ? { ...outgoing, content } : outgoing;
 }
 
+function skillListPriority(skill: PluginEngineBriefingSkill): number {
+  if (skill.managed) return 0;
+  if (skill.scope === 'repo') return 1;
+  return 2;
+}
+
+function normalizeBriefingSkillPathKey(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  const hadBackslash = trimmed.includes('\\');
+  const isUnc = trimmed.startsWith('\\\\') || trimmed.startsWith('//');
+  const slashes = trimmed.replace(/\\/g, '/');
+  let normalized = path.posix.normalize(isUnc ? slashes.slice(2) : slashes);
+  if (isUnc) normalized = `//${normalized.replace(/^\/+/, '')}`;
+  while (normalized.length > 1 && normalized.endsWith('/') && !(isUnc && normalized === '//')) {
+    normalized = normalized.slice(0, -1);
+  }
+  if (path.posix.basename(normalized).toLowerCase() === 'skill.md') {
+    normalized = path.posix.dirname(normalized);
+  }
+  if (/^[A-Za-z]:$/.test(normalized)) normalized = `${normalized}/`;
+  const isWindowsPath = /^[A-Za-z]:(?:\/|$)/.test(normalized) || (isUnc && hadBackslash);
+  return isWindowsPath ? normalized.toLowerCase() : normalized;
+}
+
+function formatSkillListTruncationNotice(omittedCount: number): string {
+  const noun = omittedCount === 1 ? 'Skill' : 'Skills';
+  return `... (${omittedCount} more ${noun} omitted due to list limit; Cindy-managed and current-project Skills are shown first.)`;
+}
+
 export function formatPluginEngineSkillList(skills: readonly PluginEngineBriefingSkill[]): string {
   const skillNames = collectPluginEngineSkillNames(skills);
   const seen = new Set<string>();
   const lines: string[] = [];
   const ordered = [...skills].sort((a, b) => {
-    const priorityDiff = Number(Boolean(b.managed)) - Number(Boolean(a.managed));
+    const priorityDiff = skillListPriority(a) - skillListPriority(b);
     if (priorityDiff !== 0) return priorityDiff;
     return a.name.localeCompare(b.name);
   });
+  let totalUnique = 0;
   for (const skill of ordered) {
     const name = oneLine(skill.name);
     const file = skill.path?.trim();
-    if (!name || !file || seen.has(file)) continue;
-    seen.add(file);
+    if (!name || !file) continue;
+    const key = normalizeBriefingSkillPathKey(file);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    totalUnique += 1;
+    if (lines.length >= SKILL_LIST_MAX_ITEMS) continue;
     const rawDescription = skill.description
       ? defusePluginEngineSlashMentions(oneLine(skill.description), skillNames)
       : '';
@@ -296,9 +331,12 @@ export function formatPluginEngineSkillList(skills: readonly PluginEngineBriefin
       ? defusePluginEngineSlashMentions(rawDescription.slice(0, SKILL_DESCRIPTION_MAX_CHARS), skillNames)
       : '';
     lines.push(`- ${name}${description ? `: ${description}` : ''} (${JSON.stringify(file)})`);
-    if (lines.length >= SKILL_LIST_MAX_ITEMS) break;
   }
-  const render = (): string => ['<cindy-skills>', SKILL_LIST_INTRO, ...lines, '</cindy-skills>'].join('\n');
+  const render = (): string => {
+    const omitted = totalUnique - lines.length;
+    const body = omitted > 0 ? [...lines, formatSkillListTruncationNotice(omitted)] : lines;
+    return ['<cindy-skills>', SKILL_LIST_INTRO, ...body, '</cindy-skills>'].join('\n');
+  };
   while (lines.length > 0 && render().length > SKILL_LIST_CHAR_BUDGET) lines.pop();
   return lines.length > 0 ? render() : '';
 }
