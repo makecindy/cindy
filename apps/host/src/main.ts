@@ -5649,6 +5649,34 @@ function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentN
   };
 }
 
+function hostTaskCopyPrivateRelayRuntime(): Parameters<typeof createHostDeviceLink>[0]['taskCopyPrivateRelay'] {
+  if (!hasAgentNetRuntimeAssets(layout)) return undefined;
+  let store: Promise<Awaited<ReturnType<typeof createCredentialStore>>> | null = null;
+  const credentials = () => (store ??= createCredentialStore({ userDataDir: resolveHostDataDir(),
+    keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined }).catch((error: unknown) => { store = null; throw error; }));
+  let core: Promise<WebAssembly.Module> | null = null;
+  return {
+    officialAgentNetBase: () => {
+      const realm = account.realm === 'cn' ? 'cn' : 'global';
+      return readAuthEndpoints(realm).agentNetApiBaseUrl ?? null;
+    },
+    readRelaySecrets: async (ownerId, relayId, assertCurrent) => {
+      assertCurrent();
+      const record = await (await credentials()).relayRecord(ownerId, relayId, assertCurrent, resolveHostDataDir());
+      assertCurrent();
+      return record.read();
+    },
+    workerFile: () => (existsSync(layout.agentNetWorker) ? layout.agentNetWorker : null),
+    coreModule: () => (core ??= readFile(layout.agentNetCore).then(bytes => WebAssembly.compile(bytes))
+      .catch((error) => { core = null; throw error; })),
+    fetch: (input, init) => hostOutbound.outboundFetch(input, init),
+    createWebSocket: async (url, options) => new WebSocket(url, {
+      ...options,
+      agent: await createHostWebSocketAgent(url),
+    }),
+  };
+}
+
 function initHostUsageRuntime(ownerScope: string): void {
   disposeHostUsageRuntime?.();
   disposeHostUsageRuntime = null;
@@ -6661,6 +6689,7 @@ function startDeviceLink(): void {
     refreshToken: async () => { await refreshAuthSession(); },
     canRegister: () => remoteIdentityReady && account.authenticated && !authClosed,
     agentNet: hostAgentNetPorts(),
+    taskCopyPrivateRelay: hostTaskCopyPrivateRelayRuntime(),
     deviceDirectory: () => readDeviceLinkDeviceIds(),
     listAccountDeviceViews: guard => readDeviceLinkDeviceViews(realm, guard),
     sshAccessMachine: nodeSshAccessMachine(),
