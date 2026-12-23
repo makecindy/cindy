@@ -70,6 +70,21 @@ describe('readCodexSubagentSpawnRegistration', () => {
   });
 });
 
+describe('Cindy call_tool live cards', () => {
+  it.each([
+    [{ name: 'ghost_call', args: { ghost_id: 'cindy-github' } }, 'mcp:cindy:ghost_call'],
+    [{ name: ' ghost_call', args: {} }, 'mcp:cindy:call_tool'],
+    [{ name: 'ghost_call', args: {}, extra: true }, 'mcp:cindy:call_tool'],
+  ] as const)('unwraps only strict envelopes', (arguments_, expectedName) => {
+    const tracker = createSubagentLiveCardTracker({ now: () => 0 });
+    tracker.noteSpawnItem(v2SpawnItem('card', 'child'));
+    const update = tracker.handleDescendantNotification('child', 'item/started', { item: {
+      id: 'mcp', type: 'mcpToolCall', server: 'cindy', tool: 'call_tool', arguments: arguments_,
+    } });
+    expect(update?.recentActivities?.at(-1)?.toolName).toBe(expectedName);
+  });
+});
+
 describe('createSubagentLiveCardTracker', () => {
   it('preserves child dialogue across out-of-order spawn and keeps private reasoning out', () => {
     const tracker = createSubagentLiveCardTracker();
