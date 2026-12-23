@@ -137,7 +137,10 @@ afterEach(() => {
 });
 
 describe('Bot conversation read position', () => {
-  it.each(['writer', 'legacy'])('recovers the verified local chat after cold-start hydration of a %s receipt', async kind => {
+  it.each([
+    ['writer', 'outbox'], ['writer', 'home'], ['legacy', 'outbox'], ['legacy', 'home'],
+    ['other', 'outbox'], ['other', 'home'],
+  ])('checks a %s receipt when %s loads first', async (kind, first) => {
     mocks.cloudCache = {
       enabled: true, selfDeviceId: 'here', humanActorId: 'human', demotedBotIds: mocks.demoted,
       actors: [{ id: 'actor', externalId: 'bot-1', name: 'Writer', avatar: null, homeDeviceId: 'here' }],
@@ -146,15 +149,30 @@ describe('Bot conversation read position', () => {
     const remove = vi.fn(async () => {});
     const list = vi.fn(async () => [{
       kind: 'message', id: 'saved', deviceId: 'old-mac', sessionId: 'session-1', clientId: 'receipt',
-      ...(kind === 'writer' ? { companionId: 'bot-1' } : {}),
+      ...(kind === 'legacy' ? {} : { companionId: kind === 'writer' ? 'bot-1' : 'bot-2' }),
       localSeq: 1, createdAt: 1, updatedAt: 1, deliveryMode: 'queue', state: 'confirming', needsDeliveryProof: true,
       queued: { clientId: 'receipt', content: 'offline message', createdAt: new Date(1).toISOString() },
     }]);
     Object.assign(window.electronAPI, { remoteOutbox: { list, remove, removeSession: vi.fn(async () => {}) } });
     registerDesktopRemoteOutboxHandlers({ onRehydrateMessage: makerChatStore.rehydratePersistedRemoteOptimisticSend });
-    await hydrateDesktopRemoteOutbox('owner-1');
-    expect(getStickySessionDeviceId('session-1')).toBe('old-mac');
+    if (first === 'outbox') {
+      await hydrateDesktopRemoteOutbox('owner-1');
+      expect(getStickySessionDeviceId('session-1')).toBe('old-mac');
+    }
     const view = render(<BotSessionView />);
+    if (first === 'home') {
+      await view.findByTestId('chat');
+      await act(async () => hydrateDesktopRemoteOutbox('owner-1'));
+      expect(getStickySessionDeviceId('session-1')).toBeUndefined();
+    }
+    if (kind === 'other') {
+      await view.findByRole('alert');
+      expect(view.queryByTestId('chat')).toBeNull();
+      expect(view.queryByText('offline message')).toBeNull();
+      expect(view.queryByText('newChat.remoteOutbox.delete')).toBeNull();
+      expect(remove).not.toHaveBeenCalled();
+      return;
+    }
     if (kind === 'legacy') {
       await view.findByText('offline message');
       expect(view.queryByTestId('chat')).toBeNull();
@@ -166,7 +184,7 @@ describe('Bot conversation read position', () => {
         description: 'newChat.remoteOutbox.deleteUnconfirmedBody',
       }));
       expect(remove).not.toHaveBeenCalled();
-      expect(getStickySessionDeviceId('session-1')).toBe('old-mac');
+      expect(getStickySessionDeviceId('session-1')).toBe(first === 'home' ? undefined : 'old-mac');
       await act(async () => { fireEvent.click(discard); });
       expect(remove).toHaveBeenCalledExactlyOnceWith({ kind: 'message', sessionId: 'session-1', clientId: 'receipt' });
     } else {

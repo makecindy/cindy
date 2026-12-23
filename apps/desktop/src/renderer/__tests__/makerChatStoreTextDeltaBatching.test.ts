@@ -7249,6 +7249,26 @@ describe('makerChatStore text delta batching', () => {
       expect(window.electronAPI!.remoteOutbox!.remove).not.toHaveBeenCalled();
     });
 
+    it('unblocks the verified home when the former computer confirms a legacy message without a cached session', async () => {
+      await restore();
+      claim();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBe('device-1');
+      expect(remoteProjectsStore.getCompanionOutboxConflict(SESSION_ID, 'writer')).toBe('device-1');
+      onRemotePush?.({
+        deviceId: 'device-1', channel: 'local-db:messages:created',
+        payload: { sessionId: SESSION_ID, message: serverMessage({
+          id: 'stored', clientId: 'receipt', sessionId: SESSION_ID, role: 'user', content: 'check receipt',
+          createdAt: '2026-10-01T00:00:01Z',
+        }) },
+      });
+      await flushPromises();
+      expect(pending()).toHaveLength(0);
+      expect(remoteProjectsStore.getCompanionOutboxConflict(SESSION_ID, 'writer')).toBeUndefined();
+      claim();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBeUndefined();
+      expect(deviceLinkInvoke).not.toHaveBeenCalled();
+    });
+
     it.each(['wrong companion', 'ordinary pin', 'later pin', 'ordinary row', 'changed owner', 'legacy'])('protects an unverified origin with %s', async conflict => {
       if (conflict === 'ordinary pin') remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
       if (conflict === 'ordinary row') remoteProjectsStore.setDeviceSessions('device-1', 'Old', [

@@ -308,10 +308,11 @@ let activeWorkerLinks: readonly RemoteWorkerLink[] = [];
 const sessionDeviceIndex = new Map<string, string>();
 const sessionTitleIndex = new Map<string, string>();
 const sessionPositions = new Map<string, SessionPosition>();
+type OutboxOrigins = Map<string, { deviceId: string; companionId?: string }>;
 type PinnedOriginEntry =
   | { kind: 'session'; deviceId: string }
-  | { kind: 'outbox'; deviceId: string; companionId?: string }
-  | { kind: 'companion'; deviceId: string | null; companionId?: string };
+  | { kind: 'outbox'; deviceId: string; receipts: OutboxOrigins }
+  | { kind: 'companion'; deviceId: string | null; companionId?: string; receipts?: OutboxOrigins };
 
 const pinnedOrigins = new Map<string, PinnedOriginEntry>();
 let removeOriginOwnerSubscription: (() => void) | undefined;
@@ -1673,29 +1674,36 @@ const actions = {
     recompute();
   },
 
-  restoreUnconfirmedOutboxOrigin(deviceId: string, sessionId: string, companionId?: string): void {
+  restoreUnconfirmedOutboxOrigin(deviceId: string, sessionId: string, clientId: string, companionId?: string): void {
     const existing = pinnedOrigins.get(sessionId);
-    if (existing && existing.kind !== 'outbox') return;
-    if (existing && (existing.deviceId !== deviceId || existing.companionId !== companionId)) {
-      actions.pinSessionOrigin(existing.deviceId, sessionId);
-      return;
-    }
-    pinScopedOrigin(sessionId, { deviceId, kind: 'outbox', companionId });
-    recompute();
+    if (existing?.kind === 'session' || (existing?.kind === 'companion' && existing.deviceId !== null)) return;
+    const receipts: OutboxOrigins = existing?.receipts ?? new Map();
+    receipts.set(clientId, { deviceId, companionId });
+    pinScopedOrigin(sessionId, existing ? { ...existing, receipts } : { deviceId, kind: 'outbox', receipts });
+    if (!existing) recompute();
+    else subs.forEach(fn => fn());
   },
 
-  hasUnverifiedOutboxOrigin(sessionId: string, deviceId: string): boolean {
+  settleOutboxOrigin(sessionId: string, clientId: string): void {
     const entry = pinnedOrigins.get(sessionId);
-    return entry?.kind === 'outbox' && !entry.companionId && entry.deviceId === deviceId
-      && !creationPreviews.has(sessionId)
-      && ![...shards.values()].some(shard => shard.sessions.some(row => row.id === sessionId));
+    if (entry?.kind !== 'session' && entry?.receipts?.delete(clientId)) subs.forEach(fn => fn());
   },
 
-  releaseUnverifiedOutboxOrigin(sessionId: string, deviceId: string): void {
-    if (!actions.hasUnverifiedOutboxOrigin(sessionId, deviceId)) return;
-    pinnedOrigins.delete(sessionId);
-    clearStickySessionOrigin(sessionId);
-    recompute();
+  getCompanionOutboxConflict(sessionId: string, companionId: string): string | undefined {
+    const entry = pinnedOrigins.get(sessionId);
+    if (!entry || entry.kind === 'session' || !entry.receipts) return;
+    for (const receipt of entry.receipts.values()) {
+      if (receipt.companionId === companionId) continue;
+      if (!receipt.companionId && shards.get(receipt.deviceId)?.sessions.some(row => row.id === sessionId && row.source === 'bot')) continue;
+      return receipt.deviceId;
+    }
+  },
+
+  hasUnverifiedOutboxOrigin(sessionId: string, deviceId: string, clientId: string): boolean {
+    const entry = pinnedOrigins.get(sessionId);
+    const receipt = entry?.kind !== 'session' ? entry?.receipts?.get(clientId) : undefined;
+    return receipt?.deviceId === deviceId && !receipt.companionId && !creationPreviews.has(sessionId)
+      && ![...shards.values()].some(shard => shard.sessions.some(row => row.id === sessionId));
   },
 
   getRemoteCompanionId(sessionId: string, deviceId: string): string | undefined {
@@ -1736,9 +1744,10 @@ const actions = {
       return false;
     }
     const pinned = pinnedOrigins.get(sessionId);
-    if (pinned && pinned.kind !== 'session' && localCompanionId && pinned.companionId && pinned.companionId !== localCompanionId) return false;
+    if (pinned?.kind === 'companion' && localCompanionId && pinned.companionId && pinned.companionId !== localCompanionId) return false;
+    if (targetDeviceId === null && localCompanionId && actions.getCompanionOutboxConflict(sessionId, localCompanionId)) return false;
     if (pinned?.deviceId && pinned.deviceId !== targetDeviceId && pinned.kind !== 'companion') {
-      if (targetDeviceId === null && pinned.kind === 'outbox' && localCompanionId && pinned.companionId === localCompanionId) return true;
+      if (targetDeviceId === null && pinned.kind === 'outbox' && localCompanionId) return true;
       const pinnedRow = shards.get(pinned.deviceId)?.sessions.find((session) => session.id === sessionId);
       if (pinnedRow?.source !== 'bot') return false;
     }

@@ -1665,6 +1665,7 @@ function markRemoteOptimisticSendAccepted(
   record.phase = 'accepted';
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
+  remoteProjectsStore.settleOutboxOrigin(sessionId, clientId);
   removeRemoteOutboxMessage(sessionId, clientId);
   const onAccepted = record.onRemoteAccepted;
   record.onRemoteAccepted = undefined;
@@ -1905,6 +1906,7 @@ function clearRemoteOptimisticSend(
     !opts?.keepPersisted &&
     (deleted || opts?.forceRemovePersisted || hasPersistedRemoteOutboxMessage(sessionId, clientId))
   ) {
+    remoteProjectsStore.settleOutboxOrigin(sessionId, clientId);
     removeRemoteOutboxMessage(
       sessionId,
       clientId,
@@ -12064,18 +12066,13 @@ function discardRemotePendingMessage(
   if (!record || record.localDelivery !== delivery || delivery.checking || record.dispatching
       || record.accepted || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
   if (blockedCompanionDeviceId !== undefined && (blockedCompanionDeviceId !== record.deviceId
-    || !record.needsDeliveryProof || !remoteProjectsStore.hasUnverifiedOutboxOrigin(sessionId, record.deviceId))) return;
+    || !record.needsDeliveryProof || !remoteProjectsStore.hasUnverifiedOutboxOrigin(sessionId, record.deviceId, clientId))) return;
   clearRemoteOptimisticSend(sessionId, clientId);
   setState(sessionId, state => ({
     ...state,
     pendingQueue: state.pendingQueue.filter(entry => entry.clientId !== clientId),
   }));
-  if (!remoteOptimisticSendRecords(sessionId)?.size) {
-    clearSessionStarting(sessionId);
-    if (blockedCompanionDeviceId !== undefined) {
-      remoteProjectsStore.releaseUnverifiedOutboxOrigin(sessionId, record.deviceId);
-    }
-  }
+  if (!remoteOptimisticSendRecords(sessionId)?.size) clearSessionStarting(sessionId);
   pumpRemoteOptimisticSendsAfterCurrent(sessionId);
 }
 
@@ -12450,7 +12447,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
   trackPersistedRemoteOutboxMessage(record);
   const awaitingProof = record.deliveryMode === 'queue' && record.needsDeliveryProof;
   if (awaitingProof && !isScopedPeer(record.deviceId)) {
-    remoteProjectsStore.restoreUnconfirmedOutboxOrigin(record.deviceId, sessionId, record.companionId);
+    remoteProjectsStore.restoreUnconfirmedOutboxOrigin(record.deviceId, sessionId, record.clientId, record.companionId);
   } else {
     remoteProjectsStore.pinSessionOrigin(record.deviceId, sessionId);
   }
@@ -12499,6 +12496,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
       (typeof record.expectedClearBoundaryMs === 'number' && record.expectedClearBoundaryMs < knownBoundary))
   ) {
     onRecoveredFailure(record.clientId);
+    remoteProjectsStore.settleOutboxOrigin(sessionId, record.clientId);
     removeRemoteOutboxMessage(sessionId, record.clientId);
     return;
   }
