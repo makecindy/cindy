@@ -1,4 +1,9 @@
 import type { AskUserQuestionImageAttachment } from '@cindy/maker-core';
+import {
+  persistAnnotationMarks,
+  readPersistedAnnotationMarks,
+  sanitizeAnnotationCrop,
+} from '@cindy/maker-shared/image-annotation-marks';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 export const MAX_ASK_USER_QUESTION_ATTACHMENTS = 20;
@@ -29,14 +34,14 @@ export function sanitizeAskUserDecisionForBroadcast(decision: unknown): unknown 
     const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
       ? item.annotationSourceUrl
       : undefined;
-    const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
-      ? item.annotationStrokes
-      : undefined;
+    const annotationMarks = annotationSourceUrl ? readPersistedAnnotationMarks(item) : null;
     return [{
       url,
       mimeType,
       ...(originalName ? { originalName } : {}),
-      ...(annotationSourceUrl && annotationStrokes ? { annotationSourceUrl, annotationStrokes } : {}),
+      ...(annotationSourceUrl && annotationMarks
+        ? { annotationSourceUrl, ...persistAnnotationMarks(annotationMarks) }
+        : {}),
     }];
   });
   return images.length ? { ...rest, images } : rest;
@@ -67,6 +72,7 @@ export function validateAskUserQuestionAttachments(raw: unknown): AskUserQuestio
     if (url && !url.startsWith('cindy-media://') && !url.startsWith('xdt-image://')) {
       throwIpcError('INVALID_PARAMS', 'unsupported question image url');
     }
+    const annotationCrop = sanitizeAnnotationCrop(item.annotationCrop);
     const base64 = typeof item.base64 === 'string' && item.base64 ? item.base64 : undefined;
     if (!url && !base64 && item.path.startsWith('clipboard://')) {
       throwIpcError('INVALID_PARAMS', 'question image missing backing data');
@@ -88,8 +94,9 @@ export function validateAskUserQuestionAttachments(raw: unknown): AskUserQuestio
         && (item.annotationSourceUrl.startsWith('cindy-media://') || item.annotationSourceUrl.startsWith('xdt-image://'))
         ? { annotationSourceUrl: item.annotationSourceUrl }
         : {}),
-      ...(Array.isArray(item.annotationStrokes) ? { annotationStrokes: item.annotationStrokes as AskUserQuestionImageAttachment['annotationStrokes'] } : {}),
+      ...persistAnnotationMarks(readPersistedAnnotationMarks(item) ?? undefined),
       ...(Array.isArray(item.annotationRegions) ? { annotationRegions: item.annotationRegions as AskUserQuestionImageAttachment['annotationRegions'] } : {}),
+      ...(annotationCrop ? { annotationCrop } : {}),
     };
   });
 }

@@ -5,6 +5,7 @@ import type { GhostPanelMediaResolved } from '../../../desktop/src/main/cindy-br
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { GhostHandoffFile, GhostTrustInfo, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { GhostAccountReuseResult } from '../../../desktop/src/shared/pluginAccountReuse.js';
+import type { PluginPublisherStartResult } from '../../../desktop/src/main/plugin-publisher/types.js';
 import type { PluginHandoffListing } from '../agent/wave4/plugin43/handoff.js';
 import {
   WAVE4_PLUGIN_LOCAL_PACKAGE_CHANNELS,
@@ -158,7 +159,16 @@ export const wave4PluginLifecycle = {
       'result.history[]': shape('eventId type at releaseId version submissionId revision reason', 'pluginStatus'),
       'result.history[].revision': shape('releaseId sha256 displayUpdatedAt') },
     'plugin-contributions:submission': release('result'),
+    'plugin-contributions:handoff-issue': { result: shape('version instance challenge') },
+    'plugin-contributions:handoff-accept': { result: shape('accepted') },
+    'plugin-contributions:handoff-return': { 'result|0': shape('version handoffId instance drained') },
     'plugin-contributions:releases': { result: shape('releases nextCursor queriedAt'), ...release('result.releases[]') },
+    'plugin-publisher:resolve-confirm': {
+      result: { handled: 'required' } satisfies ResultFields<{ handled: boolean }>,
+    },
+    'plugin-publisher:start-installed': {
+      result: { transferId: 'required', uploadId: 'required' } satisfies ResultFields<PluginPublisherStartResult>,
+    },
   },
   bind: ctx => Object.fromEntries(HOST_IPC_FAMILIES['wave4-plugin-lifecycle'].map(({ channel }) => [
     channel, (args: readonly unknown[], request: HostIpcHandlerContext) => {

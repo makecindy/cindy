@@ -339,6 +339,34 @@ describe('makerChatStore per-turn 费用', () => {
     expect(makerChatStore.getSnapshot(SID)).toBe(snap);
   });
 
+  it('企业媒体价值：历史加载从用户消息读取，实时推送只更新同一 clientId 的用户消息', async () => {
+    const cny = (amount: number) => ({ amount, currency: 'CNY', approximate: true, kind: 'value-estimate' });
+    const mediaMeta = (estimates: unknown[]) => ({ mediaValueEstimates: estimates }) as unknown as Message['agentMeta'];
+    vi.mocked(messageService.list).mockResolvedValueOnce([
+      serverMessage({ clientId: 'u-media', role: 'user', content: '画一只猫', agentMeta: mediaMeta([cny(0.26), { amount: 1 }]) }),
+      serverMessage({ clientId: 'u-plain', role: 'user', content: '再来一张' }),
+      serverMessage({ clientId: 'a-media', agentMeta: mediaMeta([cny(9)]) }),
+    ]);
+    makerChatStore.ensureInitialMessages(SID);
+    await flush();
+    await flush();
+    const loaded = makerChatStore.getSnapshot(SID).messages;
+    expect(loaded.find((m) => m.clientId === 'u-media')?.mediaValueEstimates).toEqual([cny(0.26)]);
+    expect(loaded.find((m) => m.clientId === 'u-plain')).not.toHaveProperty('mediaValueEstimates');
+
+    const cb = getTurnCostCb()!;
+    cb({ sessionId: SID, clientId: 'u-plain', mediaValueEstimates: [cny(3.18)] });
+    const pushed = makerChatStore.getSnapshot(SID);
+    expect(pushed.messages.find((m) => m.clientId === 'u-plain')?.mediaValueEstimates).toEqual([cny(3.18)]);
+    expect(pushed.messages.find((m) => m.clientId === 'a-media')).not.toHaveProperty('turnMoney');
+
+    cb({ sessionId: SID, clientId: 'a-media', mediaValueEstimates: [cny(5)] });
+    cb({ sessionId: SID, clientId: 'ghost', mediaValueEstimates: [cny(5)] });
+    expect(makerChatStore.getSnapshot(SID)).toBe(pushed);
+    cb({ sessionId: SID, clientId: 'u-plain', mediaValueEstimates: [] });
+    expect(makerChatStore.getSnapshot(SID).messages.find((m) => m.clientId === 'u-plain')).not.toHaveProperty('mediaValueEstimates');
+  });
+
   it('实时推送:无当前分段金额但有用户轮累计时,累计金额照样写入', async () => {
     vi.mocked(messageService.list).mockResolvedValueOnce([
       serverMessage({ clientId: 'a-usage-only' }),

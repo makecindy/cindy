@@ -21,7 +21,7 @@ import { FeatureSidebarSlotProvider, useFeatureContentHeader } from '../../featu
 import { markBotRead, getBotLastReadAt, botGroupReadKey, resetBotReadStateForTests } from '../botReadState';
 import { botGroupAttachmentScope, botGroupDraftDoc, botGroupThreadDraftKey } from '../botGroupAttachments';
 import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests } from '../botGroupStore';
-import { botGroupSendSignature, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests } from '../botGroupOutbox';
+import { botGroupSendSignature, discardFailedBotGroupSend, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests } from '../botGroupOutbox';
 import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePreview';
@@ -36,6 +36,7 @@ import { BotGroupChatView } from '../BotGroupChatView';
 import { ChatThreadPanel } from '../ChatThreadPanel';
 import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { GroupMaskContext, type GroupMaskPresentation } from '../groupMaskPresentation';
+import { GroupMaskProvider, resetDesktopMentionReadStoreForTests } from '../GroupMaskProvider';
 import { _resetComposerSendShortcutPreferenceForTests, COMPOSER_SEND_SHORTCUT_STORAGE_KEY, useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { BotGroupProcess } from '../BotGroupProcess';
 import type {
@@ -45,6 +46,7 @@ import type {
   BotGroupPlanView,
 } from '../../../../shared/botGroupChat';
 import { BOT_GROUP_MESSAGE_MAX_CHARS } from '../../../../shared/botGroupChat';
+import { GHOST_MEDIA_HANDOVER_MIME } from '../../../../shared/ghost';
 
 vi.mock('@/components/chat/FileLightbox', () => ({
   FileLightbox: ({ filePath }: { filePath: string }) => <div data-testid="group-pdf-preview" data-path={filePath} />,
@@ -715,6 +717,40 @@ describe('BotGroupChatView', () => {
     expect(textbox.value).toBe('等待期间写的新内容');
     expect(getBotGroupOutbox('g1')[0]).toMatchObject({ draft: '等待恢复的原文', editHold: { revision: 2 } });
     expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+  });
+
+  it('marks only the current group mentions as read and keeps a new mention unread', async () => {
+    const unread = [
+      { messageId: 'main', sequence: '1', authorName: 'Nana', text: 'Main mention' },
+      { messageId: 'reply', sequence: '2', threadRootId: 'root', authorName: 'Peer', text: 'Topic mention' },
+    ];
+    const next = { messageId: 'next', sequence: '3', authorName: 'Nana', text: 'New mention' };
+    const mentions = vi.fn(async ({ readIds }: { readIds?: string[] }) => {
+      if (!readIds) return { ok: true, mentions: unread, hasMore: false };
+      return { ok: true, mentions: readIds.includes(next.messageId) ? [] : [next], hasMore: false };
+    });
+    Object.assign(window.electronAPI.maker.chatServer, { mentions, mask: vi.fn() });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, supportsPersonalMentionHistory: true }) });
+    onTestFinished(resetDesktopMentionReadStoreForTests);
+    render(<GroupMaskProvider groupId="g1">{groupView()}</GroupMaskProvider>);
+    await screen.findByTestId('bot-group-mentions-unread-dot');
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
+    const list = within(screen.getByTestId('group-mention-list'));
+    expect(list.getByText('Main mention')).toBeTruthy();
+    expect(list.getByText('Topic mention')).toBeTruthy();
+    const writes = () => mentions.mock.calls.filter(([input]) => input.readIds);
+    expect(writes()).toHaveLength(0);
+    const markAll = { name: 'bots.groupChat.mask.catchup.markAll' };
+    fireEvent.click(list.getByRole('button', markAll));
+    await list.findByText('New mention');
+    expect(writes()).toEqual([[expect.objectContaining({ groupId: 'g1', readIds: ['main', 'reply'] })]]);
+    expect(list.queryByText('Main mention')).toBeNull();
+    expect(list.queryByText('Topic mention')).toBeNull();
+    expect(screen.getByTestId('bot-group-mentions-unread-dot')).toBeTruthy();
+    fireEvent.click(list.getByRole('button', markAll));
+    await list.findByText('bots.groupChat.mask.catchup.empty');
+    expect(list.queryByRole('button', markAll)).toBeNull();
+    expect(screen.queryByTestId('bot-group-mentions-unread-dot')).toBeNull();
   });
 
   it.each([false, true])('locates a selected personal mention beyond the ordinary quote page limit (deleted=%s)', async deleted => {
@@ -4438,6 +4474,39 @@ describe('BotGroupChatView', () => {
       expect(document.querySelector('[data-bot-group-message-id] [data-group-locate-highlight]:not([hidden])')).toBeNull();
     });
 
+    it('sends the original quote and both attachments after dropping a plugin image into an empty reply', async () => {
+      const url = 'xdt-image://cache/reply.png';
+      Object.assign(window.electronAPI, {
+        ghosts: { resolvePanelMedia: async () => ({ url: 'cindy-media://blobs/reply.png' }) },
+        cacheMediaForSession: async () => ({ name: 'reply.png', ext: '.png', size: 42, url }),
+      });
+      const view = renderView();
+      fireEvent.click(await quoteButton());
+      const input = screen.getByRole('textbox');
+      fireEvent.change(input, { target: { value: '' } });
+      pickFiles([diskFile('reply-note.txt', 'text/plain')]);
+      await screen.findByText('reply-note.txt');
+      const scope = botGroupAttachmentScope('g1');
+      const quote = getDraft(scope)?.botGroupQuote;
+      expect(quote?.messageId).toBe('b1');
+      const uri = `cindy-ghost://helper/preview/${'a'.repeat(64)}.png`;
+      fireEvent.drop(view.container.querySelector('main')!, { dataTransfer: {
+        types: [GHOST_MEDIA_HANDOVER_MIME],
+        getData: (type: string) => type === GHOST_MEDIA_HANDOVER_MIME ? JSON.stringify({ uri, sourceToken: 'source' }) : '',
+      } });
+      await waitFor(() => expect(getDraft(scope)?.attachments).toHaveLength(2));
+      expect(getDraft(scope)?.botGroupQuote).toBe(quote);
+      expect(screen.getByTestId('bot-group-quote-preview').textContent).toContain('周六 8:10 有票');
+      fireEvent.change(input, { target: { value: '那就这班' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledOnce());
+      expect(lastSend()).toMatchObject({
+        text: '那就这班', quote: { messageId: 'b1' },
+        attachments: [{ name: 'reply-note.txt' }, { name: 'reply.png', url }],
+      });
+      expect(screen.queryByTestId('bot-group-quote-preview')).toBeNull();
+    });
+
     it.each(['', '那就这班'])('restores its own unsent quote after switching groups (text: %j)', async (draft) => {
       const user = userEvent.setup();
       let view = renderView();
@@ -7856,6 +7925,76 @@ it.each([false, undefined])('keeps the topic stop on my execution when the lates
   await waitFor(() => expect(mocks.stopBotGroupRound).toHaveBeenCalled());
 });
 
+it.each(['main', 'topic'] as const)('labels only affected %s work as stopping while the stop request is pending', async place => {
+  const root = msg({ id: 'stop-label-root', content: 'Topic with mixed requesters' });
+  const threadRootId = place === 'topic' ? root.id : null;
+  let finish!: (value: { ok: true }) => void;
+  mocks.stopBotGroupRound.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const members = [
+    { ...detail().members[0]!, botId: 'assistant', name: 'Cindy', assistant: true, isOwned: false },
+    { ...detail().members[0]!, botId: 'owned', name: 'Owned', isOwned: true },
+    { ...detail().members[0]!, botId: 'peer', name: 'Peer', isOwned: false },
+    { ...detail().members[0]!, botId: 'unidentified', name: 'Unidentified', isOwned: undefined },
+  ];
+  const work = (executionId: string, botId: string, isSelfRequested: boolean | undefined, timelineAt: number) => ({
+    botId, sessionId: null, activity: 'reply' as const, executionId, threadRootId, timelineAt, isSelfRequested,
+    requesterName: executionId, executionStatus: 'running' as const,
+  });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, members, messages: [root],
+    round: { status: 'running', canStop: true, canContinue: false, speakers: [
+      work('mine-assistant', 'assistant', true, 10),
+      work('mine-owned', 'owned', true, 20),
+      work('foreign-assistant', 'assistant', false, 30),
+      work('foreign-owned', 'owned', false, 40),
+      work('mine-peer', 'peer', true, 50),
+      work('unknown-assistant', 'assistant', undefined, 60),
+      work('unknown-owned', 'owned', undefined, 70),
+      work('unknown-peer', 'peer', undefined, 80),
+      work('mine-unidentified', 'unidentified', true, 90),
+    ] },
+  }) });
+  mocks.thread.mockResolvedValue({ ok: true, root, replies: [], hasMore: false });
+  renderView();
+  if (place === 'topic') fireEvent.click((await screen.findAllByRole('button', { name: 'bots.groupChat.server.startTopic' }))[0]!);
+  const scope = place === 'topic' ? within(screen.getByRole('complementary')) : screen;
+  await waitFor(() => expect(scope.getAllByTestId('bot-group-work')).toHaveLength(9));
+  const labels = () => scope.getAllByTestId('bot-group-work-subtitle').map(label => label.textContent);
+  const before = labels();
+  before.forEach(label => expect(label).toContain('bots.groupChat.progress.replyingTo'));
+  const stop = scope.getByRole('button', { name: 'bots.groupChat.progress.stop' });
+  fireEvent.click(stop);
+  await waitFor(() => expect((stop as HTMLButtonElement).disabled).toBe(true));
+  expect(mocks.stopBotGroupRound.mock.calls).toEqual([['g1']]);
+  const during = labels();
+  const affected = [true, true, false, true, false, false, true, false, false];
+  expect(during.map(label => label?.includes('bots.groupChat.progress.stopping'))).toEqual(affected);
+  expect(during.filter((_label, index) => !affected[index])).toEqual(before.filter((_label, index) => !affected[index]));
+  await act(async () => { finish({ ok: true }); });
+  expect(labels()).toEqual(before);
+  expect((stop as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('labels every local reply as stopping while the whole local round is being stopped', async () => {
+  let finish!: (value: { ok: true }) => void;
+  mocks.stopBotGroupRound.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({
+    members: detail().members.map(member => ({ ...member, isOwned: undefined })),
+    round: { status: 'running', canContinue: false, speakers: [
+      { botId: 'mimi', sessionId: null, activity: 'reply', timelineAt: 10 },
+      { botId: 'xiaoman', sessionId: null, activity: 'reply', timelineAt: 20 },
+    ] },
+  }) });
+  renderView();
+  await waitFor(() => expect(screen.getAllByTestId('bot-group-work')).toHaveLength(2));
+  fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.progress.stop' }));
+  await waitFor(() => screen.getAllByTestId('bot-group-work-subtitle')
+    .forEach(label => expect(label.textContent).toContain('bots.groupChat.progress.stopping')));
+  expect(mocks.stopBotGroupRound.mock.calls).toEqual([['g1']]);
+  await act(async () => { finish({ ok: true }); });
+  screen.getAllByTestId('bot-group-work-subtitle')
+    .forEach(label => expect(label.textContent).not.toContain('bots.groupChat.progress.stopping'));
+});
+
 
 describe('sidebar topic reply navigation', () => {
   const rootId = '40000000-0000-4000-8000-000000000001';
@@ -10038,4 +10177,50 @@ describe('sidebar topic reply navigation', () => {
     });
     await waitFor(() => expect(card1().getAttribute('data-thread-active')).toBeNull());
   });
+});
+
+it.each(['standard', 'topic'] as const)('explains a group message held behind a refused one without adding actions (%s)', async chatMode => {
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode, topicPostPermission: 'all' }) });
+  const row = (clientId: string, queueOrdinal: number, patch: Partial<BotGroupOutboxStoredEntry> = {}): BotGroupOutboxStoredEntry => ({
+    input: { groupId: 'g1', clientId, text: clientId, mentions: { all: false, botIds: [] } }, signature: clientId, draft: clientId,
+    tracked: [], files: [], attachments: [], attachmentScope: botGroupAttachmentScope('g1'), createdAt: 1, after: 0, status: 'sending',
+    retryable: true, coordinated: true, entryRevision: 1, queueOrdinal, enqueueOperationId: clientId, ...patch,
+  });
+  const refused = row('refused', 1, { status: 'failed', retryable: false, errorKey: 'bots.groupChat.errors.permissionDenied' });
+  let stored = [refused, row('waiting', 2)];
+  let revision = 1;
+  window.electronAPI.maker.botGroupOutbox = async () => stored;
+  window.electronAPI.maker.botGroupOutboxCommand = async request => {
+    if (request.action === 'remove') { stored = stored.filter(entry => entry.input.clientId !== request.clientId); revision += 1; }
+    return { ok: true, owner: request.owner, instanceId: 'waiting-test', revision, entries: stored, accepted: true };
+  };
+  const input = { groupId: 'g1', clientId: 'waiting', text: 'waiting', mentions: { all: false, botIds: [] } };
+  await enqueueBotGroupSend({ input, signature: 'waiting', draft: 'waiting', tracked: [], files: [],
+    attachmentScope: botGroupAttachmentScope('g1') });
+  renderView();
+  const hint = await screen.findByText('bots.groupChat.outbox.waitingForFailed', {}, { timeout: 2000 });
+  const [failed, waiting] = screen.getAllByTestId('bot-group-outbox');
+  expect(waiting!.contains(hint)).toBe(true);
+  expect(within(waiting!).getByRole('status').contains(hint)).toBe(true);
+  expect(within(waiting!).getByText('bots.groupChat.outbox.sending')).toBeTruthy();
+  expect(waiting!.getAttribute('data-status')).toBe('sending');
+  expect(waiting!.getAttribute('aria-busy')).toBeNull();
+  expect(within(waiting!).queryAllByRole('button')).toHaveLength(0);
+  expect(within(failed!).queryByText('bots.groupChat.outbox.waitingForFailed')).toBeNull();
+  const faded = (element: Element | null) => element?.closest('.opacity-60') ?? null;
+  const body = () => within(screen.getByTestId('bot-group-outbox')).getByTestId(chatMode === 'topic' ? 'bot-group-topic-card' : 'bot-group-self-bubble');
+  const waitingBody = within(waiting!).getByTestId(chatMode === 'topic' ? 'bot-group-topic-card' : 'bot-group-self-bubble');
+  expect(hint.parentElement!.classList.contains('text-[var(--text-secondary-mid)]')).toBe(true);
+  expect(faded(hint)).toBeNull();
+  expect(faded(waitingBody)).not.toBeNull();
+  expect(faded(faded(waitingBody)!.parentElement)).toBeNull();
+  expect(faded(within(failed!).getByTestId(waitingBody.dataset.testid!))).toBeNull();
+  await act(async () => discardFailedBotGroupSend(getBotGroupOutbox('g1')[0]!, mocks.ownerGeneration));
+  await waitFor(() => expect(screen.queryByText('bots.groupChat.outbox.waitingForFailed')).toBeNull());
+  expect(screen.getByTestId('bot-group-outbox').getAttribute('aria-busy')).toBe('true');
+  expect(screen.getByText('bots.groupChat.outbox.sending')).toBeTruthy();
+  expect(faded(body())).not.toBeNull();
+  expect(faded(faded(body())!.parentElement)).toBeNull();
+  expect(faded(screen.getByText('bots.groupChat.outbox.sending'))).toBe(faded(body()));
+  expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
 });

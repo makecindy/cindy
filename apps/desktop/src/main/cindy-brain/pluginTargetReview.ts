@@ -5,6 +5,8 @@ import { isPluginTaskPermissionAllowed } from '../maker-ipc/pluginTaskService.js
 import type { GhostErrandPermissionMode } from '../../shared/ghost.js';
 import type { PluginTargetReceipt } from './pluginTargetSlot.js';
 
+export const SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION = 5;
+
 export interface TargetReviewInput {
   clientId: string;
   generation: number;
@@ -74,8 +76,8 @@ export function createPluginTargetReviewLoader(deps: TargetReviewDeps) {
         AND json_extract(r.payload,'$.taskId') = s.id
         AND json_extract(r.payload,'$.target.kind') = 'bot'
         AND json_extract(r.payload,'$.target.id') = bot.id
-        AND p.revision = ? AND p.projected_revision = p.revision AND p.version = 3
-      LIMIT 1`, [input.clientId, sessionId, projection.revision]);
+        AND p.revision = ? AND p.projected_revision = p.revision AND p.version = ?
+      LIMIT 1`, [input.clientId, sessionId, projection.revision, SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION]);
     current();
     if (!row) throw new Error('Delegated task evidence is not current');
     const receipt = JSON.parse(row.payload) as PluginTargetReceipt;

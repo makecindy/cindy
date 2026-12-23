@@ -55,6 +55,7 @@ import {
   WorkspaceCleanupEntryRow,
   WorkspaceCleanupPane,
   WorktreeModeCard,
+  type WorktreeModeCardProps,
 } from './BranchWorkspaceSubpanes';
 import type { BranchCleanupFocusScopes } from '@/lib/branchCleanupPrompt';
 import type { ReactNode } from 'react';
@@ -154,6 +155,7 @@ export interface WorktreeChipsRowProps {
   onSelectExistingWorktree?: (wt: SelectedExistingWorktree | null) => void;
   onReturnToMain?: () => void;
   perProjectScope?: boolean;
+  worktreeDefaults?: WorktreeModeCardProps['worktreeDefaults'];
   onDemand?: boolean;
   onIsolationChange?: (onDemand: boolean) => void;
   sourceBranch: string;
@@ -205,6 +207,7 @@ export function WorktreeChipsRow({
   onSelectExistingWorktree,
   onReturnToMain,
   perProjectScope = false,
+  worktreeDefaults,
   onDemand = false,
   onIsolationChange,
   sourceBranch,
@@ -745,6 +748,7 @@ export function WorktreeChipsRow({
           onIsolationChange={onIsolationChange}
           recommendOnDemand={detect.data?.recommendOnDemand}
           perProjectScope={perProjectScope}
+          worktreeDefaults={worktreeDefaults}
           branchSourceSelected={effectiveWorktreeEnabled && !!(effectiveOneOffBranch || sourceBranch)}
           branchInteractive={branchInteractive}
           checkoutBusy={checkout.busy}
@@ -1008,6 +1012,7 @@ export function BranchWorktreeChip({
   existingWorktree = null,
   linkedWorktrees,
   perProjectScope = false,
+  worktreeDefaults,
   recommendOnDemand,
   onDemand = false,
   onIsolationChange,
@@ -1064,6 +1069,7 @@ export function BranchWorktreeChip({
   existingWorktree?: SelectedExistingWorktree | null;
   linkedWorktrees?: LinkedWorktreeInfo[];
   perProjectScope?: boolean;
+  worktreeDefaults?: WorktreeModeCardProps['worktreeDefaults'];
   onDemand?: boolean;
   recommendOnDemand?: boolean;
   onIsolationChange?: (onDemand: boolean) => void;
@@ -1264,8 +1270,10 @@ export function BranchWorktreeChip({
   const [activeBranchIndex, setActiveBranchIndex] = useState(0);
   const listboxId = useId();
   const listboxRef = useRef<HTMLDivElement>(null);
+  const popoverInteractedRef = useRef(false);
   const focusBranchSearch = useCallback((el: HTMLInputElement | null) => {
-    el?.focus({ preventScroll: true });
+    if (!el || popoverInteractedRef.current) return;
+    el.focus({ preventScroll: true });
   }, []);
   const noticesRef = useRef<HTMLDivElement>(null);
   const autoLocate = useRef(true);
@@ -1607,6 +1615,11 @@ export function BranchWorktreeChip({
     </Tip>
   );
 
+  const returnToMainPane = () => {
+    popoverInteractedRef.current = false;
+    setSecondaryPane(null);
+  };
+
   const hasAnyListItems =
     (linkedWorktrees?.length ?? 0) > 0 || allBranches.length > 0;
 
@@ -1616,6 +1629,7 @@ export function BranchWorktreeChip({
       onOpenChange={(open) => {
         setBranchMenuOpen(open);
         if (open) {
+          popoverInteractedRef.current = false;
           setSecondaryPane(null);
           setBusyChoicePath(null);
           autoLocate.current = true;
@@ -1635,6 +1649,12 @@ export function BranchWorktreeChip({
         style={WINDOW_NO_DRAG_STYLE}
         align="end"
         sideOffset={6}
+        onPointerDownCapture={() => {
+          popoverInteractedRef.current = true;
+        }}
+        onKeyDownCapture={() => {
+          popoverInteractedRef.current = true;
+        }}
         onEscapeKeyDown={(e) => {
           if (e.isComposing) {
             e.preventDefault();
@@ -1642,23 +1662,23 @@ export function BranchWorktreeChip({
           }
           if (secondaryPane !== null) {
             e.preventDefault();
-            setSecondaryPane(null);
+            returnToMainPane();
           }
         }}
         className="flex max-h-[min(600px,var(--radix-popover-content-available-height))] w-[min(356px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-popover p-0 shadow-[shadow:var(--shadow-menu)]"
       >
         {secondaryPane === 'guide' ? (
-          <BranchGuidePane onBack={() => setSecondaryPane(null)} />
+          <BranchGuidePane onBack={returnToMainPane} />
         ) : secondaryPane === 'cleanup' && clutter.summary ? (
           <WorkspaceCleanupPane
             baseRepo={baseRepo}
             deviceId={deviceId}
             summary={clutter.summary}
             showRedDot={clutter.showRedDot}
-            onBack={() => setSecondaryPane(null)}
+            onBack={returnToMainPane}
             onSnoozeRedDot={() => {
               clutter.snoozeRedDot();
-              setSecondaryPane(null);
+              returnToMainPane();
               toast.info(t('newChat.workspaceCleanup.snoozedToast'));
             }}
             onStartCleanup={triggerOrganizeWorkspace}
@@ -1728,6 +1748,7 @@ export function BranchWorktreeChip({
                   onIsolationChange={onIsolationChange}
                   recommendOnDemand={recommendOnDemand}
                   perProjectScope={perProjectScope}
+                  worktreeDefaults={deviceId || readOnlyHead || isOneOff || existingWorktree ? undefined : worktreeDefaults}
                   disabled={checkboxDisabled}
                   returnToMainDisabled={exitDisabled || checkoutBusy}
                   cantUseReason={cantUseReason}
@@ -1801,7 +1822,10 @@ export function BranchWorktreeChip({
               <div className="p-1.5">
                 <button
                   type="button"
-                  onClick={onRetryBranches}
+                  onClick={() => {
+                    popoverInteractedRef.current = false;
+                    onRetryBranches();
+                  }}
                   className={cn(
                     'w-full cursor-pointer rounded-lg px-3 py-2 text-left text-12 text-muted-foreground hover:bg-accent hover:text-accent-foreground',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',

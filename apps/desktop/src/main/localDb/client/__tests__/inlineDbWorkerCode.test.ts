@@ -74,7 +74,7 @@ import { runReviewStartTransaction } from '../../worker/opHandlers/reviewStartRe
 import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx.js';
 import { runTaskTagsTransaction } from '../../worker/opHandlers/taskTagsTx.js';
 import { readSqliteMemoryLimits } from '../../worker/memoryLimits.js';
-import { scanWorktreeReferenceFiles } from '../../worker/worktreeReferences.js';
+import { isHostLeaseDatabaseName, isVerifiedHostLeaseSchema, scanWorktreeReferenceFiles } from '../../worker/worktreeReferences.js';
 import { admitWorkerTransaction, startDbRequest, type LogEvent } from '../DbTransport.js';
 import * as inlineDbWorkerCode from '../inlineDbWorkerCode.js';
 import { createCorruptDbUnavailableError, isSqliteCorruption } from '../sqliteCorruption.js';
@@ -102,6 +102,8 @@ const EMBEDDED_FUNCTIONS: ReadonlyArray<[string, (...args: never[]) => unknown]>
   ['reviewSourceLeaseToken', reviewSourceLeaseToken],
   ['readReviewRunOwner', readReviewRunOwner],
   ['planMessageDelete', planMessageDelete],
+  ['isHostLeaseDatabaseName', isHostLeaseDatabaseName],
+  ['isVerifiedHostLeaseSchema', isVerifiedHostLeaseSchema],
   ['scanWorktreeReferenceFiles', scanWorktreeReferenceFiles],
   ['admitWorkerTransaction', admitWorkerTransaction],
   ['memberFenceVersion', memberFenceVersion],
@@ -354,7 +356,7 @@ describe('inlineDbWorkerCode lazy loading', () => {
   });
 
   it('produces identical cached worker source with all embedded handlers and valid syntax', () => {
-    expect(EMBEDDED_FUNCTIONS).toHaveLength(50);
+    expect(EMBEDDED_FUNCTIONS).toHaveLength(52);
     expect(EMBEDDED_JSON_CONSTANTS).toHaveLength(15);
 
     const code = inlineDbWorkerCode.getInlineDbWorkerCode();

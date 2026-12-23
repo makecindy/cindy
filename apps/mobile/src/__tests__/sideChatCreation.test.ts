@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { flushComposerDraftWrites, readComposerDraftSync, saveComposerDraft } from '@/session/composerDraftStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import {
+  captureSideChatsCacheScope,
+  putCachedSideChats,
   clearSideChatsCache,
   getCachedSideChats,
   upsertCachedSideChatRow,
@@ -15,6 +19,7 @@ import {
   readPendingSideChats,
   resolveSideChatMenuAction,
   retrySideChatCreation,
+  sideChatErrorKey,
   startSideChatCreation,
   subscribePendingSideChats,
 } from '@/session/sideChatCreation';
@@ -42,6 +47,7 @@ function slowFork() {
   return { createSideChat, acknowledge: (id: string) => finish({ ...parent, id, parentSessionId: parent.id, source: 'side-chat' }) };
 }
 beforeEach(() => {
+  revokedDevicesStore.clearAll();
   storage.clear();
   setMobileAuthOwner(parent.userId);
   clearSideChatsCache();
@@ -195,4 +201,38 @@ it('upgrades sideChatsCache when optimistic creation succeeds and removes it on 
 
   await discardPendingSideChat(draft, device.deviceId);
   expect(getCachedSideChats(device.deviceId, parent.id)?.rows.map(row => row.id)).toEqual([preview.id]);
+});
+
+it.each(['confirm', 'discard', 'late'] as const)('fences cache writes across device reauthorization: %s', async action => {
+  const relink = () => {
+    revokedDevicesStore.markRevoked(device.deviceId);
+    revokedDevicesStore.clearRevoked(device.deviceId);
+  };
+  relink();
+  const maker = slowFork();
+  const child = startSideChatCreation(parent, device, maker);
+  await vi.waitFor(() => expect(maker.createSideChat).toHaveBeenCalled());
+  if (action === 'late') relink();
+  const sibling = { ...child, id: 'sibling', pendingLocalCreation: undefined };
+  putCachedSideChats(captureSideChatsCacheScope(device.deviceId), device.deviceId, parent.id, { rows: [sibling] });
+  if (action === 'discard') {
+    upsertCachedSideChatRow(device.deviceId, parent.id, child);
+    await discardPendingSideChat(child, device.deviceId);
+  }
+  maker.acknowledge(child.id);
+  await vi.waitFor(async () => expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([]));
+  remoteSessionStore.clear();
+  expect(getCachedSideChats(device.deviceId, parent.id)?.rows.map(row => row.id))
+    .toEqual(action === 'confirm' ? [sibling.id, child.id] : [sibling.id]);
+});
+
+it('maps actionable side chat history errors without collapsing them into generic failures', () => {
+  expect(sideChatErrorKey(new Error('[FORK_UNSUPPORTED_HISTORY] Could not create a side chat from this history')))
+    .toBe('session.sideChat.unavailable');
+  expect(sideChatErrorKey(new Error('[CODEX_FORK_STATE_UNAVAILABLE] Native history state is unavailable')))
+    .toBe('session.sideChat.unavailable');
+  expect(sideChatErrorKey(new Error(`[CODEX_FORK_STATE_UNAVAILABLE] ${CODEX_RESUME_NOT_READY_WIRE_MESSAGE}`)))
+    .toBe('message.queue.codexResumeNotReady');
+  expect(sideChatErrorKey(new Error('[PRECONDITION_FAILED] Could not create a side chat from this history')))
+    .toBe('session.sideChat.createFailed');
 });

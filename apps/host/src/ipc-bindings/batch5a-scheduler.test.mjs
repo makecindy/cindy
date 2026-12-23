@@ -380,6 +380,10 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     runtime,
     sqlite,
     profileDir,
+    restart: async () => {
+      await runtime.stop();
+      await runtime.start({ maker: {}, getDb: () => dbClient.drizzle });
+    },
     clearDbSnapshot: () => clearCurrentDbClient(dbClient),
     reinstallDbSnapshot: () => setCurrentDbClient(dbClient, OWNER),
     flipHoldAtCall: n => {
@@ -1177,6 +1181,35 @@ test('maker-schedule: production local create saves the Desktop form default thi
   });
   assert.equal(created.notify.desktop, false);
   assert.equal(production.countSchedules(), 1);
+});
+
+test('maker-schedule: the Host saves plugin event triggers and still refuses other event triggers', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const create = production.runtime.localWriteOperations['maker:schedule:create'];
+  const update = production.runtime.localWriteOperations['maker:schedule:update'];
+  const base = {
+    name: 'Plugin routine', prompt: 'Test only', executionMode: 'agent', kind: 'cron', cronExpr: '0 9 * * *',
+    timezone: 'UTC', expireAt: null, recurring: true, manual: true, agentKind: 'claude-code', workspaceKind: 'dialogue',
+    useWorktree: false, persistentSession: false, silentWhenIdle: false, preRunPlugin: null,
+    notify: { desktop: false, feishu: false, wecomGroup: false },
+  };
+  const source = { preset: 'plugin', sources: [{ plugin: 'public/tickets', events: ['ticket.created'] }] };
+  const created = await create({ ...base, webhookTrigger: { source, maxRuns: 3 } });
+  assert.deepEqual(created.webhookTrigger.source, source);
+  const capped = await update(created.id, { webhookTrigger: { maxRuns: 5 } });
+  assert.equal(capped.webhookTrigger.maxRuns, 5);
+  assert.deepEqual(capped.webhookTrigger.source, source);
+  await assert.rejects(create({ ...base, name: 'Generic webhook', webhookTrigger: {} }), /event triggers/);
+  await assert.rejects(update(created.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['acme/app'] } } }),
+    /event triggers/);
+  await assert.rejects(create({ ...base, name: 'PR follow-up', manual: false,
+    prTrigger: { url: 'https://github.com/acme/app/pull/1', change: 'any' } }), /event triggers/);
+  assert.equal(production.countSchedules(), 1);
+  assert.equal(production.runtime.capabilities().supportsSchedulePluginEventTrigger, true);
+  let started = 0;
+  production.runtime.onStarted(() => { started += 1; });
+  await production.restart();
+  assert.equal(started, 1);
 });
 
 test('maker-schedule: update restores opted-in clears and keeps prTrigger three-state', { timeout: TEST_TIMEOUT_MS }, async t => {

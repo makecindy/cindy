@@ -1,4 +1,5 @@
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
+import { WAVE4_MARKET_INSTALL_IPC } from './marketInstalls.js';
 
 const text = { type: 'string' } as const;
 const nullable = { ...text, nullable: true } as const;
@@ -53,7 +54,7 @@ const item = {
     usageCountLast7Days: optional(text) })),
   downloadStatistics: optional(object({ requestCount: text, last7DaysRequestCount: optional(text) })),
   sortValue: optional(oneOf(count, text)), pluginId: text, ghostId: text, namespace: optional(nullable),
-  name: text, description: nullable, author: nullable, marketCategory: optional(text),
+  name: text, description: nullable, whenToUse: optional(nullable), author: nullable, marketCategory: optional(text),
   publisherKind: optional({ ...choice('official', 'personal'), nullable: true }), installedAuthor: optional(nullable),
   scope: choice('public', 'organization', 'personal'), organizationId: nullable, defaultInstall: flag,
   organizationAdopted: yes, releaseId: text, version: text, sizeBytes: optional(count), publishedAt: text,
@@ -109,10 +110,14 @@ const read = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-ren
   nativeOnly: true, documentScope: 'connection', access: 'read' } as const;
 const write = { ...read, access: 'write', awaitsAcceptedWork: true } as const;
 
+const removalNotice = { ...object({ count, name: nullable }), nullable: true } as const;
+
 export const WAVE4_MARKET_IPC: readonly HostIpcEntry[] = [
+  { ...write, channel: 'plugin-market:consume-removal-notice', params: [], result: removalNotice },
   { ...read, channel: 'plugin-market:detail', params: [id, optional(object({
     includeReadme: optional(flag), includeUpdates: optional(flag),
   }))], result: detail },
+  ...WAVE4_MARKET_INSTALL_IPC,
   listSources,
   { ...read, channel: 'plugin-market:local-icons', params: [{ ...array(object(icon)), maxItems: 8 }],
     result: array(oneOf(object({ ...icon, status: choice('loaded'), dataUrl: text }), object({ ...icon, status: choice('missing', 'retryable') }))) },

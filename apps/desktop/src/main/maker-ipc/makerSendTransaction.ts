@@ -27,6 +27,7 @@ import type { AutoReviewUserIntent, AutoReviewUserReferences } from '@cindy/make
 import {
   projectAutoReviewUserReferences,
   withAutoReviewUserReferences,
+  type AutoReviewQuotedMessage,
 } from '@cindy/maker-shared/auto-review-intent';
 import {
   AcpConnectionClosedError,
@@ -35,6 +36,7 @@ import {
   AgentStartupStoppedError,
   AgentStartupResourcesReleasedError,
   codexThreadStartupRejection,
+  TurnDispatchRejectedError,
   TurnDispatchUnconfirmedError,
   PI_CACHE_RECOVERY_EXPECTATION,
   MODEL_REQUEST_CONTROL,
@@ -83,7 +85,7 @@ import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-
 import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
-import { RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
+import { isUndispatchedRemoteInput, RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
 import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
@@ -100,6 +102,8 @@ import { appendRuntimePluginContext, runtimePluginInputText } from './runtimePlu
 import {
   buildClientEnvironmentNote,
   shouldPrependMobileClientPromptNote,
+  isDeviceInputSource,
+  DEVICE_INPUT_ORIGIN, type DeviceInputOrigin,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice, readWireSourcePlugin } from './messageSourceNote.js';
 import { buildCindyMakeTaskNote } from '../cindy-make/taskNote.js';
@@ -112,7 +116,7 @@ import {
   turnUiLanguageFromSendOpts,
 } from './uiLanguageErrorNote.js';
 import { prependPrivateChatContext, type PrivateChatContext } from './privateChatContext.js';
-import type { RepeatableWireNotes, WireNotePlan } from './wireNoteMemory.js';
+import type { RepeatableWireNotes, WireNoteMemory } from './wireNoteMemory.js';
 import {
   excludeDirectoryGrantConflicts,
   directoryGrantsForRuntime,
@@ -125,8 +129,12 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createPeerInboxTurnPermissionPolicy, observePeerInboxReply } from '../peer-inbox/peerInboxTurn.js';
-import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
-import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
+import { resolveSharedTaskGuestTurnPermissionPolicy } from '../policy/executionPolicyBridgeCore.js';
+import {
+  canAttachSharedGuestMemoryPolicy,
+  withBlockedSharedGuestMemory,
+  withConfirmedSharedGuestMemory,
+} from '../maker-host/sharedGuestMemoryGuard.js';
 import { withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
 import {
   SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
@@ -142,6 +150,7 @@ import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_INTERRUPTED_CONTINUATION,
+  extractAutoReviewComposerQuotes,
   restoreAutoReviewUserIntent,
   restoreDelegatedAutoReviewIntent,
   restoreInterruptedContinuationScope,
@@ -253,6 +262,7 @@ type MakerSendOptions = {
   onVendorTurnReserved?: (generation: number) => void;
   origin?: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string };
   fromMobileClient?: boolean;
+  [DEVICE_INPUT_ORIGIN]?: DeviceInputOrigin;
   uiLanguage?: string;
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
@@ -430,11 +440,17 @@ export interface MakerSendTransactionDeps {
     role: 'lead' | 'worker' | null | undefined,
   ): Promise<void>;
   broadcastSessionCreated(sessionId: string): void;
-  prepareSendUserMessage(sessionId: string, message: unknown, replay?: typeof ACCEPTED_ATTACHMENT_REPLAY): Promise<IpcUserMessage>;
+  prepareSendUserMessage(
+    sessionId: string,
+    message: unknown,
+    replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
+    peerDeviceId?: string,
+  ): Promise<IpcUserMessage>;
   materializeDirectSendOssAttachments?: (
     sessionId: string,
     message: unknown,
     sendOpts: unknown,
+    peerDeviceId?: string,
   ) => Promise<{
     message: unknown;
     sendOpts: unknown;
@@ -537,8 +553,8 @@ export interface MakerSendTransactionDeps {
   planRepeatableWireNotes?(
     sessionId: string,
     notes: RepeatableWireNotes,
-    opts: { force: boolean },
-  ): WireNotePlan;
+    opts: { force: boolean; confirmedLocal?: boolean },
+  ): ReturnType<WireNoteMemory['reserve']>;
   log: MakerSendTransactionLog;
   workdirDiagnostics?: WorkdirDiagnosticLogger;
 }
@@ -694,10 +710,26 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   };
 }
 
+function mergeAutoReviewQuotedMessages(
+  existing: readonly AutoReviewQuotedMessage[] | undefined,
+  added: readonly AutoReviewQuotedMessage[],
+): AutoReviewQuotedMessage[] {
+  const merged: AutoReviewQuotedMessage[] = [];
+  const seen = new Set<string>();
+  for (const quote of [...(existing ?? []), ...added]) {
+    const key = quote.text.trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(quote);
+  }
+  return merged;
+}
+
 function extractDesktopAutoReviewReferences(
   normalized: IpcUserMessage,
   persistContent: unknown,
   includeAttachmentCounts: boolean,
+  quotedMessages: readonly AutoReviewQuotedMessage[] = [],
 ): AutoReviewUserReferences | undefined {
   let images = 0;
   let files = 0;
@@ -731,6 +763,7 @@ function extractDesktopAutoReviewReferences(
   }
   return projectAutoReviewUserReferences({
     ...(includeAttachmentCounts ? { attachments: { images, files } } : {}),
+    ...(quotedMessages.length > 0 ? { quotedMessages } : {}),
     ...(readOnlyAttachmentPaths.length > 0 ? { readOnlyAttachmentPaths } : {}),
   });
 }
@@ -1817,16 +1850,19 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
       let userMessagePersisted = !!recovery || alreadyPersistedUserMessage;
       let providerDispatchStarted = false;
+      let awaitingSendAck = false;
       let reservedRetryGeneration: number | undefined;
       let undoSchedulerRetryDispatch: (() => void) | undefined;
       let sendAccepted = false;
       let cancelCardReply: (() => void) | undefined;
       let cancelQuestionReply: (() => void) | undefined;
+      const peerDeviceId = readWireSourceDevice(requestedSendOpts.sourceDevice)?.deviceId;
       if (deps.materializeDirectSendOssAttachments) {
         const materialized = await deps.materializeDirectSendOssAttachments(
           sessionId,
           outgoingMessage,
           outgoingSendOpts,
+          peerDeviceId,
         );
         outgoingMessage = materialized.message;
         if (materialized.sendOpts !== undefined) outgoingSendOpts = materialized.sendOpts;
@@ -1871,8 +1907,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       try {
         const replay = acceptedAttachmentReplay(requestedSendOpts);
         normalized = replay
-          ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay)
-          : await deps.prepareSendUserMessage(sessionId, outgoingMessage);
+          ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay, peerDeviceId)
+          : peerDeviceId
+            ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, undefined, peerDeviceId)
+            : await deps.prepareSendUserMessage(sessionId, outgoingMessage);
       } catch (err) {
         await cleanupRejectedMaterialization();
         throw err;
@@ -2009,7 +2047,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         : withReplyQuoteNote;
       const sourceDevice = readWireSourceDevice(so.sourceDevice);
       const allowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
-      const mobileClientNote = allowsEnvironmentNotes
+      const deviceInput = so[DEVICE_INPUT_ORIGIN] !== 'unknown' && !so.origin && isDeviceInputSource(so.persistUserMessage)
+        && !so.persistUserMessage?.[FORWARDED_REQUEST_RECEIPT] && !so[AUTO_REVIEW_DELEGATED_CONTINUATION]
+        && !so[MCP_APP_MESSAGE_GUARD];
+      const mobileClientNote = allowsEnvironmentNotes && deviceInput
         ? buildClientEnvironmentNote({
             device: sourceDevice,
             host: sourceDevice ? deps.readHostDeviceIdentity?.() : undefined,
@@ -2039,8 +2080,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         'client-environment': mobileClientNote,
         'cindy-make': cindyMakeNote,
       };
-      const wireNotePlan = allowsEnvironmentNotes
-        ? (deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: attachedHandoff.attached }) ?? null)
+      using wireNotePlan = allowsEnvironmentNotes
+        ? (await deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, {
+            force: attachedHandoff.attached, confirmedLocal: deviceInput && so[DEVICE_INPUT_ORIGIN] === 'local',
+          }) ?? null)
         : null;
       const plannedNotes = wireNotePlan?.notes ?? repeatableNotes;
       const voiceDictationNote = allowsEnvironmentNotes
@@ -2132,7 +2175,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const persistedBatchRows = new Set<string>();
       const headBatchClientId = persistUserMessage?.clientId;
       const directDesktopContext = readDesktopQueueSendContext(persistUserMessage, so);
-      const mainOwnedSendContext = so[MAIN_OWNED_SEND_CONTEXT] ?? directDesktopContext;
+      let mainOwnedSendContext = so[MAIN_OWNED_SEND_CONTEXT] ?? directDesktopContext;
       const trustedUserText = typeof so[AUTO_REVIEW_SOURCE_CONTENT] === 'string'
         ? so[AUTO_REVIEW_SOURCE_CONTENT] as string
         : mainOwnedSendContext?.origin.kind === 'desktop' ? mainOwnedSendContext.rawChannelText : undefined;
@@ -2215,19 +2258,49 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           !persistUserMessage?.sourcePlugin &&
           !so.feishuGuestScope &&
           !so.peerInbox &&
-          !so.channelGuestInput &&
-          !mainOwnedSendContext?.autoReviewReferences
+          !so.channelGuestInput
         ) {
-          const desktopRefs = extractDesktopAutoReviewReferences(
-            normalized,
-            persistUserMessage?.content,
-            trustedUserText.trim().length === 0,
+          const composerQuotes = mergeAutoReviewQuotedMessages(
+            undefined,
+            [persistUserMessage, ...additionalPersistRows]
+              .filter((row): row is NonNullable<typeof persistUserMessage> =>
+                Boolean(row && !row.sharedTaskAuthor && !row.sourcePlugin))
+              .flatMap((row) => extractAutoReviewComposerQuotes(row.content)),
           );
-          if (desktopRefs) {
-            restoredAutoReviewIntent = withAutoReviewUserReferences(
-              restoredAutoReviewIntent,
-              desktopRefs,
+          if (mainOwnedSendContext?.autoReviewReferences) {
+            if (composerQuotes.length > 0) {
+              const mergedQuotedMessages = mergeAutoReviewQuotedMessages(
+                mainOwnedSendContext.autoReviewReferences.quotedMessages,
+                composerQuotes,
+              );
+              const mergedRefs = projectAutoReviewUserReferences({
+                ...mainOwnedSendContext.autoReviewReferences,
+                ...(mergedQuotedMessages.length > 0 ? { quotedMessages: mergedQuotedMessages } : {}),
+              });
+              if (mergedRefs) {
+                restoredAutoReviewIntent = withAutoReviewUserReferences(
+                  restoredAutoReviewIntent,
+                  mergedRefs,
+                );
+                mainOwnedSendContext = {
+                  ...mainOwnedSendContext,
+                  autoReviewReferences: mergedRefs,
+                };
+              }
+            }
+          } else {
+            const desktopRefs = extractDesktopAutoReviewReferences(
+              normalized,
+              persistUserMessage?.content,
+              trustedUserText.trim().length === 0,
+              composerQuotes,
             );
+            if (desktopRefs) {
+              restoredAutoReviewIntent = withAutoReviewUserReferences(
+                restoredAutoReviewIntent,
+                desktopRefs,
+              );
+            }
           }
         }
       }
@@ -2400,24 +2473,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           }
           if (persistUserMessage?.sharedTaskAuthor) {
             const guestDispatch = withSharedGuestTurn(sess, dispatch);
-            const tpCap = sess.capabilities?.turnPermissionPolicy;
-            const currentMode = sess.stablePermissionModeState?.mode;
-            const canDowngradeBypass = currentMode === 'bypassPermissions'
-              && sess.capabilities?.setPermissionModeMidSession?.supported === true
-              && sess.capabilities?.permissionModes?.some(m => m.id === 'auto') === true
-              && !tpCap?.unsupportedPermissionModes?.includes('auto');
-            const modeSupported = !currentMode
-              || !tpCap?.unsupportedPermissionModes?.includes(currentMode)
-              || canDowngradeBypass;
-            if (
-              tpCap?.supported?.supported === true
-              && modeSupported
-              && typeof (sess as Partial<Session>).onEvent === 'function'
-            ) {
-              return withImTurnPermissions(
-                { session: sess as unknown as Session, policy: createSharedTaskGuestMemoryTurnPolicy() },
-                guestDispatch,
-              );
+            if (canAttachSharedGuestMemoryPolicy(sess)) {
+              return withConfirmedSharedGuestMemory(sess, guestDispatch)({
+                turnPermissionPolicy: resolveSharedTaskGuestTurnPermissionPolicy(),
+              });
             }
             return withBlockedSharedGuestMemory(sess, guestDispatch);
           }
@@ -2690,12 +2749,20 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
             providerDispatchStarted = true;
           },
+          onProviderDispatch: () => { awaitingSendAck = true; },
         }));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence, reconnectInput?.liveQuotaOnly) : send());
         if (sendEvidence?.liveQuotaRejection) throw sendEvidence.liveQuotaRejection.error;
         if (sendEvidence?.failure?.kind === 'unconfirmed') throw sendEvidence.failure.error;
-        if (sendResult.accepted) rosterNote?.accept();
+        if (sendResult.accepted) {
+          wireNotePlan?.commit();
+          rosterNote?.accept();
+        } else if (awaitingSendAck && sendResult.reason === 'cancelled-before-dispatch' && !sendEvidence?.failure) {
+          wireNotePlan?.markDeviceUncertain();
+        } else {
+          wireNotePlan?.[Symbol.dispose]();
+        }
         if (sendResult.accepted) recovery?.onDispatched?.();
         if (inputHandoffOwnerNote && sendResult.accepted) deps.inputHandoffOwnerNoteDelivered?.(sessionId);
         sendAccepted = sendResult.accepted;
@@ -2719,7 +2786,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             });
           }
           if (pendingHandoff !== null) deps.consumePendingHandoff?.(sessionId);
-          wireNotePlan?.commit();
         }
         if (workdirRecoveryNote && sendResult.accepted) {
           deps.consumeWorkingDirectoryRecoveryNote?.(sessionId, workdirRecoveryNote);
@@ -2756,7 +2822,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           }),
         ) };
       } catch (error) {
-        const unconfirmed = sendEvidence?.failure?.kind === 'unconfirmed' ? sendEvidence.failure.error : undefined;
+        const failure = sendEvidence?.failure;
+        const uncertain = failure ? failure.kind === 'unconfirmed' : awaitingSendAck &&
+          !(error instanceof TurnDispatchRejectedError) && !isUndispatchedRemoteInput(error);
+        if (uncertain) {
+          wireNotePlan?.markDeviceUncertain();
+        } else {
+          wireNotePlan?.[Symbol.dispose]();
+        }
+        const unconfirmed = failure?.kind === 'unconfirmed' ? failure.error : undefined;
         const err = liveQuotaNativeId && unconfirmed && !(unconfirmed instanceof TurnDispatchUnconfirmedError)
           ? new TurnDispatchUnconfirmedError('The remote computer may have received this message.', { cause: unconfirmed })
           : unconfirmed ?? error;

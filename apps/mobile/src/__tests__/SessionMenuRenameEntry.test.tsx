@@ -31,12 +31,14 @@ vi.mock("react-native", async () => {
     children,
     onPress,
     testID,
+    accessibilityLabel,
   }: {
     children?: ReactNode;
     onPress?: () => void;
     testID?: string;
+    accessibilityLabel?: string;
   }) =>
-    createElement("div", { onClick: onPress, "data-testid": testID }, children);
+    createElement("div", { onClick: onPress, "data-testid": testID, "aria-label": accessibilityLabel }, children);
   return {
     Platform: { OS: 'android' },
     View: view,
@@ -402,4 +404,26 @@ it('filters mixed questions and restores the selection after a single-source tas
   } finally {
     await act(async () => { setQuestionFilterPreference(false); root.unmount(); });
   }
+});
+
+it('shows the paginated count in the menu and list and delegates loading earlier questions', async () => {
+  const model = {
+    questions: [{ clientId: 'indexed', rowKey: '', preview: 'Earlier question', isOwn: true }],
+    current: () => 'indexed',
+    hasOlder: true,
+    hasMoreCount: true,
+    loadingEarlier: false,
+    onLoadEarlier: vi.fn(),
+    onJump: vi.fn(),
+  };
+  const { host, root, click } = await renderSheet(baseProps({ initialView: 'menu', myQuestions: model }));
+  try {
+    const entry = host.querySelector('[data-testid="session.myQuestions.entry"]');
+    expect(entry?.textContent).toContain('1+ 条');
+    expect(entry?.getAttribute('aria-label')).toContain('1+ 条');
+    await click('session.myQuestions.entry');
+    expect(host.textContent).toContain('1+ 条');
+    await click('session.myQuestions.loadEarlier');
+    expect(model.onLoadEarlier).toHaveBeenCalledOnce();
+  } finally { await act(async () => root.unmount()); }
 });

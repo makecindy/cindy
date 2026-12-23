@@ -64,6 +64,7 @@ import { cn } from '@/lib/utils';
 import { formatModelShortLabel } from '@/lib/modelShortLabel';
 import { formatCompactTokens } from '@/lib/usageFormat';
 import { CODEX_SUBAGENT_EFFORTS } from '../../../shared/subagentModelSettings';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const EFFORT_BADGE_LEVELS = new Set<string>(['minimal', ...CODEX_SUBAGENT_EFFORTS]);
 
@@ -322,6 +323,9 @@ export const AgentTaskCard = memo(function AgentTaskCard({
       : resultIsClaudeLaunchReceipt
         ? detailText(update?.summary)
         : detailText(result, update?.summary);
+  const showEmptyCodexDetails = isSubagent && provider === 'codex'
+    && !description && !summary && !update?.recentActivities?.length
+    && !update?.lastToolName && !update?.outputFile;
   const piResultNeedsCollapse = Boolean(
     isPiDurableSubagent
       && summary
@@ -385,14 +389,14 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     panelReachable;
   const openInPanel = useCallback(() => {
     if (!sessionId || !workflowTaskId) return;
-    void openBackgroundTasksTab(sessionId, { focusTaskId: workflowTaskId });
+    void settleUserSidebarOpen(openBackgroundTasksTab(sessionId, { focusTaskId: workflowTaskId }));
   }, [sessionId, workflowTaskId]);
   const openSubagentInPanel = useCallback(() => {
     if (!sessionId || !subagentFocusId) return;
-    void openSubagentsTab(sessionId, {
+    void settleUserSidebarOpen(openSubagentsTab(sessionId, {
       focusRunId: subagentFocusId,
       focusProvider: provider,
-    });
+    }));
   }, [provider, sessionId, subagentFocusId]);
 
   const workflowSummary = useMemo(() => {
@@ -633,6 +637,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
                   expanded={expanded}
                 />
               )}
+              {showEmptyCodexDetails && <p>{t('chat.agentTask.noDetailsAvailable')}</p>}
               {description && <p className="mb-1">{description}</p>}
               {summary && (
                 <>

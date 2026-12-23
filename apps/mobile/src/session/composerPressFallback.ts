@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { AppState } from 'react-native';
 
 export const COMPOSER_PRESS_FALLBACK_DELAY_MS = 300;
 export const COMPOSER_PRESS_FALLBACK_MAX_DRIFT_PT = 12;
@@ -24,15 +25,19 @@ export function useComposerPressFallback(options: ComposerPressFallbackOptions):
     onPress,
   } = options;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activitySubscription = useRef<ReturnType<typeof AppState.addEventListener> | null>(null);
   const firedRef = useRef(false);
   const originRef = useRef<{ x: number; y: number } | null>(null);
   const onPressRef = useRef(onPress);
   onPressRef.current = onPress;
 
   const cancel = useCallback(() => {
-    if (timerRef.current === null) return;
-    clearTimeout(timerRef.current);
-    timerRef.current = null;
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    activitySubscription.current?.remove();
+    activitySubscription.current = null;
   }, []);
 
   useEffect(() => cancel, [cancel]);
@@ -45,10 +50,13 @@ export function useComposerPressFallback(options: ComposerPressFallbackOptions):
     firedRef.current = false;
     originRef.current = { x, y };
     cancel();
-    if (!enabled) return;
+    if (!enabled || AppState.currentState === 'background') return;
+    activitySubscription.current = AppState.addEventListener('change', (state) => {
+      if (state === 'background') cancel();
+    });
     timerRef.current = setTimeout(() => {
-      timerRef.current = null;
-      if (firedRef.current) return;
+      cancel();
+      if (firedRef.current || AppState.currentState === 'background') return;
       firedRef.current = true;
       onPressRef.current();
     }, delayMs);

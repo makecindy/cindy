@@ -3387,6 +3387,42 @@ describe('applyPluginEngineDraftRoute', () => {
     expect(reloaded.getDraft().worktreeEnabled).toBe(false);
   });
 
+  it.each(['main', 'immediate', 'on-demand'] as const)('restores the latest global %s mode for just one project', async globalMode => {
+    const store = await loadModule();
+    store.setProjectWorktreePreference('C:\\Work\\App\\', true, 'on-demand');
+    store.setProjectWorktreePreference('/second', false);
+    const other = await openSecondWindow();
+    other.setWorktreePreference(globalMode !== 'main', globalMode);
+    other.setProjectWorktreePreference('/third', true, 'on-demand');
+    store.resetProjectWorktreePreference('c:/work/app');
+    const draft = store.getDraft();
+    expect(draft.worktreeEnabledByProject).toEqual({ '/second': false, '/third': true });
+    expect(draft.worktreeOnDemandByProject).toEqual({ '/third': true });
+    expect(store.resolveProjectWorktreeMode(draft, 'C:/Work/App')).toBe(globalMode);
+    const reloaded = await reloadModule();
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), 'C:/Work/App')).toBe(globalMode);
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/second')).toBe('main');
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/third')).toBe('on-demand');
+    reloaded.setWorktreePreference(globalMode === 'main', 'immediate');
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), 'C:/Work/App')).toBe(globalMode === 'main' ? 'immediate' : 'main');
+  });
+
+  it('follows changes from another window only after the project override is removed', async () => {
+    const store = await loadModule();
+    store.setProjectWorktreePreference('/repo', false);
+    const other = await openSecondWindow();
+    const sync = () => onStorage?.({ key: store.__STORAGE_KEY, newValue: memStorage.getItem(store.__STORAGE_KEY) } as StorageEvent);
+    other.setWorktreePreference(true, 'immediate');
+    sync();
+    expect(store.resolveProjectWorktreeMode(store.getDraft(), '/repo')).toBe('main');
+    other.resetProjectWorktreePreference('/repo/');
+    sync();
+    expect(store.resolveProjectWorktreeMode(store.getDraft(), '/repo')).toBe('immediate');
+    other.setWorktreePreference(true, 'on-demand');
+    sync();
+    expect(store.resolveProjectWorktreeMode(store.getDraft(), '/repo')).toBe('on-demand');
+  });
+
   it('defaults to on-demand and preserves explicit on/off and per-project modes across reload', async () => {
     const store = await loadModule();
     const mode = (key: string) => store.resolveProjectWorktreeMode(store.getDraft(), key);
@@ -3402,6 +3438,29 @@ describe('applyPluginEngineDraftRoute', () => {
     expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/repo/c/')).toBe('on-demand');
     reloaded.setProjectWorktreePreference('/repo/c', true, 'immediate');
     expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/repo/c/')).toBe('immediate');
+  });
+
+  it('scopes worktree choices to the selected directory even when Git reports an ancestor', async () => {
+    const store = await loadModule();
+    const target = (dir: string, repo: string, device?: string) =>
+      store.resolveDraftWorktreeTarget(store.getDraft(), dir, repo, device);
+    const workspace = '/xd/src/search-workspace';
+    store.setProjectWorktreePreference('/xd', true, 'on-demand');
+    expect(target(workspace, '/xd')).toEqual({ projectKey: workspace, mode: 'main' });
+    expect(target('/xd/packages/ui', '/xd').mode).toBe('main');
+    expect(target(workspace + '/api', workspace + '/api').mode).toBe('on-demand');
+    expect(target('/xd/', '/xd').mode).toBe('on-demand');
+    expect(target('C:\\Repo\\', 'c:/repo').mode).toBe('on-demand');
+    expect(target('/XD', '/xd').mode).toBe('main');
+    store.setProjectWorktreePreference(workspace, true, 'immediate');
+    expect(target(workspace, '/xd').mode).toBe('immediate');
+    expect(target('/xd', '/xd').mode).toBe('on-demand');
+    expect(target(workspace, '/xd', 'device-a').mode).toBe('main');
+    expect(target(workspace, workspace, 'device-a').mode).toBeUndefined();
+    const key = target(workspace, '/xd', 'device-a').projectKey!;
+    store.setProjectWorktreePreference(key, true, 'on-demand');
+    expect(target(workspace, '/xd', 'device-a').mode).toBe('on-demand');
+    expect(target(workspace, '/xd', 'device-b').mode).toBe('main');
   });
 
   it('按项目独立记忆 worktree 开关，未设过的项目回退全局默认，支持重启恢复与跨窗口同步', async () => {

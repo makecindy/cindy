@@ -4,6 +4,22 @@ export const NO_SCROLL_TOLERANCE_PX = 1;
 
 export const TOP_HISTORY_TRIGGER_PX = 50;
 
+export function runWhenViewportHasHeight(viewport: HTMLElement, fill: () => void) {
+  if (viewport.clientHeight > 0) {
+    fill();
+    return;
+  }
+  if (typeof ResizeObserver === 'undefined') return;
+
+  const observer = new ResizeObserver(() => {
+    if (viewport.clientHeight === 0) return;
+    observer.disconnect();
+    fill();
+  });
+  observer.observe(viewport);
+  return () => observer.disconnect();
+}
+
 export interface ViewportFillCheckArgs {
   scrollHeight: number;
   clientHeight: number;

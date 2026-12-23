@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { UnderlineTabs } from '@/components/ui/underline-tabs';
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
+import { providerDisplayName } from '@/lib/providerDisplayName';
 import { localizedModelName } from '@/lib/modelDisplayNames';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { toast } from '@/lib/toast';
@@ -15,13 +16,24 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import { useModelGroupsTarget } from '@/features/model-groups/modelGroupsTarget';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import type { ModelGroupAlignmentActivityWindow, ModelGroupAlignmentDetails, ModelGroupAlignmentPlanView, ModelGroupAlignmentTaskView, ModelGroupStrategy } from '../../../shared/modelGroups';
+import type { ModelGroupAlignmentActivityWindow, ModelGroupAlignmentDetails, ModelGroupAlignmentPlanView, ModelGroupAlignmentTaskView, ModelGroupRoute, ModelGroupSourceRoute, ModelGroupStrategy } from '../../../shared/modelGroups';
+import { modelGroupAlignmentRevision } from '../../../shared/modelGroupAlignmentRevision';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
-import { describeProviderTaskTarget, localProviderTaskIndex, type ProviderTaskRouteIndex } from './providerTaskRows';
+import { describeProviderTaskTarget, localProviderTaskIndex, recordedProviderTaskSource, type ProviderTaskRouteIndex } from './providerTaskRows';
 import { ProviderTaskListPanel } from './ProviderTasksInUse';
 
 const key = 'modelGroups.alignment';
 const activityWindows = ['1', '3', '7'] as const;
+type AlignmentSourceDisplay = { title: string; detail?: string };
+type AlignmentSourceDisplays = ReadonlyMap<string, AlignmentSourceDisplay>;
+
+export function alignmentSourceDisplay(label: string, deviceName?: string): AlignmentSourceDisplay {
+  const suffix = deviceName ? ` · ${deviceName}` : '';
+  return suffix && label.endsWith(suffix) && label.length > suffix.length
+    ? { title: label.slice(0, -suffix.length), detail: deviceName }
+    : { title: label };
+}
+
 type AlignmentTaskPhase = 'proposed' | 'pending' | 'unchanged';
 
 function AlignmentTaskButton({ sessionId, phase, onClose, children }: {
@@ -39,14 +51,16 @@ function AlignmentTaskButton({ sessionId, phase, onClose, children }: {
   </button>;
 }
 
-function AlignmentSources({ sources, labels, scheduled, retiring }: {
+function AlignmentSources({ sources, labels, sourceDisplay, scheduled, retiring }: {
   sources: ModelGroupAlignmentDetails['sources'];
   labels: ReadonlyMap<string, string>;
+  sourceDisplay?: AlignmentSourceDisplays;
   scheduled: boolean;
   retiring: boolean;
 }) {
   const { t } = useTranslation();
   const compact = sources.length > 3;
+  const showDetails = !compact && sources.some(source => sourceDisplay?.get(source.key)?.detail);
   const border = scheduled ? 'border-solid bg-[var(--surface-elevated)]' : 'border-dashed';
   return <ul data-alignment-source-changes={compact ? 'list' : 'cards'}
     aria-label={t('modelGroups.settings.sources')}
@@ -55,16 +69,24 @@ function AlignmentSources({ sources, labels, scheduled, retiring }: {
     {sources.map(source => {
       const difference = source.projected - source.actual;
       const queueKey = difference > 0 ? 'queuedIn' : difference < 0 ? 'queuedOut' : 'queueUnchanged';
-      const label = labels.get(source.key) ?? t(`${key}.sourceUnknown`);
+      const display = sourceDisplay?.get(source.key);
+      const label = labels.get(source.key) ?? display?.title ?? t(`${key}.sourceUnknown`);
       return <li key={source.key} className={compact
         ? 'flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-1'
-        : `min-w-0 rounded-xl border border-[var(--border-default)] px-3.5 py-2.5 ${border}`}>
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <span className="truncate text-12 text-[var(--text-secondary)]" title={label}>{label}</span>
-          {scheduled ? difference
-            ? <Clock size={12} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
-            : <CircleCheck size={12} aria-hidden className="shrink-0 text-[var(--status-success)]" />
-            : retiring && <Badge size="xs">{t(`${key}.disabledBadge`)}</Badge>}
+        : `flex min-w-0 flex-col justify-between rounded-xl border border-[var(--border-default)] px-3.5 py-2.5 ${border}`}>
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <span className={compact ? 'truncate text-12 text-[var(--text-secondary)]'
+              : 'truncate text-13 font-medium leading-[1.3] text-[var(--text-primary)]'} title={label}>
+              {compact ? label : display?.title ?? label}
+            </span>
+            {scheduled ? difference
+              ? <Clock size={12} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+              : <CircleCheck size={12} aria-hidden className="shrink-0 text-[var(--status-success)]" />
+              : retiring && <Badge size="xs" className="shrink-0">{t(`${key}.disabledBadge`)}</Badge>}
+          </div>
+          {showDetails && <span className="mt-0.5 block min-h-[15px] truncate text-11 leading-[1.35] text-[var(--text-tertiary)]"
+            title={display?.detail}>{display?.detail}</span>}
         </div>
         <div className={compact ? 'flex flex-wrap items-center gap-x-2 tabular-nums' : 'mt-1 tabular-nums'}>
           <span className="flex items-center gap-2">
@@ -119,26 +141,36 @@ function readActivityWindow(storageKey: string): ModelGroupAlignmentActivityWind
   return '1';
 }
 
-export function ModelGroupAlignment({ routeId, strategy, revision, sourceLabels, taskRouteIndex }: {
-  routeId: string; strategy: ModelGroupStrategy; revision: object; sourceLabels: ReadonlyMap<string, string>; taskRouteIndex?: ProviderTaskRouteIndex;
+function alignmentRevision(revision: object): string | object {
+  if ('sources' in revision && Array.isArray(revision.sources)) {
+    return modelGroupAlignmentRevision(revision as ModelGroupSourceRoute);
+  }
+  if ('candidates' in revision && Array.isArray(revision.candidates)) {
+    return modelGroupAlignmentRevision(revision as ModelGroupRoute);
+  }
+  return revision;
+}
+
+export function ModelGroupAlignment({ routeId, strategy, revision, sourceLabels, sourceDisplay, taskRouteIndex }: {
+  routeId: string; strategy: ModelGroupStrategy; revision: object; sourceLabels: ReadonlyMap<string, string>; sourceDisplay?: AlignmentSourceDisplays; taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   const remoteTarget = useModelGroupsTarget();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
   if (remoteTarget || (strategy !== 'weighted' && strategy !== 'rotate')) return null;
   const storageKey = `cindy:modelGroupAlignmentActivity:${encodeURIComponent(owner.dataOwnerId ?? '')}:${encodeURIComponent(routeId)}`;
-  return <AlignmentEntry key={JSON.stringify([storageKey, owner.generation])} storageKey={storageKey} routeId={routeId} revision={revision}
-    sourceLabels={sourceLabels} taskRouteIndex={taskRouteIndex} />;
+  return <AlignmentEntry key={JSON.stringify([storageKey, owner.generation])} storageKey={storageKey} routeId={routeId} revision={alignmentRevision(revision)}
+    sourceLabels={sourceLabels} sourceDisplay={sourceDisplay} taskRouteIndex={taskRouteIndex} />;
 }
 
-function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRouteIndex }: {
-  storageKey: string; routeId: string; revision: object; sourceLabels: ReadonlyMap<string, string>; taskRouteIndex?: ProviderTaskRouteIndex;
+function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, sourceDisplay, taskRouteIndex }: {
+  storageKey: string; routeId: string; revision: string | object; sourceLabels: ReadonlyMap<string, string>; sourceDisplay?: AlignmentSourceDisplays; taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   const { t } = useTranslation();
   const shown = useWindowShown();
   const { providers } = useProviders();
   const index = taskRouteIndex ?? localProviderTaskIndex(providers, '', null);
   const [activityWindow, setActivityWindow] = useState(() => readActivityWindow(storageKey));
-  const [result, setResult] = useState<{ revision: object | null; activityWindow: ModelGroupAlignmentActivityWindow; plan: ModelGroupAlignmentPlanView | null } | null>(null);
+  const [result, setResult] = useState<{ revision: string | object | null; activityWindow: ModelGroupAlignmentActivityWindow; plan: ModelGroupAlignmentPlanView | null } | null>(null);
   const plan = result?.plan;
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [open, setOpen] = useState(false);
@@ -153,32 +185,36 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
   const attachScrollNode = useCallback((node: HTMLDivElement | null) => { scrollNode.current = node; }, []);
   const epoch = useRef(0);
   const inMutation = useRef(false);
+  const stale = useRef(isStale);
+  stale.current = isStale;
   const api = window.electronAPI?.modelGroups;
-  const refresh = useCallback(async () => {
-    if (!api?.alignmentPlan) return;
+  const refresh = useCallback(async (mode: 'hard' | 'silent') => {
+    const hard = mode === 'hard';
+    if (!api?.alignmentPlan || inMutation.current || (!hard && stale.current)) return;
     const request = ++epoch.current;
     const owner = getDataOwnerGeneration();
     const current = () => epoch.current === request && isDataOwnerGenerationCurrent(owner);
-    setLoading(true);
+    if (hard) setLoading(true);
     try {
       const next = await api.alignmentPlan({ routeId, activityWindow });
-      if (current()) setResult({ revision, activityWindow, plan: next });
+      if (current()) setResult(previous => previous?.revision === revision && previous.activityWindow === activityWindow
+        && JSON.stringify(previous.plan) === JSON.stringify(next) ? previous : { revision, activityWindow, plan: next });
     } catch {
-      if (current()) setError(true);
+      if (hard && current()) setError(true);
     } finally {
-      if (current()) setLoading(false);
+      if (hard && current()) setLoading(false);
     }
   }, [activityWindow, api, revision, routeId]);
 
   useEffect(() => {
     if (!shown || !api?.alignmentPlan) return;
-    void refresh();
+    void refresh(stale.current ? 'hard' : 'silent');
     let timer: ReturnType<typeof setTimeout> | undefined;
     const offPatch = window.electronAPI?.localDb?.sessionsPush?.onPatched(({ patch }, owner) => {
       if (!isDataOwnerPushCurrent(owner) || !('modelGroupBinding' in patch || 'lastActivityAt' in patch
         || 'lastTurnEndedAt' in patch || 'activeTurnStartedAt' in patch || 'archivedAt' in patch)) return;
       clearTimeout(timer);
-      timer = setTimeout(() => { void refresh(); }, 250);
+      timer = setTimeout(() => { void refresh('silent'); }, 1000);
     });
     return () => { epoch.current++; clearTimeout(timer); offPatch?.(); };
   }, [api, refresh, refreshVersion, shown]);
@@ -233,6 +269,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
     if (!plan || !details || !api || inMutation.current || isStale || (action === 'apply' ? !moving : !hasPending)) return;
     const owner = getDataOwnerGeneration();
     inMutation.current = true;
+    epoch.current++;
     setBusy(true);
     setError(false);
     try {
@@ -263,17 +300,29 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
   const otherComputers = details?.otherComputers
     ? t(`${key}.otherComputers`, { count: details.otherComputers }) : null;
   const sourceName = (source: string | undefined) => source ? sourceLabels.get(source) : undefined;
-  const targetName = (target: NonNullable<ModelGroupAlignmentTaskView['destination']>) =>
-    (target.agentDeviceId && index.deviceNames?.get(target.agentDeviceId)) || sourceName(target.source) || target.providerId || t(`${key}.sourceUnknown`);
+  const targetDisplay = (target: NonNullable<ModelGroupAlignmentTaskView['destination']>, agentKind: string) => {
+    const display = sourceDisplay?.get(target.source);
+    const label = sourceName(target.source);
+    if (label) return { ...(display ?? { title: label }), label };
+    const deviceId = target.agentDeviceId ?? null;
+    const description = describeProviderTaskTarget(index, deviceId, { ...target, agentKind, providerId: target.providerId ?? null });
+    const source = target.providerId && recordedProviderTaskSource(index, { ...target, providerId: target.providerId, deviceId }, description);
+    const fullLabel = (typeof source === 'string' ? source : source ? providerDisplayName(source, t) : undefined)
+      || (display && [display.title, display.detail].filter(Boolean).join(' · ')) || target.providerId || t(`${key}.sourceUnknown`);
+    return { ...(display ?? alignmentSourceDisplay(fullLabel, deviceId ? index.deviceNames?.get(deviceId) : undefined)), label: fullLabel };
+  };
   const renderTask = (task: ModelGroupAlignmentTaskView, phase: AlignmentTaskPhase) => {
     const destination = task.destination;
     const { modelName, engine } = describeProviderTaskTarget(index, null, { ...task, providerId: task.providerId ?? null });
     const engineName = engine?.name ?? modelGroupHarnessLabel(task.agentKind) ?? t('newChat.pluginEngines.genericName');
-    const target = destination && targetName(destination);
-    const targetModel = destination && destination.model !== task.model
+    const target = destination && targetDisplay(destination, task.agentKind);
+    const targetModel = destination?.model.trim()
       ? describeProviderTaskTarget(index, destination.agentDeviceId ?? null, { ...destination, agentKind: task.agentKind, providerId: destination.providerId ?? null }).modelName
       : undefined;
-    const targetLabel = [targetModel && localizedModelName(targetModel, t), target].filter(Boolean).join(' · ');
+    const nextModel = targetModel && localizedModelName(targetModel, t);
+    const targetLabel = [...new Set([nextModel, target?.label].filter(Boolean))].join(' · ');
+    const targetPrimary = [...new Set([nextModel, target?.title].filter(Boolean))].join(' · ');
+    const TargetIcon = phase === 'pending' ? Clock : ArrowRight;
     const origin = isRetiring(task) ? sourceName(task.source) ?? task.providerId ?? t(`${key}.sourceUnknown`) : undefined;
     const labels = phase === 'proposed' ? [
       ...(isRetiring(task) ? [] : task.reasons?.map(reason => t(`${key}.reason.${reason}`)) ?? []),
@@ -295,12 +344,16 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
           </Badge>)}
         </span>
       </span>
-      {target && <Badge size="sm" tone="outline" title={targetLabel} className="max-w-[45%]"
-        icon={phase === 'pending' ? <Clock size={12} /> : <ArrowRight size={12} />}
+      {target && <span title={targetLabel} className="flex max-w-[45%] min-w-0 shrink-0 flex-col items-end gap-0.5 text-right"
         data-provider-task-next-turn={phase === 'pending' ? 'pendingSwitch' : undefined}
         data-provider-task-planned-target={phase === 'proposed' || undefined}>
-        <span className="truncate">{phase === 'pending' ? t(`${key}.nextTarget`, { target: targetLabel }) : targetLabel}</span>
-      </Badge>}
+        <span className={`inline-flex max-w-full items-center gap-1 text-12 leading-[1.35] ${phase === 'pending'
+          ? 'text-[var(--text-secondary)]' : 'font-medium text-[var(--text-primary)]'}`}>
+          <TargetIcon size={12} aria-hidden className="shrink-0" />
+          <span className="truncate">{phase === 'pending' ? t(`${key}.nextTarget`, { target: targetPrimary }) : targetPrimary}</span>
+        </span>
+        {target.detail && <span className="max-w-full truncate text-11 leading-[1.3] text-[var(--text-tertiary)]">{target.detail}</span>}
+      </span>}
     </AlignmentTaskButton>;
   };
 
@@ -313,13 +366,15 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
 
   const retireTargets = new Map<string, { name: string; count: number }>();
   const retiringTransfers = [...retiring.proposed, ...retiring.pending];
-  for (const { destination } of retiringTransfers) {
+  for (const { destination, agentKind } of retiringTransfers) {
     if (!destination) continue;
-    const group = destination.source || targetName(destination);
+    const name = targetDisplay(destination, agentKind).label;
+    const group = destination.source || name;
     const previous = retireTargets.get(group);
-    retireTargets.set(group, { name: targetName(destination), count: (previous?.count ?? 0) + 1 });
+    retireTargets.set(group, { name, count: (previous?.count ?? 0) + 1 });
   }
-  const destinations = [...retireTargets.values()].map(({ name, count }) => t(`${key}.destinationCount`, { name, count }));
+  const destinations = [...retireTargets.values()].map(({ name, count }) => t(`${key}.destinationCount`, { name, count })
+    .replace(/([（(][^()（）]*[）)])$/u, part => part.replaceAll(' ', '\u00a0')));
   const ratioLabel = details?.targetRatio.join(':');
   const separator = t('commonUi.listSeparator');
   const targetList = destinations.length === 2
@@ -336,7 +391,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
         aria-haspopup="dialog" data-model-group-alignment-entry={moving ? 'proposed' : hasPending ? 'pending' : 'blocked'}
         data-settings-search-action="Opens a preview of task distribution; changes no setting"
         className="min-w-0 max-w-full px-3 text-12 tabular-nums"
-        onClick={() => { setError(false); setOpen(true); void refresh(); }}>
+        onClick={() => { setError(false); setOpen(true); void refresh(isStale ? 'hard' : 'silent'); }}>
         {applied && <Check size={14} aria-hidden className="shrink-0 text-[var(--status-success)]" />}
         <span className="truncate">{entry}</span>
       </Button>}
@@ -365,7 +420,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
         </span>
         <div className="ml-auto flex flex-wrap justify-end gap-2">
           {isStale && !loading && !busy && <Button data-settings-search-action="Retries loading the alignment plan; changes no setting"
-            size="sm" variant="secondary" disabled={busy || loading} onClick={() => { setError(false); void refresh(); }}>{t('commonUi.retry')}</Button>}
+            size="sm" variant="secondary" disabled={busy || loading} onClick={() => { setError(false); void refresh('hard'); }}>{t('commonUi.retry')}</Button>}
           {hasPending && <Button data-settings-search-action="Cancels this route's pending task moves without changing route settings" size="sm" variant="secondary" disabled={busy || isStale} onClick={() => void mutate('undo')}>{t(`${key}.undo`)}</Button>}
           <Button data-settings-search-action="Closes the alignment dialog without applying or undoing moves; changes no settings" size="sm" variant={moving ? 'secondary' : 'primary'} disabled={busy} onClick={close}>{t(`${key}.${moving ? 'cancel' : 'close'}`)}</Button>
           {moving > 0 && <Button data-settings-search-action="Schedules the proposed task moves for their next messages without changing route settings" size="sm" variant="cta" disabled={busy || isStale} onClick={() => void mutate('apply')}>
@@ -383,13 +438,13 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
               {t(`${key}.ratioSummary`, { ratio: ratioLabel, count: enabledSources.reduce((sum, source) => sum + source.actual, 0) })}
             </span>}
           </div>
-          <AlignmentSources sources={enabledSources} labels={sourceLabels} scheduled={applied} retiring={false} />
+          <AlignmentSources sources={enabledSources} labels={sourceLabels} sourceDisplay={sourceDisplay} scheduled={applied} retiring={false} />
         </> : <>
-          <p className="text-12 text-[var(--text-secondary)]" data-alignment-retiring-summary>
+          <p className="break-words text-12 text-[var(--text-secondary)]" data-alignment-retiring-summary>
             {targetList ? t(`${key}.${applied ? 'retiringSummaryApplied' : hasPending ? 'retiringSummaryMixed' : 'retiringSummary'}`,
               { ratio: ratioLabel, count: retiringTransfers.length, destinations: targetList }) : t(`${key}.retiringNoTarget`)}
           </p>
-          <AlignmentSources sources={disabledSources} labels={sourceLabels} scheduled={applied} retiring />
+          <AlignmentSources sources={disabledSources} labels={sourceLabels} sourceDisplay={sourceDisplay} scheduled={applied} retiring />
         </>}
         {activeBlocked && (moving > 0 || applied) && <p className="text-12 text-[var(--text-secondary)]">{activeBlocked}</p>}
         {active.proposed.length > 0 && <AlignmentTaskList key={`${activeTab}-proposed-${result?.activityWindow}`}

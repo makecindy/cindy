@@ -122,9 +122,28 @@ describe('executePreRunHook', () => {
     });
     expect(result.decision).toBe('run');
     expect(result.status).toBe('passed');
+    expect(result.checkSucceeded).toBe(true);
     expect(result.exitCode).toBe(0);
     expect(result.timedOut).toBe(false);
     expect(result.spawnError).toBeUndefined();
+  });
+
+  it('exit 0 attests checkSucceeded even when stdout is truncated while exit 2 still requires untruncated CINDY_PRECHECK_OK', async () => {
+    const passed = await executePreRunHook({
+      command: 'node -e "process.stdout.write(\'x\'.repeat(10000)); process.exit(0)"',
+      stdinPayload: payload,
+    });
+    expect(passed.status).toBe('passed');
+    expect(passed.stdoutTruncated).toBe(true);
+    expect(passed.checkSucceeded).toBe(true);
+
+    const truncatedSkip = await executePreRunHook({
+      command: 'node -e "process.stdout.write(\'CINDY_PRECHECK_OK\\n\' + \'x\'.repeat(10000)); process.exit(2)"',
+      stdinPayload: payload,
+    });
+    expect(truncatedSkip.status).toBe('skipped');
+    expect(truncatedSkip.stdoutTruncated).toBe(true);
+    expect(truncatedSkip.checkSucceeded).toBeUndefined();
   });
 
   it('exit 2 → decision skip', async () => {

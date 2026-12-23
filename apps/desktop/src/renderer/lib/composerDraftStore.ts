@@ -127,8 +127,8 @@ function areSyncedAttachedFilesEqual(left: AttachedFile, right: AttachedFile): b
   return (
     areAttachedFileSnapshotsEqual(left, right) &&
     SYNCED_ATTACHED_FILE_REMOTE_KEYS.every((key) => left[key] === right[key]) &&
-    JSON.stringify(left.annotationRegions ?? null) ===
-      JSON.stringify(right.annotationRegions ?? null)
+    JSON.stringify([left.annotationRegions ?? null, left.annotationCrop ?? null]) ===
+      JSON.stringify([right.annotationRegions ?? null, right.annotationCrop ?? null])
   );
 }
 
@@ -306,6 +306,8 @@ const remoteOptimisticRecoveryBatchSnapshots = new WeakMap<
 let remoteOptimisticAttachmentUrls: string[] = [];
 let botGroupOutboxAttachmentUrls: string[] = [];
 let botGroupThreadAttachmentUrls: string[] = [];
+let outboxStages: string[] = [];
+let threadStages: string[] = [];
 let activeDataOwnerId: string | null = null;
 
 function ownerPrefix(): string {
@@ -386,6 +388,7 @@ export function mergeIncomingAttachments(
         annotationStrokes: prev.annotationStrokes,
         ...(prev.annotationSourceUrl ? { annotationSourceUrl: prev.annotationSourceUrl } : {}),
         ...(prev.annotationRegions ? { annotationRegions: prev.annotationRegions } : {}),
+        ...(prev.annotationCrop ? { annotationCrop: prev.annotationCrop } : {}),
         ...(prev.baseAnnotated ? { baseAnnotated: prev.baseAnnotated } : {}),
       };
     }
@@ -840,6 +843,35 @@ export function registerDraftFlush(sessionId: string, flush: DraftListener): () 
 
 export function flushDraft(sessionId: string): void {
   draftFlushers.get(draftKey(sessionId))?.();
+}
+
+interface DraftEditor {
+  flush(): void;
+  hasText(): boolean;
+}
+const draftEditors = new Map<string, Set<DraftEditor>>();
+
+export function registerDraftEditor(sessionId: string, editor: DraftEditor): () => void {
+  const key = draftKey(sessionId);
+  const editors = draftEditors.get(key) ?? new Set<DraftEditor>();
+  editors.add(editor);
+  draftEditors.set(key, editors);
+  return () => {
+    editors.delete(editor);
+    if (editors.size === 0 && draftEditors.get(key) === editors) draftEditors.delete(key);
+  };
+}
+
+export function hasDraftAfterPendingSaves(sessionId: string): boolean {
+  const key = draftKey(sessionId);
+  const editors = [...(draftEditors.get(key) ?? [])];
+  const textShown = editors.some((editor) => editor.hasText());
+  if (textShown && draftHasContent(drafts.get(key))) return true;
+  for (const editor of editors) {
+    editor.flush();
+    if (textShown && draftHasContent(drafts.get(key))) return true;
+  }
+  return draftHasContent(drafts.get(key));
 }
 
 export function subscribeDraftContent(sessionId: string, handler: DraftListener): () => void {
@@ -1303,7 +1335,7 @@ export function restoreRemoteOptimisticDraft(
   sessionId: string,
   fragment: RemoteOptimisticDraftFragment,
   currentOverride?: RemoteOptimisticDraftSnapshot,
-  opts?: { recoveryBatch?: object },
+  opts?: { recoveryBatch?: object; textAfterCurrent?: boolean },
 ): ComposerDraft {
   const key = draftKey(sessionId);
   const existing = drafts.get(key);
@@ -1368,7 +1400,9 @@ export function restoreRemoteOptimisticDraft(
 
   let restoredText = currentText;
   let restoredIntent = baseDraft.builtInSkillIntent;
-  if (tiptapDocHasContent(fragment.text)) {
+  if (opts?.textAfterCurrent && tiptapDocHasContent(fragment.text) && tiptapDocHasContent(currentText)) {
+    restoredText = insertComposerDocumentForRestore(currentText!, fragment.text!).document;
+  } else if (tiptapDocHasContent(fragment.text)) {
     if (recovery.textPrefix.length === 0) restoredIntent = fragment.builtInSkillIntent;
     const insertion = insertComposerDocumentForRestore(
       fragment.text!,
@@ -1447,22 +1481,35 @@ export function setRemoteOptimisticAttachmentUrls(urls: readonly string[]): void
   syncDraftUrlsToMain();
 }
 
-export function setBotGroupOutboxAttachmentUrls(urls: readonly string[]): void {
-  const next = [...new Set(urls)].sort();
-  if (
-    next.length === botGroupOutboxAttachmentUrls.length &&
-    next.every((url, index) => url === botGroupOutboxAttachmentUrls[index])
-  ) {
-    return;
+function stagedPaths(files: readonly AttachedFile[]) {
+  const paths = new Set<string>();
+  for (const file of files) {
+    for (const value of [file.path, file.remoteStagedPath]) {
+      if (value?.endsWith('.bin')) paths.add(value);
+    }
   }
+  return [...paths].sort();
+}
+
+function unchanged(next: string[], previous: string[]) {
+  return next.length === previous.length && next.every((value, i) => value === previous[i]);
+}
+
+export function setBotGroupOutboxAttachmentUrls(urls: readonly string[], files: readonly AttachedFile[] = []): void {
+  const next = [...new Set(urls)].sort();
+  const stages = stagedPaths(files);
+  if (unchanged(next, botGroupOutboxAttachmentUrls) && unchanged(stages, outboxStages)) return;
   botGroupOutboxAttachmentUrls = next;
+  outboxStages = stages;
   syncDraftUrlsToMain();
 }
 
-export function setBotGroupThreadAttachmentUrls(urls: readonly string[]): void {
+export function setBotGroupThreadAttachmentUrls(urls: readonly string[], files: readonly AttachedFile[] = []): void {
   const next = [...new Set(urls)].sort();
-  if (next.length === botGroupThreadAttachmentUrls.length && next.every((url, index) => url === botGroupThreadAttachmentUrls[index])) return;
+  const stages = stagedPaths(files);
+  if (unchanged(next, botGroupThreadAttachmentUrls) && unchanged(stages, threadStages)) return;
   botGroupThreadAttachmentUrls = next;
+  threadStages = stages;
   syncDraftUrlsToMain();
 }
 
@@ -1470,7 +1517,15 @@ let lastReportedDraftUrlsKey: string | null = null;
 function syncDraftUrlsToMain(): void {
   try {
     const urls = getAllDraftAttachmentUrls();
-    const key = urls.join('\n');
+    if (window.electronAPI?.hostClientMode) {
+      const stages = new Set([...outboxStages, ...threadStages]);
+      for (const draft of drafts.values()) {
+        for (const file of stagedPaths(draft.attachments)) stages.add(file);
+      }
+      for (const file of stages) urls.push(file);
+      if (urls.length > 1000 || new TextEncoder().encode(JSON.stringify(urls)).length > 200_000) urls.splice(0, urls.length, 'attachment-inventory:incomplete');
+    }
+    const key = JSON.stringify(urls);
     if (key === lastReportedDraftUrlsKey) return;
     lastReportedDraftUrlsKey = key;
     window.electronAPI?.cindyMediaStorage?.reportDraftUrls?.(urls);
@@ -1506,6 +1561,7 @@ export function appendBrowserCommentToDraft(
   saveDraft(
     sessionId,
     {
+      ...existing,
       text: existing?.text ?? null,
       attachments: existing?.attachments ?? [],
       quotes: existing?.quotes ?? [],

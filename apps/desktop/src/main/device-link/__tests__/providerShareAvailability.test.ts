@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildUserProvider, BUNDLED_CATALOG, type ProviderRuntimeModelConfig, type CatalogModel } from '@cindy/model-providers';
+import { deriveAvailableModels } from '../../maker-host/catalog-to-descriptors.js';
 import { providerShareGuestPeer, type ProviderShareOwned } from '@cindy/device-link';
 const f = vi.hoisted(() => ({
   root: '', endpoint: 'https://fake.invalid', usage: null as any, connected: true, scope: 'owner', epoch: 0, self: 'owner-pc', remote: true, budget: false,
@@ -86,6 +88,53 @@ const owned = { shareId: 'share', hostDeviceId: 'owner-pc', providerId: 'group',
 });
 afterEach(() => { realDelegation.clearProviderShareDelegations(); fs.rmSync(dir, { recursive: true, force: true }); });
 describe('standby client production entry points (all identities/providers are local fakes)', () => {
+  it.each(['mixed', 'pure image', 'explicit image', 'other provider'] as const)(
+    'preserves only locally confirmed chat eligibility for an authorized %s standby model', async variant => {
+      const baseUrl = variant === 'other provider' ? 'https://models.example/v1' : 'https://openrouter.ai/api/v1';
+      const saved: ProviderRuntimeModelConfig = {
+        id: 'allowed', name: 'Prism',
+        ...(variant === 'explicit image' && { mode: 'image_generation' }),
+        discoveredMetadata: {
+          mode: 'image_generation',
+          modalities: { input: ['text'], output: variant === 'pure image' ? ['image'] : ['text', 'image'] },
+        },
+      };
+      const local = buildUserProvider({ id: 'studio', name: 'Studio', runtimes: {
+        codex: { baseUrl, models: [saved, { ...saved, id: 'private' }] },
+      } });
+      const chat = variant === 'mixed';
+      expect(deriveAvailableModels({ ...BUNDLED_CATALOG, providers: [local] }, 'codex').map(m => m.id))
+        .toEqual(chat ? ['allowed', 'private'] : []);
+      f.members[0].view = { ...local, connected: true };
+      let memberModels: string[] = [];
+      let rows: Array<{ id: string; metadata?: Partial<CatalogModel> }> = [];
+      f.request.mockImplementation(async (endpoint, payload) => {
+        if (endpoint.endsWith('/policy')) return { revision: 5, executors: [] };
+        if (endpoint.endsWith('/publish')) {
+          const { executors, members } = payload.body.policy;
+          memberModels = members[0].models;
+          rows = executors[0].models;
+        }
+        if (endpoint.endsWith('/catalog')) return {
+          providerId: 'group', providerLabel: 'Studio', models: rows.filter(m => memberModels.includes(m.id)),
+        };
+        return {};
+      });
+      const readChat = async () => {
+        const { providers } = await readShareAvailabilityCatalog('share');
+        expect(providers[0].models.codex?.map(m => m.id) ?? []).toEqual(memberModels);
+        return deriveAvailableModels({ ...BUNDLED_CATALOG, providers }, 'codex').map(m => m.id);
+      };
+      await publishShareAvailability([owned]);
+      expect(memberModels).toEqual(['allowed']);
+      expect(await readChat()).toEqual(chat ? ['allowed'] : []);
+      expect(rows.find(m => m.id === 'allowed')?.metadata).not.toHaveProperty('supportsChatOutput');
+      f.budget = true;
+      await publishShareAvailability([owned]);
+      expect(memberModels).toEqual([]);
+      expect(await readChat()).toEqual([]);
+    },
+  );
   it('skips dormant historical guests in background refresh while keeping live leases and foreground reapproval cleanup fresh', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance'] });
     vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));

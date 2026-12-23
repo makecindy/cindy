@@ -1,5 +1,5 @@
 import { ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from '../orcaRemoteWorker.js';
-import { diagnosticOperation } from '../stallDiagnostics.js';
+import { diagnosticOperation, diagnosticResourceCollection } from '../stallDiagnostics.js';
 import { createHash } from 'node:crypto';
 import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-protocol';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -14,6 +14,7 @@ import {
   type Envelope,
   type InvokePayload,
   type InvokeResultPayload,
+  type PushPayload,
   type LinkClosePayload,
   type LinkAcceptPayload,
 } from '../protocol.js';
@@ -344,6 +345,16 @@ describe('outbound invoke admission', () => {
   ] as const)('projects resource %s to a static collection', (op, input, collection) => {
     const channel = `maker:remote-resources:${op}`;
     expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
+    expect(diagnosticResourceCollection({ channel, args: [input] })).toBe(collection);
+  });
+
+  it.each([
+    ['local-db:sessions:list', [{ collectionId: 'teammates' }], undefined],
+    ['maker:remote-resources:list', [], 'other'],
+    ['maker:remote-resources:list', [null], 'other'],
+    ['maker:remote-resources:invoke', ['PRIVATE_STRING'], 'other'],
+  ] as const)('keeps the resource collection of %s static', (channel, args, collection) => {
+    expect(diagnosticResourceCollection({ channel, args: [...args] })).toBe(collection);
   });
 
   it.each(['management:snapshot', 'management:ui-consent', 'PRIVATE_ACTION'])(
@@ -511,6 +522,81 @@ describe('outbound invoke admission', () => {
       expect(h.client.needsLinkRecovery('peer-b')).toBe(false);
     } finally { h.client.stop(); }
   });
+
+  it('never treats a previously written operation as an unwritten skip after interruption and expiry', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack();
+      const opening = establishInboundReliableLink(h, 'stream-a', 1, 'peer-a');
+      await vi.advanceTimersByTimeAsync(1);
+      await opening;
+      const written = vi.fn();
+      const result = h.client.invoke('peer-a', { channel: 'maker:send', args: ['synthetic'] }, 1000,
+        { onRequestWritten: written }).catch(error => error);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(written).toHaveBeenCalledTimes(1);
+      h.client.restartConnection('system-resume');
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack();
+      await vi.advanceTimersByTimeAsync(1001);
+      await expect(result).resolves.toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+      expect(h.client.needsLinkRecovery('peer-a')).toBe(true);
+      expect(h.client.getReliableSendQueueDepth('peer-a')).toBe(1);
+      expect(h.client.hasOnlyUnwrittenInvokeSkips('peer-a')).toBe(false);
+      expect(written).toHaveBeenCalledTimes(1);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it.each(['written', 'uncached', 'message', 'closed', 'changed'] as const)(
+    'keeps mixed or superseded catalog handoffs off the new session when %s', async mode => {
+      vi.useFakeTimers();
+      const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+      const pending: Promise<unknown>[] = [];
+      try {
+        h.client.start();
+        await vi.advanceTimersByTimeAsync(1);
+        h.current().ack();
+        const opening = establishInboundReliableLink(h, 'stream-a', 1, 'peer-a');
+        await vi.advanceTimersByTimeAsync(1);
+        await opening;
+        const list = { channel: 'maker:provider:list', args: [] };
+        if (mode === 'written') {
+          pending.push(h.client.invoke('peer-a', list, 10_000).catch(error => error));
+          await vi.advanceTimersByTimeAsync(1);
+          expect(h.current().sent.filter(frame => frame.kind === 'invoke')).toHaveLength(1);
+        }
+        h.client.restartConnection('system-resume');
+        await vi.advanceTimersByTimeAsync(1);
+        h.current().ack();
+        pending.push(h.client.invoke('peer-a', { channel: 'maker:get-capabilities', args: ['codex'] },
+          10_000).catch(error => error));
+        if (mode === 'uncached' || mode === 'message') {
+          const request = mode === 'uncached' ? list : { channel: 'maker:send', args: ['synthetic'] };
+          pending.push(h.client.invoke('peer-a', request, 10_000, { noResultCache: mode === 'uncached' })
+            .catch(error => error));
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        expect(h.client.needsLinkRecovery('peer-a')).toBe(true);
+        expect(h.client.getReliableSendQueueDepth('peer-a')).toBe(pending.length);
+        const move = h.client.prepareCatalogHandoff('peer-a');
+        if (mode === 'closed' || mode === 'changed') {
+          expect(move).toBeTypeOf('function');
+          if (mode === 'closed') h.client.closeLink('peer-a', 'user');
+          else h.client.restartConnection('system-resume');
+          const resume = vi.fn();
+          move!(resume);
+          await vi.advanceTimersByTimeAsync(10);
+          expect(resume).not.toHaveBeenCalled();
+        } else expect(move).toBeUndefined();
+      } finally {
+        h.client.stop();
+        await Promise.allSettled(pending);
+        vi.useRealTimers();
+      }
+    });
 
   it('uses actual socket pressure to serialize background reads without blocking foreground work', async () => {
     vi.useFakeTimers();
@@ -1481,7 +1567,7 @@ function makeRelayClient(
   relay: MemoryRelay,
   deviceId: string,
   timing?: ConstructorParameters<typeof DeviceLinkClient>[0]['timing'],
-  extra?: Pick<ConstructorParameters<typeof DeviceLinkClient>[0], 'transferCodec' | 'invokeMetrics' | 'directRuntime' | 'frameAuth' | 'logger'>
+  extra?: Pick<ConstructorParameters<typeof DeviceLinkClient>[0], 'coalesceControllerOpens' | 'transferCodec' | 'invokeMetrics' | 'directRuntime' | 'frameAuth' | 'logger'>
     & { remoteControlEnabled?: boolean; retainDirectPathsOnRelayLoss?: boolean; isPeerBusy?: (peer: string) => boolean },
 ): DeviceLinkClient {
   return new DeviceLinkClient({
@@ -1509,6 +1595,58 @@ function makeRelayClient(
 }
 
 describe('DeviceLinkClient', () => {
+  it.each(['direct', 'relay', 'changed', 'legacy', 'acked', 'large', 'push-only', 'late-tick', 'disabled'] as const)(
+    'isolates the direct ACK fallback to a stalled head with a waiting small call (%s)', async mode => {
+      vi.useFakeTimers();
+      let allowed = true;
+      const h = makeHarness({ reliablePeerTransport: () => mode !== 'legacy', transportAllowed: () => allowed,
+        timing: { pingIntervalMs: 60_000, transportRetryIntervalMs: 2000, transportMaxRetryAttempts: 6 } });
+      try {
+        h.client.start();
+        await vi.advanceTimersByTimeAsync(0);
+        const socket = h.current();
+        socket.ack();
+        let route = mode === 'relay' ? 'relay' : 'direct';
+        const probe = vi.fn();
+        Object.assign(socket, { pathTo: () => route, directStalled: probe });
+        const linked = establishInboundReliableLink(h, 'stalled-path');
+        await vi.advanceTimersByTimeAsync(0);
+        await linked;
+        if (mode === 'late-tick') {
+          const clock = h.client as unknown as { monotonicNow(): number };
+          let jump = 0;
+          vi.spyOn(clock, 'monotonicNow').mockImplementation(() => performance.now() + jump);
+          setTimeout(() => { jump = 30_000; }, 3000);
+        }
+        if (mode === 'push-only') h.client.sendPush('dev-b', 'maker:event', { status: 'ok' });
+        else {
+          h.client.sendInvokeResult('dev-b', 'first', { ok: true, result: mode === 'large' ? 'x'.repeat(65536) : 'ok' });
+          h.client.sendInvokeResult('dev-b', 'second', { ok: true, result: 'ok' });
+        }
+        await vi.advanceTimersByTimeAsync(2500);
+        expect(probe).not.toHaveBeenCalled();
+        if (mode === 'changed') route = 'relay';
+        if (mode === 'disabled') allowed = false;
+        if (mode === 'acked') {
+          const first = socket.sent.map(env => parseTransportPayload(env.payload)).find(parsed => parsed?.meta.seq === 1)!;
+          socket.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', payload: {
+            channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId: first.meta.streamId, ackSeq: 1 },
+          } });
+        }
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(probe.mock.calls).toEqual(mode === 'direct' ? [['dev-b']] : []);
+        if (mode === 'direct') {
+          await vi.advanceTimersByTimeAsync(12_000);
+          expect(probe).toHaveBeenCalledOnce();
+          expect(new Set(socket.sent.filter(env => env.kind === 'invoke-result').map(env => env.id)))
+            .toEqual(new Set(['first', 'second']));
+        }
+        expect(socket.closed).toBeNull();
+        expect(h.sockets).toHaveLength(1);
+      } finally { h.client.stop(); vi.useRealTimers(); }
+    },
+  );
+
   it.each([{ writeCost: 0, underlay: false }, { writeCost: 1, underlay: false }, { writeCost: 0, underlay: true }])(
     'bounds a healthy relay burst (writeCost=$writeCost, reliableUnderlay=$underlay)', async ({ writeCost, underlay }) => {
     vi.useFakeTimers();
@@ -10292,6 +10430,27 @@ describe('DeviceLinkClient relay 拥塞断连(close 1013)', () => {
     h.client.stop();
   });
 
+  it('waitUntilOnline: abort detaches only the cancelled waiter and leaves the shared connection running', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const other = h.client.waitUntilOnline(1_000);
+      const timers = vi.getTimerCount();
+      const controller = new AbortController();
+      const reason = new Error('route changed');
+      const waiting = h.client.waitUntilOnline(1_000, controller.signal);
+      controller.abort(reason);
+      await expect(waiting).rejects.toBe(reason);
+      await expect(h.client.waitUntilOnline(1_000, controller.signal)).rejects.toBe(reason);
+      expect(vi.getTimerCount()).toBe(timers);
+      h.current().ack();
+      await expect(other).resolves.toBeUndefined();
+      expect(h.sockets).toHaveLength(1);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it('waitUntilOnline:timeout and stop settle only their waiters without bypassing backoff', async () => {
     vi.useFakeTimers();
     const h = makeHarness({ timing: { reconnectBaseMs: 10_000, reconnectMaxMs: 30_000 } });
@@ -13634,6 +13793,87 @@ describe('confirmed duplicate-open gap repair', () => {
       f.ack(undefined, 1);
       expect(copies()).toBe(1);
     } finally { f.h.client.stop(); vi.useRealTimers(); }
+  });
+});
+
+describe('mobile control handshakes on one relay', () => {
+  const offer = { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' };
+
+  it('keeps one confirmation owner when foreground readers race and a second accept would be delayed', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const phone = makeRelayClient(relay, 'phone', { requestTimeoutMs: 15_000 }, { coalesceControllerOpens: true });
+    const host = makeRelayClient(relay, 'host');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const opened = new Set<string>();
+    const pushes: unknown[] = [];
+    host.onFrame(e => {
+      if (e.kind !== 'link-open' || !e.src || !e.id) return;
+      opened.add(e.id);
+      if (opened.size > 1) relay.dropNext((src, reply) => src === 'host' && reply.kind === 'link-accept' && reply.id === e.id);
+      host.sendLinkAccept(e.src, e.id, { appVersion: '1', allowlistHash: 'hash' });
+    });
+    phone.onFrame(e => {
+      if (e.kind === 'push' && (e.payload as PushPayload).channel === 'test:state') pushes.push(e.payload);
+    });
+    try {
+      host.start();
+      phone.start();
+      await pump();
+      const first = phone.openLink('host', offer);
+      await vi.advanceTimersByTimeAsync(7);
+      const results = Promise.allSettled([first, phone.openLink('host', { ...offer })]);
+      await pump();
+      host.sendInvokeResult('phone', 'sample', { ok: true, result: 1 });
+      host.sendPush('phone', 'test:state', { value: 1 });
+      await pump();
+      await vi.advanceTimersByTimeAsync(500);
+      await pump();
+      expect(pushes).toHaveLength(1);
+      expect(opened.size).toBe(1);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(0);
+      expect((await results).map(r => r.status)).toEqual(['fulfilled', 'fulfilled']);
+    } finally {
+      phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds sharing by peer, offer, guards, deadline, settled state and local close', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const phone = makeRelayClient(relay, 'phone', undefined, { coalesceControllerOpens: true });
+    const host = makeRelayClient(relay, 'host');
+    const other = makeRelayClient(relay, 'other');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    try {
+      for (const target of [phone, host, other]) target.start();
+      await pump();
+      const changed = { ...offer, capabilities: ['v2'] };
+      const pending = Promise.allSettled([
+        phone.openLink('host', offer), phone.openLink('host', offer), phone.openLink('other', offer),
+        phone.openLink('host', changed), phone.openLink('host', changed, 900),
+        phone.openLink('host', changed, undefined, { preSend: () => {} }),
+      ]);
+      await pump();
+      const count = (id: string) => relay.deliveredTo.get(id)?.filter(e => e.kind === 'link-open').length;
+      expect(count('host')).toBe(4);
+      expect(count('other')).toBe(1);
+      phone.closeLink('host', 'user');
+      phone.closeLink('other', 'user');
+      expect((await pending).every(r => r.status === 'rejected')).toBe(true);
+      for (const n of [5, 6]) {
+        const result = phone.openLink('host', changed).catch(e => e.code);
+        await pump();
+        expect(count('host')).toBe(n);
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(await result).toBe('INVOKE_TIMEOUT');
+      }
+    } finally {
+      for (const target of [phone, host, other]) target.stop();
+      vi.useRealTimers();
+    }
   });
 });
 

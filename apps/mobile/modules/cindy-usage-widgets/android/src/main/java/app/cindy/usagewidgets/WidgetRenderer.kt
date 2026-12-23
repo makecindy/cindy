@@ -24,31 +24,69 @@ enum class WidgetFamily(val refWidth: Float, val refHeight: Float) {
   }
 }
 
+internal data class WidgetRenderGeometry(
+  val widthDp: Float,
+  val heightDp: Float,
+  val density: Float,
+  val pxWidth: Int,
+  val pxHeight: Int,
+  val scale: Float,
+  val layoutWidth: Float,
+  val layoutHeight: Float,
+  val family: WidgetFamily,
+)
+
+internal fun computeWidgetRenderGeometry(
+  widthDp: Float,
+  heightDp: Float,
+  density: Float,
+  family: WidgetFamily? = null,
+): WidgetRenderGeometry {
+  val (safeWidth, safeHeight) = sanitizeWidgetDimensionsDp(widthDp, heightDp)
+  val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+  val resolvedFamily = family ?: WidgetFamily.of(safeWidth, safeHeight)
+  val (pxWidth, pxHeight) = widgetBitmapPixelSize(safeWidth, safeHeight, safeDensity)
+  val scale = min(1f, min(safeWidth / resolvedFamily.refWidth, safeHeight / resolvedFamily.refHeight))
+    .coerceAtLeast(1e-4f)
+  return WidgetRenderGeometry(
+    widthDp = safeWidth,
+    heightDp = safeHeight,
+    density = safeDensity,
+    pxWidth = pxWidth,
+    pxHeight = pxHeight,
+    scale = scale,
+    layoutWidth = safeWidth / scale,
+    layoutHeight = safeHeight / scale,
+    family = resolvedFamily,
+  )
+}
+
 object WidgetRenderer {
   fun render(
     context: Context, kind: WidgetKind, state: WidgetState, widthDp: Float, heightDp: Float, density: Float, dark: Boolean,
-    nowMs: Long = System.currentTimeMillis(), family: WidgetFamily = WidgetFamily.of(widthDp, heightDp),
+    nowMs: Long = System.currentTimeMillis(), family: WidgetFamily? = null,
     pinnedCount: Int = 0,
   ): Bitmap {
-    val pxWidth = max(1, (widthDp * density).roundToInt())
-    val pxHeight = max(1, (heightDp * density).roundToInt())
-    val bitmap = Bitmap.createBitmap(pxWidth, pxHeight, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    val scale = min(1f, min(widthDp / family.refWidth, heightDp / family.refHeight))
-    val width = widthDp / scale
-    val height = heightDp / scale
-    canvas.scale(density * scale, density * scale)
-    val palette = WidgetPalette(dark)
-    val painter = WidgetPainter(context, canvas, palette)
-    val corner = cornerRadiusDp(context) / scale
-    drawBackdrop(painter, palette, width, height, corner)
-    canvas.clipPath(Path().apply { addRoundRect(RectF(0f, 0f, width, height), corner, corner, Path.Direction.CW) })
-    val scene = Scene(painter, palette, WidgetFormat(context, state.snapshotOrNull, nowMs), width, height, family, pinnedCount)
-    when (kind) {
-      WidgetKind.Quota -> scene.quota(state)
-      WidgetKind.Usage -> scene.usage(state)
+    val geometry = computeWidgetRenderGeometry(widthDp, heightDp, density, family)
+    val bitmap = Bitmap.createBitmap(geometry.pxWidth, geometry.pxHeight, Bitmap.Config.ARGB_8888)
+    try {
+      val canvas = Canvas(bitmap)
+      canvas.scale(geometry.density * geometry.scale, geometry.density * geometry.scale)
+      val palette = WidgetPalette(dark)
+      val painter = WidgetPainter(context, canvas, palette)
+      val corner = cornerRadiusDp(context) / geometry.scale
+      drawBackdrop(painter, palette, geometry.layoutWidth, geometry.layoutHeight, corner)
+      canvas.clipPath(Path().apply { addRoundRect(RectF(0f, 0f, geometry.layoutWidth, geometry.layoutHeight), corner, corner, Path.Direction.CW) })
+      val scene = Scene(painter, palette, WidgetFormat(context, state.snapshotOrNull, nowMs), geometry.layoutWidth, geometry.layoutHeight, geometry.family, pinnedCount)
+      when (kind) {
+        WidgetKind.Quota -> scene.quota(state)
+        WidgetKind.Usage -> scene.usage(state)
+      }
+      return bitmap
+    } catch (error: Throwable) {
+      if (!bitmap.isRecycled) runCatching { bitmap.recycle() }
+      throw error
     }
-    return bitmap
   }
 
   private fun cornerRadiusDp(context: Context): Float {
@@ -108,6 +146,25 @@ object WidgetRenderer {
       val bounds = RectF(x - 30, y - 20, x + width + 30, y + height + 30)
       p.faded(if (s.stale) 0.45f else 1f, bounds) {
         if (tint != null && fraction > 0) p.glow(x + width / 2, y + height, 17f, 7f, withAlpha(tint, 0.5f * 0.45f), blur = 4f)
+        val layers = min(2, s.accountCount - 1)
+        if (layers > 0) {
+          p.canvas.save()
+          p.canvas.clipPath(Path().apply {
+            fillType = Path.FillType.EVEN_ODD
+            addRect(bounds, Path.Direction.CW)
+            addRoundRect(rect, radius, radius, Path.Direction.CW)
+          })
+          for (layer in layers downTo 1) {
+            val dx = layer * (if (width < 25f) 3f else 4f)
+            val echo = RectF(rect).apply {
+              inset(width * 0.04f * layer, height * 0.04f * layer)
+              offset(dx, 0f)
+            }
+            p.fillRect(echo, radius, pal.wellBottom)
+            p.borderRect(echo, radius, 0.8f, pal.ink4)
+          }
+          p.canvas.restore()
+        }
         p.fillGradient(rect, radius, pal.wellTop, pal.wellBottom)
         p.innerShadow(rect, radius, pal.wellShade, dy = 1f, blur = 1.5f)
         val well = RectF(x + inset, y + inset, x + width - inset, y + height - inset)
@@ -228,18 +285,24 @@ object WidgetRenderer {
       tube(s, x + (width - tubeWidth) / 2, y, tubeWidth, tubeHeight)
       y += tubeHeight + (if (stacked) 8f else 6f)
       val nameStyle = sys(nameSize, pal.ink2)
+      val count = s.countLabel
+      val countStyle = sys(10f, pal.ink2, Weight.Medium)
+      val countWidth = if (count == null) 0f else min(width - 14f, p.textWidth(count, countStyle) + 2f)
       if (stacked) {
         val logo = nameSize + 1.5f
-        p.logo(s.displayLogo, s.monogram, x + (width - logo) / 2, y, logo, pal.ink)
+        val left = x + (width - logo - countWidth) / 2
+        p.logo(s.displayLogo, s.monogram, left, y, logo, pal.ink)
+        if (count != null) p.fitText(count, left + logo + 2f, y, countStyle, countWidth - 2f, minScale = 0.75f)
         y += logo + 4f
-        p.fitText(s.name, x + 2, y, nameStyle, width - 4, Align.Center)
+        p.fitText(s.name, x + 2, y, nameStyle, width - 4, Align.Center, minScale = 0.75f)
         y += p.lineHeight(nameStyle)
       } else {
-        val textWidth = min(p.textWidth(s.name, nameStyle), width - 13f)
-        val left = x + (width - (10f + 3f + textWidth)) / 2
+        val textWidth = min(p.textWidth(s.name, nameStyle), max(0f, width - 13f - countWidth))
+        val left = x + (width - (13f + textWidth + countWidth)) / 2
         val rowHeight = max(10f, p.lineHeight(nameStyle))
         p.logo(s.displayLogo, s.monogram, left, y + (rowHeight - 10f) / 2, 10f, pal.ink)
-        p.fitText(s.name, left + 13f, y + (rowHeight - p.lineHeight(nameStyle)) / 2, nameStyle, textWidth)
+        p.fitText(s.name, left + 13f, y + (rowHeight - p.lineHeight(nameStyle)) / 2, nameStyle, textWidth, minScale = 0.8f)
+        if (count != null) p.fitText(count, left + 15f + textWidth, y, countStyle, countWidth - 2f, minScale = 0.75f)
         y += rowHeight
       }
       y += if (stacked) 3f else 1f
@@ -320,7 +383,10 @@ object WidgetRenderer {
           p.fitText(s.label ?: "—", tx, y, sys(10.5f, pal.ink2, Weight.Semibold), width)
         }
         y += p.lineHeight(valueStyle) + extra
-        p.fitText(s.name, tx, y, nameStyle, textWidth)
+        val count = s.countLabel
+        val countWidth = if (count == null) 0f else min(textWidth / 2, p.textWidth(count, nameStyle) + 2f)
+        p.fitText(s.name, tx, y, nameStyle, textWidth - countWidth, minScale = 0.8f)
+        if (count != null) p.fitText(count, tx + textWidth - countWidth, y, nameStyle, countWidth, Align.End, minScale = 0.75f)
         y += p.lineHeight(nameStyle)
         p.fitText(f.whenText(s, coarse = true), tx, y, sys(9.5f, pal.resetTint(f.resetLevel(s)) ?: pal.ink2, Weight.Medium), textWidth)
         p.canvas.restore()
@@ -355,10 +421,11 @@ object WidgetRenderer {
         }
         WidgetFamily.Medium -> {
           val list = sources.take(6)
+          val stacked = list.size > 4 && list.any { it.countLabel != null }
           val stale = f.staleLabel(6.0)
           var top = 14f
           if (stale != null) top += staleLine(stale, 16f, 14f, w - 32f) + 4f
-          columns(list, 12f, w - 12f, top, h - 12f, 0f, 28f, if (stale == null) 72f else 54f, 400f, 18f, 11f, 10.5f, 10f, stacked = false, coarseWhen = false)
+          columns(list, 12f, w - 12f, top, h - 12f, 0f, 28f, if (stale == null) 72f else 54f, 400f, 18f, 11f, 10.5f, 10f, stacked = stacked, coarseWhen = false)
         }
       }
     }

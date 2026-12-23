@@ -1,6 +1,10 @@
 package app.cindy.incomingshare
 
+import android.content.ClipData
+import android.content.Intent
 import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -13,6 +17,33 @@ class CindyIncomingShareModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("CindyIncomingShare")
+
+    AsyncFunction("shareFiles") Coroutine { urls: List<String> ->
+      require(urls.size in 2..20)
+      val context = requireNotNull(appContext.reactContext)
+      val files = withContext(Dispatchers.IO) {
+        val root = File(context.cacheDir, "remote-media-share").canonicalFile
+        urls.mapTo(ArrayList<Uri>()) { raw ->
+          val uri = Uri.parse(raw)
+          require(uri.scheme == "file")
+          val file = File(requireNotNull(uri.path)).canonicalFile
+          require(file.parentFile?.parentFile == root && file.isFile)
+          FileProvider.getUriForFile(context, context.packageName + ".SharingFileProvider", file)
+        }
+      }
+      withContext(Dispatchers.Main) {
+        val activity = requireNotNull(appContext.currentActivity)
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+          type = files.map { context.contentResolver.getType(it) }.distinct().singleOrNull() ?: "*/*"
+          putParcelableArrayListExtra(Intent.EXTRA_STREAM, files)
+          clipData = ClipData.newRawUri(null, files.first()).also { clip ->
+            files.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+          }
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        activity.startActivity(Intent.createChooser(intent, null))
+      }
+    }
 
     Function("readSnapshot") {
       slot().read(wait = false)

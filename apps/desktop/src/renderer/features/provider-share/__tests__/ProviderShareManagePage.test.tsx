@@ -569,7 +569,7 @@ describe('ProviderShareManagePage', () => {
     expect(within(member).getByRole('button', { name: 'providerShare.manage.members.pause' })).toBeTruthy();
     expect(within(member).getByRole('button', { name: 'providerShare.manage.members.remove' })).toBeTruthy();
     const self = screen.getAllByTestId('provider-usage-row')[0]!;
-    expect(within(self).queryByRole('button', { name: /members\.moreAria/ })).toBeNull();
+    expect(within(self).getByRole('button', { name: /members\.moreAria/ })).toBeTruthy();
     expect(self.textContent).not.toMatch(/members\.(statusActive|joined)/);
     expect(screen.queryByTestId('provider-share-member-row')).toBeNull();
     expect(screen.queryByText('providerShare.manage.members.title')).toBeNull();
@@ -1061,6 +1061,66 @@ describe('ProviderShareManagePage', () => {
       expect((screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement).disabled).toBe(false),
     );
     expect(screen.getByTestId('provider-share-claude-email-callout')).toBeTruthy();
+  });
+
+  it('lists unused share links and revokes them from both the manage page and link dialog', async () => {
+    const linkA = 'a'.repeat(64);
+    const linkB = 'b'.repeat(64);
+    const createdAt = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+    let links = [{ linkId: linkA, createdAt, expiresAt }];
+    const defaultCommand = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action === 'owned') {
+        const snapshot = owned();
+        snapshot.shares[0].requests = [];
+        snapshot.shares[0].links = [...links];
+        return snapshot;
+      }
+      if (cmd.action === 'create-link') {
+        links = [{ linkId: linkB, createdAt, expiresAt }, ...links];
+        return { link: 'https://cindy.app/provider-share/join#secret', linkId: linkB, expiresAt };
+      }
+      if (cmd.action === 'revoke-link') {
+        links = links.filter((item) => item.linkId !== cmd.linkId);
+        return { ok: true };
+      }
+      return defaultCommand(cmd);
+    });
+
+    renderPage();
+    const row = await screen.findByTestId('provider-share-unused-link-row');
+    expect(within(row).getByText(/providerShare\.link\.expiresInHours/)).toBeTruthy();
+
+    fireEvent.click(within(row).getByRole('button', { name: 'providerShare.manage.unusedLinks.revoke' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'revoke-link', linkId: linkA }));
+    expect(toast.success).toHaveBeenCalledWith('providerShare.toast.linkRevoked');
+    await waitFor(() => expect(screen.queryByTestId('provider-share-unused-link-row')).toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: 'providerShare.manage.createLink' }));
+    const dialog = await screen.findByTestId('provider-share-link-dialog');
+    await waitFor(() => expect(within(dialog).getByTestId('provider-share-link-countdown').textContent).toContain('providerShare.link.expiresInHours'));
+    const dialogRow = await within(dialog).findByTestId('provider-share-dialog-unused-link-row');
+    fireEvent.click(within(dialogRow).getByRole('button', { name: 'providerShare.manage.unusedLinks.revoke' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'revoke-link', linkId: linkB }));
+    await waitFor(() => expect(within(dialog).getByTestId('provider-share-link-countdown').textContent).toBe('providerShare.link.revokedStatus'));
+  });
+
+  it('omits the unused-links section when a legacy server does not include links', async () => {
+    const defaultCommand = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action === 'owned') {
+        const snapshot = owned();
+        snapshot.shares[0].requests = [];
+        return snapshot;
+      }
+      return defaultCommand(cmd);
+    });
+
+    renderPage();
+    await findMemberRow();
+    expect(screen.queryByTestId('provider-share-unused-link-row')).toBeNull();
+    expect(screen.queryByText('providerShare.manage.unusedLinks.title')).toBeNull();
   });
 });
 

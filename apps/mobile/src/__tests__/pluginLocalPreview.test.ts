@@ -101,8 +101,8 @@ describe("computer preview on the existing native resource viewer", () => {
         200,
       ),
     );
-    expect(read.mock.calls[0]).toEqual([source, 0, undefined, { revalidate: true, acceptGzip: true }]);
-    expect(read.mock.calls[1]).toEqual([source, 49152, "revision"]);
+    expect(read.mock.calls[0]).toEqual([source, 0, undefined, { revalidate: true, acceptGzip: true }, expect.any(AbortSignal)]);
+    expect(read.mock.calls[1]).toEqual([source, 49152, "revision", undefined, expect.any(AbortSignal)]);
     const html = disk.files.get("0") as string;
     expect(html).toContain("Content-Security-Policy");
     expect(html).toContain("http://127.0.0.1:8080/course/app.js");
@@ -161,6 +161,27 @@ describe('remote preview transfer', () => {
     await fetch();
     expect(read.mock.calls[3][3]?.ifSha256).toBeUndefined();
     expect(read.mock.calls[4][3]?.ifSha256).toBeUndefined();
+  });
+
+  it('reuses every module of a large game on reload and loads one file past the former limit', async () => {
+    setMobileAuthOwner('large-game');
+    const sha256 = 'ef'.repeat(32);
+    const read = vi.fn<PreviewReader>(async (_, _offset, _revision, options) => options?.ifSha256
+      ? { ...part(''), sha256, notModified: true } : { ...part('run()'), sha256 });
+    const load = async () => {
+      const transfer = createPreviewTransfer(read, scope);
+      const files = await Promise.all(Array.from({ length: 200 }, (_, index) =>
+        transfer(`http://localhost:7321/${index}.js`, new AbortController().signal)));
+      return files.filter(file => file.route === 'cache').length;
+    };
+    expect(await load()).toBe(0);
+    expect(await load()).toBe(200);
+    const data = Buffer.alloc(9 * 1024 * 1024, 7);
+    const large = createPreviewTransfer(async (_, offset) => ({
+      ...part(''), base64: data.subarray(offset, offset + 49152).toString('base64'),
+      transferSize: data.length, nextOffset: offset + 49152 < data.length ? offset + 49152 : undefined,
+    }));
+    expect((await large(url, new AbortController().signal)).bytes.length).toBe(data.length);
   });
 
   it('limits concurrent chunks across resources and assembles out-of-order replies by offset', async () => {

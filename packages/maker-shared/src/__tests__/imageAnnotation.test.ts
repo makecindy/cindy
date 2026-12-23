@@ -222,10 +222,34 @@ describe('sanitizeAnnotationRegions', () => {
   });
 });
 
+describe('labeled regions', () => {
+  const box = (index: number, labels?: unknown) => ({
+    x0: 0, y0: index / 100, x1: 0.01, y1: index / 100 + 0.005, ...(labels ? { labels } : {}),
+  });
+
+  it('keeps numbered regions even when unnumbered ones already fill their quota', () => {
+    const unlabeled = Array.from({ length: MAX_ANNOTATION_REGIONS + 4 }, (_, i) => box(i));
+    const labeled = Array.from({ length: 5 }, (_, i) => box(i + 40, [String(i + 1)]));
+    const regions = sanitizeAnnotationRegions([...unlabeled, ...labeled])!;
+    expect(regions.filter((region) => !region.labels)).toHaveLength(MAX_ANNOTATION_REGIONS);
+    expect(regions.flatMap((region) => region.labels ?? [])).toEqual(['1', '2', '3', '4', '5']);
+  });
+
+  it('flattens labels to a single quoted line of bounded length', () => {
+    const [region] = sanitizeAnnotationRegions([box(1, ['a\n"b"\u0007 c', 'x'.repeat(500), '  ', 7])])!;
+    expect(region!.labels![0]).toBe('a b c');
+    expect(region!.labels![1]!.length).toBeLessThan(100);
+    expect(region!.labels).toHaveLength(2);
+  });
+});
+
 describe('formatAnnotationRegion', () => {
   it('formats with two decimals', () => {
     expect(formatAnnotationRegion({ x0: 0.1, y0: 0.25, x1: 0.5, y1: 1 })).toBe(
       'x 0.10–0.50, y 0.25–1.00',
+    );
+    expect(formatAnnotationRegion({ x0: 0.1, y0: 0.25, x1: 0.5, y1: 1, labels: ['2', '导出'] })).toBe(
+      'x 0.10–0.50, y 0.25–1.00 (labeled "2", "导出")',
     );
   });
 });

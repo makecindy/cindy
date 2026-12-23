@@ -371,7 +371,15 @@ export async function loadSharedSessionScheduleIndex(
         && invalidationVersion === getScheduleIndexInvalidationVersion(deviceId)) {
         const failedScheduleIds = new Set<string>();
         for (const info of index.values()) {
-          if (info.latestFailedRun || info.hasUnreadFailedRun) failedScheduleIds.add(info.scheduleId);
+          if (info.failedScheduleIds?.length) {
+            for (const id of info.failedScheduleIds) failedScheduleIds.add(id);
+          }
+          if (info.latestFailedRun?.scheduleId) {
+            failedScheduleIds.add(info.latestFailedRun.scheduleId);
+          }
+          if (info.hasUnreadFailedRun || (info.latestFailedRun && !info.latestFailedRun.scheduleId)) {
+            failedScheduleIds.add(info.scheduleId);
+          }
         }
         scheduleBoundSessionsByDevice.set(deviceId, {
           sessionIds: new Set(index.keys()),
@@ -500,6 +508,7 @@ function scheduleInfoEqual(a: RemoteSessionScheduleInfo, b: RemoteSessionSchedul
     && a.unreadCount === b.unreadCount
     && !!a.hasUnreadFailedRun === !!b.hasUnreadFailedRun
     && stringListsEqual(a.unreadFailedRunIds ?? [], b.unreadFailedRunIds ?? [])
+    && stringListsEqual(a.failedScheduleIds ?? [], b.failedScheduleIds ?? [])
     && a.latestFailedRun?.runId === b.latestFailedRun?.runId
     && a.latestFailedRun?.firedAt === b.latestFailedRun?.firedAt
     && a.latestFailedRun?.finishedAt === b.latestFailedRun?.finishedAt

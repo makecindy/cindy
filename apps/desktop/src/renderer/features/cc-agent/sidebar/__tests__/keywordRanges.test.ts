@@ -40,4 +40,49 @@ describe('keywordRanges', () => {
     expect(keywordRanges('hello world', '***')).toEqual([]);
     expect(keywordRanges('', 'abc')).toEqual([]);
   });
+
+  it('下划线标识符不拆分高亮', () => {
+    const text = 'iOS build and ios_build_manifest plus manifest.json';
+    const ranges = keywordRanges(text, 'ios_build_manifest');
+    expect(ranges.map((r) => text.slice(r.start, r.end))).toEqual(['ios_build_manifest']);
+  });
+
+  it('双引号精确短语仅高亮完整短语而不拆分零散词', () => {
+    const text = 'login ok then login error and error again';
+    const ranges = keywordRanges(text, '"login error"');
+    expect(ranges.map((r) => text.slice(r.start, r.end))).toEqual(['login error']);
+
+    const underscoreText = 'iOS build ios_build_manifest manifest';
+    const quotedUnderscore = keywordRanges(underscoreText, '"ios_build_manifest"');
+    expect(quotedUnderscore.map((r) => underscoreText.slice(r.start, r.end))).toEqual([
+      'ios_build_manifest',
+    ]);
+  });
+
+  it('含标点的整串查询优先整段高亮', () => {
+    const text = 'edit Directory.Build.targets now';
+    const ranges = keywordRanges(text, 'Directory.Build.targets');
+    expect(ranges.map((r) => text.slice(r.start, r.end))).toEqual(['Directory.Build.targets']);
+  });
+
+  it('combining mark 下划线、希腊词尾 sigma 与菜单全部匹配查询高亮一致', () => {
+    expect(keywordRanges('cafe noise _build', 'cafe\u0301_build')).toEqual([]);
+    const combiningText = 'check cafe\u0301_build now';
+    expect(
+      keywordRanges(combiningText, 'cafe\u0301_build').map((r) => combiningText.slice(r.start, r.end)),
+    ).toEqual(['cafe\u0301_build']);
+
+    const greekText = 'prefix ΟΣ login error';
+    expect(
+      keywordRanges(greekText, '"ΟΣ login error"').map((r) => greekText.slice(r.start, r.end)),
+    ).toEqual(['ΟΣ login error']);
+
+    const matchAllText = 'Build step then Directory.Build.targets';
+    expect(
+      keywordRanges(matchAllText, '+ Directory.Build.targets').map((r) => matchAllText.slice(r.start, r.end)),
+    ).toEqual(['Directory.Build.targets']);
+    expect(keywordRanges('🔥 error', '+ 🔥')).toEqual([{ start: 0, end: 2 }]);
+    expect(keywordRanges('check ALİ profile', 'ali')).toEqual([{ start: 6, end: 9 }]);
+    expect(keywordRanges('hello world', '_'.repeat(40_000))).toEqual([]);
+  });
 });

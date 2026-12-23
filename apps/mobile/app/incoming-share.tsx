@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -229,7 +230,7 @@ export default function IncomingShareScreen() {
           .filter((session) =>
             (session.deviceLinkDeviceId === device.deviceId || (session.source !== 'plugin-page' && session.canonicalDeviceId === device.deviceId))
             && session.status === 'active'
-            && session.source !== 'bot' && session.orcaRole !== 'worker')
+            && session.source !== 'bot' && isTaskListSession(session))
           .map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }))
         : []));
       const publishDirectory = () => {
@@ -240,7 +241,7 @@ export default function IncomingShareScreen() {
       await Promise.all(listed.map(async ({ device, canOpen }, index) => {
         const publish = (sessions: RemoteSession[]) => {
           taskGroups[index] = sessions.filter((session) => session.status === 'active' && session.source !== 'bot'
-            && session.orcaRole !== 'worker').map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }));
+            && isTaskListSession(session)).map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }));
           publishDirectory();
         };
         if (!current()) return;

@@ -111,7 +111,7 @@ await app.callServerTool({ name: 'cindy.ui.appearance', arguments: { reset: ['bo
 
 ### 原生小控件按需更新
 
-复杂页面内部状态使用标准 MCP Apps。更新原生按钮、选择框、状态文字时，在 `main.js` 使用：
+复杂页面内部状态使用 `@modelcontextprotocol/ext-apps` SDK。更新原生按钮、选择框、状态文字时，在 `main.js` 使用：
 
 ```js
 function publish() {

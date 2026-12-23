@@ -5,7 +5,9 @@ import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import { setBotGroupOutboxAttachmentUrls } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import { isExplicitBotGroupOutboxSubmission, requiresBotGroupOutboxManualRetry } from '../../../shared/botGroupOutboxStorage';
+import {
+  BOT_GROUP_OUTBOX_SEND_FAILED, isBotGroupOutboxSendPending, isExplicitBotGroupOutboxSubmission, requiresBotGroupOutboxManualRetry,
+} from '../../../shared/botGroupOutboxStorage';
 import type { BotGroupOutboxStoredEntry, BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxExecution } from '../../../shared/botGroupOutboxStorage';
 import type {
   BotGroupAttachment,
@@ -114,7 +116,9 @@ const preparing = new Map<string, { revision: number | undefined; promise: Promi
 
 function protectHeldMedia(): void {
   const urls: string[] = [];
-  const add = (file: { url?: string | null; annotationSourceUrl?: string }) => {
+  const files: AttachedFile[] = [];
+  const add = (file: AttachedFile) => {
+    files.push(file);
     if (file.url) urls.push(file.url);
     if (file.annotationSourceUrl) urls.push(file.annotationSourceUrl);
   };
@@ -124,7 +128,7 @@ function protectHeldMedia(): void {
       entry.prepared?.forEach(add);
     }
   }
-  setBotGroupOutboxAttachmentUrls(urls);
+  setBotGroupOutboxAttachmentUrls(urls, files);
 }
 
 function emit(): void {
@@ -166,8 +170,8 @@ const pauseAuthControls = (epochs: ReadonlyMap<OutboxAuthControl, number>): bool
 const resumeAuthControls = () => { for (const control of authControls) control.resume(); };
 
 const waitingForSend = (entry: BotGroupOutboxEntry) =>
-  entry.status !== 'sent' && (!hostOwnsOutbox || entry.status === 'sending') && !entry.editHold && !entry.legacyNeedsExplicitSubmit
-  && !requiresBotGroupOutboxManualRetry(entry);
+  isBotGroupOutboxSendPending(entry) && (!hostOwnsOutbox || entry.status === 'sending')
+  && !entry.editHold && !entry.legacyNeedsExplicitSubmit;
 
 function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = false): void {
   if (retiredInstances.has(result.instanceId)) return;
@@ -694,7 +698,7 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
       }
       update(groupId, clientId, { status: 'failed', baseline: undefined,
         retryable: !CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode),
-        errorKey: botGroupErrorKey(result.errorCode, 'bots.groupChat.composer.sendFailed'),
+        errorKey: botGroupErrorKey(result.errorCode, BOT_GROUP_OUTBOX_SEND_FAILED),
         ...(result.errorCode === 'QUOTE_UNAVAILABLE' ? { quote: null } : {}) });
     }
   } catch (error) {
@@ -1010,6 +1014,27 @@ function subscribe(listener: () => void): () => void {
 export function getBotGroupOutbox(groupId: string): readonly BotGroupOutboxEntry[] {
   ensureOwner();
   return groups.get(groupId)?.entries ?? EMPTY;
+}
+
+export function getBotGroupOutboxBlockedIds(groupId: string): ReadonlySet<string> {
+  const blocked = new Set<string>();
+  const entries = getBotGroupOutbox(groupId);
+  const head = entries.find(waitingForSend);
+  if (!coordinator() || !head || head.input.conversationKind !== undefined || head.status !== 'failed' || head.retryable !== false
+    || head.retryAt !== undefined || !head.errorKey || head.queueOrdinal === undefined) return blocked;
+  const ordinals = new Set<number>();
+  for (const entry of entries) {
+    if (entry.input.conversationKind !== undefined) continue;
+    if (entry.coordinated && (!Number.isSafeInteger(entry.entryRevision) || entry.entryRevision! <= 0)) return new Set();
+    const ordinal = entry.queueOrdinal;
+    if (ordinal === undefined) continue;
+    if (!Number.isSafeInteger(ordinal) || ordinal <= 0 || ordinals.has(ordinal)) return new Set();
+    ordinals.add(ordinal);
+    if (ordinal > head.queueOrdinal && entry.status === 'sending' && entry.retryAt === undefined && waitingForSend(entry)) {
+      blocked.add(entry.input.clientId);
+    }
+  }
+  return blocked;
 }
 
 export function getBotGroupOutboxClaims(groupId: string): readonly string[] {

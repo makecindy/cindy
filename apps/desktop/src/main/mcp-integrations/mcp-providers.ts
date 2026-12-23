@@ -4,6 +4,7 @@ import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
 import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../maker-ipc/orcaSavedTeamsTools.js';
 import { getDesktopOrcaSavedTeamsService, supportsDesktopOrcaSavedTeamsTools } from '../maker-ipc/orcaSavedTeamsIpc.desktop.js';
 import { getActiveTeamByLead, listWorkersByLead, orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
+import { feishuLaneIdentityOf } from '../hook-control/providerRouting.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -11,6 +12,10 @@ import {
 } from '../scheduler-host/cindyGroupDelivery.js';
 import { hasScheduledCardDelivery, runFeishuCard } from '../im/feishu/personalCards.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
+import {
+  evaluateCapabilityPolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
 import { createProjectToolCallbacks, type ProjectToolPorts } from './projectToolCallbacks.js';
 import { resolveAutomaticProjectIcon } from '../projectAutomaticIcon.desktop.js';
 import { readSubscriptionSessionAccount, readSubscriptionUsage } from '../subscription-accounts/runtime.js';
@@ -30,6 +35,7 @@ import { deviceName } from '../device-link/deviceName';
 import { randomUUID } from 'node:crypto';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { gateBuiltinMcpProviders } from './provider-gate.js';
+import { isFrozenMcpServerAllowed } from './codexBuiltinToolPolicy.js';
 import { createIMessageMcpServer } from './imessageMcpServer';
 import { resolveIMessageLaneScope } from '../im/imessage/laneScope';
 import { createDiscordMcpServer } from './discordMcpServer';
@@ -50,6 +56,9 @@ import { manageAppSettings } from '../app-settings/sections.js';
 import { importThemePackageFromTask } from '../local-themes/agent.js';
 import { manageAppModels } from '../app-settings/models.js';
 import { runProviderReadRequest } from './providerReadTools.js';
+import { getAppCapabilities } from '../appCapabilities.js';
+import { createDesktopHostDevicesReader, isHostDevicesSessionBlocked, type HostDeviceDirectorySnapshot } from './historyDevices.js';
+import { setRemotePluginCallerGuard } from '../device-link/remotePluginCallService.js';
 import { runProviderSharingRequest } from './providerSharingTools.js';
 import { runProviderSettingsRequest } from './providerSettingsTools.js';
 import { handleProviderManagementRequest } from '../provider-group/management.js';
@@ -74,6 +83,14 @@ import { movedTaskRejection } from '../task-migration/moveFence.js';
 import { readDeviceLinkSettings, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
 import { aiVirtualDisplay } from '../ai-virtual-display/index.js';
 import { setTaskActionLeaseTransport } from '../maker-ipc/remoteTaskActionReceipt.js';
+import { createBotDmThreadToolCallbacks } from '../localDb/botDmThreadToolCore.js';
+import { createBotPermissionSync } from '../maker-ipc/botPermissionSyncCore.js';
+import { getMakerIfReady } from '../maker-host/index.js';
+import { readEffectiveBotPrimaryRoute } from '../maker-host/bot-model-chain-settings-store.js';
+import { broadcastMessageRow } from '../localDb/ipc/messages.js';
+import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
+import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { buildHistorySessionDeepLink } from '../deepLink.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
@@ -343,7 +360,9 @@ export interface DesktopMcpProvidersDeps {
   getLocalDeviceId?: () => string | null;
   captureRemoteControlTargetAccess?: (deviceId: string) => () => void;
   captureSharedTaskCommand?: (sessionId: string, assertCurrent: () => void) => (command: import('@cindy/device-link').SharedTaskHostCommand) => Promise<unknown>;
-  machineDirectory?: Pick<MachineDirectoryDeps, 'listDevices' | 'invokeStatus'>;
+  machineDirectory?: Pick<MachineDirectoryDeps, 'listDevices' | 'invokeStatus'> & {
+    listDeviceDirectory?: () => Promise<HostDeviceDirectorySnapshot>;
+  };
   getLiveSessionGrantState?: (
     sessionId: string,
     sessionInstanceId: string,
@@ -840,6 +859,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       ...getBrowserMcpDeps(),
       renderHtmlScreenshot,
       writeRenderOutput: writeHostOutput,
+      pluginMarketSearchAvailable: (ctx) => isFrozenMcpServerAllowed(ctx?.vendorOptions, 'cindy'),
     },
     computer: getComputerMcpDeps({
       isComputerUseEnabled: (context) =>
@@ -1284,7 +1304,80 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           }, assertCurrent);
         }),
       },
-      hostServices: createHostServiceToolExecutor(hostServiceCatalog, { pluginCall: getPluginHostToolCaller, getGhost: findGhostForInstanceId }),
+      hostServices: createHostServiceToolExecutor(hostServiceCatalog, {
+        pluginCall: getPluginHostToolCaller,
+        getGhost: findGhostForInstanceId,
+        listDevices: (() => {
+          const isSharedSessionBlocked = (sessionId: string) => {
+            const lane = readChannelToolScope({
+              sessionId,
+              sessionInstanceId: getTaskActionSession(sessionId)?.instanceId,
+            });
+            return isHostDevicesSessionBlocked({
+              sharedTaskActive: isSessionSharedTaskActive(sessionId),
+              sharedGuestTurnActive: isSharedGuestTurnActive(sessionId),
+              accountScopedInput: hasAccountScopedInput(sessionId, lane) && isActiveInputAccountScoped(sessionId),
+              channelRequesterIsOwner: lane?.requesterIsOwner,
+            });
+          };
+          setRemotePluginCallerGuard((context) => {
+            if (getPluginHostToolCaller() || !context?.sessionId || !context?.sessionInstanceId) {
+              return {
+                allowed: false,
+                assertCurrent: () => {
+                  throw createIpcError('PERMISSION_DENIED', '当前任务身份不可用，无法访问同账号其他电脑上的插件。');
+                },
+              };
+            }
+            const sessionId = context.sessionId;
+            const sessionInstanceId = context.sessionInstanceId;
+            const callerCtx = {
+              sessionId,
+              sessionInstanceId,
+              workingDir: '',
+              agentKind: 'codex' as const,
+            };
+            const captured = sharedTaskCallerAccess.caller(callerCtx);
+            const hasOwnerInteractiveInput = (): boolean => {
+              const inputState = getTaskActionInputState(sessionId);
+              if (inputState.ownerInput) return true;
+              const lane = readChannelToolScope({ sessionId, sessionInstanceId });
+              return lane?.requesterIsOwner === true;
+            };
+            const check = (): boolean => {
+              if (getPluginHostToolCaller()) return false;
+              const live = sharedTaskCallerAccess.caller(callerCtx);
+              return (
+                captured.accountScoped
+                && captured.current
+                && live.accountScoped
+                && live.current
+                && live.key === captured.key
+                && hasOwnerInteractiveInput()
+                && !isSharedSessionBlocked(sessionId)
+              );
+            };
+            const allowed = check();
+            return {
+              allowed,
+              assertCurrent: () => {
+                if (!allowed || !check()) {
+                  throw createIpcError('PERMISSION_DENIED', '当前任务或账号权限已变化，禁止调用同账号其他电脑上的插件。');
+                }
+              },
+            };
+          });
+          return createDesktopHostDevicesReader({
+            withAccountDataAccess,
+            isSharedSessionBlocked,
+            canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink,
+            isBoundaryPending: isAppSessionBoundaryPending,
+            listDeviceDirectory: deps.machineDirectory?.listDeviceDirectory,
+            listDevices: deps.machineDirectory?.listDevices,
+            captureRemoteAccess: deps.historyRemote?.captureAccess,
+          });
+        })(),
+      }),
       hostDiagnostics: {
         getPluginRuntimeStatus: async ({ device, pluginId }, context) => {
           if (getPluginHostToolCaller()) {
@@ -2335,6 +2428,33 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return svc.listAgents(callerSessionId);
         },
       },
+      botDmThreads: createBotDmThreadToolCallbacks({
+        capture(context) {
+          const id = context.sessionId;
+          if (!id) return;
+          const owner = activeOwnerScopeKey();
+          const input = getTaskActionInputState(id);
+          const ownerCurrent = () => !isHostClientMode() && !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey();
+          const current = () => {
+            const live = getTaskActionInputState(id);
+            return ownerCurrent() && live.key === input.key && live.boundary === input.boundary &&
+              getTaskActionSession(id)?.instanceId === context.sessionInstanceId && isActiveInputAccountScoped(id) &&
+              !isSessionSharedTaskActive(id) && !isSharedGuestTurnActive(id);
+          };
+          if (!current()) return;
+          return {
+            assertOwnerCurrent() { if (!ownerCurrent()) throw new Error('Private conversation owner changed'); },
+            assertCurrent() { if (!current()) throw new Error('Private conversation caller changed'); },
+          };
+        },
+        createPorts: guard => ({
+          ...createBotPermissionSync({ getMakerIfReady: () => getMakerIfReady(), broadcastSessionPatched }, { guard }),
+          userDataDir: ownerScopedUserDataPath(),
+          readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
+          onAnchor: message => broadcastMessageRow(message.sessionId, message),
+          onCreated: id => emitSessionCreated(id),
+        }),
+      }),
       ...(deps.machineDirectory ? { machines: {
         requestRemoteControl: async ({ callerSessionId, deviceId, purpose }: { callerSessionId: string; deviceId: string; purpose: string }) => {
           if (isSessionSharedTaskActive(callerSessionId) || isAppSessionBoundaryPending()) {
@@ -3005,11 +3125,20 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const session = context.sessionId;
           if (!db || !session || !context.sessionInstanceId) throw new Error('OWNER_INPUT_REQUIRED');
           const owner = activeOwnerScopeKey();
-          const boundary = getTaskActionInputState(session).boundary;
+          const initialInput = getTaskActionInputState(session);
           const assertCurrent = () => {
             const input = getTaskActionInputState(session);
+            const subject = resolveHostExecutionSubject({
+              accountScopeActive: input.ownerInput || input.accountScoped === true,
+              outlet: 'companion',
+              sessionId: session,
+              sharedTaskGuest: isSharedGuestTurnActive(session),
+            });
             if (isAppSessionBoundaryPending() || owner !== activeOwnerScopeKey() || db !== tryGetDbClient() ||
-                !input.ownerInput || input.boundary !== boundary || getTaskActionSession(session)?.instanceId !== context.sessionInstanceId) {
+                readChannelToolScope(context) !== null ||
+                !evaluateCapabilityPolicy(subject, 'imessageDirect').allowed ||
+                input.boundary !== initialInput.boundary || input.key !== initialInput.key ||
+                getTaskActionSession(session)?.instanceId !== context.sessionInstanceId) {
               throw new Error('OWNER_INPUT_REQUIRED');
             }
           };
@@ -3041,6 +3170,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
              WHERE l.session_id = ? AND l.role = 'channel' AND l.archived_at IS NULL`, [id])) ?? null,
           target: getBotIMessageLaneTarget,
           boundary: () => isAppSessionBoundaryPending() ? Symbol('pending') : `${activeOwnerScopeKey()}`,
+          isSharedGuest: isSharedGuestTurnActive,
         }),
       }) }),
   });
@@ -3057,20 +3187,77 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         const sessionId = context.sessionId;
         if (!db || !sessionId || !context.sessionInstanceId) throw new DiscordOperationError('DISCORD_CALLER_UNAVAILABLE');
         const input = getTaskActionInputState(sessionId);
-        const assertCurrent = () => {
+        const initialScope = readChannelToolScope(context);
+        const assertBoundary = () => {
+          const liveInput = getTaskActionInputState(sessionId);
           if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || db !== tryGetDbClient() ||
               getTaskActionSession(sessionId)?.instanceId !== context.sessionInstanceId ||
-              getTaskActionInputState(sessionId).boundary !== input.boundary || !isActiveInputAccountScoped(sessionId)) {
+              liveInput.boundary !== input.boundary || liveInput.key !== input.key ||
+              readChannelToolScope(context) !== initialScope) {
             throw new DiscordOperationError('DISCORD_CALLER_CHANGED');
           }
         };
-        assertCurrent();
-        const row = await db.queryOne<{ source: string; status: string; botId: string | null }>(
-          'SELECT s.source, s.status, b.bot_id AS botId FROM sessions s LEFT JOIN bot_session_links b ON b.session_id = s.id WHERE s.id = ? LIMIT 1', [sessionId]);
-        assertCurrent();
-        if (!row || row.botId || !['active', 'archived'].includes(row.status) || !['desktop', 'scheduler', 'plugin', 'cindy-make', 'learn'].includes(row.source)) {
+        const assertCurrent = () => {
+          assertBoundary();
+          if (isSharedGuestTurnActive(sessionId)) {
+            throw new DiscordOperationError('DISCORD_CALLER_CHANGED');
+          }
+          if (initialScope) {
+            if (!initialScope.requesterIsOwner) {
+              throw new DiscordOperationError('DISCORD_CALLER_CHANGED');
+            }
+            if (initialScope.assertCurrent) {
+              try {
+                initialScope.assertCurrent();
+              } catch {
+                throw new DiscordOperationError('DISCORD_CALLER_CHANGED');
+              }
+            }
+          } else if (!isActiveInputAccountScoped(sessionId)) {
+            throw new DiscordOperationError('DISCORD_CALLER_CHANGED');
+          }
+        };
+        assertBoundary();
+        const row = await db.queryOne<{
+          source: string;
+          status: string;
+          botId: string | null;
+          botRole: string | null;
+          botRouteKey: string | null;
+          botArchivedAt: number | null;
+          botStatus: string | null;
+        }>(
+          'SELECT s.source, s.status, b.bot_id AS botId, b.role AS botRole, b.route_key AS botRouteKey, b.archived_at AS botArchivedAt, bp.status AS botStatus FROM sessions s LEFT JOIN bot_session_links b ON b.session_id = s.id LEFT JOIN bot_profiles bp ON bp.id = b.bot_id WHERE s.id = ? LIMIT 1',
+          [sessionId],
+        );
+        assertBoundary();
+        const inactiveBotLink = Boolean(
+          row?.botId && (row.botArchivedAt != null || (row.botStatus != null && row.botStatus !== 'active')),
+        );
+        const subject = resolveHostExecutionSubject({
+          accountScopeActive:
+            Boolean(row)
+            && !inactiveBotLink
+            && (initialScope !== null ? initialScope.requesterIsOwner : isActiveInputAccountScoped(sessionId)),
+          outlet: row?.botId || initialScope?.companion === true
+            ? 'companion'
+            : initialScope !== null
+              ? 'im-owner'
+              : row?.source === 'scheduler'
+                ? 'scheduler'
+                : 'desktop',
+          sessionId,
+          botId: row?.botId ?? null,
+          botLinkRole: row?.botRole ?? null,
+          botRouteKey: row?.botRouteKey ?? null,
+          channelNonOwner: initialScope !== null && !initialScope.requesterIsOwner,
+          channelGuest: row?.source === 'x',
+          sharedTaskGuest: row?.source === 'shared' || isSharedGuestTurnActive(sessionId),
+        });
+        if (!row || !evaluateCapabilityPolicy(subject, 'discordPersonal', { sessionStatus: row.status }).allowed) {
           throw new DiscordOperationError('DISCORD_TRIGGER_TRANSPORT_REQUIRED');
         }
+        assertCurrent();
         return { im: discordIm, assertCurrent };
       },
       authorizeFile: async (context, file) => (await authorizeDesktopSessionPath({
@@ -3106,6 +3293,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           getInputBoundary: (sessionId) => getTaskActionInputState(sessionId).boundary,
           getInputKey: (sessionId) => getTaskActionInputState(sessionId).key,
           readChannelScope: (context) => readChannelToolScope(context),
+          resolveFeishuPlacement(context) {
+            const scope = readChannelToolScope(context);
+            if (scope?.channel !== 'hook' || scope.hookSource !== 'feishu' || !scope.feishuPlacementRequestId || !scope.feishuPlacementChatId) return;
+            const identity = feishuLaneIdentityOf(scope.laneUserId);
+            if (identity) return {
+              appId: identity.appId, openId: identity.openId,
+              requestId: scope.feishuPlacementRequestId, chatId: scope.feishuPlacementChatId,
+            };
+          },
           isSharedGuestTurnActive,
           isActiveInputAccountScoped,
           loadSessionRow: async (db, sessionId) =>
@@ -3113,10 +3309,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               source: string;
               status: string;
               botId: string | null;
+              botRole: string | null;
+              botRouteKey: string | null;
+              botArchivedAt: number | null;
+              botStatus: string | null;
             }>(
-              `SELECT s.source, s.status, b.bot_id AS botId
+              `SELECT s.source, s.status, b.bot_id AS botId, b.role AS botRole, b.route_key AS botRouteKey, b.archived_at AS botArchivedAt, bp.status AS botStatus
                FROM sessions s
                LEFT JOIN bot_session_links b ON b.session_id = s.id
+               LEFT JOIN bot_profiles bp ON bp.id = b.bot_id
                WHERE s.id = ? LIMIT 1`,
               [sessionId],
             )) ?? null,

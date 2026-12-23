@@ -454,6 +454,20 @@ describe('actions', () => {
     expect(nextBotGroupSendAttempt(first, 'hello', false, next).clientId).toBe('c3');
   });
 
+  it('allocates a fresh clientId when only the effective topic title changes', () => {
+    let serial = 0;
+    const next = () => `c${++serial}`;
+    const attempt = (previous: ReturnType<typeof nextBotGroupSendAttempt> | null, title?: string) =>
+      nextBotGroupSendAttempt(previous, 'fixed body', false, next, [], undefined, undefined, title);
+    const first = attempt(null, 'Old title');
+    expect(attempt(first, 'Old title')).toBe(first);
+    expect(attempt(first, 'New title').clientId).toBe('c2');
+    const untitled = attempt(first);
+    expect(untitled.clientId).toBe('c3');
+    expect(attempt(untitled)).toBe(untitled);
+    expect(attempt(untitled, 'New title').clientId).toBe('c4');
+  });
+
   it('treats different attachments as a different message', () => {
     let serial = 0;
     const next = () => `c${++serial}`;

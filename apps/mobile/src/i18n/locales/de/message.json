@@ -417,6 +417,8 @@
     "piImageInputUnsupported": "Bildeingaben sind für das aktuelle Pi-Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt. Aktiviere bei einem benutzerdefinierten Modell „Unterstützt Bildeingaben“ in den Anbietereinstellungen und starte dann eine neue Pi-Aufgabe.",
     "modelImageInputUnsupported": "Bildeingaben sind für das aktuelle Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt, oder aktiviere „Unterstützt Bildeingaben“ in den Modelleinstellungen und versuche es erneut.",
     "codexResumeNotReady": "Codex kann diese Aufgabe gerade nicht fortsetzen. Versuch es in Kürze erneut.",
+    "targetModelWindowUnverified": "Das Kontextfenster des Zielmodells lässt sich gerade nicht bestätigen, daher wurde das Modell nicht gewechselt. Wähle in der Modellliste ein verfügbares Modell und setze dann das Senden der Warteschlange fort.",
+    "acpModelNotOffered": "Die Plugin-Engine hat das ausgewählte Modell nicht angeboten. Wem die Aufgabe gehört, kann neben dem Eingabefeld ein anderes Modell ausprobieren und es dann erneut versuchen. Falls kein Modell verfügbar ist, prüfe die Verbindung der Engine.",
     "credentialSwitchWait": "Wartet auf den Abschluss einer anderen Codex-Aufgabe; wird danach automatisch gesendet",
     "aborting": "Wird gestoppt; Nachrichten in der Warteschlange bleiben hier",
     "paused": "Warteschlange pausiert; Nachrichten werden nicht automatisch gesendet",
@@ -435,6 +437,10 @@
     "moveUp": "Nach vorne verschieben",
     "moveDown": "Nach hinten verschieben",
     "cancelSend": "Senden abbrechen",
+    "hold": "Senden pausieren",
+    "releaseHold": "Senden fortsetzen",
+    "held": "Pausiert",
+    "heldCount": "{{n}} pausiert · zum Fortsetzen unter der Nachricht auf „Pausiert“ tippen",
     "collapseQueued": "Nachrichten in der Warteschlange einklappen",
     "expandRemainingQueued": "{{n}} weitere Nachrichten in der Warteschlange ausklappen",
     "collapse": "Einklappen",
@@ -505,6 +511,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} hat das Nutzungslimit erreicht; mit {{to}} fortgesetzt",
         "auth": "{{from}} ist abgemeldet; mit {{to}} fortgesetzt",
+        "source-unavailable": "{{from}} ist nicht verfügbar; mit {{to}} fortgesetzt",
         "unavailable": "{{from}} nicht erreichbar; mit {{to}} fortgesetzt",
         "overload": "{{from}} war überlastet; mit {{to}} fortgesetzt",
         "failed": "Bei {{from}} ist ein Problem aufgetreten; mit {{to}} fortgesetzt"
@@ -569,7 +576,8 @@
       "syntheticHint": "Diese Anweisung wurde vom System erstellt. Du kannst sie abbrechen, aber nicht bearbeiten oder als Einschub senden.",
       "steeringHint": "Der Einschub wird an die aktuelle Runde gesendet und kann daher noch nicht bearbeitet oder verschoben werden.",
       "editHint": "Diese Nachricht wird bearbeitet und das automatische Senden am Desktop ist pausiert.",
-      "interactionHint": "Die Warteschlange wird neu angeordnet oder von einem anderen Vorgang verwendet. Diese Nachricht kann daher noch nicht bearbeitet werden."
+      "interactionHint": "Die Warteschlange wird neu angeordnet oder von einem anderen Vorgang verwendet. Diese Nachricht kann daher noch nicht bearbeitet werden.",
+      "heldSteerDisabled": "Diese Nachricht ist pausiert. Setze sie fort, bevor du sie einbringst."
     }
   },
   "payloadPresentation": {
@@ -651,6 +659,7 @@
     "sendTextUnavailable": "Die Nachricht konnte nicht zum Senden vorbereitet werden.",
     "sendFailed": "Die Nachricht wurde nicht gesendet. Deine Eingaben sind noch da.",
     "playVideo": "Video abspielen",
+    "switchToOriginalVideo": "Vorschau · Original abspielen",
     "downloadVideo": "Video herunterladen",
     "openVideoSource": "Originalvideo öffnen",
     "calculationUnavailable": "Dieser Wert kann nicht berechnet werden.",

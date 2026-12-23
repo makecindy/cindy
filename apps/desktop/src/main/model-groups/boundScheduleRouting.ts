@@ -71,6 +71,7 @@ export interface BoundScheduleModelGroupPorts {
     permanentTarget: BoundSchedulePermanentTarget,
   ): Promise<ModelGroupSelection | null>;
   readTaskAccount?(sessionId: string, providerId: string): string | undefined;
+  augmentFailoverRoute?(route: ModelGroupRoute, config: ModelGroupsConfig): import('./sourceRoutes.js').SameAccountFailoverExpansion;
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
@@ -157,9 +158,12 @@ export async function resolveBoundScheduleModelGroup(
     && request.target.lastTurnEndedAt > 0;
 
   if (hasActiveScheduledBaseline && hasRunNativeThread && currentDbAgentKind && request.target.providerId && request.target.model) {
+    const augmented = !location && !sshHostId && ports.augmentFailoverRoute
+      ? ports.augmentFailoverRoute(targetRoute.route, config)
+      : { route: targetRoute.route, failoverCovers: undefined };
     const constrainedRoute: ModelGroupRoute = {
-      ...targetRoute.route,
-      candidates: targetRoute.route.candidates.map((candidate) => {
+      ...augmented.route,
+      candidates: augmented.route.candidates.map((candidate) => {
         if (location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId) {
           return { ...candidate, off: true };
         }
@@ -202,6 +206,7 @@ export async function resolveBoundScheduleModelGroup(
         ...(sshHostId ? { sshHostId } : {}),
         cachedQuota: true,
         continuingSourceKey: currentKey,
+        ...(augmented.failoverCovers?.size ? { failoverCovers: augmented.failoverCovers } : {}),
       });
       const fullPick = pickModelGroupCandidate(constrainedRoute, facts, {
         now,
@@ -221,7 +226,8 @@ export async function resolveBoundScheduleModelGroup(
         const candidate = constrainedRoute.candidates[idx];
         const fact = facts[idx];
         const traceEntry = fullPick.trace[idx];
-        if (!fact || fact.available !== true || isLimitedInTrace(traceEntry)) continue;
+        const cooling = typeof fact?.coolingUntilMs === 'number' && fact.coolingUntilMs > now;
+        if (!fact || fact.available !== true || isLimitedInTrace(traceEntry) || cooling) continue;
         const cacheTtlMs = promptCacheTtlMsForProvider({
           type: fact.providerType ?? null,
           id: candidate.providerId,

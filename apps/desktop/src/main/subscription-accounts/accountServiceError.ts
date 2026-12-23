@@ -21,6 +21,12 @@ export function codexAccountReadRetryIdentityChanged(): Error {
   return new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The original Codex account requires login');
 }
 
+export class PluginAccountLoginError extends Error {
+  constructor(readonly stage: 'login' | 'confirmation') {
+    super('login_failed');
+  }
+}
+
 export class AccountServiceUnreachableError extends Error {
   override name = 'AccountServiceUnreachableError';
 }

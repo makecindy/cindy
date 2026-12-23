@@ -25,17 +25,26 @@ const normalize = (raw: unknown): LspModeSettings => ({
 });
 const validate = (raw: Record<string, unknown>) => validateOptionalSettingsFields(raw, { enabled: isSettingBoolean });
 
-export function createLspSettingsOwner(profileDir: () => string, log: Parameters<typeof createLspPreferences>[1]) {
+export function createLspSettingsOwner(
+  profileDir: () => string,
+  log: Parameters<typeof createLspPreferences>[1],
+  runtime: 'host' | { isHostClientMode(): boolean },
+) {
+  const delegated = () => runtime !== 'host' && runtime.isHostClientMode();
+  function assertWriter() {
+    if (delegated()) throw new Error('LSP settings are managed by Host');
+  }
   const filePath = () => path.join(profileDir(), 'lsp-mode-settings.json');
   const preferences = createLspPreferences(filePath, log);
   const cloudStore = createOverrideSettingsFile<LspModeSettings>({
-    filePath, defaults, normalize, log, label: 'lsp-mode', preserveUnreadableFile: true, validateOverrides: validate,
+    filePath, defaults, normalize, log, label: 'lsp-mode', assertWritable: assertWriter, preserveUnreadableFile: true, validateOverrides: validate,
   });
   cloudStore.onChanged(preferences.invalidate);
 
   function captureWriter(authority: SettingsAuthority) {
     const { lease, signal } = authority;
     function caller() {
+      assertWriter();
       signal.throwIfAborted();
       authority.assertCallerCurrent();
     }
@@ -71,11 +80,21 @@ export function createLspSettingsOwner(profileDir: () => string, log: Parameters
     };
   }
 
+  function inspectLspModeSettings() {
+    return inspectSettingsFile({ filePath, defaults, normalize, savedSource: 'unknown', validate });
+  }
+
   return {
     captureWriter,
-    readLspModeSettings: () => preferences.read(() => {}),
-    writeLspModeEnabled(enabled: boolean, check = () => {}) { preferences.write(enabled, check); },
-    inspectLspModeSettings: () => inspectSettingsFile({ filePath, defaults, normalize, savedSource: 'unknown', validate }),
+    readLspModeSettings() {
+      if (!delegated()) return preferences.read(assertWriter);
+      const saved = inspectLspModeSettings();
+      return saved.status === 'ready' ? saved.value : { ...defaults };
+    },
+    writeLspModeEnabled(enabled: boolean, check = () => {}) {
+      preferences.write(enabled, () => { check(); assertWriter(); });
+    },
+    inspectLspModeSettings,
     getLspSettingsStore: () => cloudStore,
     lspModePortableSettings: portableOverrideSettings(cloudStore),
   };

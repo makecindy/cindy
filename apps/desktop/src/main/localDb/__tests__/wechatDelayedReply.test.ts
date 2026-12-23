@@ -36,7 +36,7 @@ async function openWechatTestDb() {
   return { sql, db };
 }
 
-it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'media', 'media-missing', 'media-empty', 'media-too-large', 'media-mixed-missing', 'media-later-missing', 'media-removed-after-notice', 'body-failed', 'body-failed-same-context', 'chunks', 'same-context-refresh', 'localized-time', 'classical-time'] as const)('labels recovered old output and preserves fresh long-task results: %s', async mode => {
+it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'media', 'media-missing', 'media-empty', 'media-above-5-mib', 'media-mixed-missing', 'media-later-missing', 'media-removed-after-notice', 'body-failed', 'body-failed-same-context', 'chunks', 'same-context-refresh', 'localized-time', 'classical-time'] as const)('labels recovered old output and preserves fresh long-task results: %s', async mode => {
   vi.useFakeTimers();
   const localizedTime = mode === 'localized-time' || mode === 'classical-time';
   const timeZone = localizedTime ? 'America/Los_Angeles' : 'Asia/Shanghai';
@@ -51,7 +51,7 @@ it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'm
   const files = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const isMedia = mode.startsWith('media');
-  const invalidMedia = mode === 'media-missing' || mode === 'media-empty' || mode === 'media-too-large' || mode === 'media-mixed-missing' || mode === 'media-later-missing';
+  const invalidMedia = mode === 'media-missing' || mode === 'media-empty' || mode === 'media-mixed-missing' || mode === 'media-later-missing';
   const tempDir = isMedia ? await files.mkdtemp(path.join(tmpdir(), 'wechat-delayed-')) : null;
   const mediaPath = tempDir ? path.join(tempDir, 'example.txt') : null;
   if (mediaPath) await files.writeFile(mediaPath, 'synthetic file');
@@ -142,7 +142,7 @@ it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'm
       ]));
     }
     if (mode === 'media-empty') await files.writeFile(mediaPath!, '');
-    if (mode === 'media-too-large') await files.truncate(mediaPath!, 5 * 1024 * 1024 + 1);
+    if (mode === 'media-above-5-mib') await files.truncate(mediaPath!, 5 * 1024 * 1024 + 1);
     if (mode !== 'body-failed-same-context') {
       await store.refreshPendingOutboxContext({ bindingEpoch: 'epoch', peerId: 'owner', contextToken: sameContextRefresh ? 'old-context' : 'new-question-context', now });
     }
@@ -195,6 +195,11 @@ it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'm
     }
     if (isMedia) {
       expect(order).toEqual(['text', 'upload', 'media']);
+      if (mode === 'media-above-5-mib') {
+        expect(transport.uploadMedia).toHaveBeenCalledWith(expect.objectContaining({
+          bytes: { byteLength: 5 * 1024 * 1024 + 1, chunks: expect.any(Function) },
+        }), expect.any(AbortSignal));
+      }
       expect(transport.sendMedia).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'old-media-client', contextToken: 'new-question-context' }), expect.any(AbortSignal));
     } else {
       expect(sends.find(item => item.clientId === 'old-client')).toMatchObject({ text: 'old-reply', contextToken: mode === 'body-failed-same-context' || sameContextRefresh ? 'old-context' : 'new-question-context', clientId: 'old-client' });

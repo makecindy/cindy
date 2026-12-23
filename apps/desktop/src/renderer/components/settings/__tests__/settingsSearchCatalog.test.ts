@@ -72,6 +72,31 @@ describe('settings discoverability regressions', () => {
       }
     }
   });
+  it('only indexes the official DingTalk card for a cloud account with a visible card', () => {
+    for (const mode of ['cloud', 'local', 'signed-out'] as const) {
+      for (const officialDingtalkVisible of [undefined, false, true]) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, ['im-bot'], {
+          ...searchContext, mode, officialDingtalkVisible,
+        });
+        const results = searchSettings(documents, '钉钉组织');
+        if (mode === 'cloud' && officialDingtalkVisible) {
+          expect(results.map(({ entry }) => entry.targetId)).toEqual(['cindy-im-dingtalk']);
+        } else {
+          expect(results).toEqual([]);
+        }
+      }
+    }
+  });
+  it.each(['linux', 'darwin'])('indexes the privacy screen description shown on %s', (platform) => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, ['general'], { ...searchContext, platform });
+    const found = (key: string, lng: string) =>
+      searchSettings(documents, searchI18n.t(key, { lng }))
+        .some(({ entry }) => entry.id === 'settings.windowBehavior.awayGuard.label');
+    for (const lng of ['zh-CN', 'en']) {
+      expect(found('settings.windowBehavior.awayGuard.hint', lng)).toBe(platform === 'darwin');
+      expect(found('settings.windowBehavior.awayGuard.hintLinux', lng)).toBe(platform === 'linux');
+    }
+  });
   it('finds the Google auxiliary compatibility explanation before opening settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
@@ -755,6 +780,7 @@ describe('settings search catalog', () => {
         membershipKind: 'personal',
         canAccessCloudInstances: true,
         officialWecomVisible: true,
+        officialDingtalkVisible: true,
       });
       for (const query of ['领取', 'claim']) {
         expect(searchSettings(documents, query).some(

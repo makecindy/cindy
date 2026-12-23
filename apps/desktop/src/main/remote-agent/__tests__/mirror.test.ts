@@ -26,6 +26,7 @@ import { createRemoteAgentHost, mirrorSegments, type HostedStartInput } from '..
 import { createProviderShareMemberPurger, hostedStartOptions } from '../host/service';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { managedSkillDigest } from '../managedSkillDigest';
+import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS, namedWorkspaceSegments } from '../workspaceNames';
 import { MAX_ANCESTOR_LEVELS, MAX_MANAGED_SKILLS, decodeOpenPayload } from '../wire';
 
 const RG = path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg');
@@ -219,6 +220,55 @@ describe('shadowAliases', () => {
       expect(workspace.contains(workspace.resolve(native.join(previous, suffix, '..', 'outside.txt')))).toBe(false);
     }
     expect(workspace.resolve(workspace.toAgentPath(path.join(project, 'src', 'index.ts')))).toBe(path.join(project, 'src', 'index.ts'));
+  });
+
+  it.each(['/runs', 'C:\\runs'])('reads history from both directory layouts whichever one %s uses now', async (runs) => {
+    const native = runs.startsWith('C:') ? path.win32 : path.posix;
+    const project = path.join(root, 'team', 'project');
+    const skill = path.join(root, 'skills', 's1');
+    write(path.join(project, 'src', 'index.ts'), 'original file');
+    write(path.join(root, 'team', 'shared.md'), 'team file');
+    write(path.join(skill, 'SKILL.md'), 'skill file');
+    const controllerKey = '0123456789abcdef';
+    const roots = ['task-child', 'task-other'].map((id) => native.join(runs, 'workspaces', controllerKey, id, 'fs'));
+    const legacy = (mirrorRoot: string) => native.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const named = (mirrorRoot: string) => native.join(mirrorRoot, 'workspace', ...namedWorkspaceSegments(controllerKey));
+    const open = (...connections: string[]) => {
+      const workspace = new ExecutorWorkspace({ workingDir: project });
+      for (const shadowDir of connections) {
+        workspace.addAliases(shadowAliases({ shadowDir, mirrorRoot: roots[0], virtualWorkspace: true, previousMirrorRoots: [roots[1]] },
+          project, [{ relative: '.claude/skills/s1', local: skill }]));
+        workspace.setVirtualRoot(roots[0], [roots[1]]);
+      }
+      return { workspace, current: connections.at(-1)! };
+    };
+    const [p, n] = [legacy(roots[0]), named(roots[0])];
+    const layouts = [open(p), open(n), open(n, p), open(p, n), open(n, p, n)];
+    for (const { workspace } of layouts) {
+      for (const dir of roots.flatMap((mirrorRoot) => [legacy(mirrorRoot), named(mirrorRoot)])) {
+        const read = (...parts: string[]) => fs.readFileSync(workspace.resolve(native.join(dir, ...parts)), 'utf8');
+        expect(read('src', 'index.ts')).toBe('original file');
+        expect(read('..', 'shared.md')).toBe('team file');
+        expect(read('.claude', 'skills', 's1', 'SKILL.md')).toBe('skill file');
+        expect(workspace.contains(workspace.resolve(native.join(dir, '..', 'shared.md')))).toBe(false);
+      }
+    }
+    const slashed = (value: string) => value.replaceAll('\\', '/');
+    for (const { workspace, current } of layouts) {
+      const projection = await workspace.prepareAgentProjection();
+      const expected: Array<[string, string]> = [
+        [path.join(project, 'src', 'index.ts'), native.join(current, 'src', 'index.ts')],
+        [path.join(root, 'team', 'shared.md'), native.join(current, '..', 'shared.md')],
+        [path.join(skill, 'SKILL.md'), native.join(current, '.claude', 'skills', 's1', 'SKILL.md')],
+      ];
+      for (const [local, remote] of expected) {
+        for (const view of [workspace, projection]) {
+          expect(slashed(view.toAgentPath(local))).toBe(slashed(remote));
+          expect(slashed(view.mapTextForAgent(`see ${local} now`))).toBe(`see ${slashed(remote)} now`);
+        }
+      }
+      expect(workspace.virtualizeDirs([project]).map(slashed)).toEqual([slashed(current)]);
+    }
   });
 
   it('only maps the shadow itself when the other computer did not mirror the path', () => {
@@ -765,6 +815,59 @@ function idleHandle(input: HostedStartInput): AgentSessionHandle {
 }
 
 describe('shadow on the other computer', () => {
+  it('never reuses a removed directory path when reopening a task with fewer extra directories', async () => {
+    const project = path.join(root, 'Main Project');
+    const first = path.join(root, 'Demo Project');
+    const second = path.join(root, 'Demo Project Copy');
+    const file = 'report draft.txt';
+    fs.mkdirSync(project);
+    write(path.join(first, file), 'first');
+    write(path.join(second, file), 'second');
+    const inputs: HostedStartInput[] = [];
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        inputs.push(input);
+        return idleHandle(input);
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    const open = async (extraDirs: string[]) => {
+      const handle = await startRemoteAgentSession('claude-code', {
+        sessionId: 'task-1', workingDir: project, extraDirs, model: 'claude-opus', permissionMode: 'default',
+      }, {
+        invoke: async (args) => host.handle('controller-1', args[0]),
+        rgPath: RG,
+        prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+        collectProjectFiles: async () => [],
+        isGitRepo: async () => false,
+        newId: randomUUID,
+      });
+      await handle.close({ reason: 'navigation' });
+      const input = inputs.at(-1)!;
+      const workspace = new ExecutorWorkspace({ workingDir: project, extraDirs });
+      workspace.setAliases(shadowAliases({ ...input, virtualWorkspace: true }, project, [], { extraDirs, writableDirs: [] }));
+      workspace.setVirtualRoot(input.mirrorRoot);
+      return workspace;
+    };
+    try {
+      const before = await open([first, second]);
+      const removed = before.toAgentPath(path.join(first, file));
+      const retained = before.toAgentPath(path.join(second, file));
+      const after = await open([second]);
+      expect(() => after.resolve(removed)).toThrow(/virtual workspace root/);
+      const legacy = path.join(inputs[0].mirrorRoot, 'additional', 'dir-0', file);
+      expect(() => after.resolve(legacy)).toThrow(/virtual workspace root/);
+      expect(after.resolve(retained)).toBe(path.join(second, file));
+      expect(after.toAgentPath(path.join(second, file))).toBe(retained);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it('places ancestor instructions at mirrored levels and personal config without overriding the project', async () => {
     const project = path.join(root, 'work', 'team', 'proj');
     fs.mkdirSync(project, { recursive: true });
@@ -820,7 +923,7 @@ describe('shadow on the other computer', () => {
     const read = (file: string) => fs.readFileSync(file, 'utf8');
     expect(input.shadowDir.startsWith(`${input.mirrorRoot}${path.sep}`)).toBe(true);
     expect(input.shadowDir).not.toContain(project);
-    expect(path.relative(input.mirrorRoot, input.shadowDir).split(path.sep)).toHaveLength(MAX_ANCESTOR_LEVELS + 1);
+    expect(path.relative(input.mirrorRoot, input.shadowDir).split(path.sep)).toHaveLength(NAMED_WORKSPACE_LEVELS + 1);
     expect(read(path.join(input.shadowDir, 'CLAUDE.md'))).toBe('project rules');
     expect(read(path.join(path.dirname(input.shadowDir), 'AGENTS.md'))).toBe('team rules');
     expect(read(path.join(path.dirname(path.dirname(input.shadowDir)), 'CLAUDE.md'))).toBe('work rules');
@@ -832,7 +935,10 @@ describe('shadow on the other computer', () => {
     });
     expect(input.personalInstructions).toBe('personal instructions');
     expect(input.extraDirs?.[0]).toBe(path.join(input.shadowDir, 'src'));
-    expect(input.extraDirs?.[1]).toBe(path.join(input.mirrorRoot, 'additional', 'dir-1'));
+    const external = path.join(root, 'external');
+    const key = process.platform === 'win32' ? external.toLowerCase() : external;
+    const directoryId = createHash('sha256').update(key).digest('hex').slice(0, 24);
+    expect(input.extraDirs?.[1]).toBe(path.join(input.mirrorRoot, 'additional', 'dir-v2-' + directoryId));
     expect(input.writableDirs?.[0]).toBe(input.extraDirs?.[1]);
     expect(input.workspace.homeDir).toBe(os.homedir());
     expect(input.options.userPrompt).toBe(`Please inspect ${path.join(input.shadowDir, 'src', 'index.ts')}.`);
@@ -938,7 +1044,7 @@ describe('shadow on the other computer', () => {
     const mappedCaseVariants = process.platform === 'win32' ? [
       path.join(input.mirrorRoot, 'HOME'),
       path.join(input.mirrorRoot, 'TMP'),
-      path.join(input.mirrorRoot, 'ADDITIONAL', 'dir-0'),
+      path.join(input.mirrorRoot, 'ADDITIONAL', path.basename(input.extraDirs![0]).toUpperCase()),
     ] : [];
     for (const target of mappedCaseVariants) expect(fs.existsSync(mapped.resolve(target))).toBe(true);
     const cases = [

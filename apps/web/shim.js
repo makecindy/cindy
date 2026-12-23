@@ -497,13 +497,15 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     }),
     'voiceInput.setGlobalShortcut': () => ({ ok: false }),
     'worktreeListAll': () => STATIC.emptyList,
-    'localDb.bots.list': () => STATIC.emptyList,
+    'localDb.bots.list': (args) => rpc('/bots/list', args?.[0] ?? null),
+    'localDb.bots.get': (args) => rpc('/bots/get', { botId: args?.[0] }),
     'localDb.bots.getModelChainSettings': () => ({ chain: [] }),
     'maker.silentEncryptedRetryGet': () => ({ enabled: true }),
     'maker.chatEmbeddingGet': () => ({ enabled: false }),
     'maker.lspModeGet': () => ({ enabled: false }),
     'rsbBrowserBridge.snapshot': () => ({ tabs: [], activeTabId: null }),
     'localDb.maintenance.getStartupProgress': () => null,
+    'localDb.migration.getStartupProgress': () => null,
     'legacyMigration.getState': () => ({ status: 'none' }),
     'getUpdateStatus': () => ({ status: 'idle' }),
     'checkAppUpdate': () => ({ hasUpdate: false }),
@@ -993,15 +995,20 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
         } else if (parsed.type === 'task_tags_changed') {
           emit('localDb.taskTags.onChanged', parsed.payload, parsed.ownerStamp);
         } else if (parsed.type === 'session_changed') {
+          if (parsed.ownerStamp && parsed.ownerStamp.dataOwnerId !== (window.__cindyBoot?.auth?.ownerId ?? null)) return;
+          const sessionId = parsed.sessionId ?? parsed.session?.id;
           if (parsed.action === 'create') {
-            emit('localDb.sessions.onCreated', parsed.session);
-          } else if (parsed.action === 'update' || parsed.patch) {
-            emit('localDb.sessions.onPatched', { sessionId: parsed.sessionId, patch: parsed.patch });
-          } else if (parsed.action === 'discard_provisional' || parsed.status === 'deleted') {
-            emit('localDb.sessions.onPatched', { sessionId: parsed.sessionId, patch: { status: 'deleted' } });
-          } else if (parsed.status) {
-            emit('localDb.sessions.onPatched', { sessionId: parsed.sessionId, patch: { status: parsed.status } });
+            emit('localDb.sessionsPush.onCreated', {
+              sessionId,
+              ...(parsed.session ? { session: parsed.session } : {}),
+              ...(parsed.includeArchived ? { includeArchived: true } : {}),
+            });
+            return;
           }
+          const deleted = ['delete', 'discard_provisional'].includes(parsed.action) || parsed.status === 'deleted';
+          const status = deleted ? 'deleted' : parsed.status;
+          const patch = parsed.patch ?? (status ? { status } : {});
+          if (parsed.action === 'update' || parsed.patch || status) emit('localDb.sessionsPush.onPatched', { sessionId, patch });
         } else if (parsed.type === 'message_created') {
           emit('localDb.messages.onCreated', { sessionId: parsed.sessionId, message: parsed.message });
         } else if (parsed.type === 'message_deleted') {
@@ -1066,6 +1073,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
 
   const VALUE_CHANNELS = Object.freeze({
     'hostConnection.client': 'browser',
+    'localDb.migration.observeHost': undefined,
     'osRelease': window.__cindyBoot?.osRelease ?? '',
     'clientEndpoints.websiteUrl': 'https://cindy.app',
     'appDisplayVersion': appVersion,

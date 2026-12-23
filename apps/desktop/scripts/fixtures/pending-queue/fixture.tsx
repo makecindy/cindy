@@ -3,7 +3,6 @@ import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy
 import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { useState } from 'react';
 import { appendPendingQueueItems } from '../../../src/renderer/components/chat/pendingQueueItems';
-import { findStopIndex } from '../../../src/renderer/components/new-chat/pendingQueueHold';
 import { mountPage } from '../../ui-page/harness';
 import { PendingQueueBubble } from '../../../src/renderer/components/chat/PendingQueueBubble';
 import { UserMessage } from '../../../src/renderer/components/chat/UserMessage';
@@ -99,12 +98,17 @@ function HoldFixture() {
   const [queue, setQueue] = useState<QueuedMessage[]>([
     entry('before-a', '这条按计划先发出。'),
     entry('before-b', '这一条也照常发出，先不动。'),
-    { ...entry('stop', '这条之后我先停一下，等你确认再发。') },
-    entry('after-a', '这部分也先不发，等你继续后再发。'),
+    entry('stop', '这条先停一下，等你确认再发。'),
+    entry('after-a', '这条不受影响，照常按顺序发出。'),
   ]);
-  const stopIndex = findStopIndex(queue);
-  const setHeld = (clientId: string | null) =>
-    setQueue((items) => items.map((item) => ({ ...item, held: item.clientId === clientId })));
+  const setHeld = (clientId: string, held: boolean) =>
+    setQueue((items) => items.map((item) => {
+      if (item.clientId !== clientId) return item;
+      if (held) return { ...item, held: true as const };
+      const rest = { ...item };
+      delete rest.held;
+      return rest;
+    }));
   return (
     <main className="mx-auto flex max-w-[880px] flex-col gap-4 p-6">
       {queue.map((item, index) => (
@@ -117,9 +121,9 @@ function HoldFixture() {
           steeringClientIds={[]}
           editLocks={[]}
           interactionLocks={[]}
-          stopIndex={stopIndex}
-          onHold={(clientId) => setHeld(clientId)}
-          onReleaseHold={() => setHeld(null)}
+          holdPerMessage
+          onHold={(clientId) => setHeld(clientId, true)}
+          onReleaseHold={(clientId) => setHeld(clientId, false)}
           onEdit={() => {}}
           onSteer={async () => true}
           onRemove={() => {}}
@@ -130,14 +134,14 @@ function HoldFixture() {
   );
 }
 
-function UnsentFixture() {
+function UnsentFixture({ unconfirmed }: { unconfirmed: boolean }) {
   const [visible, setVisible] = useState(true);
   const old = entry('unsent-first', '把评审记录整理成三条待办。');
   const sent = entry('sent-second', '先核对今天的交付时间。').chatMessage;
   return <main className="mx-auto flex max-w-[880px] flex-col gap-6 p-6">
     {visible && <PendingQueueBubble pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
-      entry={{ ...old, remoteDelivery: { state: 'failed' } }}
-      retainedUnsent index={-1} count={0} editingClientId={null}
+      entry={{ ...old, isPendingEnqueue: unconfirmed, remoteDelivery: { state: unconfirmed ? 'unconfirmed' : 'failed' } }}
+      retainedUnsent={!unconfirmed} index={-1} count={0} editingClientId={null}
       steeringClientIds={[]} editLocks={[]} interactionLocks={[]}
       onEdit={() => {}} onRemove={() => {}} onMove={() => {}}
       onRetryDelivery={() => setVisible(false)} onDiscardDelivery={() => setVisible(false)} />}
@@ -147,6 +151,6 @@ function UnsentFixture() {
 
 void mountPage({
   route: '/sessions/queue-fixture',
-  render: (ctx) => ctx.case === 'unsent' ? <UnsentFixture />
+  render: (ctx) => ctx.case === 'unsent' || ctx.case === 'unconfirmed' ? <UnsentFixture unconfirmed={ctx.case === 'unconfirmed'} />
     : (ctx.case ?? '').startsWith('hold') ? <HoldFixture /> : <Fixture letters={ctx.case === 'letters'} />,
 });

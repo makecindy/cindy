@@ -48,6 +48,7 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   },
 }));
 import { BotSessionView } from '../BotSessionView';
+import { TabGroupHostProvider } from '@/features/right-sidebar/tabGroupHost';
 import { BotHistorySessionView } from '../BotHistorySessionView';
 
 beforeEach(() => {
@@ -70,6 +71,24 @@ it('mounts the simplified chat only after verifying the durable link, without an
   ] }));
   expect(screen.getByText('companion:bot')).toBeTruthy();
 });
+it('keeps a cached companion read-only while the layout waits for verification', async () => {
+  const profile = { id: 'bot', name: 'Melody', avatar: '', avatarColor: '', status: 'active',
+    sessions: [{ id: 'chat', kind: 'chat', status: 'active', role: 'canonical' }] };
+  h.profiles = [profile];
+  let finish!: (value: unknown) => void;
+  h.get.mockReturnValue(new Promise(done => { finish = done; }));
+  const setCompanionVerificationPending = vi.fn();
+  render(<TabGroupHostProvider value={{
+    sessionId: null, workdir: '', remoteHostId: null, isMac: true, sidebarCollapsed: false,
+    hasRailChromeActions: false, setCompanionVerificationPending,
+  }}><BotSessionView /></TabGroupHostProvider>);
+  expect(screen.getByText('companion:bot').getAttribute('data-read-only')).toBe('true');
+  expect(setCompanionVerificationPending).toHaveBeenLastCalledWith(true);
+  await act(async () => { finish(profile); });
+  expect(setCompanionVerificationPending).toHaveBeenLastCalledWith(false);
+  expect(screen.getByText('companion:bot').getAttribute('data-read-only')).toBeNull();
+});
+
 it('arms focus only for the last shortcut after its canonical link is verified', async () => {
   const result = (id: string) => ({ id, status: 'active', sessions: [
     { id: 'main-' + id, kind: 'chat', status: 'active', role: 'canonical' },
