@@ -392,6 +392,9 @@ export function createPiSubscriptionConnectionReader(
       const native = account?.auth.native;
       if (native === 'xai' || providerId === 'xai') return hasGrokOAuthLogin(providerId);
       if (native === 'codex') return codexAccountState(providerId).authenticated;
+      if (account?.subscriptionPool === 'openai') {
+        return Boolean(hasConnectedSubscriptionPool?.(providerId, { includeBoundAccounts: true }));
+      }
       if (providerId === 'openai') {
         return hasCodexOAuthLoginReadOnly()
           || Boolean(hasConnectedSubscriptionPool?.('openai', { includeBoundAccounts: true }));

@@ -1,5 +1,5 @@
-import { buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
-import { setCustomProviders } from '../active-catalog';
+import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
+import { setActiveCatalog, setCustomProviders } from '../active-catalog';
 
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import { createAnthropicCompatProxy, type ProxyHandle } from '@cindy/anthropic-compat-proxy';
@@ -39,6 +39,7 @@ import {
   setClaudeProxySessionIdResolver,
 } from '../anthropic-compat-proxy-host';
 import { setSessionProvider, clearSessionProvider } from '../session-provider-store';
+import { registerSessionSubscriptionAccount } from '../../subscription-accounts/session';
 import {
   readClaudeSessionRoute,
   resetClaudeSessionRouteRegistryForTest,
@@ -898,6 +899,93 @@ describe('pi routingTransform — xdt session header selects the Pi provider rou
 
     expect(response.status).toBe(403);
     expect(response.body).toContain('pi_provider_mismatch');
+  });
+
+  it('routes a created OpenAI subscription pool PI session to the native subscription handler and rejects header mismatch', async () => {
+    const openai = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'openai')!;
+    const poolId = 'openai-sub-12345678';
+    setActiveCatalog({
+      ...BUNDLED_CATALOG,
+      providers: [
+        ...BUNDLED_CATALOG.providers,
+        { ...openai, id: poolId, name: 'Work Codex', subscriptionPool: 'openai' },
+      ],
+    });
+    try {
+      setSessionProvider('sess-pi-pool', poolId);
+      registerPiProxySession('sess-pi-pool', 'pool-secret', () => poolId);
+
+      const allowed = await createModelRoutingTransform()(
+        undefined,
+        ctxWith({
+          'x-cindy-pi-session-id': 'sess-pi-pool',
+          'x-cindy-pi-session-token': 'pool-secret',
+          'x-cindy-pi-provider-id': poolId,
+        }, '/codex/responses'),
+      );
+      expect(allowed).toEqual({ localHandler: expect.any(Function) });
+
+      const rejected = await createModelRoutingTransform()(
+        undefined,
+        ctxWith({
+          'x-cindy-pi-session-id': 'sess-pi-pool',
+          'x-cindy-pi-session-token': 'pool-secret',
+          'x-cindy-pi-provider-id': 'openai',
+        }, '/codex/responses'),
+      );
+      const response = {
+        status: 0,
+        body: '',
+        writeHead(status: number) { this.status = status; },
+        end(body: string) { this.body = body; },
+      };
+      await rejected?.localHandler?.({ res: response } as never);
+      expect(response.status).toBe(403);
+      expect(response.body).toContain('pi_provider_mismatch');
+    } finally {
+      clearSessionProvider('sess-pi-pool');
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
+  it('routes Claude Code ChatGPT requests on a created OpenAI pool through its bound subscription account', async () => {
+    const openai = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'openai')!;
+    const poolId = 'openai-sub-12345678';
+    setActiveCatalog({
+      ...BUNDLED_CATALOG,
+      providers: [
+        ...BUNDLED_CATALOG.providers,
+        { ...openai, id: poolId, name: 'Work Codex', subscriptionPool: 'openai' },
+      ],
+    });
+    setClaudeProxySessionIdResolver((sdkId) => (sdkId === 'sdk-cc-pool' ? 'sess-cc-pool' : null));
+    setSessionProvider('sess-cc-pool', poolId);
+    const disposeAccount = registerSessionSubscriptionAccount('sess-cc-pool', {
+      id: 'pool:openai:first',
+      configDir: '/tmp/first',
+      assertCurrent: () => {},
+      readState: async () => ({ authenticated: true }),
+      readCodexTokens: async () => ({ accessToken: 'pool-token', chatgptAccountId: 'acct-1' }),
+    });
+    try {
+      const withAccount = await createModelRoutingTransform()(
+        { model: 'chatgpt/gpt-6.3-astra' },
+        ctxWith({ 'x-claude-code-session-id': 'sdk-cc-pool' }),
+      );
+      expect(withAccount).toEqual({ localHandler: expect.any(Function) });
+
+      disposeAccount();
+      const withoutAccount = await createModelRoutingTransform()(
+        { model: 'chatgpt/gpt-6.3-astra' },
+        ctxWith({ 'x-claude-code-session-id': 'sdk-cc-pool' }),
+      );
+      expect(withoutAccount?.localHandler).toBeUndefined();
+    } finally {
+      disposeAccount();
+      setClaudeProxySessionIdResolver(() => null);
+      clearSessionProvider('sess-cc-pool');
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
   });
 
   it('does not send an Anthropic-pinned PI request through the legacy prefix bridge', async () => {

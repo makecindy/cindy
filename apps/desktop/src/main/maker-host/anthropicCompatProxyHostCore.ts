@@ -787,8 +787,10 @@ function createModelRoutingTransform(): RoutingTransform {
       fastIdentities.set(ctx.headers, { sessionId, providerId: bridgeProviderId });
       const denied = authorizeClaudeRoute(bridgeProviderId, bridgedSubscriptionModel(wireModel));
       if (denied) return denied;
-      const bridgeHandler = getResponsesBridgeHandler((isOpenAiSubscriptionProviderId(selectedProviderId) || isXaiSubscriptionProviderId(selectedProviderId)) ? selectedProviderId! : undefined,
-        bridgeProviderId === 'openai' ? getSessionSubscriptionAccount(sessionId) : undefined);
+      const bridgeHandler = getResponsesBridgeHandler(
+        bridgeProviderId ?? undefined,
+        isOpenAiSubscriptionProviderId(bridgeProviderId) ? getSessionSubscriptionAccount(sessionId) : undefined,
+      );
       if (!bridgeHandler) {
         if (isExclusiveXaiModelId(wireModel)) {
           log.warn('exclusive xAI model but responses handler unavailable; refusing default gateway', {
