@@ -642,7 +642,14 @@ impl Drop for WindowsTimerPeriod {
     }
 }
 
-fn offered_opus_codec(description: &RTCSessionDescription) -> Option<(u8, String)> {
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct OfferedOpusCodec {
+    mid: Option<String>,
+    payload_type: u8,
+    fmtp: String,
+}
+
+fn offered_opus_codec(description: &RTCSessionDescription) -> Option<OfferedOpusCodec> {
     let sdp = description.unmarshal().ok()?;
     for media in sdp
         .media_descriptions
@@ -684,7 +691,17 @@ fn offered_opus_codec(description: &RTCSessionDescription) -> Option<(u8, String
                                 .then(|| parts.next().unwrap_or("").trim().to_owned())
                         })
                         .unwrap_or_default();
-                    return Some((pt, fmtp));
+                    let mid = media
+                        .attributes
+                        .iter()
+                        .find(|attr| attr.key == "mid")
+                        .and_then(|attr| attr.value.as_deref())
+                        .map(str::to_owned);
+                    return Some(OfferedOpusCodec {
+                        mid,
+                        payload_type: pt,
+                        fmtp,
+                    });
                 }
             }
         }
@@ -1019,8 +1036,8 @@ impl MediaHost {
             .then(|| offered_opus_codec(&offer))
             .flatten();
         let mut media_engine = MediaEngine::default();
-        if let Some((opus_pt, ref opus_fmtp)) = offered_opus {
-            register_offered_opus(&mut media_engine, opus_pt, opus_fmtp)?;
+        if let Some(codec) = offered_opus.as_ref() {
+            register_offered_opus(&mut media_engine, codec.payload_type, &codec.fmtp)?;
         }
         media_engine
             .register_default_codecs()
@@ -1118,26 +1135,48 @@ impl MediaHost {
             .context("add H.264 video track")?;
 
         let audio_packets_sent = Arc::new(AtomicU64::new(0));
-        let (audio_track, audio_sender) = if let Some((_, opus_fmtp)) = offered_opus {
+        let audio_track = if let Some(codec) = offered_opus.as_ref() {
             let track = Arc::new(TrackLocalStaticSample::new(
                 RTCRtpCodecCapability {
                     mime_type: MIME_TYPE_OPUS.to_owned(),
                     clock_rate: crate::audio_encoder::AUDIO_SAMPLE_RATE,
                     channels: crate::audio_encoder::AUDIO_CHANNELS as u16,
-                    sdp_fmtp_line: opus_fmtp,
+                    sdp_fmtp_line: codec.fmtp.clone(),
                     ..Default::default()
                 },
                 "cindy-desktop-audio".to_owned(),
                 "cindy-desktop-stream".to_owned(),
             ));
-            let sender = pc
-                .add_track(Arc::clone(&track) as Arc<dyn TrackLocal + Send + Sync>)
-                .await
-                .context("add Opus audio track")?;
-            (Some(track), Some(sender))
+            Some(track)
         } else {
-            (None, None)
+            None
         };
+        if let Some(codec) = offered_opus.as_ref() {
+            let audio_section_count = offer
+                .unmarshal()
+                .context("parse audio sections")?
+                .media_descriptions
+                .iter()
+                .filter(|media| media.media_name.media == "audio")
+                .count();
+            for index in 0..audio_section_count {
+                let placeholder = Arc::new(TrackLocalStaticSample::new(
+                    RTCRtpCodecCapability {
+                        mime_type: MIME_TYPE_OPUS.to_owned(),
+                        clock_rate: crate::audio_encoder::AUDIO_SAMPLE_RATE,
+                        channels: crate::audio_encoder::AUDIO_CHANNELS as u16,
+                        sdp_fmtp_line: codec.fmtp.clone(),
+                        ..Default::default()
+                    },
+                    format!("cindy-desktop-audio-placeholder-{index}"),
+                    "cindy-desktop-stream".to_owned(),
+                ));
+                pc.add_track(placeholder as Arc<dyn TrackLocal + Send + Sync>)
+                    .await
+                    .context("add Opus audio placeholder")?;
+            }
+        }
+        let mut audio_sender = None;
 
         let stopped = Arc::new(AtomicBool::new(false));
         #[cfg(target_os = "windows")]
@@ -1180,17 +1219,6 @@ impl MediaHost {
         let input_order = Arc::new(Mutex::new(crate::input_order::InputOrder::default()));
         let disconnect_task: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
         let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
-
-        if let Some(sender) = audio_sender {
-            let stopped_ref = Arc::clone(&stopped);
-            tasks.lock().await.push(tokio::spawn(async move {
-                while !stopped_ref.load(Ordering::SeqCst) {
-                    if sender.read_rtcp().await.is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
 
         {
             let transport = transport.clone();
@@ -1691,24 +1719,66 @@ impl MediaHost {
             pc.set_remote_description(offer)
                 .await
                 .context("set remote description")?;
-            for transceiver in pc.get_transceivers().await {
-                if transceiver.kind() == RTPCodecType::Audio {
-                    let is_bound_audio = audio_track.is_some()
-                        && transceiver
-                            .sender()
+            let audio_transceivers = pc
+                .get_transceivers()
+                .await
+                .into_iter()
+                .filter(|transceiver| transceiver.kind() == RTPCodecType::Audio)
+                .collect::<Vec<_>>();
+            if let Some(audio_track) = audio_track.as_ref() {
+                let selected_mid = offered_opus
+                    .as_ref()
+                    .and_then(|codec| codec.mid.as_deref())
+                    .ok_or_else(|| anyhow!("usable Opus audio section is missing a MID"))?;
+                let mut selected_sender = None;
+                for transceiver in audio_transceivers {
+                    if transceiver.mid().as_deref() == Some(selected_mid) {
+                        let sender = transceiver.sender().await;
+                        sender
+                            .replace_track(Some(
+                                Arc::clone(audio_track) as Arc<dyn TrackLocal + Send + Sync>
+                            ))
                             .await
-                            .track()
-                            .await
-                            .map(|track| track.id() == "cindy-desktop-audio")
-                            .unwrap_or(false);
+                            .context("bind Opus audio track to selected MID")?;
+                        transceiver
+                            .set_direction(RTCRtpTransceiverDirection::Sendonly)
+                            .await;
+                        selected_sender = Some(sender);
+                    } else {
+                        let sender = transceiver.sender().await;
+                        if sender.track().await.is_some() {
+                            sender
+                                .replace_track(None)
+                                .await
+                                .context("clear unselected Opus audio placeholder")?;
+                        }
+                        transceiver
+                            .set_direction(RTCRtpTransceiverDirection::Inactive)
+                            .await;
+                    }
+                }
+                audio_sender = Some(
+                    selected_sender.ok_or_else(|| {
+                        anyhow!("selected Opus audio MID has no matching transceiver")
+                    })?,
+                );
+            } else {
+                for transceiver in audio_transceivers {
                     transceiver
-                        .set_direction(if is_bound_audio {
-                            RTCRtpTransceiverDirection::Sendonly
-                        } else {
-                            RTCRtpTransceiverDirection::Inactive
-                        })
+                        .set_direction(RTCRtpTransceiverDirection::Inactive)
                         .await;
                 }
+            }
+            if let Some(sender) = audio_sender.as_ref() {
+                let sender = Arc::clone(sender);
+                let stopped_ref = Arc::clone(&stopped);
+                tasks.lock().await.push(tokio::spawn(async move {
+                    while !stopped_ref.load(Ordering::SeqCst) {
+                        if sender.read_rtcp().await.is_err() {
+                            break;
+                        }
+                    }
+                }));
             }
             let answer = pc
                 .create_answer(None)
@@ -2591,7 +2661,7 @@ impl MediaHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
+    use webrtc::rtp_transceiver::rtp_codec::{RTCRtpCodecParameters, RTPCodecType};
     use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
     use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
 
@@ -3910,15 +3980,23 @@ mod tests {
 
         assert_eq!(
             offered_opus_codec(&base_sdp(
-                "m=audio 9 UDP/TLS/RTP/SAVPF 109 0\r\nc=IN IP4 127.0.0.1\r\na=recvonly\r\na=rtpmap:109 opus/48000/2\r\na=fmtp:109 minptime=20;useinbandfec=1\r\na=rtpmap:0 PCMU/8000\r\n"
+                "m=audio 9 UDP/TLS/RTP/SAVPF 109 0\r\nc=IN IP4 127.0.0.1\r\na=mid:audio-0\r\na=recvonly\r\na=rtpmap:109 opus/48000/2\r\na=fmtp:109 minptime=20;useinbandfec=1\r\na=rtpmap:0 PCMU/8000\r\n"
             )),
-            Some((109, "minptime=20;useinbandfec=1".to_owned()))
+            Some(OfferedOpusCodec {
+                mid: Some("audio-0".to_owned()),
+                payload_type: 109,
+                fmtp: "minptime=20;useinbandfec=1".to_owned(),
+            })
         );
         assert_eq!(
             offered_opus_codec(&base_sdp(
-                "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=sendrecv\r\na=rtpmap:111 opus/48000/2\r\n"
+                "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=mid:audio-0\r\na=sendrecv\r\na=rtpmap:111 opus/48000/2\r\n"
             )),
-            Some((111, String::new()))
+            Some(OfferedOpusCodec {
+                mid: Some("audio-0".to_owned()),
+                payload_type: 111,
+                fmtp: String::new(),
+            })
         );
         assert_eq!(
             offered_opus_codec(&base_sdp(
@@ -3951,13 +4029,13 @@ mod tests {
         let description = RTCSessionDescription::offer(
             "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n\
 m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 127.0.0.1\r\na=rtpmap:96 H264/90000\r\na=recvonly\r\n\
-m=audio 0 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=recvonly\r\n\
+m=audio 0 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=mid:0\r\na=recvonly\r\n\
 a=rtpmap:111 opus/48000/2\r\n\
-m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=inactive\r\n\
+m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=mid:1\r\na=inactive\r\n\
 a=rtpmap:111 opus/48000/2\r\n\
-m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=sendonly\r\n\
+m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=mid:2\r\na=sendonly\r\n\
 a=rtpmap:111 opus/48000/2\r\n\
-m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=recvonly\r\n\
+m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=mid:3\r\na=recvonly\r\n\
 a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
                 .to_owned(),
         )
@@ -3965,7 +4043,11 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
 
         assert_eq!(
             offered_opus_codec(&description),
-            Some((111, "minptime=20;useinbandfec=1".to_owned()))
+            Some(OfferedOpusCodec {
+                mid: Some("3".to_owned()),
+                payload_type: 111,
+                fmtp: "minptime=20;useinbandfec=1".to_owned(),
+            })
         );
     }
 
@@ -4203,6 +4285,8 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
     struct Fb1353AudioLoopback {
         answer_sections: Vec<String>,
         bindings: Vec<String>,
+        first_mid: String,
+        second_mid: String,
         received_packets: usize,
         max_rms: f32,
     }
@@ -4211,6 +4295,19 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
         sdp.split("m=audio")
             .skip(1)
             .map(|rest| rest.split("\r\nm=").next().unwrap_or(rest).to_owned())
+            .collect()
+    }
+
+    fn fb1353_audio_mids(sdp: &str) -> Vec<String> {
+        fb1353_audio_sections(sdp)
+            .into_iter()
+            .map(|section| {
+                section
+                    .lines()
+                    .find_map(|line| line.strip_prefix("a=mid:"))
+                    .expect("audio section MID")
+                    .to_owned()
+            })
             .collect()
     }
 
@@ -4261,7 +4358,7 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
                 }),
             )
             .await?;
-        viewer_pc
+        let second_audio = viewer_pc
             .add_transceiver_from_kind(
                 RTPCodecType::Audio,
                 Some(RTCRtpTransceiverInit {
@@ -4270,9 +4367,36 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
                 }),
             )
             .await?;
+        first_audio
+            .set_codec_preferences(vec![RTCRtpCodecParameters {
+                capability: RTCRtpCodecCapability {
+                    mime_type: webrtc::api::media_engine::MIME_TYPE_PCMU.to_owned(),
+                    clock_rate: 8_000,
+                    ..Default::default()
+                },
+                payload_type: 0,
+                ..Default::default()
+            }])
+            .await?;
+        second_audio
+            .set_codec_preferences(vec![RTCRtpCodecParameters {
+                capability: RTCRtpCodecCapability {
+                    mime_type: MIME_TYPE_OPUS.to_owned(),
+                    clock_rate: crate::audio_encoder::AUDIO_SAMPLE_RATE,
+                    channels: crate::audio_encoder::AUDIO_CHANNELS as u16,
+                    ..Default::default()
+                },
+                payload_type: 111,
+                ..Default::default()
+            }])
+            .await?;
         if first_mode == "inactive" {
             first_audio
                 .set_direction(RTCRtpTransceiverDirection::Inactive)
+                .await;
+        } else if first_mode == "sendonly" {
+            first_audio
+                .set_direction(RTCRtpTransceiverDirection::Sendonly)
                 .await;
         }
 
@@ -4305,12 +4429,12 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
             .sdp;
         match first_mode {
             "port0" => fb1353_replace_first_audio(&mut offer_sdp, "m=audio 9", "m=audio 0"),
-            "sendonly" => {
-                fb1353_replace_first_audio(&mut offer_sdp, "a=recvonly", "a=sendonly")
-            }
-            "inactive" => {}
+            "sendonly" | "inactive" => {}
             _ => return Err(anyhow!("unknown first audio mode: {first_mode}")),
         }
+        let audio_mids = fb1353_audio_mids(&offer_sdp);
+        let first_mid = audio_mids.first().cloned().expect("first audio MID");
+        let second_mid = audio_mids.get(1).cloned().expect("second audio MID");
         let lease = format!("fb1353-multiaudio-{first_mode}");
         let answer_sdp = host
             .handle_offer(
@@ -4396,6 +4520,8 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
         Ok(Fb1353AudioLoopback {
             answer_sections,
             bindings,
+            first_mid,
+            second_mid,
             received_packets,
             max_rms,
         })
@@ -4415,6 +4541,43 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
                 1,
                 "{first_mode}: {:?}",
                 result.answer_sections
+            );
+            let first_answer = result
+                .answer_sections
+                .iter()
+                .find(|section| section.contains(&format!("a=mid:{}", result.first_mid)))
+                .expect("first audio answer section");
+            let second_answer = result
+                .answer_sections
+                .iter()
+                .find(|section| section.contains(&format!("a=mid:{}", result.second_mid)))
+                .expect("second audio answer section");
+            assert!(
+                first_answer.contains(" 0 UDP") || first_answer.contains("a=inactive"),
+                "{first_mode}: first audio section must not send: {first_answer}"
+            );
+            assert!(
+                second_answer.contains("a=sendonly"),
+                "{first_mode}: second audio section must send: {second_answer}"
+            );
+            let first_binding = result
+                .bindings
+                .iter()
+                .find(|binding| binding.contains(&format!("mid={}", result.first_mid)))
+                .expect("first audio binding");
+            let second_binding = result
+                .bindings
+                .iter()
+                .find(|binding| binding.contains(&format!("mid={}", result.second_mid)))
+                .expect("second audio binding");
+            assert!(
+                !first_binding.contains("sender_track=cindy-desktop-audio"),
+                "{first_mode}: first audio section unexpectedly owns track: {first_binding}"
+            );
+            assert!(
+                second_binding.contains("direction=Sendonly")
+                    && second_binding.contains("sender_track=cindy-desktop-audio"),
+                "{first_mode}: second audio section binding mismatch: {second_binding}"
             );
             assert_eq!(
                 result
