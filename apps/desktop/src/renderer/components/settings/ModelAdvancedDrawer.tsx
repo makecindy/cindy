@@ -650,12 +650,11 @@ export function ModelAdvancedDrawer({
   const showReasoning = conversational && !source && contextTarget && supportsReasoningOverride(provider) &&
     (provider.source === 'user'
       ? reasoningModels.every(model => model.userModelConfig)
-      : reasoningModels.some(model => reasoningCapability(model) === 'unknown'));
+      : reasoningModels.some(model => ['unknown', 'unsupported'].includes(reasoningCapability(model))));
   const reasoningMixed = reasoningModels.some(model => model.reasoningOverride !== primaryModel.reasoningOverride);
   const reasoningMode = primaryModel.reasoningOverride ?? 'auto';
   const reasoningToggle = reasoningModels.some(model => reasoningCapability(model) === 'toggle');
   const canSpecify = reasoningModels.every(model => canSetReasoning(model, 'low-high'));
-  const canOmit = reasoningModels.every(model => canSetReasoning(model, 'omit'));
   const saveReasoning = async (value: string) => {
     if (!contextTarget || (value !== 'auto' && !isReasoningOverride(value))) return;
     const owner = getDataOwnerGeneration();
@@ -1324,27 +1323,27 @@ export function ModelAdvancedDrawer({
                             levels: value.split('-').map(level => t(`effortLevels.${level}`)).join(' / '),
                           }),
                         })) : []),
-                        ...(canOmit ? [{ value: 'omit', label: t('settings.providers.models.advanced.reasoningOmit') }] : []),
+                        { value: 'omit', label: t('settings.providers.models.advanced.reasoningOmit') },
                       ], t('settings.providers.models.advanced.imageInputMixed'));
                       const hint = reasoningMixed ? null : reasoningMode === 'omit'
                         ? t('settings.providers.models.advanced.reasoningOmitHint')
                         : reasoningMode !== 'auto' ? t('settings.providers.models.advanced.reasoningManualHint')
-                        : canSpecify
-                          ? t('settings.providers.models.advanced.reasoningUnknownHint') : null;
+                        : reasoningCapability(primaryModel) === 'unsupported'
+                          ? t('settings.providers.models.advanced.reasoningUnsupportedHint')
+                          : canSpecify
+                            ? t('settings.providers.models.advanced.reasoningUnknownHint') : null;
                       return (
                         <>
                           <Row label={label}>
-                            {canOmit || reasoningMixed || reasoningMode !== 'auto' ? (
-                              <Select data-settings-search-action="Set supported reasoning levels for this custom model"
-                                label={label}
-                                size="compact"
-                                width="sm"
-                                value={field.value}
-                                options={field.options}
-                                disabled={reasoningSaving || localConfigurationBlocked || paymentRequired}
-                                onValueChange={(value) => void saveReasoning(value)}
-                              />
-                            ) : <CapabilityValue state={false} label={t('settings.providers.models.advanced.unsupported')} />}
+                            <Select data-settings-search-action="Set supported reasoning levels for this custom model"
+                              label={label}
+                              size="compact"
+                              width="sm"
+                              value={field.value}
+                              options={field.options}
+                              disabled={reasoningSaving || localConfigurationBlocked || paymentRequired}
+                              onValueChange={(value) => void saveReasoning(value)}
+                            />
                           </Row>
                           {hint && <p className="text-12 leading-[1.667] text-[var(--text-secondary)]">{hint}</p>}
                         </>

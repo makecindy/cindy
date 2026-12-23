@@ -5090,6 +5090,7 @@
           "reasoningManual": "手動 · {{levels}}",
           "reasoningOmit": "指定なし",
           "reasoningUnknownHint": "段階は不明です。サービスの対応を確認してから手動で選択してください。",
+          "reasoningUnsupportedHint": "非対応と宣言されています。サービスが実際に対応している場合のみ手動で選択してください。",
           "reasoningManualHint": "このモデルにのみ適用されます。サービス側の対応が必要です。",
           "reasoningOmitHint": "推論強度を送信せず、サービスの既定値を使います。",
           "defaultEffort": "既定の推論強度",

@@ -5984,12 +5984,8 @@ describe('model context limit IPC', () => {
     await expect(set('low-high', { ...stamp, ownerGeneration: 0 })).rejects.toThrow();
     await expect(set('untrusted')).rejects.toThrow();
     model.supportsReasoning = false;
-    await expect(set('low-high')).rejects.toThrow();
-    provider.source = 'builtin';
-    model.supportsReasoning = undefined;
     await expect(set('low-high')).resolves.toEqual({ ok: true });
     await expect(set(null)).resolves.toEqual({ ok: true });
-    provider.source = 'builtin';
     model.efforts = ['low', 'high'];
     await expect(set('low-high')).rejects.toThrow();
     expect(write).toHaveBeenCalledTimes(3);

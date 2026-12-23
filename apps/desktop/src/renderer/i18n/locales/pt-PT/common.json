@@ -5227,6 +5227,7 @@
           "reasoningManual": "Manual · {{levels}}",
           "reasoningOmit": "Não especificar",
           "reasoningUnknownHint": "Sem níveis indicados. Selecione manualmente apenas se o serviço aceitar estes níveis.",
+          "reasoningUnsupportedHint": "Declarado como não suportado. Selecione manualmente apenas se o serviço aceitar realmente raciócinio.",
           "reasoningManualHint": "Aplica-se apenas a este modelo. O serviço tem de aceitar estes níveis.",
           "reasoningOmitHint": "Usar a predefinição do serviço sem enviar o esforço de raciocínio.",
           "defaultEffort": "Esforço de raciocínio predefinido",

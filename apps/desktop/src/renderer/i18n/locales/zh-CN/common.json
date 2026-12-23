@@ -5090,6 +5090,7 @@
           "reasoningManual": "手动 · {{levels}}",
           "reasoningOmit": "不指定",
           "reasoningUnknownHint": "未获取到档位。确认服务支持后，可手动选择。",
+          "reasoningUnsupportedHint": "目录声明不支持。确认服务实际支持后，可手动选择。",
           "reasoningManualHint": "仅适用于此模型，实际效果取决于服务支持。",
           "reasoningOmitHint": "沿用服务默认值，不发送推理强度。",
           "defaultEffort": "默认推理强度",

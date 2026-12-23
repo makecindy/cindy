@@ -5138,6 +5138,7 @@
           "reasoningManual": "Manual · {{levels}}",
           "reasoningOmit": "Tidak ditentukan",
           "reasoningUnknownHint": "Tidak ada informasi tingkat. Pilih secara manual hanya jika layanan mendukungnya.",
+          "reasoningUnsupportedHint": "Dinyatakan tidak didukung. Pilih secara manual hanya jika layanan benar-benar mendukung penalaran.",
           "reasoningManualHint": "Hanya berlaku untuk model ini. Layanan harus mendukung tingkat tersebut.",
           "reasoningOmitHint": "Gunakan setelan bawaan layanan tanpa mengirim tingkat penalaran.",
           "defaultEffort": "Tingkat penalaran bawaan",

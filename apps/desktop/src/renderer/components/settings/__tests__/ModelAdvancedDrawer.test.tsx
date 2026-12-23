@@ -1571,7 +1571,7 @@ describe('model advanced editor', () => {
         'low-medium-high-xhigh-max', { dataOwnerId: 'owner', ownerGeneration: 1 },
       ));
       view.rerender(drawer({ ...local, supportsReasoning: false }, null, [], custom));
-      expect(screen.queryByRole('combobox', { name: label })).toBeNull();
+      expect(screen.getByText('settings.providers.models.advanced.reasoningUnsupportedHint')).toBeTruthy();
       view.rerender(drawer({ ...local, efforts: ['low', 'high'] }, 'low', ['low', 'high'], custom));
       fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
       expect(await screen.findAllByRole('option')).toHaveLength(2);
@@ -1599,7 +1599,7 @@ describe('model advanced editor', () => {
       view.rerender(drawer({ ...undeclared, efforts: ['low', 'medium', 'high'] }, 'medium', ['low', 'medium', 'high']));
       expect(screen.queryByRole('combobox', { name: label })).toBeNull();
       view.rerender(drawer({ ...undeclared, supportsReasoning: false }));
-      expect(screen.queryByRole('combobox', { name: label })).toBeNull();
+      expect(screen.getByRole('combobox', { name: label })).toBeTruthy();
     } finally {
       Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
     }

@@ -5227,6 +5227,7 @@
           "reasoningManual": "Manuel · {{levels}}",
           "reasoningOmit": "Non spécifié",
           "reasoningUnknownHint": "Aucun niveau indiqué. Choisissez manuellement si le service le permet.",
+          "reasoningUnsupportedHint": "Déclaré non pris en charge. Choisissez manuellement uniquement si le service prend réellement en charge le raisonnement.",
           "reasoningManualHint": "Ce réglage concerne ce modèle uniquement. Le service doit accepter ces niveaux.",
           "reasoningOmitHint": "Utiliser la valeur par défaut du service sans envoyer d’effort de raisonnement.",
           "defaultEffort": "Effort de raisonnement par défaut",

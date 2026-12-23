@@ -5152,6 +5152,7 @@
           "reasoningManual": "Manuell · {{levels}}",
           "reasoningOmit": "Keine Angabe",
           "reasoningUnknownHint": "Keine Stufen gemeldet. Nur bei Unterstützung durch den Dienst manuell wählen.",
+          "reasoningUnsupportedHint": "Als nicht unterstützt markiert. Nur manuell wählen, wenn der Dienst Reasoning tatsächlich unterstützt.",
           "reasoningManualHint": "Gilt nur für dieses Modell. Der Dienst muss diese Stufen unterstützen.",
           "reasoningOmitHint": "Der Dienst verwendet seinen Standardwert. Es wird keine Denkintensität gesendet.",
           "defaultEffort": "Standard-Denkintensität",

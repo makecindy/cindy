@@ -21,11 +21,10 @@ export function reasoningCapability(model: CatalogModel) {
 }
 
 export function canSetReasoning(model: CatalogModel, value: ReasoningOverride | null): boolean {
-  const capability = reasoningCapability(model);
   if (value === null) return true;
-  if (capability === 'unknown') return true;
-  if (value === 'omit') return capability !== 'unsupported';
-  return false;
+  const capability = reasoningCapability(model);
+  if (capability === 'unknown' || capability === 'unsupported') return true;
+  return value === 'omit';
 }
 
 export function canWriteReasoningOverride(

@@ -5151,6 +5151,7 @@
           "reasoningManual": "Manual · {{levels}}",
           "reasoningOmit": "Unspecified",
           "reasoningUnknownHint": "No levels reported. Choose manually only if the service supports them.",
+          "reasoningUnsupportedHint": "Declared unsupported. Override manually only if the service actually supports reasoning.",
           "reasoningManualHint": "Applies to this model only. The service must support these levels.",
           "reasoningOmitHint": "Use the service default without sending a reasoning effort.",
           "defaultEffort": "Default reasoning effort",

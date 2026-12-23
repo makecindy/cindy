@@ -5091,6 +5091,7 @@
           "reasoningManual": "自定 · {{levels}}",
           "reasoningOmit": "不指定",
           "reasoningUnknownHint": "未明其等。知其可用，乃可自定。",
+          "reasoningUnsupportedHint": "标为不可用。审其果可，乃可自定。",
           "reasoningManualHint": "惟施于此模型，视服务所能而定。",
           "reasoningOmitHint": "从服务之初设，不传思之深浅。",
           "defaultEffort": "预设思之深浅",

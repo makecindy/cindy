@@ -5227,6 +5227,7 @@
           "reasoningManual": "Manual · {{levels}}",
           "reasoningOmit": "Sin especificar",
           "reasoningUnknownHint": "No se indicaron niveles. Elígelos solo si el servicio los admite.",
+          "reasoningUnsupportedHint": "Marcado como no compatible. Elígelos manualmente solo si el servicio realmente admite el razonamiento.",
           "reasoningManualHint": "Solo para este modelo. El servicio debe admitir estos niveles.",
           "reasoningOmitHint": "Usar el valor predeterminado del servicio sin enviar la intensidad de razonamiento.",
           "defaultEffort": "Intensidad de razonamiento predeterminada",

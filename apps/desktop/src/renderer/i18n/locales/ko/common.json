@@ -5090,6 +5090,7 @@
           "reasoningManual": "수동 · {{levels}}",
           "reasoningOmit": "지정 안 함",
           "reasoningUnknownHint": "단계 정보가 없습니다. 서비스가 지원하는 경우에만 직접 선택하세요.",
+          "reasoningUnsupportedHint": "지원하지 않는 것으로 선언되었습니다. 서비스가 실제로 지원하는 경우에만 직접 선택하세요.",
           "reasoningManualHint": "이 모델에만 적용되며 서비스에서 해당 단계를 지원해야 합니다.",
           "reasoningOmitHint": "추론 강도를 전송하지 않고 서비스 기본값을 사용합니다.",
           "defaultEffort": "기본 추론 강도",

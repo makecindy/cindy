@@ -5090,6 +5090,7 @@
           "reasoningManual": "手動 · {{levels}}",
           "reasoningOmit": "不指定",
           "reasoningUnknownHint": "未取得可用檔位。確認服務支援後，可手動選擇。",
+          "reasoningUnsupportedHint": "目錄宣告不支援。確認服務實際支援後，可手動選擇。",
           "reasoningManualHint": "僅適用於此模型，實際效果取決於服務支援。",
           "reasoningOmitHint": "沿用服務預設值，不傳送推理強度。",
           "defaultEffort": "預設推理強度",
