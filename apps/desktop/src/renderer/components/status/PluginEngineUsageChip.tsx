@@ -172,9 +172,9 @@ export function PluginEngineUsageChip({
     let timer: ReturnType<typeof setTimeout> | undefined;
     const settling = settlingReadsFor(owner);
     const check = async () => {
-      if (!active || !isWindowShown() || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!active || !isDataOwnerGenerationCurrent(owner)) return;
       if (pollsWhileRunning && runningRef.current) settling.set(targetKey, null);
-      if (pending) return;
+      if (!isWindowShown() || pending) return;
       clearTimeout(timer);
       const delay = nextRead - Date.now();
       if (delay > 0) {

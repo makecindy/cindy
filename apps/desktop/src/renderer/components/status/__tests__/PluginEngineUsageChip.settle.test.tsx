@@ -350,6 +350,30 @@ describe('PluginEngineUsageChip while the native window is hidden and the docume
     }
   });
 
+  it('settles once when a whole run was hidden and restore returns cached quota', async () => {
+    const chip = await setup({ running: false });
+    expect(chipText()).toBe('Gemini 90%');
+    await setWindowHidden(true);
+    await advance(MINUTE);
+    await chip.begin();
+    await advance(10_000);
+    chip.engine.used = 2;
+    await chip.finish();
+    expect(chip.engine.reads).toHaveLength(1);
+
+    await setWindowHidden(false);
+    expect(chip.engine.reads).toHaveLength(2);
+    expect(chip.engine.probes).toHaveLength(1);
+    expect(chipText()).toBe('Gemini 90%');
+    await advance(3 * MINUTE - 1);
+    expect(chip.engine.reads).toHaveLength(2);
+    await advance(100);
+    expect(chipText()).toBe('Gemini 88%');
+    expect(chip.engine.probes).toHaveLength(2);
+    await advance(90 * MINUTE);
+    expect(chip.engine.reads).toHaveLength(3);
+  });
+
   it('settles a run that ended while the window was hidden once it is restored', async () => {
     const chip = await setup();
     await chip.work(4);
