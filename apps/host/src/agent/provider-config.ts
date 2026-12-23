@@ -308,8 +308,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         },
       });
       check();
-      setActiveCatalog(result.catalog, { authorityCatalog: result.authorityCatalog,
-        capabilityEvidence: result.capabilityEvidence, unverifiedXdMediaKinds: result.unverifiedXdMediaKinds });
+      setActiveCatalog(result.catalog, result);
       await list();
     },
     async publicViews(gatewayConnected = false, viewOptions: { readOnly?: boolean; onByokUnavailable?: () => void } = {}) {
