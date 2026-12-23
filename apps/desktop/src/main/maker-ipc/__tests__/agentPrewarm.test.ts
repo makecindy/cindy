@@ -15,15 +15,19 @@ const GIB = 1024 * 1024 * 1024;
 function harness(opts: { maxWarm?: number; totalMemBytes?: number } = { maxWarm: 2 }) {
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
-  const start = vi.fn<AgentPrewarmDeps['start']>(async () => true);
   const closeIfUnused = vi.fn<AgentPrewarmDeps['closeIfUnused']>(async () => {});
   const info = vi.fn();
   const warn = vi.fn();
+  const liveRuntimes = new Set<string>();
   const closedRuntimes = new Set<string>();
+  const start = vi.fn<AgentPrewarmDeps['start']>(async (sessionId) => {
+    liveRuntimes.add(sessionId);
+    return true;
+  });
   const prewarmer = createAgentPrewarmer(
     {
       start,
-      isLive: (sessionId) => !closedRuntimes.has(sessionId),
+      isLive: (sessionId) => liveRuntimes.has(sessionId) && !closedRuntimes.has(sessionId),
       closeIfUnused,
       setTimer: (fn) => {
         const id = ++nextTimer;
@@ -40,7 +44,7 @@ function harness(opts: { maxWarm?: number; totalMemBytes?: number } = { maxWarm:
     timers.clear();
     for (const fn of pending) fn();
   };
-  return { prewarmer, start, closeIfUnused, fireAll, timers, closedRuntimes, info, warn };
+  return { prewarmer, start, closeIfUnused, fireAll, timers, liveRuntimes, closedRuntimes, info, warn };
 }
 
 describe('resolveAgentPrewarmMaxWarm', () => {
@@ -121,6 +125,17 @@ describe('Agent prewarm lifecycle', () => {
     for (const id of ['a', 'b', 'c']) await prewarmer.request(id, {});
     prewarmer.markUsed('a');
     await prewarmer.request('d', {});
+    expect(prewarmer.warmSessionIds()).toEqual(['b', 'c', 'd']);
+    expect(closeIfUnused).not.toHaveBeenCalled();
+  });
+
+  it('does not evict the warm pool for a live session outside the pool', async () => {
+    const { prewarmer, closeIfUnused } = harness({ totalMemBytes: 32 * GIB });
+    for (const id of ['a', 'b', 'c']) await prewarmer.request(id, {});
+    prewarmer.markUsed('a');
+    await prewarmer.request('d', {});
+
+    await expect(prewarmer.request('a', {})).resolves.toBe('warm');
     expect(prewarmer.warmSessionIds()).toEqual(['b', 'c', 'd']);
     expect(closeIfUnused).not.toHaveBeenCalled();
   });
