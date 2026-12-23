@@ -102,6 +102,23 @@ function isPiModelApi(value: unknown): value is PiModelApi {
   return typeof value === 'string' && (PI_MODEL_APIS as readonly string[]).includes(value);
 }
 
+function parseMediaCapabilityEditBaseline(value: unknown): ProviderRuntimeModelConfig['mediaCapabilityEditBaseline'] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const b = value as Record<string, unknown>;
+  if ((b.mode !== undefined && !validModelMetadata({ mode: b.mode }))
+    || (b.modalities !== undefined && !validModelMetadata({ modalities: b.modalities }))
+    || (b.supportsImageInput !== undefined && typeof b.supportsImageInput !== 'boolean')
+    || (b.imageOverride !== null && typeof b.imageOverride !== 'boolean')
+    || (b.applied !== null && typeof b.applied !== 'boolean')) return undefined;
+  return {
+    ...(typeof b.mode === 'string' ? { mode: b.mode } : {}),
+    ...(b.modalities !== undefined ? { modalities: structuredClone(b.modalities) as NonNullable<ProviderRuntimeModelConfig['modalities']> } : {}),
+    ...(typeof b.supportsImageInput === 'boolean' ? { supportsImageInput: b.supportsImageInput } : {}),
+    imageOverride: b.imageOverride as boolean | null,
+    applied: b.applied as boolean | null,
+  };
+}
+
 function parseStoredReasoningCapability(
   agent: AgentKind,
   model: Record<string, unknown>,
@@ -271,6 +288,9 @@ function validateRuntime(agent: string, rt: unknown): ValidationResult {
     }
     if (mm.defaultEnabled !== undefined && typeof mm.defaultEnabled !== 'boolean') {
       return invalid(`runtime '${agent}' model.defaultEnabled must be a boolean`);
+    }
+    if (mm.mediaCapabilityEditBaseline !== undefined && !parseMediaCapabilityEditBaseline(mm.mediaCapabilityEditBaseline)) {
+      return invalid(`runtime '${agent}' model.mediaCapabilityEditBaseline invalid`);
     }
     if (mm.supportsImageInput !== undefined && typeof mm.supportsImageInput !== 'boolean') {
       return invalid(`runtime '${agent}' model.supportsImageInput must be a boolean`);
@@ -620,6 +640,7 @@ function normalizeRuntime(
         : {}),
       ...(m.contextWindow !== undefined ? { contextWindow: m.contextWindow } : {}),
       ...(typeof m.defaultEnabled === 'boolean' ? { defaultEnabled: m.defaultEnabled } : {}),
+      ...(m.mediaCapabilityEditBaseline ? { mediaCapabilityEditBaseline: structuredClone(m.mediaCapabilityEditBaseline) } : {}),
       ...(typeof m.supportsImageInput === 'boolean'
         ? { supportsImageInput: m.supportsImageInput }
         : {}),
@@ -853,6 +874,7 @@ function parseRuntimes(raw: string): Partial<Record<AgentKind, CustomProviderRun
           )
           .map((m) => {
             const route = parseStoredModelRoute(agent, baseUrl, m.route);
+            const mediaCapabilityEditBaseline = parseMediaCapabilityEditBaseline(m.mediaCapabilityEditBaseline);
             return {
               id: String(m.id),
               name: String(m.name ?? ''),
@@ -879,6 +901,7 @@ function parseRuntimes(raw: string): Partial<Record<AgentKind, CustomProviderRun
                 ? { contextWindow: m.contextWindow }
                 : {}),
               ...(typeof m.defaultEnabled === 'boolean' ? { defaultEnabled: m.defaultEnabled } : {}),
+              ...(mediaCapabilityEditBaseline ? { mediaCapabilityEditBaseline } : {}),
               ...(typeof m.supportsImageInput === 'boolean'
                 ? { supportsImageInput: m.supportsImageInput }
                 : {}),
