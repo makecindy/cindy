@@ -458,6 +458,8 @@ export class VoiceConversationController {
         },
   ): Promise<void> {
     if (this.blocked || this.callId || this.state.phase === 'connecting') return;
+    const localCompanionSpeech = !config.remote && !!this.deps.botId && config.selection.mode !== 'realtime';
+    let endedDuringStart = false;
     this.selection = config.remote ? undefined : config.selection;
     this.remoteMode = null;
     this.remoteSubmitRetainedText = false;
@@ -512,6 +514,10 @@ export class VoiceConversationController {
         }
         if (event.type === 'ended') {
           if (this.state.phase === 'error') return;
+          if (this.state.phase === 'connecting' && localCompanionSpeech) {
+            endedDuringStart = true;
+            return;
+          }
           if (this.state.phase === 'connecting') this.fail('connection');
           else this.end('remote_end');
           return;
@@ -743,6 +749,10 @@ export class VoiceConversationController {
         await this.pendingStart;
         return;
       }
+      if (endedDuringStart) {
+        this.fail('connection');
+        return;
+      }
       this.callId = result.callId;
       if (typeof result.inputGeneration === 'number') {
         this.inputGeneration = result.inputGeneration;
@@ -771,6 +781,10 @@ export class VoiceConversationController {
     } catch (error) {
       if (current()) {
         const code = extractIpcError(error)?.code;
+        if (code === 'VOICE_MODEL_UNAVAILABLE' && localCompanionSpeech) {
+          this.fail('companionSpeechUnsupported');
+          return;
+        }
         this.fail(
           code === 'VOICE_CONVERSATION_BUSY'
             ? 'busy'
@@ -1197,7 +1211,16 @@ export class VoiceConversationController {
         this.updateMessages(this.latestMessages);
       }
       return true;
-    } catch {
+    } catch (error) {
+      if (
+        this.deps.botId &&
+        this.selection &&
+        !this.realtime &&
+        extractIpcError(error)?.code === 'VOICE_MODEL_UNAVAILABLE'
+      ) {
+        if (current()) toast.warning(i18n.t('bots.voiceMode.errors.companionSpeechUnsupported'));
+        return true;
+      }
       if (canEnqueue()) this.fail('send', text);
       else if (this.enabled) {
         this.patch({ unsent: [text, this.state.unsent].filter(Boolean).join(' ') });
@@ -1740,7 +1763,7 @@ export class VoiceConversationController {
     ]
       .filter(Boolean)
       .join(' ');
-    const playDisconnectCue = !this.suspendedForDictation;
+    const playDisconnectCue = !this.suspendedForDictation && error !== 'companionSpeechUnsupported';
     this.release();
     if (playDisconnectCue) this.deps.playCue?.('disconnect');
     this.patch({

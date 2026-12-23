@@ -7,7 +7,7 @@ import { createHostWindowRoles } from '../../../desktop/src/main/hostWindowRoleC
 import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { setCurrentDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { createRoomFixture } from './wave4-group-rooms.fixture.js';
+import { createRoomFixture, createRoomFixtureLogs } from './wave4-group-rooms.fixture.js';
 import { createWave4GroupRoomWindowCapabilities } from './wave4-group-rooms-window.js';
 
 const family = 'wave4-group-rooms';
@@ -17,28 +17,47 @@ const prefix = 'maker:chat-server:';
 const follow = prefix + 'followThread';
 const chat = ['followThread', 'listThreads', 'previewInvite', 'reactors', 'reactors-page', 'readers', 'reply', 'shareToMain', 'thread'];
 
-test('cloud queries and thread writes retain their native contracts alongside the five plan writes', () => {
+test('room logs keep invite previews separate from local execution and drain warnings', () => {
+  const diagnostics: string[] = [];
+  const { warnings, localWarnings, hostLog, localLog } = createRoomFixtureLogs({
+    diagnostic(message) { diagnostics.push(message); },
+  });
+  localLog.warn('execution');
+  assert.deepEqual(localWarnings, ['execution']);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(diagnostics, []);
+  hostLog.warn('preview');
+  assert.deepEqual(warnings, ['preview']);
+  assert.deepEqual(localWarnings, ['execution']);
+  localLog.warn('drain');
+  assert.deepEqual(localWarnings, ['execution', 'drain']);
+  assert.deepEqual(warnings, ['preview']);
+  assert.deepEqual(diagnostics, ['preview']);
+});
+
+test('cloud queries and thread writes retain their native contracts alongside the plan and group writes', () => {
   assert.deepEqual(entries.filter(e => e.channel.startsWith(prefix)).map(e => e.channel), chat.map(name => prefix + name));
   assert.deepEqual(entries.filter(e => e.channel.startsWith('maker:bot-group:')).map(e => e.channel), [
-    'maker:bot-group:get',
+    'maker:bot-group:continue', 'maker:bot-group:create', 'maker:bot-group:delete', 'maker:bot-group:get',
     'maker:bot-group:plan-continue', 'maker:bot-group:plan-dismiss', 'maker:bot-group:plan-edit',
     'maker:bot-group:plan-retry', 'maker:bot-group:plan-start',
+    'maker:bot-group:set-members', 'maker:bot-group:stop', 'maker:bot-group:update',
   ]);
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
     assert.equal(entry.documentScope, 'connection');
     assert.equal(entry.sender, 'trusted-app-renderer');
     assert.deepEqual(entry.audience, ['local']);
-    const writes = entry.channel.startsWith('maker:bot-group:plan-')
+    const writes = (entry.channel.startsWith('maker:bot-group:') && entry.channel !== 'maker:bot-group:get')
       || ['followThread', 'reply', 'shareToMain', 'thread'].includes(entry.channel.slice(prefix.length));
     assert.equal(entry.access, writes ? 'write' : 'read');
     assert.equal(entry.awaitsAcceptedWork === true, writes);
   }
   for (const action of ['status', 'mask', 'mentions', 'ownedBots', 'acceptInvite', 'createInvite', 'manage', 'react', 'revokeInvite'])
-    assert.equal(findHostIpcEntry(prefix + action), undefined);
+    assert.equal(entries.some(entry => entry.channel === prefix + action), false);
   for (const action of ['create', 'update', 'set-members', 'delete', 'continue', 'stop'])
-    assert.equal(findHostIpcEntry('maker:bot-group:' + action), undefined);
-  for (const channel of [prefix + 'reply', 'maker:bot-group:plan-start']) {
+    assert.equal(entries.find(e => e.channel === 'maker:bot-group:' + action)?.access, 'write');
+  for (const channel of [prefix + 'reply', 'maker:bot-group:plan-start', 'maker:bot-group:update']) {
     const schema = findHostIpcEntry(channel)!.result!;
     assert.equal(checkHostIpcValue(schema, {
       ok: false, errorCode: 'SLOWMODE_LIMITED', message: 'SLOWMODE_LIMITED',
@@ -48,6 +67,9 @@ test('cloud queries and thread writes retain their native contracts alongside th
       ok: false, errorCode: 'SLOWMODE_LIMITED', message: 'SLOWMODE_LIMITED', slowmodeScope: 'unknown',
     }), null);
   }
+  const updateParams = findHostIpcEntry('maker:bot-group:update')!.params![0];
+  assert.equal(checkHostIpcValue(updateParams, { groupId: randomUUID(), slowmodeSeconds: 30, topicPostSlowmodeSeconds: 60 }), null);
+  assert.notEqual(checkHostIpcValue(updateParams, { groupId: randomUUID(), slowmodeSeconds: 1.5 }), null);
 });
 
 test('cloud group detail reads through the host path with pagination and option validation', async t => {
@@ -81,10 +103,16 @@ test('cloud group detail reads through the host path with pagination and option 
   });
   assert.equal(extras.body.result.ok, true, JSON.stringify(extras.body));
   assert.deepEqual(extras.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [2, 5, 8]);
+  const offline = f.calls.length;
   const cached = await get(f.groupId, { cacheOnly: true });
   assert.equal(cached.status, 200, JSON.stringify(cached.body));
-  assert.equal(cached.body.result.ok, false);
-  assert.equal(cached.body.result.errorCode, 'NOT_FOUND');
+  assert.equal(cached.body.result.ok, true, JSON.stringify(cached.body));
+  assert.equal(cached.body.result.group.id, f.groupId);
+  assert.deepEqual(cached.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [1, 2, 5, 8]);
+  const unseen = await get(randomUUID(), { cacheOnly: true });
+  assert.equal(unseen.body.result.ok, false);
+  assert.equal(unseen.body.result.errorCode, 'NOT_FOUND');
+  assert.deepEqual(f.calls.slice(offline), [], 'cache-only reads never reach the chat service');
   for (const options of [{ beforeSequence: -1 }, { limit: 0 }, { afterSequence: 'latest' }]) {
     const invalid = await get(f.groupId, options);
     assert.equal(invalid.status, 200, JSON.stringify(invalid.body));
@@ -299,6 +327,7 @@ test('preview returns only safe invitation failures and keeps service and transp
   assert.equal(unexpected.body.error.code, 'INTERNAL');
   assert.doesNotMatch(JSON.stringify(unexpected.body), /private detail/);
   assert.deepEqual(f.warnings, ['Chat invite preview failed during query: CHAT_RESPONSE_INVALID']);
+  assert.deepEqual(f.localWarnings, []);
 });
 
 for (const change of ['account', 'connection', 'window'] as const)

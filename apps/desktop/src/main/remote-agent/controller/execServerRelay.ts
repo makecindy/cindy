@@ -18,6 +18,7 @@ import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
 import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
 import type { CatastrophicDeleteShell } from '@cindy/maker-core';
+import { applyMacOsPkillGuardEnv } from '@cindy/maker-core/macos-pkill-guard';
 import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
@@ -526,11 +527,13 @@ export class ExecServerRelay {
       this.send({ connId, kind: 'close' });
       return;
     }
+    const env = { ...(this.deps.env ?? process.env) };
+    applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(this.deps.codexPath, ['exec-server', '--listen', 'stdio://'], {
         cwd: this.deps.cwd,
-        env: this.deps.env ?? process.env,
+        env,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });

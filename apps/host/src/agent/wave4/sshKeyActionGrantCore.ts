@@ -55,6 +55,7 @@ export function createSshKeyActionGrantCore(ports: SessionRequestPorts & { now?(
       return { requestId: slot.requestId };
     }
     const requestId = requireString(step.requestId, 'requestId');
+    if (prior && now() >= prior.expires) slots.delete(registration);
     if (!prior || Object.keys(step).length !== 2 || prior.requestId !== requestId || prior.channel !== channel ||
         prior.lifetime !== lifetime || now() >= prior.expires) deny();
     if (step.phase === 'begin') {

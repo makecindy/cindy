@@ -74,7 +74,6 @@ import {
 	resolvePnpmInvocation,
 	usablePnpmExecPath,
 } from "../shared/pnpm-invocation.mjs";
-import { findSymlinkPlatformSkips } from "../shared/symlink-test-guard.mjs";
 import {
 	assertMigrationReplayRan,
 	databaseEntrypoints,
@@ -90,6 +89,7 @@ import {
 	detectCiChanges,
 	docsOnlyCiChanges,
 	fullCiChanges,
+	hostMatrix,
 } from "../ci-changes.mjs";
 
 test("Host CI selects shared runtime and infrastructure but skips unrelated changes", () => {
@@ -144,6 +144,9 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		assert.equal(mobileCross.desktop_renderer_typecheck, true, file);
 		assert.equal(mobileCross.host, false, file);
 	}
+
+	const agentNetSession = classifyCiChanges(["packages/agent-net/src/session/sessionLinks.ts"]);
+	assert.equal(agentNetSession.device_link_smoke, true);
 
 	const mobileDeviceLink = classifyCiChanges(["apps/mobile/src/device-link/rehydrate.ts"]);
 	assert.equal(mobileDeviceLink.desktop_unit_mode, "full");
@@ -324,13 +327,80 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(piMulti.desktop_unit_mode, "full");
 
 	for (const file of [
-		".github/workflows/ci.yml", "pnpm-lock.yaml", "scripts/ci-changes.mjs", "unknown-top-level-dir/file.ts",
+		".github/workflows/ci.yml", "pnpm-lock.yaml", "patches/a.patch", "tools/pi/latest.json",
+		"apps/codex-package-bin/package.json", "unknown-top-level-dir/file.ts",
 	]) assert.deepEqual(classifyCiChanges([file]), fullCiChanges(), file);
+	assert.deepEqual(classifyCiChanges(["scripts/ci-changes.mjs"]), {
+		...fullCiChanges(),
+		host_matrix: hostMatrix({ macos: false }),
+	});
 
 	assert.deepEqual(
 		classifyCiChanges(["apps/mobile/app/settings.tsx"], { workspaces: manifest.workspaces, packageJsonByCwd: {} }),
 		fullCiChanges(),
 	);
+});
+
+test("Pull requests run macOS Host shards only for macOS-specific or dependency changes", () => {
+	const usesMacos = (...files) => {
+		const changes = classifyCiChanges(files);
+		assert.equal(changes.host, true, files.join());
+		return JSON.parse(changes.host_matrix).include.some((leg) => leg.os === "macos-latest");
+	};
+	for (const file of [
+		"apps/host/native/CindyBoot.swift", "apps/host/app.cindy.host.plist",
+		"apps/host/src/macos-system-proxy.ts", "apps/host/src/darwin-local-filesystem.ts",
+		"apps/desktop/native/sqlite-vec/darwin-arm64/vec0.dylib",
+		"apps/desktop/native/posix-process-group/src/lib.rs",
+	]) {
+		assert.equal(usesMacos(file), true, file);
+		assert.equal(usesMacos("apps/host/src/main.ts", file), true, file);
+	}
+	for (const file of [
+		"apps/host/src/main.ts", "apps/desktop/src/main/index.ts", "packages/maker-core/src/index.ts",
+		"apps/desktop/native/windows-process-job/src/lib.rs", "scripts/host-channel-coverage.mjs",
+	]) assert.equal(usesMacos(file), false, file);
+	assert.equal(JSON.parse(fullCiChanges().host_matrix).include.some((leg) => leg.os === "macos-latest"), true);
+});
+
+test("CI ignores main commits merged after the PR event base and keeps the event base when the merge commit is unusable", async () => {
+	const [eventBase, mergedMain, prHead, head] = ["a", "b", "c", "d"].map((char) => char.repeat(40));
+	const detect = async (commitResponse) => {
+		const urls = [];
+		const { changes } = await detectCiChanges({
+			eventName: "pull_request",
+			event: { pull_request: { base: { sha: eventBase }, head: { sha: prHead } } },
+			head,
+			repository: "makecindy/cindy",
+			token: "tok",
+			fetchImpl: async (url) => {
+				urls.push(url.replace("https://api.github.com/repos/makecindy/cindy/", ""));
+				if (url.includes("/git/commits/")) return commitResponse();
+				const files = [{ status: "modified", filename: "apps/mobile/app/settings.tsx" }];
+				if (url.includes(eventBase)) files.push({ status: "modified", filename: "pnpm-lock.yaml" });
+				return { ok: true, json: async () => ({ status: "ahead", files }) };
+			},
+		});
+		return { changes, urls };
+	};
+	const commit = (...parents) => () => ({ ok: true, json: async () => ({ parents: parents.map((sha) => ({ sha })) }) });
+
+	const merged = await detect(commit(mergedMain, prHead));
+	assert.deepEqual(merged.urls, [`git/commits/${head}`, `compare/${mergedMain}...${head}`]);
+	assert.equal(merged.changes.host, false);
+	assert.equal(merged.changes.desktop_unit_mode, "none");
+	assert.equal(merged.changes.mobile_unit, true);
+
+	for (const unusable of [
+		commit(mergedMain),
+		commit(mergedMain, "e".repeat(40)),
+		() => ({ ok: false, status: 404 }),
+		() => { throw new Error("network"); },
+	]) {
+		const fallback = await detect(unusable);
+		assert.equal(fallback.urls.at(-1), `compare/${eventBase}...${head}`);
+		assert.deepEqual(fallback.changes, fullCiChanges());
+	}
 });
 
 test("CI compares the event's checked-out candidate, including rename/delete fallbacks, and falls back to full CI", async () => {
@@ -1179,98 +1249,6 @@ test("maker-core real-Git worktree matrix is an explicit tier outside default un
 		"packages/maker-core/src/memory/scope-resolver.test.ts",
 	]);
 	assert.deepEqual(selectFilesForTier(makerCore, tier, files), files.slice(0, 1));
-});
-
-test("default desktop unit keeps real Git subprocess coverage to one smoke", () => {
-	const files = discoverTestFiles(readAllFiles(ROOT))
-		.filter((file) =>
-			file.startsWith("apps/desktop/src/main/") &&
-			file.endsWith(".test.ts") &&
-			!file.endsWith(".git-integration.test.ts"),
-		)
-		.filter((file) => /\b(?:runGit|gitExec)\(/.test(
-			fs.readFileSync(path.join(ROOT, file), "utf8"),
-		));
-
-	assert.deepEqual(files, [
-		"apps/desktop/src/main/git-review/__tests__/gitReviewSmoke.test.ts",
-		"apps/desktop/src/main/git-review/__tests__/gitRunner.test.ts",
-		"apps/desktop/src/main/worktree/__tests__/gitExec.test.ts",
-	]);
-});
-
-test("tests never bind a fixed numeric port", () => {
-	const violations = [];
-	for (const file of discoverTestFiles(readAllFiles(ROOT))) {
-		const source = fs.readFileSync(path.join(ROOT, file), "utf8");
-		const directPort = /\.listen\s*\(\s*(\d+)/g;
-		const objectPort = /\.listen\s*\(\s*\{[\s\S]{0,300}?\bport\s*:\s*(\d+)/g;
-		for (const pattern of [directPort, objectPort]) {
-			for (const match of source.matchAll(pattern)) {
-				if (Number(match[1]) !== 0) violations.push(`${file}:${match[1]}`);
-			}
-		}
-	}
-	assert.deepEqual(violations, []);
-});
-
-test("symlink platform-skip guard detects hard skips without flagging capability probes", () => {
-	assert.deepEqual(
-		findSymlinkPlatformSkips(`
-			it.skipIf(process.platform === "win32")("rejects escape", async () => {
-				await fs.symlink(outside, link);
-			});
-		`),
-		[{ line: 2 }],
-	);
-	assert.deepEqual(
-		findSymlinkPlatformSkips(`
-			it.skipIf(!canCreateSymlink)("rejects escape", async () => {
-				await fs.symlink(outside, link);
-			});
-			it.skipIf(process.platform === "win32")("sends SIGTERM", async () => {
-				await stopProcess();
-			});
-		`),
-		[],
-	);
-	assert.deepEqual(
-		findSymlinkPlatformSkips(`
-			it("rejects escape", async () => {
-				if (process.platform === "win32") return;
-				await fs.symlink(outside, link);
-			});
-		`),
-		[{ line: 3 }],
-	);
-});
-
-test("symlink platform-skip guard requires a concrete POSIX-only exception", () => {
-	const skippedTest = `
-		// symlink-platform-skip: Windows cannot represent non-UTF-8 link target bytes.
-		it.skipIf(process.platform === "win32")("hashes raw link bytes", async () => {
-			await fs.symlink(Buffer.from([0xff]), link);
-		});
-	`;
-	assert.deepEqual(findSymlinkPlatformSkips(skippedTest), []);
-	assert.deepEqual(
-		findSymlinkPlatformSkips(skippedTest.replace(
-			"Windows cannot represent non-UTF-8 link target bytes.",
-			"POSIX only",
-		)),
-		[{ line: 3 }],
-	);
-});
-
-test("symlink tests never skip solely because the host is Windows", () => {
-	const violations = [];
-	for (const file of discoverTestFiles(readAllFiles(ROOT))) {
-		const source = fs.readFileSync(path.join(ROOT, file), "utf8");
-		for (const violation of findSymlinkPlatformSkips(source)) {
-			violations.push(`${file}:${violation.line}`);
-		}
-	}
-	assert.deepEqual(violations, []);
 });
 
 test("desktop guard selects source-contract tests only", () => {

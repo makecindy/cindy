@@ -132,14 +132,27 @@ export function createDeviceTaskOperations(ports: DeviceTaskOperationPorts) {
     read,
     protection,
     busy: (id) => busy(id) || isProvisionalSession(id),
-    waiting: (id) => runtime()?.waiting(id) ?? false,
+    waiting: (id) => runtime()?.waiting(id) ?? true,
     pending: (id) => runtime()?.pending(id) ?? Promise.resolve(true),
     withLock: withSessionRouteLock,
     async archive(id, cutoff, beforeWrite) {
       const db = getDbClient();
       const scope = ownerScope();
+      const assertIdle = () => {
+        const live = runtime();
+        const guard = protection();
+        if (!live || !guard.ready || guard.remoteUnknown || guard.viewed.has(id) || guard.drafts.has(id) ||
+            isProvisionalSession(id) || live.busy(id) || live.waiting(id)) {
+          throw new Error('TASK_ARCHIVE_NO_LONGER_IDLE');
+        }
+        return live;
+      };
+      const live = assertIdle();
+      if (await live.pending(id)) throw new Error('TASK_ARCHIVE_NO_LONGER_IDLE');
+      assertIdle();
       beforeWrite();
       authority.assertWritable();
+      if (ownerScope() !== scope || getDbClient() !== db) throw new Error('TASK_ARCHIVE_DATABASE_NOT_READY');
       const result = await db.tx('sessions.setTerminalStatus', {
         sessionId: id,
         status: 'archived',

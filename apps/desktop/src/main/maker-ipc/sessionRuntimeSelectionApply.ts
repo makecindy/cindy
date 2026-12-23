@@ -1,6 +1,7 @@
 import { landedModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type AgentKind, type Maker, type Session, type SessionMeta } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { throwContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { sessions } from '../localDb/schema.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
 import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, setSessionProvider, hydrateSessionProvider, clearSessionProvider } from '../maker-host/session-provider-store.js';
@@ -534,7 +535,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                   model: model.trim() ? model : PLUGIN_ENGINE_DEFAULT_MODEL,
                   effort: isPluginEngineEffort(atomicSelection?.effort) ? atomicSelection.effort : '',
                 })
-          : agentSwitchDeps.admitPluginEngineTarget!({
+          : await agentSwitchDeps.admitPluginEngineTarget!({
               providerId: runtimeStatus.providerId,
               model,
               effort: byokEffort ?? atomicSelection?.effort,
@@ -1177,6 +1178,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       let targetContextWindow: number | undefined;
       let verifiedCurrentWindow: number | undefined;
       let budgetCompareWindow: number | undefined;
+      let verifiedPiContextTokens: number | undefined;
       let modelWindowContextNeedsProtection = false;
       let modelWindowRebuilt = false;
       let ownerPiFinalWindow = false;
@@ -1310,10 +1312,30 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         if (runtimeRouteChanged && runtimeStatus.sdkSessionId && (runtimeStatus.lastTurnEndedAt ?? 0) > 0 && contextTokens <= 0 &&
             !modelSwitchPreservesContextWindow(budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow)) {
-          throwIpcError(
-            localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
-            'current context usage is unknown and the target window cannot be verified to retain it',
-          );
+          if (runtimeAgentKind === 'pi' && internalOptions.applyingUserSelectionOnSend &&
+              (piPreview?.action === 'hot' || piPreview?.action === 'refresh') &&
+              localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
+              contextTokensKnown && liveContextTokens === 0 && verifiedTargetWindow &&
+              liveSessionBeforeRouteChange?.getContextUsage) {
+            const usage = await liveSessionBeforeRouteChange.getContextUsage().catch((error: unknown) => {
+              const diagnostic = error instanceof Error && 'code' in error && error.code === 'PI_RPC_TIMEOUT'
+                ? 'PI_RPC_TIMEOUT' : 'PI_USAGE_READ_FAILED';
+              log.warn('set-model: Pi context usage read failed', { diagnostic });
+              return undefined;
+            });
+            assertRuntimeOwnerCurrent();
+            if (isSessionInTurn(sessionId)) return deferLockedSelection();
+            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage && usage.totalTokens > 0 &&
+                shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
+              verifiedPiContextTokens = usage.totalTokens;
+            }
+          }
+          if (verifiedPiContextTokens === undefined) {
+            throwContextUsageUnknownError(
+              localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
+              'current context usage is unknown and the target window cannot be verified to retain it',
+            );
+          }
         }
         if (modelSwitchPlan.outcome === 'reject') {
           throwIpcError(
@@ -1387,7 +1409,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               );
             }
             if (!confirmationContextTokens || confirmationContextTokens <= 0) {
-              throwIpcError(
+              throwContextUsageUnknownError(
                 localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
                 'verified model-window confirmation usage is unavailable',
               );
@@ -1656,6 +1678,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               providerId: effectiveProviderId,
               ...(piConfigurationRefresh ? { refreshPiConfiguration: true } : {}),
               assertSessionCloseSupported: (piTargetWindow) => {
+                if (verifiedPiContextTokens !== undefined) {
+                  throwContextUsageUnknownError(localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
+                    'Pi cannot verify the replacement window before retiring the current runtime');
+                }
                 if (runtimeAgentKind !== 'pi' || runtimeRouteChanged || piConfigurationRefresh || !runtimeStatus.sdkSessionId) return;
                 const usage = liveSessionBeforeRouteChange?.getUsageSnapshot?.();
                 const { contextTokensKnown, contextTokens } = resolveModelSwitchContextTokens(runtimeStatus, usage?.contextTokens);
@@ -1759,8 +1785,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           const finalPiWindow = resolveFinalPiSwitchWindow(
             reportedPiWindow, verifiedPiWindow, ownerPiFinalWindow && !allowRuntimeTargetWindow,
           );
-          if (finalPiWindow === undefined) {
-            await closeRejectedPiRuntime('final context window was not verified');
+          if (finalPiWindow === undefined || (verifiedPiContextTokens !== undefined &&
+              !shouldSkipColdPiWindowRehydration({ contextTokens: verifiedPiContextTokens, targetContextWindow: finalPiWindow }))) {
+            await closeRejectedPiRuntime('final context window could not be verified to retain the current context');
+            if (finalPiWindow !== undefined) {
+              throwContextUsageUnknownError(localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
+                'the final Pi window cannot safely retain the current context');
+            }
             throwIpcError(
               localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
               'Pi did not expose its verified final context window; runtime selection was not accepted',

@@ -130,6 +130,18 @@ it('opens HTTP(S) links in rich group bodies while local and task links stay ine
   expect(actions.open).toHaveBeenCalledTimes(2);
 });
 
+it('opens a group external link once while the first open is still pending', async () => {
+  let settle!: () => void;
+  actions.open.mockImplementationOnce(() => new Promise<undefined>((resolve) => { settle = () => resolve(undefined); }));
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { richContent: true, content: '[网页](https://example.com/a)' })));
+  const span = [...node.querySelectorAll('span')].filter(el => el.textContent === '网页').at(-1)!;
+  await act(async () => { span.click(); span.click(); });
+  expect(actions.open).toHaveBeenCalledTimes(1);
+  await act(async () => { settle(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await act(async () => span.click());
+  expect(actions.open.mock.calls.map(call => call[0])).toEqual(['https://example.com/a', 'https://example.com/a']);
+});
+
 it('shows bare GitHub links as chip-filled short references in rich group bodies', async () => {
   await act(async () => root.render(createElement(BotGroupMarkdownText, {
     richContent: true,
@@ -670,4 +682,24 @@ it.each([
       labels: members.map(member => member.name), serverBacked: true, onPress: vi.fn() },
   })));
   expect([...node.querySelectorAll('[data-role="link"]')].map(link => link.textContent)).toEqual(expected);
+});
+
+it('opens matching inline cindy-attachment links and leaves unknown attachment ids non-interactive', async () => {
+  const onOpenInlineAttachment = vi.fn();
+  const validId = '60000000-0000-4000-8000-000000000001';
+  const missingId = '60000000-0000-4000-8000-999999999999';
+  await act(async () => root.render(createElement(BotGroupMarkdownText, {
+    content: `[查看](cindy-attachment://${validId}) · [无效](cindy-attachment://${missingId})`,
+    authorKind: 'bot',
+    richContent: true,
+    inlineAttachmentIds: new Set([validId]),
+    onOpenInlineAttachment,
+  })));
+  const buttons = [...node.querySelectorAll('[data-role="button"]')];
+  expect(buttons.map(el => el.textContent)).toEqual(['查看']);
+  await act(async () => {
+    buttons[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  expect(onOpenInlineAttachment).toHaveBeenCalledWith(validId);
+  expect(node.textContent).toContain('无效');
 });

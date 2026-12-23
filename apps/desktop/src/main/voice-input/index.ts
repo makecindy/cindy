@@ -25,6 +25,7 @@ import {
   type DictationDictionaryAdviceInput,
   type DictationDictionaryAdviceResult,
   type EditableRange,
+  type HybridAsrStatus,
   type SpeechSegment,
   type AsrEvent,
   type AsrProvider,
@@ -363,7 +364,8 @@ function classifyRefinementRejectionReason(reason: unknown): string {
     return trimmed;
   }
   const lower = trimmed.toLowerCase();
-  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('abort')) {
+  if (lower === 'refinement stopped producing text' || lower === 'refinement deadline exceeded'
+    || lower.includes('timeout') || lower.includes('timed out') || lower.includes('abort')) {
     return 'timeout';
   }
   if (lower.includes('cancel')) return 'cancelled';
@@ -546,6 +548,11 @@ function summarizeTimelineEventForLog(event: VoiceTimelineEvent): Record<string,
       delete summary[key];
     }
   }
+  delete summary.message;
+  if (event.type === 'refine_rejected') summary.reason = classifyRefinementRejectionReason(event.reason);
+  if (event.type === 'asr_recovery_failed' || event.type === 'asr_session_rotation_failed') {
+    summary.reason = event.reason === 'empty_transcript' ? 'empty_transcript' : 'error';
+  }
   return summary;
 }
 
@@ -553,8 +560,10 @@ function summarizeVoiceLatency(
   events: ReadonlyMap<string, VoiceTimelineEvent>,
   submitted: Extract<VoiceTimelineEvent, { type: 'submitted' }>,
   provider: string | null,
+  hybridStatus?: HybridAsrStatus,
 ): Record<string, unknown> {
   const start = events.get(`${submitted.runId}:start_clicked`);
+  const stop = events.get(`${submitted.runId}:stop_clicked`);
   const elapsed = (type: VoiceTimelineEvent['type']): number | undefined => {
     const event = events.get(`${submitted.runId}:${type}`);
     if (!event || !start) return undefined;
@@ -570,6 +579,9 @@ function summarizeVoiceLatency(
     firstPartialMs: elapsed('first_partial'),
     stableReceivedMs: elapsed('stable_received'),
     submittedMs: elapsed('submitted'),
+    stopToSubmittedMs: stop ? Math.max(0, submitted.at - stop.at) : undefined,
+    deferredPreviewCount: hybridStatus?.deferredPreviewCount,
+    fallbackReason: hybridStatus?.fallbackReason,
     submitSource: submitted.source,
   };
 }
@@ -1228,6 +1240,8 @@ type PressPrewarmedManagedSession = {
 };
 
 let pendingPressPrewarm: PressPrewarmedManagedSession | null = null;
+let pressPrewarmGeneration = 0;
+let connectingDictationProviders = 0;
 
 class ClaimedPrewarmAsrProvider implements AsrProvider {
   private readonly inner: FallbackAsrProvider;
@@ -1307,6 +1321,7 @@ class ClaimedPrewarmAsrProvider implements AsrProvider {
 }
 
 export function discardManagedVoiceInputPressPrewarm(reason = 'discarded'): void {
+  pressPrewarmGeneration++;
   const entry = pendingPressPrewarm;
   if (!entry) return;
   pendingPressPrewarm = null;
@@ -1323,7 +1338,7 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   sourceLanguage?: string;
   refinementEnabled?: boolean;
 }): Promise<void> {
-  if (disableRealtimePreconnect) return;
+  if (disableRealtimePreconnect || connectingDictationProviders > 0) return;
   if (isVoiceInputByokMode() || !isCindyVoiceServiceReady()) return;
   const offlineMode = resolveOfflineVoiceInputMode();
   if (offlineMode === 'always') return;
@@ -1333,8 +1348,9 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   const storedSettings = voiceInputDataStore.getSettings();
   const asrLanguageHint = resolveAsrLanguageHint(options?.sourceLanguage ?? storedSettings.language);
   const canRefine = (options?.refinementEnabled ?? storedSettings.refinementEnabled) !== false;
+  const generation = ++pressPrewarmGeneration;
   const cloudAsrChain = await resolveStartableAsrChain();
-  if (cloudAsrChain.length === 0) return;
+  if (generation !== pressPrewarmGeneration || cloudAsrChain.length === 0) return;
   const parallelSherpaAvailable = offlineMode === 'fallback'
     && typeof getLocalAsrService().getEngine === 'function';
   const startableAsrChain = offlineMode === 'fallback' && !parallelSherpaAvailable
@@ -1433,6 +1449,7 @@ function claimManagedVoiceInputPressPrewarm(criteria: {
   canRefine: boolean;
   asrChainKey: string;
 }): { voiceContext: CindyVoiceRunContext; provider: ClaimedPrewarmAsrProvider } | null {
+  pressPrewarmGeneration++;
   const entry = pendingPressPrewarm;
   if (!entry) return null;
   if (
@@ -2753,6 +2770,7 @@ export function registerVoiceInputIpc(): void {
       ? new HybridAsrProvider({
           cloud: cloudProvider,
           local: localHybridAsr.provider,
+          preferLocalFinalOnSlowStart: localHybridAsr.kind === 'macos-speech',
           onCloudTranscriptObserved: observeCloudSpokenText,
           onStatusChanged: (status) => {
             if (status.cloudReady && !status.cloudFailed) {
@@ -2762,12 +2780,6 @@ export function registerVoiceInputIpc(): void {
         })
       : null;
     const asrProvider: AsrProvider = hybridAsr ?? cloudProvider;
-    const resolveActiveProviderLabel = (): string | null => {
-      if (hybridAsr && localHybridAsr && hybridAsr.getStatus().activeSource === 'local') {
-        return localHybridAsr.kind;
-      }
-      return cloudProvider.activeProviderKind;
-    };
     if (canRefine && effectiveRefinerProfile) {
       const customCacheScope = payload?.refinementCacheScope;
       try {
@@ -2846,21 +2858,37 @@ export function registerVoiceInputIpc(): void {
         });
       }
     }
+    let firstAsrConnectedMs: number | undefined;
+    let asrConnectionCount = 0;
+    let submissionReported = false;
+    let terminalReported = false;
     const timelineEvents = new Map<string, VoiceTimelineEvent>();
     const logger = new VoiceTimelineLogger((timelineEvent) => {
       log.debug('timeline', summarizeTimelineEventForLog(timelineEvent));
       timelineEvents.set(`${timelineEvent.runId}:${timelineEvent.type}`, timelineEvent);
-      if (timelineEvent.type === 'submitted') {
-        log.info('latency summary', summarizeVoiceLatency(
-          timelineEvents,
-          timelineEvent,
-          resolveActiveProviderLabel(),
-        ));
+      if (timelineEvent.type === 'asr_connected') {
+        firstAsrConnectedMs ??= Math.round(timelineEvent.elapsedMs);
+        asrConnectionCount += 1;
+      }
+      if (timelineEvent.type === 'submitted' && !admission.cancelled && !event.sender.isDestroyed()) {
+        const hybridStatus = hybridAsr?.getStatus();
+        submissionReported = true;
+        const provider = hybridStatus?.activeSource === 'local' && localHybridAsr
+          ? localHybridAsr.kind
+          : cloudProvider.activeProviderKind;
+        log.info('latency summary', {
+          ...summarizeVoiceLatency(timelineEvents, timelineEvent, provider, hybridStatus),
+          firstAsrConnectedMs,
+          asrConnectionCount,
+          pressPrewarmed: Boolean(claimedPrewarm),
+        });
       } else if (timelineEvent.type === 'speculative_refine_skipped') {
         log.info('speculative refinement skipped', summarizeTimelineEventForLog(timelineEvent));
       } else if (timelineEvent.type === 'refine_accepted' || timelineEvent.type === 'refine_rejected') {
         const start = timelineEvents.get(`${timelineEvent.runId}:start_clicked`);
+        const submitted = timelineEvents.get(`${timelineEvent.runId}:submitted`);
         log.info('refinement latency summary', {
+          submittedToRefineMs: submitted ? Math.max(0, timelineEvent.at - submitted.at) : undefined,
           runId: timelineEvent.runId,
           outcome: timelineEvent.type === 'refine_accepted' ? 'accepted' : 'rejected',
           ...(timelineEvent.type === 'refine_rejected'
@@ -2888,6 +2916,7 @@ export function registerVoiceInputIpc(): void {
       refiner,
       audioGate,
       pauseRefinementEnabled: true,
+      prefetchShortSentence: true,
       refineRequestBudget: voiceContext ? () => voiceContext.refineRequestBudget() : undefined,
       sessionRotation: voiceContext
         ? { getMaxSessionMs: () => voiceContext.maxSessionMs() }
@@ -2896,6 +2925,17 @@ export function registerVoiceInputIpc(): void {
       logger,
       callbacks: {
         onStateChanged: (state, outcome) => {
+          if (runId && outcome && !submissionReported && !terminalReported) {
+            terminalReported = true;
+            const salvaged = timelineEvents.get(`${runId}:transcript_salvaged`);
+            log.info('ended without submission summary', {
+              runId,
+              outcome: admission.cancelled ? 'cancelled' : outcome,
+              stopped: timelineEvents.has(`${runId}:stop_clicked`),
+              hadDraft: timelineEvents.has(`${runId}:draft_changed`),
+              transcriptKept: salvaged?.type === 'transcript_salvaged' && salvaged.accepted,
+            });
+          }
           if (runId) emit({ type: 'state', runId, state, outcome });
         },
         onDraftChanged: (text, segment, source) => {
@@ -2908,16 +2948,6 @@ export function registerVoiceInputIpc(): void {
           }
           if (runId) emit({ type: 'submitted', runId, text, segment });
           return makeEditableRange(text, segment);
-        },
-        onRefinementPreview: (text, segment, range) => {
-          if (!runId) return;
-          emit({
-            type: 'refinement-preview',
-            runId,
-            text,
-            segment,
-            range,
-          });
         },
         applyRefinement: (range, refinedText) => {
           if (!runId) return false;
@@ -2936,6 +2966,7 @@ export function registerVoiceInputIpc(): void {
       },
     });
 
+    connectingDictationProviders++;
     try {
       runId = await controller.start();
       if (!isStartCurrent()) {
@@ -2998,6 +3029,8 @@ export function registerVoiceInputIpc(): void {
           ? (getVoiceInputRateLimitMessage(error) ?? CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE)
           : message,
       };
+    } finally {
+      connectingDictationProviders--;
     }
   };
   ipcMain.handle('voice-input:start', async (event, payload: StartPayload | undefined): Promise<StartResult> => {
@@ -3177,27 +3210,14 @@ async function releaseSystemAudioForSender(webContentsId: number, recordingId?: 
 }
 
 function logRefineSummary(event: VoiceTimelineEvent, context: DictationRefinementContext): void {
-  if (event.type === 'refine_accepted') {
-    log.debug('refine_summary', {
-      runId: event.runId,
-      accepted: true,
-      elapsedMs: Math.round(event.elapsedMs),
-      basedOnText: event.basedOnText,
-      refinedText: event.refinedText,
-      context: summarizeRefinementContext(context),
-    });
-    return;
-  }
-
-  if (event.type === 'refine_rejected') {
-    log.debug('refine_summary', {
-      runId: event.runId,
-      accepted: false,
-      reason: event.reason,
-      elapsedMs: event.elapsedMs === undefined ? undefined : Math.round(event.elapsedMs),
-      basedOnText: event.basedOnText,
-      refinedText: event.refinedText,
-      context: summarizeRefinementContext(context),
-    });
-  }
+  if (event.type !== 'refine_accepted' && event.type !== 'refine_rejected') return;
+  log.debug('refine_summary', {
+    runId: event.runId,
+    accepted: event.type === 'refine_accepted',
+    ...(event.type === 'refine_rejected' ? { reason: classifyRefinementRejectionReason(event.reason) } : {}),
+    elapsedMs: event.elapsedMs === undefined ? undefined : Math.round(event.elapsedMs),
+    basedOnChars: event.basedOnText?.length,
+    refinedChars: event.refinedText?.length,
+    context: summarizeRefinementContext(context),
+  });
 }

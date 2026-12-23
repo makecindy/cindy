@@ -39,7 +39,7 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
@@ -604,6 +604,39 @@ describe('multi-device recovery lifecycle', () => {
     expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
     expect(remoteProjectsStore.hasDevice('healthy')).toBe(true);
   });
+  it('applies remote run bindings and settlements ahead of a late schedule snapshot', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const snapshot = deferred<unknown>();
+    invoke.mockImplementation(async (peer, channel) => {
+      if (channel !== 'maker:schedule:list-sidebar-index-runs') return [];
+      return peer === 'healthy' ? snapshot.promise : { runs: [] };
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    const rows = renderHook(() => useRemoteRunningScheduleRows());
+    await settle();
+    const push = (type: string, runId: string) => act(() => listeners.onRemotePush({
+      deviceId: 'healthy', channel: 'maker:schedule:event',
+      payload: { type, scheduleId: 'job', runId, sessionId: 'task' },
+    }));
+    push('session-bound', 'first');
+    expect([...rows.result.current]).toEqual(['healthy:task']);
+    push('completed', 'first');
+    expect(rows.result.current.size).toBe(0);
+    push('session-bound', 'second');
+    snapshot.resolve({ runs: [], inflightPolicies: [
+      { runId: 'first', sessionId: 'task', silenced: true },
+      { runId: 'third', sessionId: 'restored', silenced: true },
+    ] });
+    await settle();
+    expect(rows.result.current).toEqual(new Set(['healthy:task', 'healthy:restored']));
+    push('failed', 'second');
+    expect([...rows.result.current]).toEqual(['healthy:restored']);
+    act(() => remoteProjectsStore.markDeviceDisconnected('healthy'));
+    push('session-bound', 'late');
+    expect(rows.result.current.size).toBe(0);
+  });
+
   it('coalesces a remote schedule event burst into one index read after a quiet period', async () => {
     setDataOwnerGeneration('test-owner', 1);
     onTestFinished(() => setDataOwnerGeneration(null));
@@ -895,6 +928,127 @@ describe('multi-device recovery lifecycle', () => {
     }] });
     await settle();
     expect(remoteProjectsStore.getSessionScheduleInfo('s-healthy')?.nextFireAt).toBeUndefined();
+  });
+
+  it('reloads and clears failure when a non-primary failed schedule on a multi-schedule remote session recovers', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    let failedActive = true;
+    let failedNextFireAt = 100_000;
+    const sessionRow = (id: string) => ({
+      id,
+      title: `Task ${id}`,
+      workingDir: null,
+      model: 'gpt-x',
+      status: 'active',
+      agentKind: 'codex',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    invoke.mockImplementation(async (peer: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return peer === 'healthy' ? [sessionRow('s-multi')] : [];
+      if (channel === 'maker:schedule:list-sidebar-index-runs' && peer === 'healthy') {
+        const runs: Array<Record<string, unknown>> = [
+          ...(failedActive ? [{
+            runId: 'r-fail-a',
+            scheduleId: 'sched-a',
+            scheduleName: 'Gate A',
+            scheduleStatus: 'active',
+            sessionId: 's-multi',
+            status: 'failed',
+            firedAt: 10_000,
+            finishedAt: 10_050,
+            nextFireAt: failedNextFireAt,
+            errorMsg: 'pre-run hook failed',
+          }] : []),
+          {
+            runId: 'r-ok-b',
+            scheduleId: 'sched-b',
+            scheduleName: 'Watch B',
+            scheduleStatus: 'active',
+            sessionId: 's-multi',
+            status: 'success',
+            firedAt: 20_000,
+            finishedAt: 20_050,
+            readAt: 20_050,
+            nextFireAt: 200_000,
+          },
+        ];
+        return { runs };
+      }
+      return [];
+    });
+
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    const initial = remoteProjectsStore.getSessionScheduleInfo('s-multi');
+    expect(initial?.scheduleId).toBe('sched-b');
+    expect(initial?.latestFailedRun?.scheduleId).toBe('sched-a');
+    expect(initial?.failedScheduleIds).toEqual(['sched-a']);
+
+    const indexReads = () => invoke.mock.calls.filter(
+      ([peer, ch]) => peer === 'healthy' && ch === 'maker:schedule:list-sidebar-index-runs',
+    ).length;
+    invoke.mockClear();
+
+    failedNextFireAt = 160_000;
+    act(() => listeners.onRemotePush({
+      deviceId: 'healthy',
+      channel: 'maker:schedule:event',
+      payload: {
+        type: 'skipped',
+        scheduleId: 'sched-a',
+        runId: 'r-backoff-a',
+        sessionId: '',
+        lastFiredAt: 100_000,
+        lastFinishedAt: 100_020,
+        nextFireAt: failedNextFireAt,
+      },
+    }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(indexReads()).toBe(0);
+    expect(remoteProjectsStore.getSessionScheduleInfo('s-multi')?.latestFailedRun?.nextFireAt).toBe(160_000);
+
+    const pendingIndex = remoteProjectsStore.beginDeviceScheduleIndexRead('healthy');
+    act(() => {
+      remoteProjectsStore.patchDeviceScheduleTiming('healthy', {
+        scheduleId: 'sched-a', lastFinishedAt: 100_020, nextFireAt: 160_000,
+      });
+      pendingIndex.commit(new Map([['s-multi', {
+        ...initial!,
+        latestFailedRun: {
+          ...initial!.latestFailedRun!,
+          runId: 'r-new-fail-a', firedAt: 120_000, finishedAt: 120_050, nextFireAt: 210_000,
+        },
+      }]]));
+      pendingIndex.release();
+    });
+    expect(remoteProjectsStore.getSessionScheduleInfo('s-multi')?.latestFailedRun?.nextFireAt).toBe(210_000);
+
+    failedActive = false;
+    failedNextFireAt = 220_000;
+    act(() => listeners.onRemotePush({
+      deviceId: 'healthy',
+      channel: 'maker:schedule:event',
+      payload: {
+        type: 'skipped',
+        scheduleId: 'sched-a',
+        runId: 'r-recover-a',
+        sessionId: '',
+        lastFiredAt: 160_000,
+        lastFinishedAt: 160_020,
+        nextFireAt: failedNextFireAt,
+        preRunCheckSucceeded: true,
+      },
+    }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(indexReads()).toBe(1);
+    expect(remoteProjectsStore.getSessionScheduleInfo('s-multi')?.hasFailedRun).toBe(false);
+    expect(remoteProjectsStore.getSessionScheduleInfo('s-multi')?.latestFailedRun).toBeUndefined();
   });
 
   it('re-reads the run index on the periodic reconcile only every 5 minutes or after skipped events', async () => {

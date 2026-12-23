@@ -26,7 +26,7 @@ const inert = Object.fromEntries([
   ['components/sidebar/UpdateBanner', 'FloatingUpdateBanner'],
   ['components/sidebar/MobileDownloadDialog', 'MobileDownloadDialog'],
   ['components/auth/LegalTermsUpdateGate', 'LegalTermsUpdateGate'],
-  ['hooks/usePendingAlertAttention', 'usePendingAlertAttention'],
+  ['hooks/usePendingAlertAttention', 'usePendingAlertAttention,noteSessionTurnStartedForAlerts,refreshPendingAlerts'],
   ['hooks/useCorruptionRestoredToast', 'useCorruptionRestoredToast'],
   ['hooks/useSchemaDriftWarningToast', 'useSchemaDriftWarningToast'],
   ['hooks/useVoiceInputShortcutRecoveryToast', 'useVoiceInputShortcutRecoveryToast'],
@@ -40,7 +40,7 @@ const inert = Object.fromEntries([
 export default {
   name: 'plugin-global-route', entry: './fixture.tsx', viewport: { width: 960, height: 640 },
   real: 'MainLayout (including initial collapsed state and visibility events), openPluginUiView, global tabs, LayoutRoot, RightSidebar and fixed show controls',
-  notCovered: 'Companion verification is driven by fixture controls. Actual plugin installation, MCP App communication, native OS window lifecycle. Unrelated background UI/hosts are inert; the iframe is labeled fixture content.',
+  notCovered: 'Companion verification is driven by fixture controls. Actual plugin installation, Interactive view communication, native OS window lifecycle. Unrelated background UI/hosts are inert; the iframe is labeled fixture content.',
   stubs: {
     ...inert,
     'src/renderer/features/remote-device/ControlledBanner': 'const empty = []; export const ControlledBanner = () => null; export const useControlledBy = () => empty;',

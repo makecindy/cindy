@@ -7,7 +7,10 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionS
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
 import {
-  isProviderMetadataCapabilityRefusal, isProviderMetadataDenial, isTemporaryProviderMetadataFailure,
+  isProviderMetadataCapabilityRefusal,
+  isProviderMetadataDenial,
+  isProviderMetadataNotReady,
+  isTemporaryProviderMetadataFailure,
 } from './providerMetadataFailureCore.js';
 
 export { isTemporaryProviderMetadataFailure };
@@ -85,12 +88,27 @@ function sourceDeviceId(peer: string): string {
   return share?.role === 'host' ? `share:${share.shareId}` : peer;
 }
 
-function retireAfterFailure(target: string, error: unknown): void {
-  if (isTemporaryProviderMetadataFailure(error) || isProviderMetadataCapabilityRefusal(error)) return;
-  invalidateProviderMetadataContinuity(target, { keepDenialNotifications: true });
+class ProviderMetadataFailureError extends Error {
+  readonly code: string;
+  readonly payload: Extract<InvokeResultPayload, { ok: false }>;
+  constructor(payload: Extract<InvokeResultPayload, { ok: false }>) {
+    super(payload.error.message);
+    this.name = 'ProviderMetadataFailureError';
+    this.code = payload.error.code;
+    this.payload = payload;
+  }
 }
 
-const reader = new MetadataContinuityReader({ retryable: isTemporaryProviderMetadataFailure });
+function retireAfterFailure(capturedScope: MetadataContinuityScope, error: unknown): void {
+  if (isTemporaryProviderMetadataFailure(error)
+    || isProviderMetadataCapabilityRefusal(error)
+    || isProviderMetadataNotReady(error)) return;
+  reader.invalidate(capturedScope);
+}
+
+const reader = new MetadataContinuityReader({
+  retryable: error => !isProviderMetadataBudgetExpired(error) && isTemporaryProviderMetadataFailure(error),
+});
 const directoryDenialListeners = new Set<() => void>();
 let directoryDenialGeneration = 0;
 export function onProviderDirectoryDenied(listener: () => void): () => void {
@@ -589,16 +607,11 @@ async function readProviderMetadataOnce(
       } catch (error) {
         if (!capturedScope.current() || fence.invalidated) throw new Error('Metadata scope changed');
         if (isProviderMetadataDenial(error)) notifyTargetDenial(target, resource);
-        else retireAfterFailure(target, error);
         throw error;
       }
       if (!capturedScope.current() || fence.invalidated) throw new Error('Metadata scope changed');
       if (!result.ok) {
         if (isProviderMetadataDenial(result.error)) notifyTargetDenial(target, resource);
-        else {
-          const failure = Object.assign(new Error(result.error.message), { code: result.error.code });
-          retireAfterFailure(target, failure);
-        }
         return result;
       }
       const value = result.result;
@@ -630,14 +643,12 @@ async function readProviderMetadataOnce(
   };
   if (options?.waitForRefresh) capturedScope.waitForRefresh = true;
   else if (freshEligible && !options?.ownFreshness) capturedScope.freshForMs = REMOTE_CATALOG_FRESH_MS;
-  let failure: InvokeResultPayload | undefined;
   try {
     const result = await reader.read(capturedScope, resource, async () => {
       try {
         const result = await request();
         if (!result.ok) {
-          failure = result;
-          throw Object.assign(new Error(result.error.message), { code: result.error.code });
+          throw new ProviderMetadataFailureError(result);
         }
         const forwarded = readProviderMetadataContinuity(result.result);
         if (forwarded && forwarded.remainingMs <= 0) {
@@ -663,8 +674,8 @@ async function readProviderMetadataOnce(
         || (value as { providerContinuity?: { stale?: unknown } }).providerContinuity?.stale === true,
       remainingMs: result.remainingMs } } : value };
   } catch (error) {
-    if (capturedScope.current() && !isProviderMetadataBudgetExpired(error)) retireAfterFailure(target, error);
-    if (failure) return failure;
+    if (capturedScope.current() && !isProviderMetadataBudgetExpired(error)) retireAfterFailure(capturedScope, error);
+    if (error instanceof ProviderMetadataFailureError) return error.payload;
     throw error;
   }
 }

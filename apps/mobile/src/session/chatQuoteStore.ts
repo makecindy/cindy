@@ -15,7 +15,9 @@ export interface OrderedQuoteDraft {
 export const QUOTE_MAX_CHARS = 4000;
 
 export function truncateQuoteText(text: string): string {
-  return text.length > QUOTE_MAX_CHARS ? `${text.slice(0, QUOTE_MAX_CHARS)}…` : text;
+  if (text.length <= QUOTE_MAX_CHARS) return text;
+  const splitsSurrogatePair = (text.codePointAt(QUOTE_MAX_CHARS - 1) ?? 0) > 0xffff;
+  return `${text.slice(0, splitsSurrogatePair ? QUOTE_MAX_CHARS - 1 : QUOTE_MAX_CHARS)}…`;
 }
 
 const STORAGE_KEY_PREFIX = 'xdt.chatQuotes.v1';

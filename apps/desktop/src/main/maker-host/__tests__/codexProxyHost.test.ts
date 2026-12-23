@@ -1152,6 +1152,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     ['https://api.moonshot.cn/v1', 'kimi-k2.6'],
     ['https://api.moonshot.cn/v1', 'kimi-k3.1-pro'],
     ['https://api.moonshot.ai/v1', 'kimi-k3.1-pro-highspeed'],
+    ['https://api.kimi.com/coding/v1', 'k3.2-flash'],
     ['https://api.kimi.com/coding/v1', 'k3.1-pro'],
     ['https://api.kimi.com/coding/v1', 'k3.1-pro-highspeed'],
     ['https://api.kimi.com/coding/v1', 'k3'],
@@ -1394,7 +1395,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
   });
 
   it.each<{ model: string; upstream: string; role: string; oauth?: boolean }>([
-    ...['k3', 'k3-256k', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']
+    ...['k3', 'k3-256k', 'k3.2-flash', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']
       .map(model => ({ model, upstream: 'https://api.kimi.com/coding/v1', role: 'system' })),
     { model: 'k3', upstream: 'https://api.kimi.com/coding/v1', role: 'system', oauth: true },
     { model: 'k3', upstream: 'https://api.kimi.com.evil.example/coding/v1', role: 'developer' },
@@ -3629,6 +3630,7 @@ describe('codex proxy host', () => {
           expect.any(Function), expect.any(Function), expect.any(Function),
           expect.any(Function),
           expect.any(Function),
+          expect.any(Function),
         ],
         transformResponse: expect.any(Function),
         routingTransform: expect.any(Function),
@@ -5656,6 +5658,53 @@ describe('codex proxy host', () => {
     setCustomProviders([]);
   });
 
+  it('sends a bundled Gemini Helium image request through the native Gemini adapter', async () => {
+    const host = await freshCodexProxyHost();
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const presets = BUNDLED_CATALOG.presets ?? [];
+    const preset = presets.find(candidate => candidate.id === 'google-gemini-api')!;
+    const runtime = preset.runtimes.codex!;
+    setCustomProviders([buildUserProvider({
+      id: 'gemini-helium-provider',
+      name: 'Gemini Helium Provider',
+      runtimes: { codex: {
+        baseUrl: runtime.baseUrl,
+        wireProtocol: runtime.wireProtocol,
+        catalogPresetId: preset.id,
+        models: [{ id: 'gemini-helium', name: 'Gemini Helium' }],
+      } },
+    }, { presets })]);
+    setCustomProviderKeyReader(() => 'fixture-gemini-key');
+    host.registerComposed('session-gemini-helium', 'thread-gemini-helium', 'PRODUCT_PROMPT');
+    setSessionProvider('session-gemini-helium', 'gemini-helium-provider');
+    const input = [{ role: 'user', content: [{ type: 'input_image', image_url: 'data:image/png;base64,eA==' }] }];
+    const body = { model: 'gemini-helium', input };
+    const ctx = { reqId: 1, method: 'POST', url: '/responses', headers: { 'thread-id': 'thread-gemini-helium' } };
+    try {
+      const decision = await host.createModelRoutingTransform()(body, ctx);
+      if (!decision?.localHandler) throw new Error('expected native Gemini local handler');
+      await decision.localHandler({ rawBody: Buffer.from(JSON.stringify(body)), parsedBody: body, ctx, res: {} as never });
+      expect(mockState.createPiProviderFetch).toHaveBeenLastCalledWith(expect.objectContaining({
+        upstream: 'https://generativelanguage.googleapis.com/v1beta',
+        row: expect.objectContaining({
+          id: 'gemini-helium',
+          supportsImageInput: true,
+          execution: expect.objectContaining({ pi: expect.objectContaining({ api: 'google-generative-ai' }) }),
+        }),
+      }));
+      expect(mockState.handlePiProviderRequest).toHaveBeenLastCalledWith(
+        expect.any(Function), expect.objectContaining({ model: 'gemini-helium', input }), expect.anything(),
+      );
+    } finally {
+      clearSessionProvider('session-gemini-helium');
+      setCustomProviderKeyReader(() => null);
+      setCustomProviders([]);
+    }
+  });
+
   it('resets a removed search tool choice for Gemini Chat bridge turns', async () => {
     const host = await freshCodexProxyHost();
     const { buildUserProvider } = await import('@cindy/model-providers');
@@ -6441,7 +6490,7 @@ describe('codex proxy host', () => {
         await res.text();
         await new Promise(resolveWait => setTimeout(resolveWait, 30));
         expect(resolveObserved({ threadId: 'codex-non-xai-thread', inputTokens: 40, outputTokens: 12, cacheReadTokens: 15 }))
-          .toEqual({ model: 'gpt-5.4-codex' });
+          .toEqual({ model: 'gpt-5.4-codex', requestedAt: expect.any(Number) });
 
         const wsTransform = options.webSocketTransforms({
           url: '/backend-api/codex/responses',
@@ -9355,7 +9404,7 @@ describe('codex proxy host', () => {
     await host.ensureCodexProxyReady();
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
-    expect(transforms).toHaveLength(33);
+    expect(transforms).toHaveLength(34);
     const ctx = {
       method: 'POST',
       url: '/v1/responses',
@@ -11899,6 +11948,108 @@ describe('Codex gateway rejection observer', () => {
   });
 });
 
+it('downgrades only tool images on XD text-only Responses routes', async () => {
+  const host = await freshCodexProxyHost(true);
+  const { buildUserProvider } = await import('@cindy/model-providers');
+  const { setCustomProviderKeyReader } = await import('../provider-route.js');
+  const { setCustomProviders, setXdGatewayModels } = await import('../active-catalog.js');
+  const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+  const real = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+  const textModel = 'gpt-5.6-sol';
+  const prefixedModel = `codex/${textModel}`;
+  const image = { type: 'input_image', image_url: 'data:image/png;base64,aW1hZ2U=' };
+  const user = { type: 'message', role: 'user', content: [image] };
+  const call = { type: 'function_call', name: 'view_image', call_id: 'call_screenshot', arguments: '{}' };
+  const caption = { type: 'input_text', text: 'Screenshot captured' };
+  const tool = { type: 'function_call_output', call_id: call.call_id, output: [caption, image] };
+  const customCall = { type: 'custom_tool_call', name: 'screenshot', call_id: 'call_custom', input: '' };
+  const custom = { type: 'custom_tool_call_output', call_id: customCall.call_id, output: [image, caption] };
+  const omitted = { type: 'input_text', text: expect.stringMatching(/image omitted/i) };
+  const received: Array<{ path: string | undefined; model: string; input: unknown[] }> = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    received.push({ path: req.url, model: body.model, input: body.input });
+    const rejected = req.url === '/v1/responses' && body.model === textModel && JSON.stringify(body.input).includes('"input_image"');
+    res.writeHead(rejected ? 400 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(rejected ? { error: { message: 'expected text' } } : { output: [] }));
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  mockState.gatewayBaseUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  host.setCodexProxyAuthInjection('env-key');
+  host.setCodexProxyGatewayKeyReader(() => 'fixture-key');
+  const other = buildUserProvider({
+    id: 'cprov-screenshot', name: 'Screenshot fixture',
+    runtimes: {
+      codex: {
+        baseUrl: mockState.gatewayBaseUrl + '/other/v1',
+        wireProtocol: 'openai-responses',
+        models: [{ id: textModel, name: textModel }],
+      },
+    },
+  });
+  setCustomProviders([other]);
+  setCustomProviderKeyReader(() => 'fixture-key');
+  host.registerComposed('session-other', 'thread-other', 'fixture');
+  setSessionProvider('session-other', other.id);
+  setXdGatewayModels([
+    { id: textModel, agents: ['codex'], modalities: { input: ['text'], output: ['text'] } },
+    { id: prefixedModel, agents: ['codex'], modalities: { input: ['text', 'image'], output: ['text'] } },
+  ]);
+  host.registerComposed('session-2907', 'thread-2907', 'fixture');
+  setSessionProvider('session-2907', 'xd');
+  mockState.createAnthropicCompatProxy.mockImplementationOnce(options => real.createAnthropicCompatProxy({
+    ...options, resolveOutboundProxy: () => null,
+  }));
+  try {
+    await host.ensureCodexProxyReady();
+    const send = async (model: string, input: unknown[], thread = 'thread-2907') => {
+      const response = await fetch(`${host.getCodexProxyEndpoint()}/responses`, {
+        method: 'POST',
+        headers: { 'thread-id': thread, 'content-type': 'application/json', authorization: 'Bearer fixture-key' },
+        body: JSON.stringify({ model, input }),
+      });
+      await response.text();
+      return { status: response.status, ...received.at(-1) };
+    };
+    expect(await send(textModel, [call, tool])).toEqual({
+      status: 200, path: '/v1/responses', model: textModel,
+      input: [call, { ...tool, output: [caption, omitted] }],
+    });
+    expect(await send(textModel, [user])).toEqual({
+      status: 400, path: '/v1/responses', model: textModel, input: [user],
+    });
+    expect(await send(prefixedModel, [call, tool, user])).toEqual({
+      status: 200, path: '/v1/responses', model: prefixedModel, input: [call, tool, user],
+    });
+    expect(await send(textModel, [call, tool], 'thread-other')).toEqual({
+      status: 200, path: '/other/v1/responses', model: textModel, input: [call, tool],
+    });
+    setXdGatewayModels([{ id: textModel, agents: ['codex'], modalities: { input: ['text'], output: ['text'] } }]);
+    expect(await send(prefixedModel, [customCall, custom])).toEqual({
+      status: 200, path: '/v1/responses', model: prefixedModel,
+      input: [customCall, { ...custom, output: [omitted, caption] }],
+    });
+    expect(received).toHaveLength(5);
+  } finally {
+    await host.disposeCodexProxy();
+    clearSessionProvider('session-2907');
+    clearSessionProvider('session-other');
+    host.unregister('session-2907');
+    host.unregister('session-other');
+    host.clearCodexProxyAuthInjection();
+    setCustomProviderKeyReader(() => null);
+    setCustomProviders([]);
+    setXdGatewayModels([]);
+    mockState.gatewayBaseUrl = '';
+    host.setCodexProxyGatewayKeyReader(() => null);
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
+});
+
 it('repairs stale gateway bearer on the next HTTP request after a 401', async () => {
   const host = await freshCodexProxyHost();
   const real = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
@@ -12081,14 +12232,14 @@ it.each([
   host.registerComposed('session-b', 'thread-b', '');
   const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
   let sequence = 0;
-  const start = async (thread: string, id: string, body: Record<string, unknown>) => {
+  const start = async (thread: string, id: string, body: Record<string, unknown>, shouldRetry?: string) => {
     const requestHeaders = { 'thread-id': thread, 'x-codex-turn-metadata': JSON.stringify({
       thread_id: thread, turn_id: 'turn', request_kind: 'turn',
     }) };
     const ctx = { method: 'POST', url: '/v1/responses', reqId: ++sequence };
     await proxy.routingTransform({}, { ...ctx, headers: requestHeaders });
     const sink = proxy.responseObserver({ ...ctx, status: 429, requestHeaders, upstreamBase: 'https://example.test',
-      responseHeaders: { 'content-type': 'application/json', 'x-request-id': id }, requestBody: Buffer.from('{}') });
+      responseHeaders: { 'content-type': 'application/json', 'x-request-id': id, ...(shouldRetry ? { 'x-should-retry': shouldRetry } : {}) }, requestBody: Buffer.from('{}') });
     return () => {
       sink?.onData?.(Buffer.from(JSON.stringify(body)));
       sink?.onEnd?.();
@@ -12100,19 +12251,114 @@ it.each([
     const b = await start('thread-b', 'request-b', { type: 'rate_limit_exceeded', message: 'budget_exceeded' });
     b();
     a();
-    expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBe('request-a');
-    expect(host.getCodexBudgetRequestId('session-a', 'thread-b', 'turn')).toBeUndefined();
-    expect(host.getCodexBudgetRequestId('session-b', 'thread-b', 'turn')).toBeUndefined();
+    expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toEqual({ requestId: 'request-a' });
+    expect(host.getCodexBudgetResponse('session-a', 'thread-b', 'turn')).toBeUndefined();
+    expect(host.getCodexBudgetResponse('session-b', 'thread-b', 'turn')).toBeUndefined();
+    (await start('thread-a', '', budgetBody, 'false'))();
+    expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toEqual({ requestId: null });
+    (await start('thread-a', '', budgetBody, 'true'))();
+    expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toBeUndefined();
     const stale = await start('thread-a', 'stale', budgetBody);
     const current = await start('thread-a', 'current', { error: { type: 'rate_limit_exceeded' } });
     current();
     stale();
-    expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBeUndefined();
+    expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toBeUndefined();
   } finally {
     host.unregister('session-a');
     host.unregister('session-b');
     await host.disposeCodexProxy();
   }
+});
+
+describe('Codex HTTP 429 budget responses', () => {
+  const cases = [
+    { name: 'budget', error: { type: 'budget_exceeded', code: '429' }, rewritten: true },
+    {
+      name: 'budget with gateway metadata',
+      error: {
+        type: 'budget_exceeded', code: '429', param: null,
+        budget: { scope: 'tag', reset_at: '2026-12-31T16:00:00Z' },
+        future_field: { values: ['preserved', 42] },
+      },
+      rewritten: true,
+    },
+    { name: 'balance', error: { type: 'insufficient_balance_error', code: '429' }, rewritten: true },
+    { name: 'budget code', error: { code: 'budget_exceeded' }, rewritten: true },
+    { name: 'rate limit', error: { type: 'rate_limit_error', code: 'rate_limit_exceeded' }, rewritten: false },
+    { name: 'untyped', error: { code: '429' }, rewritten: false },
+  ] as const;
+
+  async function withGateway(
+    error: { type?: string; code: string; [field: string]: unknown },
+    run: (url: string, host: Awaited<ReturnType<typeof freshCodexProxyHost>>) => Promise<void>,
+    { compressed = false }: { compressed?: boolean } = {},
+  ): Promise<number> {
+    const host = await freshCodexProxyHost();
+    const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    let requests = 0;
+    const upstream = createServer(async (req, res) => {
+      for await (const chunk of req) void chunk;
+      requests++;
+      const raw = Buffer.from(JSON.stringify({ error: { message: 'Gateway rejected the request.', ...error } }));
+      const body = compressed ? gzipSync(raw) : raw;
+      res.writeHead(429, {
+        'content-type': 'application/json',
+        'retry-after': '1',
+        ...(compressed ? { 'content-encoding': 'gzip' } : {}),
+      });
+      res.end(body);
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    mockState.createAnthropicCompatProxy.mockImplementationOnce((opts: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+      actual.createAnthropicCompatProxy({
+        ...opts,
+        upstream: upstreamUrl,
+        resolveOutboundProxy: () => null,
+        routingTransform: async (body, ctx) => ({
+          ...(await opts.routingTransform?.(body, ctx)), upstreamOverride: upstreamUrl,
+        }),
+      }));
+    try {
+      await host.ensureCodexProxyReady();
+      const proxy = await mockState.createAnthropicCompatProxy.mock.results[0].value as { url: string };
+      await run(proxy.url, host);
+      return requests;
+    } finally {
+      host.unregister('budget-session');
+      await host.disposeCodexProxy();
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  }
+
+  it.each([
+    ...cases.map(test => ({ ...test, path: '/v1/responses', compressed: test.rewritten })),
+    { ...cases[0], name: 'budget from another path', path: '/v1/responses/compact', rewritten: false, compressed: false },
+  ])('preserves the response except for the standard code on $name', async ({ error, rewritten, path: requestPath, compressed }) => {
+    const requests = await withGateway(error, async (url, host) => {
+      host.registerComposed('budget-session', 'budget-thread', '');
+      const response = await fetch(url + requestPath, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'thread-id': 'budget-thread',
+          'x-codex-turn-metadata': JSON.stringify({ thread_id: 'budget-thread', turn_id: 'budget-turn', request_kind: 'turn' }),
+        },
+        body: JSON.stringify({ model: 'gpt-5.4', input: 'hello' }),
+      });
+      expect(response.status).toBe(429);
+      expect(response.headers.get('retry-after')).toBe('1');
+      expect(response.headers.get('content-encoding')).toBeNull();
+      expect(await response.text()).toBe(JSON.stringify({ error: {
+        message: 'Gateway rejected the request.', ...error, code: rewritten ? 'insufficient_quota' : error.code,
+      } }));
+      expect(host.getCodexBudgetResponse('budget-session', 'budget-thread', 'budget-turn'))
+        .toEqual(rewritten ? { normalized: true } : undefined);
+    }, { compressed });
+    expect(requests).toBe(1);
+  });
+
 });
 
 it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 responses without leaking bodies', async () => {
@@ -12417,4 +12663,98 @@ it('unregister drops upstream capacity listeners even when no unsubscribe was ca
     host.unregister('cap-unregister-session');
     await host.disposeCodexProxy();
   }
+});
+
+const bridgeNet = vi.hoisted(() => ({ fetch: undefined as typeof fetch | undefined }));
+vi.mock('../outbound-fetch.desktop.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../outbound-fetch.desktop.js')>();
+  return {
+    ...actual,
+    outboundFetch: (...args: Parameters<typeof actual.outboundFetch>) => (bridgeNet.fetch ?? actual.outboundFetch)(...args),
+  };
+});
+
+describe('Codex bridge Zhipu 1113 quota notice', () => {
+  const zhipu = 'https://open.bigmodel.cn/api';
+  const relay = 'https://relay.example/api';
+  const rows = ['native', 'chat', 'anthropic'].flatMap((path): [string, string, string, 'QUOTA_EXCEEDED' | 'RATE_LIMITED'][] => [
+    [path, zhipu, `${zhipu}/private-marker`, 'QUOTA_EXCEEDED'],
+    [path, zhipu, '', 'QUOTA_EXCEEDED'],
+    [path, relay, '', 'RATE_LIMITED'],
+    [path, 'https://api.z.ai/api', '', 'RATE_LIMITED'],
+    [path, 'https://open.bigmodel.cn.example.org/api', '', 'RATE_LIMITED'],
+    [path, zhipu, `${relay}/private-marker`, 'RATE_LIMITED'],
+  ]);
+
+  afterEach(async () => {
+    bridgeNet.fetch = undefined;
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setProviderUpstreamErrorBroadcaster } = await import('../provider-upstream-error-observer.js');
+    setCustomProviders([]);
+    setProviderUpstreamErrorBroadcaster(() => {});
+  });
+
+  it.each(rows.map((row, index) => [...row, index] as const))('%s via %s answered by %s reports %s', async (path, baseUrl, finalUrl, expected, index) => {
+    const host = await freshCodexProxyHost();
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const { setProviderUpstreamErrorBroadcaster } = await import('../provider-upstream-error-observer.js');
+    const id = `bridge-quota-${index}`;
+    setCustomProviders([buildUserProvider({ id, name: 'Zhipu GLM', runtimes: { codex: {
+      baseUrl: String(baseUrl),
+      wireProtocol: path === 'anthropic' ? 'anthropic-messages' : 'openai-chat',
+      ...(path === 'chat' ? { requestPath: '/chat/completions' } : {}),
+      models: [{ id: 'fixture-model', name: 'Fixture', ...(path === 'native' ? { api: 'openai-completions' as const } : {}) }],
+    } } })]);
+    setCustomProviderKeyReader(() => 'fixture');
+    host.registerComposed(`session-${id}`, `thread-${id}`, 'PRODUCT_PROMPT');
+    setSessionProvider(`session-${id}`, id);
+    host.setCodexProxyAuthInjection('env-key');
+    const events: unknown[] = [];
+    setProviderUpstreamErrorBroadcaster(event => events.push(event));
+    const upstreamFetch = vi.fn(async () => {
+      const response = new Response('{"error":{"code":"1113","message":"fixture"}}', { status: 429 });
+      if (finalUrl) Object.defineProperty(response, 'url', { value: finalUrl });
+      return response;
+    });
+    bridgeNet.fetch = upstreamFetch;
+    if (path === 'chat') {
+      const actual = await vi.importActual<typeof import('@cindy/responses-chat-bridge')>('@cindy/responses-chat-bridge');
+      mockState.createResponsesChatHandler.mockImplementationOnce(actual.createResponsesChatHandler as never);
+    }
+    if (path === 'anthropic') {
+      const actual = await vi.importActual<typeof import('@cindy/responses-anthropic-bridge')>('@cindy/responses-anthropic-bridge');
+      mockState.createResponsesAnthropicHandler.mockImplementationOnce(actual.createResponsesAnthropicHandler as never);
+    }
+    mockState.createPiProviderFetch.mockClear();
+    try {
+      const body = { model: 'fixture-model', input: [{ role: 'user', content: 'hello' }], stream: true };
+      const ctx = { reqId: 1, method: 'POST', url: '/responses', headers: { 'thread-id': `thread-${id}` } };
+      const decision = await Promise.resolve(host.createModelRoutingTransform()(body, ctx));
+      const res = {
+        headersSent: false, writableEnded: false, destroyed: false,
+        writeHead() { return this; }, setHeader() {}, write: () => true, end() {},
+        once() { return this; }, on() { return this; }, off() { return this; }, removeListener() { return this; },
+      };
+      await decision!.localHandler!({ rawBody: Buffer.from(JSON.stringify(body)), parsedBody: body, ctx, res: res as never });
+      if (path === 'native') {
+        const [options] = mockState.createPiProviderFetch.mock.calls[0] as unknown as [{ fetchImpl: typeof fetch }];
+        const response = await options.fetchImpl(`${String(baseUrl)}/chat/completions`, {});
+        expect(response.status).toBe(429);
+      } else {
+        expect(mockState.createPiProviderFetch).not.toHaveBeenCalled();
+      }
+      expect(upstreamFetch).toHaveBeenCalledTimes(1);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ code: expected, retryable: expected === 'RATE_LIMITED', status: 429 });
+      expect(events[0]).not.toHaveProperty('upstreamUrl');
+      expect(JSON.stringify(events)).not.toContain('private-marker');
+      expect(JSON.stringify(Object.values(mockState.logger).map(fn => fn.mock.calls))).not.toContain('private-marker');
+    } finally {
+      host.unregister(`session-${id}`);
+      clearSessionProvider(`session-${id}`);
+    }
+  });
 });

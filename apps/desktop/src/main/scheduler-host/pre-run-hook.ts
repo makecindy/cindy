@@ -556,8 +556,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         status,
         ...(diagnosis && { prCheckDiagnosis: diagnosis }),
         ...(nextCheckAt !== undefined && { nextCheckAt }),
-        ...((status === 'passed' || status === 'skipped') && !safeStdoutTruncated
-          && safeStdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK') ? { checkSucceeded: true as const } : {}),
+        ...(status === 'passed' || (status === 'skipped' && !safeStdoutTruncated
+          && safeStdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK')) ? { checkSucceeded: true as const } : {}),
         decision: status === 'passed' ? 'run' : status === 'skipped' ? 'skip' : 'block',
         exitCode,
         durationMs: now - startedAt,

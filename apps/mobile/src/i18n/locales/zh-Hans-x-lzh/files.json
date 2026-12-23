@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "尽享或存",
+    "showAll": "观诸文卷",
     "titleFallback": "远程之卷",
     "workdirSuffix": " · 工作目录",
     "footerOnline": "已连接 · 即时同步",
@@ -119,6 +121,7 @@
     "readFailed": "读取未成",
     "truncated2mb": "卷逾 2 MB，仅示前 2 MB 之内容",
     "truncatedLines": "仅示前 {{lines}} 行",
+    "truncatedLongLines": "行过长者，仅示其前 {{limit}} 字",
     "htmlUpdateMobile": "请更新手机版 Cindy 后先览网页；仍可转观源代码。",
     "htmlUpdateDesktop": "请更新所连之机上之 Cindy，方可先览网页。",
     "htmlSnapshotTooLarge": "卷匣过大，请将网页及其资源移入较小之卷匣后再试。",

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "ghosts:background-tasks:reveal",
+  "row": "| `ghosts:background-tasks:reveal` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}
