@@ -10,18 +10,17 @@ import {
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { estimatedSessionValueFor } from '@/lib/makerTransport';
-import {
-  hasSubscriptionEstimateSource,
-  legacyEstimateMoney,
-  normalizeTurnEstimateMoney,
-  turnEstimateAmounts,
-  type TurnEstimateMoney,
-} from '../../shared/turnEstimateAmounts';
+import { legacyEstimateMoney, turnEstimateAmounts } from '../../shared/turnEstimateAmounts';
 import {
   addCompatibleRegionalMoney,
   sumMoneyByCurrency,
   type RegionalMoney,
 } from '../../shared/regionalMoney';
+import {
+  hasSubscriptionEstimateSource,
+  normalizeTurnEstimateMoney,
+  type TurnEstimateMoney,
+} from '../../shared/turnEstimateAmounts';
 
 interface EstimatedValueStoreSnapshot {
   messages: ChatMessage[];
