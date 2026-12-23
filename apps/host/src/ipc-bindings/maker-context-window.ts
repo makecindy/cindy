@@ -133,6 +133,23 @@ export const MAKER_CONTEXT_WINDOW_RESULT_FIELDS = {
   'maker:model-context-limit:set': MODEL_CONTEXT_VIEW_TABLES,
 } as const satisfies HostIpcResultFields;
 
+interface ScopedContextTarget extends ModelPriceOverrideTarget {
+  agentDeviceId?: string;
+}
+
+function parseOptionalAgentDeviceId(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') {
+    throwIpcError('INVALID_PARAMS', 'invalid context agentDeviceId');
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return undefined;
+  if (trimmed.length > MAX_CONTEXT_ID_LENGTH) {
+    throwIpcError('INVALID_PARAMS', 'invalid context agentDeviceId');
+  }
+  return trimmed;
+}
+
 function parseSingleTarget(value: unknown): ModelPriceOverrideTarget {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throwIpcError('INVALID_PARAMS', 'price override target must be an object');
@@ -156,14 +173,16 @@ function parseSingleTarget(value: unknown): ModelPriceOverrideTarget {
   };
 }
 
-function parseContextTargets(input: unknown): ModelPriceOverrideTarget[] {
+function parseContextTargets(input: unknown): ScopedContextTarget[] {
   const target = parseSingleTarget(input);
+  const agentDeviceId = parseOptionalAgentDeviceId((input as { agentDeviceId?: unknown }).agentDeviceId);
+  const scope = agentDeviceId ? { agentDeviceId } : {};
   const related = (input as { relatedTargets?: unknown }).relatedTargets;
-  if (related === undefined) return [target];
+  if (related === undefined) return [{ ...target, ...scope }];
   if (!Array.isArray(related) || related.length > 2) {
     throwIpcError('INVALID_PARAMS', 'invalid related context targets');
   }
-  const targets = [target, ...related.map(parseSingleTarget)];
+  const targets = [target, ...related.map(parseSingleTarget)].map((entry) => ({ ...entry, ...scope }));
   if (
     targets.some((entry) => entry.providerId !== target.providerId) ||
     new Set(targets.map((entry) => entry.agent)).size !== targets.length
@@ -185,15 +204,18 @@ function assertContextOwner(
   }
 }
 
-function readContextTargets(targets: readonly ModelPriceOverrideTarget[]): ModelContextLimitView {
+function readContextTargets(targets: readonly ScopedContextTarget[]): ModelContextLimitView {
   const views = targets.map((target) => ({
-    limit: readModelContextLimit(target.agent, target.providerId, target.modelId),
-    isCustomized: isModelContextLimitCustomized(target.agent, target.providerId, target.modelId),
+    limit: readModelContextLimit(target.agent, target.providerId, target.modelId, target.agentDeviceId),
+    isCustomized: isModelContextLimitCustomized(target.agent, target.providerId, target.modelId, target.agentDeviceId),
   }));
   const first = targets[0]!;
-  const provider = getActiveCatalog().providers.find((entry) => entry.id === first.providerId);
+  const agentDeviceId = first.agentDeviceId;
+  const provider = agentDeviceId
+    ? undefined
+    : getActiveCatalog().providers.find((entry) => entry.id === first.providerId);
   const identity = provider ? modelCompactionTarget(provider, first.agent, first.modelId) : first;
-  const pct = readModelCompactionPct(identity.providerId, identity.modelId);
+  const pct = readModelCompactionPct(identity.providerId, identity.modelId, agentDeviceId);
   return {
     compaction: { pct: pct ?? DEFAULT_MODEL_COMPACTION_PCT, isCustomized: pct !== null },
     limit: views.find((view) => view.limit !== null)?.limit ?? null,
@@ -308,21 +330,27 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
         );
       }
       return enqueueMutation(async () => {
+        const isRemoteScope = Boolean(targets[0]?.agentDeviceId);
         assertCanWrite(ctx, 'active account changed before setting compaction');
-        if (pctInput !== null) await requireTargetsInCatalog(targets);
+        if (pctInput !== null && !isRemoteScope) await requireTargetsInCatalog(targets);
         assertCanWrite(ctx, 'active account changed before setting compaction');
         const catalog = getActiveCatalog();
         const identities = targets.map((target) => {
-          const provider = catalog.providers.find((entry) => entry.id === target.providerId);
-          return provider ? modelCompactionTarget(provider, target.agent, target.modelId) : target;
+          const provider = isRemoteScope
+            ? undefined
+            : catalog.providers.find((entry) => entry.id === target.providerId);
+          const base = provider ? modelCompactionTarget(provider, target.agent, target.modelId) : target;
+          return { ...base, ...(target.agentDeviceId ? { agentDeviceId: target.agentDeviceId } : {}) };
         });
-        const affectedTargets: ModelPriceOverrideTarget[] = [...targets];
-        for (const provider of catalog.providers) {
-          for (const agent of BUILTIN_AGENTS) {
-            for (const model of provider.models[agent] ?? []) {
-              const identity = modelCompactionTarget(provider, agent, model.id);
-              if (identities.some((entry) => entry.providerId === identity.providerId && entry.modelId === identity.modelId)) {
-                affectedTargets.push({ agent, providerId: provider.id, modelId: model.id });
+        const affectedTargets: ModelPriceOverrideTarget[] = isRemoteScope ? [] : [...targets];
+        if (!isRemoteScope) {
+          for (const provider of catalog.providers) {
+            for (const agent of BUILTIN_AGENTS) {
+              for (const model of provider.models[agent] ?? []) {
+                const identity = modelCompactionTarget(provider, agent, model.id);
+                if (identities.some((entry) => entry.providerId === identity.providerId && entry.modelId === identity.modelId)) {
+                  affectedTargets.push({ agent, providerId: provider.id, modelId: model.id });
+                }
               }
             }
           }
@@ -331,8 +359,8 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
           await writeModelCompactionWithRefresh(
             identities,
             pctInput as number | null,
-            () => deps.refreshContextSettings(affectedTargets),
-            () => deps.refreshContextSettings(affectedTargets),
+            () => (isRemoteScope ? Promise.resolve() : deps.refreshContextSettings(affectedTargets)),
+            () => (isRemoteScope ? Promise.resolve() : deps.refreshContextSettings(affectedTargets)),
           );
         } catch (error) {
           rethrowContextMutationError(error, ctx, 'failed to persist model compaction');
@@ -346,7 +374,7 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
     'maker:model-context-limit:get': async ([input], ctx) => {
       const targets = parseContextTargets(input);
       const view = readContextTargets(targets);
-      if (targets.length === 1 && targets[0]!.agent === 'codex') {
+      if (!targets[0]?.agentDeviceId && targets.length === 1 && targets[0]!.agent === 'codex') {
         const rawSessionId = (input as { sessionId?: unknown }).sessionId;
         const sessionId = rawSessionId === null ? undefined : rawSessionId;
         if (sessionId !== undefined && (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 200)) {
@@ -396,13 +424,14 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
       const targets = parseContextTargets(input);
       assertNotManagedLlamaCpp(targets);
       return enqueueMutation(async () => {
+        const isRemoteScope = Boolean(targets[0]?.agentDeviceId);
         assertCanWrite(ctx, 'active account changed before resetting context limit override');
         try {
           await writeModelContextLimitsWithRefresh(
             targets,
             null,
-            () => deps.refreshContextSettings(targets),
-            () => deps.refreshContextSettings(),
+            () => (isRemoteScope ? Promise.resolve() : deps.refreshContextSettings(targets)),
+            () => (isRemoteScope ? Promise.resolve() : deps.refreshContextSettings()),
           );
         } catch (error) {
           rethrowContextMutationError(error, ctx, 'failed to reset model context limit');
@@ -416,7 +445,8 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
     'maker:model-context-limit:set': async ([targetInput, limitInput, ownerInput], ctx) => {
       assertContextOwner(ownerInput, ctx, deps.isOwnerBoundaryPending);
       const targets = parseContextTargets(targetInput);
-      assertNotManagedLlamaCpp(targets);
+      const isRemoteScope = Boolean(targets[0]?.agentDeviceId);
+      if (!isRemoteScope) assertNotManagedLlamaCpp(targets);
       if (
         limitInput !== null &&
         (typeof limitInput !== 'number' || !Number.isSafeInteger(limitInput) || limitInput < 1_000 || limitInput > 100_000_000)
@@ -426,7 +456,7 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
       const limit = limitInput as number | null;
       return enqueueMutation(async () => {
         assertCanWrite(ctx, 'active account changed before setting context limit override');
-        if (limit !== null) {
+        if (limit !== null && !isRemoteScope) {
           await requireTargetsInCatalog(targets);
           assertCanWrite(ctx, 'active account changed before preparing Codex context catalog');
           const codexTargets = targets.filter((target) => target.agent === 'codex');
@@ -451,8 +481,8 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
           await writeModelContextLimitsWithRefresh(
             targets,
             limit,
-            () => deps.refreshContextSettings(targets),
-            () => deps.refreshContextSettings(),
+            () => (isRemoteScope ? Promise.resolve() : deps.refreshContextSettings(targets)),
+            () => (isRemoteScope ? Promise.resolve() : deps.refreshContextSettings()),
           );
         } catch (error) {
           rethrowContextMutationError(error, ctx, 'failed to persist model context limit');

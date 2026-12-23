@@ -64,7 +64,7 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type ModelCompactionPolicy, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 
@@ -112,6 +112,7 @@ import {
   REMOTE_AGENT_SYNC_FILE_BYTES,
   REMOTE_AGENT_SYNC_TOTAL_BYTES,
   managedSkillPluginLayout,
+  normalizeWireCompactionPolicy,
   parseManagedSkillCommand,
   type RemoteAgentOpenPayload,
   type RemoteAgentWireFile,
@@ -522,6 +523,7 @@ interface Run {
   guestRoute?: GuestProviderRouteBinding;
   ownerRoute?: OwnerProviderRouteBinding;
   contextWindowBudget?: { requested: number | null; applied: number | null };
+  compactionPolicy?: ModelCompactionPolicy | null;
   modelChange?: Promise<void>;
   runtimeSelectionPending?: boolean;
   standbyTurn?: { complete(): Promise<void>; pending: boolean; countsLocally?: true; stopped?: boolean; completing?: Promise<void> };
@@ -1997,6 +1999,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (applied === null) delete options.contextWindowBudget;
           else options.contextWindowBudget = applied;
         }
+        const startCompactionPolicy = normalizeWireCompactionPolicy(options.compactionPolicy) ?? null;
+        run.compactionPolicy = startCompactionPolicy;
+        if (startCompactionPolicy === null) delete options.compactionPolicy;
+        else options.compactionPolicy = startCompactionPolicy;
         return await deps.startHosted({ ...input, kind: run.kind, options });
       }
       if (!deps.pluginEngines || (run.trust !== 'owner' && (!!run.relayKey || deps.pluginEngines.canUse?.(run.controller) !== true))) {
@@ -3902,9 +3908,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       const nextProviderId = method === 'setModel' ? targetProviderId : undefined;
       const currentWindow = run.contextWindowBudget;
+      const currentCompaction = run.compactionPolicy ?? null;
       let nextWindow: Run['contextWindowBudget'];
+      let nextCompaction: ModelCompactionPolicy | null | undefined;
       if ((method === 'setModel' || modelProbe) && typeof args[0] === 'string') {
-        let budgetOptions: { contextWindowBudget?: number | null } | undefined;
+        let budgetOptions: { contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null } | undefined;
         if (currentWindow) {
           const supplied = targetOptions?.contextWindowBudget;
           const requested = supplied === null ? null : normalizeContextWindowBudget(supplied) ?? currentWindow.requested;
@@ -3916,13 +3924,21 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             budgetOptions = { contextWindowBudget: applied };
           }
         }
+        if (targetOptions && Object.hasOwn(targetOptions, 'compactionPolicy')) {
+          const suppliedPolicy = (targetOptions as { compactionPolicy?: unknown }).compactionPolicy;
+          nextCompaction = suppliedPolicy === null ? null : (normalizeWireCompactionPolicy(suppliedPolicy) ?? currentCompaction);
+          budgetOptions = { ...budgetOptions, compactionPolicy: nextCompaction };
+        }
         if (targetProviderId || budgetOptions) {
           callArgs = [args[0], { ...targetOptions, ...budgetOptions,
             ...(targetProviderId ? { providerId: targetProviderId } : {}),
           }, ...args.slice(2)];
         }
       }
-      const windowRequiresRebuild = nextWindow !== undefined && nextWindow.applied !== currentWindow?.applied;
+      const compactionChanged = nextCompaction !== undefined
+        && JSON.stringify(nextCompaction) !== JSON.stringify(currentCompaction);
+      const windowRequiresRebuild = (nextWindow !== undefined && nextWindow.applied !== currentWindow?.applied)
+        || compactionChanged;
       let isAsyncQuestionAnswer = false;
       if (method === 'send' || method === 'steer') {
         const message = await decodeUserMessage(args[0], (data, ext) => writeAttachment(run, data, ext));
@@ -4033,6 +4049,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (nextProviderId && !run.closing) run.providerId = nextProviderId;
       if (method === 'setModel' && typeof args[0] === 'string' && !run.closing) {
         if (nextWindow) run.contextWindowBudget = nextWindow;
+        if (nextCompaction !== undefined) run.compactionPolicy = nextCompaction;
         const effectiveModel = pluginEngineRun ? (currentPluginEngineModel(run, handle) ?? args[0]) : args[0];
         if (pluginEngineRun && (!run.providerId
           || !deps.pluginEngines?.isOffered(run.providerId, run.controller, effectiveModel))) {

@@ -69,7 +69,7 @@ export function resolveRouteContextWindowBounds(
   const override = model.contextWindowOverride;
   if (source === 'remote' && typeof override === 'number' && Number.isFinite(override) && override > 0) {
     const effective = Math.round(Math.min(override, maxWindow ?? override));
-    return { providerId: sourceProviderId, defaultWindow: effective, maxWindow: effective };
+    return { providerId: sourceProviderId, defaultWindow: effective, maxWindow: maxWindow ?? effective };
   }
   const anchor = maxWindow ?? contextWindow;
   if (anchor === null) return null;

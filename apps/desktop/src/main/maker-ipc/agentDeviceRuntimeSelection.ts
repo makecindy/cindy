@@ -1,11 +1,13 @@
-import type { AgentKind } from '@cindy/maker-core';
+import type { AgentKind, ModelCompactionPolicy } from '@cindy/maker-core';
 import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
+import { readModelCompactionPct, readModelContextLimit } from '../maker-host/model-context-limit-store.js';
 import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
+import { readSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
 import { getSessionEffort, setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { getSessionProvider, hasSessionProvider, normalizeSessionProviderId, setSessionProvider } from '../maker-host/session-provider-store.js';
 import { unbindModelGroupSession } from '../model-groups/sessionBindings.js';
@@ -301,6 +303,22 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         }
       },
     } : undefined;
+    const remoteTargetScope = isProviderShareAgentDeviceId(runtimeStatus.agentDeviceId) && targetProviderId
+      ? runtimeStatus.agentDeviceId
+      : null;
+    const remoteClientCompactionPct = remoteTargetScope && targetProviderId
+      ? readModelCompactionPct(targetProviderId, model, remoteTargetScope)
+      : null;
+    const remoteCompactionPolicy: ModelCompactionPolicy | undefined = remoteTargetScope && targetProviderId
+      ? (remoteClientCompactionPct !== null ? { mode: 'pct', pct: remoteClientCompactionPct } : { mode: 'native' })
+      : undefined;
+    const remoteContextWindowBudget = remoteTargetScope && targetProviderId
+      ? (readSessionContextWindowBudget(sessionId) ?? readModelContextLimit(agentKind, targetProviderId, model, remoteTargetScope))
+      : undefined;
+    const remoteModelSwitchPrefs = {
+      ...(remoteCompactionPolicy ? { compactionPolicy: remoteCompactionPolicy } : {}),
+      ...(remoteContextWindowBudget !== undefined ? { contextWindowBudget: remoteContextWindowBudget } : {}),
+    };
     if (startSelectedDeviceRuntime) {
       const assertCanApply = () => {
         assertRuntimeOwnerCurrent();
@@ -308,7 +326,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       };
       const runtimeAxes = { effort: targetEffort, fastMode: targetFastMode };
       const rebuild = !live || rebuiltForWindow || await live.requiresModelSwitchRebuild(model, {
-        providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes,
+        providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes, ...remoteModelSwitchPrefs,
       });
       await internalOptions.beforeMutation?.();
       assertCanApply();
@@ -323,7 +341,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       } else if (live) {
         try {
           await live.setModel(model, { ...scheduledModelGuard, providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes, remoteRuntimeWireModelId: wireModelId,
-            ...(targetEffort ? { effort: targetEffort } : {}) });
+            ...(targetEffort ? { effort: targetEffort } : {}), ...remoteModelSwitchPrefs });
         } catch (error) {
           await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(live, 'runtime-refresh'));
           throw error;
@@ -333,7 +351,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       const axisOnly = internalOptions.routeExplicit === false &&
         runtimeStatus.model === model && currentProviderId === targetProviderId;
       const rebuild = axisOnly ? false
-        : await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId }) ?? false;
+        : await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId, ...remoteModelSwitchPrefs }) ?? false;
       if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
       assertRuntimeOwnerCurrent();
       assertSharedTaskCurrent.admit();
@@ -345,6 +363,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
           providerId: targetProviderId,
           ...(targetEffort ? { effort: targetEffort } : {}),
           ...(agentKind === 'pi' && atomicSelection?.thinking !== undefined ? { thinkingEnabled: atomicSelection.thinking } : {}),
+          ...remoteModelSwitchPrefs,
         });
         if (atomicSelection) {
           if (targetEffort && (axisOnly || agentKind === 'codex')) await live.setEffort?.(targetEffort);

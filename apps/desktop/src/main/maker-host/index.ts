@@ -2665,7 +2665,9 @@ export function getMaker(): Maker {
       getMaker: () => getMaker(),
       userDataDir: app.getPath('userData'),
       settleContextWindowBudget: (kind, providerId, model, budget) =>
-        resolveConfiguredContextWindow(getActiveCatalog(), kind, providerId, model, budget),
+        resolveConfiguredContextWindow(
+          getActiveCatalog(), kind, providerId, model, budget, undefined, { ignoreHostModelLimit: true },
+        ),
       managedSkills: async () => (await listCindyManagedSkills()).flatMap((skill) =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     });

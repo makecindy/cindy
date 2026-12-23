@@ -3,6 +3,8 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import { createLogger } from '../logger.js';
+import { clearRemoteModelContextPrefs } from '../maker-host/model-context-limit-store.js';
+import { PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from '../../shared/providerShare.js';
 import { withSecurityBoundaryLock } from './crossProcessLock.js';
 
 const log = createLogger('provider-share:guest-prefs');
@@ -199,6 +201,14 @@ function removePrefs(file: string, shareIds: ReadonlySet<string>, guard?: () => 
 }
 
 export function forgetProviderShareGuestPrefs(shareId: string, guard?: () => void): Promise<void> {
+  try {
+    clearRemoteModelContextPrefs(`${PROVIDER_SHARE_AGENT_DEVICE_PREFIX}${shareId}`);
+  } catch (error) {
+    log.warn('remote model context prefs clear failed', {
+      shareId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   const file = currentFile();
   if (!file) return Promise.reject(new Error('Provider share preferences path is unavailable'));
   return removePrefs(file, new Set([shareId]), guard);

@@ -23,6 +23,7 @@ const MODEL_CONTEXT_TARGET_PARAM: HostIpcSchema = {
   type: 'object',
   properties: {
     agent: { type: 'string', enum: BUILTIN_AGENTS },
+    agentDeviceId: { type: 'string', maxLength: 256, optional: true, nullable: true },
     modelId: { type: 'string', nonBlank: true, maxLength: 256 },
     providerId: { type: 'string', nonBlank: true, maxLength: 256 },
     relatedTargets: { type: 'array', items: RELATED_CONTEXT_TARGET_SCHEMA, maxItems: 2, optional: true },

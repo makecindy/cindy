@@ -46,8 +46,11 @@ export function resolveConfiguredContextWindow(
   modelId: string,
   sessionBudget?: number | null,
   verification?: 'required',
+  options?: { ignoreHostModelLimit?: boolean },
 ): number | null {
-  return desktopContextBudget.resolveConfiguredContextWindow(catalog, agent, providerId, modelId, sessionBudget, verification);
+  return desktopContextBudget.resolveConfiguredContextWindow(
+    catalog, agent, providerId, modelId, sessionBudget, verification, options,
+  );
 }
 
 export async function resolveDesktopHandoffWindow(

@@ -56,6 +56,7 @@ import {
   type CodexDownshiftModelRejection,
   type CodexUpstreamCapacitySignal,
   type CodexExtraSpawnConfig,
+  type ModelCompactionPolicy,
   type StartSessionOptions,
   type OneShotOptions,
   type PinnedSkillInvocation,
@@ -4090,10 +4091,20 @@ assertRouteCurrent();
     const contextProviderFor = (providerId: string | null | undefined) =>
       codexContextProviderId(providerId, nativeSubscriptionAccount);
     const initialContextProvider = contextProviderFor(opts.providerId);
+    let mutableCompactionPolicy: ModelCompactionPolicy | undefined = opts.compactionPolicy;
+    const resolveEffectiveCompactionPct = (
+      providerId: string | null | undefined,
+      modelId: string,
+      policy: ModelCompactionPolicy | null | undefined = mutableCompactionPolicy,
+    ): number | null => {
+      if (policy?.mode === 'native') return null;
+      if (policy?.mode === 'pct') return policy.pct;
+      return this.deps.resolveModelCompactionPct?.(contextProviderFor(providerId), modelId) ?? null;
+    };
     let activeTurnModel: string | undefined = opts.model;
     let activeTurnWireModel: string | undefined = opts.model;
     let activeTurnContextLimit = this.deps.resolveModelContextLimit?.(initialContextProvider, opts.model) ?? null;
-    let activeTurnCompactionPct = this.deps.resolveModelCompactionPct?.(initialContextProvider, opts.model) ?? 90;
+    let activeTurnCompactionPct = resolveEffectiveCompactionPct(opts.providerId, opts.model) ?? 90;
     let mutableContextWindowBudget: number | null =
       typeof opts.contextWindowBudget === 'number' && Number.isSafeInteger(opts.contextWindowBudget)
       && opts.contextWindowBudget > 0
@@ -6736,9 +6747,9 @@ assertRouteCurrent();
       return JSON.stringify({ profile, writableDirs: mutableWritableDirs });
     }
 
-    const currentCompactionPct = () => this.deps.resolveModelCompactionPct?.(
-      contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel,
-    ) ?? null;
+    const currentCompactionPct = () => resolveEffectiveCompactionPct(
+      mutableProviderId, mutableCatalogModel ?? mutableModel,
+    );
     const currentContextLimit = (): number | null => {
       if (mutableContextWindowBudget !== null) return mutableContextWindowBudget;
       const limit = this.deps.resolveModelContextLimit?.(contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel);
@@ -14556,12 +14567,15 @@ assertRouteCurrent();
 
       async setModel(
         newModel: string,
-        setOpts?: { providerId?: string | null; contextWindowBudget?: number | null },
+        setOpts?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
       ) {
         if (manualCompact) throw new Error('Cannot switch models while Codex is compacting');
         if (reviewMode) return;
         if (setOpts?.contextWindowBudget !== undefined) {
           mutableContextWindowBudget = setOpts.contextWindowBudget;
+        }
+        if (setOpts?.compactionPolicy !== undefined) {
+          mutableCompactionPolicy = setOpts.compactionPolicy ?? undefined;
         }
         invalidateContextRoute();
         const requiresRebuild = await modelSwitchRequiresRebuild(newModel, setOpts);

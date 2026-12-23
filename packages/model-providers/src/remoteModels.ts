@@ -8,7 +8,16 @@ export function withEffectiveModelContextWindows(provider: ProviderView): Provid
       const limit = model.contextWindowOverride;
       if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0 || limit === model.contextWindow) return model;
       changed = true;
-      return { ...model, contextWindow: limit };
+      const preservedMax = model.contextWindowMax !== undefined
+        ? model.contextWindowMax
+        : model.contextWindowVerified === true && Number.isFinite(model.contextWindow) && model.contextWindow > 0
+          ? model.contextWindow
+          : undefined;
+      return {
+        ...model,
+        contextWindow: limit,
+        ...(preservedMax !== undefined ? { contextWindowMax: preservedMax } : {}),
+      };
     }),
   ]));
   return changed ? { ...provider, models } : provider;
