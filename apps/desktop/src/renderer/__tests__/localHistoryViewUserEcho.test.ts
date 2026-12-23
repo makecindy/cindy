@@ -399,6 +399,43 @@ describe('local history during clear', () => {
     };
     const quiet = { rows: [], busy: false, wakes: 0 };
 
+    it.each(['stopSession', 'closed', 'reconcile', 'completed', 'stopped'])(
+      'removes both aliases of an old task that ends through %s after a clear',
+      async (end) => {
+        const s = sid();
+        await openSession(s);
+        try {
+          start(s, 'old', -500);
+          clearAt(s, 0);
+          start(s, 'new', 100);
+          report(s, 'new', 'completed');
+          expect(state(s).rows).toEqual(['new:completed', 'old:running']);
+
+          if (end === 'stopSession') {
+            window.electronAPI.maker.input.stop = vi.fn(async () => emptyProjection(s));
+            makerChatStore.stopSession(s);
+            await flush();
+          } else if (end === 'closed') {
+            onStatusCb?.({ sessionId: s, status: 'closed' }, OWNER_STAMP);
+          } else if (end === 'reconcile') {
+            const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(s);
+            makerChatStore.seedBackgroundTaskSnapshots(s, [], { staleRunningCandidates });
+          } else {
+            report(s, 'old', end);
+          }
+
+          onEventCb?.({ sessionId: s, event: { type: 'status', source: 'claude-code',
+            data: { isRunning: true, status: 'Working', startedAt: Date.parse(at(200)) } } }, OWNER_STAMP);
+          expect(state(s).rows).toEqual(['new:completed']);
+          const { taskUpdates } = makerChatStore.getSnapshot(s);
+          expect(taskUpdates.has('old')).toBe(false);
+          expect(taskUpdates.has('tool-old')).toBe(false);
+        } finally {
+          makerChatStore.purgeSession(s);
+        }
+      },
+    );
+
     it('keeps live tasks without reviving a finished one when the sidebar list crosses a clear', async () => {
       const s = sid();
       const history = Promise.withResolvers<Awaited<ReturnType<typeof window.electronAPI.localDb.messages.historyView>>>();

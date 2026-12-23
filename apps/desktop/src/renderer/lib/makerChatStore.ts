@@ -3157,10 +3157,9 @@ function appliedClearBoundary(sessionId: string): number | undefined {
 
 function dropEndedClearedTasks(sessionId: string, state: SessionChatState): SessionChatState {
   const clear = currentLocalHistoryClear(sessionId);
-  const boundary = appliedClearBoundary(sessionId);
-  if (!clear || boundary === undefined || !state.taskUpdates) return state;
+  if (!clear || clear.pending || !state.taskUpdates?.size) return state;
   const kept = [...state.taskUpdates].filter(([key, task]) => {
-    if (task.status === 'running' || Date.parse(task.createdAt ?? '') > boundary) return true;
+    if (task.status === 'running' || Date.parse(task.createdAt ?? '') > clear.boundary) return true;
     clear.finishedTaskKeys ??= new Map();
     rememberFinishedTask(clear.finishedTaskKeys, key);
     return false;
@@ -3185,12 +3184,9 @@ function applyLocalHistoryClearPatch(sessionId: string, clearedAt: string): void
   if (current && boundary <= current.boundary) return;
 
   const afterClear = (row: { createdAt?: string }) => Date.parse(row.createdAt ?? '') > boundary;
-  const keepsTask = (task: AgentTaskUpdate) => task.status === 'running' || afterClear(task);
-  const finishedTaskKeys = new Map(current?.finishedTaskKeys);
-  for (const [key, task] of sessions.get(sessionId)?.taskUpdates ?? [])
-    if (!keepsTask(task)) rememberFinishedTask(finishedTaskKeys, key);
   localHistoryClears.set(sessionId, {
-    pending: false, boundary, owner: getDataOwnerGeneration(), received: new Set(), finishedTaskKeys,
+    pending: false, boundary, owner: getDataOwnerGeneration(), received: new Set(),
+    finishedTaskKeys: current?.finishedTaskKeys,
     taskSnapshot: current?.taskSnapshot === 'queued' && backgroundTaskReconcileTimers.has(sessionId) ? 'queued' : undefined,
   });
   noteRendererClearBoundary(sessionId, clearedAt);
@@ -3206,7 +3202,8 @@ function applyLocalHistoryClearPatch(sessionId: string, clearedAt: string): void
   setState(sessionId, state => ({
     ...state,
     messages: state.messages.filter(afterClear),
-    taskUpdates: new Map([...(state.taskUpdates ?? [])].filter(([, task]) => keepsTask(task))),
+    // Reapply task retention when the boundary changes without a task update.
+    taskUpdates: new Map(state.taskUpdates),
     historyWindowIslands: EMPTY_WINDOW_ISLANDS,
     isLoadingMore: false,
     hasMoreMessages: false,
@@ -4626,6 +4623,7 @@ function setState(
   const prev = existing ?? createInitialState();
   let next = updater(prev);
   if (next === prev) return;
+  if (next.taskUpdates !== prev.taskUpdates) next = dropEndedClearedTasks(sessionId, next);
   if (next.hiddenFailure && !next.recoverableError) next = { ...next, hiddenFailure: undefined };
   if (next.errorCanContinue && (!next.error || (!opts.fromInputProjection
     && prev.hiddenFailure?.error !== next.error
@@ -6109,7 +6107,6 @@ function stopRunningAgentTasks(
 }
 
 function reconcileStaleRunningTasks(
-  sessionId: string,
   state: SessionChatState,
   snapshot: ReadonlyArray<{ taskId: string; toolUseId?: string }>,
   candidates: ReadonlySet<string>,
@@ -6143,7 +6140,7 @@ function reconcileStaleRunningTasks(
     next.set(key, stopped);
     changed = true;
   }
-  return changed ? dropEndedClearedTasks(sessionId, { ...state, taskUpdates: next }) : state;
+  return changed ? { ...state, taskUpdates: next } : state;
 }
 
 function isSameAgentTaskAlias(left: AgentTaskUpdate, right: AgentTaskUpdate): boolean {
@@ -6682,14 +6679,6 @@ export function handleStreamEvent(
           Date.parse(update.createdAt ?? '') > clearBoundary)
         merged = { ...merged, createdAt: update.createdAt };
       for (const key of keys) nextMap.set(key, merged);
-      if (clear && clearBoundary !== undefined && merged.status !== 'running' &&
-          Date.parse(merged.createdAt ?? '') <= clearBoundary) {
-        clear.finishedTaskKeys ??= new Map();
-        for (const key of keys) {
-          nextMap.delete(key);
-          rememberFinishedTask(clear.finishedTaskKeys, key);
-        }
-      }
       const wasAlreadyTerminal = existing !== undefined && isFinishedAgentTask(existing);
       const wakesAfterTerminal =
         !wasAlreadyTerminal &&
@@ -9019,7 +9008,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     bumpInteractionReconcileEpoch(sessionId);
     supersedeInputProjectionRequests(sessionId, { supersedeOperations: true });
     flushPendingTextDelta(sessionId);
-    setState(sessionId, state => dropEndedClearedTasks(sessionId, forceFinalizeOnSessionClosed(state)));
+    setState(sessionId, forceFinalizeOnSessionClosed);
   };
   bindIpc(
     window.electronAPI.maker.onStatusChanged,
@@ -19153,7 +19142,7 @@ export const makerChatStore = {
         } as CCAgentStreamEvent);
       }
       if (candidates && candidates.size > 0) {
-        next = reconcileStaleRunningTasks(sessionId, next, tasks, candidates);
+        next = reconcileStaleRunningTasks(next, tasks, candidates);
       }
       const capturedWakeBridge = opts?.reconcileWakeBridge;
       if (capturedWakeBridge && capturedWakeBridge.count > 0 && next.pendingTaskWake > 0) {
