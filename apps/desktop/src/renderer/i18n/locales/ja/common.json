@@ -21404,6 +21404,7 @@
       "confirmDelete": {
         "title": "タスクを削除",
         "description": "このタスクを削除しますか？削除後は復元できません。",
+        "collaborationHint": "協同タスクを削除しても、協同は自動的には終了しません。協同がまだ進行中の場合は、終了する必要があるか先に確認してください。",
         "dirtyWorktreeWarning": "このタスクの worktree には未コミットの変更があります。削除前に git スナップショットとして自動保存されます（ブランチは保持され、git で復元できます）。",
         "gitOperationWorktreeWarning": "このタスクの worktree には進行中の Git 操作または未解決の競合があります。削除前に git スナップショットとして保存されます（ブランチは残るため git で復元できます）。",
         "unknownWorktreeWarning": "このタスクの worktree 状態を確認できませんでした。未コミットの変更がある場合は削除前に保護されます。",
@@ -22896,7 +22897,7 @@
         "manually": "手動",
         "session": "タスク",
         "silentRun": "サイレント実行",
-        "silentRunTooltip": "オンにすると、正常完了時はデフォルトで通知しません。タスク説明で特定条件の通知を求めている場合、AI が条件を満たしたときに自動で上報します。失敗や異常は引き続き通知されます。",
+        "silentRunTooltip": "サイレント実行では、正常な結果はデフォルトで通知されず、Feishu、WeCom、グループにも自動送信されません。タスク説明で特定条件の通知を求めている場合、AI が通知をリクエストできます。失敗は引き続き通知設定に従って通知されますが、同じエラーは復旧するまで再通知されない場合があります。",
         "finishSendToFeishu": "完了時に Feishu Bot に送信",
         "finishSendToWecomGroup": "完了時に WeCom グループへ送信",
         "configWecomGroup": "WeCom グループ通知を設定",

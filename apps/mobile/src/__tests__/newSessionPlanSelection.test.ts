@@ -40,7 +40,7 @@ function openTask(permissionMode: string, preferencesLoaded: boolean) {
     waitHostDraftDefaults: loadPreferences,
     pickAgentDefaultRuntime: ({ agentKind }: { agentKind: string }) => ({ agentKind, model: 'b', effort: 'high', providerId: null }),
     buildMobileModelSections: () => ({ sections: [] }), flattenProviderSections: () => [], flatModelsForUnsupportedHost: () => undefined,
-    hostRuntimeFor: () => null, confirmFullAccessChange: async () => true, saveNewSessionPreferences: async () => {},
+    hostRuntimeFor: () => null, rememberedDraftEffortFor: () => null, confirmFullAccessChange: async () => true, saveNewSessionPreferences: async () => {},
     defaultPermissionModeForNewSessionAgent, resolvePermissionModeForNewSessionAgent, withStartingPermission,
     ...Object.fromEntries(['setPluginEngineChoice', 'setModelGroupChoice', 'setRemoteAgentChoice', 'setAgentPickerOpen',
       'requestHostChoiceWrite', 'persistModelPreferences', 'writeHostModelGroupChoice', 'isSharedTaskPeer'].map((name) => [name, vi.fn()])),

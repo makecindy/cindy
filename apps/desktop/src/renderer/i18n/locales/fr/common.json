@@ -21744,6 +21744,7 @@
       "confirmDelete": {
         "title": "Supprimer la tâche",
         "description": "Supprimer cette tâche ? Cette action est irréversible.",
+        "collaborationHint": "La suppression d'une tâche de collaboration n'arrête pas automatiquement la collaboration. Si la collaboration est toujours en cours, vérifiez d'abord s'il faut l'arrêter.",
         "dirtyWorktreeWarning": "Le worktree de cette tâche contient des modifications non commitées ; elles seront enregistrées sous forme de snapshot git avant la suppression (la branche est conservée et récupérable via git).",
         "gitOperationWorktreeWarning": "Le worktree de cette tâche comporte une opération Git en cours ou des conflits non résolus ; cet état sera enregistré comme instantané git avant la suppression (la branche est conservée et récupérable via git).",
         "unknownWorktreeWarning": "Impossible de vérifier l’état du worktree de cette tâche ; toute modification non validée sera protégée avant la suppression.",
@@ -23299,7 +23300,7 @@
         "manually": "Manuellement",
         "session": "Tâche",
         "silentRun": "Exécution silencieuse",
-        "silentRunTooltip": "Lorsque cette option est activée, les exécutions réussies ne notifient pas par défaut. Si le prompt de la tâche demande une notification dans certaines conditions, l'IA la signalera lorsqu'elles sont remplies. Les échecs et les erreurs sont toujours notifiés.",
+        "silentRunTooltip": "En exécution silencieuse, les résultats réussis ne sont par défaut ni notifiés ni envoyés automatiquement à Feishu, WeCom ou aux groupes. Si le prompt de la tâche demande une notification dans certaines conditions, l'IA peut demander une notification. Les échecs restent notifiés selon les réglages de notification ; une même erreur peut ne pas être signalée à nouveau tant qu'elle n'est pas résolue.",
         "finishSendToFeishu": "Envoyer le résultat à FeishuBot",
         "finishSendToWecomGroup": "Envoyer le résultat au groupe WeCom",
         "configWecomGroup": "Configurer les notifications du groupe WeCom",

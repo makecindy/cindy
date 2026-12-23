@@ -1,4 +1,4 @@
-import { reconcileNewSessionCatalogDraft, reconcileNewSessionSubmitDraft, revalidateNewSessionDraftAfterAuth, restoreNewSessionFastPreference } from '@/session/newSessionRuntimeReconciliation';
+import { reconcileNewSessionCatalogDraft, reconcileNewSessionSubmitDraft, revalidateNewSessionDraftAfterAuth, restoreNewSessionEffortPreference, restoreNewSessionFastPreference } from '@/session/newSessionRuntimeReconciliation';
 import { buildComposerPaletteCacheKey } from '@/session/composerPaletteCache';
 import { newSessionDraft } from './fixtures/newSession';
 import { modelNeedsReselection } from '../session/modelReselection';
@@ -612,6 +612,34 @@ describe('pickAgentDefaultRuntime', () => {
     expect(runtime).toEqual({ agentKind: 'codex', model: 'gpt-5.4', effort: 'high', providerId: 'prov-gpt-5.4' });
   });
 
+  it('prefers the remembered model effort over the host draft effort', () => {
+    const runtime = pickAgentDefaultRuntime({ providers: ([modelRow('gpt-5.4', ['low', 'medium', 'high'], 'medium')]).map((row: ProviderModelRow) => row.provider),
+      agentKind: 'codex',
+      hostRuntime: hostRuntime('codex', 'gpt-5.4', { effort: 'medium' }),
+      modelRows: [modelRow('gpt-5.4', ['low', 'medium', 'high'], 'medium')],
+      currentEffort: 'medium',
+      catalogReady: true,
+      getRememberedEffort: (_agent, _provider, model) => model === 'gpt-5.4' ? 'high' : undefined,
+    });
+    expect(runtime).toEqual({ agentKind: 'codex', model: 'gpt-5.4', effort: 'high', providerId: 'prov-gpt-5.4' });
+  });
+
+  it('rejects a remembered effort unsupported by the flat model in the recent-default branch', () => {
+    const flat = (id: string, efforts: string[], defaultEffort: string): MobileModelOption => ({
+      id, label: id, efforts, effortDisplayNames: {}, defaultEffort, supportsFastMode: false,
+    } as MobileModelOption);
+    const runtime = pickAgentDefaultRuntime({ providers: [],
+      agentKind: 'claude-code',
+      hostRuntime: hostRuntime('claude-code', 'a', { effort: 'medium' }),
+      modelRows: [],
+      currentEffort: 'medium',
+      catalogReady: false,
+      flatModels: [flat('a', ['low', 'medium'], 'medium')],
+      getRememberedEffort: () => 'high',
+    });
+    expect(runtime).toEqual({ agentKind: 'claude-code', model: 'a', effort: 'medium', providerId: null });
+  });
+
   it('reconciles the recent effort down to the model default when unsupported', () => {
     const runtime = pickAgentDefaultRuntime({ providers: ([modelRow('gpt-5.4', ['low', 'medium'], 'low')]).map((row: ProviderModelRow) => row.provider),
       agentKind: 'codex',
@@ -1009,6 +1037,35 @@ describe('resolveNewSessionAutoDefault', () => {
         providerId: 'prov-gpt-5.4',
       },
     });
+  });
+
+  it('prefers the remembered model effort over the host default effort', () => {
+    const result = resolveNewSessionAutoDefault({ providers: ([modelRow('gpt-5.4', ['low', 'medium', 'high'], 'medium')]).map((row: ProviderModelRow) => row.provider),
+      ...baseInput,
+      rowsAgentKind: 'codex',
+      hostRuntime: hostRuntime('codex', 'gpt-5.4', { effort: 'medium' }),
+      modelRows: [modelRow('gpt-5.4', ['low', 'medium', 'high'], 'medium')],
+      getRememberedEffort: (_agent, _provider, model) => model === 'gpt-5.4' ? 'high' : undefined,
+    });
+    expect(result?.patch).toMatchObject({ model: 'gpt-5.4', effort: 'high' });
+  });
+
+  it('validates the remembered effort against flat capability models instead of accepting it', () => {
+    const flat: MobileModelOption = {
+      id: 'gpt-5.4', label: 'GPT', efforts: ['low', 'medium'], effortDisplayNames: {},
+      defaultEffort: 'medium', supportsFastMode: false,
+    };
+    const result = resolveNewSessionAutoDefault({
+      providers: [],
+      ...baseInput,
+      rowsAgentKind: 'codex',
+      hostRuntime: hostRuntime('codex', 'gpt-5.4', { effort: 'medium' }),
+      modelRows: [],
+      catalogReady: false,
+      availableModels: [flat],
+      getRememberedEffort: (_agent, _provider, model) => model === 'gpt-5.4' ? 'high' : undefined,
+    });
+    expect(result?.patch).toMatchObject({ model: 'gpt-5.4', effort: 'medium' });
   });
 
   it('intent ①a: a host default is the only default — task history no longer steers it', () => {
@@ -2765,6 +2822,68 @@ describe('fast memory restore wiring (source locks)', () => {
     draft.fastMode = false;
     restore();
     expect(draft.fastMode).toBe(false);
+  });
+});
+
+describe('effort memory restore', () => {
+  it('applies remembered effort after hydration only for an untouched supported model', () => {
+    const rows = flattenProviderSections(buildMobileModelSections({
+      agentKind: 'codex', providers: [{
+        id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'],
+        source: 'builtin', auth: { method: 'oauth' },
+        routing: { codex: { upstream: 'https://example.test', authStrategy: 'oauth-passthrough' } },
+        models: { codex: [{ id: 'gpt', name: 'GPT', contextWindow: 1000,
+          efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }] },
+      }],
+    }).sections);
+    let draft = newSessionDraft({ agentKind: 'codex', model: 'gpt', providerId: 'openai', effort: 'medium' });
+    let remembered: string | undefined = 'high';
+    let touched = false;
+    const restore = () => restoreNewSessionEffortPreference({
+      selectedDeviceId: 'host', draft, activeSourceId: 'openai', modelRows: rows,
+      draftMemory: { getEffort: () => remembered }, userTouched: touched,
+      setDraft: update => { draft = typeof update === 'function' ? update(draft) : update; },
+    });
+    restore();
+    expect(draft.effort).toBe('high');
+    remembered = undefined;
+    draft = { ...draft, effort: 'medium' };
+    touched = true;
+    restore();
+    expect(draft.effort).toBe('medium');
+    touched = false;
+    remembered = 'low';
+    restore();
+    expect(draft.effort).toBe('low');
+  });
+
+  it('validates remembered effort against flat capability models when catalog rows are unavailable', () => {
+    const availableModels = [{
+      id: 'gpt', label: 'GPT', efforts: ['low', 'medium'], effortDisplayNames: {},
+      defaultEffort: 'medium', supportsFastMode: false,
+    }] as MobileModelOption[];
+    let draft = newSessionDraft({ agentKind: 'codex', model: 'gpt', providerId: 'openai', effort: 'medium' });
+    let remembered: string | undefined = 'high';
+    const restore = () => restoreNewSessionEffortPreference({
+      selectedDeviceId: 'host', draft, activeSourceId: 'openai', modelRows: [], availableModels,
+      draftMemory: { getEffort: () => remembered }, userTouched: false,
+      setDraft: update => { draft = typeof update === 'function' ? update(draft) : update; },
+    });
+    restore();
+    expect(draft.effort).toBe('medium');
+    remembered = 'low';
+    restore();
+    expect(draft.effort).toBe('low');
+  });
+
+  it('defers effort restoration when neither catalog rows nor flat capability models are known', () => {
+    let draft = newSessionDraft({ agentKind: 'codex', model: 'gpt', providerId: 'openai', effort: 'medium' });
+    restoreNewSessionEffortPreference({
+      selectedDeviceId: 'host', draft, activeSourceId: 'openai', modelRows: [], availableModels: [],
+      draftMemory: { getEffort: () => 'high' }, userTouched: false,
+      setDraft: update => { draft = typeof update === 'function' ? update(draft) : update; },
+    });
+    expect(draft.effort).toBe('medium');
   });
 });
 
