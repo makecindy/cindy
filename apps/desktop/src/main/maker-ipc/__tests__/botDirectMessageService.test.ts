@@ -1764,6 +1764,22 @@ describe('cross-device teammate messages', () => {
     }
   });
 
+  it('prefers a durable recipient receipt over an unavailable queue snapshot', async () => {
+    failResponse = true;
+    const sent = await atLeft(() => left.messageAgent({ callerSessionId: 'a-main', targetBotId: 'right::bot-b', message: 'lost receipt' }));
+    rightDb.prepare("UPDATE bot_direct_messages SET delivery_status='pending'").run();
+    const hasQueuedDelivery = vi.fn(async () => true);
+    const awaitQueuePersistence = vi.fn(async () => { throw new Error('queue snapshot unavailable'); });
+    const reader = createBotDirectMessageService({ dispatch: rightDispatch, hasQueuedDelivery, awaitQueuePersistence });
+    const input = { controllerDeviceId: 'left', senderBotId: 'bot-a', targetBotId: 'bot-b', messageId: sent.messageId! };
+    expect(await atRight(() => reader.readRemoteReceipt(input))).toMatchObject({ accepted: true });
+    expect(hasQueuedDelivery).not.toHaveBeenCalled();
+    expect(awaitQueuePersistence).not.toHaveBeenCalled();
+    rightDb.prepare("DELETE FROM messages WHERE session_id='b-main' AND role='user'").run();
+    expect(await atRight(() => reader.readRemoteReceipt(input))).toMatchObject({ accepted: null });
+    expect(awaitQueuePersistence).toHaveBeenCalledOnce();
+  });
+
   it('retains unknown budget when a peer has no durable acceptance and allows a new thread after idle expiry', async () => {
     failResponse = true;
     const sent = await atLeft(() => left.messageAgent({ callerSessionId: 'a-main', targetBotId: 'right::bot-b', message: 'uncertain' }));
