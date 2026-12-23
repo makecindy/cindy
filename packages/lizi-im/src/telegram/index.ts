@@ -112,6 +112,8 @@ type CardActionHandler = (e: IMCardActionEvent) => void;
 type StatusHandler = (s: IMStatus) => void;
 type GroupWindowHandler = (entry: TelegramGroupWindowEntry) => void;
 
+const CONSUMED_REPLY_TARGETS_MAX = 512;
+
 type ReplyTargetLease = { userId: string; messageId: string } | null;
 type LeasedReplyTarget = { params: TelegramReplyParams; lease: ReplyTargetLease };
 
@@ -390,6 +392,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private readonly inflightUpdates = new Map<symbol, number>();
   private readonly pendingReplyTargets = new Map<string, Array<{ id: string; at: number }>>();
   private readonly turnReplyTargets = new Map<string, string>();
+  private readonly consumedReplyTargets = new Set<string>();
   private readonly activeStreamRounds = new Map<string, number>();
   private readonly outboundTurns = new Map<string, { userId: string; replyTargetId: string | null }>();
   private readonly activeOutboundTurns = new Map<string, number>();
@@ -474,6 +477,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     this.clearAllTypingLoops();
     this.pendingReplyTargets.clear();
     this.turnReplyTargets.clear();
+    this.consumedReplyTargets.clear();
     this.clearOutboundTurns();
     this.groupMediaPool.clear();
     this.mergedSiblingIdsByTrigger.clear();
@@ -526,6 +530,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     this.clearAllTypingLoops();
     this.pendingReplyTargets.clear();
     this.turnReplyTargets.clear();
+    this.consumedReplyTargets.clear();
     this.clearOutboundTurns();
     this.groupMediaPool.clear();
     this.mergedSiblingIdsByTrigger.clear();
@@ -1255,7 +1260,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       reuseReplyTarget: boolean | undefined,
       send: (replyTargetId: string | null | undefined) => Promise<T>,
     ): Promise<T> => {
-      const unsentReply = reuseReplyTarget ? null : firstFrameReply;
+      const unsentReply =
+        reuseReplyTarget || !firstFrameReply ? null : this.liveHeldReply(firstFrameReply);
       const unsentTargetId = unsentReply ? (unsentReply.lease?.messageId ?? null) : undefined;
       const sent = await send(reuseReplyTarget ? round.replyTargetId : unsentTargetId);
       if (sent !== null && unsentReply) this.commitReplyTarget(unsentReply.lease);
@@ -1272,7 +1278,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
             userId,
             markdown,
             undefined,
-            { recordEcho: false, rateLimit: 'throw', leased: firstFrameReply },
+            { recordEcho: false, rateLimit: 'throw', leased: this.liveHeldReply(firstFrameReply) },
           );
           return messageId;
         },
@@ -2614,10 +2620,28 @@ export class TelegramIM extends BaseIM implements ChannelIM {
 
   private commitReplyTarget(lease: ReplyTargetLease): void {
     if (!lease) return;
-    if (this.turnReplyTargets.get(lease.userId) !== lease.messageId) return;
     const keepForAll =
       decodeLaneUserId(lease.userId) !== null && this.behaviorOf().replyQuoteGroup === 'all';
-    if (!keepForAll) this.turnReplyTargets.delete(lease.userId);
+    if (keepForAll) return;
+    this.markReplyTargetConsumed(lease);
+    if (this.turnReplyTargets.get(lease.userId) === lease.messageId) {
+      this.turnReplyTargets.delete(lease.userId);
+    }
+  }
+
+  private markReplyTargetConsumed(lease: NonNullable<ReplyTargetLease>): void {
+    this.consumedReplyTargets.add(`${lease.userId}\u0000${lease.messageId}`);
+    if (this.consumedReplyTargets.size <= CONSUMED_REPLY_TARGETS_MAX) return;
+    const oldest = this.consumedReplyTargets.values().next().value;
+    if (oldest !== undefined) this.consumedReplyTargets.delete(oldest);
+  }
+
+  private liveHeldReply(held: LeasedReplyTarget): LeasedReplyTarget {
+    const { lease } = held;
+    if (!lease || !this.consumedReplyTargets.has(`${lease.userId}\u0000${lease.messageId}`)) {
+      return held;
+    }
+    return { params: {}, lease: null };
   }
 
 
@@ -3079,6 +3103,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     this.clearAllTypingLoops();
     this.pendingReplyTargets.clear();
     this.turnReplyTargets.clear();
+    this.consumedReplyTargets.clear();
     this.clearOutboundTurns();
     await this.stopPolling();
     this.ensureOfflineOrRemoveToken();

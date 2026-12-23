@@ -2149,6 +2149,50 @@ describe('TelegramIM', () => {
       },
     );
 
+    it.each([true, false])(
+      '首帧被限流后引用被同群另一条消息用掉(Rich 可用=%s): 终稿不再引用同一条',
+      async (richAvailable) => {
+        const lane = await twoAskers();
+        if (!richAvailable) {
+          const originalCall = api.call.bind(api);
+          api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+            if (method === 'sendRichMessage') throw new TelegramApiError(method, 404, 'Not Found');
+            return originalCall(method, params, signal);
+          }) as FakeApi['call'];
+        }
+        const turnA = richAvailable ? undefined : im.beginOutboundTurn(lane);
+        const mark = api.calls.length;
+        api.failNextCall('sendMessage', flood());
+        const a = await im.startStreamingText(lane, 'A 首帧', turnA ? { turn: turnA } : undefined);
+        await im.sendText(lane, 'A 的提示');
+        await a.finalize('A 的答案');
+        expect(quotedSince(mark)).toEqual([
+          ['sendMessage', 60],
+          ['sendMessage', 60],
+          [richAvailable ? 'sendRichMessage' : 'sendMessage', undefined],
+        ]);
+      },
+    );
+
+    it('首帧被限流后引用被同群另一条消息用掉: 首帧重发也不再引用同一条', async () => {
+      const lane = await twoAskers();
+      const turnA = im.beginOutboundTurn(lane);
+      const mark = api.calls.length;
+      vi.useFakeTimers();
+      try {
+        api.failNextCall('sendMessage', flood());
+        const startingA = im.startStreamingText(lane, 'A 首帧', { turn: turnA });
+        await vi.advanceTimersByTimeAsync(0);
+        await im.sendText(lane, 'A 的提示');
+        await vi.advanceTimersByTimeAsync(22_000);
+        const a = await startingA;
+        expect(quotedSince(mark).map(([, id]) => id)).toEqual([60, 60, undefined]);
+        a.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('引用已被同轮用掉: 重发不再引用, 也不借用另一轮', async () => {
       const lane = await twoAskers();
       const turnA = im.beginOutboundTurn(lane);
