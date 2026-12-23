@@ -721,9 +721,18 @@ export function buildLocalHandlerHeaders(
     route.routing.authStrategy === 'api-key-header' ||
     route.routing.authStrategy === 'oauth-token' ||
     route.routing.authStrategy === 'provider-oauth-header';
-  let headers: Record<string, string> = withProviderAppAttribution(route.routing.upstream, hostManagedAuth
-    ? withoutClientAuthHeaders(route.routing.headerOverride)
-    : { ...(route.routing.headerOverride ?? {}) }, {}, route.routing.headerDelete);
+  const initialHeaders = mergeHeadersCaseInsensitive(
+    {},
+    hostManagedAuth
+      ? withoutClientAuthHeaders(route.routing.headerOverride)
+      : (route.routing.headerOverride ?? {}),
+  );
+  let headers: Record<string, string> = withProviderAppAttribution(
+    route.routing.upstream,
+    initialHeaders,
+    {},
+    route.routing.headerDelete,
+  );
   const headerDelete = new Set(route.routing.headerDelete ?? []);
   switch (route.routing.authStrategy) {
     case 'none':

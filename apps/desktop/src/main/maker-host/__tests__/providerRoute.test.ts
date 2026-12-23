@@ -1176,6 +1176,7 @@ describe('Codex 自定义请求头覆盖 CODEX_ACCOUNT_HEADERS 边界', () => {
           authStrategy: 'oauth-token',
           wireProtocol: 'openai-chat',
           headerOverride: {
+            originator: 'stale-lower',
             Originator: 'codex_cli_rs',
           },
         },
@@ -1190,6 +1191,34 @@ describe('Codex 自定义请求头覆盖 CODEX_ACCOUNT_HEADERS 边界', () => {
         authorization: 'Bearer oauth-live-token',
       },
       headerDelete: ['chatgpt-account-id', 'openai-beta', 'session_id'],
+    });
+
+    const noneDup = buildLocalHandlerHeaders(
+      {
+        providerId: 'none-bridge',
+        providerSource: 'user',
+        routing: {
+          upstream: 'http://127.0.0.1:4000/v1',
+          authStrategy: 'none',
+          wireProtocol: 'openai-chat',
+          headerOverride: {
+            originator: 'stale-lower',
+            Originator: 'codex_cli_rs',
+            'x-tenant': 'a',
+            'X-Tenant': 'b',
+          },
+        },
+        apiKey: null,
+        oauthToken: null,
+      },
+      'codex',
+    );
+    expect(noneDup).toEqual({
+      headers: {
+        Originator: 'codex_cli_rs',
+        'X-Tenant': 'b',
+      },
+      headerDelete: ['authorization', 'x-api-key', 'chatgpt-account-id', 'openai-beta', 'session_id'],
     });
   });
 
