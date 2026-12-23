@@ -405,7 +405,7 @@ export class ShellSession {
         if (this.opts.isAllowedCwd(next)) this.cwd = next;
         else {
           this.cwd = this.opts.workingDir;
-          resetNote = `\nShell cwd was reset to ${this.opts.workingDir}`;
+          resetNote = `\nShell working directory was outside the project and was reset to the project directory: ${this.opts.workingDir}`;
         }
       }
     } catch {
