@@ -14,6 +14,8 @@ import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { ChatInput } from '../ChatInput';
+import { getComposerVimSnapshot, setComposerVimEnabled } from '../composerVim';
+import { shouldBrowserCommentHandleHostEscape } from '@/features/right-sidebar/plugins/web-browser/lib/browserCommentEscape';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import type { SlashCommandPalette } from '../SlashCommandPalette';
 import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
@@ -159,7 +161,7 @@ const api: any = new Proxy({}, { get: (_obj, key) => {
   if (key === 'setModel') return h.setModel;
   if (key === 'uploadChatFolder') return h.uploadChatFolder;
   if (key === 'cacheImageFromBuffer') return h.cacheImageFromBuffer;
-  if (key === 'getFilePath') return (file: File) => file.name === 'pack.cindy' ? '/test/pack.cindy' : '/controller/docs';
+  if (key === 'getFilePath') return (file: File) => file.name === 'shot.png' ? '' : file.name === 'pack.cindy' ? '/test/pack.cindy' : '/controller/docs';
   if (key === 'listAgentSkills') return h.listAgentSkills;
   if (key === 'listDesktopCommands') return async () => ({ success: true, commands: h.desktopCommands });
   if (key === 'listAgentCommands') return async () => ({ success: true, commands: [] });
@@ -258,6 +260,22 @@ it('reports a leading slash when pasted over selected draft text', async () => {
   } });
   expect(onComposerTyping).toHaveBeenCalledWith(true);
   expect(h.editor!.getText()).toBe('/help');
+});
+
+it('preserves text with a null image item and routes only actual clipboard files to attachments', async () => {
+  supplyRangeGeometry();
+  const { props } = renderComposer();
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const paste = (file: File | null, text: string) => fireEvent.paste(h.editor!.view.dom, { clipboardData: {
+    items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }],
+    getData: (format: string) => format === 'text/plain' ? text : '',
+  } });
+  paste(null, 'keep me');
+  expect(h.editor!.getText()).toBe('keep me');
+  expect(props.attachmentState.addClipboardImage).not.toHaveBeenCalled();
+  const shot = new File([], 'shot.png', { type: 'image/png' });
+  paste(shot, '');
+  expect(props.attachmentState.addClipboardImage).toHaveBeenCalledWith(shot);
 });
 
 it('sends arbitrarily many task links without warning and caps raw message-anchor hydration at 8', async () => {
@@ -638,6 +656,49 @@ it('focuses the editor for each new focus request, not on mount or a repeated va
   outside.remove();
 });
 
+it('focuses at the end once when focusOnOpen becomes active without stealing focus later', async () => {
+  supplyRangeGeometry();
+  saveDraft('composer-regression', { text: plainTextToTiptapDoc('follow-up question'), attachments: [] });
+  const outside = document.body.appendChild(document.createElement('button'));
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+
+  const view = renderComposer({ disableAutofocus: true, focusOnOpen: false });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  expect(h.editor!.isFocused).toBe(false);
+  expect(document.activeElement).toBe(outside);
+
+  view.rerender(<ChatInput {...view.props} disableAutofocus={false} focusOnOpen />);
+  await waitFor(() => expect(h.editor!.isFocused).toBe(true));
+  expect(document.activeElement).toBe(h.editor!.view.dom);
+  expect(h.editor!.state.selection.from).toBe(h.editor!.state.doc.content.size - 1);
+
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+  expect(h.editor!.isFocused).toBe(false);
+
+  view.rerender(<ChatInput {...view.props} disableAutofocus={false} focusOnOpen={false} />);
+  view.rerender(<ChatInput {...view.props} disableAutofocus={false} focusOnOpen />);
+  expect(h.editor!.isFocused).toBe(false);
+  expect(document.activeElement).toBe(outside);
+  outside.remove();
+});
+
+it('moves focus synchronously on initial mount when focusOnOpen is enabled', () => {
+  supplyRangeGeometry();
+  saveDraft('composer-regression', { text: plainTextToTiptapDoc('follow-up question'), attachments: [] });
+  const outside = document.body.appendChild(document.createElement('button'));
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+
+  renderComposer({ disableAutofocus: false, focusOnOpen: true });
+  expect(h.editor).not.toBeNull();
+  expect(h.editor!.isFocused).toBe(true);
+  expect(document.activeElement).toBe(h.editor!.view.dom);
+  expect(h.editor!.state.selection.from).toBe(h.editor!.state.doc.content.size - 1);
+  outside.remove();
+});
+
 it('does not rehydrate an empty stored document when voice busy state changes', async () => {
   saveDraft('composer-regression', { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [] });
   const view = renderComposer();
@@ -989,6 +1050,71 @@ it('returns focus to the editor after choosing a model from the real selector', 
   await waitFor(() => expect(document.activeElement).toBe(h.editor!.view.dom));
 });
 
+it.each(['idle', 'voice', 'at', 'slash', 'vim', 'vim-pending', 'queue', 'stop'] as const)(
+  'routes real composer Escape to page comments only when idle (%s)',
+  async (consumer) => {
+    supplyRangeGeometry();
+    const onStop = vi.fn();
+    const onQueueEditCancel = vi.fn();
+    if (consumer === 'voice') h.listening = true;
+    if (consumer === 'at') h.atPanelStandin = true;
+    renderComposer({
+      isStreaming: consumer === 'stop', onStop,
+      queueEditingClientId: consumer === 'queue' ? 'queued-message' : null,
+      onQueueEditCancel,
+    });
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    if (consumer === 'at') {
+      fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+      await screen.findByRole('textbox', { name: 'newChat.atMention.typeToSearchFiles' });
+    }
+    if (consumer === 'slash') {
+      await act(async () => {
+        h.editor!.commands.setContent('<p>/unknown</p>');
+        h.editor!.commands.setTextSelection(9);
+      });
+      await screen.findByTestId('test-slash-palette');
+    }
+    if (consumer === 'vim' || consumer === 'vim-pending') {
+      act(() => setComposerVimEnabled(h.editor!.view, true));
+      expect(getComposerVimSnapshot(h.editor!.state).mode).toBe('insert');
+      if (consumer === 'vim-pending') {
+        fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', keyCode: 27 });
+        fireEvent.keyDown(h.editor!.view.dom, { key: 'g' });
+        expect(getComposerVimSnapshot(h.editor!.state).pendingKeys).toBe('g');
+      }
+    }
+    h.editor!.view.dom.focus();
+    let browserHandlesEscape: boolean | undefined;
+    const listener = (event: KeyboardEvent) => {
+      browserHandlesEscape = shouldBrowserCommentHandleHostEscape(event, {
+        root: null, wrapper: null, chromeOverlayOpen: false,
+      });
+    };
+    document.addEventListener('keydown', listener);
+    try {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true,
+      });
+      await act(async () => { h.editor!.view.dom.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(true);
+      expect(browserHandlesEscape).toBe(consumer === 'idle');
+      expect(h.cancel).toHaveBeenCalledTimes(consumer === 'voice' ? 1 : 0);
+      expect(onStop).toHaveBeenCalledTimes(consumer === 'stop' ? 1 : 0);
+      expect(onQueueEditCancel).toHaveBeenCalledTimes(consumer === 'queue' ? 1 : 0);
+      if (consumer === 'slash') expect(screen.queryByTestId('test-slash-palette')).toBeNull();
+      if (consumer === 'at') expect(screen.queryByRole('textbox', { name: 'newChat.atMention.typeToSearchFiles' })).toBeNull();
+      if (consumer === 'vim' || consumer === 'vim-pending') {
+        expect(getComposerVimSnapshot(h.editor!.state).mode).toBe('normal');
+        expect(getComposerVimSnapshot(h.editor!.state).pendingKeys).toBe('');
+      }
+    } finally {
+      document.removeEventListener('keydown', listener);
+      h.atPanelStandin = false;
+    }
+  },
+);
+
 it('defers Escape on top-level surfaces and cancels voice once from the editor', async () => {
   h.listening = true;
   renderComposer();
@@ -1192,7 +1318,7 @@ it('shows the buddy Skill name and submits the selected invocation for each same
     });
     await waitFor(() => expect(h.editor!.getText().trim()).toBe(`/${invocation}`));
     if (invocation === buddyCommand) {
-      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')?.textContent).toBe(`${buddyName}:`);
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')?.textContent?.replaceAll('\u00a0', ' ')).toBe(`${buddyName}:`);
     } else {
       expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')).toBeNull();
     }

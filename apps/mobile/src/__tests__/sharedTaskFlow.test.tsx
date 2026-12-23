@@ -9,9 +9,10 @@ import { ApiError } from '@/api/client';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { palettes, type ThemeMode } from '@/theme/tokens';
 import { compositeFill, contrastRatio } from './wallpaperContrast';
-import { wallpaperReadingFill } from '@/theme/wallpaper';
+import { wallpaperReadingFill, type WallpaperChoice } from '@/theme/wallpaper';
 import { Platform } from 'react-native';
 import { clearSharedTaskInvitationIntent, receiveSharedTaskInvitationIntent, getPendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
+import { onSharedTaskMembershipChanged } from '@/device-link/sharedTaskMembershipSignal';
 import SharedSessionScreen from '../../app/shared-session';
 
 const h = vi.hoisted(() => ({
@@ -19,7 +20,7 @@ const h = vi.hoisted(() => ({
   params: {} as { sessionId?: string; deviceId?: string; sharedTaskId?: string; expectedOwnedSharedTaskId?: string; mode?: string }, generation: 1,
   router: { replace: vi.fn(), push: vi.fn() }, alert: vi.fn(), revoked: vi.fn(),
   link: { sharedTaskAvailable: true, invoke: vi.fn(), openLink: vi.fn(), closeLink: vi.fn(), readDeviceList: vi.fn() },
-  api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn(), isPrivateOwner: vi.fn(), transportBlockReason: vi.fn(), transportPolicy: vi.fn() },
+  api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn(), isPrivateOwner: vi.fn(), noteHostClosed: vi.fn(), transportBlockReason: vi.fn(), transportPolicy: vi.fn() },
   store: { getSessions: vi.fn(), removeDevice: vi.fn(), setDeviceSessions: vi.fn(), upsertDeviceSession: vi.fn() },
   t: (key: string, options?: { title?: string; link?: string }) => key === 'sharedTask.invitationMessage' ? `Join “${options?.title}”\n${options?.link}\nOpen the link, or paste it into Join Shared Task in Cindy.` : options?.title ? key + ':' + options.title : key,
 }));
@@ -84,7 +85,7 @@ vi.mock('@/theme/wallpaper', async importOriginal => ({
   ...await importOriginal<typeof import('@/theme/wallpaper')>(),
   useWallpaper: () => ({ selected: h.selected, appearance: { visibility: 100, blur: 0 } }),
 }));
-vi.mock('@/theme/WallpaperBackdrop', () => ({ WallpaperBackdrop: () => createElement('i', { 'data-testid': 'wallpaper' }) }));
+vi.mock('@/theme/WallpaperBackdrop', () => ({ WallpaperBackdrop: ({ choice }: { choice?: WallpaperChoice }) => createElement('i', { 'data-testid': 'wallpaper', 'data-visibility': choice?.appearance?.visibility }) }));
 let element: HTMLDivElement;
 let root: Root;
 const detail = { sharedTaskId: 'shared', sessionId: 'task', hostDeviceId: 'desktop', status: 'active', title: 'Design review', memberLabels: [{ memberId: 'member', displayName: 'Guest' }] };
@@ -129,7 +130,7 @@ it.each(['dark', 'light'] as const)('keeps the native iOS shared-task header tra
   }
 });
 
-it.each(['dark', 'light'] as const)('backs Android shared-task management content in %s mode', async mode => {
+it.each(['dark', 'light'] as const)('keeps Android management readable on a continuous wallpaper in %s mode', async mode => {
   h.mode = mode; h.params = { mode: 'manage' };
   h.api.list.mockResolvedValue([owned('Owned report'), { ...owned('Already joined'), ownerAccountId: 'other' }]);
   const fill = wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 });
@@ -149,13 +150,12 @@ it.each(['dark', 'light'] as const)('backs Android shared-task management conten
         const text = [...element.querySelectorAll('span')].find(span => span.textContent === label)!;
         expect(text, label).toBeTruthy();
         const backing = text.closest<HTMLElement>(`[data-fill="${fill}"]`);
-        expect(Boolean(backing), label).toBe(selected === 'custom');
-        if (backing) {
-          const frame = mode === 'dark' ? '#ffffff' : '#000000';
-          expect(contrastRatio(text.dataset.ink!, compositeFill(backing.dataset.fill, frame)), label).toBeGreaterThanOrEqual(4.5);
-        }
+        expect(backing, label).toBeNull();
+        const frame = mode === 'dark' ? '#ffffff' : '#000000';
+        expect(contrastRatio(text.dataset.ink!, selected === 'custom' ? compositeFill(fill, frame) : palettes[mode].surface), label).toBeGreaterThanOrEqual(4.5);
       }
       expect(element.querySelector('main')!.closest(`[data-fill="${fill}"]`)).toBeNull();
+      expect(element.querySelector('[data-testid="wallpaper"]')?.getAttribute('data-visibility')).toBe(selected === 'custom' ? '6' : '100');
     }
   }
   h.selected = 'custom'; h.params = {};
@@ -164,6 +164,26 @@ it.each(['dark', 'light'] as const)('backs Android shared-task management conten
   expect(intro.closest(`[data-fill="${fill}"]`)).toBeTruthy();
 
 });
+it.each([
+  ['ios', 'light'], ['ios', 'dark'], ['android', 'light'], ['android', 'dark'],
+] as const)('keeps empty management and admission usable without a page panel on %s in %s mode', async (platform, mode) => {
+  Platform.OS = platform; h.mode = mode; h.selected = 'custom'; h.params = { mode: 'manage' };
+  await render();
+  const fill = wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 });
+  for (const key of ['sharedTask.title', 'sharedTask.ownedEmptyTitle', 'sharedTask.ownedEmptyHint']) {
+    const text = [...element.querySelectorAll('span')].find(span => span.textContent === key)!;
+    expect(text, key).toBeTruthy();
+    expect(text.closest(`[data-fill="${fill}"]`)).toBeNull();
+  }
+  await click('sharedTask.joinedTab');
+  expect(element.textContent).toContain('sharedTask.joinedEmptyTitle');
+  await click('sharedTask.join');
+  expect(element.querySelector('[role="dialog"]')).toBeTruthy();
+  await click('sharedTask.cancelOperation');
+  expect(element.querySelector('[role="dialog"]')).toBeNull();
+  expect(element.textContent).toContain('sharedTask.joinedEmptyTitle');
+});
+
 it.each(['cindy-make', 'cindy-make-merge'])('hides cold %s shares from both account management lists', async source => {
   h.params = { mode: 'manage' };
   let shares = [owned('Legacy owned'), { ...owned('Legacy joined'), ownerAccountId: 'other' }];
@@ -520,6 +540,34 @@ it.each([false, true])('closes only confirmed owned tasks and retains failures f
   expect(element.textContent).toContain('sharedTask.closeFailedToast');
   expect(element.textContent).toContain('two'); expect(element.textContent).not.toContain('one');
 });
+it('falls back to host-device close when ordinary close requires host membership and keeps failures when host is offline', async () => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  const onlineOtherOrigin = { ...owned('other-origin-online'), hostDeviceId: 'desktop-online', sessionSource: 'desktop' };
+  const offlineOtherOrigin = { ...owned('other-origin-offline'), hostDeviceId: 'desktop-offline', sessionSource: 'desktop' };
+  h.api.isPrivateOwner.mockReturnValue(false);
+  h.api.list.mockResolvedValue([onlineOtherOrigin, offlineOtherOrigin]);
+  await render(); await click('sharedTask.tabOwned'); await click('sharedTask.closeAll');
+  h.api.close.mockRejectedValue(new Error('AGENT_NET_SHARING_HOST_REQUIRED'));
+  h.link.openLink.mockImplementation(async (device: string) => {
+    if (device === 'desktop-offline') throw new Error('DEVICE_OFFLINE');
+  });
+  h.link.invoke.mockImplementation(async (device: string, _channel: string, [command]: [{ action: string }]) =>
+    device === 'desktop-online' && command.action === 'close' ? { ok: true } : { available: true, detail: null });
+  h.api.list.mockResolvedValue([offlineOtherOrigin]);
+  await act(async () => confirmation()[1].onPress!());
+  expect(h.api.close.mock.calls.map(([id]) => id)).toEqual([onlineOtherOrigin.sharedTaskId, offlineOtherOrigin.sharedTaskId]);
+  expect(h.link.openLink).toHaveBeenCalledWith('desktop-online');
+  expect(h.link.invoke).toHaveBeenCalledWith('desktop-online', 'maker:shared-task', [{ action: 'close', sharedTaskId: onlineOtherOrigin.sharedTaskId }]);
+  expect(h.api.noteHostClosed).toHaveBeenCalledWith({
+    sharedTaskId: onlineOtherOrigin.sharedTaskId,
+    hostDeviceId: onlineOtherOrigin.hostDeviceId,
+    sessionId: onlineOtherOrigin.sessionId,
+  });
+  expect(h.link.openLink).toHaveBeenCalledWith('desktop-offline');
+  expect(element.textContent).toContain('sharedTask.closeFailedToast');
+  expect(element.textContent).toContain('other-origin-offline');
+  expect(element.textContent).not.toContain('other-origin-online');
+});
 it('does not start the next batch close after the page account generation changes', async () => {
   h.params = { sessionId: 'task', deviceId: 'host' };
   h.api.list.mockResolvedValue([owned('one'), owned('two')]);
@@ -770,4 +818,51 @@ it('still leaves and reports invitationUnavailable when joining a hidden cindy-m
   expect(h.api.leave).toHaveBeenCalledWith('shared');
   expect(element.textContent).toContain('sharedTask.invitationUnavailable');
   expect(element.textContent).not.toContain('sharedTask.agentNetRequired');
+});
+
+it.each(['blur', 'owner-change'] as const)('handles confirmed host-close fallback after %s while stopping further batch work', async (transition) => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  const first = { ...owned('first-origin'), hostDeviceId: 'desktop-online', sessionSource: 'desktop' };
+  const second = { ...owned('second-origin'), hostDeviceId: 'desktop-other', sessionSource: 'desktop' };
+  h.api.isPrivateOwner.mockReturnValue(false);
+  h.api.list.mockResolvedValue([first, second]);
+  h.api.close.mockRejectedValue(new Error('AGENT_NET_SHARING_HOST_REQUIRED'));
+  let finishInvoke!: (result: { ok: boolean }) => void;
+  h.link.invoke.mockImplementation((_peer: string, _channel: string, [command]: [{ action: string }]) => {
+    if (command.action === 'close') {
+      return new Promise<{ ok: boolean }>((resolve) => { finishInvoke = resolve; });
+    }
+    return Promise.resolve({ available: true, detail: null });
+  });
+  const membershipNotifications = vi.fn();
+  const unsubscribe = onSharedTaskMembershipChanged(membershipNotifications);
+  onTestFinished(unsubscribe);
+
+  await render(); await click('sharedTask.tabOwned'); await click('sharedTask.closeAll');
+  const closeRun = confirmation()[1].onPress!();
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(h.link.invoke).toHaveBeenCalledWith('desktop-online', 'maker:shared-task', [{ action: 'close', sharedTaskId: first.sharedTaskId }]);
+
+  if (transition === 'owner-change') {
+    setMobileAuthOwner('other');
+    h.generation++;
+  }
+  await act(async () => root.unmount());
+  await act(async () => {
+    finishInvoke({ ok: true });
+    await closeRun;
+  });
+
+  expect(h.api.close.mock.calls.map(([id]) => id)).toEqual([first.sharedTaskId]);
+  if (transition === 'blur') {
+    expect(h.api.noteHostClosed).toHaveBeenCalledWith({
+      sharedTaskId: first.sharedTaskId,
+      hostDeviceId: first.hostDeviceId,
+      sessionId: first.sessionId,
+    });
+    expect(membershipNotifications).toHaveBeenCalledTimes(1);
+  } else {
+    expect(h.api.noteHostClosed).not.toHaveBeenCalled();
+    expect(membershipNotifications).not.toHaveBeenCalled();
+  }
 });

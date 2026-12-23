@@ -217,3 +217,28 @@ it('unblocks cold-start resume on share read failure and presents a fresh legacy
   await render();
   expect(mock.navigate).toHaveBeenCalledTimes(2);
 });
+
+it('navigates to incoming-share once after cold-start unauthenticated login settles through switching (#14708)', async () => {
+  const token = {};
+  mock.auth = { initialized: true, isAuthenticated: false };
+  mock.segments = ['(auth)', 'login'];
+  mock.batch = { id: 'cold-start-share-1', stageToken: token };
+  await render();
+  expect(mock.navigate).not.toHaveBeenCalled();
+
+  mock.switching = true;
+  mock.ownerChanged!();
+  await flush();
+  await render();
+  expect(mock.navigate).not.toHaveBeenCalled();
+  expect(mock.receive).toHaveBeenCalledTimes(1);
+
+  mock.switching = false;
+  mock.auth = { initialized: true, isAuthenticated: true };
+  mock.segments = [];
+  mock.ownerChanged!();
+  await flush();
+  await render();
+  expect(mock.receive).toHaveBeenCalledTimes(2);
+  expect(mock.navigate).toHaveBeenCalledExactlyOnceWith('/incoming-share');
+});

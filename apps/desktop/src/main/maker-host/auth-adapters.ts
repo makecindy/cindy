@@ -37,8 +37,10 @@ import { PreparationCache } from './preparation-cache.js';
 import { resolveBundledSystemSkillsRoot } from './built-in-skills.js';
 import { createSharedGlobalSkillsPreparation, preparationScope } from './sharedGlobalSkillsPreparationCore.js';
 import {
+  type CodexAuthLinkBackoff,
   copyCodexAuthSnapshotWithRetry,
   inspectCodexAuthLink,
+  reconcileSharedCodexAuth,
   relinkSharedCodexAuth,
   removeLegacyCodexAuthAlias,
   resolveWindowsAclPrincipal,
@@ -544,6 +546,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   private isolatedAuthLaunchProofTrusted: boolean | null = null;
   private lastKnownCodexCredentialScope: AuthState['credentialScope'] = undefined;
   private sharedAuthLinkUnavailable = false;
+  private linkBackoff?: CodexAuthLinkBackoff;
 
   private readonly pendingAssetsPrep = new PreparationCache(0);
 
@@ -721,6 +724,8 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   }
 
   private async runReconcileWithSystemCodex(): Promise<boolean> {
+    const previous = this.linkBackoff;
+    this.linkBackoff = undefined;
     this.sharedAuthLinkUnavailable = false;
     if (!app.isPackaged && process.env.XDT_ISOLATED_AUTH === '1') {
       if (!this.trustedDevOAuthWriteOverride()) {
@@ -900,7 +905,10 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     if (hasLocalEntry) {
       warnOrphanRepairCandidate();
     }
-    const { kind, error, linkType } = await relinkSharedCodexAuth(systemAuth, myAuth);
+    const { kind, error, linkType, backoff, deferred } = await reconcileSharedCodexAuth(
+      systemAuth, myAuth, topology, reconcileOwner.generation, previous,
+    );
+    this.linkBackoff = backoff;
     if (hasLocalEntry && !topology.healthy) {
       this.lastOrphanRepair = kind === 'linked' ? 'relinked' : 'failed';
     }
@@ -913,9 +921,11 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         log.info('codex auth.json linked with shared OpenAI login', { linkType });
         break;
       case 'link-unsupported':
-        credPathLog.warn('shared OpenAI auth link unavailable; use independent login', {
-          error: error?.message,
-        });
+        if (!deferred) {
+          credPathLog.warn('shared OpenAI auth link unavailable; use independent login', {
+            error: error?.message,
+          });
+        }
         this.sharedAuthLinkUnavailable = true;
         break;
       case 'swap-failed-intact':
@@ -1440,6 +1450,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     this.loginCancellationOpen = true;
     const inflightReconcile = this.pendingReconcile;
     if (inflightReconcile) await inflightReconcile.catch(() => undefined);
+    this.linkBackoff = undefined;
     if (this.loginAborted || isCancelled()) {
       return { authenticated: false, errorReason: 'login_cancelled' };
     }
@@ -1797,6 +1808,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     invalidationMarkerCommitted?: boolean;
   }): Promise<void> {
     const explicitRequested = !opts?.preserveInvalidatedReason;
+    this.linkBackoff = undefined;
     if (this.logoutOperation) {
       if (this.logoutIntent && !this.isCodexDisconnectCurrent(this.logoutIntent)) {
         const requestedOwner = activeOwnerScopeKey();

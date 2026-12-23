@@ -299,6 +299,9 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     authorBotId: optionalId(record.authorBotId),
     authorName: text(record.authorName, MAX_NAME) ?? '',
     ...(title ? { title } : {}),
+    ...(record.entryMode === 'standard' || record.entryMode === 'topic' ? { entryMode: record.entryMode } : {}),
+    ...(record.locked === true ? { locked: true as const } : {}),
+    ...(record.canLock === true ? { canLock: true as const } : {}),
     ...(record.canDelete === true ? { canDelete: true as const } : {}),
     content,
     mentions: parseMentions(record.mentions),
@@ -483,8 +486,26 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     ...(record.supportsBotReplyInThread === true ? { supportsBotReplyInThread: true, botReplyInThread: record.botReplyInThread === true } : {}),
     ...(record.supportsTopicMode === true ? { supportsTopicMode: true } : {}),
     ...(record.supportsMessageDelete === true ? { supportsMessageDelete: true } : {}),
+    ...(record.supportsSlowmode === true ? { supportsSlowmode: true } : {}),
+    ...(record.supportsTopicLock === true ? { supportsTopicLock: true } : {}),
+    ...(record.supportsTopicLock === true && record.supportsTopicLockManagement === true ? { supportsTopicLockManagement: true } : {}),
+    ...(record.supportsJoinControl === true ? { supportsJoinControl: true } : {}),
+    ...(record.joinScope === 'any' || record.joinScope === 'org_only' ? { joinScope: record.joinScope } : {}),
+    ...(record.joinVerification === 'open' || record.joinVerification === 'external_approval' || record.joinVerification === 'approval_required' || record.joinVerification === 'closed'
+      ? { joinVerification: record.joinVerification } : {}),
+    ...(record.memberInvitePermission === 'managers_only' || record.memberInvitePermission === 'org_members' || record.memberInvitePermission === 'all_members'
+      ? { memberInvitePermission: record.memberInvitePermission } : {}),
+    ...(record.botInvitePermission === 'managers_only' || record.botInvitePermission === 'org_members' || record.botInvitePermission === 'all_members'
+      ? { botInvitePermission: record.botInvitePermission } : {}),
+    ...(typeof record.canInviteBots === 'boolean' ? { canInviteBots: record.canInviteBots } : {}),
+    ...(typeof record.pendingJoinRequestCount === 'number' && Number.isSafeInteger(record.pendingJoinRequestCount) && record.pendingJoinRequestCount >= 0
+      ? { pendingJoinRequestCount: record.pendingJoinRequestCount } : {}),
+    ...(recordOf(record.orgPolicyLocks) ? { orgPolicyLocks: record.orgPolicyLocks as BotGroupRemoteChatData['orgPolicyLocks'] } : {}),
     ...(record.chatMode === 'topic' || record.chatMode === 'standard' ? { chatMode: record.chatMode } : {}),
     ...(record.topicPostPermission === 'all' || record.topicPostPermission === 'managers' ? { topicPostPermission: record.topicPostPermission } : {}),
+    ...(typeof record.chatModeChangedSeq === 'string' && /^\d{1,30}$/.test(record.chatModeChangedSeq) ? { chatModeChangedSeq: record.chatModeChangedSeq } : {}),
+    ...(typeof record.slowmodeSeconds === 'number' && Number.isFinite(record.slowmodeSeconds) && record.slowmodeSeconds >= 0 ? { slowmodeSeconds: Math.floor(record.slowmodeSeconds) } : {}),
+    ...(typeof record.topicPostSlowmodeSeconds === 'number' && Number.isFinite(record.topicPostSlowmodeSeconds) && record.topicPostSlowmodeSeconds >= 0 ? { topicPostSlowmodeSeconds: Math.floor(record.topicPostSlowmodeSeconds) } : {}),
     supportsDivision: record.supportsDivision === true,
     archived: record.archived === true,
     dissolvedAt: text(record.dissolvedAt, 64),
@@ -571,6 +592,7 @@ const ERROR_CODES: readonly BotGroupErrorCode[] = [
   'MEMBER_UNAVAILABLE',
   'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'MESSAGE_DELETE_FORBIDDEN',
+  'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN',
   'PLAN_OPEN',
   'PLAN_CLOSED',
   'TURN_ALREADY_STARTED',
@@ -614,6 +636,7 @@ export interface BotGroupSendAttempt {
   attachmentIds: readonly string[];
   mentionSignature?: string;
   quoteMessageId?: string;
+  topicTitle?: string;
   clientId: string;
 }
 
@@ -625,15 +648,18 @@ export function nextBotGroupSendAttempt(
   attachmentIds: readonly string[] = [],
   mentions?: BotGroupMention,
   quoteMessageId?: string,
+  topicTitle?: string,
 ): BotGroupSendAttempt {
   const mentionSignature = mentions === undefined ? undefined : JSON.stringify([mentions.all, mentions.allBots === true, mentions.botIds]);
   return previous && previous.text === text && previous.division === division
     && previous.quoteMessageId === quoteMessageId
+    && previous.topicTitle === topicTitle
     && previous.mentionSignature === mentionSignature
     && previous.attachmentIds.length === attachmentIds.length
     && previous.attachmentIds.every((attachmentId, index) => attachmentId === attachmentIds[index])
     ? previous
     : { text, division, attachmentIds: [...attachmentIds], clientId: newClientId(),
       ...(mentionSignature === undefined ? {} : { mentionSignature }),
-      ...(quoteMessageId ? { quoteMessageId } : {}) };
+      ...(quoteMessageId ? { quoteMessageId } : {}),
+      ...(topicTitle ? { topicTitle } : {}) };
 }

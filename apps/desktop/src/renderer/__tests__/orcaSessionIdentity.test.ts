@@ -6,6 +6,7 @@ import {
   getSessionRouteOwnerId,
   isOrcaLeadSession,
   isOrcaWorkerSession,
+  isOrcaWorkerHistory,
   isArchivedOrcaWorkerSession,
   isSearchableSession,
   isTaskListSession,
@@ -67,6 +68,15 @@ describe('orcaSessionIdentity', () => {
     expect(isOrcaWorkerSession({ orcaRole: 'worker' })).toBe(true);
     expect(isOrcaWorkerSession({ orcaRole: 'lead' })).toBe(false);
     expect(isOrcaWorkerSession({})).toBe(false);
+    expect(isTaskListSession({
+      orcaRemoteLead: {
+        leadDeviceId: 'm1',
+        leadDeviceName: 'M1',
+        leadSessionId: 'lead-1',
+        leadTitle: 'Lead',
+        workerLabel: 'developer',
+      },
+    })).toBe(false);
   });
 
   it('keeps Orca display titles cosmetic only', () => {
@@ -88,10 +98,25 @@ describe('orcaSessionIdentity', () => {
     expect(rows.filter(isTaskListSession).map(row => row.id)).toEqual([
       'ordinary', 'lead',
     ]);
-    expect(rows.filter(isSearchableSession).map(row => row.id)).toEqual([
+    expect(rows.filter(row => isSearchableSession(row)).map(row => row.id)).toEqual([
       'ordinary', 'lead', 'archived-root', 'archived-child',
     ]);
     expect(rows.filter(isArchivedOrcaWorkerSession).map(row => row.id)).toEqual(['archived-root', 'archived-child']);
+  });
+
+  it('distinguishes archived execution Workers from released history that still has active status', () => {
+    const lead = { leadDeviceId: 'device', leadDeviceName: 'Work', leadSessionId: 'lead', leadTitle: 'Team', workerLabel: 'Worker' };
+    const stopped = { ...lead, releasedAt: 1, runtimeClosed: true as const };
+    const archived = { status: 'archived', orcaRole: null, orcaRemoteLead: stopped };
+    expect(isSearchableSession(archived, 'archived')).toBe(true);
+    expect(isArchivedOrcaWorkerSession(archived)).toBe(true);
+    expect(isArchivedOrcaWorkerSession({ ...archived, orcaRemoteLead: lead })).toBe(true);
+    expect(isArchivedOrcaWorkerSession({ ...archived, orcaRemoteLead: null })).toBe(false);
+    expect(isOrcaWorkerHistory({ status: 'active', orcaRemoteLead: lead })).toBe(false);
+    expect(isOrcaWorkerHistory({ status: 'active', orcaRemoteLead: stopped })).toBe(true);
+    for (const orcaRemoteLead of [lead, { ...lead, releasedAt: 1 }, stopped]) {
+      expect(isArchivedOrcaWorkerSession({ status: 'active', orcaRemoteLead })).toBe(false);
+    }
   });
 
   it.each([null, { leadSessionId: 'deleted-lead' }])('opens archived Worker history independently of its old Lead %j', async workflow => {

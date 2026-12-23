@@ -210,6 +210,7 @@ export function DmThreadTabBody({
       visible={visible}
       bot={bot}
       rootSessionId={rootSessionId}
+      sidebarSessionId={ctx.sessionId}
       rootClientId={state.rootClientId}
       state={panelState}
       mentions={mentions}

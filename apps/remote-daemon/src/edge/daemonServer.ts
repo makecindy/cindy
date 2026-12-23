@@ -222,6 +222,7 @@ export class RemoteDaemonServer {
 
     this.remoteDesktop = new RemoteDesktopService({
       adapter: options.adapter,
+      directFiles: peer => this.edgeManager?.edge?.hasDirectDesktopFilePath(peer) === true,
       loadDesktopVideoIce: (peerDeviceId) => this.loadDesktopVideoIce(peerDeviceId),
       credentialProvider: options.credentialProvider,
       getSettings: () => this.settings ?? DENY_REMOTE_SETTINGS,
@@ -689,7 +690,30 @@ export class RemoteDaemonServer {
       }
 
       if (req.method === 'GET' && url.pathname === '/api/remote-desktop/permissions') {
-        sendJson(200, await this.remoteDesktop.permissions());
+        const access = await this.remoteDesktop.permissions();
+        sendJson(200, process.platform === 'darwin' && process.env.CINDY_REMOTE_DAEMON_MAC_SUPERVISOR === '1'
+          ? { ...access, macSupervisor: true } : access);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/remote-desktop/prepare-mac-standby') {
+        const { session, supervisorPid } = await readJsonBody(req);
+        if (process.platform !== 'darwin' || this.upstream?.kind !== 'desktop' || !this.upstream.desktopSession ||
+            this.upstream.appVersion !== this.version || session !== this.upstream.desktopSession || supervisorPid !== process.ppid) {
+          sendJson(403, { error: 'DESKTOP_UNAVAILABLE' });
+          return;
+        }
+        const settings = this.getSettings();
+        const ready = !this.upstreamUpgrading && settings.remoteDesktopEnabled && settings.remoteControlEnabled &&
+          this.upgradeController.reserveIdleRestart();
+        sendJson(200, { ready });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/remote-desktop/video-stats') {
+        const lease = this.remoteDesktop.getActiveSummary()?.lease;
+        const sample = lease ? await this.remoteDesktop.media.videoStats(lease) : null;
+        sendJson(200, lease && this.remoteDesktop.getActiveSummary()?.lease === lease ? sample : null);
         return;
       }
 
@@ -744,17 +768,31 @@ export class RemoteDaemonServer {
         return;
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/edge/revoke') {
+      if (req.method === 'POST' && (url.pathname === '/api/edge/revoke' || url.pathname === '/api/edge/reconcile')) {
         if (!this.edgeManager) {
           sendJson(503, { error: 'EDGE_MANAGER_UNAVAILABLE' });
           return;
         }
-        const body = (await readJsonBody(req)) as { reason?: unknown; scope?: string; revision?: number };
+        const body = (await readJsonBody(req)) as { reason?: unknown; scope?: string; revision?: number; requestId?: unknown };
         const upstream = this.upstream;
         const { scope, revision } = body;
         if (!upstream || upstream.revokeScope !== scope || upstream.ws.readyState !== upstream.ws.OPEN ||
             typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < upstream.revision) {
           sendJson(409, { error: 'STALE_CONNECTION' });
+          return;
+        }
+        if (url.pathname === '/api/edge/reconcile') {
+          const id = body.requestId;
+          if (revision !== upstream.revision || typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) {
+            sendJson(409, { error: 'STALE_CONNECTION' });
+            return;
+          }
+          const receipt = await this.edgeManager.reconcileRequest(id);
+          if (this.upstream !== upstream || upstream.revision !== revision || upstream.ws.readyState !== upstream.ws.OPEN) {
+            sendJson(409, { error: 'STALE_CONNECTION' });
+            return;
+          }
+          sendJson(200, { scope, revision, requestId: id, receipt });
           return;
         }
         const reason =
@@ -766,7 +804,7 @@ export class RemoteDaemonServer {
             ? (body.reason as RemoteDaemonEdgeRevokeReason)
             : 'user';
         if (revision > upstream.revision) this.advanceRevision(upstream, revision);
-        const flight = upstream.revoked ??= this.edgeManager.revoke(reason, scope);
+        const flight = upstream.revoked ??= this.edgeManager.revoke(reason, scope, revision);
         const receipt = await flight;
         if (this.upstream !== upstream || upstream.revision !== revision || upstream.ws.readyState !== upstream.ws.OPEN) {
           sendJson(409, { error: 'STALE_CONNECTION' });
@@ -864,6 +902,7 @@ export class RemoteDaemonServer {
           type: 'welcome',
           desktopSession,
           revokeScope: this.upstream.revokeScope,
+          durableRevocation: true,
           protocolVersion: REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
           daemonVersion: this.version,
           instanceId: this.instanceId,
@@ -1180,6 +1219,7 @@ export class RemoteDaemonServer {
   async close(): Promise<void> {
     this.edgeManager?.dispose();
     this.upgradeController.dispose();
+    await this.remoteDesktop.stopAndRestore().catch(() => {});
     this.remoteDesktop.dispose();
     this.rejectPendingUpstreamInvokes('REMOTE_DAEMON_STOPPED');
     this.rejectPendingOutboundPreSendChecks('REMOTE_DAEMON_STOPPED');

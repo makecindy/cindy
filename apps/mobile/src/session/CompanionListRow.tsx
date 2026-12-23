@@ -2,16 +2,18 @@ import { HomeReadingRow } from './HomeReadingRow';
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 import type { ReactElement, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View, type AccessibilityActionEvent, type AccessibilityActionInfo } from 'react-native';
+import { Pin } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { StatusDot } from '@/components/MobilePrimitives';
-import { fontWeight, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 import { resolveSidebarActiveFill } from './HomeActiveSelectionContext';
 import { formatRemoteSessionSidebarTime } from './sessionList';
 import { SessionRightSpinner } from './SessionRightSpinner';
+import { SESSION_ROW_LONG_PRESS_MS } from './sessionRowGestures';
 
 export const COMPANION_ROW_HEIGHT = 78;
 export const COMPANION_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
@@ -21,12 +23,14 @@ const LEFT_INSET = spacing.lg;
 export type CompanionRowTrailing = { kind: 'time'; timestamp?: number } | { kind: 'working' };
 
 export function CompanionListRow({
-  avatar, title, titleBadge, device, trailing, trailingAction, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
-  unread = false, unreadCount, mentioned = false, unreadLabel, active, disabled = false, last = false, accessibilityLabel, onPress, testID,
+  avatar, title, titleBadge, pinned = false, device, trailing, trailingAction, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
+  unread = false, unreadCount, mentioned = false, unreadLabel, active, disabled = false, last = false, accessibilityLabel,
+  accessibilityActions, onAccessibilityAction, onPress, onLongPress, testID,
 }: {
   avatar: ReactNode;
   title: string;
   titleBadge?: ReactNode;
+  pinned?: boolean;
   device?: string;
   trailing: CompanionRowTrailing;
   trailingAction?: ReactNode;
@@ -42,7 +46,10 @@ export function CompanionListRow({
   disabled?: boolean;
   last?: boolean;
   accessibilityLabel: string;
+  accessibilityActions?: readonly AccessibilityActionInfo[];
+  onAccessibilityAction?(event: AccessibilityActionEvent): void;
   onPress(): void;
+  onLongPress?(): void;
   testID?: string;
 }) {
   const { colors, mode } = useTheme();
@@ -76,6 +83,7 @@ export function CompanionListRow({
             {preview}
           </Text>
           : <View style={styles.previewSlot}>{preview}</View>}
+        {pinned ? <Pin size={iconSize.md} strokeWidth={iconStroke.thin} color={colors.textTertiary} testID="companion.row.pinned" /> : null}
         {unread ? unreadCount !== undefined
           ? <Text style={[styles.unreadCount, mentioned && styles.unreadCountMentioned]} accessibilityLabel={unreadLabel} testID="companion.row.unread">
             {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
@@ -86,7 +94,9 @@ export function CompanionListRow({
   );
   if (!trailingAction) {
     return <HomeReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(active === undefined ? {} : { selected: active }) }}
-      disabled={disabled} onPress={onPress} rowStyle={styles.row} style={({ pressed }) => [active && { backgroundColor: activeFill }, pressed && !disabled && styles.pressed]} testID={testID}>
+      accessibilityActions={accessibilityActions} onAccessibilityAction={onAccessibilityAction}
+      disabled={disabled} onPress={onPress} onLongPress={onLongPress} delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
+      rowStyle={styles.row} style={({ pressed }) => [active && { backgroundColor: activeFill }, pressed && !disabled && styles.pressed]} testID={testID}>
       <View style={styles.avatar}>{avatar}</View>
       <View style={[styles.body, !last && styles.divider]}>{bodyContent}</View>
     </HomeReadingRow>;
@@ -94,7 +104,9 @@ export function CompanionListRow({
   return (
     <View style={[styles.rowWithAction, readingSurface, active && { backgroundColor: activeFill }]}>
       <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(active === undefined ? {} : { selected: active }) }}
-        disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.rowMain, pressed && !disabled && styles.pressed]} testID={testID}>
+        accessibilityActions={accessibilityActions} onAccessibilityAction={onAccessibilityAction}
+        disabled={disabled} onPress={onPress} onLongPress={onLongPress} delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
+        style={({ pressed }) => [styles.rowMain, pressed && !disabled && styles.pressed]} testID={testID}>
         <View style={styles.avatar}>{avatar}</View>
         <View style={[styles.bodyWithAction, !last && styles.divider]}>{bodyContent}</View>
       </Pressable>

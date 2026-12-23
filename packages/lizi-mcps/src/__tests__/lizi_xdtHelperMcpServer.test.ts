@@ -8,6 +8,34 @@ import type { LiziMcpSessionContext } from '../types.js';
 
 const TARGET_SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
+it('discovers private topics through MCP only for an authorized buddy input', async () => {
+  const run = vi.fn(async () => ({ ok: true as const, rootSessionId: 'canonical', threads: [] }));
+  const canUse = vi.fn(async () => true);
+  const server = createXdtHelperMcpServer({
+    resolveSurface: async () => 'bot-main',
+    botDmThreads: { run, canUse },
+  }, { agentKind: 'codex', workingDir: '/fixture', sessionId: 'private', sessionInstanceId: 'turn' });
+  const client = new Client({ name: 'private-topics', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const discover = async () => parsePayload(await client.callTool({ name: 'list_tools', arguments: { category: 'bots' } }));
+    const call = async (name: string, args: object) =>
+      parsePayload(await client.callTool({ name: 'call_tool', arguments: { name, args } }));
+    expect(await discover()).toMatchObject({ tools: expect.arrayContaining([
+      expect.objectContaining({ name: 'ensure_dm_thread' }), expect.objectContaining({ name: 'list_dm_threads' }),
+    ]) });
+    expect(await call('ensure_dm_thread', { summary: 'Plan', idempotency_key: 'one', bot_id: 'foreign' }))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(run).not.toHaveBeenCalled();
+    expect(await call('list_dm_threads', {})).toMatchObject({ ok: true, root_session_id: 'canonical', threads: [] });
+    canUse.mockResolvedValue(false);
+    expect(JSON.stringify(await discover())).not.toContain('list_dm_threads');
+    expect(await call('list_dm_threads', {})).toMatchObject({ ok: false });
+    expect(run).toHaveBeenCalledTimes(1);
+  } finally { await client.close(); await server.close(); }
+});
+
 it('discovers local workspace relocation and validates its caller and action arguments', async () => {
   const run = vi.fn(async () => ({ phase: 'pending', scope: 'local' }));
   const context: LiziMcpSessionContext = { agentKind: 'codex', workingDir: '/project', sessionId: 'task', sessionInstanceId: 'instance' };
@@ -208,10 +236,64 @@ it('discovers Host services through the common validated registry', async () => 
   const server = createXdtHelperMcpServer({ hostServices: { list } }, { agentKind: 'codex', workingDir: '' });
   try {
     expect(server.hostTools.describe('host_services')).toMatchObject({ category: 'discovery' });
+    expect(server.hostTools.describe('host_devices')).toBeUndefined();
     expect(parsePayload(await server.hostTools.call('host_services', {}))).toMatchObject({ ok: true, services: [{ available: false }] });
     expect(parsePayload(await server.hostTools.call('host_services', { pluginId: 'someone-else' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
     expect(list).toHaveBeenCalledOnce();
   } finally { await server.close(); }
+});
+
+it('discovers same-account Host devices under discovery with caller and error guards', async () => {
+  const listDevices = vi.fn(async () => ({
+    devices: [
+      { deviceId: 'local', deviceName: 'MacBook', local: true, online: true, available: true },
+      { deviceId: 'studio-1', deviceName: 'Studio', local: false, online: false, available: false, unavailableReason: 'REMOTE_DEVICE_OFFLINE' as const },
+    ],
+    crossDeviceAvailable: true,
+    stale: true,
+    partial: true,
+  }));
+  const hostCaller = { kind: 'plugin' as const, pluginId: 'board', dataOwnerId: 'owner', ownerGeneration: 1 };
+  const pluginServer = createXdtHelperMcpServer(
+    { hostServices: { list: () => ({ scope: 'local', services: [] }), listDevices } },
+    { agentKind: 'codex', workingDir: '', hostCaller },
+  );
+  try {
+    expect(pluginServer.hostTools.describe('host_devices')).toMatchObject({ category: 'discovery' });
+    expect(parsePayload(await pluginServer.hostTools.call('host_devices', {}))).toMatchObject({
+      ok: true,
+      crossDeviceAvailable: true,
+      stale: true,
+      partial: true,
+      devices: [
+        { deviceId: 'local', local: true, online: true, available: true },
+        { deviceId: 'studio-1', local: false, online: false, available: false, unavailableReason: 'REMOTE_DEVICE_OFFLINE' },
+      ],
+    });
+    expect(parsePayload(await pluginServer.hostTools.call('host_devices', { device: 'studio-1' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
+    listDevices.mockRejectedValueOnce(new Error('PERMISSION_DENIED'));
+    expect(parsePayload(await pluginServer.hostTools.call('host_devices', {}))).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    listDevices.mockRejectedValueOnce(new Error('internal relay url'));
+    const failed = await pluginServer.hostTools.call('host_devices', {});
+    expect(parsePayload(failed)).toMatchObject({ ok: false, errorCode: 'DEVICE_DISCOVERY_FAILED' });
+    expect(JSON.stringify(failed)).not.toContain('internal relay url');
+  } finally { await pluginServer.close(); }
+
+  const remoteServer = createXdtHelperMcpServer(
+    { hostServices: { list: () => ({ scope: 'local', services: [] }), listDevices } },
+    { agentKind: 'codex', workingDir: '', sessionId: 's-remote', remoteHostId: 'peer-1' },
+  );
+  try {
+    expect(parsePayload(await remoteServer.hostTools.call('host_devices', {}))).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+  } finally { await remoteServer.close(); }
+
+  const anonymousServer = createXdtHelperMcpServer(
+    { hostServices: { list: () => ({ scope: 'local', services: [] }), listDevices } },
+    { agentKind: 'codex', workingDir: '' },
+  );
+  try {
+    expect(parsePayload(await anonymousServer.hostTools.call('host_devices', {}))).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+  } finally { await anonymousServer.close(); }
 });
 
 it('registers read-only host diagnostics tools under cindy category and forwards arguments', async () => {
@@ -410,6 +492,62 @@ it('validates attachment reads against the same history scope before host I/O', 
     .toMatchObject({ ok: false, errorCode: 'HISTORY_SCOPE_DENIED' });
   expect(readSessionAttachment).toHaveBeenCalledOnce();
   await server.close();
+});
+
+it('authorizes and delivers device-qualified replies to this host as local exactly once', async () => {
+  const authorizeCall = vi.fn(async () => ({ ok: true as const }));
+  const sendToSession = vi.fn(async () => ({
+    ok: true as const, targetSessionId: 'buddy', agentKind: 'claude-code' as const, wakeKind: 'queued' as const,
+    queuedMessageId: 'queued-1', targetTitle: null, targetLastUserSendAt: null,
+  }));
+  const sendToRemoteSession = vi.fn(async () => ({ ok: false as const, errorCode: 'REMOTE_DEVICE_OFFLINE', message: 'offline' }));
+  const server = createXdtHelperMcpServer({
+    authorizeCall, isLocalTaskDevice: device => device === 'host-A', sendToSession, sendToRemoteSession,
+  }, { agentKind: 'claude-code', workingDir: '', sessionId: 'child' });
+  try {
+    for (const target of ['buddy', 'local::buddy', 'host-A::buddy']) {
+      const args = { target_session_id: target, message: 'finished', receipt_status: 'done' };
+      expect(parsePayload(await server.hostTools.call('send_to_session', args))).toMatchObject({
+        ok: true, target_session_id: 'buddy', wake_kind: 'queued', queued_message_id: 'queued-1',
+      });
+      expect(args.target_session_id).toBe(target);
+      expect(authorizeCall).toHaveBeenLastCalledWith(expect.objectContaining({
+        args: { ...args, target_session_id: target === 'buddy' ? target : 'local::buddy' },
+      }));
+    }
+    expect(sendToSession).toHaveBeenCalledTimes(3);
+    expect(sendToSession).toHaveBeenLastCalledWith(expect.objectContaining({ targetSessionId: 'buddy', dispatcherSessionId: 'child' }));
+    expect(sendToRemoteSession).not.toHaveBeenCalled();
+    const remote = { target_session_id: 'host-B::buddy', message: 'follow up' };
+    expect(parsePayload(await server.hostTools.call('send_to_session', { ...remote, receipt_status: 'done' })))
+      .toMatchObject({ errorCode: 'INVALID_ARGS' });
+    expect(parsePayload(await server.hostTools.call('send_to_session', remote))).toMatchObject({ errorCode: 'REMOTE_DEVICE_OFFLINE' });
+    expect(sendToRemoteSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'host-B', sessionId: 'buddy' }));
+    expect(sendToSession).toHaveBeenCalledTimes(3);
+  } finally { await server.close(); }
+});
+
+it('keeps a plain handoff on the task host despite a different provider and respects denial', async () => {
+  const sendToSession = vi.fn(async () => ({
+    ok: true as const, targetSessionId: 'buddy', agentKind: 'claude-code' as const, wakeKind: 'already-active' as const,
+    targetTitle: null, targetLastUserSendAt: null,
+  }));
+  const sendToRemoteSession = vi.fn();
+  const server = createXdtHelperMcpServer({
+    sendToSession, sendToRemoteSession, isLocalTaskDevice: device => device === 'host-A',
+    authorizeCall: async ({ args }) => (args as { target_session_id: string }).target_session_id === 'local::buddy'
+      ? { ok: true } : { ok: false, errorCode: 'PERMISSION_DENIED', message: 'denied' },
+  }, { agentKind: 'claude-code', workingDir: '', sessionId: 'child' });
+  try {
+    const send = (target: string) => server.hostTools.call('send_to_session', {
+      target_session_id: target, provider_device_id: 'host-B', message: 'finished',
+    });
+    expect(parsePayload(await send('host-A::buddy'))).toMatchObject({ ok: true, wake_kind: 'already-active' });
+    expect(parsePayload(await send('host-A::other'))).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+    expect(sendToSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: 'buddy' }));
+    expect(sendToSession).not.toHaveBeenCalledWith(expect.objectContaining({ agentDeviceId: 'host-B' }));
+    expect(sendToRemoteSession).not.toHaveBeenCalled();
+  } finally { await server.close(); }
 });
 
 it('sends a plugin message to an explicit remote task without borrowing a sender task', async () => {
@@ -1175,6 +1313,7 @@ describe("cindy_helper MCP server", () => {
         title: undefined,
         useWorktree: undefined,
         workingDir: undefined,
+        signal: expect.any(AbortSignal),
       });
       restricted = true;
       const restrictedEntries = await client.listTools();
@@ -1499,9 +1638,9 @@ describe("cindy_helper MCP server", () => {
     try {
       expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(["call_tool", "list_tools"]);
       const discovery = parsePayload(await client.callTool({ name: "list_tools", arguments: { category: "bots" } }));
-      if (surface === 'default') expect(discovery).toMatchObject({ ok: true, tools: [{ name: 'list_agents' }] });
+      if (surface === 'default') expect(discovery).toMatchObject({ ok: true, tools: [expect.objectContaining({ name: 'list_agents' }), expect.objectContaining({ name: 'create_teammate' })] });
       else expect(discovery).toMatchObject({ ok: false, errorCode: "CAPABILITY_NOT_AVAILABLE" });
-      for (const name of [...(surface === 'default' ? [] : ['list_agents']), "send_to_user", "create_teammate"]) {
+      for (const name of [...(surface === 'default' ? [] : ['list_agents', 'create_teammate']), "send_to_user"]) {
         const result = parsePayload(await client.callTool({ name: "call_tool", arguments: { name, args: {} } }));
         expect(result).toMatchObject({ ok: false, errorCode: "CAPABILITY_NOT_AVAILABLE" });
       }

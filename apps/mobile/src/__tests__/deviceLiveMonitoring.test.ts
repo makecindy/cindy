@@ -24,12 +24,16 @@ import {
 } from '@/device-link/machineStatusStore';
 import { probeDeviceListLive } from '@/device-link/deviceListLiveProbe';
 import {
+  PEER_UPDATE_PROBE_COOLDOWN_MS,
   canProbeMobilePeerUpdate,
   isNonDevAppVersion,
   peerAppUpdateStore,
   probeMobilePeerUpdate,
+  saveMobilePeerUpdatePolicy,
   startMobilePeerUpdate,
+  suspendMobilePeerUpdateVerification,
   syncMobilePeerUpdateVersion,
+  type PeerAppUpdateInvoker,
 } from '@/device-link/peerAppUpdateStore';
 
 const GB = 1024 ** 3;
@@ -167,7 +171,7 @@ describe('peerAppUpdateStore', () => {
     expect(canProbeMobilePeerUpdate(base, false)).toBe(false);
   });
 
-  it('probes, triggers install, watches downloading -> relaunching, and converges on observed version', async () => {
+  it('probes, triggers install, watches downloading -> relaunching, and rechecks after disconnect even when the directory reports the intended version', async () => {
     vi.useFakeTimers();
     const invoke = vi.fn()
       .mockResolvedValueOnce({
@@ -190,7 +194,8 @@ describe('peerAppUpdateStore', () => {
         currentVersion: '2.3.1',
         targetVersion: '2.4.0',
       })
-      .mockRejectedValueOnce(new DeviceLinkError('DEVICE_OFFLINE', 'restarting'));
+      .mockRejectedValueOnce(new DeviceLinkError('DEVICE_OFFLINE', 'restarting'))
+      .mockResolvedValueOnce({ version: 1, state: 'available', currentVersion: '2.4.0', targetVersion: '2.5.0', channelChecked: true });
 
     const probed = await probeMobilePeerUpdate(invoke, 'mac-1');
     expect(probed).toEqual({
@@ -222,9 +227,17 @@ describe('peerAppUpdateStore', () => {
 
     syncMobilePeerUpdateVersion('mac-1', '2.4.0');
     expect(peerAppUpdateStore.getSnapshot().entries.get('mac-1')).toEqual({
-      kind: 'up-to-date',
-      currentVersion: '2.4.0',
+      kind: 'unavailable', reason: 'DEVICE_OFFLINE',
     });
+    expect(await probeMobilePeerUpdate(invoke, 'mac-1', {
+      force: true, observedVersion: '2.4.0', now: () => 50_000,
+    })).toMatchObject({
+      kind: 'available', currentVersion: '2.4.0', targetVersion: '2.5.0', verifiedAt: 50_000,
+    });
+    expect(invoke).toHaveBeenLastCalledWith(
+      'mac-1', PEER_APP_UPDATE_CHANNEL, [{ action: 'status', forceRefresh: true }],
+      { background: true, noResultCache: true },
+    );
   });
 
   it('hides update UI on CHANNEL_NOT_ALLOWED and reports version-changed / busy error codes', async () => {
@@ -252,7 +265,7 @@ describe('peerAppUpdateStore', () => {
     expect(errorInvoke).toHaveBeenCalledWith(
       'mac-2',
       PEER_APP_UPDATE_CHANNEL,
-      [{ action: 'status' }],
+      [{ action: 'status', forceRefresh: true }],
       { background: true, noResultCache: true },
     );
   });
@@ -290,13 +303,15 @@ describe('peerAppUpdateStore', () => {
     await startMobilePeerUpdate(invoke, 'mac-6', '2.4.0', '2.3.1');
     await vi.advanceTimersByTimeAsync(60 * 3_000);
     expect(vi.getTimerCount()).toBe(0);
-    expect(peerAppUpdateStore.getSnapshot().entries.has('mac-6')).toBe(false);
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-6')).toEqual({
+      kind: 'unavailable', reason: 'restart_unverified',
+    });
 
     expect(await probeMobilePeerUpdate(invoke, 'mac-6')).toMatchObject({ kind: 'available', targetVersion: '2.4.0' });
     expect(invoke).toHaveBeenCalledTimes(62);
   });
 
-  it('keeps tracking an update it did not start and re-probes once tracking has ended', async () => {
+  it('keeps tracking an update it did not start and exposes a terminal download failure', async () => {
     vi.useFakeTimers();
     const invoke = vi.fn()
       .mockResolvedValueOnce({
@@ -316,7 +331,9 @@ describe('peerAppUpdateStore', () => {
     expect(await probeMobilePeerUpdate(invoke, 'mac-3')).toMatchObject({ kind: 'updating', phase: 'downloading' });
     await vi.advanceTimersByTimeAsync(3_000);
     expect(invoke).toHaveBeenCalledTimes(2);
-    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-3')).toMatchObject({ kind: 'available' });
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-3')).toMatchObject({
+      kind: 'unavailable', reason: 'PEER_APP_UPDATE_DOWNLOAD_FAILED',
+    });
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -360,7 +377,78 @@ describe('peerAppUpdateStore', () => {
     await startMobilePeerUpdate(invoke, 'mac-4', '2.4.0', '2.3.1', onBackgroundError);
     await vi.advanceTimersByTimeAsync(3_000);
     expect(onBackgroundError).toHaveBeenCalledExactlyOnceWith('PEER_APP_UPDATE_DOWNLOAD_FAILED');
-    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-4')).toEqual({ kind: 'unavailable' });
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-4')).toEqual({
+      kind: 'unavailable', reason: 'PEER_APP_UPDATE_DOWNLOAD_FAILED', currentVersion: '2.3.1',
+    });
+  });
+
+  it('keeps a fresh channel result when the directory keeps reporting the pre-restart version', async () => {
+    const invoke = vi.fn().mockResolvedValueOnce({
+      version: 1, state: 'available', currentVersion: '2.4.0', targetVersion: '2.5.0', channelChecked: true,
+    });
+    await probeMobilePeerUpdate(invoke, 'mac-directory', { force: true, observedVersion: '2.3.1', now: () => 50_000 });
+    syncMobilePeerUpdateVersion('mac-directory', '2.3.1');
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-directory')).toMatchObject({
+      kind: 'available', currentVersion: '2.4.0', targetVersion: '2.5.0', verifiedAt: 50_000,
+    });
+  });
+
+  it('checks the channel again when an in-progress update first returns a cached terminal status', async () => {
+    vi.useFakeTimers();
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ version: 1, accepted: true, state: 'relaunching', targetVersion: '2.4.0' })
+      .mockResolvedValueOnce({ version: 1, state: 'up-to-date', currentVersion: '2.4.0' })
+      .mockResolvedValueOnce({ version: 1, state: 'available', currentVersion: '2.4.0', targetVersion: '2.5.0', channelChecked: true });
+
+    await startMobilePeerUpdate(invoke, 'mac-channel', '2.4.0', '2.3.1');
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-channel')).toMatchObject({
+      kind: 'available', currentVersion: '2.4.0', targetVersion: '2.5.0', verifiedAt: Date.now(),
+    });
+    expect(invoke.mock.calls.map((call) => call[2])).toEqual([
+      [{ action: 'install', expectedVersion: '2.4.0' }],
+      [{ action: 'status' }],
+      [{ action: 'status', forceRefresh: true }],
+    ]);
+  });
+
+  it('keeps the old desktop running version and staged package without claiming a current channel result', async () => {
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ version: 1, state: 'ready', currentVersion: '2.3.1', targetVersion: '2.4.0' })
+      .mockResolvedValueOnce({ version: 1, state: 'up-to-date', currentVersion: '2.4.0' })
+      .mockResolvedValueOnce({ version: 1, state: 'up-to-date', currentVersion: '2.4.0', channelChecked: true });
+
+    expect(await probeMobilePeerUpdate(invoke, 'mac-legacy', { force: true })).toEqual({
+      kind: 'available', currentVersion: '2.3.1', targetVersion: '2.4.0',
+      busy: false, platform: undefined, ready: true, legacyChannel: true,
+    });
+    expect(await probeMobilePeerUpdate(invoke, 'mac-legacy', { force: true })).toEqual({
+      kind: 'unavailable', currentVersion: '2.4.0', reason: 'legacy_channel_unverified',
+    });
+    expect(await probeMobilePeerUpdate(invoke, 'mac-legacy', { force: true, now: () => 50_000 })).toEqual({
+      kind: 'up-to-date', currentVersion: '2.4.0', verifiedAt: 50_000,
+    });
+  });
+
+  it('uses policy from the computer readback and reports when it differs from the write', async () => {
+    const original = {
+      version: 1, state: 'up-to-date', currentVersion: '2.4.0', canManageAutoUpdate: true,
+      unattendedInstallSupported: true, autoRelaunchOnIdle: false, autoUpdateWindow: null, timeZone: 'Asia/Shanghai',
+    };
+    const invoke = vi.fn()
+      .mockResolvedValueOnce(original)
+      .mockResolvedValueOnce({ ...original, autoRelaunchOnIdle: true })
+      .mockResolvedValueOnce(original);
+    await probeMobilePeerUpdate(invoke, 'mac-policy');
+    expect(await saveMobilePeerUpdatePolicy(invoke, 'mac-policy', { autoRelaunchOnIdle: true })).toBe(false);
+    expect(peerAppUpdateStore.getSnapshot().policies.get('mac-policy')).toEqual({
+      autoRelaunchOnIdle: false, autoUpdateWindow: null, timeZone: 'Asia/Shanghai',
+    });
+    expect(invoke.mock.calls.map((call) => call[2])).toEqual([
+      [{ action: 'status' }],
+      [{ action: 'set-policy', autoRelaunchOnIdle: true }],
+      [{ action: 'status' }],
+    ]);
   });
 
   it.each(['available', 'ready', 'downloading', 'relaunching'] as const)(
@@ -413,6 +501,360 @@ describe('peerAppUpdateStore', () => {
       kind: 'available',
       targetVersion: '2.5.0',
     });
+  });
+
+  it('preserves same-version verifiedAt on non-force status replies after cooldown and drops it on version or status change', async () => {
+    let clock = 10_000;
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'up-to-date',
+        currentVersion: '2.4.0',
+        channelChecked: true,
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'up-to-date',
+        currentVersion: '2.4.0',
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'up-to-date',
+        currentVersion: '2.5.0',
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'available',
+        currentVersion: '2.5.0',
+        targetVersion: '2.6.0',
+        channelChecked: true,
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'available',
+        currentVersion: '2.5.0',
+        targetVersion: '2.6.0',
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'available',
+        currentVersion: '2.5.0',
+        targetVersion: '2.7.0',
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'up-to-date',
+        currentVersion: '2.5.0',
+        lastErrorCode: 'relaunch_not_started',
+      });
+
+    expect(await probeMobilePeerUpdate(invoke, 'mac-preserve', { force: true, now: () => clock })).toEqual({
+      kind: 'up-to-date',
+      currentVersion: '2.4.0',
+      verifiedAt: 10_000,
+    });
+
+    clock += PEER_UPDATE_PROBE_COOLDOWN_MS + 1_000;
+    expect(await probeMobilePeerUpdate(invoke, 'mac-preserve', { now: () => clock })).toEqual({
+      kind: 'up-to-date',
+      currentVersion: '2.4.0',
+      verifiedAt: 10_000,
+    });
+
+    clock += PEER_UPDATE_PROBE_COOLDOWN_MS + 1_000;
+    expect(await probeMobilePeerUpdate(invoke, 'mac-preserve', { now: () => clock })).toEqual({
+      kind: 'up-to-date',
+      currentVersion: '2.5.0',
+    });
+
+    clock += 1_000;
+    expect(await probeMobilePeerUpdate(invoke, 'mac-preserve', { force: true, now: () => clock })).toMatchObject({
+      kind: 'available',
+      currentVersion: '2.5.0',
+      targetVersion: '2.6.0',
+      verifiedAt: clock,
+    });
+    const availableVerifiedAt = clock;
+
+    clock += PEER_UPDATE_PROBE_COOLDOWN_MS + 1_000;
+    expect(await probeMobilePeerUpdate(invoke, 'mac-preserve', { now: () => clock })).toMatchObject({
+      kind: 'available',
+      currentVersion: '2.5.0',
+      targetVersion: '2.6.0',
+      verifiedAt: availableVerifiedAt,
+    });
+
+    clock += PEER_UPDATE_PROBE_COOLDOWN_MS + 1_000;
+    const changedTarget = await probeMobilePeerUpdate(invoke, 'mac-preserve', { now: () => clock });
+    expect(changedTarget).toMatchObject({
+      kind: 'available',
+      currentVersion: '2.5.0',
+      targetVersion: '2.7.0',
+    });
+    expect(changedTarget.kind === 'available' ? changedTarget.verifiedAt : undefined).toBeUndefined();
+
+    clock += PEER_UPDATE_PROBE_COOLDOWN_MS + 1_000;
+    expect(await probeMobilePeerUpdate(invoke, 'mac-preserve', { now: () => clock })).toEqual({
+      kind: 'unavailable',
+      reason: 'relaunch_not_started',
+      currentVersion: '2.5.0',
+    });
+  });
+
+  it('refreshes version from a delayed status reply without overwriting a saved policy or leaking across devices and accounts', async () => {
+    vi.useFakeTimers();
+    try {
+      setMobileAuthOwner('account-a');
+      let clock = 20_000;
+      const basePolicy = {
+        canManageAutoUpdate: true,
+        unattendedInstallSupported: true,
+        timeZone: 'Asia/Shanghai',
+      };
+      const statusWithPolicy = (
+        targetVersion: string,
+        autoRelaunchOnIdle: boolean,
+        autoUpdateWindow: { startHour: number; durationHours: number } | null,
+        extra: Record<string, unknown> = {},
+      ) => ({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'available',
+        currentVersion: '2.3.1',
+        targetVersion,
+        busy: false,
+        platform: 'darwin',
+        ...basePolicy,
+        autoRelaunchOnIdle,
+        autoUpdateWindow,
+        ...extra,
+      });
+
+      const asInvoker = (
+        fn: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>,
+      ): PeerAppUpdateInvoker => vi.fn(fn) as unknown as PeerAppUpdateInvoker;
+
+      let resolveDelayedForce!: (value: unknown) => void;
+      const invoke = asInvoker(async (deviceId, _channel, args) => {
+        const req = (args?.[0] ?? {}) as { action?: string; forceRefresh?: boolean; autoRelaunchOnIdle?: boolean; autoUpdateWindow?: { startHour: number; durationHours: number } | null };
+        if (deviceId === 'mac-other') {
+          return statusWithPolicy('2.4.0', true, { startHour: 4, durationHours: 1 }, { channelChecked: true });
+        }
+        if (req.action === 'status' && req.forceRefresh) {
+          return new Promise((resolve) => { resolveDelayedForce = resolve; });
+        }
+        if (req.action === 'set-policy') {
+          return statusWithPolicy('2.4.0', Boolean(req.autoRelaunchOnIdle), req.autoUpdateWindow ?? null);
+        }
+        return statusWithPolicy('2.4.0', true, { startHour: 2, durationHours: 3 });
+      });
+
+      const initInvoke = vi.fn().mockResolvedValueOnce(statusWithPolicy('2.4.0', false, null, { channelChecked: true }));
+      await probeMobilePeerUpdate(initInvoke, 'mac-race', { force: true, now: () => clock });
+      expect(peerAppUpdateStore.getSnapshot().policies.get('mac-race')).toEqual({
+        autoRelaunchOnIdle: false,
+        autoUpdateWindow: null,
+        timeZone: 'Asia/Shanghai',
+      });
+
+      clock += 1_000;
+      const delayedForce = probeMobilePeerUpdate(invoke, 'mac-race', {
+        force: true,
+        silent: true,
+        now: () => clock,
+      });
+      await Promise.resolve();
+
+      const saved = await saveMobilePeerUpdatePolicy(invoke, 'mac-race', {
+        autoRelaunchOnIdle: true,
+        autoUpdateWindow: { startHour: 2, durationHours: 3 },
+      });
+      expect(saved).toBe(true);
+      expect(peerAppUpdateStore.getSnapshot().policies.get('mac-race')).toEqual({
+        autoRelaunchOnIdle: true,
+        autoUpdateWindow: { startHour: 2, durationHours: 3 },
+        timeZone: 'Asia/Shanghai',
+      });
+
+      await probeMobilePeerUpdate(invoke, 'mac-other', { force: true, now: () => clock });
+      expect(peerAppUpdateStore.getSnapshot().policies.get('mac-other')).toEqual({
+        autoRelaunchOnIdle: true,
+        autoUpdateWindow: { startHour: 4, durationHours: 1 },
+        timeZone: 'Asia/Shanghai',
+      });
+
+      resolveDelayedForce(statusWithPolicy('2.5.0', false, null, { channelChecked: true }));
+      const resolvedEntry = await delayedForce;
+      expect(resolvedEntry).toMatchObject({
+        kind: 'available',
+        currentVersion: '2.3.1',
+        targetVersion: '2.5.0',
+        verifiedAt: clock,
+      });
+      expect(peerAppUpdateStore.getSnapshot().entries.get('mac-race')).toMatchObject({
+        kind: 'available',
+        targetVersion: '2.5.0',
+      });
+      expect(peerAppUpdateStore.getSnapshot().policies.get('mac-race')).toEqual({
+        autoRelaunchOnIdle: true,
+        autoUpdateWindow: { startHour: 2, durationHours: 3 },
+        timeZone: 'Asia/Shanghai',
+      });
+
+      let rejectDelayedFailure!: (reason: unknown) => void;
+      const failProbeInvoke = asInvoker(() => new Promise((_, reject) => { rejectDelayedFailure = reject; }));
+      clock += 1_000;
+      const failingForce = probeMobilePeerUpdate(failProbeInvoke, 'mac-race', { force: true, silent: true, now: () => clock });
+      await Promise.resolve();
+      const savedAgain = await saveMobilePeerUpdatePolicy(
+        asInvoker(async (_id, _ch, args) => {
+          const req = (args?.[0] ?? {}) as { action?: string };
+          return req.action === 'set-policy'
+            ? statusWithPolicy('2.5.0', true, { startHour: 5, durationHours: 2 })
+            : statusWithPolicy('2.5.0', true, { startHour: 5, durationHours: 2 });
+        }),
+        'mac-race',
+        { autoRelaunchOnIdle: true, autoUpdateWindow: { startHour: 5, durationHours: 2 } },
+      );
+      expect(savedAgain).toBe(true);
+      rejectDelayedFailure(new DeviceLinkError('INVOKE_TIMEOUT', 'late timeout'));
+      expect(await failingForce).toMatchObject({ kind: 'unavailable', reason: 'INVOKE_TIMEOUT' });
+      expect(peerAppUpdateStore.getSnapshot().policies.get('mac-race')).toEqual({
+        autoRelaunchOnIdle: true,
+        autoUpdateWindow: { startHour: 5, durationHours: 2 },
+        timeZone: 'Asia/Shanghai',
+      });
+
+      let resolveFirstReadback!: (value: unknown) => void;
+      let saveCall = 0;
+      let readbackCall = 0;
+      const overlapInvoke = asInvoker(async (_id, _ch, args) => {
+        const req = (args?.[0] ?? {}) as { action?: string };
+        if (req.action === 'set-policy') {
+          saveCall += 1;
+          return statusWithPolicy('2.5.0', saveCall === 1, saveCall === 1 ? { startHour: 1, durationHours: 1 } : null);
+        }
+        readbackCall += 1;
+        if (readbackCall === 1) {
+          return new Promise((resolve) => { resolveFirstReadback = resolve; });
+        }
+        return statusWithPolicy('2.5.0', false, null);
+      });
+      const firstSave = saveMobilePeerUpdatePolicy(overlapInvoke, 'mac-race', {
+        autoRelaunchOnIdle: true,
+        autoUpdateWindow: { startHour: 1, durationHours: 1 },
+      });
+      await vi.waitFor(() => { expect(resolveFirstReadback).toBeTypeOf('function'); });
+      const secondSave = await saveMobilePeerUpdatePolicy(overlapInvoke, 'mac-race', {
+        autoRelaunchOnIdle: false,
+        autoUpdateWindow: null,
+      });
+      expect(secondSave).toBe(true);
+      resolveFirstReadback(statusWithPolicy('2.5.0', true, { startHour: 1, durationHours: 1 }));
+      expect(await firstSave).toBe(false);
+      expect(peerAppUpdateStore.getSnapshot().policies.get('mac-race')).toEqual({
+        autoRelaunchOnIdle: false,
+        autoUpdateWindow: null,
+        timeZone: 'Asia/Shanghai',
+      });
+
+      let resolveMidSaveProbe!: (value: unknown) => void;
+      let resolveSaveSet!: (value: unknown) => void;
+      const midSaveInvoke = asInvoker(async (_id, _ch, args) => {
+        const req = (args?.[0] ?? {}) as { action?: string; forceRefresh?: boolean };
+        if (req.action === 'set-policy') {
+          return new Promise((resolve) => { resolveSaveSet = resolve; });
+        }
+        if (req.forceRefresh) {
+          return new Promise((resolve) => { resolveMidSaveProbe = resolve; });
+        }
+        return statusWithPolicy('2.5.0', true, { startHour: 3, durationHours: 2 });
+      });
+      const inFlightSave = saveMobilePeerUpdatePolicy(midSaveInvoke, 'mac-race', {
+        autoRelaunchOnIdle: true,
+        autoUpdateWindow: { startHour: 3, durationHours: 2 },
+      });
+      await Promise.resolve();
+      clock += 1_000;
+      const midSaveProbe = probeMobilePeerUpdate(midSaveInvoke, 'mac-race', { force: true, silent: true, now: () => clock });
+      await Promise.resolve();
+      resolveSaveSet(statusWithPolicy('2.5.0', true, { startHour: 3, durationHours: 2 }));
+      expect(await inFlightSave).toBe(true);
+      resolveMidSaveProbe(statusWithPolicy('2.6.0', false, null, { channelChecked: true }));
+      expect(await midSaveProbe).toMatchObject({ kind: 'available', targetVersion: '2.6.0' });
+      expect(peerAppUpdateStore.getSnapshot().policies.get('mac-race')).toEqual({
+        autoRelaunchOnIdle: true,
+        autoUpdateWindow: { startHour: 3, durationHours: 2 },
+        timeZone: 'Asia/Shanghai',
+      });
+
+      let resolveSuspendedSave!: (value: unknown) => void;
+      const suspendInvoke = asInvoker(async (_id, _ch, args) => {
+        const req = (args?.[0] ?? {}) as { action?: string };
+        if (req.action === 'set-policy') {
+          return new Promise((resolve) => { resolveSuspendedSave = resolve; });
+        }
+        return statusWithPolicy('2.6.0', true, { startHour: 6, durationHours: 2 });
+      });
+      const suspendedSave = saveMobilePeerUpdatePolicy(suspendInvoke, 'mac-race', {
+        autoRelaunchOnIdle: true,
+        autoUpdateWindow: { startHour: 6, durationHours: 2 },
+      });
+      await Promise.resolve();
+      suspendMobilePeerUpdateVerification('mac-race');
+      resolveSuspendedSave(statusWithPolicy('2.6.0', true, { startHour: 6, durationHours: 2 }));
+      expect(await suspendedSave).toBe(false);
+      expect(peerAppUpdateStore.getSnapshot().policies.get('mac-race')).toBeUndefined();
+
+      const freshInvoke = vi.fn().mockResolvedValueOnce(statusWithPolicy('2.6.0', false, null, { channelChecked: true }));
+      clock += 1_000;
+      await probeMobilePeerUpdate(freshInvoke, 'mac-race', { force: true, now: () => clock });
+      expect(peerAppUpdateStore.getSnapshot().policies.get('mac-race')).toEqual({
+        autoRelaunchOnIdle: false,
+        autoUpdateWindow: null,
+        timeZone: 'Asia/Shanghai',
+      });
+
+      let resolveAccountAProbe!: (value: unknown) => void;
+      let resolveAccountASave!: (value: unknown) => void;
+      const accountAInvoke = asInvoker(async (_id, _ch, args) => {
+        const req = (args?.[0] ?? {}) as { action?: string };
+        if (req.action === 'set-policy') {
+          return new Promise((resolve) => { resolveAccountASave = resolve; });
+        }
+        return new Promise((resolve) => { resolveAccountAProbe = resolve; });
+      });
+      clock += 1_000;
+      const accountAProbe = probeMobilePeerUpdate(accountAInvoke, 'mac-race', { force: true, silent: true, now: () => clock });
+      const accountASave = saveMobilePeerUpdatePolicy(accountAInvoke, 'mac-race', {
+        autoRelaunchOnIdle: true,
+        autoUpdateWindow: { startHour: 2, durationHours: 2 },
+      });
+      await Promise.resolve();
+
+      setMobileAuthOwner('account-b');
+      expect(peerAppUpdateStore.getSnapshot().policies.size).toBe(0);
+      expect(peerAppUpdateStore.getSnapshot().entries.size).toBe(0);
+
+      const accountBInvoke = vi.fn().mockResolvedValueOnce(statusWithPolicy('2.4.0', false, null, { channelChecked: true }));
+      await probeMobilePeerUpdate(accountBInvoke, 'mac-race', { force: true, now: () => clock });
+
+      resolveAccountASave(statusWithPolicy('2.9.0', true, { startHour: 2, durationHours: 2 }));
+      resolveAccountAProbe(statusWithPolicy('2.9.0', true, { startHour: 2, durationHours: 2 }, { channelChecked: true }));
+      expect(await accountASave).toBe(false);
+      await accountAProbe;
+
+      expect(peerAppUpdateStore.getSnapshot().entries.get('mac-race')).toMatchObject({
+        kind: 'available',
+        targetVersion: '2.4.0',
+      });
+      expect(peerAppUpdateStore.getSnapshot().policies.get('mac-race')).toEqual({
+        autoRelaunchOnIdle: false,
+        autoUpdateWindow: null,
+        timeZone: 'Asia/Shanghai',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

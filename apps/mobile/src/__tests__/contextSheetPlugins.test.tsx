@@ -23,7 +23,18 @@ vi.mock('@/theme', () => ({
 vi.mock('@/components/AppText', () => ({ Text: ({ children, numberOfLines, ...props }: any) => <span {...props}>{children}</span> }));
 vi.mock('react-native', () => ({
   ActivityIndicator: () => <span>loading</span>,
-  Pressable: ({ children, onPress, testID, disabled }: any) => <button data-testid={testID} disabled={disabled} onClick={onPress}>{children}</button>,
+  Pressable: ({ accessibilityLabel, accessibilityRole, children, onPress, style, testID, disabled }: any) => (
+    <button
+      aria-label={accessibilityLabel}
+      data-pressed-bg={[typeof style === 'function' ? style({ pressed: true }) : style].flat().find((entry: any) => entry?.backgroundColor)?.backgroundColor}
+      data-testid={testID}
+      disabled={disabled}
+      onClick={onPress}
+      role={accessibilityRole}
+    >
+      {children}
+    </button>
+  ),
   ScrollView: ({ children }: any) => <div>{children}</div>,
   StyleSheet: { create: (value: any) => value, hairlineWidth: 1 },
   View: ({ children }: any) => <div>{children}</div>,
@@ -48,8 +59,8 @@ let onSelect: ReturnType<typeof vi.fn>;
 const renderEntry = (disabled = false) => act(async () => root.render(
   <ContextSheetPlugins disabled={disabled} onOpen={onOpen} testID="plugins" />,
 ));
-const renderPalette = (deviceId = 'host', enabled = true, draft = '$art', visible = enabled, workingDir = '/project') => act(async () => root.render(
-  <ComposerPluginPalette deviceId={deviceId} workingDir={workingDir} enabled={enabled} visible={visible} draft={draft} onSelect={onSelect} testID="plugins" />,
+const renderPalette = (deviceId = 'host', draft = '$art', workingDir = '/project') => act(async () => root.render(
+  <ComposerPluginPalette deviceId={deviceId} workingDir={workingDir} draft={draft} onSelect={onSelect} testID="plugins" />,
 ));
 beforeEach(() => {
   state.epoch = 1;
@@ -74,11 +85,11 @@ it('keeps the + sheet compact and opens the composer palette entry', async () =>
 });
 
 it('loads the list only while the palette is open and scopes it to the workdir', async () => {
-  await renderPalette('host', false);
+  await renderPalette('host', '');
   expect(state.maker.listComposerPlugins).not.toHaveBeenCalled();
   await renderPalette();
   expect(state.maker.listComposerPlugins).toHaveBeenCalledExactlyOnceWith('/project');
-  await renderPalette('host', false);
+  await renderPalette('host', '');
   await renderPalette();
   expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(2);
   state.epoch++;
@@ -86,19 +97,27 @@ it('loads the list only while the palette is open and scopes it to the workdir',
   expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(3);
 });
 
-it('preloads from the + sheet without rendering rows and opens the real list immediately', async () => {
-  await renderPalette('host', true, '$', false);
+it('waits for a plugin trigger before connecting and filters the result without refetching', async () => {
+  await renderPalette('host', 'plain draft');
+  state.epoch++;
+  await renderPalette('host', 'plain draft');
   expect(host.textContent).toBe('');
+  expect(state.openLink).not.toHaveBeenCalled();
+  expect(state.maker.listComposerPlugins).not.toHaveBeenCalled();
+  await renderPalette('host', 'plain draft $');
+  expect(state.openLink).toHaveBeenCalledExactlyOnceWith('host');
   expect(state.maker.listComposerPlugins).toHaveBeenCalledExactlyOnceWith('/project');
-  await renderPalette('host', true, '$', true);
   expect(host.textContent).toContain('Art');
   expect(host.textContent).not.toContain('pluginsLoading');
+  await renderPalette('host', 'plain draft $ar');
+  expect(host.textContent).toContain('Art');
+  expect(state.openLink).toHaveBeenCalledTimes(1);
   expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(1);
 });
 
 it('keeps the last real list visible on reopening and replaces it with the fresh response', async () => {
   await renderPalette();
-  await renderPalette('host', false);
+  await renderPalette('host', '');
   let resolve!: (value: unknown) => void;
   state.maker.listComposerPlugins.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
   await renderPalette();
@@ -117,14 +136,14 @@ it.each(['device', 'workdir', 'connection', 'account'])('hides the previous list
     state.accountGeneration++;
     setMobileAuthOwner('other-account');
   }
-  await renderPalette(change === 'device' ? 'other-host' : 'host', true, '$', true, change === 'workdir' ? '/other' : '/project');
+  await renderPalette(change === 'device' ? 'other-host' : 'host', '$', change === 'workdir' ? '/other' : '/project');
   expect(host.textContent).not.toContain('Art');
   expect(host.textContent).toContain('pluginsLoading');
 });
 
 it('clears the retained list when refresh fails instead of leaving stale selections available', async () => {
   await renderPalette();
-  await renderPalette('host', false);
+  await renderPalette('host', '');
   state.maker.listComposerPlugins.mockRejectedValueOnce(new Error('DEVICE_OFFLINE'));
   await renderPalette();
   expect(host.textContent).not.toContain('Art');
@@ -134,7 +153,7 @@ it('clears the retained list when refresh fails instead of leaving stale selecti
 it('filters rows by the live $ query and selects an installed command', async () => {
   const roster = [art, { ...art, manifest: { id: 'other', name: 'Other', command: 'other' }, enabled: true }];
   state.maker.listComposerPlugins.mockResolvedValue(roster);
-  await renderPalette('host', true, '$art');
+  await renderPalette();
   const row = host.querySelector('[data-testid="plugins.art"]') as HTMLButtonElement;
   expect(row.textContent).toContain('Art');
   expect(host.querySelector('[data-testid="plugins.other"]')).toBeNull();
@@ -156,4 +175,20 @@ it('offers retry and discards a late response after switching devices', async ()
   await act(async () => resolve([{ ...art, manifest: { id: 'old', name: 'Old Host', command: 'old' } }]));
   expect(host.textContent).toContain('Art');
   expect(host.textContent).not.toContain('Old Host');
+});
+
+it('announces the reload row as a named button with pressed feedback and lists again on press', async () => {
+  state.openLink.mockRejectedValueOnce(new Error('DEVICE_OFFLINE'));
+  await renderPalette();
+  const retry = host.querySelector('[data-testid="plugins.retry"]') as HTMLButtonElement;
+  expect(host.textContent).toContain('pluginsReload');
+  expect.soft(retry.getAttribute('role')).toBe('button');
+  expect.soft(retry.getAttribute('aria-label')).toBe('session.common.pluginsReload');
+  expect.soft(retry.dataset.pressedBg).toBe('#eee');
+  expect(state.openLink).toHaveBeenCalledTimes(1);
+  expect(state.maker.listComposerPlugins).not.toHaveBeenCalled();
+  await act(async () => retry.click());
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledExactlyOnceWith('/project');
+  expect(host.textContent).toContain('Art');
 });

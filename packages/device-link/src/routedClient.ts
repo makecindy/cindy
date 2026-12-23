@@ -130,6 +130,13 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private extraScopedConnections(): DeviceLinkClient[] {
     return [...new Set([...this.scopedConnections.values()].filter(entry => entry.live && entry.connection !== this).map(entry => entry.connection))];
   }
+  protected override disconnectMembers(): DeviceLinkClient[] {
+    const members = this.extraScopedConnections();
+    if (this.legacy) members.push(this.legacy);
+    if (this.crossAccount) members.push(this.crossAccount);
+    return members;
+  }
+
   override hasOnlineConnection(): boolean {
     return super.hasOnlineConnection() || !!this.crossAccount?.hasOnlineConnection() || !!this.legacy?.hasOnlineConnection()
       || this.extraScopedConnections().some(connection => connection.hasOnlineConnection());
@@ -138,6 +145,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private releaseScopedConnection(connection?: DeviceLinkClient): void {
     if (!connection || connection === this || this.extraScopedConnections().includes(connection)) return;
     connection.stop();
+    this.retainRetiredTransports(connection);
     for (const observer of this.scopedObservers) { observer.off.get(connection)?.(); observer.off.delete(connection); }
   }
 
@@ -524,12 +532,25 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(deviceId)?.getPeerLinkGeneration(deviceId) ?? super.getPeerLinkGeneration(deviceId);
   }
 
+  override getInboundSessionToken(deviceId: string): symbol | undefined {
+    const connection = this.routed(deviceId);
+    return connection ? connection.getInboundSessionToken(deviceId) : super.getInboundSessionToken(deviceId);
+  }
+
+  override hasDetachedInboundSession(deviceId: string, token: symbol): boolean {
+    return this.routed(deviceId)?.hasDetachedInboundSession(deviceId, token) ?? super.hasDetachedInboundSession(deviceId, token);
+  }
+
   override hasBackgroundTransferPressure(dst: string): boolean {
     return this.routed(dst)?.hasBackgroundTransferPressure(dst) ?? super.hasBackgroundTransferPressure(dst);
   }
 
   override hasPendingInvokeResult(dst: string, requestId: string): boolean {
     return this.routed(dst)?.hasPendingInvokeResult(dst, requestId) ?? super.hasPendingInvokeResult(dst, requestId);
+  }
+
+  override hasOnlyUnwrittenInvokeSkips(dst: string): boolean {
+    return this.routed(dst)?.hasOnlyUnwrittenInvokeSkips(dst) ?? super.hasOnlyUnwrittenInvokeSkips(dst);
   }
 
   override getReliableSendQueueDepth(dst: string): number {
@@ -593,11 +614,29 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return route?.openLink(dst, payload, timeoutMs, options) ?? super.openLink(dst, payload, timeoutMs, options);
   }
 
-  override closeLink(dst: string, reason: LinkClosePayload['reason'], direction?: 'outbound' | 'inbound'): void {
+  override closeLink(dst: string, reason: LinkClosePayload['reason'], direction?: 'outbound' | 'inbound', requestId?: string): void {
     if (direction !== 'inbound') this.legacyOutboundPeers.delete(dst);
+    if (direction === 'inbound' && requestId) {
+      const replyKey = dst + '\0' + requestId;
+      if (this.legacyReplies.delete(replyKey) && this.legacy) {
+        this.legacy.closeLink(dst, reason, direction);
+        return;
+      }
+      if (this.primaryReplies.delete(replyKey)) {
+        super.closeLink(dst, reason, direction);
+        return;
+      }
+    }
     const connection = this.routed(dst);
     if (connection) connection.closeLink(dst, reason, direction);
     else super.closeLink(dst, reason, direction);
+  }
+
+  override hasActiveOutboundLink(dst: string): boolean {
+    return this.legacyOutboundPeers.has(dst)
+      || super.hasActiveOutboundLink(dst)
+      || (this.legacy?.hasActiveOutboundLink(dst) ?? false)
+      || (this.routed(dst)?.hasActiveOutboundLink(dst) ?? false);
   }
 
   override invoke(
@@ -624,6 +663,14 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     else super.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
     if (useLegacy) this.legacyReplies.delete(replyKey);
     else if (usePrimary) this.primaryReplies.delete(replyKey);
+  }
+
+  override retireInboundPendingFrames(dst: string): number {
+    let total = super.retireInboundPendingFrames(dst);
+    const connection = this.routed(dst);
+    if (connection && connection !== this) total += connection.retireInboundPendingFrames(dst);
+    if (this.legacy && this.legacy !== connection) total += this.legacy.retireInboundPendingFrames(dst);
+    return total;
   }
 
   override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {

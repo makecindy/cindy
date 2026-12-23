@@ -13,7 +13,7 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { WebMicAudioEngine } from '@/voice-input/WebMicAudioEngine';
-import { playVoiceDisconnectCue, playVoiceInputStartCue } from '@/voice-input/startCue';
+import { playVoiceCallConnectCue, playVoiceDisconnectCue } from '@/voice-input/startCue';
 import { getVoiceInputWorkletUrl } from '@/voice-input/workletUrl';
 import type { VoiceCallBot } from '@/../shared/voiceConversation';
 import { SectionCollapse } from '../../cc-agent/sidebar/SectionCollapse';
@@ -123,7 +123,7 @@ export function CompanionVoicePanel(props: Props) {
             playVoiceDisconnectCue();
             return true;
           }
-          return playVoiceInputStartCue().then(() => true);
+          return playVoiceCallConnectCue().then(() => true);
         },
       }),
     [effectiveBotId, props.sessionId, remoteDeviceId],

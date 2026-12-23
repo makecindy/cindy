@@ -590,6 +590,48 @@ describe('provider weekly quota identity and windows', () => {
     ]);
   });
 
+  it('previews each local Codex source after the task account is split out', async () => {
+    reads.codex.mockReturnValue({ snapshot: null });
+    const independent = 'openai-sub-split';
+    const account = (id: string, usedPercent: number) => ({
+      id, identity: `${id}@example.test`, paused: false, status: 'ready', running: 0, limit: 4,
+      usage: { codex: { credits: null, buckets: { codex: {
+        secondary: { usedPercent, windowMinutes: 10080 },
+      } } } },
+    });
+    const moved = account('a', 37);
+    const remaining = account('b', 23);
+    const command = vi.fn(async ({ providerId, taskId }) => {
+      const bound = providerId === independent || !!taskId;
+      return {
+        providerId, kind: 'openai', configured: true, boundAccountId: bound ? moved.id : null,
+        accounts: providerId === independent ? [moved] : bound ? [remaining, moved] : [remaining],
+      };
+    });
+    const sessionAccount = vi.fn().mockResolvedValue({
+      providerId: 'openai', routeProviderId: 'openai', state: 'bound',
+      account: { ...moved, isDefault: false, number: 1, ownerProviderId: independent },
+    });
+    Object.assign(window, { electronAPI: { subscriptionAccounts: { command, sessionAccount } } });
+    const providers = ['openai', independent].map(id => provider(id, {
+      subscriptionAccountPool: 'openai', auth: { method: 'oauth', native: 'codex' },
+    }));
+    const scope = { deviceId: null, taskId: 'codex-split-picker' };
+    render(<SessionSubscriptionAccountProvider providerId="openai" routeProviderId="openai" deviceId={null}
+      sessionId={scope.taskId} nativeSessionId="native-a">
+      <ModelSourceUsageProvider providers={providers} scope={scope}>
+        <UnifiedModelRail items={providers.map(({ id }) => ({ kind: 'provider', providerId: id }))}
+          active={{ kind: 'all' }} providers={providers} providerUsage={scope} onSelect={() => {}}
+          providerLabel={id => id === 'openai' ? 'Built-in OpenAI' : 'Independent OpenAI'} />
+      </ModelSourceUsageProvider>
+    </SessionSubscriptionAccountProvider>);
+    await act(async () => {});
+    const remainingQuota = (label: string) => screen.getByRole('button', { name: new RegExp(label) })
+      .querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining');
+    expect(remainingQuota('Built-in OpenAI')).toBe('77');
+    expect(remainingQuota('Independent OpenAI')).toBe('63');
+  });
+
   it('keeps the bound Claude display name with its task through the picker projection', async () => {
     const command = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts: [
       { id: 'default', identity: 'default@example.test', plan: 'pro', planDisplayName: 'Preview Plan',

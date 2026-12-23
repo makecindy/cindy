@@ -800,7 +800,11 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       disconnect: ReturnType<typeof vi.fn>;
       onended: (() => void) | null;
     }> = [];
-    const parameter = { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() };
+    const parameter = {
+      setValueAtTime: vi.fn(),
+      exponentialRampToValueAtTime: vi.fn(),
+      setValueCurveAtTime: vi.fn(),
+    };
     const audioContextCtor = vi.fn(function () {
       const ctx = {
         state: 'running',

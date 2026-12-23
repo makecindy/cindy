@@ -59,9 +59,11 @@ export interface DaemonEndpointRecord {
 
 export interface ActiveRemoteDesktopSummary {
   lease: string;
+  leases?: string[];
   peer: string;
   displayId: string;
   controlling: boolean;
+  privacyActive?: true;
   connectedAt: number;
 }
 
@@ -255,6 +257,8 @@ export type UpstreamToDaemonMessage =
 export type DaemonToUpstreamMessage =
   | {
       type: 'welcome';
+      revokeScope?: string;
+      durableRevocation?: boolean;
       protocolVersion: number;
       daemonVersion: string;
       instanceId: string;
