@@ -6,6 +6,7 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -101,13 +102,14 @@ import {
   type ViewedPriorityHoldState,
 } from '../../lib/mainListModel';
 import { useMainListEntries } from '../../hooks/useMainListEntries';
-import { buildRunningActivityAtByRow, sidebarPriorityContext } from '../../lib/sidebarPriorityContext';
+import { useProjectOrderHold } from '../../hooks/useProjectOrderHold';
+import { applyProjectOrderHold } from '../../lib/projectOrderHold';
+import { sidebarPriorityContext, useSidebarRunningActivity } from '../../lib/sidebarPriorityContext';
 import { useViewedPriorityHold } from '../../hooks/useViewedPriorityHold';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { useLocalRunningActivityAtMap } from '@/state/agentIslandActivity';
 import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import { buildSessionSourceLabelMap } from '../../lib/sessionSourceLabel';
 import { aggregateSessionLamps, type SessionLampAggregate } from '../../lib/sessionLampAggregation';
@@ -117,7 +119,6 @@ import { useSessionAttentionUrgencySet } from '../../contexts/SessionAttentionUr
 import {
   getRemoteSessionActivity,
   isRemoteSessionActivityActive,
-  useRemoteRunningActivityAtByRow,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { absorbSessionStarting, useStartingSessionIds } from '@/lib/sessionStartingStore';
@@ -134,6 +135,7 @@ import type {
   EnvironmentHealthAlert,
 } from '../environmentHealth';
 import { sessionRowKey } from '../sessionRowKey';
+import { SidebarSessionLocationContext, useExpandLocatedGroup } from '../useSidebarSessionLocator';
 import { useCollapsibleShowAll } from '../hooks/useCollapsibleShowAll';
 import { useAutomationGroupsCollapsed } from '../../hooks/useAutomationGroupCollapsed';
 import type { SessionClickHandler } from '../SessionItem';
@@ -194,6 +196,7 @@ function ShowAllEntriesButton({ count, onClick }: { count: number; onClick: () =
 
 export interface ProjectsSectionProps {
   scrollAnchor?: SidebarScrollAnchorTracker;
+  onLocateSession?: () => void;
   unclassified: Session[];
   inboxSessions?: readonly Session[];
   inboxNow?: number;
@@ -207,6 +210,7 @@ export interface ProjectsSectionProps {
   onDismissInboxHealthAlert?: (fingerprint: string) => void;
   inboxHealthAlertsDefaultExpanded?: boolean;
   projects: ProjectNodeData[];
+  allProjectSessions: readonly Session[];
   dialogues: Session[];
   dialogueActionSessions?: readonly Session[];
   allKnownProjects: ProjectNodeData[];
@@ -219,6 +223,7 @@ export interface ProjectsSectionProps {
   isAllCollapsed: boolean;
   activeSessionId?: string;
   viewedSessionId?: string;
+  viewedSessionDeviceId?: string;
   priorityContext?: MainListPriorityContext;
   priorityHold?: ViewedPriorityHoldState;
   runningSessionIds: ReadonlySet<string>;
@@ -253,6 +258,7 @@ export interface ProjectsSectionProps {
 
 export function ProjectsSection({
   scrollAnchor,
+  onLocateSession,
   unclassified,
   inboxSessions,
   inboxNow,
@@ -266,6 +272,7 @@ export function ProjectsSection({
   onDismissInboxHealthAlert,
   inboxHealthAlertsDefaultExpanded,
   projects,
+  allProjectSessions,
   dialogues,
   dialogueActionSessions = dialogues,
   allKnownProjects,
@@ -277,6 +284,7 @@ export function ProjectsSection({
   collapsed,
   activeSessionId,
   viewedSessionId,
+  viewedSessionDeviceId,
   priorityContext: suppliedPriorityContext,
   priorityHold,
   runningSessionIds,
@@ -501,12 +509,7 @@ export function ProjectsSection({
   const viewedIdForSort = viewedSessionId ?? activeSessionId;
   const hasPairedPriority = suppliedPriorityContext != null && priorityHold != null;
   const trackRunningRecency = !hasPairedPriority && filter.sortBy !== 'created';
-  const localRunningActivityAt = useLocalRunningActivityAtMap(trackRunningRecency);
-  const remoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(trackRunningRecency);
-  const runningActivityAtByRow = useMemo(
-    () => buildRunningActivityAtByRow(localRunningActivityAt, remoteRunningActivityAtByRow),
-    [localRunningActivityAt, remoteRunningActivityAtByRow],
-  );
+  const runningActivityAtByRow = useSidebarRunningActivity(trackRunningRecency);
   const naturalPriorityContext = useMemo(() => {
     const waiting = new Set<string>(urgentSet);
     for (const [sessionId, kind] of attentionKinds) {
@@ -616,7 +619,7 @@ export function ProjectsSection({
           : unclassified.filter((session) => isCindyMakeFamilySource(session.source)),
     [unclassified, unclassifiedHidden, deviceGroupingActive],
   );
-  const mixedEntries = useMainListEntries({
+  const sortedEntries = useMainListEntries({
     projectKeyScope: localPlatform,
     projects,
     dialogues,
@@ -626,6 +629,7 @@ export function ProjectsSection({
     groupAutomation: filter.groupAutomation,
     groupIm: filter.groupIm,
     groupPlugin: filter.groupPlugin,
+    hideEmptyProjects: filter.groupBy === 'project' && Boolean(filter.hideEmptyProjects),
     sortBy: filter.sortBy,
     projectOrder: displayedProjectOrder.projectOrder,
     manualProjectOrder: displayedProjectOrder.manualProjectOrder,
@@ -633,6 +637,18 @@ export function ProjectsSection({
     notifications,
     scheduleSessionIndex,
   });
+
+  const heldKeys = useProjectOrderHold(sortedEntries, JSON.stringify([
+    selectedMachineId, filter.status, filter.projects, filter.vendor, filter.creators,
+    filter.lastActivity, filter.hideAutomations, filter.hideIm, filter.hideTaskCreated,
+    filter.pluginSources, filter.groupBy, filter.groupDialogue, filter.groupAutomation,
+    filter.groupIm, filter.groupPlugin, filter.groupDevice, filter.sortBy,
+    displayedProjectOrder.projectOrder, displayedProjectOrder.manualProjectOrder,
+  ]), projectComparisonKey, allProjectSessions, viewedIdForSort, viewedSessionDeviceId);
+  const mixedEntries = useMemo(
+    () => applyProjectOrderHold(sortedEntries, heldKeys, projectComparisonKey),
+    [sortedEntries, heldKeys, projectComparisonKey],
+  );
 
   const entrySessions = getMainListEntrySessions;
   const previousLampFoldExemptIds = useRef<ReadonlySet<string>>(new Set());
@@ -737,9 +753,11 @@ export function ProjectsSection({
       projectOrder: displayedProjectOrder.projectOrder,
       manualProjectOrder: displayedProjectOrder.manualProjectOrder,
       priorityContext,
-    });
+    }).map(section => ({ ...section, entries: applyProjectOrderHold(section.entries, heldKeys, projectComparisonKey) }));
   }, [
     deviceGroupingActive,
+    heldKeys,
+    projectComparisonKey,
     visibleMixedEntries,
     mixedEntries,
     remoteDeviceIndex,
@@ -785,6 +803,25 @@ export function ProjectsSection({
   }, []);
   const [deviceRevealNonce, setDeviceRevealNonce] = useState<number | null>(null);
   const [instantRevealDeviceKey, setInstantRevealDeviceKey] = useState<string | null>(null);
+  const revealDeviceSection = (section: MainListDeviceSection) => {
+    const key = deviceSectionKey(section.deviceId);
+    if (!collapsedDevices.has(key)) return;
+    setCollapsedDevices((prev) => {
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+    setInstantRevealDeviceKey(key);
+  };
+  const locating = useContext(SidebarSessionLocationContext);
+  if (deviceGroupingActive && locating && !locating.pinned) {
+    const section = deviceSections.find((item) =>
+      item.entries.some((entry) =>
+        entrySessions(entry).some((session) => sessionRowKey(session) === locating.rowKey),
+      ),
+    );
+    if (section) revealDeviceSection(section);
+  }
   if (
     deviceGroupingActive &&
     pendingFocus &&
@@ -802,15 +839,7 @@ export function ProjectsSection({
     );
     if (targetSection) {
       setDeviceRevealNonce(pendingFocus.nonce);
-      const key = deviceSectionKey(targetSection.deviceId);
-      if (collapsedDevices.has(key)) {
-        setCollapsedDevices((prev) => {
-          const next = new Set(prev);
-          next.delete(key);
-          return next;
-        });
-        setInstantRevealDeviceKey(key);
-      }
+      revealDeviceSection(targetSection);
     }
   }
   const toggleDeviceSection = useCallback((key: string) => {
@@ -1241,6 +1270,7 @@ export function ProjectsSection({
         </Suspense>
       )}
       <MainListScopeHeader
+        onLocateSession={onLocateSession}
         filter={filter}
         allKnownProjects={allKnownProjects}
         dialogueCount={dialogueCount}
@@ -1636,6 +1666,7 @@ export function SessionGroupNode({
   const headerRef = useRef<HTMLDivElement>(null);
   const restoreHeaderFocusOnClose = useRef(false);
   const Chevron = collapsed ? ChevronRight : ChevronDown;
+  useExpandLocatedGroup(collapsed, sessions, onToggle);
   const showRunning = collapsed && lamp?.running;
   return (
     <div className="relative flex w-full select-none flex-col" data-no-drag>

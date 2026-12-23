@@ -6,6 +6,7 @@ import {
 
 import type { AgentIslandSessionActivity } from '../../shared/agentIsland';
 import type { Session } from '@/lib/ccAgent.types';
+import { firstRunningActivityTimes } from './runningActivityTimes';
 
 const RUNNING_ACTIVITY_RECENCY_MIN_STEP_MS = 1_000;
 const EMPTY_RUNNING_ACTIVITY_AT: ReadonlyMap<string, number> = new Map();
@@ -15,6 +16,7 @@ let actionableActivities: ReadonlyMap<string, AgentIslandSessionActivity> = new 
 type TurnInboxPolicy = NonNullable<AgentIslandSessionActivity['turnInboxPolicy']>;
 let inboxPolicies: ReadonlyMap<string, TurnInboxPolicy> = new Map();
 let localRunningActivityAt: ReadonlyMap<string, number> = EMPTY_RUNNING_ACTIVITY_AT;
+let localFirstRunningActivityAt = EMPTY_RUNNING_ACTIVITY_AT;
 const listeners = new Set<() => void>();
 const runningActivityListeners = new Set<() => void>();
 let subscribed = false;
@@ -53,6 +55,7 @@ function applyList(list: AgentIslandSessionActivity[]): void {
   const actionable = new Map<string, AgentIslandSessionActivity>();
   const policies = new Map<string, TurnInboxPolicy>();
   const nextRunningActivity = new Map<string, number>();
+  const restarted = new Set<string>();
   let changed = list.length !== activityMap.size;
   for (const incoming of list) {
     if (incoming.turnInboxPolicy) policies.set(incoming.sessionId, incoming.turnInboxPolicy);
@@ -69,7 +72,10 @@ function applyList(list: AgentIslandSessionActivity[]): void {
       Number.isFinite(chosen.lastActivityAtMs) &&
       chosen.lastActivityAtMs > 0
     ) {
-      const prevTs = localRunningActivityAt.get(chosen.sessionId);
+      const newTurn = prev?.phase === 'running' &&
+        (prev.startedAtMs !== chosen.startedAtMs || prev.turnGeneration !== chosen.turnGeneration);
+      if (newTurn) restarted.add(chosen.sessionId);
+      const prevTs = newTurn ? undefined : localRunningActivityAt.get(chosen.sessionId);
       const effectiveTs =
         prevTs === undefined
           ? chosen.lastActivityAtMs
@@ -102,10 +108,12 @@ function applyList(list: AgentIslandSessionActivity[]): void {
     inboxPolicies = policies;
   }
   const runningActivityChanged =
-    nextRunningActivity.size !== localRunningActivityAt.size
+    restarted.size > 0
+    || nextRunningActivity.size !== localRunningActivityAt.size
     || [...nextRunningActivity].some(([id, ts]) => localRunningActivityAt.get(id) !== ts);
   if (runningActivityChanged) {
     localRunningActivityAt = nextRunningActivity.size === 0 ? EMPTY_RUNNING_ACTIVITY_AT : nextRunningActivity;
+    localFirstRunningActivityAt = firstRunningActivityTimes(localFirstRunningActivityAt, localRunningActivityAt, restarted);
   }
   emit();
   if (runningActivityChanged) emitRunningActivity();
@@ -226,6 +234,7 @@ export function __resetAgentIslandActivityForTests(): void {
   actionableActivities = new Map();
   inboxPolicies = new Map();
   localRunningActivityAt = EMPTY_RUNNING_ACTIVITY_AT;
+  localFirstRunningActivityAt = EMPTY_RUNNING_ACTIVITY_AT;
   emit();
   emitRunningActivity();
 }
@@ -246,11 +255,16 @@ export function getLocalRunningActivityAtMap(): ReadonlyMap<string, number> {
   return localRunningActivityAt;
 }
 
-export function useLocalRunningActivityAtMap(enabled = true): ReadonlyMap<string, number> {
+function getLocalFirstRunningActivityAt(): ReadonlyMap<string, number> {
+  return localFirstRunningActivityAt;
+}
+
+export function useLocalRunningActivityAtMap(enabled = true, basis: 'latest' | 'first' = 'latest'): ReadonlyMap<string, number> {
+  const snapshot = basis === 'first' ? getLocalFirstRunningActivityAt : getLocalRunningActivityAtMap;
   return useSyncExternalStore(
     enabled ? subscribeRunningActivity : subscribeNever,
-    enabled ? getLocalRunningActivityAtMap : getEmptyRunningActivityAt,
-    enabled ? getLocalRunningActivityAtMap : getEmptyRunningActivityAt,
+    enabled ? snapshot : getEmptyRunningActivityAt,
+    enabled ? snapshot : getEmptyRunningActivityAt,
   );
 }
 

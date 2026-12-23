@@ -4,6 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { parseRemoteResourceGetRequest } from '@cindy/device-link';
 import { resolveBotChatIdentity } from '../botChatPresentation';
 import type { BotChatBinding } from '../botChatPresentation';
+import { PartnerTaskDoneVisit } from '../PartnerTaskDoneVisit';
+import { getPartnerTaskDoneAckMap, resetPartnerTaskDoneAckForTests } from '../partnerTaskDoneAckStore';
+import { partnerTaskDoneAckKey } from '@cindy/maker-shared/teammate-status';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   markRead: vi.fn(),
@@ -37,6 +41,7 @@ const h = vi.hoisted(() => ({
   profileLoadState: 'ready' as 'pending' | 'ready' | 'error',
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] } as import('../../../../shared/companionCloud').CompanionCloudSnapshot,
   cloudView: vi.fn(),
+  taskDone: [] as string[],
   relayStatus: null as ((state: { status: 'stopped' | 'connecting' | 'online' }) => void) | null,
 }));
 vi.mock('../companionCloudStore', () => ({
@@ -44,6 +49,9 @@ vi.mock('../companionCloudStore', () => ({
   companionCloudApi: () => ({ getCompanionCloudState: h.readHome }),
 }));
 vi.mock('../botStore', () => ({ useBotProfilesLoadState: () => h.profileLoadState }));
+vi.mock('../useCompanionNestedTasks', () => ({ useCompanionNestedTasks: () => ({ nestedTasksByPartner: new Map([
+  ['visit', { initialSnapshotReady: true, unreadDoneKeys: h.taskDone }],
+]) }) }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   retryDeviceLinkDeviceList: h.retryDirectory,
   useDeviceLinkDeviceList: () => h.devices,
@@ -51,15 +59,19 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceListAuthoritative: () => h.deviceListAuthoritative,
 }));
 vi.mock('../CloudCompanionOfflineView', () => ({
-  CloudCompanionOfflineView: (props: unknown) => { h.cloudView(props); return <div>cloud-offline-view</div>; },
+  CloudCompanionOfflineView: (props: { botId: string; deviceId: string }) => { h.cloudView(props); return <>
+    <PartnerTaskDoneVisit bot={{ id: props.botId, deviceId: props.deviceId, name: 'Writer', sessionId: null, canonicalChat: true }} />
+    <div>cloud-offline-view</div></>; },
 }));
 vi.mock('react-router-dom', () => ({
   useLocation: () => ({ search: h.search, state: { searchJump: { messageClientId: 'reply' } } }),
+  useNavigate: () => h.navigate,
   Navigate: (props: unknown) => { h.navigate(props); return <div>original-task</div>; },
   useParams: () => ({ deviceId: 'home', botId: 'writer', sessionId: h.requestedSessionId }),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../useRemoteBots', () => ({
+  useRemoteCindyIds: () => new Set<string>(),
   markRemoteBotRead: h.markRead,
   readRemoteBots: () => h.extraBots,
   retryRemoteBotRoster: h.retryRoster,
@@ -95,14 +107,18 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   },
 }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: (props: unknown) => {
+  CCAgentSessionView: (props: { botIdentity: import('../BotSessionContentHeader').BotChatIdentity }) => {
     h.view(props);
-    return <div>remote-conversation</div>;
+    return <><PartnerTaskDoneVisit bot={props.botIdentity} /><div>remote-conversation</div></>;
   },
 }));
 import { CLOUD_HOME_GRACE_MS, RemoteBotSessionView } from '../RemoteBotSessionView';
 import { FIRST_CONNECTION_WINDOW_MS, startDeviceLinkFirstConnectionWatch, useDeviceLinkFirstConnectionPending } from '@/features/device-link/deviceLinkFirstConnection';
 beforeEach(() => {
+  window.localStorage.clear();
+  h.taskDone = [];
+  setDataOwnerGeneration('remote-visit-owner');
+  resetPartnerTaskDoneAckForTests();
   h.markRead.mockClear();
   h.noteFocus.mockClear();
   h.retryRoster.mockClear();
@@ -540,6 +556,35 @@ it('restores the original judgment when the window ends, so an unknown home is s
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('keeps later completions unacknowledged across the real online offline and reconnect view replacements', async () => {
+  h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
+    { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
+  h.taskDone = ['initial'];
+  const acknowledged = (key: string) => Boolean(getPartnerTaskDoneAckMap('remote-visit-owner')[
+    partnerTaskDoneAckKey(JSON.stringify(['companion', 'writer']), key)]);
+  const view = render(<RemoteBotSessionView />);
+  await screen.findByText('remote-conversation');
+  await waitFor(() => expect(acknowledged('initial')).toBe(true));
+  h.taskDone = ['initial', 'later'];
+  vi.useFakeTimers();
+  try {
+    h.online = false;
+    h.devices = [{ deviceId: 'home', online: false, remoteControlEnabled: true, controlEnabled: true }];
+    act(() => h.relayStatus?.({ status: 'connecting' }));
+    view.rerender(<RemoteBotSessionView />);
+    act(() => { vi.advanceTimersByTime(CLOUD_HOME_GRACE_MS); });
+  } finally { vi.useRealTimers(); }
+  await screen.findByText('cloud-offline-view');
+  expect(acknowledged('later')).toBe(false);
+  h.online = true;
+  h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+  act(() => h.relayStatus?.({ status: 'online' }));
+  view.rerender(<RemoteBotSessionView />);
+  await screen.findByText('remote-conversation');
+  await waitFor(() => expect(h.view.mock.lastCall?.[0].botIdentity.canonicalChat).toBe(true));
+  expect(acknowledged('later')).toBe(false);
 });
 
 it('moves an open chat to the cloud conversation after 15 s when the home and this relay drop together', async () => {

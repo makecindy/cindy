@@ -26,6 +26,9 @@ vi.mock('../ownerScopedStorage', () => ({
   ownerScopedImUserDataPath: (...parts: string[]) => path.join(h.root, h.owner, ...parts),
 }));
 vi.mock('../../hook-control/projectCatalog', () => ({ loadImProjectCatalog: vi.fn() }));
+vi.mock('../../cindy-brain/index.js', () => ({ getGhostManager: vi.fn(), isGhostAvailableForActiveSession: vi.fn() }));
+vi.mock('../../cindy-brain/taskCapability.js', () => ({ hasPluginTargetApproval: vi.fn() }));
+vi.mock('../../cindy-brain/runtime/electronSandboxAdapter.js', () => ({ sendToCurrentGhostLogic: vi.fn() }));
 vi.mock('../shared/controlProjects', () => ({ setControlProjectCatalogSource: vi.fn() }));
 vi.mock('../../maker-ipc/sessionRuntimeControl.js', () => ({}));
 vi.mock('../imessage/adapter', () => ({}));
@@ -45,7 +48,13 @@ vi.mock('../wechat', () => ({ wireWechatOrchestrator: vi.fn() }));
 vi.mock('../wecom', () => ({ wireWecomOrchestrator: vi.fn() }));
 vi.mock('../chatSourcesWiring', () => ({ registerPersonalImChatSources: vi.fn() }));
 vi.mock('../shared/botImConnectionRuntime', () => ({
-  configureBotImConnectionRuntime: vi.fn(), startBotImConnections: vi.fn(), stopBotImConnections: h.closeBots,
+  broadcastBotImConnectionsChanged: vi.fn(), configureBotImConnectionRuntime: vi.fn(),
+  startBotImConnections: vi.fn(), stopBotImConnections: h.closeBots,
+}));
+vi.mock('../shared/pluginImLaneRuntime.js', () => ({
+  bindPluginImConnection: vi.fn(), configurePluginImLanes: vi.fn(), isActivePluginImConnection: vi.fn(),
+  listPluginImSettingsLanes: vi.fn(), managePluginImSettingsLane: vi.fn(), pluginImConnectionViews: vi.fn(),
+  pluginImPairingCandidateViews: vi.fn(), unbindPluginImConnection: vi.fn(), unbindPluginImConnectionsForBot: vi.fn(),
 }));
 vi.mock('../shared/botImPersonalAdoption', () => ({ configureBotImPersonalAdoption: vi.fn() }));
 vi.mock('../shared/personalChannelIpc', () => ({ clearPersonalChannelState: h.cleared }));

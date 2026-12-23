@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { createLogger } from '../logger.js';
 import { gitExec, GitExecError, type GitExecOpts, type GitExecResult } from './gitExec.js';
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits.js';
 
 const log = createLogger('readOnlyGit');
 
@@ -146,7 +147,7 @@ async function configuredFilterDrivers(cwd: string, budget: ReadOnlyGitBudget, k
 async function assertNoPopulatedSubmodule(cwd: string, budget: ReadOnlyGitBudget): Promise<void> {
   let stdout: string;
   try {
-    ({ stdout } = await readOnlyGitExec(['ls-files', '-z', '--stage'], cwd, budget));
+    ({ stdout } = await readOnlyGitExec(['ls-files', '-z', '--stage'], cwd, budget, { maxBuffer: GIT_LISTING_MAX_BUFFER }));
   } catch (error) {
     if (error instanceof GitExecError && error.cause?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
       throw new ReadOnlyGitUnavailableError('index is too large to check for submodules');

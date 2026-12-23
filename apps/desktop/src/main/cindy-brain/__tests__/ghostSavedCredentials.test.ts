@@ -264,7 +264,7 @@ describe('saved credential references', () => {
     const h = setup(async (_id, task) => { beforeMutation(); return task(); });
     beforeMutation = () => {
       if (change === 'installation') h.boundary();
-      else h.target.manifest.network!.secrets![0]!.inject.format = '{value}';
+      else Object.assign(h.target.manifest.network!.secrets![0]!.inject, { format: '{value}' });
     };
     expect(await h.manager.reuse('target', 'token', h.ref)).toEqual({ ok: false, error: 'INVALID_CONFIG' });
     expect(h.vault.read('target', 'token')).toBeNull();

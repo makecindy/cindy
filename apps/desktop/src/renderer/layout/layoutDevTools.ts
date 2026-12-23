@@ -3,6 +3,7 @@ import {
   type Layout,
   type SplitNode,
 } from '../../shared/layoutTree';
+import { clearAllRightTabsPreferredWidths } from './rightTabsWidthPrefs';
 
 export function makeRootSwappedLayout(layout: Layout): Layout | null {
   if (layout.content.type !== 'split' || layout.content.children.length < 2) return null;
@@ -38,6 +39,7 @@ export function installLayoutDevTools(): void {
     },
     reset: async () => {
       await window.electronAPI.layout.reset();
+      clearAllRightTabsPreferredWidths();
       return '已重置为默认布局';
     },
     removePane: async (kind: string) => {

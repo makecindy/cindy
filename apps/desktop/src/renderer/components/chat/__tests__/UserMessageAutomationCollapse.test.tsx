@@ -9,10 +9,14 @@ import {
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 
 const mocks = vi.hoisted(() => ({ navigate: vi.fn(), ghosts: [] as PluginUiEntry['ghost'][] }));
 
-vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => mocks.ghosts }));
+vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
+  useInstalledGhosts: () => mocks.ghosts,
+  useInstalledGhostByInstance: (id?: string) => id ? mocks.ghosts.find(ghost => installedGhostStoragePart(ghost) === id) : undefined,
+}));
 vi.mock('@/cindy-brain/PluginUiView', () => ({ PluginUiView: () => <div>Contributed body</div> }));
 
 vi.mock('react-router-dom', async (importOriginal) => {

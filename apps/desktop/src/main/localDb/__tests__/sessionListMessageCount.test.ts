@@ -169,6 +169,35 @@ describeWithDb('sessions:list messageCount', () => {
     }
   });
 
+  it('keeps archived preview lookups off idx_messages_rewind_at when its statistics look selective', async () => {
+    const { db, cleanup } = createMigratedDb();
+    try {
+      insertSession(db, 'slimmed', 100);
+      db.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run('slimmed');
+      db.exec(`
+        ANALYZE;
+        DELETE FROM sqlite_stat1;
+        INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES
+          ('messages', 'idx_messages_session_created', '200000 400 1'),
+          ('messages', 'uniq_messages_session_client', '200000 400 1'),
+          ('messages', 'idx_messages_created_at', '200000 1 1'),
+          ('messages', 'idx_messages_rewind_at', '200000 70');
+        ANALYZE sqlite_schema;
+      `);
+      const statements: Array<{ sql: string; params: unknown[] }> = [];
+      const logger = { logQuery: (sql: string, params: unknown[]) => { statements.push({ sql, params }); } };
+
+      const rows = await selectOrdinarySessionListRows(drizzle(db, { schema, logger }), { cap: 10, statusFilter: 'archived' });
+      const plan = statements.flatMap(({ sql, params }) =>
+        (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((row) => row.detail));
+
+      expect(rows.map((row) => row.session.id)).toEqual(['slimmed']);
+      expect(plan.filter((detail) => detail.includes('idx_messages_rewind_at'))).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
 });
 
 describe('sessions:list messageCount source', () => {

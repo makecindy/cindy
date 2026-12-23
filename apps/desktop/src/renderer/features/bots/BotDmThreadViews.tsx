@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
+import { parseOrcaCommunicationContent } from '@/components/chat/userMessageDisplayText';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 import { ApiError } from '@/lib/httpClient';
@@ -82,6 +85,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
   visible?: boolean;
 }) {
   const { t, i18n } = useTranslation();
+  const viewerAccountId = useOptionalAuthUser()?.id ?? null;
   const pluginUi = usePluginUiMessageCandidates();
   const { root, status: rootStatus, retry: retryRoot } = useRootMessage(rootSessionId, rootClientId, visible);
   const panelRef = useRef<HTMLElement>(null);
@@ -114,6 +118,22 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
   }, [onClose]);
 
   const isBot = root?.role === 'assistant';
+  const rootOwnBubble = Boolean(
+    root?.role === 'user'
+    && !parseOrcaCommunicationContent(root.content)
+    && isDesktopOwnUserBubble(
+      {
+        sharedAuthorName: root.sharedAuthorName,
+        sharedAuthorAccountId: root.sharedAuthorAccountId,
+        sourcePlugin: root.sourcePlugin,
+        automationOrigin: root.automationOrigin,
+        hookSource: root.hookSource,
+        isSyntheticTrigger: root.isSyntheticTrigger,
+        isLocalPending: Boolean(root.isPendingPersist),
+      },
+      { accountId: viewerAccountId },
+    ),
+  );
   const threadRoot = <ThreadPanelRoot replyCount={replyCount}>
       {root ? (
         <section data-dm-thread-root="">
@@ -134,6 +154,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
             locale={i18n.language}
             shareScope={`bot-dm-root:${rootSessionId}:${rootClientId}`}
             sharing={false}
+            ownBubble={rootOwnBubble}
             showActions={false}
             onChanged={() => undefined}
           />

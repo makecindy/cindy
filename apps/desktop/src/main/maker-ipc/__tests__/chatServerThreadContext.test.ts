@@ -9,7 +9,7 @@ vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({
   save: (room: string, value: unknown) => fixture.workspaces.set(room, structuredClone(value)),
 }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
-vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn(), flush: vi.fn(), dispose: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
 vi.mock('node:fs', async (importOriginal) => {
@@ -576,28 +576,91 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     return message;
   }
 
+  function claimPersonalReply(request: FakeMessage, intercept?: (route: string, body?: Record<string, unknown>) => unknown) {
+    const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
+    onTestFinished(() => enabled.mockRestore());
+    request.authorId = uuid(++ids);
+    const [execution] = trigger({ ...request, mentions: [bots[0].id] });
+    queue.clear();
+    Object.assign(execution, { mask_kind: 'reply', mask_owner_id: ownerId, requester_id: request.authorId });
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      if (route === '/me') return { body: { actor: { id: ownerId }, capabilities: { personalMask: 1 } } };
+      if (route === '/mask/executions/claim') {
+        if (actor !== bots[0].id || execution.status !== 'queued') return { body: { execution: null } };
+        execution.status = 'running';
+        return { body: { execution } };
+      }
+      const override = intercept?.(route, body);
+      return override ?? handle(route, method, body, actor);
+    });
+    return execution;
+  }
+
+  it.each(['visible', 'refused', 'edited-mention', 'deleted', 'forbidden', 'wrong-id', 'no-mention', 'quoted-source', 'everyone'] as const)(
+    'rechecks a directed personal reply on the main timeline (%s)', async mode => {
+      const sequence: string[] = [];
+      const warn = vi.fn((message: string, meta?: Record<string, unknown>) => {
+        if (message === 'Group reply quote refused') sequence.push(String(meta?.downgrade));
+      });
+      deps.log = { warn };
+      const request = post('@Alex question', { mentions: mode === 'no-mention' ? [] : [ownerId] });
+      if (mode === 'everyone') Object.assign(request, { mentionAudience: 'everyone' });
+      if (mode === 'quoted-source') quoting(request, post('later'));
+      const attempts: Record<string, unknown>[] = [];
+      let settling = false;
+      let reread = false;
+      const execution = claimPersonalReply(request, (route, body) => {
+        if (settling && route.endsWith('/messages/' + request.id)) {
+          reread = true;
+          if (mode === 'forbidden') return { status: 403, body: {} };
+          if (mode === 'wrong-id') return { body: { ...request, id: uuid(++ids) } };
+        }
+        if (body?.action === 'complete') {
+          sequence.push('complete');
+          attempts.push(body);
+          if (mode === 'refused' && attempts.length === 1) return { status: 400, body: { error: {
+            code: 'INVALID_INPUT', message: 'private refusal', details: { author: request.authorId, text: request.content[0] },
+          } } };
+        }
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      settling = true;
+      if (mode === 'edited-mention') {
+        request.mentions = [];
+        request.content = [{ type: 'text', text: 'edited' }];
+      }
+      if (mode === 'deleted') request.deleted = true;
+      await settle('nova', 'answer');
+      expect(completed.map(row => row.executionId)).toEqual([execution.id]);
+      if (mode === 'edited-mention' || mode === 'deleted') expect(reread).toBe(true);
+      const reply = { type: 'text', text: 'answer' };
+      const processCard = expect.objectContaining({ namespace: 'cindy.work-record' });
+      const quote = expect.objectContaining({ namespace: 'cindy.quote',
+        data: expect.objectContaining({ messageId: request.id, excerpt: '@Alex question' }) });
+      expect(attempts[0].content).toEqual(mode === 'visible' || mode === 'refused'
+        ? [quote, reply, processCard] : [reply, processCard]);
+      if (mode === 'refused') {
+        expect(sequence).toEqual(['complete', 'drop-quote', 'complete']);
+        expect(attempts[0].operationId).toBeTruthy();
+        expect(attempts.map(attempt => attempt.operationId)).toEqual([attempts[0].operationId, attempts[0].operationId]);
+        expect(attempts[1].content).toEqual([reply, processCard]);
+        expect(warn.mock.calls.filter(([message]) => message === 'Group reply quote refused')).toEqual([
+          ['Group reply quote refused', { action: 'complete', downgrade: 'drop-quote', code: 'INVALID_INPUT', status: 400,
+            blocks: [{ type: 'card', namespace: 'cindy.quote', schemaRevision: 1 }, { type: 'text' },
+              { type: 'card', namespace: 'cindy.work-record', schemaRevision: 1 }] }],
+        ]);
+      } else expect(attempts).toHaveLength(1);
+    },
+  );
+
   it.each(['mention', 'quote', 'personal reply', 'deleted', 'refused'] as const)('publishes one authorized reply target (%s)', async kind => {
     const personal = kind === 'personal reply';
     const original = post('previous answer', { by: personal ? 'owner' : 0 });
     const request = post('question', { mentions: [bots[0].id] });
     if (kind !== 'mention') quoting(request, original);
     if (personal) {
-      const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
-      onTestFinished(() => enabled.mockRestore());
-      request.authorId = uuid(++ids);
       request.mentions = [];
-      const [execution] = trigger({ ...request, mentions: [bots[0].id] });
-      queue.clear();
-      Object.assign(execution, { mask_kind: 'reply', mask_owner_id: ownerId, requester_id: request.authorId });
-      fixture.handle.mockImplementation((route, method, body, actor) => {
-        if (route === '/me') return { body: { actor: { id: ownerId }, capabilities: { personalMask: 1 } } };
-        if (route === '/mask/executions/claim') {
-          if (actor !== bots[0].id || execution.status !== 'queued') return { body: { execution: null } };
-          execution.status = 'running';
-          return { body: { execution } };
-        }
-        return handle(route, method, body, actor);
-      });
+      claimPersonalReply(request);
     } else {
       trigger(request);
       if (kind === 'refused') fixture.handle.mockImplementation((route, method, body, actor) => {

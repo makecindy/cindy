@@ -27,6 +27,7 @@ import { isIpcError, isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { ContributionApiCore } from './apiCore.js';
 import type { PreparedContributionStore, PreparedEntry } from './preparedCore.js';
+import type { ContributionWriterGate } from './contributionWriterHandoffCore.js';
 
 export interface ContributionRuntimeScope extends ContributionRequestScope {
   assertDeliveryCurrent?(): void;
@@ -55,6 +56,7 @@ export interface ContributionsRuntimePorts {
   queryTransport: Omit<ContributionQueryPorts['transport'], 'outboundFetch'>;
   outboundFetch(url: Parameters<typeof fetch>[0], init: RequestInit | undefined): Promise<Response>;
   watch?(handlers: { authChanged(): void; quit(): void }): void;
+  writers: ContributionWriterGate;
 }
 
 function combinedScope(original: ContributionRuntimeScope, current?: ContributionRuntimeScope): ContributionRuntimeScope {
@@ -74,14 +76,22 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
   const submissions = new Map<string, Submission>();
   let hooked = false;
 
+  function journalFile(): string {
+    const account = crypto.createHash('sha256').update(prepared.contributionAccountKey()).digest('hex');
+    return ports.contributionPath(`pending-${account}.v1.json`);
+  }
+
   const journal = createContributionJournal({
     file(owner) {
       prepared.assertContributionOwner(owner);
-      const account = crypto.createHash('sha256').update(prepared.contributionAccountKey()).digest('hex');
-      return ports.contributionPath(`pending-${account}.v1.json`);
+      return journalFile();
     },
     writable: assertWritableInstance,
   });
+
+  function enterWriter(): () => void {
+    return ports.writers.enter();
+  }
 
   function currentSubmission(id: string): Submission {
     const value = submissions.get(id);
@@ -121,22 +131,28 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
     scope?: ContributionRuntimeScope,
   ) {
     assertWritableInstance();
-    const api = ports.api(undefined, scope);
-    const result = await prepareContributionWithPorts({
-      api, installation: prepared.readContributionInstallation, entry: prepared.getPreparedContribution,
-      prepare: (id, kind, binding) => prepared.prepareInstalledContribution(id, kind, binding, scope?.assertCurrent),
-      verify: prepared.assertPreparedInstallation, release: prepared.releasePreparedContribution,
-      assertCurrent: () => { scope?.assertCurrent(); prepared.assertContributionOwner(api.owner); },
-    }, instanceId, source, expected);
-    if (scope) preparedDocuments.set(prepared.getPreparedContribution(result.preparedId), scope);
-    return result;
+    const leave = enterWriter();
+    try {
+      const api = ports.api(undefined, scope);
+      const result = await prepareContributionWithPorts({
+        api, installation: prepared.readContributionInstallation, entry: prepared.getPreparedContribution,
+        prepare: (id, kind, binding) => prepared.prepareInstalledContribution(id, kind, binding, scope?.assertCurrent),
+        verify: prepared.assertPreparedInstallation, release: prepared.releasePreparedContribution,
+        assertCurrent: () => { scope?.assertCurrent(); prepared.assertContributionOwner(api.owner); },
+      }, instanceId, source, expected);
+      if (scope) preparedDocuments.set(prepared.getPreparedContribution(result.preparedId), scope);
+      return result;
+    } finally { leave(); }
   }
 
   async function discardContribution(preparedId: string, scope?: ContributionRuntimeScope): Promise<void> {
-    const entry = prepared.getPreparedContribution(preparedId);
-    if (entry.pinned) return;
-    scope?.assertCurrent();
-    await prepared.releasePreparedContribution(preparedId);
+    const leave = enterWriter();
+    try {
+      const entry = prepared.getPreparedContribution(preparedId);
+      if (entry.pinned) return;
+      scope?.assertCurrent();
+      await prepared.releasePreparedContribution(preparedId);
+    } finally { leave(); }
   }
 
   async function submitContribution(
@@ -144,18 +160,31 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
     assertCaller?: () => Promise<void>,
     scope?: ContributionRuntimeScope,
   ): Promise<ContributionTransferView> {
-    scope?.assertCurrent();
-    const original = preparedDocuments.get(prepared.getPreparedContribution(preparedId));
-    if (original) scope = combinedScope(original, scope);
-    return admitContributionSubmit(preparedId, {
-      submissions, assertWritableInstance,
-      getPreparedContribution: prepared.getPreparedContribution,
-      assertPreparedInstallation: prepared.assertPreparedInstallation,
-      assertPreparedContent: prepared.assertPreparedContent,
-      releasePreparedContribution: prepared.releasePreparedContribution,
-      safeCode, track: trackSubmissions,
-      execute: value => submit(value, assertCaller, scope),
-    }, scope, assertCaller);
+    const leave = enterWriter();
+    let background = false;
+    try {
+      scope?.assertCurrent();
+      const original = preparedDocuments.get(prepared.getPreparedContribution(preparedId));
+      if (original) scope = combinedScope(original, scope);
+      return await admitContributionSubmit(preparedId, {
+        submissions, assertWritableInstance,
+        getPreparedContribution: prepared.getPreparedContribution,
+        assertPreparedInstallation: prepared.assertPreparedInstallation,
+        assertPreparedContent: prepared.assertPreparedContent,
+        releasePreparedContribution(id) {
+          const released = prepared.releasePreparedContribution(id);
+          if (background) void released.then(leave, leave);
+          return released;
+        },
+        safeCode, track: trackSubmissions,
+        execute(value) {
+          background = true;
+          return submit(value, assertCaller, scope);
+        },
+      }, scope, assertCaller);
+    } finally {
+      if (!background) leave();
+    }
   }
 
   function abortForeignSubmissions(): void {
@@ -394,8 +423,8 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
     return queries(scope, assertCaller).cancelPluginReview(pluginId, release);
   }
 
-  async function myPluginReviewTarget(pluginId: string, releaseId: string) {
-    const api = ports.api();
+  async function myPluginReviewTarget(pluginId: string, releaseId: string, scope?: ContributionRequestScope) {
+    const api = ports.api(undefined, scope);
     const detail = await api.detail(pluginId);
     let cursor: string | undefined;
     do {
@@ -411,6 +440,7 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
     mapContributionError,
     prepareContribution,
     discardContribution,
+    journalFile,
     submitContribution,
     contributionTransferStatus,
     cancelContribution,

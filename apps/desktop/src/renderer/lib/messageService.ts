@@ -3,6 +3,7 @@ import { ApiError } from '@/lib/httpClient';
 import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import { extractIpcError } from '@/utils/ipcError';
 import type { RegionalMoney } from '../../shared/regionalMoney';
+import type { NavIndexPageOptions, NavIndexPageResult } from '../../shared/messageNavIndex';
 
 function wrap<T>(p: Promise<T>): Promise<T> {
   return p.catch((err: unknown) => {
@@ -22,6 +23,13 @@ export async function list(
   opts?: { limit?: number; before?: string; beforeTs?: number },
 ): Promise<Message[]> {
   return wrap(window.electronAPI.localDb.messages.list(sessionId, opts));
+}
+
+export async function navIndex(
+  sessionId: string,
+  opts?: NavIndexPageOptions,
+): Promise<NavIndexPageResult> {
+  return wrap(window.electronAPI.localDb.messages.navIndex(sessionId, opts));
 }
 
 export async function estimatedSessionValue(

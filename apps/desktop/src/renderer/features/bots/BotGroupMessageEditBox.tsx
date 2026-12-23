@@ -18,12 +18,14 @@ export interface BotGroupMessageEditBoxProps {
   edit: BotGroupInlineEditProps;
   quote?: ReactNode;
   attachments?: ReactNode;
+  ownBubble?: boolean;
 }
 
 export function BotGroupMessageEditBox({
   edit,
   quote,
   attachments,
+  ownBubble = false,
 }: BotGroupMessageEditBoxProps) {
   const { t } = useTranslation();
   const [text, setText] = useState(() => edit.getDraftText?.() ?? edit.loadText);
@@ -152,6 +154,7 @@ export function BotGroupMessageEditBox({
     <div
       data-testid="bot-group-edit-box"
       className={cn(
+        ownBubble && 'chat-own-bubble',
         'flex w-full flex-col gap-2 rounded-xl',
         'border border-[var(--msg-user-border)]',
         'bg-[var(--msg-user-bg)]',

@@ -1,4 +1,5 @@
 import { AUTO_REVIEW_LEAD_REVOKED, createAutoReviewIntentProjection, type AutoReviewUserIntent, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
+import { evaluateAutoReviewPolicy, resolveHostExecutionSubject } from '@cindy/maker-shared/execution-policy';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind, UserMessage } from '../../types/common.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
@@ -126,6 +127,8 @@ export const SYSTEM_PERMISSION_DENIAL_REASONS: ReadonlySet<string> = new Set([
   'session_cleanup',
   'session_disposed',
   'session disposed',
+  'session_replaced',
+  'owner_changed',
   'interaction_route_released',
   'hook_turn_terminal',
   'turn_terminal',
@@ -175,11 +178,24 @@ export const PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE = 'No one confirmed it bef
 
 export const PERMISSION_UNATTENDED_BLOCKED_GUIDANCE = 'This scheduled run is unattended and an earlier permission confirmation timed out or had no approval channel; the user did not reject it. Do not retry interactive permission calls in this run. Use a non-interactive path or stop and report which permission is needed.';
 
+const USER_DENIAL_PLACEHOLDER_REASONS: ReadonlySet<string> = new Set([
+  'user denied',
+  'user_denied',
+  'wechat_user_denied',
+  'wecom_user_denied',
+  'dingtalk_user_denied',
+]);
+
+function isUserDenialPlaceholderReason(reason: string | undefined): boolean {
+  return reason !== undefined && USER_DENIAL_PLACEHOLDER_REASONS.has(reason.toLowerCase());
+}
+
 export function formatPermissionDenial(source: 'auto' | 'user' | 'system', reason?: string): string {
   const label = source === 'auto' ? 'Cindy Auto-review denied this tool call'
     : source === 'user' ? 'User denied this tool call via Cindy'
       : 'Cindy could not approve this tool call';
   const trimmed = reason?.trim();
+  if (source === 'user' && isUserDenialPlaceholderReason(trimmed)) return `${label}.`;
   if (source === 'system' && trimmed === 'unattended_permission_blocked') {
     return `${label} (${trimmed}). ${PERMISSION_UNATTENDED_BLOCKED_GUIDANCE}`;
   }
@@ -450,14 +466,29 @@ export async function resolveAutoReviewDecision(
   hostShortcutOnly = false,
 ): Promise<AutoReviewDecision> {
   const leadAuthorizationRevoked = request.orcaLeadAuthorization?.revoked === true;
-  if (hostAutoApprove && !request.delegatedTask && !leadAuthorizationRevoked) return { verdict: 'allow' };
+  const requesterAuthority = request.authorizationContext?.requesterAuthority;
+  const isExternalRequester =
+    requesterAuthority === 'guest'
+    || (requesterAuthority === 'unknown' && request.authorizationContext?.source === 'group');
+  const reviewSubject = resolveHostExecutionSubject({
+    accountScopeActive: !isExternalRequester,
+    outlet: request.delegatedTask?.source === 'approved-plugin' ? 'plugin-task' : 'desktop',
+    channelGuest: isExternalRequester,
+    sessionId: request.sessionId,
+  });
+  const reviewPolicy = evaluateAutoReviewPolicy(reviewSubject, {
+    leadAuthorizationRevoked,
+    hasAuthorizationError: Boolean(request.authorizationError),
+    hasDelegatedTaskScope: Boolean(request.delegatedTask),
+  });
+  if (hostAutoApprove && reviewPolicy.allowFastApprove) return { verdict: 'allow' };
   if (hostShortcutOnly) return { verdict: 'ask' };
   const oversizedEvidenceReason = oversizedReviewEvidence(request.action);
   if (oversizedEvidenceReason) {
     return { verdict: 'ask', reason: oversizedEvidenceReason, policyReason: true };
   }
   const localTier = classifyLocalAutoReviewTier(request);
-  if (localTier === 'auto-approve' && !request.delegatedTask) return { verdict: 'allow' };
+  if (localTier === 'auto-approve' && reviewPolicy.allowLocalTierFastApprove) return { verdict: 'allow' };
   const missingEvidenceReason = missingReviewEvidence(request.action);
   if (missingEvidenceReason) {
     return {

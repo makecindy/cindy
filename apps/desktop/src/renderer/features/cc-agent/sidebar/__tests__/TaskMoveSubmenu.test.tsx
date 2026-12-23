@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { SessionProjectMoveSubmenu } from '../SessionProjectMoveSubmenu';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
@@ -117,6 +119,55 @@ async function mount(task = session, onContinueElsewhere?: (deviceId: string) =>
   );
   await screen.findByRole('menuitem', { name: /another/ });
 }
+
+function mountLocalMove(
+  projectOptions: readonly FolderPickerOption[],
+  currentSession?: Pick<Session, 'projectDir' | 'workingDir'>,
+) {
+  const selectProject = vi.fn();
+  const browseProject = vi.fn();
+  render(
+    <DropdownMenu defaultOpen>
+      <DropdownMenuTrigger>More</DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <SessionProjectMoveSubmenu
+          projectOptions={projectOptions}
+          currentSession={currentSession}
+          isDialogue={false}
+          onSelectProject={selectProject}
+          onBrowseProject={browseProject}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>,
+  );
+  return { selectProject, browseProject };
+}
+
+it('excludes missing move destinations without excluding valid or unknown directories', () => {
+  const { selectProject } = mountLocalMove([
+    { path: '/projects/gone', name: 'Removed project', missing: true },
+    { path: '/projects/hidden', name: 'Hidden valid project', missing: false },
+    { path: '/projects/unknown', name: 'Unknown existence' },
+    { path: '/projects/current', name: 'Current project' },
+  ], { projectDir: '/projects/current', workingDir: null });
+  expect(screen.queryByRole('menuitem', { name: 'Removed project' })).toBeNull();
+  expect(screen.getByRole('menuitem', { name: 'Unknown existence' }).getAttribute('aria-disabled')).toBeNull();
+  expect(screen.getByRole('menuitem', { name: 'Current project' }).getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Hidden valid project' }));
+  expect(selectProject).toHaveBeenCalledWith('/projects/hidden');
+});
+
+it('shows the move empty state and retains folder browsing when all projects are missing', () => {
+  const { selectProject, browseProject } = mountLocalMove([
+    { path: '/projects/gone', name: 'Removed project', missing: true },
+  ]);
+  expect(screen.getByText('ccAgent.sidebar.sessionMenu.noProjects')).toBeTruthy();
+  expect(screen.queryByRole('menuitem', { name: 'Removed project' })).toBeNull();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.browseProjectFolder' }));
+  expect(browseProject).toHaveBeenCalledTimes(1);
+  expect(selectProject).not.toHaveBeenCalled();
+});
+
 it('moves a remote task to a project on its source computer using the host business action', async () => {
   await mount();
   expect(
