@@ -23,6 +23,7 @@ import { getTableColumns, getTableName } from 'drizzle-orm';
 import type { IPty } from 'node-pty';
 import { createOrcaCatalogAuthority } from '../../../../desktop/src/main/device-link/orcaCatalogAuthority.js';
 import { captureReporterKey, createTrafficHourStore } from '../../../../desktop/src/main/device-link/linkTrafficHourStoreCore.js';
+import { sshConfigKeepalive } from '../../../../desktop/src/main/device-terminal-window/sshCommand.js';
 import { createM10TerminalHandoff } from '../../../../desktop/src/main/host-window-adapters/m10TerminalHandoff.js';
 import { sessions, schedules } from '../../../../desktop/src/main/localDb/schema.js';
 import { createHostSshPool } from '../../ssh/pool.js';
@@ -276,7 +277,12 @@ async function terminalFixture(t: TestContext) {
       signal: registration.signal, assertCurrent() { registration.signal.throwIfAborted(); } }),
     async refresh() { effects.refresh(); },
     spawn(_cmd, args) {
-      assert.deepEqual(args, ['studio']);
+      const flags = sshConfigKeepalive('studio');
+      assert.deepEqual(args, [
+        ...flags.interval ? [] : ['-o', 'ServerAliveInterval=20'],
+        ...flags.countMax ? [] : ['-o', 'ServerAliveCountMax=3'],
+        'studio',
+      ]);
       effects.spawned++;
       effects.spawn();
       return {
