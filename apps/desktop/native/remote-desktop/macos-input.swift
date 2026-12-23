@@ -1584,6 +1584,75 @@ func appControlAllowed(_ bundleId: String?) -> Bool? {
     key as String: (bundleId ?? allApps as String)] as CFDictionary
   return AXIsProcessTrustedWithOptions(options)
 }
+let macViewerKeyCodeNames: [CGKeyCode: String] = Dictionary(uniqueKeysWithValues: keyCodes.map { ($0.value, $0.key) })
+
+enum ViewerShortcutDecision: Equatable {
+  case pass
+  case escape
+  case forward(code: String, down: Bool)
+}
+
+struct ViewerShortcutGate {
+  var active = true
+  var intercepted = Set<CGKeyCode>()
+
+  static func isSystemShortcut(keyCode: CGKeyCode, flags: CGEventFlags) -> Bool {
+    let cmd = flags.contains(.maskCommand)
+    let ctrl = flags.contains(.maskControl)
+    let alt = flags.contains(.maskAlternate)
+    if cmd && [48, 49, 50, 4, 46, 12].contains(keyCode) { return true }
+    if cmd && alt && keyCode == 53 { return true }
+    if ctrl && [49, 123, 124, 125, 126].contains(keyCode) { return true }
+    if keyCode == 103 && !cmd && !ctrl && !alt { return true }
+    return false
+  }
+
+  mutating func handle(
+    keyCode: CGKeyCode,
+    down: Bool,
+    flags: CGEventFlags,
+    frontmostMatchesCaller: Bool
+  ) -> ViewerShortcutDecision {
+    if !active { return .pass }
+    if !down && intercepted.remove(keyCode) != nil {
+      guard let name = macViewerKeyCodeNames[keyCode] else { return .pass }
+      return .forward(code: name, down: false)
+    }
+    guard frontmostMatchesCaller else { return .pass }
+    if down && keyCode == 53 && flags.contains(.maskControl) && flags.contains(.maskAlternate) {
+      active = false
+      intercepted.removeAll()
+      return .escape
+    }
+    if down && Self.isSystemShortcut(keyCode: keyCode, flags: flags) {
+      guard let name = macViewerKeyCodeNames[keyCode] else { return .pass }
+      intercepted.insert(keyCode)
+      return .forward(code: name, down: true)
+    }
+    return .pass
+  }
+}
+
+func viewerShortcutLine(
+  code: String,
+  down: Bool,
+  flags: CGEventFlags,
+  isRepeat: Bool
+) -> String? {
+  let payload: [String: Any] = [
+    "type": "key",
+    "code": code,
+    "down": down,
+    "ctrl": flags.contains(.maskControl),
+    "alt": flags.contains(.maskAlternate),
+    "shift": flags.contains(.maskShift),
+    "meta": flags.contains(.maskCommand),
+    "repeat": isRepeat,
+  ]
+  guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+  return String(data: data, encoding: .utf8)
+}
+
 func controlsAllApps() -> Bool? { appControlAllowed(nil) }
 
 #if !DESKTOP_INPUT_TEST
@@ -1848,6 +1917,86 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
   case "exposePage": handoffRespond(handoffExposePage(request))
   default: handoffRespond(["error": "invalid"])
   }
+}
+if CommandLine.arguments == [CommandLine.arguments[0], "--viewer-shortcuts"] {
+  guard AXIsProcessTrusted() else { print("permission"); fflush(stdout); exit(2) }
+  final class ViewerShortcutContext {
+    var tap: CFMachPort?
+    var gate = ViewerShortcutGate()
+    let callerPid: pid_t = getppid()
+    let selfPid: pid_t = getpid()
+  }
+  var heartbeat = ProcessInfo.processInfo.systemUptime
+  let context = ViewerShortcutContext()
+  let mask = (CGEventMask(1) << CGEventMask(CGEventType.keyDown.rawValue))
+    | (CGEventMask(1) << CGEventMask(CGEventType.keyUp.rawValue))
+  guard let tap = CGEvent.tapCreate(
+    tap: .cgSessionEventTap,
+    place: .headInsertEventTap,
+    options: .defaultTap,
+    eventsOfInterest: mask,
+    callback: { _, type, event, info in
+      let ctx = Unmanaged<ViewerShortcutContext>.fromOpaque(info!).takeUnretainedValue()
+      if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if let tap = ctx.tap {
+          CGEvent.tapEnable(tap: tap, enable: true)
+          if CGEvent.tapIsEnabled(tap: tap) { return Unmanaged.passUnretained(event) }
+        }
+        print("error"); fflush(stdout); exit(2)
+      }
+      guard type == .keyDown || type == .keyUp else { return Unmanaged.passUnretained(event) }
+      let sourcePid = pid_t(event.getIntegerValueField(.eventSourceUnixProcessID))
+      if sourcePid == ctx.selfPid { return Unmanaged.passUnretained(event) }
+      let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+      let down = type == .keyDown
+      let isRepeat = down && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+      let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == ctx.callerPid
+      switch ctx.gate.handle(
+        keyCode: keyCode,
+        down: down,
+        flags: event.flags,
+        frontmostMatchesCaller: frontmost
+      ) {
+      case .pass:
+        return Unmanaged.passUnretained(event)
+      case .escape:
+        if let tap = ctx.tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        print("{\"type\":\"escape\"}"); fflush(stdout)
+        DispatchQueue.main.async { exit(0) }
+        return nil
+      case .forward(let code, let isDown):
+        if let line = viewerShortcutLine(code: code, down: isDown, flags: event.flags, isRepeat: isRepeat) {
+          print(line); fflush(stdout)
+        }
+        return nil
+      }
+    },
+    userInfo: Unmanaged.passUnretained(context).toOpaque()
+  ), let runSource = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
+    print("error"); fflush(stdout); exit(2)
+  }
+  context.tap = tap
+  CFRunLoopAddSource(CFRunLoopGetMain(), runSource, .commonModes)
+  CGEvent.tapEnable(tap: tap, enable: true)
+  print("ready"); fflush(stdout)
+  DispatchQueue.global().async {
+    while let command = readLine() {
+      guard command == "ping" else { exit(2) }
+      DispatchQueue.main.async {
+        heartbeat = ProcessInfo.processInfo.systemUptime
+      }
+    }
+    exit(0)
+  }
+  let timer = DispatchSource.makeTimerSource(queue: .main)
+  timer.schedule(deadline: .now() + 1, repeating: 1)
+  timer.setEventHandler {
+    if ProcessInfo.processInfo.systemUptime - heartbeat > 4 || inputCaller.code() == nil
+      || !AXIsProcessTrusted() { exit(2) }
+  }
+  timer.resume()
+  CFRunLoopRun()
+  exit(0)
 }
 if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
   var heartbeat = ProcessInfo.processInfo.systemUptime

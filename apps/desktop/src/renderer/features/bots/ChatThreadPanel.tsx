@@ -1173,6 +1173,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                   <BotGroupProgressStrip step={null} speakers={[speaker]} onStop={onStop} stopping={stopping}
                     onViewSession={onViewSession}
                     autoExpand={speaker === autoOpenSpeaker}
+                    stopAffectsSpeaker={item => canStopBotGroupSpeaker(group, { ...item, botId: item.member.botId })}
                     canStop={canStopMine} showStop={speaker === stopSpeaker}
                     assistantEnabled={group.assistantEnabled}
                     readOnly={readOnly}
