@@ -1,0 +1,483 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
+import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
+import { providerGroupCodexUsageFromReads } from '../../../desktop/src/main/provider-group/usage.js';
+import { accountOwnerPrefix, defaultPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { DEFAULT_SUBSCRIPTION_ACCOUNT, type SubscriptionAccountConfig,
+  type SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createHostSubscriptionAccountFacts, type SubscriptionAccountChange,
+  type SubscriptionAccountFactsReaders } from '../agent/wave4/providerGroup/subscriptionAccountFactsCore.js';
+import { resolveHostRegion } from '../profile-path.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostSubscriptionAccountFactsSource, type HostSubscriptionAccountFactsDeps } from './subscription-account-facts.js';
+
+const START = 1_900_000_000_000;
+const ok = () => {};
+const refused = { code: 'PRECONDITION_FAILED' };
+const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
+type ClaudeStatus = Awaited<ReturnType<HostSubscriptionAccountFactsDeps['claude']['refreshClaudeCliLoginStatus']>>;
+type ClaudeUsage = Awaited<ReturnType<HostSubscriptionAccountFactsDeps['claude']['readClaudeCliPlanUsage']>>;
+
+function writeCodexLogin(directory: string, email: string, workspace: string) {
+  const token = `fake-access-${randomUUID()}`;
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'auth.json'), JSON.stringify({
+    account: { email }, tokens: { access_token: token, account_id: workspace },
+  }));
+  return token;
+}
+
+function writeModelSnapshot(accountId: string, accountKey: string, slugs: string[]) {
+  const file = ownerScopedUserDataPath('model-discovery', `codex-pool-${accountId}.json`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ accountKey, confirmedAt: START - 60_000,
+    entries: slugs.map(slug => ({ slug, visibility: 'list', supported_in_api: true })) }));
+}
+
+function rateLimits(usedPercent: number, creditExpiresAt: number) {
+  return {
+    rateLimits: { limitId: 'codex', planType: 'plus',
+      primary: { usedPercent, windowDurationMins: 300, resetsAt: Math.floor((START + 3_600_000) / 1000) }, secondary: null },
+    rateLimitResetCredits: { credits: [
+      { status: 'available', resetType: 'codexRateLimits', expiresAt: creditExpiresAt },
+      { status: 'used', resetType: 'codexRateLimits', expiresAt: creditExpiresAt + 1 },
+    ] },
+  };
+}
+
+async function fixture(t: TestContext, pools: Partial<Record<SubscriptionProvider, Partial<SubscriptionAccountConfig>[]>>) {
+  const cleanup = lifoCleanup(t);
+  const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'host-account-facts-')));
+  cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+  const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
+  fs.mkdirSync(profile, { recursive: true });
+  configureAppDataDir(tmp);
+  configureHostOwner({ userDataDir: profile, ownerId: `owner-${randomUUID()}` });
+  cleanup.after(() => commitVolatileAppSession('signed-out', null, true));
+  const ids: Record<string, string> = {};
+  for (const provider of ['openai', 'anthropic'] as const) {
+    const rows = (pools[provider] ?? []).map(account => {
+      const id = account.id ?? `cindy-${accountOwnerPrefix()}-${randomUUID()}`;
+      return { ...DEFAULT_SUBSCRIPTION_ACCOUNT, ...account, id };
+    });
+    rows.forEach((row, index) => { ids[`${provider}${index}`] = row.id; });
+    if (rows.length) await updatePool(provider, () => ({ ...defaultPool(), accounts: rows }));
+  }
+  const state = {
+    now: START, owner: 'owner-a', held: false, hold: 0, signing: new Set<string>(),
+    claude: new Map<string, ClaudeStatus | Error | Promise<ClaudeStatus>>(),
+    claudeUsage: new Map<string, ClaudeUsage | Error>(),
+    codex: new Map<string, unknown>(),
+    statusCalls: [] as { configDir?: string; force?: boolean; requireFresh?: boolean }[],
+    usageCalls: [] as (string | undefined)[],
+    codexCalls: [] as string[],
+  };
+  const deps: HostSubscriptionAccountFactsDeps = {
+    owner: () => state.owner, held: () => state.held, holdGeneration: () => state.hold, now: () => state.now,
+    codexHome: () => path.join(tmp, 'codex-home'),
+    signingIn: (provider, accountId) => state.signing.has(`${provider}:${accountId}`),
+    claude: {
+      async refreshClaudeCliLoginStatus(options) {
+        state.statusCalls.push({ ...options });
+        const value = state.claude.get(options?.configDir ?? '~');
+        if (value instanceof Error) throw value;
+        return value ?? { loggedIn: false };
+      },
+      async readClaudeCliPlanUsage(configDir) {
+        state.usageCalls.push(configDir);
+        const value = state.claudeUsage.get(configDir ?? '~');
+        if (value instanceof Error) throw value;
+        return value ?? null;
+      },
+    },
+    codexRateLimits: {
+      async readRateLimits(providerId) {
+        state.codexCalls.push(providerId ?? '');
+        const value = state.codex.get(providerId ?? '');
+        if (value instanceof Error) throw value;
+        return value as Awaited<ReturnType<HostSubscriptionAccountFactsDeps['codexRateLimits']['readRateLimits']>>;
+      },
+    },
+  };
+  const source = createHostSubscriptionAccountFactsSource(deps);
+  cleanup.after(() => source.close());
+  return { tmp, ids, state, source };
+}
+
+function tree(root: string): string[] {
+  const rows: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, entry.name);
+      const stat = fs.lstatSync(full);
+      rows.push(`${path.relative(root, full)}:${entry.isDirectory() ? 'd' : stat.size}:${stat.mtimeMs}`);
+      if (entry.isDirectory()) walk(full);
+    }
+  };
+  walk(root);
+  return rows;
+}
+
+test('an OpenAI pool account reports its own login, quota, reset credits and confirmed models', async t => {
+  const dir = path.join(os.tmpdir(), `facts-a-${randomUUID()}`);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writeCodexLogin(dir, 'a@example.invalid', 'workspace-a');
+  const accountKey = codexAccountDisplayKey('a@example.invalid', 'workspace-a')!;
+  const f = await fixture(t, { openai: [{ linkedLogin: { directory: dir, identity: 'a@example.invalid', accountKey } }] });
+  const id = f.ids.openai0!;
+  writeModelSnapshot(id, accountKey, ['gpt-5.2', 'gpt-5.2-codex']);
+  const raw = rateLimits(40, Math.floor((START + 86_400_000) / 1000));
+  f.state.codex.set(`openai-account:${id}`, raw);
+  assert.deepEqual(await f.source.facts('openai', id, ok), {
+    authenticated: true, identity: 'a@example.invalid', accountKey,
+    usage: { codexUsage: providerGroupCodexUsageFromReads(null, raw, START), codexResetCreditExpiries: [START + 86_400_000] },
+    models: ['gpt-5.2', 'gpt-5.2-codex'],
+  });
+  assert.deepEqual(f.state.codexCalls, [`openai-account:${id}`]);
+  assert.deepEqual(f.source.known('openai', id)?.models, ['gpt-5.2', 'gpt-5.2-codex']);
+});
+
+test('a linked OpenAI login that switched account or workspace, an API key login and an unbound default read as signed out', async t => {
+  const dir = path.join(os.tmpdir(), `facts-b-${randomUUID()}`);
+  const keyDir = path.join(os.tmpdir(), `facts-k-${randomUUID()}`);
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(keyDir, { recursive: true, force: true }); });
+  writeCodexLogin(dir, 'other@example.invalid', 'workspace-a');
+  fs.mkdirSync(keyDir, { recursive: true });
+  fs.writeFileSync(path.join(keyDir, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'sk-fake-test-key' }));
+  const accountKey = codexAccountDisplayKey('b@example.invalid', 'workspace-a')!;
+  const f = await fixture(t, { openai: [
+    { linkedLogin: { directory: dir, identity: 'b@example.invalid', accountKey } },
+    { linkedLogin: { directory: keyDir, identity: 'k@example.invalid', accountKey: codexAccountDisplayKey('k@example.invalid', 'workspace-k')! } },
+    {},
+  ] });
+  const unlinkedDir = path.join(os.homedir(), `.codex-${f.ids.openai2!}`);
+  const defaultDir = path.join(os.homedir(), '.codex');
+  t.after(() => { fs.rmSync(unlinkedDir, { recursive: true, force: true }); fs.rmSync(defaultDir, { recursive: true, force: true }); });
+  fs.mkdirSync(unlinkedDir, { recursive: true });
+  fs.writeFileSync(path.join(unlinkedDir, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'sk-fake-test-key' }));
+  writeCodexLogin(defaultDir, 'default@example.invalid', 'workspace-default');
+  const id = f.ids.openai0!;
+  writeModelSnapshot(id, accountKey, ['gpt-5.2']);
+  assert.deepEqual(await f.source.facts('openai', id, ok), { authenticated: false, identity: 'b@example.invalid' });
+  writeCodexLogin(dir, 'B@example.invalid', 'workspace-b');
+  f.source.invalidate('openai', id, 'account-switch');
+  assert.deepEqual(await f.source.facts('openai', id, ok), { authenticated: false, identity: 'b@example.invalid' });
+  writeCodexLogin(dir, ' B@example.invalid ', 'workspace-a');
+  f.source.invalidate('openai', id, 'login');
+  assert.equal((await f.source.facts('openai', id, ok))?.accountKey, accountKey);
+  assert.deepEqual(await f.source.facts('openai', f.ids.openai1!, ok), { authenticated: false, identity: 'k@example.invalid' });
+  assert.deepEqual(await f.source.facts('openai', f.ids.openai2!, ok), { authenticated: false });
+  assert.deepEqual(await f.source.facts('openai', 'default', ok), { authenticated: false });
+  assert.deepEqual(f.state.codexCalls, [`openai-account:${id}`]);
+  assert.equal(await f.source.facts('openai', `cindy-${accountOwnerPrefix()}-${randomUUID()}`, ok), null);
+});
+
+test('reads inside thirty seconds come from cache, concurrent reads share one read, and quota is reused for three minutes', async t => {
+  const dir = path.join(os.tmpdir(), `facts-c-${randomUUID()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const f = await fixture(t, { anthropic: [{ linkedLogin: { directory: dir, identity: 'c@example.invalid' } }] });
+  const id = f.ids.anthropic0!;
+  const status = deferred<ClaudeStatus>();
+  f.state.claude.set(dir, status.promise);
+  f.state.claudeUsage.set(dir, { rateLimits: { five_hour: { utilization: 30, resets_at: new Date(START + 3_600_000).toISOString() } } } as ClaudeUsage);
+  const both = Promise.all([f.source.facts('anthropic', id, ok), f.source.facts('anthropic', id, ok)]);
+  status.resolve({ loggedIn: true, email: 'c@example.invalid' });
+  const [first, second] = await both;
+  assert.equal(first?.authenticated, true);
+  assert.ok(first?.usage?.claudeUsage);
+  assert.deepEqual(second, first);
+  assert.deepEqual(f.state.statusCalls, [{ configDir: dir, force: true, requireFresh: true }]);
+  assert.equal(f.state.usageCalls.length, 1);
+  f.state.now = START + 29_999;
+  await f.source.facts('anthropic', id, ok);
+  assert.equal(f.state.statusCalls.length, 1);
+  f.state.now = START + 30_000;
+  f.state.claude.set(dir, { loggedIn: true, email: 'c@example.invalid' });
+  assert.deepEqual((await f.source.facts('anthropic', id, ok))?.usage, first?.usage);
+  assert.equal(f.state.statusCalls.length, 2);
+  assert.equal(f.state.usageCalls.length, 1);
+  f.state.now = START + 180_000;
+  await f.source.facts('anthropic', id, ok);
+  assert.equal(f.state.statusCalls.length, 3);
+  assert.equal(f.state.usageCalls.length, 2);
+});
+
+test('Claude reads follow the saved identities, refuse a mismatched long-lived token and pause quota reads after a failure', async t => {
+  const f = await fixture(t, { anthropic: [
+    { reloginIdentity: 'r@example.invalid' },
+    { lastConfirmedIdentity: 'l@example.invalid', longLivedToken: { verification: 'mismatch' } },
+    { lastConfirmedIdentity: 'q@example.invalid' },
+  ] });
+  const [relogin, mismatch, quota] = [f.ids.anthropic0!, f.ids.anthropic1!, f.ids.anthropic2!];
+  const dirOf = (id: string) => path.join(os.homedir(), `.claude-${id}`);
+  f.state.claude.set(dirOf(relogin), { loggedIn: true, email: 'someone-else@example.invalid' });
+  assert.deepEqual(await f.source.facts('anthropic', relogin, ok), { authenticated: false, identity: 'r@example.invalid' });
+  assert.deepEqual(f.state.statusCalls.at(-1), { configDir: dirOf(relogin), force: true, requireFresh: true });
+  f.state.claude.set(dirOf(mismatch), { loggedIn: true, longLivedToken: 'settings' });
+  assert.deepEqual(await f.source.facts('anthropic', mismatch, ok), { authenticated: false, identity: 'l@example.invalid' });
+  assert.deepEqual(f.state.statusCalls.at(-1), { configDir: dirOf(mismatch) });
+  f.state.claude.set(dirOf(quota), { loggedIn: false });
+  assert.deepEqual(await f.source.facts('anthropic', quota, ok), { authenticated: false, identity: 'q@example.invalid' });
+  f.state.claude.set(dirOf(quota), { loggedIn: true, email: 'q@example.invalid' });
+  f.source.invalidate('anthropic', quota, 'login');
+  const before = f.state.usageCalls.length;
+  assert.deepEqual(await f.source.facts('anthropic', quota, ok), { authenticated: true, identity: 'q@example.invalid' });
+  assert.equal(f.state.usageCalls.length, before + 1);
+  f.state.now = START + 30_000;
+  await f.source.facts('anthropic', quota, ok);
+  assert.equal(f.state.usageCalls.length, before + 1);
+  f.state.now = START + 180_000;
+  await f.source.facts('anthropic', quota, ok);
+  assert.equal(f.state.usageCalls.length, before + 2);
+  assert.equal(f.state.usageCalls.every(dir => dir === dirOf(quota)), true);
+});
+
+test('a failed read is unavailable with the saved identity, retried after three seconds, and unreachable OpenAI reads back off to a minute', async () => {
+  let now = START;
+  let reads = 0;
+  const openaiReads: number[] = [];
+  const failure = Object.assign(new Error('connection closed'), { unreachableForTest: true });
+  const pool = (provider: SubscriptionProvider) => ({ ...defaultPool(), accounts: [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: 'acct',
+    ...(provider === 'anthropic' ? { lastConfirmedIdentity: 'saved@example.invalid' } : {}) }] });
+  const readers: SubscriptionAccountFactsReaders = {
+    pool, defaultBound: () => true, signingIn: () => false,
+    async readAuth(provider) { if (provider === 'openai') openaiReads.push(now); else reads++; throw failure; },
+    async readUsage() { return undefined; },
+    async readModels() { return undefined; },
+    unreachable: error => (error as { unreachableForTest?: boolean }).unreachableForTest === true,
+  };
+  const source = createHostSubscriptionAccountFacts(readers, { owner: () => 'owner-a', held: () => false, holdGeneration: () => 0, now: () => now });
+  assert.deepEqual(await source.facts('anthropic', 'acct', ok), { authenticated: false, unavailable: true, identity: 'saved@example.invalid' });
+  now += 2_999;
+  await source.facts('anthropic', 'acct', ok);
+  assert.equal(reads, 1);
+  now += 1;
+  await source.facts('anthropic', 'acct', ok);
+  assert.equal(reads, 2);
+  for (let step = 0; step < 300 && openaiReads.length < 8; step++) {
+    assert.deepEqual(await source.facts('openai', 'acct', ok), { authenticated: false, unavailable: true });
+    now += 1_000;
+  }
+  assert.deepEqual(openaiReads.slice(1).map((at, index) => at - openaiReads[index]!),
+    [3_000, 6_000, 12_000, 24_000, 48_000, 60_000, 60_000]);
+  source.close();
+});
+
+test('hold, owner change and close drop cached facts and discard a read in flight', async t => {
+  const dir = path.join(os.tmpdir(), `facts-d-${randomUUID()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const f = await fixture(t, { anthropic: [{ linkedLogin: { directory: dir, identity: 'd@example.invalid' } }] });
+  const id = f.ids.anthropic0!;
+  f.state.claude.set(dir, { loggedIn: true, email: 'd@example.invalid' });
+  assert.equal((await f.source.facts('anthropic', id, ok))?.authenticated, true);
+  f.state.held = true;
+  await assert.rejects(f.source.facts('anthropic', id, ok), refused);
+  assert.equal(f.source.known('anthropic', id), null);
+  f.state.held = false;
+  assert.equal((await f.source.facts('anthropic', id, ok))?.authenticated, true);
+  assert.equal(f.state.statusCalls.length, 2);
+  const held = deferred<ClaudeStatus>();
+  f.state.claude.set(dir, held.promise);
+  f.state.now = START + 30_000;
+  const duringHold = f.source.facts('anthropic', id, ok);
+  f.state.held = true;
+  f.state.hold = 1;
+  held.resolve({ loggedIn: true, email: 'd@example.invalid' });
+  await assert.rejects(duringHold, refused);
+  f.state.held = false;
+  const switching = deferred<ClaudeStatus>();
+  f.state.claude.set(dir, switching.promise);
+  const duringSwitch = f.source.facts('anthropic', id, ok);
+  f.state.owner = 'owner-b';
+  assert.equal(f.source.known('anthropic', id), null);
+  switching.resolve({ loggedIn: true, email: 'old-owner@example.invalid' });
+  f.state.claude.set(dir, { loggedIn: false });
+  assert.deepEqual(await duringSwitch, { authenticated: false, identity: 'd@example.invalid' });
+  const beforeRoundTrip = f.state.statusCalls.length;
+  f.state.owner = 'owner-c';
+  assert.deepEqual(await f.source.facts('anthropic', 'default', ok), { authenticated: false });
+  f.state.owner = 'owner-b';
+  f.state.claude.set(dir, { loggedIn: true, email: 'd@example.invalid' });
+  assert.equal((await f.source.facts('anthropic', id, ok))?.authenticated, true);
+  assert.equal(f.state.statusCalls.length, beforeRoundTrip + 1);
+  const stale = () => { throw Object.assign(new Error('request ended'), { code: 'OWNER_CHANGED' }); };
+  await assert.rejects(f.source.facts('anthropic', id, stale), { code: 'OWNER_CHANGED' });
+  assert.equal(f.state.statusCalls.length, beforeRoundTrip + 1);
+  f.source.close();
+  assert.equal(f.source.known('anthropic', id), null);
+  await assert.rejects(f.source.facts('anthropic', id, ok), refused);
+});
+
+test('sign-out, login, account switch and quota reset discard the account read in flight and are announced', async t => {
+  const dir = path.join(os.tmpdir(), `facts-e-${randomUUID()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const f = await fixture(t, { anthropic: [{ linkedLogin: { directory: dir, identity: 'e@example.invalid' } }, {}] });
+  const id = f.ids.anthropic0!;
+  const changes: SubscriptionAccountChange[] = [];
+  const stop = f.source.onAccountChange(change => changes.push(change));
+  f.source.onAccountChange(() => { throw new Error('listener failure stays local'); });
+  const signingOut = deferred<ClaudeStatus>();
+  f.state.claude.set(dir, signingOut.promise);
+  const pending = f.source.facts('anthropic', id, ok);
+  f.source.invalidate('anthropic', id, 'logout');
+  signingOut.resolve({ loggedIn: true, email: 'e@example.invalid' });
+  f.state.claude.set(dir, { loggedIn: false });
+  assert.deepEqual(await pending, { authenticated: false, identity: 'e@example.invalid' });
+  assert.equal(f.state.statusCalls.length, 2);
+  assert.deepEqual(f.state.usageCalls, []);
+  f.state.claude.set(dir, { loggedIn: true, email: 'e@example.invalid' });
+  f.source.invalidate('anthropic', null, 'login');
+  assert.equal((await f.source.facts('anthropic', id, ok))?.authenticated, true);
+  f.source.invalidate('anthropic', id, 'quota-reset');
+  f.source.rejectCredential('anthropic', id);
+  assert.equal(f.source.known('anthropic', id), null);
+  const other = f.ids.anthropic1!;
+  const otherDir = path.join(os.homedir(), `.claude-${other}`);
+  f.state.claude.set(otherDir, { loggedIn: true, email: 'first@example.invalid' });
+  await f.source.facts('anthropic', other, ok);
+  f.state.now = START + 30_000;
+  f.state.claude.set(otherDir, { loggedIn: true, email: 'second@example.invalid' });
+  assert.equal((await f.source.facts('anthropic', other, ok))?.identity, 'second@example.invalid');
+  stop();
+  f.source.invalidate('anthropic', other, 'logout');
+  assert.deepEqual(changes, [
+    { provider: 'anthropic', accountId: id, reason: 'logout' },
+    { provider: 'anthropic', accountId: null, reason: 'login' },
+    { provider: 'anthropic', accountId: id, reason: 'quota-reset' },
+    { provider: 'anthropic', accountId: id, reason: 'token-invalidated' },
+    { provider: 'anthropic', accountId: other, reason: 'account-switch' },
+  ]);
+});
+
+test('a rejected OpenAI token keeps the account signed out until the token changes, and a rejected Claude login for one cache window', async t => {
+  const dir = path.join(os.tmpdir(), `facts-f-${randomUUID()}`);
+  const claudeDir = path.join(os.tmpdir(), `facts-g-${randomUUID()}`);
+  fs.mkdirSync(claudeDir, { recursive: true });
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(claudeDir, { recursive: true, force: true }); });
+  const first = writeCodexLogin(dir, 'f@example.invalid', 'workspace-f');
+  const accountKey = codexAccountDisplayKey('f@example.invalid', 'workspace-f')!;
+  const f = await fixture(t, {
+    openai: [{ linkedLogin: { directory: dir, identity: 'f@example.invalid', accountKey } }],
+    anthropic: [{ linkedLogin: { directory: claudeDir, identity: 'g@example.invalid' } }],
+  });
+  const id = f.ids.openai0!;
+  const claudeId = f.ids.anthropic0!;
+  const changes: SubscriptionAccountChange[] = [];
+  f.source.onAccountChange(change => changes.push(change));
+  assert.equal((await f.source.facts('openai', id, ok))?.authenticated, true);
+  f.source.rejectCredential('openai', id);
+  assert.deepEqual(f.source.known('openai', id), { authenticated: false, identity: 'f@example.invalid' });
+  assert.deepEqual(await f.source.facts('openai', id, ok), { authenticated: false, identity: 'f@example.invalid' });
+  f.state.now = START + 30_000;
+  assert.deepEqual(await f.source.facts('openai', id, ok), { authenticated: false, identity: 'f@example.invalid' });
+  writeCodexLogin(dir, 'f@example.invalid', 'workspace-f');
+  f.state.now = START + 60_000;
+  assert.equal((await f.source.facts('openai', id, ok))?.authenticated, true);
+  f.state.now = START + 90_000;
+  const pending = f.source.facts('openai', id, ok);
+  const second = writeCodexLogin(dir, 'f@example.invalid', 'workspace-f');
+  f.source.rejectCredential('openai', id, second);
+  assert.deepEqual(await pending, { authenticated: false, identity: 'f@example.invalid' });
+  f.state.now = START + 120_000;
+  f.source.rejectCredential('openai', id, first);
+  f.state.now = START + 150_000;
+  assert.deepEqual(await f.source.facts('openai', id, ok), { authenticated: false, identity: 'f@example.invalid' });
+  writeCodexLogin(dir, 'f@example.invalid', 'workspace-f');
+  f.state.now = START + 180_000;
+  assert.equal((await f.source.facts('openai', id, ok))?.authenticated, true);
+  f.state.claude.set(claudeDir, { loggedIn: true, email: 'g@example.invalid' });
+  const quota = deferred<ClaudeUsage>();
+  f.state.claudeUsage.set(claudeDir, quota.promise as unknown as ClaudeUsage);
+  const reading = f.source.facts('anthropic', claudeId, ok);
+  while (f.state.usageCalls.length === 0) await new Promise(resolve => setImmediate(resolve));
+  f.source.rejectCredential('anthropic', claudeId);
+  quota.resolve(null);
+  assert.deepEqual(await reading, { authenticated: false, identity: 'g@example.invalid' });
+  assert.equal(f.state.usageCalls.length, 1);
+  f.state.now = START + 209_999;
+  f.source.invalidate('anthropic', claudeId, 'quota-reset');
+  assert.deepEqual(await f.source.facts('anthropic', claudeId, ok), { authenticated: false, identity: 'g@example.invalid' });
+  f.state.now = START + 210_000;
+  f.source.invalidate('anthropic', claudeId, 'quota-reset');
+  assert.equal((await f.source.facts('anthropic', claudeId, ok))?.authenticated, true);
+  f.source.rejectCredential('anthropic', claudeId);
+  f.source.invalidate('anthropic', claudeId, 'login');
+  assert.equal((await f.source.facts('anthropic', claudeId, ok))?.authenticated, true);
+  assert.deepEqual(changes.map(change => change.reason), ['token-invalidated', 'token-invalidated', 'token-invalidated', 'token-invalidated',
+    'quota-reset', 'quota-reset', 'token-invalidated', 'login']);
+});
+
+test('a bound default account stops reading as signed in once its binding is removed, including from the cache', async t => {
+  const f = await fixture(t, {});
+  bindNativeProviderAuth('anthropic');
+  f.state.claude.set('~', { loggedIn: true, email: 'default@example.invalid' });
+  assert.deepEqual(await f.source.facts('anthropic', 'default', ok), { authenticated: true, identity: 'default@example.invalid' });
+  assert.equal(f.source.known('anthropic', 'default')?.authenticated, true);
+  unbindNativeProviderAuth('anthropic');
+  assert.deepEqual(f.source.known('anthropic', 'default'), { authenticated: false });
+  assert.deepEqual(await f.source.facts('anthropic', 'default', ok), { authenticated: false });
+  assert.equal(f.state.statusCalls.length, 1);
+});
+
+test('an account that is signing in reports signingIn without being read', async t => {
+  const f = await fixture(t, { anthropic: [{}] });
+  const id = f.ids.anthropic0!;
+  f.state.signing.add(`anthropic:${id}`);
+  assert.deepEqual(await f.source.facts('anthropic', id, ok), { authenticated: false, signingIn: true });
+  assert.equal(f.state.statusCalls.length, 0);
+  f.state.signing.clear();
+  f.state.claude.set(path.join(os.homedir(), `.claude-${id}`), { loggedIn: true, email: 's@example.invalid' });
+  await f.source.facts('anthropic', id, ok);
+  f.state.signing.add(`anthropic:${id}`);
+  assert.deepEqual(await f.source.facts('anthropic', id, ok), { authenticated: true, identity: 's@example.invalid', signingIn: true });
+  assert.equal(f.state.statusCalls.length, 1);
+});
+
+test('reading facts writes nothing to the profile or account directories', async t => {
+  const f = await fixture(t, {});
+  const dir = path.join(f.tmp, 'logins', 'codex-a');
+  const claudeDir = path.join(f.tmp, 'logins', 'claude-a');
+  writeCodexLogin(dir, 'w@example.invalid', 'workspace-w');
+  fs.mkdirSync(claudeDir, { recursive: true });
+  const accountKey = codexAccountDisplayKey('w@example.invalid', 'workspace-w')!;
+  const openaiId = `cindy-${accountOwnerPrefix()}-${randomUUID()}`;
+  const claudeId = `cindy-${accountOwnerPrefix()}-${randomUUID()}`;
+  const failedId = `cindy-${accountOwnerPrefix()}-${randomUUID()}`;
+  await updatePool('openai', () => ({ ...defaultPool(), accounts: [
+    { ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: openaiId, linkedLogin: { directory: dir, identity: 'w@example.invalid', accountKey } },
+  ] }));
+  await updatePool('anthropic', () => ({ ...defaultPool(), accounts: [
+    { ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: claudeId, lastConfirmedIdentity: 'old@example.invalid',
+      longLivedToken: { verification: 'verified', plan: 'pro' }, linkedLogin: { directory: claudeDir, identity: 'new@example.invalid' } },
+    { ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: failedId, lastConfirmedIdentity: 'gone@example.invalid' },
+  ] }));
+  writeModelSnapshot(openaiId, accountKey, ['gpt-5.2']);
+  f.state.codex.set(`openai-account:${openaiId}`, rateLimits(10, Math.floor((START + 86_400_000) / 1000)));
+  f.state.claude.set(claudeDir, { loggedIn: true, email: 'new@example.invalid', longLivedToken: 'settings', subscriptionType: 'max' });
+  f.state.claudeUsage.set(claudeDir, null);
+  f.state.claude.set(path.join(os.homedir(), `.claude-${failedId}`), new Error('claude unavailable'));
+  const before = tree(f.tmp);
+  await f.source.facts('openai', openaiId, ok);
+  await f.source.facts('openai', 'default', ok);
+  await f.source.facts('anthropic', claudeId, ok);
+  await f.source.facts('anthropic', failedId, ok);
+  f.source.invalidate('openai', null, 'logout');
+  writeCodexLogin(dir, 'w@example.invalid', 'workspace-w');
+  const afterLogin = tree(f.tmp);
+  await f.source.facts('openai', openaiId, ok);
+  assert.deepEqual(tree(f.tmp), afterLogin);
+  assert.deepEqual(before.filter(row => !row.startsWith(path.join('logins', 'codex-a'))),
+    afterLogin.filter(row => !row.startsWith(path.join('logins', 'codex-a'))));
+  assert.equal((await f.source.facts('anthropic', claudeId, ok))?.identity, 'new@example.invalid');
+});
