@@ -217,7 +217,7 @@ import {
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
-import { sidebarPriorityContext, useRemoteSidebarWaitingRows, useSidebarRunningActivity } from './lib/sidebarPriorityContext';
+import { sidebarPriorityContext, useRemoteActiveWorkerLinks, useRemoteSidebarWaitingRows, useSidebarRunningActivity } from './lib/sidebarPriorityContext';
 import {
   holdSidebarViewedPriority,
   ProjectsSection,
@@ -1955,6 +1955,7 @@ function ExpandedView({
     (dialogueSortBy === 'recency' && visibleDialogues.length > 0);
   const runningActivityAtByRow = useSidebarRunningActivity(trackRunningRecency);
 
+  const remoteWorkerLinks = useRemoteActiveWorkerLinks();
   const projectPriorityProjection = useMemo(() => {
     const waiting = new Set<string>(urgentSet);
     for (const [sessionId, kind] of attentionKinds) {
@@ -2002,6 +2003,7 @@ function ExpandedView({
     displayRunningSessionIds,
     runningActivityAtByRow,
     remoteActivityRevision,
+    remoteWorkerLinks,
     remoteUnreadScheduleRows,
     remoteWaitingRows,
     sidebarNotifications,
