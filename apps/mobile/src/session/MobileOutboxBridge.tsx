@@ -613,10 +613,14 @@ export function MobileOutboxBridge() {
       run();
     });
     const offPeerRecovery = subscribePeerDeliveryRecovery(deviceId => {
-      if (!isCurrent() || !getCurrentMobileOutboxRecords().some(record =>
-        record.deviceId === deviceId && !record.chat && !record.suspended && needsReconciliation(record))) return;
+      if (!isCurrent() || !deviceId) return;
+      const records = getCurrentMobileOutboxRecords().filter(record =>
+        record.deviceId === deviceId && !record.chat && !record.suspended);
+      const activeWork = records.some(needsReconciliation);
+      if (!activeWork && !records.some(record => record.state === 'host-owned' && record.historyConfirmed
+        && !record.retrySafe && !record.historyAnchor && !isDurableOutboxUnsent(record))) return;
       delivery.wake(deviceId);
-      run();
+      if (activeWork) run();
     });
     const watchDelivery = createOutboxWatchdog(runIfActive, 2_000);
     watchDelivery(isCurrent() && sessionWork);
