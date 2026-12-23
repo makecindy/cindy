@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { DeviceLinkError } from '@cindy/device-link';
 import { act, type ReactNode } from "react";
+import { Platform } from 'react-native';
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAttachmentPayload } from '@/session/messagePayload';
@@ -60,7 +61,7 @@ vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => children }));
 vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: () => false }));
 vi.mock('@/platform/chrome', () => ({
-  NativePullDownMenu: ({ children }: any) => children,
+  NativePullDownMenu: (props: any) => { runtime.nodes.set('preview.menu', props); return props.children; },
   usesNativePullDownMenu: () => false,
 }));
 vi.mock('@/session/savePreviewImage', () => ({ savePreviewImage: runtime.savePreviewImage }));
@@ -120,7 +121,7 @@ vi.mock("react-native", async () => {
     StatusBar: () => null,
     Alert: { alert: (...args: any[]) => runtime.alerts.push(args as any) },
     Image: view("Image"),
-    Platform: { OS: "android" },
+    Platform: { get OS() { return "android"; } },
     StyleSheet: {
       create: (s: unknown) => s,
       absoluteFill: {},
@@ -2378,6 +2379,47 @@ describe("chrome toggle, loading and video pages", () => {
     expect(isMounted('message.imageLightboxPreviewLayer')).toBe(false);
     expect(isMounted('message.imageLightboxOriginalNotice')).toBe(false);
     expect(runtime.nodes.get('message.imageLightboxShareButton').disabled).toBe(false);
+  });
+
+  it.each(['swap', 'caught up', 'opaque'])('moves a stalled full-screen video to a smaller one and back to the original (%s)', async mode => {
+    vi.spyOn(Platform, 'OS', 'get').mockReturnValue('ios');
+    const url = 'xdt-video://cache/stalled.mp4';
+    const video = { key: 'stalled', title: 'stalled.mp4', url,
+      payload: { kind: 'media', media: { kind: 'video', url, previewable: false } } } as ImageLightboxProps['images'][number];
+    const open = new Set<string>();
+    const media = (name: string, extra = {}) => ({ url: 'https://cdn.invalid/' + name, previewable: true, mimeType: 'video/mp4',
+      ossKey: '', size: 1, expiresAt: '2099-01-01T00:00:00Z', closeUnusedStream: vi.fn(),
+      protectLocalFile: () => { open.add(name); return () => { open.delete(name); }; }, ...extra });
+    const small = media('small.mp4', { playbackPreview: 'mobile' });
+    const resolve = vi.fn(async (request: { thumbnail?: boolean; adaptivePlayback?: unknown }) => {
+      if (request.thumbnail) throw new Error('no thumb');
+      return request.adaptivePlayback === 'stalled' ? small : media('original.mp4');
+    });
+    await act(async () => { mount({ images: [video], initialUrl: url, onResolveRemoteMedia: resolve as never, resolveOpaqueSource: mode === 'opaque' }); });
+    const player = () => runtime.nodes.get('message.imageLightboxVideoPlayer');
+    const menu = () => (runtime.nodes.get('preview.menu').actions as Array<{ id: string }>).map(action => action.id);
+    const slow = { needed: () => mode !== 'caught up', playRequested: () => true };
+    const asked = () => resolve.mock.calls.filter(([request]) => request.adaptivePlayback === 'stalled').length;
+    expect(menu()).not.toContain('original');
+    await act(async () => { player().onSlowStart(slow); player().onSlowStart(slow); });
+    expect(asked()).toBe(mode === 'opaque' ? 0 : 1);
+    if (mode !== 'swap') {
+      expect(player().url).toContain('original.mp4');
+      expect(small.closeUnusedStream).toHaveBeenCalledTimes(mode === 'opaque' ? 0 : 1);
+      return;
+    }
+    expect(player()).toMatchObject({ url: small.url, autoPlay: true });
+    expect([...open]).toEqual(['small.mp4']);
+    expect((await runtime.nodes.get('message.videoDownload').resolveOriginal(new AbortController().signal)).url).toContain('original.mp4');
+    open.clear();
+    open.add('small.mp4');
+    await act(async () => runtime.nodes.get('preview.menu').onAction('original'));
+    expect(player()).toMatchObject({ autoPlay: true });
+    expect(player().url).toContain('original.mp4');
+    expect([...open]).toEqual(['original.mp4']);
+    expect(menu()).not.toContain('original');
+    await act(async () => player().onSlowStart(slow));
+    expect(asked()).toBe(1);
   });
 
   it("plays video pages with the native player, falls back to the web player and releases on close", async () => {

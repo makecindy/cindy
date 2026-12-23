@@ -26,6 +26,11 @@ import { radius, spacing } from "@/theme/tokens";
 const BUFFERING_HINT_DELAY_MS = 400;
 const HINT_SPINNER = "#FFFFFF";
 
+export interface SlowVideoStart {
+  needed(): boolean;
+  playRequested(): boolean;
+}
+
 export function NativeVideoPlayer({
   onError,
   style,
@@ -36,6 +41,7 @@ export function NativeVideoPlayer({
   nativeControls = true,
   onVideoSize,
   onFullscreenChange,
+  onSlowStart,
   preview,
   timing,
 }: {
@@ -48,6 +54,7 @@ export function NativeVideoPlayer({
   autoPlay?: boolean;
   nativeControls?: boolean;
   onFullscreenChange?(active: boolean): void;
+  onSlowStart?(start: SlowVideoStart): void;
   preview?: VideoPreviewOptions;
   onVideoSize?: (size: { width: number; height: number }) => void;
 }) {
@@ -75,14 +82,23 @@ export function NativeVideoPlayer({
       player.bufferOptions = { preferredForwardBufferDuration: 5 };
   });
   const pendingPlay = useRef(false);
+  const playRequested = useRef(false);
+  const fullscreen = useRef(false);
+  const slowStart = useRef(onSlowStart);
+  slowStart.current = onSlowStart;
+  const previewing = !!preview;
   const checkStart = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => { displayed.current = false; }, [player]);
-  useLayoutEffect(() => { pendingPlay.current = autoPlay; }, [autoPlay, player]);
   useLayoutEffect(() => {
-    if (!autoPlay || !visible) return;
+    pendingPlay.current = autoPlay;
+    playRequested.current = autoPlay;
+  }, [autoPlay, player]);
+  useLayoutEffect(() => {
+    if (!visible || (!autoPlay && !previewing)) return;
+    const waiting = () => active.current && !player.playing && AppState.currentState === "active"
+      && player.status === "loading" && player.currentTime === 0;
     const start = localStream && Platform.OS === "ios" ? watchPeerPlaybackStart(url, () => player.duration, () => {
-      if (!active.current || !displayed.current || player.playing || AppState.currentState !== "active"
-        || player.status !== "loading" || player.currentTime !== 0) return false;
+      if (!playRequested.current || !displayed.current || !waiting()) return false;
       player.bufferOptions = { preferredForwardBufferDuration: 5, waitsToMinimizeStalling: false };
       try {
         if (pendingPlay.current) {
@@ -93,9 +109,16 @@ export function NativeVideoPlayer({
         player.bufferOptions = { preferredForwardBufferDuration: 5, waitsToMinimizeStalling: true };
       }
       return true;
+    }, () => {
+      if (!waiting() || fullscreen.current) return false;
+      slowStart.current?.({
+        needed: () => waiting() && !fullscreen.current && !!start?.waitingLong(),
+        playRequested: () => playRequested.current,
+      });
+      return true;
     }) : undefined;
     checkStart.current = start?.check;
-    const wait = localStream ? createForegroundWait(10_000, durationMs => {
+    const wait = localStream && autoPlay ? createForegroundWait(10_000, durationMs => {
       if (active.current && player.status === "loading" && !player.playing && player.currentTime === 0) {
         recordMobileHealth({ code: "MOBILE_VIDEO_START_SLOW", durationMs });
       }
@@ -112,7 +135,7 @@ export function NativeVideoPlayer({
         start?.stop();
         wait?.dispose();
         pendingPlay.current = false;
-        timing?.playing();
+        if (autoPlay) timing?.playing();
       }
     });
     return () => {
@@ -122,7 +145,7 @@ export function NativeVideoPlayer({
       start?.stop();
       subscription.remove();
     };
-  }, [autoPlay, localStream, player, timing, url, visible]);
+  }, [autoPlay, localStream, player, previewing, timing, url, visible]);
   const { status, error } = useEvent(player, "statusChange", {
     status: player.status,
   });
@@ -177,8 +200,8 @@ export function NativeVideoPlayer({
         fullscreenOptions={{ enable: nativeControls, orientation: "default" }}
         ref={video}
         nativeControls={nativeControls && (!preview || systemFullscreen)}
-        onFullscreenEnter={() => onFullscreenChange?.(true)}
-        onFullscreenExit={() => { setSystemFullscreen(false); onFullscreenChange?.(false); }}
+        onFullscreenEnter={() => { fullscreen.current = true; onFullscreenChange?.(true); }}
+        onFullscreenExit={() => { fullscreen.current = false; setSystemFullscreen(false); onFullscreenChange?.(false); }}
         onFirstFrameRender={() => {
           if (!active.current) return;
           if (!displayed.current) {
@@ -199,6 +222,7 @@ export function NativeVideoPlayer({
         style={StyleSheet.absoluteFill}
       />
       {preview && visible ? <VideoPreviewControls {...preview} player={player}
+        onPlay={() => { playRequested.current = true; checkStart.current?.(); }}
         fullscreen={() => setSystemFullscreen(true)} /> : null}
       {visible && buffering ? (
         <View
