@@ -140,7 +140,7 @@ import {
   type AcpTurnUsage,
 } from './protocol.js';
 import { AcpGenerationTiming } from './generation-timing.js';
-import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome } from './translator.js';
+import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome, type AcpMcpInvocationOwner } from './translator.js';
 import {
   buildAcpMcpFingerprints,
   diffMcpFingerprints,
@@ -771,6 +771,8 @@ interface QueuedPrompt {
 
 interface ActiveTurn {
   pendingAutoDenial?: string;
+  carriedToolCallIds?: Set<string>;
+  startedToolCallIds?: Set<string>;
   usageReceipts: AcpPromptUsageReceipt[];
   usage?: AcpTurnUsage;
   thoughtTokens?: number;
@@ -989,6 +991,7 @@ export class AcpSession {
   private readonly onEnded: (() => void) | undefined;
   private readonly queue = createAsyncQueue<AgentEvent>();
   private readonly translator: AcpUpdateTranslator;
+  private readonly cancelledToolCallIds = new Set<string>();
   private readonly subagents: AcpSubagents;
   private acceptedMcpServers: readonly string[];
   private mountedMcpFingerprints: Map<string, string>;
@@ -1174,9 +1177,14 @@ export class AcpSession {
       const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
       if (trimmed) this.commandNames.add(trimmed);
     }
+    const mcpInvocationOwners = new Map<string, AcpMcpInvocationOwner>();
+    const takeMcpToolResult = init.options.takeMcpToolResult;
     const createTranslator = (blockIdPrefix: string) => new AcpUpdateTranslator({
       blockIdPrefix,
-      ...(init.options.takeMcpToolResult ? { takeMcpToolResult: init.options.takeMcpToolResult } : {}),
+      ...(takeMcpToolResult ? {
+        mcpInvocationOwners,
+        takeMcpToolResult,
+      } : {}),
       mcpServerNames: init.acceptedMcpServers,
     });
     this.translator = createTranslator(`acp-${init.sessionId}`);
@@ -2037,13 +2045,15 @@ export class AcpSession {
   handleNotification(method: string, params: AcpRecord, replay = false): void {
     if (method !== 'session/update' || typeof params.sessionId !== 'string') return;
     const update = asRecord(params.update);
+    const isToolCall = update.sessionUpdate === 'tool_call';
+    const isToolUpdate = isToolCall || update.sessionUpdate === 'tool_call_update';
     if (this.hostToolsOnly) {
       if (this.closing || this.ended) return;
       if (update.sessionUpdate === 'subagent_update') {
         if (!replay) this.stopForHostToolsOnlyViolation();
         return;
       }
-      if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+      if (isToolUpdate) {
         if (!replay && (params.sessionId !== this.id || !this.isApplicationToolCall(update, update.sessionUpdate === 'tool_call_update'))) {
           this.stopForHostToolsOnlyViolation();
         }
@@ -2055,6 +2065,8 @@ export class AcpSession {
       return;
     }
     if (this.subagents.handle(this.id, params.sessionId, update) || params.sessionId !== this.id) return;
+    const updatedToolCallId = isToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
+    if (!replay && !isToolCall && updatedToolCallId && this.cancelledToolCallIds.has(updatedToolCallId)) return;
     switch (update.sessionUpdate) {
       case 'config_option_update':
         if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions);
@@ -2086,16 +2098,17 @@ export class AcpSession {
         return;
       default: {
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
-        if (this.translator.isRejectedToolUpdate(update)) return;
+        if (this.translator.shouldIgnoreToolUpdate(update)) return;
         if (this.turn?.compaction) {
           this.logger?.debug('acp: dropped output of the compaction turn', { update: String(update.sessionUpdate) });
           return;
         }
-        const isToolUpdate = update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update';
-        const updatedToolCallId = isToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
         const wasTrackedToolBeforeUpdate = Boolean(
           updatedToolCallId && this.translator.getToolCall(updatedToolCallId),
         );
+        if (!replay && isToolCall && updatedToolCallId) {
+          this.registerToolCall(updatedToolCallId);
+        }
         const translatedEvents = this.translator.handleUpdate(update, !!this.turn && !replay);
         this.emit(translatedEvents);
         if (this.turn) {
@@ -2139,6 +2152,14 @@ export class AcpSession {
         this.armOpenToolCap();
         this.armBackgroundSegmentClose();
       }
+    }
+  }
+
+  private registerToolCall(toolCallId: string): void {
+    this.cancelledToolCallIds.delete(toolCallId);
+    const turn = this.turn;
+    if (turn && !turn.carriedToolCallIds?.has(toolCallId)) {
+      (turn.startedToolCallIds ??= new Set()).add(toolCallId);
     }
   }
 
@@ -2466,7 +2487,10 @@ export class AcpSession {
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
     turn.contextSnapshot = undefined;
+    delete turn.startedToolCallIds;
     this.translator.beginPrompt(this.providerId);
+    const openTools = this.translator.openTools();
+    turn.carriedToolCallIds = openTools.length ? new Set(openTools.map(tool => tool.toolCallId)) : undefined;
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
@@ -2499,6 +2523,14 @@ export class AcpSession {
           }
         }
         const stopReason = normalizeStopReason(result);
+        if (stopReason === 'cancelled' && turn.cancelTimer && turn.startedToolCallIds) {
+          for (const { toolCallId } of this.translator.openTools()) {
+            if (turn.startedToolCallIds.has(toolCallId)) {
+              this.cancelledToolCallIds.add(toolCallId);
+              this.translator.cancelMcpInvocation(toolCallId);
+            }
+          }
+        }
         if (!turn.cancelTimer && this.recoverVerification && stopReason === 'end_turn' && this.translator.verificationWarning()) {
           if (allowRecovery) {
             this.generationTiming.observeIntermediatePromptUsage(
@@ -3290,6 +3322,9 @@ export class AcpSession {
     if (child) this.subagents.tools(child, events);
     else this.emit(events);
     const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
+    if (!child && fields && (this.turn || permission?.permissionTurnId)) {
+      this.registerToolCall(fields.toolCallId);
+    }
     if (!child && this.turn) {
       const awaitingChanged = !wasTrackedBeforePermission
         ? this.clearAwaitingOpenTools(this.turn)
@@ -3339,10 +3374,19 @@ export class AcpSession {
       });
       return rejectDecision(formatPermissionDenial('system', 'Agent did not offer an allow option for this tool call.'));
     };
+    const registerAcceptedToolCall = (): void => {
+      if (!fields) return;
+      const owner = child?.translator ?? this.translator;
+      const events = owner.acceptToolCall(fields, !wasTrackedBeforePermission);
+      if (!events.length) return;
+      if (child) this.subagents.tools(child, events);
+      else this.emit(events);
+    };
     const allowDecision = async (): Promise<AcpPermissionOutcome> => {
       if (!allowOnce) return rejectMissingAllowOption();
       await this.captureBeforeAllowedToolCall(toolCall);
       if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
+      registerAcceptedToolCall();
       return selected(allowOnce);
     };
     if (this.reviewMode) {
@@ -3356,7 +3400,9 @@ export class AcpSession {
         });
         return rejectDecision(formatPermissionDenial('system', 'Read-only review mode does not allow this tool call.'));
       }
-      return allowOnce ? selected(allowOnce) : rejectMissingAllowOption();
+      if (!allowOnce) return rejectMissingAllowOption();
+      registerAcceptedToolCall();
+      return selected(allowOnce);
     }
     if (this.permissionMode === 'bypassPermissions') {
       return allowDecision();
@@ -3441,6 +3487,7 @@ export class AcpSession {
         await this.captureBeforeAllowedToolCall(toolCall);
         if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
         if (verifiedGeneration === undefined || this.directoryGeneration === verifiedGeneration) {
+          registerAcceptedToolCall();
           return selected(allowOnce);
         }
       }

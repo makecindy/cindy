@@ -221,7 +221,7 @@ export class AcpSubagents {
       return true;
     }
     if (kind === 'tool_call' || kind === 'tool_call_update' || kind === 'plan' || kind === 'plan_update') {
-      if (child.translator.isRejectedToolUpdate(update)) return true;
+      if (child.translator.shouldIgnoreToolUpdate(update)) return true;
       this.flush(child);
       child.segment = undefined;
       this.tools(child, child.translator.handleUpdate(update));
@@ -248,6 +248,7 @@ export class AcpSubagents {
           toolName: String(data.mcpToolName ?? data.toolName ?? ''),
           content: String(data.toolName ?? ''),
           toolInputJson: JSON.stringify(data.input),
+          ...(typeof data.mcpInvocationId === 'string' ? { mcpInvocationId: data.mcpInvocationId } : {}),
         });
       else if (event.type === 'tool_result_full')
         entries.push({
