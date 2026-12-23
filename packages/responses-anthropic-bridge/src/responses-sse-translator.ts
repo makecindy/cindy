@@ -490,7 +490,9 @@ export class AnthropicSseTranslator {
       const mapping = mappingFor(this.toolContext, state.wireName);
       state.args = sanitizeToolArguments(state.args, mapping);
       const item = outputCallItem(state, this.toolContext, terminalStatus);
-      if (terminalStatus === 'completed' && mapping.kind !== 'tool_search') {
+      this.outputItems.set(state.outputIndex, item);
+      if (terminalStatus === 'incomplete') return out;
+      if (mapping.kind !== 'tool_search') {
         out.push({
           type: mapping.kind === 'custom'
             ? 'response.custom_tool_call_input.done'
@@ -503,7 +505,6 @@ export class AnthropicSseTranslator {
             : { arguments: state.args }),
         });
       }
-      this.outputItems.set(state.outputIndex, item);
       out.push({ type: 'response.output_item.done', response_id: this.responseId, output_index: state.outputIndex, item });
     } else {
       const source = {
@@ -550,19 +551,19 @@ export class AnthropicSseTranslator {
     return [];
   }
 
-  private closeBlocks(terminalStatus: 'completed' | 'incomplete' = 'completed'): unknown[] {
+  private closeBlocks(contentStatus: 'completed' | 'incomplete', toolStatus = contentStatus): unknown[] {
     const out: unknown[] = [];
     for (const [index, block] of this.blocks) {
-      if (!block.done) out.push(...this.blockStop({ index }, terminalStatus));
+      if (!block.done) out.push(...this.blockStop({ index }, block.kind === 'tool_use' ? toolStatus : contentStatus));
     }
     return out;
   }
 
   private complete(): unknown[] {
     if (this.terminal) return [];
-    const out = this.closeBlocks();
-    this.terminal = true;
     const result = stopReasonToCompletion(this.stopReason);
+    const out = this.closeBlocks('completed', result.incomplete ? 'incomplete' : 'completed');
+    this.terminal = true;
     const extra = result.incomplete ? { incomplete_details: { reason: result.incomplete } } : {};
     out.push({
       type: result.status === 'completed' ? 'response.completed' : 'response.incomplete',

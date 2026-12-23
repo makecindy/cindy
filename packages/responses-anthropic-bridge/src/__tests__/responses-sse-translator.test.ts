@@ -408,11 +408,56 @@ describe('Anthropic SSE → Responses translation', () => {
     expect(events.some((event) => (
       (event as { type?: string }).type === 'response.function_call_arguments.done'
     ))).toBe(false);
-    expect(events.some((event) => (
-      (event as { type?: string; item?: { status?: string } }).item?.status === 'incomplete'
-    ))).toBe(true);
+    expect(events.some((event) => (event as { type?: string }).type === 'response.output_item.done')).toBe(false);
+    expect(events.at(-1)).toMatchObject({
+      response: { output: [{ type: 'function_call', status: 'incomplete' }] },
+    });
     expect(events.some((event) => (
       (event as { type?: string }).type === 'response.failed'
     ))).toBe(true);
+  });
+
+  it.each([
+    ['error', 'failed', '{"x":1}'],
+    ['eof', 'failed', '{"x":'],
+    ['max_tokens', 'incomplete', '{"x":'],
+    ['max_tokens-eof', 'incomplete', '{"x":1}'],
+    ['refusal', 'incomplete', '{"x":1}'],
+  ])('retains confirmed tools without delivering an unclosed tool on %s', (reason, status, args) => {
+    const t = translator();
+    const start = (index: number, id: string) => ({
+      type: 'content_block_start', index, content_block: { type: 'tool_use', id, name: 'lookup' },
+    });
+    const delta = (index: number, value: string) => ({
+      type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: value },
+    });
+    const events = [
+      ...t.push({ type: 'message_start', message: { id: 'msg_two_tools', model: 'claude' } }),
+      ...t.push(start(0, 'a')),
+      ...t.push(delta(0, '{}')),
+      ...t.push({ type: 'content_block_stop', index: 0 }),
+      ...t.push(start(1, 'b')),
+      ...t.push(delta(1, args)),
+    ];
+    if (reason === 'error') {
+      events.push(...t.push({ type: 'error', error: { message: 'upstream rejected the tool output' } }));
+    } else if (reason !== 'eof') {
+      events.push(...t.push({
+        type: 'message_delta', delta: { stop_reason: reason === 'max_tokens-eof' ? 'max_tokens' : reason },
+      }));
+      if (reason !== 'max_tokens-eof') events.push(...t.push({ type: 'message_stop' }));
+    }
+    events.push(...t.finish());
+    const wire = events as Array<{ type: string; arguments?: string; item?: { call_id?: string } }>;
+    expect(wire.filter(e => e.type === 'response.output_item.done').map(e => e.item?.call_id)).toEqual(['a']);
+    expect(wire.filter(e => e.type === 'response.function_call_arguments.done').map(e => e.arguments)).toEqual(['{}']);
+    expect(wire.at(-1)).toMatchObject({
+      type: 'response.' + status,
+      response: { status, output: [
+        { call_id: 'a', status: 'completed' },
+        { call_id: 'b', status: 'incomplete', arguments: args },
+      ] },
+    });
+    expect(t.push({ type: 'content_block_stop', index: 1 })).toEqual([]);
   });
 });
