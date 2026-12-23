@@ -381,10 +381,17 @@ export class DesktopInputHost {
   private displayId = '';
   private readonly leaseDisplays = new Map<string, string>();
   private readonly pausedLeaseDisplays = new Map<string, string>();
-  private readonly pendingStarts = new Set<{ lease?: string; cancelled: boolean }>();
+  private readonly pendingStarts = new Set<{
+    leases: Map<string, string> | null;
+    cancelled: boolean;
+  }>();
+  private readonly pendingSwitches = new Set<{ lease?: string; cancelled: boolean }>();
   private startedReady = false;
   private starting: Promise<void> | null = null;
-  private startingLease: string | undefined = undefined;
+  private startingToken: {
+    leases: Map<string, string> | null;
+    cancelled: boolean;
+  } | null = null;
   private followingDisplay = false;
   private generation = 0;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -425,12 +432,39 @@ export class DesktopInputHost {
       Boolean(this.windows || (this.child && this.startedReady))
     );
   }
+  private commitStartLeases(
+    startToken: { leases: Map<string, string> | null; cancelled: boolean },
+  ): void {
+    if (!startToken.leases) return;
+    for (const [id, disp] of startToken.leases) this.leaseDisplays.set(id, disp);
+    if (
+      this.leaseDisplays.size > 0 &&
+      ![...this.leaseDisplays.values()].includes(this.displayId)
+    ) {
+      this.displayId = this.leaseDisplays.values().next().value ?? this.displayId;
+    }
+  }
   async start(
     displayId: string,
     window?: { windowId: number; pid: number },
     lease?: string,
   ): Promise<void> {
-    const startToken = { lease, cancelled: false };
+    await this.startInternal(displayId, window, lease);
+  }
+  private async startInternal(
+    displayId: string,
+    window?: { windowId: number; pid: number },
+    lease?: string,
+    restoredLeases?: Map<string, string>,
+  ): Promise<void> {
+    const startToken: { leases: Map<string, string> | null; cancelled: boolean } = {
+      leases: restoredLeases
+        ? new Map(restoredLeases)
+        : lease
+          ? new Map([[lease, displayId]])
+          : null,
+      cancelled: false,
+    };
     this.pendingStarts.add(startToken);
     try {
       const platform = this.runtime.platform ?? process.platform;
@@ -500,10 +534,17 @@ export class DesktopInputHost {
             const connection = await (this.runtime.openLinuxInput ?? openLinuxDesktopInput)(displayId, () => {
               if (generation === this.generation) this.onFailure();
             });
-            if (startToken.cancelled || generation !== this.generation) { await connection.stop(); throw new Error('DESKTOP_LEASE_EXPIRED'); }
+            if (
+              startToken.cancelled ||
+              generation !== this.generation ||
+              (startToken.leases !== null && startToken.leases.size === 0)
+            ) {
+              await connection.stop();
+              throw new Error('DESKTOP_LEASE_EXPIRED');
+            }
             this.linuxX11 = connection;
             this.displayId = displayId;
-            if (lease) this.leaseDisplays.set(lease, displayId);
+            this.commitStartLeases(startToken);
             this.startedReady = true;
             this.heartbeat = setInterval(() => this.write([]), 2000);
             this.privacyPaused = false;
@@ -549,13 +590,17 @@ export class DesktopInputHost {
               if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
               try {
                 const connection = await openWindowsDesktopConnection({ mode: 'input' });
-                if (startToken.cancelled || generation !== this.generation) {
+                if (
+                  startToken.cancelled ||
+                  generation !== this.generation ||
+                  (startToken.leases !== null && startToken.leases.size === 0)
+                ) {
                   connection.close();
                   throw new Error('DESKTOP_LEASE_EXPIRED');
                 }
                 this.windows = connection;
                 this.displayId = displayId;
-                if (lease) this.leaseDisplays.set(lease, displayId);
+                this.commitStartLeases(startToken);
                 this.startedReady = true;
                 this.heartbeat = setInterval(() => this.write([]), 2000);
                 this.privacyPaused = false;
@@ -623,7 +668,12 @@ export class DesktopInputHost {
             child.once('error', () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')));
             child.once('exit', () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')));
           });
-          if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+          if (
+            startToken.cancelled ||
+            generation !== this.generation ||
+            (startToken.leases !== null && startToken.leases.size === 0)
+          )
+            throw new Error('DESKTOP_LEASE_EXPIRED');
           let output = '';
           child.stdout.on('data', (data: Buffer) => {
             if (this.child !== child) return;
@@ -643,7 +693,7 @@ export class DesktopInputHost {
               }
             }
           });
-          if (lease) this.leaseDisplays.set(lease, displayId);
+          this.commitStartLeases(startToken);
           this.startedReady = true;
           this.heartbeat = setInterval(() => this.write([]), 2000);
           this.privacyPaused = false;
@@ -655,13 +705,13 @@ export class DesktopInputHost {
       };
       const startPromise = runStart();
       this.starting = startPromise;
-      this.startingLease = lease;
+      this.startingToken = startToken;
       try {
         await startPromise;
       } finally {
         if (this.starting === startPromise) {
           this.starting = null;
-          this.startingLease = undefined;
+          this.startingToken = null;
         }
       }
     } finally {
@@ -671,35 +721,85 @@ export class DesktopInputHost {
   async switchInput(displayId: string, lease?: string): Promise<boolean> {
     const child = this.child;
     if (!child || this.window || this.privacyPaused || !this.followingDisplay) return false;
-    if (!(await this.write([{ kind: 'release' }])) || child !== this.child ||
-        !screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
-    this.displayId = displayId;
-    if (lease) this.leaseDisplays.set(lease, displayId);
-    return true;
-  }
-  async switchDisplay(displayId: string, lease?: string): Promise<boolean> {
-    if (this.window || this.privacyPaused) return false;
-    const platform = this.runtime.platform ?? process.platform;
-    if (platform === 'linux') {
-      if (!this.linuxX11) return false;
-      if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
-      if (!(await this.write([{ kind: 'release' }]))) return false;
-      if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
+    if (lease !== undefined && !this.leaseDisplays.has(lease)) return false;
+    const generation = this.generation;
+    const switchToken = { lease, cancelled: false };
+    this.pendingSwitches.add(switchToken);
+    try {
+      if (
+        !(await this.write([{ kind: 'release' }])) ||
+        switchToken.cancelled ||
+        generation !== this.generation ||
+        child !== this.child ||
+        this.window ||
+        this.privacyPaused ||
+        (lease !== undefined && !this.leaseDisplays.has(lease)) ||
+        !screen.getAllDisplays().some((item) => String(item.id) === displayId)
+      )
+        return false;
       this.displayId = displayId;
       if (lease) this.leaseDisplays.set(lease, displayId);
       return true;
+    } finally {
+      this.pendingSwitches.delete(switchToken);
+    }
+  }
+  async switchDisplay(displayId: string, lease?: string): Promise<boolean> {
+    if (this.window || this.privacyPaused) return false;
+    if (lease !== undefined && !this.leaseDisplays.has(lease)) return false;
+    const platform = this.runtime.platform ?? process.platform;
+    if (platform === 'linux') {
+      const linuxX11 = this.linuxX11;
+      if (!linuxX11) return false;
+      if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
+      const generation = this.generation;
+      const switchToken = { lease, cancelled: false };
+      this.pendingSwitches.add(switchToken);
+      try {
+        if (!(await this.write([{ kind: 'release' }]))) return false;
+        if (
+          switchToken.cancelled ||
+          generation !== this.generation ||
+          linuxX11 !== this.linuxX11 ||
+          this.window ||
+          this.privacyPaused ||
+          (lease !== undefined && !this.leaseDisplays.has(lease)) ||
+          !screen.getAllDisplays().some((item) => String(item.id) === displayId)
+        )
+          return false;
+        this.displayId = displayId;
+        if (lease) this.leaseDisplays.set(lease, displayId);
+        return true;
+      } finally {
+        this.pendingSwitches.delete(switchToken);
+      }
     }
     const child = this.child;
     const connection = this.windows;
     if (!child && !connection) return false;
     if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
-    if (!(await this.write([{ kind: 'release' }]))) return false;
-    if (child && child !== this.child) return false;
-    if (connection && connection !== this.windows) return false;
-    if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
-    this.displayId = displayId;
-    if (lease) this.leaseDisplays.set(lease, displayId);
-    return true;
+    const generation = this.generation;
+    const switchToken = { lease, cancelled: false };
+    this.pendingSwitches.add(switchToken);
+    try {
+      if (!(await this.write([{ kind: 'release' }]))) return false;
+      if (
+        switchToken.cancelled ||
+        generation !== this.generation ||
+        (child && child !== this.child) ||
+        (connection && connection !== this.windows) ||
+        this.window ||
+        this.privacyPaused ||
+        (lease !== undefined && !this.leaseDisplays.has(lease)) ||
+        !screen.getAllDisplays().some((item) => String(item.id) === displayId)
+      )
+        return false;
+      this.displayId = displayId;
+      if (lease) this.leaseDisplays.set(lease, displayId);
+      return true;
+    } finally {
+      this.pendingSwitches.delete(switchToken);
+    }
   }
   moveWindowHere(displayId: string): Promise<boolean> {
     if (!this.child || this.window || this.privacyPaused || !this.followingDisplay || this.displayId !== displayId)
@@ -914,10 +1014,12 @@ export class DesktopInputHost {
           ? displayId
           : leasesToRestore.values().next().value ?? displayId;
       try {
-        await this.start(restoreDisplayId, window);
-        if (this.startedReady && (this.child || this.windows || this.linuxX11)) {
-          for (const [lease, id] of leasesToRestore) this.leaseDisplays.set(lease, id);
-        }
+        await this.startInternal(
+          restoreDisplayId,
+          window,
+          undefined,
+          leasesToRestore.size > 0 ? leasesToRestore : undefined,
+        );
       } catch (error) {
         if (!(error instanceof Error && error.message === 'DESKTOP_LEASE_EXPIRED'))
           this.onFailure();
@@ -926,17 +1028,20 @@ export class DesktopInputHost {
   }
   stop(lease?: string, displayId?: string): void {
     if (lease !== undefined) {
+      for (const token of this.pendingSwitches) {
+        if (token.lease === lease) token.cancelled = true;
+      }
       let hadPendingStart = false;
       for (const token of this.pendingStarts) {
-        if (token.lease === lease) {
-          token.cancelled = true;
+        if (token.leases?.delete(lease)) {
           hadPendingStart = true;
+          if (token.leases.size === 0) token.cancelled = true;
         }
       }
       if (this.privacyDialogPaused) {
         const hadPaused = this.pausedLeaseDisplays.delete(lease);
         if (this.pausedLeaseDisplays.size > 0) return;
-        if (this.starting && this.startingLease !== lease) return;
+        if (this.starting && !this.startingToken?.cancelled) return;
         if (!hadPaused && !hadPendingStart && (this.child || this.windows || this.linuxX11 || this.starting)) {
           return;
         }
@@ -956,7 +1061,7 @@ export class DesktopInputHost {
           }
           return;
         }
-        if (this.starting && this.startingLease !== lease) return;
+        if (this.starting && !this.startingToken?.cancelled) return;
         if (!hadLease && !hadPendingStart && (this.child || this.windows || this.linuxX11 || this.starting)) {
           return;
         }
@@ -967,6 +1072,7 @@ export class DesktopInputHost {
     this.resetHost(true);
   }
   private resetHost(cancelAllPending: boolean): void {
+    for (const token of this.pendingSwitches) token.cancelled = true;
     if (cancelAllPending) {
       for (const token of this.pendingStarts) token.cancelled = true;
     }
@@ -974,7 +1080,7 @@ export class DesktopInputHost {
     this.pausedLeaseDisplays.clear();
     this.startedReady = false;
     this.starting = null;
-    this.startingLease = undefined;
+    this.startingToken = null;
     this.windowsEditable.reset();
     this.generation++;
     this.finishCaptionDrag();

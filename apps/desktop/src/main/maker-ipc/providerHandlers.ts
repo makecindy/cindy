@@ -1231,6 +1231,46 @@ export function registerProviderHandlers(
     ) {
       throwIpcError('INVALID_PARAMS', 'invalid price override quote');
     }
+    let timeOfUse: ModelPriceOverrideDesiredQuote['timeOfUse'];
+    if (quote.timeOfUse === null) {
+      timeOfUse = null;
+    } else if (quote.timeOfUse !== undefined) {
+      if (!quote.timeOfUse || typeof quote.timeOfUse !== 'object' || Array.isArray(quote.timeOfUse)) {
+        throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+      }
+      const rawTimeOfUse = quote.timeOfUse as Record<string, unknown>;
+      const rawOffPeak = rawTimeOfUse.offPeak;
+      if (
+        rawTimeOfUse.schedule !== 'deepseek-official' ||
+        !rawOffPeak ||
+        typeof rawOffPeak !== 'object' ||
+        Array.isArray(rawOffPeak)
+      ) {
+        throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+      }
+      const offPeak = rawOffPeak as Record<string, unknown>;
+      if (
+        !validNumber(offPeak.inputPerMtok) ||
+        !validNumber(offPeak.outputPerMtok) ||
+        !validNullableNumber(offPeak.cacheReadPerMtok) ||
+        !validNullableNumber(offPeak.cacheCreatePerMtok)
+      ) {
+        throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+      }
+      timeOfUse = {
+        schedule: 'deepseek-official',
+        offPeak: {
+          inputPerMtok: offPeak.inputPerMtok,
+          outputPerMtok: offPeak.outputPerMtok,
+          ...(offPeak.cacheReadPerMtok === null || validNumber(offPeak.cacheReadPerMtok)
+            ? { cacheReadPerMtok: offPeak.cacheReadPerMtok }
+            : {}),
+          ...(offPeak.cacheCreatePerMtok === null || validNumber(offPeak.cacheCreatePerMtok)
+            ? { cacheCreatePerMtok: offPeak.cacheCreatePerMtok }
+            : {}),
+        },
+      };
+    }
     return {
       currency: quote.currency,
       inputPerMtok: quote.inputPerMtok,
@@ -1241,6 +1281,7 @@ export function registerProviderHandlers(
       ...(quote.cacheCreatePerMtok === null || validNumber(quote.cacheCreatePerMtok)
         ? { cacheCreatePerMtok: quote.cacheCreatePerMtok }
         : {}),
+      ...(timeOfUse !== undefined ? { timeOfUse } : {}),
     };
   };
   const requirePriceTargetModel = async (
@@ -1298,6 +1339,9 @@ export function registerProviderHandlers(
           try {
             deps.writeModelPriceOverride(target, desired);
           } catch (err) {
+            if (err instanceof Error && err.name === 'ModelPriceTimeOfUseUnsupportedError') {
+              throwIpcError('INVALID_PARAMS', err.message);
+            }
             log.warn('model price override persist failed', {
               providerId: target.providerId,
               agent: target.agent,

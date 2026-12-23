@@ -2,6 +2,8 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { toast } from '@/lib/toast';
 import type { SubscriptionPoolView } from '../../../../shared/subscriptionAccounts';
 
@@ -930,5 +932,59 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     expect(within(row).getByText('me@z.ai')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'subscriptionAccounts.add' })).toBeNull();
     expect(within(row).queryByRole('button', { name: 'providerGroup.member.moreAria' })).toBeNull();
+  });
+});
+
+describe('provider-managed Codex account row', () => {
+  const hint = 'subscriptionAccounts.providerManagedAuthRow';
+  const relogin = 'Sign in again to second@example.test';
+  const managed = (extra: Partial<SubscriptionPoolView['accounts'][number]> = {}): SubscriptionPoolView => ({
+    ...view, providerId: 'openai',
+    accounts: [{ ...view.accounts[1]!, usage: undefined, status: 'signed-out', authIssue: 'codex-provider-managed-auth', ...extra }],
+  });
+  const answer = (next: SubscriptionPoolView) =>
+    vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue(next);
+
+  it('explains the signal beside the existing sign-in button, and drops it after recovery', async () => {
+    answer(managed());
+    render(<SubscriptionAccountsSection providerId="openai" localHost />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(within(row).getByText(hint)).toBeTruthy();
+    expect(within(row).getByText('subscriptionAccounts.signedOut')).toBeTruthy();
+    expect(within(row).getByRole('button', { name: relogin })).toBeTruthy();
+    answer(managed({ status: 'ready', authIssue: undefined }));
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+
+  it.each([
+    ['an older Host without the signal', { authIssue: undefined }],
+    ['another sign-in issue', { authIssue: 'account-mismatch' }],
+    ['an unavailable row', { status: 'unavailable' }],
+  ] as const)('stays unchanged for %s', async (_name, extra) => {
+    answer(managed(extra));
+    render(<SubscriptionAccountsSection providerId="openai" localHost />);
+    await screen.findByTestId('subscription-account');
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+
+  it('stays unchanged unless the page says the accounts are on this computer', async () => {
+    answer(managed());
+    render(<SubscriptionAccountsSection providerId="openai" />);
+    await screen.findByTestId('subscription-account');
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+
+  it('has row copy in all locales that keeps the established first sentence', () => {
+    const root = resolve(process.cwd(), 'src/renderer/i18n/locales');
+    const locales = readdirSync(root);
+    expect(locales).toHaveLength(13);
+    for (const locale of locales) {
+      const copy = JSON.parse(readFileSync(resolve(root, locale, 'common.json'), 'utf8')).subscriptionAccounts;
+      const first = String(copy.providerManagedAuth).split(/(?<=[.。])/)[0]!;
+      expect(copy.providerManagedAuthRow, locale).toEqual(expect.stringContaining(first));
+      expect(copy.providerManagedAuthRow.length, locale).toBeGreaterThan(first.length);
+      expect(copy.providerManagedAuthRow, locale).not.toContain('$t(');
+    }
   });
 });

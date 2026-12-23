@@ -98,6 +98,30 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
 
+it('reports a terminated inline audio renderer once without replaying it or failing its replacement', () => {
+  const onStatusChange = vi.fn();
+  const show = (name: string) => act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio', url: `https://fixture.invalid/${name}.mp3`, onStatusChange,
+  })));
+  show('first');
+  const first = state.props;
+  expect(first.source.html).toContain('<audio controls');
+  act(() => {
+    first.onContentProcessDidTerminate();
+    first.onContentProcessDidTerminate();
+  });
+  expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
+  expect(state.mounts).toBe(1);
+
+  show('second');
+  const second = state.props;
+  onStatusChange.mockClear();
+  act(() => first.onContentProcessDidTerminate());
+  expect(onStatusChange).not.toHaveBeenCalled();
+  act(() => second.onContentProcessDidTerminate());
+  expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
+});
+
 it('preserves one video renderer retry after resuming an interrupted load and reports a second termination', () => {
   const onStatusChange = vi.fn();
   const show = (name: string) => act(() => root.render(createElement(RemoteMediaPlayerWebView, {
@@ -414,6 +438,30 @@ it('reuses formula markup without restarting the current document and rejects la
   expect(state.props.source.html).not.toContain('script.textContent =');
   expect(state.props.source.html).toContain('overflow-x: auto');
   expect(state.props.source.html).not.toContain('wrong');
+});
+
+it('restores a visible iOS formula after WebKit termination and shows its source after the retry is exhausted', () => {
+  const show = (source: string) => act(() => root.render(createElement(MathFormulaWebView, { source })));
+  show('x^2 + y^2 = z^2');
+  expect(state.live).toBe(1);
+  const first = state.props;
+  act(() => first.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.mounts).toBe(2);
+  expect(state.live).toBe(1);
+  expect(state.props.source.html).toContain('x^2 + y^2 = z^2');
+  act(() => first.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(1);
+
+  const replacement = state.props;
+  act(() => replacement.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(0);
+  expect(container.textContent).toContain('x^2 + y^2 = z^2');
+
+  show('E = mc^2');
+  expect(state.live).toBe(1);
+  act(() => replacement.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(1);
+  expect(state.props.source.html).toContain('E = mc^2');
 });
 
 it('shows formula source after bounded recovery and exposes retry for mermaid when the Android renderer exits', () => {

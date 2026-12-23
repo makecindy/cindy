@@ -664,6 +664,20 @@ it('updates same-count unread content immediately and opens through the island h
   service.stop();
 });
 
+it('publishes the shared group chat label instead of the group name in privacy mode', async () => {
+  mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
+  mocks.activities = [{ ...activity('chat-group:one'), title: 'Private group', groupChat: { avatars: [] } }, activity('task')];
+  const service = new MenubarService({ openNewTask() {}, overview });
+  service.init();
+  await vi.advanceTimersByTimeAsync(1500);
+  mocks.onHelperMessage?.({ type: 'settings', patch: { privacy: true } });
+  await vi.advanceTimersByTimeAsync(1500);
+  const view = mocks.publish.mock.calls.at(-1)?.[0] as MenubarView;
+  expect(view.activities?.map(row => row.title)).toEqual(['bots.groupChat.mask.catchup.main', 'menubar.tasks.private']);
+  expect(JSON.stringify(view)).not.toContain('Private group');
+  service.stop();
+});
+
 it('masks companion names and message bodies in privacy mode', async () => {
   const service = new MenubarService({ openNewTask() {}, overview });
   mocks.activities = [{ ...activity('companion'), companion: { name: 'Private name', hue: 'blue', glyph: 'P', glyphIsInitial: true } }];

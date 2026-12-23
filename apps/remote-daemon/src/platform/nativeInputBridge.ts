@@ -92,6 +92,7 @@ export class NativeInputBridge {
   private readonly leaseDisplays = new Map<string, string>();
   private readonly leaseFailureHandlers = new Map<string, () => void>();
   private readonly pendingStarts = new Set<{ lease?: string; cancelled: boolean }>();
+  private readonly pendingSwitches = new Set<{ lease?: string; cancelled: boolean }>();
   private unkeyedFailureHandler: (() => void) | null = null;
   private starting: Promise<void> | null = null;
   private startingLease: string | undefined = undefined;
@@ -421,25 +422,51 @@ export class NativeInputBridge {
     if (!child || child.exitCode !== null || child.signalCode !== null || !this.childStarted) {
       return false;
     }
-    const display = await this.resolveDisplay(displayId);
-    if (
-      !display ||
-      display.id !== displayId ||
-      !Number.isFinite(display.x) ||
-      !Number.isFinite(display.y) ||
-      !Number.isFinite(display.width) ||
-      display.width < 1 ||
-      !Number.isFinite(display.height) ||
-      display.height < 1
-    ) {
-      return false;
+    if (lease !== undefined && !this.leaseDisplays.has(lease)) return false;
+    const generation = this.generation;
+    const switchToken = { lease, cancelled: false };
+    this.pendingSwitches.add(switchToken);
+    try {
+      const display = await this.resolveDisplay(displayId);
+      if (
+        switchToken.cancelled ||
+        generation !== this.generation ||
+        child !== this.child ||
+        !this.childStarted ||
+        (lease !== undefined && !this.leaseDisplays.has(lease))
+      ) {
+        return false;
+      }
+      if (
+        !display ||
+        display.id !== displayId ||
+        !Number.isFinite(display.x) ||
+        !Number.isFinite(display.y) ||
+        !Number.isFinite(display.width) ||
+        display.width < 1 ||
+        !Number.isFinite(display.height) ||
+        display.height < 1
+      ) {
+        return false;
+      }
+      const released = await this.inject([{ kind: 'release' }]);
+      if (
+        !released ||
+        switchToken.cancelled ||
+        generation !== this.generation ||
+        child !== this.child ||
+        !this.childStarted ||
+        (lease !== undefined && !this.leaseDisplays.has(lease))
+      ) {
+        return false;
+      }
+      this.displays.set(displayId, display);
+      this.activeDisplay = display;
+      if (lease) this.leaseDisplays.set(lease, displayId);
+      return true;
+    } finally {
+      this.pendingSwitches.delete(switchToken);
     }
-    const released = await this.inject([{ kind: 'release' }]);
-    if (!released || child !== this.child) return false;
-    this.displays.set(displayId, display);
-    this.activeDisplay = display;
-    if (lease) this.leaseDisplays.set(lease, displayId);
-    return true;
   }
 
   inject(events: DesktopInput[], displayId?: string): Promise<boolean> {
@@ -548,6 +575,9 @@ export class NativeInputBridge {
 
   stop(lease?: string, displayId?: string): void {
     if (lease !== undefined) {
+      for (const token of this.pendingSwitches) {
+        if (token.lease === lease) token.cancelled = true;
+      }
       let hadPendingStart = false;
       for (const token of this.pendingStarts) {
         if (token.lease === lease) {
@@ -588,6 +618,7 @@ export class NativeInputBridge {
   }
 
   private resetBridge(cancelAllPending: boolean): void {
+    for (const token of this.pendingSwitches) token.cancelled = true;
     if (cancelAllPending) {
       for (const token of this.pendingStarts) token.cancelled = true;
     }

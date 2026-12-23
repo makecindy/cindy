@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { isInputItemLimitRejection } from '@cindy/maker-shared/context-overflow-error';
 
 import {
   activePiHistoryFromTree,
@@ -113,6 +114,97 @@ describe('pi session tree adapter', () => {
     expect(piRetryBranch(retryTree([{
       type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], errorMessage },
     }]), '0')).toEqual({ parentId: null, requestTooLarge });
+  });
+
+  const itemLimitText = 'The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1';
+  const itemLimitJson = '400: ' + JSON.stringify({ code: 'InvalidParameter', message: itemLimitText, param: '', type: 'BadRequest' });
+
+  it.each([
+    { spelling: 'the 400 InvalidParameter text form', errorMessage: '400 InvalidParameter: ' + itemLimitText, requestTooLarge: true },
+    { spelling: 'a nested input field', errorMessage: '400 Invalid input: Maximum of 1000 items allowed in input.images.', requestTooLarge: false },
+    { spelling: 'a limit for input attachments', errorMessage: 'Invalid input: Maximum of 1000 items allowed in input attachments.', requestTooLarge: false },
+    { spelling: 'the JSON input item limit', errorMessage: itemLimitJson, requestTooLarge: true },
+    { spelling: 'the plain-text input item limit', errorMessage: itemLimitText, requestTooLarge: true },
+    { spelling: 'the bare input item limit', errorMessage: '400 Invalid input: Maximum of 2048 items allowed in input.', requestTooLarge: true },
+    { spelling: 'an enveloped input item limit', errorMessage: '400 ' + JSON.stringify({ error: { message: 'Invalid input: Maximum of 1000 items allowed in input.' } }), requestTooLarge: true },
+    { spelling: 'the OpenAI Responses JSON form', errorMessage: 'OpenAI API error (400): ' + itemLimitJson.slice(5), requestTooLarge: true },
+    { spelling: 'the Azure Responses JSON form', errorMessage: 'Azure OpenAI API error (400): ' + JSON.stringify({ error: { message: itemLimitText } }), requestTooLarge: true },
+    { spelling: 'another OpenAI Responses 400', errorMessage: 'OpenAI API error (400): ' + JSON.stringify({ message: 'Invalid input: expected string' }), requestTooLarge: false },
+    { spelling: 'an OpenAI Responses nested field limit', errorMessage: 'OpenAI API error (400): ' + JSON.stringify({ message: 'Invalid input: Maximum of 1000 items allowed in input.images.' }), requestTooLarge: false },
+    { spelling: 'an OpenAI Responses limit outside the message', errorMessage: 'OpenAI API error (400): ' + JSON.stringify({ message: 'Bad request', debug: itemLimitText }), requestTooLarge: false },
+    { spelling: 'an OpenAI Responses limit without a structured body', errorMessage: 'OpenAI API error (400): ' + itemLimitText, requestTooLarge: false },
+    { spelling: 'an OpenAI Responses limit under status 429', errorMessage: 'OpenAI API error (429): ' + itemLimitJson.slice(5), requestTooLarge: false },
+    { spelling: 'an unknown provider prefix', errorMessage: 'Other API error (400): ' + itemLimitJson.slice(5), requestTooLarge: false },
+    { spelling: 'a quoted OpenAI Responses failure', errorMessage: 'tool failed: OpenAI API error (400): ' + itemLimitJson.slice(5), requestTooLarge: false },
+    { spelling: 'a truncated OpenAI Responses body', errorMessage: 'OpenAI API error (400): ' + itemLimitJson.slice(5, 120), requestTooLarge: false },
+    { spelling: 'another invalid input parameter', errorMessage: '400: ' + JSON.stringify({ code: 'InvalidParameter', message: 'The parameter `input` specified in the request are not valid: Invalid input: expected string', type: 'BadRequest' }), requestTooLarge: false },
+    { spelling: 'an item limit under a non-400 status', errorMessage: '429: ' + JSON.stringify({ message: itemLimitText }), requestTooLarge: false },
+    { spelling: 'an item limit quoted inside another failure', errorMessage: 'tool failed: ' + itemLimitText, requestTooLarge: false },
+    { spelling: 'an item limit for another field', errorMessage: '400 Invalid input: Maximum of 1000 items allowed in tools.', requestTooLarge: false },
+    { spelling: 'a truncated JSON item limit', errorMessage: itemLimitJson.slice(0, 120), requestTooLarge: false },
+  ])('scores $spelling as requestTooLarge=$requestTooLarge', ({ errorMessage, requestTooLarge }) => {
+    expect(piRetryBranch(retryTree([{
+      type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], errorMessage },
+    }]), '0')).toEqual({ parentId: null, requestTooLarge });
+    expect(isInputItemLimitRejection(errorMessage)).toBe(requestTooLarge);
+  });
+
+  const cindyLimit = 'cindy API error (400): ' + itemLimitJson.slice(5);
+  const bareLimit = 'Invalid input: Maximum of 1000 items allowed in input.';
+  const switched = (provider: string) => ({ type: 'model_change', provider, modelId: 'm' });
+  it.each([
+    { spelling: 'the matching gateway', provider: 'cindy', errorMessage: cindyLimit, requestTooLarge: true },
+    { spelling: 'the matching custom provider', provider: 'gw.a+b', errorMessage: cindyLimit.replace('cindy', 'gw.a+b'), requestTooLarge: true },
+    { spelling: 'the selected Other provider', provider: 'Other', errorMessage: cindyLimit.replace('cindy', 'Other'), requestTooLarge: true },
+    { spelling: 'the matching gateway text body', provider: 'cindy', errorMessage: 'cindy API error (400): 400 ' + bareLimit, requestTooLarge: true },
+    { spelling: 'the OpenAI text body', provider: 'openai', errorMessage: 'OpenAI API error (400): 400 ' + bareLimit, requestTooLarge: true },
+    { spelling: 'the Azure text body', provider: 'az', errorMessage: 'Azure OpenAI API error (400): 400 ' + bareLimit, requestTooLarge: true },
+    { spelling: 'the same provider after a model change', provider: 'cindy', errorMessage: cindyLimit, after: [switched('cindy')], requestTooLarge: true },
+    { spelling: 'a provider changed after the failure', provider: 'cindy', errorMessage: cindyLimit, after: [switched('gw')], requestTooLarge: false },
+    { spelling: 'a gateway failure without a provider', provider: undefined, errorMessage: cindyLimit, requestTooLarge: false },
+    { spelling: 'an empty provider', provider: '', errorMessage: cindyLimit.replace('cindy', ''), requestTooLarge: false },
+    { spelling: 'a different provider', provider: 'gw', errorMessage: cindyLimit, requestTooLarge: false },
+    { spelling: 'a provider that is only a prefix', provider: 'cin', errorMessage: cindyLimit, requestTooLarge: false },
+    { spelling: 'a provider used as a pattern', provider: 'c.ndy', errorMessage: cindyLimit, requestTooLarge: false },
+    { spelling: 'a different provider case', provider: 'Cindy', errorMessage: cindyLimit, requestTooLarge: false },
+    { spelling: 'a quoted gateway failure', provider: 'cindy', errorMessage: 'tool failed: ' + cindyLimit, requestTooLarge: false },
+    { spelling: 'a gateway 429', provider: 'cindy', errorMessage: cindyLimit.replace('(400)', '(429)'), requestTooLarge: false },
+    { spelling: 'a gateway text body under 429', provider: 'cindy', errorMessage: 'cindy API error (400): 429 ' + bareLimit, requestTooLarge: false },
+    { spelling: 'another gateway JSON 400', provider: 'cindy', errorMessage: 'cindy API error (400): {"message":"Invalid input: expected string"}', requestTooLarge: false },
+    { spelling: 'another gateway text 400', provider: 'cindy', errorMessage: 'cindy API error (400): 400 Invalid input: expected string', requestTooLarge: false },
+    { spelling: 'a gateway nested field limit', provider: 'cindy', errorMessage: 'cindy API error (400): 400 Invalid input: Maximum of 1000 items allowed in input.images.', requestTooLarge: false },
+  ])('checks the current provider for $spelling as requestTooLarge=$requestTooLarge', ({ provider, errorMessage, after, requestTooLarge }) => {
+    expect(piRetryBranch(retryTree([
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider, errorMessage } },
+      ...(after ?? []),
+    ]), '0')).toEqual({ parentId: null, requestTooLarge });
+  });
+
+  it('marks requestTooLarge when both an input item limit and a 400 body limit appear on the failed branch', () => {
+    const bodyLimit400 = '400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}';
+    expect(piRetryBranch(retryTree([
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: cindyLimit } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: bodyLimit400 } },
+    ]), '0')).toEqual({ parentId: null, requestTooLarge: true });
+    expect(piRetryBranch(retryTree([
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: cindyLimit } },
+      switched('gw'),
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'gw', errorMessage: bodyLimit400 } },
+    ]), '0')).toEqual({ parentId: null, requestTooLarge: true });
+  });
+
+  it.each([
+    { output: 'text', content: [{ type: 'text', text: 'partial answer' }] },
+    { output: 'tool', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'touch done' } }] },
+  ])('does not retry an input item limit failure that already produced $output', ({ content }) => {
+    expect(() => piRetryBranch(retryTree([{
+      type: 'message', message: { role: 'assistant', stopReason: 'error', content, errorMessage: itemLimitJson },
+    }]), '0')).toThrow('discard output or session state');
+    expect(() => piRetryBranch(retryTree([
+      { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content } },
+      { type: 'message', message: { role: 'toolResult', toolCallId: 'call-1', content: [] } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], errorMessage: itemLimitText } },
+    ]), '0')).toThrow('discard output or session state');
   });
 
   it('still protects a context edit that replaces message content', () => {
