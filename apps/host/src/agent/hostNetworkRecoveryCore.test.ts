@@ -82,7 +82,7 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
   });
   const state = {
     scope: 'owner' as string | null, held: false, online: false, probes: 0, sent: [] as string[], running: false,
-    autoResume: true, recovery: null as HostNetworkRecovery | null, failSends: 0, eligibilityFault: null as null | 'throw' | 'reject', duringGoalProbe: null as null | (() => void),
+    autoResume: true, recovery: null as HostNetworkRecovery | null, failSends: 0, eligibilityFault: null as null | 'throw' | 'reject', duringGoalProbe: null as null | (() => void), goalGate: null as Promise<void> | null,
     persistBeforeFailure: false, duringRowRead: null as null | (() => void | 'missing'),
   };
   client.drizzle.insert(sessions).values({
@@ -155,6 +155,8 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
     },
     goalOwnsProbe: async () => {
       if (state.eligibilityFault === 'reject') throw new Error('goal store unavailable');
+      const gate = state.goalGate;
+      if (gate) await gate;
       state.duringGoalProbe?.();
       return false;
     },
@@ -867,4 +869,112 @@ test('active-turn: a wait dropped because the desktop ran another turn during th
   assert.equal(shown.queuePaused, false, 'the composer is free for the next message');
   await f.send('next message');
   assert.equal(sentCount(f, 'next message'), 1, 'the user can send the next message right away');
+});
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+type Refusal = 'suspended' | 'held' | 'out of scope' | 'disposed';
+
+function refuse(f: Fixture, why: Refusal): void {
+  if (why === 'suspended') f.state.recovery!.suspend();
+  else if (why === 'held') f.state.held = true;
+  else if (why === 'out of scope') f.state.scope = null;
+  else f.state.recovery!.dispose();
+}
+
+async function recoverFrom(f: Fixture, why: Refusal): Promise<void> {
+  if (why === 'suspended') await f.state.recovery!.resume();
+  else if (why === 'held') f.state.held = false;
+  else if (why === 'out of scope') f.state.scope = 'owner';
+  else await f.restart();
+  await f.settle();
+}
+
+async function dropsAgainAndContinuesOnce(f: Fixture, why: Refusal, label: string): Promise<void> {
+  await f.dropSend('second drop');
+  assert.equal(f.waiting(), true, `${label}: a network drop after recovering from "${why}" waits again`);
+  assert.equal(f.saved().length, 1, `${label}: and saves that new wait`);
+  f.state.online = true;
+  f.state.recovery!.notifyConnectivityConfirmed();
+  await f.advance(10 * 60_000);
+  assert.equal(sentCount(f, 'second drop'), 2, `${label}: the new wait continues exactly once`);
+  assert.equal(f.saved().length, 0);
+}
+
+for (const why of ['suspended', 'held', 'out of scope', 'disposed'] as const) {
+  for (const entry of ['callback', 'direct'] as const) {
+    test(`the ${entry} entry refuses while ${why}, cancels only its own token, and a later drop waits again`, async t => {
+      const f = await fixture(t);
+      const c = f.coordinator;
+      const real = f.state.recovery!;
+      let issued: number | null = null;
+      if (entry === 'direct') {
+        f.state.recovery = Object.assign(Object.create(null) as HostNetworkRecovery, real, {
+          onNetworkRecoverableError: (_sessionId: string, _signals: unknown, _item: unknown, token: number) => { issued = token; },
+        });
+      }
+      refuse(f, why);
+      await f.dropSend();
+      if (entry === 'direct') {
+        assert.ok(issued !== null && c.hasNetworkRecoveryCandidate(SID, issued), 'the coordinator handed out a candidate');
+        assert.equal(await real.onRecoverableError(SID, { message: NETWORK_ERROR }, issued!), false);
+        f.state.recovery = real;
+      }
+      assert.equal(c.hasNetworkRecoveryCandidate(SID), false, 'the refused token is released on the coordinator that issued it');
+      assert.equal(f.waiting(), false);
+      assert.equal(f.saved().length, 0, 'nothing is saved while refused');
+      await recoverFrom(f, why);
+      await dropsAgainAndContinuesOnce(f, why, `${entry}/${why}`);
+    });
+  }
+}
+
+for (const why of ['suspended', 'held', 'disposed'] as const) {
+  test(`a wait handed to recovery that fails after it became ${why} releases its own unsaved token`, async t => {
+    const f = await fixture(t);
+    const c = f.coordinator;
+    let open!: () => void;
+    f.state.goalGate = new Promise(resolve => { open = resolve; });
+    await f.dropSend();
+    assert.equal(c.hasNetworkRecoveryCandidate(SID), true, 'the arming is still in flight');
+    refuse(f, why);
+    f.state.goalGate = null;
+    open();
+    await f.settle();
+    assert.equal(c.hasNetworkRecoveryCandidate(SID), false, 'the late refusal cancels the original token');
+    assert.equal(f.saved().length, 0);
+    await recoverFrom(f, why);
+    await dropsAgainAndContinuesOnce(f, why, `late/${why}`);
+  });
+}
+
+test('a late failure from the coordinator replaced during a hold leaves the rebuilt coordinator wait with the same token number alone', async t => {
+  const f = await fixture(t);
+  const old = f.coordinator;
+  let open!: () => void;
+  f.state.goalGate = new Promise(resolve => { open = resolve; });
+  await f.dropSend('before the hold');
+  assert.equal(old.hasNetworkRecoveryCandidate(SID, 1), true, 'the old coordinator issued token 1 and is still arming it');
+
+  f.state.held = true;
+  f.state.recovery!.suspend();
+  const rebuilt = f.rebuild();
+  f.state.held = false;
+  f.state.goalGate = null;
+  await f.state.recovery!.resume();
+  await f.settle();
+  await f.dropSend('after the hold');
+  assert.equal(rebuilt.hasNetworkRecoveryWait(SID, 1), true, 'the rebuilt coordinator numbers its own wait 1 again');
+  assert.equal(f.saved().length, 1);
+
+  open();
+  await f.settle();
+  assert.equal(rebuilt.hasNetworkRecoveryWait(SID, 1), true, 'the new wait with the same number is untouched');
+  assert.equal(f.saved().length, 1, 'and its saved record stays');
+  assert.equal(old.hasNetworkRecoveryCandidate(SID, 1), false, 'the late failure releases the old coordinator token');
+
+  f.state.online = true;
+  f.state.recovery!.notifyConnectivityConfirmed();
+  await f.advance(10 * 60_000);
+  assert.equal(sentCount(f, 'after the hold'), 2, 'the new wait continues exactly once');
+  assert.equal(sentCount(f, 'before the hold'), 1, 'the old input is never resent');
 });
