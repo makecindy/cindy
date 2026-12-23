@@ -1664,4 +1664,36 @@ describe('[6] 帧数削减度量', () => {
       expect.objectContaining({ sessionId: 's-viewed', resyncRequired: true }),
     ]);
   });
+  it('keeps a staged list preview when a different message of the same session is deleted', async () => {
+    let writable = false;
+    const h = mkClient();
+    const client = {
+      ...h.client,
+      canSendPush: vi.fn(() => writable),
+      getReliableSendQueueDepth: vi.fn(() => 0),
+    };
+    __testing.setActiveClient(client as never);
+    subscriptions.subscribe('phone', ['sessions'], 'phone', [CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1]);
+
+    __testing.forwardPush('local-db:messages:created', {
+      sessionId: 's-keep',
+      message: { id: 'm-latest', clientId: 'c-latest', role: 'assistant', content: 'latest preview' },
+    });
+    __testing.forwardPush('local-db:messages:created', {
+      sessionId: 's-drop',
+      message: { id: 'm-gone', clientId: 'c-gone', role: 'assistant', content: 'deleted preview' },
+    });
+    __testing.forwardPush('local-db:messages:deleted', { sessionId: 's-keep', clientId: 'c-older', clientIds: ['c-older'] });
+    __testing.forwardPush('local-db:messages:deleted', { sessionId: 's-drop', clientId: 'c-gone', clientIds: ['c-gone'] });
+
+    writable = true;
+    __testing.wakePeerPushStages('phone');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.sent.filter((p) => p.channel === 'local-db:messages:created').map((p) => p.payload)).toEqual([
+      expect.objectContaining({
+        sessionId: 's-keep',
+        message: expect.objectContaining({ id: 'm-latest' }),
+      }),
+    ]);
+  });
 });

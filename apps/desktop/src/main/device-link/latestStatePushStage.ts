@@ -117,14 +117,11 @@ export class LatestStatePushStage {
   enqueue(key: string, item: LatestStatePush): void {
     if (this.pacer.isDisposed) return;
     const itemBytes = Math.max(0, item.bytes ?? 0);
+    if (this.maxBytes !== undefined && itemBytes > this.maxBytes) return;
     const existing = this.pending.get(key);
     if (existing) {
       this.pending.delete(key);
       this.totalBytes -= Math.max(0, existing.bytes ?? 0);
-    }
-    if (this.maxBytes !== undefined && itemBytes > this.maxBytes) {
-      if (this.pending.size === 0) this.pacer.onEmpty();
-      return;
     }
     while (
       this.pending.size > 0
@@ -139,6 +136,10 @@ export class LatestStatePushStage {
     this.pending.set(key, item);
     this.totalBytes += itemBytes;
     this.pacer.onEnqueue();
+  }
+
+  peek(key: string): LatestStatePush | undefined {
+    return this.pending.get(key);
   }
 
   delete(key: string): boolean {

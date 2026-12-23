@@ -2805,6 +2805,29 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
     expect(projectScheduleEvent(sent[1]).runPatch.sessionId).toBe('sess-loop-602');
   });
 
+  it('keeps the previously staged item when a newer one for the same key exceeds the byte cap', () => {
+    const stage = new LatestStatePushStage(
+      undefined,
+      () => false,
+      async () => {},
+      () => {},
+      () => true,
+      { maxBytes: 100 },
+    );
+    try {
+      stage.enqueue('k', { channel: 'c', payload: 'old', bytes: 40 });
+      stage.enqueue('k', { channel: 'c', payload: 'too-big', bytes: 101 });
+      expect(stage.size).toBe(1);
+      expect(stage.byteSize).toBe(40);
+      expect(stage.peek('k')?.payload).toBe('old');
+      stage.enqueue('k', { channel: 'c', payload: 'new', bytes: 60 });
+      expect(stage.peek('k')?.payload).toBe('new');
+      expect(stage.byteSize).toBe(60);
+    } finally {
+      stage.dispose();
+    }
+  });
+
   it('delivers staged schedule events and latest-state snapshots on time during continuous 40ms ACK nudges without starvation', async () => {
     const directScheduleSent: unknown[] = [];
     const directLatestSent: unknown[] = [];

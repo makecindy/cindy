@@ -241,7 +241,7 @@ import type * as broadcastTap from './broadcast-tap';
 import { createOfflinePushQueue } from './offlinePushQueue';
 import { SessionActivityPushStage } from './sessionActivityStage';
 import { SessionPatchStage, type SessionPatch } from './sessionPatchStage';
-import { LatestStatePushStage, latestStatePushKey } from './latestStatePushStage';
+import { LatestStatePushStage, latestStatePushKey, type LatestStatePush } from './latestStatePushStage';
 import { ScheduleEventPushStage } from './scheduleEventPushStage';
 import { createPushFailureLog } from './pushFailureLog';
 import * as subscriptions from './subscriptions';
@@ -2384,6 +2384,21 @@ function readPushSessionId(payload: unknown): string | null {
   return typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null;
 }
 
+function stagedListMessageWasDeleted(staged: LatestStatePush | undefined, deleted: unknown): boolean {
+  if (!staged) return false;
+  const record = (value: unknown): Record<string, unknown> | null =>
+    value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  const payload = record(deleted);
+  const message = record(record(staged.payload)?.message);
+  if (!payload || !message) return true;
+  const deletedIds = new Set<string>();
+  for (const value of [payload.messageId, payload.clientId, ...(Array.isArray(payload.clientIds) ? payload.clientIds : [])]) {
+    if (typeof value === 'string' && value.length > 0) deletedIds.add(value);
+  }
+  if (deletedIds.size === 0) return true;
+  return [message.id, message.clientId].some((id) => typeof id === 'string' && deletedIds.has(id));
+}
+
 function estimateMakerEventBytes(payload: unknown): number {
   try {
     return measurePushPayloadBytes(payload);
@@ -3348,7 +3363,11 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
         && ((remotePayload as SessionPatch | null)?.patch?.status === 'deleted'
           || (remotePayload as SessionPatch | null)?.patch?.status === 'archived')))
   ) {
-    for (const stage of listMessagePushStages.values()) stage.delete(historySessionId);
+    for (const stage of listMessagePushStages.values()) {
+      if (channel !== 'local-db:messages:deleted' || stagedListMessageWasDeleted(stage.peek(historySessionId), remotePayload)) {
+        stage.delete(historySessionId);
+      }
+    }
   }
   for (const dst of liveTargets) {
     let targetPayload = payloadFor(dst);
