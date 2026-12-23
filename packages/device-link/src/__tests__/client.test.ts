@@ -1,5 +1,5 @@
 import { ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from '../orcaRemoteWorker.js';
-import { diagnosticOperation } from '../stallDiagnostics.js';
+import { diagnosticOperation, diagnosticResourceCollection } from '../stallDiagnostics.js';
 import { createHash } from 'node:crypto';
 import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-protocol';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -345,6 +345,16 @@ describe('outbound invoke admission', () => {
   ] as const)('projects resource %s to a static collection', (op, input, collection) => {
     const channel = `maker:remote-resources:${op}`;
     expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
+    expect(diagnosticResourceCollection({ channel, args: [input] })).toBe(collection);
+  });
+
+  it.each([
+    ['local-db:sessions:list', [{ collectionId: 'teammates' }], undefined],
+    ['maker:remote-resources:list', [], 'other'],
+    ['maker:remote-resources:list', [null], 'other'],
+    ['maker:remote-resources:invoke', ['PRIVATE_STRING'], 'other'],
+  ] as const)('keeps the resource collection of %s static', (channel, args, collection) => {
+    expect(diagnosticResourceCollection({ channel, args: [...args] })).toBe(collection);
   });
 
   it.each(['management:snapshot', 'management:ui-consent', 'PRIVATE_ACTION'])(
