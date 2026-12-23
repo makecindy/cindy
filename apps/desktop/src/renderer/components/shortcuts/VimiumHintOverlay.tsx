@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
 import { isAppInteractionLocked } from '@/lib/appInteractionLock';
+import { isComposerVimImeKeyEvent, resolveComposerVimImeKey } from '@/lib/vimImeKeys';
 import {
   VIM_HINTS_ACTIVE_DATASET_KEY,
   clearComposerVimPending,
@@ -56,19 +57,21 @@ export function VimiumHintOverlay() {
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
       if (document.body?.dataset?.appShortcutRecording === '1') return;
+      const imeLike = isComposerVimImeKeyEvent(event);
+      const key = imeLike ? resolveComposerVimImeKey(event) : event.key;
+      if (key === null) return;
 
       const activeHints = hintsRef.current;
 
       if (activeHints.length > 0) {
-        if (event.key === 'Escape') {
+        if (key === 'Escape') {
           event.preventDefault();
           event.stopImmediatePropagation();
           clearHints();
           return;
         }
-        if (event.key === 'Backspace') {
+        if (key === 'Backspace') {
           event.preventDefault();
           event.stopImmediatePropagation();
           const currentPrefix = typedPrefixRef.current;
@@ -81,7 +84,7 @@ export function VimiumHintOverlay() {
           }
           return;
         }
-        if (['Shift', 'Control', 'Meta', 'Alt', 'CapsLock'].includes(event.key)) {
+        if (['Shift', 'Control', 'Meta', 'Alt', 'CapsLock'].includes(key)) {
           return;
         }
         if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -92,7 +95,7 @@ export function VimiumHintOverlay() {
         event.preventDefault();
         event.stopImmediatePropagation();
 
-        const lower = event.key.toLowerCase();
+        const lower = key.toLowerCase();
         if (lower.length !== 1 || !ALPHABET_SET.has(lower)) {
           clearHints();
           return;
@@ -121,14 +124,14 @@ export function VimiumHintOverlay() {
       if (isAppInteractionLocked()) return;
       if (!canTriggerVimiumHintsFromTarget(event.target)) return;
 
-      const lowerKey = event.key.toLowerCase();
+      const lowerKey = key.toLowerCase();
 
       if (
         !event.repeat &&
         !event.ctrlKey &&
         !event.metaKey &&
         !event.altKey &&
-        event.key === '?'
+        key === '?'
       ) {
         clearComposerVimPending();
         event.preventDefault();
@@ -171,12 +174,12 @@ export function VimiumHintOverlay() {
         !event.metaKey &&
         !event.altKey &&
         !event.shiftKey &&
-        (event.key === 'j' || event.key === 'k') &&
+        (key === 'j' || key === 'k') &&
         !isTargetInComposerNormalMode(event.target)
       ) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        scrollMainPane(event.key === 'j' ? 'down' : 'up', 'step');
+        scrollMainPane(key === 'j' ? 'down' : 'up', 'step');
         return;
       }
 
@@ -186,7 +189,7 @@ export function VimiumHintOverlay() {
         event.metaKey ||
         event.altKey ||
         event.shiftKey ||
-        event.key !== 'f'
+        key !== 'f'
       ) {
         return;
       }

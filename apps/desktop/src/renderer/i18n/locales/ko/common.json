@@ -18964,7 +18964,8 @@
       "directFailed": "worktree 정리에 실패했습니다"
     },
     "vim": {
-      "normalBadge": "NORMAL"
+      "normalBadge": "NORMAL",
+      "visualBadge": "VISUAL"
     }
   },
   "onboarding": {
@@ -29152,6 +29153,7 @@
         "toggleHelp": "단축키 안내 표시 / 숨기기",
         "enterNormal": "Normal 모드 진입 (한 번 더 누르면 실행 중인 작업 중지)",
         "enterInsert": "Insert 모드 진입",
+        "visualMode": "Visual 모드 진입(선택 영역 강조, d/y/c로 조작, o로 끝점 전환, Esc로 종료)",
         "moveCharLine": "왼쪽 / 아래 / 위 / 오른쪽 이동",
         "moveWord": "다음 단어 / 이전 단어 / 단어 끝 (W/B/E는 공백 기준)",
         "moveLineEdge": "줄 시작 / 첫 비공백 문자 / 줄 끝",

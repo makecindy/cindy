@@ -19064,7 +19064,8 @@
       "directFailed": "Worktrees konnten nicht bereinigt werden"
     },
     "vim": {
-      "normalBadge": "NORMAL"
+      "normalBadge": "NORMAL",
+      "visualBadge": "VISUAL"
     }
   },
   "onboarding": {
@@ -29328,6 +29329,7 @@
         "toggleHelp": "Diese Übersicht ein- oder ausblenden",
         "enterNormal": "In den Normal-Modus wechseln (erneut drücken stoppt laufende Aufgabe)",
         "enterInsert": "In den Insert-Modus wechseln",
+        "visualMode": "Visual-Modus aktivieren (Auswahl markieren; d/y/c, o für Endpunkttausch, Esc beendet)",
         "moveCharLine": "Links / unten / oben / rechts bewegen",
         "moveWord": "Nächstes Wort / vorheriges Wort / Wortende (W/B/E für WORD)",
         "moveLineEdge": "Zeilenanfang / erstes Zeichen / Zeilenende",

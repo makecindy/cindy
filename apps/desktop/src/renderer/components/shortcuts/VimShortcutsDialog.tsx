@@ -62,6 +62,7 @@ const VIM_SHORTCUT_GROUPS: readonly VimShortcutGroup[] = [
     items: [
       { keys: ['Esc'], labelKey: 'vimium.help.items.enterNormal' },
       { keys: ['i', 'a', 'I', 'A', 'o', 'O'], labelKey: 'vimium.help.items.enterInsert' },
+      { keys: ['v'], labelKey: 'vimium.help.items.visualMode' },
       { keys: ['h', 'j', 'k', 'l'], labelKey: 'vimium.help.items.moveCharLine' },
       { keys: ['w', 'b', 'e'], labelKey: 'vimium.help.items.moveWord' },
       { keys: ['0', '^', '$'], labelKey: 'vimium.help.items.moveLineEdge' },

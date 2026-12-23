@@ -19242,7 +19242,8 @@
       "directFailed": "Échec du nettoyage des worktrees"
     },
     "vim": {
-      "normalBadge": "NORMAL"
+      "normalBadge": "NORMAL",
+      "visualBadge": "VISUAL"
     }
   },
   "onboarding": {
@@ -29678,6 +29679,7 @@
         "toggleHelp": "Afficher ou masquer cette aide",
         "enterNormal": "Passer en mode Normal (appuyer à nouveau arrête la tâche)",
         "enterInsert": "Passer en mode Insert",
+        "visualMode": "Passer en mode Visuel (surligne la sélection ; d/y/c, o pour échanger le curseur, Échap pour quitter)",
         "moveCharLine": "Déplacer gauche / bas / haut / droite",
         "moveWord": "Mot suivant / précédent / fin de mot (W/B/E par espaces)",
         "moveLineEdge": "Début de ligne / premier caractère / fin de ligne",

@@ -19062,7 +19062,8 @@
       "directFailed": "Could not clean worktrees"
     },
     "vim": {
-      "normalBadge": "NORMAL"
+      "normalBadge": "NORMAL",
+      "visualBadge": "VISUAL"
     }
   },
   "onboarding": {
@@ -29326,6 +29327,7 @@
         "toggleHelp": "Show or hide this shortcut sheet",
         "enterNormal": "Enter Normal mode (press again to stop running session)",
         "enterInsert": "Enter Insert mode",
+        "visualMode": "Enter Visual mode (highlight selection; d/y/c, o, Esc to exit)",
         "moveCharLine": "Move left / down / up / right",
         "moveWord": "Next word / previous word / word end (W/B/E for WORD)",
         "moveLineEdge": "Line start / first non-blank / line end",

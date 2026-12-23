@@ -18964,7 +18964,8 @@
       "directFailed": "worktree の整理に失敗しました"
     },
     "vim": {
-      "normalBadge": "NORMAL"
+      "normalBadge": "NORMAL",
+      "visualBadge": "VISUAL"
     }
   },
   "onboarding": {
@@ -29152,6 +29153,7 @@
         "toggleHelp": "このショートカット一覧を表示 / 非表示",
         "enterNormal": "Normal モードへ移行（再押しで実行中タスクを停止）",
         "enterInsert": "Insert モードへ移行",
+        "visualMode": "Visual モードに入る（選択範囲をハイライト、d/y/c で操作、o で端点切替、Esc で終了）",
         "moveCharLine": "左 / 下 / 上 / 右へ移動",
         "moveWord": "次の単語 / 前の単語 / 単語末（W/B/E は空白区切り）",
         "moveLineEdge": "行頭 / 最初の非空白文字 / 行末",

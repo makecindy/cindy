@@ -19041,7 +19041,8 @@
       "directFailed": "Gagal membersihkan worktree"
     },
     "vim": {
-      "normalBadge": "NORMAL"
+      "normalBadge": "NORMAL",
+      "visualBadge": "VISUAL"
     }
   },
   "onboarding": {
@@ -29273,6 +29274,7 @@
         "toggleHelp": "Tampilkan atau sembunyikan panduan pintasan ini",
         "enterNormal": "Masuk ke mode Normal (tekan lagi untuk hentikan tugas)",
         "enterInsert": "Masuk ke mode Insert",
+        "visualMode": "Masuk mode Visual (sorot pilihan; d/y/c, o untuk menukar ujung, Esc untuk keluar)",
         "moveCharLine": "Pindah kiri / bawah / atas / kanan",
         "moveWord": "Kata berikutnya / sebelumnya / akhir kata (W/B/E per spasi)",
         "moveLineEdge": "Awal baris / karakter pertama / akhir baris",

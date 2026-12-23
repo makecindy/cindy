@@ -19242,7 +19242,8 @@
       "directFailed": "Não foi possível limpar os Worktrees"
     },
     "vim": {
-      "normalBadge": "NORMAL"
+      "normalBadge": "NORMAL",
+      "visualBadge": "VISUAL"
     }
   },
   "onboarding": {
@@ -29679,6 +29680,7 @@
         "toggleHelp": "Mostrar ou ocultar este guia de atalhos",
         "enterNormal": "Entrar no modo Normal (pressione de novo para parar a tarefa)",
         "enterInsert": "Entrar no modo Insert",
+        "visualMode": "Entrar no modo Visual (destaca a seleção; d/y/c, o para trocar a extremidade, Esc para sair)",
         "moveCharLine": "Mover esquerda / baixo / cima / direita",
         "moveWord": "Próxima palavra / anterior / fim da palavra (W/B/E por espaço)",
         "moveLineEdge": "Início da linha / primeiro caractere / fim da linha",

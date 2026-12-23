@@ -2052,6 +2052,10 @@ export function ChatInput({
       ComposerVimExtension.configure({
         enabled: vimModeEnabled,
         onStateChange: (snapshot) => onComposerVimStateChangeRef.current(snapshot),
+        getEditor: () => editorRef.current,
+        onBoundaryVerticalScroll: (direction) => {
+          scrollMainPane(direction, 'step');
+        },
       }),
       EmptyDocSelectionGuard,
       CjkPunctDecoration,
@@ -9435,7 +9439,7 @@ export function ChatInput({
                       : 'flex items-center gap-2'
                   }
                 >
-                  {vimModeEnabled && composerVimState.mode === 'normal' && (
+                  {vimModeEnabled && composerVimState.mode !== 'insert' && (
                     <Badge
                       tone="accent"
                       size="xs"
@@ -9444,8 +9448,8 @@ export function ChatInput({
                       aria-live="polite"
                     >
                       {composerVimState.pendingKeys
-                        ? `${t('newChat.vim.normalBadge')} ${composerVimState.pendingKeys}`
-                        : t('newChat.vim.normalBadge')}
+                        ? `${t(composerVimState.mode === 'visual' ? 'newChat.vim.visualBadge' : 'newChat.vim.normalBadge')} ${composerVimState.pendingKeys}`
+                        : t(composerVimState.mode === 'visual' ? 'newChat.vim.visualBadge' : 'newChat.vim.normalBadge')}
                     </Badge>
                   )}
                   {showSecondaryStop && (

@@ -18964,7 +18964,8 @@
       "directFailed": "清理 worktree 失败"
     },
     "vim": {
-      "normalBadge": "NORMAL"
+      "normalBadge": "NORMAL",
+      "visualBadge": "VISUAL"
     }
   },
   "onboarding": {
@@ -29150,6 +29151,7 @@
         "toggleHelp": "显示或关闭当前快捷键速查",
         "enterNormal": "进入 Normal 模式（再按一次停止运行中任务）",
         "enterInsert": "进入 Insert 编辑模式",
+        "visualMode": "进入 Visual 选择模式（高亮选区；d/y/c 操作、o 切换端点、Esc 退出）",
         "moveCharLine": "向左 / 下 / 上 / 右移动",
         "moveWord": "下一词首 / 上一词首 / 词尾（W/B/E 按空白分词）",
         "moveLineEdge": "行首 / 首个非空字符 / 行尾",
