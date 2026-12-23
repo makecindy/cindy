@@ -2666,6 +2666,7 @@ export function createInputQueue(deps) {
       readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
       isActiveInputAccountScoped: id => !isSharedGuestTurnActive(id) && coordinator.isActiveInputAccountScoped(id),
+      isActiveInputOwnerContinuation: id => !isSharedGuestTurnActive(id) && coordinator.isActiveInputOwnerContinuation(id),
       async inputDelivery(id, deliveryClientIds, supportsUnsentInputs) {
         const row = await deps.readSession(id, { allowInactive: true });
         assertCurrent();

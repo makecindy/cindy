@@ -78,7 +78,12 @@ export function createHostCompanionAssembly(ports: {
   log: CompanionLog;
   media?: RuntimePorts['media'];
 }) {
-  let bound: { scope: Scope; runtime: ReturnType<typeof startHostCompanionRuntime>; local: ReturnType<typeof createHostCompanionLocal> } | null = null;
+  let bound: {
+    scope: Scope;
+    runtime: ReturnType<typeof startHostCompanionRuntime>;
+    local: ReturnType<typeof createHostCompanionLocal>;
+    notifyLocalChange(botId: string): void;
+  } | null = null;
   type SyncWrite = NonNullable<ReturnType<typeof createHostCompanionLocal>['host']['writeCloudSync']>;
   const observeSync = new AsyncLocalStorage<(write: SyncWrite) => SyncWrite>();
   let binding = Symbol();
@@ -162,6 +167,9 @@ export function createHostCompanionAssembly(ports: {
       heldReads = projection;
     },
     local: () => bound?.local ?? null,
+    notifyLocalChange(botId: string) {
+      bound?.notifyLocalChange(botId);
+    },
     receiveVersion() {
       if (!bound?.runtime.ready()) return 0;
       return ports.supportsProjectAutomation() ? COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION : COMPANION_CLOUD_STORE_READ_VERSION;
@@ -186,6 +194,11 @@ export function createHostCompanionAssembly(ports: {
       const current = () => isCurrent(scope);
       const assertCurrent = () => { if (!current()) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed'); };
       const listeners = new Set<(botId: string) => void>();
+      const notifyLocalChange = (botId: string) => {
+        if (!current()) return;
+        ports.onProfileChanged?.(botId);
+        for (const notify of listeners) notify(botId);
+      };
       const local = createHostCompanionLocal({
         ...ports.local(scope, current), current, selfDeviceId: () => scope.device,
         captureDelivery: async botId => (await bound?.runtime.captureHome(botId)) ?? null,
@@ -217,11 +230,7 @@ export function createHostCompanionAssembly(ports: {
         closeSession: ports.input.closeRuntime,
         stopRetiredTask: ports.input.stopCompanion,
         withTaskInputSuspended: ports.input.withTaskInputSuspended,
-        onChanged(botId) {
-          if (!current()) return;
-          ports.onProfileChanged?.(botId);
-          for (const notify of listeners) notify(botId);
-        },
+        onChanged: notifyLocalChange,
         localChanges(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         coordination: {
           ...ports.coordination,
@@ -276,7 +285,7 @@ export function createHostCompanionAssembly(ports: {
         },
         log: ports.log,
       });
-      bound = { scope, runtime, local };
+      bound = { scope, runtime, local, notifyLocalChange };
     },
   };
 }

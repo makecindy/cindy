@@ -189,7 +189,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/maker-ipc/makerMemoryRemoteResource.ts#registerMakerMemoryRemoteResource': { status: 'not-applicable', reason: 'Desktop installs the provider in its own registry. Node Host creates the shared provider in main.ts and installs it through device-link.ts.' },
   'apps/desktop/src/main/maker-ipc/orcaMcpHydrationCache.ts#knownNonOrcaSessionIds': { status: 'internal', reason: 'Shared in-memory role cache maintained at task start and role changes by the Orca adapters.' },
   'apps/desktop/src/main/maker-ipc/pluginEnginesIpc.ts#registerPluginEnginesIpc': { status: 'bound', where: 'apps/host/src/plugins/plugin-engines.ts' },
-  'apps/desktop/src/main/maker-ipc/remoteTaskActionReceipt.ts#setTaskActionLeaseTransport': { status: 'not-applicable', reason: 'Desktop mcp-providers binds the outbound lease transport. The Node Host receives leases but does not issue them.' },
+  'apps/desktop/src/main/maker-ipc/remoteTaskActionReceipt.ts#setTaskActionLeaseTransport': { status: 'bound', where: 'apps/host/src/agent/host-tools.ts' },
   'apps/desktop/src/main/maker-ipc/senderMessageAnchor.ts#setSessionSenderAnchorCandidateReader': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-ipc/sessionActivityProjection.ts#setSessionActivityProvisioningLookup': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-ipc/sessionActivityProjection.ts#setSessionActivityTurnRunningLookup': { status: 'bound', where: 'apps/host/src/main.ts', reason: '阅读器要的「这一轮真的在跑」：Desktop 绑 maker-core，Host 绑自己的 inputQueue.isTurnRunning；不绑读成没在跑（sessionActivityProjection.ts）' },

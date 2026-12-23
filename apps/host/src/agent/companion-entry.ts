@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { RemoteActionInvokeRequest, RemoteActionInvokeResponse, RemoteCollectionItem, RemoteResource, RemoteResourceBlock } from '@cindy/device-link';
@@ -5,7 +6,7 @@ import type { RemoteResourceHostContext, RemoteResourceProvider } from '../../..
 import { RemoteResourceRegistryError } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { botProfiles, botSessionLinks, schedules, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botProfileVersions, botSessionLinks, schedules, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import type { CompanionAutomationRestoreIssue } from '../../../desktop/src/main/companion-cloud/types.js';
 import { COMPANION_AUTOMATION_PREFIX } from '../../../desktop/src/main/companion-cloud/uploader.js';
@@ -18,9 +19,46 @@ import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/hom
 import { botRemoteCollectionItemFromSource, botRemoteResourceFromSource, TEAMMATES_REMOTE_COLLECTION_ID,
   BOT_REMOTE_RESOURCE_KIND, TEAMMATES_TITLE } from '../../../desktop/src/main/localDb/ipc/botRemoteResourceProjection.js';
 import type { BotRemoteResourceSource } from '../../../desktop/src/main/localDb/ipc/bots.js';
-import { botDeleteAction, botDeleteResponse, createBoundBotResourceActions } from '../../../desktop/src/main/localDb/ipc/botRemoteSettingsResource.js';
+import {
+  botDeleteAction,
+  botDeleteResponse,
+  createBoundBotResourceActions,
+  createBotRemoteSettingsResource,
+  type BotRemoteSettingsDeps,
+} from '../../../desktop/src/main/localDb/ipc/botRemoteSettingsResource.js';
 import { editorCopy } from '../../../desktop/src/main/localDb/ipc/botRemoteEditors.js';
+import { parseJson } from '../../../desktop/src/main/localDb/ipc/botProfileWriterCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { HOST_REMOTE_AVATAR_BASE64_MAX_CHARS } from './companion-settings.js';
+
+export function resolveCompanionDisplayAvatar(input: {
+  profileAvatar: string;
+  actorAvatar?: string | null;
+  actorAvatarSource?: string | null;
+  keepCloudAvatar?: boolean;
+}): string {
+  const local = input.profileAvatar ?? '';
+  if (input.keepCloudAvatar) {
+    return input.actorAvatar || local;
+  }
+  if (local.startsWith('cindy-media://')) {
+    const expectedSource = createHash('sha256').update(local).digest('hex');
+    if (input.actorAvatar && input.actorAvatarSource === expectedSource) {
+      return input.actorAvatar;
+    }
+    return local;
+  }
+  return local;
+}
+
+export interface HostCompanionEntrySettingsPorts {
+  read(botId: string, assertAccess?: () => void): ReturnType<BotRemoteSettingsDeps['read']>;
+  update(input: Record<string, unknown>, version: number, assertAccess?: () => void): Promise<unknown>;
+  avatar(botId: string, bytes: string, version: number, expectedAvatar: string, assertAccess?: () => void): Promise<unknown>;
+  modelGroups?: BotRemoteSettingsDeps['modelGroups'];
+  fillModelGroups?: BotRemoteSettingsDeps['fillModelGroups'];
+  skills?: BotRemoteSettingsDeps['skills'];
+}
 
 interface ChatMe {
   actor: { id: string };
@@ -137,6 +175,7 @@ export function createHostCompanionEntry(ports: {
     input: { id: string; name: string; avatarImageBase64: string; locale?: string },
     assertAccess: () => void,
   ): Promise<void>;
+  settings?: HostCompanionEntrySettingsPorts;
 }): RemoteResourceProvider & {
   verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;
   readRegistry(maxAgeMs?: number, signal?: AbortSignal): Promise<(HomeSnapshot & { assertCurrent(): void; ageMs(): number; isFresh(): boolean }) | null>;
@@ -185,6 +224,57 @@ export function createHostCompanionEntry(ports: {
       if (readScope().owner !== owner) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
     },
   });
+  const settingsAccessStorage = new AsyncLocalStorage<() => void>();
+  const settingsResource = ports.settings
+    ? createBotRemoteSettingsResource({
+        owner: activeOwnerScopeKey,
+        assertOwner(owner) {
+          settingsAccessStorage.getStore()?.();
+          const current = readScope();
+          if (current.owner !== owner || current.held || isBlocked(current)) {
+            throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+          }
+        },
+        read: async botId => {
+          const source = (await localSources()).find(row => row.id === botId);
+          if (!source) throwIpcError('NOT_FOUND', 'Buddy unavailable');
+          const settings = await ports.settings!.read(botId, settingsAccessStorage.getStore());
+          return { ...settings, source: { ...settings.source, avatar: source.avatar } };
+        },
+        update: async (input, version) => {
+          const updated = await ports.settings!.update(input, version, settingsAccessStorage.getStore());
+          invalidateRegistry();
+          return updated;
+        },
+        lifecycle: async (botId, operation, options, guard) => {
+          if (operation !== 'delete' || !ports.deleteCompanion) {
+            throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Action unavailable');
+          }
+          const source = (await localSources()).find(row => row.id === botId);
+          if (!source) throwIpcError('NOT_FOUND', 'Buddy unavailable');
+          await guard();
+          const receipt = await ports.deleteCompanion(
+            botId,
+            source.actorId,
+            {
+              ...(options?.confirmName !== undefined ? { confirmName: options.confirmName } : {}),
+              keepLocalProject: options?.keepLocalProject === true,
+            },
+            () => {
+              settingsAccessStorage.getStore()?.();
+              const current = readScope();
+              if (current.held || isBlocked(current)) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+            },
+          );
+          invalidateRegistry();
+          return receipt.cleanupPending ? { warnings: ['cleanup-pending'] } : {};
+        },
+        skills: ports.settings.skills ?? (async () => []),
+        modelGroups: ports.settings.modelGroups,
+        fillModelGroups: ports.settings.fillModelGroups,
+        now: ports.now,
+      })
+    : null;
 
   const isBlocked = (scope: ReadScope) => !!blockedScope && sameScope(blockedScope, scope);
 
@@ -254,24 +344,46 @@ export function createHostCompanionEntry(ports: {
     if (isBlocked(scope)) return [];
     const self = { ...scope, self: scope.self };
     const entry = allowStale ? readListHomes(self) : readHomes(self);
-    const { actors: ownActors } = await entry.result;
+    const { actors: ownActors, registeredActors } = await entry.result;
     assertCurrent(entry);
     if (!ownActors.size) return [];
+    const registeredByBotId = new Map(registeredActors.map(actor => [actor.externalId, actor]));
     const db = scope.db.client;
-    const [profiles, links] = await Promise.all([
+    const [profiles, versions, links] = await Promise.all([
       db.drizzle.select().from(botProfiles).where(isNull(botProfiles.hiddenAt)),
+      db.drizzle.select({
+        botId: botProfileVersions.botId,
+        version: botProfileVersions.version,
+        capabilitiesJson: botProfileVersions.capabilitiesJson,
+      }).from(botProfiles)
+        .innerJoin(botProfileVersions, and(
+          eq(botProfileVersions.botId, botProfiles.id),
+          eq(botProfileVersions.version, botProfiles.currentVersion),
+        ))
+        .where(isNull(botProfiles.hiddenAt)),
       db.drizzle.select({ botId: botSessionLinks.botId, sessionId: botSessionLinks.sessionId })
         .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
         .where(and(eq(botSessionLinks.role, 'canonical'), isNull(botSessionLinks.archivedAt), eq(sessions.status, 'active'))),
     ]);
     assertCurrent(entry);
     const canonical = new Map(links.map(link => [link.botId, link.sessionId]));
+    const capabilitiesByBotVersion = new Map(
+      versions.map(row => [`${row.botId}:${row.version}`, row.capabilitiesJson]),
+    );
     return profiles.flatMap(profile => {
       const actor = ownActors.get(profile.id);
       if (!actor || !canonical.has(profile.id) || profile.status === 'archived' || profile.status === 'deleting') return [];
+      const capsRaw = capabilitiesByBotVersion.get(`${profile.id}:${profile.currentVersion}`);
+      const keepCloudAvatar = capsRaw ? parseJson(capsRaw).cloudAvatarFallback === true : false;
+      const avatar = resolveCompanionDisplayAvatar({
+        profileAvatar: profile.avatar,
+        actorAvatar: actor.avatar,
+        actorAvatarSource: registeredByBotId.get(profile.id)?.avatarSource ?? null,
+        keepCloudAvatar,
+      });
       return [{
         id: profile.id, actorId: actor.id, name: actor.name, description: profile.description,
-        avatar: actor.avatar ?? profile.avatar, avatarColor: profile.avatarColor,
+        avatar, avatarColor: profile.avatarColor,
         status: profile.status, canonicalSessionId: canonical.get(profile.id),
         lastMessagePreview: null, lastMessageAt: null, lastMessageRole: null,
         needsAttention: false, hiddenAt: profile.hiddenAt, pinnedAt: profile.pinnedAt,
@@ -345,7 +457,7 @@ export function createHostCompanionEntry(ports: {
       if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId)) return invalid();
       const name = typeof input.name === 'string' && input.name.length <= 200 ? input.name.trim() : '';
       if (!name) return invalid();
-      if (typeof avatarImageBase64 !== 'string' || !avatarImageBase64 || avatarImageBase64.length > 60_000) return invalid();
+      if (typeof avatarImageBase64 !== 'string' || !avatarImageBase64 || avatarImageBase64.length > HOST_REMOTE_AVATAR_BASE64_MAX_CHARS) return invalid();
       const guard = () => { assertAccess(); assertScope(); };
       const botId = `bot_mobile_${createHash('sha256')
         .update(JSON.stringify([scope.owner, context.controllerDeviceId, requestId])).digest('hex').slice(0, 40)}`;
@@ -396,10 +508,130 @@ export function createHostCompanionEntry(ports: {
     },
     async get(context, request) {
       if (request.ref.id === 'create') return createEditor(context, request);
+      const avatarMatch = /^settings:([A-Za-z0-9_-]{1,128})\/avatar$/.exec(request.ref.id);
+      if (avatarMatch) {
+        const botId = avatarMatch[1]!;
+        const settings = ports.settings;
+        const scope = readScope();
+        if (!settings || scope.held || isBlocked(scope) || !request.client.primitives.includes('form')) {
+          throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy avatar editor unavailable');
+        }
+        const source = (await localSources()).find(row => row.id === botId);
+        if (!source || !sameScope(scope, readScope())) {
+          throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
+        }
+        const currentSettings = await settings.read(botId);
+        if (!sameScope(scope, readScope())) {
+          throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
+        }
+        const readAvatarRevision = async () => {
+          const fresh = await settings.read(botId);
+          return createHash('sha256')
+            .update(JSON.stringify([fresh.source.currentVersion, fresh.source.avatar]))
+            .digest('hex');
+        };
+        const initialRevision = await readAvatarRevision();
+        const resource: RemoteResource = {
+          ref: request.ref,
+          revision: initialRevision,
+          display: {
+            title: editorCopy.avatar,
+            avatar: { kind: 'media', value: source.avatar, fallbackText: Array.from(source.name.trim())[0] ?? 'C' },
+          },
+          links: [],
+          blocks: [{
+            id: 'avatar',
+            title: editorCopy.avatar,
+            primitive: 'form',
+            fallbackMarkdown: editorCopy.avatar.fallback,
+            data: { actionId: 'avatar', values: { avatarImageBase64: '' } },
+          }],
+          actions: [{
+            id: 'avatar',
+            label: editorCopy.avatar,
+            fields: [{ id: 'avatarImageBase64', label: editorCopy.avatar, kind: 'text', required: true }],
+          }],
+        };
+        const assertScope = () => {
+          const current = readScope();
+          if (!sameScope(scope, current) || current.held || isBlocked(current)) {
+            throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+          }
+        };
+        return actions.bind(context, resource, async () => {
+          assertScope();
+          if (await readAvatarRevision() !== initialRevision) {
+            throwIpcError('PRECONDITION_FAILED', 'Resource changed; refresh before retrying');
+          }
+          assertScope();
+        }, async (invoke, assertAccess) => {
+          const input = invoke.input ?? {};
+          if (Object.keys(input).some(key => key !== 'avatarImageBase64')) {
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid buddy editor input');
+          }
+          const bytes = input.avatarImageBase64;
+          if (typeof bytes !== 'string' || !bytes || bytes.length > HOST_REMOTE_AVATAR_BASE64_MAX_CHARS) {
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid buddy editor input');
+          }
+          assertAccess();
+          assertScope();
+          await settings.avatar(
+            botId,
+            bytes,
+            currentSettings.source.currentVersion,
+            currentSettings.source.avatar,
+            () => {
+              assertAccess();
+              assertScope();
+            },
+          );
+          assertAccess();
+          assertScope();
+          invalidateRegistry();
+          return {
+            effects: [
+              { kind: 'refresh-resource', ref: request.ref },
+              { kind: 'refresh-collection', collectionId: TEAMMATES_REMOTE_COLLECTION_ID },
+              { kind: 'toast', message: editorCopy.saved },
+            ],
+          };
+        });
+      }
       const scope = readScope();
       const version = revision;
       const source = (await localSources()).find(row => row.id === request.ref.id);
       if (!source) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
+      if (settingsResource && !scope.held && !isBlocked(scope) && request.client.primitives.includes('form')) {
+        const resource = omitConversationActivity(await settingsResource.get(context, source.id, request.client.primitives));
+        const block = request.client.primitives.includes('markdown')
+          ? await projectAutomationBlock(source.id, scope, request.client.locale) : undefined;
+        if (version !== revision || !sameScope(scope, readScope()))
+          throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
+        const unsupportedLifecycleIds = new Set<string>(['restart', 'resume']);
+        if (!ports.deleteCompanion || !request.client.primitives.includes('action')) {
+          unsupportedLifecycleIds.add('delete');
+        }
+        const removedActionIds = new Set<string>();
+        resource.blocks = (resource.blocks ?? []).filter(item => {
+          if (!unsupportedLifecycleIds.has(item.id)) return true;
+          const actionId = item.data && typeof item.data === 'object'
+            ? (item.data as Record<string, unknown>).actionId
+            : undefined;
+          if (typeof actionId === 'string') removedActionIds.add(actionId);
+          return false;
+        });
+        if (removedActionIds.size > 0 && resource.actions) {
+          resource.actions = resource.actions.filter(action => !removedActionIds.has(action.id));
+        }
+        if (block) resource.blocks.push(block);
+        const avatarData = {
+          entries: [{ id: 'avatar', title: editorCopy.avatar, resourceId: `settings:${source.id}/avatar` }],
+        };
+        const existingAvatar = resource.blocks.find(item => item.id === 'avatar');
+        if (existingAvatar) existingAvatar.data = avatarData;
+        else resource.blocks.push({ id: 'avatar', primitive: 'list', fallbackMarkdown: '', data: avatarData });
+        return resource;
+      }
       const resource = omitConversationActivity(botRemoteResourceFromSource(source));
       const block = request.client.primitives.includes('markdown')
         ? await projectAutomationBlock(source.id, scope, request.client.locale) : undefined;
@@ -470,9 +702,17 @@ export function createHostCompanionEntry(ports: {
         }
         return { effects: [{ kind: 'refresh-collection', collectionId: TEAMMATES_REMOTE_COLLECTION_ID }], pinned, pinnedAt };
       }
-      const result = await actions.invoke(context, request, assertAccess);
-      if (!result) throwIpcError('PRECONDITION_FAILED', 'Refresh buddy settings before retrying');
-      return result;
+      const boundResult = await actions.invoke(context, request, assertAccess);
+      if (boundResult) return boundResult;
+      if (settingsResource) {
+        return settingsAccessStorage.run(assertAccess, async () => {
+          assertAccess();
+          const result = await settingsResource.invoke(context, request);
+          assertAccess();
+          return result;
+        });
+      }
+      throwIpcError('PRECONDITION_FAILED', 'Refresh buddy settings before retrying');
     },
     verifyLocalHome,
     async readRegistry(maxAgeMs, signal) {

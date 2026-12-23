@@ -16,9 +16,13 @@ export { registerScheduleListModelsTool } from './listModels.js';
 
 export { classifySchedulerError } from './errors.js';
 export type { SchedulerToolError, SchedulerToolErrorCode } from './errors.js';
+export { isSchedulerRemoteOpAllowed, isSchedulerRemoteReadOp } from './_devices.js';
 export type {
   SchedulerDevice,
+  SchedulerDeviceDirectorySnapshot,
   SchedulerRemoteDeps,
   SchedulerRemoteOp,
+  SchedulerRemoteReadOp,
   SchedulerRemoteResult,
+  SchedulerRemoteWriteOp,
 } from './_devices.js';

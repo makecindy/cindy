@@ -217,7 +217,8 @@ import { createTelegramRemoteControl, type TelegramRemoteSource } from '../../de
 import { createTeammatesCollection } from '../../desktop/src/main/localDb/ipc/botRemoteManagementCore.js';
 import { createBotRemoteSettingsHost } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsHost.js';
 import { createBotGroupSettingsOps, createBotImDiscoveryOps, type BotGroupSettingsOpsDeps } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsOps.js';
-import { BOT_SETTINGS_ACTION_ID } from '../../desktop/src/shared/botRemoteSettings.js';
+import { BOT_SETTINGS_ACTION_ID, type BotSettingsOp } from '../../desktop/src/shared/botRemoteSettings.js';
+import { createHostLocalMediaFetcher } from './agent/host-media-fetch.js';
 import type { BotSettingsOpHandler } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsHost.js';
 import type { createHostDiscord } from './discord.js';
 import type { BotImAdoptablePersonalBotsPayload } from '../../desktop/src/shared/botImConnection.js';
@@ -317,7 +318,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   assertSharedTaskInvoke: 'read',
   sharedTaskMetadataTopic: 'read',
   sharedTaskAccessFailure: 'read',
-  fetchLocalMediaToOss: 'unbound',
+  fetchLocalMediaToOss: 'read',
   MAX_SHARED_TASK_TOPICS: 'read',
   refreshSharedTaskPeer: 'read',
   releaseSharedTaskWatchesOnWorkdirChange: 'read',
@@ -474,6 +475,8 @@ export interface HostDeviceLinkPorts {
   remoteAgentBuiltinHosting?: HostBuiltinRemoteHosting;
   companionEntry?: RemoteResourceProvider & {
     dispose(): void;
+    invalidate?(): void;
+    verifyLocalHome?(botId: string): Promise<unknown>;
     invokeSettingsAction?: ReturnType<typeof import('./agent/companion-entry.js').createHostCompanionEntry>['invokeSettingsAction'];
   };
   groupEntry?: (
@@ -499,6 +502,11 @@ export interface HostDeviceLinkPorts {
     readRemoteGhostManual: RemotePluginCallServiceDeps['readRemoteGhostManual'];
     executeRemoteGhostCall: RemotePluginCallServiceDeps['executeRemoteGhostCall'];
   } | null;
+  fetchLocalMediaToOss?: InboundDispatchPorts['fetchLocalMediaToOss'];
+  companionSettings?: {
+    isBotVisible(botId: string): Promise<boolean>;
+    ops: Partial<Record<BotSettingsOp, BotSettingsOpHandler>>;
+  };
 }
 
 export interface RemotePushChange {
@@ -521,6 +529,37 @@ function readGitSafetyWire() {
 
 const SESSION_BATCH_CHANNEL = 'local-db:sessions:get-many';
 const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'inboxHandled', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
+const HOST_READ_ONLY_SCHEDULE_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:schedule:list',
+  'maker:schedule:get',
+  'maker:schedule:list-runs',
+  'maker:schedule:webhook-status',
+  'maker:schedule:get-runtime-state',
+]);
+const HOST_ALLOWED_REMOTE_SCHEDULE_CHANNELS: ReadonlySet<string> = new Set([
+  ...HOST_READ_ONLY_SCHEDULE_CHANNELS,
+  'maker:schedule:run-now',
+]);
+const HOST_ALLOWED_CROSS_DEVICE_TOOL_CHANNELS: ReadonlySet<string> = new Set([
+  DL_SESSION_HANDOFF_CHANNEL,
+  DL_HISTORY_QUERY_CHANNEL,
+  DL_HISTORY_MESSAGES_CHANNEL,
+  ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+]);
+function isAllowedCrossDeviceStatusLookup(channel: string, args: unknown[]): boolean {
+  if (channel !== SESSION_BATCH_CHANNEL || args.length !== 1) return false;
+  const request = args[0];
+  if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+  const keys = Object.keys(request);
+  if (keys.some(key => key !== 'projection' && key !== 'ids')) return false;
+  if ((request as { projection?: unknown }).projection !== SESSION_STATUS_PROJECTION) return false;
+  const ids = parseSessionStatusIds((request as { ids?: unknown }).ids);
+  return ids !== null && ids.length === 1;
+}
+const COMPANION_SETTINGS_READ_OPS: ReadonlySet<string> = new Set([
+  'profile.get',
+  'models.default',
+]);
 
 export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const log = createLogger('host-device-link');
@@ -1365,7 +1404,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     () => current() ? deps.telegram?.source() ?? null : null,
     () => current() ? deps.telegram?.officialStatus?.() : undefined,
   );
-  if (deps.telegram || deps.groupBotSettings) {
+  if (deps.telegram || deps.groupBotSettings || deps.companionSettings) {
     const im = deps.telegram;
     const requireDiscord = () => {
       const discord = deps.discord?.();
@@ -1400,12 +1439,35 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         });
       };
     }
+    const guardedCompanionOps: Partial<Record<BotSettingsOp, BotSettingsOpHandler>> = {};
+    if (deps.companionSettings) {
+      for (const [op, handler] of Object.entries(deps.companionSettings.ops) as Array<[BotSettingsOp, BotSettingsOpHandler | undefined]>) {
+        if (!handler) continue;
+        const isWrite = !COMPANION_SETTINGS_READ_OPS.has(op);
+        guardedCompanionOps[op] = async call => {
+          const assertAccess = captureControllerAccess(call.controllerDeviceId, isWrite);
+          assertAccess();
+          return handler({
+            ...call,
+            assertCurrent: () => {
+              call.assertCurrent();
+              assertAccess();
+            },
+          });
+        };
+      }
+    }
+    const botVisible = deps.companionSettings?.isBotVisible
+      ?? deps.groupBotSettings?.isBotVisible
+      ?? (deps.companionEntry?.verifyLocalHome
+        ? async (botId: string) => Boolean(await deps.companionEntry!.verifyLocalHome!(botId))
+        : async () => false);
     const management = createBotRemoteSettingsHost({
       owner: () => owner,
       readOfficialTelegram: im?.officialStatus,
       isOwnerCurrent: expected => expected === owner && current(),
       controllerAllowed,
-      botVisible: deps.groupBotSettings ? botId => deps.groupBotSettings!.isBotVisible(botId) : async () => false,
+      botVisible,
       ops: {
         ...(im ? createBotImDiscoveryOps(() => im.listAdoptable()) : {}),
         ...(im && deps.discord ? {
@@ -1414,6 +1476,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           'channels.im.personalDiscord.setChannelAccess': editDiscordChannels,
         } : {}),
         ...guardedGroupOps,
+        ...guardedCompanionOps,
       },
     });
     const collection = createTeammatesCollection({ settings: true,
@@ -2016,22 +2079,28 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (result && typeof result === 'object') dispatch.markRemoteSettingPersistedInsideHandler(result);
     return result;
   });
-  registry.register(MAKER_INVOKE.SWITCH_SESSION_AGENT, ([sessionId, targetAgentKind, model, providerId, effort, fastMode, options, thinking]) => {
+  registry.register(MAKER_INVOKE.SWITCH_SESSION_AGENT, async ([sessionId, targetAgentKind, model, providerId, effort, fastMode, options, thinking]) => {
     if (options && typeof options === 'object') {
       if ('confirmedContextWindow' in options) {
         throw new Error('[PRECONDITION_FAILED] remote model-window confirmation is unsupported');
       }
-      if ('agentDeviceId' in options) throw new Error('[UNSUPPORTED_CAPABILITY] Host does not yet support remote execution');
+      if ('agentDeviceId' in options && options.agentDeviceId !== undefined && options.agentDeviceId !== null) {
+        throw new Error('[UNSUPPORTED_CAPABILITY] Host does not yet support remote execution');
+      }
+    }
+    const context = getDeviceLinkInvokeContext();
+    if (!context || readDeviceLinkModelSelectionOrigin() !== 'owner') {
+      throw new Error('[PRECONDITION_FAILED] remote agent switching requires an owner controller');
     }
     if (typeof model !== 'string' || !model.trim() ||
         (providerId !== null && providerId !== undefined && typeof providerId !== 'string')) {
       throw new Error('[INVALID_PARAMS] invalid model or provider');
     }
-    if (readDeviceLinkModelSelectionOrigin() !== 'owner') {
-      throw new Error('[PRECONDITION_FAILED] remote agent switching requires an owner controller');
-    }
-    return call('/api/sessions/switch-agent', { sessionId, targetAgentKind, model, providerId, effort, fastMode,
-      options, thinking });
+    const assertSessionModelSelectionAccess = captureControllerAccess(context.controllerDeviceId, true);
+    assertSessionModelSelectionAccess();
+    return runDeviceLinkInvokeContext({ ...context, assertSessionModelSelectionAccess }, () =>
+      call('/api/sessions/switch-agent', { sessionId, targetAgentKind, model, providerId, effort, fastMode,
+        options, thinking }));
   });
   registry.register(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, async ([sessionId]) => {
     const intent = await call('/api/sessions/agent-switch-intent', { sessionId });
@@ -2186,6 +2255,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertSharedTaskInvoke: sharedTasks.assertSharedTaskInvoke,
     sharedTaskMetadataTopic: sharedTasks.sharedTaskMetadataTopic,
     sharedTaskAccessFailure: sharedTasks.sharedTaskAccessFailure,
+    fetchLocalMediaToOss: deps.fetchLocalMediaToOss ?? createHostLocalMediaFetcher(),
     MAX_SHARED_TASK_TOPICS: sharedTasks.MAX_SHARED_TASK_TOPICS,
     refreshSharedTaskPeer: sharedTasks.refreshSharedTaskPeer,
     releaseSharedTaskWatchesOnWorkdirChange: sharedTasks.releaseSharedTaskWatchesOnWorkdirChange,
@@ -3230,6 +3300,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
           emit(COMPOSER_DRAFT_CHANGED_CHANNEL, event.payload);
         }
+        if (event.channel === MAKER_PUSH.BOT_PROFILE_CHANGED && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
+          deps.companionEntry?.invalidate?.();
+          emit(MAKER_PUSH.BOT_PROFILE_CHANGED, event.payload);
+          emit(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'teammates' });
+        }
         if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify', PLUGIN_ENGINES_CHANGED_CHANNEL].includes(event.channel))
           emit(event.channel, event.payload);
         if (pluginManagement && event.channel === 'ghosts:changed')
@@ -3792,6 +3868,213 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
     getSelfDeviceId: () => client.getSelfDeviceId(),
     inboundDispatch: () => (current() ? inboundDispatchPort : null),
+    canUseAccountDeviceDirectory: () => (
+      current()
+      && deps.canRegister()
+      && Boolean(deps.listAccountDeviceViews)
+      && !delegatedToDaemon
+      && settings.readDeviceLinkSettings().remoteControlEnabled === true
+    ),
+    async listAccountDeviceDirectory(): Promise<{ devices: DeviceLinkDeviceView[]; partial?: true }> {
+      assertCurrent();
+      if (!deps.canRegister() || !deps.listAccountDeviceViews || delegatedToDaemon)
+        throwIpcError('PRECONDITION_FAILED', 'Device directory is unavailable');
+      if (!settings.readDeviceLinkSettings().remoteControlEnabled)
+        throw new DeviceLinkError('REMOTE_DISABLED', 'Remote control is disabled on this Host');
+      const result = await deps.listAccountDeviceViews();
+      assertCurrent();
+      if (!result || !Array.isArray(result.devices))
+        throwIpcError('PRECONDITION_FAILED', 'Device directory is incomplete');
+      if (!deps.canRegister() || delegatedToDaemon)
+        throwIpcError('PRECONDITION_FAILED', 'Device directory is unavailable');
+      const currentSettings = settings.readDeviceLinkSettings();
+      if (!currentSettings.remoteControlEnabled)
+        throw new DeviceLinkError('REMOTE_DISABLED', 'Remote control is disabled on this Host');
+      const disabled = new Set(currentSettings.disabledControlDeviceIds);
+      const selfId = client.getSelfDeviceId();
+      return {
+        devices: result.devices.map(device => ({
+          ...device,
+          name: device.name?.trim() || device.selfName?.trim() || device.deviceId.slice(0, 8),
+          controlEnabled: !disabled.has(device.deviceId),
+          isSelf: selfId ? device.deviceId === selfId : device.isSelf === true,
+        })),
+        ...(result.partial === true ? { partial: true as const } : {}),
+      };
+    },
+    inboundAccessBlock(peer: string): 'remote-control' | 'controller-revoked' | null {
+      const currentSettings = settings.readDeviceLinkSettings();
+      if (!currentSettings.remoteControlEnabled) return 'remote-control';
+      if (!access.isControllerAccessAllowed(peer)) return 'controller-revoked';
+      return null;
+    },
+    async invokeSameAccountScheduleRead(
+      peer: string,
+      channel: string,
+      args: unknown[],
+      options?: { preSend?: () => void },
+    ): Promise<InvokeResultPayload> {
+      if (!HOST_READ_ONLY_SCHEDULE_CHANNELS.has(channel)) {
+        return {
+          ok: false,
+          error: {
+            code: 'CHANNEL_NOT_ALLOWED',
+            message: 'Host scheduler cross-device access is read-only',
+          },
+        };
+      }
+      return runtime.invokeSameAccountScheduleCall(peer, channel, args, options);
+    },
+    async invokeSameAccountScheduleCall(
+      peer: string,
+      channel: string,
+      args: unknown[],
+      options?: { preSend?: () => void; onRequestWritten?: () => void },
+    ): Promise<InvokeResultPayload> {
+      if (!HOST_ALLOWED_REMOTE_SCHEDULE_CHANNELS.has(channel)) {
+        return {
+          ok: false,
+          error: {
+            code: 'CHANNEL_NOT_ALLOWED',
+            message: 'Host scheduler cross-device access only allows read queries and single-device run-now',
+          },
+        };
+      }
+      const isWriteChannel = channel === 'maker:schedule:run-now';
+      deps.maintenance?.assertAccepting();
+      if (delegatedToDaemon) {
+        throw new DeviceLinkError('NOT_CONNECTED', 'Device Link outbound transport is delegated');
+      }
+      const deviceGeneration = access.deviceAccessGeneration(peer);
+      const linkCloseEpoch = remoteLinkCloseEpochs.get(peer) ?? 0;
+      const check = () => {
+        assertCurrent();
+        if (!deps.canRegister() || delegatedToDaemon) {
+          throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
+        }
+        const currentSettings = settings.readDeviceLinkSettings();
+        if (!currentSettings.remoteControlEnabled) {
+          throw new DeviceLinkError('REMOTE_DISABLED', 'Remote control is disabled on this Host');
+        }
+        if (!peer || isScopedPeer(peer) || peer === client.getSelfDeviceId()) {
+          throw new DeviceLinkError('ACCESS_REVOKED', 'Target device is not an authorized same-account peer');
+        }
+        if (currentSettings.disabledControlDeviceIds.includes(peer)) {
+          throw new Error('[DEVICE_LINK_CONTROL_DISABLED] device control is disabled locally');
+        }
+        if (access.deviceAccessGeneration(peer) !== deviceGeneration ||
+            (remoteLinkCloseEpochs.get(peer) ?? 0) !== linkCloseEpoch) {
+          throw new DeviceLinkError('ACCESS_REVOKED', 'Target device authorization changed');
+        }
+        options?.preSend?.();
+      };
+      check();
+      if (!client.isLinkReady(peer) || client.needsLinkRecovery(peer)) {
+        try {
+          await openBackgroundLink(peer, check);
+        } catch (error) {
+          if (error instanceof DeviceLinkError) {
+            throw new DeviceLinkError(error.code, error.message);
+          }
+          throw error;
+        }
+      }
+      check();
+      const result = await trackOutboundInvoke(() => client.invoke(
+        peer,
+        { channel, args },
+        resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+        {
+          preSend: check,
+          ...(options?.onRequestWritten ? { onRequestWritten: options.onRequestWritten } : {}),
+          background: true,
+          noResultCache: true,
+        },
+      ));
+      try {
+        check();
+      } catch (error) {
+        if (isWriteChannel) {
+          throw Object.assign(
+            new DeviceLinkError(
+              error instanceof DeviceLinkError ? error.code : 'ACCESS_REVOKED',
+              error instanceof Error ? error.message : 'Authorization changed after remote write dispatch',
+            ),
+            { inFlight: true },
+          );
+        }
+        throw error;
+      }
+      return result;
+    },
+    async invokeSameAccountTool(
+      peer: string,
+      channel: string,
+      args: unknown[],
+      options?: { preSend?: () => void; onRequestWritten?: () => void },
+    ): Promise<InvokeResultPayload> {
+      if (!HOST_ALLOWED_CROSS_DEVICE_TOOL_CHANNELS.has(channel) && !isAllowedCrossDeviceStatusLookup(channel, args)) {
+        return {
+          ok: false,
+          error: {
+            code: 'CHANNEL_NOT_ALLOWED',
+            message: 'Channel is not permitted for cross-device Host tool calls',
+          },
+        };
+      }
+      deps.maintenance?.assertAccepting();
+      if (delegatedToDaemon) {
+        throw new DeviceLinkError('NOT_CONNECTED', 'Device Link outbound transport is delegated');
+      }
+      const deviceGeneration = access.deviceAccessGeneration(peer);
+      const linkCloseEpoch = remoteLinkCloseEpochs.get(peer) ?? 0;
+      const check = () => {
+        assertCurrent();
+        if (!deps.canRegister() || delegatedToDaemon) {
+          throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
+        }
+        const currentSettings = settings.readDeviceLinkSettings();
+        if (!currentSettings.remoteControlEnabled) {
+          throw new DeviceLinkError('REMOTE_DISABLED', 'Remote control is disabled on this Host');
+        }
+        if (!peer || isScopedPeer(peer) || peer === client.getSelfDeviceId()) {
+          throw new DeviceLinkError('ACCESS_REVOKED', 'Target device is not an authorized same-account peer');
+        }
+        if (currentSettings.disabledControlDeviceIds.includes(peer)) {
+          throw new Error('[DEVICE_LINK_CONTROL_DISABLED] device control is disabled locally');
+        }
+        if (access.deviceAccessGeneration(peer) !== deviceGeneration ||
+            (remoteLinkCloseEpochs.get(peer) ?? 0) !== linkCloseEpoch) {
+          throw new DeviceLinkError('ACCESS_REVOKED', 'Target device authorization changed');
+        }
+        options?.preSend?.();
+      };
+      check();
+      if (!client.isLinkReady(peer) || client.needsLinkRecovery(peer)) {
+        try {
+          await openBackgroundLink(peer, check);
+        } catch (error) {
+          if (error instanceof DeviceLinkError) {
+            throw new DeviceLinkError(error.code, error.message);
+          }
+          throw error;
+        }
+      }
+      check();
+      const result = await trackOutboundInvoke(() => client.invoke(
+        peer,
+        { channel, args },
+        resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+        {
+          preSend: check,
+          ...(options?.onRequestWritten ? { onRequestWritten: options.onRequestWritten } : {}),
+          background: true,
+          noResultCache: true,
+        },
+      ));
+      check();
+      return result;
+    },
     async listAccountDevices(guard?: DeviceDirectoryReadGuard): Promise<{ devices: DeviceLinkDeviceView[]; accountDirectory?: true }> {
       assertCurrent();
       const holdGeneration = deps.profileHoldGeneration?.();

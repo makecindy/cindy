@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
 import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
 import { classifySchedulerError } from './errors.js';
-import { isLocalDevice, runOnDevice, writeDeviceShape } from './_devices.js';
+import { isLocalDevice, runOnDevice, writeDeviceShapeFor } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
 import { LOCAL_SCHEDULE_AGENT_DEVICE } from './listModels.js';
 import { attachPrWarnings, attachRemotePrWarnings } from './_prSessionGuard.js';
@@ -172,7 +172,7 @@ export function registerScheduleUpdateTool(
         .optional()
         .describe('Cindy 群聊投递目标，语义见 schedule_create 同名字段。传 null = 清除显式群投递；省略 = 不修改。'),
       expireAt: z.number().int().nullable().optional().describe('Unix ms 截止时间戳；省略保留，null 清除。到期后不再自动触发，已开始的运行继续完成。'),
-      ...writeDeviceShape,
+      ...writeDeviceShapeFor(deps),
     },
     handler: async ({ id, bindToCurrentSession, device, ...patch }) => {
       const expected = deps.getApprovedScheduleGuard?.();

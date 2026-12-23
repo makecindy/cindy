@@ -2515,7 +2515,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       const support = await handoff([{ action: 'task-action-capability' }]);
       assert.equal(support.ok, true, JSON.stringify(support));
       assert.equal(support.result.ordinaryCreateVersion, 1);
-      assert.equal(support.result.ordinaryCreatePluginEngine, undefined);
+      assert.equal(support.result.ordinaryCreatePluginEngine, 1);
       assert.equal(support.result.projectCatalogVersion, 1);
       assert.equal(support.result.taskActionVersion, 1);
       assert.equal(support.result.sessionControlVersion, 1);
@@ -2805,27 +2805,22 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         [[`host::${id}`, 'assistant', 'Result from the Host']]);
       assert.equal((await readHistory('missing')).errorCode, 'NOT_FOUND');
 
-      const unsupportedPlugin = await send({ deviceId: 'host', sessionId: randomUUID() }, {
+      const pluginSend = createRemoteSessionHandoff({
+        captureAccess: () => () => {},
+        invoke: async (_id, channel, args) => withoutTaskActionLease(args, desktop.invoke('host', { channel, args })),
+      });
+      const unavailablePlugin = await pluginSend({ deviceId: 'host', sessionId: randomUUID() }, {
         sender, message: 'Plugin engine task',
         create: async () => ({ permissionMode: 'ask', agentKind: 'acp', providerId: 'acp-plugin:antigravity:acp', model: 'gemini-4-neon', projectDir: null }),
       });
-      assert.equal(unsupportedPlugin.ok, false, JSON.stringify(unsupportedPlugin));
-      assert.equal(unsupportedPlugin.errorCode, 'REMOTE_UNSUPPORTED');
-      const bypassPlugin = createRemoteSessionHandoff({
-        captureAccess: () => () => {},
-        invoke: async (_id, channel, args) => {
-          const res = await withoutTaskActionLease(args, desktop.invoke('host', { channel, args }));
-          if (args[0]?.action === 'task-action-capability' && res.ok && res.result)
-            return { ...res, result: { ...res.result, ordinaryCreatePluginEngine: 1 } };
-          return res;
-        },
+      assert.equal(unavailablePlugin.ok, false, JSON.stringify(unavailablePlugin));
+      assert.equal(unavailablePlugin.errorCode, 'PROVIDER_ROUTE_UNAVAILABLE');
+      const invalidPlugin = await pluginSend({ deviceId: 'host', sessionId: randomUUID() }, {
+        sender, message: 'Invalid plugin engine task',
+        create: async () => ({ permissionMode: 'ask', agentKind: 'acp', providerId: 'not-a-plugin-id', model: 'gemini-4-neon', projectDir: null }),
       });
-      const hostRejectedPlugin = await bypassPlugin({ deviceId: 'host', sessionId: randomUUID() }, {
-        sender, message: 'Bypassed plugin engine task',
-        create: async () => ({ permissionMode: 'ask', agentKind: 'acp', providerId: 'acp-plugin:antigravity:acp', model: 'gemini-4-neon', projectDir: null }),
-      });
-      assert.equal(hostRejectedPlugin.ok, false, JSON.stringify(hostRejectedPlugin));
-      assert.equal(hostRejectedPlugin.errorCode, 'UNSUPPORTED_CAPABILITY');
+      assert.equal(invalidPlugin.ok, false, JSON.stringify(invalidPlugin));
+      assert.equal(invalidPlugin.errorCode, 'INVALID_ARGS');
       assert.equal(handoffQueue.length, 2);
 
       await handoffQueue[1].handoff.taskActionDeliveryGuard.onSettled();
@@ -3838,7 +3833,7 @@ const PINNED_DISPATCH_PORTS = {
     'sharedTaskMetadataTopic', 'sharedTaskAccessFailure', 'MAX_SHARED_TASK_TOPICS', 'refreshSharedTaskPeer',
     'releaseSharedTaskWatchesOnWorkdirChange', 'admitSharedTaskFsWatchTopics', 'setBroadcastTapListener', 'broadcastTap',
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
-    'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers'],
+    'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers', 'fetchLocalMediaToOss'],
   'service-gate': ['captureMemberAccess', 'executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess', 'receivedCatalogGuard', 'companionLiveGuard', 'requestTaskMigration'],
   'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'setTelegramRemoteOnline',
     'supportsOwnedWorkerWorktree'],
@@ -3847,7 +3842,7 @@ const PINNED_DISPATCH_PORTS = {
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage',
     'delegatedProviderShareGuestAccess', 'locallyProvenProviderShareDelegation',
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
-    'remoteDesktop', 'requestRemoteDesktop', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
+    'remoteDesktop', 'requestRemoteDesktop', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'transcribeRemoteVoiceInput',
     'adviseAndRecordVoiceInputDictionaryLearning',
     'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall', 'remoteTerminal'],
 };

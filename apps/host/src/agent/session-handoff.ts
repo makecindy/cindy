@@ -19,6 +19,9 @@ import type { RemoteSessionCreation } from '../../../desktop/src/shared/remoteSe
 import type { SessionHandoffHostDiagnosticsDeps, SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
+import { resolveSendToSessionPluginEngineConfig } from '../../../desktop/src/main/maker-ipc/sendToSessionExecutionConfig.js';
+import { admitPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
+import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
 import type { ModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
@@ -273,11 +276,48 @@ export function createHostSessionHandoff(ports: {
     validateDirectory: validateHandoffWorkingDir,
     ...(ports.modelGroupStart ? { modelGroupStart: ports.modelGroupStart, localOnlyModelGroup: true } : {}),
     resolveExecution: async input => {
-      if (input.agentKind === 'acp' || input.providerId !== undefined)
-        throw Object.assign(new Error('Plugin engines are not supported on this Host'), { code: 'UNSUPPORTED_CAPABILITY' });
       if (input.agentDeviceId && !ports.isSelfDeviceId(input.agentDeviceId))
         throw Object.assign(new Error('This Host runs tasks locally'), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
       const assertOwner = captureOwner(true);
+      if (input.agentKind === 'acp') {
+        assertOwner();
+        const engines = listPluginEngineViews();
+        const resolved = resolveSendToSessionPluginEngineConfig({
+          source: { agentKind: 'acp', model: '', permissionMode: input.permissionMode },
+          overrides: {
+            agentKind: 'acp',
+            providerId: input.providerId,
+            model: input.model,
+            effort: input.effort,
+            fastMode: input.fast,
+          },
+          engines,
+          agentDeviceId: null,
+          locationChanged: false,
+        });
+        if (!resolved.ok) throw Object.assign(new Error(resolved.message), { code: resolved.errorCode });
+        const admitted = admitPluginEngineSwitchTarget(
+          {
+            model: resolved.config.model,
+            providerId: resolved.config.providerId ?? '',
+            effort: resolved.config.effort,
+            permissionMode: resolved.config.permissionMode,
+          },
+          engines,
+          readModelDisableOverrides(),
+        );
+        return {
+          agentKind: 'acp',
+          model: admitted.model,
+          providerId: resolved.config.providerId ?? null,
+          effort: (admitted.effort || null) as Effort | null,
+          fastMode: false,
+          agentDeviceId: null,
+          ...(admitted.permissionMode ? { permissionMode: admitted.permissionMode } : {}),
+        };
+      }
+      if (input.providerId !== undefined)
+        throw Object.assign(new Error('provider_id 仅用于插件引擎(agent_kind="acp")的远程新建。'), { code: 'INVALID_ARGS' });
       await getHostNewMakerDefaultsByVendor();
       const route = getSelectedNewMakerRoute(activeOwnerScopeKey());
       const source = route ? {
@@ -363,9 +403,16 @@ export function createHostSessionHandoff(ports: {
   return {
     send: (params: SessionHandoffSendParams) => send(params),
     sendFirstGroupTaskInput, create, listProjects,
-    createOnLocalProvider(id: string, input: RemoteSessionCreation, providerId: string, guard: TaskActionDeliveryGuard) {
+    supportsPluginEngineCreate: true as const,
+    createOnLocalProvider(
+      id: string,
+      input: RemoteSessionCreation,
+      providerId: string,
+      guard: TaskActionDeliveryGuard,
+      options?: Parameters<typeof create>[3],
+    ) {
       localProviders.set(input, providerId);
-      return create(id, input, guard);
+      return create(id, input, guard, options);
     },
     capturePrivateTopicDelivery,
     sendPrivateTopic: (params: SessionHandoffSendParams, proof: PrivateTopicDelivery) => send(params, undefined, proof),

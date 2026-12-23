@@ -263,7 +263,11 @@ export function registerScheduleCreateTool(
         .string()
         .min(1)
         .optional()
-        .describe('local（默认，本机）或要存放这条自动化的电脑 deviceId。闹钟保存在那台电脑上，对方关机则不会触发。workingDir 必须是那台电脑上已存在的目录，或省略。'),
+        .describe(
+          deps.remote?.readOnly
+            ? '仅支持 local（默认，本机）。当前宿主不支持在其它电脑上创建定时任务，传其它 deviceId 会返回 REMOTE_UNSUPPORTED。'
+            : 'local（默认，本机）或要存放这条自动化的电脑 deviceId。闹钟保存在那台电脑上，对方关机则不会触发。workingDir 必须是那台电脑上已存在的目录，或省略。',
+        ),
     },
     handler: async (args) => {
       const { bindToCurrentSession, dedicatedSession, device, ...rest } = args as Omit<CreateScheduleInput, 'notify'> & {

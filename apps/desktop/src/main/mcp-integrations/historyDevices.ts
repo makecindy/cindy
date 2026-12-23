@@ -107,6 +107,7 @@ export function createDesktopHostDevicesReader(
         remoteInvalidated
         || ports.isBoundaryPending()
         || message === 'PERMISSION_DENIED'
+        || message === 'OWNER_SCOPE_CHANGED'
         || message === 'History owner changed'
         || message === 'Account data is unavailable for this task'
         || message === 'Account changed'

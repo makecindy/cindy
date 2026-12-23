@@ -772,8 +772,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       } else if (sshCodexProviders) {
         assertSshCodexModel(sshCodexProviders, model, guardProviderId);
       } else if (routeExplicit) {
-        const dbAgentKind = getSessionDbAgentKind(sessionId);
-        if (dbAgentKind) {
+        const dbAgentKind = getSessionDbAgentKind(sessionId) ?? runtimeStatus.agentKind;
+        if (dbAgentKind && dbAgentKind !== 'acp') {
           const reroute = await assertModelRouteUsable(
             dbToMakerAgentKind(dbAgentKind),
             model,
@@ -797,10 +797,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       }
       if (atomicSelection) {
         const meta = await maker.getSessionMeta(sessionId);
+        const fallbackDbKind = getSessionDbAgentKind(sessionId) ?? runtimeStatus.agentKind;
         const runtimeAgentKind =
           maker.getSession(sessionId)?.agentKind ??
-          (getSessionDbAgentKind(sessionId)
-            ? dbToMakerAgentKind(getSessionDbAgentKind(sessionId))
+          (fallbackDbKind && fallbackDbKind !== 'acp'
+            ? dbToMakerAgentKind(fallbackDbKind)
             : meta?.agentKind);
         if (!runtimeAgentKind) {
           throwIpcError('INVALID_PARAMS', `session ${sessionId} has no runtime agent`);

@@ -1,7 +1,13 @@
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 import type { MobileAgentCapabilities } from '@cindy/maker-shared/agent-capabilities';
 import { parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
-import type { SchedulerDevice, SchedulerRemoteDeps, SchedulerRemoteOp } from '@cindy/mcps';
+import type {
+  SchedulerDevice,
+  SchedulerDeviceDirectorySnapshot,
+  SchedulerRemoteDeps,
+  SchedulerRemoteOp,
+  SchedulerRemoteWriteOp,
+} from '@cindy/mcps';
 import { classifyRemoteHistoryError } from './remoteChatHistory.js';
 import { scheduleRefusalLabel } from './scheduleRefusalLabelsCore.js';
 
@@ -67,7 +73,11 @@ function failure(code: string, message: string, translate?: (key: string) => str
 }
 
 export function createSchedulerRemoteDeps(deps: {
+  readOnly?: boolean;
+  allowedWriteOps?: readonly SchedulerRemoteWriteOp[];
+  isAvailable?(): boolean;
   listDevices(): Promise<SchedulerDevice[]>;
+  listDeviceDirectory?(): Promise<SchedulerDeviceDirectorySnapshot>;
   captureAccess(): () => void;
   captureInvocationGuard?(): (() => void) | undefined;
   translate?(key: string): string;
@@ -79,8 +89,23 @@ export function createSchedulerRemoteDeps(deps: {
   ): Promise<InvokeResultPayload>;
 }): SchedulerRemoteDeps {
   return {
+    ...(deps.readOnly ? { readOnly: true } : {}),
+    ...(deps.allowedWriteOps?.length ? { allowedWriteOps: [...deps.allowedWriteOps] } : {}),
+    ...(deps.isAvailable ? { isAvailable: deps.isAvailable } : {}),
     listDevices: deps.listDevices,
+    ...(deps.listDeviceDirectory ? { listDeviceDirectory: deps.listDeviceDirectory } : {}),
     async invoke(deviceId, op, args) {
+      if (
+        deps.readOnly
+        && WRITE_OPS.has(op)
+        && !deps.allowedWriteOps?.includes(op as SchedulerRemoteWriteOp)
+      ) {
+        return {
+          ok: false,
+          code: 'REMOTE_UNSUPPORTED',
+          message: '当前宿主不支持操作其它电脑上的定时任务',
+        };
+      }
       let assertCurrent: () => void;
       try {
         const access = deps.captureAccess();
@@ -219,7 +244,13 @@ export function createSchedulerRemoteDeps(deps: {
         }
       } catch (error) {
         if (error instanceof DeviceLinkError) {
-          if (error.inFlight) return operationStarted ? unknownOutcome(op) : unknownOutcome('get');
+          if (
+            error.inFlight
+            && ((operationStarted && WRITE_OPS.has(op))
+              || (error.code !== 'INVOKE_TIMEOUT' && error.code !== 'ACCESS_REVOKED' && error.code !== 'REMOTE_DISABLED'))
+          ) {
+            return operationStarted ? unknownOutcome(op) : unknownOutcome('get');
+          }
           return failure(error.code, error.message, deps.translate);
         }
         const message = error instanceof Error ? error.message : '';

@@ -559,4 +559,114 @@ describe('desktop scheduler cross-device transport', () => {
     );
     expect(await s.remote.invoke('mac', 'list', [undefined])).toMatchObject({ ok: false });
   });
+
+  it('enforces readOnly mode by blocking all remote write ops before capability probes or RPCs while keeping read ops working', async () => {
+    const invoke = vi.fn<Invoke>(async (_device, channel) => {
+      if (channel === 'maker:schedule:list') return { ok: true, result: [{ id: 's1' }] };
+      if (channel === 'maker:schedule:get') return { ok: true, result: { id: 's1' } };
+      if (channel === 'maker:schedule:list-runs') return { ok: true, result: [{ id: 'run-1' }] };
+      return { ok: true, result: { unexpected: true } };
+    });
+    const listDeviceDirectory = vi.fn(async () => ({
+      devices: [{ deviceId: 'local', deviceName: 'Local', local: true, available: true }],
+      partial: true,
+    }));
+    const remote = createSchedulerRemoteDeps({
+      readOnly: true,
+      isAvailable: () => true,
+      listDevices: async () => [],
+      listDeviceDirectory,
+      captureAccess: () => () => {},
+      invoke,
+    });
+
+    expect(remote.readOnly).toBe(true);
+    expect(await remote.invoke('mac', 'list', [undefined])).toEqual({ ok: true, data: [{ id: 's1' }] });
+    expect(await remote.invoke('mac', 'get', ['s1'])).toEqual({ ok: true, data: { id: 's1' } });
+    expect(await remote.invoke('mac', 'list-runs', ['s1', 5])).toEqual({ ok: true, data: [{ id: 'run-1' }] });
+    invoke.mockClear();
+
+    for (const [op, args] of [
+      ['create', [{ name: 'n', prompt: 'p' }]],
+      ['update', ['s1', { name: 'n2', modelAgentKind: 'codex', webhookTrigger: {} }]],
+      ['pause', ['s1']],
+      ['resume', ['s1']],
+      ['delete', ['s1']],
+      ['run-now', ['s1']],
+      ['webhook-restore', ['s1']],
+    ] as const) {
+      const result = await remote.invoke('mac', op, [...args]);
+      expect(result).toMatchObject({ ok: false, code: 'REMOTE_UNSUPPORTED' });
+    }
+    expect(invoke).not.toHaveBeenCalled();
+
+    const runNowInvoke = vi.fn<Invoke>(async (_device, channel) => {
+      if (channel === 'maker:schedule:run-now') return { ok: true, result: { runId: 'run-42' } };
+      return { ok: true, result: null };
+    });
+    const runNowRemote = createSchedulerRemoteDeps({
+      readOnly: true,
+      allowedWriteOps: ['run-now'],
+      isAvailable: () => true,
+      listDevices: async () => [],
+      captureAccess: () => () => {},
+      invoke: runNowInvoke,
+    });
+    expect(await runNowRemote.invoke('mac', 'run-now', ['s1'])).toEqual({ ok: true, data: { runId: 'run-42' } });
+    expect(runNowInvoke).toHaveBeenCalledTimes(1);
+    runNowInvoke.mockClear();
+    for (const op of ['create', 'update', 'pause', 'resume', 'delete', 'webhook-restore'] as const) {
+      expect(await runNowRemote.invoke('mac', op, ['s1'])).toMatchObject({ ok: false, code: 'REMOTE_UNSUPPORTED' });
+    }
+    expect(runNowInvoke).not.toHaveBeenCalled();
+  });
+
+  it('preserves definitive ACCESS_REVOKED, REMOTE_DISABLED, and INVOKE_TIMEOUT errors even when marked inFlight, while keeping transport drops as unknown outcomes', async () => {
+    for (const [code, expected] of [
+      ['ACCESS_REVOKED', 'REMOTE_ACCESS_REVOKED'],
+      ['REMOTE_DISABLED', 'REMOTE_DISABLED'],
+      ['INVOKE_TIMEOUT', 'REMOTE_TIMEOUT'],
+    ] as const) {
+      const s = setup(vi.fn<Invoke>(async () => {
+        throw Object.assign(new DeviceLinkError(code, code), { inFlight: true });
+      }));
+      expect(await s.remote.invoke('mac', 'list', [undefined])).toMatchObject({ ok: false, code: expected });
+    }
+
+    const droppedRead = setup(vi.fn<Invoke>(async () => {
+      throw Object.assign(new DeviceLinkError('NOT_CONNECTED', 'socket closed'), { inFlight: true });
+    }));
+    expect(await droppedRead.remote.invoke('mac', 'list', [undefined])).toMatchObject({
+      ok: false,
+      code: 'REMOTE_UNAVAILABLE',
+    });
+
+    const droppedWrite = setup(vi.fn<Invoke>(async () => {
+      throw Object.assign(new DeviceLinkError('NOT_CONNECTED', 'socket closed'), { inFlight: true });
+    }));
+    expect(await droppedWrite.remote.invoke('mac', 'delete', ['s1'])).toMatchObject({
+      ok: false,
+      code: 'REMOTE_RESULT_UNKNOWN',
+    });
+
+    const revokedMidWrite = setup(vi.fn<Invoke>(async () => {
+      throw Object.assign(new DeviceLinkError('ACCESS_REVOKED', 'revoked mid-flight'), { inFlight: true });
+    }));
+    expect(await revokedMidWrite.remote.invoke('mac', 'delete', ['s1'])).toMatchObject({
+      ok: false,
+      code: 'REMOTE_RESULT_UNKNOWN',
+    });
+
+    const timeoutMidWrite = setup(vi.fn<Invoke>(async () => {
+      throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out mid-flight'), { inFlight: true });
+    }));
+    expect(await timeoutMidWrite.remote.invoke('mac', 'run-now', ['s1'])).toMatchObject({
+      ok: false,
+      code: 'REMOTE_RESULT_UNKNOWN',
+    });
+    expect(await timeoutMidWrite.remote.invoke('mac', 'delete', ['s1'])).toMatchObject({
+      ok: false,
+      code: 'REMOTE_RESULT_UNKNOWN',
+    });
+  });
 });

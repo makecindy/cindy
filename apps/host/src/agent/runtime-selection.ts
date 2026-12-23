@@ -1,18 +1,29 @@
-import { eq } from 'drizzle-orm';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentKind, Effort, EngineKind, Maker, Session } from '@cindy/maker-core';
-import type { ProviderView } from '@cindy/model-providers';
+import {
+  effectiveSourceIdForModel,
+  findCatalogModel,
+  isModelSelectableForNewRoute,
+  type ProviderView,
+} from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
+  isUserPendingAgentSwitchIntent,
   performSessionAgentSwitch,
   prepareCleanSafetyRebuildForSession,
   projectPendingAgentSwitchIntent,
   projectPendingModelGroupTarget,
   settleSystemRouteSwitchIntent,
   type MakerSessionAgentSwitchHandlerDeps,
+  type PendingAgentSwitchIntent,
 } from '../../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import {
   createSwitchedSessionBootstrap,
@@ -31,8 +42,18 @@ import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-ca
 import { readAgentHandoffHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { listBotRecallSessionIds } from '../../../desktop/src/main/localDb/botHistoryScope.ts';
 import { readContextRecoverySessionWithPorts } from '../../../desktop/src/main/maker-ipc/contextRecoveryAssembly.ts';
-import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import {
+  assertModelChoiceCurrent,
+  createSessionModelChoiceStore,
+  parseSessionModelChoice,
+  type SessionModelChoice,
+  type SessionModelChoiceCommit,
+} from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
+import { invalidateSessionGetFlight } from '../../../desktop/src/main/localDb/ipc/sessionGetSingleFlight.ts';
+import { sanitizePendingManualModelChoice } from '../../../desktop/src/main/maker-ipc/pendingRemoteModelChoice.ts';
+import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import {
   createHandleSetModel,
   piModelSelectionUnderLockOptions,
@@ -42,6 +63,7 @@ import {
 import { createAgentDeviceRuntimeSelection } from '../../../desktop/src/main/maker-ipc/agentDeviceRuntimeSelection.js';
 import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { isScheduledDeviceAgentTask } from './send-preflight.js';
+import { holdError, type ProfileHold } from './profile-hold.js';
 import { storedSessionOptions } from './input-queue.mjs';
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
 import {
@@ -96,7 +118,10 @@ import {
 import { setSessionRuntimeProjector, type SessionRuntimeProjector } from '../../../desktop/src/main/localDb/mapper.ts';
 import { setSessionRuntimeCleanup } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.ts';
 import { createResolvePendingRuntimeAxisPatch } from '../../../desktop/src/main/maker-ipc/pendingRuntimeAxisPatch.ts';
-import { assertModelRouteUsableWith } from '../../../desktop/src/main/maker-ipc/modelRouteAdmission.ts';
+import { assertModelRouteUsableWith, assertStoredLocalModelAvailable } from '../../../desktop/src/main/maker-ipc/modelRouteAdmission.ts';
+import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../../../desktop/src/main/maker-ipc/botModelRouteReconciler.ts';
+import { createBotRouteAppliedStore } from '../../../desktop/src/main/maker-ipc/botRouteAppliedStore.ts';
+import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
 import {
   pinExclusiveSessionProviderWithProviders,
   resolveLenientSessionRouteWithProviders,
@@ -119,7 +144,7 @@ import { createSharedTaskSettingGuard } from '../../../desktop/src/main/maker-ip
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { clearSessionProvider, getSessionProvider, hasSessionProvider, setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
-import { getActiveAppSession, isAppSessionBoundaryPending, setAppSessionCommitBoundaryHook } from '../../../desktop/src/main/appSessionState.ts';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath, setAppSessionCommitBoundaryHook } from '../../../desktop/src/main/appSessionState.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { applyWithVerifiedModelWindow } from '../../../desktop/src/shared/runtimeModelSwitchGate.js';
 import type { ImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
@@ -139,7 +164,7 @@ import { getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createPendingSessionRuntimeControlSettlement } from '../../../desktop/src/main/maker-ipc/pendingSessionRuntimeControlSettlement.ts';
 import { publishAgentEvent } from './turn-executor.mjs';
 import { createHostTurnSettlement } from './turn-settlement.ts';
-import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getSessionEffort, getSessionFastMode, setSessionEffort as restoreEffort, setSessionFastMode as restoreFastMode } from '../../../desktop/src/main/maker-host/session-effort-store.js';
 import { readRuntimePluginSettings } from '../../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { RuntimePluginControlError } from '../../../desktop/src/main/cindy-brain/runtimeControl.js';
@@ -158,11 +183,15 @@ import { shouldApplyExclusiveProviderRerouteLive } from '../../../desktop/src/ma
 import { admitLocalPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineLocalAdmission.js';
 import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { getPluginEngineHandoffWindow, getPluginEngineResumeSupport } from '../../../desktop/src/main/maker-host/pluginEngineModelCache.js';
-import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
+import { isPluginEngineEffort, PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import type { GhostModelRoute } from '../../../desktop/src/shared/ghost.js';
 import type { ModelGroupSessionBindingView } from '../../../desktop/src/shared/modelGroups.js';
-import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
-import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
+import {
+  getDeviceLinkInvokeContext,
+  isDeviceLinkInvoke,
+  readDeviceLinkModelSelectionOrigin,
+  runOutsideDeviceLinkInvokeContext,
+} from '../../../desktop/src/main/device-link/invoke-context.js';
 import { makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import { modelGroupFailureCooldown } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.js';
 import {
@@ -230,6 +259,7 @@ export interface HostRuntimeSelectionDeps {
     isTurnRunning(sessionId: string): boolean;
     canSettleTurnControls(): boolean;
     isHeldForDesktop(): boolean;
+    profileHoldReason?(): ProfileHold | null;
     profileRouteStartupSignal(): AbortSignal;
     retryTurnSettlement(sessionId: string): void;
     accountSelectionReplay: AgentInputCoordinator['accountSelectionReplay'];
@@ -254,12 +284,16 @@ export interface HostRuntimeSelectionDeps {
     describeTurnSwitchCause: NonNullable<RunModelGroupBeforeSendPorts['describeCause']>;
     commitTurnRoutePick: RunModelGroupBeforeSendPorts['commitRoutePick'];
   };
+  botModelChain?: {
+    readEffectiveBotModelSelection(config: unknown): Promise<{ chain: BotModelRoute[]; followsCindyDefault: boolean }>;
+    isShadowed?: (botId: string) => boolean;
+  };
   log: Logger;
 }
 
 export const HOST_RUNTIME_SELECTION_QUEUE_MEMBERS = [
   'contextRecoveryRollover', 'sessionDbAgentKind', 'isTurnRunning', 'wakeSession', 'refreshQueuedRoute',
-  'cancelUsageLimitWait', 'cancelDeferredQuietArchive', 'discardWorkingDirectoryRecovery', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop',
+  'cancelUsageLimitWait', 'cancelDeferredQuietArchive', 'discardWorkingDirectoryRecovery', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop', 'profileHoldReason',
   'profileRouteStartupSignal', 'accountSelectionReplay',
 ] as const satisfies readonly (keyof HostRuntimeSelectionDeps['inputQueue'])[];
 type UnlistedQueueMembers = Exclude<keyof HostRuntimeSelectionDeps['inputQueue'], typeof HOST_RUNTIME_SELECTION_QUEUE_MEMBERS[number]>;
@@ -292,9 +326,1690 @@ export interface HostRuntimeStartPorts {
 
 type OwnerScope = ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope> | null;
 
+interface HostPendingDefaultSwitchRecord {
+  targetAgentKind: AgentKind;
+  model: string;
+  effort?: string;
+  fastMode?: boolean | 'ultrafast';
+  thinking?: boolean;
+  baseline: {
+    agentKind: string;
+    model: string | null;
+    providerId: string | null;
+    updatedAt: number;
+  };
+}
+
+const HOST_PENDING_DEFAULT_SWITCH_DIR = 'host-pending-default-switches.v1';
+const HOST_PENDING_DEFAULT_SWITCH_MAX_ENTRIES = 512;
+
+type HostPendingDefaultTransitionRecord =
+  | {
+      kind: 'to-sqlite';
+      targetSqlRaw: string;
+      prevRecord: HostPendingDefaultSwitchRecord;
+    }
+  | {
+      kind: 'from-sqlite';
+      clearedSqlRaw: string;
+      targetRecord: HostPendingDefaultSwitchRecord;
+    };
+
+interface HostPendingDefaultSessionFile {
+  version: 1;
+  sessionId: string;
+  committed?: HostPendingDefaultSwitchRecord;
+  transition?: HostPendingDefaultTransitionRecord;
+}
+
+function sanitizeHostPendingDefaultSwitchRecord(raw: unknown): HostPendingDefaultSwitchRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  const { targetAgentKind, model, effort, fastMode, thinking, baseline } = value;
+  if (targetAgentKind !== 'claude-code' && targetAgentKind !== 'codex' && targetAgentKind !== 'pi') return null;
+  if (typeof model !== 'string' || !model || model.length > 256) return null;
+  if (!baseline || typeof baseline !== 'object' || Array.isArray(baseline)) return null;
+  const base = baseline as Record<string, unknown>;
+  if (
+    typeof base.agentKind !== 'string' || !base.agentKind
+    || (base.model !== null && typeof base.model !== 'string')
+    || (base.providerId !== null && typeof base.providerId !== 'string')
+    || typeof base.updatedAt !== 'number' || !Number.isFinite(base.updatedAt)
+  ) {
+    return null;
+  }
+  return {
+    targetAgentKind,
+    model,
+    ...(typeof effort === 'string' && effort.length > 0 && effort.length <= 64 ? { effort } : {}),
+    ...(typeof fastMode === 'boolean' || fastMode === 'ultrafast' ? { fastMode } : {}),
+    ...(typeof thinking === 'boolean' ? { thinking } : {}),
+    baseline: {
+      agentKind: base.agentKind,
+      model: base.model as string | null,
+      providerId: base.providerId as string | null,
+      updatedAt: base.updatedAt,
+    },
+  };
+}
+
+interface HostDefaultOwnerIdentity {
+  scope: string;
+  generation: number;
+  db: CurrentDbClientSnapshot | null;
+  dir: string;
+}
+
+interface HostExplicitDefaultLineage {
+  intentId: string;
+  version: number;
+  baseline: HostPendingDefaultSwitchRecord['baseline'];
+  targetAgentKind: AgentKind;
+  model: string;
+}
+
+const HOST_EXPLICIT_DEFAULT_LINEAGE = Symbol('hostExplicitDefaultLineage');
+type TaggedPendingIntent = PendingAgentSwitchIntent & {
+  [HOST_EXPLICIT_DEFAULT_LINEAGE]?: HostExplicitDefaultLineage;
+};
+
+function readExplicitDefaultLineage(intent: PendingAgentSwitchIntent | undefined): HostExplicitDefaultLineage | undefined {
+  return intent ? (intent as TaggedPendingIntent)[HOST_EXPLICIT_DEFAULT_LINEAGE] : undefined;
+}
+
+function sameHostPendingDefaultSwitchRecord(
+  left: HostPendingDefaultSwitchRecord | null | undefined,
+  right: HostPendingDefaultSwitchRecord | null | undefined,
+): boolean {
+  if (!left || !right) return (left ?? null) === (right ?? null);
+  return left.targetAgentKind === right.targetAgentKind
+    && left.model === right.model
+    && left.effort === right.effort
+    && left.fastMode === right.fastMode
+    && left.thinking === right.thinking
+    && left.baseline.agentKind === right.baseline.agentKind
+    && left.baseline.model === right.baseline.model
+    && left.baseline.providerId === right.baseline.providerId
+    && left.baseline.updatedAt === right.baseline.updatedAt;
+}
+
+function sameHostPendingDefaultTransition(
+  left: HostPendingDefaultTransitionRecord | undefined,
+  right: HostPendingDefaultTransitionRecord | undefined,
+): boolean {
+  if (!left || !right) return left === right;
+  if (left.kind !== right.kind) return false;
+  if (left.kind === 'to-sqlite' && right.kind === 'to-sqlite') {
+    return left.targetSqlRaw === right.targetSqlRaw && sameHostPendingDefaultSwitchRecord(left.prevRecord, right.prevRecord);
+  }
+  if (left.kind === 'from-sqlite' && right.kind === 'from-sqlite') {
+    return left.clearedSqlRaw === right.clearedSqlRaw && sameHostPendingDefaultSwitchRecord(left.targetRecord, right.targetRecord);
+  }
+  return false;
+}
+
+function sameHostPendingDefaultSessionFile(
+  left: HostPendingDefaultSessionFile | null,
+  right: HostPendingDefaultSessionFile | null,
+): boolean {
+  if (!left || !right) return left === right;
+  return left.version === right.version
+    && left.sessionId === right.sessionId
+    && sameHostPendingDefaultSwitchRecord(left.committed, right.committed)
+    && sameHostPendingDefaultTransition(left.transition, right.transition);
+}
+
+function sanitizeHostPendingDefaultSessionFile(
+  raw: unknown,
+  expectedSessionId: string,
+): HostPendingDefaultSessionFile | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const container = raw as Record<string, unknown>;
+  if (container.version !== 1 || container.sessionId !== expectedSessionId) return null;
+  let committed: HostPendingDefaultSwitchRecord | undefined;
+  if (container.committed !== undefined) {
+    const parsedCommitted = sanitizeHostPendingDefaultSwitchRecord(container.committed);
+    if (!parsedCommitted) return null;
+    committed = parsedCommitted;
+  }
+  let transition: HostPendingDefaultTransitionRecord | undefined;
+  if (container.transition !== undefined) {
+    if (!container.transition || typeof container.transition !== 'object' || Array.isArray(container.transition)) {
+      return null;
+    }
+    const rawTx = container.transition as Record<string, unknown>;
+    if (rawTx.kind === 'to-sqlite') {
+      if (typeof rawTx.targetSqlRaw !== 'string' || !rawTx.targetSqlRaw || parseSessionModelChoice(rawTx.targetSqlRaw) === null) {
+        return null;
+      }
+      const prevRecord = sanitizeHostPendingDefaultSwitchRecord(rawTx.prevRecord);
+      if (!prevRecord || !committed || !sameHostPendingDefaultSwitchRecord(committed, prevRecord)) return null;
+      transition = { kind: 'to-sqlite', targetSqlRaw: rawTx.targetSqlRaw, prevRecord };
+    } else if (rawTx.kind === 'from-sqlite') {
+      if (typeof rawTx.clearedSqlRaw !== 'string' || !rawTx.clearedSqlRaw || parseSessionModelChoice(rawTx.clearedSqlRaw) === null) {
+        return null;
+      }
+      const targetRecord = sanitizeHostPendingDefaultSwitchRecord(rawTx.targetRecord);
+      if (!targetRecord || committed !== undefined) return null;
+      transition = { kind: 'from-sqlite', clearedSqlRaw: rawTx.clearedSqlRaw, targetRecord };
+    } else {
+      return null;
+    }
+  }
+  if (!committed && !transition) return null;
+  return {
+    version: 1,
+    sessionId: expectedSessionId,
+    ...(committed ? { committed } : {}),
+    ...(transition ? { transition } : {}),
+  };
+}
+
+function hostPendingDefaultSessionFilePath(dir: string, sessionId: string): string {
+  const digest = createHash('sha256').update(sessionId).digest('hex');
+  return path.join(dir, `${digest}.json`);
+}
+
+function captureHostDefaultOwnerIdentity(): HostDefaultOwnerIdentity | null {
+  if (isAppSessionBoundaryPending()) return null;
+  const active = getActiveAppSession();
+  if (!active.dataOwnerId) return null;
+  const scope = activeOwnerScopeKey();
+  if (!scope) return null;
+  return {
+    scope,
+    generation: active.generation,
+    db: getCurrentDbClientSnapshot(),
+    dir: path.join(ownerScopedUserDataPath(), HOST_PENDING_DEFAULT_SWITCH_DIR),
+  };
+}
+
+function sameHostDefaultOwnerIdentity(expected: HostDefaultOwnerIdentity | null): boolean {
+  if (!expected) return false;
+  const now = captureHostDefaultOwnerIdentity();
+  return Boolean(
+    now
+    && now.scope === expected.scope
+    && now.generation === expected.generation
+    && now.db === expected.db
+    && now.dir === expected.dir,
+  );
+}
+
+type HostSidecarErrorKind = 'corrupt' | 'io-error' | 'in-doubt';
+
+type HostSidecarReadResult =
+  | { kind: 'ok'; file: HostPendingDefaultSessionFile }
+  | { kind: 'absent' }
+  | { kind: 'corrupt'; error: Error }
+  | { kind: 'io-error'; error: Error };
+
+function createHostSidecarError(kind: HostSidecarErrorKind, detail: string, cause: unknown): Error {
+  const code = kind === 'io-error' ? 'INTERNAL' : 'PRECONDITION_FAILED';
+  const prefix = kind === 'corrupt'
+    ? 'Host pending default switch store is corrupt'
+    : kind === 'in-doubt'
+      ? 'Host pending default switch transition is unconfirmed after interruption'
+      : 'Host pending default switch store I/O error';
+  return Object.assign(
+    createIpcError(code, `${prefix} (${detail})`, { cause }),
+    { hostSidecarErrorKind: kind },
+  );
+}
+
+function encodeSessionModelChoiceRaw(choice: SessionModelChoice, expected?: string | null): string {
+  const intent = choice.kind === 'manual' ? sanitizePendingManualModelChoice(choice.intent) : undefined;
+  if (choice.kind === 'manual' && !intent) {
+    throwIpcError('INVALID_PARAMS', 'Invalid pending model choice');
+  }
+  const blocked = intent?.blockedLocalInputClientId && choice.kind === 'manual'
+    && expected && choice.intent.persistedModelChoice === expected ? parseSessionModelChoice(expected) : null;
+  const revision = blocked?.choice.kind === 'manual' ? blocked.revision : randomUUID();
+  const payload = intent ? { kind: 'manual' as const, intent } : choice;
+  return JSON.stringify({ schema: 1, revision, ...payload });
+}
+
+function isClearableStoredSessionModelChoice(raw: string | null): boolean {
+  const saved = parseSessionModelChoice(raw);
+  return Boolean(
+    saved
+    && (saved.choice.kind === 'manual' || (saved.choice.kind === 'applied' && saved.choice.codexSourceReselection)),
+  );
+}
+
+function createHostPendingDefaultSwitchStore(assertWritable: () => void) {
+  const readSessionFileDetailedSync = (dir: string, sessionId: string): HostSidecarReadResult => {
+    const filePath = hostPendingDefaultSessionFilePath(dir, sessionId);
+    let rawText: string;
+    try {
+      rawText = fs.readFileSync(filePath, 'utf8');
+    } catch (error) {
+      const errno = error as NodeJS.ErrnoException;
+      if (errno?.code === 'ENOENT') {
+        return { kind: 'absent' };
+      }
+      return {
+        kind: 'io-error',
+        error: error instanceof Error ? error : new Error(String(error)),
+      };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (error) {
+      return {
+        kind: 'corrupt',
+        error: error instanceof Error ? error : new Error(String(error)),
+      };
+    }
+    const sanitized = sanitizeHostPendingDefaultSessionFile(parsed, sessionId);
+    if (!sanitized) {
+      return { kind: 'corrupt', error: new Error('INVALID_SESSION_RECORD') };
+    }
+    return { kind: 'ok', file: sanitized };
+  };
+
+  const readSessionFileStrictSync = (
+    expectedOwner: HostDefaultOwnerIdentity,
+    sessionId: string,
+  ): HostPendingDefaultSessionFile | null => {
+    if (!sameHostDefaultOwnerIdentity(expectedOwner)) return null;
+    const result = readSessionFileDetailedSync(expectedOwner.dir, sessionId);
+    if (result.kind === 'io-error') {
+      const code = (result.error as NodeJS.ErrnoException)?.code;
+      throw createHostSidecarError('io-error', typeof code === 'string' && code ? code : 'READ_FAILED', result.error);
+    }
+    if (result.kind === 'corrupt') {
+      throw createHostSidecarError('corrupt', result.error.message || 'INVALID_JSON', result.error);
+    }
+    return result.kind === 'ok' ? result.file : null;
+  };
+
+  const assertSessionSlotAvailableSync = (expectedOwner: HostDefaultOwnerIdentity): void => {
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(expectedOwner.dir);
+    } catch (error) {
+      const errno = error as NodeJS.ErrnoException;
+      if (errno?.code === 'ENOENT') return;
+      throw createHostSidecarError('io-error', typeof errno?.code === 'string' && errno.code ? errno.code : 'READDIR_FAILED', error);
+    }
+    let count = 0;
+    for (const name of entries) {
+      if (name.endsWith('.json')) count += 1;
+    }
+    if (count >= HOST_PENDING_DEFAULT_SWITCH_MAX_ENTRIES) {
+      throwIpcError('PRECONDITION_FAILED', `Host pending default switch limit reached (${HOST_PENDING_DEFAULT_SWITCH_MAX_ENTRIES})`);
+    }
+  };
+
+  const writeSessionFileAtomicSync = (
+    expectedOwner: HostDefaultOwnerIdentity,
+    sessionId: string,
+    payload: HostPendingDefaultSessionFile,
+    assertExtra?: () => void,
+  ): void => {
+    const assertCurrent = () => {
+      assertWritable();
+      assertExtra?.();
+      if (!sameHostDefaultOwnerIdentity(expectedOwner)) {
+        throwIpcError('PRECONDITION_FAILED', 'Account changed while saving default provider switch');
+      }
+    };
+    assertCurrent();
+    fs.mkdirSync(expectedOwner.dir, { recursive: true });
+    const filePath = hostPendingDefaultSessionFilePath(expectedOwner.dir, sessionId);
+    const temp = `${filePath}.${randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(temp, `${JSON.stringify(payload)}\n`, { encoding: 'utf8', mode: 0o600 });
+      const fd = fs.openSync(temp, 'r+');
+      try {
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      assertCurrent();
+      fs.renameSync(temp, filePath);
+    } catch (error) {
+      try {
+        fs.rmSync(temp, { force: true });
+      } catch {}
+      throw error;
+    }
+  };
+
+  const unlinkSessionFileSync = (
+    expectedOwner: HostDefaultOwnerIdentity,
+    sessionId: string,
+    assertExtra?: () => void,
+  ): boolean => {
+    assertWritable();
+    assertExtra?.();
+    if (!sameHostDefaultOwnerIdentity(expectedOwner)) {
+      throwIpcError('PRECONDITION_FAILED', 'Account changed while saving default provider switch');
+    }
+    const filePath = hostPendingDefaultSessionFilePath(expectedOwner.dir, sessionId);
+    try {
+      fs.unlinkSync(filePath);
+      return true;
+    } catch (error) {
+      const errno = error as NodeJS.ErrnoException;
+      if (errno?.code === 'ENOENT') return false;
+      throw error;
+    }
+  };
+
+  return {
+    readStrictSessionFileSync: readSessionFileStrictSync,
+    assertSessionSlotAvailableSync,
+    writeCommittedSync(
+      expectedOwner: HostDefaultOwnerIdentity,
+      sessionId: string,
+      record: HostPendingDefaultSwitchRecord,
+      existingFile: HostPendingDefaultSessionFile | null,
+      assertExtra?: () => void,
+    ): void {
+      if (existingFile === null) assertSessionSlotAvailableSync(expectedOwner);
+      writeSessionFileAtomicSync(expectedOwner, sessionId, { version: 1, sessionId, committed: record }, assertExtra);
+    },
+    writeSessionFileSync(
+      expectedOwner: HostDefaultOwnerIdentity,
+      sessionId: string,
+      payload: HostPendingDefaultSessionFile,
+      checkSlot: boolean,
+      assertExtra?: () => void,
+    ): void {
+      if (checkSlot) assertSessionSlotAvailableSync(expectedOwner);
+      writeSessionFileAtomicSync(expectedOwner, sessionId, payload, assertExtra);
+    },
+    unlinkSessionFileSync,
+    commitClearIfFileMatchesSync(
+      expectedOwner: HostDefaultOwnerIdentity,
+      sessionId: string,
+      expectedFile: HostPendingDefaultSessionFile,
+      assertExtra?: () => void,
+    ): boolean {
+      if (!sameHostDefaultOwnerIdentity(expectedOwner)) return false;
+      const current = readSessionFileStrictSync(expectedOwner, sessionId);
+      if (!current || !sameHostPendingDefaultSessionFile(current, expectedFile)) return false;
+      return unlinkSessionFileSync(expectedOwner, sessionId, assertExtra);
+    },
+    commitClearIfCommittedMatchesSync(
+      expectedOwner: HostDefaultOwnerIdentity,
+      sessionId: string,
+      expectedRecord: HostPendingDefaultSwitchRecord,
+      assertExtra?: () => void,
+    ): boolean {
+      if (!sameHostDefaultOwnerIdentity(expectedOwner)) return false;
+      const current = readSessionFileStrictSync(expectedOwner, sessionId);
+      if (!current || current.transition || !sameHostPendingDefaultSwitchRecord(current.committed, expectedRecord)) {
+        return false;
+      }
+      return unlinkSessionFileSync(expectedOwner, sessionId, assertExtra);
+    },
+  };
+}
+
+function assertHostDynamicDefaultModelAvailable(
+  providers: readonly ProviderView[],
+  agent: AgentKind,
+  model: string,
+): void {
+  const resolvedProviderId = effectiveSourceIdForModel([...providers], null, model, agent);
+  const provider = resolvedProviderId ? providers.find(candidate => candidate.id === resolvedProviderId) : undefined;
+  const copy = findCatalogModel(provider, model, agent, { exact: true });
+  if (!provider?.connected || provider.suspended || !copy || copy.disabled ||
+      !isModelSelectableForNewRoute(copy, { userProvider: provider.source === 'user' })) {
+    throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected model is unavailable; select a model again before sending');
+  }
+}
+
+interface HostSwitchStagingContext {
+  sessionId: string;
+  explicitDefault: boolean;
+  allowUserReselectOverInDoubt: boolean;
+  beforeRow: {
+    agentKind: string;
+    model: string | null;
+    providerId: string | null;
+    updatedAt: number;
+  } | null;
+  params: Parameters<typeof performSessionAgentSwitch>[1];
+  assertSelectionCurrent: () => void;
+  owner: HostDefaultOwnerIdentity | null;
+}
+
 export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const maker = () => deps.getMaker();
-  const pendingSwitches = createPendingAgentSwitchRegistry();
+  const rawModelChoiceStore = createSessionModelChoiceStore(getDbClient);
+  const assertNotHeldForChoiceWrite = () => {
+    const held = deps.inputQueue.profileHoldReason?.();
+    if (held) throw holdError(held);
+    if (deps.inputQueue.isHeldForDesktop()) {
+      throwIpcError('PRECONDITION_FAILED', 'Host profile is held by Desktop');
+    }
+  };
+  type HostSqliteChoiceOp =
+    | { kind: 'none' }
+    | { kind: 'verify-null' }
+    | { kind: 'write'; choice: SessionModelChoice; expected: string | null | undefined }
+    | { kind: 'clear'; expected: string }
+    | { kind: 'clear-if-present' };
+
+  type HostSidecarOp =
+    | { kind: 'none' }
+    | { kind: 'write'; record: HostPendingDefaultSwitchRecord }
+    | { kind: 'clear' };
+
+  interface HostDualCommitContext {
+    sessionId: string;
+    owner: HostDefaultOwnerIdentity;
+    sidecarOp: HostSidecarOp;
+    assertAllowed: () => void;
+    allowResolveInDoubt?: boolean;
+    committed: boolean;
+    partialSqliteCleared?: boolean;
+    inMemoryOnly?: boolean;
+  }
+
+  interface HostClearedScheduledBaselineEntry {
+    owner: HostDefaultOwnerIdentity;
+    ownerScope: OwnerScope;
+    previousBaselineRaw: string;
+    expectedPendingChoice: string;
+  }
+
+  interface HostModelChoiceLandingContext extends HostClearedScheduledBaselineEntry {
+    sessionId: string;
+    published: boolean;
+    assertAllowed?: () => void;
+  }
+
+  interface HostSqliteSessionRowSnapshot {
+    status: string;
+    agentKind: string;
+    model: string | null;
+    providerId: string | null;
+    updatedAt: number;
+    pendingModelChoice: string | null;
+  }
+
+  const hostPendingDefaultStore = createHostPendingDefaultSwitchStore(assertNotHeldForChoiceWrite);
+  const activeHostSwitchContext = new AsyncLocalStorage<HostSwitchStagingContext | null>();
+  const activeDualCommit = new AsyncLocalStorage<HostDualCommitContext | null>();
+  const activeModelChoiceLanding = new AsyncLocalStorage<HostModelChoiceLandingContext | null>();
+  const activeRowRoutePublishGuard = new AsyncLocalStorage<(() => boolean) | null>();
+  const activeUserSetModelReselect = new AsyncLocalStorage<string | null>();
+
+  const readSqliteSessionRowSync = (
+    sqlite: { prepare(sql: string): { get(id: string): unknown } },
+    sessionId: string,
+  ): HostSqliteSessionRowSnapshot | null => {
+    const row = sqlite.prepare(
+      'SELECT status, agent_kind, model, provider_id, updated_at, pending_model_choice FROM sessions WHERE id = ?',
+    ).get(sessionId) as {
+      status: string;
+      agent_kind: string;
+      model: string | null;
+      provider_id: string | null;
+      updated_at: number;
+      pending_model_choice: string | null;
+    } | undefined;
+    if (!row) return null;
+    return {
+      status: row.status,
+      agentKind: row.agent_kind,
+      model: row.model ?? null,
+      providerId: row.provider_id ?? null,
+      updatedAt: row.updated_at,
+      pendingModelChoice: row.pending_model_choice ?? null,
+    };
+  };
+
+  const baselineMatchesRow = (
+    baseline: HostPendingDefaultSwitchRecord['baseline'],
+    row: HostSqliteSessionRowSnapshot,
+  ): boolean => (
+    row.agentKind === baseline.agentKind
+    && row.model === baseline.model
+    && row.providerId === baseline.providerId
+    && row.updatedAt === baseline.updatedAt
+  );
+
+  const resolveSessionSidecarWithSqliteSync = (
+    expectedOwner: HostDefaultOwnerIdentity,
+    sessionId: string,
+    file: HostPendingDefaultSessionFile | null,
+    sqliteRow: HostSqliteSessionRowSnapshot | null,
+    opts: { allowCleanup: boolean; allowInDoubt?: boolean },
+  ): { kind: 'absent' } | { kind: 'committed'; record: HostPendingDefaultSwitchRecord } | { kind: 'in-doubt'; detail: string } => {
+    if (!file) return { kind: 'absent' };
+    const failOrReturnInDoubt = (detail: string): { kind: 'in-doubt'; detail: string } => {
+      if (opts.allowInDoubt) return { kind: 'in-doubt', detail };
+      throw createHostSidecarError('in-doubt', detail, undefined);
+    };
+    const cleanup = () => {
+      if (
+        !opts.allowCleanup
+        || !sameHostDefaultOwnerIdentity(expectedOwner)
+        || deps.inputQueue.isHeldForDesktop()
+        || Boolean(deps.inputQueue.profileHoldReason?.())
+      ) {
+        return;
+      }
+      try {
+        hostPendingDefaultStore.commitClearIfFileMatchesSync(expectedOwner, sessionId, file);
+      } catch (error) {
+        deps.log.warn('host pending default switch stale cleanup failed', {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+    if (file.transition) {
+      if (!sqliteRow || sqliteRow.status === 'deleted') {
+        cleanup();
+        return { kind: 'absent' };
+      }
+      if (file.transition.kind === 'from-sqlite') {
+        if (sqliteRow.pendingModelChoice === file.transition.clearedSqlRaw) {
+          cleanup();
+          return { kind: 'absent' };
+        }
+        if (sqliteRow.pendingModelChoice !== null) {
+          if (parseSessionModelChoice(sqliteRow.pendingModelChoice) !== null) {
+            cleanup();
+            return { kind: 'absent' };
+          }
+          return failOrReturnInDoubt('from-sqlite-unparseable-choice');
+        }
+        if (!baselineMatchesRow(file.transition.targetRecord.baseline, sqliteRow)) {
+          cleanup();
+          return { kind: 'absent' };
+        }
+        return failOrReturnInDoubt('from-sqlite-unconfirmed');
+      }
+      if (sqliteRow.pendingModelChoice === file.transition.targetSqlRaw) {
+        cleanup();
+        return { kind: 'absent' };
+      }
+      if (sqliteRow.pendingModelChoice !== null) {
+        if (parseSessionModelChoice(sqliteRow.pendingModelChoice) !== null) {
+          cleanup();
+          return { kind: 'absent' };
+        }
+        return failOrReturnInDoubt('to-sqlite-unparseable-choice');
+      }
+      if (!baselineMatchesRow(file.transition.prevRecord.baseline, sqliteRow)) {
+        cleanup();
+        return { kind: 'absent' };
+      }
+      return failOrReturnInDoubt('to-sqlite-unconfirmed');
+    }
+    const committed = file.committed!;
+    if (!sqliteRow || sqliteRow.status === 'deleted') {
+      cleanup();
+      return { kind: 'absent' };
+    }
+    if (sqliteRow.pendingModelChoice !== null) {
+      if (parseSessionModelChoice(sqliteRow.pendingModelChoice) === null) {
+        return failOrReturnInDoubt('committed-with-unparseable-choice');
+      }
+      cleanup();
+      return { kind: 'absent' };
+    }
+    if (!baselineMatchesRow(committed.baseline, sqliteRow)) {
+      cleanup();
+      return { kind: 'absent' };
+    }
+    return { kind: 'committed', record: committed };
+  };
+
+  const commitHostPendingSwitchStorageSync = (input: {
+    expectedOwner: HostDefaultOwnerIdentity;
+    sessionId: string;
+    sqliteOp: HostSqliteChoiceOp;
+    sidecarOp: HostSidecarOp;
+    assertAllowed: () => void;
+    allowResolveInDoubt?: boolean;
+    onPartialSqliteCleared?: () => void;
+  }): { writtenRaw?: string; sqliteCleared: boolean; sidecarChanged: boolean } => {
+    const { expectedOwner, sessionId, sqliteOp, sidecarOp, assertAllowed, allowResolveInDoubt, onPartialSqliteCleared } = input;
+    assertAllowed();
+    if (!sameHostDefaultOwnerIdentity(expectedOwner)) {
+      throwIpcError('PRECONDITION_FAILED', 'Account changed while saving default provider switch');
+    }
+    const encodedRaw = sqliteOp.kind === 'write'
+      ? encodeSessionModelChoiceRaw(sqliteOp.choice, sqliteOp.expected)
+      : undefined;
+
+    const existingFile = hostPendingDefaultStore.readStrictSessionFileSync(expectedOwner, sessionId);
+
+    if (sqliteOp.kind === 'none') {
+      if (existingFile?.transition && !allowResolveInDoubt) {
+        throw createHostSidecarError('in-doubt', `${existingFile.transition.kind}-unconfirmed`, undefined);
+      }
+      if (sidecarOp.kind === 'none') {
+        return { sqliteCleared: false, sidecarChanged: false };
+      }
+      if (sidecarOp.kind === 'write') {
+        hostPendingDefaultStore.writeCommittedSync(expectedOwner, sessionId, sidecarOp.record, existingFile, assertAllowed);
+        return { sqliteCleared: false, sidecarChanged: true };
+      }
+      if (!existingFile) {
+        return { sqliteCleared: false, sidecarChanged: false };
+      }
+      const unlinked = hostPendingDefaultStore.unlinkSessionFileSync(expectedOwner, sessionId, assertAllowed);
+      return { sqliteCleared: false, sidecarChanged: unlinked };
+    }
+
+    const withMemberDatabase = expectedOwner.db?.client.withMemberDatabase;
+    if (!withMemberDatabase) {
+      throwIpcError('PRECONDITION_FAILED', 'Atomic model choice writer unavailable');
+    }
+
+    const mutatesSqlite = sqliteOp.kind === 'write' || sqliteOp.kind === 'clear' || sqliteOp.kind === 'clear-if-present';
+    if (mutatesSqlite) invalidateSessionGetFlight(sessionId);
+    try {
+      return withMemberDatabase(sqlite => {
+        const currentFile = hostPendingDefaultStore.readStrictSessionFileSync(expectedOwner, sessionId);
+        const touchesSidecar = sidecarOp.kind === 'write' || (sidecarOp.kind === 'clear' && currentFile !== null) || currentFile !== null;
+        if (sqlite.inTransaction && touchesSidecar) {
+          throwIpcError('PRECONDITION_FAILED', 'Host pending default switch cannot commit inside an active outer SQLite transaction');
+        }
+
+        const preRow = readSqliteSessionRowSync(sqlite, sessionId);
+        const resolvedExisting = resolveSessionSidecarWithSqliteSync(expectedOwner, sessionId, currentFile, preRow, {
+          allowCleanup: false,
+          allowInDoubt: allowResolveInDoubt === true,
+        });
+        const committedBefore = resolvedExisting.kind === 'committed' ? resolvedExisting.record : null;
+
+        if (sidecarOp.kind === 'write' && currentFile === null) {
+          hostPendingDefaultStore.assertSessionSlotAvailableSync(expectedOwner);
+        }
+
+        const preparedState: {
+          action:
+            | null
+            | { kind: 'to-sqlite'; prevRecord: HostPendingDefaultSwitchRecord; targetSqlRaw: string }
+            | { kind: 'from-sqlite'; clearedSqlRaw: string; targetRecord: HostPendingDefaultSwitchRecord };
+        } = { action: null };
+
+        const txBody = (): { writtenRaw?: string; sqliteCleared: boolean; sidecarChanged: boolean } => {
+          assertAllowed();
+          if (!sameHostDefaultOwnerIdentity(expectedOwner)) {
+            throwIpcError('PRECONDITION_FAILED', 'Account changed while saving default provider switch');
+          }
+          const liveRow = readSqliteSessionRowSync(sqlite, sessionId);
+          const liveResolved = resolveSessionSidecarWithSqliteSync(expectedOwner, sessionId, currentFile, liveRow, {
+            allowCleanup: false,
+            allowInDoubt: allowResolveInDoubt === true,
+          });
+          const liveCommitted = liveResolved.kind === 'committed' ? liveResolved.record : null;
+          let writtenRaw: string | undefined;
+          let sqliteCleared = false;
+          let sidecarChanged = false;
+
+          if (sqliteOp.kind === 'write') {
+            let changes = 0;
+            if (sqliteOp.expected === null) {
+              changes = sqlite.prepare(
+                "UPDATE sessions SET pending_model_choice = ? WHERE id = ? AND status IN ('active', 'archived') AND pending_model_choice IS NULL",
+              ).run(encodedRaw!, sessionId).changes;
+            } else if (sqliteOp.expected === undefined) {
+              changes = sqlite.prepare(
+                "UPDATE sessions SET pending_model_choice = ? WHERE id = ? AND status IN ('active', 'archived')",
+              ).run(encodedRaw!, sessionId).changes;
+            } else {
+              changes = sqlite.prepare(
+                "UPDATE sessions SET pending_model_choice = ? WHERE id = ? AND status IN ('active', 'archived') AND pending_model_choice = ?",
+              ).run(encodedRaw!, sessionId, sqliteOp.expected).changes;
+            }
+            if (changes !== 1) {
+              const statusRow = sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(sessionId) as { status: string } | undefined;
+              if (!statusRow || statusRow.status === 'deleted') {
+                throwIpcError('NOT_FOUND', 'Task not found');
+              }
+              assertModelChoiceCurrent(false);
+            }
+            writtenRaw = encodedRaw;
+            if (sidecarOp.kind === 'clear' && liveCommitted) {
+              assertAllowed();
+              hostPendingDefaultStore.writeSessionFileSync(
+                expectedOwner,
+                sessionId,
+                {
+                  version: 1,
+                  sessionId,
+                  committed: liveCommitted,
+                  transition: {
+                    kind: 'to-sqlite',
+                    targetSqlRaw: encodedRaw!,
+                    prevRecord: liveCommitted,
+                  },
+                },
+                false,
+                assertAllowed,
+              );
+              preparedState.action = { kind: 'to-sqlite', prevRecord: liveCommitted, targetSqlRaw: encodedRaw! };
+              sidecarChanged = true;
+            }
+          } else if (sqliteOp.kind === 'clear') {
+            const changes = sqlite.prepare(
+              "UPDATE sessions SET pending_model_choice = NULL WHERE id = ? AND status IN ('active', 'archived') AND pending_model_choice = ?",
+            ).run(sessionId, sqliteOp.expected).changes;
+            if (changes === 1) {
+              sqliteCleared = true;
+              if (sidecarOp.kind === 'write') {
+                assertAllowed();
+                hostPendingDefaultStore.writeSessionFileSync(
+                  expectedOwner,
+                  sessionId,
+                  {
+                    version: 1,
+                    sessionId,
+                    transition: {
+                      kind: 'from-sqlite',
+                      clearedSqlRaw: sqliteOp.expected,
+                      targetRecord: sidecarOp.record,
+                    },
+                  },
+                  currentFile === null,
+                  assertAllowed,
+                );
+                preparedState.action = { kind: 'from-sqlite', clearedSqlRaw: sqliteOp.expected, targetRecord: sidecarOp.record };
+                sidecarChanged = true;
+              }
+            } else if (sidecarOp.kind === 'write') {
+              const row = sqlite.prepare('SELECT status, pending_model_choice FROM sessions WHERE id = ?').get(sessionId) as {
+                status: string;
+                pending_model_choice: string | null;
+              } | undefined;
+              if (!row || row.status === 'deleted') {
+                throwIpcError('NOT_FOUND', 'Task not found');
+              }
+              if (row.pending_model_choice !== null) {
+                assertModelChoiceCurrent(false);
+              }
+              sqliteCleared = true;
+              assertAllowed();
+              hostPendingDefaultStore.writeCommittedSync(expectedOwner, sessionId, sidecarOp.record, currentFile, assertAllowed);
+              sidecarChanged = true;
+            }
+          } else if (sqliteOp.kind === 'clear-if-present') {
+            if (
+              liveRow
+              && (liveRow.status === 'active' || liveRow.status === 'archived')
+              && isClearableStoredSessionModelChoice(liveRow.pendingModelChoice)
+            ) {
+              const changes = sqlite.prepare(
+                "UPDATE sessions SET pending_model_choice = NULL WHERE id = ? AND status IN ('active', 'archived') AND pending_model_choice = ?",
+              ).run(sessionId, liveRow.pendingModelChoice).changes;
+              if (changes !== 1) {
+                throwIpcError('PRECONDITION_FAILED', 'Model selection changed while canceling');
+              }
+              sqliteCleared = true;
+            } else if (sidecarOp.kind === 'clear' && currentFile !== null) {
+              sidecarChanged = hostPendingDefaultStore.unlinkSessionFileSync(expectedOwner, sessionId, assertAllowed);
+            }
+          } else if (sqliteOp.kind === 'verify-null') {
+            if (!liveRow || liveRow.status === 'deleted') {
+              throwIpcError('NOT_FOUND', 'Task not found');
+            }
+            if (liveRow.pendingModelChoice !== null && parseSessionModelChoice(liveRow.pendingModelChoice) !== null) {
+              assertModelChoiceCurrent(false);
+            }
+            if (sidecarOp.kind === 'write') {
+              assertAllowed();
+              hostPendingDefaultStore.writeCommittedSync(expectedOwner, sessionId, sidecarOp.record, currentFile, assertAllowed);
+              sidecarChanged = true;
+            } else if (sidecarOp.kind === 'clear' && currentFile !== null) {
+              sidecarChanged = hostPendingDefaultStore.unlinkSessionFileSync(expectedOwner, sessionId, assertAllowed);
+            }
+          }
+
+          return { writtenRaw, sqliteCleared, sidecarChanged };
+        };
+
+        let txResult: { writtenRaw?: string; sqliteCleared: boolean; sidecarChanged: boolean };
+        try {
+          txResult = sqlite.inTransaction ? sqlite.transaction(txBody)() : sqlite.transaction(txBody).immediate();
+        } catch (error) {
+          const rollbackAction = preparedState.action;
+          if (
+            rollbackAction
+            && !deps.inputQueue.isHeldForDesktop()
+            && !deps.inputQueue.profileHoldReason?.()
+            && sameHostDefaultOwnerIdentity(expectedOwner)
+          ) {
+            try {
+              if (rollbackAction.kind === 'to-sqlite') {
+                hostPendingDefaultStore.writeSessionFileSync(
+                  expectedOwner,
+                  sessionId,
+                  { version: 1, sessionId, committed: rollbackAction.prevRecord },
+                  false,
+                );
+              } else {
+                hostPendingDefaultStore.unlinkSessionFileSync(expectedOwner, sessionId);
+              }
+            } catch (compError) {
+              deps.log.warn('host pending default switch compensation failed after sqlite rollback', {
+                sessionId,
+                error: compError instanceof Error ? compError.message : String(compError),
+              });
+            }
+          }
+          throw error;
+        }
+
+        const committedAction = preparedState.action;
+        if (committedAction?.kind === 'to-sqlite') {
+          if (!deps.inputQueue.isHeldForDesktop() && !deps.inputQueue.profileHoldReason?.() && sameHostDefaultOwnerIdentity(expectedOwner)) {
+            try {
+              hostPendingDefaultStore.unlinkSessionFileSync(expectedOwner, sessionId);
+            } catch (finalizeError) {
+              deps.log.warn('host pending default switch post-commit finalize unlink failed', {
+                sessionId,
+                error: finalizeError instanceof Error ? finalizeError.message : String(finalizeError),
+              });
+            }
+          }
+        } else if (committedAction?.kind === 'from-sqlite') {
+          try {
+            hostPendingDefaultStore.writeSessionFileSync(
+              expectedOwner,
+              sessionId,
+              { version: 1, sessionId, committed: committedAction.targetRecord },
+              false,
+              assertAllowed,
+            );
+          } catch (finalizeError) {
+            onPartialSqliteCleared?.();
+            throw finalizeError;
+          }
+        } else if (
+          (sqliteOp.kind === 'clear' || sqliteOp.kind === 'clear-if-present')
+          && txResult.sqliteCleared
+          && sidecarOp.kind === 'clear'
+          && currentFile !== null
+          && !committedBefore
+        ) {
+          if (!deps.inputQueue.isHeldForDesktop() && !deps.inputQueue.profileHoldReason?.() && sameHostDefaultOwnerIdentity(expectedOwner)) {
+            try {
+              hostPendingDefaultStore.unlinkSessionFileSync(expectedOwner, sessionId);
+              txResult.sidecarChanged = true;
+            } catch {}
+          }
+        } else if (
+          sqliteOp.kind === 'write'
+          && sidecarOp.kind === 'clear'
+          && currentFile !== null
+          && !committedAction
+        ) {
+          if (!deps.inputQueue.isHeldForDesktop() && !deps.inputQueue.profileHoldReason?.() && sameHostDefaultOwnerIdentity(expectedOwner)) {
+            try {
+              hostPendingDefaultStore.unlinkSessionFileSync(expectedOwner, sessionId);
+              txResult.sidecarChanged = true;
+            } catch {}
+          }
+        }
+
+        return txResult;
+      });
+    } finally {
+      if (mutatesSqlite) invalidateSessionGetFlight(sessionId);
+    }
+  };
+
+  interface HostDefaultRegistryState {
+    scope: string | null;
+    generation: number;
+    db: CurrentDbClientSnapshot | null;
+    lineages: Map<string, HostExplicitDefaultLineage>;
+    sessionVersions: Map<string, number>;
+    publicRevisions: Map<string, number>;
+    stagingLocks: Map<string, Promise<unknown>>;
+    stagingVisibleOverride: Map<string, PendingAgentSwitchIntent | undefined>;
+    stagingRevisionOverride: Map<string, number>;
+    clearedScheduledBaselinePublish: Map<string, HostClearedScheduledBaselineEntry>;
+  }
+  const createDefaultRegistryState = (
+    scope: string | null,
+    generation: number,
+    db: CurrentDbClientSnapshot | null,
+  ): HostDefaultRegistryState => ({
+    scope,
+    generation,
+    db,
+    lineages: new Map(),
+    sessionVersions: new Map(),
+    publicRevisions: new Map(),
+    stagingLocks: new Map(),
+    stagingVisibleOverride: new Map(),
+    stagingRevisionOverride: new Map(),
+    clearedScheduledBaselinePublish: new Map(),
+  });
+  let activeDefaultState = createDefaultRegistryState(null, -1, null);
+  const ownerState = (): HostDefaultRegistryState => {
+    const scope = !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null;
+    const generation = getActiveAppSession().generation;
+    const db = getCurrentDbClientSnapshot();
+    if (
+      activeDefaultState.scope !== scope
+      || activeDefaultState.generation !== generation
+      || activeDefaultState.db !== db
+    ) {
+      activeDefaultState = createDefaultRegistryState(scope, generation, db);
+    }
+    return activeDefaultState;
+  };
+  const bumpPublicRevision = (st: HostDefaultRegistryState, sessionId: string): number => {
+    const next = (st.publicRevisions.get(sessionId) ?? 0) + 1;
+    st.publicRevisions.set(sessionId, next);
+    return next;
+  };
+  const runSerializedHostSwitch = <T>(sessionId: string, work: () => Promise<T>): Promise<T> => {
+    const st = ownerState();
+    const prev = st.stagingLocks.get(sessionId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(work);
+    const settled = next.then(() => undefined, () => undefined);
+    st.stagingLocks.set(sessionId, settled);
+    void settled.then(() => {
+      if (st.stagingLocks.get(sessionId) === settled) st.stagingLocks.delete(sessionId);
+    });
+    return next;
+  };
+  const isHostExplicitDefaultIntent = (
+    sessionId: string,
+    intent: PendingAgentSwitchIntent | undefined,
+  ): boolean => {
+    if (!intent || intent.providerId !== null || intent.targetAgentKind === 'acp' || intent.sameAgentSelection === true) {
+      return false;
+    }
+    const carried = readExplicitDefaultLineage(intent);
+    const live = ownerState().lineages.get(sessionId);
+    return Boolean(
+      carried
+      && live
+      && carried.intentId === live.intentId
+      && intent.targetAgentKind === live.targetAgentKind
+      && intent.model === live.model,
+    );
+  };
+  const clearSidecarOnSessionCleanup = (sessionId: string): void => {
+    const st = ownerState();
+    st.lineages.delete(sessionId);
+    st.clearedScheduledBaselinePublish.delete(sessionId);
+    st.sessionVersions.set(sessionId, (st.sessionVersions.get(sessionId) ?? 0) + 1);
+    const owner = captureHostDefaultOwnerIdentity();
+    if (!owner || deps.inputQueue.isHeldForDesktop() || deps.inputQueue.profileHoldReason?.()) return;
+    try {
+      const existing = hostPendingDefaultStore.readStrictSessionFileSync(owner, sessionId);
+      if (existing && !existing.transition) {
+        hostPendingDefaultStore.unlinkSessionFileSync(owner, sessionId);
+      }
+    } catch (error) {
+      deps.log.warn('host pending default switch cleanup failed during session forget', {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const basePendingSwitches = createPendingAgentSwitchRegistry({
+    read: async (sessionId) => {
+      const dual = activeDualCommit.getStore();
+      if (dual?.inMemoryOnly && dual.sessionId === sessionId) return null;
+      const result = getCurrentDbClientSnapshot() ? await rawModelChoiceStore.read(sessionId) : null;
+      if (dual && dual.sessionId === sessionId) dual.assertAllowed();
+      return result;
+    },
+    write: async (sessionId, choice, expected) => {
+      const dual = activeDualCommit.getStore();
+      if (dual && dual.sessionId === sessionId) {
+        if (dual.owner.db?.client.withMemberDatabase) {
+          const committed = commitHostPendingSwitchStorageSync({
+            expectedOwner: dual.owner,
+            sessionId,
+            sqliteOp: { kind: 'write', choice, expected },
+            sidecarOp: dual.sidecarOp,
+            assertAllowed: dual.assertAllowed,
+            allowResolveInDoubt: dual.allowResolveInDoubt,
+            onPartialSqliteCleared: () => { dual.partialSqliteCleared = true; },
+          });
+          dual.committed = true;
+          return committed.writtenRaw!;
+        }
+        if (dual.sidecarOp.kind !== 'none') {
+          throwIpcError('PRECONDITION_FAILED', 'Atomic model choice writer unavailable');
+        }
+        dual.assertAllowed();
+        const raw = await rawModelChoiceStore.write(sessionId, choice, expected);
+        dual.committed = true;
+        return raw;
+      }
+      assertNotHeldForChoiceWrite();
+      return getCurrentDbClientSnapshot() ? rawModelChoiceStore.write(sessionId, choice, expected) : '';
+    },
+    clear: async (sessionId, expected) => {
+      const dual = activeDualCommit.getStore();
+      if (dual && dual.sessionId === sessionId) {
+        if (dual.owner.db?.client.withMemberDatabase) {
+          const committed = commitHostPendingSwitchStorageSync({
+            expectedOwner: dual.owner,
+            sessionId,
+            sqliteOp: { kind: 'clear', expected },
+            sidecarOp: dual.sidecarOp,
+            assertAllowed: dual.assertAllowed,
+            allowResolveInDoubt: dual.allowResolveInDoubt,
+            onPartialSqliteCleared: () => { dual.partialSqliteCleared = true; },
+          });
+          if (committed.sqliteCleared) {
+            dual.committed = true;
+          }
+          return committed.sqliteCleared;
+        }
+        if (dual.sidecarOp.kind !== 'none') {
+          throwIpcError('PRECONDITION_FAILED', 'Atomic model choice writer unavailable');
+        }
+        dual.assertAllowed();
+        const cleared = await rawModelChoiceStore.clear(sessionId, expected);
+        if (cleared) dual.committed = true;
+        return cleared;
+      }
+      assertNotHeldForChoiceWrite();
+      return getCurrentDbClientSnapshot() ? rawModelChoiceStore.clear(sessionId, expected) : true;
+    },
+    scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
+    onDeferredRouteCleared: (sessionId) => { void broadcastSessionRuntimeProjection(sessionId).catch(() => {}); },
+  });
+
+  const rollbackInMemoryBasePendingSwitch = async (
+    sessionId: string,
+    prevBaseIntent: PendingAgentSwitchIntent | undefined,
+    opState: HostDefaultRegistryState,
+    opOwner: HostDefaultOwnerIdentity | null,
+  ): Promise<void> => {
+    if (opState !== ownerState()) return;
+    if (!prevBaseIntent) {
+      basePendingSwitches.forget(sessionId);
+      return;
+    }
+    if (!opOwner) {
+      basePendingSwitches.forget(sessionId);
+      return;
+    }
+    try {
+      const res = activeDualCommit.run(
+        {
+          sessionId,
+          owner: opOwner,
+          sidecarOp: { kind: 'none' },
+          assertAllowed: () => {},
+          committed: false,
+          inMemoryOnly: true,
+        },
+        () => basePendingSwitches.set(sessionId, prevBaseIntent),
+      );
+      if (res instanceof Promise) await res;
+    } catch {
+      basePendingSwitches.forget(sessionId);
+    }
+  };
+
+  const restorePendingSwitch = async (
+    sessionId: string,
+    opts?: { allowUserReselectOverInDoubt?: boolean },
+  ): Promise<void> => {
+    const opState = ownerState();
+    const opOwner = captureHostDefaultOwnerIdentity();
+    if (!opOwner || !opOwner.db) return;
+    const startSessionVersion = opState.sessionVersions.get(sessionId) ?? 0;
+    const startPublicRevision = opState.publicRevisions.get(sessionId) ?? 0;
+    const isRestoreStillCurrent = (): boolean => (
+      opState === ownerState()
+      && sameHostDefaultOwnerIdentity(opOwner)
+      && (opState.sessionVersions.get(sessionId) ?? 0) === startSessionVersion
+      && (opState.publicRevisions.get(sessionId) ?? 0) === startPublicRevision
+      && !opState.stagingVisibleOverride.has(sessionId)
+      && !basePendingSwitches.get(sessionId)
+    );
+
+    const beforeBaseRev = basePendingSwitches.revision?.(sessionId) ?? 0;
+    await basePendingSwitches.restore?.(sessionId);
+    const afterBaseRev = basePendingSwitches.revision?.(sessionId) ?? 0;
+    if (opState === ownerState() && sameHostDefaultOwnerIdentity(opOwner) && afterBaseRev !== beforeBaseRev) {
+      bumpPublicRevision(opState, sessionId);
+    }
+
+    const savedFile = hostPendingDefaultStore.readStrictSessionFileSync(opOwner, sessionId);
+    if (!savedFile) return;
+
+    const [row] = await opOwner.db.client.drizzle
+      .select({
+        status: sessions.status,
+        agentKind: sessions.agentKind,
+        model: sessions.model,
+        providerId: sessions.providerId,
+        updatedAt: sessions.updatedAt,
+        pendingModelChoice: sessions.pendingModelChoice,
+      })
+      .from(sessions)
+      .where(eq(sessions.id, sessionId))
+      .limit(1);
+
+    if (opState !== ownerState() || !sameHostDefaultOwnerIdentity(opOwner)) return;
+    if ((opState.sessionVersions.get(sessionId) ?? 0) !== startSessionVersion) return;
+
+    const sqliteRow: HostSqliteSessionRowSnapshot | null = row
+      ? {
+          status: row.status,
+          agentKind: row.agentKind,
+          model: row.model ?? null,
+          providerId: row.providerId ?? null,
+          updatedAt: row.updatedAt,
+          pendingModelChoice: row.pendingModelChoice ?? null,
+        }
+      : null;
+
+    const switchCtxForRestore = activeHostSwitchContext.getStore();
+    const allowInDoubt = opts?.allowUserReselectOverInDoubt === true
+      || activeUserSetModelReselect.getStore() === sessionId
+      || (switchCtxForRestore?.sessionId === sessionId && switchCtxForRestore.allowUserReselectOverInDoubt === true);
+    const resolved = resolveSessionSidecarWithSqliteSync(opOwner, sessionId, savedFile, sqliteRow, {
+      allowCleanup: !opState.stagingVisibleOverride.has(sessionId),
+      allowInDoubt,
+    });
+    if (resolved.kind !== 'committed') return;
+    if (!isRestoreStillCurrent()) return;
+
+    const saved = resolved.record;
+    await runSerializedHostSwitch(sessionId, async () => {
+      if (!isRestoreStillCurrent()) return;
+      const diskFileNow = hostPendingDefaultStore.readStrictSessionFileSync(opOwner, sessionId);
+      if (!sameHostPendingDefaultSessionFile(diskFileNow, savedFile)) return;
+      if (opOwner.db?.client.withMemberDatabase) {
+        const freshRow = opOwner.db.client.withMemberDatabase(sqlite => readSqliteSessionRowSync(sqlite, sessionId));
+        const freshResolved = resolveSessionSidecarWithSqliteSync(opOwner, sessionId, diskFileNow, freshRow, { allowCleanup: true });
+        if (freshResolved.kind !== 'committed' || !sameHostPendingDefaultSwitchRecord(freshResolved.record, saved)) {
+          return;
+        }
+      }
+      const nextVersion = startSessionVersion + 1;
+      const lineage: HostExplicitDefaultLineage = {
+        intentId: randomUUID(),
+        version: nextVersion,
+        baseline: saved.baseline,
+        targetAgentKind: saved.targetAgentKind,
+        model: saved.model,
+      };
+      const restoredIntent: TaggedPendingIntent = {
+        targetAgentKind: saved.targetAgentKind,
+        targetAgentDeviceId: null,
+        model: saved.model,
+        providerId: null,
+        ...(saved.effort ? { effort: saved.effort } : {}),
+        ...(saved.fastMode !== undefined ? { fastMode: saved.fastMode } : {}),
+        ...(typeof saved.thinking === 'boolean' ? { thinking: saved.thinking } : {}),
+        [HOST_EXPLICIT_DEFAULT_LINEAGE]: lineage,
+      };
+      const prevRestoreRev = opState.publicRevisions.get(sessionId) ?? 0;
+      opState.stagingVisibleOverride.set(sessionId, undefined);
+      opState.stagingRevisionOverride.set(sessionId, prevRestoreRev);
+      try {
+        const res = activeDualCommit.run(
+          {
+            sessionId,
+            owner: opOwner,
+            sidecarOp: { kind: 'none' },
+            assertAllowed: () => {},
+            committed: false,
+            inMemoryOnly: true,
+          },
+          () => basePendingSwitches.set(sessionId, restoredIntent),
+        );
+        if (res instanceof Promise) await res;
+        if (opState !== ownerState() || !sameHostDefaultOwnerIdentity(opOwner)) {
+          if (basePendingSwitches.get(sessionId) === restoredIntent) {
+            basePendingSwitches.forget(sessionId);
+          }
+          return;
+        }
+        opState.sessionVersions.set(sessionId, nextVersion);
+        opState.lineages.set(sessionId, lineage);
+        bumpPublicRevision(opState, sessionId);
+      } finally {
+        opState.stagingVisibleOverride.delete(sessionId);
+        opState.stagingRevisionOverride.delete(sessionId);
+      }
+    });
+  };
+
+  const executeClearForSessionSync = (
+    sessionId: string,
+    opState: HostDefaultRegistryState,
+    opOwner: HostDefaultOwnerIdentity | null,
+    opts?: { allowResolveInDoubt?: boolean },
+  ): void | Promise<void> => {
+    const currentBase = basePendingSwitches.get(sessionId);
+    const hadLineage = opState.lineages.has(sessionId);
+    const controllerAccess = getDeviceLinkInvokeContext()?.assertSessionModelSelectionAccess;
+    if (!opOwner) {
+      opState.lineages.delete(sessionId);
+      opState.sessionVersions.set(sessionId, (opState.sessionVersions.get(sessionId) ?? 0) + 1);
+      bumpPublicRevision(opState, sessionId);
+      return basePendingSwitches.clear(sessionId);
+    }
+    const assertClearAllowed = () => {
+      if (opState !== ownerState() || !sameHostDefaultOwnerIdentity(opOwner)) {
+        throwIpcError('PRECONDITION_FAILED', 'Account changed while clearing pending model switch');
+      }
+      controllerAccess?.();
+      assertNotHeldForChoiceWrite();
+    };
+    const diskFile = hostPendingDefaultStore.readStrictSessionFileSync(opOwner, sessionId);
+    const withMemberDatabase = opOwner.db?.client.withMemberDatabase;
+    if (withMemberDatabase) {
+      const sqliteRow = withMemberDatabase(sqlite => readSqliteSessionRowSync(sqlite, sessionId));
+      const sqliteHasClearable = Boolean(
+        sqliteRow
+        && (sqliteRow.status === 'active' || sqliteRow.status === 'archived')
+        && isClearableStoredSessionModelChoice(sqliteRow.pendingModelChoice),
+      );
+      if (diskFile !== null || sqliteHasClearable || hadLineage || currentBase?.persistedModelChoice) {
+        commitHostPendingSwitchStorageSync({
+          expectedOwner: opOwner,
+          sessionId,
+          sqliteOp: { kind: 'clear-if-present' },
+          sidecarOp: diskFile !== null ? { kind: 'clear' } : { kind: 'none' },
+          assertAllowed: assertClearAllowed,
+          allowResolveInDoubt: opts?.allowResolveInDoubt === true,
+        });
+      }
+      opState.lineages.delete(sessionId);
+      opState.sessionVersions.set(sessionId, (opState.sessionVersions.get(sessionId) ?? 0) + 1);
+      bumpPublicRevision(opState, sessionId);
+      if (basePendingSwitches.get(sessionId)) {
+        basePendingSwitches.forget(sessionId);
+      }
+      return undefined;
+    }
+    if (diskFile !== null) {
+      if (diskFile.transition && !opts?.allowResolveInDoubt) {
+        throw createHostSidecarError('in-doubt', `${diskFile.transition.kind}-unconfirmed`, undefined);
+      }
+      hostPendingDefaultStore.unlinkSessionFileSync(opOwner, sessionId, assertClearAllowed);
+    } else if (hadLineage) {
+      assertClearAllowed();
+    }
+    opState.lineages.delete(sessionId);
+    opState.sessionVersions.set(sessionId, (opState.sessionVersions.get(sessionId) ?? 0) + 1);
+    bumpPublicRevision(opState, sessionId);
+    if (currentBase && !currentBase.persistedModelChoice) {
+      basePendingSwitches.forget(sessionId);
+    }
+    return basePendingSwitches.clear(sessionId);
+  };
+
+  type SelectionWriteGuard = Parameters<ReturnType<typeof createPendingAgentSwitchRegistry>['set']>[2];
+  const pendingSwitches: ReturnType<typeof createPendingAgentSwitchRegistry> = {
+    restore: restorePendingSwitch,
+    canRememberRemoteSelection: basePendingSwitches.canRememberRemoteSelection,
+    get: (sessionId: string) => {
+      const st = ownerState();
+      if (st.stagingVisibleOverride.has(sessionId)) {
+        return st.stagingVisibleOverride.get(sessionId);
+      }
+      return basePendingSwitches.get(sessionId);
+    },
+    forget: (sessionId: string) => {
+      const st = ownerState();
+      st.lineages.delete(sessionId);
+      st.clearedScheduledBaselinePublish.delete(sessionId);
+      st.sessionVersions.set(sessionId, (st.sessionVersions.get(sessionId) ?? 0) + 1);
+      bumpPublicRevision(st, sessionId);
+      basePendingSwitches.forget(sessionId);
+    },
+    markModelGroupPick: (sessionId: string, pickedKey: string) => {
+      basePendingSwitches.markModelGroupPick(sessionId, pickedKey);
+    },
+    clearDeferredRoute: async (sessionId: string) => {
+      const cleared = await basePendingSwitches.clearDeferredRoute?.(sessionId) ?? false;
+      if (cleared) bumpPublicRevision(ownerState(), sessionId);
+      return cleared;
+    },
+    revision: (sessionId: string) => {
+      const st = ownerState();
+      if (st.stagingRevisionOverride.has(sessionId)) {
+        return st.stagingRevisionOverride.get(sessionId)!;
+      }
+      return st.publicRevisions.get(sessionId) ?? 0;
+    },
+    rememberBlockedLocalInput: async (sessionId, intent, clientId) => {
+      const st = ownerState();
+      const before = basePendingSwitches.revision?.(sessionId) ?? 0;
+      await basePendingSwitches.rememberBlockedLocalInput?.(sessionId, intent, clientId);
+      const after = basePendingSwitches.revision?.(sessionId) ?? 0;
+      if (st === ownerState() && after !== before) {
+        bumpPublicRevision(st, sessionId);
+      }
+    },
+    set: (sessionId: string, intent: PendingAgentSwitchIntent, guard?: SelectionWriteGuard) =>
+      runSerializedHostSwitch(sessionId, async () => {
+        const opState = ownerState();
+        const opOwner = captureHostDefaultOwnerIdentity();
+        const ctx = activeHostSwitchContext.getStore();
+        const switchCtx = ctx && ctx.sessionId === sessionId ? ctx : null;
+        const controllerAccess = getDeviceLinkInvokeContext()?.assertSessionModelSelectionAccess;
+
+        const assertSetAllowed = () => {
+          if (opState !== ownerState()) {
+            throwIpcError('PRECONDITION_FAILED', 'Account changed while saving default provider switch');
+          }
+          if (opOwner && !sameHostDefaultOwnerIdentity(opOwner)) {
+            throwIpcError('PRECONDITION_FAILED', 'Account changed while saving default provider switch');
+          }
+          switchCtx?.assertSelectionCurrent();
+          guard?.assertSelectionCurrent?.();
+          controllerAccess?.();
+          assertNotHeldForChoiceWrite();
+        };
+
+        const existingLineage = opState.lineages.get(sessionId);
+        const carriedLineage = readExplicitDefaultLineage(intent);
+        const isNewExplicitDefault = Boolean(
+          switchCtx
+          && switchCtx.explicitDefault
+          && switchCtx.beforeRow
+          && intent.providerId === null
+          && intent.sameAgentSelection !== true
+          && intent.targetAgentKind !== 'acp'
+          && (intent.targetAgentDeviceId === undefined || intent.targetAgentDeviceId === null)
+          && !intent.rememberRemoteSelection
+          && !intent.rememberLocalSelection
+          && isUserPendingAgentSwitchIntent(intent)
+          && !switchCtx.params.scheduledModelSwitch
+          && !switchCtx.params.providerGroupRelocation
+          && !switchCtx.params.preserveModelGroupBinding
+          && !switchCtx.params.modelGroupPickedKey
+          && !intent.localAutomationSwitch
+          && (!switchCtx.params.routeChangeAttribution || switchCtx.params.routeChangeAttribution.by === 'user')
+          && (!isDeviceLinkInvoke() || readDeviceLinkModelSelectionOrigin() === 'owner'),
+        );
+        const isAxisUpdateOfExplicitDefault = Boolean(
+          !switchCtx
+          && carriedLineage
+          && existingLineage
+          && carriedLineage.intentId === existingLineage.intentId
+          && intent.providerId === null
+          && intent.sameAgentSelection !== true
+          && intent.targetAgentKind !== 'acp'
+          && intent.targetAgentKind === existingLineage.targetAgentKind
+          && intent.model === existingLineage.model
+          && (intent.targetAgentDeviceId === undefined || intent.targetAgentDeviceId === null)
+          && !intent.rememberRemoteSelection
+          && !intent.rememberLocalSelection
+          && isUserPendingAgentSwitchIntent(intent)
+          && !intent.localAutomationSwitch,
+        );
+        const persistExplicitDefault = isNewExplicitDefault || isAxisUpdateOfExplicitDefault;
+        const prevBaseIntent = basePendingSwitches.get(sessionId);
+
+        if (persistExplicitDefault || switchCtx || intent.configStaged !== true) {
+          if (persistExplicitDefault || switchCtx) {
+            assertSetAllowed();
+          }
+        }
+
+        const nextVersion = (opState.sessionVersions.get(sessionId) ?? 0) + 1;
+        let nextLineage: HostExplicitDefaultLineage | null = null;
+        let intentToStore: TaggedPendingIntent = intent;
+        let sidecarOp: HostSidecarOp = { kind: 'none' };
+
+        if (persistExplicitDefault) {
+          if (!opOwner) {
+            throwIpcError('PRECONDITION_FAILED', 'Account session unavailable while saving default provider switch');
+          }
+          const baseline = isNewExplicitDefault
+            ? {
+                agentKind: switchCtx!.beforeRow!.agentKind,
+                model: switchCtx!.beforeRow!.model ?? null,
+                providerId: switchCtx!.beforeRow!.providerId ?? null,
+                updatedAt: switchCtx!.beforeRow!.updatedAt,
+              }
+            : existingLineage!.baseline;
+          nextLineage = {
+            intentId: isAxisUpdateOfExplicitDefault ? existingLineage!.intentId : randomUUID(),
+            version: nextVersion,
+            baseline,
+            targetAgentKind: intent.targetAgentKind as AgentKind,
+            model: intent.model,
+          };
+          intentToStore = Object.assign(intent, { [HOST_EXPLICIT_DEFAULT_LINEAGE]: nextLineage });
+          sidecarOp = {
+            kind: 'write',
+            record: {
+              targetAgentKind: nextLineage.targetAgentKind,
+              model: nextLineage.model,
+              ...(intentToStore.effort ? { effort: intentToStore.effort } : {}),
+              ...(intentToStore.fastMode !== undefined ? { fastMode: intentToStore.fastMode } : {}),
+              ...(typeof intentToStore.thinking === 'boolean' ? { thinking: intentToStore.thinking } : {}),
+              baseline: nextLineage.baseline,
+            },
+          };
+        } else {
+          if (carriedLineage) {
+            delete (intent as TaggedPendingIntent)[HOST_EXPLICIT_DEFAULT_LINEAGE];
+          }
+          if (opOwner && intent.configStaged !== true) {
+            sidecarOp = { kind: 'clear' };
+          }
+        }
+
+        const allowResolveInDoubt = Boolean(
+          (
+            switchCtx
+            && isUserPendingAgentSwitchIntent(intent)
+            && !switchCtx.params.configStaged
+            && !switchCtx.params.scheduledModelSwitch
+            && !switchCtx.params.providerGroupRelocation
+            && !intent.localAutomationSwitch
+            && (!switchCtx.params.routeChangeAttribution || switchCtx.params.routeChangeAttribution.by === 'user')
+          )
+          || (
+            activeUserSetModelReselect.getStore() === sessionId
+            && isUserPendingAgentSwitchIntent(intent)
+            && !intent.localAutomationSwitch
+          ),
+        );
+        const dualContext: HostDualCommitContext | null = opOwner
+          ? {
+              sessionId,
+              owner: opOwner,
+              sidecarOp,
+              assertAllowed: assertSetAllowed,
+              allowResolveInDoubt,
+              committed: false,
+            }
+          : null;
+
+        const prevRevision = opState.publicRevisions.get(sessionId) ?? 0;
+        opState.stagingVisibleOverride.set(sessionId, prevBaseIntent);
+        opState.stagingRevisionOverride.set(sessionId, prevRevision);
+        let baseMutated = false;
+        try {
+          const baseRes = activeDualCommit.run(
+            dualContext,
+            () => basePendingSwitches.set(sessionId, intentToStore, guard),
+          );
+          if (baseRes instanceof Promise) await baseRes;
+          baseMutated = true;
+
+          if (dualContext && !dualContext.committed) {
+            if (dualContext.sidecarOp.kind !== 'none') {
+              const sqliteOp: HostSqliteChoiceOp = dualContext.sidecarOp.kind === 'write'
+                && dualContext.owner.db?.client.withMemberDatabase
+                ? { kind: 'verify-null' }
+                : { kind: 'none' };
+              commitHostPendingSwitchStorageSync({
+                expectedOwner: dualContext.owner,
+                sessionId,
+                sqliteOp,
+                sidecarOp: dualContext.sidecarOp,
+                assertAllowed: assertSetAllowed,
+                allowResolveInDoubt: dualContext.allowResolveInDoubt,
+                onPartialSqliteCleared: () => { dualContext.partialSqliteCleared = true; },
+              });
+              dualContext.committed = true;
+            } else if (switchCtx) {
+              assertSetAllowed();
+            }
+          }
+
+          if (opState === ownerState()) {
+            opState.sessionVersions.set(sessionId, nextVersion);
+            opState.clearedScheduledBaselinePublish.delete(sessionId);
+            if (nextLineage) opState.lineages.set(sessionId, nextLineage);
+            else opState.lineages.delete(sessionId);
+            bumpPublicRevision(opState, sessionId);
+          }
+        } catch (error) {
+          if (dualContext?.partialSqliteCleared) {
+            if (opState === ownerState()) {
+              basePendingSwitches.forget(sessionId);
+              opState.lineages.delete(sessionId);
+              opState.sessionVersions.set(sessionId, (opState.sessionVersions.get(sessionId) ?? 0) + 1);
+              bumpPublicRevision(opState, sessionId);
+            }
+          } else {
+            if (baseMutated && !dualContext?.committed) {
+              await rollbackInMemoryBasePendingSwitch(sessionId, prevBaseIntent, opState, opOwner);
+            }
+            if (opState === ownerState()) {
+              if (existingLineage) opState.lineages.set(sessionId, existingLineage);
+              else opState.lineages.delete(sessionId);
+            }
+          }
+          throw error;
+        } finally {
+          opState.stagingVisibleOverride.delete(sessionId);
+          opState.stagingRevisionOverride.delete(sessionId);
+        }
+      }),
+    clear: (sessionId: string) => {
+      const opState = ownerState();
+      const opOwner = captureHostDefaultOwnerIdentity();
+      const allowResolveInDoubt = activeUserSetModelReselect.getStore() === sessionId;
+      if (!opState.stagingLocks.has(sessionId)) {
+        return executeClearForSessionSync(sessionId, opState, opOwner, { allowResolveInDoubt });
+      }
+      return runSerializedHostSwitch(sessionId, async () => {
+        const res = executeClearForSessionSync(sessionId, ownerState(), captureHostDefaultOwnerIdentity(), { allowResolveInDoubt });
+        if (res instanceof Promise) await res;
+      });
+    },
+    clearIfRevision: (sessionId: string, expectedRevision: number) =>
+      runSerializedHostSwitch(sessionId, async () => {
+        const opState = ownerState();
+        const opOwner = captureHostDefaultOwnerIdentity();
+        if ((opState.publicRevisions.get(sessionId) ?? 0) !== expectedRevision) return null;
+        const currentBaseRev = basePendingSwitches.revision?.(sessionId) ?? 0;
+        const prevBaseIntent = basePendingSwitches.get(sessionId);
+        const prevLineage = opState.lineages.get(sessionId);
+        if (!opOwner) {
+          const clearedRev = await basePendingSwitches.clearIfRevision?.(sessionId, currentBaseRev) ?? null;
+          if (clearedRev !== null) {
+            opState.lineages.delete(sessionId);
+            opState.sessionVersions.set(sessionId, (opState.sessionVersions.get(sessionId) ?? 0) + 1);
+            return bumpPublicRevision(opState, sessionId);
+          }
+          return null;
+        }
+        const assertClearAllowed = () => {
+          if (opState !== ownerState() || !sameHostDefaultOwnerIdentity(opOwner)) {
+            throwIpcError('PRECONDITION_FAILED', 'Account changed while clearing pending model switch');
+          }
+          assertNotHeldForChoiceWrite();
+        };
+        const prevDiskFile = hostPendingDefaultStore.readStrictSessionFileSync(opOwner, sessionId);
+        if (prevDiskFile?.transition) {
+          const sqliteRow = opOwner.db?.client.withMemberDatabase
+            ? opOwner.db.client.withMemberDatabase(sqlite => readSqliteSessionRowSync(sqlite, sessionId))
+            : null;
+          resolveSessionSidecarWithSqliteSync(opOwner, sessionId, prevDiskFile, sqliteRow, { allowCleanup: false });
+        }
+        const sidecarOp: HostSidecarOp = prevDiskFile !== null ? { kind: 'clear' } : { kind: 'none' };
+        const dualContext: HostDualCommitContext = {
+          sessionId,
+          owner: opOwner,
+          sidecarOp,
+          assertAllowed: assertClearAllowed,
+          committed: false,
+        };
+        opState.stagingVisibleOverride.set(sessionId, prevBaseIntent);
+        opState.stagingRevisionOverride.set(sessionId, expectedRevision);
+        let clearedRev: number | null = null;
+        try {
+          if (!prevBaseIntent?.persistedModelChoice && prevDiskFile !== null) {
+            commitHostPendingSwitchStorageSync({
+              expectedOwner: opOwner,
+              sessionId,
+              sqliteOp: { kind: 'none' },
+              sidecarOp,
+              assertAllowed: assertClearAllowed,
+            });
+            dualContext.committed = true;
+          }
+          const res = activeDualCommit.run(
+            dualContext,
+            () => basePendingSwitches.clearIfRevision?.(sessionId, currentBaseRev) ?? null,
+          );
+          clearedRev = res instanceof Promise ? await res : res;
+          if (clearedRev === null) {
+            if (
+              dualContext.committed
+              && prevDiskFile !== null
+              && !deps.inputQueue.isHeldForDesktop()
+              && !deps.inputQueue.profileHoldReason?.()
+              && sameHostDefaultOwnerIdentity(opOwner)
+            ) {
+              try {
+                hostPendingDefaultStore.writeSessionFileSync(opOwner, sessionId, prevDiskFile, false);
+              } catch {}
+            }
+            return null;
+          }
+          if (opState === ownerState()) {
+            opState.lineages.delete(sessionId);
+            opState.sessionVersions.set(sessionId, (opState.sessionVersions.get(sessionId) ?? 0) + 1);
+            return bumpPublicRevision(opState, sessionId);
+          }
+          return clearedRev;
+        } catch (error) {
+          if (
+            dualContext.committed
+            && !prevBaseIntent?.persistedModelChoice
+            && prevDiskFile !== null
+            && !deps.inputQueue.isHeldForDesktop()
+            && !deps.inputQueue.profileHoldReason?.()
+            && sameHostDefaultOwnerIdentity(opOwner)
+          ) {
+            try {
+              hostPendingDefaultStore.writeSessionFileSync(opOwner, sessionId, prevDiskFile, false);
+            } catch {}
+          }
+          if (opState === ownerState() && prevLineage) {
+            opState.lineages.set(sessionId, prevLineage);
+          }
+          throw error;
+        } finally {
+          opState.stagingVisibleOverride.delete(sessionId);
+          opState.stagingRevisionOverride.delete(sessionId);
+        }
+      }),
+  };
   const imVendorOptions = new Set<(id: string) => Record<string, unknown> | undefined>();
   const settlement: ReturnType<typeof createHostTurnSettlement> = createHostTurnSettlement({
     open: () => deps.inputQueue.canSettleTurnControls(),
@@ -309,6 +2024,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     scope === null || broadcastTap.isDataOwnerBroadcastScopeCurrent?.(scope) !== false;
   const broadcastSessionPatched: SessionRuntimeSelectionPorts['broadcastSessionPatched'] = (sessionId, patch, ownerScope) => {
     if (ownerScope !== undefined && !isOwnerScopeCurrent(ownerScope ?? null)) return;
+    const publishGuard = activeRowRoutePublishGuard.getStore();
+    if (publishGuard && !publishGuard()) return;
     deps.publish({ type: 'session_changed', sessionId, patch });
   };
   const providerService: SessionRuntimeSelectionPorts['getDesktopProviderService'] =
@@ -360,7 +2077,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   }));
   const sessionRuntimeCleanup = createSessionRuntimeCleanup(explicitPorts<Parameters<typeof createSessionRuntimeCleanup>[0]>({
     cancelDeferredQuietArchive: sessionId => deps.inputQueue.cancelDeferredQuietArchive(sessionId),
-    forgetPendingModelSelection: (sessionId) => pendingSwitches.forget(sessionId),
+    forgetPendingModelSelection: (sessionId) => {
+      pendingSwitches.forget(sessionId);
+      clearSidecarOnSessionCleanup(sessionId);
+    },
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchService.clearDeferredSelection(sessionId),
     cancelPendingRemoteStart: () => {},
     cancelWorktreeProvisioning: sessionId => deps.cancelWorktreeProvisioning?.(sessionId),
@@ -368,10 +2088,190 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionRuntimeProjection,
     log: deps.log,
   }));
-  const updateScheduledPreference = createUpdateScheduledPreference(explicitPorts<Parameters<typeof createUpdateScheduledPreference>[0]>({
+  const rawUpdateScheduledPreference = createUpdateScheduledPreference(explicitPorts<Parameters<typeof createUpdateScheduledPreference>[0]>({
     broadcastSessionRuntimeProjection,
     onBaselineCleared: undefined,
   }));
+  const readParseableScheduledBaselineRaw = async (sessionId: string): Promise<string | null> => {
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!snapshot) return null;
+    const [row] = await snapshot.client.drizzle
+      .select({ baseline: sessions.scheduledModelBaseline })
+      .from(sessions)
+      .where(eq(sessions.id, sessionId))
+      .limit(1);
+    const raw = row?.baseline ?? null;
+    return raw && parseScheduledModelBaseline(raw) ? raw : null;
+  };
+  const isLandedChoiceConsistent = (
+    currentPendingChoice: string | null,
+    expectedPendingChoice: string,
+  ): boolean => {
+    const parsedPost = parseSessionModelChoice(currentPendingChoice);
+    if (!parsedPost) return true;
+    if (parsedPost.choice.kind !== 'applied') return false;
+    const parsedExpected = parseSessionModelChoice(expectedPendingChoice);
+    return !parsedExpected || parsedPost.revision === parsedExpected.revision;
+  };
+  const recordClearedScheduledBaselineIfLanded = async (
+    opState: HostDefaultRegistryState,
+    sessionId: string,
+    candidate: HostClearedScheduledBaselineEntry,
+  ): Promise<void> => {
+    if (
+      opState !== ownerState()
+      || !sameHostDefaultOwnerIdentity(candidate.owner)
+      || !isOwnerScopeCurrent(candidate.ownerScope)
+      || deps.inputQueue.isHeldForDesktop()
+      || Boolean(deps.inputQueue.profileHoldReason?.())
+    ) {
+      return;
+    }
+    const dbSnapshot = getCurrentDbClientSnapshot();
+    if (!dbSnapshot || dbSnapshot !== candidate.owner.db) return;
+    const [row] = await dbSnapshot.client.drizzle
+      .select({
+        status: sessions.status,
+        scheduledModelBaseline: sessions.scheduledModelBaseline,
+        pendingModelChoice: sessions.pendingModelChoice,
+      })
+      .from(sessions)
+      .where(eq(sessions.id, sessionId))
+      .limit(1);
+    if (!row || row.status === 'deleted' || row.scheduledModelBaseline !== null) return;
+    if (!isLandedChoiceConsistent(row.pendingModelChoice, candidate.expectedPendingChoice)) return;
+    if (opState !== ownerState() || !sameHostDefaultOwnerIdentity(candidate.owner)) return;
+    opState.clearedScheduledBaselinePublish.set(sessionId, {
+      owner: candidate.owner,
+      ownerScope: candidate.ownerScope,
+      previousBaselineRaw: candidate.previousBaselineRaw,
+      expectedPendingChoice: candidate.expectedPendingChoice,
+    });
+  };
+  const runModelChoiceCommitTrackingScheduledBaseline = async <T>(
+    sessionId: string,
+    commit: SessionModelChoiceCommit | undefined,
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    if (!commit || commit.scheduledBaseline === null) return work();
+    const opState = ownerState();
+    const opOwner = captureHostDefaultOwnerIdentity();
+    const ownerScope = captureOwnerScope();
+    if (!opOwner?.db) return work();
+    const previousBaselineRaw = await readParseableScheduledBaselineRaw(sessionId);
+    if (!previousBaselineRaw) return work();
+    const result = await work();
+    await recordClearedScheduledBaselineIfLanded(opState, sessionId, {
+      owner: opOwner,
+      ownerScope,
+      previousBaselineRaw,
+      expectedPendingChoice: commit.expected,
+    });
+    return result;
+  };
+  const withModelChoiceLandingTracking = async <T>(
+    sessionId: string,
+    commit: SessionModelChoiceCommit | undefined,
+    assertAllowed: (() => void) | undefined,
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    if (!commit || commit.scheduledBaseline === null) return work();
+    const opState = ownerState();
+    const opOwner = captureHostDefaultOwnerIdentity();
+    const ownerScope = captureOwnerScope();
+    if (!opOwner?.db) return work();
+    const previousBaselineRaw = await readParseableScheduledBaselineRaw(sessionId);
+    if (!previousBaselineRaw) return work();
+    const landingContext: HostModelChoiceLandingContext = {
+      sessionId,
+      owner: opOwner,
+      ownerScope,
+      previousBaselineRaw,
+      expectedPendingChoice: commit.expected,
+      published: false,
+      assertAllowed,
+    };
+    const result = await activeModelChoiceLanding.run(landingContext, work);
+    if (!landingContext.published) {
+      await recordClearedScheduledBaselineIfLanded(opState, sessionId, landingContext);
+    }
+    return result;
+  };
+  const updateScheduledPreference: typeof rawUpdateScheduledPreference = async (
+    sessionId,
+    patch,
+    expectedBaseline,
+  ) => {
+    const opState = ownerState();
+    const pendingPublish =
+      patch === null && expectedBaseline === undefined
+        ? opState.clearedScheduledBaselinePublish.get(sessionId) ?? null
+        : null;
+    const storeLanding =
+      patch === null && expectedBaseline === undefined
+        ? activeModelChoiceLanding.getStore()
+        : null;
+    const matchingLanding =
+      storeLanding && storeLanding.sessionId === sessionId && !storeLanding.published
+        ? storeLanding
+        : null;
+    const landingCandidate = pendingPublish ?? matchingLanding;
+    const hadParseableBaselineBefore = landingCandidate
+      ? Boolean(await readParseableScheduledBaselineRaw(sessionId))
+      : false;
+    const updated = await rawUpdateScheduledPreference(sessionId, patch, expectedBaseline);
+    if (pendingPublish && opState.clearedScheduledBaselinePublish.get(sessionId) === pendingPublish) {
+      opState.clearedScheduledBaselinePublish.delete(sessionId);
+    }
+    if (!updated || hadParseableBaselineBefore || !landingCandidate) {
+      return updated;
+    }
+    const assertLandingAllowed = matchingLanding?.assertAllowed;
+    const canPublishRowRoute = (): boolean => {
+      if (
+        opState !== ownerState()
+        || !sameHostDefaultOwnerIdentity(landingCandidate.owner)
+        || !isOwnerScopeCurrent(landingCandidate.ownerScope)
+        || deps.inputQueue.isHeldForDesktop()
+        || Boolean(deps.inputQueue.profileHoldReason?.())
+      ) {
+        return false;
+      }
+      const snapshot = getCurrentDbClientSnapshot();
+      if (!snapshot || snapshot !== landingCandidate.owner.db) return false;
+      try {
+        assertLandingAllowed?.();
+        getDeviceLinkInvokeContext()?.assertSessionModelSelectionAccess?.();
+      } catch {
+        return false;
+      }
+      return true;
+    };
+    if (!canPublishRowRoute()) return updated;
+    const [postRow] = await landingCandidate.owner.db!.client.drizzle
+      .select({
+        status: sessions.status,
+        scheduledModelBaseline: sessions.scheduledModelBaseline,
+        pendingModelChoice: sessions.pendingModelChoice,
+      })
+      .from(sessions)
+      .where(eq(sessions.id, sessionId))
+      .limit(1);
+    if (!postRow || postRow.status === 'deleted' || postRow.scheduledModelBaseline !== null) {
+      return updated;
+    }
+    if (!isLandedChoiceConsistent(postRow.pendingModelChoice, landingCandidate.expectedPendingChoice)) {
+      return updated;
+    }
+    if (!canPublishRowRoute()) return updated;
+    if (matchingLanding) matchingLanding.published = true;
+    opState.clearedScheduledBaselinePublish.delete(sessionId);
+    await activeRowRoutePublishGuard.run(
+      canPublishRowRoute,
+      () => broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true }),
+    );
+    return updated;
+  };
   const retireScheduledBaseline = createRetireScheduledBaseline(explicitPorts<Parameters<typeof createRetireScheduledBaseline>[0]>({
     broadcastSessionRuntimeProjection,
     resolvePermissionMode: (target, savedMode) => {
@@ -390,7 +2290,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   }));
   const applySessionRuntimeSelection: Parameters<typeof createSelectSameAgentModel>[0]['applySessionRuntimeSelection'] =
     (sessionId, model, providerId, selection, options) =>
-      handleSetModel(sessionId, model, providerId, undefined, selection, options);
+      withModelChoiceLandingTracking(
+        sessionId,
+        options?.modelChoiceCommit,
+        options?.assertSelectionCurrent,
+        () => handleSetModel(sessionId, model, providerId, undefined, selection, options),
+      );
   const canApplyAutomaticRuntimeSelection = createCanApplyAutomaticRuntimeSelection(explicitPorts<Parameters<typeof createCanApplyAutomaticRuntimeSelection>[0]>({ agentSwitchPending: pendingSwitches }));
   const coordinatorRoute: Pick<AgentInputCoordinator, 'refreshQueuedRoute'> = {
     refreshQueuedRoute: (...args) => deps.inputQueue.refreshQueuedRoute(...args),
@@ -462,7 +2367,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = explicitPorts<MakerSessionAgentSwitchHandlerDeps>({
     resolveProviderGroupTarget: undefined,
     clearProviderGroupBinding: undefined,
-    assertStoredLocalModelAvailable: undefined,
+    assertStoredLocalModelAvailable: async (agent, model, providerId) =>
+      assertStoredLocalModelAvailable(await deps.listProviderViews(), agent, model, providerId),
     assertAgentDeviceRouteUsable: undefined,
     describeAgentDevice: undefined,
     cancelPendingRemoteStart: undefined,
@@ -525,8 +2431,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId, targetProviderId) =>
       findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId, targetProviderId),
     applyAgentSwitchToDb: createAgentSwitchDbApply(
-      (sessionId, patch, commit, admission) => applyAgentSwitchToSessionRowWithPorts(sessionId, patch,
-        { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }, commit, admission),
+      (sessionId, patch, commit, admission) =>
+        runModelChoiceCommitTrackingScheduledBaseline(
+          sessionId,
+          commit,
+          () => applyAgentSwitchToSessionRowWithPorts(sessionId, patch,
+            { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }, commit, admission),
+        ),
       deps.resolveConfiguredContextWindow,
     ),
     setSessionProvider,
@@ -622,10 +2533,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     }),
     log: deps.log,
   }));
-  const persistSessionFields: SessionRuntimeSelectionPorts['persistSessionFields'] = (sessionId, patch, options) => persistSessionFieldsWith(explicitPorts<Parameters<typeof persistSessionFieldsWith>[0]>({
-    captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
-    applyContextWindowBudget: () => contextWindowBudgetReconcile.sessionContextWindowBudgetApplier,
-  }), sessionId, patch, options);
+  const persistSessionFields: SessionRuntimeSelectionPorts['persistSessionFields'] = (sessionId, patch, options) =>
+    runModelChoiceCommitTrackingScheduledBaseline(
+      sessionId,
+      options?.modelChoiceCommit,
+      () => persistSessionFieldsWith(explicitPorts<Parameters<typeof persistSessionFieldsWith>[0]>({
+        captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
+        applyContextWindowBudget: () => contextWindowBudgetReconcile.sessionContextWindowBudgetApplier,
+      }), sessionId, patch, options),
+    );
   function readUsableAgentDeviceCatalog(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
     if (!deps.agentLocation) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution');
     return deps.agentLocation.readRuntimeCatalog(deviceId, agent, model, providerId, true);
@@ -635,7 +2551,153 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     return resolveDeviceHandoffWindow(catalog, deviceId, agent, model, providerId);
   }
   const wakeAfterSelection = (sessionId: string) => wakeSessionInputAfterCredentialSwitchWith(accessPorts(), sessionId);
-  const reconcileBotModelRoute = { acceptTaskChoice: async () => {} };
+  const captureBotRouteOwnerEpoch = () => {
+    const active = getActiveAppSession();
+    return `${active.dataOwnerId ?? ''}:${active.generation}`;
+  };
+  const isSessionIdleForBotRoute = (sessionId: string) =>
+    !deps.inputQueue.isTurnRunning(sessionId) && deps.getMakerIfReady()?.getSession(sessionId)?.isTurnRunning() !== true;
+  const botModelReconciler = deps.botModelChain
+    ? createBotModelRouteReconciler({
+        ownerEpoch: captureBotRouteOwnerEpoch,
+        applied: createBotRouteAppliedStore(() => ownerScopedUserDataPath(), {
+          ownerEpoch: captureBotRouteOwnerEpoch,
+        }),
+        onSelectionAccepted: (sessionId, expectedBaseline) => updateScheduledPreference(sessionId, null, expectedBaseline),
+        withSessionLock: withSendToSessionLock,
+        read: async (sessionId, purpose) => {
+          const snapshot = getCurrentDbClientSnapshot();
+          if (!snapshot) return null;
+          const [row] = await snapshot.client.drizzle.select({
+            capabilitiesJson: botProfileVersions.capabilitiesJson,
+            botId: botSessionLinks.botId,
+            role: botSessionLinks.role,
+            agentKind: sessions.agentKind,
+            agentDeviceId: sessions.agentDeviceId,
+            model: sessions.model,
+            providerId: sessions.providerId,
+            effort: sessions.effort,
+            fastMode: sessions.fastMode,
+            scheduledModelBaseline: sessions.scheduledModelBaseline,
+          }).from(botSessionLinks)
+            .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+            .innerJoin(botProfileVersions, and(
+              eq(botProfileVersions.botId, botProfiles.id),
+              eq(botProfileVersions.version, botProfiles.currentVersion),
+            ))
+            .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+            .where(and(
+              eq(botSessionLinks.sessionId, sessionId),
+              inArray(botSessionLinks.role, ['canonical', 'group', 'channel', 'thread', 'routine']),
+              isNull(botSessionLinks.archivedAt),
+              purpose === 'preview'
+                ? inArray(botProfiles.status, ['active', 'paused'])
+                : eq(botProfiles.status, 'active'),
+              eq(sessions.source, 'bot'),
+              eq(sessions.status, 'active'),
+            )).limit(1);
+          if (!row) return null;
+          const shadowed = () => deps.botModelChain?.isShadowed?.(row.botId) === true;
+          if (purpose === 'apply' && shadowed()) return null;
+          let parsedConfig: unknown = {};
+          try {
+            parsedConfig = JSON.parse(row.capabilitiesJson);
+          } catch {
+            parsedConfig = {};
+          }
+          const selection = await deps.botModelChain!.readEffectiveBotModelSelection(parsedConfig);
+          await restorePendingSwitch(sessionId);
+          const control = getSessionRuntimeControlSnapshot(sessionId);
+          const intent = pendingSwitches.get(sessionId);
+          const live = deps.getMakerIfReady()?.getSession(sessionId);
+          const currentAgentKind = live?.agentKind ?? dbToMakerEngineKind(row.agentKind);
+          const isPluginEngine = currentAgentKind === 'acp';
+          return {
+            chain: selection.chain,
+            scheduledModelBaseline: row.scheduledModelBaseline,
+            followsCindyDefault: selection.followsCindyDefault,
+            localOnly: true,
+            isReadOnlyCopy: shadowed,
+            current: {
+              agentDeviceId: row.agentDeviceId,
+              agentKind: currentAgentKind,
+              model: isPluginEngine && row.model === PLUGIN_ENGINE_DEFAULT_MODEL ? row.model : live?.model ?? row.model ?? '',
+              providerId: !isPluginEngine && live && hasSessionProvider(sessionId)
+                ? getSessionProvider(sessionId) ?? null : row.providerId,
+              effort: (!isPluginEngine && live ? getSessionEffort(sessionId) : row.effort) ?? null,
+              fastMode: isPluginEngine ? false : (live ? getSessionFastMode(sessionId) : (row.fastMode ?? false)),
+            },
+            hasRuntimeOverride: control.effectiveOverride !== null || control.pending !== null || !!intent,
+            hasTaskChoice: (!!intent && intent.configStaged !== true && !intent.localAutomationSwitch)
+              || control.pending?.source === 'agent',
+            next: intent ? {
+              agentDeviceId: intent.targetAgentDeviceId === undefined ? row.agentDeviceId : intent.targetAgentDeviceId,
+              agentKind: intent.targetAgentKind,
+              model: intent.model,
+              providerId: intent.providerId ?? null,
+              effort: intent.effort ?? null,
+              fastMode: intent.fastMode ?? false,
+            } : control.pending?.profile ?? control.effectiveOverride ?? undefined,
+          };
+        },
+        apply: createBotModelRouteApplier({
+          stage: async (sessionId, route, current) => {
+            if (route.agentDeviceId) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution');
+            const crossEngine = route.agentKind !== current.agentKind
+              || (route.agentKind === 'acp' && route.providerId !== current.providerId);
+            if (crossEngine) {
+              const switched = await performSessionAgentSwitch(agentSwitchDeps, {
+                sessionId,
+                targetAgentKind: route.agentKind,
+                agentDeviceId: null,
+                model: route.model,
+                providerId: route.providerId,
+                effort: route.effort,
+                fastMode: route.fastMode,
+                configStaged: true,
+              });
+              if (switched.sameEngineSuperseded) throw new Error('The model selection was superseded');
+            } else {
+              await applyWithVerifiedModelWindow(confirmedContextWindow =>
+                applySessionRuntimeSelection(
+                  sessionId,
+                  route.model,
+                  route.providerId,
+                  {
+                    effort: route.effort as SessionRuntimeProfile['effort'],
+                    fastMode: route.fastMode,
+                    ...(confirmedContextWindow === undefined ? {} : { confirmedContextWindow }),
+                  },
+                  { source: 'user', deferWhileRunning: true, sessionLockHeld: true, configStaged: true },
+                ));
+            }
+          },
+          isIdle: isSessionIdleForBotRoute,
+          applyPendingSwitch: async (sessionId) => {
+            const staged = pendingSwitches.get(sessionId);
+            try {
+              await applyPendingPick(sessionId, { routeLockHeld: true }, undefined, pendingSwitches.revision?.(sessionId), true);
+            } catch (error) {
+              if (staged?.configStaged && pendingSwitches.get(sessionId) === staged) {
+                await pendingSwitches.clear(sessionId);
+                void broadcastSessionRuntimeProjection(sessionId).catch(() => {});
+              }
+              throw error;
+            }
+          },
+          hasPendingSwitch: (sessionId) => !!pendingSwitches.get(sessionId),
+          onApplied: async (sessionId) => { await updateScheduledPreference(sessionId, null); },
+        }),
+      })
+    : null;
+  const reconcileBotModelRoute = botModelReconciler ?? Object.assign(
+    async (_sessionId: string) => {},
+    {
+      acceptTaskChoice: async () => {},
+      invalidate: () => {},
+      profileChanged: async () => {},
+    },
+  );
   const applyAgentDeviceRuntimeSelection = createAgentDeviceRuntimeSelection(() => ({
     maker: maker(), agentSwitchPending: pendingSwitches, assertAgentDeviceRouteUsable, readUsableAgentDeviceCatalog,
     agentSwitchDeps, wakeSessionInputAfterCredentialSwitch: wakeAfterSelection,
@@ -838,16 +2900,44 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             const select = createHandleSetModel(() => ({
               ...ports(), rehydrateColdPiRuntimeForWindowVerification: bindColdPiRehydration(bindRehydrated, check, routeSignal),
             }));
-            return select(id, model, provider, undefined, selection, {
-              ...selectionOptions,
-              assertSelectionCurrent: () => { check(); selectionOptions?.assertSelectionCurrent?.(); },
-              beforeMutation: async () => { await selectionOptions?.beforeMutation?.(); check(); },
-            });
+            return withModelChoiceLandingTracking(
+              id,
+              selectionOptions?.modelChoiceCommit,
+              () => { check(); selectionOptions?.assertSelectionCurrent?.(); },
+              () => select(id, model, provider, undefined, selection, {
+                ...selectionOptions,
+                assertSelectionCurrent: () => { check(); selectionOptions?.assertSelectionCurrent?.(); },
+                beforeMutation: async () => { await selectionOptions?.beforeMutation?.(); check(); },
+              }),
+            );
           }, options?.routeLockHeld),
       }),
       closeSession: (...args) => { check(); return agentSwitchDeps.closeSession(...args); },
       applyAgentSwitchToDb: (...args) => { check(); return agentSwitchDeps.applyAgentSwitchToDb(...args); },
     };
+    const stagedBeforeApply = pendingSwitches.get(sessionId);
+    const stagedBeforeApplyIsHostDefault = isHostExplicitDefaultIntent(sessionId, stagedBeforeApply);
+    if (
+      stagedBeforeApply
+      && stagedBeforeApplyIsHostDefault
+      && stagedBeforeApply.providerId === null
+      && stagedBeforeApply.targetAgentKind !== 'acp'
+      && (expectedRevision === undefined || (pendingSwitches.revision?.(sessionId) ?? 0) === expectedRevision)
+    ) {
+      check();
+      const providers = await deps.listProviderViews();
+      check();
+      if (pendingSwitches.get(sessionId) === stagedBeforeApply) {
+        try {
+          assertHostDynamicDefaultModelAvailable(providers, stagedBeforeApply.targetAgentKind, stagedBeforeApply.model);
+        } catch (error) {
+          stagedBeforeApply.preparation = 'failed';
+          stagedBeforeApply.preparationError = error instanceof Error ? error.message : String(error);
+          broadcastSessionPatched(sessionId, { agentSwitchIntent: projectPendingAgentSwitchIntent(stagedBeforeApply) });
+          throw error;
+        }
+      }
+    }
     try {
       await applyPendingAgentSwitchIfIdle(selectionDeps, sessionId, {
         signal: options?.signal, nextInputChars: options?.nextInputChars, expectedRevision, bootstrapAfterSwitch,
@@ -863,6 +2953,27 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       throw error;
     }
     if (rejected) throw rejected.cause;
+    if (stagedBeforeApply && stagedBeforeApplyIsHostDefault && !pendingSwitches.get(sessionId)) {
+      const carried = readExplicitDefaultLineage(stagedBeforeApply);
+      const curOwner = captureHostDefaultOwnerIdentity();
+      if (carried && curOwner && !deps.inputQueue.isHeldForDesktop() && !deps.inputQueue.profileHoldReason?.()) {
+        try {
+          hostPendingDefaultStore.commitClearIfCommittedMatchesSync(curOwner, sessionId, {
+            targetAgentKind: carried.targetAgentKind,
+            model: carried.model,
+            ...(stagedBeforeApply.effort ? { effort: stagedBeforeApply.effort } : {}),
+            ...(stagedBeforeApply.fastMode !== undefined ? { fastMode: stagedBeforeApply.fastMode } : {}),
+            ...(typeof stagedBeforeApply.thinking === 'boolean' ? { thinking: stagedBeforeApply.thinking } : {}),
+            baseline: carried.baseline,
+          });
+        } catch (error) {
+          deps.log.warn('host pending default switch post-apply cleanup failed', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }
   }
 
   const settleRuntimeControl = createPendingSessionRuntimeControlSettlement(explicitPorts<Parameters<typeof createPendingSessionRuntimeControlSettlement>[0]>({
@@ -883,11 +2994,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   }));
   applyPiPendingSelection = createApplyPiPendingSelection(explicitPorts<Parameters<typeof createApplyPiPendingSelection>[0]>({ handleSetModel }));
-  const readSessionRuntimeProfiles = createReadSessionRuntimeProfiles(explicitPorts<Parameters<typeof createReadSessionRuntimeProfiles>[0]>({
+  const rawReadSessionRuntimeProfiles = createReadSessionRuntimeProfiles(explicitPorts<Parameters<typeof createReadSessionRuntimeProfiles>[0]>({
     maker: { getSessionMeta: sessionId => maker().getSessionMeta(sessionId), getSession: sessionId => maker().getSession(sessionId) },
     agentSwitchPending: pendingSwitches,
     log: deps.log,
   }));
+  const readSessionRuntimeProfiles: typeof rawReadSessionRuntimeProfiles = async sessionId => {
+    await restorePendingSwitch(sessionId);
+    return rawReadSessionRuntimeProfiles(sessionId);
+  };
   const recoverRenamedSessionModelOnSend = createRecoverRenamedSessionModelOnSend(explicitPorts<Parameters<typeof createRecoverRenamedSessionModelOnSend>[0]>({
     agentSwitchPending: pendingSwitches, getDesktopProviderService: providerService, readSessionRuntimeProfiles, handleSetModel,
   }));
@@ -1025,7 +3140,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
     onSwitched: async (sessionId, preSwitch) => {
       if (preSwitch.configStagedIntent && pendingSwitches.get(sessionId) === preSwitch.configStagedIntent) {
-        pendingSwitches.clear(sessionId);
+        await pendingSwitches.clear(sessionId);
       }
       if (preSwitch.pendingBotProfileBaseline) {
         await updateScheduledPreference(sessionId, null, preSwitch.pendingBotProfileBaseline).catch(() => false);
@@ -1109,7 +3224,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   } satisfies Partial<ImRuntimePorts['sessionControl']>;
 
   const keepSessionTaskChoice = createKeepSessionTaskChoice({
-    reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+    reconcileBotModelRoute,
     updateScheduledPreference,
     onExplicitRouteSelected: sessionId => deps.inputQueue.cancelUsageLimitWait(sessionId),
   });
@@ -1356,6 +3471,16 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     admitLocalRoute,
     projectIntent: (sessionId: string) =>
       projectPendingAgentSwitchIntent(pendingSwitches.get(sessionId)) ?? projectCredentialSwitch(sessionId),
+    async restoreAndProjectIntent(sessionId: string) {
+      await restorePendingSwitch(sessionId);
+      return projectPendingAgentSwitchIntent(pendingSwitches.get(sessionId)) ?? projectCredentialSwitch(sessionId);
+    },
+    restorePendingSwitch,
+    invalidateBotModelRoute: (sessionId: string) => reconcileBotModelRoute.invalidate(sessionId),
+    refreshBotModelRoute: async (sessionId: string) => {
+      if (deps.inputQueue.isHeldForDesktop() || deps.inputQueue.profileHoldReason?.()) return;
+      await reconcileBotModelRoute(sessionId);
+    },
     readDispatchRoute: (session: Pick<Session, 'id' | 'agentKind' | 'agentDeviceId'> & { readonly model?: string }) => {
       const intent = pendingSwitches.get(session.id);
       if (!intent) return undefined;
@@ -1382,6 +3507,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       );
     },
     setEffort: async (sessionId: unknown, effort: unknown, options?: unknown) => {
+      if (typeof sessionId === 'string' && sessionId) await restorePendingSwitch(sessionId);
       const result = await setSessionEffort(sessionId, effort);
       if (
         typeof sessionId === 'string' && typeof effort === 'string'
@@ -1392,7 +3518,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
       return result;
     },
-    setFastMode: (sessionId: unknown, requestedSpeed: unknown) => setSessionFastMode(sessionId, requestedSpeed),
+    setFastMode: async (sessionId: unknown, requestedSpeed: unknown) => {
+      if (typeof sessionId === 'string' && sessionId) await restorePendingSwitch(sessionId);
+      return setSessionFastMode(sessionId, requestedSpeed);
+    },
     setThinkingEnabled: (sessionId: unknown, enabled: unknown) => setSessionThinkingEnabled(sessionId, enabled),
     setPermissionMode: (sessionId: unknown, mode: unknown) => setSessionPermissionMode(sessionId, mode),
     setPlanMode: (sessionId: unknown, enabled: unknown) => setSessionPlanMode(sessionId, enabled),
@@ -1401,18 +3530,83 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       session: Parameters<typeof persistAgentPlanModeChangeWith>[1],
       event: Parameters<typeof persistAgentPlanModeChangeWith>[2],
     ) => persistAgentPlanModeChangeWith(explicitPorts<Parameters<typeof persistAgentPlanModeChangeWith>[0]>({ ...ports, persistSessionFields, log: deps.log }), session, event),
-    setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown,
+    async setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown,
       settings?: Pick<InternalRuntimeSelectionOptions, 'useStoredRoute'>) {
       deps.inputQueue.cancelUsageLimitWait(sessionId);
+      const controllerAccess = getDeviceLinkInvokeContext()?.assertSessionModelSelectionAccess;
       const options: InternalRuntimeSelectionOptions = {
         source: 'user', useStoredRoute: settings?.useStoredRoute,
-        assertSelectionCurrent: getDeviceLinkInvokeContext()?.assertSessionModelSelectionAccess,
+        assertSelectionCurrent: () => {
+          controllerAccess?.();
+          assertNotHeldForChoiceWrite();
+        },
       };
+      if (revision === undefined) {
+        controllerAccess?.();
+        assertNotHeldForChoiceWrite();
+        return activeUserSetModelReselect.run(
+          sessionId,
+          () => handleSetModel(sessionId, model, providerId, revision, selection, options),
+        );
+      }
       return handleSetModel(sessionId, model, providerId, revision, selection, options);
     },
     switchAgent(params: Parameters<typeof performSessionAgentSwitch>[1]) {
+      const controllerAccess = getDeviceLinkInvokeContext()?.assertSessionModelSelectionAccess;
       const guard = createSharedTaskSettingGuard(undefined, String(params.sessionId), { admitted: false });
-      const run = () => performSessionAgentSwitch(agentSwitchDeps, { ...params, assertSelectionCurrent: guard.admit });
+      const initialOwner = captureHostDefaultOwnerIdentity();
+      const assertSelectionCurrent = () => {
+        controllerAccess?.();
+        assertNotHeldForChoiceWrite();
+        guard.admit();
+        if (initialOwner && !sameHostDefaultOwnerIdentity(initialOwner)) {
+          throwIpcError('PRECONDITION_FAILED', 'Host account changed; runtime selection was not changed');
+        }
+      };
+      const run = async () => {
+        assertSelectionCurrent();
+        const sid = typeof params.sessionId === 'string' && params.sessionId ? params.sessionId : null;
+        const isExplicitUserReselect = Boolean(
+          !params.configStaged
+          && !params.scheduledModelSwitch
+          && !params.providerGroupRelocation
+          && (!params.routeChangeAttribution || params.routeChangeAttribution.by === 'user'),
+        );
+        if (sid) await restorePendingSwitch(sid, { allowUserReselectOverInDoubt: isExplicitUserReselect });
+        assertSelectionCurrent();
+        const snapshot = sid ? getCurrentDbClientSnapshot() : null;
+        const [beforeRow] = sid && snapshot
+          ? await snapshot.client.drizzle
+              .select({
+                agentKind: sessions.agentKind,
+                model: sessions.model,
+                providerId: sessions.providerId,
+                updatedAt: sessions.updatedAt,
+              })
+              .from(sessions)
+              .where(eq(sessions.id, sid))
+              .limit(1)
+          : [];
+        assertSelectionCurrent();
+        const explicitDefault =
+          params.providerId === null
+          || (typeof params.providerId === 'string' && params.providerId.trim() === '')
+          || (beforeRow?.agentKind === 'acp' && params.providerId === undefined);
+        return activeHostSwitchContext.run(
+          sid
+            ? {
+                sessionId: sid,
+                explicitDefault,
+                allowUserReselectOverInDoubt: isExplicitUserReselect,
+                beforeRow: beforeRow ?? null,
+                params,
+                assertSelectionCurrent,
+                owner: initialOwner,
+              }
+            : null,
+          () => performSessionAgentSwitch(agentSwitchDeps, { ...params, assertSelectionCurrent }),
+        );
+      };
       return typeof params.sessionId === 'string' && params.sessionId ? withSendToSessionLock(params.sessionId, run) : run();
     },
     async prepareBoundScheduleForSend(sessionId: string, options: {
@@ -1424,6 +3618,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         options.signal?.throwIfAborted();
         profileSignal.throwIfAborted();
       };
+      assertCurrent();
+      await restorePendingSwitch(sessionId);
       assertCurrent();
       if (!options.modelOverride && !isSessionInTurn(sessionId)) {
         const db = getDbClient();
@@ -1478,6 +3674,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       });
     },
     async applyPendingAgentSwitch(sessionId: string, options?: HostPendingSwitchOptions) {
+      await restorePendingSwitch(sessionId);
       const intent = pendingSwitches.get(sessionId);
       const assertPreparation = options?.assertPreparationCurrent;
       if (options && assertPreparation) {
@@ -1502,6 +3699,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       assertRoute?.();
       if (intent && !deps.inputQueue.isHeldForDesktop()) {
         await applyPendingPick(sessionId, options, assertRoute);
+      } else if (!intent && !deps.inputQueue.isHeldForDesktop() && !options?.scheduled && botModelReconciler) {
+        await botModelReconciler(sessionId, true);
       }
       assertRoute?.();
       if (!deps.inputQueue.isHeldForDesktop() && !options?.scheduled) await recoverRenamedSessionModelOnSend(sessionId, assertRoute);
@@ -1601,7 +3800,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     ) => registerPendingCredentialSwitchWith(accessPorts(), sessionId, target),
     hasPendingCredentialSwitch: (sessionId: string) => pendingCredentialSwitchService.has(sessionId),
     clearIntent(sessionId: string) {
-      pendingSwitches.clear(sessionId);
+      const opState = ownerState();
+      const opOwner = captureHostDefaultOwnerIdentity();
+      if (!opState.stagingLocks.has(sessionId)) {
+        return executeClearForSessionSync(sessionId, opState, opOwner, { allowResolveInDoubt: true });
+      }
+      return runSerializedHostSwitch(sessionId, async () => {
+        const res = executeClearForSessionSync(sessionId, ownerState(), captureHostDefaultOwnerIdentity(), { allowResolveInDoubt: true });
+        if (res instanceof Promise) await res;
+      });
     },
     onSessionClosed,
     rehydrateColdPiRuntimeForWindowVerification,

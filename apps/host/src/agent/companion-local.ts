@@ -111,6 +111,7 @@ export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompa
   readBotCreationDraft?: Parameters<typeof createBotProfileWriter>[0]['readBotCreationDraft'];
   queueBotInvitation?(botId: string): void;
   assertCommittedInvitationWritable?: () => void;
+  requestRuntimeRefresh?(sessionId: string, reason: 'model' | 'profile'): void;
   readBotInvitationLocale?(raw: unknown): SupportedLocale;
 }) {
   return createBotProfileWriter<T | undefined>({
@@ -151,7 +152,7 @@ export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompa
       assertCurrent();
       if (canonical) await ports.closeSession(canonical.sessionId);
     },
-    requestRuntimeRefresh: () => {},
+    requestRuntimeRefresh: ports.requestRuntimeRefresh ?? (() => {}),
     onChanged: ports.onChanged,
     warn: ports.log.warn,
   });

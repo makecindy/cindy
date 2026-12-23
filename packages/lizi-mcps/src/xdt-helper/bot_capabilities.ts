@@ -48,7 +48,16 @@ export interface TeammateGroupBinding {
   revision: string;
   replyMode: 'always' | 'mention';
 }
+export const HOST_SELF_PROFILE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'get_teammate_state',
+  'update_teammate_profile',
+  'get_bot_state',
+  'update_bot_profile',
+  'get_app_default_model',
+]);
+
 export interface BotCapabilityCallbacks {
+  canUseSelfProfile?(sessionId: string): Promise<boolean> | boolean;
   removePersonalSkill?(input: { callerSessionId: string; slug: string }): Promise<ControlResult<{ changed: boolean }, string>>;
   restoreStandard?(input: { callerSessionId: string }): Promise<ControlResult<{ changed: boolean }, string>>;
   voice?(input: { callerSessionId: string; request: TeammateVoiceRequest }): Promise<ControlResult<{ result: unknown }, string>>;
@@ -83,7 +92,7 @@ export interface BotCapabilityCallbacks {
     callerSessionId: string;
     fromProject?: true;
   }): Promise<ControlResult<{ effective: "next-turn" }, string>>;
-  list(params: {
+  list?(params: {
     callerSessionId: string;
     kind: TeammateCapabilityKind;
     query?: string;
@@ -101,7 +110,7 @@ export interface BotCapabilityCallbacks {
       string
     >
   >;
-  select(params: {
+  select?(params: {
     callerSessionId: string;
     kind: TeammateCapabilityKind;
     id: string;
@@ -254,7 +263,7 @@ export function registerBotCapabilityTools(
     },
   });
   const kind = z.enum(["skill", "mcp", "toolset", "feature"]);
-  registry.register({
+  if (deps.callbacks.list) registry.register({
     name: "find_teammate_capabilities",
     category: "bots",
     description: buildFindBotCapabilitiesDescription(deps.cindyAvailable !== false),
@@ -263,13 +272,13 @@ export function registerBotCapabilityTools(
       const callerSessionId = deps.getSessionContext().sessionId;
       if (!callerSessionId)
         return errorPayload("NOT_A_BOT_SESSION", "当前调用未绑定伙伴任务");
-      const result = await deps.callbacks.list({ ...input, callerSessionId });
+      const result = await deps.callbacks.list!({ ...input, callerSessionId });
       return result.ok
         ? okPayload({ capabilities: result.capabilities })
         : errorPayload(result.errorCode, result.message);
     },
   });
-  registry.register({
+  if (deps.callbacks.select) registry.register({
     name: "set_teammate_capability",
     category: "bots",
     description:
@@ -279,7 +288,7 @@ export function registerBotCapabilityTools(
       const callerSessionId = deps.getSessionContext().sessionId;
       if (!callerSessionId)
         return errorPayload("NOT_A_BOT_SESSION", "当前调用未绑定伙伴任务");
-      const result = await deps.callbacks.select({ ...input, callerSessionId });
+      const result = await deps.callbacks.select!({ ...input, callerSessionId });
       return result.ok
         ? okPayload({ effective: result.effective, joined: result.joined })
         : errorPayload(result.errorCode, result.message);
