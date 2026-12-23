@@ -4675,14 +4675,16 @@ setRemotePluginManagementServices({
     write: async (id, visible, assertCurrent) => { await setLocalMainViewHidden(id, !visible, assertCurrent); },
   },
   market: {
+    captureInstallationReporter: () => getPluginMarketService().captureInstallationReporter(),
     snapshot: legacyCatalog => getPluginMarketService().snapshot({ discoveryOnly: true, legacyCatalog }),
     query: input => getPluginMarketService().query(input),
     recommendations: publishers => getPluginMarketService().recommendations(undefined, publishers),
     detail: id => getPluginMarketService().detail(id),
-    install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
+    install: (id, options, prompt, assertCurrent, assertScope, remoteOperation, statistics) =>
       getPluginMarketService().install(id, options, {
         consent: { prompt, initiator: 'user' }, assertCurrent, assertScope,
         ...(remoteOperation ? { remoteOperation } : {}),
+        ...statistics,
       }),
     installedOperations: (items, controller, live) => getPluginMarketService().withInstalledOperationIds(items, controller, live),
   },

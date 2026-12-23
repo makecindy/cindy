@@ -36,9 +36,10 @@ import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from 
 import { TaskDrawerPresentationProvider } from '@/session/TaskDrawerPresentation';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { NewSessionLayout } from '@/session/NewSessionLayout';
+import { collectGarbage, treesThatReplaceAClosedPage } from './fixtures/collectGarbage';
 const native = vi.hoisted(() => ({ uiQueue: null as null | (() => void)[], segments: ['sessions', '[sessionId]'], platform: 'ios', isPad: false, presentationEnabled: false, window: { width: 669, height: 951 }, home: null as MobileHomeProps | null, widths: [] as number[], mounts: 0, unmounts: 0, instances: 0, modalMounts: 0, modalUnmounts: 0, modalVisible: null as boolean | null, modalOnShow: null as (() => void) | null, modalOnDismiss: null as (() => void) | null, residentAvailable: true, sharedAvailable: true, handoffAvailable: false, dock: null as (() => void) | null, activeEffects: 0, reduceMotion: true,
   attachedGestures: new Set<unknown>(), routeFocused: true, routeListeners: {} as Record<string, Set<() => void>>,
-  timings: [] as { to: number; config: { duration: number }; done?: (finished: boolean) => void }[], values: [] as { value: any }[], divider: null as any, pans: {} as Record<string, Record<string, (...args: any[]) => void>>, gesture: {} as Record<string, (event?: any) => void>, cancel: vi.fn() }));
+  timings: [] as { to: number; config: { duration: number }; done?: (finished: boolean) => void }[], values: [] as { value: any }[], divider: null as any, pans: {} as Record<string, Record<string, (...args: any[]) => void>>, gesture: {} as Record<string, (event?: any) => void>, cancel: vi.fn(), keptByNative: [] as unknown[] }));
 vi.mock('@/session/HomeSurface', async () => {
   const { useCallback, useContext, useEffect, useState, useSyncExternalStore } = await import('react');
   const { NavigationContext } = await import('expo-router/react-navigation');
@@ -180,7 +181,7 @@ vi.mock("react-native-reanimated", async () => {
     useAnimatedReaction: () => undefined,
     Easing: { bezier: () => undefined },
     cancelAnimation: native.cancel,
-    runOnJS: (fn: unknown) => fn,
+    runOnJS: (fn: unknown) => { native.keptByNative.push(fn); return fn; },
     runOnUI: (fn: () => void) => () => {
       if (native.uiQueue) native.uiQueue.push(fn);
       else fn();
@@ -968,6 +969,30 @@ describe('shared Home drawer host', () => {
     scrim.update!({ translationX: -150 });
     scrim.end!({ translationX: -150, velocityX: 0 });
     expect(props.onClose).toHaveBeenCalledOnce();
+  });
+  it('leaves nothing of a closed task page behind in the callbacks native code still keeps', async () => {
+    const usePage = async () => {
+      const page = { events: [] as string[] };
+      const resize = { bounds: { min: 300, max: 529 }, onResize: () => undefined,
+        home: { width: 669, open: () => { page.events.push('home'); } } };
+      await act(async () => root.render(<SessionListDrawer {...props} resize={resize} onClose={() => { page.events.push('close'); }} />));
+      const scrim = native.pans.scrim!;
+      scrim.start!({ absoluteX: 600, translationX: 0 });
+      scrim.update!({ translationX: -150 });
+      scrim.end!({ translationX: -150, velocityX: 0 });
+      scrim.start!({ absoluteX: 400, translationX: 0 });
+      await act(async () => scrim.update!({ translationX: 100 }));
+      expect(page.events).toEqual(['close', 'home']);
+      return new WeakRef(page);
+    };
+    native.keptByNative = [];
+    const page = await usePage();
+    for (const tree of treesThatReplaceAClosedPage) await act(async () => root.render(tree));
+    native.values = []; native.timings = []; native.gesture = {}; native.pans = {}; native.divider = null; native.home = null;
+    native.modalOnShow = null; native.modalOnDismiss = null; native.dock = null; native.attachedGestures = new Set();
+    await collectGarbage();
+    expect(native.keptByNative.length).toBeGreaterThan(0);
+    expect(page.deref()).toBeUndefined();
   });
   it('keeps a selected-task exit visible until the slide finishes, then releases navigation once', async () => {
     native.reduceMotion = false;

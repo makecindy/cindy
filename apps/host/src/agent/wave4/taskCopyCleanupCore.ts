@@ -104,7 +104,8 @@ export async function settleTaskCopy(input: {
   finishMove?(record: OutgoingCopy, check: () => void, restored?: RestoredBindings): Promise<Partial<OutgoingCopy> | void>;
   beforeResend?(): Promise<() => void>;
 }): Promise<OutgoingCopy> {
-  const { record, settlement, owner, signal } = input;
+  const { settlement, owner, signal } = input;
+  const { error, ...record } = input.record;
   const preSend = () => {
     signal.throwIfAborted();
     input.check();
@@ -116,8 +117,14 @@ export async function settleTaskCopy(input: {
   if (plan && settlement.peer !== record.targetDeviceId) invalid();
   const resend = input.retry && !input.cancel && plan && !plan.outcome ? plan.receive : undefined;
   if (resend && !input.beforeResend) invalid();
-  const { stage, restored } = await settlement.settle(input.cancel && !plan?.outcome, preSend, record, resend, resend && input.beforeResend);
+  if (resend && error) input.publish(record);
+  const result = await settlement.settle(input.cancel && !plan?.outcome, preSend, record, resend, resend && input.beforeResend);
   preSend();
+  if (!result.stage) {
+    input.publish({ ...record, error: result.refusal });
+    throw new Error(result.refusal);
+  }
+  const { stage, restored } = result;
   if (plan) {
     if ((plan.outcome && plan.outcome !== stage) || (Array.isArray(plan.files) && stage !== 'cancelled')) invalid();
     const save = (next: number) => input.publish(withCopyCleanup(record, owner, { files: plan.files, next, outcome: stage }));
