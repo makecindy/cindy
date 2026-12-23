@@ -93,7 +93,6 @@ export class SlackUploadAuthorizer {
       if (accepted && url && manager.snapshot().pendingBind?.authorizeUrl === url)
         manager.cancelPendingBind();
       if (accepted && refreshing) {
-        // A replacement link may still be on its way; withdraw it once it exists.
         deliverLink?.(null);
         void refreshing
           .catch(() => {})
