@@ -37,8 +37,10 @@ const capabilities: MobileAgentCapabilities = {
 const memoryWith = (effort?: string, fast?: boolean): MobileModelMemoryAccessors => ({
   getEffort: () => effort,
   setEffort: () => undefined,
+  clearEffort: () => undefined,
   getFast: () => fast,
   setFast: () => undefined,
+  clearFast: () => undefined,
 });
 
 describe('formatContextWindow(移植桌面)', () => {
