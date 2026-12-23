@@ -29,6 +29,7 @@ import {
   pluginEngineKeyFromProviderId,
   pluginEngineProviderId,
   isPluginEngineEffort,
+  type PluginEngineEffort,
   type PluginEnginePermissionMode,
   type PluginEnginePrefsInput,
   type PluginEngineView,
@@ -39,9 +40,15 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
 
+function discoveredModelsFor(harness: PluginHarness, key: string): PluginEngineView['models'] {
+  return harness.accounts?.methods.length && accountProvidersAccess
+    ? accountProvidersAccess.models(pluginEngineProviderId(key))
+    : getCachedPluginHarnessModels(harness.key);
+}
+
 function engineModels(harness: PluginHarness, key = harness.key): PluginEngineView['models'] {
   if (harness.models?.length) {
-    return harness.models.map((model) => ({
+    return publishedModelsWithDiscoveredEfforts(harness, key, harness.models).map((model) => ({
       id: model.id,
       displayName: model.name,
       ...(model.description ? { description: model.description } : {}),
@@ -50,15 +57,14 @@ function engineModels(harness: PluginHarness, key = harness.key): PluginEngineVi
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
     }));
   }
-  const cached = harness.accounts?.methods.length && accountProvidersAccess
-    ? accountProvidersAccess.models(pluginEngineProviderId(key))
-    : getCachedPluginHarnessModels(harness.key);
+  const cached = discoveredModelsFor(harness, key);
   return cached.map((model) => ({
     id: model.id,
     displayName: model.displayName,
     ...(model.description ? { description: model.description } : {}),
     ...(model.group ? { group: model.group } : {}),
     ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
+    ...(validDefaultEffort(model.efforts, model.defaultEffort) ? { defaultEffort: model.defaultEffort } : {}),
   }));
 }
 
@@ -75,6 +81,35 @@ function withoutSettingsDetails(view: PluginEngineView): PluginEngineView {
   delete offered.modelEfforts;
   delete offered.reportedModelDetails;
   return offered;
+}
+
+function validDefaultEffort(
+  efforts: readonly PluginEngineEffort[] | undefined,
+  candidate: PluginEngineEffort | undefined,
+): PluginEngineEffort | undefined {
+  return efforts?.length && candidate && isPluginEngineEffort(candidate) && efforts.includes(candidate)
+    ? candidate
+    : undefined;
+}
+
+function publishedModelsWithDiscoveredEfforts(
+  harness: PluginHarness,
+  key: string,
+  published: NonNullable<PluginHarness['models']>,
+): NonNullable<PluginHarness['models']> {
+  const discovered = published.some((model) => !model.efforts?.length)
+    ? new Map(discoveredModelsFor(harness, key).map((model) => [model.id, model]))
+    : null;
+  return published.map((model) => {
+    const source = model.efforts?.length ? model : discovered?.get(model.id);
+    const { efforts: _efforts, defaultEffort: _defaultEffort, ...base } = model;
+    const defaultEffort = validDefaultEffort(source?.efforts, source?.defaultEffort);
+    return {
+      ...base,
+      ...(source?.efforts?.length ? { efforts: [...source.efforts] } : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
+    };
+  });
 }
 
 const AGENT_MODE_NAMES: Record<NonNullable<PluginHarness['modes']>[number], string> = {
@@ -253,7 +288,11 @@ export function refreshPluginEngineModelsForAdmission(providerId: string | null 
   if (!key || !accounts || pluginEngineHostProviderIdFromProviderId(providerId)) return;
   const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
   const harness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
-  if (!harness?.accounts?.methods.length || harness.models?.length || harness.availability.state === 'unavailable') return;
+  if (
+    !harness?.accounts?.methods.length
+    || (harness.models?.length && harness.models.every(model => model.efforts?.length))
+    || harness.availability.state === 'unavailable'
+  ) return;
   const owner = getDataOwnerLifetime();
   const pending: Promise<unknown>[] = [];
   accounts.models(pluginEngineProviderId(key), pending);
