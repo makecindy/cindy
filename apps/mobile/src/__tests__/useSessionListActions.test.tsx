@@ -26,6 +26,7 @@ import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 import { getMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
+import { HomePopupsDismissedContext } from '@/session/homePopupState';
 import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
 const mocks = vi.hoisted(() => ({
@@ -301,6 +302,36 @@ describe('home AI rename', () => {
     expect(actions.aiRenameBusy).toBe(true);
     await act(async () => replies[1]!({ title: 'Latest' }));
     expect(actions.renameSessionDraft).toBe('Latest');
+  });
+  it('closes every task popup and drops its draft when the drawer that owns it closes', async () => {
+    let finish!: (value: { title: string }) => void;
+    mocks.invoke.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    function Probe() {
+      actions = useSessionListActions({});
+      return null;
+    }
+    const show = (dismissed: boolean) => act(() => root.render(
+      createElement(HomePopupsDismissedContext.Provider, { value: dismissed }, createElement(Probe)),
+    ));
+    const popups = () => [actions.actionSheetSession, actions.renameSessionTarget, actions.snoozeSessionTarget].map(item => item?.id ?? null);
+    show(false);
+    choose('rename');
+    act(() => actions.generateAiRename!());
+    act(() => actions.showSessionOptions(row));
+    act(() => actions.handleSessionSheetAction('snooze'));
+    act(() => actions.handleSessionSheetClosed());
+    act(() => actions.showSessionOptions(row));
+    expect(popups()).toEqual([row.id, row.id, row.id]);
+    show(true);
+    expect(popups()).toEqual([null, null, null]);
+    expect(actions.aiRenameBusy).toBe(false);
+    choose('rename');
+    expect(popups()).toEqual([null, null, null]);
+    await act(async () => finish({ title: 'Late draft' }));
+    show(false);
+    expect(popups()).toEqual([null, null, null]);
+    choose('rename');
+    expect(actions.renameSessionDraft).toBe(row.title);
   });
   it('writes the menu result to its host even while an unrelated task is edited', async () => {
     let finish!: (value: { title: string }) => void;
