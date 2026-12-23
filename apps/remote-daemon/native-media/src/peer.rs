@@ -644,56 +644,52 @@ impl Drop for WindowsTimerPeriod {
 
 fn offered_opus_codec(description: &RTCSessionDescription) -> Option<(u8, String)> {
     let sdp = description.unmarshal().ok()?;
-    let media = sdp
+    for media in sdp
         .media_descriptions
         .iter()
-        .find(|media| media.media_name.media == "audio")?;
-    if media.media_name.port.value == 0
-        || media
-            .attributes
-            .iter()
-            .any(|attr| attr.key == "inactive" || attr.key == "sendonly")
+        .filter(|media| media.media_name.media == "audio")
     {
-        return None;
-    }
-    let mut opus_pt: Option<(u8, String)> = None;
-    for attr in media.attributes.iter().filter(|a| a.key == "rtpmap") {
-        let Some(value) = attr.value.as_deref() else {
+        if media.media_name.port.value == 0
+            || media
+                .attributes
+                .iter()
+                .any(|attr| attr.key == "inactive" || attr.key == "sendonly")
+        {
             continue;
-        };
-        let mut fields = value.split_whitespace();
-        let Some(pt_str) = fields.next() else {
-            continue;
-        };
-        let Some(codec) = fields.next() else {
-            continue;
-        };
-        let is_opus = codec.eq_ignore_ascii_case("opus/48000/2")
-            || codec.eq_ignore_ascii_case("opus/48000");
-        if is_opus && media.media_name.formats.iter().any(|fmt| fmt == pt_str) {
-            if let Ok(pt) = pt_str.parse::<u8>() {
-                opus_pt = Some((pt, pt_str.to_owned()));
-                break;
+        }
+        for attr in media.attributes.iter().filter(|a| a.key == "rtpmap") {
+            let Some(value) = attr.value.as_deref() else {
+                continue;
+            };
+            let mut fields = value.split_whitespace();
+            let Some(pt_str) = fields.next() else {
+                continue;
+            };
+            let Some(codec) = fields.next() else {
+                continue;
+            };
+            let is_opus = codec.eq_ignore_ascii_case("opus/48000/2")
+                || codec.eq_ignore_ascii_case("opus/48000");
+            if is_opus && media.media_name.formats.iter().any(|fmt| fmt == pt_str) {
+                if let Ok(pt) = pt_str.parse::<u8>() {
+                    let fmtp = media
+                        .attributes
+                        .iter()
+                        .filter(|a| a.key == "fmtp")
+                        .find_map(|attr| {
+                            let value = attr.value.as_deref()?;
+                            let mut parts = value.splitn(2, char::is_whitespace);
+                            let fmtp_pt = parts.next()?;
+                            (fmtp_pt == pt_str)
+                                .then(|| parts.next().unwrap_or("").trim().to_owned())
+                        })
+                        .unwrap_or_default();
+                    return Some((pt, fmtp));
+                }
             }
         }
     }
-    let (pt, pt_str) = opus_pt?;
-    let fmtp = media
-        .attributes
-        .iter()
-        .filter(|a| a.key == "fmtp")
-        .find_map(|attr| {
-            let value = attr.value.as_deref()?;
-            let mut parts = value.splitn(2, char::is_whitespace);
-            let fmtp_pt = parts.next()?;
-            if fmtp_pt == pt_str {
-                Some(parts.next().unwrap_or("").trim().to_owned())
-            } else {
-                None
-            }
-        })
-        .unwrap_or_default();
-    Some((pt, fmtp))
+    None
 }
 
 fn register_offered_opus(media_engine: &mut MediaEngine, payload_type: u8, fmtp: &str) -> Result<()> {
@@ -1023,12 +1019,12 @@ impl MediaHost {
             .then(|| offered_opus_codec(&offer))
             .flatten();
         let mut media_engine = MediaEngine::default();
-        media_engine
-            .register_default_codecs()
-            .context("register default codecs")?;
         if let Some((opus_pt, ref opus_fmtp)) = offered_opus {
             register_offered_opus(&mut media_engine, opus_pt, opus_fmtp)?;
         }
+        media_engine
+            .register_default_codecs()
+            .context("register default codecs")?;
         #[cfg(target_os = "windows")]
         let high_h264_fmtp = matches!(video_source, Some(VideoSourceConfig::WindowsDisplay { .. }))
             .then(crate::windows_nvenc::is_available)
@@ -3950,6 +3946,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn offered_opus_codec_skips_unusable_audio_sections() {
+        let description = RTCSessionDescription::offer(
+            "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n\
+m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 127.0.0.1\r\na=rtpmap:96 H264/90000\r\na=recvonly\r\n\
+m=audio 0 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=recvonly\r\n\
+a=rtpmap:111 opus/48000/2\r\n\
+m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=inactive\r\n\
+a=rtpmap:111 opus/48000/2\r\n\
+m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=sendonly\r\n\
+a=rtpmap:111 opus/48000/2\r\n\
+m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 127.0.0.1\r\na=recvonly\r\n\
+a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
+                .to_owned(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            offered_opus_codec(&description),
+            Some((111, "minptime=20;useinbandfec=1".to_owned()))
+        );
+    }
+
     #[tokio::test]
     async fn handle_offer_handles_non_opus_and_custom_opus_fmtp_audio_offers() {
         let (events_tx, _events_rx) = mpsc::unbounded_channel();
@@ -4079,7 +4098,7 @@ mod tests {
                         sdp_fmtp_line: "minptime=20;useinbandfec=1".to_owned(),
                         ..Default::default()
                     },
-                    payload_type: 109,
+                    payload_type: 111,
                     ..Default::default()
                 },
                 RTPCodecType::Audio,
