@@ -1010,11 +1010,11 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     };
     const nsKey = remotePluginNamespaceKey(target.namespace);
     if (!handshake.isSupported(target.device)) {
-      return 'prompt-each-time';
+      return returnPromptPolicy('prompt-each-time');
     }
     const matchingCards = catalogStore.findCards(target.device, target.ghostId, target.namespace);
     if (target.namespace === undefined && matchingCards.length > 1) {
-      return 'prompt-each-time';
+      return returnPromptPolicy('prompt-each-time');
     }
     const card = matchingCards.length === 1 ? matchingCards[0]! : null;
     const resolvedNamespace = card?.namespace ?? target.namespace;

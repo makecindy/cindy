@@ -2135,5 +2135,34 @@ describe('Remote plugin call Astra P0/P1 hardening regressions', () => {
     );
     expect(overflowEvictedCall.ok).toBe(false);
     if (!overflowEvictedCall.ok) expect(overflowEvictedCall.errorCode).toBe('APPROVAL_CHANGED');
+
+    const unmarkedOverflowCall = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'read_messages' },
+      undefined,
+      { sessionId: 'session-ancient', toolUseId: 'tu-overflow-unmarked' },
+    );
+    expect(unmarkedOverflowCall.ok).toBe(false);
+    if (!unmarkedOverflowCall.ok) expect(unmarkedOverflowCall.errorCode).toBe('APPROVAL_CHANGED');
+
+    expect(service.resolveRemoteToolApproval({
+      device: 'dev-unsupported',
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'read_messages',
+      sessionId: 'session-ancient',
+      toolUseId: 'tu-overflow-prompted-unsupported',
+    })).toBe('prompt-each-time');
+
+    const promptedOverflowCall = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'read_messages' },
+      undefined,
+      { sessionId: 'session-ancient', toolUseId: 'tu-overflow-prompted-unsupported' },
+    );
+    expect(promptedOverflowCall).toEqual({
+      ok: true,
+      result: { tool: 'read_messages', token: snapshotV2.approvalToken },
+    });
   });
 });
