@@ -479,6 +479,92 @@ describe('write-safe legacy portrait signature', () => {
     return url;
   }
 
+  async function matchingWebpFrames() {
+    const first = await sharp(await storedPortrait()).ensureAlpha().raw().toBuffer();
+    const animated = await sharp(Buffer.concat([first, Buffer.alloc(first.length, 255)]), {
+      raw: { width: STORED_SIZE, height: STORED_SIZE * 2, pageHeight: STORED_SIZE, channels: 4 },
+    }).webp({ lossless: true, loop: 0, delay: [100, 100] }).toBuffer();
+    const still = await sharp(animated).webp({ lossless: true }).toBuffer();
+    const signature = await signatureOf(still);
+    expect(await signatureOf(animated)).toBe(signature);
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => signedTable(signature, await displaySample(still)));
+    return { animated, still };
+  }
+
+  it.each(['managed', 'blob'])('keeps a %s animation when its first frame matches a preset', async (source) => {
+    const { animated } = await matchingWebpFrames();
+    const frameCount = (await sharp(animated, { animated: true }).metadata()).pages;
+    expect(frameCount).toBe(2);
+    const close = vi.fn();
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount } };
+      close = close;
+    });
+    const fetchBlob = vi.fn(async () => new Response(new Uint8Array(animated)));
+    vi.stubGlobal('fetch', fetchBlob);
+    const url = source === 'managed' ? await register(animated, 48) : 'blob:portrait';
+    const results = await Promise.all([identifyCompanionPortrait(url), identifyLegacyPortraitSignature(url)]);
+    expect(results).toEqual([null, null]);
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(source === 'managed' ? readsOf(url) : fetchBlob.mock.calls.length).toBe(1);
+    expect(close).toHaveBeenCalledOnce();
+    expect(h.getImageDataCalls).toBe(0);
+  });
+
+  it('keeps both recognition paths for a single WebP frame', async () => {
+    const { still } = await matchingWebpFrames();
+    const frameCount = (await sharp(still, { animated: true }).metadata()).pages ?? 1;
+    expect(frameCount).toBe(1);
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount } };
+      close = vi.fn();
+    });
+    const url = await register(still, 49);
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    await expect(identifyLegacyPortraitSignature(url)).resolves.toEqual({ index: PORTRAIT_INDEX, source: 'gallery-26' });
+  });
+
+  it('leaves a WebP portrait untouched when frame count is unavailable', async () => {
+    const { animated } = await matchingWebpFrames();
+    vi.stubGlobal('ImageDecoder', undefined);
+    const url = await register(animated, 50);
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    await expect(identifyLegacyPortraitSignature(url)).resolves.toBeNull();
+  });
+
+  async function unmatchedSignedPortrait() {
+    const pristine = await storedPortrait();
+    const signature = await signatureOf(pristine);
+    const other = await displaySample(await smallImage(64));
+    return { pristine, table: signedTable(signature, other) };
+  }
+
+  it('still verifies a static portrait after its display match settled to null', async () => {
+    const { pristine, table } = await unmatchedSignedPortrait();
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => table);
+    const url = await register(pristine, 70);
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 1 });
+    await expect(identifyLegacyPortraitSignature(url)).resolves.toEqual({ index: PORTRAIT_INDEX, source: 'gallery-26' });
+  });
+
+  it('verifies a static portrait requested the moment the display match settles', async () => {
+    const { pristine, table } = await unmatchedSignedPortrait();
+    const url = await register(pristine, 71);
+    let legacy: ReturnType<typeof identifyLegacyPortraitSignature> | undefined;
+    const poll = (left: number): void => {
+      if (companionPortraitIdentityCacheStatsForTests().settled === 1) legacy = identifyLegacyPortraitSignature(url);
+      else if (left > 0) queueMicrotask(() => poll(left - 1));
+    };
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => {
+      if (!legacy) queueMicrotask(() => poll(500));
+      return table;
+    });
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(legacy).toBeDefined();
+    await expect(legacy).resolves.toEqual({ index: PORTRAIT_INDEX, source: 'gallery-26' });
+  });
+
   it('recognises exactly the stored export bytes the old picker produced', async () => {
     const pristine = await storedPortrait();
     const url = await register(pristine, 20);

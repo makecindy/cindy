@@ -66,6 +66,7 @@ export interface DeviceProvidersPayload {
 const EMPTY_PAYLOAD: DeviceProvidersPayload = { providers: [] };
 const cache = new Map<string, DeviceProvidersPayload>();
 const lastCheckedAt = new WeakMap<DeviceProvidersPayload, number>();
+const confirmedReadStartedAt = new WeakMap<DeviceProvidersPayload, number>();
 const displayCache = new Map<string, DeviceProvidersPayload>();
 const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const subscriptionFetchedAt = new Map<string, number>();
@@ -212,10 +213,25 @@ function notifyDeviceProviders(deviceId: string, event: DeviceProvidersEvent): v
   if (bucket) {
     const generation = getDeviceProvidersGeneration(deviceId);
     trackCatalogRecovery(bucket, event, deviceId, () => getDeviceProvidersGeneration(deviceId) === generation,
-      () => fetchDeviceProviders(deviceId));
+      () => fetchDeviceProviders(deviceId, true));
     for (const listener of bucket) listener(event);
   }
   for (const observer of observers.get(deviceId) ?? []) observer(event);
+}
+
+function recheckWhenRecovered(deviceId: string): void {
+  const bucket = listeners.get(deviceId);
+  if (!bucket) return;
+  const generation = getDeviceProvidersGeneration(deviceId);
+  trackCatalogRecovery(bucket, { status: 'stale' }, deviceId,
+    () => getDeviceProvidersGeneration(deviceId) === generation, () => fetchDeviceProviders(deviceId, true));
+}
+
+function keepCachedAfterFailedCheck(deviceId: string, cached: DeviceProvidersPayload): DeviceProvidersPayload {
+  confirmedReadStartedAt.delete(cached);
+  if (lastCheckedAt.has(cached)) lastCheckedAt.set(cached, Date.now());
+  else recheckWhenRecovered(deviceId);
+  return cached;
 }
 
 export function subscribeDeviceProviders(
@@ -228,6 +244,10 @@ export function subscribeDeviceProviders(
   bucket.add(listener);
   subscriptions.set(deviceId, bucket);
   const releaseConsumer = options?.observeOnly ? null : retainRoutedCatalogConsumer(deviceId);
+  if (!options?.observeOnly && bucket.size === 1) {
+    const cached = getCachedDeviceProviders(deviceId);
+    if (cached && !lastCheckedAt.has(cached)) void fetchDeviceProviders(deviceId).catch(() => undefined);
+  }
   let active = true;
   return () => {
     if (!active) return;
@@ -257,8 +277,11 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
   }
   const cached = getCachedDeviceProviders(deviceId);
   if (cached) {
-    const age = Date.now() - (lastCheckedAt.get(cached) ?? 0);
-    if (!revalidate || (age >= 0 && age < REMOTE_CATALOG_FRESH_MS)) return cached;
+    const checkedAt = lastCheckedAt.get(cached);
+    if (checkedAt !== undefined) {
+      const age = Date.now() - checkedAt;
+      if (!revalidate || (age >= 0 && age < REMOTE_CATALOG_FRESH_MS)) return cached;
+    }
   }
   if (isModelCatalogTargetDisconnected(deviceId)) {
     if (cached) return cached;
@@ -289,8 +312,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
     }
     if (status !== 'ready') {
       if (refreshedCache && (status === 'unavailable' || status === 'not-connected')) {
-        lastCheckedAt.set(refreshedCache, Date.now());
-        return refreshedCache;
+        return keepCachedAfterFailedCheck(deviceId, refreshedCache);
       }
       const message = modelCatalogTransportErrorMessage(status);
       const scopedEvict = status === 'access-revoked' || status === 'control-disabled'
@@ -358,7 +380,10 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired');
         }
         noteRoutedCatalogSuccess(availabilityTicket);
-        lastCheckedAt.set(payload, Date.now());
+        const stillUnchecked = payload.providerContinuity?.stale === true
+          && (cached ? !lastCheckedAt.has(cached) : parseModelCatalogKey(deviceId) !== null);
+        if (!stillUnchecked) lastCheckedAt.set(payload, Date.now());
+        if (payload.providerContinuity?.stale === false) confirmedReadStartedAt.set(payload, requestedAt.mono);
         cache.set(deviceId, payload);
         displayCache.set(deviceId, payload);
         if (deviceId.startsWith('share:') && payload.providers.some(provider => !!provider.subscriptionFastPolicy))
@@ -366,6 +391,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
         else subscriptionFetchedAt.delete(deviceId);
         inflight.delete(deviceId);
         notifyDeviceProviders(deviceId, { status: 'ready', ...payload });
+        if (stillUnchecked) recheckWhenRecovered(deviceId);
       }
       return payload;
     })
@@ -380,8 +406,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           displayCache.delete(deviceId);
           if (isProviderAccessDeniedError(e)) expiry.forget(deviceId);
         } else if (cached && getCachedDeviceProviders(deviceId) === cached) {
-          lastCheckedAt.set(cached, Date.now());
-          return cached;
+          return keepCachedAfterFailedCheck(deviceId, cached);
         }
         notifyDeviceProviders(deviceId, {
           status: 'error',
@@ -639,6 +664,8 @@ export function evictDeviceProviders(
     directOnly?: boolean;
     deferNotify?: boolean;
     keepIdle?: boolean;
+    keepCached?: ReadonlySet<string>;
+    confirmedSince?: number;
     skipRoutedKeys?: ReadonlySet<string>;
     error?: string;
     routedScope?: 'all' | 'task';
@@ -677,7 +704,14 @@ export function evictDeviceProviders(
     && options?.retainDisplaySnapshot === true
     && displayCache.has(deviceId)
     && expiry.valid(deviceId);
-  cache.delete(deviceId);
+  const kept = options?.keepCached?.has(deviceId) ? getCachedDeviceProviders(deviceId) : null;
+  if (kept) {
+    const readStartedAt = confirmedReadStartedAt.get(kept) ?? -Infinity;
+    const confirmed = !parseModelCatalogKey(deviceId) && options?.confirmedSince !== undefined
+      && readStartedAt > options.confirmedSince
+      && (!inflight.has(deviceId) || performance.now() - readStartedAt < REMOTE_CATALOG_FRESH_MS);
+    if (!confirmed) lastCheckedAt.delete(kept);
+  } else cache.delete(deviceId);
   if (!options?.retainDisplaySnapshot || options?.keepIdle) {
     clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId);
   }
@@ -705,7 +739,7 @@ export function evictDeviceProviders(
     queueMicrotask(() => {
       if (!cache.has(deviceId)) notifyDeviceProviders(deviceId, event);
     });
-  } else notifyDeviceProviders(deviceId, event);
+  } else if (!kept) notifyDeviceProviders(deviceId, event);
   if (routedInvalidated) notifyRoutedProviderInvalidation(deviceId, options?.keepIdle ? undefined : options);
   return deviceGen.get(deviceId)!;
 }

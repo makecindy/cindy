@@ -41,7 +41,10 @@ import {
 import { revokedDevicesStore } from './revokedDevicesStore';
 import { unresponsiveDevicesStore } from './unresponsiveDevicesStore';
 import { untrustedTransportDevicesStore } from './untrustedTransportDevicesStore';
-import { subscribeDeviceLinkDeviceRemoval } from './useDeviceLinkDeviceList';
+import {
+  subscribeDeviceLinkDeviceListChanges,
+  subscribeDeviceLinkDeviceRemoval,
+} from './useDeviceLinkDeviceList';
 import {
   collectSessionListSnapshot,
   refreshRemoteDeviceSessions,
@@ -112,7 +115,13 @@ import {
   subscribeOfflineInboxIntents,
 } from './offlineInboxIntentsStore';
 import { replayOfflineInboxIntentsForDevice } from './offlineInboxReplay';
-import { flushPendingRemoteReceiptsForDevice } from '@/lib/sessionAttentionStore';
+import { MACHINE_ALL, machineSelectionEquals, useSelectedMachineId } from './selectedMachineStore';
+import { getEffectiveSelectedMachineId } from './useMachineSwitcher';
+import {
+  flushPendingRemoteReceiptsForDevice,
+  hasPendingRemoteReceiptRetry,
+  isDeviceSessionViewed,
+} from '@/lib/sessionAttentionStore';
 import { flushPendingRemoteScheduleRunReads } from '../scheduler/lib/scheduleRunReadSync';
 
 const log = createLogger('device-link-remote-projects');
@@ -248,6 +257,15 @@ export function createReconcileBackoff(opts?: {
 
 export type ReconcileBackoff = ReturnType<typeof createReconcileBackoff>;
 
+type ReconcileScope = (deviceId: string) => boolean;
+const reconcilerScopeSetters = new WeakMap<object, (readScope: () => ReconcileScope) => () => void>();
+
+export function limitReconcilerScope(reconciler: object, readScope: () => ReconcileScope): () => void {
+  const setScope = reconcilerScopeSetters.get(reconciler);
+  if (!setScope) throw new Error('Unknown remote sessions reconciler');
+  return setScope(readScope);
+}
+
 export function startRemoteSessionsReconciler(
   getEligibleDevices: () => Iterable<readonly [string, string]>,
   refresh: RemoteSessionsRefresh = refreshRemoteDeviceSessions,
@@ -262,6 +280,8 @@ export function startRemoteSessionsReconciler(
 ): { stop: () => void; wake: () => void; wakeDevice: (deviceId: string) => void } {
   const tickMs = Math.min(cadence?.tickMs ?? intervalMs, intervalMs);
   const now = cadence?.now ?? Date.now;
+  let readScope: (() => ReconcileScope) | undefined;
+  const missedWakes = new Map<string, number | undefined>();
   const lastAttemptAt = new Map<string, number>();
   const isDue = (deviceId: string): boolean => {
     if (tickMs >= intervalMs || cadence?.needsEveryTick?.(deviceId)) return true;
@@ -277,12 +297,20 @@ export function startRemoteSessionsReconciler(
   let stopped = false;
   const runPass = (opts?: { ignoreBackoff?: boolean; targetDeviceId?: string }) => {
     if (stopped || !isActive()) return;
+    const inScope = readScope?.();
     const seen = new Set<string>();
     for (const [deviceId, name] of getEligibleDevices()) {
       seen.add(deviceId);
       if (opts?.targetDeviceId && deviceId !== opts.targetDeviceId) continue;
       if (inFlight.has(deviceId)) continue;
-      if (!opts?.ignoreBackoff && (!isDue(deviceId) || !backoff.shouldAttempt(deviceId))) continue;
+      if (inScope && !cadence?.needsEveryTick?.(deviceId) && !inScope(deviceId)) {
+        if (!lastAttemptAt.has(deviceId)) lastAttemptAt.set(deviceId, now());
+        if (opts?.ignoreBackoff) missedWakes.set(deviceId, lastAttemptAt.get(deviceId));
+        continue;
+      }
+      const missedWake = missedWakes.has(deviceId) && missedWakes.get(deviceId) === lastAttemptAt.get(deviceId);
+      missedWakes.delete(deviceId);
+      if (!opts?.ignoreBackoff && !missedWake && (!isDue(deviceId) || !backoff.shouldAttempt(deviceId))) continue;
       lastAttemptAt.set(deviceId, now());
       inFlight.add(deviceId);
       void refresh(deviceId, name)
@@ -313,7 +341,7 @@ export function startRemoteSessionsReconciler(
     }
   };
   const timer = setInterval(runPass, tickMs);
-  return {
+  const reconciler = {
     stop() {
       stopped = true;
       clearInterval(timer);
@@ -331,6 +359,11 @@ export function startRemoteSessionsReconciler(
       runPass({ ignoreBackoff: true, targetDeviceId: deviceId });
     },
   };
+  reconcilerScopeSetters.set(reconciler, (next) => {
+    readScope = next;
+    return () => runPass();
+  });
+  return reconciler;
 }
 
 type BootstrapMode = 'full' | 'resubscribe';
@@ -374,6 +407,14 @@ export function useDeviceLinkRemoteProjects(
     windowRole === 'main' ? createRemoteReconcilePresence() : null,
   );
   const wakeRemoteReconcileRef = useRef<() => void>(() => undefined);
+  const refreshNewlyScopedRef = useRef<() => void>(() => undefined);
+  const machineSelection = useSelectedMachineId();
+  const appliedMachineSelectionRef = useRef(machineSelection);
+  useEffect(() => {
+    if (appliedMachineSelectionRef.current === machineSelection) return;
+    appliedMachineSelectionRef.current = machineSelection;
+    refreshNewlyScopedRef.current();
+  }, [machineSelection]);
   const periodicReconcileWasActiveRef = useRef(periodicReconcileActive);
   useEffect(() => {
     const wasActive = periodicReconcileWasActiveRef.current;
@@ -487,6 +528,8 @@ export function useDeviceLinkRemoteProjects(
     const sessionsSubscribeRetry = new Set<string>();
     let ensureRecoveryTimer: () => void = () => undefined;
     const directoryRecoverAt = new Map<string, number>();
+    const unverifiedCatalogs = new Map<string, number | undefined>();
+
     const isDeviceConnected = (deviceId: string): boolean =>
       remoteProjectsStore.getDeviceIds().includes(deviceId);
 
@@ -740,9 +783,14 @@ export function useDeviceLinkRemoteProjects(
           firstRemoteDeviceBootstrapLogged = true;
           log.info(`startup milestone first-remote-device-bootstrapped +${Math.round(performance.now())}ms since renderer start peer=${deviceId.slice(0, 8)}`);
         }
-        await prefetchDeviceCapabilities(deviceId);
-        if (!canBootstrap(deviceId, lifecycleEpoch)) return;
-        await prefetchDeviceProviders(deviceId);
+        const confirmedSince = unverifiedCatalogs.get(deviceId);
+        if (unverifiedCatalogs.delete(deviceId)) {
+          await refreshRemoteCatalogSnapshot(deviceId, undefined, { keepCached: true, confirmedSince });
+        } else {
+          await prefetchDeviceCapabilities(deviceId);
+          if (!canBootstrap(deviceId, lifecycleEpoch)) return;
+          await prefetchDeviceProviders(deviceId);
+        }
         if (!canBootstrap(deviceId, lifecycleEpoch)) return;
         await prefetchDeviceGitSafetySettings(deviceId);
         if (!canBootstrap(deviceId, lifecycleEpoch)) return;
@@ -1207,6 +1255,35 @@ export function useDeviceLinkRemoteProjects(
       },
     );
     wakeRemoteReconcileRef.current = periodicReconcile.wake;
+    const refreshDueSessions = limitReconcilerScope(periodicReconcile, () => {
+      const selection = getEffectiveSelectedMachineId();
+      return (id) => selection === MACHINE_ALL || selection.includes(id) || isDeviceSessionViewed(id)
+        || hasPendingRemoteReceiptRetry(id) || remoteProjectsStore.getPendingScheduleRunReads(id).length > 0;
+    });
+    let scopedSelection = getEffectiveSelectedMachineId();
+    let scopeCheckQueued = false;
+    const refreshNewlyScoped = (): void => {
+      if (scopeCheckQueued) return;
+      scopeCheckQueued = true;
+      queueMicrotask(() => {
+        scopeCheckQueued = false;
+        if (disposed) return;
+        const next = getEffectiveSelectedMachineId();
+        if (machineSelectionEquals(scopedSelection, next)) return;
+        scopedSelection = next;
+        refreshDueSessions();
+      });
+    };
+    refreshNewlyScopedRef.current = refreshNewlyScoped;
+    let syncedDevices = remoteProjectsStore.getDeviceList();
+    const offScopeShards = remoteProjectsStore.subscribe(() => {
+      const next = remoteProjectsStore.getDeviceList();
+      if (next === syncedDevices) return;
+      syncedDevices = next;
+      refreshNewlyScoped();
+    });
+    const offScopeRevoked = revokedDevicesStore.subscribe(refreshNewlyScoped);
+    const offScopeDirectory = subscribeDeviceLinkDeviceListChanges(refreshNewlyScoped);
 
     const recoveryBackoff = createReconcileBackoff({ baseMs: RECONCILE_TICK_MS });
     const recoveryInFlight = new Set<string>();
@@ -1496,6 +1573,7 @@ export function useDeviceLinkRemoteProjects(
       if (p.dataPathChangedDeviceId) {
         const deviceId = p.dataPathChangedDeviceId;
         if (!linkOnline && !directDataDevices.has(deviceId)) {
+          unverifiedCatalogs.set(deviceId, undefined);
           clearArchivedSessionRetry(deviceId);
           clearPeerUpstreamDisconnected(deviceId);
           remoteProjectsStore.markDeviceDisconnected(deviceId);
@@ -1513,6 +1591,7 @@ export function useDeviceLinkRemoteProjects(
         stopDirectoryRetry();
         for (const deviceId of eligible.keys()) {
           if (!directDataDevices.has(deviceId)) {
+            if (wasOnline) unverifiedCatalogs.set(deviceId, undefined);
             if (!isSharedTaskPeer(deviceId)) clearPeerUpstreamDisconnected(deviceId);
             remoteProjectAliases.suspend(deviceId);
           }
@@ -1560,6 +1639,11 @@ export function useDeviceLinkRemoteProjects(
         }
         for (const deviceId of eligible.keys()) recoverDevice(deviceId, 'online');
         return;
+      }
+      if (!p.dataPathChangedDeviceId) {
+        for (const deviceId of unverifiedCatalogs.keys()) {
+          if (!directDataDevices.has(deviceId)) unverifiedCatalogs.set(deviceId, performance.now());
+        }
       }
       directoryGeneration += 1;
       clearConnectingGrace();
@@ -1653,6 +1737,7 @@ export function useDeviceLinkRemoteProjects(
     };
 
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(({ deviceId }) => {
+      if (unverifiedCatalogs.has(deviceId)) unverifiedCatalogs.set(deviceId, performance.now());
       invalidateModelCatalogTransportProbe();
       revocationSettledDeviceIds.add(deviceId);
       if (!isSharedTaskPeer(deviceId) && revokedDevicesStore.has(deviceId)) {
@@ -1672,6 +1757,7 @@ export function useDeviceLinkRemoteProjects(
         return;
       }
       if (isDeviceConnected(deviceId)) {
+        if (eligible.has(deviceId)) void refreshRemoteCatalogSnapshot(deviceId, undefined, { keepCached: true });
         if (isPeerUpstreamDisconnected(deviceId) && eligible.has(deviceId)) {
           periodicReconcile.wakeDevice(deviceId);
           return;
@@ -1735,6 +1821,7 @@ export function useDeviceLinkRemoteProjects(
       evictDeviceProviders(deviceId, { keepIdle: true });
       evictDeviceGitSafetySettings(deviceId);
       evictRemotePluginEngines(deviceId);
+      refreshNewlyScoped();
     });
 
     const schedulePersist = () => {
@@ -1772,6 +1859,10 @@ export function useDeviceLinkRemoteProjects(
       recoveryInFlight.clear();
       revocationRecoveryProbes.clear();
       revokedAwaitingReseed.clear();
+      refreshNewlyScopedRef.current = () => undefined;
+      offScopeShards();
+      offScopeRevoked();
+      offScopeDirectory();
       setRemoteReseedImpl(null);
       setRemoteSessionBootstrapRetryImpl(null);
       wakeRemoteReconcileRef.current = () => undefined;
