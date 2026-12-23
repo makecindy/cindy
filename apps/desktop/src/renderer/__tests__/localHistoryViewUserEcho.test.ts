@@ -585,16 +585,16 @@ describe('local history during clear', () => {
         expect(state(s)).toEqual(quiet);
       }));
 
-      it('restores a same-id Pi run only from a list requested after the clear', () => inSession(s => {
+      it.each(['completed', 'stopped'])('restores a same-id Pi run only from a list requested after the clear (%s)', status => inSession(s => {
         run(s, 'running', -500);
         const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(s);
         const tasks = [{ taskId: 'pi-task', toolUseId: 'pi-task', taskType: 'pi_subagent', provider: 'pi' as const }];
-        run(s, 'completed', -500);
+        run(s, status, -500);
         clearAt(s, 0);
         makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates });
         expect(state(s)).toEqual(quiet);
         const freshRead = makerChatStore.captureRunningClaudeTaskIds(s);
-        run(s, 'completed', -500);
+        run(s, status, -500);
         makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates: freshRead });
         expect(state(s).rows).toEqual(['pi-task:running']);
         run(s, 'completed', 100);

@@ -3182,7 +3182,7 @@ function applyLocalHistoryClearPatch(sessionId: string, clearedAt: string): void
   const keepsTask = (task: AgentTaskUpdate) => task.status === 'running' || afterClear(task);
   const finishedTaskKeys = new Map(current?.finishedTaskKeys);
   for (const [key, task] of sessions.get(sessionId)?.taskUpdates ?? [])
-    if (!keepsTask(task) && isFinishedAgentTask(task)) rememberFinishedTask(finishedTaskKeys, key);
+    if (!keepsTask(task)) rememberFinishedTask(finishedTaskKeys, key);
   localHistoryClears.set(sessionId, {
     pending: false, boundary, owner: getDataOwnerGeneration(), received: new Set(), finishedTaskKeys,
     taskSnapshot: current?.taskSnapshot === 'queued' && backgroundTaskReconcileTimers.has(sessionId) ? 'queued' : undefined,
