@@ -790,7 +790,8 @@ it.each([
 it('supplements peer official region STUN on mobile official network without changing relayUdpServer', async () => {
   fake.enabled = true;
   fake.agentNetOnly = false;
-  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn(), replaceRelayConnection: vi.fn() });
+  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn(), replaceRelayConnection: vi.fn(),
+    networkChanged: vi.fn() });
   const suspend = vi.fn();
   Object.assign(fake.presentation, { rtcOffer: vi.fn(), rtcAnswer: vi.fn(), rtcSend: vi.fn(), rtcClose: vi.fn(),
     rtcSuspend: suspend, addListener: () => ({ remove() {} }) });
@@ -835,7 +836,12 @@ it('supplements peer official region STUN on mobile official network without cha
     expect(transportOptions.webrtcRole).toBe('initiator');
     const closed = vi.fn();
     transportOptions.webrtcRuntime.create('old-route', { closed });
+    const retries: Map<string, unknown> = transportOptions.webrtcRetryMemory;
+    retries.set('desktop', { failures: 4, negotiationFailures: 4, retryAt: 0 });
+    notifyMobileAgentNetNetworkChanged({ routeChanged: false });
+    expect(retries.size).toBe(1);
     notifyMobileAgentNetNetworkChanged({ routeChanged: true });
+    expect(retries.size).toBe(0);
     expect(closed).toHaveBeenCalledOnce();
     expect(socket.replaceRelayConnection).toHaveBeenCalledOnce();
     transportOptions.webrtcRuntime.create('new-route', { closed });

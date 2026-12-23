@@ -101,6 +101,7 @@ import { assertNoSshSessionReferences, releasedSshLaunchFence } from '../ssh-loc
 import { hostSetupTransfer, type SetupTransferServices } from '../setup-transfer.js';
 import { hostSetupOwnerSettingsGroups } from '../setup-settings-groups.js';
 import type { MakerMemorySettingsDeps } from '../../ipc-bindings/maker-memory-settings.js';
+import { hostRefusesScriptCapabilities } from '../../agent/hostScriptCapabilitiesCore.js';
 
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
@@ -1254,7 +1255,7 @@ export function batchThreeSources(s: BatchSource, source: {
         if (plan.agentDeviceId || plan.modelAgentDeviceId || plan.agentKind === 'acp' || plan.modelAgentKind === 'acp' ||
             ((plan.targetSessionId || plan.persistentSession) && plan.modelAgentKind) || plan.preRunPlugin || plan.primaryHostKey ||
             plan.prTrigger || plan.webhookTrigger || plan.notify?.feishu || plan.notify?.wecomGroup ||
-            plan.scriptConfig?.capabilities.some(c => ['sessions.dispatch', 'settings.read', 'usage.read'].includes(c))) missing();
+            hostRefusesScriptCapabilities(plan.scriptConfig?.capabilities)) missing();
       },
     },
     groupEntry: source.groupEntry,

@@ -147,6 +147,7 @@ export interface CcMeta {
   userTurnCostUsd?: number;
   userTurnCost?: RegionalMoney;
   userTurnCostIsEstimate?: boolean;
+  mediaCosts?: unknown;
   turnUsageDetails?: TurnUsageDetails;
 
   modelMismatch?: { selected: string; actual: string; providerName?: string };
