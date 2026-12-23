@@ -2890,9 +2890,52 @@ describe('remoteSessionStore', () => {
     });
     expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
       isRunning: true,
-      status: 'Compacting context…',
+      status: 'Thinking...',
+      tokenUsage: 80,
     });
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
+  });
+
+  it('clears stuck Compacting status on compact_boundary and foreground output events', () => {
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'status',
+      data: { isRunning: true, status: 'Compacting...' },
+    });
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'compact_boundary',
+      data: { boundaryId: 'clear-mobile-1', trigger: 'auto', preTokens: 320_000, postTokens: 80_000 },
+    });
+    expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Thinking...');
+
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'status',
+      data: { isRunning: true, status: 'Compacting...' },
+    });
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'text',
+      data: { text: 'resumed', isFinal: false },
+    });
+    expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Generating...');
+
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'status',
+      data: { isRunning: true, status: 'Compacting...' },
+    });
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'thinking',
+      data: { stage: 'start', blockId: 'think-mobile-1', startedAt: Date.now() },
+    });
+    expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Thinking...');
+
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'status',
+      data: { isRunning: true, status: 'Compacting...' },
+    });
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'tool_use',
+      data: { toolUseId: 'tool-mobile-1', toolName: 'Read', input: {} },
+    });
+    expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Working...');
   });
 
   it('increments message version when searchable message windows change', () => {

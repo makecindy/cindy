@@ -73,6 +73,92 @@ describe('Claude Code translator context window', () => {
     ]);
   });
 
+  it('clears Compacting status once on null status and does not duplicate on compact_boundary', async () => {
+    const tracker = new UsageTracker();
+    const queue = createAsyncQueue<AgentEvent>();
+    const onCompactBoundary = vi.fn();
+    const ctx = {
+      rt: newRuntimeState(),
+      turn: createTurnState(),
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      getModel: () => 'claude-sonnet-4-6',
+      getEffort: () => 'high',
+      getPermissionMode: () => 'auto',
+      onSessionId: vi.fn(),
+      getSdkSessionId: () => undefined,
+      getLogTitle: () => undefined,
+      tracker,
+      onCompactBoundary,
+    };
+
+    translateSdkMessage({ type: 'system', subtype: 'status', status: 'compacting' }, queue, ctx);
+    translateSdkMessage({ type: 'system', subtype: 'status', status: null }, queue, ctx);
+    translateSdkMessage(
+      {
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'compact-after-null',
+        compact_metadata: { trigger: 'auto', pre_tokens: 340_000, post_tokens: 90_000, duration_ms: 80 },
+      },
+      queue,
+      ctx,
+    );
+
+    queue.end();
+    const events: AgentEvent[] = [];
+    for await (const event of queue) events.push(event);
+
+    expect(events.map((event) => ({ type: event.type, status: (event.data as { status?: string }).status }))).toEqual([
+      { type: 'status', status: 'Compacting...' },
+      { type: 'status', status: 'Thinking...' },
+      { type: 'compact_boundary', status: undefined },
+    ]);
+    expect(onCompactBoundary).toHaveBeenCalledWith(90_000);
+  });
+
+  it('clears Compacting status once on compact_boundary and ignores trailing null status', async () => {
+    const tracker = new UsageTracker();
+    const queue = createAsyncQueue<AgentEvent>();
+    const onCompactBoundary = vi.fn();
+    const ctx = {
+      rt: newRuntimeState(),
+      turn: createTurnState(),
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      getModel: () => 'claude-sonnet-4-6',
+      getEffort: () => 'high',
+      getPermissionMode: () => 'auto',
+      onSessionId: vi.fn(),
+      getSdkSessionId: () => undefined,
+      getLogTitle: () => undefined,
+      tracker,
+      onCompactBoundary,
+    };
+
+    translateSdkMessage({ type: 'system', subtype: 'status', status: 'compacting' }, queue, ctx);
+    translateSdkMessage(
+      {
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'compact-before-null',
+        compact_metadata: { trigger: 'auto', pre_tokens: 340_000, post_tokens: 0, duration_ms: 80 },
+      },
+      queue,
+      ctx,
+    );
+    translateSdkMessage({ type: 'system', subtype: 'status', status: null }, queue, ctx);
+
+    queue.end();
+    const events: AgentEvent[] = [];
+    for await (const event of queue) events.push(event);
+
+    expect(events.map((event) => ({ type: event.type, status: (event.data as { status?: string }).status }))).toEqual([
+      { type: 'status', status: 'Compacting...' },
+      { type: 'compact_boundary', status: undefined },
+      { type: 'status', status: 'Thinking...' },
+    ]);
+    expect(onCompactBoundary).toHaveBeenCalledWith(undefined);
+  });
+
   it('emits provider-neutral task updates from Claude task system messages', async () => {
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();

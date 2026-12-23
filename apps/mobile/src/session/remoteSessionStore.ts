@@ -17,7 +17,7 @@ import {
   isAskUserDecisionCancelled,
   normalizeAskSkippedKeys,
 } from '@cindy/maker-shared/interaction';
-import { createHostTurnTracker, normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
+import { createHostTurnTracker, isCompactingWorkingStatus, normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import {
   createContext,
   createElement,
@@ -6456,19 +6456,34 @@ export const remoteSessionStore = {
       || type === 'compact_boundary'
     );
     const reconnectCleared = !!hasRetryRecoveryOutput && clearSessionReconnectAttempt(sessionId);
+    const compactingFallbackStatus =
+      type === 'compact_boundary'
+        ? 'Thinking...'
+        : event.turnScope === 'background'
+          ? null
+          : type === 'text'
+            ? 'Generating...'
+            : type === 'thinking'
+              ? 'Thinking...'
+              : type === 'tool_use'
+                ? 'Working...'
+                : null;
+    const compactingCleared =
+      compactingFallbackStatus !== null
+      && clearSessionCompactingStatus(sessionId, compactingFallbackStatus);
     const fullMessageWriteAllowed = fromList || messageWriteAllowed(sessionId);
     if (type === 'text') {
       if (!fullMessageWriteAllowed) {
-        if (reconnectCleared) emit();
+        if (reconnectCleared || compactingCleared) emit();
         return;
       }
       if (isRemoteTextDeltaEvent(event)) {
-        if (enqueueRemoteTextDelta(sessionId, event, persistId, deviceId) || reconnectCleared) emit();
+        if (enqueueRemoteTextDelta(sessionId, event, persistId, deviceId) || reconnectCleared || compactingCleared) emit();
         return;
       }
       let changed = flushPendingTextDelta(sessionId);
       changed = applyRemoteTextEvent(sessionId, event, persistId, deviceId) || changed;
-      changed = reconnectCleared || changed;
+      changed = reconnectCleared || compactingCleared || changed;
       if (changed) emit();
       return;
     }
@@ -6585,7 +6600,7 @@ export const remoteSessionStore = {
     }
     if (type === 'tool_use') {
       if (!fullMessageWriteAllowed) {
-        if (reconnectCleared) emit();
+        if (reconnectCleared || compactingCleared) emit();
         return;
       }
       const streamingChanged = finalizeRemoteStreamingMessages(
@@ -6594,15 +6609,15 @@ export const remoteSessionStore = {
       );
       const livePlan = applyLivePlanToolUseMessage(sessionId, event, persistId);
       if (livePlan.handled) {
-        if (textFlushed || streamingChanged || livePlan.changed || reconnectCleared) emit();
+        if (textFlushed || streamingChanged || livePlan.changed || reconnectCleared || compactingCleared) emit();
         return;
       }
-      if (textFlushed || streamingChanged || reconnectCleared) emit();
+      if (textFlushed || streamingChanged || reconnectCleared || compactingCleared) emit();
       return;
     }
     if (type === 'agent_task_update') {
       if (!fullMessageWriteAllowed) {
-        if (reconnectCleared) emit();
+        if (reconnectCleared || compactingCleared) emit();
         return;
       }
       const rawSource = readString(event, 'source');
@@ -6618,14 +6633,14 @@ export const remoteSessionStore = {
       if (next) {
         sessionTaskUpdates.set(sessionId, next);
         emit();
-      } else if (textFlushed || reconnectCleared) {
+      } else if (textFlushed || reconnectCleared || compactingCleared) {
         emit();
       }
       return;
     }
     if (type === 'compact_boundary') {
       if (!fullMessageWriteAllowed) {
-        if (reconnectCleared) emit();
+        if (reconnectCleared || compactingCleared) emit();
         return;
       }
       const data = isRecord(event.data) ? event.data : {};
@@ -6635,7 +6650,7 @@ export const remoteSessionStore = {
         : `mobile-system-compact:fallback:${compactBoundaryFingerprint(data)}`;
       const existing = messages.get(sessionId) ?? [];
       if (existing.some((message) => messageKey(message) === clientId)) {
-        if (textFlushed || reconnectCleared) emit();
+        if (textFlushed || reconnectCleared || compactingCleared) emit();
         return;
       }
       const backgroundCompact = readString(event, 'turnScope') === 'background';
@@ -6670,12 +6685,13 @@ export const remoteSessionStore = {
       const current = readSessionRunStatus(sessionId);
       if (readString(event, 'turnScope') === 'background') {
         const rawStatus = readString(data, 'status') ?? '';
-        const status =
-          !rawStatus || (rawStatus === 'Done' && current.isRunning)
-            ? current.status
+        const status = !rawStatus
+          ? current.status
+          : rawStatus === 'Done' && current.isRunning
+            ? (isCompactingWorkingStatus(current.status) ? 'Thinking...' : current.status)
             : rawStatus;
         const changed = writeSessionRunStatus(sessionId, { ...current, status });
-        if (changed || textFlushed || reconnectCleared) emit();
+        if (changed || textFlushed || reconnectCleared || compactingCleared) emit();
         return;
       }
       const isRunning = typeof data?.isRunning === 'boolean' ? data.isRunning : current.isRunning;
@@ -6751,11 +6767,12 @@ export const remoteSessionStore = {
         || textFlushed
         || streamingChanged
         || reconnectCleared
+        || compactingCleared
         || hostTurnReset
       ) emit();
       return;
     }
-    if (textFlushed || reconnectCleared || hostTurnReset) emit();
+    if (textFlushed || reconnectCleared || compactingCleared || hostTurnReset) emit();
   },
 
   markDeviceOffline(deviceId: string): void {
@@ -7439,6 +7456,13 @@ function clearSessionReconnectAttempt(sessionId: string): boolean {
   const current = readSessionRunStatus(sessionId);
   if (!current.reconnectAttempt) return false;
   return writeSessionRunStatus(sessionId, { ...current, reconnectAttempt: null });
+}
+
+function clearSessionCompactingStatus(sessionId: string, fallbackRunningStatus: string): boolean {
+  const current = readSessionRunStatus(sessionId);
+  if (!isCompactingWorkingStatus(current.status)) return false;
+  const nextStatus = current.isRunning ? fallbackRunningStatus : 'Done';
+  return writeSessionRunStatus(sessionId, { ...current, status: nextStatus });
 }
 
 function markSessionMakerActivity(sessionId: string): void {

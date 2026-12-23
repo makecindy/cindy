@@ -102,4 +102,78 @@ describe('handleStreamEvent compact boundary identity', () => {
     ).toMatchObject({ isStreaming: true });
     expect(afterBackground.messages.at(-1)?.systemCardType).toBe('compact');
   });
+
+  it('deduplicates repeated compact_boundary events without boundaryId by payload fingerprint', () => {
+    const payload = {
+      sessionId: SESSION_ID,
+      type: 'compact_boundary' as const,
+      data: {
+        trigger: 'auto' as const,
+        preTokens: 320_000,
+        postTokens: 90_000,
+        durationMs: 120,
+      },
+    };
+    const first = handleStreamEvent(EMPTY_SESSION_STATE, payload);
+    const replayed = handleStreamEvent(first, payload);
+    const distinct = handleStreamEvent(replayed, {
+      ...payload,
+      data: { ...payload.data, preTokens: 340_000 },
+    });
+
+    expect(replayed.messages.filter((m) => m.systemCardType === 'compact')).toHaveLength(1);
+    expect(distinct.messages.filter((m) => m.systemCardType === 'compact')).toHaveLength(2);
+  });
+
+  it('clears stuck Compacting status on compact_boundary and foreground output events', () => {
+    const compactingRunning = {
+      ...EMPTY_SESSION_STATE,
+      isStreaming: true,
+      agentStatus: {
+        ...EMPTY_SESSION_STATE.agentStatus,
+        status: 'Compacting...',
+        isRunning: true,
+        manualCompact: true,
+      },
+    };
+    const afterBoundary = handleStreamEvent(compactingRunning, compactEvent('clear-1'));
+    expect(afterBoundary.agentStatus.status).toBe('Thinking...');
+    expect(afterBoundary.agentStatus.manualCompact).toBeUndefined();
+
+    const compactingIdle = {
+      ...EMPTY_SESSION_STATE,
+      agentStatus: {
+        ...EMPTY_SESSION_STATE.agentStatus,
+        status: 'Compacting context…',
+        isRunning: false,
+      },
+    };
+    const afterIdleBoundary = handleStreamEvent(compactingIdle, {
+      ...compactEvent('clear-idle'),
+      turnScope: 'background',
+    });
+    expect(afterIdleBoundary.agentStatus.status).toBe('Done');
+
+    const afterText = handleStreamEvent(compactingRunning, {
+      sessionId: SESSION_ID,
+      type: 'text',
+      data: { text: 'hello', isFinal: false },
+    });
+    expect(afterText.agentStatus.status).toBe('Generating...');
+    expect(afterText.agentStatus.manualCompact).toBeUndefined();
+
+    const afterThinking = handleStreamEvent(compactingRunning, {
+      sessionId: SESSION_ID,
+      type: 'thinking',
+      data: { stage: 'start', blockId: 'think-1', startedAt: Date.now() },
+    });
+    expect(afterThinking.agentStatus.status).toBe('Thinking...');
+
+    const afterTool = handleStreamEvent(compactingRunning, {
+      sessionId: SESSION_ID,
+      type: 'tool_use',
+      data: { toolUseId: 'tool-1', toolName: 'Read', input: { file_path: 'README.md' } },
+    });
+    expect(afterTool.agentStatus.status).toBe('Working...');
+  });
 });

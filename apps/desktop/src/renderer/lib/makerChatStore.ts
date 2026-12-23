@@ -1,4 +1,5 @@
 import { omittedImageName } from './omittedImageName';
+import { isCompactingWorkingStatus } from '../../shared/workingStatus';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
@@ -6249,10 +6250,24 @@ export function handleStreamEvent(
   const messagesAfterReconnectCleanup = shouldClearCodexReconnectPendingCard
     ? removeCodexReconnectPendingCard(stateBeforeReconnectCleanup.messages)
     : stateBeforeReconnectCleanup.messages;
-  const state =
+  const stateAfterReconnectCleanup =
     messagesAfterReconnectCleanup === stateBeforeReconnectCleanup.messages
       ? stateBeforeReconnectCleanup
       : { ...stateBeforeReconnectCleanup, messages: messagesAfterReconnectCleanup };
+  const compactingFallbackStatus =
+    event.turnScope === 'background'
+      ? null
+      : event.type === 'text'
+        ? 'Generating...'
+        : event.type === 'thinking'
+          ? 'Thinking...'
+          : event.type === 'tool_use'
+            ? 'Working...'
+            : null;
+  const state =
+    compactingFallbackStatus !== null
+      ? clearCompactingAgentStatus(stateAfterReconnectCleanup, compactingFallbackStatus)
+      : stateAfterReconnectCleanup;
   const incomingMeta = event.agentMeta ?? null;
   const phaseData = event.data as { phase?: unknown; runtimeRecovery?: boolean } | undefined;
   const assistantPhase = phaseData?.runtimeRecovery === true
@@ -7355,12 +7370,17 @@ export function handleStreamEvent(
       };
       const boundaryId =
         typeof data.boundaryId === 'string' && data.boundaryId ? data.boundaryId : undefined;
-      const clientId = boundaryId ? `compact:${boundaryId}` : crypto.randomUUID();
-      if (boundaryId && state.messages.some((message) => message.clientId === clientId)) {
-        return state;
+      const clientId = boundaryId
+        ? `compact:${boundaryId}`
+        : `compact:fallback:${compactBoundaryFingerprint(data as unknown as Record<string, unknown>)}`;
+      const stateWithoutCompacting = clearCompactingAgentStatus(state, 'Thinking...');
+      if (stateWithoutCompacting.messages.some((message) => message.clientId === clientId)) {
+        return stateWithoutCompacting;
       }
       const nextState =
-        event.turnScope === 'background' ? state : finalizeStreamingInState(state);
+        event.turnScope === 'background'
+          ? stateWithoutCompacting
+          : finalizeStreamingInState(stateWithoutCompacting);
       return {
         ...nextState,
         messages: [
@@ -7382,6 +7402,48 @@ export function handleStreamEvent(
     default:
       return state;
   }
+}
+
+function clearCompactingAgentStatus(
+  state: SessionChatState,
+  fallbackRunningStatus: string,
+): SessionChatState {
+  if (!isCompactingWorkingStatus(state.agentStatus.status)) return state;
+  const nextStatus = state.agentStatus.isRunning ? fallbackRunningStatus : 'Done';
+  const { manualCompact: _manualCompact, ...restStatus } = state.agentStatus;
+  return {
+    ...state,
+    agentStatus: {
+      ...restStatus,
+      status: nextStatus,
+    },
+  };
+}
+
+function compactBoundaryFingerprint(data: Record<string, unknown>): string {
+  const canonical = canonicalCompactBoundaryJson(data);
+  return `${compactBoundaryFnv1aHex(canonical, 0x811c9dc5)}${compactBoundaryFnv1aHex(canonical, 0x9e3779b9)}`;
+}
+
+function canonicalCompactBoundaryJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalCompactBoundaryJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalCompactBoundaryJson(record[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? String(value);
+}
+
+function compactBoundaryFnv1aHex(value: string, seed: number): string {
+  let hash = seed >>> 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
 }
 
 function finalizeStreamingInState(state: SessionChatState): SessionChatState {
@@ -7585,10 +7647,14 @@ function applyBackgroundStatus(
   data: Record<string, unknown>,
 ): SessionChatState {
   const rawStatus = typeof data.status === 'string' ? data.status.trim() : '';
-  const status =
-    !rawStatus || (rawStatus === 'Done' && state.agentStatus.isRunning)
-      ? state.agentStatus.status
+  const status = !rawStatus
+    ? state.agentStatus.status
+    : rawStatus === 'Done' && state.agentStatus.isRunning
+      ? (isCompactingWorkingStatus(state.agentStatus.status) ? 'Thinking...' : state.agentStatus.status)
       : rawStatus;
+  const nextManualCompact = isCompactingWorkingStatus(status)
+    ? state.agentStatus.manualCompact
+    : undefined;
   let contextTokens = state.agentStatus.contextTokens;
   let contextWindow = state.agentStatus.contextWindow;
   let contextWindowFromRuntime = state.agentStatus.contextWindowFromRuntime;
@@ -7606,6 +7672,7 @@ function applyBackgroundStatus(
   }
   if (
     status === state.agentStatus.status &&
+    nextManualCompact === state.agentStatus.manualCompact &&
     contextTokens === state.agentStatus.contextTokens &&
     contextWindow === state.agentStatus.contextWindow &&
     contextWindowFromRuntime === state.agentStatus.contextWindowFromRuntime &&
@@ -7613,12 +7680,14 @@ function applyBackgroundStatus(
   ) {
     return state;
   }
+  const { manualCompact: _prevManualCompact, ...restAgentStatus } = state.agentStatus;
   return {
     ...state,
     contextReadingRevision,
     agentStatus: {
-      ...state.agentStatus,
+      ...restAgentStatus,
       status,
+      ...(nextManualCompact === true ? { manualCompact: true } : {}),
       contextTokens,
       contextWindow,
       contextWindowFromRuntime,

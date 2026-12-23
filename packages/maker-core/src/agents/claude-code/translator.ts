@@ -64,6 +64,7 @@ export interface TurnState {
   toolUses: number;
   apiCalls: number;
   sawCompactBoundary: boolean;
+  compactingStatusActive?: boolean;
   hasEmittedText: boolean;
   uiEmittedText: string;
   pendingApiError: {
@@ -456,6 +457,7 @@ function resetTurnState(turn: TurnState): void {
   turn.toolUses = 0;
   turn.apiCalls = 0;
   turn.sawCompactBoundary = false;
+  turn.compactingStatusActive = false;
   turn.hasEmittedText = false;
   turn.uiEmittedText = '';
   turn.pendingApiError = null;
@@ -777,7 +779,7 @@ interface TranslateContext {
   }) => void;
   getSubagentTaskUsage?: (taskId: string, sdkSessionId?: string) => (AgentTaskUsage & Pick<ClaudeSubagentTaskUsage, 'billing'>) | undefined;
   onUsageUpdate?: (contextTokens: number, contextWindow: number) => void;
-  onCompactBoundary?: () => void;
+  onCompactBoundary?: (postTokens?: number) => void;
 }
 
 export function claudeDoneUsageSnapshot(
@@ -1050,7 +1052,7 @@ function handleSystem(
     session_id?: string;
     model?: string;
     permissionMode?: string;
-    status?: string;
+    status?: string | null;
     compact_metadata?: { trigger?: 'manual' | 'auto'; pre_tokens?: number; post_tokens?: number; duration_ms?: number };
     task_id?: string;
     tool_use_id?: string;
@@ -1129,11 +1131,38 @@ function handleSystem(
     return;
   }
   if (msg.subtype === 'status') {
-    if (msg.status === 'compacting' || msg.status === 'thinking') {
+    if (msg.status === 'compacting') {
+      ctx.turn.compactingStatusActive = true;
       queue.push({
         type: 'status',
         data: {
-          status: msg.status === 'compacting' ? 'Compacting...' : 'Thinking...',
+          status: 'Compacting...',
+          tokenUsage: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: true,
+        },
+        source: 'claude-code',
+      });
+    } else if (msg.status === 'thinking') {
+      ctx.turn.compactingStatusActive = false;
+      queue.push({
+        type: 'status',
+        data: {
+          status: 'Thinking...',
+          tokenUsage: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: true,
+        },
+        source: 'claude-code',
+      });
+    } else if ((msg.status === null || msg.status === '') && ctx.turn.compactingStatusActive) {
+      ctx.turn.compactingStatusActive = false;
+      queue.push({
+        type: 'status',
+        data: {
+          status: 'Thinking...',
           tokenUsage: 0,
           contextTokens: 0,
           contextWindow: 0,
@@ -1220,7 +1249,21 @@ function handleSystem(
       },
       source: 'claude-code',
     });
-    ctx.onCompactBoundary?.();
+    if (ctx.turn.compactingStatusActive) {
+      ctx.turn.compactingStatusActive = false;
+      queue.push({
+        type: 'status',
+        data: {
+          status: 'Thinking...',
+          tokenUsage: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: true,
+        },
+        source: 'claude-code',
+      });
+    }
+    ctx.onCompactBoundary?.(postTokens > 0 ? postTokens : undefined);
     return;
   }
   if (
@@ -1270,7 +1313,7 @@ function toClaudeTaskUpdate(msg: {
   prompt?: string;
   task_type?: string;
   workflow_name?: string;
-  status?: string;
+  status?: string | null;
   output_file?: string;
   summary?: string;
   usage?: Record<string, number | undefined>;

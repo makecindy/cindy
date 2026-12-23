@@ -1596,8 +1596,10 @@ function translatePiEventInternal(
       const appendToTurn = !background && ctx.isStreaming;
       if (belongsToCurrentTurn && !background) ctx.replyPhase = null;
       if (isFailedOrAbortedPiCompaction(event)) {
-        if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
+        if (belongsToCurrentTurn && !ctx.isStreaming) {
           pushStatus(queue, ctx, 'Done', false, compactScope);
+        } else if (appendToTurn) {
+          pushStatus(queue, ctx, ctx.lastRunningStatus, true);
         }
         return;
       }
@@ -1684,6 +1686,7 @@ function translatePiEventInternal(
       queue.push({
         type: 'compact_boundary',
         data: {
+          boundaryId: `pi-compact:${randomUUID()}`,
           trigger: event.reason === 'manual' ? 'manual' : 'auto',
           preTokens: result?.tokensBefore,
           ...(hasCurrentSnapshot ? { postTokens } : {}),
@@ -1691,10 +1694,12 @@ function translatePiEventInternal(
         source: 'pi',
         ...compactScope,
       });
-      if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
+      if (belongsToCurrentTurn && (background || event.reason === 'manual') && !ctx.isStreaming) {
         pushStatus(queue, ctx, 'Done', false, compactScope);
       } else if (hasCurrentSnapshot && appendToTurn) {
         pushStatus(queue, ctx, ctx.lastRunningStatus, true, { contextSnapshotAuthoritative: true });
+      } else if (appendToTurn) {
+        pushStatus(queue, ctx, ctx.lastRunningStatus, true);
       }
       return;
     }
