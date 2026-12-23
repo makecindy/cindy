@@ -5105,6 +5105,8 @@
           "close": "Close",
           "saved": "API price estimate saved",
           "invalid": "Enter valid non-negative input and output prices",
+          "invalidFields": "{{fields}}: enter a valid non-negative price",
+          "invalidSeparator": "{{fields}}: use a decimal point for the price, for example 0.8",
           "loadFailed": "Couldn’t load the price estimate. Try again.",
           "saveFailed": "Couldn’t save the price estimate. Try again.",
           "timeOfUse": "Time-of-use pricing",
