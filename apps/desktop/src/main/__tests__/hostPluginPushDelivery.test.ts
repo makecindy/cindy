@@ -99,6 +99,38 @@ describe('deliverHostPluginPush', () => {
     expect(untrusted.webContents.send).not.toHaveBeenCalled();
   });
 
+  it('forwards pending and release for a visible card action only to trusted windows of the active owner', () => {
+    const channel = 'ghosts:card-pending';
+    expect(isHostActiveOwnerPush(channel)).toBe(true);
+    expect(isHostActiveOwnerPush(channel + ':other')).toBe(false);
+
+    const main = windowFixture(true);
+    const secondary = windowFixture(true);
+    const untrusted = windowFixture(false);
+    const windows = [main, secondary, untrusted];
+    const released = { callId: 'original-card', sessionId: 'task', pending: null };
+    const pending = { ...released, pending: { clickId: 'action-click', actionId: 'run', phase: 'pending' } };
+    const signedOut = { dataOwnerId: null, ownerGeneration: 8 };
+
+    for (const overrides of [
+      { ownerStamp: undefined },
+      { ownerStamp: { ...activeOwner, dataOwnerId: 'account-b' } },
+      { ownerStamp: { ...activeOwner, ownerGeneration: 6 } },
+      { ownerStamp: signedOut, activeOwner: signedOut },
+      { boundaryPending: true },
+    ]) {
+      expect(deliver(windows, { channel, payload: released, ...overrides })).toBe(0);
+    }
+    expect(deliver(windows, { channel, payload: pending })).toBe(2);
+    expect(deliver(windows, { channel, payload: released })).toBe(2);
+    for (const window of [main, secondary]) {
+      expect(window.webContents.send).toHaveBeenCalledTimes(2);
+      expect(window.webContents.send).toHaveBeenNthCalledWith(1, channel, pending, activeOwner);
+      expect(window.webContents.send).toHaveBeenNthCalledWith(2, channel, released, activeOwner);
+    }
+    expect(untrusted.webContents.send).not.toHaveBeenCalled();
+  });
+
   it('drops a push produced for another account', () => {
     const windows = [windowFixture(true)];
 
