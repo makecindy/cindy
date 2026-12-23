@@ -165,6 +165,8 @@
   "directConnection": "Langsung ke komputer",
   "videoRelay": "Relay video server",
   "packetLoss": "Paket hilang {{value}}",
+  "networkRoundTrip": "Waktu bolak-balik {{ms}} ms",
+  "frameFetchTime": "Waktu pengambilan frame {{ms}} ms",
   "screenshotRelay": "Relay tangkapan layar server",
   "roundTrip": "Latensi {{ms}} ms",
   "frameTime": "Persiapan frame {{ms}} ms",

@@ -87,6 +87,12 @@ try {
 - 只接受同账号控制端。来源须开启远程调用并通过远程模型范围，否则返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`；分享来宾和供应商组任务返回 `REMOTE_AGENT_UNSUPPORTED`。Host 仍不声明 `guestRelay`、`directGuestExecution`、`runtimeSelectionReceipt` 和 `nativeHistoryTransfer`。
 - 同账号控制端不变，照旧直接发起 `open`：旧 Host 仍以 `REMOTE_AGENT_UNSUPPORTED` 拒绝，新 Host 正常启动。
 
+## 远程任务的替身目录名
+
+- `maker:remote-agent:v1` 的 `open` 载荷追加可选 `acceptsWorkspaceNames: true`，由项目所在电脑声明。执行端只对带此声明的全新原生会话使用新目录名，并按原生会话编号记录；旧执行端忽略该字段，旧控制端不发送，两种组合都沿用 24 层 `p`。
+- 没有记录的原生会话一律沿用 24 层 `p`，包括升级前的会话和从其他电脑搬来的历史；分支沿用来源会话的目录名。项目层级过深时也沿用原目录。
+- 新目录名由执行端目录中的控制端标识推导，控制端与执行端各自计算，算法与层数不可变更。任务搬到旧执行端，或执行端降级后再升级时，历史中会同时出现两种目录。新控制端无论当前使用哪种目录都识别另一种，只用于解析收到的路径，发给模型的路径始终使用当前目录；执行端读取 Claude 超长工具结果文件时也接受同一任务的两种目录。目录名会遮住上级目录中的同名文件夹，因此固定用两个字符并避开常见文件夹名。
+
 ## Orca Worker 归档原因
 
 - `maker:remote-agent:v1` 的 `worker-archive` 请求追加可选 `acceptsArchiveReasons: true`。供应端只对带此声明的执行设备在本轮仍有未确认关闭的实例、停机标记或不可确认的中转运行时返回 `REMOTE_AGENT_WORKER_UNCLOSED`；未声明时照旧返回 `REMOTE_AGENT_UNAVAILABLE`。它不是停机回执，Worker 保留。旧供应端忽略该字段。

@@ -936,11 +936,13 @@ it('encodes resource and ANR evidence from the old process across a two-day dela
   const scene = 'active>background|home>session|heap=low|age=2s';
   const base = { source: 'exit_info' as const, timestampMs, status: 0, foreground: false, pssBucket: '1g+' as const,
     origin, work, scene, summaryMs, autoReported: false };
+  const threaded = `${work}|thr=net|js=100|by=native`;
+  const resource = 'main|cpu=31%|win=300s|bg=601s|limit=25%';
   const env = setup({
     platform: 'android', preference: true, nativeBuildVersion: '9977',
     readStoredCrashes: async () => ({ launchJsCrashes: [], nativeCrashes: [
-      { ...base, reason: 'excessive_resource', id: `exit:${timestampMs}:11`, pid: 11 },
-      { ...base, reason: 'anr', anr, id: `exit:${timestampMs}:12`, pid: 12,
+      { ...base, reason: 'excessive_resource', id: `exit:${timestampMs}:11`, pid: 11, work: threaded, resource },
+      { ...base, reason: 'anr', anr, id: `exit:${timestampMs}:12`, pid: 12, resource,
         detailTrace: 'private description\nat app.cindy.Block.waitForWork(Block.kt:21)\nowner: at app.cindy.Work.run(Work.kt:42)\n/data/private' },
       { ...base, reason: 'anr', id: `exit:${timestampMs}:13`, pid: 13, work: 'private', scene: 'private',
         origin: 'private', anr: 'trace=failed|timeout=unknown|wait=unknown|owner=unknown' },
@@ -952,8 +954,11 @@ it('encodes resource and ANR evidence from the old process across a two-day dela
   const logs = env.bodies()[0]!.__logs__.map(log => JSON.parse(log.msg)).filter(event => event.code.startsWith('NATIVE_'));
   expect(logs).toHaveLength(3);
   expect(logs[0]).toMatchObject({ ts: timestampMs, code: 'NATIVE_EXCESSIVE_RESOURCE', meta: {
-    phase: work, component: `${origin}|summary=${summaryMs}`, action: scene, reportMs: env.scheduler.now(), kind: 'unavailable',
+    phase: threaded, stage: resource, component: `${origin}|summary=${summaryMs}`, action: scene,
+    reportMs: env.scheduler.now(), kind: 'unavailable', reason: 'excessive_resource', status: 0, foreground: false,
+    code: `exit:${timestampMs}:11`, sizeBucket: '1g+', source: 'exit_info',
   } });
+  expect(Object.keys(logs[0].meta)).toHaveLength(12);
   expect(logs[0]).not.toHaveProperty('stack');
   expect(logs[1]).toMatchObject({ code: 'NATIVE_ANR', ts: timestampMs,
     stack: 'at app.cindy.Block.waitForWork(SourceFile:21)\nowner: at app.cindy.Work.run(SourceFile:42)',
