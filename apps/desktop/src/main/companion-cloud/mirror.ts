@@ -124,6 +124,12 @@ export function mirrorMessageText(row: CompanionMirrorRow, options: { placeholde
   return options.placeholders === false ? text.trim() : result;
 }
 
+function isRestoredCloudCopy(row: CompanionMirrorRow): boolean {
+  const [marker, sessionId, rowId, source, cloudId, ...rest] = row.clientId.split(':');
+  return marker === 'restored' && !!sessionId && rowId === row.id
+    && `${source}:` === COMPANION_HISTORY_CLIENT_PREFIX && !!cloudId && rest.length === 0;
+}
+
 function mirrorUploadText(text: string): string {
   return text.replaceAll('\0', '\uFFFD');
 }
@@ -251,7 +257,7 @@ export function createCompanionMirror(deps: {
     const clearedAt = deps.sessionClearedAt ? await deps.sessionClearedAt(sessionId) : null;
     await guard();
     for (const [index, row] of rows.entries()) {
-      if (recent.has(row.id) || !mirrorMessageText(row) || (since !== undefined && row.createdAt < since)
+      if (recent.has(row.id) || isRestoredCloudCopy(row) || !mirrorMessageText(row) || (since !== undefined && row.createdAt < since)
         || (clearedAt !== null && row.createdAt <= clearedAt)) continue;
       const sourceId = `cindy:${sessionId}:${row.id}`;
       const authorId = row.role === 'user' ? deps.humanActorId() : actorId;

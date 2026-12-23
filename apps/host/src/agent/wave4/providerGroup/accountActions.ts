@@ -216,11 +216,14 @@ export function createProviderGroupAccountActions(ports: ProviderGroupAccountAct
     }
 
     if (command.action === 'account-quota') {
-      const { views, groups } = await readAccounts();
-      assertWritable();
-      const account = accountDirectory(views, groups, command.providerId, canonical).find(item => item.id === command.accountId), refresh = ports.refreshAccountQuota;
-      if (!account?.included || account.kind !== 'subscription' || !refresh) rejectScope('Subscription account unavailable');
-      const view = await refresh(account.id, true, control);
+      const run = async () => {
+        const { views, groups } = await readAccounts();
+        assertWritable();
+        const account = accountDirectory(views, groups, command.providerId, canonical).find(item => item.id === command.accountId), refresh = ports.refreshAccountQuota;
+        if (!account?.included || account.kind !== 'subscription' || !refresh) rejectScope('Subscription account unavailable');
+        return refresh(account.id, true, control);
+      };
+      const view = await (ports.withWriter ? ports.withWriter(run) : run());
       assertDelivery();
       return view.accounts.map(({ id, identity, usage }) => ({ id, identity, usage }));
     }

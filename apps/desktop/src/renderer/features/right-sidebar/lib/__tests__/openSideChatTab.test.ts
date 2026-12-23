@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskGuestPeer } from '@cindy/device-link';
+import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { __resetTabGroupsForTest, getGroupActiveTabId, setGroupActiveTabId, setTabGroup } from '../../tabGroups';
 import {
@@ -278,6 +279,43 @@ describe('side chat task entry', () => {
     } finally {
       process.off('unhandledRejection', unhandled);
     }
+  });
+
+  it.each([
+    {
+      name: 'unsupported history without implying retry',
+      wire: '[FORK_UNSUPPORTED_HISTORY] Could not create a side chat from this history',
+      expectedKey: 'chat.sideChat.historyUnavailable',
+    },
+    {
+      name: 'permanent Codex native history unavailability without echoing raw detail',
+      wire: '[CODEX_FORK_STATE_UNAVAILABLE] Native history state is unavailable',
+      expectedKey: 'chat.sideChat.historyUnavailable',
+    },
+    {
+      name: 'transient Codex resume-not-ready state',
+      wire: `[CODEX_FORK_STATE_UNAVAILABLE] ${CODEX_RESUME_NOT_READY_WIRE_MESSAGE}`,
+      expectedKey: 'chat.errorBanner.codexResumeNotReady',
+    },
+    {
+      name: 'legacy host generic precondition fallback',
+      wire: '[PRECONDITION_FAILED] Could not create a side chat from this history',
+      expectedKey: 'chat.sideChat.failed',
+    },
+  ])('classifies $name while preserving drafts and retry flow', async ({ wire, expectedKey }) => {
+    let failFork!: (err: Error) => void;
+    mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failFork = reject; }));
+    expect(await openSideChatTab('parent', { prompt: 'keep draft' })).toBe(true);
+    mocks.draftHasContent.mockReturnValue(true);
+    failFork(new Error(`Error invoking remote method 'maker:side-chat:v1': Error: ${wire}`));
+    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledExactlyOnceWith(expectedKey));
+    expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'failed', errorMessage: expectedKey });
+    expect(mocks.clear).not.toHaveBeenCalled();
+    mocks.create.mockResolvedValueOnce({ id: 'retried-child' });
+    expect(retryPendingSideChatCreation('parent', 'tab-0')).toBe(true);
+    await vi.waitFor(() => expect(mocks.tabs).toContainEqual(
+      expect.objectContaining({ id: 'tab-0', state: { sessionId: 'retried-child', deviceId: null } }),
+    ));
   });
 
   it.each([false, true])('keeps menu placement when a duplicate restored tab exists=%s', async duplicateRestored => {

@@ -14,7 +14,7 @@ import { PluginUsageService } from './service.js';
 import { createPluginUsageReporting, type PluginUsageReporting } from './reporting.js';
 import { onAuthStateChange } from '../authManager.js';
 import { onAnalyticsPermissionChange } from '../analyticsSettingsService.js';
-import type { PluginUsageOperationFact } from '@cindy/plugin-protocol';
+import type { PluginInstallSource, PluginUsageOperationFact } from '@cindy/plugin-protocol';
 import type { PluginUsageIdentity } from '../../shared/pluginUsage.js';
 import { createPluginEnabledDayMarks } from './dayMarks.js';
 import { PluginUsageOperations } from './operations.js';
@@ -50,7 +50,8 @@ function registerReportingListeners(): void {
   reportingListenersRegistered = true;
   onAnalyticsPermissionChange(allowed => {
     if (!allowed) {
-      invalidateReporting();
+      current?.service.invalidateReporting();
+      reportingOwner?.operations?.revokePermission();
       if (reportingOwner) reportingOwner.foregroundAdmitted = false;
     } else refreshForegroundAdmission();
   });
@@ -70,14 +71,14 @@ function reportingForOwner(ownerKey: string, ownerId: string): ReportingOwner {
   registerReportingListeners();
   const reporting = createPluginUsageReporting(ownerId);
   const owner: ReportingOwner = { ownerKey, reporting };
-  if (reporting.operations) {
+  const operations = reporting.operations;
+  if (operations) {
     owner.operations = new PluginUsageOperations({
+      ...operations,
       scope: () => !quitting && reportingOwner === owner && !isAppSessionBoundaryPending() &&
-        activeOwnerScopeKey() === ownerKey ? reporting.scope() : null,
-      target: reporting.target,
+        activeOwnerScopeKey() === ownerKey ? operations.scope() : null,
       now: Date.now,
       dayMarks: createPluginEnabledDayMarks(ownerScopedUserDataPath('plugin-usage', 'daily-acks.json')),
-      ...reporting.operations,
     });
   }
   reportingOwner = owner;
@@ -205,6 +206,19 @@ export function capturePluginUsageOperationReporter() {
       try { operations.record(admission, identity, fact); }
       catch { }
     };
+  } catch { return undefined; }
+}
+
+export function capturePluginInstallationReporter() {
+  try {
+    const operations = currentPluginUsageOperations();
+    const admission = operations?.admitInstallation();
+    if (!operations || admission == null) return undefined;
+    return { report(identity: PluginUsageIdentity, fact: Extract<PluginUsageOperationFact, { kind: 'install' }>,
+      legacySource?: PluginInstallSource) {
+      try { operations.record(admission, identity, fact, undefined, legacySource); }
+      catch { }
+    } };
   } catch { return undefined; }
 }
 

@@ -329,7 +329,8 @@ export function ErrorBanner({
   const canReloginLocalCodex =
     isLocalAuthSession && (isCodexSharedAuthLinkUnavailable || isDefaultCodexDisconnected);
   const codexStartupAuthBlocked = agentKind === 'codex' && inputNotDispatched && !isRecoverable
-    && error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
+    && (error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth'
+      || error === 'REHYDRATE_FAILED: codex not authenticated: no_oauth');
   const localStartupAuthProvider = codexStartupAuthBlocked && isLocalAuthSession
     && failedLocalCodexProviderId === normalizedProviderId && normalizedProviderId === authProviderId && hasExplicitOpenAiProvider
     ? normalizedProviderId : null;
@@ -462,7 +463,9 @@ export function ErrorBanner({
     providerId: errorSourceProviderId?.trim() || providerId?.trim() || null,
   });
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
-  const hideRetryBase = turnPolicyUnsupported || byokBindingRemoved || (reselectRequired && !!reselectModel) || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) || isMemberTokenLimitPaused(error) ||
+  const hideRetryBase = turnPolicyUnsupported || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
+    remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
+    isMemberBudgetPaused(error) || isMemberTokenLimitPaused(error) ||
     isRemoteResumeRejected ||
     isSilentStopExhausted ||
     isClaudeGatewayOpusPlanMismatch ||
@@ -596,6 +599,9 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.companionModelRequired');
   } else if (windowRefused || usageUnknown) {
     displayError = t(`ipcError.${ipcRefusal.code}`);
+    if (usageUnknown && sessionSource === 'bot' && !deviceLinkDeviceId) {
+      displayError = t('chat.errorBanner.companionDefaultModelHint', { message: displayError });
+    }
     hasSpecialGuidance = false;
   } else if (piCloudContextRecovery) {
     displayError = piCloudContextRecovery;
