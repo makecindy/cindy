@@ -171,6 +171,14 @@
       "throttled": "残高は更新されたばかりです。少し待ってから再試行してください。",
       "unknown": "プロバイダーの残高を読み込めませんでした。後でもう一度お試しください。"
     },
+    "vercel": {
+      "balance": "チームの API 残高 {{amount}}",
+      "passRemaining": "Token Pass の残り {{amount}}",
+      "passUnreadable": "Token Pass の残高は現在読み取れません",
+      "passResetsAt": "Token Pass のリセット時刻 {{at}}",
+      "windowUsed": "5 時間枠の使用済み {{used}} / {{limit}}",
+      "windowResetsAt": "5 時間枠のリセット時刻 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "残り {{remaining}} / {{total}} credits"
     },
@@ -12672,6 +12680,7 @@
     "monthlyLimitLabel": "今期 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "タスク {{cost}}",
+    "sessionEstimateLabel": "タスクの推定費用 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12759,6 +12768,7 @@
     "extraUsageEnabled": "追加使用量が有効です",
     "costLine": "このメッセージの消費: {{cost}}",
     "valueLine": "このメッセージのトークン価値: {{cost}}",
+    "estimateLine": "このメッセージの推定費用：{{cost}}",
     "noBilledCost": "このメッセージの料金は現在取得できないため、使用量のみ表示しています",
     "latestMessageTitle": "直近のメッセージ",
     "turnCostUnavailable": "このメッセージの料金は現在見積もれません",
@@ -16000,7 +16010,7 @@
         "reactions": "絵文字リアクション",
         "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
         "progressCard": "進捗カード",
-        "progressCardHint": "オフにすると進捗を表示せず、タスク完了時に新しいメッセージで結果を送信します。",
+        "progressCardHint": "オフにすると進捗を表示しません。返信は通常、タスク完了後に新しいメッセージで届きます。質問や確認の依頼の前に、返信の一部の文章が先に送信される場合があります。",
         "saveFailed": "保存できませんでした。もう一度お試しください。"
       },
       "externalNote": "連携後、Telegram と Feishu/Lark の個別メッセージはオーナーからのみ受け付けます。グループへの参加は各プラットフォームの設定に従い、ツールは {{name}} の権限で動作します。別々のタスクでも資料とメモリは共有されます。",
@@ -21404,6 +21414,7 @@
       "confirmDelete": {
         "title": "タスクを削除",
         "description": "このタスクを削除しますか？削除後は復元できません。",
+        "collaborationHint": "協同タスクを削除しても、協同は自動的には終了しません。協同がまだ進行中の場合は、終了する必要があるか先に確認してください。",
         "dirtyWorktreeWarning": "このタスクの worktree には未コミットの変更があります。削除前に git スナップショットとして自動保存されます（ブランチは保持され、git で復元できます）。",
         "gitOperationWorktreeWarning": "このタスクの worktree には進行中の Git 操作または未解決の競合があります。削除前に git スナップショットとして保存されます（ブランチは残るため git で復元できます）。",
         "unknownWorktreeWarning": "このタスクの worktree 状態を確認できませんでした。未コミットの変更がある場合は削除前に保護されます。",
@@ -22896,7 +22907,7 @@
         "manually": "手動",
         "session": "タスク",
         "silentRun": "サイレント実行",
-        "silentRunTooltip": "オンにすると、正常完了時はデフォルトで通知しません。タスク説明で特定条件の通知を求めている場合、AI が条件を満たしたときに自動で上報します。失敗や異常は引き続き通知されます。",
+        "silentRunTooltip": "サイレント実行では、正常な結果はデフォルトで通知されず、Feishu、WeCom、グループにも自動送信されません。タスク説明で特定条件の通知を求めている場合、AI が通知をリクエストできます。失敗は引き続き通知設定に従って通知されますが、同じエラーは復旧するまで再通知されない場合があります。",
         "finishSendToFeishu": "完了時に Feishu Bot に送信",
         "finishSendToWecomGroup": "完了時に WeCom グループへ送信",
         "configWecomGroup": "WeCom グループ通知を設定",
@@ -28046,6 +28057,7 @@
     "additional": "追加費用",
     "unknownModel": "モデル未記録",
     "estimate": "推定価値",
+    "estimatedCost": "推定費用",
     "charged": "従量料金",
     "loading": "内訳を読み込み中…",
     "unavailable": "この記録の内訳は取得できません。",

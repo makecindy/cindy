@@ -171,6 +171,14 @@
       "throttled": "余资方才已重察，请稍后再试。",
       "unknown": "Cindy 不能载供方余资，请稍后再试。"
     },
+    "vercel": {
+      "balance": "团队 API 余资 {{amount}}",
+      "passRemaining": "Token Pass 余 {{amount}}",
+      "passUnreadable": "Token Pass 余资暂不可读",
+      "passResetsAt": "Token Pass 复期 {{at}}",
+      "windowUsed": "5 小时之限已用 {{used}} / {{limit}}",
+      "windowResetsAt": "5 小时之限复期 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "余筹 {{remaining}} / {{total}}"
     },
@@ -12672,6 +12680,7 @@
     "monthlyLimitLabel": "本期 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "此差事 {{cost}}",
+    "sessionEstimateLabel": "此差事估算费用 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12759,6 +12768,7 @@
     "extraUsageEnabled": "额外耗用已启",
     "costLine": "本轮所耗：{{cost}}",
     "valueLine": "此轮 token 之值：{{cost}}",
+    "estimateLine": "本轮估算费用：{{cost}}",
     "noBilledCost": "本轮费用暂不可得，仅示耗用",
     "latestMessageTitle": "近一轮",
     "turnCostUnavailable": "本轮费用暂无从估算",
@@ -16000,7 +16010,7 @@
         "reactions": "表情回应",
         "reactionsHint": "收讯即以表情应之。",
         "progressCard": "工作进度卡",
-        "progressCardHint": "关之则不示进度，事毕另发新讯以告其果。",
+        "progressCardHint": "关之则不示进度。常俟事毕，另发新讯以复。发问或请确认之前，犹或先发复文之一部。",
         "saveFailed": "未能存之，请再试。"
       },
       "externalNote": "Telegram 与飞书/Lark 既绑定，私讯惟受已系用户。群讯依各平台参与之设，工具循 {{name}} 之权柄。差事虽分，资料与记忆共用。",
@@ -21404,6 +21414,7 @@
       "confirmDelete": {
         "title": "删除差事",
         "description": "确欲删此差事乎？删之则不可复原。",
+        "collaborationHint": "删协同差事，不自止其协同。若协同犹在，请先审当止与否。",
         "dirtyWorktreeWarning": "此差事之 worktree 有未提交之改动；删除前将自存为 git 快照（分支留存，可以 git 寻回）。",
         "gitOperationWorktreeWarning": "此差事之 worktree 有行中之 Git 事或未解之冲突；删除前将自存为 git 快照（分支留存，可以 git 寻回）。",
         "unknownWorktreeWarning": "未能核定此差事之 worktree 状态；删除前将自护其中或有之未提交改动。",
@@ -22896,7 +22907,7 @@
         "manually": "手发",
         "session": "差事",
         "silentRun": "默行",
-        "silentRunTooltip": "启之，则事成默不告。若任务所述有当告之情，AI 遇之自报；败与异常仍告。",
+        "silentRunTooltip": "默行之时，事成默不告，亦不自遣至飞书、企业微信、群聊。任务所述有当告之情，AI 可请告。败仍依通知之设而告；同一之误未复，或不再告。",
         "finishSendToFeishu": "毕则遣至飞书机器人",
         "finishSendToWecomGroup": "毕则遣至企业微信群",
         "configWecomGroup": "设企微群之告",
@@ -27495,6 +27506,7 @@
     "additional": "额外之费",
     "unknownModel": "未记模型",
     "estimate": "估算之值",
+    "estimatedCost": "估算费用",
     "charged": "按量计费",
     "loading": "方读明细…",
     "unavailable": "此录暂无明细。",

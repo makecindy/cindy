@@ -171,6 +171,14 @@
       "throttled": "Das Guthaben wurde gerade aktualisiert. Versuche es etwas später erneut.",
       "unknown": "Cindy kann das Guthaben beim Anbieter nicht laden. Versuche es später erneut."
     },
+    "vercel": {
+      "balance": "API-Guthaben des Teams {{amount}}",
+      "passRemaining": "Token Pass: {{amount}} übrig",
+      "passUnreadable": "Token-Pass-Guthaben derzeit nicht lesbar",
+      "passResetsAt": "Token Pass: Zurücksetzung {{at}}",
+      "windowUsed": "5-Stunden-Fenster: {{used}} / {{limit}} verbraucht",
+      "windowResetsAt": "5-Stunden-Fenster: Zurücksetzung {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} Credits übrig"
     },
@@ -12736,6 +12744,7 @@
     "monthlyLimitLabel": "Abrechnungszeitraum {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Aufgabe {{cost}}",
+    "sessionEstimateLabel": "Geschätzte Aufgabenkosten {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12823,6 +12832,7 @@
     "extraUsageEnabled": "Zusatznutzung aktiviert",
     "costLine": "Kosten dieser Nachricht: {{cost}}",
     "valueLine": "Token-Wert dieser Nachricht: {{cost}}",
+    "estimateLine": "Geschätzte Kosten dieser Nachricht: {{cost}}",
     "noBilledCost": "Kosten für diese Nachricht nicht verfügbar; nur Nutzung wird angezeigt",
     "latestMessageTitle": "Letzte Nachricht",
     "turnCostUnavailable": "Kosten für diese Nachricht nicht verfügbar",
@@ -16075,7 +16085,7 @@
         "reactions": "Emoji-Reaktionen",
         "reactionsHint": "Automatisch mit einem Emoji auf eingehende Nachrichten reagieren.",
         "progressCard": "Fortschrittskarte",
-        "progressCardHint": "Wenn die Karte deaktiviert ist, wird der Fortschritt ausgeblendet und das Ergebnis als neue Nachricht gesendet.",
+        "progressCardHint": "Wenn die Karte deaktiviert ist, wird kein Fortschritt angezeigt. Die Antwort kommt meist nach Abschluss der Aufgabe als neue Nachricht. Bevor eine Frage gestellt oder um Bestätigung gebeten wird, kann dennoch schon ein Teil des Antworttexts gesendet werden.",
         "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen."
       },
       "externalNote": "Nach der Verknüpfung nehmen Telegram und Feishu/Lark private Nachrichten nur vom Besitzer an. Für Gruppen gelten die jeweiligen Teilnahme-Einstellungen und die Tool-Berechtigungen von {{name}}. Getrennte Aufgaben teilen Dateien und Erinnerungen.",
@@ -21520,6 +21530,7 @@
       "confirmDelete": {
         "title": "Aufgabe löschen",
         "description": "Diese Aufgabe löschen? Das kann nicht rückgängig gemacht werden.",
+        "collaborationHint": "Das Löschen einer Zusammenarbeitsaufgabe beendet die Zusammenarbeit nicht automatisch. Falls die Zusammenarbeit noch läuft, prüfe zuerst, ob sie beendet werden soll.",
         "dirtyWorktreeWarning": "Der Worktree dieser Aufgabe enthält nicht committete Änderungen. Sie werden vor dem Löschen als Git-Snapshot gespeichert (der Branch bleibt erhalten und kann über git wiederhergestellt werden).",
         "gitOperationWorktreeWarning": "Das Worktree dieser Aufgabe enthält eine laufende Git-Operation oder ungelöste Konflikte. Dieser Zustand wird vor dem Löschen als Git-Snapshot gespeichert (der Branch bleibt erhalten und kann über git wiederhergestellt werden).",
         "unknownWorktreeWarning": "Der Worktree-Status dieser Aufgabe konnte nicht überprüft werden. Eventuelle nicht committete Änderungen werden vor dem Löschen geschützt.",
@@ -23037,7 +23048,7 @@
         "manually": "Manuell",
         "session": "Aufgabe",
         "silentRun": "Stille Ausführung",
-        "silentRunTooltip": "Wenn aktiviert, benachrichtigen erfolgreiche Ausführungen standardmäßig nicht. Verlangt der Aufgaben-Prompt eine Benachrichtigung unter bestimmten Bedingungen, meldet sich die KI, sobald diese erfüllt sind. Fehler und Ausnahmen werden weiterhin gemeldet.",
+        "silentRunTooltip": "Bei stillen Ausführungen werden Erfolge standardmäßig weder gemeldet noch automatisch an Feishu, WeCom oder Gruppen gesendet. Verlangt der Aufgaben-Prompt eine Benachrichtigung unter bestimmten Bedingungen, kann die KI eine Benachrichtigung anfordern. Fehler werden weiterhin gemäß den Benachrichtigungseinstellungen gemeldet; derselbe noch nicht behobene Fehler wird möglicherweise nicht erneut gemeldet.",
         "finishSendToFeishu": "Ergebnis an FeishuBot senden",
         "finishSendToWecomGroup": "Ergebnis an WeCom-Gruppe senden",
         "configWecomGroup": "WeCom-Gruppenbenachrichtigungen konfigurieren",
@@ -28210,6 +28221,7 @@
     "additional": "Zusätzliche Gebühren",
     "unknownModel": "Modell nicht erfasst",
     "estimate": "Geschätzter Wert",
+    "estimatedCost": "Geschätzte Kosten",
     "charged": "Nutzungsgebühr",
     "loading": "Details werden geladen…",
     "unavailable": "Für diesen Eintrag sind keine Details verfügbar.",
