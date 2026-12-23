@@ -52,6 +52,10 @@ export function parseConversationSearchQuery(query: string) {
   return { all, terms, explicit: all || parts.some((part) => /^".*"$|^“.*”$/u.test(part)) };
 }
 
+export function foldConversationSearchCase(text: string): string {
+  return text.toLowerCase().replace(/\u03c2/g, '\u03c3');
+}
+
 export function setConversationSearchAll(query: string, all: boolean): string {
   const { terms } = parseConversationSearchQuery(query);
   return `${all ? '+ ' : ''}${terms.map((term) => term.raw).join(' ')}`;

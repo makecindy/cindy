@@ -67,7 +67,9 @@ describe('searchChatHistoryHybrid', () => {
       skipVector: true,
     });
 
-    expect(dbMocks.query).toHaveBeenCalledTimes(1);
+    expect(dbMocks.query).toHaveBeenCalledTimes(2);
+    expect(dbMocks.query.mock.calls[0][0]).toContain('messages_fts');
+    expect(dbMocks.query.mock.calls[1][0]).toContain('CROSS JOIN messages m');
     expect(dbMocks.queryOne).not.toHaveBeenCalled();
     expect(embeddingMocks.embedSync).not.toHaveBeenCalled();
     expect(result.vectorUsed).toBe(false);
@@ -92,7 +94,9 @@ describe('searchChatHistoryHybrid', () => {
       offset: 0,
     });
 
-    expect(dbMocks.query).toHaveBeenCalledTimes(1);
+    expect(dbMocks.query).toHaveBeenCalledTimes(2);
+    expect(dbMocks.query.mock.calls[0][0]).toContain('messages_fts');
+    expect(dbMocks.query.mock.calls[1][0]).toContain('CROSS JOIN messages m');
     expect(dbMocks.queryOne).not.toHaveBeenCalled();
     expect(embeddingMocks.embedSync).not.toHaveBeenCalled();
     expect(result.vectorUsed).toBe(false);
@@ -275,6 +279,9 @@ describe('searchChatHistoryHybrid', () => {
           },
         ];
       }
+      if (sql.includes('CROSS JOIN messages m')) {
+        return [];
+      }
       return [
         { ...rows.before, _anchorOrder: 0, _side: 0 },
         { ...rows.anchor, _anchorOrder: 0, _side: 1 },
@@ -299,7 +306,7 @@ describe('searchChatHistoryHybrid', () => {
       skipVector: true,
     });
 
-    expect(dbMocks.query).toHaveBeenCalledTimes(2);
+    expect(dbMocks.query).toHaveBeenCalledTimes(3);
     expect(result.hits[0].context.map((item) => item.id)).toEqual(['m1', 'm2', 'm3']);
   });
 
@@ -322,6 +329,9 @@ describe('searchChatHistoryHybrid', () => {
             snippet: 'present',
           },
         ];
+      }
+      if (sql.includes('CROSS JOIN messages m')) {
+        return [];
       }
       return [
         {
@@ -372,7 +382,8 @@ describe('searchChatHistoryHybrid', () => {
       createdAt: 1_000 + index,
       snippet: `billing ${index + 1}`,
     }));
-    dbMocks.query.mockImplementation(async (_sql: string, params: unknown[]) => {
+    dbMocks.query.mockImplementation(async (sql: string, params: unknown[]) => {
+      if (sql.includes('CROSS JOIN messages m')) return [];
       const limit = Number(params.at(-1));
       return ftsRows.slice(0, limit);
     });
@@ -413,10 +424,11 @@ describe('searchChatHistoryHybrid', () => {
       fusePoolLimit: 51,
     });
 
-    expect(dbMocks.query).toHaveBeenCalledTimes(1);
+    expect(dbMocks.query).toHaveBeenCalledTimes(2);
     expect(dbMocks.query.mock.calls[0][0]).toContain('substr(m.content, 1, ?)');
     expect(dbMocks.query.mock.calls[0][1][0]).toBe(16_384);
     expect(dbMocks.query.mock.calls[0][1].at(-1)).toBe(51);
+    expect(dbMocks.query.mock.calls[1][0]).toContain('CROSS JOIN messages m');
     expect(result.hits.map((hit) => hit.sessionId)).toEqual(['s2']);
     expect(result.nextOffset).toBeNull();
   });
@@ -430,7 +442,7 @@ describe('searchChatHistoryHybrid', () => {
       distance: index,
     }));
     dbMocks.query.mockImplementation(async (sql: string, params: unknown[]) => {
-      if (sql.includes('messages_fts')) return [];
+      if (sql.includes('messages_fts') || sql.includes('CROSS JOIN messages m')) return [];
       const limit = Number(params.at(-1));
       return vectorRows.slice(0, limit);
     });
@@ -472,8 +484,8 @@ describe('searchChatHistoryHybrid', () => {
       fusePoolLimit: 51,
     });
 
-    expect(dbMocks.query).toHaveBeenCalledTimes(2);
-    expect(dbMocks.query.mock.calls[1][1].at(-1)).toBe(51);
+    expect(dbMocks.query).toHaveBeenCalledTimes(3);
+    expect(dbMocks.query.mock.calls[2][1].at(-1)).toBe(51);
     expect(result.hits.map((hit) => hit.sessionId)).toEqual(['s2']);
     expect(result.nextOffset).toBeNull();
   });
@@ -496,7 +508,7 @@ describe('searchChatHistoryHybrid', () => {
       },
     ];
     dbMocks.query.mockImplementation(async (sql: string, params: unknown[]) => {
-      if (sql.includes('messages_fts')) return [];
+      if (sql.includes('messages_fts') || sql.includes('CROSS JOIN messages m')) return [];
       const limit = Number(params.at(-1));
       return vectorRows.slice(0, limit);
     });
@@ -542,7 +554,7 @@ describe('searchChatHistoryHybrid', () => {
     await searchChatHistoryHybrid({ ...baseArgs, offset: 1 });
 
     expect(embeddingMocks.embedSync).toHaveBeenCalledTimes(1);
-    expect(dbMocks.query).toHaveBeenCalledTimes(4);
+    expect(dbMocks.query).toHaveBeenCalledTimes(6);
   });
 
   it.each([false, true])('reuses retrieval without changing pages (embedding failure: %s)', async (embeddingFails) => {
@@ -595,7 +607,7 @@ describe('searchChatHistoryHybrid', () => {
     expect(prepared.every(page => page.poolCapped && page.poolSize === 3)).toBe(true);
     expect(prepared.every(page => page.vectorUsed === !embeddingFails)).toBe(true);
     expect(prepared[0].hits[0].context[0].content).toBe('billing 1');
-    expect(dbMocks.query).toHaveBeenCalledTimes(embeddingFails ? 1 : 2);
+    expect(dbMocks.query).toHaveBeenCalledTimes(embeddingFails ? 2 : 3);
     expect(dbMocks.queryOne).toHaveBeenCalledTimes(1);
     expect(embeddingMocks.embedSync).toHaveBeenCalledTimes(1);
   });
@@ -622,6 +634,6 @@ describe('searchChatHistoryHybrid', () => {
     expect((await oldSearch(page)).hits.map(hit => hit.messageId)).toEqual(['old']);
     expect((await refreshedSearch(page)).hits.map(hit => hit.messageId)).toEqual(['new']);
     expect((await otherSearch(page)).hits.map(hit => hit.messageId)).toEqual(['other-query']);
-    expect(dbMocks.query).toHaveBeenCalledTimes(3);
+    expect(dbMocks.query).toHaveBeenCalledTimes(6);
   });
 });

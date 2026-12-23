@@ -104,6 +104,11 @@ const SNIPPET_CONTEXT_CHARS = 24;
 const SNIPPET_MAX_CHARS = SNIPPET_CONTEXT_CHARS * 2 + 32;
 export const SNIPPET_SOURCE_MAX_CHARS = 16_384;
 
+function foldSearchChar(ch: string): string {
+  const lower = ch.toLowerCase();
+  return lower === '\u03c2' ? '\u03c3' : lower;
+}
+
 export function buildSnippetFromContent(content: unknown, queryTokens: readonly string[]): string {
   const raw = typeof content === 'string' ? content : content == null ? '' : String(content);
   if (!raw) return '';
@@ -115,13 +120,13 @@ export function buildSnippetFromContent(content: unknown, queryTokens: readonly 
     const aligned = cjkSegAligned(text);
     if (!aligned || aligned.segChars.length === 0) return fallbackSnippet(text);
     const { segChars, segToOrig } = aligned;
-    const foldedSeg = segChars.map((ch) => ch.toLowerCase());
+    const foldedSeg = segChars.map(foldSearchChar);
 
     for (const token of queryTokens) {
       const needle = cjkSeg(token);
       if (!needle || needle.length === 0) continue;
       const needleChars = [...needle];
-      const foldedNeedle = needleChars.map((ch) => ch.toLowerCase());
+      const foldedNeedle = needleChars.map(foldSearchChar);
       let from = 0;
       for (;;) {
         const at = indexOfCodePoints(foldedSeg, foldedNeedle, from);
