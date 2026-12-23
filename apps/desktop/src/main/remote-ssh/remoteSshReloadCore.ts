@@ -1,12 +1,7 @@
-import { effectiveAuthenticationFingerprint, type ConnectionPool, type HostConfig } from '@cindy/maker-remote-ssh';
+import { connectionFieldsChanged, type ConnectionPool, type HostConfig } from '@cindy/maker-remote-ssh';
 
 export function remoteConnectionFieldsChanged(left: HostConfig, right: HostConfig): boolean {
-  return left.hostname !== right.hostname
-    || left.port !== right.port
-    || left.user !== right.user
-    || left.hostKeyAlias !== right.hostKeyAlias
-    || left.strictHostKeyChecking !== right.strictHostKeyChecking
-    || effectiveAuthenticationFingerprint(left) !== effectiveAuthenticationFingerprint(right);
+  return connectionFieldsChanged(left, right);
 }
 
 export class SshHostOwnershipConflictError extends Error {

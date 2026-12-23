@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { loadSsh2 } from './loadSsh2.js';
-import type { HostConfig } from './types.js';
+import type { HostConfig, ProxyJumpHop } from './types.js';
 
 const MAX_PUBLIC_KEY_BYTES = 64 * 1024;
 const OPENSSH_PUBLIC_KEY_PATTERN = /^(?:ssh-|ecdsa-|sk-)[^\s]+\s+[A-Za-z0-9+/=]+(?:\s|$)/;
@@ -225,7 +225,7 @@ export async function resolveAgentEndpoint(identityAgent?: string): Promise<stri
   return preview.endpoint;
 }
 
-export function effectiveAuthenticationFingerprint(host: HostConfig): string {
+export function effectiveAuthenticationFingerprint(host: HostConfig | ProxyJumpHop): string {
   if (host.authMethod === 'key') {
     return JSON.stringify({
       method: 'key',

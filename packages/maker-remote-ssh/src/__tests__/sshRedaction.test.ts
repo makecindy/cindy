@@ -47,6 +47,29 @@ describe('redactSshSensitiveText', () => {
     );
   });
 
+  it('redacts identity files and agent endpoints from every ProxyJump hop', () => {
+    const root = config();
+    const jump = config('/private/tmp/hop-agent.sock');
+    jump.id = 'bastion';
+    jump.identityFile = '/private/tmp/hop/identity';
+    jump.sshAuthentication = {
+      identitiesOnly: false,
+      identityAgent: '/private/tmp/hop-agent.sock',
+      configuredIdentityFiles: ['/private/tmp/hop/identity.pub'],
+      identityFileDirectiveSeen: true,
+      identityFileNoneSeen: false,
+    };
+    root.proxyJump = [jump];
+    const text = [
+      '/private/tmp/hop/identity',
+      '/private/tmp/hop/identity.pub',
+      '/private/tmp/hop-agent.sock',
+    ].join(' ');
+    expect(redactSshSensitiveText(root, text)).toBe(
+      '<identity-file> <identity-file> <identity-agent>',
+    );
+  });
+
   it('redacts explicit Windows named pipes without depending on process.platform', () => {
     const pipe = String.raw`\\.\pipe\openssh-ssh-agent`;
     expect(redactSshSensitiveText(config(pipe), `connect ${pipe} failed`))

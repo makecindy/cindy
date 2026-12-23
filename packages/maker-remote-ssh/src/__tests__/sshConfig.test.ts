@@ -1016,6 +1016,291 @@ describe('OpenSSH config discovery', () => {
   });
 });
 
+describe('ProxyJump resolution', () => {
+  it('resolves a single hop alias to its configured endpoint and auth metadata', async () => {
+    await fs.writeFile(mainConfig, [
+      'Host bastion',
+      '  HostName 192.0.2.50',
+      '  User jump',
+      '  Port 2222',
+      'Host target',
+      '  HostName 192.0.2.51',
+      '  ProxyJump bastion',
+      '',
+    ].join('\n'));
+
+    const hosts = await readSshConfig(mainConfig);
+    const target = hosts.find((entry) => entry.id === 'target');
+    expect(target).toMatchObject({
+      id: 'target',
+      hostname: '192.0.2.51',
+      proxyJump: [{
+        id: 'bastion',
+        hostname: '192.0.2.50',
+        user: 'jump',
+        port: 2222,
+        authMethod: 'agent',
+        sshAuthentication: {
+          identitiesOnly: false,
+          configuredIdentityFiles: [],
+          identityFileDirectiveSeen: false,
+          identityFileNoneSeen: false,
+        },
+      }],
+    });
+    expect(target?.sshAuthentication?.unsupportedReason).toBeUndefined();
+  });
+
+  it('resolves comma-separated multi-hop syntax with user, port, and bracketed IPv6', async () => {
+    await fs.writeFile(mainConfig, [
+      'Host jump-one',
+      '  HostName 192.0.2.52',
+      '  User one',
+      '  Port 2200',
+      'Host jump-two',
+      '  HostName 192.0.2.53',
+      'Host target',
+      '  ProxyJump ops@jump-one:2201, jump-two, alice@[2001:db8::5]:2222',
+      '',
+    ].join('\n'));
+
+    const [hostConfig] = await readSshConfig(mainConfig)
+      .then((hosts) => hosts.filter((entry) => entry.id === 'target'));
+    expect(hostConfig?.proxyJump).toMatchObject([
+      { id: 'jump-one', hostname: '192.0.2.52', user: 'ops', port: 2201 },
+      { id: 'jump-two', hostname: '192.0.2.53', user: os.userInfo().username, port: 22 },
+      { id: '2001:db8::5', hostname: '2001:db8::5', user: 'alice', port: 2222 },
+    ]);
+    expect(hostConfig?.sshAuthentication?.unsupportedReason).toBeUndefined();
+  });
+
+  it('connects an undeclared hop with Cindy default user, port, and agent semantics', async () => {
+    await fs.writeFile(mainConfig, [
+      'Host target',
+      '  HostName 192.0.2.54',
+      '  ProxyJump 203.0.113.9',
+      '',
+    ].join('\n'));
+
+    const [hostConfig] = await readSshConfig(mainConfig);
+    expect(hostConfig?.proxyJump).toMatchObject([{
+      id: '203.0.113.9',
+      hostname: '203.0.113.9',
+      user: os.userInfo().username,
+      port: 22,
+      authMethod: 'agent',
+      sshAuthentication: { identitiesOnly: false, configuredIdentityFiles: [] },
+    }]);
+  });
+
+  it('applies wildcard HostName tokens and directives to hop aliases', async () => {
+    await fs.writeFile(mainConfig, [
+      'Host jump*',
+      '  HostName %h.internal',
+      '  User ops',
+      '  Port 2201',
+      '  IdentityAgent /tmp/jump-agent.sock',
+      'Host target',
+      '  HostName 192.0.2.55',
+      '  ProxyJump jump1',
+      '',
+    ].join('\n'));
+
+    const hosts = await readSshConfig(mainConfig);
+    const target = hosts.find((entry) => entry.id === 'target');
+    expect(target?.proxyJump).toMatchObject([{
+      id: 'jump1',
+      hostname: 'jump1.internal',
+      user: 'ops',
+      port: 2201,
+      sshAuthentication: { identityAgent: '/tmp/jump-agent.sock' },
+    }]);
+    expect(target?.sshAuthentication?.unsupportedReason).toBeUndefined();
+  });
+
+  it('resolves managed hop auth markers, identity files, and host key pins', async () => {
+    await fs.writeFile(mainConfig, `Include ${managedConfig}\n`);
+    await fs.writeFile(managedConfig, [
+      MANAGED_CONFIG_MARKER,
+      'Host bastion',
+      '  HostName 192.0.2.56',
+      '  # xdt-maker:auth=key',
+      '  IdentityFile /tmp/bastion-key',
+      '  HostKeyAlias bastion-pinned',
+      '  UserKnownHostsFile ~/.ssh/bastion_known_hosts',
+      '  StrictHostKeyChecking yes',
+      'Host target',
+      '  HostName 192.0.2.57',
+      '  ProxyJump bastion',
+      '',
+    ].join('\n'));
+
+    const hosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+    const target = hosts.find((entry) => entry.id === 'target');
+    expect(target?.proxyJump).toMatchObject([{
+      id: 'bastion',
+      hostname: '192.0.2.56',
+      authMethod: 'key',
+      identityFile: '/tmp/bastion-key',
+      hostKeyAlias: 'bastion-pinned',
+      userKnownHostsFile: '~/.ssh/bastion_known_hosts',
+      strictHostKeyChecking: true,
+      sshAuthentication: { marker: 'key' },
+    }]);
+  });
+
+  it('recursively flattens a hop own ProxyJump before the hop itself', async () => {
+    await fs.writeFile(mainConfig, [
+      'Host upstream',
+      '  HostName 192.0.2.58',
+      'Host middle',
+      '  HostName 192.0.2.59',
+      '  ProxyJump upstream',
+      'Host target',
+      '  HostName 192.0.2.60',
+      '  ProxyJump ops@middle:2210',
+      '',
+    ].join('\n'));
+
+    const hosts = await readSshConfig(mainConfig);
+    const target = hosts.find((entry) => entry.id === 'target');
+    const middle = hosts.find((entry) => entry.id === 'middle');
+    expect(target?.proxyJump?.map((hop) => hop.id)).toEqual(['upstream', 'middle']);
+    expect(target?.proxyJump).toMatchObject([
+      { id: 'upstream', hostname: '192.0.2.58' },
+      { id: 'middle', hostname: '192.0.2.59', user: 'ops', port: 2210 },
+    ]);
+    expect(middle?.proxyJump?.map((hop) => hop.id)).toEqual(['upstream']);
+    expect(target?.sshAuthentication?.unsupportedReason).toBeUndefined();
+  });
+
+  it('expands IdentityFile %j from the complete comma-separated ProxyJump value', async () => {
+    const identityTemplate = path.join(scratchDir, 'key-%j');
+    const expectedIdentity = path.join(scratchDir, 'key-jump1,jump2');
+    await fs.writeFile(mainConfig, [
+      'Host jump1',
+      'Host jump2',
+      'Host target',
+      '  ProxyJump jump1,jump2',
+      `  IdentityFile ${identityTemplate}`,
+      '',
+    ].join('\n'));
+
+    const hosts = await readSshConfig(mainConfig);
+    const target = hosts.find((entry) => entry.id === 'target');
+    expect(target?.sshAuthentication?.configuredIdentityFiles).toEqual([expectedIdentity]);
+    expect(target?.proxyJump?.map((hop) => hop.id)).toEqual(['jump1', 'jump2']);
+  });
+
+  it('fails closed when a hop carries ProxyCommand', async () => {
+    await fs.writeFile(mainConfig, [
+      'Host bastion',
+      '  HostName 192.0.2.61',
+      '  ProxyCommand ssh -W %h:%p upstream',
+      'Host target',
+      '  ProxyJump bastion',
+      '',
+    ].join('\n'));
+
+    const hosts = await readSshConfig(mainConfig);
+    const target = hosts.find((entry) => entry.id === 'target');
+    const reason = target?.sshAuthentication?.unsupportedReason;
+    expect(reason).toContain('ProxyJump hop "bastion"');
+    expect(reason).toContain('ProxyCommand');
+    expect(reason).toContain('per-command confirmation');
+    expect(target?.proxyJump?.[0]?.sshAuthentication?.unsupportedReason).toContain('ProxyCommand');
+  });
+
+  it('detects self and indirect ProxyJump cycles with clear reasons', async () => {
+    await fs.writeFile(mainConfig, [
+      'Host self',
+      '  ProxyJump self',
+      'Host a',
+      '  ProxyJump b',
+      'Host b',
+      '  ProxyJump a',
+      '',
+    ].join('\n'));
+
+    const hosts = await readSshConfig(mainConfig);
+    const self = hosts.find((entry) => entry.id === 'self');
+    const a = hosts.find((entry) => entry.id === 'a');
+    const b = hosts.find((entry) => entry.id === 'b');
+    expect(self?.sshAuthentication?.unsupportedReason).toContain('ProxyJump cycle detected: self -> self');
+    expect(a?.sshAuthentication?.unsupportedReason).toContain('ProxyJump cycle detected: a -> b -> a');
+    expect(b?.sshAuthentication?.unsupportedReason).toContain('ProxyJump cycle detected: b -> a -> b');
+  });
+
+  it('enforces the ProxyJump depth limit', async () => {
+    const lines: string[] = [];
+    for (let index = 0; index <= 17; index += 1) {
+      lines.push(`Host hop${index}`);
+      if (index < 17) lines.push(`  ProxyJump hop${index + 1}`);
+      else lines.push('  HostName 192.0.2.62');
+    }
+    await fs.writeFile(mainConfig, `${lines.join('\n')}\n`);
+
+    const hosts = await readSshConfig(mainConfig);
+    expect(hosts.find((entry) => entry.id === 'hop0')?.sshAuthentication?.unsupportedReason)
+      .toContain('ProxyJump chain exceeds 16 hops');
+    expect(hosts.find((entry) => entry.id === 'hop1')?.sshAuthentication?.unsupportedReason)
+      .toBeUndefined();
+  });
+
+  const invalidProxyJumpCases: Array<[string, string]> = [
+    ['empty hop', 'ProxyJump a,,b'],
+    ['invalid port zero', 'ProxyJump bastion:0'],
+    ['invalid port too large', 'ProxyJump bastion:65536'],
+    ['invalid port text', 'ProxyJump bastion:abc'],
+    ['empty port', 'ProxyJump bastion:'],
+    ['multiple @', 'ProxyJump user@@host'],
+    ['empty user', 'ProxyJump @host'],
+    ['unclosed IPv6 bracket', 'ProxyJump [2001:db8::1'],
+    ['non-IPv6 bracket', 'ProxyJump [not-ipv6]:22'],
+    ['unbracketed IPv6', 'ProxyJump 2001:db8::1'],
+    ['unexpected whitespace', 'ProxyJump hop1 hop2'],
+    ['none mixed with hosts', 'ProxyJump none,bastion'],
+    ['missing value', 'ProxyJump'],
+  ];
+  it.each(invalidProxyJumpCases)('rejects invalid ProxyJump syntax: %s', async (_label, directive) => {
+    await fs.writeFile(mainConfig, [
+      'Host target',
+      '  HostName 192.0.2.63',
+      `  ${directive}`,
+      '',
+    ].join('\n'));
+
+    const [hostConfig] = await readSshConfig(mainConfig);
+    expect(hostConfig?.sshAuthentication?.unsupportedReason).toContain('ProxyJump');
+    await expect(resolveAuth(hostConfig!)).rejects.toMatchObject({
+      code: 'SSH_CONFIG_AUTH_UNSUPPORTED',
+    });
+  });
+
+  const hopFailureCases: Array<[string, readonly string[], string]> = [
+    ['HostName token', ['  HostName %n.example'], 'HostName token: %n'],
+    ['IdentityFile token', ['  IdentityFile ~/.ssh/id_%f'], 'IdentityFile token: %f'],
+    ['Match block', ['Host target', 'Match originalhost hop', '  User blocked'], 'Match block'],
+    ['conditional Include', ['  Include conditional.conf'], 'conditional Include'],
+    ['canonicalization', ['  CanonicalizeHostname yes'], 'canonicalization'],
+  ];
+  it.each(hopFailureCases)('fails closed when a hop uses %s', async (_label, extraLines, expected) => {
+    const lines = [
+      'Host hop',
+      ...extraLines,
+      'Host target',
+      '  ProxyJump hop',
+      '',
+    ];
+    await fs.writeFile(mainConfig, lines.join('\n'));
+
+    const hosts = await readSshConfig(mainConfig);
+    const target = hosts.find((entry) => entry.id === 'target');
+    expect(target?.sshAuthentication?.unsupportedReason).toContain('ProxyJump hop "hop"');
+    expect(target?.sshAuthentication?.unsupportedReason).toContain(expected);
+  });
+});
+
 describe('managed ownership', () => {
   it('marks only a unique single-alias declaration in the supplied managed file', async () => {
     await fs.writeFile(mainConfig, `Include ${managedConfig}\n`);
@@ -1502,17 +1787,24 @@ describe('managed config writers', () => {
       }]);
   });
 
-  it.each(['ProxyJump bastion', 'ProxyCommand ssh -W %h:%p bastion'])
-    ('marks an unsupported SSH transport directive as unsupported: %s', async (directive) => {
-      await fs.writeFile(mainConfig, [
-        `Host proxied-${directive.startsWith('ProxyJump') ? 'jump' : 'command'}`,
-        `  ${directive}`,
-        '',
-      ].join('\n'));
+  it.each([
+    'ProxyCommand ssh -W %h:%p bastion',
+    'ProxyCommand none-helper --flag',
+    'ProxyCommand none --shell /bin/sh',
+  ])('rejects ProxyCommand with a clear unsupported reason: %s', async (directive) => {
+    await fs.writeFile(mainConfig, [
+      'Host proxied-command',
+      `  ${directive}`,
+      '',
+    ].join('\n'));
 
-      const [hostConfig] = await readSshConfig(mainConfig);
-      expect(hostConfig?.sshAuthentication?.unsupportedReason).toContain('transport');
-    });
+    const [hostConfig] = await readSshConfig(mainConfig);
+    const reason = hostConfig?.sshAuthentication?.unsupportedReason;
+    expect(reason).toContain('ProxyCommand');
+    expect(reason).toContain('local command');
+    expect(reason).toContain('per-command confirmation');
+    expect(reason).toContain('ProxyJump');
+  });
 
   it('treats ProxyJump/ProxyCommand none as disabled transport directives', async () => {
     await fs.writeFile(mainConfig, [
@@ -1524,10 +1816,11 @@ describe('managed config writers', () => {
 
     const [hostConfig] = await readSshConfig(mainConfig);
     expect(hostConfig?.id).toBe('direct');
+    expect(hostConfig?.proxyJump).toBeUndefined();
     expect(hostConfig?.sshAuthentication?.unsupportedReason).toBeUndefined();
   });
 
-  it('fails closed when a wildcard scope supplies an unsupported proxy transport', async () => {
+  it('fails closed when a wildcard ProxyJump recursively inherits itself', async () => {
     await fs.mkdir(path.join(scratchDir, 'config.d'));
     await fs.writeFile(mainConfig, [
       'Host *',
@@ -1543,7 +1836,8 @@ describe('managed config writers', () => {
 
     const [hostConfig] = await readSshConfig(mainConfig);
     expect(hostConfig?.id).toBe('remote');
-    expect(hostConfig?.sshAuthentication?.unsupportedReason).toContain('proxyjump');
+    expect(hostConfig?.sshAuthentication?.unsupportedReason).toContain('ProxyJump cycle');
+    expect(hostConfig?.sshAuthentication?.unsupportedReason).toContain('bastion');
   });
 
   it('surgically updates owned fields without deleting ProxyJump or other directives', async () => {

@@ -25,7 +25,7 @@ export function registerSshExecTool(
     description:
       '在已配置的 SSH 主机上执行一条命令并返回 {stdout, stderr, exitCode}。' +
       '自动使用已配置的认证方式（ssh-agent / key），命令按原样在远端 shell 执行，无需本地转义。' +
-      '注意：当前为直连，不支持 ~/.ssh/config 的 ProxyJump/ProxyCommand 跳板——仅跳板可达的主机会连接失败。' +
+      '支持 ~/.ssh/config 的 ProxyJump 跳板；ProxyCommand 会执行本机命令、需要逐条确认，暂不支持。' +
       'exitCode 非 0 会如实返回（不算工具错误），由你判断语义。' +
       `默认超时 ${DEFAULT_TIMEOUT_MS / 1000}s（可调，上限 ${MAX_TIMEOUT_MS / 1000}s）；` +
       '更长的任务请 `nohup <cmd> > /tmp/task.log 2>&1 &` 后台跑，再用本工具轮询日志。',

@@ -7,7 +7,7 @@ import {
   resolveIdentityFingerprints,
   SSH_AGENT_UNAVAILABLE_CODE,
 } from './sshAuthentication.js';
-import type { HostConfig } from './types.js';
+import type { HostConfig, ProxyJumpHop } from './types.js';
 
 export const KEY_FILE_NOT_FOUND_CODE = 'KEY_FILE_NOT_FOUND';
 export const KEY_FILE_UNREADABLE_CODE = 'KEY_FILE_UNREADABLE';
@@ -29,7 +29,7 @@ export interface AgentAuthOutcome {
   signFailureCount: number;
 }
 
-export async function resolveAuth(host: HostConfig, readPassphrase?: () => Promise<string | null>): Promise<ResolvedAuth> {
+export async function resolveAuth(host: HostConfig | ProxyJumpHop, readPassphrase?: () => Promise<string | null>): Promise<ResolvedAuth> {
   if (host.sshAuthentication?.unsupportedReason) {
     throwUnsupported(host.sshAuthentication.unsupportedReason);
   }

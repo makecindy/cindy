@@ -7,6 +7,7 @@ interface SensitiveSshConfig {
     identityAgent?: string;
     configuredIdentityFiles?: string[];
   };
+  proxyJump?: readonly SensitiveSshConfig[];
 }
 
 interface Replacement {
@@ -52,14 +53,20 @@ function credentialReplacements(
     }
   };
 
-  add(config.identityFile, '<identity-file>');
-  for (const value of config.sshAuthentication?.configuredIdentityFiles ?? []) {
-    add(value, '<identity-file>');
+  const configs: SensitiveSshConfig[] = [config];
+  for (let index = 0; index < configs.length; index += 1) {
+    configs.push(...(configs[index]!.proxyJump ?? []));
   }
+  for (const entry of configs) {
+    add(entry.identityFile, '<identity-file>');
+    for (const value of entry.sshAuthentication?.configuredIdentityFiles ?? []) {
+      add(value, '<identity-file>');
+    }
 
-  const identityAgent = config.sshAuthentication?.identityAgent;
-  add(identityAgent, '<identity-agent>');
-  add(previewAgentEndpoint(identityAgent).endpoint, '<identity-agent>');
+    const identityAgent = entry.sshAuthentication?.identityAgent;
+    add(identityAgent, '<identity-agent>');
+    add(previewAgentEndpoint(identityAgent).endpoint, '<identity-agent>');
+  }
 
   return Array.from(byValue, ([value, replacement]) => ({ value, replacement }))
     .sort((left, right) => {
