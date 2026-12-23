@@ -948,6 +948,64 @@ describe('botDirectMessageService', () => {
     },
   );
 
+  it('reads a thread without recovering unrelated pending deliveries', async () => {
+    let id = 0;
+    const hasQueuedDelivery = vi.fn(async () => { throw new Error('unrelated recovery unavailable'); });
+    const service = createBotDirectMessageService({ dispatch, hasQueuedDelivery, createId: () => `thread-read-${++id}` });
+    const first = await service.messageAgent({ callerSessionId: 'a-main', targetBotId: 'bot-b', message: 'first' });
+    if (!first.ok) throw new Error(first.errorCode);
+    sqlite.prepare('UPDATE bot_direct_message_threads SET expires_at=0 WHERE id=?').run(first.threadId);
+    dispatch.mockImplementationOnce(async () => ({ ok: true as const, targetSessionId: 'b-main', wakeKind: 'queued' as const }));
+    const second = await service.messageAgent({ callerSessionId: 'a-main', targetBotId: 'bot-b', message: 'second' });
+    if (!second.ok) throw new Error(second.errorCode);
+    expect(second.threadId).not.toBe(first.threadId);
+    await expect(service.getThread(first.threadId, 'bot-a')).resolves.toMatchObject({ ok: true });
+    expect(hasQueuedDelivery).not.toHaveBeenCalled();
+    expect(sqlite.prepare('SELECT delivery_status FROM bot_direct_messages WHERE id=?').get(second.messageId))
+      .toEqual({ delivery_status: 'pending' });
+  });
+
+  it('releases the pair lock while dispatch waits for the recipient send lock', async () => {
+    let id = 0;
+    let queuedClientId = '';
+    const service = createBotDirectMessageService({
+      dispatch, hasQueuedDelivery: async (_sessionId, clientId) => clientId === queuedClientId, createId: () => `lock-order-${++id}`,
+    });
+    dispatch.mockImplementationOnce(async () => ({ ok: true as const, targetSessionId: 'b-main', wakeKind: 'queued' as const }));
+    const first = await service.messageAgent({ callerSessionId: 'a-main', targetBotId: 'bot-b', message: 'first' });
+    if (!first.ok) throw new Error(first.errorCode);
+    const clientId = dispatch.mock.calls[0]![0].clientId;
+    queuedClientId = clientId;
+    let started!: () => void;
+    const dispatchStarted = new Promise<void>(resolve => { started = resolve; });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    dispatch.mockImplementationOnce(async () => {
+      started();
+      await gate;
+      return { ok: true as const, targetSessionId: 'b-main', wakeKind: 'queued' as const };
+    });
+    const second = service.messageAgent({ callerSessionId: 'a-main', targetBotId: 'bot-b', message: 'second' });
+    await dispatchStarted;
+    await service.restore();
+    expect(sqlite.prepare("SELECT count(*) FROM bot_direct_messages WHERE delivery_status='pending'").pluck().get()).toBe(2);
+    sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
+      VALUES ('restored-receipt', 'b-main', ?, 'user', '', 1, NULL)`).run(clientId);
+    const accept = service.acceptRestoredQueuedDelivery('b-main', clientId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const settled = await Promise.race([
+        accept.then(() => true),
+        new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 1000); }),
+      ]);
+      expect(settled).toBe(true);
+    } finally {
+      if (timer) clearTimeout(timer);
+      release();
+      await Promise.all([second, accept]);
+    }
+  });
+
   it('does not rebroadcast an unchanged queue-owned pending thread on every read', async () => {
     dispatch.mockImplementationOnce(async () => ({ ok: true as const, targetSessionId: 'b-main', wakeKind: 'queued' as const }));
     const onChanged = vi.fn();
