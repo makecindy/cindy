@@ -651,7 +651,6 @@ describe('local history during clear', () => {
         run(s, 'running', -500);
         run(s, status, -500);
         clearAt(s, 0);
-        // The Pi task resumes at 100, but this window misses its running event.
         clearAt(s, 200);
         const freshRead = makerChatStore.captureRunningClaudeTaskIds(s);
         makerChatStore.seedBackgroundTaskSnapshots(s, [
