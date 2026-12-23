@@ -8,6 +8,7 @@ import {
 import { groupBotModelRoute, type GroupBotModelRouteOverride } from '../../../shared/groupBotSettings.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import { botProfileDir, ensureBotChatOnlyWorkspaceDir } from '../../maker-ipc/botProfileFolder.js';
+import { isExpandedModelGroupId } from '../../../shared/modelGroups.js';
 import type { readEffectiveBotPrimaryRoute } from '../../maker-host/bot-model-chain-settings-store.js';
 import { SessionEffortUnsupportedError } from '../../maker-ipc/sessionExecutionSelection.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
@@ -105,11 +106,12 @@ export async function ensureBotGroupLane(
 
   let loadedConfig: Record<string, unknown> | null = null;
   let loadedPrimaryRoute: BotModelRoute | null = null;
-  const loadProfileRoute = async (): Promise<
+  let loadedForExisting = false;
+  const loadProfileRoute = async (forExisting = false): Promise<
     | { ok: true; config: Record<string, unknown>; primaryRoute: BotModelRoute }
     | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL'; message: string }
   > => {
-    if (loadedConfig && loadedPrimaryRoute) {
+    if (loadedConfig && loadedPrimaryRoute && (forExisting || !loadedForExisting)) {
       return { ok: true, config: loadedConfig, primaryRoute: loadedPrimaryRoute };
     }
     const [profile] = await db.select().from(botProfiles).where(eq(botProfiles.id, input.botId)).limit(1);
@@ -126,10 +128,13 @@ export async function ensureBotGroupLane(
       .limit(1);
     if (!profileVersion) return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴资料版本不存在' };
     const config = parseJson(profileVersion.capabilitiesJson);
-    const primaryRoute = overrideRoute ?? await ports.readPrimaryRoute(config, undefined, { localOnly: isReadOnlyProjectGroupLane(routeKey) });
+    const primaryRoute = overrideRoute ?? await ports.readPrimaryRoute(config, undefined, {
+      localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting,
+    });
     if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
     loadedConfig = config;
     loadedPrimaryRoute = primaryRoute;
+    loadedForExisting = forExisting && isExpandedModelGroupId(primaryRoute.modelGroup ?? '');
     return { ok: true, config, primaryRoute };
   };
 
@@ -144,7 +149,7 @@ export async function ensureBotGroupLane(
       || existing.fastMode !== Boolean(overrideRoute.fastMode)
     );
   } else if (existing && input.modelRoute === null) {
-    const loaded = await loadProfileRoute();
+    const loaded = await loadProfileRoute(true);
     owner.assertCurrent();
     if (loaded.ok) {
       const expected = botSessionRouteFields(loaded.config, loaded.primaryRoute);
@@ -157,7 +162,7 @@ export async function ensureBotGroupLane(
     }
   }
   if (existing && !overrideRoute && !modelChanged && readOnlyLaneEngineUnsupported(routeKey, existing)) {
-    const loaded = await loadProfileRoute();
+    const loaded = await loadProfileRoute(true);
     owner.assertCurrent();
     if (loaded.ok && loaded.primaryRoute.modelGroup) {
       const expected = botSessionRouteFields(loaded.config, loaded.primaryRoute);
@@ -169,7 +174,7 @@ export async function ensureBotGroupLane(
     : (!input.plan && (priorProject !== wantedProject || legacyHome)) || modelChanged);
   if (existing && !moves) {
     if (readOnlyLaneEngineUnsupported(routeKey, existing)) {
-      const loaded = await loadProfileRoute();
+      const loaded = await loadProfileRoute(true);
       owner.assertCurrent();
       if (!loaded.ok) return loaded;
       if (readOnlyLaneEngineUnsupported(routeKey, botSessionRouteFields(loaded.config, loaded.primaryRoute))) return READ_ONLY_ENGINE_UNSUPPORTED;

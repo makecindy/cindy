@@ -3,6 +3,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
+import { AutomationFormSheet } from '@/scheduler/AutomationFormSheet';
 import AutomationsScreen, { SYNCING_NOTICE_DELAY_MS } from '@/scheduler/AutomationsScreen';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import { clearAutomationsMemoryCache, MAX_RUNS_LIMIT } from '@/scheduler/useAutomationsData';
@@ -799,6 +800,60 @@ describe('AutomationsScreen', () => {
     expect(h.alert).not.toHaveBeenCalled();
   });
 
+  it.each([
+    'automations.form.cancel',
+    'sheetModal.backdrop',
+    'sheetSurface.close',
+    'sheetModal.requestClose',
+  ])('protects a change to just the execution computer on %s', async (close) => {
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) =>
+      channel === 'maker:schedule:list' ? [] : null);
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const press = async (id: string) => {
+      await act(async () => find(id)!.click());
+      await flush();
+    };
+    const computer = 'automations.form.deviceDropdown';
+    const switchTo = async (id: string) => {
+      await press(computer);
+      await press(`automations.form.device.${id}`);
+    };
+    await press('automations.headerCreate');
+    expect(find(computer)?.textContent).toContain('MacBook');
+    await switchTo('win-2');
+    await press(close);
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(h.alert.mock.calls[0]?.[0]).toBe('automations.form.unsavedTitle');
+    const buttons = h.alert.mock.calls[0]![2] as Array<{ style: string; onPress?: () => void }>;
+    expect(buttons[0].style).toBe('cancel');
+    await act(async () => buttons[0].onPress?.());
+    expect(find(computer)?.textContent).toContain('Workstation');
+
+    await switchTo('mac-1');
+    await press(close);
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(find('automations.formSheet')).toBeNull();
+
+    await press('automations.headerCreate');
+    await switchTo('win-2');
+    await press(close);
+    expect(h.alert).toHaveBeenCalledTimes(2);
+    const discard = h.alert.mock.calls[1]![2][1];
+    expect(discard.style).toBe('destructive');
+    await act(async () => discard.onPress());
+    await flush();
+    expect(find('automations.formSheet')).toBeNull();
+    await press('automations.headerCreate');
+    expect(find(computer)?.textContent).toContain('MacBook');
+    await press(close);
+    expect(h.alert).toHaveBeenCalledTimes(2);
+    expect(find('automations.formSheet')).toBeNull();
+    expect(h.invoke.mock.calls.some((call) => call[1] === 'maker:schedule:create')).toBe(false);
+  });
+
   it('confirms before discarding a typed automation form on Android back and closes only from the alert', async () => {
     h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
       if (channel === 'maker:schedule:list') return [];
@@ -1588,5 +1643,233 @@ describe('AutomationsScreen', () => {
     const search = container.querySelector('[data-testid="automations.search"]');
     expect(search?.getAttribute('data-autocapitalize')).toBe('none');
     expect(search?.getAttribute('data-autocorrect')).toBe('false');
+  });
+
+  describe('form computer selection', () => {
+    const mac = { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true };
+    const win = { deviceId: 'win-2', name: 'Workstation', platform: 'win32', remoteControlEnabled: true, online: true };
+    const schedule = {
+      id: 'sched-1',
+      name: 'Daily check',
+      prompt: 'Check status',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      status: 'active',
+    } as RemoteSchedule;
+
+    const click = async (testID: string) => {
+      const element = container.querySelector(`[data-testid="${testID}"]`) as HTMLElement | null;
+      expect(element, testID).not.toBeNull();
+      await act(async () => element!.click());
+      await flush();
+    };
+    const showDevices = async (devices: typeof h.devices, initialDeviceId?: string) => {
+      h.devices = devices;
+      h.presence.clear();
+      for (const device of devices) h.presence.set(device.deviceId, device.online);
+      h.presenceVersion += 1;
+      await act(async () => root.render(<AutomationsScreen initialDeviceId={initialDeviceId} />));
+      await flush();
+    };
+    const filterComputer = async (deviceId: string) => {
+      await click('automations.computerButton');
+      await click(`automations.computerOption.${deviceId}`);
+    };
+    const submitTargets = async () => {
+      await act(async () => {
+        const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        for (const [testID, value] of [
+          ['automations.form.name', 'Daily Digest'],
+          ['automations.form.prompt', 'Summarize commits'],
+        ]) {
+          const input = container.querySelector(`[data-testid="${testID}"]`) as HTMLInputElement;
+          setValue.call(input, value);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      });
+      await click('automations.form.submit');
+      return h.invoke.mock.calls.filter((call) => call[1] === 'maker:schedule:create').map((call) => call[0]);
+    };
+
+    beforeEach(() => {
+      h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+        if (channel === 'maker:schedule:list') return [schedule];
+        if (channel === 'maker:schedule:create') return { ...schedule, id: 'created-1' };
+        return null;
+      });
+    });
+
+    it('creates on the filtered computer from the header on first open', async () => {
+      await showDevices([mac, win]);
+      await filterComputer('win-2');
+      await click('automations.headerCreate');
+      expect(await submitTargets()).toEqual(['win-2']);
+    });
+
+    it('creates on the filtered computer from the empty state on first open', async () => {
+      h.invoke.mockImplementation(async (_deviceId: string, channel: string) =>
+        channel === 'maker:schedule:create' ? { ...schedule, id: 'created-1' } : []);
+      await showDevices([mac, win]);
+      await filterComputer('win-2');
+      await click('automations.empty.create');
+      expect(await submitTargets()).toEqual(['win-2']);
+    });
+
+    it('creates on the routed computer on first open', async () => {
+      await showDevices([mac, win], 'win-2');
+      await click('automations.headerCreate');
+      expect(await submitTargets()).toEqual(['win-2']);
+    });
+
+    it('follows the latest filter after switching and across reopens', async () => {
+      await showDevices([mac, win]);
+      await filterComputer('win-2');
+      await filterComputer('mac-1');
+      await click('automations.headerCreate');
+      await click('sheetModal.requestClose');
+      expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
+      await filterComputer('win-2');
+      await click('automations.headerCreate');
+      expect(await submitTargets()).toEqual(['win-2']);
+    });
+
+    it('keeps the filtered computer when another computer arrives and the list reorders', async () => {
+      await showDevices([], 'win-2');
+      await showDevices([win], 'win-2');
+      await click('automations.headerCreate');
+      await showDevices([mac, win], 'win-2');
+      await showDevices([win, mac], 'win-2');
+      await showDevices([mac, win], 'win-2');
+      expect(await submitTargets()).toEqual(['win-2']);
+    });
+
+    it('keeps the filtered computer when it drops and returns while the form is open', async () => {
+      await showDevices([mac, win], 'win-2');
+      await click('automations.headerCreate');
+      await showDevices([mac, { ...win, online: false }], 'win-2');
+      await showDevices([mac, win], 'win-2');
+      expect(await submitTargets()).toEqual(['win-2']);
+    });
+
+    it('falls back to an online computer when the filtered one is offline and restores it on reopen', async () => {
+      await showDevices([mac, { ...win, online: false }], 'win-2');
+      await click('automations.empty.create');
+      await showDevices([mac, win], 'win-2');
+      expect(await submitTargets()).toEqual(['mac-1']);
+      await click('automations.headerCreate');
+      expect(await submitTargets()).toEqual(['mac-1', 'win-2']);
+    });
+
+    it('fills an empty selection when the first computer arrives late, and edits stay on their own computer', async () => {
+      const onSubmit = vi.fn(async () => undefined);
+      const macTarget = { deviceId: 'mac-1', deviceName: 'MacBook', online: true };
+      const winTarget = { deviceId: 'win-2', deviceName: 'Workstation', online: false };
+      const renderForm = (visible: boolean, mode: 'create' | 'edit', targets: Array<typeof macTarget>, initialDeviceId?: string) =>
+        act(async () => root.render(
+          <AutomationFormSheet
+            visible={visible}
+            mode={mode}
+            initialSchedule={mode === 'edit' ? schedule : null}
+            initialDeviceId={initialDeviceId}
+            targets={targets}
+            onSubmit={onSubmit}
+            onClose={vi.fn()}
+          />,
+        ));
+      await renderForm(true, 'create', []);
+      await renderForm(true, 'create', [macTarget, winTarget]);
+      await submitTargets();
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith('mac-1', expect.objectContaining({ name: 'Daily Digest' }));
+
+      onSubmit.mockClear();
+      await renderForm(false, 'create', [macTarget, winTarget]);
+      await renderForm(true, 'edit', [macTarget, winTarget], 'win-2');
+      await click('automations.form.submit');
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith('win-2', expect.objectContaining({ name: 'Daily check' }));
+    });
+
+    describe('selected computer removed while creating', () => {
+      const late = { deviceId: 'linux-3', name: 'Build Box', platform: 'linux', remoteControlEnabled: true, online: true };
+      const unavailable = 'session.collab.deviceUnavailable';
+      const find = (testID: string) => container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+      const computer = () => find('automations.form.deviceDropdown')?.textContent ?? '';
+      const choose = async (deviceId: string) => {
+        await click('automations.form.deviceDropdown');
+        await click(`automations.form.device.${deviceId}`);
+      };
+      const expectUnavailable = async () => {
+        expect(computer()).toBe(`automations.form.computer${unavailable}`);
+        expect(find('automations.form.submit')?.dataset.disabled).toBe('true');
+        expect(find('automations.form.model')).toBeNull();
+        expect(await submitTargets()).toEqual([]);
+      };
+
+      beforeEach(async () => {
+        await showDevices([mac, win], 'win-2');
+        await click('automations.headerCreate');
+      });
+
+      it('blocks submission until the only remaining computer is explicitly chosen', async () => {
+        await showDevices([mac], 'win-2');
+        await expectUnavailable();
+        await choose('mac-1');
+        expect(computer()).toContain('MacBook');
+        await click('sheetModal.requestClose');
+        expect(h.alert).toHaveBeenCalledTimes(1);
+        expect(await submitTargets()).toEqual(['mac-1']);
+      });
+
+      it('never moves to a late computer and restores the original when it returns', async () => {
+        for (const devices of [[mac], [], [late], [late, mac]]) {
+          await showDevices(devices, 'win-2');
+          await expectUnavailable();
+        }
+        await showDevices([late, mac, win], 'win-2');
+        expect(computer()).toContain('Workstation');
+        expect(await submitTargets()).toEqual(['win-2']);
+      });
+
+      it('can switch back to the original computer after choosing another', async () => {
+        await showDevices([mac], 'win-2');
+        await choose('mac-1');
+        await showDevices([mac, win], 'win-2');
+        expect(computer()).toContain('MacBook');
+        await choose('win-2');
+        await click('sheetModal.requestClose');
+        expect(h.alert).not.toHaveBeenCalled();
+        expect(find('automations.formSheet')).toBeNull();
+      });
+
+      it('closes an untouched form without a warning and reopens on an available computer', async () => {
+        await showDevices([mac], 'win-2');
+        expect(computer()).toContain(unavailable);
+        await click('sheetModal.requestClose');
+        expect(h.alert).not.toHaveBeenCalled();
+        expect(find('automations.formSheet')).toBeNull();
+        await click('automations.headerCreate');
+        expect(computer()).toContain('MacBook');
+        expect(await submitTargets()).toEqual(['mac-1']);
+      });
+
+      it('returns from the model picker to the unavailable state and drops the old model on reselection', async () => {
+        await click('automations.form.model');
+        await showDevices([mac], 'win-2');
+        await click('automations.form.modelSheet.pickSample');
+        await expectUnavailable();
+        await choose('mac-1');
+        expect(find('automations.form.model')?.textContent).toContain('models.unified.followDefault');
+        expect(await submitTargets()).toEqual(['mac-1']);
+        const payload = JSON.stringify(h.invoke.mock.calls.find((call) => call[1] === 'maker:schedule:create'));
+        expect(payload).not.toContain('gpt-5.5');
+      });
+
+      it('keeps a listed offline computer selected', async () => {
+        await showDevices([mac, { ...win, online: false }], 'win-2');
+        expect(computer()).toContain('Workstation');
+        expect(await submitTargets()).toEqual(['win-2']);
+      });
+    });
   });
 });
