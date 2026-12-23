@@ -33,6 +33,11 @@ import {
   updateMobileVoiceInputHistoryEntryForHost,
 } from '@/session/mobileVoiceHistoryStore';
 import {
+  applyMobileVoiceInteractionSoundToCredential,
+  hydrateMobileVoiceInteractionSounds,
+  setMobileVoiceInteractionSound,
+} from '@/session/mobileVoiceInteractionSoundStore';
+import {
   currentMobileVoiceUiLanguage,
   resolveMobileVoiceRefinementSourceLanguage,
 } from '@/session/mobileVoiceLanguage';
@@ -234,6 +239,7 @@ export function createMobileHybridHoldToTalkDriver(
         }
         void hydrateMobileVoiceDictionary(deviceId).catch(() => undefined);
         void hydrateMobileSpokenLocale();
+        void hydrateMobileVoiceInteractionSounds().catch(() => undefined);
 
         const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(deviceId) ?? Promise.resolve(null));
         if (runSeq !== seq || abortSignal.aborted) {
@@ -249,12 +255,22 @@ export function createMobileHybridHoldToTalkDriver(
           localVoiceInputHistory = history;
         }, () => undefined);
 
-        const credential = prewarmedVoice?.credential ?? createMobileCindyVoiceCredential(deviceId);
+        const credential = applyMobileVoiceInteractionSoundToCredential(
+          prewarmedVoice?.credential ?? createMobileCindyVoiceCredential(deviceId),
+          deviceId,
+        );
         const defaultEndCue = credential.settings?.playInteractionSound === true;
-        let endCueEnabled = !readInteractionSound && defaultEndCue;
+        let endCueEnabled = defaultEndCue;
         if (readInteractionSound) {
           void readInteractionSound(deviceId).then(
-            (enabled) => { endCueEnabled = enabled ?? defaultEndCue; },
+            (enabled) => {
+              if (typeof enabled === 'boolean') {
+                endCueEnabled = enabled;
+                void setMobileVoiceInteractionSound(deviceId, enabled);
+              } else {
+                endCueEnabled = defaultEndCue;
+              }
+            },
             (error) => {
               const errorCode = classifySyncErrorCode(error);
               mobileDebugLog(errorCode === 'SYNC_ABORTED' ? 'debug' : 'warn', 'voice', 'end cue settings read failed', {

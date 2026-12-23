@@ -40,6 +40,10 @@ import {
   readCachedMobileVoiceDictionarySnapshot,
   subscribeMobileVoiceDictionaryCache,
 } from '@/session/mobileVoiceDictionaryCache';
+import {
+  hydrateMobileVoiceInteractionSounds,
+  setMobileVoiceInteractionSound,
+} from '@/session/mobileVoiceInteractionSoundStore';
 import { buildMobileVoiceDictionaryEntryViews } from '@/session/mobileVoiceDictionaryView';
 import { useSettingsDeviceDirectory } from '@/session/settingsDeviceDirectory';
 import {
@@ -157,6 +161,7 @@ export default function VoiceSettingsScreen() {
 
   useEffect(() => {
     void hydrateMobileSpeakerFilter();
+    void hydrateMobileVoiceInteractionSounds().catch(() => undefined);
     let cancelled = false;
     void hydrateAllCachedMobileVoiceDictionaries()
       .then((hosts) => {
@@ -236,6 +241,9 @@ export default function VoiceSettingsScreen() {
       ]);
       if (epochRef.current !== epoch) return;
       const parsed = parseRemoteVoiceSettingsResult(raw);
+      if (parsed && typeof parsed.playInteractionSound === 'boolean') {
+        void setMobileVoiceInteractionSound(activeDevice.deviceId, parsed.playInteractionSound);
+      }
       if (!parsed || !isRemoteVoiceSettingsV2(parsed)) {
         setLoadedSettings(null);
         setErrorKind('unsupported_host');
@@ -288,6 +296,9 @@ export default function VoiceSettingsScreen() {
         ]);
         if (epochRef.current !== epoch) return;
         const parsed = parseRemoteVoiceSettingsResult(raw);
+        if (parsed && typeof parsed.playInteractionSound === 'boolean') {
+          void setMobileVoiceInteractionSound(activeDevice.deviceId, parsed.playInteractionSound);
+        }
         if (parsed && isRemoteVoiceSettingsV2(parsed)) {
           setLoadedSettings({ deviceId: activeDevice.deviceId, data: parsed });
           setCustomTierOpen(false);

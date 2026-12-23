@@ -166,6 +166,11 @@ import {
   clearAllMobileVoiceDictionaryCaches,
   setMobileVoiceDictionaryAccountScope,
 } from '@/session/mobileVoiceDictionaryCache';
+import {
+  clearAllMobileVoiceInteractionSounds,
+  hydrateMobileVoiceInteractionSounds,
+  setMobileVoiceInteractionSoundAccountScope,
+} from '@/session/mobileVoiceInteractionSoundStore';
 import { clearAllMobileVoiceInputHistories } from '@/session/mobileVoiceHistoryStore';
 import { visualMockApiFetch, visualMockUser } from '@/debug/visualMock';
 import {
@@ -892,6 +897,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearAllMobileVoiceCredentials().catch(() => undefined),
       clearAllMobileVoiceInputHistories().catch(() => undefined),
       clearAllMobileVoiceDictionaryCaches().catch(() => undefined),
+      clearAllMobileVoiceInteractionSounds().catch(() => undefined),
       clearCachedSessionMessages(),
       clearMobileChatHistoryStore(),
       clearHistoryDisk(),
@@ -1791,6 +1797,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setMobileVoiceDictionaryAccountScope(user?.id ?? '');
+    setMobileVoiceInteractionSoundAccountScope(user?.id ?? '');
+    void hydrateMobileVoiceInteractionSounds().catch(() => undefined);
     if (user?.id) void hydratePluginResultCardCache(accountGeneration, user.id);
   }, [accountGeneration, user?.id]);
 
@@ -3198,6 +3206,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await clearAllMobileVoiceInputHistories().catch(() => undefined);
       await Promise.all([
         clearAllMobileVoiceDictionaryCaches().catch(() => undefined),
+        clearAllMobileVoiceInteractionSounds().catch(() => undefined),
         clearMobileSpeakerFilterForAccount(cleanupAccountKey).catch(() => {
           console.warn('[auth] speaker filter cleanup pending; will retry');
         }),
