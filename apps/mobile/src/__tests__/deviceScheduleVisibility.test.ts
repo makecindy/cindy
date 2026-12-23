@@ -38,6 +38,7 @@ const runSessionSync = new Function('bindings', ts.transpile(`
   const { deviceId, deviceName, getMobileAuthOwner, isMobileAuthOwnerCurrent, listQueryScope,
     listQueryScopeRef, setLoading, setError, remoteSessionStore, withTransientRemoteRetry, subscribe,
     getSubscriptionIdentity, invoke, LIST_LIMIT, requestedListFilter, readHomeSessionList, readTeammateTasks,
+    firstRemoteTaskPage, initialTaskPagesRef,
     remoteScheduleEventStore, invalidateOfflineScheduleIndexFailureFor, loadSharedSessionScheduleIndex,
     maker, canLoadScheduleIndex, includeScheduleHistory, setLastSyncedAt, setSyncedListQueryScope,
     formatRemoteError } = bindings;
