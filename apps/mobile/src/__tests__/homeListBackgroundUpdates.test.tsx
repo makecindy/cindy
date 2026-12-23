@@ -2,6 +2,8 @@
 import { act, createElement, useMemo, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { collectHomeListSnapshot, HOME_SCHEDULE_INDEX_KEY } from '@/session/homeListSnapshot';
+import { getHomeViewSession } from '@/session/homeViewSession';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import { remoteSessionStore, useRemoteHomeSessions, useRemoteHomeStatusVersion } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
@@ -89,4 +91,11 @@ it('drops gathered updates when the account is cleared', () => {
     vi.advanceTimersByTime(1_000);
   });
   expect(container.textContent).toBe('|');
+});
+
+it('saves a snapshot that already includes background updates still waiting to publish', () => {
+  const marker = new Map([['mac-1', { hasActiveFollowUp: true }]]);
+  remoteSessionStore.updateWithHomeList(() => getHomeViewSession().write(HOME_SCHEDULE_INDEX_KEY, marker));
+  expect(getHomeViewSession().read(HOME_SCHEDULE_INDEX_KEY, () => new Map())).not.toBe(marker);
+  expect(collectHomeListSnapshot().scheduleIndex.get('mac-1')).toEqual({ hasActiveFollowUp: true });
 });
