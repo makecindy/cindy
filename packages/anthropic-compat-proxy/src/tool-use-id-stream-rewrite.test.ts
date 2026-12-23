@@ -67,6 +67,19 @@ describe('collectToolUseIdsForResponseRewrite', () => {
     }
   });
 
+  it('Kimi 请求仍将 call_<纯数字> 视为铸造形态并返回集合', () => {
+    for (const id of ['call_42', 'call_0007', 'call_9007199254740993']) {
+      expect(
+        collectToolUseIdsForResponseRewrite(
+          {
+            messages: [{ role: 'assistant', content: [{ type: 'tool_use', id }] }],
+          },
+          { isKimiRequest: true },
+        ),
+      ).toEqual(new Set([id]));
+    }
+  });
+
   it('混合 call_42 与真实铸造形态 id 时返回全量集合', () => {
     const ids = collectToolUseIdsForResponseRewrite({
       messages: [

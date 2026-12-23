@@ -10,15 +10,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isMintedToolUseId(id: string): boolean {
+function isMintedToolUseId(id: string, isKimiRequest: boolean): boolean {
   const match = MINTED_TOOL_USE_ID_RE.exec(id);
   if (!match) return false;
   const name = id.slice(0, id.length - match[1].length - 1);
-  return name !== 'call';
+  return isKimiRequest || name !== 'call';
 }
 
-export function collectToolUseIdsForResponseRewrite(body: unknown): Set<string> | null {
+export function collectToolUseIdsForResponseRewrite(
+  body: unknown,
+  options: { isKimiRequest?: boolean } = {},
+): Set<string> | null {
   if (!isRecord(body) || !Array.isArray(body.messages)) return null;
+  const isKimiRequest = options.isKimiRequest === true;
   let ids: Set<string> | null = null;
   let hasMintedShape = false;
   for (const msg of body.messages) {
@@ -27,7 +31,7 @@ export function collectToolUseIdsForResponseRewrite(body: unknown): Set<string> 
       if (!isRecord(block) || block.type !== 'tool_use') continue;
       if (typeof block.id !== 'string' || block.id.length === 0) continue;
       (ids ??= new Set()).add(block.id);
-      if (isMintedToolUseId(block.id)) hasMintedShape = true;
+      if (isMintedToolUseId(block.id, isKimiRequest)) hasMintedShape = true;
     }
   }
   return hasMintedShape ? ids : null;
