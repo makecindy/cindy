@@ -171,6 +171,14 @@
       "throttled": "剛剛重新整理過餘額，請稍後重試。",
       "unknown": "Cindy 無法載入供應商餘額，請稍後重試。"
     },
+    "vercel": {
+      "balance": "團隊 API 餘額 {{amount}}",
+      "passRemaining": "Token Pass 剩餘 {{amount}}",
+      "passUnreadable": "Token Pass 餘額暫時無法讀取",
+      "passResetsAt": "Token Pass 恢復時間 {{at}}",
+      "windowUsed": "5 小時視窗已用 {{used}} / {{limit}}",
+      "windowResetsAt": "5 小時視窗恢復時間 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "剩餘 {{remaining}} / {{total}} credits"
     },

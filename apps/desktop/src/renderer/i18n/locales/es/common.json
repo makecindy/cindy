@@ -171,6 +171,14 @@
       "throttled": "El saldo acaba de actualizarse. Vuelve a intentarlo un poco más tarde.",
       "unknown": "Cindy no puede cargar el saldo del proveedor. Vuelve a intentarlo más tarde."
     },
+    "vercel": {
+      "balance": "Saldo de API del equipo {{amount}}",
+      "passRemaining": "Token Pass restante {{amount}}",
+      "passUnreadable": "El saldo de Token Pass no se puede leer en este momento",
+      "passResetsAt": "Token Pass se restablece {{at}}",
+      "windowUsed": "Ventana de 5 horas: usado {{used}} / {{limit}}",
+      "windowResetsAt": "La ventana de 5 horas se restablece {{at}}"
+    },
     "commandCode": {
       "creditsLine": "Quedan {{remaining}} / {{total}} créditos"
     },
