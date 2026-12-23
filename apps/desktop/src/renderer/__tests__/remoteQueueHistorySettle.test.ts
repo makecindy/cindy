@@ -327,4 +327,64 @@ describe('unconfirmed remote queue head confirmed by device history', () => {
     expect(sent).toEqual([t.head, t.follower]);
     makerChatStore.purgeSession(t.sessionId);
   });
+
+  const remove = (sessionId: string, clientId: string) => makerChatStore.removeMessagesByClientIds(sessionId, [clientId]);
+  const shown = (sessionId: string, clientId: string) =>
+    makerChatStore.getSnapshot(sessionId).messages.filter((row) => row.clientId === clientId);
+
+  it('does not restore a deleted message when the read returns late', async () => {
+    const t = await holdRead();
+    expect(shown(t.sessionId, t.head)).toHaveLength(1);
+    rows = [];
+    remove(t.sessionId, t.head);
+    await t.release();
+    expect(shown(t.sessionId, t.head)).toHaveLength(0);
+    await t.catchUp();
+    expect(shown(t.sessionId, t.head)).toHaveLength(0);
+    expect(aroundReads).toBe(t.before + 1);
+    expect(sent).toEqual([t.head]);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('reads again after another message was deleted during the read, one at a time', async () => {
+    const t = await holdRead();
+    remove(t.sessionId, 'other-a');
+    await t.catchUp();
+    remove(t.sessionId, 'other-b');
+    await t.catchUp();
+    expect(aroundReads).toBe(t.before + 1);
+    around = async (row) => (row ? [row] : []);
+    await t.release();
+    await vi.waitFor(() => expect(sent).toEqual([t.head, t.follower]));
+    expect(aroundReads).toBe(t.before + 2);
+    expect(shown(t.sessionId, t.head)).toHaveLength(1);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('keeps a failed read cooled down across a later deletion', async () => {
+    const t = await failedRead();
+    remove(t.sessionId, 'other-0');
+    await t.mirror();
+    await t.mirror();
+    expect(aroundReads).toBe(t.before + 1);
+    expect(sent).toEqual([t.head]);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('waits for fresh history before reading after an invalidation', async () => {
+    const t = await holdRead();
+    const before = invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:view').length;
+    rows = [];
+    remove(t.sessionId, 'another-row');
+    around = async (row) => (row ? [row] : []);
+    await t.release();
+    expect(aroundReads).toBe(t.before + 1);
+    expect(sent).toEqual([t.head]);
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:view').length).toBeGreaterThan(before);
+    rows = [userRow(t.sessionId, t.head)];
+    await t.catchUp();
+    await vi.waitFor(() => expect(sent).toEqual([t.head, t.follower]));
+    expect(aroundReads).toBe(t.before + 2);
+    makerChatStore.purgeSession(t.sessionId);
+  });
 });

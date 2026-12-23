@@ -11994,7 +11994,14 @@ async function confirmRemoteQueueDelivery(
 }
 
 let remoteQueueHistoryReconnects = 0;
-const remoteQueueHistoryReads = new WeakMap<RemoteOptimisticSendRecord, string>();
+interface RemoteQueueHistoryRead {
+  attempt: string;
+  messagesEpoch: number;
+  pending: boolean;
+  requestedEpoch?: number;
+}
+
+const remoteQueueHistoryReads = new WeakMap<RemoteOptimisticSendRecord, RemoteQueueHistoryRead>();
 
 async function settleRemoteQueueHeadFromHistory(
   sessionId: string,
@@ -12007,16 +12014,31 @@ async function settleRemoteQueueHeadFromHistory(
   const confirmation = beginRemoteQueueConfirmation(sessionId, record);
   if (!confirmation.isCurrent()) return;
   const attempt = [remoteQueueHistoryReconnects, record.receiptEpoch, confirmation.operation.epoch, record.deviceId].join(':');
-  if (remoteQueueHistoryReads.get(record) === attempt
-      || !historyRows.some((row) => row.role === 'user' && row.clientId === clientId)) return;
-  remoteQueueHistoryReads.set(record, attempt);
+  if (!historyRows.some((row) => row.role === 'user' && row.clientId === clientId)) return;
+  const messagesEpoch = _messagesEpoch.get(sessionId) ?? 0;
+  const previous = remoteQueueHistoryReads.get(record);
+  if (previous?.attempt === attempt) {
+    if (previous.pending && previous.messagesEpoch !== messagesEpoch) previous.requestedEpoch = messagesEpoch;
+    return;
+  }
+  const read: RemoteQueueHistoryRead = { attempt, messagesEpoch, pending: true };
+  remoteQueueHistoryReads.set(record, read);
   try {
     const rows = await aroundMessagesByClientIdForDevice(record.deviceId, sessionId, clientId, { radius: 0 }, true);
     const persisted = rows.find((row) => row.id && row.role === 'user'
       && row.sessionId === sessionId && row.clientId === clientId);
-    if (persisted && confirmation.isCurrent()) settleRemoteOptimisticHistory(sessionId, clientId, persisted);
+    if (persisted && (_messagesEpoch.get(sessionId) ?? 0) === messagesEpoch && confirmation.isCurrent()) {
+      settleRemoteOptimisticHistory(sessionId, clientId, persisted);
+    }
   } catch {
     log.warn('remote queue history confirmation failed');
+  }
+  read.pending = false;
+  const latestEpoch = _messagesEpoch.get(sessionId) ?? 0;
+  if (latestEpoch === messagesEpoch || remoteQueueHistoryReads.get(record) !== read) return;
+  remoteQueueHistoryReads.delete(record);
+  if (read.requestedEpoch === latestEpoch && confirmation.isCurrent()) {
+    void settleRemoteQueueHeadFromHistory(sessionId, sessions.get(sessionId)?.messages ?? []);
   }
 }
 
