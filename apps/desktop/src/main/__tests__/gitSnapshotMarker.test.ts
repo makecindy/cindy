@@ -77,7 +77,7 @@ vi.mock('../git-snapshot/snapshotFileFilter', async (original) => ({
   buildSnapshotFilePlan: mocks.plan,
 }));
 
-import { createShadowMarker, createShadowSavepoint } from '../git-snapshot/gitSnapshotService';
+import { createShadowMarker, createShadowSavepoint, listShadowSavepoints, listSnapshots } from '../git-snapshot/gitSnapshotService';
 
 const repo = path.resolve('fake-marker-repo');
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -88,6 +88,28 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('listing snapshot history', () => {
+  it('recognizes an unborn branch and a missing savepoint ref even with localized Git diagnostics', async () => {
+    mocks.git.mockImplementation(async (args, _cwd, opts) => {
+      const [english, localized] = args.some(arg => arg.startsWith('refs/cindy/savepoints/'))
+        ? ['fatal: ambiguous argument', 'fatal: 有歧义的参数']
+        : ["fatal: your current branch 'main' does not have any commits yet", "fatal: 您的当前分支 'main' 尚无任何提交"];
+      const stderr = opts?.extraEnv?.LC_ALL === 'C' ? english : localized;
+      throw new mocks.MockGitExecError({ args, exitCode: 128, stdout: '', stderr });
+    });
+
+    await expect(listSnapshots(repo)).resolves.toEqual([]);
+    await expect(listShadowSavepoints(repo, 'missing')).resolves.toEqual({ entries: [], truncated: false });
+  });
+
+  it('does not treat other Git failures with the same exit code as empty history', async () => {
+    const error = new mocks.MockGitExecError({ args: ['log'], exitCode: 128, stdout: '', stderr: 'fatal: bad object HEAD' });
+    mocks.git.mockRejectedValue(error);
+    await expect(listSnapshots(repo)).rejects.toBe(error);
+    await expect(listShadowSavepoints(repo, 'broken')).rejects.toBe(error);
+  });
 });
 
 describe('createShadowMarker', () => {
@@ -469,6 +491,8 @@ describe('createShadowSavepoint deadline propagation', () => {
     for (const [, , opts] of mocks.isolatedGit.mock.calls) {
       expect(opts?.deadlineAtMs).toBe(expectedDeadline);
     }
+    const seed = mocks.isolatedGit.mock.calls.find(([args]) => args[0] === 'read-tree');
+    expect(seed?.[2]?.extraEnv).toMatchObject({ LC_ALL: 'C', GIT_INDEX_FILE: expect.any(String) });
     const commitSteps = mocks.git.mock.calls.filter(([args]) =>
       args[0] === 'branch' ||
       (args[0] === 'rev-parse' && (args[1] === 'HEAD' || args[1] === '--verify' || args[1] === 'baseline000^{tree}')) ||
