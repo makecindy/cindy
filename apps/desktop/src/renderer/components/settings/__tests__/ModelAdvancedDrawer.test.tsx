@@ -73,6 +73,8 @@ const provider = {
   id: 'openai',
   name: 'OpenAI',
   source: 'builtin',
+  auth: { method: 'apiKey' },
+  routing: {},
   connected: true,
   agents: ['codex', 'claude-code'],
   models: {},
@@ -106,6 +108,7 @@ function draw(primary = model, bridgeDefault = primary.defaultEffort) {
 const AGENT_NAMES = { 'claude-code': 'Claude Code', codex: 'Codex', pi: 'Pi' } as const;
 afterEach(cleanup);
 beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn();
   vi.clearAllMocks();
   mocks.limit = null;
   mocks.imageValue = null;
@@ -252,7 +255,7 @@ describe('model advanced editor', () => {
         expect(saved.mode).toBe('video_generation');
         expect(saved.modalities).toEqual({ input: value === 'edit' ? ['text', 'image'] : ['text'], output: ['video'] });
       }
-      expect(saved.supportsImageInput).toBe(value === 'default' ? true : value === 'edit');
+      expect(saved.supportsImageInput).toBe(value === 'default' ? undefined : value === 'edit');
       if (value !== 'default') expect(mocks.imageSet).toHaveBeenCalledWith(value === 'edit', expect.anything());
       const active = buildUserProvider(config);
       expect(active.videoModels?.[0]?.sourceAgent).toBe('codex');
@@ -1008,7 +1011,7 @@ it('keeps every chat alias in the image-input override target', () => {
       { id: 'chatgpt/shared', name: 'Shared alias', supportsImageInput: false },
     ] },
   } }), connected: true } as ProviderView;
-  const row = { id: 'shared', name: 'Shared', avail: ['pi', 'codex'],
+  const row = { id: 'shared', name: 'Shared', avail: ['pi', 'codex'] as ('pi' | 'codex')[],
     byAgent: { pi: source.models.pi![0], codex: source.models.codex![0] } };
 
   render(<ModelAdvancedDrawer provider={source} row={row} open onOpenChange={vi.fn()}
@@ -1113,7 +1116,7 @@ it('targets the Codex image route when the row also has a Pi chat route', () => 
   const routing = (built as unknown as { routing?: Record<string, Record<string, unknown> | undefined> }).routing;
   const source = { ...built, agents: ['pi', 'codex'], connected: true,
     routing: { ...routing, codex: { ...routing?.codex, imageApi: 'openai-images' } } } as unknown as ProviderView;
-  const row = { id: 'shared', name: 'Shared', avail: ['pi', 'codex'],
+  const row = { id: 'shared', name: 'Shared', avail: ['pi', 'codex'] as ('pi' | 'codex')[],
     byAgent: { pi: source.models.pi![0], codex: source.models.codex![0] } };
   render(<ModelAdvancedDrawer provider={source} row={row} open onOpenChange={vi.fn()}
     pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
@@ -1139,7 +1142,7 @@ it('clears capability-owned image declaration and override when returning to cat
     const routing = (built as unknown as { routing?: Record<string, Record<string, unknown> | undefined> }).routing;
     const source = { ...built, connected: true,
       routing: { ...routing, codex: { ...routing?.codex, imageApi: 'openai-images' } } } as unknown as ProviderView;
-    render(<ModelAdvancedDrawer provider={source} row={{ id: 'img-1', name: 'Image 1', avail: ['codex'],
+    const view = render(<ModelAdvancedDrawer provider={source} row={{ id: 'img-1', name: 'Image 1', avail: ['codex'],
       byAgent: { codex: source.models.codex![0] } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
       onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
     const capability = screen.getByRole('button', { name: 'settings.providers.models.advanced.imageCapability.label' });
@@ -1147,14 +1150,93 @@ it('clears capability-owned image declaration and override when returning to cat
     fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.generate' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
     expect(mocks.imageSet).toHaveBeenLastCalledWith(false, expect.anything());
-
+    mocks.imageValue = false;
+    await waitFor(() => expect((capability as HTMLButtonElement).disabled).toBe(false));
+    view.rerender(<ModelAdvancedDrawer provider={source} row={{ id: 'img-1', name: 'Image 1', avail: ['codex'],
+      byAgent: { codex: source.models.codex![0] } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+      onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
     fireEvent.keyDown(capability, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.default' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     const restored = update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0];
     expect(restored.runtimes.codex!.models[0]!).not.toHaveProperty('supportsImageInput');
     expect(restored.runtimes.codex!.models[0]!).not.toHaveProperty('mode');
-    expect(mocks.imageSet).toHaveBeenLastCalledWith(null, expect.anything());
+    await waitFor(() => expect(mocks.imageSet).toHaveBeenLastCalledWith(null, expect.anything()));
+  } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+});
+
+// Component: the video route exists in this row while the provider's image route does not.
+it('writes the video route when another route owns images', async () => {
+  const previous = window.electronAPI;
+  const update = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    updateCustomProvider: update,
+    listProviders: vi.fn(async () => ({ providers: [buildUserProvider(
+      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+    )] })),
+  } } });
+  try {
+    const built = buildUserProvider({ id: 'relay', name: 'Relay', runtimes: {
+      pi: { baseUrl: 'https://images.example.invalid/v1', imageApi: 'openai-images',
+        models: [{ id: 'image-only', name: 'Image' }] },
+      codex: { baseUrl: 'https://videos.example.invalid/v1', videoApi: 'xai-videos',
+        models: [{ id: 'video-only', name: 'Video', mode: 'video_generation' }] },
+    } });
+    const source = { ...built, connected: true } as ProviderView;
+    render(<ModelAdvancedDrawer provider={source} row={{ id: 'video-only', name: 'Video', avail: ['codex'],
+      byAgent: { codex: source.models.codex![0] } }} open onOpenChange={vi.fn()}
+      pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    const trigger = screen.getByRole('button', { name: 'settings.providers.models.advanced.videoCapability.label' });
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.videoCapability.edit' }));
+    await waitFor(() => expect(mocks.imageSet).toHaveBeenCalledWith(true, expect.anything()));
+    expect(mocks.imageTarget).toHaveBeenCalledWith({ providerId: 'relay', agent: 'codex', modelId: 'video-only', relatedTargets: [] });
+    const saved = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+    expect(saved.runtimes.codex!.models[0]!.supportsImageInput).toBe(true);
+    expect(saved.runtimes.pi!.models[0]).not.toHaveProperty('supportsImageInput');
+  } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+});
+
+// Component: rebuild the drawer from the saved provider, as on a settings remount.
+it('restores the original media fields and override after remount', async () => {
+  const previous = window.electronAPI;
+  const update = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    updateCustomProvider: update,
+    listProviders: vi.fn(async () => ({ providers: [buildUserProvider(
+      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+    )] })),
+  } } });
+  const original = { id: 'relay', name: 'Relay', runtimes: { codex: {
+    baseUrl: 'https://images.example.invalid/v1', imageApi: 'openai-images' as const,
+    models: [{ id: 'image', name: 'Image', mode: 'image_generation',
+      modalities: { input: ['text', 'image'], output: ['image'] }, supportsImageInput: true }],
+  } } };
+  const mount = (config: Parameters<typeof buildUserProvider>[0]) => {
+    const source = { ...buildUserProvider(config), connected: true } as ProviderView;
+    return render(<ModelAdvancedDrawer provider={source} row={{ id: 'image', name: 'Image', avail: ['codex'],
+      byAgent: { codex: source.models.codex![0] } }} open onOpenChange={vi.fn()}
+      pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+  };
+  try {
+    mocks.imageValue = true;
+    const first = mount(original);
+    const trigger = screen.getByRole('button', { name: 'settings.providers.models.advanced.imageCapability.label' });
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.generate' }));
+    await waitFor(() => expect(mocks.imageSet).toHaveBeenLastCalledWith(false, expect.anything()));
+    await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
+    const saved = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+    first.unmount();
+    mocks.imageValue = false;
+    mount(saved);
+    const remounted = screen.getByRole('button', { name: 'settings.providers.models.advanced.imageCapability.label' });
+    fireEvent.keyDown(remounted, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.default' }));
+    await waitFor(() => expect(mocks.imageSet).toHaveBeenLastCalledWith(true, expect.anything()));
+    const restored = (update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0]).runtimes.codex!.models[0]!;
+    expect(restored).toMatchObject(original.runtimes.codex.models[0]);
+    expect(restored.mediaCapabilityEditBaseline?.applied).toBeNull();
   } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
 });
 
@@ -1313,14 +1395,15 @@ it('keeps successful baseline isolated across success, failed save, and later su
     expect((update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0]).runtimes.pi!.models[0]!.supportsImageInput)
       .toBe(false);
 
-    // The next successful config save keeps the original true baseline; the failed false declaration did not leak.
+    // Returning to default restores the original baseline after the failed independent save.
+    mocks.imageValue = true;
     fireEvent.keyDown(capability, { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.generate' }));
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.default' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(3));
     const next = update.mock.calls[2]![0] as Parameters<typeof buildUserProvider>[0];
-    expect(next.runtimes.pi!.models[0]!.mode).toBe('image_generation');
-    expect(next.runtimes.pi!.models[0]!.modalities?.input).toEqual(['text']);
-    expect(next.runtimes.pi!.models[0]!.supportsImageInput).toBe(true);
+    expect(next.runtimes.pi!.models[0]!.mode).toBeUndefined();
+    expect(next.runtimes.pi!.models[0]!.modalities).toBeUndefined();
+    expect(next.runtimes.pi!.models[0]!.supportsImageInput).toBeUndefined();
   } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
 });
 
