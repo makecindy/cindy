@@ -810,6 +810,7 @@ export function classifyCodexError(
   previousCompactionModelRejection?: CodexDownshiftModelRejection,
   observedUpstreamServerError = false,
   observedRequestBudgetExceeded = false,
+  terminal = false,
 ): ClassifiedCodexError {
   if (observedRequestBudgetExceeded) {
     const message = 'This request exceeds the available budget.';
@@ -849,6 +850,14 @@ export function classifyCodexError(
         ...(errorInfoTag !== undefined ? { codexErrorInfo: errorInfoTag } : {}),
       },
     };
+  }
+  if (terminal === true && error?.codexErrorInfo === 'other'
+    && (error.additionalDetails == null || error.additionalDetails === '')
+    && error.message === 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.') {
+    const reason = 'codex-unrecoverable-tool-call';
+    const message = error.message;
+    return { message, errorInfoTag: 'other', usageLimit: false, isCapacityError: false, reason,
+      data: { message, codexErrorInfo: 'other', reason } };
   }
   const rawMessage = error?.message ?? 'codex error';
   const hasMissingBearer = /\bMissing bearer\b/i.test(rawMessage);
@@ -926,7 +935,7 @@ export function translateErrorNotification(
   ctx: CodexTranslateContext,
 ): void {
   const classified = classifyCodexError(params.error, ctx.previousCompactionModelRejection, !params.willRetry && ctx.observedUpstreamServerError,
-    !params.willRetry && ctx.observedRequestBudgetExceeded);
+    !params.willRetry && ctx.observedRequestBudgetExceeded, params.willRetry === false);
   const safeMessage = classified.message;
   const errorStatus = classified.errorStatus;
   const isCapacityError = classified.isCapacityError;
