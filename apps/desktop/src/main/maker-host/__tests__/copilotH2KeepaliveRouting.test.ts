@@ -1,14 +1,27 @@
+import { createSign, generateKeyPairSync } from 'node:crypto';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
+import http2 from 'node:http2';
+import { connect as netConnect } from 'node:net';
+import tls from 'node:tls';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
+import { createH2KeepaliveWorkerController } from '@cindy/anthropic-compat-proxy/h2-keepalive-worker';
 
 const capturedProxyOptions = vi.hoisted(() => [] as Array<Record<string, unknown>>);
-vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@cindy/anthropic-compat-proxy')>()),
-  createAnthropicCompatProxy: vi.fn(async (options: Record<string, unknown>) => {
-    capturedProxyOptions.push(options);
-    return { url: 'http://127.0.0.1:1', dispose: async () => {} };
-  }),
+const realCreateAnthropicCompatProxy = vi.hoisted(() => ({
+  fn: null as null | typeof import('@cindy/anthropic-compat-proxy').createAnthropicCompatProxy,
 }));
+vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@cindy/anthropic-compat-proxy')>();
+  realCreateAnthropicCompatProxy.fn = actual.createAnthropicCompatProxy;
+  return {
+    ...actual,
+    createAnthropicCompatProxy: vi.fn(async (options: Record<string, unknown>) => {
+      capturedProxyOptions.push(options);
+      return { url: 'http://127.0.0.1:1', dispose: async () => {} };
+    }),
+  };
+});
 
 const utilityForkMock = vi.hoisted(() => vi.fn(() => ({
   pid: 4242,
@@ -142,6 +155,48 @@ function registerCopilotProviders(): void {
       },
     }),
   ]);
+}
+
+function createSelfSignedCopilotCert(): { key: string; cert: string } {
+  const derLen = (n: number): Buffer => (n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([0x81, n]) : Buffer.from([0x82, n >> 8, n & 0xff]));
+  const derTag = (tag: number, body: Buffer): Buffer => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+  const derSeq = (...items: Buffer[]): Buffer => derTag(0x30, Buffer.concat(items));
+  const derSet = (...items: Buffer[]): Buffer => derTag(0x31, Buffer.concat(items));
+  const derInt = (buf: Buffer): Buffer => derTag(0x02, (buf[0] & 0x80) !== 0 ? Buffer.concat([Buffer.from([0]), buf]) : buf);
+  const derBitStr = (buf: Buffer): Buffer => derTag(0x03, Buffer.concat([Buffer.from([0]), buf]));
+  const derOctStr = (buf: Buffer): Buffer => derTag(0x04, buf);
+  const derOid = (bytes: number[]): Buffer => derTag(0x06, Buffer.from(bytes));
+  const derUtc = (s: string): Buffer => derTag(0x17, Buffer.from(s, 'ascii'));
+  const derUtf8 = (s: string): Buffer => derTag(0x0c, Buffer.from(s, 'utf8'));
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const sha256RsaAlg = derSeq(derOid([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]), Buffer.from([0x05, 0x00]));
+  const cn = derSeq(derSet(derSeq(derOid([0x55, 0x04, 0x03]), derUtf8('api.business.githubcopilot.com'))));
+  const san = derSeq(
+    derTag(0x82, Buffer.from('api.business.githubcopilot.com', 'ascii')),
+    derTag(0x87, Buffer.from([127, 0, 0, 1])),
+  );
+  const exts = derTag(0xa3, derSeq(
+    derSeq(derOid([0x55, 0x1d, 0x13]), Buffer.from([0x01, 0x01, 0xff]), derOctStr(derSeq(Buffer.from([0x01, 0x01, 0xff])))),
+    derSeq(derOid([0x55, 0x1d, 0x11]), derOctStr(san)),
+  ));
+  const spki = publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
+  const tbs = derSeq(
+    derTag(0xa0, derInt(Buffer.from([0x02]))),
+    derInt(Buffer.from([0x01])),
+    sha256RsaAlg,
+    cn,
+    derSeq(derUtc('250101000000Z'), derUtc('350101000000Z')),
+    cn,
+    spki,
+    exts,
+  );
+  const sig = createSign('RSA-SHA256').update(tbs).sign(privateKey);
+  const certDer = derSeq(tbs, sha256RsaAlg, derBitStr(sig));
+  const certLines = certDer.toString('base64').match(/.{1,64}/g) ?? [];
+  return {
+    key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    cert: `-----BEGIN CERTIFICATE-----\n${certLines.join('\n')}\n-----END CERTIFICATE-----\n`,
+  };
 }
 
 describe('Copilot Business H2 keepalive routing scope and desktop worker env', () => {
@@ -390,6 +445,193 @@ describe('Copilot Business H2 keepalive routing scope and desktop worker env', (
     } finally {
       if (prevSecret === undefined) delete process.env.GH_TOKEN;
       else process.env.GH_TOKEN = prevSecret;
+    }
+  });
+
+  it('blocks normal and subagent Pi requests across H2 and H1 fallback when Pi session is revoked or re-registered during ALPN', async () => {
+    const generated = createSelfSignedCopilotCert();
+
+    let originPosts = 0;
+    const h2Origin = http2.createSecureServer({ key: generated.key, cert: generated.cert });
+    h2Origin.on('session', (s) => { s.on('error', () => {}); });
+    h2Origin.on('request', (_req, res) => {
+      originPosts += 1;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: [DONE]\n\n');
+    });
+    const h2Port = await new Promise<number>((resolve) => {
+      h2Origin.listen(0, '127.0.0.1', () => {
+        const addr = h2Origin.address();
+        resolve(typeof addr === 'object' && addr ? addr.port : 0);
+      });
+    });
+
+    const h1Origin = tls.createServer({
+      key: generated.key,
+      cert: generated.cert,
+      ALPNProtocols: ['http/1.1'],
+    }, (socket) => {
+      let buf = '';
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        if (!buf.includes('\r\n\r\n')) return;
+        originPosts += 1;
+        const sse = 'data: [DONE]\n\n';
+        socket.end(`HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${Buffer.byteLength(sse)}\r\nConnection: close\r\n\r\n${sse}`);
+      });
+    });
+    const h1Port = await new Promise<number>((resolve) => {
+      h1Origin.listen(0, '127.0.0.1', () => {
+        const addr = h1Origin.address();
+        resolve(typeof addr === 'object' && addr ? addr.port : 0);
+      });
+    });
+
+    let redirectPort = h2Port;
+    let onConnectHook: (() => void) | null = null;
+    const connectProxy = createHttpServer((_req, res) => { res.writeHead(405); res.end(); });
+    connectProxy.on('connect', (_req, clientSocket, head) => {
+      onConnectHook?.();
+      const upstreamSocket = netConnect({ host: '127.0.0.1', port: redirectPort });
+      upstreamSocket.once('connect', () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length > 0) upstreamSocket.write(head);
+        clientSocket.pipe(upstreamSocket);
+        upstreamSocket.pipe(clientSocket);
+      });
+      upstreamSocket.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => upstreamSocket.destroy());
+    });
+    const proxyPort = await new Promise<number>((resolve) => {
+      connectProxy.listen(0, '127.0.0.1', () => {
+        const addr = connectProxy.address();
+        resolve(typeof addr === 'object' && addr ? addr.port : 0);
+      });
+    });
+
+    const host = createAnthropicCompatProxyHost(createHostPorts(true));
+    const routingTransform = host.createModelRoutingTransform();
+    const createRealProxy = realCreateAnthropicCompatProxy.fn!;
+    const prevTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+
+    const realProxy = await createRealProxy({
+      upstream: 'https://gateway.example.com',
+      transformRequest: [],
+      resolveOutboundProxy: () => `http://127.0.0.1:${proxyPort}`,
+      routingTransform,
+      h2Keepalive: {
+        tlsCaPemForTest: generated.cert,
+        forkWorker: () => {
+          let workerHandler: ((msg: unknown) => void) | null = null;
+          let parentHandler: ((msg: unknown) => void) | null = null;
+          const controller = createH2KeepaliveWorkerController(
+            {
+              onMessage(handler) { workerHandler = handler; },
+              postMessage(msg) { parentHandler?.(structuredClone(msg)); },
+            },
+            { parentWatchdogMs: 0 },
+          );
+          return {
+            postMessage(msg) { queueMicrotask(() => workerHandler?.(structuredClone(msg))); },
+            kill() { controller.shutdown(); return true; },
+            on(event: 'message' | 'exit' | 'error', listener: (...args: never[]) => void) {
+              if (event === 'message') parentHandler = listener as (m: unknown) => void;
+            },
+          };
+        },
+      },
+    });
+
+    const postToProxy = (headers: Record<string, string>) => new Promise<number>((resolve, reject) => {
+      const payload = Buffer.from(JSON.stringify({ model: 'gemini-4-neon', stream: true }), 'utf8');
+      const u = new URL('/chat/completions', realProxy.url);
+      const req = httpRequest({
+        hostname: u.hostname,
+        port: Number(u.port),
+        path: u.pathname,
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(payload.length),
+          ...headers,
+        },
+      }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', reject);
+      req.end(payload);
+    });
+
+    try {
+      const cases = [
+        { routeKind: 'normal' as const, alpn: 'h2' as const, action: 'unregister' as const },
+        { routeKind: 'normal' as const, alpn: 'h2' as const, action: 'reregister_same_token' as const },
+        { routeKind: 'normal' as const, alpn: 'h2' as const, action: 'reregister_new_token' as const },
+        { routeKind: 'normal' as const, alpn: 'h1' as const, action: 'unregister' as const },
+        { routeKind: 'normal' as const, alpn: 'h1' as const, action: 'reregister_same_token' as const },
+        { routeKind: 'subagent' as const, alpn: 'h2' as const, action: 'unregister' as const },
+        { routeKind: 'subagent' as const, alpn: 'h2' as const, action: 'reregister_same_token' as const },
+        { routeKind: 'subagent' as const, alpn: 'h2' as const, action: 'reregister_new_token' as const },
+        { routeKind: 'subagent' as const, alpn: 'h1' as const, action: 'unregister' as const },
+        { routeKind: 'subagent' as const, alpn: 'h1' as const, action: 'reregister_same_token' as const },
+      ];
+
+      for (const tc of cases) {
+        redirectPort = tc.alpn === 'h2' ? h2Port : h1Port;
+        const sessionId = `pi-revoke-${tc.routeKind}-${tc.alpn}-${tc.action}`;
+        const token = `tok-${sessionId}`;
+        if (tc.routeKind === 'normal') {
+          setSessionProvider(sessionId, 'copilot-business-direct');
+        }
+        const unregister = registerPiProxySession(
+          sessionId,
+          token,
+          () => 'copilot-business-direct',
+          tc.routeKind === 'subagent' ? { scope: 'subagent-route' } : {},
+        );
+        const replacedUnregisters: Array<() => void> = [];
+        onConnectHook = () => {
+          onConnectHook = null;
+          if (tc.action === 'unregister') {
+            unregister();
+          } else if (tc.action === 'reregister_same_token') {
+            replacedUnregisters.push(registerPiProxySession(
+              sessionId,
+              token,
+              () => 'copilot-business-direct',
+              tc.routeKind === 'subagent' ? { scope: 'subagent-route' } : {},
+            ));
+          } else {
+            unregister();
+            replacedUnregisters.push(registerPiProxySession(
+              sessionId,
+              `${token}-next`,
+              () => 'copilot-business-direct',
+              tc.routeKind === 'subagent' ? { scope: 'subagent-route' } : {},
+            ));
+          }
+        };
+        const status = await postToProxy({
+          'x-cindy-pi-session-id': sessionId,
+          'x-cindy-pi-session-token': token,
+          'x-cindy-pi-provider-id': 'copilot-business-direct',
+        });
+        expect(status, `${tc.routeKind}/${tc.alpn}/${tc.action}`).toBe(503);
+        for (const fn of replacedUnregisters) fn();
+        unregister();
+        clearSessionProvider(sessionId);
+      }
+
+      expect(originPosts).toBe(0);
+    } finally {
+      if (prevTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls;
+      await realProxy.dispose();
+      await new Promise<void>((resolve) => connectProxy.close(() => resolve()));
+      await new Promise<void>((resolve) => h2Origin.close(() => resolve()));
+      await new Promise<void>((resolve) => h1Origin.close(() => resolve()));
     }
   });
 });

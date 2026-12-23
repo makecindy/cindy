@@ -593,7 +593,7 @@ function unavailablePiProviderRoute(providerId: string): RoutingDecision {
 function createModelRoutingTransform(): RoutingTransform {
   const fastIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId?: string | null; providerId?: string | null }>();
   const runtimePluginIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId: string; providerId?: string | null }>();
-  const eligiblePiCopilotH2Ctx = new WeakSet<RequestTransformCtx>();
+  const eligiblePiCopilotH2Validators = new WeakMap<RequestTransformCtx, () => boolean>();
   const route = async (
     body: unknown,
     ctx: RequestTransformCtx,
@@ -738,7 +738,7 @@ function createModelRoutingTransform(): RoutingTransform {
         && poolAuthorizationProvider(piSessionId, piProviderId, pooledPiModel) === selectedPiProviderId
         && (authorizeHostedRoot?.(pooledPiModel) ?? !hasHostedSessionModelAccess(piSessionId));
       if (!poolIsCurrent()) return unavailablePiProviderRoute(piProviderId);
-      eligiblePiCopilotH2Ctx.add(ctx);
+      eligiblePiCopilotH2Validators.set(ctx, poolIsCurrent);
       return {
         ...decision,
         dispatchGenerationValid: () => poolIsCurrent() && decision.dispatchGenerationValid?.() !== false,
@@ -763,8 +763,34 @@ function createModelRoutingTransform(): RoutingTransform {
         ? piGatewayRequestAgent(ctx.url)
         : 'pi'
       : 'claude-code';
-    if (requestAgent === 'pi' && !isPiGatewayRequest) {
-      eligiblePiCopilotH2Ctx.add(ctx);
+    if (requestAgent === 'pi' && !isPiGatewayRequest && piSessionId) {
+      const capturedSignal = piSignal;
+      const capturedSessionId = piSessionId;
+      const capturedToken = claimedPiSessionToken;
+      const capturedProviderId = piProviderId;
+      const capturedSelectedProviderId = selectedPiProviderId;
+      const capturedSubagentRoute = subagentRoute;
+      const capturedAuthorizeHostedChild = authorizeHostedChild;
+      const capturedChildModels = childRequestModels;
+      const capturedAuthorizeHostedRoot = authorizeHostedRoot;
+      const capturedWireModel = isPlainObject(body) && typeof body.model === 'string' ? body.model : '';
+      eligiblePiCopilotH2Validators.set(ctx, () => {
+        if (!capturedSignal || capturedSignal.aborted) return false;
+        if (!authenticatePiProxySession(capturedSessionId, capturedToken)) return false;
+        if (getPiProxySessionProvider(capturedSessionId, capturedToken) !== capturedProviderId) return false;
+        if (capturedSubagentRoute) {
+          if (!isPiProxySubagentRoute(capturedSessionId, capturedToken)) return false;
+          if (capturedAuthorizeHostedChild && !capturedChildModels.every(capturedAuthorizeHostedChild)) return false;
+          return true;
+        }
+        if (getSessionProvider(capturedSessionId) !== capturedSelectedProviderId) {
+          return false;
+        }
+        if (capturedAuthorizeHostedRoot && capturedWireModel && !capturedAuthorizeHostedRoot(capturedWireModel)) {
+          return false;
+        }
+        return true;
+      });
     }
     const sdkSessionId = ctx.headers['x-claude-code-session-id'];
     const ccSessionId = sdkSessionId && _resolveCcSessionId
@@ -1074,14 +1100,20 @@ function createModelRoutingTransform(): RoutingTransform {
           refuseUnsafePlaceholderPassthrough(stripGuestRouteHeader(stripInternalPiHeaders(decision)), ctx),
           ctx,
         );
+        const piH2AuthValid = eligiblePiCopilotH2Validators.get(ctx);
         const annotated =
           gated
           && !gated.localHandler
           && isCopilotH2KeepaliveEnabled()
-          && eligiblePiCopilotH2Ctx.has(ctx)
+          && piH2AuthValid !== undefined
           && ctx.method === 'POST'
           && isStrictCopilotBusinessChatCompletionsRoute(gated, ctx.url)
-            ? { ...gated, upstreamH2Keepalive: true }
+            ? {
+                ...gated,
+                upstreamH2Keepalive: true,
+                dispatchGenerationValid: () =>
+                  piH2AuthValid() && (gated.dispatchGenerationValid ? gated.dispatchGenerationValid() : true),
+              }
             : gated;
         stampDispatch();
         if (!annotated || annotated.localHandler || !annotated.transformRequestBody) return annotated;

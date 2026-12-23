@@ -50,16 +50,19 @@ export function buildSanitizedH2WorkerEnv(
 
 export type H2KeepaliveErrorStage =
   | 'worker'
+  | 'auth'
   | 'proxy_connect'
   | 'connect'
   | 'tls'
   | 'h2_session'
   | 'h2_stream'
+  | 'h1_fallback'
   | 'ping';
 
 export type H2KeepaliveErrorCode =
   | 'h2_worker_spawn_failed'
   | 'h2_worker_exited'
+  | 'dispatch_revalidation_error'
   | 'proxy_connect_failed'
   | 'proxy_connect_timeout'
   | 'proxy_connect_aborted'
@@ -70,6 +73,7 @@ export type H2KeepaliveErrorCode =
   | 'h2_session_closed'
   | 'h2_goaway'
   | 'h2_rst_stream'
+  | 'h2_stream_closed_before_headers'
   | 'h2_truncated_missing_done'
   | 'h2_stream_aborted'
   | 'h2_stream_error'
@@ -308,7 +312,7 @@ export function stripH2PseudoHeaders(
       : Number.NaN;
   const status = Number.isInteger(parsedStatus) && parsedStatus >= 100 && parsedStatus <= 599
     ? parsedStatus
-    : 502;
+    : 0;
   const headers: Record<string, string | string[]> = {};
   for (const [rawKey, rawValue] of Object.entries(rawHeaders)) {
     if (rawValue === undefined || rawKey.startsWith(':')) continue;
@@ -361,46 +365,79 @@ export interface ChatSseDoneTracker {
   hasCompleteDoneEvent(): boolean;
 }
 
+const MAX_SSE_DONE_LINE_CAPTURE = 32;
+
 export function createChatSseDoneTracker(): ChatSseDoneTracker {
   const decoder = new StringDecoder('utf8');
   let started = false;
-  let pendingLine = '';
+  let lineBuf = '';
+  let lineLen = 0;
   let prevWasCr = false;
-  let eventType = '';
-  let dataLines: string[] = [];
   let hasField = false;
+  let eventValid = true;
+  let dataCount = 0;
+  let dataMatchesDone = false;
   let doneSeen = false;
 
   const commitEvent = (): void => {
     if (hasField) {
-      if ((eventType === '' || eventType === 'message') && dataLines.length === 1 && dataLines[0] === '[DONE]') {
+      if (eventValid && dataCount === 1 && dataMatchesDone) {
         doneSeen = true;
       }
-      eventType = '';
-      dataLines = [];
       hasField = false;
+      eventValid = true;
+      dataCount = 0;
+      dataMatchesDone = false;
     }
   };
 
-  const processLine = (line: string): void => {
-    if (line === '') {
+  const processLine = (): void => {
+    if (lineLen === 0) {
       commitEvent();
       return;
     }
-    if (line.startsWith(':')) return;
+    if (lineBuf.charCodeAt(0) === 58) return;
     hasField = true;
-    const colon = line.indexOf(':');
-    const field = colon === -1 ? line : line.slice(0, colon);
-    const rawValue = colon === -1 ? '' : line.slice(colon + 1);
-    const value = rawValue.startsWith(' ') ? rawValue.slice(1) : rawValue;
+    const overflow = lineLen > MAX_SSE_DONE_LINE_CAPTURE;
+    const colon = lineBuf.indexOf(':');
+    const field = colon === -1 ? (overflow ? '' : lineBuf) : lineBuf.slice(0, colon);
     if (field === 'data') {
-      dataLines.push(value);
+      if (dataCount === 0) {
+        dataCount = 1;
+        if (overflow || colon === -1) {
+          dataMatchesDone = false;
+        } else {
+          const rawValue = lineBuf.slice(colon + 1);
+          const value = rawValue.startsWith(' ') ? rawValue.slice(1) : rawValue;
+          dataMatchesDone = value === '[DONE]';
+        }
+      } else {
+        dataCount = 2;
+        dataMatchesDone = false;
+      }
     } else if (field === 'event') {
-      eventType = value;
+      if (overflow) {
+        eventValid = false;
+      } else {
+        const rawValue = colon === -1 ? '' : lineBuf.slice(colon + 1);
+        const value = rawValue.startsWith(' ') ? rawValue.slice(1) : rawValue;
+        eventValid = value === '' || value === 'message';
+      }
     }
   };
 
+  const appendSegment = (text: string, start: number, end: number): void => {
+    const segLen = end - start;
+    if (segLen <= 0) return;
+    if (lineLen < MAX_SSE_DONE_LINE_CAPTURE) {
+      const take = Math.min(segLen, MAX_SSE_DONE_LINE_CAPTURE - lineLen);
+      lineBuf += text.slice(start, start + take);
+    }
+    lineLen = Math.min(MAX_SSE_DONE_LINE_CAPTURE + 1, lineLen + segLen);
+  };
+
   const feedText = (rawText: string): void => {
+    if (doneSeen) return;
     let text = rawText;
     if (!started && text.length > 0) {
       started = true;
@@ -419,24 +456,27 @@ export function createChatSseDoneTracker(): ChatSseDoneTracker {
         }
       }
       if (ch === 10 || ch === 13) {
-        const segment = pendingLine + text.slice(start, i);
-        pendingLine = '';
-        processLine(segment);
+        appendSegment(text, start, i);
+        processLine();
+        lineBuf = '';
+        lineLen = 0;
+        if (doneSeen) return;
         if (ch === 13) prevWasCr = true;
         start = i + 1;
       }
     }
     if (start < text.length) {
-      pendingLine += text.slice(start);
+      appendSegment(text, start, text.length);
     }
   };
 
   return {
     push(chunk: Uint8Array): void {
-      if (chunk.byteLength === 0) return;
+      if (doneSeen || chunk.byteLength === 0) return;
       feedText(decoder.write(toBufferView(chunk)));
     },
     finish(): void {
+      if (doneSeen) return;
       const tail = decoder.end();
       if (tail.length > 0) feedText(tail);
     },

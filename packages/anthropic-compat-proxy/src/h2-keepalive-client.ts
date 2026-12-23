@@ -107,6 +107,15 @@ interface TrackedStream {
   readonly worker: H2KeepaliveWorkerProcess;
   onPrepared: ((msg: H2PreparedMessage) => void) | null;
   onPrepareFailed: ((err: H2KeepaliveTransportError) => void) | null;
+  preparedDone: boolean;
+  preDispatchFailure: {
+    err: H2KeepaliveTransportError;
+    detail: {
+      closedAt: number;
+      lastChunkAt: number | null;
+      stats: H2PingStatsSnapshot;
+    };
+  } | null;
   dispatched: boolean;
   dispatchedAt: number;
   headersAt: number | null;
@@ -149,6 +158,59 @@ export class H2KeepaliveClient {
 
   noteProxyRecoveryRetry(): void {
     this.proxyRecoveryRetryTotal += 1;
+  }
+
+  noteTransportAttempt(): void {
+    this.transportAttemptedCount += 1;
+  }
+
+  noteTransportCompleted(): void {
+    this.transportCompletedCount += 1;
+  }
+
+  buildTransportSummary(fields: {
+    reqId: number;
+    alpn: string;
+    fallbackFromH2: boolean;
+    status: number | null;
+    bytes: number;
+    startedAt: number;
+    headersAt: number | null;
+    preHeaderSilenceMs: number | null;
+    maxSilenceMs: number;
+    lastChunkAt: number | null;
+    closedAt: number;
+    stats: H2PingStatsSnapshot;
+    proxyRecoveryRetries: number;
+  }): Record<string, unknown> {
+    const referenceAt = fields.lastChunkAt ?? fields.headersAt ?? fields.startedAt;
+    const tailSilenceMs = Math.max(0, fields.closedAt - referenceAt);
+    const maxSilenceMs = Math.max(fields.maxSilenceMs, tailSilenceMs);
+    const preHeaderSilenceMs = fields.preHeaderSilenceMs ?? Math.max(0, fields.closedAt - fields.startedAt);
+    const pingAvgRttMs = fields.stats.pingAck > 0
+      ? Math.round(fields.stats.pingRttSumMs / fields.stats.pingAck)
+      : undefined;
+    return {
+      reqId: fields.reqId,
+      alpn: fields.alpn,
+      fallbackFromH2: fields.fallbackFromH2,
+      ...(fields.status !== null ? { status: fields.status } : {}),
+      bytes: fields.bytes,
+      elapsedMs: Math.max(0, fields.closedAt - fields.startedAt),
+      preHeaderSilenceMs,
+      maxSilenceMs,
+      tailSilenceMs,
+      lastChunkAt: fields.lastChunkAt,
+      closedAt: fields.closedAt,
+      pingSent: fields.stats.pingSent,
+      pingAck: fields.stats.pingAck,
+      pingFailed: fields.stats.pingFailed,
+      ...(pingAvgRttMs !== undefined ? { pingAvgRttMs } : {}),
+      proxyRecoveryRetries: fields.proxyRecoveryRetries,
+      proxyRecoveryRetryTotal: this.proxyRecoveryRetryTotal,
+      transportCompletedCount: this.transportCompletedCount,
+      transportAttemptedCount: this.transportAttemptedCount,
+    };
   }
 
   getCounters(): {
@@ -232,36 +294,24 @@ export class H2KeepaliveClient {
     lastChunkAt: number | null,
     stats: H2PingStatsSnapshot,
   ): Record<string, unknown> {
-    const effectiveLastChunkAt = lastChunkAt ?? tracked.lastChunkAt;
-    const referenceAt = effectiveLastChunkAt ?? tracked.headersAt ?? tracked.dispatchedAt;
-    const tailSilenceMs = Math.max(0, closedAt - referenceAt);
-    const maxSilenceMs = Math.max(tracked.maxSilenceMs, tailSilenceMs);
-    const preHeaderSilenceMs = tracked.preHeaderSilenceMs ?? Math.max(0, closedAt - tracked.dispatchedAt);
-    const pingAvgRttMs = stats.pingAck > 0 ? Math.round(stats.pingRttSumMs / stats.pingAck) : undefined;
-    return {
+    return this.buildTransportSummary({
       reqId: tracked.reqId,
       alpn: 'h2',
       fallbackFromH2: false,
-      ...(tracked.status !== null ? { status: tracked.status } : {}),
+      status: tracked.status,
       bytes: tracked.responseBytes,
-      elapsedMs: Math.max(0, closedAt - tracked.dispatchedAt),
-      preHeaderSilenceMs,
-      maxSilenceMs,
-      tailSilenceMs,
-      lastChunkAt: effectiveLastChunkAt,
+      startedAt: tracked.dispatchedAt,
+      headersAt: tracked.headersAt,
+      preHeaderSilenceMs: tracked.preHeaderSilenceMs,
+      maxSilenceMs: tracked.maxSilenceMs,
+      lastChunkAt: lastChunkAt ?? tracked.lastChunkAt,
       closedAt,
-      pingSent: stats.pingSent,
-      pingAck: stats.pingAck,
-      pingFailed: stats.pingFailed,
-      ...(pingAvgRttMs !== undefined ? { pingAvgRttMs } : {}),
+      stats,
       proxyRecoveryRetries: tracked.proxyRecoveryRetries,
-      proxyRecoveryRetryTotal: this.proxyRecoveryRetryTotal,
-      transportCompletedCount: this.transportCompletedCount,
-      transportAttemptedCount: this.transportAttemptedCount,
-    };
+    });
   }
 
-  private failTrackedStream(
+  private emitDispatchedFailure(
     tracked: TrackedStream,
     err: H2KeepaliveTransportError,
     detail: {
@@ -270,16 +320,6 @@ export class H2KeepaliveClient {
       stats: H2PingStatsSnapshot;
     },
   ): void {
-    if (tracked.settled) return;
-    tracked.settled = true;
-    tracked.uploadBody = null;
-    if (!tracked.dispatched) {
-      const rejectPrepare = tracked.onPrepareFailed;
-      tracked.onPrepared = null;
-      tracked.onPrepareFailed = null;
-      rejectPrepare?.(err);
-      return;
-    }
     if (!tracked.terminalLogged) {
       tracked.terminalLogged = true;
       const summary = this.computeSummaryFields(tracked, detail.closedAt, detail.lastChunkAt, detail.stats);
@@ -297,6 +337,33 @@ export class H2KeepaliveClient {
     } else {
       tracked.reqEmitter?.emit('error', err);
     }
+  }
+
+  private failTrackedStream(
+    tracked: TrackedStream,
+    err: H2KeepaliveTransportError,
+    detail: {
+      closedAt: number;
+      lastChunkAt: number | null;
+      stats: H2PingStatsSnapshot;
+    },
+  ): void {
+    if (tracked.settled) return;
+    tracked.settled = true;
+    tracked.uploadBody = null;
+    if (!tracked.preparedDone) {
+      const rejectPrepare = tracked.onPrepareFailed;
+      tracked.onPrepared = null;
+      tracked.onPrepareFailed = null;
+      tracked.preparedDone = true;
+      rejectPrepare?.(err);
+      return;
+    }
+    if (!tracked.dispatched) {
+      tracked.preDispatchFailure = { err, detail };
+      return;
+    }
+    this.emitDispatchedFailure(tracked, err, detail);
   }
 
   private pumpUpload(tracked: TrackedStream): void {
@@ -349,6 +416,23 @@ export class H2KeepaliveClient {
 
     switch (msg.type) {
       case 'prepared': {
+        if (tracked.preparedDone) {
+          if (!msg.ok) {
+            this.activeStreams.delete(msg.streamId);
+            const err = new H2KeepaliveTransportError({
+              stage: msg.stage ?? 'h2_session',
+              code: msg.code ?? 'h2_session_error',
+              errnoCode: msg.errnoCode,
+            });
+            this.failTrackedStream(tracked, err, {
+              closedAt: Date.now(),
+              lastChunkAt: tracked.lastChunkAt,
+              stats: tracked.stats,
+            });
+          }
+          return;
+        }
+        tracked.preparedDone = true;
         const handler = tracked.onPrepared;
         tracked.onPrepared = null;
         tracked.onPrepareFailed = null;
@@ -429,9 +513,24 @@ export class H2KeepaliveClient {
       }
       case 'response-end': {
         this.activeStreams.delete(msg.streamId);
+        if (!tracked.resReadable || tracked.status === null || tracked.status < 200 || tracked.status > 599) {
+          this.failTrackedStream(
+            tracked,
+            new H2KeepaliveTransportError({
+              stage: 'h2_stream',
+              code: 'h2_stream_closed_before_headers',
+            }),
+            {
+              closedAt: msg.closedAt,
+              lastChunkAt: msg.lastChunkAt,
+              stats: msg.stats,
+            },
+          );
+          return;
+        }
         tracked.settled = true;
         tracked.uploadBody = null;
-        if (tracked.status !== null && tracked.status >= 200 && tracked.status < 300) {
+        if (tracked.status >= 200 && tracked.status < 300) {
           this.transportCompletedCount += 1;
         }
         if (!tracked.terminalLogged) {
@@ -442,7 +541,7 @@ export class H2KeepaliveClient {
             doneSeen: msg.doneSeen,
           });
         }
-        if (tracked.resReadable && !tracked.resReadable.destroyed) {
+        if (!tracked.resReadable.destroyed) {
           tracked.resReadable.complete = true;
           tracked.resReadable.push(null);
         }
@@ -483,6 +582,8 @@ export class H2KeepaliveClient {
       worker,
       onPrepared: null,
       onPrepareFailed: null,
+      preparedDone: false,
+      preDispatchFailure: null,
       dispatched: false,
       dispatchedAt: 0,
       headersAt: null,
@@ -507,22 +608,50 @@ export class H2KeepaliveClient {
     };
     this.activeStreams.set(streamId, tracked);
 
+    const connectTimeoutMs = this.opts.connectTimeoutMs ?? DEFAULT_H2_CONNECT_TIMEOUT_MS;
+    const parentPrepareTimeoutMs = connectTimeoutMs + Math.min(2000, Math.max(100, Math.round(connectTimeoutMs * 0.5)));
+
     const prepared = await new Promise<H2PreparedMessage>((resolve, reject) => {
+      let prepareTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearPrepareHooks = (): void => {
+        if (prepareTimer) {
+          clearTimeout(prepareTimer);
+          prepareTimer = null;
+        }
+        input.signal.removeEventListener('abort', onAbort);
+      };
       const onAbort = (): void => {
-        if (tracked.settled) return;
+        if (tracked.settled || tracked.preparedDone) return;
         tracked.settled = true;
+        tracked.preparedDone = true;
+        tracked.onPrepared = null;
+        tracked.onPrepareFailed = null;
+        clearPrepareHooks();
         this.activeStreams.delete(streamId);
         this.sendToWorker(worker, { type: 'cancel', streamId });
         reject(new H2KeepaliveTransportError({ stage: 'connect', code: 'h2_cancelled' }));
       };
       input.signal.addEventListener('abort', onAbort, { once: true });
 
+      prepareTimer = setTimeout(() => {
+        if (tracked.settled || tracked.preparedDone) return;
+        tracked.settled = true;
+        tracked.preparedDone = true;
+        tracked.onPrepared = null;
+        tracked.onPrepareFailed = null;
+        clearPrepareHooks();
+        this.activeStreams.delete(streamId);
+        this.sendToWorker(worker, { type: 'cancel', streamId });
+        reject(new H2KeepaliveTransportError({ stage: 'worker', code: 'connect_timeout' }));
+      }, parentPrepareTimeoutMs);
+      prepareTimer.unref?.();
+
       tracked.onPrepared = (msg) => {
-        input.signal.removeEventListener('abort', onAbort);
+        clearPrepareHooks();
         resolve(msg);
       };
       tracked.onPrepareFailed = (err) => {
-        input.signal.removeEventListener('abort', onAbort);
+        clearPrepareHooks();
         reject(err);
       };
 
@@ -533,7 +662,7 @@ export class H2KeepaliveClient {
         hostname: input.hostname,
         port: input.port,
         outboundProxy: input.outboundProxy,
-        connectTimeoutMs: this.opts.connectTimeoutMs ?? DEFAULT_H2_CONNECT_TIMEOUT_MS,
+        connectTimeoutMs,
         pingIntervalMs: this.opts.pingIntervalMs ?? DEFAULT_H2_PING_INTERVAL_MS,
         pingAckTimeoutMs: this.opts.pingAckTimeoutMs ?? DEFAULT_H2_PING_ACK_TIMEOUT_MS,
         streamInactivityTimeoutMs:
@@ -543,9 +672,10 @@ export class H2KeepaliveClient {
         ...(this.opts.tlsCaPemForTest ? { tlsCaPem: this.opts.tlsCaPemForTest } : {}),
       });
       if (!sent) {
-        input.signal.removeEventListener('abort', onAbort);
+        clearPrepareHooks();
         this.activeStreams.delete(streamId);
         tracked.settled = true;
+        tracked.preparedDone = true;
         reject(new H2KeepaliveTransportError({ stage: 'worker', code: 'h2_worker_exited' }));
       }
     });
@@ -566,6 +696,7 @@ export class H2KeepaliveClient {
     }
 
     const cancel = (): void => {
+      tracked.preDispatchFailure = null;
       if (tracked.settled) return;
       tracked.settled = true;
       tracked.uploadBody = null;
@@ -578,9 +709,13 @@ export class H2KeepaliveClient {
       alpn: 'h2',
       cancel,
       dispatch: (dispatchInput: H2DispatchRequestInput): H2UpstreamRequestLike => {
+        const { method, authority, path, headers, proxyRecoveryRetries } = dispatchInput;
+        let initialBody: Buffer | null = dispatchInput.body;
         const emitter = new EventEmitter() as H2UpstreamRequestLike;
         emitter.reusedSocket = false;
         emitter.destroy = (err?: Error) => {
+          initialBody = null;
+          tracked.preDispatchFailure = null;
           if (!tracked.settled) {
             const wasDispatched = tracked.dispatched;
             tracked.settled = true;
@@ -603,21 +738,35 @@ export class H2KeepaliveClient {
           return emitter;
         };
         emitter.end = (body?: Buffer) => {
+          const payload = body ?? initialBody ?? Buffer.alloc(0);
+          initialBody = null;
+          if (tracked.preDispatchFailure) {
+            const preFailure = tracked.preDispatchFailure;
+            tracked.preDispatchFailure = null;
+            tracked.dispatched = true;
+            tracked.dispatchedAt = Date.now();
+            tracked.lastActivityAt = tracked.dispatchedAt;
+            tracked.proxyRecoveryRetries = proxyRecoveryRetries;
+            this.transportAttemptedCount += 1;
+            queueMicrotask(() => {
+              this.emitDispatchedFailure(tracked, preFailure.err, preFailure.detail);
+            });
+            return emitter;
+          }
           if (tracked.settled) return emitter;
-          const payload = body ?? dispatchInput.body;
           tracked.dispatched = true;
           tracked.dispatchedAt = Date.now();
           tracked.lastActivityAt = tracked.dispatchedAt;
-          tracked.proxyRecoveryRetries = dispatchInput.proxyRecoveryRetries;
+          tracked.proxyRecoveryRetries = proxyRecoveryRetries;
           this.transportAttemptedCount += 1;
 
           const sent = this.sendToWorker(worker, {
             type: 'dispatch',
             streamId,
-            method: dispatchInput.method,
-            authority: dispatchInput.authority,
-            path: dispatchInput.path,
-            headers: dispatchInput.headers,
+            method,
+            authority,
+            path,
+            headers,
             bodyLength: payload.length,
           });
           if (!sent) {

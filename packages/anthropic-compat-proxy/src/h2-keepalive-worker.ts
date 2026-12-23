@@ -52,11 +52,13 @@ interface ActiveH2StreamState {
   pingTimer: ReturnType<typeof setTimeout> | null;
   pingAckTimer: ReturnType<typeof setTimeout> | null;
   pingInFlight: boolean;
+  nextPingDueAt: number;
   tunnelSocket: Socket | null;
   tlsSocket: TLSSocket | null;
   session: ClientHttp2Session | null;
   h2Stream: ClientHttp2Stream | null;
   prepared: boolean;
+  preparedSent: boolean;
   dispatched: boolean;
   headersSent: boolean;
   status: number;
@@ -64,6 +66,7 @@ interface ActiveH2StreamState {
   streamAborted: boolean;
   uploadEnded: boolean;
   rxUnackedBytes: number;
+  decompressorBackpressured: boolean;
   lastChunkAt: number | null;
   doneTracker: ChatSseDoneTracker | null;
   decompressor: Transform | null;
@@ -84,6 +87,7 @@ function createResponseDecompressor(
   doneTracker: ChatSseDoneTracker,
   onFailed: () => void,
   onEnded: () => void,
+  onDrain: () => void,
 ): Transform | null {
   const normalized = contentEncoding.trim().toLowerCase();
   if (!normalized || normalized === 'identity') return null;
@@ -101,6 +105,7 @@ function createResponseDecompressor(
   stream.on('data', (chunk: Buffer) => {
     doneTracker.push(chunk);
   });
+  stream.on('drain', onDrain);
   stream.on('error', () => {
     onFailed();
   });
@@ -217,10 +222,11 @@ export function createH2KeepaliveWorkerController(
     const lastChunkAt = state.lastChunkAt;
     const doneSeen = Boolean(state.doneTracker?.hasCompleteDoneEvent() && !state.decompressFailed);
     const stats = cloneStats(state.stats);
-    const wasDispatched = state.dispatched;
+    const alreadyPreparedSent = state.preparedSent;
+    state.preparedSent = true;
     destroyResources(state, false);
     if (shuttingDown) return;
-    if (!wasDispatched) {
+    if (!alreadyPreparedSent) {
       port.postMessage({
         type: 'prepared',
         streamId: state.streamId,
@@ -261,8 +267,9 @@ export function createH2KeepaliveWorkerController(
     if (state.settled || !state.dispatched || !state.session || state.session.closed || state.session.destroyed) {
       return;
     }
-    if (state.pingIntervalMs <= 0) return;
+    if (state.pingIntervalMs <= 0 || state.pingInFlight) return;
     if (state.pingTimer) clearTimeout(state.pingTimer);
+    const delayMs = Math.max(0, state.nextPingDueAt - Date.now());
     state.pingTimer = setTimeout(() => {
       state.pingTimer = null;
       if (state.settled || !state.dispatched || !state.session || state.session.closed || state.session.destroyed) {
@@ -270,6 +277,7 @@ export function createH2KeepaliveWorkerController(
       }
       if (state.pingInFlight) return;
       state.pingInFlight = true;
+      state.nextPingDueAt = Date.now() + state.pingIntervalMs;
       state.stats.pingSent += 1;
       port.postMessage({ type: 'ping-update', streamId: state.streamId, stats: cloneStats(state.stats) });
       state.pingAckTimer = setTimeout(() => {
@@ -322,8 +330,20 @@ export function createH2KeepaliveWorkerController(
         state.sessionFailure = { stage: 'ping', code: 'h2_ping_failed', ...(errnoCode ? { errnoCode } : {}) };
         failStream(state, 'ping', 'h2_ping_failed', ...(errnoCode ? [{ errnoCode }] : []));
       }
-    }, state.pingIntervalMs);
+    }, delayMs);
     state.pingTimer.unref?.();
+  };
+
+  const maybeResumeH2Stream = (state: ActiveH2StreamState): void => {
+    if (
+      !state.settled
+      && state.h2Stream
+      && !state.h2Stream.destroyed
+      && state.rxUnackedBytes < state.rxWindowBytes
+      && !state.decompressorBackpressured
+    ) {
+      state.h2Stream.resume();
+    }
   };
 
   const finalizeClosedStream = (state: ActiveH2StreamState, rstCode: number, aborted: boolean): void => {
@@ -348,6 +368,18 @@ export function createH2KeepaliveWorkerController(
         state,
         state.goawayCode !== undefined ? 'h2_session' : 'h2_stream',
         state.goawayCode !== undefined ? 'h2_goaway' : 'h2_tls_closed',
+        {
+          rstCode,
+          ...(state.goawayCode !== undefined ? { goawayCode: state.goawayCode } : {}),
+        },
+      );
+      return;
+    }
+    if (!state.headersSent || state.status < 200 || state.status > 599) {
+      failStream(
+        state,
+        state.goawayCode !== undefined ? 'h2_session' : 'h2_stream',
+        state.goawayCode !== undefined ? 'h2_goaway' : 'h2_stream_closed_before_headers',
         {
           rstCode,
           ...(state.goawayCode !== undefined ? { goawayCode: state.goawayCode } : {}),
@@ -404,11 +436,13 @@ export function createH2KeepaliveWorkerController(
       pingTimer: null,
       pingAckTimer: null,
       pingInFlight: false,
+      nextPingDueAt: 0,
       tunnelSocket: null,
       tlsSocket: null,
       session: null,
       h2Stream: null,
       prepared: false,
+      preparedSent: false,
       dispatched: false,
       headersSent: false,
       status: 0,
@@ -416,6 +450,7 @@ export function createH2KeepaliveWorkerController(
       streamAborted: false,
       uploadEnded: false,
       rxUnackedBytes: 0,
+      decompressorBackpressured: false,
       lastChunkAt: null,
       doneTracker: null,
       decompressor: null,
@@ -538,6 +573,7 @@ export function createH2KeepaliveWorkerController(
       : 'http/1.1';
     if (negotiatedAlpn !== 'h2') {
       state.settled = true;
+      state.preparedSent = true;
       streams.delete(state.streamId);
       destroyResources(state, false);
       if (!shuttingDown) {
@@ -554,6 +590,7 @@ export function createH2KeepaliveWorkerController(
       return;
     }
 
+    let earlyGoawayCode: number | undefined;
     let session: ClientHttp2Session;
     try {
       session = await new Promise<ClientHttp2Session>((resolve, reject) => {
@@ -564,6 +601,9 @@ export function createH2KeepaliveWorkerController(
         });
         state.session = clientSession;
         let done = false;
+        const onEarlyGoaway = (errorCode: number): void => {
+          earlyGoawayCode = errorCode;
+        };
         const onAbort = (): void => {
           if (done) return;
           done = true;
@@ -575,6 +615,7 @@ export function createH2KeepaliveWorkerController(
           clientSession.off('connect', onConnect);
           clientSession.off('error', onError);
           clientSession.off('close', onClose);
+          clientSession.off('goaway', onEarlyGoaway);
         };
         const onConnect = (): void => {
           if (done) return;
@@ -595,6 +636,7 @@ export function createH2KeepaliveWorkerController(
           reject(new Error('h2_session_closed_before_connect'));
         };
         state.abortController.signal.addEventListener('abort', onAbort, { once: true });
+        clientSession.once('goaway', onEarlyGoaway);
         clientSession.once('connect', onConnect);
         clientSession.once('error', onError);
         clientSession.once('close', onClose);
@@ -619,6 +661,13 @@ export function createH2KeepaliveWorkerController(
     if (state.connectTimer) {
       clearTimeout(state.connectTimer);
       state.connectTimer = null;
+    }
+
+    if (earlyGoawayCode !== undefined) {
+      state.goawayCode = earlyGoawayCode;
+      state.sessionFailure = { stage: 'h2_session', code: 'h2_goaway', goawayCode: earlyGoawayCode };
+      failStream(state, 'h2_session', 'h2_goaway', { goawayCode: earlyGoawayCode });
+      return;
     }
 
     session.on('goaway', (errorCode: number, lastStreamID: number) => {
@@ -686,6 +735,7 @@ export function createH2KeepaliveWorkerController(
     });
 
     state.prepared = true;
+    state.preparedSent = true;
     state.preDispatchTimer = setTimeout(() => {
       failStream(state, 'h2_session', 'connect_timeout');
     }, state.connectTimeoutMs);
@@ -703,7 +753,22 @@ export function createH2KeepaliveWorkerController(
 
   const handleDispatch = (msg: H2DispatchMessage): void => {
     const state = streams.get(msg.streamId);
-    if (!state || state.settled || !state.prepared || state.dispatched || !state.session) return;
+    if (!state) {
+      if (!shuttingDown) {
+        port.postMessage({
+          type: 'stream-error',
+          streamId: msg.streamId,
+          stage: 'h2_session',
+          code: 'h2_session_closed',
+          closedAt: Date.now(),
+          lastChunkAt: null,
+          doneSeen: false,
+          stats: { pingSent: 0, pingAck: 0, pingFailed: 0, pingRttSumMs: 0 },
+        });
+      }
+      return;
+    }
+    if (state.settled || !state.prepared || state.dispatched || !state.session) return;
     if (state.preDispatchTimer) {
       clearTimeout(state.preDispatchTimer);
       state.preDispatchTimer = null;
@@ -715,6 +780,7 @@ export function createH2KeepaliveWorkerController(
     }
     state.dispatched = true;
     resetInactivityTimer(state);
+    state.nextPingDueAt = Date.now() + state.pingIntervalMs;
     scheduleNextPing(state);
 
     const requestHeaders: OutgoingHttpHeaders = {
@@ -748,6 +814,11 @@ export function createH2KeepaliveWorkerController(
       const { status, headers } = stripH2PseudoHeaders(
         rawHeaders as Readonly<Record<string, string | string[] | number | undefined>>,
       );
+      if (status >= 100 && status < 200) return;
+      if (status < 200 || status > 599) {
+        failStream(state, 'h2_stream', 'h2_invalid_response');
+        return;
+      }
       state.status = status;
       state.headersSent = true;
       if (status >= 200 && status < 300) {
@@ -760,15 +831,21 @@ export function createH2KeepaliveWorkerController(
           tracker,
           () => {
             state.decompressFailed = true;
+            state.decompressorBackpressured = false;
             if (closedSnapshot && !state.settled) {
               finalizeClosedStream(state, closedSnapshot.rstCode, closedSnapshot.aborted);
             }
           },
           () => {
             state.decompressEnded = true;
+            state.decompressorBackpressured = false;
             if (closedSnapshot && !state.settled) {
               finalizeClosedStream(state, closedSnapshot.rstCode, closedSnapshot.aborted);
             }
+          },
+          () => {
+            state.decompressorBackpressured = false;
+            maybeResumeH2Stream(state);
           },
         );
       } else if (status >= 400 && !state.uploadEnded && !h2Stream.writableEnded && !h2Stream.destroyed) {
@@ -791,7 +868,11 @@ export function createH2KeepaliveWorkerController(
       state.lastChunkAt = now;
       if (state.doneTracker && !state.decompressFailed) {
         if (state.decompressor) {
-          state.decompressor.write(chunk);
+          const decOk = state.decompressor.write(chunk);
+          if (!decOk) {
+            state.decompressorBackpressured = true;
+            h2Stream.pause();
+          }
         } else {
           state.doneTracker.push(chunk);
         }
@@ -887,9 +968,7 @@ export function createH2KeepaliveWorkerController(
     const state = streams.get(streamId);
     if (!state || state.settled || !state.h2Stream) return;
     state.rxUnackedBytes = Math.max(0, state.rxUnackedBytes - bytes);
-    if (state.rxUnackedBytes < state.rxWindowBytes && !state.h2Stream.destroyed) {
-      state.h2Stream.resume();
-    }
+    maybeResumeH2Stream(state);
   };
 
   const handleCancel = (streamId: number): void => {
