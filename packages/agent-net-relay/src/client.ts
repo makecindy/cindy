@@ -865,9 +865,12 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
   let closed = false;
   const latest = new Map<string, DelegationRequest>(), pending = new Map<string, DelegationRequest>();
   const running = new Map<string, AbortController>();
-  const issuedUntil = new Map<string, { requestExpiresAt: number; issuedAt: number }>();
-  const failures = new Map<string, { count: number; retryAt: number }>();
-  const timers = new Map<string, { timer: ReturnType<typeof setTimeout>; fireAt: number }>();
+  type IssuedEntry = { requestExpiresAt: number; issuedAt: number; monoIssuedAt: number; reissueReady: boolean };
+  type FailureEntry = { count: number; waitMs: number; retryAt: number; monoRetryAt: number; ready: boolean };
+  type RetryTarget = { kind: 'failure'; record: FailureEntry } | { kind: 'reissue'; record: IssuedEntry };
+  const issuedUntil = new Map<string, IssuedEntry>();
+  const failures = new Map<string, FailureEntry>();
+  const timers = new Map<string, { timer: ReturnType<typeof setTimeout>; target: RetryTarget }>();
   const identity = (r: DelegationRequest) => JSON.stringify([
     r.id, r.kind, r.resourceId, r.networkId, r.hostDeviceId, r.guestDeviceId,
     r.guestSigningKey, r.guestTransportKey, r.scope.memberId, r.scope.guestSubject, r.scope.memberVersion,
@@ -888,7 +891,27 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
       timers.delete(key);
     }
   };
-  const scheduleRetry = (key: string, waitMs: number, now = Date.now()) => {
+  const remainingReissueMs = (issued: IssuedEntry, wallNow: number, monoNow: number): number => {
+    if (issued.reissueReady) return 0;
+    const monoWait = DELEGATION_APPROVER_MIN_REISSUE_MS - (monoNow - issued.monoIssuedAt);
+    const wallWait = DELEGATION_APPROVER_MIN_REISSUE_MS - (wallNow - issued.issuedAt);
+    if (monoWait <= 0 || wallWait <= 0) {
+      issued.reissueReady = true;
+      return 0;
+    }
+    return Math.min(DELEGATION_APPROVER_MIN_REISSUE_MS, monoWait, wallWait);
+  };
+  const remainingFailureMs = (failed: FailureEntry, wallNow: number, monoNow: number): number => {
+    if (failed.ready) return 0;
+    const monoWait = failed.monoRetryAt - monoNow;
+    const wallWait = failed.retryAt - wallNow;
+    if (monoWait <= 0 || wallWait <= 0) {
+      failed.ready = true;
+      return 0;
+    }
+    return Math.min(failed.waitMs, monoWait, wallWait);
+  };
+  const scheduleRetry = (key: string, waitMs: number, target: RetryTarget) => {
     clearRetryTimer(key);
     while (timers.size >= DELEGATION_APPROVER_MAX_TRACKED) {
       const oldest = timers.keys().next().value;
@@ -897,33 +920,45 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
     }
     const delay = Math.max(0, waitMs);
     const timer = setTimeout(() => {
-      timers.delete(key);
+      if (timers.get(key)?.timer === timer) timers.delete(key);
       if (closed) return;
+      if (target.kind === 'failure') {
+        if (failures.get(key) === target.record) target.record.ready = true;
+      } else if (issuedUntil.get(key) === target.record) {
+        target.record.reissueReady = true;
+      }
       const current = latest.get(key);
       const fireNow = Date.now();
+      const fireMono = performance.now();
       if (!current || running.has(key) || current.expiresAt <= fireNow) return;
       const issued = issuedUntil.get(key);
       if (issued !== undefined) {
         if (current.expiresAt <= issued.requestExpiresAt) return;
-        const wait = DELEGATION_APPROVER_MIN_REISSUE_MS - (fireNow - issued.issuedAt);
-        if (wait > 0) { scheduleRetry(key, wait, fireNow); return; }
+        const wait = remainingReissueMs(issued, fireNow, fireMono);
+        if (wait > 0) {
+          ensureRetryScheduled(key, wait, { kind: 'reissue', record: issued });
+          return;
+        }
         issuedUntil.delete(key);
       }
       const failed = failures.get(key);
-      if (failed !== undefined && fireNow < failed.retryAt) {
-        scheduleRetry(key, failed.retryAt - fireNow, fireNow);
-        return;
+      if (failed !== undefined) {
+        const wait = remainingFailureMs(failed, fireNow, fireMono);
+        if (wait > 0) {
+          ensureRetryScheduled(key, wait, { kind: 'failure', record: failed });
+          return;
+        }
       }
       pending.set(key, current);
       drain();
     }, delay);
     unrefTimer(timer);
-    timers.set(key, { timer, fireAt: now + delay });
+    timers.set(key, { timer, target });
   };
-  const ensureRetryScheduled = (key: string, waitMs: number, now: number) => {
-    const targetFireAt = now + Math.max(0, waitMs);
+  const ensureRetryScheduled = (key: string, waitMs: number, target: RetryTarget) => {
     const existing = timers.get(key);
-    if (!existing || targetFireAt < existing.fireAt) scheduleRetry(key, waitMs, now);
+    if (existing && existing.target.kind === target.kind && existing.target.record === target.record) return;
+    scheduleRetry(key, waitMs, target);
   };
   const isNonRetryableRejection = (error: unknown, code: string) =>
     (error instanceof AgentNetClientError && error.status >= 400 && error.status < 500
@@ -947,7 +982,12 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
         }, controller.signal);
         failures.delete(key);
         clearRetryTimer(key);
-        setBounded(issuedUntil, key, { requestExpiresAt: current.expiresAt, issuedAt: Date.now() });
+        setBounded(issuedUntil, key, {
+          requestExpiresAt: current.expiresAt,
+          issuedAt: Date.now(),
+          monoIssuedAt: performance.now(),
+          reissueReady: false,
+        });
         onIssued(current, delegation);
         return delegation;
       }).catch(error => {
@@ -976,10 +1016,17 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
           waitMs = Math.max(baseWait, serverWait);
           reportNow = nextCount >= 2;
         }
-        setBounded(failures, key, { count: nextCount, retryAt: now + waitMs });
+        const failure: FailureEntry = {
+          count: nextCount,
+          waitMs,
+          retryAt: now + waitMs,
+          monoRetryAt: performance.now() + waitMs,
+          ready: false,
+        };
+        setBounded(failures, key, failure);
         const latestNow = latest.get(key);
         if (reportNow && latestNow) onError(code, latestNow, error, phase);
-        if (latestNow && latestNow.expiresAt > now) scheduleRetry(key, waitMs);
+        if (latestNow && latestNow.expiresAt > now) scheduleRetry(key, waitMs, { kind: 'failure', record: failure });
       }).finally(() => {
         running.delete(key);
         if (!closed) {
@@ -987,13 +1034,13 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
           const issued = issuedUntil.get(key);
           const now = Date.now();
           if (latestNow && issued && latestNow.expiresAt > now && !pending.has(key) && latestNow.expiresAt > issued.requestExpiresAt) {
-            const wait = DELEGATION_APPROVER_MIN_REISSUE_MS - (now - issued.issuedAt);
+            const wait = remainingReissueMs(issued, now, performance.now());
             if (wait <= 0) {
               clearRetryTimer(key);
               issuedUntil.delete(key);
               pending.set(key, latestNow);
             } else {
-              ensureRetryScheduled(key, wait, now);
+              ensureRetryScheduled(key, wait, { kind: 'reissue', record: issued });
             }
           }
         }
@@ -1006,6 +1053,7 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
       if (closed) return;
       assertCurrent();
       const now = Date.now();
+      const monoNow = performance.now();
       latest.clear(); pending.clear();
       const liveKeys = new Set<string>();
       for (const request of requests.slice(0, MAX_ACCEPTED_DELEGATION_REQUESTS)) {
@@ -1020,17 +1068,20 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
             clearRetryTimer(key);
             continue;
           }
-          const wait = DELEGATION_APPROVER_MIN_REISSUE_MS - (now - issued.issuedAt);
+          const wait = remainingReissueMs(issued, now, monoNow);
           if (wait > 0) {
-            ensureRetryScheduled(key, wait, now);
+            ensureRetryScheduled(key, wait, { kind: 'reissue', record: issued });
             continue;
           }
           issuedUntil.delete(key);
         }
         const failed = failures.get(key);
-        if (failed !== undefined && now < failed.retryAt) {
-          ensureRetryScheduled(key, failed.retryAt - now, now);
-          continue;
+        if (failed !== undefined) {
+          const wait = remainingFailureMs(failed, now, monoNow);
+          if (wait > 0) {
+            ensureRetryScheduled(key, wait, { kind: 'failure', record: failed });
+            continue;
+          }
         }
         clearRetryTimer(key);
         pending.set(key, request);

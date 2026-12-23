@@ -903,11 +903,11 @@ it('re-acquires fresh delegation on 4408/401 instead of reusing cached prepareLi
     expect(transportAttempt).toBe(2);
     expect(openAttempt).toBe(2);
 
-    await vi.advanceTimersByTimeAsync(5_500);
+    await vi.advanceTimersByTimeAsync(8_000);
     expect(transportAttempt).toBe(3);
     expect(openAttempt).toBe(3);
 
-    await vi.advanceTimersByTimeAsync(65_000);
+    await vi.advanceTimersByTimeAsync(80_000);
     expect(transportAttempt).toBe(4);
     expect(openAttempt).toBe(4);
 

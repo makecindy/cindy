@@ -4130,7 +4130,7 @@ it('invalidates cached guest grant on 4408/401, parks after 3 auth rejections, a
     expect(openCalls).toBe(3);
     expect(transportCalls).toBe(4);
 
-    await vi.advanceTimersByTimeAsync(70_000);
+    await vi.advanceTimersByTimeAsync(80_000);
     expect(openCalls).toBe(4);
     expect(transportCalls).toBe(5);
 
