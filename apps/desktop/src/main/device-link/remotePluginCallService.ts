@@ -139,6 +139,18 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     return next;
   };
 
+  function isApprovalBindingExpired(rec: ApprovalBindingRecord, currentMs: number): boolean {
+    return currentMs - rec.recordedAt > APPROVAL_BINDING_TTL_MS;
+  }
+
+  function pruneExpiredApprovalBindings(currentMs: number): void {
+    for (const [key, rec] of approvalBindings) {
+      if (isApprovalBindingExpired(rec, currentMs)) {
+        approvalBindings.delete(key);
+      }
+    }
+  }
+
   function invalidateApprovalBindingsForDevice(deviceId?: string): void {
     for (const rec of approvalBindings.values()) {
       if (!deviceId || rec.deviceId === deviceId) {
@@ -150,8 +162,12 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
   function recordApprovalBinding(sessionId: string, toolUseId: string, rec: ApprovalBindingRecord): boolean {
     const key = approvalBindingCallKey(sessionId, toolUseId);
     if (!approvalBindings.has(key) && approvalBindings.size >= APPROVAL_BINDING_MAX_ENTRIES) {
-      return false;
+      pruneExpiredApprovalBindings(rec.recordedAt);
+      if (approvalBindings.size >= APPROVAL_BINDING_MAX_ENTRIES) {
+        return false;
+      }
     }
+    approvalBindings.delete(key);
     approvalBindings.set(key, rec);
     return true;
   }
@@ -860,7 +876,7 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
 
     let expectedApprovalToken = request.expectedApprovalToken ?? cached?.approvalToken ?? card?.approvalToken;
     if (binding) {
-      const expired = now() - binding.recordedAt > APPROVAL_BINDING_TTL_MS;
+      const expired = isApprovalBindingExpired(binding, now());
       const liveToken = cached?.approvalToken ?? card?.approvalToken;
       const targetMismatch =
         binding.deviceId !== deviceId
