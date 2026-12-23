@@ -350,7 +350,9 @@ test('supports local-mode profile operations under a startup-approved linked or 
   }
   const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
   const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-local-mode-link-')));
+  const releases: Array<() => void> = [];
   t.after(() => {
+    for (const release of releases.splice(0)) release();
     if (previousUserDataDir) configureUserDataDir(previousUserDataDir);
     fs.rmSync(scratch, { recursive: true, force: true });
   });
@@ -396,7 +398,7 @@ test('supports local-mode profile operations under a startup-approved linked or 
       fenceDatabases: async () => {},
       assertWritable: noop,
     }, true);
-    t.after(() => occupancy.release());
+    releases.push(() => occupancy.release());
     return { configuredProfile, physicalProfile, linkToRetarget, alternateTarget, lease: occupancy.admission! };
   };
 
