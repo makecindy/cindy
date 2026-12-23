@@ -28822,3 +28822,53 @@ describe('AgentInputCoordinator manual queue merge', () => {
     expect(internalStates.has('locked-closed')).toBe(false);
   });
 });
+
+describe('queued steer and original turn failure', () => {
+  async function steering(sid: string) {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const gate = deferred<void>();
+    h.steerToAgent.mockImplementationOnce(() => gate.promise);
+    h.coordinator.enqueue(sid, makeItem('q-1', 'first'));
+    await flush();
+    const second = makeItem('q-2', 'second');
+    h.coordinator.enqueue(sid, second);
+    h.coordinator.enqueue(sid, makeItem('q-3', 'third'));
+    await flush();
+    const pending = h.coordinator.steer(sid, second, { removeFromQueue: true });
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    const reject = async (reason = 'steer refused') => {
+      gate.reject(new Error(reason));
+      await expect(pending).resolves.toBe(false);
+      await flush();
+    };
+    const failTurn = async () => {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', 'turn exploded');
+      await flush();
+    };
+    return { h, sid, reject, failTurn };
+  }
+
+  it.each(['steer refused', '[NO_ACTIVE_TURN] ended'])('keeps a failed turn pending after a late %s', async (reason) => {
+    const t = await steering('error-first');
+    await t.failTurn();
+    expect(latestProjection(t.h.projections).recovery).toMatchObject({ kind: 'active-turn' });
+    await t.reject(reason);
+    expect(t.h.sendToAgent).toHaveBeenCalledTimes(1);
+    const projection = latestProjection(t.h.projections);
+    expect(projection.error).toBe('turn exploded');
+    expect(projection.recovery).toMatchObject({ kind: 'active-turn' });
+    expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['q-2', 'q-3']);
+  });
+
+  it('retains the turn failure if the steer rejection arrived first', async () => {
+    const t = await steering('reject-first');
+    await t.reject();
+    await t.failTurn();
+    expect(t.h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(latestProjection(t.h.projections).recovery).toMatchObject({ kind: 'active-turn' });
+  });
+
+});

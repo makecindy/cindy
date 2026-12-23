@@ -3365,7 +3365,7 @@ export class AgentInputCoordinator {
           sessionId,
           clientId: item.clientId,
         });
-        if (opts?.fallbackToTurn === false) {
+        if (opts?.fallbackToTurn === false || (steersStoredQueueItem && latest.recovery?.kind === 'active-turn')) {
           this.clearDirectSteeringItem(latest, item.clientId);
           this.emit(sessionId);
           return finishSteerRequest(false);
@@ -3384,15 +3384,20 @@ export class AgentInputCoordinator {
       });
       if (markerStillPresent) {
         const imagePromptRejected = err instanceof TurnDispatchRejectedError && err.diagnostic === 'acp-image-prompt-too-large';
-        latest.error = imagePromptRejected ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : errorMessage(err);
-        clearErrorProjectionSignals(latest);
-        latest.recovery = null;
-        if (imagePromptRejected || isImageInputUnsupportedError(err)) {
+        const imageRejected = imagePromptRejected || isImageInputUnsupportedError(err);
+        const uncertain = !imageRejected && isSteerDeliveryUncertainError(err);
+        const keepTurnFailure = steersStoredQueueItem && latest.recovery?.kind === 'active-turn'
+          && !imageRejected && !uncertain;
+        if (!keepTurnFailure) {
+          latest.error = imagePromptRejected ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : errorMessage(err);
+          clearErrorProjectionSignals(latest);
+          latest.recovery = null;
+        }
+        if (imageRejected) {
           this.movePreparedItemToQueueFront(latest, item);
           this.movePendingCompactWaitClientIdToFront(latest, item.clientId);
           latest.recovery = { kind: 'queue-head', clientId: item.clientId };
-        }
-        else if (isSteerDeliveryUncertainError(err)) {
+        } else if (uncertain) {
           this.retainUnconfirmedSteer(latest, item);
         }
       } else if (
