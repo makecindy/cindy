@@ -171,6 +171,14 @@
       "throttled": "残高は更新されたばかりです。少し待ってから再試行してください。",
       "unknown": "プロバイダーの残高を読み込めませんでした。後でもう一度お試しください。"
     },
+    "vercel": {
+      "balance": "チームの API 残高 {{amount}}",
+      "passRemaining": "Token Pass の残り {{amount}}",
+      "passUnreadable": "Token Pass の残高は現在読み取れません",
+      "passResetsAt": "Token Pass のリセット時刻 {{at}}",
+      "windowUsed": "5 時間枠の使用済み {{used}} / {{limit}}",
+      "windowResetsAt": "5 時間枠のリセット時刻 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "残り {{remaining}} / {{total}} credits"
     },
@@ -3006,7 +3014,7 @@
       "macRestartNote": "macOS では変更を反映するにはアプリの再起動が必要です。",
       "awayGuard": {
         "label": "ロックの代わりにプライバシースクリーンを使う",
-        "hint": "システムが自動で画面をオフにしたりロックしたりしなくなります。離席中はプライバシースクリーンが画面を覆い、AI は作業を続けます。キーを押すかクリックするとロックされます。",
+        "hint": "操作がなくてもパソコンがスリープしないようにします。このパソコンのタスクの実行中や開始直前は、画面をオンに保ちます。タスクがないときは、画面がオフになったりロックされたりすることがあります。離席中はプライバシースクリーンが画面を覆い、画面がロックされていない間は AI が作業を続けられます。キーを押すかクリックするとロックされます。",
         "permission": "誰かがこの Mac に触れたときにすぐロックするには、「システム設定 > プライバシーとセキュリティ > アクセシビリティ」で Cindy を許可してください。許可するまでは、通常どおり画面がスリープしてロックされます。",
         "preview": "今すぐ試す",
         "previewStarting": "プライバシースクリーンを表示しています。画面が覆われたら、任意のキーを押してロックを試してください。",
@@ -3020,7 +3028,7 @@
           "hint": "キーボードとマウスにこの時間触れなかったときにプライバシースクリーンを表示します。デフォルトはシステムの画面オフの時間です。",
           "system": "画面オフの時間"
         },
-        "hintWindows": "システムが自動で画面をオフにしたりロックしたりしなくなります。離席中はプライバシースクリーンが画面を覆い、AI は作業を続けます。キーを押すかクリックするとロックされます。",
+        "hintWindows": "操作がなくてもパソコンがスリープしないようにします。このパソコンのタスクの実行中や開始直前は、画面をオンに保ちます。タスクがないときは、画面がオフになったりロックされたりすることがあります。離席中はプライバシースクリーンが画面を覆い、画面がロックされていない間は AI が作業を続けられます。キーを押すかクリックするとロックされます。",
         "hintLinux": "システムが自動で画面をオフにしたりロックしたりしなくなります。離席中はプライバシースクリーンが画面を覆い、AI は作業を続けます。キーを押すかクリックするとロックされます。",
         "permissionMissing": "プライバシースクリーンはオフです。キー操作やクリックで Mac をロックするには、Cindy に権限が必要です。",
         "checkFailed": "このコンピュータでプライバシースクリーンの権限を確認できませんでした。",
@@ -5084,6 +5092,7 @@
           "pricing": "料金",
           "pricingLabel": "料金",
           "noPricing": "このルートの料金データがありません",
+          "mediaPrice": "100万トークンあたり {{price}}、実際の使用量に応じて課金",
           "perMtok": "/ 100万 tokens",
           "discount": "割引",
           "reasoningToggle": "自動 · 思考のオン／オフ",
@@ -5638,7 +5647,8 @@
         "fetchFailed": "モデル一覧を取得できません。参考モデルを選んで追加できます。",
         "saveFailed": "モデルを追加できませんでした。このページを開き直して再試行してください。",
         "manualSource": "手動追加",
-        "manualHint": "プロバイダーが提供する音声モデル ID を入力してください。"
+        "manualHint": "プロバイダーが提供する音声モデル ID を入力してください。",
+        "openAiSpeechRetirementNotice": "OpenAI は 2027-01-06 にこのモデルを終了する予定です。推奨代替モデルの gpt-realtime-2.1-mini は Realtime API が必要で、/v1/audio/speech には対応していません。"
       },
       "detection": {
         "keyRequired": "API キーを入力して続けてください。",
@@ -8667,7 +8677,7 @@
       "title": "デバイス連携",
       "description": "同じ Feishu アカウントでログインしたデバイス同士が相互に検出できます。「操作を許可」をオンにすると、他のデバイスからこのマシンの {{appName}} をリモート操作できます。",
       "allowControl": "同一アカウントのデバイスによる操作を許可",
-      "allowControlHint": "オンにすると、同じアカウントでログインした他のデバイスは毎回の承認なしでこのマシンを操作できます。被操作中はインジケーターが表示され、いつでも切断できます。",
+      "allowControlHint": "この設定はこのマシンに保存され、アカウントを切り替えても変わりません。オンにすると、現在のアカウントの他のデバイスは毎回の承認なしでこのマシンを操作できます。被操作中はインジケーターが表示され、いつでも切断できます。",
       "keepAwake": "パソコンをスリープさせない",
       "linkStatus": {
         "stopped": "未接続",
@@ -12670,6 +12680,7 @@
     "monthlyLimitLabel": "今期 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "タスク {{cost}}",
+    "sessionEstimateLabel": "タスクの推定費用 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12757,6 +12768,7 @@
     "extraUsageEnabled": "追加使用量が有効です",
     "costLine": "このメッセージの消費: {{cost}}",
     "valueLine": "このメッセージのトークン価値: {{cost}}",
+    "estimateLine": "このメッセージの推定費用：{{cost}}",
     "noBilledCost": "このメッセージの料金は現在取得できないため、使用量のみ表示しています",
     "latestMessageTitle": "直近のメッセージ",
     "turnCostUnavailable": "このメッセージの料金は現在見積もれません",
@@ -13734,6 +13746,7 @@
     "backgroundTasks": {
       "running": "実行中",
       "completed": "完了",
+      "unconfirmed": "状態未確認",
       "empty": "このタスクにバックグラウンド作業はまだありません",
       "stop": "停止",
       "stopping": "停止中…",
@@ -14232,6 +14245,10 @@
       "avatarFailed": "アバターを変更できませんでした。5 MB未満のPNG、JPEG、WebP画像を選択してください。",
       "summary": "自己紹介",
       "summaryPlaceholder": "例：連載小説を書くのが大好きな小説家。少しユーモアがあり、登場人物の心の動きを考えるのが好き。",
+      "keepAnimation": "アニメーションを保持",
+      "avatarOriginal": "アニメーション全体を切り抜かずに保存し、EXIF と XMP のメタデータを削除します。",
+      "avatarStaticCrop": "切り抜くと 1 フレームだけが残り、アバターは静止画になります。",
+      "avatarAnimationTooLarge": "アニメーションが 5 MB を超えています。静止画としてのみ切り抜けます。",
       "avatarSelectionFailed": "画像を読み込めませんでした。5 MB 以下の PNG、JPEG、WebP 画像を選んでください。",
       "personality": "性格と話し方",
       "sourceLength": "{{length}} / {{limit}} UTF-16 コード単位（前後の空白を除く）。",
@@ -14422,7 +14439,15 @@
       "title": "仲間",
       "rosterNote": "あらかじめ用意された顔ぶれは、バージョンごとに増えていきます。",
       "showReplyTarget": "返信の対象メッセージを表示",
-      "showReplyTargetHint": "仲間の返信の上に、どのメッセージへの返信かを表示します。以前の返信には表示されません。"
+      "showReplyTargetHint": "仲間の返信の上に、どのメッセージへの返信かを表示します。以前の返信には表示されません。",
+      "pendingTaskOpenTarget": {
+        "label": "未処理タスクの既定の開き方",
+        "hint": "サイドバーで仲間の下にある未処理タスクをクリックしたとき、右側の分割パネルで開くかメイン画面で直接開くかを選びます。",
+        "options": {
+          "split": "右側の分割",
+          "main": "メイン画面"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} が開いたタスク",
@@ -15985,7 +16010,7 @@
         "reactions": "絵文字リアクション",
         "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
         "progressCard": "進捗カード",
-        "progressCardHint": "オフにすると進捗を表示せず、タスク完了時に新しいメッセージで結果を送信します。",
+        "progressCardHint": "オフにすると進捗を表示しません。返信は通常、タスク完了後に新しいメッセージで届きます。質問や確認の依頼の前に、返信の一部の文章が先に送信される場合があります。",
         "saveFailed": "保存できませんでした。もう一度お試しください。"
       },
       "externalNote": "連携後、Telegram と Feishu/Lark の個別メッセージはオーナーからのみ受け付けます。グループへの参加は各プラットフォームの設定に従い、ツールは {{name}} の権限で動作します。別々のタスクでも資料とメモリは共有されます。",
@@ -16424,6 +16449,7 @@
       "canContinue": "続行可能",
       "prevTask": "前のタスク",
       "nextTask": "次のタスク",
+      "openInSplit": "右側の分割で開く",
       "summaryNeedsYou_other": "対応待ち {{count}} 件",
       "summaryInProgress_other": "進行中 {{count}} 件",
       "summaryTotal_other": "最近のタスク {{count}} 件",
@@ -16915,7 +16941,7 @@
           "autoReviewQuotaExhausted": "自動承認モデルの利用枠を使い切りました。Agent を実行しているコンピューターで使用量や請求を確認するか、設定で補助モデルをカスタマイズしてください。承認が必要な操作は引き続きあなたの確認が必要です。",
           "autoReviewNoAvailableModel": "利用できる自動レビュー用モデルがありません。Agent を実行するコンピューターで「モデルプロバイダー」からレビュー用プロバイダーを有効にして接続するか、設定で「補助モデル」をカスタマイズしてください。レビューが必要な操作は引き続きご自身で確認できます。",
           "autoReviewUnavailable": "自動レビューが判断できませんでした。レビューが必要な操作は、ご自身で確認する形に切り替わりました。中断を減らしたい場合は、このタスクを「フルアクセス」に切り替えてください。リスクはより高くなります。",
-          "autoReviewUnavailableWechat": "自動レビューが判断できませんでした。レビューが必要な操作は、ご自身で確認する形に切り替わりました。個人 WeChat ではフルアクセスを使えません。この操作を直接確認してください。",
+          "autoReviewUnavailableWechat": "現在、自動レビューを利用できません。レビューが必要な操作は、ご自身で確認する形に切り替わります。個人 WeChat のタスクはフルアクセスに対応していない場合があります。未処理のリクエストがある場合は、その操作を許可するかどうかを直接確認してください。",
           "autoReviewConfirmUndelivered": "自動レビューが完了せず、確認も届かなかったか、応答がありませんでした。今回の拒否はあなたが選んだものではありません。",
           "rateLimitRetrying": "リクエストがレート制限を受けました。自動で再試行しています（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "モデルサービスが混雑しています。自動で再試行しています（{{attempt}}/{{maxAttempts}}）…",
@@ -19287,6 +19313,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "ツール呼び出し {{count}} 回",
       "toolUses_other": "ツール呼び出し {{count}} 回",
+      "requestedCount": "要求: {{count}} 件",
       "lastTool": "最後のツール：{{tool}}",
       "outputFile": "出力: {{path}}",
       "runningFor": "実行時間 {{duration}}",
@@ -19682,11 +19709,26 @@
       "sentToChat": "入力欄に追加しました",
       "sendToChatFailed": "チャットへの送信に失敗しました",
       "annotate": "注釈",
-      "annotateUndo": "直前の描画を取り消す",
+      "annotateUndo": "取り消す",
       "annotateDiscard": "注釈を破棄",
       "annotateSave": "注釈を保存",
       "annotateSaveFailed": "注釈の保存に失敗しました",
       "annotateRedo": "やり直す",
+      "annotateTools": "注釈ツール",
+      "annotateSelect": "選択",
+      "annotatePolygon": "多角形",
+      "annotateFill": "半透明の塗りつぶし",
+      "annotateHide": "注釈を隠す",
+      "annotateShow": "注釈を表示",
+      "annotateClear": "注釈をすべて消去",
+      "annotateDelete": "この注釈を削除",
+      "annotateCrop": "注釈部分だけを送信",
+      "annotateCropHint": "枠内だけを送信し、細部をくっきり残します",
+      "annotateCropEmpty": "先に注釈を付けると、その部分だけを送信できます",
+      "annotateCropFull": "注釈が画像全体に及んでいるため、切り抜きは不要です",
+      "annotatePolygonHint": "始点をクリックするか Enter で完了",
+      "annotateSelectHint": "注釈を選択すると、移動、色の変更、削除ができます",
+      "annotateTextPlaceholder": "テキストを入力",
       "annotateDiscardConfirmTitle": "注釈の変更を破棄しますか？",
       "annotateDiscardConfirmDescription": "注釈はこの画像を開いたときの状態に戻ります。",
       "annotateDiscardConfirmAction": "破棄",
@@ -20385,7 +20427,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自動承認モデルの利用枠を使い切りました。Agent を実行しているコンピューターで使用量や請求を確認するか、設定で補助モデルをカスタマイズしてください。承認が必要な操作は引き続きあなたの確認が必要です。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "利用できる自動レビュー用モデルがありません。Agent を実行するコンピューターで「モデルプロバイダー」からレビュー用プロバイダーを有効にして接続するか、設定で「補助モデル」をカスタマイズしてください。レビューが必要な操作は引き続きご自身で確認できます。",
       "AUTO_REVIEW_UNAVAILABLE": "自動レビューが判断できませんでした。レビューが必要な操作は、ご自身で確認する形に切り替わりました。中断を減らしたい場合は、このタスクを「フルアクセス」に切り替えてください。リスクはより高くなります。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "自動レビューが判断できませんでした。レビューが必要な操作は、ご自身で確認する形に切り替わりました。個人 WeChat ではフルアクセスを使えません。この操作を直接確認してください。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "現在、自動レビューを利用できません。レビューが必要な操作は、ご自身で確認する形に切り替わります。個人 WeChat のタスクはフルアクセスに対応していない場合があります。未処理のリクエストがある場合は、その操作を許可するかどうかを直接確認してください。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自動レビューを完了できず、確認も完了しませんでした。これはユーザーによる拒否ではありません。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "リモートのタスクでは、このパソコン側の互換経路を使えません。Cindy AI に切り替えるか、このパソコン上のタスクで続けてください。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI の資格情報がまだ準備できていません(サインイン後に自動発行されます)。しばらくしてから再試行してください。続く場合は 設定 → モデルプロバイダー で Cindy AI の接続状態を確認してください。",
@@ -21373,6 +21415,7 @@
       "confirmDelete": {
         "title": "タスクを削除",
         "description": "このタスクを削除しますか？削除後は復元できません。",
+        "collaborationHint": "協同タスクを削除しても、協同は自動的には終了しません。協同がまだ進行中の場合は、終了する必要があるか先に確認してください。",
         "dirtyWorktreeWarning": "このタスクの worktree には未コミットの変更があります。削除前に git スナップショットとして自動保存されます（ブランチは保持され、git で復元できます）。",
         "gitOperationWorktreeWarning": "このタスクの worktree には進行中の Git 操作または未解決の競合があります。削除前に git スナップショットとして保存されます（ブランチは残るため git で復元できます）。",
         "unknownWorktreeWarning": "このタスクの worktree 状態を確認できませんでした。未コミットの変更がある場合は削除前に保護されます。",
@@ -22865,7 +22908,7 @@
         "manually": "手動",
         "session": "タスク",
         "silentRun": "サイレント実行",
-        "silentRunTooltip": "オンにすると、正常完了時はデフォルトで通知しません。タスク説明で特定条件の通知を求めている場合、AI が条件を満たしたときに自動で上報します。失敗や異常は引き続き通知されます。",
+        "silentRunTooltip": "サイレント実行では、正常な結果はデフォルトで通知されず、Feishu、WeCom、グループにも自動送信されません。タスク説明で特定条件の通知を求めている場合、AI が通知をリクエストできます。失敗は引き続き通知設定に従って通知されますが、同じエラーは復旧するまで再通知されない場合があります。",
         "finishSendToFeishu": "完了時に Feishu Bot に送信",
         "finishSendToWecomGroup": "完了時に WeCom グループへ送信",
         "configWecomGroup": "WeCom グループ通知を設定",
@@ -28015,6 +28058,7 @@
     "additional": "追加費用",
     "unknownModel": "モデル未記録",
     "estimate": "推定価値",
+    "estimatedCost": "推定費用",
     "charged": "従量料金",
     "loading": "内訳を読み込み中…",
     "unavailable": "この記録の内訳は取得できません。",

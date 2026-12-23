@@ -816,11 +816,15 @@ it('supplements peer official region STUN on mobile official network without cha
     expect(transportOptions.webrtcRole).toBe('initiator');
     const closed = vi.fn();
     transportOptions.webrtcRuntime.create('old-route', { closed });
+    const retries: Map<string, unknown> = transportOptions.webrtcRetryMemory;
+    retries.set('desktop', { failures: 4, negotiationFailures: 4, retryAt: 0 });
     notifyMobileAgentNetNetworkChanged({ routeChanged: false });
     expect(socket.networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: false });
     expect(closed).not.toHaveBeenCalled();
     expect(socket.replaceRelayConnection).not.toHaveBeenCalled();
+    expect(retries.size).toBe(1);
     notifyMobileAgentNetNetworkChanged({ routeChanged: true });
+    expect(retries.size).toBe(0);
     expect(closed).toHaveBeenCalledOnce();
     expect(socket.replaceRelayConnection).toHaveBeenCalledOnce();
     transportOptions.webrtcRuntime.create('new-route', { closed });

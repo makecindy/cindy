@@ -171,6 +171,14 @@
       "throttled": "剛剛重新整理過餘額，請稍後重試。",
       "unknown": "Cindy 無法載入供應商餘額，請稍後重試。"
     },
+    "vercel": {
+      "balance": "團隊 API 餘額 {{amount}}",
+      "passRemaining": "Token Pass 剩餘 {{amount}}",
+      "passUnreadable": "Token Pass 餘額暫時無法讀取",
+      "passResetsAt": "Token Pass 恢復時間 {{at}}",
+      "windowUsed": "5 小時視窗已用 {{used}} / {{limit}}",
+      "windowResetsAt": "5 小時視窗恢復時間 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "剩餘 {{remaining}} / {{total}} credits"
     },
@@ -3006,7 +3014,7 @@
       "macRestartNote": "macOS 上需要重啟應用才能生效。",
       "awayGuard": {
         "label": "用隱私畫面取代鎖定",
-        "hint": "系統不再自動關閉螢幕和鎖定，離開後改由隱私畫面遮住螢幕，AI 可以繼續操作；有人按鍵或點按才會鎖定。",
+        "hint": "開啟後阻止電腦閒置休眠。本機任務執行中或即將開始時保持螢幕常亮。沒有任務時，螢幕仍可能熄滅或鎖定。離開後改由隱私畫面遮住螢幕，螢幕未鎖定時 AI 可以繼續操作；有人按鍵或點按會鎖定。",
         "permission": "需要在「系統設定 → 隱私權與安全性 → 輔助使用」中允許 Cindy，才能在有人碰電腦時立即鎖定螢幕。允許之前，電腦會照常關閉螢幕並鎖定。",
         "preview": "立即試一下",
         "previewStarting": "正在開啟隱私畫面。遮住後按任意鍵，即可測試鎖定。",
@@ -3020,7 +3028,7 @@
           "hint": "鍵盤滑鼠無人操作這麼久後，蓋上隱私畫面。預設與系統關閉螢幕的時間一致。",
           "system": "依系統關螢幕時間"
         },
-        "hintWindows": "系統不再自動關閉螢幕和鎖定，離開後改由隱私畫面遮住螢幕，AI 可以繼續操作；有人按鍵或點按才會鎖定。",
+        "hintWindows": "開啟後阻止電腦閒置休眠。本機任務執行中或即將開始時保持螢幕常亮。沒有任務時，螢幕仍可能熄滅或鎖定。離開後改由隱私畫面遮住螢幕，螢幕未鎖定時 AI 可以繼續操作；有人按鍵或點按會鎖定。",
         "hintLinux": "系統不再自動關閉螢幕和鎖定，離開後改由隱私畫面遮住螢幕，AI 可以繼續操作；有人按鍵或點按才會鎖定。",
         "permissionMissing": "隱私畫面未開啟。Cindy 需要系統授權，才能在有人按鍵或點按時鎖定 Mac。",
         "checkFailed": "目前無法確認這台電腦的隱私畫面權限。",
@@ -5084,6 +5092,7 @@
           "pricing": "報價",
           "pricingLabel": "報價",
           "noPricing": "此路由沒有報價資料",
+          "mediaPrice": "每百萬 tokens {{price}}，依實際用量計費",
           "perMtok": "/ 百萬 tokens",
           "discount": "折扣",
           "reasoningToggle": "自動 · 思考開關",
@@ -5638,7 +5647,8 @@
         "fetchFailed": "暫時無法取得模型目錄，仍可選擇參考型號新增。",
         "saveFailed": "新增失敗，請重新開啟此頁面後重試。",
         "manualSource": "手動新增",
-        "manualHint": "輸入供應商提供的語音模型 ID。"
+        "manualHint": "輸入供應商提供的語音模型 ID。",
+        "openAiSpeechRetirementNotice": "OpenAI 計畫於 2027-01-06 下線此模型。建議替代型號 gpt-realtime-2.1-mini 需要 Realtime 介面，不支援 /v1/audio/speech。"
       },
       "detection": {
         "keyRequired": "填寫 API 金鑰後繼續。",
@@ -8667,7 +8677,7 @@
       "title": "裝置互聯",
       "description": "同一飛書帳號登入的裝置可以互相發現；開啟「允許控制」後，你的其它裝置可以遠端連線本機的 {{appName}}。",
       "allowControl": "允許同帳號裝置控制本機",
-      "allowControlHint": "開啟後，使用同一帳號登入的其它裝置無需逐次確認即可控制本機；本機會顯示遠端控制提示，可隨時斷開。",
+      "allowControlHint": "此設定儲存在本機，切換帳號後保持不變。開啟時，目前帳號的其他裝置無需逐次確認即可控制本機。本機會顯示遠端控制提示，可隨時斷開。",
       "keepAwake": "保持電腦喚醒",
       "linkStatus": {
         "stopped": "未連線",
@@ -12670,6 +12680,7 @@
     "monthlyLimitLabel": "本週期 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "本任務 {{cost}}",
+    "sessionEstimateLabel": "本任務估算費用 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12757,6 +12768,7 @@
     "extraUsageEnabled": "額外用量已啟用",
     "costLine": "本輪消耗：{{cost}}",
     "valueLine": "本輪 token 價值：{{cost}}",
+    "estimateLine": "本輪估算費用：{{cost}}",
     "noBilledCost": "本輪費用暫不可用，僅顯示用量",
     "latestMessageTitle": "最近一輪",
     "turnCostUnavailable": "本輪費用暫無法估算",
@@ -13734,6 +13746,7 @@
     "backgroundTasks": {
       "running": "執行中",
       "completed": "已完成",
+      "unconfirmed": "狀態未確認",
       "empty": "本任務暫無背景作業",
       "stop": "停止",
       "stopping": "正在停止…",
@@ -14232,6 +14245,10 @@
       "avatarFailed": "無法更換頭像，請選擇小於 5 MB 的 PNG、JPEG 或 WebP 圖片。",
       "summary": "自我介紹",
       "summaryPlaceholder": "例如：一位熱愛寫小說的作家，有點幽默，喜歡琢磨人物的小心思。",
+      "keepAnimation": "保留動畫",
+      "avatarOriginal": "動畫會完整保留，不會裁切，並移除 EXIF 和 XMP 附加資訊。",
+      "avatarStaticCrop": "裁切後只保留一個影格，頭像將不再播放。",
+      "avatarAnimationTooLarge": "動畫超過 5 MB，只能裁切為靜態頭像。",
       "avatarSelectionFailed": "無法讀取頭像，請選擇 5 MB 以內的 PNG、JPEG 或 WebP 圖片",
       "personality": "個性與說話習慣",
       "sourceLength": "{{length}} / {{limit}} 個 UTF-16 單元（不計首尾空白）。",
@@ -14422,7 +14439,15 @@
       "title": "夥伴",
       "rosterNote": "預置陣容會隨版本更新。",
       "showReplyTarget": "顯示回覆對應的訊息",
-      "showReplyTargetHint": "夥伴回覆上方標出它回的是你哪則訊息。較早的回覆不顯示。"
+      "showReplyTargetHint": "夥伴回覆上方標出它回的是你哪則訊息。較早的回覆不顯示。",
+      "pendingTaskOpenTarget": {
+        "label": "待處理任務預設開啟方式",
+        "hint": "在左側欄點擊夥伴下方的待處理任務時，預設於右側分欄展開或直接切入主區。",
+        "options": {
+          "split": "右側分欄",
+          "main": "主區"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 開的",
@@ -15976,7 +16001,7 @@
         "reactions": "表情回應",
         "reactionsHint": "收到訊息時，自動以表情符號回應。",
         "progressCard": "工作進度卡",
-        "progressCardHint": "關閉後，不顯示工作進度，任務完成時以新訊息傳送結果。",
+        "progressCardHint": "關閉後不顯示工作進度。通常等任務完成後以新訊息傳送回覆。在提問或要求確認前，仍可能先傳出部分回覆文字。",
         "saveFailed": "沒有儲存成功，請重試。"
       },
       "externalNote": "Telegram 和飛書/Lark 繫結後只接收已繫結使用者的私訊。群組依各平台的參與設定接收訊息，工具沿用 {{name}} 的權限。獨立任務共用資料與記憶。",
@@ -16424,6 +16449,7 @@
       "canContinue": "可繼續",
       "prevTask": "上一個任務",
       "nextTask": "下一個任務",
+      "openInSplit": "在右側分欄開啟",
       "summaryNeedsYou_other": "{{count}} 個待處理",
       "summaryInProgress_other": "{{count}} 個進行中",
       "summaryTotal_other": "{{count}} 個近期任務",
@@ -16915,7 +16941,7 @@
           "autoReviewQuotaExhausted": "自動審批模型的配額已耗盡。在執行 Agent 的電腦上檢查用量或計費，或在設定中自訂輔助模型。需要審批的操作仍需由你確認。",
           "autoReviewNoAvailableModel": "沒有可用的自動審批模型。請在執行 Agent 的電腦上，前往「模型供應商」啟用並連接審批供應商，或在設定中自訂「輔助模型」。需要審批的操作仍由你確認。",
           "autoReviewUnavailable": "自動審批暫時無法給出判斷，需要審批的操作已改為由你確認。想少被打斷，可以把任務切到「完全訪問」，但風險更高。",
-          "autoReviewUnavailableWechat": "自動審批暫時無法給出判斷，需要審批的操作已改為由你確認。個人微信不能使用「完全訪問」，請直接確認這次操作。",
+          "autoReviewUnavailableWechat": "目前無法自動審批，需要審批的操作改為由你確認。個人微信任務不一定支援「完全訪問」。如有待處理的請求，請直接確認是否允許該操作。",
           "autoReviewConfirmUndelivered": "自動審批沒完成，確認也沒有送到或沒有被點。這次拒絕不是你點的。",
           "rateLimitRetrying": "請求受到限流，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服務繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
@@ -19286,6 +19312,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "{{count}} 次工具呼叫",
       "toolUses_other": "{{count}} 次工具呼叫",
+      "requestedCount": "請求 {{count}} 項",
       "lastTool": "最近工具：{{tool}}",
       "outputFile": "輸出：{{path}}",
       "runningFor": "已執行 {{duration}}",
@@ -19681,11 +19708,26 @@
       "sentToChat": "已新增到輸入框",
       "sendToChatFailed": "傳送到對話失敗",
       "annotate": "標註",
-      "annotateUndo": "撤銷上一筆",
+      "annotateUndo": "復原",
       "annotateDiscard": "放棄標註",
       "annotateSave": "儲存標註",
       "annotateSaveFailed": "儲存標註失敗",
       "annotateRedo": "重做",
+      "annotateTools": "標註工具",
+      "annotateSelect": "選取",
+      "annotatePolygon": "多邊形",
+      "annotateFill": "半透明填滿",
+      "annotateHide": "隱藏標註",
+      "annotateShow": "顯示標註",
+      "annotateClear": "清空標註",
+      "annotateDelete": "刪除這處標註",
+      "annotateCrop": "只傳標註區域",
+      "annotateCropHint": "傳送時只保留框內的部分，細節更清楚",
+      "annotateCropEmpty": "先畫出標註，再選擇只傳這部分",
+      "annotateCropFull": "標註已占滿整張圖，直接傳送即可",
+      "annotatePolygonHint": "點擊起點或按 Enter 完成",
+      "annotateSelectHint": "點選標註後，可移動、改色或刪除",
+      "annotateTextPlaceholder": "輸入文字",
       "annotateDiscardConfirmTitle": "放棄本次標註？",
       "annotateDiscardConfirmDescription": "將恢復到開啟時的標註。",
       "annotateDiscardConfirmAction": "放棄",
@@ -20384,7 +20426,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自動審批模型的配額已耗盡。在執行 Agent 的電腦上檢查用量或計費，或在設定中自訂輔助模型。需要審批的操作仍需由你確認。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "沒有可用的自動審批模型。請在執行 Agent 的電腦上，前往「模型供應商」啟用並連接審批供應商，或在設定中自訂「輔助模型」。需要審批的操作仍由你確認。",
       "AUTO_REVIEW_UNAVAILABLE": "自動審批暫時無法給出判斷，需要審批的操作已改為由你確認。想少被打斷，可以把任務切到「完全訪問」，但風險更高。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "自動審批暫時無法給出判斷，需要審批的操作已改為由你確認。個人微信不能使用「完全訪問」，請直接確認這次操作。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "目前無法自動審批，需要審批的操作改為由你確認。個人微信任務不一定支援「完全訪問」。如有待處理的請求，請直接確認是否允許該操作。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自動審批沒完成，確認也沒有送到或沒有被點。這次拒絕不是你點的。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "遠端任務不能使用本機相容通道。請改用 Cindy AI，或在本機任務裡繼續。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 憑證尚未就緒（登入後由伺服器自動下發）。請稍候重試；若持續出現，請到 設定 → 模型供應商 檢查 Cindy AI 連線狀態。",
@@ -21373,6 +21415,7 @@
       "confirmDelete": {
         "title": "刪除任務",
         "description": "確定要刪除這個任務嗎？刪除後無法恢復。",
+        "collaborationHint": "刪除協同任務不會自動結束協同。若協同仍在進行，請先確認是否需要結束協同。",
         "dirtyWorktreeWarning": "該任務的 worktree 有未提交的更改；刪除前會自動儲存為 git 快照（分支保留，可用 git 找回）。",
         "gitOperationWorktreeWarning": "該任務的 worktree 有進行中的 Git 操作或未解決的衝突；刪除前會自動儲存為 git 快照（分支保留，可用 git 找回）。",
         "unknownWorktreeWarning": "未能確認該任務的 worktree 狀態；刪除前會自動保護其中可能存在的未提交更改。",
@@ -22865,7 +22908,7 @@
         "manually": "手動",
         "session": "任務",
         "silentRun": "靜默執行",
-        "silentRunTooltip": "開啟後，任務成功完成時預設不提醒。若任務說明中要求在特定情況提醒，AI 會在滿足條件時主動上報；失敗和異常仍會提醒。",
+        "silentRunTooltip": "靜默執行時，成功結果預設不提醒，也不自動傳送到飛書、企業微信或群組。任務說明要求在特定情況提醒時，AI 可申請通知。失敗仍依通知設定提醒，相同錯誤未恢復前可能不再提醒。",
         "finishSendToFeishu": "完成時傳送到飛書機器人",
         "finishSendToWecomGroup": "完成時傳送到企業微信群",
         "configWecomGroup": "設定企業微信群通知",
@@ -28015,6 +28058,7 @@
     "additional": "附加費用",
     "unknownModel": "未記錄模型",
     "estimate": "估算價值",
+    "estimatedCost": "估算費用",
     "charged": "按量費用",
     "loading": "正在讀取明細…",
     "unavailable": "這筆記錄暫無明細。",

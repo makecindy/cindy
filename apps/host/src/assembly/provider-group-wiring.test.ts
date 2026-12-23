@@ -179,7 +179,7 @@ async function fixture(t: TestContext) {
     const runtime: ScopedShareRuntime = {
       current: () => state.shareRuntime === runtime,
       receivedShares: {
-        list: () => [], accessEpoch: () => generation, state: () => 'confirmed',
+        list: () => [], accessEpoch: () => generation, state: () => 'confirmed', removed: () => false,
         onChanged(listener) {
           state.receivedListeners.add(listener);
           return () => { state.receivedListeners.delete(listener); };

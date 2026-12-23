@@ -227,6 +227,43 @@ describe('BotGroupTextAttachmentPreview', () => {
     }
   });
 
+  it.each(['resolve', 'reject', 'abort'] as const)('unlocks sharing when a retried preview cancels pending share preparation (%s)', async outcome => {
+    const { shareAsync } = await import('expo-sharing');
+    const nativeShare = vi.mocked(shareAsync).mockReset().mockResolvedValue(undefined);
+    let finish!: () => void;
+    vi.mocked(downloadRemoteMediaShareTemp)
+      .mockImplementationOnce(() => new Promise<string | null>((resolve, reject) => {
+        finish = () => outcome === 'reject' ? reject(new Error('cancelled')) : resolve(outcome === 'abort' ? null : 'file:///cache/stale.md');
+      }))
+      .mockResolvedValueOnce('file:///cache/new.md');
+    downloadState.failedCount = 1;
+    const { container } = await renderPreview('markdown', 'notes.md', '# Notes');
+    const share = () => container.querySelector<HTMLButtonElement>('[aria-label="message.attachmentPreview.share"]')!;
+    await act(async () => share().click());
+    expect(share().disabled).toBe(true);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewRetry"]')!.click());
+    expect(container.querySelector('[data-testid="groupChat.server.attachmentMarkdownPreview"]')?.textContent).toBe('# Notes');
+    expect(vi.mocked(downloadRemoteMediaShareTemp).mock.calls[0]![3]?.aborted).toBe(true);
+    expect(share().disabled).toBe(true);
+    await act(async () => finish());
+    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(nativeShare).not.toHaveBeenCalled();
+    expect(share().disabled).toBe(false);
+    await act(async () => share().click());
+    expect(nativeShare).toHaveBeenCalledExactlyOnceWith('file:///cache/new.md', { mimeType: 'application/octet-stream' });
+  });
+
+  it('starts just one share for two presses before the disabled state commits', async () => {
+    const { shareAsync } = await import('expo-sharing');
+    const nativeShare = vi.mocked(shareAsync).mockReset().mockResolvedValue(undefined);
+    vi.mocked(downloadRemoteMediaShareTemp).mockResolvedValue('file:///cache/notes.md');
+    const { container } = await renderPreview('markdown', 'notes.md', '# Notes');
+    const share = container.querySelector<HTMLButtonElement>('[aria-label="message.attachmentPreview.share"]')!;
+    await act(async () => { share.click(); share.click(); });
+    expect(downloadRemoteMediaShareTemp).toHaveBeenCalledTimes(1);
+    expect(nativeShare).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the timeline covered by a share error even if the preview closes first', async () => {
     vi.mocked(downloadRemoteMediaShareTemp).mockRejectedValueOnce(new Error('download unavailable'));
     const { container } = await renderPreview('markdown', 'notes.md', '# Notes');

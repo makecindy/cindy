@@ -1,6 +1,7 @@
 import { businessOperations, businessDescription, parseBusinessQuery } from './project-business.js';
 import { randomUUID } from 'node:crypto';
 import type { McpProviderContext } from '../../interfaces/mcp-provider.js';
+import { matchEngineKind, type EngineKind } from '../../types/common.js';
 import type { InteractionResolver } from '../../types/events.js';
 import type { AgentDeps, StartSessionOptions, TurnPermissionPolicy } from '../base-agent.js';
 
@@ -294,6 +295,22 @@ function parseQuery(input: unknown) {
     toolParams: { ...target, tool: 'call_tool', args: { name: name.replace(/^xd_/, ''), args } } };
 }
 
+function resolveProjectQueryInvocation(
+  agentKind: EngineKind,
+  serverName: string,
+  toolName: string,
+  toolParams: Record<string, unknown>,
+): { toolName: string; toolParams: Record<string, unknown> } | null {
+  return matchEngineKind(agentKind, {
+    codex: () => serverName === 'cindy'
+      ? { toolName: 'call_tool', toolParams: { name: toolName, args: toolParams } }
+      : { toolName, toolParams },
+    'claude-code': () => ({ toolName, toolParams }),
+    pi: () => ({ toolName, toolParams }),
+    acp: () => null,
+  });
+}
+
 export async function runProjectQuery(input: unknown, options: {
   query: NonNullable<StartSessionOptions['imProjectQuery']>;
   deps: Pick<AgentDeps, 'mcpProviders' | 'getMcpToolApprovalPolicy'>;
@@ -344,6 +361,8 @@ export async function runProjectQuery(input: unknown, options: {
     const scope: McpProviderContext = { ...context, mcpCallerKind: 'root', mcpCallerAttested: true,
       getSessionContext: () => active() ? scope : undefined };
     if (!current()) return;
+    const invocation = resolveProjectQueryInvocation(scope.agentKind, serverName, toolName, toolParams);
+    if (!invocation) return;
     const classification = deps.getMcpToolApprovalPolicy?.(call);
     if (classification === 'prompt' && !policy && context.sessionInstanceId) {
       fullAccessCurrent = query.snapshot?.captureFullAccess?.(context.sessionId, context.sessionInstanceId);
@@ -358,7 +377,12 @@ export async function runProjectQuery(input: unknown, options: {
     if (!current()) return;
     const config = record(provider.toClaudeSdkConfig(scope));
     if (config?.type !== 'sdk' || config.name !== serverName || !config.instance) return;
-    const text = await query.invoke(config, toolName, toolParams, current);
+    const text = await query.invoke(
+      config,
+      invocation.toolName,
+      invocation.toolParams,
+      current,
+    );
     if (current()) return text;
   } catch {
     return;

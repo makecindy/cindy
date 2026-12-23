@@ -6,7 +6,9 @@ import OnboardingScreen from "../../app/onboarding";
 import { completeMobileOnboarding } from "@/onboarding/mobileOnboardingStore";
 
 const h = vi.hoisted(() => ({
+  width: 390,
   height: 844,
+  setValue: vi.fn(),
   setPreference: vi.fn(),
   spring: vi.fn(() => ({ start() {} })),
 }));
@@ -29,6 +31,7 @@ vi.mock("react-native", async () => {
     style?: Style;
     onPress?: () => void;
     accessibilityRole?: string;
+    accessibilityState?: { selected?: boolean };
     accessibilityLabel?: string;
   };
   const host =
@@ -38,12 +41,14 @@ vi.mock("react-native", async () => {
       style,
       onPress,
       accessibilityRole,
+      accessibilityState,
       accessibilityLabel,
     }: HostProps) =>
       createElement(
         tag,
         {
           role: accessibilityRole,
+          "aria-selected": accessibilityState?.selected,
           "aria-label": accessibilityLabel,
           "data-layout": JSON.stringify(flatten(style)),
           onClick: onPress,
@@ -56,10 +61,10 @@ vi.mock("react-native", async () => {
     Image: () => null,
     PanResponder: { create: () => ({ panHandlers: {} }) },
     StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 },
-    useWindowDimensions: () => ({ width: 390, height: h.height }),
+    useWindowDimensions: () => ({ width: h.width, height: h.height }),
     Animated: {
       Value: class {
-        setValue() {}
+        setValue = h.setValue;
         stopAnimation() {}
       },
       View: host("div"),
@@ -112,7 +117,9 @@ vi.mock("@/theme", async () => {
 let root: Root;
 let container: HTMLDivElement;
 beforeEach(() => {
+  h.width = 390;
   h.height = 844;
+  h.setValue.mockClear();
   h.setPreference.mockClear();
   h.spring.mockClear();
   vi.mocked(completeMobileOnboarding).mockClear();
@@ -122,6 +129,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  vi.useRealTimers();
 });
 
 const renderGuide = () => act(() => root.render(<OnboardingScreen />));
@@ -206,5 +214,64 @@ it("keeps the press handlers on the enlarged hit boxes", () => {
   expect(h.spring).toHaveBeenCalledWith(
     expect.anything(),
     expect.objectContaining({ toValue: -3 * 390 }),
+  );
+});
+
+const clickDemo = (label: "demo" | "stopDemo") =>
+  act(() => {
+    container
+      .querySelector<HTMLElement>(`[aria-label="onboarding.cindy3d.${label}"]`)!
+      .click();
+  });
+const advanceDemo = () =>
+  act(() => {
+    vi.advanceTimersByTime(1900);
+  });
+
+it.each([
+  [820, 390],
+  [390, 820],
+])(
+  "keeps the demo's selected page in view after resizing from %i to %i",
+  (from, to) => {
+    vi.useFakeTimers();
+    h.width = from;
+    renderGuide();
+    clickDemo("demo");
+    advanceDemo();
+    expect(h.spring).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ toValue: -from }),
+    );
+    h.width = to;
+    renderGuide();
+    expect(h.setValue).toHaveBeenLastCalledWith(-to);
+    advanceDemo();
+    expect(dots()[2].getAttribute("aria-selected")).toBe("true");
+    expect(h.spring).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ toValue: -2 * to }),
+    );
+  },
+);
+
+it("can stop a resized demo and resume from the current page without a second timer", () => {
+  vi.useFakeTimers();
+  h.width = 820;
+  renderGuide();
+  clickDemo("demo");
+  advanceDemo();
+  h.width = 390;
+  renderGuide();
+  clickDemo("stopDemo");
+  const calls = h.spring.mock.calls.length;
+  advanceDemo();
+  expect(h.spring).toHaveBeenCalledTimes(calls);
+  clickDemo("demo");
+  advanceDemo();
+  expect(h.spring).toHaveBeenCalledTimes(calls + 1);
+  expect(h.spring).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({ toValue: -780 }),
   );
 });
