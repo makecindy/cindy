@@ -24604,6 +24604,8 @@
       "tierTeamDesc": "Terlihat oleh tim tertentu",
       "tierPrivate": "Hanya untukmu",
       "tierPrivateDesc": "Hanya terlihat olehmu",
+      "conflict": "Orang lain telah mengubah visibilitas. Memuat ulang akan mengganti perubahan yang belum Anda simpan.",
+      "reload": "Muat ulang visibilitas",
       "save": "Simpan",
       "saving": "Menyimpan…",
       "saved": "Pengaturan visibilitas disimpan",

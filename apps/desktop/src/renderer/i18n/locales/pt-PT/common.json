@@ -24923,6 +24923,8 @@
       "tierTeamDesc": "Visível para as equipas selecionadas",
       "tierPrivate": "Só eu",
       "tierPrivateDesc": "Visível apenas para si",
+      "conflict": "Outra pessoa alterou a visibilidade. Ao recarregar, as alterações não guardadas serão substituídas.",
+      "reload": "Recarregar visibilidade",
       "save": "Guardar",
       "saving": "A guardar…",
       "saved": "Definições de visibilidade guardadas",

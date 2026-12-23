@@ -24504,6 +24504,8 @@
       "tierTeamDesc": "指定团队可见",
       "tierPrivate": "唯己用",
       "tierPrivateDesc": "唯己可见",
+      "conflict": "他人已改可见之限。重载则未存之改尽失。",
+      "reload": "重载可见之限",
       "save": "存之",
       "saving": "方存…",
       "saved": "可见之设已存",

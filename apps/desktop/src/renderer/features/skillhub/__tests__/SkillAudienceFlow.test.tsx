@@ -115,6 +115,81 @@ it('locks audience selection and picker access until the visibility save settles
   expect(picker.matches(':disabled')).toBe(false);
 });
 
+const conflictResult = { success: false, errorCode: 'SKILL_DISTRIBUTION_CONFLICT' };
+const saveVisibility = () => screen.getByRole('button', { name: 'skillhub.visibilityEditor.save' });
+const reloadVisibility = () => screen.getByRole('button', { name: 'skillhub.visibilityEditor.reload' });
+
+it('blocks a stale save until the user reloads and reviews the latest audience and revision', async () => {
+  const read = vi.mocked(window.electronAPI.skillhub.getPublishedVisibility);
+  const saved = vi.fn();
+  const close = vi.fn();
+  const unknown = vi.fn();
+  setPublishedVisibility.mockResolvedValueOnce(conflictResult);
+  render(<VisibilityEditorDialog open skillName="demo" currentTier="team"
+    onOpenChange={close} onSaved={saved} onUnconfirmed={unknown} />);
+  const all = await screen.findByRole('radio', { name: 'settings.ghosts.audience.all' });
+  fireEvent.click(all);
+  fireEvent.click(saveVisibility());
+  expect(await screen.findByText('skillhub.visibilityEditor.conflict')).toBeTruthy();
+  expect(setPublishedVisibility).toHaveBeenCalledWith(expect.objectContaining({
+    audience: { type: 'all' }, expectedUpdatedAt: 'stamp', replaceIdentityAudience: true,
+  }));
+  expect(screen.getByRole('radio', { name: 'settings.ghosts.audience.all', checked: true })).toBeTruthy();
+  expect(all.matches(':disabled')).toBe(true);
+  expect(saveVisibility().matches(':disabled')).toBe(true);
+  fireEvent.click(saveVisibility());
+  expect(read).toHaveBeenCalledOnce();
+  expect(setPublishedVisibility).toHaveBeenCalledOnce();
+  expect(saved).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  expect(unknown).not.toHaveBeenCalled();
+
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof read>>>();
+  read.mockReturnValueOnce(pending.promise);
+  const reload = reloadVisibility();
+  fireEvent.click(reload);
+  expect(reload.matches(':disabled')).toBe(true);
+  expect(saveVisibility().matches(':disabled')).toBe(true);
+  fireEvent.click(reload);
+  expect(read).toHaveBeenCalledTimes(2);
+  const latest = { type: 'matchAny' as const, departmentIds: ['d1'] };
+  await act(async () => pending.resolve({ success: true, visibility: 'shared', audience: latest, updatedAt: 'new-stamp' }));
+  expect(screen.queryByText('skillhub.visibilityEditor.conflict')).toBeNull();
+  expect(screen.getByRole('radio', { name: 'settings.ghosts.audience.all', checked: false })).toBeTruthy();
+  expect(setPublishedVisibility).toHaveBeenCalledOnce();
+  fireEvent.click(saveVisibility());
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(setPublishedVisibility).toHaveBeenLastCalledWith({
+    name: 'demo', previousCatalogScope: 'team', visibility: 'shared', audience: latest, expectedUpdatedAt: 'new-stamp',
+  });
+});
+
+it('keeps the draft and conflict guard through failed or unversioned reloads and allows retry', async () => {
+  const read = vi.mocked(window.electronAPI.skillhub.getPublishedVisibility);
+  setPublishedVisibility.mockResolvedValueOnce(conflictResult);
+  render(<VisibilityEditorDialog open skillName="demo" currentTier="team"
+    onOpenChange={vi.fn()} onSaved={vi.fn()} onUnconfirmed={vi.fn()} />);
+  await screen.findByText('future@example.com');
+  fireEvent.click(saveVisibility());
+  await screen.findByText('skillhub.visibilityEditor.conflict');
+  read.mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValueOnce({ success: true, audience: { type: 'all' } })
+    .mockResolvedValueOnce({ success: true, visibility: 'shared', audience: { type: 'all' }, updatedAt: 'fresh' });
+  for (const message of ['Offline', 'skillhub.marketErrors.audienceUnsupported']) {
+    fireEvent.click(reloadVisibility());
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.getByText('future@example.com')).toBeTruthy();
+    expect(saveVisibility().matches(':disabled')).toBe(true);
+    fireEvent.click(saveVisibility());
+    expect(setPublishedVisibility).toHaveBeenCalledOnce();
+  }
+  fireEvent.click(reloadVisibility());
+  await waitFor(() => expect(saveVisibility().matches(':disabled')).toBe(false));
+  expect(screen.queryByText('future@example.com')).toBeNull();
+  expect(read).toHaveBeenCalledTimes(4);
+  expect(setPublishedVisibility).toHaveBeenCalledOnce();
+});
+
 it('declines an outdated confirmation when the active organization changed', () => {
   render(<SkillPublishConfirmHost />);
   setDataOwnerGeneration('owner-b', 2);

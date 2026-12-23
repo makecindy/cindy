@@ -49,6 +49,8 @@ export function VisibilityEditorDialog({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  const [conflict, setConflict] = useState(false);
+  const [reload, setReload] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [currentTier, setCurrentTier] = useState<VisibilityTier>(listedTier);
   const [tier, setTier] = useState<VisibilityTier>(listedTier);
@@ -57,20 +59,17 @@ export function VisibilityEditorDialog({
   const [audienceDraft, setAudienceDraft] = useState<AudienceDraft>(() => ({ ...ALL_MEMBERS_DRAFT }));
 
   useEffect(() => {
-    if (!open) {
-      setLoading(true);
-      return;
-    }
-    setLoading(organization);
+    setConflict(false);
     setCurrentTier(listedTier);
     setTier(listedTier);
-    setLoadError(null);
     setAudienceBase(null);
     setAudienceDraft({ ...ALL_MEMBERS_DRAFT });
-    if (!organization) {
-      setLoading(false);
-      return;
-    }
+  }, [open, listedTier, organization, skillName]);
+
+  useEffect(() => {
+    setLoading(!open || organization);
+    setLoadError(null);
+    if (!open || !organization) return;
     let cancelled = false;
     void (async () => {
       const res = await window.electronAPI.skillhub.getPublishedVisibility(skillName);
@@ -81,14 +80,15 @@ export function VisibilityEditorDialog({
         const current = res.audience;
         const latestTier = res.visibility === 'shared' ? 'team'
           : res.visibility ?? (current.type === 'matchAny' ? 'team' : listedTier);
-        setCurrentTier(latestTier);
-        setTier(latestTier);
         const ids = current.type === 'matchAny' ? current.membershipIds ?? [] : [];
         const known = ids.length
           ? await window.electronAPI.pluginAuthor.lookupColleagues(ids).catch(() => [])
           : [];
         if (cancelled) return;
         const draft = draftOfSkillAudience(current, known);
+        setCurrentTier(latestTier);
+        setTier(latestTier);
+        setConflict(false);
         setAudienceBase({ draft, updatedAt: res.updatedAt,
           replaceIdentityAudience: current.type === 'matchAny' && !!(current.membershipIds?.length || current.emails?.length),
         });
@@ -103,8 +103,9 @@ export function VisibilityEditorDialog({
       setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [open, listedTier, organization, skillName]);
+  }, [open, listedTier, organization, skillName, reload]);
 
+  const editorLocked = readOnly || saving || conflict;
   const showsAudience = tier === 'team' && audienceBase !== null;
   const audience = showsAudience ? skillAudienceOfDraft(audienceDraft) : null;
   const audienceChanged = tier === 'team' && audienceBase !== null && audienceDraft !== audienceBase.draft;
@@ -139,7 +140,7 @@ export function VisibilityEditorDialog({
   const handleSave = async () => {
     const publishVisibility = tier === 'team' ? 'DEPARTMENT_SCOPED' : tier.toUpperCase();
     if (!identityPolicy.allowedVisibilities.includes(publishVisibility as 'PUBLIC' | 'DEPARTMENT_SCOPED' | 'PRIVATE')) return;
-    if (loading || loadError || readOnly || savingRef.current || (showsAudience && !audience)) return;
+    if (loading || loadError || editorLocked || savingRef.current || (showsAudience && !audience)) return;
     savingRef.current = true;
     setSaving(true);
     try {
@@ -157,6 +158,10 @@ export function VisibilityEditorDialog({
           ...(audienceBase.replaceIdentityAudience ? { replaceIdentityAudience: true } : {}) } : {}),
       }).catch((err: unknown) => ({ success: false as const, ...marketActionFailure(err) }));
       if (!visRes.success) {
+        if (visRes.errorCode === 'SKILL_DISTRIBUTION_CONFLICT') {
+          setConflict(true);
+          return;
+        }
         toast.error(marketActionErrorMessage(visRes.error, visRes.errorCode));
         if (isMarketActionResultUnknown(visRes.errorCode)) onUnconfirmed();
         return;
@@ -173,7 +178,7 @@ export function VisibilityEditorDialog({
   };
 
   return (
-    <Dialog.Root open={open && !loading} onOpenChange={(v) => { if (!saving) onOpenChange(v); }}>
+    <Dialog.Root open={open && (!loading || conflict)} onOpenChange={(v) => { if (!saving) onOpenChange(v); }}>
       <Dialog.Portal>
         <Dialog.Overlay
           className="modal-scrim fixed inset-0 z-modal"
@@ -212,7 +217,7 @@ export function VisibilityEditorDialog({
           </div>
 
           <div className="flex flex-col gap-4 px-5 pt-4 pb-1">
-            {loadError ? (
+            {loadError && !conflict ? (
               <p className="py-4 text-sm text-[var(--cmd-palette-item-meta)]">{loadError}</p>
             ) : (
               <>
@@ -238,7 +243,7 @@ export function VisibilityEditorDialog({
                       label={t('skillhub.visibilityEditor.tierPublic')}
                       description={t('skillhub.visibilityEditor.tierPublicDesc')}
                       icon={<Globe size={14} strokeWidth={1.75} />}
-                      disabled={readOnly || saving}
+                      disabled={editorLocked}
                       selected={tier === 'public'}
                       onSelect={() => chooseTier('public')}
                     />
@@ -248,7 +253,7 @@ export function VisibilityEditorDialog({
                         label={t('skillhub.visibilityEditor.tierTeam')}
                         description={t('skillhub.visibilityEditor.tierTeamDesc')}
                         icon={<Users size={14} strokeWidth={1.75} />}
-                        disabled={readOnly || saving}
+                        disabled={editorLocked}
                         selected={tier === 'team'}
                         onSelect={() => chooseTier('team')}
                       />
@@ -258,7 +263,7 @@ export function VisibilityEditorDialog({
                         label={t('skillhub.visibilityEditor.tierPrivate')}
                         description={t('skillhub.visibilityEditor.tierPrivateDesc')}
                         icon={<Lock size={14} strokeWidth={1.75} />}
-                        disabled={readOnly || saving}
+                        disabled={editorLocked}
                         selected={tier === 'private'}
                         onSelect={() => chooseTier('private')}
                       />
@@ -267,10 +272,21 @@ export function VisibilityEditorDialog({
                 </div>
 
                 {showsAudience ? (
-                  <SkillAudienceField draft={audienceDraft} onChange={setAudienceDraft} disabled={readOnly || saving} />
+                  <SkillAudienceField draft={audienceDraft} onChange={setAudienceDraft} disabled={editorLocked} />
                 ) : null}
 
-                {impactText ? (
+                {conflict ? (
+                  <div className="flex flex-col items-start gap-2 rounded-xl bg-[var(--chat-input-chip-bg)] px-3.5 py-3">
+                    <div role="alert" className="text-13 leading-[1.54] text-[var(--settings-source-meta)]">
+                      {t('skillhub.visibilityEditor.conflict')}
+                      {loadError ? <p className="mt-1 text-[var(--error-fg)]">{loadError}</p> : null}
+                    </div>
+                    <Button type="button" variant="secondary" size="sm" compact loading={loading}
+                      disabled={loading} onClick={() => setReload(value => value + 1)}>
+                      {t('skillhub.visibilityEditor.reload')}
+                    </Button>
+                  </div>
+                ) : impactText ? (
                   <div
                     className={cn(
                       'rounded-xl px-3.5 py-3 text-xs leading-[1.6]',
@@ -303,7 +319,7 @@ export function VisibilityEditorDialog({
               compact
               loading={saving}
               type="button"
-              disabled={loading || saving || Boolean(loadError) || !tierAllowed || readOnly
+              disabled={loading || editorLocked || Boolean(loadError) || !tierAllowed
                 || (showsAudience && audience === null)
                 || (tier === 'public' && currentTier !== 'public' && publicReview?.status === 'pending')}
               onClick={() => void handleSave()}

@@ -24646,6 +24646,8 @@
       "tierTeamDesc": "Für ausgewählte Teams sichtbar",
       "tierPrivate": "Nur ich",
       "tierPrivateDesc": "Nur für dich sichtbar",
+      "conflict": "Die Sichtbarkeit wurde von einer anderen Person geändert. Beim Neuladen werden deine ungespeicherten Änderungen ersetzt.",
+      "reload": "Sichtbarkeit neu laden",
       "save": "Speichern",
       "saving": "Wird gespeichert…",
       "saved": "Sichtbarkeitseinstellungen gespeichert",

@@ -24504,6 +24504,8 @@
       "tierTeamDesc": "指定團隊可見",
       "tierPrivate": "僅自己使用",
       "tierPrivateDesc": "自己可見",
+      "conflict": "其他人已修改可見範圍。載入最新範圍會取代你尚未儲存的變更。",
+      "reload": "載入最新範圍",
       "save": "儲存",
       "saving": "儲存中…",
       "saved": "可見性設定已儲存",

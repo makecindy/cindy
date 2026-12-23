@@ -24923,6 +24923,8 @@
       "tierTeamDesc": "Visible par les équipes sélectionnées",
       "tierPrivate": "Moi uniquement",
       "tierPrivateDesc": "Visible par vous seul",
+      "conflict": "La visibilité a été modifiée par une autre personne. Le rechargement remplacera vos modifications non enregistrées.",
+      "reload": "Recharger la visibilité",
       "save": "Enregistrer",
       "saving": "Enregistrement…",
       "saved": "Paramètres de visibilité enregistrés",

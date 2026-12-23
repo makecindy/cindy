@@ -24504,6 +24504,8 @@
       "tierTeamDesc": "指定团队可见",
       "tierPrivate": "仅自己使用",
       "tierPrivateDesc": "仅自己可见",
+      "conflict": "可见范围已被其他人修改。加载最新范围会替换你未保存的修改。",
+      "reload": "加载最新范围",
       "save": "保存",
       "saving": "保存中…",
       "saved": "可见性设置已保存",

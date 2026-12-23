@@ -24644,6 +24644,8 @@
       "tierTeamDesc": "Visible to selected teams",
       "tierPrivate": "Only me",
       "tierPrivateDesc": "Visible only to you",
+      "conflict": "Someone else changed who can see this skill. Reloading will replace your unsaved changes.",
+      "reload": "Reload visibility",
       "save": "Save",
       "saving": "Saving…",
       "saved": "Visibility settings saved",
