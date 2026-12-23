@@ -46,6 +46,7 @@ describe('supplier import enables engines that use an offered API', () => {
   });
 
   it.each([
+    ['moonshot-kimi-code', 'k3.2-flash', 1_048_576],
     ['moonshot-kimi-code', 'k3.1-pro', 262_144],
     ['moonshot-kimi-code', 'k3', 262_144],
     ['moonshot-kimi-code', 'k3-256k', 262_144],

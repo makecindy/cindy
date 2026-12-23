@@ -999,6 +999,26 @@ it.each([
 });
 
 describe('companion native read position', () => {
+  it.each([
+    ['ios', false, false],
+    ['ios', true, false],
+    ['android', false, true],
+    ['android', true, false],
+  ] as const)('tracks row visibility on %s with companion=%s when expected', async (os, companion, tracked) => {
+    const { Platform } = await import('react-native');
+    const previous = Platform.OS;
+    try {
+      Object.assign(Platform, { OS: os });
+      const items = buildMobileMessageRenderItems([msg('a', 'assistant', 'Task reply')], { isSessionStreaming: false });
+      renderClient(<MessageRenderer items={items} companion={companion} />);
+      const observers = viewportHarness.list.viewabilityConfigCallbackPairs ?? [];
+      expect(observers.some((pair: { viewabilityConfig: { id: string } }) =>
+        pair.viewabilityConfig.id === 'table-body-viewport')).toBe(tracked);
+    } finally {
+      Object.assign(Platform, { OS: previous });
+    }
+  });
+
   it('leaves ordinary task lists without the companion viewability observer', () => {
     const acknowledge = vi.fn();
     const items = buildMobileMessageRenderItems([msg('a', 'assistant', 'Task reply')], { isSessionStreaming: false });
