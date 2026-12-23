@@ -211,5 +211,32 @@ describe('handleStreamEvent compact boundary identity', () => {
       data: { toolUseId: 'tool-1', toolName: 'Read', input: { file_path: 'README.md' } },
     });
     expect(afterTool.agentStatus.status).toBe('Working...');
+
+    const afterSubagentText = handleStreamEvent(compactingRunning, {
+      sessionId: SESSION_ID,
+      type: 'text',
+      data: { text: 'subagent output', isFinal: false },
+      agentMeta: { parentUuid: 'toolu_parent_1' },
+    });
+    expect(afterSubagentText.agentStatus.status).toBe('Compacting...');
+    expect(afterSubagentText.agentStatus.manualCompact).toBe(true);
+
+    const afterSubagentThinking = handleStreamEvent(compactingRunning, {
+      sessionId: SESSION_ID,
+      type: 'thinking',
+      data: { stage: 'start', blockId: 'subagent-think-1', startedAt: Date.now() },
+      agentMeta: { parentUuid: 'toolu_parent_1' },
+    });
+    expect(afterSubagentThinking.agentStatus.status).toBe('Compacting...');
+    expect(afterSubagentThinking.agentStatus.manualCompact).toBe(true);
+
+    const afterSubagentTool = handleStreamEvent(compactingRunning, {
+      sessionId: SESSION_ID,
+      type: 'tool_use',
+      data: { toolUseId: 'subagent-tool-1', toolName: 'Read', input: { file_path: 'README.md' } },
+      agentMeta: { parentUuid: 'toolu_parent_1' },
+    });
+    expect(afterSubagentTool.agentStatus.status).toBe('Compacting...');
+    expect(afterSubagentTool.agentStatus.manualCompact).toBe(true);
   });
 });

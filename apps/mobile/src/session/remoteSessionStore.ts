@@ -6456,10 +6456,11 @@ export const remoteSessionStore = {
       || type === 'compact_boundary'
     );
     const reconnectCleared = !!hasRetryRecoveryOutput && clearSessionReconnectAttempt(sessionId);
+    const isSubagentProgressEvent = Boolean(readString(event.agentMeta, 'parentUuid'));
     const compactingFallbackStatus =
       type === 'compact_boundary'
         ? 'Thinking...'
-        : event.turnScope === 'background'
+        : event.turnScope === 'background' || isSubagentProgressEvent
           ? null
           : type === 'text'
             ? 'Generating...'

@@ -2936,6 +2936,27 @@ describe('remoteSessionStore', () => {
       data: { toolUseId: 'tool-mobile-1', toolName: 'Read', input: {} },
     });
     expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Working...');
+
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'status',
+      data: { isRunning: true, status: 'Compacting...' },
+    });
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'text',
+      data: { text: 'subagent output', isFinal: false },
+      agentMeta: { parentUuid: 'toolu_parent_1' },
+    });
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'thinking',
+      data: { stage: 'start', blockId: 'subagent-think-mobile', startedAt: Date.now() },
+      agentMeta: { parentUuid: 'toolu_parent_1' },
+    });
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'tool_use',
+      data: { toolUseId: 'subagent-tool-mobile', toolName: 'Read', input: {} },
+      agentMeta: { parentUuid: 'toolu_parent_1' },
+    });
+    expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Compacting...');
   });
 
   it('increments message version when searchable message windows change', () => {

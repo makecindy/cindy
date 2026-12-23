@@ -6254,8 +6254,11 @@ export function handleStreamEvent(
     messagesAfterReconnectCleanup === stateBeforeReconnectCleanup.messages
       ? stateBeforeReconnectCleanup
       : { ...stateBeforeReconnectCleanup, messages: messagesAfterReconnectCleanup };
+  const incomingMeta = event.agentMeta ?? null;
+  const isSubagentProgressEvent =
+    typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid.length > 0;
   const compactingFallbackStatus =
-    event.turnScope === 'background'
+    event.turnScope === 'background' || isSubagentProgressEvent
       ? null
       : event.type === 'text'
         ? 'Generating...'
@@ -6268,7 +6271,6 @@ export function handleStreamEvent(
     compactingFallbackStatus !== null
       ? clearCompactingAgentStatus(stateAfterReconnectCleanup, compactingFallbackStatus)
       : stateAfterReconnectCleanup;
-  const incomingMeta = event.agentMeta ?? null;
   const phaseData = event.data as { phase?: unknown; runtimeRecovery?: boolean } | undefined;
   const assistantPhase = phaseData?.runtimeRecovery === true
     ? 'commentary'
