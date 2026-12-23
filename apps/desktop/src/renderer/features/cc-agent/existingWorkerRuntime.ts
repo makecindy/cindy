@@ -218,8 +218,9 @@ export function pendingWorkerRoute(read: WorkerRuntimeRead | undefined, groups: 
   if (!read?.pending?.group || !binding?.pendingSwitch
     || !sameWorkerModelGroup(read.pending.group, binding.selection)) return undefined;
   const route = groups && findModelGroupRoute(groups, binding.selection);
-  const candidates = route?.candidates.filter(candidate => !candidate.off && candidate.agentKind !== 'acp') ?? [];
-  if (binding.isSourceRoute) return { binding, model: candidates.length ? route?.parent?.model : undefined };
+  const candidates = route?.candidates.filter(candidate => !candidate.off) ?? [];
+  if (binding.isSourceRoute) return { binding, model: candidates.some(candidate => candidate.agentKind !== 'acp') ? route?.parent?.model : undefined };
+  if (candidates.some(candidate => candidate.agentKind === 'acp')) return { binding, model: undefined };
   const models = new Set(candidates.map(candidate => candidate.model));
   return { binding, model: models.size === 1 ? [...models][0] : undefined };
 }
