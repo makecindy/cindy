@@ -12428,12 +12428,12 @@ function GeneratedImageRetry({ imageId, onRetry }: { imageId: string; onRetry?: 
   const [failed, setFailed] = useState(false);
   return (
     <View>
-    <Text style={styles.imageDeliveryHint}>{t(failed ? 'chat:imageDelivery.retryFailed' : 'chat:imageDelivery.failed')}</Text>
+    <Text style={styles.imageDeliveryHint}>{t(failed ? 'chat.imageDelivery.retryFailed' : 'chat.imageDelivery.failed')}</Text>
     {onRetry && (
         <Pressable accessibilityRole="button" disabled={pending} style={styles.imageDeliveryRetry} onPress={async () => {
       setPending(true); setFailed(false);
       try { await onRetry(imageId); } catch { setFailed(true); } finally { setPending(false); }
-    }}><Text style={styles.imageDeliveryRetryText}>{t(pending ? 'chat:imageDelivery.retrying' : 'chat:imageDelivery.retry')}</Text></Pressable>
+    }}><Text style={styles.imageDeliveryRetryText}>{t(pending ? 'chat.imageDelivery.retrying' : 'chat.imageDelivery.retry')}</Text></Pressable>
       )}
   </View>
   );
