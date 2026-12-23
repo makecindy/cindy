@@ -111,7 +111,7 @@ describe("incoming share native file ownership", () => {
     expect(resolveShareScheme({})).toBe("cindy");
   });
 
-  it("declares iOS Open-With document types with Alternate rank and excludes audio/video/generic binary", () => {
+  it("declares iOS Open-With document types that the Files menu lists, with Alternate rank and no audio/video/generic binary", () => {
     const existingEntry = {
       CFBundleTypeName: "Custom",
       LSHandlerRank: "Alternate",
@@ -121,7 +121,7 @@ describe("incoming share native file ownership", () => {
     const twice = applyOpenWithDocumentTypes(once);
 
     expect(twice).toEqual(once);
-    expect(once.LSSupportsOpeningDocumentsInPlace).toBe(false);
+    expect(once.LSSupportsOpeningDocumentsInPlace).toBe(true);
     expect(once.CFBundleDocumentTypes[0]).toEqual(existingEntry);
 
     const managed = once.CFBundleDocumentTypes.slice(1);

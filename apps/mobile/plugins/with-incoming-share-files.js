@@ -82,7 +82,7 @@ function applyOpenWithDocumentTypes(infoPlist) {
     ],
   };
   if (next.LSSupportsOpeningDocumentsInPlace === undefined) {
-    next.LSSupportsOpeningDocumentsInPlace = false;
+    next.LSSupportsOpeningDocumentsInPlace = true;
   }
   return next;
 }
