@@ -26,6 +26,8 @@ export function BotCloudSyncRow({ bot, localOnly }: { bot: { id: string; name: s
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
   const off = !!localOnly;
+  const clearing = useRef(false);
+  clearing.current = !!localOnly?.clearing;
 
   const run = async (enabled: boolean, clearCloud: boolean) => {
     const api = companionCloudApi();
@@ -37,7 +39,10 @@ export function BotCloudSyncRow({ bot, localOnly }: { bot: { id: string; name: s
     try {
       const result = await api.setCompanionCloudSync(bot.id, enabled, clearCloud ? { clearCloud } : undefined);
       if (!isDataOwnerGenerationCurrent(owner)) return;
-      if (!result.ok) setError(t(FAILURE_KEYS[result.code] ?? 'bots.cloud.sync.failed', { name: bot.name }));
+      if (!result.ok) {
+        const code = result.code === 'BUSY' && !(enabled && clearing.current) ? 'FAILED' : result.code;
+        setError(t(FAILURE_KEYS[code] ?? 'bots.cloud.sync.failed', { name: bot.name }));
+      }
     } catch {
       if (isDataOwnerGenerationCurrent(owner)) setError(t('bots.cloud.sync.failed', { name: bot.name }));
     } finally {
