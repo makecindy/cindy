@@ -13,6 +13,8 @@ import {
   visualPickerSetPendingRouteEffort,
   visualPickerUnbindRoute,
 } from './modelPickerVisualFixture';
+import type { ConversationSearchRequest } from '@cindy/maker-shared/conversation-search';
+import { searchCachedDeviceSessions } from '@/session/conversationSearch';
 import { findRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { pluginPreviewFixture } from './pluginPreviewFixture';
 import { groupExecutionVisualFixture } from './groupExecutionVisualFixture';
@@ -877,6 +879,19 @@ async function visualMockInvoke<T = unknown>(
     const reply = providerShareVisualInvoke(_deviceId, args[0]);
     if (reply !== undefined) return reply as T;
   }
+  if (channel === 'maker:usage:device-rows') {
+    const { gzip } = await import('pako');
+    const now = new Date();
+    const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const modelRows = Array.from({length: _deviceId === VISUAL_MOCK_DEVICE_ID ? 75 : 3}, (_, i) => {
+      const day = new Date(today-i*86400000).toISOString().slice(0,10);
+      return ['gpt-5.4','claude-opus-4-6','gemini-2.5-pro','gpt-5.3-codex','deepseek-chat'].map((model,j) => ({
+        day,model,agentKind:['codex','claude-code','pi','codex','pi'][j],
+        inputTokens:Math.round(81000*(1.2+Math.sin(i/7+j*2))**2/(j+1)),outputTokens:2300,cacheReadTokens:47090,cacheCreateTokens:0,
+      }));
+    }).flat();
+    return {format:'usage-device-rows-v1',sinceDay:null,todayKey:modelRows[0].day,rowsGz:btoa(String.fromCharCode(...gzip(JSON.stringify({modelRows}))))} as T;
+  }
   if (channel === DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL && _deviceId === VISUAL_MOCK_DEVICE_ID) {
     const now = new Date();
     const readings = [
@@ -972,15 +987,29 @@ async function visualMockInvoke<T = unknown>(
       '| B | | 进行中 | 末列第二行 |',
       '', '~~~text', 'code | unchanged', '~~~',
       '', '表格后正文：上下滚动仍可阅读。',
+      '', '| 城市 | 一月 | 二月 | 三月 | 四月 | 五月 | 六月 | 合计 |', '| --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| 北城 | 12 | 15 | 18 | 21 | 24 | 27 | 117 |', '| 南港 | 9 | 11 | 13 | 15 | 17 | 19 | 84 |',
+      '', '$$', 'f(x)=a_0+a_1x+a_2x^2+a_3x^3+a_4x^4+a_5x^5+a_6x^6+a_7x^7+a_8x^8+a_9x^9+a_{10}x^{10}', '$$',
+      '', '宽表下方的正文：在这里左滑引用。',
+    ].join('\n');
+    const richContent = [
+      '富文本消息里的宽表：',
+      '', '| 编号 | 名称 | 颜色 | 尺寸 | 产地 | 库存 | 单价 | 备注 |', '| --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| A1 | [样品甲](https://example.com/a) | 蓝 | 中 | 东岸 | 40 | 12 | 无 |', '| B2 | 样品乙 | 绿 | 大 | 西岸 | 25 | 18 | 无 |',
+      '', '```cindy-ui',
+      JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'note', kind: 'markdown', props: { text: '富文本块：这里左滑引用。' } }),
+      '```',
     ].join('\n');
     return {
       ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: 'table-qa' }, revision: '1',
       display: { title: 'Table QA · Synthetic data' }, actions: [], links: [],
       blocks: [{ id: 'chat', primitive: BOT_GROUP_CHAT_PRIMITIVE, fallbackMarkdown: content, data: {
-        id: 'table-qa', name: 'Table QA · Synthetic data',
+        id: 'table-qa', name: 'Table QA · Synthetic data', serverBacked: true,
         members: [{ botId: 'table-bot', name: 'QA Partner', status: 'active' }],
         messages: [{ id: 'table-message', sequence: 1, kind: 'message', authorKind: 'bot',
-          authorBotId: 'table-bot', authorName: 'QA Partner', content, createdAt: NOW }],
+          authorBotId: 'table-bot', authorName: 'QA Partner', content, createdAt: NOW },
+        { id: 'rich-table-message', sequence: 2, kind: 'message', authorKind: 'bot',
+          authorBotId: 'table-bot', authorName: 'QA Partner', content: richContent, createdAt: NOW + 60_000 }],
         plans: [], createdAt: NOW, updatedAt: NOW,
       } }],
     } as T;
@@ -1021,6 +1050,15 @@ async function visualMockInvoke<T = unknown>(
   const teammateResult = realData ? undefined : teammateVisualFixture(channel, args);
   if (teammateResult !== undefined)
     return (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL ? withPluginManagementManifest(teammateResult) : teammateResult) as T;
+  if (channel === 'local-db:conversations:search') {
+    const deviceId = realData?.device.deviceId ?? VISUAL_MOCK_DEVICE_ID;
+    const sessions = _deviceId === deviceId ? realData?.sessions ?? visualMockSessions('all') : [];
+    return searchCachedDeviceSessions(
+      { deviceId: _deviceId, deviceName: realData?.device.name ?? VISUAL_MOCK_DEVICE_NAME, reachable: true },
+      args[0] as ConversationSearchRequest,
+      sessions.map(session => ({ ...session, deviceLinkDeviceId: deviceId })),
+    ) as T;
+  }
   if (channel === 'local-db:task-tags:execute') {
     const request = args[0] as TaskTagRequest;
     if (request.action !== 'list' && request.action !== 'get') {

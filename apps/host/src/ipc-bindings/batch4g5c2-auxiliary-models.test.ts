@@ -588,7 +588,7 @@ test('Host alignment excludes manual and pinned tasks, counts deferred route cho
   assert.deepEqual(plan.blocked, ['context']);
 });
 
-test('Host alignment scopes time, archive and execution location before computing distribution', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('Host alignment scopes time, archive and task ownership before computing distribution', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t, { realRoutes: true });
   assert.ok(h.groups);
   const now = Date.now();
@@ -617,7 +617,7 @@ test('Host alignment scopes time, archive and execution location before computin
   }))).run();
   for (const row of fixture) {
     assert.equal(bindModelGroupSession(row.id, row.id === 'alignment-other-route' ? other : selection,
-      modelGroupCandidateKey(row.id === 'alignment-off' ? off : a)), true);
+      modelGroupCandidateKey(row.id === 'alignment-off' ? off : { ...a, agentDeviceId: row.agentDeviceId })), true);
   }
   const runtime = createModelGroupAlignmentRuntime({
     scope: () => 'owner', profileHeld: () => false, refresh: async () => {}, now: () => now,
@@ -627,8 +627,9 @@ test('Host alignment scopes time, archive and execution location before computin
     })),
   });
   const plan = await runtime.plan(selection.id);
-  assert.equal(plan.total, 2);
-  assert.equal(plan.unassigned, 0);
+  assert.equal(plan.total, 3);
+  assert.equal(plan.unassigned, 1);
+  assert.equal(plan.details.otherComputers, 1);
   assert.deepEqual(plan.sources.map(source => source.actual), [1, 0, 1]);
   assert.equal(plan.moves.some(move => move.sessionId === 'alignment-off'), true);
   assert.equal((await runtime.plan(other.id)).total, 1);
@@ -670,7 +671,7 @@ test('Host alignment refuses stale decisions and reports blocked targets without
   assert.equal(choices.moves.length, 2);
   const displaced = choices.moves[0].sessionId;
   assert.ok(ids.slice(0, 4).includes(displaced));
-  assert.deepEqual(choices.sources.map(item => item.key), [modelGroupCandidateKey(a), modelGroupCandidateKey(b), modelGroupCandidateKey(off)]);
+  assert.deepEqual(choices.sources.map(item => item.key), [modelGroupCandidateKey(a), modelGroupCandidateKey(b), modelGroupCandidateKey(remote), modelGroupCandidateKey(off)]);
   assert.ok(choices.moves.every(move => move.to !== modelGroupCandidateKey(off)));
 
   assert.equal(bindModelGroupSession(displaced, selection, modelGroupCandidateKey(b)), true);
@@ -865,6 +866,23 @@ test('Host alignment uses a task account override even when the stored pick was 
   assert.deepEqual(pendingPlan.details?.sources.map(source => [source.actual, source.projected]), [[0, 2], [4, 2]]);
 });
 
+test('a native ACP session does not change the task-account alignment plan', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  assert.ok(h.groups);
+  const native = { agentKind: 'acp' as const, providerId: 'acp-plugin:fixture:engine', model: 'default', accountId: 'default' };
+  const pinned = { ...native, accountId: 'manual-b' };
+  h.groups.handlers.set({ routes: [{ id: ROUTE_ID, name: 'Accounts', strategy: 'rotate', candidates: [native, pinned] }] });
+  await insertAlignmentTasks('native-alignment', 4, pinned);
+  const sdkSessionId = 'native-alignment-session';
+  const runtime = alignmentRuntime({
+    taskAccount: (_id, _providerId, nativeId?: string | null) => nativeId === sdkSessionId ? native.accountId : pinned.accountId,
+  });
+  const before = await runtime.plan(ROUTE_ID);
+  assert.equal(before.moves.length, 2);
+  await getDbClient().drizzle.update(sessions).set({ sdkSessionId }).where(eq(sessions.id, before.moves[0].sessionId)).run();
+  assert.deepEqual(await runtime.plan(ROUTE_ID), before);
+});
+
 test('Host alignment falls back to a generic provider source and stops when the route or its owner disappears', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t, { realRoutes: true });
   assert.ok(h.groups);
@@ -974,7 +992,7 @@ test('Host alignment persists complete batches when apply, undo, and a route cha
   let liveReads = 0;
   const moved = original.moves[1].sessionId;
   const race = alignmentRuntime({ running: () => {
-    if (++liveReads === 2) assert.equal(bindModelGroupSession(moved, alignmentRoute, modelGroupCandidateKey(alignmentB), alignmentFixtureNow + 1), true);
+    if (++liveReads === 1) assert.equal(bindModelGroupSession(moved, alignmentRoute, modelGroupCandidateKey(alignmentB), alignmentFixtureNow + 1), true);
     return new Set();
   } });
   const next = await runtime.plan(ROUTE_ID);
@@ -984,7 +1002,7 @@ test('Host alignment persists complete batches when apply, undo, and a route cha
 
   let reads = 0;
   const newest = await runtime.plan(ROUTE_ID);
-  const started = alignmentRuntime({ running: () => new Set(++reads === 2 ? [newest.moves[0].sessionId] : []) });
+  const started = alignmentRuntime({ running: () => new Set(++reads === 1 ? [newest.moves[0].sessionId] : []) });
   await assert.rejects(started.apply(ROUTE_ID, newest.planId), { code: 'PRECONDITION_FAILED' });
   assert.equal(markings(), 0);
 });
@@ -1016,6 +1034,31 @@ test('Host session reads and binding updates both project the live account for a
   await writeAccountBindings([`task:${sessionId}`], 'openai', 'default');
   assert.equal(h.groups.projectBinding(sessionId, target)?.currentAccountId, 'default');
   assert.equal((await h.groups.handlers.getSessionBinding({ sessionId }))?.currentAccountId, 'default');
+
+  const sdkSessionId = 'native-account-projection';
+  await getDbClient().drizzle.update(sessions).set({ sdkSessionId }).where(eq(sessions.id, sessionId)).run();
+  await writeAccountBindings([`native:${sdkSessionId}`], 'openai', recorded);
+  assert.equal((await h.groups.handlers.getSessionBinding({ sessionId }))?.currentAccountId, recorded);
+  const resumed = { ...target, sdkSessionId };
+  assert.equal(h.groups.projectBinding(sessionId, resumed)?.currentAccountId, recorded);
+
+  assert.ok(route.parent);
+  const pausedConfig = h.groups.handlers.set({
+    autoSwitchOff: [route.parent.id],
+    autoSources: { [route.parent.id]: [{ providerId: 'openai', off: true }] },
+  });
+  const pausedRoute = pausedConfig.sourceRoutes?.find(item => item.id === route.parent?.id);
+  assert.ok(pausedRoute?.sources.some(source => source.providerId === 'openai' && source.off));
+  const paused = h.groups.projectBinding(sessionId, resumed);
+  assert.equal(paused?.autoSwitch, false);
+  assert.equal(paused?.currentAccountId, recorded);
+
+  const switched = 'cindy-abcdef123456-22345678-1234-1234-1234-123456789abc';
+  await writeAccountBindings([`native:${sdkSessionId}`], 'openai', switched);
+  assert.equal(h.groups.projectBinding(sessionId, resumed)?.currentAccountId, switched);
+  assert.equal((await h.groups.handlers.getSessionBinding({ sessionId }))?.currentAccountId, switched);
+  assert.equal(readAccountBinding(`task:${sessionId}`, 'openai')?.accountId, 'default');
+  assert.equal(readModelGroupSessionBinding(sessionId)?.pickedKey, modelGroupCandidateKey({ ...target, accountId: recorded }));
 });
 
 test('Host serializes a confirmed account bind and a later detach with task sends', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -1441,12 +1484,25 @@ const sevenCalls = (first: unknown): Record<string, unknown[]> => ({
   'maker:auxiliary-model-settings:test': [{ models: [first] }],
   'maker:claude-oauth:status': [],
 });
+const signedProviderCalls = [
+  'maker:provider:import:file', 'maker:provider:import:confirm',
+  'maker:provider:oauth:login', 'maker:provider:oauth:cancel', 'maker:provider:oauth:logout',
+];
+
+test('the two families partition into seven regular calls and five signed window calls', () => {
+  const status = 'maker:claude-oauth:status';
+  const channels = (name: 'maker-auxiliary-models' | 'maker-provider-auth') =>
+    HOST_IPC_FAMILIES[name].map(entry => entry.channel).sort();
+  assert.deepEqual(channels('maker-auxiliary-models'), Object.keys(sevenCalls(null)).filter(key => key !== status).sort());
+  assert.deepEqual(channels('maker-provider-auth'), [status, ...signedProviderCalls].sort());
+});
+
 for (const boundary of ['owner generation', 'owner switch'] as const) {
   test(`all seven contracts refuse a reply overtaken by an ${boundary} before it is written`, { timeout: TEST_TIMEOUT_MS }, async t => {
     const h = await createHarness(t);
     const [first] = await h.pins();
     const calls = sevenCalls(first);
-    assert.deepEqual(Object.keys(calls).sort(), ENTRIES.map(item => item.channel).sort(), 'every contract of the two families');
+    assert.deepEqual([...Object.keys(calls), ...signedProviderCalls].sort(), ENTRIES.map(item => item.channel).sort(), 'every contract of the two families');
     let owner = OWNER;
     for (const [channel, args] of Object.entries(calls)) {
       await h.invoke(channel, ...args);

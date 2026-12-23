@@ -11,7 +11,7 @@ import {
   type CreateWorkerPopoverProps,
 } from '../../../src/renderer/features/cc-agent/CreateWorkerPopover';
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun } from '../../../src/renderer/features/cc-agent/OrcaTeamEnableDialog';
-import { OrcaTeamProgressViewContext } from '../../../src/renderer/features/cc-agent/OrcaTeamEnableChatCard';
+import { OrcaTeamCardActionsContext } from '../../../src/renderer/features/cc-agent/OrcaTeamEnableChatCard';
 import { SystemCard } from '../../../src/renderer/components/chat/SystemCard';
 import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
 import { useAttachments } from '../../../src/renderer/hooks/useAttachments';
@@ -126,13 +126,13 @@ function TeamChat({ viewId }: { viewId: string }) {
     listener => makerChatStore.subscribe('fixture-lead', listener),
     () => makerChatStore.getSnapshot('fixture-lead'),
   );
-  return <OrcaTeamProgressViewContext.Provider value={viewId}>
+  return <OrcaTeamCardActionsContext.Provider value={{ viewId }}>
     <div className="mx-auto w-full max-w-[760px] px-5 pt-8">
       {snapshot.messages.map(row => row.systemCardType && (
         <SystemCard key={row.clientId} cardType={row.systemCardType} data={row.systemCardData} sessionId="fixture-lead" />
       ))}
     </div>
-  </OrcaTeamProgressViewContext.Provider>;
+  </OrcaTeamCardActionsContext.Provider>;
 }
 
 function makeV5ComparisonRun(scenario: string, viewId: string, translate: (key: string) => string) {
@@ -473,7 +473,7 @@ const capabilities = {
     ...model,
     displayName: model.name,
   })),
-  effortLevels: [],
+  effortLevels: [{ id: 'low', displayName: 'Low' }, { id: 'high', displayName: 'High' }],
   hasFastMode: false,
   supportsOrcaWorkerPermissionMode: true,
   permissionModes: [
@@ -591,7 +591,7 @@ void mountPage({
         getMicrophonePermissionCached: () => ({ ok: true, status: 'granted' }),
         onGlobalShortcutTrigger: subscription('shortcut'),
       } } : {}),
-      ghosts: { listSync: () => ({ ghosts: [] }) },
+      ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts') },
       deviceLink: {
         ...(newTask ? {
           getState: async () => ({ linkStatus: 'online' }),

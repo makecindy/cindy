@@ -6,6 +6,8 @@ import { messages, sessions } from './schema.js';
 const messageRowid = sql<number>`rowid`;
 
 export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
+  createdAt: number;
+  rowid: number;
   reason?: string;
   sourceUserClientId?: string | null;
   sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
@@ -14,7 +16,7 @@ export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
 } | null> {
   const db = getDbClient().drizzle;
   const [row] = await db
-    .select({ content: messages.content })
+    .select({ content: messages.content, createdAt: messages.createdAt, rowid: messageRowid })
     .from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'context_rebuild')))
     .orderBy(desc(messages.createdAt), desc(messageRowid))
@@ -29,6 +31,8 @@ export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
       sourceProviderId?: unknown;
     };
     return {
+      createdAt: row.createdAt,
+      rowid: row.rowid,
       reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
       sourceUserClientId:
         typeof parsed.sourceUserClientId === 'string' ? parsed.sourceUserClientId : null,

@@ -7,6 +7,8 @@ import {
   HOOK_MESSAGE_TYPES,
   HOOK_PROVIDERS,
   HOOK_PROTOCOL_VERSION,
+  MAX_ATTACHMENT_UPLOADS,
+  TELEGRAM_LOCAL_LIMIT,
   MAX_INTERACTION_BUTTONS,
   PROVIDER_BEHAVIOR_PROVIDERS,
   QUERY_KINDS,
@@ -200,7 +202,9 @@ const X_MEDIA_ID_RE = /^\d{1,19}$/;
 function validateAttachments(v: unknown, label: string): string | null {
   if (v === undefined) return null;
   if (!Array.isArray(v)) return `${label}.attachments must be an array when present`;
-  if (v.length > MAX_ATTACHMENTS) {
+  if (v.length > MAX_ATTACHMENT_UPLOADS + MAX_ATTACHMENTS) return 'too many outstanding attachment references';
+  const relay = label === 'turn.end' && v.some(a => isPlainObject(a) && (a.telegramUploadId !== undefined || a.attachmentUploadId !== undefined));
+  if (v.length > MAX_ATTACHMENTS && (!relay || v.filter(a => !isPlainObject(a) || !(a.telegramUploadId || a.attachmentUploadId)).length > MAX_ATTACHMENTS)) {
     return `${label}.attachments must have at most ${MAX_ATTACHMENTS} items`;
   }
   for (let i = 0; i < v.length; i++) {
@@ -212,6 +216,24 @@ function validateAttachments(v: unknown, label: string): string | null {
     if (!isNonEmptyString(a.mimeType)) {
       return `${label}.attachments[${i}].mimeType must be a non-empty string`;
     }
+    if (a.telegramDownload !== undefined) {
+      const ref = a.telegramDownload;
+      if (label !== 'task.dispatch' || a.dataBase64 !== '' || a.telegramUploadId !== undefined ||
+          a.attachmentUploadId !== undefined || !isPlainObject(ref) || typeof ref.id !== 'string' ||
+          !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(ref.id) ||
+          typeof ref.size !== 'number' || !Number.isSafeInteger(ref.size) || ref.size < 1 ||
+          ref.size > TELEGRAM_LOCAL_LIMIT) return 'invalid Telegram attachment download';
+      continue;
+    }
+    if (a.telegramUploadId !== undefined || a.attachmentUploadId !== undefined) {
+      const id = a.telegramUploadId ?? a.attachmentUploadId;
+      if ((a.telegramUploadId !== undefined && a.attachmentUploadId !== undefined)
+        || !relay || a.dataBase64 !== '' || typeof id !== 'string'
+        || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) {
+        return 'invalid attachment reference';
+      }
+      continue;
+    }
     if (!isNonEmptyString(a.dataBase64)) {
       return `${label}.attachments[${i}].dataBase64 must be a non-empty string`;
     }
@@ -219,10 +241,17 @@ function validateAttachments(v: unknown, label: string): string | null {
   return null;
 }
 
+function validFeishuGroup(v: unknown): boolean {
+  return isPlainObject(v) && typeof v.chatId === 'string' && /^oc_[a-zA-Z0-9_-]{1,124}$/.test(v.chatId)
+    && typeof v.mentioned === 'boolean' && typeof v.repliedToBot === 'boolean'
+    && typeof v.inThread === 'boolean' && (v.replyInThread === undefined || typeof v.replyInThread === 'boolean') && (v.chatMode === 'group' || v.chatMode === 'topic' || v.chatMode === null);
+}
+
 function validateSource(v: unknown): string | null {
   if (v === undefined) return null;
   if (!isPlainObject(v)) return 'task.dispatch.source must be an object when present';
   if (!isNonEmptyString(v.im)) return 'task.dispatch.source.im must be a non-empty string';
+  if (v.feishuGroup !== undefined && (v.im !== 'feishu' || !validFeishuGroup(v.feishuGroup))) return 'invalid Feishu group message context';
   if (v.xContext !== undefined) {
     const x = v.xContext;
     if (!isPlainObject(x) || !isNonEmptyString(x.requesterId) ||
@@ -291,6 +320,8 @@ function validateDispatch(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.prompt)) return 'task.dispatch.prompt must be a non-empty string';
   const optErr = validateDispatchOptions(p.options);
   if (optErr) return optErr;
+  if (Array.isArray(p.attachments) && p.attachments.some(a => isPlainObject(a) && a.telegramDownload !== undefined) &&
+      (!isPlainObject(p.source) || p.source.im !== 'telegram')) return 'invalid Telegram attachment provider';
   const attErr = validateAttachments(p.attachments, 'task.dispatch');
   if (attErr) return attErr;
   return validateSource(p.source);
@@ -981,7 +1012,12 @@ function validateProviderBindStatus(
   if (activeAttemptState && !isPositiveTimestamp(p.expiresAt)) {
     return `${label}.expiresAt must be non-null for active attempt state ${state}`;
   }
-  if (state === 'pending' && !isSafeHttpsUrl(p.connectUrl)) {
+  const codeOnlyPending =
+    state === 'pending' &&
+    (p.provider === 'wecom' || p.provider === 'dingtalk') &&
+    p.connectUrl === null &&
+    bindCode !== null;
+  if (state === 'pending' && !codeOnlyPending && !isSafeHttpsUrl(p.connectUrl)) {
     return `${label}.connectUrl must be a safe HTTPS URL when state is pending`;
   }
   if (state !== 'pending' && p.connectUrl !== null) {
@@ -1031,6 +1067,7 @@ function validateQueryRequest(p: Record<string, unknown>): string | null {
   ) {
     return 'query.request.recipient must be { scopeId, principalId } non-empty strings when present';
   }
+  if (p.kind === 'feishu-group-decision' && (!p.recipient || !validFeishuGroup(p.feishuGroup))) return 'invalid Feishu group decision request';
   if (p.kind === 'session-new') {
     if (!isPlainObject(p.sessionNew)) {
       return 'query.request.sessionNew must be an object when kind is session-new';
@@ -1153,6 +1190,10 @@ function validateQueryResponse(p: Record<string, unknown>): string | null {
   }
   if (kind === 'models') return validateAgentModels(p.agents);
   if (kind === 'sessions') return validateQuerySessions(p.sessions);
+  if (kind === 'feishu-group-decision') {
+    return ['legacy', 'ignore', 'origin', 'thread'].some(value => value === p.feishuGroupDecision)
+      ? null : 'invalid Feishu group decision response';
+  }
   return isNonEmptyString(p.sessionId)
     ? null
     : 'query.response.sessionId must be a non-empty string when kind is session-new';

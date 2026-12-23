@@ -100,8 +100,7 @@ html[data-winter-dragging], html[data-winter-dragging] * { cursor: grabbing !imp
 @media (prefers-reduced-motion: no-preference) {
   .winter-lid { transition: d .16s ease-out; }
   .winter-cat-ear { transition: --winter-pose .26s ease-out; }
-  .winter-eye-expression { animation: winter-blink 4.7s step-end infinite; }
-  @keyframes winter-blink { 91% { --winter-open: hidden; --winter-rest: visible; } 94% { --winter-open: visible; --winter-rest: hidden; } }
+  .winter-mascot[data-blinking] .winter-eye-expression { --winter-open: hidden; --winter-rest: visible; }
   .winter-mascot[data-bored] .winter-iris { animation: winter-bored-glance 6s ease-in-out; }
   @keyframes winter-bored-glance { 28%, 49% { --winter-pose: translateX(-1.1px); } 62%, 83% { --winter-pose: translateX(1.1px); } }
   .winter-mascot[data-bored] .winter-tail-sweep { animation: winter-lazy-tail 2.4s ease-in-out .6s; }

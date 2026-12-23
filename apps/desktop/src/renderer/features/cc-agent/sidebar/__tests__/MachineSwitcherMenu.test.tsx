@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   directory: [] as Array<{
     deviceId: string;
     name: string;
+    appVersion?: string;
     platform: string;
     online: boolean;
     isSelf: boolean;
@@ -162,6 +163,88 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
     __resetDeviceStatusModalStoreForTests();
     delete (window as { electronAPI?: unknown }).electronAPI;
     vi.clearAllMocks();
+  });
+
+  it('identifies same-name instances and selects the development instance by its own ID', async () => {
+    const release = { ...mocks.directory[0], name: 'Workstation', appVersion: '0.1.190' };
+    const development = { ...release, deviceId: 'dev-workstation-654321', appVersion: '0.0.0' };
+    mocks.directory = [release, development];
+    mocks.devices = [
+      { ...mocks.devices[0], name: release.name },
+      { ...mocks.devices[0], deviceId: development.deviceId, name: development.name },
+    ];
+
+    const menu = await openMenu();
+    expect(within(menu).getByRole('menuitemcheckbox', { name: /Workstation.*v0\.1\.190/ })).toBeTruthy();
+    const devRow = within(menu).getByRole('menuitemcheckbox', { name: /Workstation.*v0\.0\.0.*DEV/ });
+    fireEvent.click(devRow);
+    expect(mocks.select).toHaveBeenCalledWith([development.deviceId]);
+  });
+
+  it('distinguishes same-name remote desktop shortcuts and opens each selected full ID from the keyboard', async () => {
+    const user = userEvent.setup();
+    const release = { ...mocks.directory[0], deviceId: 'release-workstation-123456', name: 'Workstation', appVersion: '0.1.190' };
+    const development = { ...release, deviceId: 'dev-workstation-654321', appVersion: '0.0.0' };
+    mocks.directory = [release, development];
+    mocks.devices = mocks.directory.map(({ deviceId, name }) => ({
+      deviceId, name, status: 'connected', online: true,
+    }));
+
+    const menu = await openMenu();
+    const targets = [
+      { deviceId: release.deviceId, label: 'Workstation · v0.1.190', rowName: /Workstation.*v0\.1\.190/ },
+      { deviceId: development.deviceId, label: 'Workstation · v0.0.0 · DEV', rowName: /Workstation.*v0\.0\.0.*DEV/ },
+    ];
+    for (const [index, target] of targets.entries()) {
+      const row = within(index === 0 ? menu : await screen.findByRole('menu')).getByRole('menuitemcheckbox', {
+        name: target.rowName,
+      });
+      act(() => row.focus());
+      await user.keyboard('{ArrowRight}');
+      const button = within(row).getByRole('button', { name: `remoteDesktop.shortcut.open: ${target.label}` });
+      expect(document.activeElement).toBe(button);
+      await user.keyboard('{Enter}');
+      expect(mocks.openRemoteDesktop).toHaveBeenNthCalledWith(index + 1, {
+        deviceId: target.deviceId,
+        name: target.label,
+      });
+      if (index === 0) fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' });
+    }
+    expect(mocks.openRemoteDesktop).toHaveBeenCalledTimes(2);
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(mocks.toggle).not.toHaveBeenCalled();
+  });
+
+  it('同名同版本双 Dev 实例经鼠标点击快捷按钮打开各自实例标识与完整 ID', async () => {
+    const devA = {
+      ...mocks.directory[0],
+      deviceId: 'dev-instance-a-1111aaaaaa',
+      name: 'Workstation',
+      appVersion: '0.0.0',
+    };
+    const devB = { ...devA, deviceId: 'dev-instance-b-2222bbbbbb' };
+    mocks.directory = [devA, devB];
+    mocks.devices = mocks.directory.map(({ deviceId, name }) => ({
+      deviceId, name, status: 'connected', online: true,
+    }));
+
+    const menu = await openMenu();
+    const row = within(menu).getByRole('menuitemcheckbox', { name: /Workstation.*bbbbbb.*DEV/ });
+    const button = row.querySelector<HTMLButtonElement>('[data-machine-remote-desktop="true"]');
+    const label = 'Workstation · …bbbbbb · DEV';
+    expect(button?.getAttribute('aria-label')).toBe(`remoteDesktop.shortcut.open: ${label}`);
+
+    fireEvent.pointerDown(button!);
+    fireEvent.pointerUp(button!);
+    fireEvent.click(button!);
+
+    expect(mocks.openRemoteDesktop).toHaveBeenCalledExactlyOnceWith({
+      deviceId: devB.deviceId,
+      name: label,
+    });
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(mocks.toggle).not.toHaveBeenCalled();
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 
   it('底部不再渲染独立的「远程桌面」子菜单，点击底部入口直接打开设备弹窗面板，且勾选框位于左侧', async () => {

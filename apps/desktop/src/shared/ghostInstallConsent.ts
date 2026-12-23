@@ -153,6 +153,7 @@ export interface GhostInstallConsentRequest {
   target?: { namespace: string | null; sourceChanged: boolean; otherCopies: number; organizationIdentityUnavailable?: true };
   runningEngineTurnCount?: number;
   allowDeferAfterEngineTurns?: true;
+  allowAlwaysForForge?: true;
   facts: GhostInstallConsentFacts;
 }
 

@@ -12,12 +12,18 @@ export type ReviewRunStep =
   | { step: 'recover'; completedAt: number }
   | { step: 'release' };
 
+function dropListMessageCount(db: Database.Database, sessionId: string): void {
+  db.prepare('UPDATE sessions SET list_message_count = NULL WHERE id = ?').run(sessionId);
+}
+
 export function transitionReviewRun(db: Database.Database, r: ReviewStartReceipt, cmd: ReviewRunStep, leaseKey: string) {
   const key = [r.sourceSessionId, r.operationId];
   const terminal = ['completed', 'failed', 'interrupted'].includes(r.phase);
   if (cmd.step === 'release') {
     if (!terminal || !r.holderToken) return false;
-    db.prepare('DELETE FROM messages WHERE session_id=? AND client_id=? AND content=?').run(key[0], leaseKey, r.holderToken);
+    if (db.prepare('DELETE FROM messages WHERE session_id=? AND client_id=? AND content=?').run(key[0], leaseKey, r.holderToken).changes > 0) {
+      dropListMessageCount(db, key[0]);
+    }
     db.prepare('UPDATE review_start_receipts SET holder_token=NULL, revision=revision+1 WHERE source_session_id=? AND operation_id=?').run(...key);
     return true;
   }
@@ -60,6 +66,7 @@ export function transitionReviewRun(db: Database.Database, r: ReviewStartReceipt
       const origin = { kind: 'session', senderSessionId: r.sourceSessionId, senderMessageClientId: r.cardId, displayText: cmd.prompt };
       db.prepare(`INSERT INTO messages (id,session_id,client_id,role,content,created_at,agent_meta)
         VALUES (lower(hex(randomblob(16))),?,?,'user',?,?,?)`).run(r.childId, 'review-prompt:' + r.operationId, cmd.prompt, r.createdAt, JSON.stringify({ origin }));
+      dropListMessageCount(db, r.childId);
       db.prepare('UPDATE review_start_receipts SET publish_basis=? WHERE source_session_id=? AND operation_id=?').run(JSON.stringify(cmd.basis), ...key);
       phase = 'accepted';
     } else {
@@ -74,7 +81,9 @@ export function transitionReviewRun(db: Database.Database, r: ReviewStartReceipt
     }
     if (cmd.step === 'interrupt') {
       if (r.holderToken !== r.originalToken || (cmd.inactiveChildOnly && childExists())) return false;
-      db.prepare('DELETE FROM messages WHERE session_id=? AND client_id=? AND content=?').run(key[0], leaseKey, r.originalToken);
+      if (db.prepare('DELETE FROM messages WHERE session_id=? AND client_id=? AND content=?').run(key[0], leaseKey, r.originalToken).changes > 0) {
+        dropListMessageCount(db, key[0]);
+      }
       db.prepare('UPDATE review_start_receipts SET holder_token=NULL WHERE source_session_id=? AND operation_id=?').run(...key);
     }
     phase = cmd.step === 'finish' ? cmd.status : cmd.step === 'interrupt' ? 'failed' : 'interrupted';

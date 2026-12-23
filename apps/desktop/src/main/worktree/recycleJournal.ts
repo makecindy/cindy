@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, unlinkSync, watch, type BigIntStats } from 'node:fs';
+import { resolveApprovedUserDataRoot } from '../utils/approvedUserDataRoot.js';
 import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -216,16 +217,26 @@ async function withJournalDirectory<T>(base: string, directory: string, admit: (
   if (parts.includes('..') || path.isAbsolute(path.relative(base, directory))) throw new Error('Unexpected journal directory');
   const pins: ReturnType<typeof pinDirectory>[] = [];
   const names: string[] = [];
+  admit();
+  const initial = resolveApprovedUserDataRoot(base);
+  if (initial.status === 'missing' || initial.status === 'invalidated') throw new Error('Recycle journal directory changed');
+  const rootStat = () => {
+    if (initial.status !== 'approved') return lstatSync(base, { bigint: true, throwIfNoEntry: false });
+    const live = resolveApprovedUserDataRoot(base);
+    if (live.status !== 'approved' || live.configuredPath !== initial.configuredPath
+      || live.physicalPath !== initial.physicalPath || live.logicalStat.dev !== initial.logicalStat.dev
+      || live.logicalStat.ino !== initial.logicalStat.ino) throw new Error('Recycle journal directory changed');
+    return live.physicalStat;
+  };
   const check = () => {
     admit();
     for (const [index, name] of names.entries()) {
-      const stat = lstatSync(name, { bigint: true, throwIfNoEntry: false });
+      const stat = index === 0 ? rootStat() : lstatSync(name, { bigint: true, throwIfNoEntry: false });
       if (!stat?.isDirectory() || stat.ino !== pins[index].stat.ino || stat.dev !== pins[index].stat.dev)
         throw new Error('Recycle journal directory changed');
     }
   };
   try {
-    check();
     let current = base;
     pins.push(pinDirectory(base, base));
     names.push(base);

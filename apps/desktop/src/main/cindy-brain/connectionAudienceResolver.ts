@@ -1,4 +1,4 @@
-import { isValidGhostId, isValidGhostNetworkHostPattern } from '../../shared/ghost.js';
+import { ghostSecretExplicitInjectHosts, isValidGhostId, isValidGhostNetworkHostPattern } from '../../shared/ghost.js';
 import type { GhostInstallApproval, GhostManifest } from '../../shared/ghost.js';
 import {
   hasDeliveryNamespace,
@@ -124,7 +124,7 @@ export function declaredOidcTokenHosts(manifest: GhostManifest): string[] {
     ...new Set(
       (manifest.network?.secrets ?? [])
         .filter((secret) => secret.source === 'oidc-token')
-        .flatMap((secret) => secret.inject.hosts ?? [])
+        .flatMap((secret) => ghostSecretExplicitInjectHosts(secret.inject))
         .filter((host) => isValidGhostNetworkHostPattern(host) && !host.startsWith('*.') && !host.includes('://')),
     ),
   ];

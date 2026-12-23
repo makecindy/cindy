@@ -1,4 +1,4 @@
-import { botGroupInputElement, type BotGroupTextInput } from './botGroupTextInput';
+import { botGroupInputElement, type BotGroupMappedEdit, type BotGroupTextInput } from './botGroupTextInput';
 import {
   Fragment,
   useId,
@@ -229,13 +229,15 @@ export function useBotGroupMentionPicker({
     })) applyChoice(option, text, query.start, caret);
   };
 
-  const onChange = (value: string, edit?: { start: number; end: number; caret: number }) => {
+  const onChange = (value: string, edit?: { start: number; end: number; caret: number } | BotGroupMappedEdit) => {
     const nextCaret = edit?.caret ?? textareaRef.current?.selectionStart ?? value.length;
-    const editStart = edit?.start ?? Math.min(selectionRef.current.start, nextCaret);
-    const editEnd = edit?.end ?? selectionRef.current.end;
+    const mapped = edit && 'mapRange' in edit ? edit : undefined;
+    const range = edit && 'start' in edit ? edit : undefined;
+    const editStart = range?.start ?? Math.min(selectionRef.current.start, nextCaret);
+    const editEnd = range?.end ?? selectionRef.current.end;
     const previousText = textRef.current;
     textRef.current = value;
-    if (edit) pendingCaretRef.current = nextCaret;
+    if (edit && value !== previousText) pendingCaretRef.current = nextCaret;
     onTextChange(value);
     setTracked((current) =>
       retainBotGroupTrackedMentions(previousText, value, {
@@ -244,6 +246,7 @@ export function useBotGroupMentionPicker({
         tracked: current,
         editStart,
         editEnd,
+        mapRange: mapped?.mapRange,
       }),
     );
     selectionRef.current = { start: nextCaret, end: nextCaret };

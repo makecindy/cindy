@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { linkSync, truncateSync, unlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 const scope = vi.hoisted(() => ({ snapshot: null as unknown, row: {} as Record<string, unknown>, reply: null as { content: string } | null }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => scope.snapshot }));
-import { ReplyFileUnavailable } from '../chatServerReplyAttachments.js';
+import { finalizeInlineAttachmentLinks, mergeChatReplyAttachments, ReplyFileUnavailable, trimGroupReplyText } from '../chatServerReplyAttachments.js';
 import { messages } from '../../localDb/schema.js';
 import { prepareChatReplyFiles, readReplyFile } from '../chatServerReplyFiles.js';
 
@@ -26,6 +28,33 @@ describe('group reply file delivery', () => {
     scope.snapshot = { client: { drizzle: { select: () => ({ from: (table: unknown) => ({ where: () => ({ limit: async () => table === messages ? (scope.reply ? [scope.reply] : []) : [{ ...scope.row }] }) }) }) } } };
   });
   afterAll(async () => { await fs.rm(root, { recursive: true, force: true }); });
+
+  it('attaches originals in the group execution only when uploads, anchors and workspace match', async () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec("CREATE TABLE sessions(id TEXT, working_dir TEXT, remote_host_id TEXT, status TEXT, cleared_at INTEGER)");
+      db.exec("CREATE TABLE messages(session_id TEXT, role TEXT, client_id TEXT, tool_use_id TEXT, created_at INTEGER, content TEXT, agent_meta TEXT, rewind_at INTEGER)");
+      db.prepare("INSERT INTO sessions VALUES ('lane', ?, NULL, 'active', NULL)").run(work);
+      const add = db.prepare("INSERT INTO messages VALUES ('lane', ?, ?, 'tool', ?, ?, NULL, NULL)");
+      const url = 'xdt-file://local/?path=' + encodeURIComponent(pdf);
+      add.run('user', 'q', 1, 'start');
+      add.run('tool_use', 'u', 2, JSON.stringify({ toolName: 'mcp:cindy:deliver_files' }));
+      add.run('tool_result', 'r', 3, JSON.stringify({ ok: true, xdt_delivered_files: [{ url }] }));
+      add.run('assistant', 'a', 4, 'done');
+      scope.snapshot = { client: { drizzle: drizzle(db) } };
+      const prepare = (allow: boolean, input = 'q', original = work) =>
+        prepareChatReplyFiles('done', 'lane', () => {}, undefined, allow, original, { input, reply: 'a' });
+      const result = await prepare(true);
+      expect(result.text).toBe('done');
+      expect(result.attachments).toHaveLength(1);
+      expect((await result.attachments[0]!.readBytes!()).toString()).toContain('report');
+      expect((await prepare(false)).attachments).toHaveLength(0);
+      expect((await prepare(true, 'other')).attachments).toHaveLength(0);
+      expect((await prepare(true, 'q', root)).attachments).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
 
   it('delivers explicit PDF links once with their bytes and removes local links from the body', async () => {
     const url = pathToFileURL(pdf).href.replace(/^file:/, 'xdt-file:');
@@ -504,5 +533,57 @@ describe('group reply file delivery', () => {
     await fs.writeFile(pdf, '');
     await expect(readReplyFile(pdf, work, () => {})).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
     await expect(readReplyFile(work, root, () => {})).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+  });
+
+  it('builds inline attachment placeholders for uploaded files and finalizes them to cindy-attachment links', async () => {
+    const logFile = path.join(work, 'report.md');
+    const codeFile = path.join(work, 'app.ts');
+    await fs.writeFile(logFile, '# report');
+    await fs.writeFile(codeFile, 'export const ok = true;');
+    const source = [
+      '| 项 | 结果 |',
+      '| --- | --- |',
+      `| 报告 | [查看](<${pdf}>) |`,
+      `| 再次 | [重复](<${pdf}>) |`,
+      `| 日志 | [完整验收记录](./report.md) |`,
+      `| 代码 | [app.ts](./app.ts) |`,
+      `| 越界 | [私密](../private.pdf) |`,
+    ].join('\n');
+    const result = await prepareChatReplyFiles(source, 'lane', () => {});
+    expect(result.text).not.toContain('cindy-reply-ref://');
+    expect(result.inlineLinkedText).toBeDefined();
+    expect(result.attachments).toHaveLength(2);
+    const pdfRef = result.attachments[0]!.inlineRefKeys?.[0];
+    const logRef = result.attachments[1]!.inlineRefKeys?.[0];
+    expect(pdfRef).toBeTruthy();
+    expect(logRef).toBeTruthy();
+
+    const finalized = finalizeInlineAttachmentLinks(
+      result.inlineLinkedText!,
+      new Map([[pdfRef!, '60000000-0000-4000-8000-000000000001']]),
+    );
+    expect(finalized).toBe([
+      '| 项 | 结果 |',
+      '| --- | --- |',
+      '| 报告 | [查看](cindy-attachment://60000000-0000-4000-8000-000000000001) |',
+      '| 再次 | [重复](cindy-attachment://60000000-0000-4000-8000-000000000001) |',
+      '| 日志 | 完整验收记录 |',
+      '| 代码 | app.ts |',
+      '| 越界 | 私密 |',
+    ].join('\n'));
+    expect(finalizeInlineAttachmentLinks(result.inlineLinkedText!, new Map())).toBe(result.text);
+  });
+
+  it('preserves inline ref keys when a linked file merges with an embedded image and trims dangling links', async () => {
+    const result = await prepareChatReplyFiles(`[查看](<${pdf}>)`, 'lane', () => {});
+    const realPdf = await fs.realpath(pdf);
+    const merged = mergeChatReplyAttachments(
+      [{ id: 'img', name: 'shot.png', category: 'image', mimeType: 'image/png', size: 1, url: 'cindy-media://blobs/a.png', path: null, sourcePaths: [realPdf] }],
+      result.attachments,
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.inlineRefKeys).toEqual(result.attachments[0]!.inlineRefKeys);
+    const clipped = trimGroupReplyText('前缀 [查看](cindy-attachment://60000000-0000-4000-8000-000000000001)', 32);
+    expect(clipped).toBe('前缀 查看');
   });
 });
