@@ -842,6 +842,7 @@ import {
   publishedRouteModelsForGhost,
 } from './ghostRuntimeQueriesCore.js';
 import { GhostConfirmSlot } from './confirmSlot.js';
+import { RemoteGhostCallTracker } from './remoteGhostCallBase.js';
 import {
   type GhostConfirmDialogBridge,
   type GhostConfirmPush,
@@ -5055,12 +5056,30 @@ function ensureForgeOidcInstallConfirmBridge() {
   );
 }
 
+let remoteGhostCallTrackerSingleton: RemoteGhostCallTracker | null = null;
+
+export function getRemoteGhostCallTracker(): RemoteGhostCallTracker {
+  if (!remoteGhostCallTrackerSingleton) {
+    remoteGhostCallTrackerSingleton = new RemoteGhostCallTracker();
+  }
+  return remoteGhostCallTrackerSingleton;
+}
+
 export function getGhostConfirmSlot(): GhostConfirmSlot {
   if (!confirmSlotSingleton) {
     const bridge = ensureGhostConfirmDialogBridge();
     confirmSlotSingleton = new GhostConfirmSlot({
       beginOperation: id => pluginRetirement.begin(id),
       getGhost: findGhostForInstanceId,
+      isRemoteCallActive: (id, callId) =>
+        getRemoteGhostCallTracker().isRemoteExecution(
+          id,
+          callId,
+          (ghostId, localCallId) => {
+            const sig = getGhostPipeDispatcher().getPendingCallSignal(ghostId, localCallId);
+            return Boolean(sig && !sig.aborted);
+          },
+        ),
       showConfirm: (params) => params.mobilePageId
         ? (mobilePluginPages?.confirm(params.mobilePageId, params) ?? Promise.reject(new Error('PLUGIN_PAGE_UNAVAILABLE')))
         : bridge.request({
@@ -5200,6 +5219,15 @@ export function getGhostFormSlot(): GhostFormSlot {
     formSlotSingleton = new GhostFormSlot({
       beginOperation: id => pluginRetirement.begin(id),
       getGhost: findGhostForInstanceId,
+      isRemoteCallActive: (id, callId) =>
+        getRemoteGhostCallTracker().isRemoteExecution(
+          id,
+          callId,
+          (ghostId, localCallId) => {
+            const sig = getGhostPipeDispatcher().getPendingCallSignal(ghostId, localCallId);
+            return Boolean(sig && !sig.aborted);
+          },
+        ),
       hasFocusedWindow: () => focusedTrustedWindow() !== null,
       showForm: (params) => bridge.request(params),
       log,
@@ -5294,6 +5322,15 @@ export function getGhostPickSlot(): GhostPickSlot {
       holdCall: (id, callId, budget) => getGhostPipeDispatcher().holdCall(id, callId, budget),
       releaseCall: (id, callId) => getGhostPipeDispatcher().releaseCall(id, callId),
       getGhost: findGhostForInstanceId,
+      isRemoteCallActive: (id, callId) =>
+        getRemoteGhostCallTracker().isRemoteExecution(
+          id,
+          callId,
+          (ghostId, localCallId) => {
+            const sig = getGhostPipeDispatcher().getPendingCallSignal(ghostId, localCallId);
+            return Boolean(sig && !sig.aborted);
+          },
+        ),
       getMutationTarget: ghostInstallMutationTargetFor,
       issueDirectory: async (id, selected, assertCurrent) => {
         const directory = await fs.promises.realpath(selected), managed = await fs.promises.realpath(app.getPath('userData'));
@@ -12567,6 +12604,31 @@ function broadcastGhostProvisioning(active: boolean): void {
   broadcastGhostWindowPush('ghosts:provisioning', { active });
 }
 
+const localPluginCatalogChangeListeners = new Set<() => void>();
+
+export function onLocalPluginCatalogChange(listener: () => void): () => void {
+  localPluginCatalogChangeListeners.add(listener);
+  const offSetup = getGhostSetupChangeBus().subscribeAny(() => {
+    try {
+      listener();
+    } catch {
+    }
+  });
+  return () => {
+    localPluginCatalogChangeListeners.delete(listener);
+    offSetup();
+  };
+}
+
+function notifyLocalPluginCatalogChangeListeners(): void {
+  for (const listener of localPluginCatalogChangeListeners) {
+    try {
+      listener();
+    } catch {
+    }
+  }
+}
+
 export function republishGhostRoster(opts?: { projectionOnly?: boolean }): void {
   if (opts?.projectionOnly && !managerSingleton) return;
   broadcastGhostsChanged(getGhostManager().list(), false, opts);
@@ -12579,6 +12641,7 @@ function broadcastGhostsChanged(
     projectionOnly?: boolean;
   },
 ): void {
+  notifyLocalPluginCatalogChangeListeners();
   if (!opts?.projectionOnly) {
     invalidatePluginUsageEnabledSample();
     setRuntimePluginDefaultsFrom(ghosts);

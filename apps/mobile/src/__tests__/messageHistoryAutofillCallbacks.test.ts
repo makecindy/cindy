@@ -2,13 +2,15 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { shouldAutoLoadEarlier } from '@/session/messageScroll';
+import { isMobileHistoryAnchorSettled, mobileHistoryAnchorCorrectionStatus } from '@/session/messageHistoryAnchor';
+import { MOBILE_ANCHOR_VERIFY_TOLERANCE, shouldAutoLoadEarlier } from '@/session/messageScroll';
 
 const source = ts.createSourceFile('renderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let callbackSource = '';
 let progressKeySource = '';
+let anchorRestoreSource = '';
 const pagingCallbacks = new Map<string, string>();
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)
@@ -18,6 +20,10 @@ function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'attemptAutoLoadEarlier'
     && node.initializer && ts.isCallExpression(node.initializer)) {
     callbackSource = node.initializer.arguments[0].getText(source);
+  }
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'scheduleHistoryAnchorRestore'
+    && node.initializer && ts.isCallExpression(node.initializer)) {
+    anchorRestoreSource = node.initializer.arguments[0].getText(source);
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'historyProgressKey'
     && node.initializer) {
@@ -220,12 +226,13 @@ return { requestLoadEarlier, flushQueuedLoadEarlier };`)(...Object.values(bindin
 });
 
 describe('history pagination across interrupted gestures', () => {
-  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
   function fixture(pageCommitted: boolean, promiseSettled = true, eol = '\n') {
     vi.useFakeTimers();
     vi.stubGlobal('requestAnimationFrame', (fn: () => void) => setTimeout(fn, 16));
     vi.stubGlobal('cancelAnimationFrame', (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
-    const transaction = { generation: 1, pageCommitted, promiseSettled, userHandoffPending: false,
+    const transaction = { generation: 1, anchor: null as { key: string; viewportOffset: number } | null,
+      pageCommitted, promiseSettled, userHandoffPending: false,
       userControlledAfterCommit: false, userControlledDuringRequest: false, anchorStable: false,
       pendingCorrection: null, verifyDeadlineAt: 0, continueAfterRegroup: false, userInitiated: true };
     const bindings: Record<string, any> = {
@@ -269,6 +276,69 @@ describe('history pagination across interrupted gestures', () => {
     };
     return { bindings, transaction, callbacks, setVisible };
   }
+  function correctionFixture() {
+    const h = fixture(true);
+    const screen = { offsetY: 0, target: 700 };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    h.bindings.isDraggingRef.current = false;
+    h.bindings.historyTouchStartYRef.current = null;
+    if (!anchorRestoreSource) throw new Error('Missing production anchor restore');
+    const nativeScrollEventSequenceRef = { current: 0 };
+    const environment = {
+      historyPositioningRef: h.bindings.historyPositioningRef,
+      historyPrependTransactionRef: h.bindings.historyPrependTransactionRef,
+      historyAnchorVerifyFrameRef: h.bindings.historyAnchorVerifyFrameRef,
+      MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR: true,
+      MOBILE_HISTORY_ANCHOR_VERIFY_MAX_MS: 3000,
+      MOBILE_HISTORY_ANCHOR_VERIFY_MAX_FRAMES: 180,
+      MOBILE_HISTORY_ANCHOR_STABLE_FRAMES: 2,
+      MOBILE_ANCHOR_VERIFY_TOLERANCE,
+      isMobileHistoryAnchorSettled,
+      mobileHistoryAnchorCorrectionStatus,
+      markMobileMvcpSettle: vi.fn(),
+      getCurrentHistoryTopOffsetAdjustment: () => 0,
+      listRef: { current: { getState: () => ({}) } },
+      resolveMobileMessageHistoryAnchorOffset: () => screen.target,
+      scrollMetricsRef: { current: screen },
+      nativeScrollEventSequenceRef,
+      scrollToOffsetProgrammatically: (offset: number) => {
+        screen.offsetY = offset;
+        nativeScrollEventSequenceRef.current += 1;
+      },
+      maybeFinishHistoryPrependTransaction: (generation: number) => (
+        h.callbacks().maybeFinishHistoryPrependTransaction(generation)
+      ),
+    };
+    h.transaction.anchor = { key: 'reading', viewportOffset: 15 };
+    h.bindings.scheduleHistoryAnchorRestore = new Function(...Object.keys(environment),
+      ts.transpileModule(`return ${anchorRestoreSource};`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022 },
+      }).outputText)(...Object.values(environment));
+    return { ...h, screen, warn };
+  }
+  it('keeps correcting the reading position when the arriving page replaces the paging callbacks', () => {
+    const h = correctionFixture();
+    h.bindings.scheduleHistoryAnchorRestore(1);
+    expect(h.screen.offsetY).toBe(700);
+    h.setVisible(true);
+    h.screen.target = 1025;
+    vi.advanceTimersByTime(16 * 6);
+    expect(h.screen.offsetY).toBe(1025);
+    expect(h.bindings.readingOlderRef.current).toBe(false);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+  it('gives the correction a fresh time limit after the task was hidden past the old one', () => {
+    const h = correctionFixture();
+    h.bindings.scheduleHistoryAnchorRestore(1);
+    h.setVisible(false);
+    vi.advanceTimersByTime(10_000);
+    h.screen.target = 1025;
+    h.setVisible(true);
+    vi.advanceTimersByTime(16 * 6);
+    expect(h.screen.offsetY).toBe(1025);
+    expect(h.bindings.readingOlderRef.current).toBe(false);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
   it.each([true, false].flatMap(committed => ['\n', '\r\n'].map(eol => ({ committed, eol }))))(
     'resumes a handed-off page after hiding (committed=$committed, eol=$eol)', ({ committed, eol }) => {
     const h = fixture(committed, true, eol);
