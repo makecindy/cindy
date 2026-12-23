@@ -367,6 +367,7 @@ export async function buildPage(definition, overlay, engine = 'electron') {
     ...common(definition, [workerModules(definition, overlay, workerInputs, workerOutputs), viteSourceModules(overlay), boundaries(stubTable(definition), replaced, overlay)], overlay),
     stdin: { contents, resolveDir: root, sourcefile: 'ui-page-entry.ts', loader: 'ts' },
     entryNames: 'page',
+    ...(definition.splitChunks ? { splitting: true, chunkNames: 'assets/[name]-[hash]' } : {}),
     minifyWhitespace: engine === 'chromium',
   });
   const inputs = [...new Set([...Object.keys(result.metafile.inputs)

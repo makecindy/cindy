@@ -80,6 +80,19 @@ mountPage({ render: () => <div>Endpoint adapter ready</div> });`);
   assert.equal(result.code, 0, result.stderr + result.stdout);
 });
 
+test('split UI pages keep lazy imports as loadable assets', async () => {
+  const lazy = path.join(dir, 'lazy-feature.ts');
+  await writeFile(lazy, "export const label = 'deferred fixture marker';");
+  const file = await entry('split-page', "void import('./lazy-feature').then(m => console.log(m.label));");
+  const bundle = await buildPage({ ...adhocPage(file), splitChunks: true });
+  const script = bundle.files.get('/page.js').body.toString();
+  const chunk = [...bundle.files].find(([name]) => name.startsWith('/assets/lazy-feature-'));
+  assert.ok(chunk && script.includes(chunk[0]));
+  assert.ok(!script.includes('deferred fixture marker'));
+  assert.ok(chunk[1].body.toString().includes('deferred fixture marker'));
+  assert.ok(bundle.fingerprints.has(lazy));
+});
+
 test('runs a secure UI page with native crypto.randomUUID', async () => {
   const file = await entry('web-crypto', `
 const id = crypto.randomUUID();
