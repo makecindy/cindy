@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
+import { getDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import type { StartupInterruptedAutoResumeRunner, StartupInterruptedAutoResumeSummary } from '../startupInterruptedAutoResume.js';
 
 interface StartupInterruptedEntry {
@@ -8,6 +10,7 @@ interface StartupInterruptedEntry {
   start(): Promise<StartupInterruptedAutoResumeSummary>;
   getRunner(): StartupInterruptedAutoResumeRunner;
   noteDirectUserInput(id: string): void;
+  noteStartupUserInput(id: string, text: string, clientId?: string, isCurrent?: () => boolean): Promise<void> | undefined;
 }
 
 export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): StartupInterruptedEntry {
@@ -31,8 +34,15 @@ export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): 
       + (source.slice(settingsStart, settingsEnd) + source.slice(runStart, runEnd)).replaceAll('export function ', 'function ')
       + 'return {online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery,'
       + 'start: runStartupInterruptedAutoResumeForActiveOwner, getRunner: () => activeStartupAutoResumeRunner,'
-      + 'noteDirectUserInput: id => startupAutoResumeState?.onDirectUserInput?.(id)};',
+      + 'noteDirectUserInput: id => startupAutoResumeState?.onDirectUserInput?.(id),'
+      + 'noteStartupUserInput: (id, ...args) => typeof noteStartupUserInput === "function" ? '
+      + 'noteStartupUserInput(id, ...args) : undefined};',
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
-  return new Function(...Object.keys(bindings), program)(...Object.values(bindings)) as StartupInterruptedEntry;
+  const ports = {
+    getDeviceLinkInvokeContext, isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText,
+    getPersistedInputClientIds: async () => new Set<string>(),
+    ...bindings,
+  };
+  return new Function(...Object.keys(ports), program)(...Object.values(ports)) as StartupInterruptedEntry;
 }

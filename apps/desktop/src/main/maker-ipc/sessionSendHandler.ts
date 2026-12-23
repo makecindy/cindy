@@ -16,7 +16,12 @@ export interface MakerSessionSendHandlerDeps<TResult = unknown> {
     sendOpts?: unknown,
   ): TResult | Promise<TResult>;
   captureNewInput?: () => () => void;
-  onDirectUserInput?(sessionId: string): void;
+  onDirectUserInput?(
+    sessionId: string,
+    text: string,
+    sendOpts: unknown,
+    boundary: MainOwnedInputBoundaryStamp | undefined,
+  ): void | Promise<void>;
   assertRemoteInputControlBoundary?(
     sessionId: string,
     opts: unknown,
@@ -49,9 +54,12 @@ export function registerMakerSessionSendHandler<TResult>(
           : message && typeof message === 'object' && 'type' in message && message.type === 'user' && 'content' in message
             ? message.content
             : undefined;
-        if ((typeof content === 'string' || Array.isArray(content))
-          && !isSyntheticTriggerText(extractPlainText(content))) {
-          deps.onDirectUserInput(sessionId);
+        if (typeof content === 'string' || Array.isArray(content)) {
+          const text = extractPlainText(content);
+          if (!isSyntheticTriggerText(text)) {
+            await deps.onDirectUserInput(sessionId, text, sendOpts, mainOwnedBoundaryStamp);
+            check?.();
+          }
         }
       }
       return await deps.sendToAgentAccepted(
