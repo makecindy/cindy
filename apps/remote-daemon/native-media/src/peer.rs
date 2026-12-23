@@ -4073,7 +4073,7 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
             .expect("answer contains m=audio");
         assert!(audio_section.contains("a=inactive"), "{audio_section}");
 
-        let custom_opus_offer = {
+        let make_custom_opus_offer = |payload_type: u8| async move {
             let mut me = MediaEngine::default();
             me.register_codec(
                 webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecParameters {
@@ -4098,7 +4098,7 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
                         sdp_fmtp_line: "minptime=20;useinbandfec=1".to_owned(),
                         ..Default::default()
                     },
-                    payload_type: 111,
+                    payload_type,
                     ..Default::default()
                 },
                 RTPCodecType::Audio,
@@ -4156,16 +4156,172 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
             sdp
         };
 
-        let custom_answer = host
+        for (payload_type, offer) in [
+            (109, make_custom_opus_offer(109).await),
+            (111, make_custom_opus_offer(111).await),
+        ] {
+            let custom_answer = host
+                .handle_offer(
+                    format!("lease-custom-opus-{payload_type}"),
+                    None,
+                    offer,
+                    vec![],
+                    false,
+                    VideoSettings {
+                        fps: 15,
+                        quality: "auto".to_string(),
+                        audio: true,
+                    },
+                    false,
+                    false,
+                    Some(VideoSourceConfig::Synthetic {
+                        width: 320,
+                        height: 180,
+                        fps: 15,
+                        audio: true,
+                    }),
+                )
+                .await
+                .expect("custom Opus fmtp must negotiate cleanly");
+            let custom_audio = custom_answer
+                .split("m=audio")
+                .nth(1)
+                .and_then(|rest| rest.split("m=").next())
+                .expect("answer contains m=audio");
+            assert!(custom_audio.contains("a=sendonly"), "{custom_audio}");
+            assert!(custom_audio.contains("opus/48000/2"), "{custom_audio}");
+            assert!(
+                custom_audio.contains(&format!("a=fmtp:{payload_type} minptime=20;useinbandfec=1")),
+                "{custom_audio}"
+            );
+        }
+
+        host.stop(None, "test-done").await;
+    }
+
+    #[derive(Debug)]
+    struct Fb1353AudioLoopback {
+        answer_sections: Vec<String>,
+        bindings: Vec<String>,
+        received_packets: usize,
+        max_rms: f32,
+    }
+
+    fn fb1353_audio_sections(sdp: &str) -> Vec<String> {
+        sdp.split("m=audio")
+            .skip(1)
+            .map(|rest| rest.split("\r\nm=").next().unwrap_or(rest).to_owned())
+            .collect()
+    }
+
+    fn fb1353_replace_first_audio(sdp: &mut String, from: &str, to: &str) {
+        let start = sdp.find("m=audio").expect("audio section");
+        let offset = sdp[start..].find(from).expect("audio attribute");
+        let begin = start + offset;
+        sdp.replace_range(begin..begin + from.len(), to);
+    }
+
+    async fn fb1353_multiaudio_case(first_mode: &str) -> Result<Fb1353AudioLoopback> {
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let (failure_tx, _failures) = mpsc::unbounded_channel();
+        let mut host = MediaHost::new(events_tx, failure_tx);
+
+        let mut viewer_me = MediaEngine::default();
+        viewer_me.register_default_codecs()?;
+        let viewer_reg = register_default_interceptors(Registry::new(), &mut viewer_me)?;
+        let viewer_api = APIBuilder::new()
+            .with_media_engine(viewer_me)
+            .with_interceptor_registry(viewer_reg)
+            .with_setting_engine(IceMode::current().settings())
+            .build();
+        let viewer_pc = Arc::new(
+            viewer_api
+                .new_peer_connection(RTCConfiguration {
+                    bundle_policy: RTCBundlePolicy::MaxBundle,
+                    ..Default::default()
+                })
+                .await?,
+        );
+        let _dc = viewer_pc.create_data_channel("input-v1", None).await?;
+        viewer_pc
+            .add_transceiver_from_kind(
+                RTPCodecType::Video,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await?;
+        let first_audio = viewer_pc
+            .add_transceiver_from_kind(
+                RTPCodecType::Audio,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await?;
+        viewer_pc
+            .add_transceiver_from_kind(
+                RTPCodecType::Audio,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await?;
+        if first_mode == "inactive" {
+            first_audio
+                .set_direction(RTCRtpTransceiverDirection::Inactive)
+                .await;
+        }
+
+        let (audio_tx, mut audio_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        viewer_pc.on_track(Box::new(move |track, _, _| {
+            let audio_tx = audio_tx.clone();
+            Box::pin(async move {
+                if track.kind() != RTPCodecType::Audio {
+                    return;
+                }
+                let mut buf = vec![0u8; 4096];
+                for _ in 0..8 {
+                    if let Ok((pkt, _)) = track.read(&mut buf).await {
+                        let _ = audio_tx.send(pkt.payload.to_vec());
+                    }
+                }
+            })
+        }));
+
+        let offer = viewer_pc.create_offer(None).await?;
+        let mut gather = viewer_pc.gathering_complete_promise().await;
+        viewer_pc.set_local_description(offer).await?;
+        tokio::time::timeout(Duration::from_secs(3), gather.recv())
+            .await
+            .context("viewer ICE gathering timed out")?;
+        let mut offer_sdp = viewer_pc
+            .local_description()
+            .await
+            .ok_or_else(|| anyhow!("missing viewer offer"))?
+            .sdp;
+        match first_mode {
+            "port0" => fb1353_replace_first_audio(&mut offer_sdp, "m=audio 9", "m=audio 0"),
+            "sendonly" => {
+                fb1353_replace_first_audio(&mut offer_sdp, "a=recvonly", "a=sendonly")
+            }
+            "inactive" => {}
+            _ => return Err(anyhow!("unknown first audio mode: {first_mode}")),
+        }
+        let lease = format!("fb1353-multiaudio-{first_mode}");
+        let answer_sdp = host
             .handle_offer(
-                "lease-custom-opus".to_string(),
+                lease.clone(),
                 None,
-                custom_opus_offer,
+                offer_sdp,
                 vec![],
                 false,
                 VideoSettings {
                     fps: 15,
-                    quality: "auto".to_string(),
+                    quality: "auto".to_owned(),
                     audio: true,
                 },
                 false,
@@ -4177,17 +4333,122 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
                     audio: true,
                 }),
             )
+            .await?;
+        let answer_sections = fb1353_audio_sections(&answer_sdp);
+        let mut bindings = Vec::new();
+        for transceiver in host
+            .sessions
+            .get(&lease)
+            .ok_or_else(|| anyhow!("missing MediaHost session"))?
+            .pc
+            .get_transceivers()
             .await
-            .expect("custom Opus fmtp must negotiate cleanly");
-        let custom_audio = custom_answer
-            .split("m=audio")
-            .nth(1)
-            .and_then(|rest| rest.split("m=").next())
-            .expect("answer contains m=audio");
-        assert!(custom_audio.contains("a=sendonly"), "{custom_audio}");
-        assert!(custom_audio.contains("opus/48000/2"), "{custom_audio}");
+            .into_iter()
+            .filter(|transceiver| transceiver.kind() == RTPCodecType::Audio)
+        {
+            let sender_track = transceiver
+                .sender()
+                .await
+                .track()
+                .await
+                .map(|track| track.id().to_owned())
+                .unwrap_or_else(|| "<none>".to_owned());
+            bindings.push(format!(
+                "mid={} direction={:?} current={:?} sender_track={sender_track}",
+                transceiver
+                    .mid()
+                    .map(|mid| mid.to_string())
+                    .unwrap_or_else(|| "<none>".to_owned()),
+                transceiver.direction(),
+                transceiver.current_direction(),
+            ));
+        }
+
+        viewer_pc
+            .set_remote_description(RTCSessionDescription::answer(answer_sdp)?)
+            .await?;
+        let mut decoder = rusty_opus::OpusDecoder::new(
+            crate::audio_encoder::AUDIO_SAMPLE_RATE as i32,
+            crate::audio_encoder::AUDIO_CHANNELS,
+        )?;
+        let mut pcm = vec![0.0_f32; crate::audio_encoder::AUDIO_FRAME_FLOATS];
+        let mut received_packets = 0usize;
+        let mut max_rms = 0.0_f32;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while received_packets < 5 && tokio::time::Instant::now() < deadline {
+            if let Ok(Some(payload)) =
+                tokio::time::timeout(Duration::from_millis(500), audio_rx.recv()).await
+            {
+                let samples = decoder.decode(
+                    &payload,
+                    crate::audio_encoder::AUDIO_FRAME_SAMPLES,
+                    &mut pcm,
+                )?;
+                assert_eq!(samples, crate::audio_encoder::AUDIO_FRAME_SAMPLES);
+                let energy: f32 = pcm.iter().map(|sample| sample * sample).sum();
+                max_rms = max_rms.max((energy / pcm.len() as f32).sqrt());
+                received_packets += 1;
+            }
+        }
 
         host.stop(None, "test-done").await;
+        let _ = viewer_pc.close().await;
+        Ok(Fb1353AudioLoopback {
+            answer_sections,
+            bindings,
+            received_packets,
+            max_rms,
+        })
+    }
+
+    #[tokio::test]
+    async fn handle_offer_uses_later_usable_audio_section() -> Result<()> {
+        for first_mode in ["port0", "inactive", "sendonly"] {
+            let result = fb1353_multiaudio_case(first_mode).await?;
+            assert_eq!(result.answer_sections.len(), 2, "{first_mode}");
+            assert_eq!(
+                result
+                    .answer_sections
+                    .iter()
+                    .filter(|section| section.contains("a=inactive"))
+                    .count(),
+                1,
+                "{first_mode}: {:?}",
+                result.answer_sections
+            );
+            assert_eq!(
+                result
+                    .answer_sections
+                    .iter()
+                    .filter(|section| section.contains("a=sendonly"))
+                    .count(),
+                1,
+                "{first_mode}: {:?}",
+                result.answer_sections
+            );
+            assert_eq!(
+                result
+                    .bindings
+                    .iter()
+                    .filter(|binding| binding.contains("sender_track=cindy-desktop-audio"))
+                    .count(),
+                1,
+                "{first_mode}: {:?}",
+                result.bindings
+            );
+            assert!(
+                result.received_packets >= 5,
+                "{first_mode} received {} packets with max_rms {}",
+                result.received_packets,
+                result.max_rms
+            );
+            assert!(
+                result.max_rms > 0.1,
+                "{first_mode} received a silent tone with max_rms {}",
+                result.max_rms
+            );
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "windows")]
