@@ -28547,7 +28547,7 @@
     "strategy": {
       "expiring": {
         "title": "Automatisch",
-        "hint": "Nutzt zuerst das Abo-Kontingent, von dem viel übrig ist und das bald zurückgesetzt wird, damit nichts verfällt. Quellen ohne lesbares Kontingent kommen danach."
+        "hint": "Bevorzugt Abos mit mehr verbleibendem Kontingent und baldigem Zurücksetzen und berücksichtigt auch die aktuelle Auslastung. Manche Gruppen wählen auch Quellen mit unbekanntem Kontingent."
       },
       "order": {
         "title": "Der Reihe nach",

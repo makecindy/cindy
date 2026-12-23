@@ -28493,7 +28493,7 @@
     "strategy": {
       "expiring": {
         "title": "Yang hampir kedaluwarsa dulu",
-        "hint": "Kuota langganan yang masih banyak dan hampir di-reset dipakai lebih dulu agar tidak terbuang; sumber yang kuotanya tidak terbaca ada di belakang."
+        "hint": "Mengutamakan langganan dengan sisa kuota lebih banyak dan waktu reset lebih dekat, serta mempertimbangkan beban saat ini. Beberapa grup juga dapat memilih sumber yang kuotanya tidak diketahui."
       },
       "order": {
         "title": "Berurutan",

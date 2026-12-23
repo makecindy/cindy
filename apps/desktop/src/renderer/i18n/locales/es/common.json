@@ -28885,7 +28885,7 @@
     "strategy": {
       "expiring": {
         "title": "Automático",
-        "hint": "Usa primero la cuota de suscripción que más sobra y que está a punto de restablecerse, para no desperdiciarla. Las fuentes sin cuota legible van después."
+        "hint": "Da prioridad a las suscripciones con más cuota restante y un restablecimiento más próximo, y también tiene en cuenta la carga actual. Algunos grupos también pueden elegir fuentes con cuota desconocida."
       },
       "order": {
         "title": "En orden",

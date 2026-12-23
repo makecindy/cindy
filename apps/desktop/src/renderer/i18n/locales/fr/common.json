@@ -28885,7 +28885,7 @@
     "strategy": {
       "expiring": {
         "title": "Automatique",
-        "hint": "Utilise d'abord le quota d'abonnement le plus fourni et sur le point d'être réinitialisé, pour ne rien perdre. Les sources sans quota lisible passent après."
+        "hint": "Privilégie les abonnements avec plus de quota restant et une réinitialisation plus proche, en tenant aussi compte de la charge actuelle. Certains groupes peuvent aussi choisir des sources dont le quota est inconnu."
       },
       "order": {
         "title": "Dans l'ordre",
