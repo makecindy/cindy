@@ -1861,7 +1861,10 @@ function computeMerged(): Catalog {
           const nextInput = supportsImageInput
             ? [...new Set([...input, 'image'])]
             : input.filter((modality) => modality !== 'image');
-          return { ...modalities, input: nextInput };
+          const output = modalities?.output
+            ?? (mediaModel.mode === 'image_generation' ? ['image']
+              : mediaModel.mode === 'video_generation' ? ['video'] : undefined);
+          return output ? { input: nextInput, output } : undefined;
         })();
     return {
       ...(identity ? localOverrides.baseModels?.[identity] : {}),
