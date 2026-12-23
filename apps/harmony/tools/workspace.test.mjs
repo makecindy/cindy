@@ -3793,6 +3793,76 @@ for (const stage of ['roster', 'thread', 'failed thread', 'draft']) {
   });
 }
 
+for (const stage of ['roster', 'thread', 'group already open', 'connecting', 'lookup failure']) {
+  test('Harmony newer chat notification supersedes a pending home companion selection (' + stage + ')', async t => {
+    const { app, hub, buddy, group, target, thread, calls } = await linkedNotificationFixture(t);
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    const wait = () => { started.resolve(); return release.promise; };
+    if (stage === 'connecting') {
+      app.state.linked = false;
+      app.home.sync = async () => {};
+      app.home.load = wait;
+    } else {
+      const invoke = app.client.invoke;
+      app.client.invoke = async (device, request) => {
+        if (request.channel === 'maker:remote-resources:get') {
+          await wait();
+          if (stage === 'lookup failure') throw new Error('stale companion lookup');
+        }
+        return invoke(device, request);
+      };
+    }
+    const opening = app.openCompanion(buddy.key);
+    await started.promise;
+    const loading = Promise.withResolvers(), resume = Promise.withResolvers();
+    const api = hub.api;
+    hub.api = async (path, body) => {
+      if (stage === 'thread' ? path.endsWith('/messages/' + thread) : path === '/me') {
+        loading.resolve();
+        await resume.promise;
+      }
+      return api(path, body);
+    };
+    app.external({ target: { ...target, thread: stage === 'thread' ? thread : '' } });
+    const flight = app.openNotification();
+    await loading.promise;
+    if (stage === 'group already open') {
+      resume.resolve();
+      await flight;
+    }
+    release.resolve();
+    await opening;
+    if (stage !== 'group already open') {
+      resume.resolve();
+      await flight;
+    }
+    assert.ok(!calls.some(call => call.channel === 'device-link:subscribe'));
+    if (stage === 'connecting') assert.ok(!calls.some(call => call.channel === 'maker:remote-resources:get'));
+    assert.equal(app.state.cloudCompanion.id, group);
+    assert.equal(app.state.cloudThread, stage === 'thread' ? thread : '');
+    assert.equal(app.state.notificationRevision, 1);
+    assert.equal(app.state.error, '');
+  });
+}
+
+test('Harmony keeps a later home companion selection and reports its own lookup errors', async t => {
+  const { app, hub, buddy, target } = await linkedNotificationFixture(t);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const refresh = hub.refresh.bind(hub);
+  hub.refresh = async () => { started.resolve(); await resume.promise; return refresh(); };
+  app.external({ target });
+  const flight = app.openNotification();
+  await started.promise;
+  await app.openCompanion(buddy.key);
+  resume.resolve();
+  await flight;
+  assert.equal(app.state.taskCompanion.key, buddy.key);
+  assert.ok(!app.state.notificationRevision);
+  await app.back();
+  app.client.invoke = async () => { throw new Error('companion unavailable'); };
+  await assert.rejects(app.openCompanion(buddy.key), /companion unavailable/);
+});
+
 test('Harmony chat notification can leave an existing task but cannot replace a later manual room selection', async t => {
   const { app, hub, target, thread, group, calls } = await linkedNotificationFixture(t);
   await app.openTask('manual');

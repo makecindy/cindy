@@ -1205,16 +1205,26 @@ export class Workspace {
     if (!fromRoom) this.navigationEpoch++;
     if (row.group || row.actor) return roster.openRoom(row);
     if (!this.available(row.host)) throw new Error('请等待伙伴的电脑上线');
-    if (this.state.device !== row.host || !this.state.linked) await this.openDevice(row.host, { automatic: true });
-    if (fromRoom && !roster.canResumeDirectRoom(fromRoom)) return;
-    const v = this.version;
-    if (this.companions !== roster || this.state.device !== row.host || !lookup()) throw new Error('伙伴名单已变更');
-    const id = await resolveCompanion((ch, args) => this.invoke(ch, args, v), row.id, this.locale);
-    if (fromRoom) {
-      const current = lookup();
-      if (!roster.canResumeDirectRoom(fromRoom) || !current || current.actor) return;
+    const navigation = this.navigationEpoch;
+    const current = () => this.companions === roster && this.navigationEpoch === navigation &&
+      (!fromRoom || roster.canResumeDirectRoom(fromRoom));
+    let id;
+    try {
+      if (this.state.device !== row.host || !this.state.linked) await this.openDevice(row.host, { automatic: true });
+      if (!current()) return;
+      const v = this.version;
+      if (this.state.device !== row.host || !lookup()) throw new Error('伙伴名单已变更');
+      id = await resolveCompanion((ch, args) => this.invoke(ch, args, v), row.id, this.locale);
+      if (!current()) return;
+      if (fromRoom) {
+        const latest = lookup();
+        if (!latest || latest.actor) return;
+      }
+      this.guard(v);
+    } catch (error) {
+      if (!current()) return;
+      throw error;
     }
-    this.guard(v);
     await this.enterTask(id, row);
   }
   async retryGroupProfile() {
