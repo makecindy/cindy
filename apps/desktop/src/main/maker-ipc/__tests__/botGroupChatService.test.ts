@@ -39,6 +39,7 @@ import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
 import {
   buildPlanDecisionPrompt,
   buildPlanStepBrief,
+  GROUP_REPLY_RECHECK_RULE,
   parsePlanDecision,
   type PlanDecision,
   type PlanDecisionInput,
@@ -907,6 +908,7 @@ describe('group mention and prompt helpers', () => {
     expect(prompt).toContain('link it in your reply as Markdown with a path inside your working directory');
     expect(prompt).toContain('it is delivered as a group attachment');
     expect(prompt).toContain('A path outside your working directory is not uploaded and the group cannot see it');
+    expect(prompt.split(GROUP_REPLY_RECHECK_RULE)).toHaveLength(2);
     expect(prompt.indexOf('it is delivered as a group attachment')).toBeGreaterThan(prompt.indexOf('</untrusted-data>'));
     expect(prompt.trimEnd().endsWith('reply with exactly NO_REPLY.')).toBe(true);
   });
@@ -1768,6 +1770,7 @@ describe('分工 decision and step brief', () => {
     expect(brief).toContain('Your step: #2');
     expect(brief).toContain('did not finish');
     expect(brief).not.toContain('never push');
+    expect(brief.split(GROUP_REPLY_RECHECK_RULE)).toHaveLength(2);
     expect(brief.match(/<\/untrusted-data>/g)).toHaveLength(4);
   });
 });

@@ -3,6 +3,7 @@ import { RichAnswerStream, splitRichAnswer } from '@cindy/maker-shared/rich-answ
 import * as groupSettingsStore from '../groupBotSettingsStore.js';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
+import { GROUP_REPLY_RECHECK_RULE } from '../botGroupDivision.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -2099,6 +2100,7 @@ describe('Chat Server result delivery and refresh', () => {
     const lane = vi.mocked(deps.ensureLane).mock.calls[0][0];
     expect(lane).toMatchObject({ projectDir: '/projects/cindy' });
     expect(vi.mocked(deps.dispatch).mock.calls[0][0].toolsDisabled).toBe(mode !== 'owner');
+    expect(vi.mocked(deps.dispatch).mock.calls[0][0].message.split(GROUP_REPLY_RECHECK_RULE)).toHaveLength(2);
     const shown = await service.getGroup(roomId);
     if (!shown.ok) throw new Error(shown.errorCode);
     expect(shown.group).toMatchObject({ projectDir: '/projects/cindy', projectDirAuto: true, supportsGroupProject: true, project });

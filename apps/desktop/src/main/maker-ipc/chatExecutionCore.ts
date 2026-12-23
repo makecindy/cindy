@@ -22,7 +22,7 @@ import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import { DIRECT_ROOM_COMPLETION, deliverDirectRoomMessage, directRoomClientId, type DeliverToCanonical } from '../companion-cloud/directRoom.js';
 import type { CompanionCloudRuntime } from '../companion-cloud/runtime.js';
 import type { BotGroupChatServiceDeps, BotGroupLaneTerminal, BotGroupStepSettledEvent } from './botGroupChatService.js';
-import { buildPlanStepBrief } from './botGroupDivision.js';
+import { buildPlanStepBrief, GROUP_REPLY_RECHECK_RULE } from './botGroupDivision.js';
 import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
 import type { GroupTaskCreated, GroupToolDenial, GroupToolAuthority } from './botGroupToolAuthorizationCore.js';
 import { createChatExecutionLifecycle } from './chatExecutionLifecycle.js';
@@ -1450,6 +1450,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           : execution.access_mode === 'chat' ? 'Chat-only access: follow your persona, rules, and configured group instructions. Tools and private user files are unavailable; explain this boundary when asked.'
           : toolsOff ? 'Project group: for other group members, tools are off this turn. Project work is done by the requester\'s own Cindy on their computer; say so when asked.'
           : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group. Keep quick answers, lookups and coordination in this reply; for substantial standalone work (editing a repository, building/testing, multi-step research, cross-project work, or explicit task handoffs), start or continue a task with `send_to_session` (prefer it over internal subagents for visible work; when unsure what an existing task is running or what is queued, check `get_task_digest` / `list_session_queue` first, then use `delivery: "steer"` for corrections or urgent constraints and keep default `"queue"` for independent follow-ups). Tasks you start or resume attach at the bottom of your reply (single-task replies also route thread follow-ups to that task) and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
+        ...(run.plan && run.workspace && !talk ? [] : [GROUP_REPLY_RECHECK_RULE]),
         ...(execution.access_mode === 'chat' || guestPolicy === 'ro' || incremental ? [] : [
           'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
           'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',

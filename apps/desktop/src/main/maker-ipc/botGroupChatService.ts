@@ -23,6 +23,7 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import {
   buildPlanStepBrief,
+  GROUP_REPLY_RECHECK_RULE,
   type PlanDecision,
   type PlanDecisionInput,
   type PlanDecisionMode,
@@ -482,6 +483,7 @@ export function buildMemberTurnPrompt(input: {
   lines.push(
     'It is your turn in the group. Use your memory, skills and tools as usual if they help.',
     'Your final reply is posted to the group exactly as written: one concise message in your own voice, in the language the group is using, without repeating what others already said.',
+    GROUP_REPLY_RECHECK_RULE,
     'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
     'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
     'If you have nothing useful to add, reply with exactly NO_REPLY.',
