@@ -197,7 +197,7 @@ import { usePromptRecommendation } from '@/session/usePromptRecommendation';
 import { PromptRecommendation } from '@/session/PromptRecommendation';
 import { usePromptRecommendationVisibility } from '@/session/usePromptRecommendationVisibility';
 import { useGuardedBack } from '@/utils/useGuardedBack';
-import { useSessionSendNavigation } from '@/session/useSessionSendNavigation';
+import { useSessionSendNavigation, useVoiceSendHandoff } from '@/session/useSessionSendNavigation';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { useStableValue } from '@/utils/useStableValue';
 import { sameArrayIdentity } from '@/utils/valueEquality';
@@ -434,6 +434,7 @@ import {
   reconcileImmediateAgentSwitch,
   recoverOptimisticControlPatch,
   refreshAuthoritativeSessionModelState,
+  SESSION_CONTROL_FIELDS,
   SESSION_MODEL_SELECTION_FIELDS,
 } from '@/session/sessionModelSwitchControl';
 import type { AgentKind } from '@cindy/model-providers/types';
@@ -550,6 +551,7 @@ import { getLocales } from 'expo-localization';
 import { VoiceSendPreview } from '@/session/VoiceSendPreview';
 import { canHoldToTalk } from '@/session/composerHoldToTalk';
 import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
+import { trackLateVoiceRefinement, type LateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import {
   createMobileOnDeviceAsrProvider,
   warmOnDeviceSpeechAssets,
@@ -2320,6 +2322,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     | ((options?: {
     draftOverride?: string;
     documentOverride?: ComposerDocument;
+    lateRefinement?: LateVoiceRefinement;
   }) => Promise<boolean | void>) | null>(null);
   const sendButtonRef = useRef<ViewInstance>(null);
   const composerSendTargetEnabledRef = useRef(false);
@@ -3860,7 +3863,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     applyTypedComposerChange(mergedDocument);
     voiceDictationMarks.mark(voiceDictationScope());
     if (merged.shouldSend) {
-      void sendLatestRef.current?.({ documentOverride: mergedDocument });
+      void sendLatestRef.current?.({
+        documentOverride: mergedDocument,
+        ...(action.type === 'send' && action.lateRefinement ? { lateRefinement: action.lateRefinement } : {}),
+      });
       return;
     }
     if (action.type !== 'edit') return;
@@ -4550,6 +4556,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const readAckGateGenAtStart = readAckGateGenRef.current;
     const fetchSessionMetadata = () => {
       const modelReadFence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);
+      const controlReadFence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_CONTROL_FIELDS);
       return runConnectionScopedSessionMetadataRead(
         async () => {
           try {
@@ -4586,12 +4593,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }
           }
           confirmRestoredSession(deviceId, sessionId);
-          const staleModelFields = modelReadFence.staleFields();
+          const staleFields = [...modelReadFence.staleFields(), ...controlReadFence.staleFields()];
           remoteSessionStore.upsertDeviceSession(
             deviceId,
             deviceName,
             sessionMeta,
-            staleModelFields.length > 0 ? { preserveFields: staleModelFields } : undefined,
+            staleFields.length > 0 ? { preserveFields: staleFields } : undefined,
           );
           setSessionMetadataSyncedKey(`${sessionId}:${readAckEpochAtStart}`);
         },
@@ -7532,6 +7539,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     independentText?: string;
     messageEditResend?: boolean;
     voiceDictation?: boolean;
+    lateRefinement?: LateVoiceRefinement;
   } = {}) {
     const clickedAt = Date.now();
     const independent = options.independentText !== undefined;
@@ -8017,6 +8025,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ]),
             claimedUploads: pendingSources.map(({ localId, source }) => ({ localId, failed: false, kind: source.kind, previewUri: source.uri })),
           });
+          trackLateVoiceRefinement(item, options.lateRefinement);
           const clearedAt = currentSession.clearedAt ? Date.parse(currentSession.clearedAt) : null;
           const sendProjection = remoteSessionStore.getInputProjection(sessionId);
           const currentTaskOutbox = getCurrentMobileOutboxRecords().filter(
@@ -10155,7 +10164,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const safetySwitchInFlightCountRef = useRef(0);
   const [safetySwitchSettledSeq, setSafetySwitchSettledSeq] = useState(0);
 
-  const requestPostSettleModelSync = useCallback((targetDeviceId: string, targetSessionId: string) => {
+  const requestPostSettleModelSync = useCallback((
+    targetDeviceId: string,
+    targetSessionId: string,
+    extraFields?: readonly string[],
+  ) => {
     remoteSessionStore.requestReseed(targetDeviceId);
     const owner = getMobileAuthOwner();
     void refreshAuthoritativeSessionModelState({
@@ -10165,6 +10178,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       store: remoteSessionStore,
       guard: sessionMetaWriteGuard,
       pendingWrites: sessionPendingWrites,
+      extraFields,
       isCurrent: () => isMobileAuthOwnerCurrent(owner),
     });
   }, [maker]);
@@ -10214,9 +10228,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         && optimisticPatch
         && deviceId
         && writeGuard?.isLatest()
-        && sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch))
       ) {
-        needsPostSettleReseed = true;
+        const hadMaskedPush = sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch));
+        if ((applied === false && opts.recover !== 'refetch') || hadMaskedPush) {
+          needsPostSettleReseed = true;
+        }
       }
       return applied !== false;
     } catch (err) {
@@ -10237,9 +10253,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         && optimisticPatch
         && deviceId
         && writeGuard?.isLatest()
-        && sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch))
       ) {
-        needsPostSettleReseed = true;
+        const hadMaskedPush = sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch));
+        if (opts.recover !== 'refetch' || hadMaskedPush) {
+          needsPostSettleReseed = true;
+        }
       }
       setError(formatRemoteError(err));
       return false;
@@ -10249,10 +10267,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         writeGuard.markSettled();
         remoteSessionStore.noteLocalSessionMutation(deviceId);
       }
-      if (needsPostSettleReseed && deviceId) {
-        requestPostSettleModelSync(deviceId, sessionId);
-      }
       setControlBusy(false);
+      if (needsPostSettleReseed && deviceId) {
+        requestPostSettleModelSync(deviceId, sessionId, optimisticPatch ? Object.keys(optimisticPatch) : undefined);
+      }
     }
   }, [
     controlBusy,
@@ -10384,18 +10402,30 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const togglePlanMode = useCallback((next: boolean) => {
     if (!canUseRemoteSessionControls || !currentSession) return;
     if (planModeCapability) {
-      void runControlAction(() => maker.setPlanMode(sessionId, next), { planModeEnabled: next });
+      void runControlAction(
+        () => maker.setPlanMode(sessionId, next),
+        { planModeEnabled: next },
+        { protectModelSelection: true },
+      );
       return;
     }
     if (next) {
       prePlanPermissionModeRef.current = currentSession.permissionMode ?? null;
-      void runControlAction(() => maker.setPermissionMode(sessionId, 'plan'), { permissionMode: 'plan' });
+      void runControlAction(
+        () => maker.setPermissionMode(sessionId, 'plan'),
+        { permissionMode: 'plan' },
+        { protectModelSelection: true },
+      );
       return;
     }
     const fallback = runtimeOptions?.permissionOptions.find((option) => option.id !== 'plan')?.id ?? 'ask';
     const remembered = prePlanPermissionModeRef.current;
     const restored = remembered && remembered !== 'plan' ? remembered : fallback;
-    void runControlAction(() => maker.setPermissionMode(sessionId, restored), { permissionMode: restored });
+    void runControlAction(
+      () => maker.setPermissionMode(sessionId, restored),
+      { permissionMode: restored },
+      { protectModelSelection: true },
+    );
   }, [canUseRemoteSessionControls, currentSession, maker, planModeCapability, runControlAction, runtimeOptions, sessionId]);
   const displayPermissionMode = legacyPlanModeOn
     ? prePlanPermissionModeRef.current && prePlanPermissionModeRef.current !== 'plan'
@@ -10411,6 +10441,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       await runControlAction(
         () => maker.setPermissionMode(sessionId, mode),
         { permissionMode: mode },
+        { protectModelSelection: true },
       );
     })();
   }, [currentSession, maker, runControlAction, sessionId]);
@@ -13875,7 +13906,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             onSetExtraDirs={(dirs) => void runControlAction(
               () => maker.setExtraDirs(sessionId, dirs),
               { extraDirs: dirs },
-              { recover: 'refetch' },
+              { recover: 'refetch', protectModelSelection: true },
             )}
             onToggleExtraDirBrowser={toggleExtraDirBrowser}
             onTogglePinned={() => patchSessionMeta({ pinnedAt: currentSession.pinnedAt ? null : new Date().toISOString() })}
@@ -15504,6 +15535,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onHoldToTalkAction={handleHoldToTalkAction}
                 voiceDraftSnapshotRef={holdToTalkDraftSnapshotRef}
                 onHoldToTalkActiveChange={handleHoldToTalkActiveChange}
+                beginSendHandoff={beginSendHandoff}
                 openVoiceOverlayRef={openVoiceOverlayRef}
                 voiceOverlayAvailableRef={voiceOverlayAvailableRef}
                 holdToTalkHybridDriver={holdToTalkHybridDriver}
@@ -16304,6 +16336,7 @@ interface SessionComposerInputProps {
   voiceDraftSnapshotRef: RefObject<VoiceDraftSnapshot | null>;
   onHoldToTalkAction: SessionVoiceActionHandler;
   onHoldToTalkActiveChange: (active: boolean) => void;
+  beginSendHandoff: ReturnType<typeof useSessionSendNavigation>['beginSendHandoff'];
   openVoiceOverlayRef: RefObject<(() => boolean) | null>;
   voiceOverlayAvailableRef: RefObject<boolean>;
   holdToTalkHybridDriver?: HoldToTalkHybridDriver | null;
@@ -16318,7 +16351,7 @@ function SessionComposerInput({
   preserveEditsBeforeSendClear,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, onHoldToTalkActiveChange, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const usesNativeComposer = nativeComposerAvailable && (nativeComposerEarlyEditsAvailable || !preserveEditsBeforeSendClear);
@@ -16432,6 +16465,7 @@ function SessionComposerInput({
   });
   openVoiceOverlayRef.current = holdToTalk.tapOverlayAvailable ? holdToTalk.openTapOverlay : null;
   voiceOverlayAvailableRef.current = holdToTalk.tapOverlayAvailable;
+  useVoiceSendHandoff(holdToTalk.pendingSend !== null, beginSendHandoff);
   const composerPlaceholder = holdToTalk.available && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
     ? t('session.screen.holdToTalkPlaceholder')
     : composerLayout.input.placeholder;
