@@ -498,7 +498,7 @@ export function createAutoReviewIntentProjection() {
   }
 
   function isUntrustedAttachmentSource(meta: Record<string, unknown> | null | undefined): boolean {
-    return isThirdPartyMeta(meta) || Boolean(meta?.peerInbox);
+    return isThirdPartyMeta(meta) || Boolean(meta?.peerInbox || meta?.botTaskCoordination);
   }
 
   function isThirdPartyAttachment(message: AutoReviewHistoryMessage): boolean {

@@ -234,7 +234,7 @@ function queuedAutoReviewText(item: AgentInputQueuedMessage): string {
 
 function hasVerifiedAutoReviewInput(item: AgentInputQueuedMessage): boolean {
   return !item.sharedTaskAuthor && !item.sourcePlugin && !item.feishuGuestScope
-    && !item.peerInbox && !item.channelGuestInput
+    && !item.peerInbox && !item.channelGuestInput && !item.botTaskCoordination
     && typeof item.autoReviewUserText === 'string'
     && (item.autoReviewUserText.trim().length > 0 || isAttachmentOnlyContent(item.persistedContent));
 }
