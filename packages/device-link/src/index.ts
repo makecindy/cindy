@@ -19,6 +19,7 @@ export * from "./topics.js";
 export * from "./attachmentOssRef.js";
 export * from "./contactsSyncProtocol.js";
 export * from "./pluginSyncProtocol.js";
+export * from "./remotePluginCall.js";
 export * from "./discordSchedulerProtocol.js";
 export * from "./remoteResources.js";
 export * from "./remoteDesktop.js";

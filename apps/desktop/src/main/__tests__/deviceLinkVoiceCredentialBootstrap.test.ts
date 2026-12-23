@@ -152,6 +152,7 @@ function providerRecoveryHarness() {
     arbiter: { isOwner: () => owner }, hasOfflineDirectPath: (id: string) => id === retained,
     isDelegatedToLiveDaemon: () => false, daemonEdgeState: null,
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
+    remotePluginCallService: { onPeerOffline: () => {} },
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
     clearPeerUntrustedTransport: () => {},
     replayActiveSubscriptions: () => {}, deactivateAllControllers: () => {}, transportTimeoutReopen: { disposeWhere: () => {} },

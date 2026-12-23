@@ -96,7 +96,7 @@
     "favoriteChanged": "Este favorito foi alterado ou removido. Cancele a edição e volte a abri-lo para tentar novamente.",
     "favoriteExists": "Esta configuração já está nos Favoritos. Cancele a edição para a utilizar.",
     "favorites": "Favoritos",
-    "favoritesEmpty": "Ainda não há favoritos. Abra «Mais definições» num modelo e guarde a configuração que mais utiliza. Ela aparecerá aqui.",
+    "favoritesEmpty": "Ainda não há favoritos. Toque no botão à direita de um modelo e adicione a configuração que mais utiliza. Ela aparecerá aqui.",
     "all": "Todos os modelos",
     "recommended": "Recomendado",
     "source": "Origem",

@@ -95,6 +95,12 @@ export function prefetchCachedHomeListState(userId: string): void {
   prefetchedHomeList = { userId: trimmed, promise };
 }
 
+export interface CachedHomeSessionMatch {
+  deviceId: string;
+  deviceName: string;
+  session: RemoteSession;
+}
+
 export async function getCachedHomeListState(userId: string): Promise<CachedHomeListState> {
   const trimmed = userId.trim();
   await pendingWrite;
@@ -104,6 +110,29 @@ export async function getCachedHomeListState(userId: string): Promise<CachedHome
     return promise;
   }
   return readCachedHomeListStateFromStorage(userId);
+}
+
+export async function findCachedHomeSession(
+  userId: string,
+  sessionId: string,
+): Promise<CachedHomeSessionMatch | null> {
+  const trimmedUserId = userId.trim();
+  const trimmedSessionId = sessionId.trim();
+  if (!trimmedUserId || !trimmedSessionId) return null;
+  const state = prefetchedHomeList?.userId === trimmedUserId
+    ? await prefetchedHomeList.promise
+    : await readCachedHomeListStateFromStorage(trimmedUserId);
+  for (const device of state.devices) {
+    const session = device.sessions.find((row) => row.id === trimmedSessionId);
+    if (session) {
+      return {
+        deviceId: device.deviceId,
+        deviceName: device.deviceName,
+        session,
+      };
+    }
+  }
+  return null;
 }
 
 let pendingWrite = Promise.resolve();

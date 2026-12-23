@@ -166,7 +166,7 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
         if (event.source === 'cache') trace?.cached();
         if (event.source === 'latest') trace?.published(entry.view.getSnapshot().readReceipt);
         mobileDebugLog(
-          event.gap?.capped || event.gap?.fallbackOnError ? 'info' : 'debug',
+          event.failure ? 'warn' : event.gap?.capped || event.gap?.fallbackOnError ? 'info' : 'debug',
           'recovery',
           'history view changed',
           { hostRef: deviceId.slice(0, 8), sessionRef: sessionId.slice(0, 8), ...event },
@@ -279,8 +279,12 @@ export function mountRemoteHistoryView(
   };
 }
 
-export function resetRemoteHistoryViews(deviceId: string | undefined, sessionId: string): void {
-  clearMessageReadingPositions(deviceId, sessionId, { keepObservers: true });
+export function resetRemoteHistoryViews(
+  deviceId: string | undefined,
+  sessionId: string,
+  options?: { keepReadingPosition: boolean },
+): void {
+  if (!options?.keepReadingPosition) clearMessageReadingPositions(deviceId, sessionId, { keepObservers: true });
   for (const entry of views.values()) {
     if (entry.sessionId === sessionId && (deviceId === undefined || entry.deviceId === deviceId)) entry.view.reset();
   }

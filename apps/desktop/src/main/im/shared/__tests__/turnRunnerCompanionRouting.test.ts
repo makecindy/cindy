@@ -1110,8 +1110,8 @@ describe('turnRunner: connection handed to a companion bot', () => {
     { route: 'companion', owner: true, optIn: true, forced: false },
     { route: 'companion', owner: false, optIn: true, forced: true },
     { route: 'companion', owner: undefined, optIn: true, forced: true },
-    { route: 'companion', owner: true, optIn: false, forced: true },
-    { route: 'unbound', owner: true, optIn: true, forced: true },
+    { route: 'companion', owner: true, optIn: false, forced: false },
+    { route: 'unbound', owner: true, optIn: true, forced: false },
   ])('keeps the resolved-route permission boundary: %j', async ({ route, owner, optIn, forced }) => {
     if (route === 'unbound') binding = null;
     const policy: TurnPermissionPolicy = {
