@@ -3603,10 +3603,11 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       scriptedResponses.push(anthropicToolUseBody('cindy_project_query', {
         operation: 'snapshot_read', arguments_json: '{"path":"README.md"}',
       }), anthropicStreamBody('snapshot inspected'));
+      const workspaceTools = ['bash', 'edit', 'write', 'read', 'grep', 'find', 'ls'];
       const pending = await send('Inspect pinned snapshot');
       expect(read).toHaveBeenCalledOnce();
       expect(activate).not.toHaveBeenCalled();
-      for (const name of ['bash', 'edit', 'write']) expect(pending[0].tools.map(tool => tool.name)).not.toContain(name);
+      for (const name of workspaceTools) expect(pending[0].tools.map(tool => tool.name)).not.toContain(name);
       const nativeFile = rows.get(session.id)!.sdkSessionId!;
       const transcriptBefore = readFileSync(nativeFile, 'utf8');
       scriptedResponses.push(anthropicToolUseBody('cindy_request_worktree', {}),
@@ -3614,13 +3615,13 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const converted = await send('Apply the change');
       expect(activate).toHaveBeenCalledOnce();
       expect(rows.get(session.id)!.sdkSessionId).toBe(nativeFile);
-      expect(converted.at(-1)!.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+      expect(converted.at(-1)!.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(workspaceTools));
       expect(readFileSync(nativeFile, 'utf8').startsWith(transcriptBefore)).toBe(true);
       expect(JSON.stringify(converted.at(-1)!.messages)).toContain('Inspect pinned snapshot');
       scriptedResponses.push(anthropicToolUseBody('write', { path: 'result.txt', content: 'synthetic checkout write' }),
         anthropicStreamBody('write complete'));
       const hot = await send('Ordinary hot continuation');
-      expect(hot[0].tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+      expect(hot[0].tools.map(tool => tool.name)).toEqual(expect.arrayContaining(workspaceTools));
       expect(readFileSync(path.join(root, 'result.txt'), 'utf8')).toBe('synthetic checkout write');
       await maker.shutdown();
       const agent = new PiAgent(deps);
@@ -3635,7 +3636,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       };
       cold = await agent.startSession(options);
       const restored = await coldSend('Ordinary cold continuation');
-      expect(restored.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+      expect(restored.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(workspaceTools));
       expect(JSON.stringify(restored.messages)).toContain('Inspect pinned snapshot');
       await cold.callNativeToolCatalog!('setActiveTools', [['read']]);
       expect((await coldSend('Keep only my selected read tool')).tools.map(tool => tool.name)).toEqual(['read']);

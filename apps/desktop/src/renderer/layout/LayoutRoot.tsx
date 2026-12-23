@@ -573,12 +573,18 @@ function preserveDefaultRightTabsFraction(
   const opChatIdx = opChildren.findIndex((child) => containsChat(child.node));
   if (opRightIdx < 0 || !persistedRight || opChatIdx < 0) return;
   const pairBudget = opChildren[opRightIdx].fraction + opChildren[opChatIdx].fraction;
+  const visibleLedger = activeSplitLedger(opChildren);
+  const hasHiddenShare = visibleLedger.entries.length < opChildren.length;
+  const floor = hasHiddenShare
+    ? MIN_SPLIT_CHILD_FRACTION * visibleLedger.scale
+    : MIN_SPLIT_CHILD_FRACTION;
+  const roundingTolerance = hasHiddenShare ? 1e-9 : 0;
   const targetRight = Math.max(
-    MIN_SPLIT_CHILD_FRACTION,
-    Math.min(persistedRight.fraction, pairBudget - MIN_SPLIT_CHILD_FRACTION),
+    floor,
+    Math.min(persistedRight.fraction, pairBudget - floor),
   );
   const targetChat = pairBudget - targetRight;
-  if (targetChat < MIN_SPLIT_CHILD_FRACTION) return;
+  if (targetChat < floor - roundingTolerance) return;
   opChildren[opRightIdx].fraction = targetRight;
   opChildren[opChatIdx].fraction = targetChat;
   if (opChildren[opRightIdx].node.type === 'pane' && persistedRight.node.type === 'pane') {

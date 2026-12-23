@@ -25,6 +25,15 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(h.root, { recursive: true, force: true }));
 
 describe('plugin engine model list', () => {
+  it('discards pending standalone reports when the owner changes', () => {
+    const observe = cache.observePluginHarnessModels(KEY);
+    observe(offered);
+    h.owner = 'owner-b';
+    h.lifetime += 1;
+    observe(offered.slice(1));
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([]);
+  });
+
   it('does not share live observations across owners or account providers', () => {
     const provider = `acp-plugin:${KEY}`;
     const old = cache.observePluginEngineModelDetails(provider);
