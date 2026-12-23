@@ -139,6 +139,7 @@ import {
 import { deviceLinkWsUrl, DEVICE_LINK_API_BASE_URL, getOfficialAgentNetApiBaseUrl, getOfficialDeviceLinkApiBaseUrl } from '@/config/env';
 import { MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';
 import { useAuth } from '@/auth/AuthContext';
+import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { useSelfHostedRelayRouteGeneration } from './selfHostedRelay';
 import { getMobileAgentNetPreferences, useMobileAgentNetPreferences, waitForMobileAgentNetPreferences,
   mobileAgentNetAllowsLegacy, mobileAgentNetRequiresEncryption } from './agentNetPreferences';
@@ -150,6 +151,7 @@ import { isMobileAgentNetActive, openMobileAgentNetSocket, mobileAgentNetShouldU
 import { AgentNetSessionLinks, agentNetSessionLane, isIpv4Literal, isUsableIpv6Candidate, isDeviceLinkDrainedForHandoff, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net/portable';
 import { installPeerStreamTransport } from './peerFileRegistry';
 import { mobileAgentNetTransportProof } from './agentNetMode';
+import { joinMobileAgentNetByDefault } from './agentNetDefaultJoin';
 import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
   loadExistingMobileAgentNetModeIdentity } from './agentNetIdentity';
 import { resetMobileAgentNetMediaRoutes } from './agentNetMediaRouteStore';
@@ -2188,6 +2190,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         void rehydrate(deviceId);
       }
       void readDeviceList().catch(() => undefined);
+      if (auth.deviceId) {
+        void joinMobileAgentNetByDefault({
+          enrollment: { deviceId: auth.deviceId, deviceName: mobileDeviceName(), getAccessToken },
+          isCurrent: () => !disposed && client === clientRef.current && scopeCurrent(),
+          isIdle: () => getEffectiveAppState() === 'active' && !backgroundReleaseInFlightRef.current
+            && !mobileVoiceCallStore.isActiveOrVisible()
+            && connectionPeerIds(routed).every(deviceId => isDeviceLinkDrainedForHandoff(routed, deviceId)),
+        });
+      }
     });
     const recoverPeerTransport = (deviceId: string) => {
       forgetMobilePrReadSupportForDevice(deviceId);

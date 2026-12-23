@@ -11,12 +11,12 @@ import { agentNetStunServer, extractDateHeader, syncAgentNetClockOffset } from '
 import { getOfficialAgentNetPeerBase } from '@cindy/maker-shared/client-endpoints';
 import { resetPlaybackRates } from './peerVideoQuality';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { getOfficialAgentNetApiBaseUrl, getOfficialDeviceLinkApiBaseUrl } from '@/config/env';
-import { apiFetchRaw } from '@/api/client';
+import { getOfficialAgentNetApiBaseUrl } from '@/config/env';
 import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, isAgentNetOnlyRoute, subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 import { MobileAgentNetEngine } from './agentNetNative';
 import type { createMobileAgentNetWebRtc } from './agentNetWebRtc';
-import { ensureMobileAgentNetIdentity, clearMobileAgentNetIdentity, currentMobileAgentNetIdentity, type MobileAgentNetEnrollmentOptions } from './agentNetIdentity';
+import { ensureMobileAgentNetIdentity, clearMobileAgentNetIdentity, currentMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
+  type MobileAgentNetEnrollmentOptions } from './agentNetIdentity';
 import { resetMobileAgentNetMediaRoutes } from './agentNetMediaRouteStore';
 import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption, setMobileAgentNetPreferences, subscribeMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from './agentNetPreferences';
 import { clearMobileAgentNetNotifications, clearMobileAgentNetNotificationDelivery, refreshMobileAgentNetNotificationPreferences,
@@ -27,7 +27,8 @@ import { installMobileAgentNetMedia, type MobileMediaPreparation } from './agent
 import { mobileAgentNetDiscovery } from './agentNetLan';
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation } from './agentNetProtocol';
 import { readMobileAgentNetDirectory, writeMobileAgentNetDirectory } from './agentNetDirectoryCache';
-import { AGENT_NET_MEDIA_DIRECTORY_WAIT_MS, DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS } from './networkWaitBudgets';
+import { AGENT_NET_MEDIA_DIRECTORY_WAIT_MS } from './networkWaitBudgets';
+import { readOfficialDeviceIds } from './officialDeviceList';
 import { verifyMobileAgentNetModeProof } from './agentNetMode';
 import { clearMobileAgentNetRefusal, mobileAgentNetIdentityRefused, recordMobileAgentNetRefusal } from './agentNetRefusal';
 import { connectMobileAgentNetSharingSession, mobileAgentNetSharingMediaTarget, mobileAgentNetSharingReachable,
@@ -419,17 +420,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
   const official = preferences.enabled && !getActiveSelfHostedRelay();
   let membershipReady: Promise<void> = Promise.resolve();
   if (official) {
-    deviceListReader = async () => {
-      guard();
-      const token = await options.getAccessToken();
-      guard();
-      if (!token) return null;
-      const list = await apiFetchRaw<{ devices: { deviceId: string }[] }>('/api/device-link/devices', {
-        baseUrl: getOfficialDeviceLinkApiBaseUrl(), token, assertCurrent: guard, timeoutMs: DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS,
-      });
-      guard();
-      return list.devices.map(device => device.deviceId);
-    };
+    deviceListReader = () => readOfficialDeviceIds(options.getAccessToken, guard);
     if (!membership.hasDeviceList()) {
       membershipReady = (async () => {
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -440,6 +431,12 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     }
   }
   const initialIpsPromise = preferences.enabled ? addresses() : Promise.resolve<string[]>([]);
+  if (official && !mobileAgentNetRequiresEncryption() && !(await hasStoredMobileOfficialAgentNetIdentity())) {
+    guard();
+    await membership.refresh();
+    guard();
+    if (membership.lists(options.deviceId) === false) throw new Error('AGENT_NET_DEVICE_REGISTRATION_PENDING');
+  }
   let identity: Awaited<ReturnType<typeof ensureMobileAgentNetIdentity>>;
   try {
     identity = await ensureMobileAgentNetIdentity(options); guard();
