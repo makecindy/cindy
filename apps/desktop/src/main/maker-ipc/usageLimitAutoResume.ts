@@ -16,7 +16,6 @@ export type UsageLimitContinueOutcome = 'resumed' | 'superseded' | 'no-progress'
 export interface UsageLimitRecoveryOptions {
   accountSwitchChecked?: true;
   groupResetAtMs?: number;
-  /** This wait is tied to a specific live ACP turn and cannot be restored. */
   liveAcpResetAt?: number;
 }
 

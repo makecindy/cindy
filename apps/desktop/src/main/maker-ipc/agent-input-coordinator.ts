@@ -1353,7 +1353,6 @@ export class AgentInputCoordinator {
       if (item.createOpts.remoteHostId || item.createOpts.agentDeviceId || item.sharedTaskAuthor ||
           ('remoteHostId' in runtime && runtime.remoteHostId) ||
           ('agentDeviceId' in runtime && runtime.agentDeviceId)) return () => {};
-      // ORCA's queued create options can carry a built-in fallback for an ACP runtime.
       const localReport = { ...item, createOpts: { ...item.createOpts, agentKind: 'acp' as const } };
       return this.rememberDirectInput(runtime, generation, localReport, signal, false, new Set());
     }

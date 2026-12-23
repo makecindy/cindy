@@ -5753,7 +5753,7 @@ it.each([
         ...(scenario === 'remote' ? { remoteHostId: 'remote-fixture' } : {}) },
       chatMessage: { clientId: 'report', role: 'user', content: 'review requires changes', createdAt: new Date().toISOString() },
     };
-    const identity = { source: 'acp' as const, sessionInstanceId: session.instanceId, sessionTurnGeneration: generation };
+    const identity = { source: undefined, sessionInstanceId: session.instanceId, sessionTurnGeneration: generation };
     try {
       if (scenario === 'queued') {
         coordinator.enqueue(id, input);
