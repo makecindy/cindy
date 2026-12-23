@@ -55,6 +55,13 @@ export interface ProviderGroupConfigWritePorts {
   reshare?: ProviderGroupCommandDeps['reshare'] & { kick?(reason: string): void };
 }
 
+export interface ProviderGroupLinkedWriteSource {
+  readonly owner: HostIpcOwnerStamp;
+  readonly signal: AbortSignal;
+  assertCurrent(): void;
+  assertBeforeCommit(): void;
+}
+
 const log = desktopMakerLogger.child('provider-group-config-writes');
 function unavailable(message = 'Provider group write authority changed'): never { throwIpcError('PRECONDITION_FAILED', message); }
 function unsupported(): never { throwIpcError('UNSUPPORTED_CAPABILITY', 'Action is not a provider group config write'); }
@@ -78,14 +85,17 @@ export function createProviderGroupConfigWrites(ports: ProviderGroupConfigWriteP
     log, label: 'provider-group', maxBytes: 1024 * 1024, preserveUnreadableFile: true, logLoadedValue: false,
   });
 
-  function capture(request: HostIpcHandlerContext, grant: RequestGrant) {
-    if (getDeviceLinkInvokeContext() || request.caller !== 'local') throwIpcError('PERMISSION_DENIED', 'Provider groups are local only');
-    const { registration, signal } = grant;
-    const { document, owner, connection } = registration;
-    const { registerReplyCheck, assertCallerAuthorized, onReplyFinished } = request;
-    if (!document || !owner.dataOwnerId || !registerReplyCheck || !assertCallerAuthorized || !onReplyFinished
-      || request.callerDocument !== document) unavailable('Original provider group document required');
-    const stamp: HostIpcOwnerStamp = Object.freeze({ ...owner });
+  interface WriteSource {
+    readonly stamp: HostIpcOwnerStamp;
+    readonly signal: AbortSignal;
+    readonly linked: boolean;
+    finished(): boolean;
+    assertDelivery(): void;
+    assertBeforeCommit(): void;
+  }
+
+  function begin(source: WriteSource) {
+    const { stamp, signal, linked } = source;
     const ownerScope = activeOwnerScopeKey(), ownerDir = ownerScopedUserDataPath(), profile = realpathSync.native(ports.profileDir);
     if (realpathSync.native(getUserDataDir()) !== profile) unavailable();
     const lease = ports.admission() ?? unavailable();
@@ -97,16 +107,12 @@ export function createProviderGroupConfigWrites(ports: ProviderGroupConfigWriteP
     const router = ports.router() ?? unavailable(), directory = ports.directory() ?? unavailable();
     const holdGeneration = ports.profileHoldGeneration();
     const holdRefusals = new WeakSet<object>();
-    let replyDone = false;
 
     const assertDelivery = () => {
-      if (replyDone || signal.aborted || request.signal.aborted || registration.signal.aborted) unavailable();
-      grant.assertCurrent();
-      assertCallerAuthorized();
+      if (source.finished() || signal.aborted) unavailable();
+      source.assertDelivery();
       const activeOwner = getActiveDataOwnerPushStamp(), currentDb = getCurrentDbClientSnapshot();
-      if (getDeviceLinkInvokeContext() || isAppSessionBoundaryPending() || grant.signal !== signal || grant.registration !== registration
-        || registration.connection !== connection || registration.document !== document || request.callerDocument !== document
-        || !matchesHostIpcOwnerStamp(stamp, request.owner) || !matchesHostIpcOwnerStamp(stamp, registration.owner)
+      if (!!getDeviceLinkInvokeContext() !== linked || isAppSessionBoundaryPending()
         || !matchesHostIpcOwnerStamp(stamp, activeOwner) || activeOwnerScopeKey() !== ownerScope
         || ownerScopedUserDataPath() !== ownerDir || realpathSync.native(ports.profileDir) !== profile
         || realpathSync.native(getUserDataDir()) !== profile || !currentDb || currentDb !== db || currentDb.client !== db.client
@@ -118,7 +124,7 @@ export function createProviderGroupConfigWrites(ports: ProviderGroupConfigWriteP
     const assertWrite = () => {
       assertDelivery();
       try {
-        grant.assertBeforeCommit();
+        source.assertBeforeCommit();
         if (ports.isHeldForDesktop() || ports.profileHoldGeneration() !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Profile is held for desktop');
         ports.assertWritable();
         assertLeaseWrite();
@@ -129,11 +135,48 @@ export function createProviderGroupConfigWrites(ports: ProviderGroupConfigWriteP
     };
     const canWrite = () => { try { assertWrite(); return true; } catch { return false; } };
     const isHoldRefusal = (error: unknown) => Boolean(error && typeof error === 'object' && holdRefusals.has(error));
+    return { stamp, router, directory, assertDelivery, assertWrite, canWrite, isHoldRefusal };
+  }
 
-    assertWrite();
+  function capture(request: HostIpcHandlerContext, grant: RequestGrant) {
+    if (getDeviceLinkInvokeContext() || request.caller !== 'local') throwIpcError('PERMISSION_DENIED', 'Provider groups are local only');
+    const { registration, signal } = grant;
+    const { document, owner, connection } = registration;
+    const { registerReplyCheck, assertCallerAuthorized, onReplyFinished } = request;
+    if (!document || !owner.dataOwnerId || !registerReplyCheck || !assertCallerAuthorized || !onReplyFinished
+      || request.callerDocument !== document) unavailable('Original provider group document required');
+    const stamp: HostIpcOwnerStamp = Object.freeze({ ...owner });
+    let replyDone = false;
+    const env = begin({
+      stamp, signal, linked: false, finished: () => replyDone || request.signal.aborted || registration.signal.aborted,
+      assertDelivery() {
+        grant.assertCurrent();
+        assertCallerAuthorized();
+        if (grant.signal !== signal || grant.registration !== registration || registration.connection !== connection
+          || registration.document !== document || request.callerDocument !== document
+          || !matchesHostIpcOwnerStamp(stamp, request.owner) || !matchesHostIpcOwnerStamp(stamp, registration.owner)) unavailable();
+      },
+      assertBeforeCommit: () => grant.assertBeforeCommit(),
+    });
+    env.assertWrite();
     onReplyFinished(() => { replyDone = true; });
-    registerReplyCheck(() => { try { assertDelivery(); return true; } catch { return false; } });
+    registerReplyCheck(() => { try { env.assertDelivery(); return true; } catch { return false; } });
+    return runner(env);
+  }
 
+  function captureLinked(link: ProviderGroupLinkedWriteSource) {
+    const stamp: HostIpcOwnerStamp = Object.freeze({ ...link.owner });
+    if (!stamp.dataOwnerId) unavailable('Linked provider group write needs an owner');
+    const env = begin({
+      stamp, signal: link.signal, linked: true, finished: () => false,
+      assertDelivery: () => link.assertCurrent(), assertBeforeCommit: () => link.assertBeforeCommit(),
+    });
+    env.assertWrite();
+    return runner(env);
+  }
+
+  function runner(env: ReturnType<typeof begin>) {
+    const { stamp, router, directory, assertDelivery, assertWrite, canWrite, isHoldRefusal } = env;
     let used = false;
     return async (raw: unknown) => {
       if (used) unavailable('Provider group write request already used');
@@ -226,5 +269,5 @@ export function createProviderGroupConfigWrites(ports: ProviderGroupConfigWriteP
     };
   }
 
-  return { canHandle: isProviderGroupConfigWriteAction, capture };
+  return { canHandle: isProviderGroupConfigWriteAction, capture, captureLinked };
 }
