@@ -356,6 +356,7 @@ import { REMOTE_LOADING_DELAY_MS, useRemoteSessionLoading } from '@/features/cc-
 import { RemoteSessionBanner } from './RemoteSessionBanner';
 import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
+import { TaskEditorButton } from './TaskEditorButton';
 import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { useClearSessionRouteIntent, useDeletedSessionExit } from './lib/sessionRemovalNavigation';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
@@ -8076,6 +8077,13 @@ function CCAgentSessionContent({
                             </button>
                           )}
                         </WorkingDirectoryTip>
+                      )}
+                      {!awaitingCreation && !worktreePreparing && !(session?.worktreePath && !liveWorktree) && (
+                        <TaskEditorButton
+                          ownerId={dataOwnerId}
+                          directory={composerDir}
+                          remote={isRemoteWorktreeSession || Boolean(remoteDeviceId)}
+                        />
                       )}
                       {worktreeStorageBaseRepo && (
                         <WorktreeStorageChip

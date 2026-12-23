@@ -6849,6 +6849,15 @@
       "clear": "Borrar valor predeterminado",
       "failed": "No se pudo guardar el directorio de trabajo predeterminado. Inténtalo de nuevo."
     },
+    "taskEditor": {
+      "title": "Editor externo",
+      "label": "Editor preferido",
+      "hint": "Muestra un botón junto al nombre de la carpeta en las tareas locales para abrir el directorio actual o el worktree en este editor.",
+      "off": "Ocultar botón",
+      "saveFailed": "No se pudo guardar la preferencia del editor",
+      "open": "Abrir el directorio de trabajo actual con {{editor}}",
+      "openFailed": "No se pudo abrir este directorio con {{editor}}. Comprueba que la aplicación esté instalada y que el directorio siga existiendo."
+    },
     "linkOpen": {
       "title": "Abrir enlaces",
       "description": "Elige dónde se abren los enlaces de los mensajes. Haz clic derecho en un enlace para usar otra opción solo con ese enlace.",

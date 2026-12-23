@@ -6673,6 +6673,15 @@
       "clear": "清常例目录",
       "failed": "存常例工作目录未成，请重试"
     },
+    "taskEditor": {
+      "title": "外部編器",
+      "label": "所好編器",
+      "hint": "于本机差事目录名旁置钮，以所选编器启当前目录或 worktree。",
+      "off": "隐其钮",
+      "saveFailed": "编器偏好存之不成",
+      "open": "以 {{editor}} 启当前工作目录",
+      "openFailed": "不可用 {{editor}} 启此目录，须确认该应用已安装，且目录犹存。"
+    },
     "linkOpen": {
       "title": "启链接",
       "description": "择讯中链接打开之处，右键可临时更换",

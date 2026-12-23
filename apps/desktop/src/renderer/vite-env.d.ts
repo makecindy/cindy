@@ -3780,7 +3780,7 @@ interface ElectronAPI {
    */
   listFileOpeners: (filePath: string) => Promise<import('../shared/openPathResult').PluginFileOpener[]>;
   openWithPlugin: (filePath: string, instanceId: string) => Promise<boolean>;
-  openPath: (filePath: string) => Promise<import('../shared/openPathResult').OpenPathResult>;
+  openPath: (filePath: string, editor?: import('../shared/openPathResult').TaskEditor) => Promise<import('../shared/openPathResult').OpenPathResult>;
 
   /**
    * 文件 chip 右键「打开方式」:枚举可打开该文件的应用(Windows 注册表;
