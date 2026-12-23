@@ -1876,7 +1876,7 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.outboundFetch).toHaveBeenCalledTimes(1);
     expect(mocks.ingestMedia).toHaveBeenCalledTimes(1);
     expect(mocks.prepareBilling).toHaveBeenCalledExactlyOnceWith({
-      model: 'image-model', sessionId: 'host-session', db: mocks.db,
+      model: 'image-model', sessionId: 'host-session', db: mocks.db, trackUnconfirmedImageBilling: true,
     });
     expect(mocks.recordBilling).toHaveBeenCalledOnce();
   });
@@ -3435,6 +3435,7 @@ describe('Cindy Core media invocation state and security boundary', () => {
     { status: 302, billing: 'registered' },
     { status: 403, billing: 'registered' },
     { status: 302, billing: 'rejected' },
+    { status: 403, billing: 'rejected' },
   ])('downloads video after HTTP $status on the Guide content URL ($billing)', async ({ status, billing }) => {
     const pollUrl = 'https://gateway.example.com/video/tasks/task-1';
     const contentUrl = `${pollUrl}/content`;
@@ -3473,9 +3474,10 @@ describe('Cindy Core media invocation state and security boundary', () => {
       .resolves.toMatchObject({ ok: true, status: 'pending' });
     await expect(callCindyMedia({ action: 'poll', invocationId }, undefined, undefined, undefined, observer))
       .resolves.toMatchObject({ ok: true, status: 'complete' });
-    expect(mocks.guardedOutboundFetch.mock.calls.map(([url]) => url)).toEqual(registered ? [cdnUrl] : [contentUrl, cdnUrl]);
-    expect(mocks.outboundFetch.mock.calls[2][1].headers).toEqual(registered
-      ? expect.objectContaining({ Authorization: 'Bearer test-api-key' }) : undefined);
+    expect(mocks.guardedOutboundFetch.mock.calls.map(([url]) => url)).toEqual([cdnUrl]);
+    expect(mocks.outboundFetch.mock.calls[2]).toEqual([contentUrl, expect.objectContaining({
+      method: 'GET', redirect: 'manual', headers: expect.objectContaining({ Authorization: 'Bearer test-api-key' }),
+    })]);
     const [, cdnRequest] = mocks.outboundFetch.mock.calls.find(([url]) => url === cdnUrl)!;
     expect(cdnRequest.headers).toBeUndefined();
     expect(mocks.outboundFetch.mock.calls.filter(([url]) => url === pollUrl)).toHaveLength(status === 403 ? 2 : 1);

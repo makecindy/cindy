@@ -169,6 +169,7 @@ interface MediaAuthScope {
     contentPath?: string;
     resultHosts?: string[];
     videoRoute?: MediaConnection['videoRoute'];
+    gatewayDownload?: true;
     observeBilling?: (projection: GatewayVideoBillingProjection) => Promise<void>;
   };
 }
@@ -936,7 +937,7 @@ async function mediaBytes(
     });
     const downloaded = taskContent && videoRuntime().videoTaskContent.isVideoTaskContentRef(raw, taskContent.taskId, taskContent.connection.baseUrl, taskContent.contentPath)
       ? await videoRuntime().videoTaskContent.fetchVideoTaskContent(taskContent.connection, taskContent.taskId, scope.downloadContext?.signal,
-        taskContent.contentPath, taskContent.observeBilling
+        taskContent.contentPath, taskContent.gatewayDownload
           ? { observeBilling: taskContent.observeBilling, downloadRedirect: download } : undefined)
       : await download(raw);
     try {
@@ -2080,6 +2081,7 @@ async function pollInvocation(
       taskId: invocation.taskId, model: connection.requestModelId ?? invocation.modelId });
     if (task && content) {
       scope.taskContent = {
+        gatewayDownload: true,
         connection: { baseUrl: task.gatewayOrigin, headers: { Authorization: `Bearer ${connection.apiKey}` },
           revision: 'gateway', assertCurrent: () => assertAuthScope(scope, invocation.owner) },
         taskId: invocation.taskId,
