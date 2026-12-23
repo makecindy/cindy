@@ -127,5 +127,28 @@ describe('model switch gate input', () => {
       expect(describeModelWindowGateFailure({ ...base, piPreview: undefined })?.category).toBe('pi-preview-missing');
       expect(describeModelWindowGateFailure({ ...base, rebuildLiveOrcaWorker: true })?.category).toBe('orca-worker-rebuild');
     });
+
+    it('allows switching away from a confirmed missing custom connection only when target window is verified and not an Orca rebuild', () => {
+      const missingSource = {
+        ...base,
+        contextTokensKnown: false,
+        verifiedCurrentWindow: undefined,
+        piPreview: undefined,
+        missingCurrentCustomConnection: true,
+      };
+      expect(describeModelWindowGateFailure(missingSource)).toBeNull();
+      expect(describeModelWindowGateFailure({
+        ...missingSource,
+        targetContextWindow: undefined,
+        allowRuntimeTargetWindow: true,
+      })).toEqual({
+        category: 'target-window-unverified',
+        detail: 'target model opencode-go/deepseek-v4.1-flash has no verified context window',
+      });
+      expect(describeModelWindowGateFailure({
+        ...missingSource,
+        rebuildLiveOrcaWorker: true,
+      })?.category).toBe('orca-worker-rebuild');
+    });
   });
 });

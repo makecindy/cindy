@@ -1510,6 +1510,112 @@ describe('createContextOverflowRollover', () => {
     expect(remoteDeps.closeSession).not.toHaveBeenCalled();
   });
 
+  it('rebuilds a pressured cold local Pi session without rehydrating when the previous custom connection is missing', async () => {
+    const deps = makeDeps([msg('user', 'Keep working on task A', 'u1')]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'pi',
+      contextTokens: 190_000,
+      contextWindow: 500_000,
+      model: 'old-custom-model',
+      providerId: 'deleted-conn',
+    });
+    deps.getLiveSession.mockReturnValue(undefined);
+    const rollover = createContextOverflowRollover(deps);
+
+    const onConfirmationRequired = vi.fn();
+    await expect(
+      rollover.prepareModelWindowSwitch('s1', {
+        contextWindow: 200_000,
+        recheckTargetPressure: true,
+        confirmedTargetPressure: false,
+        skipColdPiRehydrationForMissingSource: true,
+        onConfirmationRequired,
+      }),
+    ).resolves.toBe('confirmation-required');
+    expect(onConfirmationRequired).toHaveBeenCalledWith(190_000);
+    expect(deps.rehydrateColdPiRuntimeForWindowVerification).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+
+    await expect(
+      rollover.prepareModelWindowSwitch('s1', {
+        contextWindow: 200_000,
+        recheckTargetPressure: true,
+        confirmedTargetPressure: true,
+        skipColdPiRehydrationForMissingSource: true,
+      }),
+    ).resolves.toBe('rebuilt');
+    expect(deps.rehydrateColdPiRuntimeForWindowVerification).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.stringContaining('Keep working on task A'),
+      expect.objectContaining({ reason: 'model-window-switch' }),
+    );
+  });
+
+  it.each(['pi', 'cc', 'codex'] as const)(
+    'rebuilds a local zero-usage %s session via handoff when confirmed for a missing custom connection, while keeping unconfirmed and remote fail-closed',
+    async (agentKind) => {
+      const deps = makeDeps([msg('user', 'Preserve my work', 'u1')]);
+      deps.getSessionRow.mockResolvedValue({
+        ...(await deps.getSessionRow()),
+        agentKind,
+        contextTokens: 0,
+        contextWindow: 500_000,
+        model: 'old-custom-model',
+        providerId: 'deleted-conn',
+      });
+      deps.getLiveSession.mockReturnValue(undefined);
+      const rollover = createContextOverflowRollover(deps);
+
+      await expect(
+        rollover.prepareModelWindowSwitch('s1', {
+          contextWindow: 200_000,
+          recheckTargetPressure: true,
+          confirmedTargetPressure: false,
+          skipColdPiRehydrationForMissingSource: agentKind === 'pi',
+          forceHandoffForMissingSourceConnection: true,
+        }),
+      ).resolves.toBe(agentKind === 'codex' ? 'not-needed' : 'unknown-context');
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+
+      await expect(
+        rollover.prepareModelWindowSwitch('s1', {
+          contextWindow: 200_000,
+          recheckTargetPressure: true,
+          confirmedTargetPressure: true,
+          skipColdPiRehydrationForMissingSource: agentKind === 'pi',
+          forceHandoffForMissingSourceConnection: true,
+        }),
+      ).resolves.toBe('rebuilt');
+      expect(deps.rehydrateColdPiRuntimeForWindowVerification).not.toHaveBeenCalled();
+      expect(deps.commitRebuild).toHaveBeenCalledWith(
+        's1',
+        expect.stringContaining('Preserve my work'),
+        expect.objectContaining({ reason: 'model-window-switch' }),
+      );
+
+      deps.commitRebuild.mockClear();
+      deps.getSessionRow.mockResolvedValue({
+        ...(await deps.getSessionRow()),
+        agentKind,
+        remoteHostId: 'ssh-remote',
+        contextTokens: 0,
+        contextWindow: 500_000,
+      });
+      await expect(
+        rollover.prepareModelWindowSwitch('s1', {
+          contextWindow: 200_000,
+          recheckTargetPressure: true,
+          confirmedTargetPressure: true,
+          skipColdPiRehydrationForMissingSource: agentKind === 'pi',
+          forceHandoffForMissingSourceConnection: true,
+        }),
+      ).resolves.toBe(agentKind === 'codex' ? 'not-needed' : 'unknown-context');
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     'Error running remote compact task: { "type": "error", "error": { "code": "invalid_encrypted_content" } }',
     'CINDY_ENCRYPTED_COMPACTION_INCOMPATIBLE',

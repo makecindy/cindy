@@ -88,10 +88,20 @@ export function describeModelWindowGateFailure(input: {
   targetRouteProviderId: string | null | undefined;
   rebuildLiveOrcaWorker: boolean;
   allowRuntimeTargetWindow?: boolean;
+  missingCurrentCustomConnection?: boolean;
   piPreview: { action?: string; reason?: string } | null | undefined;
 }): { category: string; detail: string } | null {
   if (input.runtimeAgentKind !== 'pi') return null;
   const route = input.targetRouteProviderId ? `${input.targetRouteProviderId}/${input.model}` : input.model;
+  if (input.missingCurrentCustomConnection === true) {
+    if (!input.targetContextWindow) {
+      return { category: 'target-window-unverified', detail: `target model ${route} has no verified context window` };
+    }
+    if (input.rebuildLiveOrcaWorker) {
+      return { category: 'orca-worker-rebuild', detail: 'a live Orca worker would have to be rebuilt' };
+    }
+    return null;
+  }
   const missingChecks: { category: string; detail: string }[] = [];
   if (!input.contextTokensKnown) {
     missingChecks.push({ category: 'context-usage-unknown', detail: 'the task has no context usage reading' });

@@ -636,6 +636,8 @@ interface ModelWindowSwitchTarget {
   nextInputChars?: number;
   recheckTargetPressure?: boolean;
   confirmedTargetPressure?: boolean;
+  skipColdPiRehydrationForMissingSource?: boolean;
+  forceHandoffForMissingSourceConnection?: boolean;
   onConfirmationRequired?: (contextTokens: number) => void;
   assertCanCommit?: () => void;
   beforeClose?: () => void;
@@ -994,7 +996,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     if (!sessionRow || sessionRow.status === 'deleted' || !sessionRow.sdkSessionId) {
       return 'not-needed';
     }
-    if (sessionRow.agentKind === 'codex') return 'not-needed';
+    const forceMissingSourceRebuild =
+      target.forceHandoffForMissingSourceConnection === true &&
+      target.confirmedTargetPressure === true &&
+      !sessionRow.remoteHostId;
+    if (sessionRow.agentKind === 'codex' && !forceMissingSourceRebuild) return 'not-needed';
     const persistedContextTokens =
       typeof sessionRow.contextTokens === 'number' &&
       Number.isFinite(sessionRow.contextTokens) &&
@@ -1018,19 +1024,21 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         );
         return requiresRemoteRebuild ? 'remote-unsupported' : 'not-needed';
       }
-      if (!deps.rehydrateColdPiRuntimeForWindowVerification) return 'unknown-context';
-      target.assertCanCommit?.();
-      try {
-        await deps.rehydrateColdPiRuntimeForWindowVerification(sessionId);
-      } catch (error) {
-        deps.log.warn('cold Pi runtime window verification failed', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return 'unknown-context';
+      if (target.skipColdPiRehydrationForMissingSource !== true) {
+        if (!deps.rehydrateColdPiRuntimeForWindowVerification) return 'unknown-context';
+        target.assertCanCommit?.();
+        try {
+          await deps.rehydrateColdPiRuntimeForWindowVerification(sessionId);
+        } catch (error) {
+          deps.log.warn('cold Pi runtime window verification failed', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return 'unknown-context';
+        }
+        live = deps.getLiveSession(sessionId);
+        rehydratedColdPi = true;
       }
-      live = deps.getLiveSession(sessionId);
-      rehydratedColdPi = true;
     }
     const liveUsage = live?.getUsageSnapshot?.();
     if (
@@ -1074,7 +1082,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             reportedCurrentWindow,
             verifiedCurrentWindow,
           );
-    if (contextTokens === 0 && !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)) {
+    if (
+      contextTokens === 0 &&
+      !forceMissingSourceRebuild &&
+      !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)
+    ) {
       return 'unknown-context';
     }
     const targetPressureRequiresRebuild =
@@ -1086,16 +1098,18 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
         }),
       );
-    if (currentContextWindow <= 0 && !targetPressureRequiresRebuild) return 'not-needed';
-    if (
-      !targetPressureRequiresRebuild &&
-      !shouldRebuildForModelWindowSwitch({
-        contextTokens,
-        currentContextWindow,
-        targetContextWindow: target.contextWindow,
-      })
-    ) {
-      return 'not-needed';
+    if (!forceMissingSourceRebuild) {
+      if (currentContextWindow <= 0 && !targetPressureRequiresRebuild) return 'not-needed';
+      if (
+        !targetPressureRequiresRebuild &&
+        !shouldRebuildForModelWindowSwitch({
+          contextTokens,
+          currentContextWindow,
+          targetContextWindow: target.contextWindow,
+        })
+      ) {
+        return 'not-needed';
+      }
     }
     if (sessionRow.remoteHostId) return 'remote-unsupported';
     if (live?.isTurnRunning()) return 'busy';
