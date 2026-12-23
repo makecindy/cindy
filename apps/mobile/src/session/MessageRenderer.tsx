@@ -4004,6 +4004,7 @@ export function MessageRenderer({
 
   const enterCompanionHistory = useCallback((repositionAtLatest: boolean) => {
     entryBookmarkRef.current = null;
+    processViewport.resume();
     const target = seekCompanionFirstUnread();
     if (target === null) {
       if (repositionAtLatest) scrollToBottom(false);
@@ -4020,7 +4021,10 @@ export function MessageRenderer({
       focusRun: focusRunKey,
     };
     return target === null ? 'latest' as const : 'first-unread' as const;
-  }, [focusRunKey, followLatestRequestKey, holdCompanionLatestReplyAtBottom, scrollToBottom, seekCompanionFirstUnread]);
+  }, [
+    focusRunKey, followLatestRequestKey, holdCompanionLatestReplyAtBottom, processViewport.resume, scrollToBottom,
+    seekCompanionFirstUnread,
+  ]);
 
   useLayoutEffect(() => {
     if (initialAnchorDoneRef.current) return;

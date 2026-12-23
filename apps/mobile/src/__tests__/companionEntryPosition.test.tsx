@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { act, createElement, useContext, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -64,9 +64,14 @@ const sim = vi.hoisted(() => ({
   heights: new Map<string, number>(),
   pending: [] as Array<() => void>,
   log: [] as string[],
+  inspectProcess: null as ((shrinkingBy: number) => void) | null,
 }));
 function simStyle() {
   return Object.assign({}, ...[sim.props?.contentContainerStyle].flat(Infinity).filter(Boolean)) as { paddingTop?: number; paddingBottom?: number };
+}
+function simFooterHeight(): number {
+  const rows = [sim.props?.ListFooterComponent?.props?.children].flat(Infinity).filter(Boolean);
+  return rows.reduce((total: number, row: any) => total + (row.props?.style?.height ?? 0), 0);
 }
 function simLayout() {
   const style = simStyle();
@@ -78,7 +83,7 @@ function simLayout() {
     cursor += sim.heights.get(item.key) ?? 120;
   }
   const dataLength = cursor;
-  const contentLength = top + dataLength + (style.paddingBottom ?? 0);
+  const contentLength = top + dataLength + simFooterHeight() + (style.paddingBottom ?? 0);
   return { top, positions, contentLength, maxOffset: Math.max(0, contentLength - sim.viewport) };
 }
 function simEmit() {
@@ -101,6 +106,7 @@ vi.mock("@legendapp/list/react-native", () => ({
     const previous = useRef<{ keys: string[]; positions: number[]; top: number } | null>(null);
     sim.props = props;
     sim.data = data;
+    sim.inspectProcess = useContext(ProcessDisclosureViewport);
     const layout = simLayout();
     const keys = data.map((item: any) => item.key);
     const before = previous.current;
@@ -204,6 +210,7 @@ for (const [module, name] of [
 ] as const) vi.doMock(module, () => ({ [name]: () => null }));
 
 const { MessageRenderer } = await import("@/session/MessageRenderer");
+import { ProcessDisclosureViewport } from "@/session/useProcessDisclosureViewport";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
 import { messageReadingPosition, clearMessageReadingPositions } from "@/session/messageReadingPosition";
 import { MessageHistoryActive, MessageHistoryPositioning } from "@/session/messageHistoryActivity";
@@ -387,6 +394,20 @@ describe('opening a one-on-one companion chat', () => {
     r.rerender({ active: false, ...entry(at('m32'), 'visit-2') });
     r.rerender({ active: true, ...entry(at('m36'), 'visit-3') });
     expect(r.view()).toMatchObject({ lastVisible: key('m36'), latestClear: true, atLatest: true });
+    r.unmount();
+  });
+
+  it('drops the space kept for a collapsed process on the previous visit when a new reply is unread', () => {
+    const r = open(conversation(30), entry(at('m30')));
+    act(() => sim.inspectProcess!(240));
+    r.settle();
+    expect(simFooterHeight()).toBe(240);
+    r.rerender({ active: false, ...entry(at('m30')) });
+    r.rerender({ active: true, ...entry(at('m30'), 'visit-2'),
+      items: buildMobileMessageRenderItems(conversation(32), {}), readingTail: { clientId: 'm32' } });
+    expect(simFooterHeight()).toBe(0);
+    expect(r.view()).toMatchObject({ lastVisible: key('m32'), latestClear: true, atLatest: true });
+    expect(r.host.querySelector('[data-testid="message.jumpToLatestButton"]')).toBeNull();
     r.unmount();
   });
 
