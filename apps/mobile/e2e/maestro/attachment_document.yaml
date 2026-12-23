@@ -16,7 +16,7 @@ appId: ${APP_ID}
     id: "preview.title"
     text: '^${DOCUMENT_NAME}$'
 - tapOn:
-    id: "message.imageLightboxCloseButton"
+    id: "preview.close"
 - extendedWaitUntil:
     notVisible:
       id: "message.imageLightbox"

@@ -18,7 +18,7 @@ V3-MOBILE-01 更新测试流程、选择器、模拟主机与截图清单，不�
 
 ## 文件预览与原生选择
 
-- 三种附件（Markdown、PDF、Drawio）的打开、文件名、文档页和关闭返回改走 `preview.documentPage` / `preview.title` / `message.imageLightboxCloseButton`。真实远程文件取件和格式渲染仍需隔离中继验证，文档页出现不代表内容已读取成功。
+- 三种附件（Markdown、PDF、Drawio）的打开、文件名、文档页和关闭返回改走 `preview.documentPage` / `preview.title` / `preview.close`。真实远程文件取件和格式渲染仍需隔离中继验证，文档页出现不代表内容已读取成功。
 - 普通详情和 diff 使用 `preview.header` / `preview.title` / `preview.close` / `preview.more` 代替旧 payload header、subtitle、close、copy、open 按钮。diff 仍检查正文、路径复制、文本加载及 ready 状态，并核对关闭后原消息入口仍存在。
 - 无远程媒体 resolver 的旧 `message.filePayloadBody`、`message.filePreviewLoadButton`、`message.fileFallbackStatus.pdf/drawio`、路径动作与复制反馈，在 `messageSourceLabelsRender.test.tsx` 中实际渲染并验证 Markdown 加载内容、PDF/Drawio fallback、剪贴板写入、关闭回调；这些断言不是混合附件画廊的端到端文件取件证据。详情菜单的复制和链接打开分别验证非空内容、可直开 URL、不可直开路径及空内容。
 - `message_selection.yaml` 保留英语系统的原生 Copy 顺序；简体中文 iOS 使用 `message_selection_ios_zh.yaml`，等待并点击系统“拷贝”，不匹配消息工具栏“复制”。两个流程都要求连续执行长按、等待、点击，且仍停留在会话内。
