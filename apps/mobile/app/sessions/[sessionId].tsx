@@ -2531,12 +2531,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     || connectionEpochRecoverySyncPending
     || presenceRecoverySyncPending;
   const hasRenderedMessages = historyView.snapshot.ready ? historyView.snapshot.items.length > 0 : messages.length > 0;
-  useHistoryClearedDiagnostics(displayedHistory({
-    identity: `${auth.accountGeneration}:${deviceId}:${sessionId}:${sideChatBoundary ?? ''}`,
-    messageCount: messages.length,
-    clearedAtMs, resets: historyView.resets, tail: historyView.snapshot,
-    section: questionReading.active ? { view: questionReading.active.section, snapshot: questionReading.snapshot } : null,
-  }));
   const canonicalShareRedirect = useRef<string | null>(null);
   const preserveShareForCanonicalRedirect = useCallback((resource: NonNullable<Parameters<typeof incomingShareDestination>[2]>) => {
     canonicalShareRedirect.current = incomingShareDestination(deviceId, sessionId, resource);
@@ -5580,6 +5574,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     !isHiddenSyntheticTriggerItem(item) && !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
   [companionChat, renderWindow.items, optimisticClientIds]);
   renderItemsForHoldToTalkRef.current = renderItems;
+  useHistoryClearedDiagnostics(displayedHistory({
+    identity: `${auth.accountGeneration}:${deviceId}:${sessionId}:${sideChatBoundary ?? ''}`,
+    renderedCount: renderItems.length,
+    clearedAtMs, resets: historyView.resets, tail: historyView.snapshot,
+    section: questionReading.active ? { view: questionReading.active.section, snapshot: questionReading.snapshot } : null,
+  }));
   const timelineItems = useMemo(
     () => companionChat
       ? companionProcessItems(renderWindow.items, isMessageListStreaming)

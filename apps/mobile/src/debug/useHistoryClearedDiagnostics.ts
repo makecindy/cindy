@@ -8,7 +8,7 @@ const HISTORY_CLEARED_CONFIRM_MS = 3_000;
 
 type VisibleHistory = {
   identity: string;
-  messageCount: number;
+  renderedCount: number;
   clearedAtMs: number | null;
   resets: number;
   snapshot: { ready: boolean; stale?: boolean; error: unknown; items: readonly unknown[] };
@@ -23,29 +23,43 @@ function emptyReason({ ready, stale, error }: VisibleHistory['snapshot']): strin
 const sectionIds = new WeakMap<object, number>();
 let nextSectionId = 0;
 
-export function displayedHistory({ identity, messageCount, resets, clearedAtMs, tail, section }: {
+export function displayedHistory({ identity, renderedCount, resets, clearedAtMs, tail, section }: {
   identity: string;
-  messageCount: number;
+  renderedCount: number;
   clearedAtMs: number | null;
   resets: number;
   tail: VisibleHistory['snapshot'];
   section: { view: object; snapshot: VisibleHistory['snapshot'] | null } | null;
 }): VisibleHistory {
-  if (!section?.snapshot) return { identity, messageCount, clearedAtMs, resets, snapshot: tail };
+  if (!section?.snapshot) return { identity, renderedCount, clearedAtMs, resets, snapshot: tail };
   let id = sectionIds.get(section.view);
   if (id === undefined) sectionIds.set(section.view, id = ++nextSectionId);
-  return { identity: `${identity}:section${id}`, messageCount: 0, clearedAtMs, resets, snapshot: section.snapshot };
+  return { identity: `${identity}:section${id}`, renderedCount, clearedAtMs, resets, snapshot: section.snapshot };
+}
+
+type Shown = Omit<VisibleHistory, 'snapshot' | 'renderedCount'> & {
+  itemCount: number;
+  clearVisibleMs: number | null;
+  clearTickAt: number | null;
+  seenClearedAtMs: number | null;
+};
+
+function visibleSinceClear({ clearVisibleMs, clearTickAt }: Shown, now: number): number {
+  return (clearVisibleMs ?? 0) + (clearTickAt === null ? 0 : now - clearTickAt);
+}
+
+function stopClearClock(shown: Shown | null, now: number): void {
+  if (!shown || shown.clearVisibleMs === null) return;
+  shown.clearVisibleMs = visibleSinceClear(shown, now);
+  shown.clearTickAt = null;
 }
 
 export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
   const latest = useRef(history);
   latest.current = history;
   const foreground = useRef(false);
-  const shown = useRef<Omit<VisibleHistory, 'snapshot' | 'messageCount'> & {
-    itemCount: number; clearSeenAt: number | null; seenClearedAtMs: number | null;
-  } | null>(null);
+  const shown = useRef<Shown | null>(null);
   const confirmation = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hiddenAt = useRef<number | null>(null);
 
   const stopConfirming = useCallback(() => {
     if (confirmation.current) clearTimeout(confirmation.current);
@@ -53,14 +67,14 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
   }, []);
 
   const observe = useCallback(() => {
-    const { identity, messageCount, clearedAtMs, resets, snapshot } = latest.current;
-    const itemCount = snapshot.items.length || messageCount;
+    const { identity, renderedCount: itemCount, clearedAtMs, resets, snapshot } = latest.current;
     if (shown.current?.identity !== identity) {
       stopConfirming();
       shown.current = null;
     }
     if (!foreground.current) return;
     const before = shown.current;
+    const now = performance.now();
     if (itemCount > 0) {
       const stillShown = before && !confirmation.current;
       stopConfirming();
@@ -68,19 +82,22 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
         clearedAtMs: stillShown ? before.clearedAtMs : clearedAtMs,
         resets: stillShown && !snapshot.items.length ? before.resets : resets,
       };
-      const advanced = (clearedAtMs ?? 0) > (baseline.clearedAtMs ?? 0);
+      const clock = !stillShown ? null
+        : before.clearVisibleMs !== null ? { visible: before.clearVisibleMs, tick: before.clearTickAt ?? now }
+          : (clearedAtMs ?? 0) > (baseline.clearedAtMs ?? 0) ? { visible: 0, tick: now } : null;
       shown.current = {
         identity,
         itemCount,
         ...baseline,
-        clearSeenAt: stillShown ? before.clearSeenAt ?? (advanced ? performance.now() : null) : null,
+        clearVisibleMs: clock?.visible ?? null,
+        clearTickAt: clock?.tick ?? null,
         seenClearedAtMs: clearedAtMs,
       };
       return;
     }
     if (!before || confirmation.current) return;
-    const emptiedAt = performance.now();
-    const lingered = before.clearSeenAt !== null && emptiedAt - before.clearSeenAt > HISTORY_CLEARED_CONFIRM_MS;
+    stopClearClock(before, now);
+    const lingered = (before.clearVisibleMs ?? 0) > HISTORY_CLEARED_CONFIRM_MS;
     const seenClearedAtMs = lingered ? before.seenClearedAtMs : before.clearedAtMs;
     confirmation.current = setTimeout(() => {
       confirmation.current = null;
@@ -89,12 +106,12 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
       if (current.resets !== before.resets || (current.clearedAtMs ?? 0) > (seenClearedAtMs ?? 0)) return;
       recordMobileHealth({
         code: 'MOBILE_HISTORY_CLEARED', action: emptyReason(current.snapshot),
-        previousItemCount: before.itemCount, durationMs: performance.now() - emptiedAt,
+        previousItemCount: before.itemCount, durationMs: performance.now() - now,
       });
     }, HISTORY_CLEARED_CONFIRM_MS);
   }, [stopConfirming]);
 
-  useEffect(observe, [observe, history.identity, history.messageCount, history.snapshot.items.length, history.resets, history.clearedAtMs]);
+  useEffect(observe, [observe, history.identity, history.renderedCount, history.snapshot.items.length, history.resets, history.clearedAtMs]);
 
   useFocusEffect(useCallback(() => {
     const sync = (state: string | null | undefined) => {
@@ -106,15 +123,11 @@ export function useHistoryClearedDiagnostics(history: VisibleHistory): void {
       stopConfirming();
       shown.current = null;
     };
-    if (hiddenAt.current !== null && shown.current?.clearSeenAt != null) {
-      shown.current.clearSeenAt += performance.now() - hiddenAt.current;
-    }
-    hiddenAt.current = null;
     sync(AppState.currentState);
     const subscription = AppState.addEventListener('change', sync);
     return () => {
       foreground.current = false;
-      hiddenAt.current = performance.now();
+      stopClearClock(shown.current, performance.now());
       stopConfirming();
       subscription.remove();
     };
