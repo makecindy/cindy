@@ -1,9 +1,11 @@
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useRef, type ReactNode } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Check, ChevronDown, ChevronRight, CircleAlert, LoaderCircle } from 'lucide-react-native';
 import type { WorkTimelineNode } from '@cindy/maker-shared/work-activity-projection';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
+import { LoopMotion } from '@/components/LoopMotion';
+import { SPIN_TRACKS } from '@/components/loopMotionTracks';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { playHaptic } from '@/platform/haptics';
@@ -76,31 +78,11 @@ export const toolActivityStyles = (colors: ThemeColors) => ({
 export function CompactActivityIndicator({ color, size }: { color: string; size: number;
 }) {
   const animate = useLoopingAnimation(useContext(MessageListItemViewableContext) !== false);
-  const [rotation] = useState(() => new Animated.Value(0));
-  useEffect(() => {
-    if (!animate) return;
-    const loop = Animated.loop(Animated.timing(rotation, {
-      duration: motionDuration.spinnerCycle,
-      easing: Easing.linear,
-      isInteraction: false,
-      toValue: 1,
-      useNativeDriver: true,
-    }));
-    loop.start();
-    return () => {
-      loop.stop();
-      rotation.setValue(0);
-    };
-  }, [animate, rotation]);
-  const rotate = rotation.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '360deg'],
-  });
   return (
     <View style={[stylesStatic.compactActivityIndicator, { height: size, width: size }]}>
-      <Animated.View style={animate ? { transform: [{ rotate }] } : undefined}>
+      <LoopMotion duration={motionDuration.spinnerCycle} playing={animate} tracks={SPIN_TRACKS}>
         <LoaderCircle color={color} size={size} strokeWidth={iconStroke.regular} />
-      </Animated.View>
+      </LoopMotion>
     </View>
   );
 }

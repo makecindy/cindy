@@ -1,5 +1,7 @@
-import { useContext, useEffect, useMemo, useState } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
+import { useContext } from 'react';
+import { StyleSheet, View } from 'react-native';
+import { LoopMotion } from '@/components/LoopMotion';
+import type { LoopTrack } from '@/components/loopMotionTracks';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { iconSize, iconStroke, motionDuration } from '@/theme';
 import { MessageListItemViewableContext } from './messageListVisibility';
@@ -11,36 +13,23 @@ const LIGHT_SIZE = 6;
 const LIGHT_MIN_OPACITY = 0.25;
 const LIGHT_MIN_SCALE = 0.6;
 const BRIGHT_PHASE = 0.5;
+const BREATH_TIMES = [0, BRIGHT_PHASE, 1];
+const BREATH_TRACKS: readonly LoopTrack[] = [
+  { property: 'opacity', values: [LIGHT_MIN_OPACITY, 1, LIGHT_MIN_OPACITY], times: BREATH_TIMES },
+  { property: 'scale', values: [LIGHT_MIN_SCALE, 1, LIGHT_MIN_SCALE], times: BREATH_TIMES },
+];
 
 export function PlanStepLight({ animated, color }: { animated: boolean; color: string }) {
   const viewable = useContext(MessageListItemViewableContext) !== false;
   const breathing = useLoopingAnimation(animated && viewable);
-  const [phase] = useState(() => new Animated.Value(BRIGHT_PHASE));
-  useEffect(() => {
-    if (!breathing) return;
-    phase.setValue(0);
-    const loop = Animated.loop(Animated.timing(phase, {
-      duration: motionDuration.planStepBreath,
-      easing: Easing.linear,
-      isInteraction: false,
-      toValue: 1,
-      useNativeDriver: true,
-    }));
-    loop.start();
-    return () => {
-      loop.stop();
-      phase.setValue(BRIGHT_PHASE);
-    };
-  }, [breathing, phase]);
-  const breath = useMemo(() => ({
-    opacity: phase.interpolate({ inputRange: [0, BRIGHT_PHASE, 1], outputRange: [LIGHT_MIN_OPACITY, 1, LIGHT_MIN_OPACITY] }),
-    transform: [{ scale: phase.interpolate({ inputRange: [0, BRIGHT_PHASE, 1], outputRange: [LIGHT_MIN_SCALE, 1, LIGHT_MIN_SCALE] }) }],
-  }), [phase]);
   return (
     <View style={styles.slot} testID="message.todoStepLight">
       <View style={[styles.ring, { borderColor: color }]}>
-        <Animated.View
-          style={[styles.light, { backgroundColor: color }, breath]}
+        <LoopMotion
+          duration={motionDuration.planStepBreath}
+          playing={breathing}
+          style={[styles.light, { backgroundColor: color }]}
+          tracks={BREATH_TRACKS}
           testID={breathing ? 'message.todoStepLight.breathing' : 'message.todoStepLight.steady'}
         />
       </View>

@@ -409,6 +409,8 @@ import {
   RemoteSessionStoreSubscriptionGate,
   remoteSessionStore,
   useRemoteHomeStatusVersion,
+  useRemoteRunningStepVersion,
+  useRemoteSessionRunningStep,
   useRemoteMessageVersion,
   useRemoteSessionMessagePreview,
   useRemoteHomeSessions,
@@ -2722,6 +2724,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }), [sidebarSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection]);
   const normalizedSearchQuery = searchQuery.trim();
   const messageSearchVersion = useRemoteMessageVersion(normalizedSearchQuery.length > 0);
+  const runningStepSearchVersion = useRemoteRunningStepVersion(normalizedSearchQuery.length > 0);
   const homeStatusVersion = useRemoteHomeStatusVersion();
   const searchFilterA11y = t('devices.list.search.filterAria', {
     agent: t(`devices.list.search.filter.agent.${indexedSearch.agentFilter}`),
@@ -2856,7 +2859,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     homeLiveActivityIndexRef.current = next;
     return next;
-  }, [homeStatusVersion, sessions]);
+  }, [homeStatusVersion, runningStepSearchVersion, sessions]);
   const liveActivityIndex = useStableValue(liveActivityIndexRaw, mapContentEqual);
   const remoteReadReplayVersion = useSyncExternalStore(
     subscribeMobileRemoteReadReplay,
@@ -6777,6 +6780,7 @@ function HomeSessionRowInner({
     && rowIdentity.showTaskOriginMark
     && !(!group && taskTeammate && item.session.createdBySession?.botId);
   const textMode = (pinnedView ?? viewMode) === 'text';
+  const runningStep = useRemoteSessionRunningStep(item.session.id, !textMode && !group && pinnedView !== 'card');
   const blockMode = asBlock && !!group;
   const preview = group
     ? null
@@ -6784,7 +6788,7 @@ function HomeSessionRowInner({
         loadedMessagePreview === undefined || loadedMessagePreview === item.messagePreview
           ? item
           : { ...item, messagePreview: loadedMessagePreview },
-        { running, pinnedCard: pinnedView === 'card' },
+        { running, pinnedCard: pinnedView === 'card', runningStep },
       );
   const showPreviewLine = !textMode && (!!group || !!preview?.trim() || showScheduleIcon);
   const { showTitleMeta, statusRow } = resolveMobileSessionRowRightSlots(rightStatus, showPreviewLine);
