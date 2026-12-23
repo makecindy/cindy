@@ -15,6 +15,7 @@ import {
   stripInternalWebCitations,
 } from '@cindy/maker-shared/internal-citation';
 import { formatWaitDuration } from '@cindy/maker-shared/tool-use-descriptor';
+import { unwrapCindyCallTool } from './cindy-call-tool.js';
 
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -1830,7 +1831,9 @@ function handleMcpToolCall(
   queue: AsyncQueue<AgentEvent>,
   ctx: CodexTranslateContext,
 ): void {
-  const toolName = `mcp:${item.server}:${item.tool}`;
+  const unwrapped = unwrapCindyCallTool(item.server, item.tool, item.arguments);
+  const toolName = unwrapped ? `mcp:cindy:${unwrapped.name}` : `mcp:${item.server}:${item.tool}`;
+  const input = unwrapped?.args ?? (item.arguments as Record<string, unknown>) ?? {};
 
   if (phase === 'started') {
     if (ctx.rt.emittedToolUse.has(item.id)) return;
@@ -1840,7 +1843,7 @@ function handleMcpToolCall(
       data: {
         toolUseId: item.id,
         toolName,
-        input: (item.arguments as Record<string, unknown>) ?? {},
+        input,
       },
       source: 'codex',
     });
@@ -1852,7 +1855,7 @@ function handleMcpToolCall(
       ctx.rt.emittedToolUse.add(item.id);
       queue.push({
         type: 'tool_use',
-        data: { toolUseId: item.id, toolName, input: (item.arguments as Record<string, unknown>) ?? {} },
+        data: { toolUseId: item.id, toolName, input },
         source: 'codex',
       });
     }
