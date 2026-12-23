@@ -77,9 +77,15 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
   function browser() {
     if (closed) return Promise.reject(new Error('PLUGIN_RUNTIME_STOPPED'));
     if (!browserPromise) {
-      const pending = import('playwright-core').then(({ chromium }) => chromium.launch({
-        headless: true, chromiumSandbox: true, executablePath: ports.executablePath,
-      })).then(instance => ({ instance, browserId: randomUUID() }));
+      const pending = import('playwright-core').then(async ({ chromium }) => {
+        if (closed) throw new Error('PLUGIN_RUNTIME_STOPPED');
+        assertNotHeld();
+        assertNotMaintenance();
+        const instance = await chromium.launch({
+          headless: true, chromiumSandbox: true, executablePath: ports.executablePath,
+        });
+        return { instance, browserId: randomUUID() };
+      });
       browserPromise = pending;
       void pending.then(({ instance, browserId }) => {
         instance.once('disconnected', () => {

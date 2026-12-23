@@ -21,6 +21,25 @@ const reply = [
 ].map(value => `data: ${JSON.stringify(value)}\n\n`).join('') + 'data: [DONE]\n\n';
 
 describe('Pi-owned transport for Cindy harnesses', () => {
+  it('does not start a probe or request cancelled while its adapter is loading', async () => {
+    const row = PROVIDER_MODEL_CATALOG.providers.together.find(row => row.execution.pi.api === 'openai-completions')!;
+    const options = { row, providerId: 'together', apiKey: 'fixture-key', fetchImpl: vi.fn() };
+    const controller = new AbortController();
+    const stream = vi.spyOn(openaiCompletions, 'streamSimple').mockImplementation(() => {
+      throw new Error('unexpected SDK request');
+    });
+    try {
+      const probe = probePiProvider(options, controller.signal);
+      const request = createPiProviderFetch(options)('https://unused.invalid', {
+        body: JSON.stringify({ model: row.id, input: 'ping' }), signal: controller.signal,
+      });
+      controller.abort();
+      await Promise.all([probe, request].map(task => expect(task).rejects.toBe(controller.signal.reason)));
+      expect(stream).not.toHaveBeenCalled();
+      expect(options.fetchImpl).not.toHaveBeenCalled();
+    } finally { stream.mockRestore(); }
+  });
+
   it('drops empty thinking signatures while retaining substantive assistant output', () => {
     expect(sanitizePiAssistantContent([
       { type: 'thinking', thinking: 'stale', thinkingSignature: '' },

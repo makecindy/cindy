@@ -91,8 +91,8 @@ export function createHostPackageFilePeer(options: {
   }
   function browser() {
     if (launch) return launch;
-    const pending = (async () => {
-      const { chromium } = await import('playwright-core');
+    const pending = import('playwright-core').then(async ({ chromium }) => {
+      if (launch !== pending) return denied();
       const instance = await chromium.launch({
         headless: true, chromiumSandbox: true, executablePath: options.executablePath, timeout: 10_000,
       });
@@ -135,7 +135,7 @@ export function createHostPackageFilePeer(options: {
         await instance.close().catch(() => {});
         throw error;
       }
-    })();
+    });
     launch = pending;
     return pending;
   }

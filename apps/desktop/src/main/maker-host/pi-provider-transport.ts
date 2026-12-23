@@ -237,6 +237,7 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
 export async function probePiProvider(options: PiProviderTransportOptions, signal: AbortSignal, maxTokens?: number): Promise<AssistantMessage> {
   const model = nativeInvocationModel(options, options.row.id);
   const adapter = await loadPiProviderAdapter(model.api);
+  signal.throwIfAborted();
   const cloudflare = model.provider === 'cloudflare-ai-gateway';
   return adapter.streamSimple(model, { messages: [{ role: 'user', content: 'ping', timestamp: 0 }] }, {
     apiKey: cloudflare ? undefined : options.apiKey,
@@ -303,6 +304,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     context.tools = converted.request.tools?.map(tool => ({ name: tool.function.name,
       description: tool.function.description ?? '', parameters: tool.function.parameters as never }));
     const adapter = await loadPiProviderAdapter(model.api);
+    init?.signal?.throwIfAborted();
     const abort = new AbortController();
     const signal = init?.signal ? AbortSignal.any([init.signal, abort.signal]) : abort.signal;
     let httpStatus: number | undefined;
