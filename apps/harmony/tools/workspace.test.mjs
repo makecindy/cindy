@@ -3833,6 +3833,52 @@ test('Harmony direct notification cannot reopen a closed room or displace a newe
   assert.deepEqual(writes, []);
 });
 
+for (const stage of ['roster', 'thread', 'focus timeout', 'host reconnect']) {
+  test('Harmony newer notification wins over a pending direct handoff during ' + stage, async t => {
+    const { app, hub, target, group, thread, message, key, receipts, calls, attached, connect } = await directNotificationFixture(t);
+    const host = Promise.withResolvers(), started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const invoke = app.invoke;
+    app.invoke = async (...args) => {
+      const result = await invoke(...args);
+      await host.promise;
+      return result;
+    };
+    if (stage !== 'host reconnect') connect();
+    await app.openNotification();
+    if (stage !== 'focus timeout') {
+      assert.equal(app.takeRoomFocus(key, ''), message);
+      app.seenCompanionMessage(message, key, '');
+      t.mock.timers.tick(250);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const expectedCalls = stage === 'roster' || stage === 'thread' ? [['maker:remote-resources:get', 'buddy']] : [];
+    assert.deepEqual(calls, expectedCalls);
+    const api = hub.api;
+    hub.api = async (path, body) => {
+      if (stage === 'thread' ? path.endsWith('/messages/' + thread) : path === '/me') {
+        started.resolve();
+        await resume.promise;
+      }
+      return api(path, body);
+    };
+    app.external({ target: { ...target, conversation: group, thread: stage === 'thread' ? thread : '' } });
+    const flight = app.openNotification();
+    await started.promise;
+    if (stage === 'focus timeout') t.mock.timers.tick(1000);
+    if (stage === 'host reconnect') connect();
+    host.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    resume.resolve();
+    await flight;
+    assert.deepEqual(calls, expectedCalls);
+    assert.deepEqual(attached, []);
+    assert.equal(app.state.cloudCompanion.id, group);
+    assert.equal(app.state.cloudThread, stage === 'thread' ? thread : '');
+    assert.equal(app.state.notificationRevision, 2);
+    assert.equal(receipts.length, stage === 'focus timeout' ? 0 : 1);
+  });
+}
+
 test('Harmony reconciles interrupted registration before rotating a token and never enables another account', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

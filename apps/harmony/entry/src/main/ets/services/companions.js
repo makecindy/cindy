@@ -305,9 +305,9 @@ export class Companions {
     this.app.show({ creationHosts, companions: rows, ...(selected?.group ? { cloudCompanion: selected } : {}),
       cloudProfile: this.groupProfile(this.open), companionError: !!(this.error || this.groups.error) ||
       [...this.app.home.peers.values()].some(peer => peer.bots?.error || peer.groups?.error) });
-    if (room?.waitingForHost && selected && !selected.actor && !selected.group && !room.moving && this.app.available(selected.host)) {
+    if (room?.waitingForHost && selected && !selected.actor && !selected.group && this.canResumeDirectRoom(room) && this.app.available(selected.host)) {
       room.waitingForHost = false;
-      this.app.openCompanion(selected.key, room).catch(error => { if (this.open === room) this.app.report(error); });
+      this.app.openCompanion(selected.key, room).catch(error => { if (this.canResumeDirectRoom(room)) this.app.report(error); });
     }
   }
   close() {
@@ -337,7 +337,7 @@ export class Companions {
   async openRoom(row, target, root) {
     this.close();
     const room = { botId: row.id, key: row.key, group: !!row.group, host: row.host, id: row.group ? row.id : target?.conversation || '',
-      actor: row.actor, messages: new Map(), focus: target?.message };
+      actor: row.actor, messages: new Map(), focus: target?.message, navigationEpoch: this.app.navigationEpoch };
     room.waitingForHost = !target && !!row.actor && !row.group && (!this.app.directoryReady || this.app.available(row.host));
     this.open = room;
     this.app.show({ cloudCompanion: row, cloudProfile: this.groupProfile(room), cloudMessages: [], cloudOlder: false, cloudLoading: true, cloudError: false });
@@ -346,7 +346,7 @@ export class Companions {
       await this.thread(root.id);
       room.focus = '';
     } else await this.loadRoom(room);
-    if (!target || room.group || this.open !== room || this.app.companions !== this) return;
+    if (!target || !this.canResumeDirectRoom(room)) return;
     if (!room.messages.has(target.message)) return this.resumeDirectRoom(room);
     room.awaitingMessage = target.message;
     room.focusTimer = setTimeout(() => {
@@ -354,8 +354,12 @@ export class Companions {
       if (room.readTimer === undefined) this.resumeDirectRoom(room);
     }, notificationFocusTimeoutMs);
   }
+  canResumeDirectRoom(room) {
+    return this.open === room && this.app.companions === this && !room.group && !room.moving &&
+      room.navigationEpoch === this.app.navigationEpoch;
+  }
   resumeDirectRoom(room) {
-    if (this.open !== room || this.app.companions !== this || room.moving) return;
+    if (!this.canResumeDirectRoom(room)) return;
     clearTimeout(room.focusTimer);
     room.focusTimer = undefined;
     room.waitingForHost = true;

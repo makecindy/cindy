@@ -1206,13 +1206,13 @@ export class Workspace {
     if (row.group || row.actor) return roster.openRoom(row);
     if (!this.available(row.host)) throw new Error('请等待伙伴的电脑上线');
     if (this.state.device !== row.host || !this.state.linked) await this.openDevice(row.host, { automatic: true });
-    if (fromRoom && (roster.open !== fromRoom || fromRoom.moving)) return;
+    if (fromRoom && !roster.canResumeDirectRoom(fromRoom)) return;
     const v = this.version;
     if (this.companions !== roster || this.state.device !== row.host || !lookup()) throw new Error('伙伴名单已变更');
     const id = await resolveCompanion((ch, args) => this.invoke(ch, args, v), row.id, this.locale);
     if (fromRoom) {
       const current = lookup();
-      if (roster.open !== fromRoom || fromRoom.moving || !current || current.actor) return;
+      if (!roster.canResumeDirectRoom(fromRoom) || !current || current.actor) return;
     }
     this.guard(v);
     await this.enterTask(id, row);
@@ -3300,6 +3300,7 @@ export class Workspace {
     if (!event.target.chatActorId && event.target.owner !== this.session.id) {
       this.show({ error: '通知所属账号与当前登录账号不匹配' }); return;
     }
+    this.navigationEpoch++;
     this.notification = event.target;
     if (event.target.chatActorId ? this.companions : this.state.relay === 'online') this.openNotification().catch(e => this.report(e));
   }
