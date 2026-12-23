@@ -2,6 +2,7 @@ import { useMemo, useSyncExternalStore } from 'react';
 import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { subscribeRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { useInboxAutoRuns } from '@/features/scheduler/lib/inboxAutoRuns';
 import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { useStartingSessionIds } from '@/lib/sessionStartingStore';
@@ -34,6 +35,7 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
     () => remoteInboxPhase(session, runningScheduleRows, localWaiting));
   const headerSessions = useMemo(() => [session], [session]);
   const followingSessions = useActiveFollowUpSessions(headerSessions);
+  const autoRunsFor = useInboxAutoRuns();
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
@@ -48,5 +50,6 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
     unread: phase === 'completed',
     following: followingSessions.has(session),
     quietRun: !remote && inflightSilencedSessions.has(session.id),
+    autoRuns: autoRunsFor(session),
   }, Date.now()) === 'working';
 }

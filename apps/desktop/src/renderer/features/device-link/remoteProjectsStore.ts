@@ -103,6 +103,7 @@ const remoteScheduleReadQueue = createPendingRemoteReadQueue({
   isCurrent: owner => isDataOwnerGenerationCurrent(owner),
 });
 const SCHEDULE_READ_DEVICE_KEY = '__device__';
+let scheduleBindingsRevision = 0;
 let mergedScheduleIndex: ReadonlyMap<string, AutomationScheduleSessionInfo> = new Map();
 let unreadScheduleRows: ReadonlySet<string> = new Set();
 let failedScheduleRows: ReadonlySet<string> = new Set();
@@ -215,6 +216,22 @@ function applyScheduleTimings(
   return next ?? index;
 }
 const subs = new Set<() => void>();
+
+function patchScheduleBindingTiming(shard: DeviceShard, patch: ScheduleTimingPatch): void {
+  for (const [sessionId, bindings] of shard.scheduleBindings ?? []) {
+    const index = bindings.findIndex((binding) => binding.id === patch.scheduleId);
+    if (index < 0) continue;
+    if (!(patch.nextFireAt > (bindings[index].nextFireAt ?? 0))) return;
+    shard.scheduleBindings = new Map(shard.scheduleBindings).set(
+      sessionId,
+      bindings.with(index, { ...bindings[index], nextFireAt: patch.nextFireAt }),
+    );
+    scheduleBindingsRevision += 1;
+    subs.forEach((fn) => fn());
+    return;
+  }
+}
+
 let recentWorkdirsOwnerSubscribed = false;
 let initialDiscoverySettled = false;
 let initialDiscoveryGeneration = 0;
@@ -918,6 +935,7 @@ const actions = {
     const next = buildBindingMap(bindings);
     if (JSON.stringify([...(shard.scheduleBindings ?? [])]) === JSON.stringify([...next])) return;
     shard.scheduleBindings = next;
+    scheduleBindingsRevision += 1;
     subs.forEach((fn) => fn());
   },
   getSessionScheduleBindings(deviceId: string, sessionId: string): readonly ScheduleBinding[] {
@@ -986,6 +1004,7 @@ const actions = {
     patch: ScheduleTimingPatch,
   ): boolean {
     const shard = shards.get(deviceId);
+    if (shard) patchScheduleBindingTiming(shard, patch);
     if (!shard?.scheduleIndex) return false;
     for (const info of shard.scheduleIndex.values()) {
       if (
@@ -2058,6 +2077,14 @@ export function useRemoteFailedScheduleRows(enabled = true): ReadonlySet<string>
     enabled ? subscribe : subscribeNeverRemoteSchedules,
     enabled ? getRemoteFailedScheduleRowsSnapshot : getEmptyRemoteFailedScheduleRows,
     enabled ? getRemoteFailedScheduleRowsSnapshot : getEmptyRemoteFailedScheduleRows,
+  );
+}
+
+export function useRemoteScheduleBindingsRevision(): number {
+  return useSyncExternalStore(
+    subscribe,
+    () => scheduleBindingsRevision,
+    () => scheduleBindingsRevision,
   );
 }
 

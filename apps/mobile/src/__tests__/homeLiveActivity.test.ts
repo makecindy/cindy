@@ -564,3 +564,20 @@ it('bounds expiry reads while offline and ignores a result from an earlier disco
     expect(vi.getTimerCount()).toBe(0);
   } finally { controller.dispose(); vi.useRealTimers(); }
 });
+
+it('does not badge a result that is held in Working until its next automatic run', () => {
+  const nowMs = Date.parse('2026-12-23T03:00:00Z');
+  const task = session('held', { deviceLinkDeviceId: 'mac-a', lastActivityAt: new Date(nowMs).toISOString() });
+  const count = (at: number, phase: 'completed' | 'error' = 'completed') => projectTaskBadgeCounts(
+    [task],
+    () => ({ sessionId: task.id, phase, compactDetail: '', attention: true }),
+    {
+      scope: resolveMobileLiveActivityFilterScope({ ...defaultHomeViewPreferences(), taskListMode: 'inbox' }),
+      nowMs: at,
+      homeMetadata: { ownedSharedSessions: new Set(), autoRuns: () => [{ nextFireAt: nowMs + 300_000 }] },
+    },
+  ).badgeCount;
+  expect(count(nowMs)).toBe(0);
+  expect(count(nowMs, 'error')).toBe(1);
+  expect(count(nowMs + 360_000)).toBe(1);
+});

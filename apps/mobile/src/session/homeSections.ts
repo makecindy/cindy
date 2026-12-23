@@ -11,6 +11,7 @@ import {
   automationGroupKey,
   compareSessionListStrings,
   groupAutomationListItems,
+  inboxAutoRuns,
   belongsInImSidebarGroup,
   isImSidebarSession,
 } from '@cindy/maker-shared/session-list';
@@ -719,6 +720,7 @@ export function buildInboxHomeSections(
           }),
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
           turnInboxPolicy: item.liveActivity?.turnInboxPolicy,
+          autoRuns: inboxAutoRuns(item.scheduleInfo),
         }, nowMs);
         if (!group) continue;
         if (group === 'inbox' && inboxCompletePreviewIds?.has(task.id)) continue;

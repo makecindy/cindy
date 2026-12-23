@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
 import * as Linking from "expo-linking";
 import { useTranslation } from "react-i18next";
-import { taskSnoozeUntil } from "@cindy/maker-shared/live-task-priority";
+import { taskInboxWakeAt } from "@cindy/maker-shared/live-task-priority";
 import { useAuth } from "@/auth/AuthContext";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
-import { readHomeTaskFilterMetadata, subscribeHomeTaskFilterMetadata } from "@/session/homeTaskFilterMetadata";
+import { readHomeTaskFilterMetadata, subscribeHomeTaskFilterMetadata, type HomeTaskFilterMetadata } from "@/session/homeTaskFilterMetadata";
 import { projectOrcaQuestionRows } from "@/session/orcaQuestionRows";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
 import type { RemoteSession } from "@/session/types";
@@ -275,7 +275,11 @@ export function AgentActivityBridge() {
         !preferencesHydrated || !localEnabled) return;
     const readRegistration = native.getPushRegistration?.bind(native);
     let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
-    const scheduleSnoozeWake = (sessions: ReturnType<typeof remoteSessionStore.getHomeSessions>, nowMs: number) => {
+    const scheduleSnoozeWake = (
+      sessions: ReturnType<typeof remoteSessionStore.getHomeSessions>,
+      nowMs: number,
+      autoRuns: HomeTaskFilterMetadata["autoRuns"],
+    ) => {
       if (snoozeTimer !== undefined) {
         clearTimeout(snoozeTimer);
         snoozeTimer = undefined;
@@ -288,8 +292,7 @@ export function AgentActivityBridge() {
       let earliest = Number.POSITIVE_INFINITY;
       for (const session of sessions) {
         if (session.status !== "active") continue;
-        const until = taskSnoozeUntil(session);
-        if (until > nowMs && until < earliest) earliest = until;
+        earliest = Math.min(earliest, taskInboxWakeAt(session, autoRuns?.(session), nowMs));
       }
       if (!Number.isFinite(earliest)) return;
       snoozeTimer = setTimeout(() => {
@@ -308,7 +311,7 @@ export function AgentActivityBridge() {
       const homeMetadata = readHomeTaskFilterMetadata(accountId);
       const filterInputs = { nowMs, cloudTeammateIds: cloudIds, cindyTeammateIds: cindyIds, homeMetadata };
       const sessions = remoteSessionStore.getHomeSessions();
-      scheduleSnoozeWake(sessions, nowMs);
+      scheduleSnoozeWake(sessions, nowMs, homeMetadata?.autoRuns);
       const online = sessions.filter(
         (session) =>
           !!session.deviceLinkDeviceId &&
