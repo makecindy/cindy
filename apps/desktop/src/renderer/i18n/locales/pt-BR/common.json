@@ -723,7 +723,7 @@
         "usageHint": "Se você concordar, as tarefas de {{name}} poderão ser executadas neste computador, e o uso será contabilizado em nome de {{owner}}",
         "approve": "Aceitar",
         "reject": "Recusar",
-        "summaryUsing_one": "{{count}} pessoa usa pelo grupo de provedores de {{owner}}",
+        "summaryUsing_one": "{{count}} pessoa usa pelo grupo de computadores de {{owner}}",
         "summaryUsing_other": "{{count}} pessoas usam pelo grupo de computadores de {{owner}}",
         "summaryOwner": "Pelo grupo de computadores de {{owner}}",
         "summaryDeclined_one": "{{count}} recusou",
@@ -737,7 +737,7 @@
         "toastRejected": "Solicitação de {{name}} recusada",
         "toastRevoked": "Autorização de {{name}} revogada. As tarefas em execução foram interrompidas.",
         "listTitle": "Em uso pelo grupo de computadores de {{owner}}",
-        "summaryUsing_many": "{{count}} pessoas usam pelo grupo de provedores de {{owner}}",
+        "summaryUsing_many": "{{count}} pessoas usam pelo grupo de computadores de {{owner}}",
         "summaryDeclined_many": "{{count}} recusaram"
       },
       "memberNote": {
@@ -1205,14 +1205,14 @@
       "pasteLink": "Colar link de compartilhamento"
     },
     "toast": {
-      "added_one": "{{count}} computador adicionado ao grupo de provedores {{provider}}",
+      "added_one": "{{count}} computador adicionado ao grupo de computadores {{provider}}",
       "added_other": "{{count}} computadores adicionados ao grupo de computadores {{provider}}",
-      "addedAccounts_one": "{{count}} conta adicionada ao grupo de provedores {{provider}}",
+      "addedAccounts_one": "{{count}} conta adicionada ao grupo de contas {{provider}}",
       "addedAccounts_other": "{{count}} contas adicionadas ao grupo de contas {{provider}}",
       "removed": "{{name}} removido do grupo de computadores",
       "deleted": "Grupo de computadores {{provider}} excluído",
-      "added_many": "{{count}} computadores adicionados ao grupo de provedores {{provider}}",
-      "addedAccounts_many": "{{count}} contas adicionadas ao grupo de provedores {{provider}}"
+      "added_many": "{{count}} computadores adicionados ao grupo de computadores {{provider}}",
+      "addedAccounts_many": "{{count}} contas adicionadas ao grupo de contas {{provider}}"
     }
   },
   "regionScreenshot": {
@@ -5334,12 +5334,12 @@
         "modelsTitle": "Modelos disponíveis",
         "modelsEmpty": "Este provedor ainda não tem modelos disponíveis nesse computador.",
         "rowLabelGroup": "{{provider}} · {{device}} · Grupo de computadores",
-        "groupBadge_one": "Grupo de provedores · {{count}} computador",
+        "groupBadge_one": "Grupo de computadores · {{count}} computador",
         "groupBadge_other": "Grupo de computadores · {{count}} computadores",
         "groupNote": "{{device}} transformou este provedor em um grupo de computadores. Ao iniciar uma tarefa com ele, {{device}} atribui a tarefa a um dos computadores abaixo conforme a estratégia do grupo e a transfere para outro se esse computador tiver algum problema. Enquanto {{device}} estiver online, use Acesso remoto e compartilhamento aqui para gerenciar o grupo e seus compartilhamentos.",
         "groupMembersTitle": "Computadores do grupo",
         "groupMembersFailed": "Não foi possível obter o status dos computadores do grupo agora.",
-        "groupBadge_many": "Grupo de provedores · {{count}} computadores",
+        "groupBadge_many": "Grupo de computadores · {{count}} computadores",
         "hiddenBanner": "Oculto do seletor de modelos neste computador. Os favoritos e as tarefas que o usam não são afetados."
       },
       "genericOAuth": {
@@ -8569,7 +8569,7 @@
           "clearFilter": "Limpar filtro",
           "expand": "Expandir",
           "collapse": "Recolher",
-          "groupTitle": "Grupo de provedores {{provider}}",
+          "groupTitle": "Grupo de computadores {{provider}}",
           "groupCount": "{{count}} no total",
           "groupIdleSummary": "{{count}} outros membros: {{online}} online · {{offline}} offline",
           "filter": {
@@ -10800,8 +10800,8 @@
         "hostTools_controlDetail": "Usar as ferramentas da Cindy para editar, arquivar, restaurar e controlar tarefas e projetos existentes, e importar arquivos de tarefas em formato nativo neste computador.",
         "hostTools_handoff": "Mensagens para tarefas",
         "hostTools_handoffDetail": "Usar as ferramentas da Cindy para enviar mensagens para tarefas existentes. Operações que precisam da tarefa atual exigem um destino explícito.",
-        "hostTools_usage": "Ler o uso e o status dos grupos de fornecedores",
-        "hostTools_usageDetail": "Lê os identificadores, planos, períodos de cota e horários de atualização das contas locais de Claude/Codex conectadas à sua conta Cindy. Lê o uso registrado por dia e modelo, os custos estimados, a configuração e o status dos grupos de fornecedores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou em outros computadores autorizados da mesma conta. Não permite ler e-mails de login das assinaturas, diretórios de contas, impressões de identidade internas, credenciais ou arquivos, nem alterar contas ou configurações. Também lê a cota de tarefas acessíveis, inclusive em outro computador autorizado da mesma conta ou em um provedor compartilhado que permita ver a cota.",
+        "hostTools_usage": "Ler o uso e o status dos grupos de computadores",
+        "hostTools_usageDetail": "Lê os identificadores, planos, períodos de cota e horários de atualização das contas locais de Claude/Codex conectadas à sua conta Cindy. Lê o uso registrado por dia e modelo, os custos estimados, a configuração e o status dos grupos de computadores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou em outros computadores autorizados da mesma conta. Não permite ler e-mails de login das assinaturas, diretórios de contas, impressões de identidade internas, credenciais ou arquivos, nem alterar contas ou configurações. Também lê a cota de tarefas acessíveis, inclusive em outro computador autorizado da mesma conta ou em um provedor compartilhado que permita ver a cota.",
         "hostTools_github": "PRs do GitHub e vínculos com tarefas",
         "hostTools_githubDetail": "Neste computador ou em outros computadores conectados à mesma conta Cindy, lê o status, as alterações e os detalhes dos pull requests do GitHub e busca ou gerencia os vínculos com tarefas.",
         "hostTools_settings": "Configurações do aplicativo",
@@ -23221,7 +23221,7 @@
           "sessions_dispatch": "Despachar tarefas",
           "feishu_read": "Ler mensagens do Feishu",
           "settings_read": "Ler membros dos compartilhamentos",
-          "usage_read": "Ler o uso e o status dos grupos de fornecedores"
+          "usage_read": "Ler o uso e o status dos grupos de computadores"
         },
         "project": "Diretório do projeto",
         "capabilitiesLabel": "Recursos permitidos",
@@ -23235,7 +23235,7 @@
           "sessions_dispatch": "Criar ou reativar tarefas do {{appName}} e entregar mensagens",
           "feishu_read": "Listar conversas ativas recentemente; buscar mensagens recentes de uma conversa (grupo ou mensagem direta)",
           "settings_read": "Lê os membros dos seus compartilhamentos e os modelos permitidos neste computador ou em outros computadores autorizados da mesma conta; não faz alterações",
-          "usage_read": "Lê os identificadores, planos, períodos de cota e horários de atualização das contas locais de Claude/Codex conectadas à sua conta Cindy. Lê o uso registrado por dia e modelo, os custos estimados, a configuração e o status dos grupos de fornecedores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou em outros computadores autorizados da mesma conta. Não permite ler e-mails de login das assinaturas, diretórios de contas, impressões de identidade internas, credenciais ou arquivos, nem alterar contas ou configurações."
+          "usage_read": "Lê os identificadores, planos, períodos de cota e horários de atualização das contas locais de Claude/Codex conectadas à sua conta Cindy. Lê o uso registrado por dia e modelo, os custos estimados, a configuração e o status dos grupos de computadores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou em outros computadores autorizados da mesma conta. Não permite ler e-mails de login das assinaturas, diretórios de contas, impressões de identidade internas, credenciais ou arquivos, nem alterar contas ou configurações."
         },
         "capabilityWarn": {
           "ghostMissing": "Requer o plugin “{{name}}”, que não está instalado — este recurso falhará durante a execução",

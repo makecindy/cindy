@@ -8417,7 +8417,7 @@
           "clearFilter": "清除筛选",
           "expand": "展开",
           "collapse": "收起",
-          "groupTitle": "{{provider}} 供应商组",
+          "groupTitle": "{{provider}} 电脑组",
           "groupCount": "共 {{count}} 台",
           "groupIdleSummary": "其余 {{count}} 台组内成员：{{online}} 在线 · {{offline}} 离线",
           "filter": {

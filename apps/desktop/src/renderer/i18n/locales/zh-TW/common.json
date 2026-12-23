@@ -984,7 +984,7 @@
     "pluginSwitchUnavailable": "這台電腦暫時無法使用，請重試。",
     "management": {
       "note": "正在管理 {{device}} 上的電腦組。修改會儲存到那台電腦，請保持它在線。",
-      "unsupported": "此供應商組所在電腦的 Cindy 版本暫不支援遠端管理。請先更新那台電腦上的 Cindy。"
+      "unsupported": "建組電腦的 Cindy 版本暫不支援遠端管理。請先更新那台電腦上的 Cindy。"
     },
     "page": {
       "title": "{{provider}} · 遠端與分享"
@@ -1175,7 +1175,7 @@
       "confirm": "加入電腦組",
       "cancel": "取消",
       "linkDescription": "貼上別人分享的 {{provider}} 連結，對方同意後，回到「已經能用的」裡勾選加入。",
-      "remoteLinkDescription": "請在供應商組所在電腦的「模型供應商」設定中輸入分享連結。對方同意後，再回到「已經能用的」勾選加入。",
+      "remoteLinkDescription": "請在組所在電腦的「模型供應商」設定中輸入分享連結。對方同意後，再回到「已經能用的」勾選加入。",
       "pasteLink": "貼上分享連結"
     },
     "toast": {
@@ -8417,7 +8417,7 @@
           "clearFilter": "清除篩選",
           "expand": "展開",
           "collapse": "收合",
-          "groupTitle": "{{provider}} 供應商群組",
+          "groupTitle": "{{provider}} 電腦組",
           "groupCount": "共 {{count}} 台",
           "groupIdleSummary": "其餘 {{count}} 台群組成員：{{online}} 線上 · {{offline}} 離線",
           "filter": {

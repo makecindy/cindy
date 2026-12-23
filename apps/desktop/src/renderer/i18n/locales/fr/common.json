@@ -723,7 +723,7 @@
         "usageHint": "Si vous acceptez, les tâches de {{name}} pourront s'exécuter sur cet ordinateur, et la consommation sera comptabilisée pour {{owner}}",
         "approve": "Accepter",
         "reject": "Refuser",
-        "summaryUsing_one": "{{count}} personne l'utilise via le groupe de fournisseurs de {{owner}}",
+        "summaryUsing_one": "{{count}} personne l'utilise via le groupe d'ordinateurs de {{owner}}",
         "summaryUsing_other": "{{count}} personnes l'utilisent via le groupe d'ordinateurs de {{owner}}",
         "summaryOwner": "Via le groupe d'ordinateurs de {{owner}}",
         "summaryDeclined_one": "{{count}} refusée",
@@ -737,7 +737,7 @@
         "toastRejected": "Demande de {{name}} refusée",
         "toastRevoked": "Accord retiré pour {{name}}. Les tâches en cours d'exécution ont été arrêtées.",
         "listTitle": "L'utilisent via le groupe d'ordinateurs de {{owner}}",
-        "summaryUsing_many": "{{count}} personnes l'utilisent via le groupe de fournisseurs de {{owner}}",
+        "summaryUsing_many": "{{count}} personnes l'utilisent via le groupe d'ordinateurs de {{owner}}",
         "summaryDeclined_many": "{{count}} refusées"
       },
       "memberNote": {
@@ -1205,14 +1205,14 @@
       "pasteLink": "Coller un lien de partage"
     },
     "toast": {
-      "added_one": "{{count}} ordinateur ajouté au groupe de fournisseurs {{provider}}",
+      "added_one": "{{count}} ordinateur ajouté au groupe d'ordinateurs {{provider}}",
       "added_other": "{{count}} ordinateurs ajoutés au groupe d'ordinateurs {{provider}}",
-      "addedAccounts_one": "{{count}} compte ajouté au groupe de fournisseurs {{provider}}",
+      "addedAccounts_one": "{{count}} compte ajouté au groupe de comptes {{provider}}",
       "addedAccounts_other": "{{count}} comptes ajoutés au groupe de comptes {{provider}}",
       "removed": "{{name}} retiré du groupe d'ordinateurs",
       "deleted": "Groupe d'ordinateurs {{provider}} supprimé",
-      "added_many": "{{count}} ordinateurs ajoutés au groupe de fournisseurs {{provider}}",
-      "addedAccounts_many": "{{count}} comptes ajoutés au groupe de fournisseurs {{provider}}"
+      "added_many": "{{count}} ordinateurs ajoutés au groupe d'ordinateurs {{provider}}",
+      "addedAccounts_many": "{{count}} comptes ajoutés au groupe de comptes {{provider}}"
     }
   },
   "regionScreenshot": {
@@ -5334,12 +5334,12 @@
         "modelsTitle": "Modèles disponibles",
         "modelsEmpty": "Ce fournisseur n'a encore aucun modèle disponible sur cet ordinateur.",
         "rowLabelGroup": "{{provider}} · {{device}} · Groupe d'ordinateurs",
-        "groupBadge_one": "Groupe de fournisseurs · {{count}} ordinateur",
+        "groupBadge_one": "Groupe d'ordinateurs · {{count}} ordinateur",
         "groupBadge_other": "Groupe d'ordinateurs · {{count}} ordinateurs",
         "groupNote": "{{device}} a fait de ce fournisseur un groupe d'ordinateurs. Lorsque vous lancez une tâche avec celui-ci, {{device}} l'attribue à l'un des ordinateurs ci-dessous selon la stratégie du groupe, et la déplace vers un autre si cet ordinateur rencontre un problème. Tant que {{device}} est en ligne, utilisez Accès distant et partage ici pour gérer le groupe et ses partages.",
         "groupMembersTitle": "Ordinateurs du groupe",
         "groupMembersFailed": "Impossible d'obtenir pour le moment l'état des ordinateurs du groupe.",
-        "groupBadge_many": "Groupe de fournisseurs · {{count}} ordinateurs",
+        "groupBadge_many": "Groupe d'ordinateurs · {{count}} ordinateurs",
         "hiddenBanner": "Masqué dans le sélecteur de modèles sur cet ordinateur. Les favoris et les tâches qui l'utilisent ne sont pas affectés."
       },
       "genericOAuth": {

@@ -715,7 +715,7 @@
         "usageHint": "Wenn du zustimmst, können die Aufgaben von {{name}} auf diesem Computer laufen und die Nutzung wird {{owner}} zugerechnet.",
         "approve": "Zustimmen",
         "reject": "Ablehnen",
-        "summaryUsing_one": "{{count}} Person nutzt den Anbieter über die Anbietergruppe von {{owner}}",
+        "summaryUsing_one": "{{count}} Person nutzt den Anbieter über die Computergruppe von {{owner}}",
         "summaryUsing_other": "{{count}} Personen nutzen den Anbieter über die Computergruppe von {{owner}}",
         "summaryOwner": "Über die Computergruppe von {{owner}}",
         "summaryDeclined_one": "{{count}} abgelehnt",
@@ -1189,9 +1189,9 @@
       "pasteLink": "Freigabelink einfügen"
     },
     "toast": {
-      "added_one": "{{count}} Computer zur Anbietergruppe {{provider}} hinzugefügt",
+      "added_one": "{{count}} Computer zur Computergruppe {{provider}} hinzugefügt",
       "added_other": "{{count}} Computer zur Computergruppe {{provider}} hinzugefügt",
-      "addedAccounts_one": "{{count}} Konto zur Anbietergruppe {{provider}} hinzugefügt",
+      "addedAccounts_one": "{{count}} Konto zur Kontogruppe {{provider}} hinzugefügt",
       "addedAccounts_other": "{{count}} Konten zur Kontogruppe {{provider}} hinzugefügt",
       "removed": "{{name}} aus der Computergruppe entfernt",
       "deleted": "Computergruppe {{provider}} gelöscht"
@@ -5258,7 +5258,7 @@
         "modelsTitle": "Verfügbare Modelle",
         "modelsEmpty": "Für diesen Anbieter sind auf diesem Computer noch keine Modelle verfügbar.",
         "rowLabelGroup": "{{provider}} · {{device}} · Computergruppe",
-        "groupBadge_one": "Anbietergruppe · {{count}} Computer",
+        "groupBadge_one": "Computergruppe · {{count}} Computer",
         "groupBadge_other": "Computergruppe · {{count}} Computer",
         "groupNote": "{{device}} hat diesen Anbieter zu einer Computergruppe gemacht. Wenn du damit eine Aufgabe startest, weist {{device}} sie gemäß der Gruppenstrategie einem der unten aufgeführten Computer zu und verschiebt sie auf einen anderen, falls bei diesem Computer ein Problem auftritt. Solange {{device}} online ist, kannst du die Gruppe und ihre Freigaben hier unter „Fernzugriff & Freigabe“ verwalten.",
         "groupMembersTitle": "Computer in der Gruppe",
@@ -8480,7 +8480,7 @@
           "clearFilter": "Filter zurücksetzen",
           "expand": "Erweitern",
           "collapse": "Einklappen",
-          "groupTitle": "{{provider}}-Anbietergruppe",
+          "groupTitle": "{{provider}}-Computergruppe",
           "groupCount": "{{count}} gesamt",
           "groupIdleSummary": "{{count}} weitere Mitglieder: {{online}} online · {{offline}} offline",
           "filter": {

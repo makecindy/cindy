@@ -8417,7 +8417,7 @@
           "clearFilter": "필터 지우기",
           "expand": "펼치기",
           "collapse": "접기",
-          "groupTitle": "{{provider}} 제공자 그룹",
+          "groupTitle": "{{provider}} 컴퓨터 그룹",
           "groupCount": "총 {{count}}대",
           "groupIdleSummary": "나머지 {{count}}대: 온라인 {{online}} · 오프라인 {{offline}}",
           "filter": {

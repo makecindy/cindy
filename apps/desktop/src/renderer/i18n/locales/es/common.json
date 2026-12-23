@@ -723,7 +723,7 @@
         "usageHint": "Si aceptas, las tareas de {{name}} se pueden ejecutar en esta computadora y el uso se contabiliza a nombre de {{owner}}",
         "approve": "Aceptar",
         "reject": "Rechazar",
-        "summaryUsing_one": "{{count}} persona lo usa a través del grupo de proveedores de {{owner}}",
+        "summaryUsing_one": "{{count}} persona lo usa a través del grupo de equipos de {{owner}}",
         "summaryUsing_other": "{{count}} personas lo usan a través del grupo de equipos de {{owner}}",
         "summaryOwner": "A través del grupo de equipos de {{owner}}",
         "summaryDeclined_one": "{{count}} solicitud rechazada",
@@ -737,7 +737,7 @@
         "toastRejected": "Solicitud rechazada de {{name}}",
         "toastRevoked": "Se retiró el acuerdo para {{name}}. Se detuvieron las tareas en ejecución.",
         "listTitle": "Utilizándolo a través del grupo de equipos de {{owner}}",
-        "summaryUsing_many": "La gente de {{count}} lo usa a través del grupo de proveedores de {{owner}}.",
+        "summaryUsing_many": "{{count}} personas lo usan a través del grupo de equipos de {{owner}}",
         "summaryDeclined_many": "{{count}} solicitudes rechazadas"
       },
       "memberNote": {
@@ -1205,14 +1205,14 @@
       "pasteLink": "Pegar enlace para compartir"
     },
     "toast": {
-      "added_one": "Se agregó {{count}} computadora al grupo de proveedores {{provider}}",
+      "added_one": "Se agregó {{count}} computadora al grupo de equipos {{provider}}",
       "added_other": "Se agregaron {{count}} computadoras al grupo de equipos {{provider}}",
-      "addedAccounts_one": "Se agregó {{count}} cuenta al grupo de proveedores {{provider}}",
+      "addedAccounts_one": "Se agregó {{count}} cuenta al grupo de cuentas {{provider}}",
       "addedAccounts_other": "Se agregaron {{count}} cuentas al grupo de cuentas {{provider}}",
       "removed": "Se eliminó {{name}} del grupo de equipos.",
       "deleted": "Se eliminó el grupo de equipos {{provider}}.",
-      "added_many": "Se agregaron computadoras {{count}} al grupo de proveedores {{provider}}.",
-      "addedAccounts_many": "Se agregaron cuentas {{count}} al grupo de proveedores {{provider}}."
+      "added_many": "Se agregaron {{count}} computadoras al grupo de equipos {{provider}}",
+      "addedAccounts_many": "Se agregaron {{count}} cuentas al grupo de cuentas {{provider}}"
     }
   },
   "regionScreenshot": {
@@ -5334,12 +5334,12 @@
         "modelsTitle": "Modelos disponibles",
         "modelsEmpty": "Este proveedor aún no tiene modelos disponibles en esa computadora.",
         "rowLabelGroup": "{{provider}} · {{device}} · Grupo de equipos",
-        "groupBadge_one": "Grupo de proveedores · {{count}} computadora",
+        "groupBadge_one": "Grupo de equipos · {{count}} computadora",
         "groupBadge_other": "Grupo de equipos · {{count}} computadoras",
         "groupNote": "{{device}} convirtió a este proveedor en un grupo de equipos. Cuando inicia una tarea con él, {{device}} asigna la tarea a una de las siguientes computadoras según su estrategia de grupo y la mueve a otra si esa computadora tiene un problema. Mientras {{device}} esté en línea, use Remoto y compartido aquí para administrar el grupo y sus recursos compartidos.",
         "groupMembersTitle": "Computadoras en el grupo",
         "groupMembersFailed": "No se pudo obtener el estado de las computadoras del grupo en este momento.",
-        "groupBadge_many": "Grupo de proveedores · {{count}} computadoras",
+        "groupBadge_many": "Grupo de equipos · {{count}} computadoras",
         "hiddenBanner": "Oculto del selector de modelos en este ordenador. Los favoritos y las tareas que lo usan no se ven afectados."
       },
       "genericOAuth": {
@@ -8569,7 +8569,7 @@
           "clearFilter": "Limpiar filtro",
           "expand": "Expandir",
           "collapse": "Contraer",
-          "groupTitle": "Grupo de proveedores {{provider}}",
+          "groupTitle": "Grupo de equipos {{provider}}",
           "groupCount": "{{count}} en total",
           "groupIdleSummary": "Otros {{count}} miembros: {{online}} en línea · {{offline}} sin conexión",
           "filter": {

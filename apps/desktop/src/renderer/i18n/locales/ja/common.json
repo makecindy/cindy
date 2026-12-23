@@ -8417,7 +8417,7 @@
           "clearFilter": "フィルターをクリア",
           "expand": "展開",
           "collapse": "折りたたむ",
-          "groupTitle": "{{provider}} プロバイダーグループ",
+          "groupTitle": "{{provider}} コンピューターグループ",
           "groupCount": "計 {{count}} 台",
           "groupIdleSummary": "他のメンバー {{count}} 台：オンライン {{online}} · オフライン {{offline}}",
           "filter": {

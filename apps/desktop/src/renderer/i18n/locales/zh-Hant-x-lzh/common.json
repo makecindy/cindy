@@ -1175,7 +1175,7 @@
       "confirm": "納入機組",
       "cancel": "罷",
       "linkDescription": "貼他人所分享之 {{provider}} 連結，彼許之後，歸「已可用者」勾選納之。",
-      "remoteLinkDescription": "請於供方組所在機上之「模型供方」設定中入分享連結。彼許之後，再歸「已可用者」勾選納之。",
+      "remoteLinkDescription": "請於機組所在機上之「模型供方」設定中入分享連結。彼許之後，再歸「已可用者」勾選納之。",
       "pasteLink": "貼分享連結"
     },
     "toast": {
@@ -8417,7 +8417,7 @@
           "clearFilter": "清篩",
           "expand": "展",
           "collapse": "斂",
-          "groupTitle": "{{provider}} 供群",
+          "groupTitle": "{{provider}} 機組",
           "groupCount": "凡 {{count}} 機",
           "groupIdleSummary": "餘 {{count}} 機：在席 {{online}} · 離席 {{offline}}",
           "filter": {
