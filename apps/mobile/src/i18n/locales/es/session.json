@@ -168,6 +168,7 @@
   "recovery": {
     "partial": "No se pudieron cargar algunas opciones",
     "listFailed": "No se pudo cargar la lista",
+    "projectFolderRequired": "No puedes buscar en esta carpeta desde el móvil. Abre una tarea en una carpeta de proyecto que hayas añadido y escribe @.",
     "checking": "Comprobando el reintento…",
     "followingPaused": "Envío de mensajes posteriores en pausa",
     "retained": "Sin enviar · Mensaje conservado",

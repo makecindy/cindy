@@ -165,6 +165,7 @@
   "recovery": {
     "partial": "Einige Optionen konnten nicht geladen werden",
     "listFailed": "Liste konnte nicht geladen werden",
+    "projectFolderRequired": "Dieser Ordner lässt sich auf dem Handy nicht durchsuchen. Öffne eine Aufgabe in einem hinzugefügten Projektordner und gib @ ein.",
     "checking": "Status des neuen Versuchs wird geprüft…",
     "followingPaused": "Weitere Nachrichten pausiert",
     "retained": "Nicht gesendet · Nachricht behalten",

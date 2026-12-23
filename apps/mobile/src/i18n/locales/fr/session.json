@@ -168,6 +168,7 @@
   "recovery": {
     "partial": "Certaines options ne se sont pas chargées",
     "listFailed": "Impossible de charger la liste",
+    "projectFolderRequired": "La recherche dans ce dossier est indisponible sur mobile. Ouvrez une tâche dans un dossier de projet déjà ajouté et tapez @.",
     "checking": "Vérification de la nouvelle tentative…",
     "followingPaused": "Envoi des messages suivants suspendu",
     "retained": "Non envoyé · Message conservé",

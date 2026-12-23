@@ -165,6 +165,7 @@
   "recovery": {
     "partial": "部分選項暫時無法載入",
     "listFailed": "暫時無法載入清單",
+    "projectFolderRequired": "手機無法搜尋此資料夾。請在已加入的專案資料夾中開啟任務，再輸入 @。",
     "checking": "正在確認重試狀態…",
     "followingPaused": "後續訊息已暫停傳送",
     "retained": "未傳送，訊息已保留",

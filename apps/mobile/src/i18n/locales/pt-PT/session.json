@@ -168,6 +168,7 @@
   "recovery": {
     "partial": "Não foi possível carregar algumas opções",
     "listFailed": "Não foi possível carregar a lista",
+    "projectFolderRequired": "Não é possível pesquisar nesta pasta pelo telemóvel. Abra uma tarefa numa pasta de projeto já adicionada e escreva @.",
     "checking": "A verificar a nova tentativa…",
     "followingPaused": "Envio das mensagens seguintes em pausa",
     "retained": "Não enviada · Mensagem guardada",
