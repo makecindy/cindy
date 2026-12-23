@@ -728,3 +728,180 @@ describe('protected standby startup', () => {
     expect(h.requestDesktop).toHaveBeenLastCalledWith('phone', { op: 'stop', lease: 'daemon-lease-1' });
   });
 });
+
+describe('multi-display standby routing', () => {
+  it('preserves coexisting same-peer daemon leases and stops every lease on takeover', async () => {
+    const h = createStandbyHarness({ platform: 'win32' });
+    const first = (await h.route('viewer-a', { op: 'start', displayId: '1', multiDisplay: true }, 'relay')) as { lease: string };
+    const second = (await h.route('viewer-a', { op: 'start', displayId: '2', multiDisplay: true }, 'relay')) as { lease: string };
+    expect(first.lease).not.toBe(second.lease);
+    h.setDaemonActive({ lease: first.lease, peer: 'viewer-a', leases: [first.lease, second.lease] } as never);
+
+    await h.route('viewer-a', { op: 'heartbeat', lease: first.lease }, 'relay');
+    await h.route('viewer-a', { op: 'heartbeat', lease: second.lease }, 'relay');
+
+    await h.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    const stoppedLeases = h.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'stop')
+      .map(([, req]) => (req as { lease: string }).lease);
+    expect(stoppedLeases).toEqual(expect.arrayContaining([first.lease, second.lease]));
+  });
+
+  it('invalidates queued multi-display starts when cancel is invoked before they run', async () => {
+    const h = createStandbyHarness({ platform: 'win32' });
+    const entered = h.holdNextDaemonStart();
+    const first = h.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    );
+    await entered;
+    const queued = h.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    );
+
+    h.cancel();
+    h.releaseDaemonStart();
+
+    await expect(first).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    await expect(queued).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    const startedDisplays = h.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'start')
+      .map(([, req]) => (req as { displayId?: string }).displayId);
+    expect(startedDisplays).toEqual(['1']);
+  });
+
+  it('reconciles via fetchStatus when a pending same-peer lease is missing from the stale bridge summary', async () => {
+    const h = createStandbyHarness({ platform: 'win32' });
+    const first = (await h.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    h.setDaemonActive({ lease: first.lease, peer: 'viewer-a', leases: [first.lease] } as never);
+
+    const second = (await h.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    expect(second.lease).not.toBe(first.lease);
+    h.setDaemonLiveStatus({ lease: second.lease, peer: 'viewer-a', leases: [second.lease] } as never);
+
+    h.requestDesktop.mockClear();
+    h.fetchStatus.mockClear();
+
+    await h.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    expect(h.fetchStatus).toHaveBeenCalledTimes(1);
+    const stoppedLeases = h.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'stop')
+      .map(([, req]) => (req as { lease: string }).lease);
+    expect(stoppedLeases).toEqual([second.lease]);
+  });
+
+  it('rejects non-queued or cross-peer starts in the queue handoff gap without failing queued multi-display starts', async () => {
+    const h = createStandbyHarness({ platform: 'win32' });
+    const entered = h.holdNextDaemonStart();
+    const first = h.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    ) as Promise<{ lease: string }>;
+    await entered;
+    const queued = h.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    ) as Promise<{ lease: string }>;
+
+    let gapNonQueued!: Promise<unknown>;
+    let gapCrossPeer!: Promise<unknown>;
+    const observedGap = first.then(() => {
+      gapNonQueued = h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
+      gapCrossPeer = h.route(
+        'viewer-b',
+        { op: 'start', displayId: '1', multiDisplay: true },
+        'relay',
+      );
+    });
+
+    h.releaseDaemonStart();
+    const firstLease = await first;
+    await observedGap;
+    await expect(gapNonQueued).rejects.toThrow('DESKTOP_BUSY');
+    await expect(gapCrossPeer).rejects.toThrow('DESKTOP_BUSY');
+    const secondLease = await queued;
+    expect(firstLease.lease).toBe('daemon-lease-1');
+    expect(secondLease.lease).toBe('daemon-lease-2');
+  });
+
+  it('tracks all consecutive multiDisplay daemon leases in pendingDaemonSession before bridge updates for takeover and partial stop', async () => {
+    const h1 = createStandbyHarness({ platform: 'win32' });
+    const first = (await h1.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    const second = (await h1.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    expect(h1.service.currentRemoteDesktop).toBeNull();
+
+    h1.requestDesktop.mockClear();
+    await h1.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    const stoppedOnTakeover = h1.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'stop')
+      .map(([, req]) => (req as { lease: string }).lease);
+    expect(stoppedOnTakeover).toEqual(expect.arrayContaining([first.lease, second.lease]));
+
+    const h2 = createStandbyHarness({ platform: 'win32' });
+    const leaseA = (await h2.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    const leaseB = (await h2.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    expect(h2.service.currentRemoteDesktop).toBeNull();
+
+    await h2.route('viewer-a', { op: 'stop', lease: leaseB.lease }, 'relay');
+    await expect(
+      h2.route(
+        'viewer-b',
+        { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } },
+        'relay',
+      ),
+    ).rejects.toThrow('DESKTOP_BUSY');
+    expect(h2.embedded.controller.state).toBeNull();
+
+    h2.requestDesktop.mockClear();
+    await h2.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    const stoppedAfterPartial = h2.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'stop')
+      .map(([, req]) => (req as { lease: string }).lease);
+    expect(stoppedAfterPartial).toEqual([leaseA.lease]);
+  });
+});

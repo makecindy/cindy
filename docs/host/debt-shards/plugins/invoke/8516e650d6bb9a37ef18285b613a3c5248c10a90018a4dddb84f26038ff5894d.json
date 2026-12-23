@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "ghosts:handoff-list",
+  "row": "| `ghosts:handoff-list` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

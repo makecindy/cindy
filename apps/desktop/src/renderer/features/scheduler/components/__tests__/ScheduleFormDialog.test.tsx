@@ -32,6 +32,7 @@ const state = vi.hoisted(() => ({
     { id: 'remote-only', efforts: ['ultra'], supportsFastMode: true },
   ],
   modelGroupIds: [] as string[],
+  sessions: [] as { id: string; title: string; agentKind: 'codex'; orcaLeadSessionId?: string }[],
   pluginEngineShares: [] as { deviceId: string; name: string }[],
   routeDevices: [] as { deviceId: string; name: string; favoriteSource?: { providerId: string } }[],
   catalogHostDeviceId: undefined as string | undefined,
@@ -43,6 +44,8 @@ vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
     nameFor: () => null, isKnown: () => true, isReceived: () => true,
   }),
 }));
+vi.mock('@/lib/sessionService', () => ({ list: async () => state.sessions }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { exists: () => true } }) }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: state.warning, success: vi.fn(), error: state.error } }));
@@ -102,8 +105,9 @@ vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => (
   ...await importOriginal<object>(),
   useModelGroups: () => ({ config: { routes: state.modelGroupIds.map((id) => ({ id, name: id, strategy: 'order', sources: [] })) } }),
 }));
-vi.mock('../ScheduleChips', () => ({
-  ProjectChip: () => null, ScheduleChip: () => null, ScheduleSettingsButton: () => null, ThreadPickerInline: () => null,
+vi.mock('../ScheduleChips', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  ProjectChip: () => null, ScheduleChip: () => null, ScheduleSettingsButton: () => null,
   ModelEffortChip: ({ onSelect, followModel, ...selection }: { onSelect: (choice: unknown) => void; pluginEngines?: PluginEnginesPickerProps; followModel?: { label: string; active: boolean; onFollow: () => void } }) => (
     <>
     {followModel && <button data-active={String(followModel.active)} onClick={followModel.onFollow}>{followModel.label}</button>}
@@ -126,6 +130,7 @@ vi.mock('../ScheduleChips', () => ({
 }));
 
 import { ScheduleFormDialog } from '../ScheduleFormDialog';
+import { updateScheduleOnDevice } from '../../lib/schedulerTransport';
 
 function schedule(patch: Partial<Schedule> = {}): Schedule {
   return { id: 'schedule', name: 'Test', prompt: 'Check work', agentKind: 'codex',
@@ -172,6 +177,7 @@ beforeEach(() => {
   state.pendingCapabilities.clear();
   state.vendors = new Set(['cc', 'codex', 'pi']);
   state.modelGroupIds = [];
+  state.sessions = [];
   state.pluginEngineShares = [];
   state.routeDevices = [];
   state.catalogHostDeviceId = undefined;
@@ -188,6 +194,43 @@ beforeEach(() => {
 afterEach(cleanup);
 afterEach(resetPluginEnginesStoreForTests);
 afterEach(() => vi.unstubAllGlobals());
+
+it('saves the selected Worker ID from the owning-task picker', async () => {
+  state.sessions = [
+    { id: 'worker-a', title: 'Analyst', agentKind: 'codex', orcaLeadSessionId: 'lead-a' },
+    { id: 'worker-b', title: 'Analyst', agentKind: 'codex', orcaLeadSessionId: 'lead-b' },
+    { id: 'lead-a', title: 'Lead Atlas', agentKind: 'codex' },
+    { id: 'lead-b', title: 'Lead Beacon', agentKind: 'codex' },
+  ];
+  for (const id of ['worker-a', 'worker-b']) {
+    state.references.set(id, { sessionId: id, state: 'available', status: 'active', agentKind: 'codex' });
+  }
+  const h = mount(schedule({ targetSessionId: 'worker-a' }));
+  const picker = await screen.findByRole('combobox', { name: 'scheduler.editor.thread.label' });
+  expect(screen.getByRole('option', { name: 'Analyst · Codex · Lead Atlas' })).toBeTruthy();
+  expect(screen.getByRole('option', { name: 'Analyst · Codex · Lead Beacon' })).toBeTruthy();
+  fireEvent.change(picker, { target: { value: 'worker-b' } });
+  h.save();
+  await waitFor(() => expect(h.onSubmit).toHaveBeenCalledWith(
+    expect.objectContaining({ targetSessionId: 'worker-b' }), true,
+  ));
+});
+
+it('does not send clears for a binding or model group the opened remote automation never had', async () => {
+  const invoke = vi.fn(async () => ({}));
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  const initial = schedule();
+  const h = mount(initial);
+  h.save();
+  await waitFor(() => expect(h.onSubmit).toHaveBeenCalledTimes(1));
+  const submitted = h.onSubmit.mock.calls[0][0] as Record<string, unknown>;
+  expect(Object.prototype.hasOwnProperty.call(submitted, 'targetSessionId')).toBe(true);
+  expect(Object.prototype.hasOwnProperty.call(submitted, 'modelGroup')).toBe(true);
+  await updateScheduleOnDevice('dev-a', initial.id, submitted, initial);
+  const wire = JSON.parse(JSON.stringify(invoke.mock.calls))[0][2][1];
+  expect(wire).not.toHaveProperty('targetSessionId');
+  expect(wire).not.toHaveProperty('modelGroup');
+});
 
 it('keeps the saved sender visible but does not offer an unavailable group sender', async () => {
   const targets = vi.fn(async () => []);
@@ -1359,4 +1402,207 @@ it('loads remote host plugin engine catalogue so remote ACP automations can be s
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   expect(state.warning).not.toHaveBeenCalled();
+});
+
+it('keeps edit mode and shared plugin engine metadata frozen while closing after save', async () => {
+  const sharedDeviceId = 'share:lizi';
+  const sharedEngine = {
+    key: 'agy:engine',
+    providerId: 'acp-plugin:agy:engine',
+    ghostId: 'agy',
+    harnessId: 'engine',
+    name: 'Google Gemini',
+    availability: { state: 'available' as const },
+    models: [{ id: 'gemini-neon', displayName: 'Gemini Neon' }],
+    permissionModes: [],
+    defaultPermissionMode: 'default',
+    remoteUse: { supported: true, enabled: true },
+  };
+  state.pluginEngineShares = [{ deviceId: sharedDeviceId, name: 'Lizi' }];
+  Object.assign(window.electronAPI, {
+    deviceLink: {
+      invoke: vi.fn(async (deviceId: string, channel: string) => (
+        deviceId === sharedDeviceId && channel === 'maker:list-plugin-engines' ? [sharedEngine] : []
+      )),
+    },
+  });
+  const initial = schedule({
+    agentKind: 'acp',
+    providerId: sharedEngine.providerId,
+    model: 'gemini-neon',
+    modelAgentKind: 'acp',
+    agentDeviceId: sharedDeviceId,
+    modelAgentDeviceId: sharedDeviceId,
+  });
+  const onSubmit = vi.fn(async () => {});
+  const onOpenChange = vi.fn();
+  const view = render(
+    <ScheduleFormDialog
+      open
+      initial={initial}
+      onOpenChange={onOpenChange}
+      onSubmit={onSubmit}
+    />,
+  );
+
+  await screen.findByRole('button', { name: 'Google Gemini gemini-neon' });
+  expect(screen.getByText('scheduler.editor.promptDialog.titleEdit')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+  await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+
+  view.rerender(
+    <ScheduleFormDialog
+      open={false}
+      initial={null}
+      onOpenChange={onOpenChange}
+      onSubmit={onSubmit}
+    />,
+  );
+
+  expect(screen.getByText('scheduler.editor.promptDialog.titleEdit')).toBeTruthy();
+  expect(screen.queryByText('scheduler.editor.promptDialog.titleCreate')).toBeNull();
+  expect(screen.queryByText('scheduler.template.blank')).toBeNull();
+  expect(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }).textContent)
+    .toContain('scheduler.editor.promptDialog.save');
+  const closingSelection = JSON.parse(screen.getByTestId('model-selection').getAttribute('data-selection')!);
+  expect(closingSelection.pluginEngines.active).toMatchObject({
+    providerId: sharedEngine.providerId,
+    modelId: 'gemini-neon',
+    deviceId: sharedDeviceId,
+  });
+  expect(closingSelection.pluginEngines.engines).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      providerId: sharedEngine.providerId,
+      deviceId: sharedDeviceId,
+      name: 'Google Gemini',
+    }),
+  ]));
+  expect(state.modelRouteCalls.at(-1)).toMatchObject({
+    controlledDeviceId: undefined,
+    leadAgentDeviceId: null,
+  });
+
+  view.rerender(
+    <ScheduleFormDialog
+      open
+      initial={null}
+      onOpenChange={onOpenChange}
+      onSubmit={onSubmit}
+    />,
+  );
+  expect(screen.getByText('scheduler.editor.promptDialog.titleCreate')).toBeTruthy();
+});
+
+describe('saving an automation while its local plugin engine list is unconfirmed', () => {
+  const engine = {
+    key: 'ghost:engine', providerId: 'acp-plugin:ghost:engine', ghostId: 'ghost', harnessId: 'engine', name: 'Engine',
+    availability: { state: 'available' as 'available' | 'unavailable' }, models: [] as { id: string; displayName: string }[],
+    permissionModes: [], defaultPermissionMode: 'default', defaultModelAllowed: false as boolean | undefined,
+  };
+  const listed = [{ id: 'm1', displayName: 'M1' }];
+  const others = [{ id: 'other', displayName: 'Other' }];
+  const saved = (patch: Partial<Schedule> = {}) => schedule({
+    agentKind: 'acp', modelAgentKind: 'acp', providerId: engine.providerId, model: 'm1', ...patch,
+  });
+  const provide = (view: object) => {
+    let push: (list: unknown[]) => void = () => {};
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines: async () => [view],
+      onPluginEnginesChanged: (listener: typeof push) => { push = listener; return () => {}; },
+    });
+    return (next: object) => act(() => push([next]));
+  };
+  const enginesShown = () => JSON.parse(screen.getByTestId('model-selection').getAttribute('data-selection')!).pluginEngines.engines as unknown[];
+  const rename = () => fireEvent.change(screen.getByPlaceholderText('scheduler.editor.promptDialog.namePlaceholder'), { target: { value: 'Renamed' } });
+  const refused = async (h: ReturnType<typeof mount>) => {
+    h.save();
+    await waitFor(() => expect(state.warning).toHaveBeenCalledWith('scheduler.editor.validation.pluginEngineUnavailable'));
+    expect(h.onSubmit).not.toHaveBeenCalled();
+  };
+
+  it.each([
+    { kind: 'an unbound automation', patch: {} },
+    { kind: 'an automation bound to a task', patch: { targetSessionId: 'task-a' } },
+    { kind: 'an automation with a reasoning level', patch: { effort: 'high' as const } },
+  ])('keeps the saved model of $kind and submits what a confirmed list would submit', async ({ patch }) => {
+    if (patch.targetSessionId) state.references.set('task-a', { sessionId: 'task-a', state: 'available', status: 'active', agentKind: 'codex' });
+    const groupDelivery = { groupId: '6883471d-130a-4908-a3de-c94466fc51a1', groupName: 'Group', sender: 'assistant' as const };
+    const push = provide(engine);
+    const h = mount(saved({ ...patch, groupDelivery }));
+    await waitFor(() => expect(enginesShown()).toHaveLength(1));
+    rename();
+    h.save();
+    await waitFor(() => expect(h.onSubmit).toHaveBeenCalledTimes(1));
+    expect(state.warning).not.toHaveBeenCalled();
+    push({ ...engine, models: listed });
+    await waitFor(() => expect(enginesShown()).toEqual([expect.objectContaining({ models: listed })]));
+    h.save();
+    await waitFor(() => expect(h.onSubmit).toHaveBeenCalledTimes(2));
+    const [unconfirmed, confirmed] = h.onSubmit.mock.calls.map(([input]) => input);
+    expect(unconfirmed).toEqual(confirmed);
+    expect(unconfirmed).toMatchObject({ name: 'Renamed', agentKind: 'acp', providerId: engine.providerId, model: 'm1', ...patch });
+    expect(unconfirmed).not.toHaveProperty('groupDelivery');
+  });
+
+  it.each([
+    { reason: 'the list arrived without the model', view: { models: others }, patch: {} },
+    { reason: 'every known model is turned off', view: { disabledModels: listed }, patch: {} },
+    { reason: 'the engine default is restricted', view: {}, patch: { model: 'default' } },
+    { reason: 'the engine is unavailable', view: { availability: { state: 'unavailable' } }, patch: {} },
+    { reason: 'the engine is suspended', view: { suspended: true }, patch: {} },
+    { reason: 'the engine is not installed', view: { providerId: 'acp-plugin:ghost:another', key: 'ghost:another' }, patch: {} },
+  ])('still refuses to save when $reason', async ({ view, patch }) => {
+    provide({ ...engine, ...view });
+    const h = mount(saved(patch));
+    await waitFor(() => expect(enginesShown()).toHaveLength(1));
+    rename();
+    await refused(h);
+  });
+
+  it('refuses again once the list arrives without the saved model', async () => {
+    const push = provide(engine);
+    const h = mount(saved());
+    await waitFor(() => expect(enginesShown()).toHaveLength(1));
+    push({ ...engine, models: others });
+    await waitFor(() => expect(enginesShown()).toEqual([expect.objectContaining({ models: others })]));
+    await refused(h);
+  });
+
+  it('refuses before the engine list has loaded', async () => {
+    Object.assign(window.electronAPI.maker, { listPluginEngines: () => new Promise(() => {}), onPluginEnginesChanged: () => () => {} });
+    await refused(mount(saved()));
+  });
+
+  it('does not extend to a new automation prefilled with the model', async () => {
+    provide(engine);
+    const onSubmit = vi.fn(async () => {});
+    render(<ScheduleFormDialog open initial={null} onOpenChange={() => {}} onSubmit={onSubmit} initialValues={{
+      name: 'New', prompt: 'Check', pluginEngine: { providerId: engine.providerId, modelId: 'm1' },
+    }} />);
+    await waitFor(() => expect(enginesShown()).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
+    await waitFor(() => expect(state.warning).toHaveBeenCalledWith('scheduler.editor.validation.pluginEngineUnavailable'));
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('does not extend to a different model picked before the list became empty', async () => {
+    const push = provide({ ...engine, models: [...listed, ...others] });
+    const h = mount(saved());
+    fireEvent.click(await screen.findByRole('button', { name: 'Engine other' }));
+    push(engine);
+    await waitFor(() => expect(enginesShown()).toEqual([expect.objectContaining({ models: [] })]));
+    await refused(h);
+  });
+
+  it('saves a manual change away from the unconfirmed engine', async () => {
+    provide(engine);
+    const h = mount(saved());
+    await waitFor(() => expect(enginesShown()).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'select host' }));
+    h.save();
+    await waitFor(() => expect(h.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'codex', providerId: 'source', model: 'shared',
+    }), true));
+  });
 });

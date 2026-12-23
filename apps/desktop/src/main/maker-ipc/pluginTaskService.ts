@@ -13,7 +13,7 @@ import { isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, PLUGIN_TASK_F
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { readMessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import type { PluginMessageAttachment } from '../../shared/pluginAttachments.js';
-import { withParsedPluginMessageAttachments, type PluginMessageItem } from '../cindy-media/pluginMessageAttachments.js';
+import { withParsedPluginMessageAttachments, type PluginMessageItem } from '../cindy-media/pluginMessageAttachmentsCore.js';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import {
   isSameSessionExecution,

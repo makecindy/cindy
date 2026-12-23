@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { SessionLanes, type SessionLane } from '../session/lanes.js';
-import { AgentNetSessionLinks, agentNetRequestLane } from '../session/sessionLinks.js';
+import { AgentNetSessionLinks, agentNetRequestLane, agentNetSessionLane } from '../session/sessionLinks.js';
 import { base64Codec, type Base64Platform } from '../session/binarySegments.js';
 import { RESULT_STALL_MS, SessionPeer, type SessionHandle, type SessionRole } from '../session/peer.js';
 import { serveWorkerSessions, WorkerSessions, SESSION_BACKLOG_REPORT_MS } from '../session/workerSessions.js';
@@ -435,13 +435,14 @@ function bodyPeers(mode: 'v2' | 'v1' | 'inline-fallback' = 'v2', deferBackground
     }
     if (end) bodyToCaller(key, null);
   };
-  const trickleFrame = async (everyMs: number) => {
+  const trickleFrame = async (everyMs: number, pauseAfter = -1, pauseMs = 0) => {
     const { lane, bytes } = frames.shift()!;
     toCaller(lane, bytes.subarray(0, 2));
     toCaller(lane, bytes.subarray(2, 23));
     for (let i = 23; i < bytes.length; i += 10_000) {
       await vi.advanceTimersByTimeAsync(everyMs);
       toCaller(lane, bytes.subarray(i, i + 10_000));
+      if (i === 23 + 10_000 * (pauseAfter - 1)) await vi.advanceTimersByTimeAsync(pauseMs);
     }
   };
   return { caller, callee, bodies, requests, pushes, trickle, trickleFrame, bodyToCaller, sentToCaller: () => toCallerBytes };
@@ -523,6 +524,37 @@ it('keeps a foreground phone history head ahead of older pages and background pr
   }
   await Promise.all(pending);
   expect(dispatched).toEqual(['visible', 'current', 'older', 'prefetch']);
+  links.stop();
+});
+
+it.each(['v2', 'v1', 'inline-fallback'] as const)('%s: counts file progress across the worker and probes only a stopped stream', async mode => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { caller, callee, bodies, requests, trickle, trickleFrame } = bodyPeers(mode);
+  const { links, stalled } = watchWorkerReads(caller, 'direct');
+  const payload = { channel: 'device-link:file-peer', args: [{ action: 'stream-read', ticket: 't', connection: 'c', offset: 0, maxBytes: 262144 }] };
+  const result = { ok: true, result: 'i'.repeat(190_000) };
+  const read = links.invoke('peer', payload, 60_000);
+  callee.respond(requests[0], { ok: true, result });
+  if (mode === 'v2') await trickle([...bodies.keys()][0], 20, 1_000, true);
+  else await trickleFrame(1_000);
+  await expect(read).resolves.toEqual(result);
+  expect(stalled).not.toHaveBeenCalled();
+  const next = links.invoke('peer', payload, 60_000);
+  callee.respond(requests[1], { ok: true, result });
+  if (mode === 'v2') {
+    const key = [...bodies.keys()][1];
+    await trickle(key, 3, 3_000);
+    expect(stalled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(stalled.mock.calls).toEqual([['peer']]);
+    await trickle(key, 20, 10, true);
+  } else {
+    await trickleFrame(1_000, 3, 8_500);
+    expect(stalled.mock.calls).toEqual([['peer']]);
+  }
+  await expect(next).resolves.toEqual(result);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(stalled).toHaveBeenCalledOnce();
   links.stop();
 });
 
@@ -959,5 +991,52 @@ it('admits playback despite blocked background work and leaves space for task re
     await vi.advanceTimersByTimeAsync(0);
   }
   await Promise.all(pending);
+  links.stop();
+});
+
+it('sends only an explicitly demanded mobile playback interval outside the background lane', async () => {
+  const { caller, callee, requests } = bodyPeers();
+  const spy = vi.spyOn(caller, 'request');
+  const links = new AgentNetSessionLinks({
+    session: () => caller, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => 'relay', rttMs: () => 380, log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  const payload = { channel: 'device-link:media:fetch', args: [{
+    url: 'xdt-video://cache/clip.mp4', prepareOnly: true, metadataOnly: true,
+    playbackRange: { start: 131072, end: 393215, version: 'd'.repeat(64) },
+  }] };
+  for (const [diagnosticSource, background] of [['mobile', false], ['mobile', undefined], ['mobile', true], [undefined, false]] as const) {
+    const pending = links.invoke('peer', payload, 30_000, { diagnosticSource, background, noResultCache: true });
+    await vi.waitFor(() => expect(requests.length).toBe(1));
+    callee.respond(requests.shift()!, { ok: true, result: { ok: true, result: 'video' } });
+    expect(await pending).toMatchObject({ ok: true, result: 'video' });
+  }
+  expect(spy.mock.calls.map(call => call[2]?.lane ?? agentNetSessionLane(call[0], call[2]?.background)))
+    .toEqual(['normal', 'background', 'background', 'background']);
+  links.stop();
+});
+
+it('rechecks playback demand on admission and never resends a previously dispatched block', async () => {
+  vi.useFakeTimers();
+  const { caller, callee, requests } = bodyPeers();
+  const spy = vi.spyOn(caller, 'request');
+  const links = new AgentNetSessionLinks({
+    session: () => caller, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => 'relay', rttMs: () => 380, log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  let demand = false;
+  const pending = Array.from({ length: 7 }, (_, index) =>
+    links.invoke('peer', { channel: 'device-link:media:fetch', args: [{
+      prepareOnly: true, metadataOnly: true, playbackRange: { start: index, end: index, version: 'a'.repeat(64) },
+    }] }, 30_000, { diagnosticSource: 'mobile', playbackDemand: () => demand, noResultCache: true }));
+  expect(spy).toHaveBeenCalledTimes(6);
+  demand = true;
+  for (let i = 0; i < pending.length; ++i) {
+    callee.respond(requests[i], { ok: true, result: { ok: true, result: null } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await Promise.all(pending);
+  expect(spy.mock.calls.map(call => call[2]?.lane ?? agentNetSessionLane(call[0], call[2]?.background)))
+    .toEqual([...Array(6).fill('background'), 'normal']);
   links.stop();
 });

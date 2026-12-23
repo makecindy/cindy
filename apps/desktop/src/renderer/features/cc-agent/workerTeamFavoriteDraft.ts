@@ -6,7 +6,7 @@ import { qualifyLocalWorkerBranch, type WorkerProjectContext } from '../../../sh
 import { workingDirEquals } from '../../../shared/workingDir';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import type { SelectableCompanion } from './WorkerFormFields';
-import { createWorkerDraft, isAbsoluteRemoteDir, savedWorkerRouteTaskEffort, type WorkerDraftValues, type WorkerFavoriteProjectIssue, type WorkerMemberDraft } from './workerFormDraft';
+import { createWorkerDraft, isAbsoluteRemoteDir, resolveCompanionWorkerRole, savedWorkerRouteTaskEffort, type WorkerDraftValues, type WorkerFavoriteProjectIssue, type WorkerMemberDraft } from './workerFormDraft';
 import type { WorkerTeamDevice } from './workerTeamDraft';
 import type { WorkerTeamDraftMemory } from './workerTeamDraftMemory';
 
@@ -24,9 +24,15 @@ export function canUseWorkerTeamFavorites(context: WorkerTeamFavoritesContext | 
 type ProjectField = WorkerFavoriteProjectIssue['field'];
 export type FavoriteMemberField = 'executionDevice' | 'companion' | 'model' | ProjectField;
 
-export const workerTeamDraftSignature = (members: readonly WorkerMemberDraft[], withTasks = true) => JSON.stringify(members.map(({ values }) => [
-  withTasks ? values.initialTask : '', snapshotWorkerTeamMember(values),
-]));
+export function workerTeamDraftSignature(
+  members: readonly WorkerMemberDraft[],
+  { withTasks = true, companionByKey }: { withTasks?: boolean; companionByKey?: ReadonlyMap<string, { name: string }> } = {},
+): string {
+  return JSON.stringify(members.map(({ values }) => [
+    withTasks ? values.initialTask : '',
+    snapshotWorkerTeamMember(values, values.selectedBotKey ? companionByKey?.get(values.selectedBotKey) : undefined),
+  ]));
+}
 
 export function parkWorkerTeamDraft(
   memory: WorkerTeamDraftMemory,
@@ -42,12 +48,14 @@ export function parkWorkerTeamDraft(
     : { ...memory, unsavedDraft: members };
 }
 
-export function snapshotWorkerTeamMember(values: WorkerDraftValues): OrcaTeamFavoriteMember {
+export function snapshotWorkerTeamMember(values: WorkerDraftValues, companion?: { name: string }): OrcaTeamFavoriteMember {
   const { pluginEngine, executionDeviceId, project } = values;
   const companionPrefix = `${executionDeviceId ?? 'local'}:`;
   const botId = values.selectedBotKey?.startsWith(companionPrefix)
     ? values.selectedBotKey.slice(companionPrefix.length)
     : values.selectedBotKey ?? undefined;
+  const role = values.selectedRole ?? (botId ? values.customRole : values.customRole.trim());
+  const providerId = pluginEngine?.providerId ?? values.providerSource;
   const companionDefaults = !!botId && !values.modelSelectionChosen && !values.modelGroup && !pluginEngine;
   const effort = values.modelGroup ? values.routeTaskEffort : pluginEngine ? pluginEngine.effort : values.effort;
   const localDirectory = project.target && 'directory' in project.target ? project.target.directory : undefined;
@@ -55,14 +63,14 @@ export function snapshotWorkerTeamMember(values: WorkerDraftValues): OrcaTeamFav
     ? values.remoteDirMode === 'path' ? values.remoteDir.trim() || undefined : undefined
     : localDirectory;
   return {
-    role: values.selectedRole ?? values.customRole.trim(),
+    role: botId && !role.trim() ? resolveCompanionWorkerRole(companion) : role,
     ...(botId ? { botId } : {}),
     agent: pluginEngine ? 'acp' : values.agent,
     model: companionDefaults ? '' : pluginEngine?.modelId ?? values.model,
     ...(values.modelGroup ? { modelGroup: values.modelGroup } : {}),
     ...(!companionDefaults && effort ? { effort } : {}),
     ...(!companionDefaults && !pluginEngine && values.fast ? { fast: values.fast } : {}),
-    providerId: companionDefaults ? null : pluginEngine?.providerId ?? values.providerSource,
+    providerId: companionDefaults || (botId && providerId === '') ? null : providerId,
     ...(values.permissionChosen
       ? { workerPermissionMode: values.selectedWorkerPermissionMode }
       : { followsWorkerPermissionDefault: true as const }),

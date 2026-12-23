@@ -3,7 +3,7 @@ import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-provide
 import { resolveSubscriptionPlanPreset } from '../../../shared/subscriptionPlanRoute';
 
 const kimiCodeMaxContext = new Map([
-  ['k3.1-pro', 1_048_576], ['k3.1-pro-highspeed', 1_048_576], ['k3', 1_048_576],
+  ['k3.2-flash', 1_048_576], ['k3.1-pro', 1_048_576], ['k3.1-pro-highspeed', 1_048_576], ['k3', 1_048_576],
   ['k3-256k', 262_144], ['kimi-for-coding', 1_048_576], ['kimi-for-coding-highspeed', 262_144],
 ]);
 
@@ -14,10 +14,13 @@ export function subscriptionPlanModelDetails(provider: ProviderView, agent: Agen
     ? candidate.runtime.models.find(item => item.id === model.id)
     : undefined;
   const reported = model.userModelConfig?.discoveredMetadata;
+  const configuredWindow = model.userModelConfig?.contextWindow === undefined ? undefined : model.contextWindow;
+  const planWindow = declared?.contextWindow !== undefined && model.contextWindowVerified === true
+    ? model.contextWindow : declared?.contextWindow;
   const isKimiCode = candidate?.preset.id === 'moonshot-kimi-code';
   const kimiProductMax = isKimiCode ? kimiCodeMaxContext.get(model.id) : undefined;
   return {
-    contextWindow: reported?.contextWindow ?? declared?.contextWindow,
+    contextWindow: configuredWindow ?? reported?.contextWindow ?? planWindow,
     contextWindowMax: reported?.contextWindowMax ?? kimiProductMax ?? declared?.contextWindowMax,
     maxOutput: reported?.maxOutputTokens ?? (isKimiCode ? undefined : declared?.maxOutputTokens),
     imageInput: reported?.supportsImageInput ?? (kimiProductMax !== undefined ? true : declared?.supportsImageInput),

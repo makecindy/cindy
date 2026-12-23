@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Share / Save All",
+    "showAll": "Show All Files",
     "titleFallback": "Remote Files",
     "workdirSuffix": " · Working directory",
     "footerOnline": "Connected · Live sync",
@@ -101,6 +103,9 @@
     "downloadFailed": "Download failed",
     "fetchingVideo": "Fetching video from your computer…",
     "fetchingAudio": "Fetching audio from your computer…",
+    "pauseVideo": "Pause video",
+    "fullscreenVideo": "Full screen",
+    "videoControls": "Show or hide playback controls",
     "videoBuffering": "Buffering…",
     "videoBufferingPercent": "Buffering {{percent}}%",
     "fetchAvFailed": "Fetch failed: {{detail}}",
@@ -116,6 +121,7 @@
     "readFailed": "Read failed",
     "truncated2mb": "File exceeds 2 MB; showing the first 2 MB only",
     "truncatedLines": "Showing the first {{lines}} lines only",
+    "truncatedLongLines": "Showing the first {{limit}} characters of long lines only",
     "htmlUpdateMobile": "Update Cindy on this phone to preview webpages. You can still view the source.",
     "htmlUpdateDesktop": "Update Cindy on the connected computer to preview this webpage.",
     "htmlSnapshotTooLarge": "This folder is too large to preview. Move the webpage and its assets into a smaller folder.",

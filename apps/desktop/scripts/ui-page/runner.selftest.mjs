@@ -18,7 +18,7 @@ import {
   runPlan,
   sweepScratch,
 } from './run.mjs';
-import { adhocPage } from './registry.mjs';
+import { adhocPage, loadPages } from './registry.mjs';
 import { parseOptions, variantsFor } from './options.mjs';
 import { scanPage, buildPage, inputsChanged } from './build.mjs';
 import { prShots } from './pr.mjs';
@@ -130,6 +130,14 @@ const worker = new SampleWorker();`));
 
 test('bundles a real worker from a static module URL and tracks its transitive sources', () =>
   checkWorker(`const worker = new Worker(new URL('./sample.worker.ts', import.meta.url), { type: 'module' });`));
+
+test('Chromium settings search script fits the 100 MiB DevTools pipe after base64 encoding', async () => {
+  const pages = await loadPages();
+  const bundle = await buildPage(pages['settings-search'], undefined, 'chromium');
+  const bytes = bundle.files.get('/page.js').body.byteLength;
+  const encodedBytes = 4 * Math.ceil(bytes / 3);
+  assert.ok(encodedBytes < 100 * 1024 * 1024, `page.js needs ${encodedBytes} bytes before protocol headers`);
+});
 
 test('ignores worker-like text and non-module or unrelated URLs', async () => {
   const ignored = path.join(dir, 'ignored.worker.ts');
@@ -410,12 +418,20 @@ test('ad-hoc case discovery keeps a later default paired with its rendered conte
   const definition = adhocPage(file);
   definition.check = async (page, ui) => {
     assert.equal(await page.locator('[data-case]').textContent(), ui.case);
+    assert.deepEqual(await page.evaluate(() => {
+      const prior = [localStorage.getItem('marker'), document.cookie, Boolean(window.pageLeak)];
+      localStorage.setItem('marker', 'set');
+      document.cookie = 'marker=set; SameSite=Strict';
+      return prior;
+    }), [null, '', false]);
+    await page.addInitScript(() => { window.pageLeak = true; });
   };
   const summary = await runPlan(
     { pages: [{ definition, variants: variantsFor(definition, options) }] },
     options,
   );
   assert.equal(summary.status, 'passed', JSON.stringify(summary.variants.map((v) => v.errors)));
+  assert.equal(summary.electronLaunches, 1, 'one Electron process for all four windows and overview');
   assert.deepEqual(
     summary.variants.map((v) => [v.case, v.theme]),
     [['default', 'light'], ['default', 'dark'], ['plain', 'light'], ['plain', 'dark']],
@@ -446,6 +462,43 @@ test('late ad-hoc case discovery preserves the theme after a failed start', asyn
   );
   assert.match(summary.variants[0].errors.join('\n'), /light startup failed/);
   assert.equal(summary.variants[1].screenshots[0], `${dark}/initial.png`);
+});
+
+test('Electron uses an isolated home alongside its profile until the run finishes', async (t) => {
+  const file = await entry('isolated-home', 'mountPage({ render: () => <div>Ready</div> });');
+  const options = parseOptions(['--entry', file, '--engine', 'electron', '--output', dir]);
+  const definition = adhocPage(file);
+  const launch = _electron.launch.bind(_electron);
+  let runtime, home, profile;
+  t.mock.method(_electron, 'launch', async (launchOptions) => {
+    const { env } = launchOptions;
+    home = env.HOME;
+    profile = env.CINDY_UI_PROFILE;
+    assert.equal(home, path.join(path.dirname(profile), 'home'));
+    assert.deepEqual(await readdir(home), []);
+    assert.equal(existsSync(profile), false);
+    assert.equal(existsSync(env.CINDY_UI_BUNDLE_DIR), false);
+    runtime = await launch(launchOptions);
+    return runtime;
+  });
+  definition.check = async () => {
+    const paths = await runtime.evaluate(({ app }) => ({
+      home: process.env.HOME,
+      userData: app.getPath('userData'),
+      sessionData: app.getPath('sessionData'),
+    }));
+    assert.deepEqual(paths, { home, userData: profile, sessionData: profile });
+    await writeFile(path.join(home, 'sentinel'), 'child', { flag: 'wx' });
+  };
+  const summary = await runPlan(
+    { pages: [{ definition, variants: variantsFor(definition, options) }] },
+    options,
+  );
+  assert.equal(summary.status, 'passed', JSON.stringify([summary.errors, summary.variants]));
+  assert.equal(summary.cleanup.runtimeClosed, true);
+  assert.equal(summary.cleanup.scratchRemoved, true);
+  assert.equal(existsSync(home), false);
+  assert.equal(existsSync(profile), false);
 });
 
 test('captures exact viewports and overviews in a hidden Electron window', async (t) => {
@@ -547,8 +600,9 @@ test('timeout and interrupt wait for an in-flight Electron relaunch', async (t) 
       clockActive = false;
     };
     let checks = 0;
-    definition.check = async () => {
+    definition.check = async (page) => {
       checks++;
+      await page.context().addInitScript(() => { window.relaunchLeak = true; });
       if (checks !== 1) return;
       const clearNative = globalThis.clearTimeout;
       t.mock.timers.enable({ apis: ['setTimeout'] });

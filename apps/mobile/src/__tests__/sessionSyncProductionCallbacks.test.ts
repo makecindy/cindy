@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRemoteSyncCoordinator, waitForCachedSubscription } from '@/device-link/remoteSyncTask';
+import { createLowPriorityReadGate, type LatestReadHandle } from '@/device-link/lowPriorityReadGate';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { SubscriptionAcknowledgements } from '@/device-link/subscriptionAcknowledgements';
 import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSnapshotSingleFlight, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
@@ -131,6 +132,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     readAckEpochRef: { current: 1 }, readAckGateGenRef: { current: 1 },
     sessionSubscriptionIdentityRef: { current: JSON.stringify(['d1', 's1', 1]) },
     createRemoteSyncReopenCoordinator: () => ({ captureVersion: () => 0 }),
+    beginTaskSync: vi.fn((_device: string, _session: string): LatestReadHandle | undefined => undefined),
     reopenLink: async () => undefined, openLink: async () => undefined,
     subscribe: async () => undefined,
     sessionsSubscriptionCoordinatorRef: { current: createTransientTopicSubscriptionCoordinator() },
@@ -161,7 +163,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     setReadAckSyncedKey: (value: string) => { state.readAck = value; },
     formatRemoteError: (error: Error) => error.message,
     isScheduleDetail: false, loadingEarlier: false, hasOlderMessages: true,
-    oldestLoadedMessageCursor: 'before-m1', abandonInFlightBackfill: vi.fn(),
+    oldestLoadedMessageCursor: 'before-m1', abandonInFlightBackfill: vi.fn(), exitQuestionReading: vi.fn(),
     historyRequestSeqRef: { current: 0 }, historyRequestInFlightRef: { current: null as number | null },
     setLoadingEarlier: (value: boolean) => { state.historyLoading = value; },
     setHistoryError: (value: string | null) => { state.historyError = value; },
@@ -250,11 +252,22 @@ describe('production session recovery callbacks', () => {
     expect(f.state.rows).toEqual(page.messages);
   });
 
-  it.each([true, false])('shows a newer turn while waiting for ACK and only verifies after ACK (ack=%s)', async (ack) => {
+  it.each([
+    { signal: 'active', ack: true }, { signal: 'active', ack: false },
+    { signal: 'sent', ack: true }, { signal: 'sent', ack: false },
+    { signal: 'quick', ack: true }, { signal: 'same', ack: true }, { signal: 'invalid', ack: true }, { signal: 'metadata', ack: true },
+  ])('checks the cached page before ACK only when a newer message is indicated ($signal, ack=$ack)', async ({ signal, ack }) => {
     vi.useFakeTimers();
     const f = fixture(true);
     const start = Date.parse(session.updatedAt) + 5000;
-    f.store.getSessions = () => [{ ...session, activeTurnStartedAt: start }];
+    const early = signal === 'active' || signal === 'sent';
+    const sentTimes: Record<string, string> = {
+      sent: new Date(start).toISOString(), quick: new Date(start).toISOString(), same: session.updatedAt, invalid: 'unknown',
+    };
+    f.store.getSessions = () => [{
+      ...session, updatedAt: new Date(start).toISOString(), userSendAt: sentTimes[signal],
+      activeTurnStartedAt: signal === 'active' ? start : null,
+    }];
     const read = vi.fn(async () => ({ version: 1 as const, items: projectHistoryView([
       { id: 'new', clientId: 'new', role: 'user', content: 'new', createdAt: new Date(start).toISOString() },
     ], false), hasMore: false, nextCursor: null }));
@@ -273,14 +286,72 @@ describe('production session recovery callbacks', () => {
     coordinator.setContext('d1:s1:open');
     const refresh = coordinator.request({ reason: 'passive-refresh' });
     await vi.advanceTimersByTimeAsync(200);
-    expect(historyViewEndMs(view.getSnapshot())).toBe(start);
+    expect(read).toHaveBeenCalledTimes(signal === 'active' ? 1 : 0);
+    if (signal !== 'quick') await vi.advanceTimersByTimeAsync(500);
+    expect(read).toHaveBeenCalledTimes(early ? 1 : 0);
+    expect(historyViewEndMs(view.getSnapshot())).toBe(early ? start : Date.parse(session.updatedAt));
     expect(f.maker.getSession).not.toHaveBeenCalled();
     expect(f.state.readAck).toBeNull();
     if (ack) identity = 12;
     await vi.advanceTimersByTimeAsync(2000);
     await refresh;
-    expect(read).toHaveBeenCalledTimes(ack ? 2 : 1);
+    expect(read).toHaveBeenCalledTimes(early && ack ? 2 : 1);
     expect(f.bindings.setContentSyncedKey).toHaveBeenCalledWith(ack ? JSON.stringify(['d1', 's1', 1, 12]) : null);
+  });
+
+  it.each([
+    { openMs: 8_000, ackMs: 1_200, replyMs: 1_250, cellular: false },
+    { openMs: 12_000, ackMs: 1_200, replyMs: 1_250, cellular: false },
+    { openMs: 14_000, ackMs: 1_200, replyMs: 1_250, cellular: true },
+    { openMs: 8_000, ackMs: 3_500, replyMs: 1_250, cellular: false },
+    { openMs: 0, ackMs: 12_000, replyMs: 10_000, cellular: false },
+  ])('keeps lists behind the committed page through a $openMs ms open and $ackMs ms ACK', async ({ openMs, ackMs, replyMs, cellular }) => {
+    vi.useFakeTimers();
+    const gate = createLowPriorityReadGate();
+    const f = fixture(true);
+    const start = vi.fn(async () => true);
+    const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
+    let opening = false;
+    let ack = false;
+    f.bindings.openLink = async () => { opening = true; await sleep(openMs); opening = false; };
+    f.bindings.subscribe = async () => { await sleep(ackMs); ack = true; };
+    f.bindings.getSubscriptionIdentity = () => ack ? 1 : null;
+    f.bindings.waitForCachedSubscription = waitForCachedSubscription;
+    f.bindings.beginTaskSync.mockImplementation(device => gate.beginTaskSync(device, () => true));
+    f.maker.listMessages.mockImplementationOnce(async () => {
+      const response = gate.captureLatestRead();
+      response?.sending();
+      await sleep(replyMs);
+      response?.();
+      return page;
+    });
+    const pending = deferred<PendingInteraction[]>();
+    f.maker.getPendingInteractions.mockReturnValueOnce(pending.promise);
+    const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+    coordinator.setContext('d1:s1:open');
+    if (cellular) gate.beginCellularRecovery(() => true);
+    gate.noteTaskFocus('d1', () => true, () => opening);
+    const list = gate.run('pr', start, { deviceId: 'other', channel: 'git-context:pr-refs:list-all' });
+    const sync = coordinator.request({ reason: 'passive-refresh' });
+    try {
+      await vi.advanceTimersByTimeAsync(openMs + Math.min(ackMs, 2_000) - 1);
+      expect(f.maker.listMessages).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.maker.listMessages).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(replyMs + 249);
+      expect(f.state.rows).toEqual(page.messages);
+      expect(start).not.toHaveBeenCalled();
+      expect(f.bindings.beginTaskSync).toHaveBeenCalledExactlyOnceWith('d1', 's1');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(start).toHaveBeenCalledOnce();
+      expect(f.state.synced).toBeNull();
+    } finally {
+      pending.resolve([]);
+      await vi.advanceTimersByTimeAsync(45_000);
+      await Promise.all([list, sync]);
+      gate.dispose();
+    }
   });
 
   it('waits for current detail ACK before the cached reconnect read', async () => {
@@ -543,11 +614,11 @@ describe('production session recovery callbacks', () => {
       ts.forEachChild(node, find);
     };
     find(source); if (!onSync) throw new Error('Missing banner retry');
-    const loadEarlierMessages = vi.fn(), requestSync = vi.fn(), retry = vi.fn();
-    const run = new Function('bannerRetriesHistory', 'companionEntry', 'loadEarlierMessages', 'requestSync', `return (${onSync.getText(source)})();`);
-    run(true, { error: null, retry }, loadEarlierMessages, requestSync);
-    expect(loadEarlierMessages).toHaveBeenCalledOnce(); expect(requestSync).not.toHaveBeenCalled(); expect(retry).not.toHaveBeenCalled();
-    run(false, { error: 'lookup failed', retry }, loadEarlierMessages, requestSync);
+    const loadEarlierReading = vi.fn(), requestSync = vi.fn(), retry = vi.fn();
+    const run = new Function('bannerRetriesHistory', 'companionEntry', 'loadEarlierReading', 'requestSync', `return (${onSync.getText(source)})();`);
+    run(true, { error: null, retry }, loadEarlierReading, requestSync);
+    expect(loadEarlierReading).toHaveBeenCalledOnce(); expect(requestSync).not.toHaveBeenCalled(); expect(retry).not.toHaveBeenCalled();
+    run(false, { error: 'lookup failed', retry }, loadEarlierReading, requestSync);
     expect(retry).toHaveBeenCalledOnce(); expect(requestSync).toHaveBeenCalledExactlyOnceWith({ reason: 'manual', replaceMessages: false });
     function evaluate(expression: ts.Expression | undefined, bindings: Record<string, unknown>) {
       if (!expression) throw new Error('Missing production banner expression');
@@ -713,6 +784,48 @@ describe('production session recovery callbacks', () => {
     expect(f.maker.getSession).not.toHaveBeenCalled();
     expect(f.maker.input.getProjection).not.toHaveBeenCalled();
     expect(f.maker.listMessages).toHaveBeenLastCalledWith('s1', { limit: 20, before: 'before-m1' });
+  });
+
+  describe('earlier pages of the history view', () => {
+    const open = async () => {
+      const f = fixture(true);
+      const viewPage = (id: number, hasMore = true) => ({ version: 1 as const, hasMore, nextCursor: hasMore ? `m${id}` : null,
+        items: projectHistoryView([{ id: `m${id}`, clientId: `m${id}`, role: 'user', content: `m${id}`,
+          createdAt: new Date(Date.parse(session.updatedAt) + id * 1000).toISOString() }], false) });
+      const read = vi.fn(async (before?: string) => before ? viewPage(1, false) : viewPage(2));
+      const view = new HistoryViewController({ page: read, refreshOnResume: false,
+        details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }), expanded: async () => undefined });
+      await view.refresh();
+      const requestSync = vi.fn(async () => undefined);
+      const earlier = pageCallback('loadEarlierMessages', { ...f.bindings, requestSync,
+        historyView: { snapshot: view.getSnapshot(), view }, findRemoteHistoryView: () => view });
+      return { f, read, view, requestSync, earlier };
+    };
+
+    it('keeps the loaded messages when the computer cannot page further back, and loads them on retry', async () => {
+      const { f, read, view, requestSync, earlier } = await open();
+      const loaded = view.getSnapshot().items;
+      read.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] History page would split tool context'));
+      await earlier();
+      expect(view.getSnapshot().items).toBe(loaded);
+      expect(view.getSnapshot().ready).toBe(true);
+      expect(f.state.historyError).toContain('UNSUPPORTED_CAPABILITY');
+      expect(requestSync).not.toHaveBeenCalled();
+      await earlier();
+      expect(view.getSnapshot().items).toHaveLength(2);
+      expect(f.state.historyError).toBeNull();
+      expect(requestSync).not.toHaveBeenCalled();
+    });
+
+    it('switches to plain messages when the latest read finds the view unavailable', async () => {
+      const { f, read, view, requestSync, earlier } = await open();
+      read.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] History view is unavailable'));
+      const latest = view.refresh();
+      await earlier();
+      await latest;
+      expect(f.state.historyError).toBeNull();
+      expect(requestSync).toHaveBeenCalledExactlyOnceWith({ reason: 'manual', replaceMessages: true });
+    });
   });
 
   it('does not let an old page failure clear a new request loading state', async () => {

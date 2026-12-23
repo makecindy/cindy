@@ -69,3 +69,22 @@ export function readDelegatedMigrationScope(scope: MigrationScope, instanceId?: 
   const attachment = openingAttachments.get(state);
   return instanceId && openingRefreshes.get(state) === instanceId && attachment && !attachment.aborted ? attachment : false;
 }
+
+export function readDelegatedWorkspaceMigrationScope(
+  scope: { owner: string; generation: number; realm: string | null },
+  instanceId?: string,
+): boolean | AbortSignal {
+  const { state } = delegatedHostAuth;
+  if (isAppSessionBoundaryPending()) return false;
+  if (!state) return true;
+  if (state.ownerBoundaryPending || state.ownerGeneration !== scope.generation) return false;
+  if (scope.realm === null) {
+    if (state.mode === 'local' && state.canEnterApp) return state.dataOwnerId === scope.owner;
+    if (state.realm !== null) return false;
+  } else {
+    if (state.realm !== scope.realm) return false;
+    if (state.isAuthenticated) return state.dataOwnerId === scope.owner;
+  }
+  const attachment = openingAttachments.get(state);
+  return instanceId && openingRefreshes.get(state) === instanceId && attachment && !attachment.aborted ? attachment : false;
+}

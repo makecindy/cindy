@@ -270,6 +270,40 @@ describe('sent message handoff', () => {
     expect(settleEnqueueResult([], queued, true, queueInput([], { [field]: new Set(['sent']) }))).toEqual([]);
   });
 
+  it('requires an ordered, finished reply for the confirmed input across history and live windows', async () => {
+    const input = { ...echo, rowid: 10 };
+    const reply: RemoteMessage = { ...input, id: 'reply', clientId: 'reply', role: 'assistant', rowid: 11,
+      createdAt: '2026-09-17T00:00:02Z', agentMeta: { turnCompleted: true } };
+    const previous = { ...reply, id: 'old', clientId: 'old', createdAt: '2026-09-16T23:59:59Z', rowid: 9 };
+    const view = new HistoryViewController<RemoteMessage>({
+      page: async () => ({ version: 1, items: projectHistoryView([previous, input], false), hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    const snapshot = view.getSnapshot();
+    const scope = { sessionId: input.sessionId, clientIds: new Set([input.clientId]) };
+    const settled = (...live: RemoteMessage[]) => repliedHistoryUserClientIds(snapshot, live, scope).has(input.clientId);
+    const other = { ...input, id: 'other', clientId: 'other', createdAt: '2026-09-17T00:00:01Z' };
+    expect(repliedHistoryUserClientIds(snapshot, [reply])).toEqual(none);
+    expect(repliedHistoryUserClientIds(snapshot, [reply], { ...scope, clientIds: new Set(['other']) })).toEqual(none);
+    expect(settled({ ...reply, sessionId: 'elsewhere' })).toBe(false);
+    expect(settled({ ...previous, createdAt: reply.createdAt })).toBe(false);
+    expect(settled({ ...reply, createdAt: '2026-09-16T23:59:59Z' })).toBe(false);
+    expect(settled({ ...reply, createdAt: input.createdAt, rowid: 9 })).toBe(false);
+    expect(settled({ ...reply, createdAt: input.createdAt, rowid: undefined })).toBe(false);
+    expect(settled({ ...reply, createdAt: 'invalid' })).toBe(false);
+    expect(settled({ ...reply, agentMeta: null })).toBe(false);
+    expect(settled({ ...reply, agentMeta: { isStreaming: true, turnCompleted: true } })).toBe(false);
+    expect(settled({ ...reply, content: { streaming: true } })).toBe(false);
+    expect(settled({ ...reply, id: 'mobile-stream-reply' })).toBe(false);
+    expect(settled(other, reply)).toBe(false);
+    expect(settled({ ...other, createdAt: input.createdAt, rowid: undefined }, reply)).toBe(false);
+    expect(settled({ ...reply, createdAt: input.createdAt })).toBe(true);
+    expect(settled({ ...other, createdAt: '2026-09-16T23:59:59Z' }, reply)).toBe(true);
+    expect(settled({ ...reply, rowid: undefined })).toBe(true);
+  });
+
   it('只有后面已出现消息的已确认用户行才算 turn 跑过', async () => {
     const previousReply: RemoteMessage = { ...echo, id: 'previous-reply', clientId: 'previous-reply', role: 'assistant', createdAt: '2026-09-16T23:59:10Z' };
     const reply: RemoteMessage = { ...previousReply, id: 'reply', clientId: 'reply', createdAt: '2026-09-17T00:00:10Z' };

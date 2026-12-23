@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { unattendedCodec } from '../unattended/vault.ts';
 import { createNativeCredentialCodec } from './native-codec.mjs';
 
 import { deriveLinuxOsCryptKey, decryptOsCryptPayload, encryptOsCryptPayload } from './oscrypt.mjs';
@@ -139,7 +140,7 @@ async function captureRelayRecord(root, owner, relayId, codec, assertCurrent, ex
  */
 export async function createCredentialStore(options) {
   const platform = options.platform ?? process.platform;
-  let codec = options.codec;
+  let codec = options.codec ?? unattendedCodec(options.userDataDir);
   if (!codec) {
     if (platform === 'linux') {
       const key = await (options.keyPromise

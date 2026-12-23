@@ -32,7 +32,7 @@ const mockState = vi.hoisted(() => ({
   capturedProvidersConfig: null as null | Record<string, unknown>,
   afterSelectCompanion: null as null | (() => void),
   invitationSession: null as null | { instanceId: string; stablePermissionModeState: { mode: string; generation: number } },
-  invitationInput: null as null | { key: string; boundary: string; permission: { isCurrent(): boolean; planModeEnabled: boolean; permissionMode: string } },
+  invitationInput: null as null | { key: string; boundary: string; ownerInput?: boolean; accountScoped?: boolean; permission: { isCurrent(): boolean; planModeEnabled: boolean; permissionMode: string } },
   invitationOwner: true,
   directSend: vi.fn(async () => ({ messageId: 'bridge-guid' })),
   personalFeishu: {
@@ -69,6 +69,7 @@ vi.mock('../../maker-ipc/register.js', () => ({
   captureSessionAgentRequest: async (_sessionId: string, message: string) => ({ message, autoReviewUserText: { kind: 'agent-request' } }),
   readLocalTaskQueuePaused: () => undefined,
   isSessionInTurn: () => false,
+  countInTurnSessions: () => 0,
   getTaskActionInputState: () => mockState.invitationInput ?? ({ key: 'owner-input', ownerInput: mockState.invitationOwner, boundary: 'runtime-1' }),
   getTaskActionSession: () => mockState.invitationSession ?? undefined,
   isActiveInputAccountScoped: () => mockState.invitationOwner,
@@ -86,6 +87,7 @@ vi.mock('@cindy/mcps', async (importOriginal) => {
   return {
     resolveLiziMcpSessionContext: actual.resolveLiziMcpSessionContext,
     createSendToSessionCreateDeduplicator: actual.createSendToSessionCreateDeduplicator,
+    createSendToSessionCreateBreaker: actual.createSendToSessionCreateBreaker,
     setSessionPathAuthorizer: vi.fn(),
     createLiziMcpProviders: vi.fn((config: Record<string, unknown>) => {
       mockState.capturedProvidersConfig = config;
@@ -119,9 +121,22 @@ vi.mock('../../maker-ipc/rewind.js', () => ({ commitTaskRewind: vi.fn() }));
 vi.mock('../../im/index.js', () => ({
   feishuIm: mockState.personalFeishu,
   wechatIm: mockState.wechat,
+  getWechatSettingsApi: () => null,
 }));
 
 vi.mock('../../im/shared/botImConnectionRuntime', () => ({
+  SECRET_KEYS_BY_CHANNEL: {},
+  buildBotImConnectionListPayload: () => ({ connections: [] }),
+  removeBotImConnection: vi.fn(),
+  listBotImConnectionGroups: vi.fn(),
+  setBotImConnectionGroupMode: vi.fn(),
+  listBotImDiscordChannels: vi.fn(),
+  setBotImDiscordChannelAccess: vi.fn(),
+  listBotImConnectionLanesForSettings: vi.fn(),
+  resetBotImConnectionLaneForSettings: vi.fn(),
+  findBotImConnectionByIdentity: vi.fn(),
+  assertBotImConnectionAddable: vi.fn(),
+  addBotImConnection: vi.fn(),
   getBotIMessageDirectTarget: (botId: string, route: string) => botId === 'brief-bot' && route === 'dm-route'
     ? { im: { sendDirectDelivery: mockState.directSend }, connection: '123456abcdef', origin: 'http://127.0.0.1:1', chat: 'recipient' } : null,
   getBotFeishuTransport: (botId: string) => {
@@ -1350,12 +1365,27 @@ it('admits only a live owner input targeting its own active private lane', async
     await db.exec("UPDATE bot_session_links SET archived_at = 1 WHERE session_id = 'dm'");
     await expectDenied('dm', 'PRIVATE_CHAT_NOT_CONNECTED');
     await db.exec("UPDATE bot_session_links SET archived_at = NULL WHERE session_id = 'dm'");
+    const originalQueryOne = db.queryOne.bind(db);
+    let steerDuringQuery = true;
+    const permission = { isCurrent: () => true, planModeEnabled: false, permissionMode: 'auto' };
+    mockState.invitationInput = { key: 'owner-turn-1', ownerInput: true, accountScoped: true, boundary: 'runtime-1', permission };
+    vi.spyOn(db, 'queryOne').mockImplementation(async (...args) => {
+      const result = await originalQueryOne(...args);
+      if (steerDuringQuery) {
+        steerDuringQuery = false;
+        mockState.invitationInput = { key: 'steered-handoff-2', ownerInput: false, accountScoped: true, boundary: 'runtime-1', permission };
+      }
+      return result;
+    });
+    await expectDenied('dm', 'OWNER_INPUT_REQUIRED');
+    mockState.invitationInput = null;
     expect((await deliver('dm')).content).toEqual([{ type: 'text',
       text: JSON.stringify({ target_session_id: 'dm', messageId: 'bridge-guid', status: 'accepted_by_bridge' }) }]);
     expect(mockState.directSend).toHaveBeenCalledOnce();
   } finally {
     await client.close();
     await server?.close();
+    mockState.invitationInput = null;
     mockState.invitationOwner = true;
     mockState.invitationSession = null;
     clearCurrentDbClient(db);

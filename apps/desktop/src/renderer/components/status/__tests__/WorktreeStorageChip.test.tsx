@@ -384,6 +384,71 @@ describe('WorktreeStorageChip', () => {
     return render(element);
   }
 
+  it('shows a neutral measuring segment, opens the in-use tab and falls back after a null result', async () => {
+    const base = makeCandidatesResponse();
+    const current = { ...base.items[0], sizeBytes: undefined };
+    const snapshot = { ...base, items: [current], totalIdleBytes: 0, safeReclaimableBytes: 0 };
+    const response = Promise.withResolvers<null>();
+    Object.assign(window.electronAPI, { worktreeCurrentSize: vi.fn(() => response.promise) });
+    candidatesMock.mockResolvedValue(snapshot);
+    await renderCached(<WorktreeStorageChip baseRepo={base.baseRepo} isWorktreeSession
+      currentWorktreePath={current.path} currentSessionId="sess-cur" isRunning={false} onArchiveSession={vi.fn()} />, snapshot);
+
+    const trigger = screen.getByTestId('worktree-storage-trigger');
+    await act(() => vi.advanceTimersByTimeAsync(2499));
+    expect(trigger.textContent).toBe('未统计');
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    const measuring = screen.getByTestId('worktree-storage-seg-measuring');
+    expect(measuring.textContent).toBe('统计中');
+    expect(measuring.className).not.toContain('usage-model-1');
+    expect(trigger.className).toContain('text-[var(--text-secondary)]');
+    expect(screen.getByTestId('worktree-storage-trigger-measuring').getAttribute('class')).toContain('animate-spinner');
+    fireEvent.focus(trigger);
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(screen.getByRole('tooltip').textContent).toBe('正在统计当前 worktree 空间');
+
+    await act(async () => { fireEvent.click(trigger); });
+    expect(screen.getByTestId('worktree-storage-tab-inuse').getAttribute('aria-selected')).toBe('true');
+    await act(async () => response.resolve(null));
+    expect(trigger.textContent).toBe('未统计');
+  });
+
+  it.each(['current', 'disk', 'reclaimable'] as const)('keeps the %s segment ahead of measuring', async segment => {
+    const base = makeCandidatesResponse();
+    const hasDiskWarning = segment === 'disk';
+    const items = segment === 'reclaimable'
+      ? base.items.map((item, index) => index === 0 ? { ...item, sizeBytes: undefined } : item)
+      : [{ ...base.items[0], sizeBytes: segment === 'current' ? 8 * GB : undefined }];
+    const snapshot = { ...base, items, diskFreeBytes: hasDiskWarning ? 8 * GB : undefined,
+      diskTotalBytes: hasDiskWarning ? 200 * GB : undefined };
+    const response = Promise.withResolvers<null>();
+    const read = vi.fn(() => response.promise);
+    Object.assign(window.electronAPI, { worktreeCurrentSize: read });
+    await renderCached(<WorktreeStorageChip baseRepo={base.baseRepo} isWorktreeSession
+      currentWorktreePath={items[0].path} currentSessionId="sess-cur" isRunning={false} onArchiveSession={vi.fn()} />, snapshot);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(read).toHaveBeenCalledOnce();
+    expect(screen.getByTestId('worktree-storage-seg-' + segment)).toBeTruthy();
+    expect(screen.queryByTestId('worktree-storage-seg-measuring')).toBeNull();
+    if (segment === 'current') expect(screen.getByTestId('worktree-storage-seg-current').textContent).toBe('8.0 GB');
+  });
+
+  it('shows the measured size of a borrowed checkout without archiving its registered task', async () => {
+    const base = makeCandidatesResponse();
+    const current = { ...base.items[0], sizeBytes: undefined };
+    const snapshot = { ...base, items: [current], totalIdleBytes: 0, safeReclaimableBytes: 0 };
+    const borrower = makeSession({ id: 'borrower', worktreePath: null, workingDir: current.path });
+    const archive = vi.fn().mockResolvedValue(true);
+    mockSessions.current.push(borrower);
+    Object.assign(window.electronAPI, { worktreeCurrentSize: vi.fn().mockResolvedValue({ bytes: 8 * GB, measuredAt: 100 }) });
+    await renderCached(<WorktreeStorageChip baseRepo={base.baseRepo} isWorktreeSession
+      currentWorktreePath={current.path} currentSessionId={borrower.id} isRunning={false} onArchiveSession={archive} />, snapshot);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(screen.getByTestId('worktree-storage-seg-current').textContent).toBe('8.0 GB');
+    await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-footer-archive-btn')); });
+    expect(archive).toHaveBeenCalledExactlyOnceWith(borrower);
+  });
+
   it('shows a single labelled reclaimable segment, opens popover on the reclaimable tab with multibox badge, and cleans all safe worktrees', async () => {
     await renderCached(
       <WorktreeStorageChip
@@ -884,7 +949,11 @@ describe('WorktreeStorageChip', () => {
         return () => worktreeChangeListeners.delete(listener);
       });
 
-    const initial = makeCandidatesResponse();
+    const base = makeCandidatesResponse();
+    const initial = { ...base, items: base.items.map((item, index) => index === 0 ? { ...item, sizeBytes: undefined } : item) };
+    const measurement = Promise.withResolvers<null>();
+    const read = vi.fn(() => measurement.promise);
+    Object.assign(window.electronAPI, { worktreeCurrentSize: read });
     const afterClean = makeCandidatesResponse({
       totalIdleBytes: 0,
       safeReclaimableBytes: 0,
@@ -920,7 +989,7 @@ describe('WorktreeStorageChip', () => {
     );
 
     await act(async () => {
-      vi.advanceTimersByTime(300);
+      vi.advanceTimersByTime(2500);
     });
     vi.useRealTimers();
 
@@ -936,6 +1005,8 @@ describe('WorktreeStorageChip', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认清理' }));
 
     expect(await screen.findByTestId('worktree-storage-trigger-cleaning')).toBeTruthy();
+    expect(read).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId('worktree-storage-seg-measuring')).toBeNull();
     expect(trigger.textContent).toBe('正在清理…');
     expect(screen.queryByTestId('worktree-storage-seg-reclaimable')).toBeNull();
     expect(screen.getByTestId('worktree-storage-cleaning-overlay')).toBeTruthy();

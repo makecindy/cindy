@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "一年の振り返り",
+    "poster": "ポスター",
+    "share": "動画を共有",
+    "templates": "テンプレート",
+    "done": "完了",
+    "saved": "写真に保存しました",
+    "connect": "パソコンを接続して使用履歴を同期してください",
+    "partial": "一部のパソコンは未同期です",
+    "retry": "再試行",
+    "failed": "権限を確認するか、音楽をオフにしてください。",
+    "hint": "上にスワイプでテンプレート、左右で章を変更。長押しで一時停止。",
+    "single": "選択中のパソコン",
+    "invite": "あなたの {{year}} 年の振り返り",
+    "daysTogether": "Cindy と過ごした {{days}} 日間",
+    "oneDay": "Cindy と過ごした一日",
+    "save": "動画を保存",
+    "empty": "使用なし",
+    "watch": "{{year}} 年の振り返り"
+  },
   "widgetGuideAction": "ウィジェットを追加",
   "widgetGuideIntro": "ウィジェットはホーム画面に置ける小さなカードです。Cindy を開かずに、サブスクの残りや今日のトークン使用量を確認できます。",
   "widgetGuideExample": "ホーム画面に Cindy のウィジェットとアプリアイコンが並んでいます。",
@@ -11,6 +31,7 @@
   "widgetGuideDismiss": "閉じる",
   "usageOther": "その他",
   "usageTitle": "使用量",
+  "usageAutomatic": "自動",
   "usageAllComputers": "すべてのコンピュータ",
   "usageAllWaitingNotice": "未同期：{{names}}",
   "usageAllOutdatedNotice": "Cindy のアップデートが必要：{{names}}",
@@ -30,6 +51,7 @@
     "title": "デバイス管理",
     "openDevice": "{{name}} のデバイス詳細を表示",
     "details": "デバイスの詳細",
+    "savedDetails": "前回取得した情報",
     "retry": "再試行",
     "unknown": "情報なし",
     "notFound": "このデバイスはアカウントに登録されていません。",
@@ -759,7 +781,9 @@
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
         "teammates": "仲間のタスク",
-        "im": "IM タスク"
+        "im": "IM タスク",
+        "taskSuggestions": "タスクの提案",
+        "inboxClearedHint": "受信トレイが空のときのメッセージ"
       },
       "taskInfoSection": {
         "identity": "タスクの目印",
@@ -832,6 +856,7 @@
     },
     "viewAllConversations": "すべてのタスク {{count}} 件を表示",
     "viewAllRuns": "すべての実行 {{count}} 回を表示",
+    "viewAllRunsEntry": "すべての実行を表示",
     "preview": {
       "needAttention": "要対応 {{count}} 件",
       "waiting": "対応待ち {{count}} 件",
@@ -1126,6 +1151,7 @@
     "artifacts": "成果物",
     "direct": "仲間間のメッセージ",
     "settings": "モデルと権限",
+    "confirmToggleOff": "オフにする",
     "search": "メッセージを検索",
     "models": "モデル候補",
     "permissions": "操作権限",

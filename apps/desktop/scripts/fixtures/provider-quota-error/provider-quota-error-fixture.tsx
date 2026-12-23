@@ -6,6 +6,7 @@ import { mountPage } from '../../ui-page/harness';
 
 const subscriptionError = 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000';
 const resumeError = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
+const ownerLimit = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.';
 const chooseComputer = () => { document.documentElement.dataset.recoveryChosen = 'true'; };
 const error = '402: {"message":"OpenAIException - Insufficient Balance","type":"insufficient_balance_error"}';
 void mountPage({
@@ -14,6 +15,14 @@ void mountPage({
       {ctx.case === 'plugin-cooling'
         ? <ErrorBanner error={'LAZY_CREATE_FAILED: ' + pluginPoolUnavailableMessage('cooling', 1900000000000)}
             agentKind="acp" inputNotDispatched onRetry={() => {}} retryText="original input" />
+        : ctx.case === 'owner-token-limit'
+        ? <ErrorBanner error={ownerLimit} agentKind="pi" agentDeviceId="same-account-device"
+            retryText="original input" onRetry={() => {}} onContinueAfterError={() => {}} />
+        : ctx.case === 'owner-token-history'
+        ? <ErrorMessageCard message={ownerLimit} />
+        : ctx.case === 'member-token-limit'
+        ? <ErrorBanner error="[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner."
+            agentKind="pi" agentDeviceId="share:fixture" retryText="original input" onRetry={() => {}} onChooseComputer={chooseComputer} />
         : ctx.case.startsWith('shared-resume')
         ? ctx.case === 'shared-resume-tail'
           ? <ErrorTailErrorBanner errorText={resumeError} agentKind="codex" agentDeviceId="share:fixture"

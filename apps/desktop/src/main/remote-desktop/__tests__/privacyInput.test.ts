@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { closeSync, openSync } from 'node:fs';
+import { devNull } from 'node:os';
 import path from 'node:path';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -12,6 +14,10 @@ import {
 import { isSystemLockShortcutHeld } from '../systemLockShortcut';
 
 vi.mock('../inputHost', () => ({ resolveDesktopInputBinary: vi.fn() }));
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, closeSync: vi.fn(fs.closeSync) };
+});
 const platform = process.platform;
 afterEach(() => {
   vi.useRealTimers();
@@ -255,6 +261,33 @@ it.each(['locked', 'lock-failed', 'lock-failed timeout', 'released', ''])(
   },
 );
 
+it('accepts a macOS watchdog lock after a stall and stops pinging without restarting the tap', async () => {
+  vi.useFakeTimers();
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const f = fixture();
+  Object.assign(f.child.stdin, { writable: true });
+  const ended = vi.fn();
+  const reason = vi.fn();
+  const starting = watchAwayGuardInput(ended, reason, f.runtime);
+  await Promise.resolve();
+  f.line('ready\n');
+  const monitor = await starting;
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(f.child.stdin.write).toHaveBeenCalledTimes(2);
+  expect(f.child.stdin.write).toHaveBeenLastCalledWith('ping\n');
+  f.line('reason main-timeout\n');
+  expect(reason).toHaveBeenCalledWith('main-timeout');
+  expect(ended).not.toHaveBeenCalled();
+  f.line('locked\n');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(f.child.stdin.write).toHaveBeenCalledTimes(2);
+  await monitor.stop();
+  f.child.emit('close');
+  await Promise.resolve();
+  expect(ended).toHaveBeenCalledExactlyOnceWith(true);
+  expect(isSystemLockShortcutHeld()).toBe(false);
+});
+
 it('keeps the macOS permission denial when the away helper closes before ready', async () => {
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   const f = fixture();
@@ -309,6 +342,38 @@ it('formats validated 32-bit X11 mask window IDs for the privacy helper and igno
     '--mask-windows',
     '41943041,41943050',
   ]);
+});
+
+it.each([false, true])('closes the macOS lock signal writer after spawn, failure=%s', async (fail) => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const f = fixture();
+  const closeWriter = vi.mocked(closeSync).mockClear();
+  const writeFd = openSync(devNull, 'w');
+  const watchLock = vi.fn(() => true);
+  const spawn = vi.fn(() => {
+    if (fail) throw new Error('spawn failure');
+    return f.runtime.spawn();
+  });
+  const starting = watchAwayGuardInput(vi.fn(), undefined, {
+    ...f.runtime,
+    openSignal: () => ({ writeFd, watchLock }),
+    spawn,
+  });
+  const outcome = starting.then(monitor => ({ monitor }), error => ({ error }));
+  await Promise.resolve();
+  expect(spawn).toHaveBeenCalledWith('/helper', writeFd);
+  expect(closeWriter).toHaveBeenCalledExactlyOnceWith(writeFd);
+  expect(closeWriter).toHaveReturnedTimes(1);
+  expect(isSystemLockShortcutHeld()).toBe(!fail);
+  if (fail) {
+    expect(await outcome).toEqual({ error: new Error('spawn failure') });
+  } else {
+    f.line('ready\n');
+    const monitor = await starting;
+    expect(monitor.watchLock).toBe(watchLock);
+    f.child.emit('close');
+  }
+  expect(isSystemLockShortcutHeld()).toBe(false);
 });
 
 it('releases the macOS system lock shortcut while the away guard helper is alive', async () => {

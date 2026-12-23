@@ -529,6 +529,41 @@ describe('GhostPluginCard', () => {
     expect(screen.queryByText('M')).toBeNull();
   });
 
+  it('clears the retained local icon when an installed plugin updates to a version without an icon', () => {
+    const localDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+    const { container, rerender } = render(
+      <GhostPluginCard
+        item={{
+          ...commandPlugin,
+          id: 'e2e-icon-removal',
+          name: 'E2E 图标移除验收',
+          version: '1.0.0',
+          iconDataUrl: localDataUrl,
+          localIconDataUrl: localDataUrl,
+        }}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(localDataUrl);
+
+    rerender(
+      <GhostPluginCard
+        item={{
+          ...commandPlugin,
+          id: 'e2e-icon-removal',
+          name: 'E2E 图标移除验收',
+          version: '1.1.0',
+        }}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('svg')).not.toBeNull();
+  });
+
   it('renders the Mermaid fallback symbol on the theme elevated surface', () => {
     const { container } = render(
       <GhostPluginCard

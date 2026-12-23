@@ -66,6 +66,36 @@ describe('provider share usage store', () => {
     await store.flush();
     expect(createProviderShareUsageStore(file, { now: () => now }).memberTokenSnapshot(new Set(['s']), 'p', 'alice').models).toEqual([{ model: 'other-model', tokens: 40 }]);
   });
+  it('computes a 30-calendar-day input+output token snapshot excluding cache and rolls off day 31', () => {
+    let now = new Date(2026, 8, 28, 12).getTime();
+    const store = createProviderShareUsageStore(path.join(dir, 'usage-30d.json'), { now: () => now });
+    const record = (model: string, input: number, output: number, cacheRead = 5000, cacheCreate = 3000) =>
+      store.record('s', 'alice', {
+        kind: 'claude-code',
+        providerId: 'p',
+        memberKey: 'local',
+        samples: [{ model, turns: 1, inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead, cacheCreateTokens: cacheCreate, sdkCostUsd: 0 }],
+      });
+    record('outside-30d', 999, 1);
+    now = new Date(2026, 8, 29, 9).getTime();
+    record('day-1', 70, 30);
+    now = new Date(2026, 9, 28, 10).getTime();
+    record('day-30', 40, 10);
+    const snapshot = store.memberTokenSnapshot(new Set(['s']), 'p', 'alice', now, 30);
+    expect(snapshot).toMatchObject({
+      available: true,
+      windowStart: '2026-09-29',
+      windowEnd: '2026-10-28',
+      models: [{ model: 'day-1', tokens: 100 }, { model: 'day-30', tokens: 50 }],
+    });
+    const nextDay = store.memberTokenSnapshot(new Set(['s']), 'p', 'alice', snapshot.nextWindowAt, 30);
+    expect(nextDay).toMatchObject({
+      available: true,
+      windowStart: '2026-09-30',
+      windowEnd: '2026-10-29',
+      models: [{ model: 'day-30', tokens: 50 }],
+    });
+  });
   it('marks corrupt usage unavailable across subsequent writes and reloads', async () => {
     const file = path.join(dir, 'usage.json');
     fs.writeFileSync(file, '{broken');

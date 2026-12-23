@@ -13,8 +13,11 @@ import { createDeviceLinkStateStore, DeviceLinkStateStoreContext, type DeviceLin
 const h = vi.hoisted(() => ({
   get: vi.fn(),
   language: "en", focused: true,
+  appState: 'active' as 'active' | 'background' | 'inactive',
+  appStateListeners: new Set<(state: 'active' | 'background' | 'inactive') => void>(),
   t: (key: string) => key, metadataVerified: true,
   resourceId: 'bot-1', sessionId: 'task-1', openSearch: '', resourceHistorySessionId: '', resourceThreadRootSessionId: '', resourceThreadRootClientId: '',
+  entry: {} as { sessionEntry?: string; taskListEntry?: string },
   markRead: vi.fn(), forget: vi.fn(), reportRead: vi.fn(),
   store: { getSessionDeviceId: vi.fn(), upsertDeviceSession: vi.fn(), rebindCompanionSessionDevice: vi.fn(() => true) },
   router: { replace: vi.fn(), setParams: vi.fn() },
@@ -25,13 +28,21 @@ const h = vi.hoisted(() => ({
 vi.mock('@/session/useCachedCompanionSession', () => ({ useCachedCompanionSession: () => null }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: h.t, i18n: { language: h.language } }) }));
-vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }));
+vi.mock('react-native', () => ({
+  AppState: {
+    get currentState() { return h.appState; },
+    addEventListener: (_event: string, listener: (state: 'active' | 'background' | 'inactive') => void) => {
+      h.appStateListeners.add(listener);
+      return { remove: () => { h.appStateListeners.delete(listener); } };
+    },
+  },
+}));
 vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
   return {
     useIsFocused: () => h.focused,
     useFocusEffect: (effect: () => void | (() => void)) => useEffect(() => h.focused ? effect() : undefined, [effect, h.focused]),
-    useLocalSearchParams: () => ({ resourceCollectionId: 'teammates', resourceId: h.resourceId, resourceKind: 'bot', openSearch: h.openSearch, resourceHistorySessionId: h.resourceHistorySessionId, resourceThreadRootSessionId: h.resourceThreadRootSessionId, resourceThreadRootClientId: h.resourceThreadRootClientId }),
+    useLocalSearchParams: () => ({ resourceCollectionId: 'teammates', resourceId: h.resourceId, resourceKind: 'bot', openSearch: h.openSearch, resourceHistorySessionId: h.resourceHistorySessionId, resourceThreadRootSessionId: h.resourceThreadRootSessionId, resourceThreadRootClientId: h.resourceThreadRootClientId, ...h.entry }),
     useRouter: () => h.router,
   };
 });
@@ -93,7 +104,7 @@ function peerSnapshot(
     getPresenceAvailability: (id) => id === 'mac' ? available : null,
   };
 }
-beforeEach(() => { vi.clearAllMocks(); h.link.openLink.mockResolvedValue(undefined); h.openSearch = ''; h.resourceHistorySessionId = ''; h.resourceThreadRootSessionId = ''; h.resourceThreadRootClientId = ''; h.auth.accountGeneration = 1; h.metadataVerified = true; h.focused = true; h.language = "en"; h.resourceId = 'bot-1'; h.sessionId = 'task-1'; h.link.status = 'online'; h.link.connectionEpoch = 1; h.store.getSessionDeviceId.mockReturnValue(undefined); });
+beforeEach(() => { vi.clearAllMocks(); h.entry = {}; h.link.openLink.mockResolvedValue(undefined); h.openSearch = ''; h.resourceHistorySessionId = ''; h.resourceThreadRootSessionId = ''; h.resourceThreadRootClientId = ''; h.auth.accountGeneration = 1; h.metadataVerified = true; h.focused = true; h.language = "en"; h.resourceId = 'bot-1'; h.sessionId = 'task-1'; h.link.status = 'online'; h.link.connectionEpoch = 1; h.store.getSessionDeviceId.mockReturnValue(undefined); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
 
 describe('companion task visibility refresh', () => {
@@ -151,6 +162,15 @@ describe('companion task visibility refresh', () => {
       collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
     } });
     expect(h.forget).toHaveBeenCalledWith('owner', 'bot-1');
+  });
+  it.each(['NOT_FOUND', 'ACCESS_REVOKED'])('keeps the drill-down entry when resource access fails with %s', async (code) => {
+    h.entry = { sessionEntry: 'drillDown' };
+    h.get.mockRejectedValue(Object.assign(new Error('Resource unavailable'), { code }));
+    await render();
+    expect(h.router.replace).toHaveBeenCalledExactlyOnceWith({ pathname: '/resources/[collectionId]/[resourceId]', params: {
+      collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
+      sessionEntry: 'drillDown',
+    } });
   });
   it('keeps the deletion settings mounted until the Host responds', async () => {
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Test buddy' } });
@@ -261,10 +281,14 @@ it('never exposes a cached prior-account identity while the new account lookup i
   expect(container.textContent).toBe(''); expect(result.ready).toBe(false);
 });
 it('keeps invitation preparation in its existing recovery screen, with no controls or read receipt', async () => {
+  h.entry = { sessionEntry: 'taskList', taskListEntry: 'sidebar' };
   h.get.mockResolvedValue({ links: [], display: { title: 'Preparing' }, blocks: [{ id: 'invitation', primitive: 'status', data: { stage: 'skills' } }] });
   await render(true);
   expect(result.ready).toBe(false); expect(h.markRead).not.toHaveBeenCalled();
-  expect(h.router.replace).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/resources/[collectionId]/[resourceId]' }));
+  expect(h.router.replace).toHaveBeenCalledWith({ pathname: '/resources/[collectionId]/[resourceId]', params: {
+    collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
+    sessionEntry: 'taskList', taskListEntry: 'sidebar',
+  } });
 });
 
 it('drops a late response when switching companions and fences a disconnected/reconnected entry', async () => {
@@ -349,9 +373,10 @@ it.each([false, true].flatMap(ready => [false, true].flatMap(cancelling =>
   const names = ['canUseComposer', 'remoteRealtimeControlsUnavailable', 'outboxConnectionState'];
   const code = names.map(name => `const ${name} = ${expressions.get(name)};`).join('\n');
   const gates = new Function('ready', 'creationTask', 'cancellingCreation', `
+    const useMemo = compute => compute();
     const companionEntry = { ready, canCompose: true }, sessionOperationLayout = { canUseComposer: true }, sessionResourceCards = { blocked: false };
     const status = 'online', targetAvailableForDispatch = true, isDeviceUnresponsive = false, outboxRecoverySyncHeld = false, loading = false;
-    ${code}
+    ${ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText}
     return { canUseComposer, remoteRealtimeControlsUnavailable, outboxConnectionState };
   `)(ready, status ? { status } : undefined, cancelling);
   expect(gates.canUseComposer).toBe(!cancelling && status !== 'create-failed');
@@ -462,6 +487,7 @@ it('does not save or clear a follow-up when cancellation starts during message r
     emptyComposerDocument: () => ({ version: 1, nodes: [] }), hydrateComposerMessageReferenceBodies: hydrate,
     composerDocumentsEqual: (left: unknown, right: unknown) => left === right,
     resolvePastedSessionLinkLabel: vi.fn(), applyComposerDocument, mobileDurableOutbox: { add },
+    exitQuestionReading: vi.fn(),
     requestMessageListFollowLatest: () => { throw new Error('send-continued-after-cancellation'); },
   };
   const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
@@ -686,5 +712,36 @@ describe('reporting reads to the computer', () => {
     await act(async () => result.markReadThrough(250));
     expect(h.reportRead).toHaveBeenLastCalledWith(...readRequest({ at: 250, threadSessionId: 'topic-1' }));
     expect(h.markRead).not.toHaveBeenCalled();
+  });
+
+  it('re-verifies companion readiness when appForegroundState reconciles active while raw AppState stays background', async () => {
+    vi.useFakeTimers();
+    const { noteUserForegroundInteraction, resetAppForegroundStateForTests } = await import('@/platform/appForegroundState');
+    h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Max' } });
+    try {
+      await render(true);
+      expect(result.ready).toBe(true);
+      expect(h.get).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        h.appState = 'background';
+        for (const listener of [...h.appStateListeners]) listener('background');
+      });
+      expect(result.ready).toBe(false);
+
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+        expect(noteUserForegroundInteraction('touch')).toBe(true);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(h.appState).toBe('background');
+      expect(h.get).toHaveBeenCalledTimes(2);
+      expect(result.ready).toBe(true);
+    } finally {
+      h.appState = 'active';
+      h.appStateListeners.clear();
+      resetAppForegroundStateForTests();
+    }
   });
 });

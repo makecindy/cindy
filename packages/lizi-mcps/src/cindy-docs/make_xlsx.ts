@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
 import { z } from 'zod';
 
 import type { DocsToolRegistry } from '../cindy_docsToolRegistry.js';
@@ -297,7 +297,8 @@ export function registerMakeXlsxTool(
         const abs = prepared.abs;
         const palette = resolveDocsTheme((theme ?? DEFAULT_DOCS_THEME) as DocsThemeName);
 
-        const workbook = new ExcelJS.Workbook();
+        const { default: excel } = await import('exceljs');
+        const workbook = new excel.Workbook();
         workbook.creator = 'Cindy';
         workbook.created = new Date();
 

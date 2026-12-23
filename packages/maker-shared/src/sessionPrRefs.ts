@@ -150,7 +150,7 @@ export type PrStatusResult =
 export function orderSessionPrs<T>(
   items: readonly T[],
   refOf: (item: T) => Pick<SessionPrRef, 'pinned' | 'priority' | 'lastSeenAt'>,
-  statusOf: (item: T) => PrStatusResult | null | undefined,
+  statusOf: (item: T) => { ok: true; status: PrStatusKind } | { ok: false } | null | undefined,
 ): T[] {
   const isSettled = (item: T) => {
     const status = statusOf(item);

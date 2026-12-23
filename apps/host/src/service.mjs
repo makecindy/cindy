@@ -3,6 +3,9 @@ import { holdError } from './agent/profile-hold.ts';
 import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
 import { readScopedHostSession } from './session-read-scope.ts';
+import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
+import { isDeviceInputSource, stampLocalRendererInput } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
+import { assertPluginInstallAlwaysAllowDecisionOrigin } from '../../desktop/src/main/maker-ipc/interactionResolveOrigin.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
@@ -17,7 +20,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/plugin-engines/list', '/api/plugin-engines/usage',
     '/api/agents/codex-runtime-route', '/api/model-access', '/api/usage/model-pricing', '/api/usage/reference-model-pricing',
     '/api/interactions/pending', '/api/input/projection', '/api/agent-commands', '/api/agent-skills', '/api/capabilities',
-    '/api/right-sidebar-tabs/list',
+    '/api/right-sidebar-tabs/list', '/api/bots/list', '/api/bots/get',
     '/api/terminal/list-available-shells', '/api/terminal/get-default-shell-pref',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
     '/api/model-groups/switch-offer', '/api/model-groups/decisions', '/api/model-groups/settings-read',
@@ -41,6 +44,14 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
 });
 const READ_DURING_OWNER_DRAIN = new Set([...HOST_PATHS_ALLOWED_WHILE_HELD.read, ...HOST_PATHS_ALLOWED_WHILE_HELD.trustedRead]);
 const ALLOWED_WHILE_HELD = new Set(Object.values(HOST_PATHS_ALLOWED_WHILE_HELD).flat());
+
+function inputOptions({ item, options }, context) {
+  if (context.trustedNativeClient !== true || getDeviceLinkInvokeContext() || !isDeviceInputSource(item)
+    || item?.fromMobileClient || item?.silent || item?.directSessionRecovery || item?.originalSyntheticTrigger !== undefined) {
+    return options;
+  }
+  return stampLocalRendererInput(options);
+}
 
 export function createHostService(deps) {
   return async function invoke(pathname, body = {}, context = {}) {
@@ -103,7 +114,8 @@ export function createHostService(deps) {
 
     const allowed = held?.reason === 'HOST_OWNER_WRITE_DRAINING' ? READ_DURING_OWNER_DRAIN : ALLOWED_WHILE_HELD;
     if (held && !allowed.has(pathname)) throw holdError(held);
-    if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false)
+    const cancellingConfirmation = body?.cancel === true && body?.confirmed === undefined;
+    if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false && !cancellingConfirmation)
       throw holdError(held);
 
     if (
@@ -267,6 +279,12 @@ export function createHostService(deps) {
     if (url.pathname === '/api/sessions/delete') {
         return { status: 200, body: await deps.deleteSession(String(body.sessionId ?? '')) };
     }
+    if (url.pathname === '/api/bots/list') {
+        return { status: 200, body: await deps.bots.list(body) };
+    }
+    if (url.pathname === '/api/bots/get') {
+        return { status: 200, body: await deps.bots.get(body?.botId) };
+    }
     if (url.pathname === '/api/sessions/get') {
         return readScopedHostSession(deps, body, context.trustedNativeClient);
     }
@@ -381,10 +399,38 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/ghosts/confirm/resolve' || url.pathname === '/api/ghosts/install-consent/resolve') {
         if (!context.caller) return { status: 403, body: { error: 'authenticated_controller_required' } };
-        if (typeof body.requestId !== 'string' || typeof body.confirmed !== 'boolean')
+        if (
+            body?.alwaysAllowForge !== undefined
+            || body?.grantForgeAlwaysAllow !== undefined
+            || body?.permissionUpdates !== undefined
+        ) {
+            return { status: 400, body: { error: 'invalid_confirmation' } };
+        }
+        const kind = url.pathname === '/api/ghosts/confirm/resolve' ? 'confirm' : 'install';
+        const rawDefer = body?.deferAfterEngineTurns;
+        if (rawDefer !== undefined && (typeof rawDefer !== 'boolean' || kind !== 'install' || !context.resolveDocumentConfirmation)) {
+            return { status: 400, body: { error: 'invalid_confirmation' } };
+        }
+        const defer = rawDefer === true;
+        if (defer && (cancellingConfirmation || body?.confirmed !== true)) {
+            return { status: 400, body: { error: 'invalid_confirmation' } };
+        }
+        if (context.resolveDocumentConfirmation) {
+            if (context.trustedNativeClient !== true) {
+                throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+            }
+            const answering = body?.cancel === undefined && typeof body?.confirmed === 'boolean';
+            if (typeof body?.requestId !== 'string' || !body.requestId || (!cancellingConfirmation && !answering)
+                || (cancellingConfirmation && rawDefer !== undefined))
+                return { status: 400, body: { error: 'invalid_confirmation' } };
+            return { status: 200, body: { handled: defer
+                ? context.resolveDocumentConfirmation(kind, body.requestId, body.confirmed, false, true)
+                : context.resolveDocumentConfirmation(kind, body.requestId, body.confirmed, cancellingConfirmation) } };
+        }
+        if (typeof body.requestId !== 'string' || typeof body.confirmed !== 'boolean' || body?.cancel !== undefined || rawDefer !== undefined)
             return { status: 400, body: { error: 'invalid_confirmation' } };
         return { status: 200, body: { handled: deps.resolvePluginConfirmation(context.caller,
-            url.pathname === '/api/ghosts/confirm/resolve' ? 'confirm' : 'install', body.requestId, body.confirmed) } };
+            kind, body.requestId, body.confirmed) } };
     }
     if (url.pathname === '/api/plugins/list') {
         return { status: 200, body: await deps.listPlugins() };
@@ -528,7 +574,23 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.interactions.pending(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/interactions/respond') {
-        const accepted = deps.interactions.respond(body.sessionId ? String(body.sessionId) : null, String(body.requestId ?? ''), body.decision);
+        const requestId = String(body.requestId ?? '');
+        const rawDecision = body.decision;
+        const normalizedDecision = rawDecision && typeof rawDecision === 'object' && !Array.isArray(rawDecision)
+            && rawDecision.kind === undefined && rawDecision.behavior === 'allow'
+            ? { ...rawDecision, kind: 'permission' }
+            : rawDecision;
+        assertPluginInstallAlwaysAllowDecisionOrigin({
+            decision: normalizedDecision,
+            sharedTask: Boolean(getDeviceLinkInvokeContext()?.sharedTask),
+            assertTrustedLocalRenderer: () => {
+                if (context.trustedNativeClient !== true) {
+                    throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+                }
+            },
+            getPending: () => deps.interactions.getPending?.(requestId),
+        });
+        const accepted = deps.interactions.respond(body.sessionId ? String(body.sessionId) : null, requestId, rawDecision);
         return { status: accepted ? 200 : 404, body: { ok: accepted, accepted } };
     }
     if (url.pathname === '/api/input/projection') {
@@ -536,16 +598,17 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/input/enqueue') {
         const id = String(body.sessionId ?? '');
+        const options = inputOptions(body, context);
         if (deps.sshTaskPort && context.runSshTask) {
-          return context.runSshTask(200, check => deps.sshTaskPort.enqueue(id, body.item ?? {}, body.options, check));
+          return context.runSshTask(200, check => deps.sshTaskPort.enqueue(id, body.item ?? {}, options, check));
         }
-        return { status: 200, body: await deps.input.enqueue(id, body.item ?? {}, body.options) };
+        return { status: 200, body: await deps.input.enqueue(id, body.item ?? {}, options) };
     }
     if (url.pathname === '/api/input/stop') {
         return { status: 200, body: await deps.input.stop(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/steer') {
-        const result = await deps.input.steer(String(body.sessionId ?? ''), body.item ?? {}, undefined, body.options);
+        const result = await deps.input.steer(String(body.sessionId ?? ''), body.item ?? {}, undefined, inputOptions(body, context));
         return { status: 200, body: await (typeof result === 'boolean' ? { ok: result } : { ok: true, projection: result }) };
     }
     if (url.pathname === '/api/input/remove') {

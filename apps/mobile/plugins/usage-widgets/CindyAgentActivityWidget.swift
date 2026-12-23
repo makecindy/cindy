@@ -10,19 +10,41 @@ private enum AgentActivityPalette {
   static let islandSecondary = Color.white.opacity(0.62)
 }
 
+private struct AgentActivityTints {
+  let running: Color
+  let attention: Color
+  let completed: Color
+
+  static let standard = Self(running: AgentActivityPalette.running, attention: AgentActivityPalette.attention, completed: AgentActivityPalette.completed)
+  static let banner = Self(
+    running: bannerInk(0x92400E, dark: standard.running),
+    attention: bannerInk(0x00685D, dark: standard.attention),
+    completed: bannerInk(0x177C3C, dark: standard.completed)
+  )
+
+  private static func bannerInk(_ value: UInt32, dark: Color) -> Color {
+    let light = UIColor(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
+                        blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+    return Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : light })
+  }
+}
+
 private extension CindyAgentActivityAttributes.ContentState {
   var pose: String {
     switch status {
     case "attention": return "attention"
     case "completed", "error": return "completed"
+    case "stale": return "stale"
     default: return "running"
     }
   }
-  var tint: Color {
+  var tint: Color { tint(in: .standard) }
+  func tint(in tints: AgentActivityTints) -> Color {
     switch pose {
-    case "attention": return AgentActivityPalette.attention
-    case "completed": return AgentActivityPalette.completed
-    default: return AgentActivityPalette.running
+    case "attention": return tints.attention
+    case "completed": return tints.completed
+    case "stale": return .secondary
+    default: return tints.running
     }
   }
 }
@@ -81,7 +103,12 @@ private struct AgentActivityMascot: View {
     identity
       .frame(width: size, height: size)
       .overlay(alignment: .bottomTrailing) {
-        if showBadge || showsCompanion {
+        if state.status == "stale" && showBadge {
+          Image(systemName: "clock.fill")
+            .font(.system(size: max(10, size * 0.4)))
+            .foregroundStyle(.primary)
+            .background(.background, in: Circle())
+        } else if showBadge || showsCompanion {
           Circle().fill(state.tint)
             .frame(width: max(5, size * 0.3), height: max(5, size * 0.3))
             .overlay(Circle().stroke(.black, lineWidth: max(1, size * 0.06)))
@@ -97,7 +124,9 @@ private struct AgentActivityMascot: View {
   }
 
   @ViewBuilder private var identity: some View {
-    if let companion = state.companion, showsCompanion {
+    if state.status == "stale" {
+      Image("logo-cindy").resizable().scaledToFit()
+    } else if let companion = state.companion, showsCompanion {
       CompanionAvatarView(companion: companion, size: size)
     } else {
       Image("agent-island-\(state.pose)")
@@ -110,13 +139,14 @@ private struct AgentActivityCounts: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
   var showLabels = false
+  var tints = AgentActivityTints.standard
 
   var body: some View {
     HStack(alignment: .top, spacing: size * 0.25) {
       if state.noticeCount > 0 {
         VStack(spacing: 2) {
           Text(state.noticeCount, format: .number)
-            .foregroundStyle(state.attentionCount > 0 ? AgentActivityPalette.attention : AgentActivityPalette.completed)
+            .foregroundStyle(state.attentionCount > 0 ? tints.attention : tints.completed)
           if showLabels {
             Text("activity.toReview").font(.caption2).foregroundStyle(AgentActivityPalette.islandSecondary)
           }
@@ -127,7 +157,7 @@ private struct AgentActivityCounts: View {
       }
       if state.runningCount > 0 {
         VStack(spacing: 2) {
-          Text(state.runningCount, format: .number).foregroundStyle(AgentActivityPalette.running)
+          Text(state.runningCount, format: .number).foregroundStyle(tints.running)
           if showLabels {
             Text("activity.inProgress").font(.caption2).foregroundStyle(AgentActivityPalette.islandSecondary)
           }
@@ -161,15 +191,16 @@ private struct AgentActivityBanner: View {
   let context: ActivityViewContext<CindyAgentActivityAttributes>
 
   var body: some View {
+    let state = context.state.displayState(isStale: context.isStale)
     HStack(spacing: 12) {
-      AgentActivityMascot(state: context.state, size: 38, showBadge: true)
+      AgentActivityMascot(state: state, size: 38, showBadge: true)
       VStack(alignment: .leading, spacing: 4) {
-        Text(context.state.title).font(.headline).lineLimit(1).privacySensitive()
-        Text(context.state.detail)
-          .font(.subheadline).foregroundStyle(context.state.tint).lineLimit(2)
+        Text(state.title).font(.headline).lineLimit(1).privacySensitive()
+        Text(state.detail)
+          .font(.subheadline).foregroundStyle(state.tint(in: .banner)).lineLimit(2)
       }
       Spacer(minLength: 0)
-      AgentActivityCounts(state: context.state, size: 18)
+      AgentActivityCounts(state: state, size: 18, tints: .banner)
     }
     .padding(16)
     .activityBackgroundTint(WidgetPalette.background)
@@ -235,14 +266,14 @@ private enum AgentActivityPresentation {
     URL(string: context.state.url) ?? homeURL
   }
 
-  private static func expandedTask(_ context: ActivityViewContext<CindyAgentActivityAttributes>) -> some View {
+  private static func expandedTask(_ state: CindyAgentActivityAttributes.ContentState) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(context.state.title).font(.headline).foregroundStyle(AgentActivityPalette.islandText)
+      Text(state.title).font(.headline).foregroundStyle(AgentActivityPalette.islandText)
         .lineLimit(1).privacySensitive()
-      Text(context.state.detail)
-        .font(.subheadline).foregroundStyle(context.state.tint).lineLimit(2)
-      if context.state.noticeCount > 0 {
-        AgentActivityAttentionBreakdown(state: context.state)
+      Text(state.detail)
+        .font(.subheadline).foregroundStyle(state.tint).lineLimit(2)
+      if state.noticeCount > 0 {
+        AgentActivityAttentionBreakdown(state: state)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -262,29 +293,34 @@ private enum AgentActivityPresentation {
       }
       .widgetURL(taskURL(context))
     } dynamicIsland: { context in
-      DynamicIsland {
+      let state = context.state.displayState(isStale: context.isStale)
+      return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
-          AgentActivityMascot(state: context.state, size: 36, showBadge: true)
+          AgentActivityMascot(state: state, size: 36, showBadge: true)
             .padding(.leading, 4)
         }
         DynamicIslandExpandedRegion(.trailing) {
-          AgentActivityCounts(state: context.state, size: 20, showLabels: true)
+          AgentActivityCounts(state: state, size: 20, showLabels: true)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: 160)
             .padding(.trailing, 4)
         }
         DynamicIslandExpandedRegion(.bottom) {
-          expandedTask(context)
+          expandedTask(state)
         }
       } compactLeading: {
-        AgentActivityMascot(state: context.state, size: 27)
+        AgentActivityMascot(state: state, size: 27)
       } compactTrailing: {
-        AgentActivityCounts(state: context.state, size: 13)
+        if state.status == "stale" {
+          Image(systemName: "clock").foregroundStyle(.secondary).accessibilityHidden(true)
+        } else {
+          AgentActivityCounts(state: state, size: 13)
+        }
       } minimal: {
-        AgentActivityMascot(state: context.state, size: 27, showBadge: true)
+        AgentActivityMascot(state: state, size: 27, showBadge: true)
       }
-      .keylineTint(context.state.tint)
+      .keylineTint(state.tint)
     }
   }
 }

@@ -27,6 +27,39 @@ export type ExplicitLoginVaultRecoveryDecision =
   | { recover: false; stage: 'io' }
   | { recover: false; stage: 'backend'; probeOk: false; error?: unknown };
 
+export type ColdStartCredentialReadFailureDecision =
+  | {
+      action: 'abandon-recovery';
+      stage: 'decrypt-mismatch';
+      probeOk: true;
+      error: unknown;
+    }
+  | {
+      action: 'backend-unavailable';
+      stage: 'backend';
+      probeOk: false;
+      error?: unknown;
+    }
+  | {
+      action: 'retry';
+      stage: 'io' | 'transient';
+    };
+
+export class UndecryptableCredentialError extends Error {
+  readonly code = 'CREDENTIAL_STORE_UNDECRYPTABLE';
+
+  constructor(
+    message = 'Saved account credentials cannot be decrypted with the active encryption key',
+  ) {
+    super(message);
+    this.name = 'UndecryptableCredentialError';
+  }
+}
+
+export function isUndecryptableCredentialError(error: unknown): boolean {
+  return error instanceof UndecryptableCredentialError;
+}
+
 export function probeSafeStorageRoundTrip(
   crypto: SafeStorageCryptoLike,
 ): SafeStorageProbeResult {
@@ -108,5 +141,39 @@ export function evaluateExplicitLoginVaultRecovery(
     stage: 'decrypt-mismatch',
     probeOk: true,
     previousCiphertext: readResult.ciphertext,
+  };
+}
+
+export function evaluateColdStartCredentialReadFailure(
+  reads: readonly AtomicSafeReadResult[],
+  probeBackend: () => SafeStorageProbeResult,
+): ColdStartCredentialReadFailureDecision {
+  if (reads.some((read) => read.status === 'backend-unavailable')) {
+    return { action: 'backend-unavailable', stage: 'backend', probeOk: false };
+  }
+  if (reads.some((read) => read.status === 'io-error')) {
+    return { action: 'retry', stage: 'io' };
+  }
+  const decryptFailed = reads.find(
+    (read): read is Extract<AtomicSafeReadResult, { status: 'decrypt-failed' }> =>
+      read.status === 'decrypt-failed',
+  );
+  if (!decryptFailed) {
+    return { action: 'retry', stage: 'transient' };
+  }
+  const probe = probeBackend();
+  if (!probe.ok) {
+    return {
+      action: 'backend-unavailable',
+      stage: 'backend',
+      probeOk: false,
+      ...(probe.error !== undefined ? { error: probe.error } : {}),
+    };
+  }
+  return {
+    action: 'abandon-recovery',
+    stage: 'decrypt-mismatch',
+    probeOk: true,
+    error: decryptFailed.error,
   };
 }
