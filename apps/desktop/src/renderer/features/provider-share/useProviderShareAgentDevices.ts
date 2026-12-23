@@ -30,11 +30,13 @@ export function useProviderShareAgentDevices(
 ): ProviderShareAgentDevices {
   const { t } = useTranslation();
   const own = useProviderShareReceived();
-  const { received, loaded } = shares ?? own;
+  const { received, loaded, unreachable: rawUnreachable } = shares ?? own;
+  const unreachable = controlledDeviceId && !shares ? undefined : rawUnreachable;
   const keepKey = keepDeviceIds.filter(isProviderShareAgentDeviceId).join('\n');
   const controlledShareIds = useControlledShareIds(controlledDeviceId, received);
 
-  const byShare = useProviderShareDisplayNames(received, t);
+  const named = useMemo(() => (unreachable ? [...received, ...unreachable] : received), [received, unreachable]);
+  const byShare = useProviderShareDisplayNames(named, t);
   const names = useMemo(() => {
     const map = new Map<string, string>();
     for (const share of received) {
@@ -44,6 +46,11 @@ export function useProviderShareAgentDevices(
     }
     return map;
   }, [byShare, received, t]);
+  const missingName = useCallback((deviceId: string) => {
+    const share = unreachable?.find((item) => providerShareAgentDeviceId(item.shareId) === deviceId);
+    if (share) return t('providerShare.picker.unreachable', { name: byShare.get(share.shareId) ?? '' });
+    return loaded ? t('providerShare.picker.unavailable') : null;
+  }, [byShare, loaded, t, unreachable]);
 
   const { devices, pluginEngineDevices } = useMemo(() => {
     const keep = new Set(keepKey ? keepKey.split('\n') : []);
@@ -59,20 +66,19 @@ export function useProviderShareAgentDevices(
       else list.push(entry);
       keep.delete(deviceId);
     }
-    if (loaded) {
-      for (const deviceId of keep) {
-        list.push({ deviceId, name: t('providerShare.picker.unavailable') });
-      }
+    for (const deviceId of keep) {
+      const name = missingName(deviceId);
+      if (name !== null) list.push({ deviceId, name });
     }
     return { devices: list, pluginEngineDevices: pluginList };
-  }, [controlledDeviceId, controlledShareIds, keepKey, loaded, names, received, t]);
+  }, [controlledDeviceId, controlledShareIds, keepKey, missingName, names, received]);
 
   const nameFor = useCallback(
     (deviceId: string | null | undefined) => {
       if (!deviceId || !isProviderShareAgentDeviceId(deviceId)) return null;
-      return names.get(deviceId) ?? (loaded ? t('providerShare.picker.unavailable') : null);
+      return names.get(deviceId) ?? missingName(deviceId);
     },
-    [loaded, names, t],
+    [missingName, names],
   );
 
   const isKnown = useCallback(

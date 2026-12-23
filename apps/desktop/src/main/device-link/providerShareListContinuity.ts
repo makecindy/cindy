@@ -11,6 +11,7 @@ interface AuthorityObservation {
   receivedList?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareReceived[];
     confirmedAt?: ConfirmedAt; previousConfirmation?: ConfirmedAt; previouslyListedShareIds?: ReadonlySet<string> };
   shareIds: ReadonlySet<string>;
+  unreachableShareIds?: ReadonlySet<string>;
   unavailableSources?: ReadonlySet<string>;
   isCurrent(): boolean;
   owned?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareOwned[]; confirmedAt?: ConfirmedAt };

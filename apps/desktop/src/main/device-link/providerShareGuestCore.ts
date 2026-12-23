@@ -159,6 +159,7 @@ interface Runtime {
   scope: string | null;
   received: ProviderShareReceived[];
   unavailable: ReadonlySet<string>;
+  unreachable: ReadonlySet<string>;
   authorityIncomplete: boolean;
   listConfirmed: boolean;
   listUnavailable: boolean;
@@ -321,6 +322,11 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       ...(rt.listUnavailable ? rt.received.map(share => share.shareId) : [])]);
   }
 
+  function unreachableShareIds(rt: Runtime, unavailable: ReadonlySet<string>): string[] {
+    return rt.received.filter(share => share.status === 'active' && unavailable.has(share.shareId) && rt.unreachable.has(share.shareId))
+      .map(share => share.shareId);
+  }
+
   let metadataPermissionFingerprint = '';
   let metadataPermissionShares: ProviderShareReceived[] = [];
   const accessEpochs = new Map<string, { fingerprint: string | null; epoch: number }>();
@@ -363,7 +369,8 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       if (unavailable.has(share.shareId)) continue;
       rt.knownMembers.set(share.shareId, share.memberId);
     }
-    const notified = JSON.stringify([fingerprint, confirmedRegions(rt), cross.isReceivedComplete(), [...unavailable]]);
+    const notified = JSON.stringify([fingerprint, confirmedRegions(rt), cross.isReceivedComplete(), [...unavailable],
+      unreachableShareIds(rt, unavailable)]);
     const retry = ports.prefs.retryRemovals();
     const notify = () => {
       if (!current(rt)) return;
@@ -526,13 +533,13 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
             rt.continuity.update(received, requested.wall, requested.mono, requested.suspendedMs);
             rt.retryAfterMs = received.retryAfterMs;
             const receivedIds = received.map(share => share.shareId);
-            const unavailable = new Set(received.unavailableShareIds);
+            const unavailable = new Set(received.unavailableShareIds), unreachable = new Set(received.unreachableShareIds);
             for (const share of received) {
               rt.removalReceipts.delete(share.shareId);
               const source = received.authoritySource?.(share.shareId), previous = rt.shareAuthorities.get(share.shareId);
               if (source && previous && source !== previous) {
                 rt.authorityIncomplete = true;
-                unavailable.add(share.shareId); rt.blockedShareIds.add(share.shareId);
+                unavailable.add(share.shareId); rt.blockedShareIds.add(share.shareId); unreachable.delete(share.shareId);
               }
               else if (source) rt.shareAuthorities.set(share.shareId, source);
             }
@@ -548,6 +555,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
               for (const id of rt.shareAuthorities.keys()) if (!present.has(id)) rt.shareAuthorities.delete(id);
             }
             rt.unavailable = unavailable;
+            rt.unreachable = unreachable;
             rt.listConfirmed = !rt.authorityIncomplete;
             rt.listUnavailable = false;
             rt.fetchedAt = Date.now();
@@ -599,6 +607,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
                 rt.received = [];
                 rt.listUnavailable = false;
                 rt.unavailable = new Set();
+                rt.unreachable = new Set();
                 rt.authorityIncomplete = false;
                 rt.confirmedShareViews = new Map();
                 if (rt.fetchedAt === 0) rt.fetchedAt = Date.now();
@@ -886,7 +895,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
         fetchedAt: 0,
         viewAnchor: null,
         confirmedShareViews: new Map(),
-        unavailable: new Set(), authorityIncomplete: false,
+        unavailable: new Set(), unreachable: new Set(), authorityIncomplete: false,
         listConfirmed: false,
         listUnavailable: false,
         leftShareIds: new Set(),
@@ -940,7 +949,11 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
           }
           if (event.retainedShareIds?.size) rt.retained = new Set([...rt.retained, ...event.retainedShareIds]);
           if (event.incomplete || unavailable.size) {
-            const changed = !rt.authorityIncomplete || [...unavailable].some(id => !rt.unavailable.has(id));
+            const unreachable = new Set([...rt.unreachable].filter(id => !unavailable.has(id)));
+            for (const id of event.unreachableShareIds ?? []) if (unavailable.has(id)) unreachable.add(id);
+            const changed = !rt.authorityIncomplete || [...unavailable].some(id => !rt.unavailable.has(id))
+              || unreachable.size !== rt.unreachable.size || [...unreachable].some(id => !rt.unreachable.has(id));
+            rt.unreachable = unreachable;
             rt.authorityIncomplete = true;
             rt.listConfirmed = false;
             rt.unavailable = new Set([...rt.unavailable, ...unavailable]);
@@ -955,6 +968,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
               rt.blockedShareIds.delete(id);
             }
             rt.unavailable = new Set([...rt.unavailable].filter(id => !recovered.has(id)));
+            rt.unreachable = new Set([...rt.unreachable].filter(id => !recovered.has(id)));
           }
           if (availabilityChanged) void emitChanged(rt);
         }
@@ -1022,6 +1036,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       }
       const received = valid ? allReceived(rt) : [];
       const unavailable = [...unavailableSet];
+      const unreachable = valid ? unreachableShareIds(rt, unavailableSet) : [];
       return {
         ownerStamp,
         receivedChangeSequence,
@@ -1029,6 +1044,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
         received,
         ...(departure ? { leftMemberIds: [...departure.ids], leftMemberRevision: departure.revision } : {}),
         ...(unavailable.length ? { unavailableShareIds: unavailable } : {}),
+        ...(unreachable.length ? { unreachableShareIds: unreachable } : {}),
         active: valid,
         ...(Object.keys(regionBudget).length > 0 ? { regionBudget } : {}),
         ...(Object.keys(shareBudgetRegions).length > 0 ? { shareBudgetRegions } : {}),

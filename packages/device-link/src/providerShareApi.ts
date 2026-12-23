@@ -78,6 +78,7 @@ export interface ProviderShareReceived {
 export const PROVIDER_SHARE_AUTHORITY_GRACE_MS = 120_000;
 export type ProviderShareListing<T> = T[] & {
   unavailableShareIds?: readonly string[];
+  unreachableShareIds?: readonly string[];
   authorityIncomplete?: true;
   retainedShareIds?: readonly string[];
   shareBudgets?: readonly { shareId: string; remainingMs: number }[];
@@ -90,6 +91,8 @@ function listing<T>(value: Record<string, unknown>, parse: (value: unknown) => T
   const result: ProviderShareListing<T> = list(value.shares).map(parse);
   if (value.unavailableShareIds !== undefined) Object.defineProperty(result, 'unavailableShareIds', {
     value: list(value.unavailableShareIds).map(providerShareIdentifier), enumerable: false });
+  if (value.unreachableShareIds !== undefined) Object.defineProperty(result, 'unreachableShareIds', {
+    value: list(value.unreachableShareIds).map(providerShareIdentifier), enumerable: false });
   if (value.authorityIncomplete === true) Object.defineProperty(result, 'authorityIncomplete', { value: true, enumerable: false });
   if (value.retainedShareIds !== undefined) Object.defineProperty(result, 'retainedShareIds', {
     value: list(value.retainedShareIds).map(providerShareIdentifier), enumerable: false });

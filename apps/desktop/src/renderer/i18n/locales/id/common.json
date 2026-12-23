@@ -922,6 +922,10 @@
     "picker": {
       "unavailable": "Berbagi yang sudah tidak tersedia",
       "offline": "{{name}} · sedang offline",
+      "unreachable": "{{name}} · belum bisa terhubung",
+      "unreachableNote": "Belum bisa terhubung ke berbagi ini: {{names}}. Semuanya akan kembali otomatis. Periksa pengaturan jaringan atau Proxy.",
+      "unreachableNoteSingle": "Belum bisa terhubung ke berbagi dari {{name}}. Ini akan kembali otomatis. Periksa pengaturan jaringan atau Proxy.",
+      "unreachableNoteMany": "Belum bisa terhubung ke berbagi dari {{names}} dan {{count}} lainnya. Semuanya akan kembali otomatis. Periksa pengaturan jaringan atau Proxy.",
       "hostOutdated": "Versi Cindy di komputer pemilik terlalu lama untuk memuat model ini. Minta pemiliknya memperbarui Cindy, lalu coba lagi.",
       "numbered": "{{name}} ({{index}})"
     },

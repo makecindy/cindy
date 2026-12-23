@@ -32,6 +32,7 @@ export interface ProviderShareReceivedSnapshot {
   regionBudget?: Partial<Record<ProviderShareReceived['owner']['region'], ProviderShareRegionBudget>>;
   shareBudgetRegions?: Readonly<Record<string, ProviderShareReceived['owner']['region']>>;
   unavailableShareIds?: readonly string[];
+  unreachableShareIds?: readonly string[];
 }
 
 export interface ProviderShareRegionBudget {

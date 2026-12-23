@@ -333,6 +333,7 @@ export interface UnifiedModelPanelProps {
   panelElement: HTMLElement | null;
   overlayClassName?: string;
   catalogNotice?: ReactNode;
+  shareNotice?: ReactNode;
   emptyCatalogNotice?: ReactNode;
   remoteSources?: {
     localRailItems: readonly UnifiedRailItem[];
@@ -486,6 +487,7 @@ function UnifiedModelPanelContent({
   sizeFromCatalog = false,
   compactEffortLabelOf,
   catalogNotice,
+  shareNotice,
   emptyCatalogNotice,
   remoteSources,
   quickConfig,
@@ -2658,6 +2660,7 @@ function UnifiedModelPanelContent({
             {pinnedSubTabs}
           </div>
         ) : null}
+        {shareNotice}
         <div
           ref={scrollRef}
           data-model-list-scroll

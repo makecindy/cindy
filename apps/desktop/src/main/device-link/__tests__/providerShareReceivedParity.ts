@@ -57,7 +57,7 @@ export function createParityServer(events?: string[]) {
 export type ParityServer = ReturnType<typeof createParityServer>;
 
 function observe(driver: ParityDriver, server: ParityServer, label: string, epochOrder: Map<number, number>, sequenceBase: number) {
-  const { ownerStamp: _owner, regionBudget, receivedChangeSequence, ...snapshot } = driver.snapshot();
+  const { ownerStamp: _owner, unreachableShareIds: _desktopOnly, regionBudget, receivedChangeSequence, ...snapshot } = driver.snapshot();
   const epoch = (value: number) => {
     if (value === 0) return 0;
     if (!epochOrder.has(value)) epochOrder.set(value, epochOrder.size + 1);

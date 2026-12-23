@@ -922,6 +922,10 @@
     "picker": {
       "unavailable": "Unavailable share",
       "offline": "{{name}} · Offline for now",
+      "unreachable": "{{name}} · Can’t connect for now",
+      "unreachableNote": "Can’t connect to these shares right now: {{names}}. They’ll come back automatically. Check your network or proxy settings.",
+      "unreachableNoteSingle": "Can’t connect to {{name}}’s share right now. It’ll come back automatically. Check your network or proxy settings.",
+      "unreachableNoteMany": "Can’t connect to shares from {{names}}, and {{count}} more right now. They’ll come back automatically. Check your network or proxy settings.",
       "hostOutdated": "The Cindy version on the owner’s computer is too old to list these models. Ask them to update Cindy, then try again.",
       "numbered": "{{name}} ({{index}})"
     },

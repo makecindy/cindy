@@ -918,6 +918,10 @@
     "picker": {
       "unavailable": "已不可用之分享",
       "offline": "{{name}} · 暂离线",
+      "unreachable": "{{name}} · 暂不能连",
+      "unreachableNote": "此等分享暂不能连：{{names}}。既复则自归，请察网络或 Proxy。",
+      "unreachableNoteSingle": "{{name}} 之分享暂不能连。既复则自归，请察网络或 Proxy。",
+      "unreachableNoteMany": "{{names}} 等 {{total}} 人之分享暂不能连。既复则自归，请察网络或 Proxy。",
       "hostOutdated": "分享者机上之 Cindy 版本过旧，读不得此等模型。请彼更新 Cindy 而后再试。",
       "numbered": "{{name}} ({{index}})"
     },

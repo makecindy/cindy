@@ -922,6 +922,10 @@
     "picker": {
       "unavailable": "Freigabe nicht verfügbar",
       "offline": "{{name}} · Vorübergehend offline",
+      "unreachable": "{{name}} · Zurzeit keine Verbindung",
+      "unreachableNote": "Zurzeit keine Verbindung zu diesen Freigaben: {{names}}. Sie erscheinen automatisch wieder. Prüfe deine Netzwerk- oder Proxy-Einstellungen.",
+      "unreachableNoteSingle": "Zurzeit keine Verbindung zur Freigabe von {{name}}. Sie erscheint automatisch wieder. Prüfe deine Netzwerk- oder Proxy-Einstellungen.",
+      "unreachableNoteMany": "Zurzeit keine Verbindung zu den Freigaben von {{names}} ({{total}} insgesamt). Sie erscheinen automatisch wieder. Prüfe deine Netzwerk- oder Proxy-Einstellungen.",
       "hostOutdated": "Die Cindy-Version auf dem Computer des Eigentümers ist zu alt, um diese Modelle aufzulisten. Bitte den Eigentümer, Cindy zu aktualisieren, und versuche es dann erneut.",
       "numbered": "{{name}} ({{index}})"
     },
