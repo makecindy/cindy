@@ -206,3 +206,75 @@ it('opens a startup-approved link targeting a filesystem root', () => {
     fs.unlinkSync(volumeLink);
   }
 });
+
+it('rejects parent handle reuse after a createTail directory is moved out and replaced, symlinked, or removed', () => {
+  const dest = path.join(scratch, 'dest');
+  const link = path.join(scratch, 'link');
+  const moved = path.join(scratch, 'moved');
+  const movedIntermediate = path.join(scratch, 'moved-intermediate');
+  const movedChild = path.join(scratch, 'moved-child');
+  const movedSymlinked = path.join(scratch, 'moved-symlinked');
+  const movedRemoved = path.join(scratch, 'moved-removed');
+  fs.mkdirSync(dest, { recursive: true });
+  fs.symlinkSync(dest, link, dirLinkType);
+  configureUserDataDir(link);
+
+  const journal = openMaintenanceDirectory(path.join(link, 'journal'), { createTail: 1 });
+  try {
+    fs.renameSync(path.join(dest, 'journal'), moved);
+    fs.mkdirSync(path.join(dest, 'journal'));
+    expect(() => openMaintenanceDirectory(path.sep + 'child', { parent: journal, createTail: 1 })).toThrow(rejected);
+    expect(fs.existsSync(path.join(moved, 'child'))).toBe(false);
+    expect(fs.existsSync(path.join(dest, 'journal', 'child'))).toBe(false);
+  } finally {
+    journal.close();
+  }
+
+  const nestedParent = openMaintenanceDirectory(path.join(link, 'owners', 'sub'), { createTail: 2 });
+  try {
+    const child = openMaintenanceDirectory(path.sep + 'history', { parent: nestedParent, createTail: 1 });
+    try {
+      fs.renameSync(path.join(dest, 'owners', 'sub', 'history'), movedChild);
+      fs.mkdirSync(path.join(dest, 'owners', 'sub', 'history'));
+      expect(() => openMaintenanceDirectory(path.sep + 'leaf', { parent: child, createTail: 1 })).toThrow(rejected);
+      expect(fs.existsSync(path.join(movedChild, 'leaf'))).toBe(false);
+      expect(fs.existsSync(path.join(dest, 'owners', 'sub', 'history', 'leaf'))).toBe(false);
+    } finally {
+      child.close();
+    }
+
+    fs.renameSync(path.join(dest, 'owners'), movedIntermediate);
+    fs.mkdirSync(path.join(dest, 'owners', 'sub'), { recursive: true });
+    expect(() => openMaintenanceDirectory(path.sep + 'other', { parent: nestedParent, createTail: 1 })).toThrow(rejected);
+    expect(fs.existsSync(path.join(movedIntermediate, 'sub', 'other'))).toBe(false);
+    expect(fs.existsSync(path.join(dest, 'owners', 'sub', 'other'))).toBe(false);
+  } finally {
+    nestedParent.close();
+  }
+
+  const symlinkedTail = openMaintenanceDirectory(path.join(link, 'symlinked-tail'), { createTail: 1 });
+  try {
+    fs.renameSync(path.join(dest, 'symlinked-tail'), movedSymlinked);
+    fs.symlinkSync(movedSymlinked, path.join(dest, 'symlinked-tail'), dirLinkType);
+    expect(() => openMaintenanceDirectory(path.sep + 'child', { parent: symlinkedTail, createTail: 1 })).toThrow(rejected);
+    expect(fs.existsSync(path.join(movedSymlinked, 'child'))).toBe(false);
+  } finally {
+    symlinkedTail.close();
+  }
+
+  const removedTail = openMaintenanceDirectory(path.join(link, 'removed-tail'), { createTail: 1 });
+  try {
+    fs.renameSync(path.join(dest, 'removed-tail'), movedRemoved);
+    expect(() => openMaintenanceDirectory(path.sep + 'child', { parent: removedTail, createTail: 1 })).toThrow(rejected);
+    expect(fs.existsSync(path.join(movedRemoved, 'child'))).toBe(false);
+  } finally {
+    removedTail.close();
+  }
+
+  const traversalParent = openMaintenanceDirectory(path.join(link, 'traversal'), { createTail: 1 });
+  try {
+    expect(() => openMaintenanceDirectory('/../outside-parent', { parent: traversalParent, createTail: 1 })).toThrow(rejected);
+  } finally {
+    traversalParent.close();
+  }
+});

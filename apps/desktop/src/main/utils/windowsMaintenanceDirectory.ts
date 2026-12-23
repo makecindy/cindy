@@ -12,6 +12,7 @@ export interface ApprovedWindowsMaintenanceTarget {
   physicalStat: fs.BigIntStats;
   missingSegments: string[];
   assertCurrent(): void;
+  assertCreatedSegment(segment: string, identity: string): void;
 }
 
 type Handle = number | bigint;
@@ -104,6 +105,7 @@ export function openWindowsMaintenanceDirectory(
   parent?: { path: string },
   approved?: ApprovedWindowsMaintenanceTarget,
   verifyParent?: () => void,
+  verifyChildSegment?: (segment: string, identity: string) => void,
 ) {
   const native = api ??= loadWindowsApi();
   const handles: Handle[] = [];
@@ -116,6 +118,7 @@ export function openWindowsMaintenanceDirectory(
     const root = path.parse(target).root;
     const segments = path.relative(root, target).split(path.sep).filter(Boolean);
     const effectiveCreateFrom = approved ? approved.missingSegments.length : createFrom;
+    const firstCreatedIndex = segments.length - effectiveCreateFrom;
     const expectedRootPath = approved ? normalizeWindowsPath(approved.configuredPhysicalPath) : undefined;
     const expectedRootIdentity = approved
       ? approved.configuredPhysicalStat.dev + ':' + toUint64StatId(approved.configuredPhysicalStat.ino)
@@ -172,6 +175,12 @@ export function openWindowsMaintenanceDirectory(
       current = child;
       logical = path.join(logical, segment);
       verify();
+      const currentIdentity = directoryIdentity(native, current);
+      if (approved && index >= firstCreatedIndex) {
+        approved.assertCreatedSegment(segment, currentIdentity);
+      } else if (verifyChildSegment) {
+        verifyChildSegment(segment, currentIdentity);
+      }
     }
     if (!matchedRoot || !matchedProbe) throw Error('Directory changed');
     const identity = directoryIdentity(native, current);

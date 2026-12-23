@@ -18,20 +18,60 @@ interface DirectoryOptions {
 }
 
 type ApprovedResolution = Extract<ApprovedUserDataRootResolution, { status: 'approved' }>;
-const approvedVerifiers = new WeakMap<MaintenanceDirectory, () => void>();
+interface ApprovedHandleState {
+  logicalPath: string;
+  resolution: ApprovedResolution;
+  verify: () => void;
+}
+const approvedHandles = new WeakMap<MaintenanceDirectory, ApprovedHandleState>();
+
+function samePath(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
 
 function sameFile(a: fs.BigIntStats | undefined, b: fs.BigIntStats | undefined): boolean {
   return Boolean(a && b && a.ino !== 0n && b.ino !== 0n && a.dev === b.dev && toUint64StatId(a.ino) === toUint64StatId(b.ino));
 }
 
+function sameIdentity(stat: fs.BigIntStats, identity: string): boolean {
+  return stat.ino !== 0n && `${stat.dev}:${toUint64StatId(stat.ino)}` === identity;
+}
+
 function sameApprovedResolution(before: ApprovedResolution, after: ApprovedUserDataRootResolution): boolean {
   return after.status === 'approved'
-    && after.configuredPath === before.configuredPath
-    && after.configuredPhysicalPath === before.configuredPhysicalPath
+    && samePath(after.configuredPath, before.configuredPath)
+    && samePath(after.configuredPhysicalPath, before.configuredPhysicalPath)
     && sameFile(after.configuredPhysicalStat, before.configuredPhysicalStat)
-    && after.physicalPath === before.physicalPath
+    && samePath(after.physicalPath, before.physicalPath)
     && sameFile(after.physicalStat, before.physicalStat)
     && sameFile(after.logicalStat, before.logicalStat);
+}
+
+function assertApprovedSnapshot(expected: ApprovedResolution, logicalPath: string): ApprovedResolution {
+  const live = resolveApprovedUserDataRoot(logicalPath);
+  if (!sameApprovedResolution(expected, live)) throw Error('Directory changed');
+  return live as ApprovedResolution;
+}
+
+function assertApprovedSegment(
+  base: ApprovedResolution,
+  logicalPath: string,
+  expectedPhysicalPath: string,
+  identity: string,
+): ApprovedResolution {
+  const live = resolveApprovedUserDataRoot(logicalPath);
+  if (
+    live.status !== 'approved'
+    || !samePath(live.configuredPath, base.configuredPath)
+    || !samePath(live.configuredPhysicalPath, base.configuredPhysicalPath)
+    || !sameFile(live.configuredPhysicalStat, base.configuredPhysicalStat)
+    || !samePath(live.physicalPath, expectedPhysicalPath)
+    || !sameIdentity(live.physicalStat, identity)
+    || !sameIdentity(live.logicalStat, identity)
+  ) {
+    throw Error('Directory changed');
+  }
+  return live;
 }
 
 function missingDirectory(): never {
@@ -67,40 +107,58 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
   const { createTail, parent, expectedIdentity } = options;
   if (!path.isAbsolute(directory)) throw Error('Absolute directory required');
   const candidate = parent ? directory : path.resolve(directory);
-  const verifyParent = parent ? approvedVerifiers.get(parent) : undefined;
-  verifyParent?.();
-  const resolved = parent ? { mode: 'not-approved' as const } : resolveApprovedForMaintenance(candidate, createTail);
-  const assertApprovedCurrent = resolved.mode === 'approved'
-    ? () => {
-      if (!sameApprovedResolution(resolved.resolution, resolveApprovedUserDataRoot(resolved.probe))) {
-        throw Error('Directory changed');
-      }
+  const parentState = parent ? approvedHandles.get(parent) : undefined;
+  parentState?.verify();
+  if (parentState) {
+    const childRoot = path.parse(candidate).root;
+    const childSegments = candidate.slice(childRoot.length).split(path.sep).filter(Boolean);
+    if (childSegments.some((segment) => segment === '.' || segment === '..')) {
+      throw Error('Directory is redirected');
     }
-    : undefined;
-  const verifier = assertApprovedCurrent ?? verifyParent;
+  }
+  const resolved = parent ? { mode: 'not-approved' as const } : resolveApprovedForMaintenance(candidate, createTail);
+  let currentApproved = resolved.mode === 'approved' ? resolved.resolution : parentState?.resolution;
+  let currentLogical = resolved.mode === 'approved' ? resolved.probe : parentState?.logicalPath;
+  const verifyCurrent = () => {
+    parentState?.verify();
+    if (currentApproved && currentLogical !== undefined && currentLogical !== parentState?.logicalPath) {
+      assertApprovedSnapshot(currentApproved, currentLogical);
+    }
+  };
+  const advanceApprovedSegment = (segment: string, identity: string) => {
+    if (!currentApproved || currentLogical === undefined) return;
+    const nextLogical = path.join(currentLogical, segment);
+    const nextPhysical = path.join(currentApproved.physicalPath, segment);
+    currentApproved = assertApprovedSegment(currentApproved, nextLogical, nextPhysical, identity);
+    currentLogical = nextLogical;
+  };
   if (process.platform === 'win32') {
     const result = openWindowsMaintenanceDirectory(
       candidate,
       createTail ?? 0, createTail !== undefined || expectedIdentity !== undefined, expectedIdentity, parent,
-      resolved.mode === 'approved' && assertApprovedCurrent
+      resolved.mode === 'approved'
         ? {
           configuredPhysicalPath: resolved.resolution.configuredPhysicalPath,
           configuredPhysicalStat: resolved.resolution.configuredPhysicalStat,
           physicalPath: resolved.resolution.physicalPath,
           physicalStat: resolved.resolution.physicalStat,
           missingSegments: resolved.missingSegments,
-          assertCurrent: assertApprovedCurrent,
+          assertCurrent: verifyCurrent,
+          assertCreatedSegment: advanceApprovedSegment,
         }
         : undefined,
-      verifyParent,
+      parentState ? verifyCurrent : undefined,
+      parentState ? advanceApprovedSegment : undefined,
     );
-    if (verifier) {
+    if (currentApproved && currentLogical !== undefined) {
+      const savedResolution = currentApproved;
+      const savedLogical = currentLogical;
       const originalClose = result.close;
       result.close = () => {
-        approvedVerifiers.delete(result);
+        approvedHandles.delete(result);
         originalClose();
       };
-      approvedVerifiers.set(result, verifier);
+      approvedHandles.set(result, { logicalPath: savedLogical, resolution: savedResolution, verify: verifyCurrent });
     }
     return result;
   }
@@ -133,7 +191,7 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
   let anchor = parent?.path ?? volume;
   let identity = '';
   try {
-    verifier?.();
+    verifyCurrent();
     if (resolved.mode === 'approved' && configuredSegmentIndex === -1) {
       const rootStat = fs.statSync(volume, { bigint: true });
       if (!sameFile(rootStat, resolved.resolution.configuredPhysicalStat)) throw Error('Directory changed');
@@ -150,7 +208,7 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
         entry = fs.lstatSync(name, { bigint: true });
       } catch (error) {
         if (i < createFromIndex || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        verifier?.();
+        verifyCurrent();
         try { fs.mkdirSync(name, { mode: 0o700 }); }
         catch (mkdirError) { if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirError; }
         entry = fs.lstatSync(name, { bigint: true });
@@ -168,18 +226,23 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
       if (resolved.mode === 'approved') {
         if (i === configuredSegmentIndex) {
           if (!sameFile(stat, resolved.resolution.configuredPhysicalStat)) throw Error('Directory changed');
-          assertApprovedCurrent?.();
+          verifyCurrent();
           matchedConfiguredRoot = true;
         }
         if (i === probeSegmentIndex) {
           if (!sameFile(stat, resolved.resolution.physicalStat)) throw Error('Directory changed');
-          assertApprovedCurrent?.();
+          verifyCurrent();
           matchedProbe = true;
         }
+        if (i >= createFromIndex) {
+          advanceApprovedSegment(segment, `${stat.dev}:${toUint64StatId(stat.ino)}`);
+        }
+      } else if (parentState) {
+        advanceApprovedSegment(segment, `${stat.dev}:${toUint64StatId(stat.ino)}`);
       }
     }
     if (!matchedConfiguredRoot || !matchedProbe) throw Error('Directory changed');
-    verifier?.();
+    verifyCurrent();
     if (!identity) {
       const stat = fs.statSync(volume, { bigint: true });
       identity = stat.dev + ':' + stat.ino;
@@ -191,11 +254,13 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
       path: anchor,
       identity,
       close() {
-        approvedVerifiers.delete(result);
+        approvedHandles.delete(result);
         close();
       },
     };
-    if (verifier) approvedVerifiers.set(result, verifier);
+    if (currentApproved && currentLogical !== undefined) {
+      approvedHandles.set(result, { logicalPath: currentLogical, resolution: currentApproved, verify: verifyCurrent });
+    }
     return result;
   } catch (error) { close(); throw error; }
 }
