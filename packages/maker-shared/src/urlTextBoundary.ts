@@ -391,8 +391,7 @@ function isIdnDotInHostname(
   return chars.length <= 3;
 }
 
-export function hasPendingUrlBoundary(raw: string): boolean {
-  const cut = clipBareHttpAutolink(raw);
+export function hasPendingUrlBoundary(raw: string, cut = clipBareHttpAutolink(raw)): boolean {
   if (cut === raw.length) return false;
   if (PROSE_TRAILING_PUNCT.has(raw[cut])) {
     return [...raw.slice(cut)].every((char) => PROSE_TRAILING_PUNCT.has(char));

@@ -97,6 +97,20 @@ describe('voice reply correlation', () => {
     expect(take(prefix + tail + ' 然后继续。')?.text).toBe('打开 然后继续。');
     expect(take(prefix + tail + ' 然后继续。完成', true)?.text).toBe('完成');
   });
+  it.each([
+    ['[r]: https://example.org/path', '?', 'page=2'],
+    ['[r]:\n  https://example.org/path', '!', 'more'],
+    ['> [r]: https://例子', '。', '测试/path'],
+  ])('preserves spoken reference labels while the destination grows: %s', (definition, boundary, tail) => {
+    const take = startSentencePlayback();
+    const prefix = '[文档][r]。继续。\n\n' + definition;
+    expect(take(prefix)?.text).toBe('文档。继续。');
+    expect(take(prefix + boundary)).toBeNull();
+    const extended = prefix + boundary + tail;
+    expect(take(extended)).toBeNull();
+    expect(take(extended + '\n\n下一句。')?.text).toBe('下一句。');
+    expect(take(extended + '\n\n下一句。结束', true)).toEqual({ id: 'answer', text: '结束', complete: true });
+  });
   it('keeps a split numeric range when emitting a sentence and the final tail', () => {
     const take = startSentencePlayback();
     expect(take('9:00~')).toBeNull();

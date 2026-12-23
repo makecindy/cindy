@@ -20,7 +20,9 @@ function stableSpeechMarkdown(markdown: string): string {
   for (const match of markdown.matchAll(/https?:\/\//gi)) start = match.index;
   if (start < 0) return markdown;
   const tail = markdown.slice(start);
-  return !/\s/.test(tail) && hasPendingUrlBoundary(tail) ? markdown.slice(0, start) : markdown;
+  if (/\s/.test(tail)) return markdown;
+  const cut = clipBareHttpAutolink(tail);
+  return hasPendingUrlBoundary(tail, cut) ? markdown.slice(0, start + cut) : markdown;
 }
 
 export function streamingSpeechText(markdown: string, complete: boolean): string {
