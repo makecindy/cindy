@@ -6,7 +6,9 @@ import {
   classifyChromiumProcessEntries,
   classifyChromiumProcesses,
   classifyMacBrowserWindows,
+  hasDefaultProfileMacBrowserProcess,
   inspectUserBrowserProcesses,
+  isDefaultProfileMacBrowserRunning,
   isUserBrowserRunning,
   openExtensionStoreInUserBrowser,
   startUserBrowser,
@@ -414,5 +416,81 @@ describe('startUserBrowser', () => {
         },
       }),
     ).rejects.toThrow('未能启动浏览器');
+  });
+});
+
+describe('macOS default-profile browser process detection', () => {
+  const home = '/Users/alice';
+  const chromeExecutable = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+
+  it('distinguishes default-profile Chrome from managed custom-profile Chrome and helpers', () => {
+    expect(
+      hasDefaultProfileMacBrowserProcess(
+        [
+          `${chromeExecutable} --remote-debugging-port=18800 --user-data-dir=/Users/alice/Library/Application Support/Cindy/browser/Cindy/user-data --silent-launch`,
+          '/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper --type=renderer',
+          '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+        ],
+        chromeExecutable,
+        home,
+      ),
+    ).toBe(false);
+
+    expect(
+      hasDefaultProfileMacBrowserProcess(
+        [`${chromeExecutable} -psn_0_123456`],
+        chromeExecutable,
+        home,
+      ),
+    ).toBe(true);
+
+    expect(
+      hasDefaultProfileMacBrowserProcess(
+        [`${chromeExecutable} --user-data-dir="/Users/alice/Library/Application Support/Google/Chrome/"`],
+        chromeExecutable,
+        home,
+      ),
+    ).toBe(true);
+  });
+
+  it('supports Edge, Brave, and unknown Chromium app bundles without false positives', () => {
+    const edgeExecutable = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge';
+    expect(
+      hasDefaultProfileMacBrowserProcess(
+        [`${edgeExecutable} --user-data-dir="/Users/alice/Library/Application Support/Microsoft Edge"`],
+        edgeExecutable,
+        home,
+      ),
+    ).toBe(true);
+
+    const canaryExecutable = '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary';
+    expect(
+      hasDefaultProfileMacBrowserProcess(
+        [`${canaryExecutable} --user-data-dir=/tmp/cindy-managed`],
+        canaryExecutable,
+        home,
+      ),
+    ).toBe(false);
+    expect(
+      hasDefaultProfileMacBrowserProcess([canaryExecutable], canaryExecutable, home),
+    ).toBe(true);
+  });
+
+  it('returns undefined when macOS process inspection fails so handoff fails safe', async () => {
+    await expect(
+      isDefaultProfileMacBrowserRunning(chromeExecutable, {
+        listProcesses: async () => null,
+        home,
+      }),
+    ).resolves.toBeUndefined();
+
+    await expect(
+      isDefaultProfileMacBrowserRunning(chromeExecutable, {
+        listProcesses: async () => [
+          { pid: 1, commandLine: `${chromeExecutable} --user-data-dir=/tmp/cindy` },
+        ],
+        home,
+      }),
+    ).resolves.toBe(false);
   });
 });
