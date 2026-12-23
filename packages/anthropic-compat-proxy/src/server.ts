@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { PassThrough, Readable, Transform } from 'node:stream';
 import { URL } from 'node:url';
-import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync } from 'node:zlib';
+import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync, zstdDecompressSync } from 'node:zlib';
 
 import { DEFAULT_THREAD_ID_HEADERS, selectedHeaderValue, STABLE_THREAD_ID_HEADERS } from './headers.js';
 import {
@@ -823,6 +823,9 @@ function decodeBodyForLog(buf: Buffer, contentEncoding: string | undefined, maxO
     if (enc === 'br') return brotliDecompressSync(buf, { maxOutputLength });
     if (enc === 'deflate') {
       try { return inflateSync(buf, { maxOutputLength }); } catch { return inflateRawSync(buf, { maxOutputLength }); }
+    }
+    if (enc === 'zstd' && typeof zstdDecompressSync === 'function') {
+      return zstdDecompressSync(buf, { maxOutputLength });
     }
   } catch {
   }

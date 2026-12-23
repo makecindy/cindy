@@ -219,8 +219,7 @@ export function stripResponsesReasoningContentFromBody(rawBody: Buffer): Buffer 
   }
   if (!isPlainObject(parsed) || !Array.isArray(parsed.input)) return null;
   const input = parsed.input.filter((item) => !(
-    isPlainObject(item) && item.type === 'reasoning' && Array.isArray(item.content) &&
-    item.content.some((part) => isPlainObject(part) && part.type === 'reasoning_text')
+    isPlainObject(item) && item.type === 'reasoning' && Array.isArray(item.content) && item.content.length > 0
   ));
   if (input.length === parsed.input.length) return null;
   return Buffer.from(JSON.stringify({ ...parsed, input }), 'utf8');
@@ -1222,7 +1221,7 @@ export function createEncryptedContentRecoveryRule(opts: {
 }
 
 export function createResponsesReasoningContentRecoveryRule(opts: {
-  onRetry?: (threadId: string, model: string) => void;
+  onRetry?: RecoveryRule['onRetry'];
 } = {}): RecoveryRule {
   return {
     id: 'responses_reasoning_content',

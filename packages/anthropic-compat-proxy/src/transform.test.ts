@@ -1016,7 +1016,15 @@ describe('Responses raw reasoning recovery', () => {
       { type: 'custom_tool_call_output', call_id: 'call_custom', output: JSON.stringify(rawReasoning) },
       { type: 'message', role: 'user', content: [{ ...rawReasoning }] },
     ];
-    const history = { model: 'gpt-6.1-sol', instructions: 'Keep working', input: [rawReasoning, ...kept, { ...rawReasoning, encrypted_content: undefined }] };
+    const textReasoning = {
+      type: 'reasoning', summary: [], encrypted_content: 'provider-text-blob',
+      content: [{ type: 'text', text: 'Provider text reasoning' }],
+    };
+    const history = {
+      model: 'gpt-6.1-sol',
+      instructions: 'Keep working',
+      input: [rawReasoning, textReasoning, ...kept, { ...rawReasoning, encrypted_content: undefined }],
+    };
     const original = JSON.stringify(history);
     const body = buf(history);
     const result = stripResponsesReasoningContentFromBody(body)!;

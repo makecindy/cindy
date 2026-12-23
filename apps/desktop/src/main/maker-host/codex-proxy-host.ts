@@ -864,8 +864,25 @@ function bridgeUpstreamErrorRelay(observe: ReturnType<typeof bridgeUpstreamError
 const reviewerModelBySession = new Map<string, string>();
 const httpRecoveryReasonByThread = new Map<string, string>();
 const pendingHttpRecoveryStripByThread = new Map<string, string>();
+const lastResponsesReasoningRouteByThread = new Map<string, string>();
+const httpReasoningRecoveryAttemptedRouteByThread = new Map<string, string>();
+const MAX_REASONING_RECOVERY_THREADS = 2048;
 let responsesToolAudioStripController = createThreadStripController();
 let responsesCallIdLengthStripController = createThreadStripController();
+
+function responsesReasoningRouteKey(model: string, upstreamBase?: string): string {
+  return `${model.trim()}\0${(upstreamBase ?? '').trim()}`;
+}
+
+function setBoundedThreadRoute(map: Map<string, string>, threadId: string, routeKey: string): void {
+  map.delete(threadId);
+  map.set(threadId, routeKey);
+  while (map.size > MAX_REASONING_RECOVERY_THREADS) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 const CODEX_AUTO_REVIEW_MODEL = 'codex-auto-review';
 const CODEX_GUARDIAN_SUBAGENT = 'guardian';
@@ -907,7 +924,8 @@ const responsesItemIdLengthRecoveryRule = createResponsesItemIdLengthRecoveryRul
   onRetry: (threadId, model) => responsesItemIdLengthStripController.markActive(threadId, model),
 });
 const responsesReasoningContentRecoveryRule = createResponsesReasoningContentRecoveryRule({
-  onRetry: (threadId, model) => responsesReasoningContentStripController.markActive(threadId, model),
+  onRetry: (threadId, model, upstreamBase) =>
+    responsesReasoningContentStripController.markActive(threadId, model, upstreamBase),
 });
 const responsesToolAudioRecoveryRule = createResponsesToolAudioRecoveryRule({
   onRetry: (threadId, model, upstreamBase) => responsesToolAudioStripController.markActive(threadId, model, upstreamBase),
@@ -1007,6 +1025,25 @@ function armCodexHttpRecovery(args: {
   }
   if (disconnectedWebSockets === 0 && !provenScopedWebSocket) {
     httpRecoveryReasonByThread.delete(threadId);
+    if (
+      reason === 'responses_reasoning_content'
+      && sessionId
+      && existingSessionId === sessionId
+    ) {
+      const routeKey = lastResponsesReasoningRouteByThread.get(threadId) ?? '';
+      const alreadyPending = pendingHttpRecoveryStripByThread.get(threadId) === reason;
+      const alreadyAttempted = httpReasoningRecoveryAttemptedRouteByThread.get(threadId) === routeKey;
+      if (!alreadyPending && !alreadyAttempted && !responsesReasoningContentStripController.shouldStrip(threadId)) {
+        setBoundedThreadRoute(httpReasoningRecoveryAttemptedRouteByThread, threadId, routeKey);
+        pendingHttpRecoveryStripByThread.set(threadId, reason);
+        log.info('codex HTTP reasoning content recovery armed', {
+          sessionId,
+          threadId,
+          reason,
+        });
+        return reason;
+      }
+    }
     log.info('codex websocket recovery left to native transport; no scoped socket found', {
       sessionId,
       threadId,
@@ -1035,6 +1072,16 @@ function createArmedHttpRecoveryStripTransform(useUpstreamModel = false, onlyRea
   return (body, ctx) => {
     if (!isPlainObject(body) || typeof body.model !== 'string' || !body.model) return null;
     const threadId = selectedThreadIdFromHeaders(ctx.headers);
+    if (useUpstreamModel && threadId && threadId !== 'unknown') {
+      const routeKey = responsesReasoningRouteKey(body.model, ctx.upstreamBase);
+      const prevRouteKey = lastResponsesReasoningRouteByThread.get(threadId);
+      setBoundedThreadRoute(lastResponsesReasoningRouteByThread, threadId, routeKey);
+      if (prevRouteKey !== undefined && prevRouteKey !== routeKey) {
+        httpReasoningRecoveryAttemptedRouteByThread.delete(threadId);
+      } else if (httpReasoningRecoveryAttemptedRouteByThread.get(threadId) === '') {
+        setBoundedThreadRoute(httpReasoningRecoveryAttemptedRouteByThread, threadId, routeKey);
+      }
+    }
     const reason = pendingHttpRecoveryStripByThread.get(threadId);
     if (!reason || (onlyReason && reason !== onlyReason)) return null;
     const rule = CODEX_BODY_RECOVERY_RULES.find((candidate) => candidate.id === reason);
@@ -4095,7 +4142,16 @@ function createTransformRequestChain(
   execFunctionAdapterTransform.onRequestSettled = (requestId) => {
     execAdapter.releaseResponse(requestId);
   };
+  const armedUpstreamHttpRecoveryTransform = createArmedHttpRecoveryStripTransform(true);
+  const responsesReasoningContentStripTransform = createActiveStripTransform({
+    controller: responsesReasoningContentStripController,
+    enabled: () => true,
+    strip: stripResponsesReasoningContentFromBody,
+    scopeByUpstream: true,
+  });
   namespacedResponsesTransforms.add(execFunctionAdapterTransform);
+  namespacedResponsesTransforms.add(armedUpstreamHttpRecoveryTransform);
+  namespacedResponsesTransforms.add(responsesReasoningContentStripTransform);
   const transforms: RequestTransform[] = [
     createArmedHttpRecoveryStripTransform(),
     createActiveStripTransform({
@@ -4141,18 +4197,14 @@ function createTransformRequestChain(
     createMiniMaxResponsesCompatTransform(),
     createProviderModelRewriteTransform(frozenAuthInjection),
     providerRequestTransform,
-    createArmedHttpRecoveryStripTransform(true),
+    armedUpstreamHttpRecoveryTransform,
     createActiveStripTransform({
       controller: responsesToolAudioStripController,
       enabled: () => true,
       strip: stripResponsesToolAudioFromBody,
       scopeByUpstream: true,
     }),
-    createActiveStripTransform({
-      controller: responsesReasoningContentStripController,
-      enabled: () => true,
-      strip: stripResponsesReasoningContentFromBody,
-    }),
+    responsesReasoningContentStripTransform,
 
     normalizeResponsesToolItemIds,
     createActiveStripTransform({
@@ -5445,6 +5497,8 @@ function clearCodexThreadState(threadId: string): void {
   responsesItemIdStripController.clear(threadId);
   responsesItemIdLengthStripController.clear(threadId);
   responsesReasoningContentStripController.clear(threadId);
+  lastResponsesReasoningRouteByThread.delete(threadId);
+  httpReasoningRecoveryAttemptedRouteByThread.delete(threadId);
   responsesToolCallHistoryStripController.clear(threadId);
   responsesToolAudioStripController.clear(threadId);
   responsesCallIdLengthStripController.clear(threadId);
@@ -5519,6 +5573,8 @@ function clearSessionThreads(sessionId: string): string[] {
   reviewerModelBySession.clear();
   httpRecoveryReasonByThread.clear();
   pendingHttpRecoveryStripByThread.clear();
+  lastResponsesReasoningRouteByThread.clear();
+  httpReasoningRecoveryAttemptedRouteByThread.clear();
   responsesToolAudioStripController = createThreadStripController();
   responsesCallIdLengthStripController = createThreadStripController();
 
