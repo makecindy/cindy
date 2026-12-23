@@ -2193,6 +2193,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/maker-host/copilotH2KeepaliveProcess.ts',
+          config: 'vite.node-worker.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/performance-trace/traceRedactionWorker.ts',
           config: 'vite.node-worker.config.ts',
           target: 'preload',

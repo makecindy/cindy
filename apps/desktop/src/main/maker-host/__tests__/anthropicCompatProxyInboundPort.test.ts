@@ -42,6 +42,7 @@ const ports = (): AnthropicCompatProxyHostPorts => ({
   resolveDesktopOutboundProxy: async () => null,
   claudeUpstreamEndpoint: () => 'http://127.0.0.1:2',
   readSilentEncryptedRetrySettings: () => ({ enabled: false }),
+  forkCopilotH2KeepaliveWorker: () => { throw new Error('unexpected h2 keepalive worker fork'); },
 } as unknown as AnthropicCompatProxyHostPorts);
 
 describe('the optional inbound check port', () => {

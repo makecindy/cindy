@@ -1,5 +1,16 @@
+import { fork, type Serializable } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import type { InboundAdmissionCtx, InboundRejection } from '@cindy/anthropic-compat-proxy';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import { pathToFileURL } from 'node:url';
+import {
+  buildSanitizedH2WorkerEnv,
+  H2_KEEPALIVE_WORKER_ENV_KEY,
+  type H2KeepaliveWorkerProcess,
+  type InboundAdmissionCtx,
+  type InboundRejection,
+} from '@cindy/anthropic-compat-proxy';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { createAnthropicCompatProxyHost, type AnthropicCompatProxyHostPorts } from '../../../desktop/src/main/maker-host/anthropicCompatProxyHostCore.js';
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/claude-gateway-config.js';
@@ -33,6 +44,42 @@ const header = (headers: Readonly<Record<string, string>>, name: string): string
   const value = headers[name];
   return typeof value === 'string' && value.length > 0 ? value : null;
 };
+
+export function forkHostCopilotH2KeepaliveWorker(
+  entry: string = hostRuntimeLayout().copilotH2KeepaliveWorker,
+): H2KeepaliveWorkerProcess {
+  const execArgv = entry.endsWith('.cjs')
+    ? ['--max-old-space-size=128']
+    : ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href, '--max-old-space-size=128'];
+  const child = fork(entry, [], {
+    cwd: os.tmpdir(),
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    serialization: 'advanced',
+    execArgv,
+    env: buildSanitizedH2WorkerEnv(process.env, { [H2_KEEPALIVE_WORKER_ENV_KEY]: '1' }),
+  });
+  return {
+    get pid() {
+      return child.pid;
+    },
+    postMessage(message: unknown) {
+      child.send(message as Serializable);
+    },
+    kill() {
+      return child.kill();
+    },
+    on(event: 'message' | 'exit' | 'error', listener: (...args: never[]) => void) {
+      if (event === 'message') {
+        child.on('message', listener as (message: unknown) => void);
+      } else if (event === 'exit') {
+        child.on('exit', listener as (code: number | null, signal?: string | null) => void);
+      } else {
+        child.on('error', listener as (err: Error) => void);
+      }
+      return child;
+    },
+  };
+}
 
 export function createHostClaudeProxyRuntime(options: {
   profileDir: string;
@@ -98,6 +145,7 @@ export function createHostClaudeProxyRuntime(options: {
     } : {}),
     claudeUpstreamEndpoint: () => (current() ? options.gateway()?.endpoint ?? '' : ''),
     readSilentEncryptedRetrySettings: () => silentRetry.readSilentEncryptedRetrySettings(),
+    forkCopilotH2KeepaliveWorker: () => forkHostCopilotH2KeepaliveWorker(),
     ...(subscriptions ? {
       getResponsesBridgeHandler: (...args) => subscriptions.bridge.getResponsesBridgeHandler(...args),
       getPiNativeSubscriptionHandler: (...args) => subscriptions.bridge.getPiNativeSubscriptionHandler(...args),

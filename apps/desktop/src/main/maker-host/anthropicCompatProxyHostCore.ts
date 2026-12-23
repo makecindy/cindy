@@ -4,6 +4,7 @@ import { captureClaudeRequestStartedAt, createUsagePricingObserver } from './mod
 
 import { getSessionSubscriptionAccount } from '../subscription-accounts/session.js';
 import {
+  COPILOT_BUSINESS_HOST,
   createAnthropicCompatProxy,
   createActiveStripTransform,
   createDuplicateToolUseIdRecoveryRule,
@@ -21,6 +22,7 @@ import {
   createAnthropicEffortCompatibilityRule,
   createAnthropicThinkingTypeCompatibilityRule,
   dedupeDuplicateToolUseIds,
+  isStrictCopilotBusinessChatCompletionsPath,
   repairToolExchangeAdjacency,
   sanitizeXaiModelInputFromBody,
   stripEmptyAssistantMessagesFromBody,
@@ -29,6 +31,7 @@ import {
   stripEncryptedContentFromBody,
   stripNonAnthropicFields,
   stripToolUseProviderSpecificFields,
+  type H2KeepaliveWorkerFactory,
   type ProxyHandle,
   type RequestTransformCtx,
   type ResponseObserver,
@@ -149,12 +152,46 @@ export interface AnthropicCompatProxyHostPorts {
   resolveDesktopOutboundProxy: typeof import('./outbound-proxy-resolver.js').resolveDesktopOutboundProxy;
   claudeUpstreamEndpoint: typeof import('./runtime-configs.js').claudeUpstreamEndpoint;
   readSilentEncryptedRetrySettings: typeof import('./silent-encrypted-retry-store.js').readSilentEncryptedRetrySettings;
+  forkCopilotH2KeepaliveWorker: H2KeepaliveWorkerFactory;
+  isCopilotH2KeepaliveEnabled?: () => boolean;
   authorizeInbound?: import('@cindy/anthropic-compat-proxy').ProxyOptions['authorizeInbound'];
+}
+
+function isStrictCopilotBusinessChatCompletionsRoute(
+  decision: RoutingDecision | null,
+  requestUrl: string,
+): boolean {
+  if (!decision || decision.localHandler || !decision.upstreamOverride) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(decision.upstreamOverride);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.hostname.toLowerCase() !== COPILOT_BUSINESS_HOST) return false;
+  if (parsed.port !== '' && parsed.port !== '443') return false;
+  if (parsed.username !== '' || parsed.password !== '') return false;
+  const basePath = parsed.pathname.replace(/\/+$/, '');
+  const routedPath = decision.pathOverride ?? requestUrl;
+  const queryIndex = routedPath.indexOf('?');
+  const routedPathname = queryIndex === -1 ? routedPath : routedPath.slice(0, queryIndex);
+  const upstreamBasePath =
+    routedPathname === '/v1' || routedPathname.startsWith('/v1/')
+      ? basePath.replace(/\/v1$/, '')
+      : basePath;
+  const upstreamPathname =
+    `${upstreamBasePath}${routedPathname.startsWith('/') ? routedPathname : `/${routedPathname}`}`;
+  return isStrictCopilotBusinessChatCompletionsPath(upstreamPathname);
 }
 
 export function createAnthropicCompatProxyHost(ports: AnthropicCompatProxyHostPorts) {
 const imagePreprocessor = createInlineImagePreprocessor();
 const { createAttachmentRecovery, createRequestSizeController, outboundFetch, isOpenAiSubscriptionProviderId, createPiWebSocketRequestPreparer, resolvePiWebSocketUpstream, piWebSocketTransforms, isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId, getPiNativeSubscriptionHandler, getResponsesBridgeHandler, subscriptionRequestAllowsFast, withSubscriptionFastRequestPolicy, resolveDesktopOutboundProxy, claudeUpstreamEndpoint, readSilentEncryptedRetrySettings } = ports;
+const isCopilotH2KeepaliveEnabled = (): boolean =>
+  ports.isCopilotH2KeepaliveEnabled
+    ? ports.isCopilotH2KeepaliveEnabled()
+    : process.env.CINDY_COPILOT_H2_KEEPALIVE === '1';
 
 const log = createMakerLogger('cc-proxy');
 
@@ -556,6 +593,7 @@ function unavailablePiProviderRoute(providerId: string): RoutingDecision {
 function createModelRoutingTransform(): RoutingTransform {
   const fastIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId?: string | null; providerId?: string | null }>();
   const runtimePluginIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId: string; providerId?: string | null }>();
+  const eligiblePiCopilotH2Ctx = new WeakSet<RequestTransformCtx>();
   const route = async (
     body: unknown,
     ctx: RequestTransformCtx,
@@ -700,6 +738,7 @@ function createModelRoutingTransform(): RoutingTransform {
         && poolAuthorizationProvider(piSessionId, piProviderId, pooledPiModel) === selectedPiProviderId
         && (authorizeHostedRoot?.(pooledPiModel) ?? !hasHostedSessionModelAccess(piSessionId));
       if (!poolIsCurrent()) return unavailablePiProviderRoute(piProviderId);
+      eligiblePiCopilotH2Ctx.add(ctx);
       return {
         ...decision,
         dispatchGenerationValid: () => poolIsCurrent() && decision.dispatchGenerationValid?.() !== false,
@@ -724,6 +763,9 @@ function createModelRoutingTransform(): RoutingTransform {
         ? piGatewayRequestAgent(ctx.url)
         : 'pi'
       : 'claude-code';
+    if (requestAgent === 'pi' && !isPiGatewayRequest) {
+      eligiblePiCopilotH2Ctx.add(ctx);
+    }
     const sdkSessionId = ctx.headers['x-claude-code-session-id'];
     const ccSessionId = sdkSessionId && _resolveCcSessionId
       ? _resolveCcSessionId(sdkSessionId)
@@ -1032,11 +1074,20 @@ function createModelRoutingTransform(): RoutingTransform {
           refuseUnsafePlaceholderPassthrough(stripGuestRouteHeader(stripInternalPiHeaders(decision)), ctx),
           ctx,
         );
+        const annotated =
+          gated
+          && !gated.localHandler
+          && isCopilotH2KeepaliveEnabled()
+          && eligiblePiCopilotH2Ctx.has(ctx)
+          && ctx.method === 'POST'
+          && isStrictCopilotBusinessChatCompletionsRoute(gated, ctx.url)
+            ? { ...gated, upstreamH2Keepalive: true }
+            : gated;
         stampDispatch();
-        if (!gated || gated.localHandler || !gated.transformRequestBody) return gated;
-        const prevTransform = gated.transformRequestBody;
+        if (!annotated || annotated.localHandler || !annotated.transformRequestBody) return annotated;
+        const prevTransform = annotated.transformRequestBody;
         return {
-          ...gated,
+          ...annotated,
           transformRequestBody: async (raw, transformCtx) => {
             const result = await prevTransform(raw, transformCtx);
             stampDispatch();
@@ -1299,6 +1350,9 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
       logger: log,
       debugDumpRequestBody: process.env.XDT_PROXY_DUMP_REQUEST_BODY === '1',
       resolveOutboundProxy: resolveDesktopOutboundProxy,
+      ...(isCopilotH2KeepaliveEnabled()
+        ? { h2Keepalive: { forkWorker: () => ports.forkCopilotH2KeepaliveWorker() } }
+        : {}),
     });
     if (generation !== _disposeGeneration) {
       await handle.dispose();

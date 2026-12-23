@@ -11,6 +11,7 @@ import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
 import { claudeUpstreamEndpoint } from './runtime-configs.js';
 import { readSilentEncryptedRetrySettings } from './silent-encrypted-retry-store.js';
 import { createAnthropicCompatProxyHost } from './anthropicCompatProxyHostCore.js';
+import { forkCopilotH2KeepaliveProcess } from './copilotH2KeepaliveWorker.desktop.js';
 
 const desktopProxy = createAnthropicCompatProxyHost({
   createAttachmentRecovery: (...args) => createAttachmentRecovery(...args),
@@ -30,6 +31,7 @@ const desktopProxy = createAnthropicCompatProxyHost({
   resolveDesktopOutboundProxy: (...args) => resolveDesktopOutboundProxy(...args),
   claudeUpstreamEndpoint: (...args) => claudeUpstreamEndpoint(...args),
   readSilentEncryptedRetrySettings: (...args) => readSilentEncryptedRetrySettings(...args),
+  forkCopilotH2KeepaliveWorker: () => forkCopilotH2KeepaliveProcess(),
 });
 
 export function setClaudeProxyGatewayKeyReader(fn: () => string | null): void {

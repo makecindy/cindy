@@ -5,9 +5,12 @@ import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { build as esbuild } from 'esbuild';
 
 import { configureHostOwner } from './claude-auth.mjs';
-import { createHostClaudeProxyRuntime } from './claude-proxy-runtime.ts';
+import { createHostClaudeProxyRuntime, forkHostCopilotH2KeepaliveWorker } from './claude-proxy-runtime.ts';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { HOST_PACKAGE_NODE_WORKERS } from '../../scripts/host-package-inputs.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/claude-gateway-config.ts';
 import { readClaudeSessionRoute } from '../../../desktop/src/main/maker-host/claude-session-route-registry.ts';
@@ -257,4 +260,60 @@ test('a non-Claude model loses the Anthropic-only field its upstream rejects; a 
   assert.equal('output_config' in JSON.parse(env.requests.at(-1).body), false);
   assert.equal((await post(runtime, { 'x-api-key': GATEWAY_KEY }, body('claude-sonnet-4-5'))).status, 200);
   assert.deepEqual(JSON.parse(env.requests.at(-1).body).output_config, { effort: 'high' });
+});
+
+test('Host registers and forks the isolated Copilot H2 keepalive worker cleanly in dev and packaged cjs modes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const registered = HOST_PACKAGE_NODE_WORKERS.find(([, output]) => output === 'copilot-h2-keepalive-worker.cjs');
+  assert.deepEqual(registered, ['apps/desktop/src/main/maker-host/copilotH2KeepaliveProcess.ts', 'copilot-h2-keepalive-worker.cjs']);
+  const devEntry = hostRuntimeLayout().copilotH2KeepaliveWorker;
+  assert.equal(devEntry.endsWith(path.join('apps', 'desktop', 'src', 'main', 'maker-host', 'copilotH2KeepaliveProcess.ts')), true);
+
+  const bundleDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-h2-worker-'));
+  t.after(() => fs.rm(bundleDir, { recursive: true, force: true }));
+  const bundledCjs = path.join(bundleDir, 'copilot-h2-keepalive-worker.cjs');
+  await esbuild({
+    entryPoints: [devEntry],
+    outfile: bundledCjs,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node22',
+  });
+
+  for (const entry of [devEntry, bundledCjs]) {
+    const worker = forkHostCopilotH2KeepaliveWorker(entry);
+    t.after(() => { worker.kill(); });
+    assert.equal(typeof worker.pid, 'number');
+    const replied = new Promise((resolve, reject) => {
+      // real-wait: bound worker IPC startup handshake timeout.
+      const timer = setTimeout(() => reject(new Error('host h2 keepalive worker IPC handshake timed out')), 10_000);
+      worker.on('error', (err) => { clearTimeout(timer); reject(err); });
+      worker.on('message', (msg) => { clearTimeout(timer); resolve(msg); });
+    });
+    worker.postMessage({
+      type: 'prepare',
+      streamId: 1,
+      reqId: 1,
+      hostname: '127.0.0.1',
+      port: 1,
+      connectTimeoutMs: 2_000,
+      pingIntervalMs: 25_000,
+      pingAckTimeoutMs: 15_000,
+      streamInactivityTimeoutMs: 600_000,
+      rxWindowBytes: 262_144,
+      uploadWindowBytes: 65_536,
+    });
+    const reply = await replied;
+    assert.equal(reply.type, 'prepared');
+    assert.equal(reply.streamId, 1);
+    assert.equal(reply.ok, false);
+    const exited = new Promise((resolve, reject) => {
+      // real-wait: bound worker graceful shutdown timeout.
+      const timer = setTimeout(() => reject(new Error('host h2 keepalive worker shutdown timed out')), 10_000);
+      worker.on('error', (err) => { clearTimeout(timer); reject(err); });
+      worker.on('exit', (code) => { clearTimeout(timer); resolve(code); });
+    });
+    worker.postMessage({ type: 'shutdown' });
+    assert.equal(await exited, 0);
+  }
 });

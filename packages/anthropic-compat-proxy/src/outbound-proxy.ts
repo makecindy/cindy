@@ -1,6 +1,6 @@
 import { type Agent as HttpAgent, request as httpRequest, type ClientRequestArgs, type RequestOptions } from 'node:http';
 import { Agent as HttpsAgent, type AgentOptions } from 'node:https';
-import type { TcpSocketConnectOpts } from 'node:net';
+import type { Socket, TcpSocketConnectOpts } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { URL } from 'node:url';
 
@@ -252,6 +252,81 @@ const PROXY_CONNECT_TIMEOUT_MS = 15 * 1000;
 
 const PROXY_CONNECT_ATTEMPT_TIMEOUT_MS = 2500;
 
+export interface HttpProxyTunnelOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export function connectHttpProxyTunnel(
+  proxy: OutboundProxyTarget,
+  targetHost: string,
+  targetPort: number,
+  options?: HttpProxyTunnelOptions,
+): Promise<Socket> {
+  const authority = formatAuthority(targetHost, targetPort);
+  return new Promise<Socket>((resolve, reject) => {
+    if (options?.signal?.aborted) {
+      reject(new Error(`outbound proxy ${proxy.url} CONNECT ${authority} aborted`));
+      return;
+    }
+    const timeoutMs = options?.timeoutMs ?? PROXY_CONNECT_TIMEOUT_MS;
+    let settled = false;
+    const cleanup = (): void => {
+      options?.signal?.removeEventListener('abort', onAbort);
+    };
+    const settle = (err: Error | null, socket?: Socket): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve(socket!);
+    };
+
+    const connectOptions: RequestOptions & Pick<TcpSocketConnectOpts, 'autoSelectFamilyAttemptTimeout'> = {
+      host: proxy.hostname,
+      port: proxy.port,
+      method: 'CONNECT',
+      path: authority,
+      headers: {
+        host: authority,
+        ...(proxy.authHeader ? { 'proxy-authorization': proxy.authHeader } : {}),
+      },
+      agent: false,
+      timeout: timeoutMs,
+      autoSelectFamilyAttemptTimeout: Math.min(PROXY_CONNECT_ATTEMPT_TIMEOUT_MS, timeoutMs),
+    };
+    const connectReq = httpRequest(connectOptions);
+
+    const onAbort = (): void => {
+      const err = new Error(`outbound proxy ${proxy.url} CONNECT ${authority} aborted`);
+      connectReq.destroy(err);
+      settle(err);
+    };
+    options?.signal?.addEventListener('abort', onAbort, { once: true });
+
+    connectReq.on('connect', (res, socket, head) => {
+      if (settled) {
+        socket.destroy();
+        return;
+      }
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        settle(new Error(`outbound proxy ${proxy.url} CONNECT ${authority} failed: HTTP ${res.statusCode}`));
+        return;
+      }
+      if (head.length > 0) socket.unshift(head);
+      settle(null, socket);
+    });
+    connectReq.on('timeout', () => {
+      connectReq.destroy(new Error(`outbound proxy ${proxy.url} CONNECT ${authority} timed out`));
+    });
+    connectReq.on('error', (err) => {
+      settle(new Error(`outbound proxy ${proxy.url} unreachable: ${err.message}`, { cause: err }));
+    });
+    connectReq.end();
+  });
+}
+
 export class TunnelingHttpsAgent extends HttpsAgent {
   private readonly proxy: OutboundProxyTarget;
 
@@ -267,53 +342,20 @@ export class TunnelingHttpsAgent extends HttpsAgent {
     if (!callback) throw new Error('TunnelingHttpsAgent requires callback-style createConnection');
     const targetHost = options.host ?? 'localhost';
     const targetPort = Number(options.port) || 443;
-    const authority = formatAuthority(targetHost, targetPort);
-    let settled = false;
-    const settle = (err: Error | null, stream?: Duplex): void => {
-      if (settled) return;
-      settled = true;
-      (callback as (err: Error | null, stream?: Duplex) => void)(err, stream);
-    };
-
-    const connectOptions: RequestOptions & Pick<TcpSocketConnectOpts, 'autoSelectFamilyAttemptTimeout'> = {
-      host: this.proxy.hostname,
-      port: this.proxy.port,
-      method: 'CONNECT',
-      path: authority,
-      headers: {
-        host: authority,
-        ...(this.proxy.authHeader ? { 'proxy-authorization': this.proxy.authHeader } : {}),
-      },
-      agent: false,
-      timeout: PROXY_CONNECT_TIMEOUT_MS,
-      autoSelectFamilyAttemptTimeout: PROXY_CONNECT_ATTEMPT_TIMEOUT_MS,
-    };
-    const connectReq = httpRequest(connectOptions);
-
-    connectReq.on('connect', (res, socket, head) => {
-      if (res.statusCode !== 200) {
-        socket.destroy();
-        settle(new Error(`outbound proxy ${this.proxy.url} CONNECT ${authority} failed: HTTP ${res.statusCode}`));
-        return;
-      }
-      if (head.length > 0) socket.unshift(head);
-      try {
-        const tlsSocket = (HttpsAgent.prototype as unknown as {
-          createConnection: (opts: unknown) => Duplex;
-        }).createConnection.call(this, { ...options, socket });
-        settle(null, tlsSocket);
-      } catch (err) {
-        socket.destroy();
-        settle(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
-    connectReq.on('timeout', () => {
-      connectReq.destroy(new Error(`outbound proxy ${this.proxy.url} CONNECT ${authority} timed out`));
-    });
-    connectReq.on('error', (err) => {
-      settle(new Error(`outbound proxy ${this.proxy.url} unreachable: ${err.message}`, { cause: err }));
-    });
-    connectReq.end();
+    const settle = callback as (err: Error | null, stream?: Duplex) => void;
+    connectHttpProxyTunnel(this.proxy, targetHost, targetPort)
+      .then((socket) => {
+        try {
+          const tlsSocket = (HttpsAgent.prototype as unknown as {
+            createConnection: (opts: unknown) => Duplex;
+          }).createConnection.call(this, { ...options, socket });
+          settle(null, tlsSocket);
+        } catch (err) {
+          socket.destroy();
+          settle(err instanceof Error ? err : new Error(String(err)));
+        }
+      })
+      .catch((err: unknown) => settle(err instanceof Error ? err : new Error(String(err))));
     return undefined;
   }
 }
