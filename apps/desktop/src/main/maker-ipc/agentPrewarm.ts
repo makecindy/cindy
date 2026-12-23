@@ -1,30 +1,24 @@
-export const AGENT_PREWARM_MAX_WARM = 2;
-export const AGENT_PREWARM_SESSION_SOURCES: ReadonlySet<string> = new Set([
-  'user',
-  'desktop',
-  'plugin',
-  'side-chat',
-]);
+import os from 'node:os';
 
-export interface AgentPrewarmSessionRow {
-  status: string | null;
-  source: string | null;
-  workingDir: string | null;
-  remoteHostId: string | null;
-  agentDeviceId: string | null;
-  orcaRole: string | null;
-}
+import {
+  AGENT_PREWARM_MAX_WARM,
+  AGENT_PREWARM_MAX_WARM_CAP,
+  AGENT_PREWARM_SESSION_SOURCES,
+  isAgentPrewarmEligible,
+  resolveAgentPrewarmMaxWarm as resolvePrewarmMaxWarmForBytes,
+  type AgentPrewarmSessionRow,
+} from '../../shared/agentPrewarmPolicy.js';
 
-export function isAgentPrewarmEligible(row: AgentPrewarmSessionRow | undefined): boolean {
-  return (
-    !!row &&
-    row.status === 'active' &&
-    !!row.workingDir &&
-    !row.remoteHostId &&
-    !row.agentDeviceId &&
-    row.orcaRole !== 'worker' &&
-    AGENT_PREWARM_SESSION_SOURCES.has(row.source ?? 'user')
-  );
+export {
+  AGENT_PREWARM_MAX_WARM,
+  AGENT_PREWARM_MAX_WARM_CAP,
+  AGENT_PREWARM_SESSION_SOURCES,
+  isAgentPrewarmEligible,
+  type AgentPrewarmSessionRow,
+};
+
+export function resolveAgentPrewarmMaxWarm(totalMemBytes: number = os.totalmem()): number {
+  return resolvePrewarmMaxWarmForBytes(totalMemBytes);
 }
 
 export const AGENT_PREWARM_IDLE_MS = 10 * 60_000;
@@ -45,9 +39,9 @@ export interface AgentPrewarmDeps {
 
 export function createAgentPrewarmer(
   deps: AgentPrewarmDeps,
-  opts: { maxWarm?: number; idleMs?: number } = {},
+  opts: { maxWarm?: number; idleMs?: number; totalMemBytes?: number } = {},
 ) {
-  const maxWarm = opts.maxWarm ?? AGENT_PREWARM_MAX_WARM;
+  const maxWarm = opts.maxWarm ?? resolveAgentPrewarmMaxWarm(opts.totalMemBytes);
   const idleMs = opts.idleMs ?? AGENT_PREWARM_IDLE_MS;
   const warm = new Map<string, unknown>();
   const starting = new Map<string, Promise<AgentPrewarmOutcome>>();
@@ -119,7 +113,7 @@ export function createAgentPrewarmer(
           return 'started';
         }
         arm(sessionId);
-        deps.log.info('agent prewarm started', { sessionId, warm: warm.size });
+        deps.log.info('agent prewarm started', { sessionId, warm: warm.size, maxWarm });
         while (warm.size > maxWarm) {
           const oldest = warm.keys().next().value;
           if (oldest === undefined || oldest === sessionId) break;
@@ -143,6 +137,9 @@ export function createAgentPrewarmer(
     },
     warmSessionIds(): string[] {
       return [...warm.keys()];
+    },
+    maxWarm(): number {
+      return maxWarm;
     },
   };
 }
