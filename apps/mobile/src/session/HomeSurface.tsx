@@ -418,6 +418,7 @@ import {
   useSessionRunning,
 } from '@/session/remoteSessionStore';
 import { mapContentEqual } from '@/utils/valueEquality';
+import { useHomeDeviceModels } from './homeDeviceModels';
 import { homeRowPropsEqual } from './homeRowPropsEqual';
 import { useStableValue } from '@/utils/useStableValue';
 import { useMinuteNow } from '@/utils/useMinuteNow';
@@ -2347,14 +2348,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => toDeviceListItems(visibleDevices, Date.now(), revokedDevices),
     [visibleDevices, i18nInstance.resolvedLanguage, revokedDevices],
   );
-  const deviceModels = useMemo(() => deviceRows.map((item) => ({
-    canOpen: item.canOpen,
-    deviceId: item.device.deviceId,
-    name: item.device.name,
-    state: item.state,
-    statusDetail: item.statusDetail,
-    statusLabel: item.statusLabel,
-  })), [deviceRows]);
+  const deviceModels = useHomeDeviceModels(deviceRows);
   useEffect(() => {
     const policy = homeDeviceRosterPublisher.canPublish(
       accountGeneration,
