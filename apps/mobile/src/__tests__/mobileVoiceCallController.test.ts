@@ -419,6 +419,161 @@ describe('MobileVoiceCallController', () => {
     });
   });
 
+  describe('capture lost while muted', () => {
+    const configChanged = () => new Error('Realtime audio route configuration changed.');
+    const ops = (h: ReturnType<typeof makeHarness>) =>
+      h.invokes.map(({ args }) => (args?.[0] as { op: string }).op);
+
+    it('stays stopped while muted and reopens capture once after unmute', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      await h.controller.toggleMute();
+      const lost = h.getAudioCallbacks()!;
+      for (let index = 0; index < 4; index++) lost.onError(configChanged());
+      lost.onChunk(makePcmChunk(2560));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(h.getAudioStartCount()).toBe(1);
+      expect(ops(h)).not.toContain('audio');
+      expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', muted: true, error: null });
+
+      await h.controller.toggleMute();
+      expect(h.audioHandle.setCaptureMuted).not.toHaveBeenCalledWith(false);
+      expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+      lost.onError(configChanged());
+      lost.onChunk(makePcmChunk(2560));
+      await vi.advanceTimersByTimeAsync(60);
+      lost.onError(configChanged());
+      lost.onChunk(makePcmChunk(2560));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.getAudioStartCount()).toBe(2);
+      expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+      expect(ops(h)).not.toContain('audio');
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      await Promise.resolve();
+      expect(ops(h)).toContain('audio');
+      expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', muted: false, error: null });
+    });
+
+    it('defers recovery across repeated muting without spending an attempt on a skipped start', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      await h.controller.toggleMute();
+      h.getAudioCallbacks()!.onError(configChanged());
+      for (let index = 0; index < 4; index++) {
+        await h.controller.toggleMute();
+        await vi.advanceTimersByTimeAsync(20);
+        await h.controller.toggleMute();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(h.getAudioStartCount()).toBe(1);
+      }
+      await h.controller.toggleMute();
+      await vi.advanceTimersByTimeAsync(60);
+      expect(h.getAudioStartCount()).toBe(2);
+      expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', muted: false, error: null });
+    });
+
+    it('keeps the existing limit when capture is lost under every mute', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      for (let index = 0; index < 3; index++) {
+        await h.controller.toggleMute();
+        h.getAudioCallbacks()!.onError(configChanged());
+        await h.controller.toggleMute();
+        await vi.advanceTimersByTimeAsync(60);
+      }
+      expect(h.getAudioStartCount()).toBe(3);
+      expect(h.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'microphone' });
+      expect(ops(h).filter((op) => op === 'end')).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('recovers a loss reported while the unmute request is still pending', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      await h.controller.toggleMute();
+      const accepted = Promise.withResolvers<{ ok: boolean }>();
+      h.invokeImpl.mockReturnValueOnce(accepted.promise);
+      const unmute = h.controller.toggleMute();
+      h.getAudioCallbacks()!.onError(configChanged());
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.getAudioStartCount()).toBe(1);
+      accepted.resolve({ ok: true });
+      await unmute;
+      await vi.advanceTimersByTimeAsync(60);
+      expect(h.getAudioStartCount()).toBe(2);
+    });
+
+    it.each([false, true])('handles a loss during a reopen when unmuted before its receipt=%s', async (unmuteFirst) => {
+      const h = makeHarness();
+      await h.controller.start();
+      const reopened = Promise.withResolvers<MobileVoiceCallAudioHandle>();
+      let reopening!: AudioCallbacks;
+      h.startAudioImpl.mockImplementationOnce((opts) => {
+        reopening = opts;
+        return reopened.promise;
+      });
+      h.getAudioCallbacks()!.onError(configChanged());
+      await vi.advanceTimersByTimeAsync(60);
+      await h.controller.toggleMute();
+      reopening.onError(configChanged());
+      if (unmuteFirst) await h.controller.toggleMute();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.startAudioImpl).toHaveBeenCalledTimes(2);
+      reopened.resolve({ ...h.audioHandle, stop: vi.fn(async () => undefined) });
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (!unmuteFirst) {
+        expect(h.startAudioImpl).toHaveBeenCalledTimes(2);
+        await h.controller.toggleMute();
+        await vi.advanceTimersByTimeAsync(60);
+      }
+      expect(h.startAudioImpl).toHaveBeenCalledTimes(3);
+      expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', muted: false, error: null });
+    });
+
+    it('refuses a queued reopen that is muted before native capture starts', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      const released = Promise.withResolvers<void>();
+      const nativeStart = vi.fn();
+      h.startAudioImpl.mockImplementationOnce(async ({ canStart }) => {
+        await released.promise;
+        if (!canStart?.()) throw new Error('call_ended');
+        nativeStart();
+        return h.audioHandle;
+      });
+      h.getAudioCallbacks()!.onError(configChanged());
+      await vi.advanceTimersByTimeAsync(60);
+      await h.controller.toggleMute();
+      released.resolve();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(nativeStart).not.toHaveBeenCalled();
+      expect(h.startAudioImpl).toHaveBeenCalledTimes(2);
+      await h.controller.toggleMute();
+      await vi.advanceTimersByTimeAsync(60);
+      expect(h.startAudioImpl).toHaveBeenCalledTimes(3);
+      expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', muted: false, error: null });
+    });
+
+    it.each(['end', 'pauseForBackground'] as const)('drops the deferred recovery on %s and isolates the next call', async (leave) => {
+      const h = makeHarness();
+      await h.controller.start();
+      await h.controller.toggleMute();
+      const lost = h.getAudioCallbacks()!;
+      lost.onError(configChanged());
+      await h.controller[leave]();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.getAudioStartCount()).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      await h.controller.start();
+      await h.controller.toggleMute();
+      lost.onError(configChanged());
+      await h.controller.toggleMute();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.getAudioStartCount()).toBe(2);
+      expect(h.audioHandle.setCaptureMuted).toHaveBeenLastCalledWith(false);
+    });
+  });
+
   it.each([false, true])('recovers failed playback while muted=%s without retaining the active item', async (muted) => {
     const h = makeHarness();
     await h.controller.start();
