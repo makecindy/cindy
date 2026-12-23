@@ -367,6 +367,7 @@ import {
   DEFAULT_DRAFT_SESSION_TITLE,
   deriveOptimisticSessionTitle,
   normalizeAutoTitle,
+  titleRepeatsInput,
 } from '@cindy/maker-shared/session-title';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -9279,7 +9280,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 await window.electronAPI.deviceLink.invoke(
                   deviceId,
                   'local-db:sessions:patch-meta',
-                  [remoteSessionId, { title: placeholderTitle }],
+                  // Older receivers validate patch keys and ignore the trailing argument.
+                  [remoteSessionId, { title: placeholderTitle }, { titleRepeatsInput: true }],
                 );
               } catch {
               }
@@ -9306,6 +9308,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:patch-meta', [
                 remoteSessionId,
                 { title },
+                { titleRepeatsInput: titleRepeatsInput(title, objective) },
               ]);
             } catch {
             }

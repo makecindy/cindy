@@ -298,6 +298,21 @@ describe('sessionService.patchMeta routing', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it('identifies an explicit rename on a remote session', async () => {
+    const update = vi.fn(async () => ({ id: 'session-1' }));
+    const { invoke } = stub(update);
+    stickyOrigin.get.mockReturnValue('device-a');
+    const service = await loadSessionService();
+
+    await service.patchMeta('session-1', { title: 'New title' });
+
+    expect(invoke).toHaveBeenCalledWith('device-a', 'local-db:sessions:patch-meta', [
+      'session-1',
+      { title: 'New title' },
+      { titleRepeatsInput: false },
+    ]);
+  });
+
   it('still tunnels the other metadata writes for a sticky remote session', async () => {
     const update = vi.fn(async () => ({ id: 'session-1' }));
     const { invoke } = stub(update);

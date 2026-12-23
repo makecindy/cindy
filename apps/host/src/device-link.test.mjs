@@ -1965,6 +1965,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const archived = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'archived', pinnedAt: null }] });
   assert.deepEqual(archived, { ok: true, result: { id: 'task', status: 'archived', pinnedAt: null } });
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'archived', pinnedAt: null }, options: undefined });
+  const titled = await clients[0].invoke('host', {
+    channel: 'local-db:sessions:patch-meta',
+    args: ['task', { title: 'Draft title' }, { titleRepeatsInput: true }],
+  });
+  assert.deepEqual(titled, { ok: true, result: { id: 'task', title: 'Draft title' } });
+  assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Draft title' }, options: undefined });
   const deleted = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'deleted', deleteTarget: 'task' }] });
   assert.deepEqual(deleted, { ok: true, result: { id: 'task', status: 'deleted' } });
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'deleted' }, options: { deleteTarget: 'task' } });
