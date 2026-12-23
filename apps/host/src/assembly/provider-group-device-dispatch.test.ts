@@ -209,18 +209,23 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
     return realStarter(input);
   });
 
+  const scheduling: ProviderExecutionPorts['scheduling'] = {
+    onSubscriptionAccountsChanged: () => () => {},
+    readSubscriptionPoolScheduling: async () => null,
+    readSubscriptionPoolModelAvailability: async () => null,
+    prepareGroup: async () => {},
+    writeCooling() {},
+  };
   const ports: ProviderExecutionPorts = {
     profileDir: host.profile, admission: () => host.lease, held: () => state.held,
-    holdGeneration: () => state.generation, assertExclusiveWriter() {},
+    holdGeneration: () => state.generation, assertExclusiveWriter() {}, live: () => true,
     assertDeviceAuthorized() { assert.fail('local task has no controller'); },
-    subscriptions: {
-      onSubscriptionAccountsChanged: () => () => {},
-      readSubscriptionPoolScheduling: async () => null,
-      readSubscriptionPoolModelAvailability: async () => null,
-    },
-    prepareGroup: async (_, check) => check(), isRunning: () => false, storage,
-    createRuntime: input => createHostProviderGroupRuntime({
-      ...input, pluginGroups: null, ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending,
+    isMakerTurnRunning: () => false, storage, scheduling,
+    locator: { resolveImplicitProvider: async () => null },
+    rebalance: { plan: async () => null, failed() {} },
+    runtime: createHostProviderGroupRuntime({
+      groups: storage.groups, listBindings: storage.bindings.listProviderGroupBindings, scheduling,
+      pluginGroups: null, ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending,
       deviceLink: () => worker, listLocalProviders: async () => [claude('anthropic')],
       localDeviceName: () => 'fixture', localAppVersion: () => '9.9.9', deviceLinkEndpoint: () => 'https://link.invalid',
       readSubscriptionPoolUsage: async () => undefined,
