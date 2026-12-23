@@ -103,6 +103,37 @@ it('finds a renamed project without mixing devices and honors project filters', 
   expect(listConversationSearchProjects(sessions, undefined, aliases).map((p) => p.title)).toEqual(['Customer Portal', 'repo']);
 });
 
+it.each([false, true])('finds legacy group tasks by their Buddy project alias (reachable: %s)', async (reachable) => {
+  const task = session({
+    id: 'group', title: 'Planning', source: 'bot', workspaceKind: 'dialogue',
+    workingDir: '/group-repo', projectDir: '/group-repo',
+    companion: { id: 'buddy', role: 'group', taskProjectDir: '/home/bots/buddy/workspace' },
+  });
+  const projectAliases = new Map([['dev-a', {
+    platform: 'darwin',
+    aliases: [{ projectKey: 'local:/home/bots/buddy/workspace', alias: 'Customer Portal' }],
+  }]]);
+  const origins = ['dev-a', 'dev-b'].map((deviceId) => ({ deviceId, deviceName: deviceId, reachable }));
+  const cached = [
+    task,
+    { ...task, deviceLinkDeviceId: 'dev-b' },
+    session({ id: 'chat', title: 'Other', workspaceKind: 'dialogue', workingDir: '/home/bots/buddy/workspace' }),
+  ];
+  const deps = {
+    invoke: vi.fn(async () => indexedPage([])) as ConversationSearchInvoke,
+    getCachedSessions: () => cached,
+    projectAliases,
+  };
+  const project = listConversationSearchProjects([task], undefined, projectAliases)[0]!;
+  expect(project.title).toBe('Customer Portal');
+  const find = (query: string, workingDirs?: string[]) =>
+    searchConversationsAcrossDevices(origins, { query, filters: { workingDirs } }, deps);
+  const page = await find('customer', [project.workingDir]);
+  expect(page.results.map(({ session }) => [session.deviceLinkDeviceId, session.id])).toEqual([['dev-a', 'group']]);
+  expect((await find('customer', ['/group-repo'])).results).toEqual([]);
+  expect((await find('"Customer Portal"')).results).toEqual([]);
+});
+
 it('keeps old group tasks in the Buddy project during cached search', () => {
   const task = session({ id: 'group', title: 'Group needle', source: 'bot',
     workingDir: '/group-repo', projectDir: '/group-repo', workspaceKind: 'dialogue',

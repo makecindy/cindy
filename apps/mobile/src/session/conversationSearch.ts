@@ -148,7 +148,8 @@ function mergeDevicePages(
     const existingKeys = new Set(present.flatMap((page) => page.results.map(conversationSearchResultKey)));
     const aliasMatches = deps.getCachedSessions().filter((session) =>
       !existingKeys.has(conversationSearchSessionCacheKey(session)) &&
-      session.workspaceKind === 'project' && resolveProjectAliasForSessions([session], deps.projectAliases)
+      (session.companion?.taskProjectDir || session.workspaceKind === 'project') &&
+      resolveProjectAliasForSessions([session], deps.projectAliases)
         ?.toLowerCase().includes(query.toLowerCase()));
     for (const origin of origins) present.push(searchCachedDeviceSessions(
       origin, requestForOrigin(origin, keywordRequest), aliasMatches, deps.projectAliases,
