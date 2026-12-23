@@ -12536,7 +12536,7 @@
     "confirm": "續",
     "migrating": "方遷資料，請稍候…",
     "failedTitle": "遷移未畢",
-    "failedDescription": "此番資料遷移未能完成。君仍可續用 {{appName}}，下次登入時將自動再試。",
+    "failedDescription": "此番資料遷移未能完成。君仍可續用 {{appName}}。",
     "continueUsing": "續用",
     "stage": {
       "db": "方遷資料庫…",

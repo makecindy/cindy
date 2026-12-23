@@ -12536,7 +12536,7 @@
     "confirm": "続行",
     "migrating": "データを移行しています。しばらくお待ちください…",
     "failedTitle": "移行が完了しませんでした",
-    "failedDescription": "今回はデータ移行を完了できませんでした。{{appName}} はそのまま利用できます。次回のログイン時に自動的に再試行されます。",
+    "failedDescription": "今回はデータ移行を完了できませんでした。{{appName}} はそのまま利用できます。",
     "continueUsing": "このまま使う",
     "stage": {
       "db": "データベースを移行しています…",

@@ -12599,7 +12599,7 @@
     "confirm": "Continue",
     "migrating": "Migrating data…",
     "failedTitle": "Migration incomplete",
-    "failedDescription": "The data migration could not be completed this time. You can keep using {{appName}} — it will retry automatically the next time you sign in.",
+    "failedDescription": "The data migration could not be completed this time. You can keep using {{appName}}.",
     "continueUsing": "Continue Using",
     "stage": {
       "db": "Migrating database…",

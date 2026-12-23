@@ -12600,7 +12600,7 @@
     "confirm": "Weiter",
     "migrating": "Daten werden migriert, bitte warten…",
     "failedTitle": "Migration unvollständig",
-    "failedDescription": "Die Datenmigration konnte diesmal nicht abgeschlossen werden. Du kannst {{appName}} weiter nutzen — bei deiner nächsten Anmeldung wird die Migration automatisch erneut versucht.",
+    "failedDescription": "Die Datenmigration konnte diesmal nicht abgeschlossen werden. Du kannst {{appName}} weiter nutzen.",
     "continueUsing": "Weiterverwenden",
     "stage": {
       "db": "Datenbank wird migriert…",

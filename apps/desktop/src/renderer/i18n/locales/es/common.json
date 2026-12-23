@@ -12703,7 +12703,7 @@
     "confirm": "Continuar",
     "migrating": "Migrando datos, espera…",
     "failedTitle": "Migración incompleta",
-    "failedDescription": "No se pudo completar la migración de datos esta vez. Puedes seguir usando {{appName}}; se volverá a intentar automáticamente la próxima vez que inicies sesión.",
+    "failedDescription": "No se pudo completar la migración de datos esta vez. Puedes seguir usando {{appName}}.",
     "continueUsing": "Seguir usando",
     "stage": {
       "db": "Migrando la base de datos…",

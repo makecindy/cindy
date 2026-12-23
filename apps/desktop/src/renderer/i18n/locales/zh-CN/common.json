@@ -12536,7 +12536,7 @@
     "confirm": "继续",
     "migrating": "正在迁移数据，请稍候…",
     "failedTitle": "迁移未完成",
-    "failedDescription": "本次数据迁移未能完成。你可以继续使用 {{appName}}，下次登录时会自动重试。",
+    "failedDescription": "本次数据迁移未能完成。你可以继续使用 {{appName}}。",
     "continueUsing": "继续使用",
     "stage": {
       "db": "正在迁移数据库…",

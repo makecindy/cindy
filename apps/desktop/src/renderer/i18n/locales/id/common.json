@@ -12583,7 +12583,7 @@
     "confirm": "Lanjutkan",
     "migrating": "Memigrasikan data, mohon tunggu…",
     "failedTitle": "Migrasi belum selesai",
-    "failedDescription": "Migrasi data kali ini belum bisa diselesaikan. Kamu bisa tetap memakai {{appName}}; migrasi akan dicoba ulang otomatis saat kamu masuk lagi.",
+    "failedDescription": "Migrasi data kali ini belum bisa diselesaikan. Kamu bisa tetap memakai {{appName}}.",
     "continueUsing": "Lanjut menggunakan",
     "stage": {
       "db": "Memindahkan basis data…",
