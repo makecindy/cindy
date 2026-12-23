@@ -5,6 +5,7 @@ import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newS
 import type { remoteSessionStore } from "./remoteSessionStore";
 import {
   canDiscardUncreatedSession,
+  canRefineDurableOutboxText,
   createDurableOutbox,
   hasUncreatedHostSession,
   isDurableHistoryAnchor,
@@ -215,7 +216,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       attempted.add(record);
     };
     const applyRefinedText = async (): Promise<boolean> => {
-      if (!isDurableOutboxUnsent(record)) {
+      if (!canRefineDurableOutboxText(record)) {
         settleLateVoiceRefinement(record.item.clientId);
         return false;
       }
@@ -455,6 +456,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           return await retireDeletedSession();
         }
         if (outcome.kind === 'archived') {
+          settleLateVoiceRefinement(record.item.clientId);
           await update({
             creation: {
               ...record.creation!,
@@ -468,6 +470,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           return;
         }
         if (outcome.kind === 'accepted') {
+          settleLateVoiceRefinement(record.item.clientId);
           if (outcome.projection) applyAtomicProjection(outcome.projection);
           await deps.accepted?.(record);
           await update({
