@@ -566,6 +566,7 @@ import { desktopProviderUseResumed, startDesktopProviderUse } from '../provider-
 import type { AgentMeta, Session as RendererSession } from '../../renderer/lib/ccAgent.types';
 import {
   deriveAutoTitleSeed,
+  getAgentInputAttachmentBlockType,
   isAutomaticInputOriginKind,
   normalizeAgentInputClearBoundaryMs,
   sanitizeSessionRefDevices,
@@ -1776,6 +1777,8 @@ import {
   hydrateSessionProvider,
   setSessionProvider,
 } from '../maker-host/session-provider-store.js';
+import { isTextOnlyCodexRoute } from '../maker-host/sessionImageInputCore.js';
+import { createModelImageInputUnsupportedError } from '../../shared/inputError.js';
 import { getActiveCatalog, getXdGatewayModelAccessSnapshot, setDiscoveredProviderModels } from '../maker-host/active-catalog.js';
 import { createSilentGatewaySwitchForSend } from './silentGatewaySwitch.js';
 import { createSubscriptionFastPolicy } from '../maker-host/subscription-fast-policy.js';
@@ -22365,6 +22368,37 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return modelGroupAutoSwitchFor(config, selection);
   }
 
+  async function assertLocalCodexImageInput(sessionId: string, requestedRoute: unknown): Promise<void> {
+    const row = await getSessionRowSnapshot(sessionId);
+    if (row?.source !== 'desktop' || row.status !== 'active' || row.agentKind !== 'codex' || row.remoteHostId ||
+        row.agentDeviceId || row.orcaRole || row.orcaRemoteLead || isSessionSharedTaskActive(sessionId) ||
+        parseScheduledModelBaseline(row.scheduledModelBaseline)) return;
+    const control = getSessionRuntimeControlSnapshot(sessionId);
+    if (control.pending || agentSwitchPending.get(sessionId)) return;
+    const live = maker.getSession(sessionId);
+    const route = control.effectiveOverride ?? {
+      agentKind: live?.agentKind ?? row.agentKind,
+      model: live?.model ?? row.model,
+      providerId: hasSessionProvider(sessionId) ? getSessionProvider(sessionId) : row.providerId,
+      agentDeviceId: row.agentDeviceId,
+    };
+    if (route.agentKind !== 'codex' || route.agentDeviceId || !route.model || !route.providerId) return;
+    if (requestedRoute && typeof requestedRoute === 'object' &&
+        (('agentKind' in requestedRoute && requestedRoute.agentKind !== route.agentKind) ||
+         ('model' in requestedRoute && requestedRoute.model !== route.model) ||
+         ('providerId' in requestedRoute && requestedRoute.providerId !== route.providerId) ||
+         ('remoteHostId' in requestedRoute && requestedRoute.remoteHostId))) return;
+    if (!isTextOnlyCodexRoute({
+      sessionId, providerId: route.providerId, model: route.model, catalog: getActiveCatalog(),
+    })) return;
+    await agentSwitchPending.restore?.(sessionId);
+    if (agentSwitchPending.get(sessionId) ||
+        await activeModelGroupBinding(sessionId, row) ||
+        getSessionRuntimeControlSnapshot(sessionId).generation !== control.generation ||
+        agentSwitchPending.get(sessionId)) return;
+    throwIpcError('PRECONDITION_FAILED', createModelImageInputUnsupportedError().message);
+  }
+
   async function activeModelGroupBinding(sessionId: string, row: {
     source?: string | null; agentKind?: string | null; model?: string | null; providerId?: string | null; agentDeviceId?: string | null; scheduledModelBaseline?: string | null;
   }) {
@@ -25409,6 +25443,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const owner = getCurrentDbClientSnapshot();
         await withSessionPermissionChange(sessionId, async () => undefined);
         if (!owner || owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+        if (!isDeviceLinkInvoke() && message && typeof message === 'object' &&
+            'type' in message && message.type === 'user' && 'content' in message &&
+            Array.isArray(message.content) && message.content.some(block => block?.type === 'image')) {
+          await assertLocalCodexImageInput(sessionId, createOpts);
+          if (owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+        }
         return sendToAgentAccepted(
           sessionId,
           message,
@@ -27441,6 +27481,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       if (!isPluginInput && !isAutomaticInputOriginKind(parsed.origin?.kind)) {
         noteStartupUserInput(sid, parsed.text, parsed.clientId);
+      }
+      if (!deviceLinkInvoke && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
+          Array.isArray(parsed.files) && parsed.files.some(file => file?.category === 'image' &&
+            typeof file.ext === 'string' && getAgentInputAttachmentBlockType(file.category, file.ext) === 'image')) {
+        await assertLocalCodexImageInput(sid, parsed.createOpts);
+        assertCurrentInputGeneration();
       }
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
