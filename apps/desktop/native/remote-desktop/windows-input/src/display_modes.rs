@@ -62,6 +62,7 @@ pub struct DisplayEntry {
 struct DisplaySnapshot {
     displays: Vec<DisplayEntry>,
     unavailable_names: Vec<String>,
+    invalid_devices: Vec<Device>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,6 +188,7 @@ fn snapshot_displays_with_failures(
 ) -> Result<DisplaySnapshot, &'static str> {
     let mut displays = Vec::new();
     let mut unavailable_names = Vec::new();
+    let mut invalid_devices = Vec::new();
     let mut attached_displays = 0;
     for index in 0..128 {
         let Some(entry) = device_at_fn(index) else {
@@ -196,7 +198,7 @@ fn snapshot_displays_with_failures(
             if displays.is_empty() {
                 return Err("no healthy displays");
             }
-            return Ok(DisplaySnapshot { displays, unavailable_names });
+            return Ok(DisplaySnapshot { displays, unavailable_names, invalid_devices });
         };
         if entry.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0
             || entry.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER_FLAG != 0
@@ -206,6 +208,7 @@ fn snapshot_displays_with_failures(
         attached_displays += 1;
         let device = entry.DeviceName;
         let Some(name) = decode_device_name(&device) else {
+            invalid_devices.push(device);
             continue;
         };
         let Some(current) = read_fn(&device, ENUM_CURRENT_SETTINGS) else {
@@ -935,6 +938,29 @@ mod tests {
         assert_eq!(snapshot.displays.len(), 1);
         assert_eq!(snapshot.displays[0].name, r"\\.\DISPLAY1");
         assert_eq!(snapshot.unavailable_names, vec![r"\\.\DISPLAY2"]);
+        assert_eq!(snapshot.invalid_devices, vec![invalid_name.DeviceName]);
+    }
+
+    #[test]
+    fn snapshot_displays_detects_invalid_device_identity_changes() {
+        let healthy = DisplayEntry {
+            name: r"\\.\DISPLAY1".into(),
+            device: device_named(r"\\.\DISPLAY1"),
+            current: mode(1920, 1080, 60),
+            registry: None,
+        };
+        let before = DisplaySnapshot {
+            displays: vec![healthy.clone()],
+            unavailable_names: Vec::new(),
+            invalid_devices: vec![device_named("BROKEN-A")],
+        };
+        let after = DisplaySnapshot {
+            displays: vec![healthy],
+            unavailable_names: Vec::new(),
+            invalid_devices: vec![device_named("BROKEN-B")],
+        };
+
+        assert_ne!(before, after);
     }
 
     #[test]
@@ -963,6 +989,7 @@ mod tests {
         let unavailable = DisplaySnapshot {
             displays: vec![entry(r"\\.\DISPLAY1")],
             unavailable_names: vec![r"\\.\DISPLAY1".into()],
+            invalid_devices: Vec::new(),
         };
         assert_eq!(
             find_display_by_name(&unavailable, r"\\.\display1"),
@@ -972,6 +999,7 @@ mod tests {
         let ambiguous = DisplaySnapshot {
             displays: vec![entry(r"\\.\DISPLAY1"), entry(r"\\.\DISPLAY1")],
             unavailable_names: Vec::new(),
+            invalid_devices: Vec::new(),
         };
         assert_eq!(
             find_display_by_name(&ambiguous, r"\\.\DISPLAY1"),
