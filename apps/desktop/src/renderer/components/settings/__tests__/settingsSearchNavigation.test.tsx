@@ -7,6 +7,8 @@ import { useSettingDefinition } from '../useSettingDefinition';
 import { additionalSettings } from '../AdditionalSettings.settings-search';
 import { LinkOpenSection } from '../LinkOpenSection';
 import { personalizationDetailsSettings } from '../PersonalizationDetails.settings-search';
+import { resolveSettingsSearchEntry } from '../settingsSearchCatalog';
+import { MEDIA_PREVIEW_OPEN_SETTINGS_SECTION } from '@/hooks/useMediaPreviewOpenPreference';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
@@ -83,6 +85,9 @@ describe('settings definition and navigation', () => {
     expect(web.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.options.external');
     expect(local.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.options.sidebar');
     expect(preview.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.preview.options.modal');
+    expect(resolveSettingsSearchEntry('personalization', MEDIA_PREVIEW_OPEN_SETTINGS_SECTION)).toBe(
+      personalizationDetailsSettings.linkOpenPreviewLabel,
+    );
   });
   it('follows late layout growth but yields immediately to user scrolling', () => {
     const view = render(<Page ready />);

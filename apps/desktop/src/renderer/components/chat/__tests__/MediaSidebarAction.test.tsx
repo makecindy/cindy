@@ -348,3 +348,29 @@ it('retains modal preview for line-qualified text references even when preferenc
   expect(closeDoc).not.toHaveBeenCalled();
   expect(getBucket('s').tabs).toEqual([]);
 });
+
+it('shows a one-time actionable toast to open preview settings on first manual sidebar open', async () => {
+  const info = vi.spyOn(toast, 'info').mockReturnValue('tip');
+  window.location.hash = '#/chat/s';
+
+  const first = render(
+    <ImageLightbox sessionId="s" src={image.src} filename={image.name} onClose={vi.fn()} />,
+    { wrapper: Tooltip.Provider },
+  );
+  fireEvent.click(screen.getByRole('button', { name: sidebarLabel() }));
+  await waitFor(() => expect(info).toHaveBeenCalledOnce());
+  const [message, options] = info.mock.calls[0] as [string, { action?: { label: string; onClick: () => void } }];
+  expect(message).toBe(i18n.t('chat.markdownRenderer.sidebarPreviewSettingHint'));
+  expect(options.action?.label).toBe(i18n.t('chat.markdownRenderer.openPreviewSettings'));
+  options.action?.onClick();
+  expect(window.location.hash).toBe('#/settings?tab=personalization&section=settings.linkOpen.preview.label');
+  first.unmount();
+
+  render(
+    <ImageLightbox sessionId="s" src="cindy-media://blobs/second.png" filename="second.png" onClose={vi.fn()} />,
+    { wrapper: Tooltip.Provider },
+  );
+  fireEvent.click(screen.getByRole('button', { name: sidebarLabel() }));
+  await waitFor(() => expect(getBucket('s').tabs).toHaveLength(2));
+  expect(info).toHaveBeenCalledOnce();
+});

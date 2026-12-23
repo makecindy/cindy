@@ -186,19 +186,21 @@ const PREVIEW_BUTTON_CLASS =
 
 export function PreviewButton({
   label,
+  tip,
   onClick,
   disabled,
   children,
   keepPointerFocus,
 }: {
   label: string;
+  tip?: ReactNode;
   onClick: () => void;
   disabled?: boolean;
   children: ReactNode;
   keepPointerFocus?: boolean;
 }) {
   return (
-    <Tip text={label}>
+    <Tip text={tip ?? label}>
       <button
         type="button"
         aria-label={label}

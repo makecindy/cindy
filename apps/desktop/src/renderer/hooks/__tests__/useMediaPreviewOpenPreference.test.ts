@@ -5,8 +5,12 @@ import { act, renderHook } from '@testing-library/react';
 
 import {
   _resetMediaPreviewOpenPreferenceForTests,
+  consumeMediaPreviewSidebarTip,
   getMediaPreviewOpenPreference,
+  MEDIA_PREVIEW_OPEN_SETTINGS_HASH,
   MEDIA_PREVIEW_OPEN_STORAGE_KEY,
+  MEDIA_PREVIEW_SIDEBAR_TIP_STORAGE_KEY,
+  openMediaPreviewOpenSettings,
   useMediaPreviewOpenPreference,
 } from '../useMediaPreviewOpenPreference';
 
@@ -50,5 +54,25 @@ describe('useMediaPreviewOpenPreference', () => {
       window.dispatchEvent(new StorageEvent('storage', { key: MEDIA_PREVIEW_OPEN_STORAGE_KEY }));
     });
     expect(second.result.current.preference).toBe('modal');
+  });
+
+  it('consumes the one-time sidebar setting tip once and skips it once customized', () => {
+    expect(consumeMediaPreviewSidebarTip()).toBe(true);
+    expect(localStorage.getItem(MEDIA_PREVIEW_SIDEBAR_TIP_STORAGE_KEY)).toBe('1');
+    expect(consumeMediaPreviewSidebarTip()).toBe(false);
+
+    _resetMediaPreviewOpenPreferenceForTests();
+    expect(consumeMediaPreviewSidebarTip()).toBe(false);
+
+    localStorage.clear();
+    _resetMediaPreviewOpenPreferenceForTests();
+    const { result } = renderHook(() => useMediaPreviewOpenPreference());
+    act(() => result.current.setPreference('sidebar'));
+    expect(consumeMediaPreviewSidebarTip()).toBe(false);
+    act(() => result.current.setPreference('modal'));
+    expect(consumeMediaPreviewSidebarTip()).toBe(false);
+
+    openMediaPreviewOpenSettings();
+    expect(window.location.hash).toBe(MEDIA_PREVIEW_OPEN_SETTINGS_HASH);
   });
 });

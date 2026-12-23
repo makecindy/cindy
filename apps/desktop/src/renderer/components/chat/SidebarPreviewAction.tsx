@@ -4,8 +4,14 @@ import { useTranslation } from 'react-i18next';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { sidebarTabLimitMessageKey } from '@/features/right-sidebar/lib/sidebarTabLimit';
+import {
+  consumeMediaPreviewSidebarTip,
+  openMediaPreviewOpenSettings,
+} from '@/hooks/useMediaPreviewOpenPreference';
 import { toast } from '@/lib/toast';
 import { PreviewButton } from './PreviewChrome';
+
+const SIDEBAR_SETTING_HINT_DURATION_MS = 6000;
 
 type SidebarPreviewErrorKey =
   | 'rightSidebar.tabs.addFailed'
@@ -83,6 +89,7 @@ export function SidebarPreviewAction({ menuItem, open, onOpened, errorKey = 'rig
   errorKey?: SidebarPreviewErrorKey;
 }) {
   const { t } = useTranslation();
+  const disabled = useAutoSidebarPreviewDisabled();
   const [pending, setPending] = useState(false);
   const opening = useRef(false);
   const activate = async () => {
@@ -94,8 +101,21 @@ export function SidebarPreviewAction({ menuItem, open, onOpened, errorKey = 'rig
     try {
       const opened = await open(isCurrent);
       if (!isCurrent() || opened === undefined) return;
-      if (opened) onOpened?.();
-      else toast.error(t(errorKey));
+      if (opened) {
+        onOpened?.();
+        if (!disabled && consumeMediaPreviewSidebarTip()) {
+          toast.info(t('chat.markdownRenderer.sidebarPreviewSettingHint'), {
+            duration: SIDEBAR_SETTING_HINT_DURATION_MS,
+            pauseOnHover: true,
+            action: {
+              label: t('chat.markdownRenderer.openPreviewSettings'),
+              onClick: openMediaPreviewOpenSettings,
+            },
+          });
+        }
+      } else {
+        toast.error(t(errorKey));
+      }
     } catch (error) {
       if (isCurrent()) toast.error(t(sidebarTabLimitMessageKey(error) ?? errorKey));
     } finally {
@@ -111,7 +131,12 @@ export function SidebarPreviewAction({ menuItem, open, onOpened, errorKey = 'rig
       {label}
     </DropdownMenuItem>
   ) : (
-    <PreviewButton label={label} disabled={pending} onClick={() => void activate()}>
+    <PreviewButton
+      label={label}
+      tip={t('chat.markdownRenderer.openInSidebarBrowserTip')}
+      disabled={pending}
+      onClick={() => void activate()}
+    >
       <PanelRightOpen className="h-4 w-4" />
     </PreviewButton>
   );
