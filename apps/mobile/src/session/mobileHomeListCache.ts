@@ -18,6 +18,7 @@ import {
 import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import type { RemoteSession } from '@/session/types';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
+import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 
 const STORAGE_KEY_PREFIX = 'xdt.mobileHomeListCache.v2.';
 const LEGACY_STORAGE_KEY = 'xdt.mobileHomeListCache.v1';
@@ -28,11 +29,18 @@ export const MAX_CACHED_HOME_LIST_BYTES = 512 * 1024;
 const SHRINK_STEPS = [MAX_CACHED_HOME_SESSIONS_PER_DEVICE, 40, 15] as const;
 const HOME_LIST_PERSIST_DEBOUNCE_MS = 1200;
 
+export interface CachedHomeFollowUp {
+  sessionId: string;
+  scheduleId: string;
+  scheduleName: string;
+}
+
 export interface CachedHomeDeviceSnapshot {
   deviceId: string;
   deviceName: string;
   projectAliases?: import('@cindy/maker-shared/project-alias-sync').CachedProjectAliases;
   sessions: RemoteSession[];
+  followUps?: CachedHomeFollowUp[];
 }
 
 type StoredHomeListCache = {
@@ -215,6 +223,7 @@ async function writeHomeListSnapshot(userId: string, sessions: readonly RemoteSe
   const grouped = groupSessionsByDevice(sessions);
   for (const device of grouped) {
     device.projectAliases = projectAliasesForSessionList(projectAliasesForCache(userId, device.deviceId), device.sessions);
+    device.followUps = followUpsOwner === userId ? followUpsByDevice.get(device.deviceId) : undefined;
   }
   for (const perDeviceLimit of SHRINK_STEPS) {
     const devices = normalizeSnapshotDevices(grouped, perDeviceLimit);
@@ -255,6 +264,52 @@ const lastPersistedContentByUser = new Map<string, string>();
 export function rememberHomeDisplayOrder(userId: string, order: HomeDisplayOrder): void {
   displayOrderOwner = userId;
   displayOrder = normalizeHomeDisplayOrder(order);
+}
+
+let followUpsOwner = '';
+const followUpsByDevice = new Map<string, CachedHomeFollowUp[]>();
+
+function claimFollowUps(userId: string): void {
+  if (followUpsOwner === userId) return;
+  followUpsByDevice.clear();
+  followUpsOwner = userId;
+}
+
+export function rememberHomeFollowUps(
+  userId: string,
+  deviceId: string,
+  index: ReadonlyMap<string, RemoteSessionScheduleInfo>,
+): { changed: boolean; endedSessionIds: string[] } {
+  claimFollowUps(userId);
+  const previous = followUpsByDevice.get(deviceId) ?? [];
+  const next = normalizeFollowUps([...index].flatMap(([sessionId, info]) => (
+    info.hasActiveFollowUp ? [{ sessionId, scheduleId: info.scheduleId, scheduleName: info.scheduleName }] : []
+  )));
+  followUpsByDevice.set(deviceId, next);
+  const stillFollowed = new Set([...followUpsByDevice.values()].flatMap(items => items.map(item => item.sessionId)));
+  return {
+    changed: JSON.stringify(previous) !== JSON.stringify(next),
+    endedSessionIds: previous.map(item => item.sessionId).filter(id => !stillFollowed.has(id)),
+  };
+}
+
+export function restoreHomeFollowUps(
+  userId: string,
+  device: Pick<CachedHomeDeviceSnapshot, 'deviceId' | 'followUps'>,
+): Map<string, RemoteSessionScheduleInfo> {
+  claimFollowUps(userId);
+  const followUps = followUpsByDevice.get(device.deviceId) ?? device.followUps ?? [];
+  followUpsByDevice.set(device.deviceId, followUps);
+  return new Map(followUps.map(({ sessionId, scheduleId, scheduleName }) => [sessionId, {
+    scheduleId,
+    scheduleName,
+    hasActiveFollowUp: true,
+    allSchedulesStopped: false,
+    unreadRunIds: [],
+    unreadCount: 0,
+    running: false,
+    latestRunAt: 0,
+  }]));
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -304,6 +359,8 @@ function resetHomeListMemoryOnRouteChange(): void {
   prefetchedHomeList = null;
   displayOrderOwner = '';
   displayOrder = null;
+  followUpsOwner = '';
+  followUpsByDevice.clear();
   lastPersistedContentByUser.clear();
   if (persistTimer) {
     clearTimeout(persistTimer);
@@ -321,6 +378,8 @@ export async function clearCachedHomeListSnapshot(): Promise<void> {
   prefetchedHomeList = null;
   displayOrderOwner = '';
   displayOrder = null;
+  followUpsOwner = '';
+  followUpsByDevice.clear();
   lastPersistedContentByUser.clear();
   if (persistTimer) {
     clearTimeout(persistTimer);
@@ -373,11 +432,36 @@ function normalizeSnapshotDevices(
     const deviceName = typeof item.deviceName === 'string' && item.deviceName.trim()
       ? item.deviceName.trim()
       : deviceId;
-    devices.push({ deviceId, deviceName, sessions, projectAliases: cachedProjectAliases(item.projectAliases) });
+    const cachedIds = new Set(sessions.map(session => session.id));
+    const followUps = normalizeFollowUps(item.followUps)
+      .sort((a, b) => Number(cachedIds.has(b.sessionId)) - Number(cachedIds.has(a.sessionId)))
+      .slice(0, perDeviceLimit);
+    devices.push({
+      deviceId,
+      deviceName,
+      sessions,
+      projectAliases: cachedProjectAliases(item.projectAliases),
+      ...(followUps.length > 0 ? { followUps } : {}),
+    });
   }
   return devices
     .sort((a, b) => lastActivityTime(b.sessions[0]).localeCompare(lastActivityTime(a.sessions[0])))
     .slice(0, MAX_CACHED_HOME_DEVICES);
+}
+
+function normalizeFollowUps(input: unknown): CachedHomeFollowUp[] {
+  if (!Array.isArray(input)) return [];
+  const bySession = new Map<string, CachedHomeFollowUp>();
+  for (const item of input) {
+    if (!isRecord(item) || typeof item.sessionId !== 'string' || !item.sessionId) continue;
+    if (typeof item.scheduleId !== 'string' || !item.scheduleId || typeof item.scheduleName !== 'string') continue;
+    bySession.set(item.sessionId, {
+      sessionId: item.sessionId,
+      scheduleId: item.scheduleId,
+      scheduleName: truncateText(item.scheduleName),
+    });
+  }
+  return [...bySession.values()].sort((a, b) => (a.sessionId < b.sessionId ? -1 : 1));
 }
 
 function coerceCachedSession(item: unknown): RemoteSession | null {

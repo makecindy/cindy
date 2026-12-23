@@ -8,6 +8,7 @@ import { projectScheduleEvent } from '@cindy/maker-shared/schedule-events';
 import { applyRemoteScheduleTimingsToIndex, type RemoteScheduleTimingPatch } from '@/scheduler/remoteScheduleEvents';
 import { replaceSessionScheduleIndexEntries, scheduleIndexSessionIdsForDevice } from '@/session/scheduleIndex';
 import { reconcileMobileScheduleUnreadRuns } from '@/session/remoteReadReplay';
+import { rememberHomeFollowUps } from '@/session/mobileHomeListCache';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import { resolveConnectionBannerSyncActionVisibility, resolveConnectionBannerVisibility, resolveHomeConnectionFeedback } from '@/components/connectionBannerVisibility';
@@ -1165,6 +1166,7 @@ describe('Home list sync wiring', () => {
       loadDeviceSessionScheduleIndex: vi.fn(() => load), invoke: vi.fn(),
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },
       applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries, reconcileMobileScheduleUnreadRuns,
+      homeCacheUserId: 'test-owner', rememberHomeFollowUps, scheduleHomeListSnapshotPersist: vi.fn(),
       setScheduleIndex: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
     };
     const run = new Function(...Object.keys(bindings), code + '; return refreshDeviceScheduleIndex;')(...Object.values(bindings));

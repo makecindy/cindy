@@ -122,6 +122,30 @@ describe('mobileHomeListCache', () => {
     expect(sessions.find(row => row.id === 'ordinary')).not.toHaveProperty('sideChatPromoted');
   });
 
+  it('restores only which tasks are followed, never unread or running, and keeps accounts apart', async () => {
+    const { rememberHomeFollowUps, restoreHomeFollowUps, clearCachedHomeListSnapshot, __testing } = await import('@/session/mobileHomeListCache');
+    const live = { scheduleId: 'check', scheduleName: 'n'.repeat(500), unreadRunIds: ['run'], unreadCount: 1, running: true, latestRunAt: 5 };
+    const index = new Map([
+      ['followed', { ...live, hasActiveFollowUp: true }],
+      ['finished', { ...live, hasActiveFollowUp: false }],
+    ]);
+    const rows = [makeSession('followed', 'mac'), makeSession('finished', 'mac')];
+    expect(rememberHomeFollowUps(USER_ID, 'mac', index).changed).toBe(true);
+    expect(rememberHomeFollowUps(USER_ID, 'mac', index).changed).toBe(false);
+    await cacheHomeListSnapshot(USER_ID, rows);
+    expect(store.get(__testing.storageKeyForUser(USER_ID))).not.toContain('run');
+    await cacheHomeListSnapshot('user-2', rows);
+    expect((await getCachedHomeListSnapshot('user-2'))[0]).not.toHaveProperty('followUps');
+
+    const saved = store.get(__testing.storageKeyForUser(USER_ID))!;
+    await clearCachedHomeListSnapshot();
+    store.set(__testing.storageKeyForUser(USER_ID), saved);
+    const [device] = await getCachedHomeListSnapshot(USER_ID);
+    expect([...restoreHomeFollowUps(USER_ID, device)]).toEqual([['followed', expect.objectContaining({
+      hasActiveFollowUp: true, scheduleName: 'n'.repeat(240), running: false, unreadCount: 0, unreadRunIds: [],
+    })]]);
+  });
+
   it('round-trips a grouped device snapshot from a flat stamped session list', async () => {
     const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
 

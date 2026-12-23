@@ -384,6 +384,8 @@ import { homeNavigationOwner, useHomeMode } from '@/session/useHomeMode';
 import {
   getCachedHomeListState,
   rememberHomeDisplayOrder,
+  rememberHomeFollowUps,
+  restoreHomeFollowUps,
   scheduleHomeListSnapshotPersist,
 } from '@/session/mobileHomeListCache';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
@@ -1403,18 +1405,22 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeHistory)) return;
         const timings = remoteScheduleEventStore.getSnapshot(deviceId).scheduleTimings;
         reconcileMobileScheduleUnreadRuns(deviceId, nextIndex);
+        const followUps = rememberHomeFollowUps(homeCacheUserId, deviceId, nextIndex);
         setScheduleIndex((current) => replaceSessionScheduleIndexEntries(
           current,
-          sessionIds,
+          [...sessionIds, ...followUps.endedSessionIds],
           applyRemoteScheduleTimingsToIndex(nextIndex, timings),
         ));
+        if (followUps.changed) {
+          scheduleHomeListSnapshotPersist(homeCacheUserId, () => remoteSessionStore.getSessions());
+        }
         if (homeScheduleIndexDirtyRef.current.get(deviceId) === pendingSeq) {
           homeScheduleIndexDirtyRef.current.delete(deviceId);
         }
       })
       .catch(() => {
       });
-  }, [accountGeneration, invoke, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty, requestedListFilter]);
+  }, [accountGeneration, homeCacheUserId, invoke, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty, requestedListFilter]);
 
   const hydrateDeviceSessionsOnce = useCallback((
     device: DeviceView,
@@ -2005,15 +2011,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         setDisplayOrderSeed(snapshot.displayOrder);
       }
       let restored = false;
+      const followUps = new Map<string, RemoteSessionScheduleInfo>();
       for (const device of snapshot.devices) {
         const name = late ? allowed.get(device.deviceId) : device.deviceName;
         if (name === undefined) continue;
+        for (const [sessionId, info] of restoreHomeFollowUps(homeCacheUserId, device)) followUps.set(sessionId, info);
         const added = remoteSessionStore.hydrateDeviceSessionsIfEmpty(device.deviceId, name, device.sessions);
         if (late && !added) continue;
         if (device.projectAliases) hydrateRemoteProjectAliases(homeCacheUserId, device.deviceId, device.projectAliases);
         restored ||= added;
       }
-      if (late && restored) {
+      if (followUps.size > 0) setScheduleIndex((current) => new Map([...followUps, ...current]));
+      if (late && (restored || followUps.size > 0)) {
         scheduleHomeListSnapshotPersist(homeCacheUserId, () => remoteSessionStore.getSessions());
       }
     };
