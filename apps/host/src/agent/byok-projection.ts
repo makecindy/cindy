@@ -1,5 +1,6 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { byokCacheKey, parseByokCache } from '../../../desktop/src/main/model-access/byokCache.js';
+import type { ByokConnection } from '../../../desktop/src/main/model-access/byokSync.js';
 import { ownerStoragePrefix } from '../../../desktop/src/main/secrets/providerSecretOwnerKey.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { ByokStatus } from '../../../desktop/src/shared/modelAccess.js';
@@ -9,12 +10,18 @@ interface SnapshotSource {
   observeSnapshot(key: string, changed: () => void): () => void;
 }
 
+export interface HostByokMediaDirectory {
+  organizationId: string;
+  connections: readonly ByokConnection[];
+}
+
 export function createByokProjection(ownerId: string, store: SnapshotSource, now = Date.now) {
   let identity: object = {};
   let scope: string | null = null;
   let unwatch: (() => void) | undefined;
   let status: ByokStatus = { state: 'idle', providers: [] };
   let providers: ProviderView[] = [];
+  let media: HostByokMediaDirectory | null = null;
   let reread: (() => void) | undefined;
   let retryAt = Infinity;
   let delay = 5000;
@@ -37,6 +44,7 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
       unwatch = undefined;
       reread = undefined;
       providers = [];
+      media = null;
       retryAt = Infinity;
       delay = 5000;
       scope = next;
@@ -59,6 +67,7 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
           let nextStatus: ByokStatus = { state: 'idle', providers: [] };
           let expiry = Infinity;
           let nextProviders: ProviderView[] = [];
+          let nextMedia: HostByokMediaDirectory | null = null;
           let snapshotRead = false;
           try {
             const raw = await store.readSnapshot(key);
@@ -68,13 +77,16 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
               if (!saved) throw new Error();
               expiry = saved.expiresAt;
               const ready = new Set(saved.connections.map(entry => entry.provider.id));
-              nextProviders = saved.catalog.providers.map(({ id, name }) => ({
-                id, name, connected: false, source: 'organization', auth: { method: 'managed' },
+              nextProviders = saved.catalog.providers.map(({ id, name, mediaModels }) => ({
+                id, name, ...(mediaModels?.length ? { byokMediaModels: mediaModels } : {}),
+                connected: false, source: 'organization', auth: { method: 'managed' },
                 access: { kind: 'managed' }, agents: [], routing: {}, models: {},
               }));
               nextStatus.providers = saved.catalog.providers.map(({ id }) => ({
                 providerId: id, state: ready.has(id) ? 'ready' : 'unavailable',
               }));
+              const mediaConnections = saved.connections.filter(entry => entry.provider.mediaModels?.length);
+              if (mediaConnections.length) nextMedia = { organizationId: saved.catalog.organizationId, connections: mediaConnections };
             }
           } catch {
             nextStatus = { state: 'failed', providers: [] };
@@ -85,6 +97,7 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
               delay = Math.min(delay * 2, 60000);
             } else delay = 5000;
             providers = nextProviders;
+            media = nextMedia;
             expiresAt = expiry;
             status = nextStatus;
             loading = undefined;
@@ -104,6 +117,15 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
         if (Number.isFinite(retryAt)) onUnavailable?.();
         return fresh ? structuredClone(providers) : [];
       });
+    },
+    readMedia(): HostByokMediaDirectory | null {
+      if (now() >= retryAt) reread?.();
+      return scope && now() <= expiresAt ? media : null;
+    },
+    async refreshMedia(): Promise<void> {
+      const start = identity;
+      reread?.();
+      while (start === identity && loading) await loading.promise;
     },
     async sync() {
       throwIpcError('PRECONDITION_FAILED', 'Enterprise provider sync requires exclusive profile write access');
