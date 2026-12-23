@@ -121,7 +121,7 @@ export interface SubscriptionAccountUsage {
   codex?: {
     planType?: string;
     buckets: Record<string, SubscriptionCodexUsageBucket>;
-    credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null;
+    credits: { hasCredits: boolean; unlimited: boolean; balance: string | null; observedAtMs?: number | null } | null;
   };
 }
 export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig, 'lastConfirmedIdentity' | 'reloginIdentity' | 'linkedLogin' | 'longLivedToken'> {

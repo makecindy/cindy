@@ -49,6 +49,8 @@ import {
   readStoredAccountUsage,
   writeStoredAccountUsage,
 } from '../../desktop/src/main/usage/accountUsageStorage.ts';
+import { subscriptionPoolSources } from '../../desktop/src/main/menubar/collect.ts';
+import { projectProviderAccountUsage } from '../../desktop/src/main/quota-overview/providerAccountUsage.ts';
 import { decodeUsageDeviceRowsResponse } from '../../desktop/src/main/usage/usageDeviceRows.ts';
 import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.ts';
 import {
@@ -672,6 +674,28 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   const creditOnly = (await readDefaultSubscriptionPoolView(createdOpenAi)).accounts.find(a => a.id === pooledAccountId);
   assert.deepEqual(creditOnly.usage.codex, { buckets: {}, credits });
   assert.equal(creditOnly.usageUpdatedAt, updatedAt);
+  const now = Date.now();
+  for (const [reading, observedAt, status] of [
+    [{ ...credits, observedAtMs: now - 600_000 }, now - 600_000, 'stale'],
+    [{ ...credits, observedAtMs: null }, null, 'stale'],
+    [{ ...credits, observedAtMs: 'bad' }, null, 'stale'],
+    [{ ...credits, observedAtMs: now }, now, 'available'],
+    [credits, now, 'available'],
+  ]) {
+    await writeStoredAccountUsage('openai', pooledAccountId, {
+      updatedAt: now, credits: reading,
+      appServerBuckets: { codex: { updatedAt: now, primary: {
+        usedPercent: 27, windowMinutes: 300, resetsAt: Math.floor(now / 1000) + 3600,
+      } } },
+    });
+    const pool = await readDefaultSubscriptionPoolView(createdOpenAi);
+    const sources = subscriptionPoolSources({ id: createdOpenAi, subscriptionAccountPool: 'openai' }, pool, now);
+    const result = projectProviderAccountUsage(sources, createdOpenAi, now).accounts[0];
+    assert.equal(sources[0].quotaObservedAtMs, observedAt);
+    assert.equal(result.credits, 17);
+    assert.equal(result.windows[0].usedPercent, 27);
+    assert.equal(result.status, status);
+  }
   await writeStoredAccountUsage('openai', pooledAccountId, { credits: {}, updatedAt });
   const unknown = (await readDefaultSubscriptionPoolView(createdOpenAi)).accounts.find(a => a.id === pooledAccountId);
   assert.equal(unknown.usage, undefined);

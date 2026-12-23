@@ -388,6 +388,10 @@ function mapSubscriptionError(error: unknown, action: string, providerId: string
   );
 }
 
+function storedObservationTime(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown): SubscriptionAccountUsage | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   if (provider === 'anthropic') {
@@ -410,10 +414,11 @@ function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown)
       };
     }
   }
-  const { hasCredits, unlimited, balance = null } = codex.credits && typeof codex.credits === 'object'
+  const { hasCredits, unlimited, balance = null, observedAtMs } = codex.credits && typeof codex.credits === 'object'
     ? codex.credits as Record<string, unknown> : {};
   const credits = typeof hasCredits === 'boolean' && typeof unlimited === 'boolean' && (balance === null || typeof balance === 'string')
-    ? { hasCredits, unlimited, balance } : null;
+    ? { hasCredits, unlimited, balance, ...(observedAtMs === undefined ? {} : { observedAtMs: storedObservationTime(observedAtMs) }) }
+    : null;
   if (Object.keys(buckets).length === 0 && !credits) return undefined;
   return {
     codex: {
@@ -495,6 +500,7 @@ export async function readDefaultSubscriptionPoolView(
     const stored = await readSubscriptionUsageSnapshot(ref.kind, account.id, assertCurrent);
     assertCurrent();
     const usage = storedUsageToAccountUsage(ref.kind, stored);
+    const usageUpdatedAt = storedObservationTime(stored?.updatedAt);
     const accountDisconnected = Boolean(effectivePool.disconnected && accountProviderId(ref.kind, account.id) === ref.kind);
     const preview = previewDefault && account.id === 'default';
     const authenticated = account.id === 'default'
@@ -522,8 +528,7 @@ export async function readDefaultSubscriptionPoolView(
         ? { codexResetProviderId: readLegacyCodexProviderId(account.id) ?? codexResetScope(account.id) }
         : {}),
       ...(!preview && usage ? { usage,
-        ...(typeof stored?.updatedAt === 'number' && Number.isSafeInteger(stored.updatedAt) && stored.updatedAt > 0
-          ? { usageUpdatedAt: stored.updatedAt } : {}),
+        ...(usageUpdatedAt === null ? {} : { usageUpdatedAt }),
       } : {}),
     };
   }));

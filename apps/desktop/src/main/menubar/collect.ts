@@ -615,7 +615,7 @@ function codexQuotaProjection(
   const creditsSource = bucket?.credits ? bucket : full;
   const credits = codexCreditReading(creditsSource?.credits);
   const updatedAtMs = bucket?.updatedAt ?? full?.updatedAt ?? null;
-  const creditObservation = poolReadAt === undefined ? creditsSource?.credits?.observedAtMs : poolReadAt;
+  const { observedAtMs: creditObservation = poolReadAt } = creditsSource?.credits ?? {};
   const quotaObservedAtMs = credits
     ? (creditObservation === undefined ? creditsSource?.updatedAt ?? null : creditObservation)
     : bucketObservation(updatedAtMs);
