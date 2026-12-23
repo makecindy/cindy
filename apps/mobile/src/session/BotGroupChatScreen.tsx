@@ -328,6 +328,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     threadEntryRevision?: number;
     threadReadDeferred?: boolean;
     awaitingEntryLayout?: boolean;
+    threadEntryHeld?: boolean;
   }>({ owner: '' });
   const [savedRead, setSavedRead] = useState<{ visit: typeof mainUnread.current; at: number | null } | null>(null);
   const leaveAfterSettings = useRef(false);
@@ -902,6 +903,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const locateMessage = useCallback((id: string) => {
     mainUnread.current.entrySettled = true;
     mainUnread.current.awaitingEntryLayout = false;
+    mainUnread.current.threadEntryHeld = false;
     jumpingToBottom.current = false; stickToBottom.current = false;
     restoreOffset.current = null;
     returnAnchor.current = null;
@@ -1386,6 +1388,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (!threadRootId) return;
     mainUnread.current.entrySettled = true;
     mainUnread.current.awaitingEntryLayout = false;
+    mainUnread.current.threadEntryHeld = false;
     mainUnread.current.threadReadDeferred = false;
   }, [threadRootId]);
   const send = async (input: BotGroupSendInput) => {
@@ -1618,6 +1621,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       userScrolled.current = true;
       visit.awaitingEntryLayout = false;
       visit.entrySettled = true;
+      visit.threadEntryHeld = false;
       visit.threadReadDeferred = false;
     },
     onLoad: () => {
@@ -1628,6 +1632,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       }
       if (!visit.awaitingEntryLayout) return;
       visit.awaitingEntryLayout = false;
+      visit.threadEntryHeld = !!threadRootId;
       const positioned = scrollRef.current?.getState();
       if (!separate && positioned?.isAtEnd && !processViewport.inspecting.current) {
         stickToBottom.current = true;
@@ -1677,6 +1682,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     entryMessageId: latestEntryMessageId,
     openAtEnd: latestOpenAtEnd,
     entryTopInset: (floatingHeader ? headerHeight : 0) + (threadRootId ? THREAD_ENTRY_CONTEXT_PX : 0),
+    holdsEntry: id => id === mainUnread.current.entryMessageId && mainUnread.current.threadEntryHeld === true
+      && !mainUnread.current.awaitingEntryLayout && !readingModeRef.current,
     listRef: scrollRef,
     renderScrollComponent: renderGroupScroll,
     onMessageUnmount: latestMessageUnmount,
@@ -1949,6 +1956,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
             pauseReadUntilInteraction.current = false;
             visit.entrySettled = true;
             visit.awaitingEntryLayout = false;
+            visit.threadEntryHeld = false;
             visit.threadReadDeferred = false;
             jumpingToBottom.current = true;
             processViewport.resume();
@@ -2225,6 +2233,7 @@ type GroupTimelineScrollConfig = {
   entryMessageId?: string | null;
   openAtEnd?: boolean;
   entryTopInset: number;
+  holdsEntry?: (id: string) => boolean;
   listRef: RefObject<LegendListRef | null>;
   props: Omit<LegendListProps<GroupTimelineEntry>, 'data' | 'renderItem'>;
   renderScrollComponent: LegendListProps<GroupTimelineEntry>['renderScrollComponent'];
@@ -2364,6 +2373,8 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
   const cellLayout = useMemo(() => ({ listRef, top, layout: onMessageLayout, originalLayout: onOriginalLayout, unmount: scroll?.onMessageUnmount }),
     [listRef, top, onMessageLayout, onOriginalLayout, scroll?.onMessageUnmount]);
   const latestScroll = useRef(scroll); latestScroll.current = scroll;
+  const entryKey = useRef<string | null>(null);
+  const heldEntryOffset = useRef<number | null>(null);
   const updateGeometry = useCallback(() => {
     const state = listRef.current?.getState();
     const baseTopOffset = metrics.headerSize + paddingTop;
@@ -2371,7 +2382,15 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
       baseTopOffset, bottomPadding: paddingBottom, footerSize: metrics.footerSize,
     }) : baseTopOffset;
     setTop(offset);
-    latestScroll.current?.onLeadingSpace(Math.max(0, offset - baseTopOffset));
+    const current = latestScroll.current;
+    current?.onLeadingSpace(Math.max(0, offset - baseTopOffset));
+    if (!state || entryKey.current === null || !current?.entryMessageId || !current.holdsEntry?.(current.entryMessageId)) return;
+    const position = state.positionByKey(entryKey.current);
+    if (position === undefined) return;
+    const target = Math.max(0, Math.min(position + offset - current.entryTopInset, state.contentLength - state.scrollLength));
+    if (heldEntryOffset.current !== null && Math.abs(target - heldEntryOffset.current) <= 1) return;
+    heldEntryOffset.current = target;
+    if (Math.abs(target - state.scroll) > 1) void listRef.current?.scrollToOffset({ offset: target, animated: false });
   }, [listRef, metrics, paddingTop, paddingBottom]);
   useLayoutEffect(() => {
     updateGeometry();
@@ -2386,6 +2405,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
   const entryMessageId = scroll?.entryMessageId;
   const entryIndex = useMemo(() => entryMessageId
     ? data.findIndex(item => item.kind === 'message' && item.value.id === entryMessageId) : -1, [data, entryMessageId]);
+  entryKey.current = entryIndex < 0 ? null : keyExtractor(data[entryIndex]!, entryIndex);
   const retainIndex = retainMentionId ? data.findIndex(item => item.kind === 'message' && item.value.id === retainMentionId) : -1;
   return <GroupCellLayout.Provider value={cellLayout}>
     <LegendList {...scroll?.props} ref={listRef}
@@ -2396,6 +2416,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
       ListHeaderComponent={<View style={{ gap: spacing.sm }}>{scroll?.header}{header}</View>}
       ListFooterComponent={<View style={{ gap: spacing.sm }}>{footer}{scroll?.footer}</View>}
       onMetricsChange={setMetrics}
+      onLoad={info => { scroll?.props.onLoad?.(info); updateGeometry(); }}
       onLayout={event => { scroll?.props.onLayout?.(event); updateGeometry(); }}
       onContentSizeChange={(width, height) => { scroll?.props.onContentSizeChange?.(width, height); updateGeometry(); }}
       alignItemsAtEnd={scroll?.alignItemsAtEnd} maintainScrollAtEnd={false}

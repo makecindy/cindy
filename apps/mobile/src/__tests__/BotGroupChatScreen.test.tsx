@@ -4905,6 +4905,33 @@ describe('mobile group threads', () => {
       expect(offset).toBeGreaterThan(0);
     });
 
+    it.each(['drag', 'jump'] as const)('keeps the first unread reply in place while earlier rows are measured until the reader takes over by %s', async (release) => {
+      h.chat.server = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      h.nativeMentionLayout = { id: 'reply-7', contentY: 0, height: 60, viewportY: 0, viewportHeight: 600, offset: 0, contentLength: 4000 };
+      await render(data(), 'ready', rootId, '');
+      const { viewOffset } = entry()!;
+      const place = async (y: number) => {
+        (byId('botGroup.row.reply-7') as any).nativeLayout({ nativeEvent: { layout: { y, height: 100 } } });
+        h.scroll.onContentSizeChange(390, 4000);
+      };
+      h.scrollTo.mockClear();
+      await act(async () => { h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } }); await place(1800); });
+      expect(h.scrollTo).not.toHaveBeenCalled();
+      await act(async () => h.scroll.onLoad());
+      expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 1800 - viewOffset, animated: false });
+      await act(async () => place(1500));
+      expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 1500 - viewOffset, animated: false });
+      if (release === 'drag') await act(async () => h.scroll.onScrollBeginDrag());
+      else {
+        await act(async () => h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 1500 - viewOffset }, contentSize: { height: 4000 }, layoutMeasurement: { height: 600 } } }));
+        await click('botGroup.jumpToLatest');
+      }
+      h.scrollTo.mockClear();
+      await act(async () => place(1200));
+      expect(h.scrollTo).not.toHaveBeenCalled();
+    });
+
     it('stops at the first reply when every reply is unread and keeps the entry when the read position advances', async () => {
       h.chat.server = true;
       h.chat.threadMeta = { shares: {}, readSeq: '1' };
