@@ -464,3 +464,18 @@ describe('agent-facing Composer projection', () => {
     })).toBe(text);
   });
 });
+
+it('does not treat a persisted Bot reference without a host snapshot as a failed resolution', () => {
+  const href = buildBotReferenceHref('bot-control-1');
+  const text = `[Dash Bot](${href})`;
+  const reference = { kind: 'bot' as const, start: 0, end: text.length, href, botId: 'bot-control-1', name: 'Dash Bot' };
+  const projected = projectPersistedAgentFacingUserText({ text, agentReferences: [reference] });
+  expect(projected).toContain('contact route was not saved');
+  expect(projected).toContain('call it once with target_id "bot-control-1"');
+  expect(projected).not.toContain('host could not resolve');
+  expect(projected).not.toContain('host already resolved');
+  const failed = projectAgentFacingText({ text, agentReferences: [{ ...reference, hostSnapshot: {
+    availability: 'unverified', activity: 'unknown', activeDelegations: 0, contactRoute: 'main-session',
+  } }] });
+  expect(failed).toContain('host could not resolve an active main chat');
+});
