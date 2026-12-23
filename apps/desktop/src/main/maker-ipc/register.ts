@@ -1050,7 +1050,7 @@ import {
   groupBotSettingsPatchSchema,
   readGroupBotSettingsEntry,
 } from './groupBotSettingsStore.js';
-import { restartBotRuntime } from './botRuntimeRestart.js';
+import { rebuildAndClearPendingSwitch, restartBotRuntime } from './botRuntimeRestart.js';
 import { registerBotLifecycleHandlers } from './botLifecycleService.js';
 import { persistPermissionModeWithoutRuntime } from './sessionPermissionPersistence.js';
 import {
@@ -17766,22 +17766,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await pauseGoalBeforeExplicitStop(id);
         assertCurrent();
         cleanupPendingInteractionsForSession(id, 'session_closed');
-        const pendingBeforeRebuild = await capturePendingAgentSwitchForClear(agentSwitchPending, id);
-        assertCurrent();
-        await recovery.prepareNativeSessionRecovery(id, null, assertCurrent, signal);
-        if (pendingBeforeRebuild) {
-          assertCurrent();
-          try {
-            if (await clearPendingAgentSwitchIfUnchanged(agentSwitchPending, id, pendingBeforeRebuild)) {
-              publishCanceledAgentSwitch(id);
-            }
-          } catch (error) {
-            log.warn('bot restart: could not clear stale pending model choice after rebuild', {
-              sessionId: id,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
+        await rebuildAndClearPendingSwitch(id, assertCurrent, {
+          capturePending: (targetId) => capturePendingAgentSwitchForClear(agentSwitchPending, targetId),
+          prepareRebuild: (targetId, assertCanCommit) =>
+            recovery.prepareNativeSessionRecovery(targetId, null, assertCanCommit, signal),
+          clearPendingIfUnchanged: (targetId, captured) =>
+            clearPendingAgentSwitchIfUnchanged(agentSwitchPending, targetId, captured),
+          onPendingCleared: publishCanceledAgentSwitch,
+        });
       },
       onClosed: (id) => agentInputCoordinatorHolder?.onSessionClosed(id),
     });

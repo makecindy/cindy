@@ -469,8 +469,16 @@ describe('Pi account-pool model window selection', () => {
   it('allows switching to an unverified catalog window after a zero-usage failure when Pi reports the target window', async () => {
     limits.target = null;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
-    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    const openai = f.catalog.providers.find(item => item.id === 'openai')!;
+    Object.assign(openai, { connected: true });
+    const pooledTarget = openai.models.pi!.find(item => item.id === target)!;
+    pooledTarget.contextWindowVerified = false;
+    delete (pooledTarget as { contextWindow?: number }).contextWindow;
+    delete pooledTarget.discoveredMetadata;
     Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    await expect(f.select(f.row.id, target, 'openai', undefined, { effort: null, fastMode: false }, {
+      source: 'fallback',
+    })).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
     rememberSessionZeroUsageFailure(f.row.id, f.row.sdkSessionId, { contextTokens: 0 });
     await expect(f.select(f.row.id, target, 'openai', undefined, { effort: null, fastMode: false }, {
       source: 'fallback',
