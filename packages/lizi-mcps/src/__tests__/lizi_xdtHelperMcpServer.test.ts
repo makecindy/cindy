@@ -2770,6 +2770,10 @@ describe('cindy_helper groups progressive tools', () => {
           idempotencyKey: 'idem-send-0001',
         },
       });
+      const followed = await call('send_group_message', { group_id: SAMPLE_GROUP_ID, text: '选 A 还是 B？', follow_replies: true });
+      expect(followed).toMatchObject({ ok: true, echoed: { groupId: SAMPLE_GROUP_ID, text: '选 A 还是 B？', followReplies: true } });
+      const plain = await call('send_group_message', { group_id: SAMPLE_GROUP_ID, text: '普通消息', follow_replies: false });
+      expect((plain as { echoed: Record<string, unknown> }).echoed).not.toHaveProperty('followReplies');
       expect(
         await call('reply_group_thread', {
           target_message_id: SAMPLE_MSG_ID,

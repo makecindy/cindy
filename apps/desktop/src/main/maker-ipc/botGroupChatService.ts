@@ -184,6 +184,12 @@ export interface BotGroupChatServiceDeps {
   onAccountPreferenceChanged?: (key: string) => void;
   onPeerInboxChanged?: () => void;
   onAccountChangesResumed?: (missed: boolean) => void;
+  onGroupMessagesCreated?: (
+    groupId: string,
+    messages: ReadonlyArray<import('./groupReplyFollows.js').GroupMessageHint>,
+    current: () => boolean,
+  ) => void;
+  onGroupConnectionReady?: (current: () => boolean) => void;
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
   deviceName?: () => string;
   now?: () => number;
