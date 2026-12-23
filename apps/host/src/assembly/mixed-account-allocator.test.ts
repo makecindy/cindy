@@ -3,22 +3,42 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { type TestContext } from 'node:test';
-import { activeOwnerScopeKey, commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import test, { after, type TestContext } from 'node:test';
+import { activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending,
+  onAppSessionCommitted, onAppSessionStable, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { coolingScope, PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from '../../../desktop/src/main/provider-group/cooling.js';
 import { clearSubscriptionAccountCooling, readSubscriptionAccountCooling,
   writeSubscriptionAccountCooling } from '../../../desktop/src/main/provider-group/coolingStore.js';
 import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } from '../../../desktop/src/main/provider-group/router.js';
+import { readProviderGroupSessionRow } from '../../../desktop/src/main/provider-group/sessionGroupCore.js';
+import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { defaultPool, readPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { DEFAULT_SUBSCRIPTION_ACCOUNT, type SubscriptionAccountConfig } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { admitHostProfile } from '../agent/handover-admission.js';
+import { createHostProviderGroupRuntime } from '../agent/provider-group-runtime.js';
+import type { Dispatch, ExecutionTurn } from '../agent/wave4/providerGroup/executionCore.js';
+import { createProviderGroupHostInputs, type ProviderGroupOwnerServices } from '../agent/wave4/providerGroup/hostInputsCore.js';
+import { createProviderGroupHostRuntime } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
 import type { MixedCoolingStore, MixedSubscriptionFacts } from '../agent/wave4/providerGroup/mixedAccountCore.js';
 import { reserveMixedAccount } from '../agent/wave4/providerGroup/mixedPoolCore.js';
-import { createHostSubscriptionAccountFacts, type SubscriptionAccountAuthRead } from '../agent/wave4/providerGroup/subscriptionAccountFactsCore.js';
+import { createHostSubscriptionAccountFacts, type SubscriptionAccountAuthRead,
+  type SubscriptionAccountFactsOwner } from '../agent/wave4/providerGroup/subscriptionAccountFactsCore.js';
 import { resolveHostRegion } from '../profile-path.mjs';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { manualTimers } from '../test-support/providerGroupManualTimers.js';
 import { createHostMixedAccountAllocator, createHostSubscriptionCoolingStore } from './mixed-account-allocator.js';
+import { createHostProviderGroupAccountAllocation } from './provider-group-account-allocation.js';
+import { createHostProviderGroupStore, hostProviderGroupOwnerExecution, hostProviderGroupOwnerPool } from './provider-group-owner.js';
+import { hostProviderGroupScheduling } from './provider-group-scheduling.js';
 
 const MODEL = 'gpt-5.2';
 const NONE = /: No subscription account is available$/;
@@ -600,4 +620,432 @@ test('a failing or stuck cooldown write never slows a selection or fails the tur
   f.state.now += 31_000;
   assert.equal(await f.pick(allocator), s1);
   assert.ok(desk()[s1]);
+});
+
+const SENT = { kind: 'completed' as const, result: 'sent' };
+const LIMITED = { kind: 'not-started' as const, error: quota() };
+const CODEX = { id: 'openai', name: 'OpenAI', source: 'builtin', connected: true, remoteInvocationEnabled: true,
+  agents: ['codex'], auth: { method: 'oauth', native: 'codex' }, routing: { codex: {} },
+  models: { codex: [{ id: MODEL, name: MODEL, contextWindow: 100_000, efforts: [], defaultEffort: null }] } };
+
+const roomy = (now: number) => {
+  const window = (minutes: number, ms: number) => ({ usedPercent: 10, windowMinutes: minutes, resetsAt: (now + ms) / 1000 });
+  return { codexUsage: { appServerBuckets: { codex: { updatedAt: now, limitId: null, limitName: null,
+    primary: window(300, 2 * 3_600_000), secondary: window(10_080, 3 * 86_400_000) } }, webSnapshot: null } } as NonNullable<MixedSubscriptionFacts['usage']>;
+};
+
+async function settle(condition: () => boolean) {
+  for (let turn = 0; turn < 20_000; turn++) {
+    if (condition()) return;
+    await tick();
+  }
+  assert.fail('the condition was never reached');
+}
+
+async function openOwnedProfile() {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'pg-account-allocation-'));
+  const previous = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = dir;
+  const profile = path.join(dir, 'CindyHost', resolveHostRegion()), source = path.join(dir, 'source');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.mkdirSync(source);
+  const layout = hostRuntimeLayout(), vecPath = process.env.CINDY_HOST_SQLITE_VEC_PATH || layout.sqliteVecPath;
+  configureSqliteVecExtPath(vecPath);
+  const occupancy = await admitHostProfile(profile, layout.drizzleDir, {
+    target: profile, importSource: source, assertCurrent() {},
+    verifyRetirement: async root => ({ profile: root, inventory: 'complete', writerPids: [], telegram: 'closed', discord: 'unused', feishu: 'closed' }),
+  }, () => false);
+  const ownerId = `owner-${randomUUID()}`;
+  configureAppDataDir(dir);
+  configureHostOwner({ userDataDir: profile, ownerId, mode: 'cloud' });
+  const opened = await openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: vecPath });
+  const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle });
+  return {
+    dir, profile, db, lease: occupancy.admission!,
+    signIn(owner: string) {
+      configureAppDataDir(dir);
+      configureHostOwner({ userDataDir: profile, ownerId: owner, mode: 'cloud' });
+      setCurrentDbClient(createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle }), owner);
+    },
+    async close() {
+      if (previous === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+      else process.env.CINDY_HOST_APP_DATA_DIR = previous;
+      commitVolatileAppSession('signed-out', null, true);
+      clearCurrentDbClient();
+      await db.dispose();
+      opened.db.close();
+      occupancy.release();
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+let owned: Awaited<ReturnType<typeof openOwnedProfile>> | undefined;
+after(async () => { await owned?.close(); });
+
+async function ownerFixture(t: TestContext, setup: { pool?: boolean } = {}) {
+  owned ??= await openOwnedProfile();
+  const host = owned;
+  const db = host.db.drizzle;
+  const rows = [0, 1].map(() => ({ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: `cindy-0123456789ab-${randomUUID()}`, limit: 1, limitSet: true as const }));
+  const names = new Map(rows.map((row, index) => [row.id, ['alice', 'bob'][index]!]));
+  const seed = async () => {
+    await updatePool('openai', () => ({ ...defaultPool(), strategy: 'order', accounts: rows }));
+    await saveApiKeyPoolMembers('openai', [{ connectionId: 'work-key' }], host.lease.assertCurrent);
+  };
+  const signIn = async (owner = `owner-${randomUUID()}`) => {
+    host.signIn(owner);
+    await seed();
+    return owner;
+  };
+  await signIn();
+  t.after(() => commitVolatileAppSession('signed-out', null, true));
+  const state = { now: Date.now(), held: false, hold: 0, reads: 0, listening: 0 };
+  const counted = (source: ReturnType<typeof createHostSubscriptionAccountFacts>) => ({
+    ...source,
+    onAccountChange(listener: Parameters<typeof source.onAccountChange>[0]) {
+      state.listening++;
+      const off = source.onAccountChange(listener);
+      let done = false;
+      return () => { if (!done) { done = true; state.listening--; } off(); };
+    },
+  });
+  const factory = (owner: SubscriptionAccountFactsOwner) => counted(createHostSubscriptionAccountFacts({
+    pool: provider => readPool(provider),
+    defaultBound: () => false,
+    signingIn: () => false,
+    async readAuth(_provider, accountId): Promise<SubscriptionAccountAuthRead> {
+      state.reads++;
+      const name = names.get(accountId);
+      return name ? { authenticated: true, identity: `${name}@example.invalid`, accountKey: `key-${name}` } : { authenticated: false };
+    },
+    async readUsage() { return roomy(state.now); },
+    async readModels() { return [MODEL]; },
+    unreachable: () => false,
+  }, { ...owner, now: () => state.now }));
+  const allocation = createHostProviderGroupAccountAllocation({
+    apiKeys: { hasKey: () => false, usable: () => false, unavailable: () => true, revision: () => 0 },
+    routeAllows: () => true,
+    assertWritable() { if (state.held) throw new Error('profile held'); },
+    now: () => state.now,
+  });
+  t.after(() => allocation.close());
+  const pool = hostProviderGroupOwnerPool({
+    ...(setup.pool === false ? {} : {
+      pool: { legacyCanRun: () => true, allocator: allocation.allocator, memoryCooling: allocation.memoryCooling, now: () => state.now },
+      accountFacts: allocation.accountFacts(factory),
+    }),
+    isProfileHeld: () => state.held,
+  }, { profileHoldGeneration: () => state.hold });
+  t.after(() => pool?.close());
+  const link = {
+    captureRemoteAgentAccess: () => () => {}, getRemoteLinkCloseEpoch: () => 0, getSelfDeviceId: () => 'fixture-device',
+    onRemoteLinkClosed: () => () => {}, onRemotePushChannel: () => () => {}, remoteAgentTurnRunningProviders: () => [],
+    listAccountDevices: async () => ({ devices: [] }),
+    invokeRemoteWorker: async () => assert.fail('no other computer takes part'),
+    invokeRemoteAgent: async () => assert.fail('no other computer takes part'),
+  };
+  const store = createHostProviderGroupStore(manualTimers().timers);
+  const open = hostProviderGroupOwnerExecution(store, {
+    isMakerTurnRunning: () => false,
+    deviceLink: () => link as never,
+    executionPrerequisites: { acquireAccount: allocation.acquireAccount },
+  }, pool);
+  const services: ProviderGroupOwnerServices = {
+    usage: { readClaudeSubscription: async () => null, readAccount: async () => null, readCodexRateLimits: async () => null } as unknown as ProviderGroupOwnerServices['usage'],
+    providerConfig: null, codexRuntime: null, confirmations: null, agentGraph: null,
+  };
+  const { storage, writer } = store;
+  const inputs = createProviderGroupHostInputs({
+    owner: () => services,
+    runtime: {
+      listLocalProviders: async () => [CODEX] as never, pluginGroups: null, localDeviceName: () => 'fixture',
+      localAppVersion: () => '9.9.9', deviceLinkEndpoint: () => 'https://link.invalid', readSubscriptionPoolUsage: async () => undefined,
+    },
+    readProviderGroupBinding: sessionId => storage.bindings.readProviderGroupBinding(sessionId),
+    readSessionRow: sessionId => readProviderGroupSessionRow(db, sessionId, true),
+    readPoolView: async () => ({ accounts: [] }),
+    readLocalLoadRoutes: async () => [],
+    eligibility: {
+      isPaused: () => false, readSession: async () => ({ source: 'user', status: 'active' }) as never, isShared: () => false,
+      goal: () => ({ ownsAutomaticRecovery: async () => false }), companionShadow: () => () => false,
+      readCompanion: async () => ({ role: 'canonical', profileStatus: 'active', hiddenAt: null, shadowed: false }),
+      ownsCompanionInput: () => false, ownsScheduledQuotaInput: () => false,
+    },
+    ownerKey: activeOwnerScopeKey,
+    currentDeviceId: () => 'fixture-device',
+    credentials: () => null,
+    isQueuedTurnRunning: () => false,
+    captureBroadcastScope: () => () => true,
+    publish: () => {},
+    tapBroadcast: () => {},
+  });
+  const warnings: string[] = [];
+  const held = () => { if (state.held) throw new Error('profile held'); };
+  const runtime = createProviderGroupHostRuntime({
+    profileDir: host.profile,
+    scope: {
+      readOwnerStamp: getActiveDataOwnerPushStamp, ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending,
+      admission: () => host.lease, isHeldForDesktop: () => state.held, profileHoldGeneration: () => state.hold,
+      assertWritable: held, deviceLink: () => link as never,
+      onInvalidated(listener) {
+        const offs = [onAppSessionCommitted(listener), onAppSessionStable(listener)];
+        return () => { for (const off of offs) off(); };
+      },
+    },
+    storage,
+    writer,
+    withAvailabilityPolicyMutation: createAvailabilityPolicy(async () => assert.fail('unexpected share')).withAvailabilityPolicyMutation,
+    inputs,
+    scheduling: hostProviderGroupScheduling({ subscribe: () => () => {} }, storage),
+    openExecution: () => {
+      const composed = open();
+      return composed && { ...composed, sleep: async () => {} };
+    },
+    createAccounts: () => ({}) as never,
+    share: { receivedShares: () => null, shareDirectory: () => null, onReceivedChanged: () => () => {}, shareChanged: () => {} },
+    cutover: () => ({ remote: {} }) as never,
+    createRuntime: deps => createHostProviderGroupRuntime(deps),
+    createCommand: () => ({ command: async () => null, close: async () => {} }),
+    warn: code => { warnings.push(code); },
+  });
+  t.after(runtime.dispose);
+  t.after(store.execution.attach({
+    link: () => link as never, held: () => state.held, holdGeneration: () => state.hold, current: () => runtime.current()?.execution ?? null,
+  }));
+  const session = async () => {
+    const id = `account-${randomUUID()}`;
+    await db.insert(sessions).values({ id, title: id, workingDir: host.profile, status: 'active', createdAt: 1, updatedAt: 1,
+      providerId: 'openai', agentKind: 'codex', model: MODEL });
+    return id;
+  };
+  const core = () => runtime.current()?.execution ?? null;
+  const run = async (id: string, dispatch: Dispatch<string>) => {
+    const turn: ExecutionTurn = {
+      sessionId: id, source: null, phase: 'first', signal: new AbortController().signal, row: (await readProviderGroupSessionRow(db, id))!,
+      assertSessionCurrent() {}, assertCallerCurrent() {}, registerReplyCheck() {},
+    };
+    return (core() ?? assert.fail('the bundle has no execution core: ' + warnings.join(','))).execute(turn, dispatch);
+  };
+  const schedule = () => pool!.readSubscriptionPoolScheduling('openai', MODEL, { agent: 'codex' });
+  const saved = () => readSubscriptionAccountCooling().openai ?? {};
+  const fails = (account: string, tried: string[]) => async (route: Parameters<Dispatch<string>>[0], send: () => void) => {
+    tried.push(route.accountId!);
+    if (route.accountId === account) return LIMITED;
+    send();
+    return SENT;
+  };
+  return { rows: rows.map(row => row.id), state, allocation, factory, pool, runtime, session, core, run, schedule, saved, fails, signIn };
+}
+
+test('a mixed-pool turn takes its account from the allocator over the owner pool facts, the pool schedules from the same cooling and load, and the bundle reopened after a hold keeps that allocator', async t => {
+  const f = await ownerFixture(t);
+  const [s1, s2] = f.rows as [string, string];
+  const allocator = f.allocation.allocator();
+  assert.ok(allocator, 'the owner pool handed its facts over when it was built');
+  assert.ok(f.core(), 'so the first bundle already has an execution core');
+  const tried: string[] = [];
+  const load: (number | undefined)[] = [];
+  assert.equal(await f.run(await f.session(), async (route, send) => {
+    load.push((await f.schedule())?.totalRunning);
+    return f.fails(s1, tried)(route, send);
+  }), 'sent');
+  assert.deepEqual(tried, [s1, s2], 'a usage limit on the first account moves the turn to the next one');
+  assert.deepEqual(load, [1, 1], 'the pool counts the slot the turn holds while it sends');
+  assert.equal(await f.pool!.readSubscriptionPoolModelAvailability('openai', MODEL), true, 'the pool still offers the model on the other account');
+  assert.equal(f.state.reads, 2, 'each account was read once: the allocator and the pool share the owner pool facts');
+  await settle(() => !!f.saved()[s1]);
+  assert.deepEqual(f.saved()[s1], { [SCOPE]: f.state.now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS }, 'the cooldown lands in the desktop cooling file');
+  assert.deepEqual([(await f.schedule())?.accounts, (await f.schedule())?.totalRunning], [1, 0]);
+
+  f.state.held = true;
+  f.state.hold++;
+  assert.equal(f.core(), null, 'a hold closes the bundle');
+  await f.runtime.drained();
+  f.state.held = false;
+  assert.ok(f.core(), 'after the hold a new bundle opens');
+  assert.equal(f.allocation.acquireAccount(), allocator!.acquire, 'and its execution core takes accounts from the same allocator');
+  const next: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', next)), 'sent');
+  assert.deepEqual(next, [s2], 'the cooldown saved on disk before the hold still holds the first account back');
+  assert.equal((await f.schedule())?.totalRunning, 0);
+
+  await assert.rejects(f.run(await f.session(), async () => LIMITED), /No subscription account is available/);
+  await settle(() => !!f.saved()[s2]);
+  await clearSubscriptionAccountCooling('openai', s1);
+  await clearSubscriptionAccountCooling('openai', s2);
+  assert.deepEqual(f.saved(), {});
+  assert.equal(await f.pool!.readSubscriptionPoolModelAvailability('openai', MODEL), false,
+    'with the saved cooldowns cleared on disk the pool still sees both accounts cooled through the allocator memory');
+});
+
+test('an account switch, a quota reset or a verified login heard from the owner pool facts lets the next turn use a cooled account again and clears its saved cooldown', async t => {
+  const f = await ownerFixture(t);
+  const [s1, s2] = f.rows as [string, string];
+  for (const clear of [
+    () => f.pool!.accountFacts.invalidate('openai', s1, 'account-switch'),
+    () => f.pool!.accountFacts.invalidate('openai', s1, 'quota-reset'),
+    () => f.pool!.loginVerified('openai', s1),
+  ]) {
+    const tried: string[] = [];
+    assert.equal(await f.run(await f.session(), f.fails(s1, tried)), 'sent');
+    assert.deepEqual(tried, [s1, s2]);
+    await settle(() => !!f.saved()[s1]);
+    const cooled: string[] = [];
+    assert.equal(await f.run(await f.session(), f.fails('none', cooled)), 'sent');
+    assert.deepEqual(cooled, [s2]);
+    clear();
+    await settle(() => !f.saved()[s1]);
+    const again: string[] = [];
+    assert.equal(await f.run(await f.session(), f.fails('none', again)), 'sent');
+    assert.deepEqual(again, [s1]);
+  }
+});
+
+test('an owner change refuses the turn in flight and retires the old allocator, signing out leaves no allocator or bundle, and signing in again opens a bundle that executes on a fresh one', async t => {
+  const f = await ownerFixture(t);
+  const [s1] = f.rows as [string, string];
+  const first = f.allocation.allocator()!;
+  assert.equal(f.state.listening, 2, 'the owner pool and its allocator each listen to the account facts');
+  const inside = deferred<void>(), gate = deferred<void>();
+  const pending = f.run(await f.session(), async (route, send) => {
+    assert.equal(route.accountId, s1);
+    inside.resolve();
+    await gate.promise;
+    send();
+    return SENT;
+  });
+  await inside.promise;
+  const owner = await f.signIn();
+  gate.resolve();
+  await assert.rejects(pending, /Provider execution authority unavailable/);
+  await f.runtime.drained();
+  const second = f.allocation.allocator();
+  assert.ok(second && second !== first, 'the new owner gets its own allocator');
+  await assert.rejects(first.readSubscriptionPoolScheduling('openai', MODEL), /Mixed pool account cannot be proved/, 'the old owner allocator is closed');
+  assert.equal(f.state.listening, 2, 'and stopped listening, so only the owner pool and the new allocator remain');
+  assert.equal((await f.schedule())?.totalRunning, 0, 'nothing of the old owner occupies the new one');
+  const tried: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', tried)), 'sent');
+  assert.deepEqual(tried, [s1]);
+
+  commitVolatileAppSession('signed-out', null, true);
+  assert.equal(f.allocation.acquireAccount(), null, 'signed out there is nothing to allocate from');
+  assert.equal(f.runtime.current(), null, 'and no bundle');
+  await f.runtime.drained();
+  await f.signIn(owner);
+  const third = f.allocation.allocator();
+  assert.ok(third && third !== second, 'signing in again opens a new owner scope, so the account gets a fresh allocator');
+  await assert.rejects(second.readSubscriptionPoolScheduling('openai', MODEL), /Mixed pool account cannot be proved/, 'and the one from before signing out is closed');
+  assert.equal(f.state.listening, 2);
+  const back: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', back)), 'sent');
+  assert.deepEqual(back, [s1]);
+});
+
+test('a cooldown left unwritten when the desktop took the profile is dropped once the hold generation moves on, so after the hold the desktop file wins in memory and on disk', async t => {
+  const f = await ownerFixture(t);
+  const [s1, s2] = f.rows as [string, string];
+  const acquire = f.allocation.acquireAccount() ?? assert.fail('the owner pool allocator is ready');
+  const reserve = (exclude: ReadonlySet<string> = new Set()) => reserveMixedAccount({ sessionId: randomUUID(), providerId: 'openai', model: MODEL,
+    nativeId: null, agent: 'codex', remote: false, resuming: false, exclude }, acquire, ok);
+  const first = await reserve();
+  assert.equal(first?.accountId, s1);
+  assert.equal(first!.failure(quota()), true);
+  f.state.held = true;
+  f.state.hold++;
+  first!.release();
+  for (let turn = 0; turn < 20; turn++) await tick();
+  assert.equal(f.saved()[s1], undefined, 'the desktop took the profile before the cooldown landed, so nothing is written');
+  f.state.held = false;
+  const second = await reserve();
+  assert.equal(second?.accountId, s1, 'once the hold generation moves on the desktop file wins, and it never had that cooldown');
+  second!.release();
+  const third = await reserve(new Set([s1]));
+  assert.equal(third?.accountId, s2);
+  assert.equal(third!.failure(quota()), true);
+  third!.release();
+  await settle(() => !!f.saved()[s2]);
+  assert.equal(f.saved()[s1], undefined, 'the cooldown from the old hold generation is never written');
+
+  const tried: string[] = [];
+  await assert.rejects(f.run(await f.session(), async route => {
+    tried.push(route.accountId!);
+    f.state.held = true;
+    f.state.hold++;
+    return LIMITED;
+  }), /Provider execution authority unavailable/);
+  assert.deepEqual(tried, [s1]);
+  await f.runtime.drained();
+  f.state.held = false;
+  for (let turn = 0; turn < 20; turn++) await tick();
+  assert.equal(f.saved()[s1], undefined, 'a limit reported after the hold began never reaches the allocator, in memory or on disk');
+  const after: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', after)), 'sent');
+  assert.deepEqual(after, [s1]);
+});
+
+test('concurrent turns each hold one slot: the second takes the next account, a full pool refuses the third, and a turn ended by a hold mid-send frees its slot', async t => {
+  const f = await ownerFixture(t);
+  const [s1, s2] = f.rows as [string, string];
+  const tried: string[] = [];
+  const hold = (inside: ReturnType<typeof deferred<void>>, gate: Promise<void>): Dispatch<string> => async (route, send) => {
+    tried.push(route.accountId!);
+    inside.resolve();
+    await gate;
+    send();
+    return SENT;
+  };
+  const insideA = deferred<void>(), gateA = deferred<void>(), insideB = deferred<void>(), gateB = deferred<void>();
+  const a = f.run(await f.session(), hold(insideA, gateA.promise));
+  await insideA.promise;
+  const b = f.run(await f.session(), hold(insideB, gateB.promise));
+  await insideB.promise;
+  assert.deepEqual(tried, [s1, s2]);
+  assert.equal((await f.schedule())?.totalRunning, 2);
+  await assert.rejects(f.run(await f.session(), async () => assert.fail('no slot is left')), /SUBSCRIPTION_ACCOUNTS_FULL/);
+  gateA.resolve();
+  assert.equal(await a, 'sent');
+  assert.equal((await f.schedule())?.totalRunning, 1, 'a finished turn gives its slot back');
+  f.state.held = true;
+  f.state.hold++;
+  gateB.resolve();
+  await assert.rejects(b, /Provider execution authority unavailable/);
+  f.state.held = false;
+  assert.equal((await f.schedule())?.totalRunning, 0, 'a turn the hold refused gives its slot back too');
+  const next: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', next)), 'sent');
+  assert.deepEqual(next, [s1]);
+});
+
+test('without the owner pool there is no allocator and no execution core, and closing the pool retires the allocator so a lease handed out earlier cannot send', async t => {
+  const bare = await ownerFixture(t, { pool: false });
+  assert.equal(bare.pool, null);
+  assert.equal(bare.allocation.acquireAccount(), null);
+  assert.ok(bare.runtime.current(), 'the bundle opens');
+  assert.equal(bare.core(), null, 'but without an allocator it has no execution core, so nothing runs');
+
+  const shut = await ownerFixture(t);
+  shut.allocation.close();
+  assert.equal(shut.allocation.acquireAccount(), null);
+  assert.equal(shut.core(), null, 'a closed adapter gives the next bundle no execution core either');
+  const late = hostProviderGroupOwnerPool({ pool: { legacyCanRun: () => true }, accountFacts: shut.allocation.accountFacts(shut.factory),
+    isProfileHeld: () => false }, { profileHoldGeneration: () => 0 });
+  t.after(() => late?.close());
+  assert.ok(late);
+  assert.equal(shut.allocation.acquireAccount(), null, 'nor does an owner pool built after it closed');
+
+  const f = await ownerFixture(t);
+  const inside = deferred<void>(), gate = deferred<void>();
+  const pending = f.run(await f.session(), async (_route, send) => {
+    inside.resolve();
+    await gate.promise;
+    send();
+    return SENT;
+  });
+  await inside.promise;
+  f.pool!.close();
+  assert.equal(f.allocation.acquireAccount(), null, 'a closed pool leaves nothing to allocate from');
+  gate.resolve();
+  await assert.rejects(pending, /Mixed pool account cannot be proved/, 'the bundle is still live, only the retired allocator stops the send');
 });
