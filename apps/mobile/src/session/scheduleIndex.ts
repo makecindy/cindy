@@ -367,7 +367,6 @@ export function invalidateScheduleIndexesAfterLinkRecovery(
       if (!entry && !cache.eventInvalidated.has(key) && !cache.coalesced.has(key)) continue;
       if (!entry?.failedTransient) {
         if (entry && entry.failedAt !== null) {
-          // The failed index stays cached, but the computer was unreachable: events may have been missed.
           forgetScheduleDefinitions(key);
           continue;
         }
