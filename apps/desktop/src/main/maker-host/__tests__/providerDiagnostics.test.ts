@@ -50,7 +50,7 @@ import {
   setOpenAiGroupAccountChangedListener,
   testOpenAiGroupApiAccount,
 } from '../../provider-group/localOpenAiAccounts.js';
-import { setCustomProviderKeyReader } from '../provider-route.js';
+import { setCustomProviderKeyReader, setProviderOAuthTokenReader } from '../provider-route.js';
 import {
   buildProbeRequest,
   runProviderProbe,
@@ -2137,6 +2137,61 @@ describe('automatic Pi protocol connection test', () => {
     const result = await probeProviderProtocols({ ...spec, apiKey: secret }, true, fetcher);
     expect(result).toMatchObject({ ok: false, code: 'AUTH_INVALID' });
     expect(JSON.stringify(result)).not.toContain(secret);
+  });
+});
+
+describe('saved Grok subscription probes', () => {
+  const account = buildUserProvider({
+    id: 'xai-probe', name: 'Grok probe', auth: { method: 'oauth', native: 'xai' }, runtimes: {},
+  });
+
+  afterEach(() => setProviderOAuthTokenReader(() => null));
+
+  it.each(['codex', 'pi', 'claude-code'] as const)('uses the selected account and the xAI Responses endpoint on %s', async agent => {
+    setCustomProviders([account]);
+    const readToken = vi.fn(async () => 'fixture-grok');
+    setProviderOAuthTokenReader(readToken);
+    const readKey = vi.fn(() => 'unrelated-key');
+    setDiagnosticsKeyReader(readKey);
+    const send = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'pong' }] }],
+    }));
+    const result = await testProviderConnection({ kind: 'saved', providerId: account.id, agent }, send);
+    expect(readToken).toHaveBeenCalledWith(account.id, agent, undefined);
+    expect(readKey).not.toHaveBeenCalled();
+    expect(result.ok).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    const [url, init] = send.mock.calls[0]!;
+    expect(String(url)).toBe('https://api.x.ai/v1/responses');
+    expect(init?.redirect).toBe('error');
+    const headers = new Headers(init?.headers);
+    expect(headers.get('authorization')).toBe('Bearer fixture-grok');
+    expect(headers.has('x-api-key')).toBe(false);
+    expect(JSON.parse(String(init?.body)).model).toMatch(/^grok-/);
+  });
+
+  it('preserves a real upstream Grok authentication failure', async () => {
+    setCustomProviders([account]);
+    setProviderOAuthTokenReader(() => 'fixture-rejected');
+    const result = await testProviderConnection(
+      { kind: 'saved', providerId: account.id, agent: 'codex' },
+      async () => new Response('Unauthorized', { status: 401 }),
+    );
+    expect(result).toMatchObject({ ok: false, code: 'AUTH_INVALID', status: 401 });
+  });
+
+  it('stops before sending when Grok authorization is missing or the account changed', async () => {
+    const send = vi.fn<typeof fetch>();
+    const input = { kind: 'saved', providerId: account.id, agent: 'codex' } as const;
+    setCustomProviders([account]);
+    setProviderOAuthTokenReader(() => null);
+    expect(await testProviderConnection(input, send)).toMatchObject({ ok: false, code: 'AUTH_INVALID' });
+    setProviderOAuthTokenReader(async () => {
+      setCustomProviders([]);
+      return 'fixture-stale';
+    });
+    expect(await testProviderConnection(input, send)).toMatchObject({ ok: false, code: 'AUTH_INVALID' });
+    expect(send).not.toHaveBeenCalled();
   });
 });
 
