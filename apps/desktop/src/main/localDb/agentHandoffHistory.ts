@@ -1,9 +1,11 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, notInArray, sql, type SQL } from 'drizzle-orm';
 import { createAutoReviewIntentProjection, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
-import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, answeredAsyncQuestionRequestId, isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { readAgentInputReferences } from '@cindy/maker-shared/agent-input-projection';
+import { formatQuoteForSend, parseChatQuoteSegments } from '@cindy/maker-shared/chat-quotes';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, answeredAsyncQuestionRequestId, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
 import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
-import { currentAutoReviewResourceIntent } from '../maker-ipc/autoReviewUserIntent.js';
+import { currentAutoReviewResourceIntent, extractAutoReviewComposerQuotes } from '../maker-ipc/autoReviewUserIntent.js';
 import { isHandoffSafetyRefusal, userAttachmentMarker } from '../maker-ipc/agentHandoff.js';
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient, type CurrentDbClientSnapshot } from './client/current.js';
@@ -43,7 +45,21 @@ const replayReceiptKeys = new Set([
   'delivery', 'autoReviewUserText', 'dispatchRoute', 'sourceDevice', 'uuid', 'sdkSessionId', 'piEntryId',
   'voiceDictation', 'queuedBatchHeadClientId', 'origin', 'agentFacingWireContent', 'executionModel',
   'transcriptParentUuid', 'cindyLearnInvocation', 'cindyLearnInvocationConsumed', 'mediaCosts', 'mediaCostDetails', 'videoSettlements',
+  'mediaValueEstimates', 'mediaValueDetails',
 ]);
+
+function sameTextAcrossMergedQuotes(left: string, right: string): boolean {
+  const normalize = (text: string) => text.replace(/\n{2,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+  return normalize(left) === normalize(right);
+}
+
+function isManuallyMergedQuotePair({ text, images, files, quotesEncoded, ...extra }: Record<string, unknown>): boolean {
+  if (typeof text !== 'string' || quotesEncoded !== true || Object.keys(extra).length
+    || !Array.isArray(images) || images.length || !Array.isArray(files) || files.length) return false;
+  const parts = parseChatQuoteSegments(text);
+  if (parts.length !== 2 || !parts.every(part => part.kind === 'quote')) return false;
+  return parts.every(part => part.quote.text.trim()) && parts.map(part => formatQuoteForSend(part.quote)).join('\n\n') === text;
+}
 
 function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMeta: string | null; content: string }): boolean {
   if (!row.agentMeta) return false;
@@ -60,8 +76,22 @@ function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMe
     if (receipt.trim() && receipt === row.content) return true;
     const envelope = JSON.parse(row.content);
     if (typeof envelope?.text !== 'string' || envelope.orcaSource) return false;
-    if (receipt === '') return envelope.text === '' && Boolean(userAttachmentMarker(envelope));
-    return Boolean(receipt.trim()) && currentAutoReviewResourceIntent(envelope, envelope.text) === receipt;
+    const intent = currentAutoReviewResourceIntent(envelope, envelope.text);
+    const references = envelope.agentReferences;
+    if (receipt.trim()) {
+      return intent === receipt || (envelope.quotesEncoded === true && !(Array.isArray(references) && references.length)
+        && sameTextAcrossMergedQuotes(intent, receipt));
+    }
+    if (!userAttachmentMarker(envelope)) {
+      if (receipt === '\n\n') {
+        return intent === '' && !isAsyncQuestionReplyClientId(row.clientId) && isManuallyMergedQuotePair(envelope);
+      }
+      return receipt === '' && intent === ''
+        && [envelope.images, envelope.files, references].every(value => value === undefined || (Array.isArray(value) && value.length === 0))
+        && extractAutoReviewComposerQuotes(envelope).length > 0;
+    }
+    if (Array.isArray(references) && readAgentInputReferences(references, envelope.text).length !== references.length) return false;
+    return intent === receipt || (envelope.quotesEncoded === true && !intent.trim());
   } catch {
     return false;
   }

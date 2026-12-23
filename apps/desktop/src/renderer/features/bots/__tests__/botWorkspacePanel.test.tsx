@@ -1662,6 +1662,68 @@ describe('BotSidebarNestedTasks', () => {
     expect(onCompleteTask).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['list', 'avatar'] as const)('opens buddy pending tasks directly in main view on left-click in %s mode when configured while preserving new-window modifiers and split-panel escape hatch', async (mode) => {
+    const task = makeSession({ id: 't-main-default', title: 'Focus in main view', userSendAt: '2026-12-06T09:40:00Z' });
+    const summary = classifyBotWorkspaceTasks([task], new Set(), new Map([[task.id, 'done']]), new Map(), () => null);
+    const openSessionInNewWindow = vi.fn(async () => undefined);
+    const prevElectron = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { ...(prevElectron ?? {}), platform: 'darwin', maker: { ...(prevElectron?.maker ?? {}), openSessionInNewWindow } },
+    });
+    localStorage.setItem('bots.sidebar.pendingTaskOpenTarget', 'main');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'bots.sidebar.pendingTaskOpenTarget', newValue: 'main' }));
+    try {
+      const bot = { id: 'bot-1', name: 'Cindy', sessionId: 'root-s1' };
+      const partnerRoute = '/bots/bot-1/session/root-s1';
+      render(mode === 'list' ? (
+        <BotSidebarNestedTasks bot={bot} partnerRoute={partnerRoute} partnerSelected cloudHome={false} summary={summary} expanded activeTaskId={null} now={Date.now()} />
+      ) : (
+        <BotIconStripActiveTasks expanded activeTaskId={null} now={Date.now()} onToggleExpand={() => {}} entries={summary.sidebarTasks.map((item) => ({
+          partnerKey: 'local:bot-1', bot, partnerRoute, partnerSelected: true, cloudHome: false, item,
+        }))} />
+      ));
+
+      const row = screen.getByText('Focus in main view').closest('[data-task-bucket]')! as HTMLElement;
+      fireEvent.click(screen.getByText('Focus in main view'));
+      await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/cc-agent/t-main-default'));
+      expect(h.openBotGlanceTab).not.toHaveBeenCalled();
+
+      h.navigate.mockClear();
+      fireEvent.click(screen.getByText('Focus in main view'), { metaKey: true });
+      await waitFor(() => expect(openSessionInNewWindow).toHaveBeenCalledWith('/cc-agent/t-main-default', undefined, undefined));
+      expect(h.navigate).not.toHaveBeenCalled();
+
+      openSessionInNewWindow.mockClear();
+      fireEvent(screen.getByText('Focus in main view'), new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
+      await waitFor(() => expect(openSessionInNewWindow).toHaveBeenCalledWith('/cc-agent/t-main-default', undefined, undefined));
+
+      fireEvent.click(within(row).getByRole('button', { name: 'bots.workspace.openInSplit' }));
+      expect(h.openBotGlanceTab).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'root-s1', selectedTaskId: 't-main-default' }));
+
+      h.openBotGlanceTab.mockClear();
+      fireEvent.contextMenu(screen.getByText('Focus in main view'));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'bots.workspace.openInSplit' }));
+      expect(h.openBotGlanceTab).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'root-s1', selectedTaskId: 't-main-default' }));
+
+      act(() => {
+        localStorage.removeItem('bots.sidebar.pendingTaskOpenTarget');
+        window.dispatchEvent(new StorageEvent('storage', { key: 'bots.sidebar.pendingTaskOpenTarget', newValue: null }));
+      });
+      h.navigate.mockClear();
+      h.openBotGlanceTab.mockClear();
+      fireEvent.click(screen.getByText('Focus in main view'));
+      expect(h.openBotGlanceTab).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'root-s1', selectedTaskId: 't-main-default' }));
+      expect(h.navigate).not.toHaveBeenCalled();
+      expect(within(row).getByRole('button', { name: 'bots.workspace.openInMain' })).toBeTruthy();
+    } finally {
+      cleanup();
+      localStorage.removeItem('bots.sidebar.pendingTaskOpenTarget');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'bots.sidebar.pendingTaskOpenTarget', newValue: null }));
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: prevElectron });
+    }
+  });
+
   it('keeps shared nested tasks read-only while allowing complete on local idle tasks', () => {
     const pending = makeSession({ id: 'local-pending', title: 'Local report', userSendAt: '2026-12-06T09:40:00Z' });
     const shared = makeSession({ id: 'shared-pending', title: 'Shared report', userSendAt: '2026-12-06T09:40:00Z', deviceLinkDeviceId: sharedTaskGuestPeer('task', 'member', 'other-device'), deviceLinkConnectionStatus: 'connected' });

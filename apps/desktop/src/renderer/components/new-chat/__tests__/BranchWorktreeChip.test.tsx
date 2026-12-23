@@ -10,6 +10,8 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BranchWorktreeChip, WorktreeChipsRow, type CheckoutBranchView } from '../WorktreeChipsRow';
+import { WorkspaceCleanupEntryRow } from '../BranchWorkspaceSubpanes';
+import type { WorkspaceClutterSummary } from '../../../../shared/worktreeWorkspaceClutter';
 import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
@@ -131,6 +133,20 @@ const toggleWorktreeSwitch = async () => {
     fireEvent.click(screen.getByTestId('create-agent-worktree-chip'));
   });
 };
+const cleanupSummary = (overrides: Partial<WorkspaceClutterSummary> = {}): WorkspaceClutterSummary => ({
+  localBranchCount: 8,
+  cindyBranchCount: 4,
+  worktreeCount: 5,
+  idleWorktreeCount: 4,
+  activeWorktreeCount: 1,
+  failedCleanupCount: 0,
+  protectedWorktreePaths: [],
+  estimatedIdleBytes: 36 * 1024,
+  measuredCount: 3,
+  countsPartial: true,
+  tier: 'suggest',
+  ...overrides,
+});
 const refreshButton = () => screen.getByTestId('workspace-sync-header-btn');
 const syncButton = () => screen.getByRole('button', { name: 'newChat.workspaceCapsule.syncNow' });
 it('changes the global worktree default separately from the current project and can restore following it', async () => {
@@ -250,6 +266,85 @@ it('shares counts with the selected row and keeps full remote refs distinct duri
   fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
   expect(props.onPick).toHaveBeenLastCalledWith('origin/main');
 });
+
+it('shows partial measurement progress once in the subtitle and a compact accessible count badge', () => {
+  const progressText = mocks.t('ccAgent.worktreeStorage.measurementProgress', { measured: 3, total: 4 });
+  render(
+    <WorkspaceCleanupEntryRow
+      summary={cleanupSummary()}
+      tier="suggest"
+      showRedDot={false}
+      onOpen={vi.fn()}
+    />,
+  );
+
+  const entry = screen.getByTestId('workspace-cleanup-entry');
+  const badge = entry.querySelector('span.rounded-full');
+  expect(entry.textContent?.split(progressText)).toHaveLength(2);
+  expect(badge?.textContent).toBe(mocks.t('newChat.workspaceCleanup.statCount', { count: 4 }));
+  expect(entry.textContent).not.toContain('3/4');
+  expect(badge?.getAttribute('aria-hidden')).toBe('true');
+  expect(
+    screen.getByRole('button', {
+      name: (name) => name.split(progressText).length - 1 === 1,
+    }),
+  ).toBe(entry);
+});
+
+it.each([
+  { measuredCount: 0, estimatedIdleBytes: 0 },
+  { measuredCount: undefined, estimatedIdleBytes: undefined },
+])('shows a zero-progress badge even when the registry omits measurements ($measuredCount)', (measurements) => {
+  render(
+    <WorkspaceCleanupEntryRow
+      summary={cleanupSummary(measurements)}
+      tier="suggest"
+      showRedDot={false}
+      onOpen={vi.fn()}
+    />,
+  );
+
+  const entry = screen.getByTestId('workspace-cleanup-entry');
+  const badge = entry.querySelector('span.rounded-full');
+  expect(entry.textContent).toContain(mocks.t('ccAgent.worktreeStorage.notChecked'));
+  expect(badge?.textContent).toBe('0/4');
+  expect(
+    screen.getByRole('button', { name: (name) => name.includes('notChecked') && name.includes('0/4') }),
+  ).toBe(entry);
+});
+
+it.each([0, 36864])('shows a fully measured partial registry once for %i bytes', (estimatedIdleBytes) => {
+  const progress = mocks.t('ccAgent.worktreeStorage.measurementProgress', { measured: 4, total: 4 });
+  render(
+    <WorkspaceCleanupEntryRow
+      summary={cleanupSummary({ measuredCount: 4, estimatedIdleBytes })}
+      tier="urgent"
+      showRedDot={true}
+      onOpen={vi.fn()}
+    />,
+  );
+  const button = screen.getByRole('button', { name: (name) => name.split(progress).length === 2 });
+  expect(button.textContent?.split(progress)).toHaveLength(2);
+  expect(button.querySelector('span.rounded-full')?.textContent)
+    .toBe(mocks.t('newChat.workspaceCleanup.statCount', { count: 4 }));
+});
+
+it('keeps the complete-count badge unchanged when all measurements are complete', () => {
+  render(
+    <WorkspaceCleanupEntryRow
+      summary={cleanupSummary({ countsPartial: false, measuredCount: 4 })}
+      tier="suggest"
+      showRedDot={false}
+      onOpen={vi.fn()}
+    />,
+  );
+
+  const entry = screen.getByTestId('workspace-cleanup-entry');
+  const badge = entry.querySelector('span.rounded-full');
+  expect(badge?.textContent).toContain('newChat.workspaceCleanup.entryCountBadgeWithSize');
+  expect(screen.getByRole('button', { name: /entryCountBadgeWithSize/ })).toBe(entry);
+});
+
 it.each([false, true])(
   'keeps the current branch visible without moving notices (below=%s)',
   async (below) => {
