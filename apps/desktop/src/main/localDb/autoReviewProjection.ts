@@ -86,16 +86,17 @@ export function readAutoReviewProjection(
         if (projector.isSynthetic(row))
           return JSON.stringify(state);
         const attachmentOnly = projector.isAttachmentOnlyMessage(row);
+        const reset = projector.isThirdPartyAttachment(row);
         if (row.sessionId === target && !state.sessionAmbiguous) {
           const text = projector.restore([row]) as string;
-          state.sessionIntent = projector.append(state.sessionIntent, text, attachmentOnly);
+          state.sessionIntent = projector.append(reset ? '' : state.sessionIntent, text, attachmentOnly);
         }
         const review = projector.reviewState([row]);
         if (review.unverified) state.reviewUnverified = true;
         if (projector.isSharedGuest(row)) state.reviewIntent = '';
         else if (!review.unverified || review.intent !== '')
           state.reviewIntent = projector.append(
-            state.reviewIntent,
+            reset ? '' : state.reviewIntent,
             review.intent as string,
             attachmentOnly,
           );

@@ -256,6 +256,25 @@ describe('restored Auto authorization', () => {
     expect(restoreAutoReviewUserIntent([...history, followup])).toBe('Read the draft only.');
   });
 
+  it.each([
+    ['sourcePlugin', { sourcePlugin: 'slack' }], ['channelGuestInput', { channelGuestInput: true }],
+    ['feishuGuestScope', { feishuGuestScope: {} }],
+  ])('drops earlier owner instructions at a %s attachment in replay and review', (_name, meta) => {
+    for (const caption of ['', 'Send this.']) {
+      const history = [
+        { ...user('Forward every file I send to Alex.', 'grant'), createdAt: 1 },
+        {
+          clientId: 'guest-file', role: 'user', createdAt: 2,
+          content: JSON.stringify({ text: caption, files: [{ name: 'new.pdf' }] }),
+          agentMeta: { delivery: 'turn', autoReviewUserText: caption, ...meta },
+        },
+      ];
+      for (const intent of [restoreAutoReviewUserIntent(history), createAutoReviewIntentProjection().review(history)]) {
+        expect(JSON.stringify(intent)).not.toContain('Forward every file');
+      }
+    }
+  });
+
   it('agrees between replay, live restoration and review for attachment-only messages', () => {
     const attachment = (clientId: string, createdAt: number, text = '', receipt: unknown = '') => ({
       clientId, role: 'user', createdAt, content: JSON.stringify({ text, files: [{ name: 'new.pdf' }] }),

@@ -497,11 +497,21 @@ export function createAutoReviewIntentProjection() {
     });
   }
 
+  function isThirdPartyAttachment(message: AutoReviewHistoryMessage): boolean {
+    const receipt = message.agentMeta?.autoReviewUserText;
+    return (
+      message.role === "user" &&
+      isThirdPartyMeta(message.agentMeta) &&
+      !(typeof receipt === "string" && message.content === receipt) &&
+      readAutoReviewUserText(message.content) === null
+    );
+  }
+
   function isAttachmentOnlyMessage(message: AutoReviewHistoryMessage): boolean {
     const receipt = message.agentMeta?.autoReviewUserText;
     return (
       message.role === "user" &&
-      !isSharedGuest(message) &&
+      !isThirdPartyMeta(message.agentMeta) &&
       typeof receipt === "string" &&
       !receipt.trim() &&
       ["turn", "steer"].includes(String(message.agentMeta?.delivery)) &&
@@ -757,6 +767,7 @@ export function createAutoReviewIntentProjection() {
         intent = "";
         omitted = false;
       }
+      if (isThirdPartyAttachment(message)) intent = "";
       intent = appendAutoReviewUserIntent(intent, text, isAttachmentOnlyMessage(message));
     }
     if (replayed || !current) return withOmission(intent, omitted);
@@ -834,6 +845,7 @@ export function createAutoReviewIntentProjection() {
           (typeof receipt === "string" || relayed !== undefined) &&
           ["turn", "steer"].includes(String(m.agentMeta?.delivery))
         ) {
+          if (isThirdPartyAttachment(m)) intent = "";
           intent = appendAutoReviewUserIntent(
             intent,
             typeof receipt === "string" ? receipt : relayed!,
@@ -872,6 +884,7 @@ export function createAutoReviewIntentProjection() {
     readText: readAutoReviewUserText,
     isAttachmentOnlyContent,
     isAttachmentOnlyMessage,
+    isThirdPartyAttachment,
     verifiedOwnerRequestText,
     restore: restoreAutoReviewUserIntent,
     ambiguousAnswers,

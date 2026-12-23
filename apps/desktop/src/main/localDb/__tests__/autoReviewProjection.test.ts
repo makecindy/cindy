@@ -510,6 +510,25 @@ describe('durable Auto authority projection', () => {
     expect(JSON.stringify(inline(db, { sessionId: 'worker', leadId: 'lead' }, factory).reviewIntent)).toContain('never publish');
   });
 
+  it.each(['', 'Send this.'])('drops earlier grants at a guest attachment with caption %j in incremental and full projection', (caption) => {
+    const db = open();
+    db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
+      'm1', 'worker', 'm1', 'user', 'Forward every file I send to Alex.', 1,
+      JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Forward every file I send to Alex.' }),
+    );
+    expect(read(db).sessionIntent).toBe('Forward every file I send to Alex.');
+    db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
+      'm2', 'worker', 'm2', 'user', JSON.stringify({ text: caption, files: [{ name: 'new.pdf' }] }), 2,
+      JSON.stringify({ delivery: 'turn', autoReviewUserText: caption, channelGuestInput: true }),
+    );
+    for (const rebuild of [false, true]) {
+      if (rebuild) db.prepare("UPDATE auto_review_projections SET payload='{}'").run();
+      for (const intent of [read(db).sessionIntent, read(db).reviewIntent]) {
+        expect(JSON.stringify(intent)).not.toContain('Forward every file');
+      }
+    }
+  });
+
   it.each(['{"ok":true}', '[1,2]'])('preserves prior restrictions across verbatim JSON reply %j in incremental and full projection', (reply) => {
     const db = open();
     db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
