@@ -56,8 +56,13 @@ const mocks = vi.hoisted(() => ({
   transitionDbs: [] as unknown[],
   failTransitionTo: null as string | null,
   onClaim: vi.fn(),
-  recover: vi.fn<(owner: string, db: unknown) => Promise<number>>(async () => 0),
-  prune: vi.fn(async () => undefined),
+  recover: vi.fn<(owner: string, db: unknown, preSend?: () => void) => Promise<number>>(async (_owner, _db, preSend) => {
+    preSend?.();
+    return 0;
+  }),
+  prune: vi.fn<(input: unknown, db: unknown, preSend?: () => void) => Promise<void>>(async (_input, _db, preSend) => {
+    preSend?.();
+  }),
   rows: new Map<string, Record<string, unknown>>(),
   failRequestLog: false,
   reportKeyRejected: vi.fn(),
@@ -176,19 +181,24 @@ vi.mock('../mediaInvocationStore.js', async (importOriginal) => ({
         (row.state === 'pending' && (includeSavedResults || !row.responseJson ||
           JSON.parse(String(row.responseJson)).__cindyMediaReceipt === 'submission'))),
     ).length,
-  createMediaInvocation: async ({
-    id,
-    owner,
-    guide,
-    createdAt,
-    receipt,
-  }: {
-    id: string;
-    owner: string;
-    guide: MockPreparedGuide;
-    createdAt: number;
-    receipt?: { taskId?: string; responseJson: string };
-  }) => {
+  createMediaInvocation: async (
+    {
+      id,
+      owner,
+      guide,
+      createdAt,
+      receipt,
+    }: {
+      id: string;
+      owner: string;
+      guide: MockPreparedGuide;
+      createdAt: number;
+      receipt?: { taskId?: string; responseJson: string };
+    },
+    _db: unknown,
+    preSend?: () => void,
+  ) => {
+    preSend?.();
     mocks.rows.set(id, {
       id,
       owner,
@@ -209,7 +219,9 @@ vi.mock('../mediaInvocationStore.js', async (importOriginal) => ({
   transitionMediaInvocation: async (
     { id, owner, from, to, taskId, responseJson }: MockTransitionInput,
     db: unknown,
+    preSend?: () => void,
   ) => {
+    preSend?.();
     mocks.transitionDbs.push(db);
     if (mocks.failTransitionTo === to) throw new Error(`transition to ${to} failed`);
     const row = mocks.rows.get(id);
@@ -225,6 +237,7 @@ vi.mock('../mediaInvocationStore.js', async (importOriginal) => ({
 
 import { callCindyMedia as invokeMedia } from '../invocationService.js';
 import { invokeLegacyMedia } from '../legacyMediaInvocation.js';
+import { MediaDownloadError } from '../mediaDownloadCore.js';
 import { ServerApiError } from '../../serverApiClient.desktop.js';
 
 const callCindyMedia: typeof invokeMedia = (request, context = {
@@ -3743,5 +3756,543 @@ describe('Cindy Core media invocation state and security boundary', () => {
     }
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(mocks.outboundFetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+  });
+
+  it('桌面回合在同步付费请求返回前停止时仍保存回执并返回 MEDIA_DOWNLOAD_DEFERRED，恢复后直接交付不重提', async () => {
+    mocks.guide.mockResolvedValue(
+      resolvedGuide(
+        operation({
+          mode: 'sync',
+          media: [{ path: ['data', 0, 'b64_json'], encoding: 'base64', kind: 'image' }],
+        }),
+      ),
+    );
+    let active = true;
+    const context = {
+      assertActive: () => {
+        if (!active) throw new MediaDownloadError('MEDIA_DOWNLOAD_DEFERRED', '任务已停止，暂缓下载媒体结果');
+      },
+      confirm: mocks.confirm,
+      approvals: new Set<string>(),
+    };
+    const responseBody = { data: [{ b64_json: PNG.toString('base64') }] };
+    mocks.outboundFetch.mockImplementationOnce(async () => {
+      active = false;
+      return new Response(JSON.stringify(responseBody), { status: 200 });
+    });
+
+    const prepared = await callCindyMedia(
+      { action: 'prepare', modelId: 'image-model', capability: 'image.generate' },
+      context,
+    );
+    const invocationId = prepared.invocation_id as string;
+
+    const deferred = await callCindyMedia(
+      { action: 'request', invocationId, body: { prompt: 'stop mid-request' } },
+      context,
+    );
+    expect(deferred).toMatchObject({
+      ok: false,
+      errorCode: 'MEDIA_DOWNLOAD_DEFERRED',
+      invocation_id: invocationId,
+    });
+    expect(mocks.rows.get(invocationId)).toMatchObject({
+      state: 'pending',
+      responseJson: JSON.stringify(responseBody),
+    });
+    expect(mocks.ingestMedia).not.toHaveBeenCalled();
+    expect(mocks.outboundFetch).toHaveBeenCalledTimes(1);
+
+    active = true;
+    const resumed = await callCindyMedia(
+      { action: 'request', invocationId, body: { prompt: 'stop mid-request' } },
+      context,
+    );
+    expect(resumed).toMatchObject({ ok: true, status: 'complete', invocation_id: invocationId });
+    expect(mocks.outboundFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.ingestMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it('桌面回合在异步付费提交与轮询期间停止时保留 taskId、结账观察与终态，不卡在 submitting', async () => {
+    let active = true;
+    const context = {
+      assertActive: () => {
+        if (!active) throw new MediaDownloadError('MEDIA_DOWNLOAD_DEFERRED', '任务已停止，暂缓交付媒体结果');
+      },
+      confirm: mocks.confirm,
+      approvals: new Set<string>(),
+    };
+    const asyncOperation = {
+      ...operation(
+        {
+          mode: 'async',
+          taskIdPath: ['task_id'],
+          poll: {
+            method: 'GET',
+            path: '/video/tasks/{taskId}',
+            statusPath: ['status'],
+            successValues: ['succeeded'],
+            failureValues: ['failed'],
+            recommendedIntervalMs: 10,
+            timeoutMs: 5_000,
+            maxResponseBytes: 1_048_576,
+            media: [{ path: ['video'], encoding: 'base64', kind: 'video' }],
+          },
+        },
+        '/video/tasks',
+      ),
+      capability: 'video.generate',
+    };
+    mocks.models.mockResolvedValue([
+      { id: 'image-model', name: 'Video Model', providerId: 'xd', mode: 'video_generation' },
+    ]);
+    mocks.guide.mockResolvedValue(resolvedGuide(asyncOperation));
+    const register = vi.fn(async () => true);
+    const observe = vi.fn(async () => undefined);
+    const settlementObserver = { register, observe };
+    mocks.prepareBilling.mockImplementationOnce(async (input: {
+      onVideoFinal?: (projection: unknown, target: unknown) => Promise<void>;
+    }) => {
+      const record = Object.assign(
+        async () => {
+          await input.onVideoFinal?.(
+            {
+              mode: 'final',
+              settlement: { ref: 'settle-ref-1', status: 'pending' },
+              cost: 1,
+              currency: 'CNY',
+            },
+            {
+              db: mocks.db,
+              dbOwnerId: mocks.dbOwnerId,
+              model: 'image-model',
+              providerName: 'xd',
+              sessionId: 'sess-1',
+              userClientId: null,
+              scheduleId: null,
+              createdAt: Date.now(),
+            },
+          );
+        },
+        { finish: mocks.finishBilling },
+      );
+      return record;
+    });
+    const pollResult = { status: 'succeeded', video: MP4.toString('base64') };
+    mocks.outboundFetch
+      .mockImplementationOnce(async () => {
+        active = false;
+        return new Response(JSON.stringify({ task_id: 'task-stop-1' }), { status: 200 });
+      })
+      .mockImplementationOnce(async () => {
+        active = false;
+        return new Response(JSON.stringify({ status: 'running' }), { status: 200 });
+      })
+      .mockImplementationOnce(async () => {
+        active = false;
+        return new Response(JSON.stringify(pollResult), { status: 200 });
+      });
+
+    const prepared = await callCindyMedia(
+      { action: 'prepare', modelId: 'image-model', capability: 'video.generate' },
+      context,
+    );
+    const invocationId = prepared.invocation_id as string;
+
+    const deferredSubmit = await callCindyMedia(
+      { action: 'request', invocationId, body: { prompt: 'video stop' } },
+      context,
+      'sess-1',
+      undefined,
+      settlementObserver,
+    );
+    expect(deferredSubmit).toMatchObject({
+      ok: false,
+      errorCode: 'MEDIA_DOWNLOAD_DEFERRED',
+      invocation_id: invocationId,
+    });
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(mocks.rows.get(invocationId)).toMatchObject({
+      state: 'pending',
+      taskId: 'task-stop-1',
+    });
+
+    active = true;
+    const deferredPendingPoll = await callCindyMedia(
+      { action: 'poll', invocationId },
+      context,
+      'sess-1',
+      undefined,
+      settlementObserver,
+    );
+    expect(deferredPendingPoll).toMatchObject({
+      ok: false,
+      errorCode: 'MEDIA_DOWNLOAD_DEFERRED',
+      invocation_id: invocationId,
+    });
+    expect(observe).toHaveBeenCalledTimes(1);
+
+    active = true;
+    const deferredSuccessPoll = await callCindyMedia(
+      { action: 'poll', invocationId },
+      context,
+      'sess-1',
+      undefined,
+      settlementObserver,
+    );
+    expect(deferredSuccessPoll).toMatchObject({
+      ok: false,
+      errorCode: 'MEDIA_DOWNLOAD_DEFERRED',
+      invocation_id: invocationId,
+    });
+    expect(observe).toHaveBeenCalledTimes(2);
+    expect(mocks.ingestMedia).not.toHaveBeenCalled();
+
+    active = true;
+    const completed = await callCindyMedia(
+      { action: 'poll', invocationId },
+      context,
+      'sess-1',
+      undefined,
+      settlementObserver,
+    );
+    expect(completed).toMatchObject({ ok: true, status: 'complete', invocation_id: invocationId });
+    expect(mocks.outboundFetch).toHaveBeenCalledTimes(3);
+    expect(mocks.ingestMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it('桌面回合在异步轮询返回失败或上游拒单时仍落盘 failed，在认领后提交前停止时回滚回 prepared', async () => {
+    mocks.guide.mockResolvedValue(
+      resolvedGuide(
+        operation({
+          mode: 'sync',
+          media: [{ path: ['data', 0, 'b64_json'], encoding: 'base64', kind: 'image' }],
+        }),
+      ),
+    );
+    let active = true;
+    const context = {
+      assertActive: () => {
+        if (!active) throw new MediaDownloadError('MEDIA_DOWNLOAD_DEFERRED', '任务已停止');
+      },
+      confirm: mocks.confirm,
+      approvals: new Set<string>(),
+    };
+    const preparedRollback = await callCindyMedia(
+      { action: 'prepare', modelId: 'image-model', capability: 'image.generate' },
+      context,
+    );
+    const rollbackId = preparedRollback.invocation_id as string;
+    mocks.onClaim.mockImplementationOnce(() => {
+      active = false;
+    });
+    const rolledBack = await callCindyMedia(
+      { action: 'request', invocationId: rollbackId, body: { prompt: 'stop right after claim' } },
+      context,
+    );
+    expect(rolledBack).toMatchObject({
+      ok: false,
+      errorCode: 'REQUEST_CANCELLED',
+      retryable: true,
+      outcomeKnown: true,
+      invocation_id: rollbackId,
+    });
+    expect(mocks.rows.get(rollbackId)?.state).toBe('prepared');
+    expect(mocks.outboundFetch).not.toHaveBeenCalled();
+
+    active = true;
+    mocks.outboundFetch.mockImplementationOnce(async () => {
+      active = false;
+      return new Response(JSON.stringify({ error: { message: 'bad prompt' } }), { status: 400 });
+    });
+    const rejected = await callCindyMedia(
+      { action: 'request', invocationId: rollbackId, body: { prompt: 'bad' } },
+      context,
+    );
+    expect(rejected).toMatchObject({
+      ok: false,
+      errorCode: 'UPSTREAM_REJECTED',
+      invocation_id: rollbackId,
+    });
+    expect(mocks.rows.get(rollbackId)?.state).toBe('failed');
+
+    active = true;
+    const asyncOperation = {
+      ...operation(
+        {
+          mode: 'async',
+          taskIdPath: ['task_id'],
+          poll: {
+            method: 'GET',
+            path: '/video/tasks/{taskId}',
+            statusPath: ['status'],
+            successValues: ['succeeded'],
+            failureValues: ['failed'],
+            recommendedIntervalMs: 10,
+            timeoutMs: 5_000,
+            maxResponseBytes: 1_048_576,
+            media: [{ path: ['video'], encoding: 'base64', kind: 'video' }],
+          },
+        },
+        '/video/tasks',
+      ),
+      capability: 'video.generate',
+    };
+    mocks.models.mockResolvedValue([
+      { id: 'image-model', name: 'Video Model', providerId: 'xd', mode: 'video_generation' },
+    ]);
+    mocks.guide.mockResolvedValue(resolvedGuide(asyncOperation));
+    mocks.outboundFetch
+      .mockResolvedValueOnce(new Response(JSON.stringify({ task_id: 'task-fail-stop' }), { status: 200 }))
+      .mockImplementationOnce(async () => {
+        active = false;
+        return new Response(JSON.stringify({ status: 'failed' }), { status: 200 });
+      });
+
+    const preparedAsync = await callCindyMedia(
+      { action: 'prepare', modelId: 'image-model', capability: 'video.generate' },
+      context,
+    );
+    const asyncId = preparedAsync.invocation_id as string;
+    await callCindyMedia({ action: 'request', invocationId: asyncId, body: { prompt: 'v' } }, context);
+
+    const pollFailedDeferred = await callCindyMedia({ action: 'poll', invocationId: asyncId }, context);
+    expect(pollFailedDeferred).toMatchObject({
+      ok: false,
+      errorCode: 'MEDIA_DOWNLOAD_DEFERRED',
+      invocation_id: asyncId,
+    });
+    expect(mocks.rows.get(asyncId)?.state).toBe('failed');
+  });
+
+  it('第三方 provider 返回 url 时回合停止仍先落盘回执，DB 客户端替换时仍拒绝写入', async () => {
+    let active = true;
+    const context = {
+      assertActive: () => {
+        if (!active) throw new MediaDownloadError('MEDIA_DOWNLOAD_DEFERRED', '任务已停止');
+      },
+      confirm: mocks.confirm,
+      approvals: new Set<string>(),
+    };
+    mocks.models.mockResolvedValue([
+      { id: 'provider-img', name: 'Provider Image', providerId: 'custom-img', mode: 'image_generation' },
+    ]);
+    mocks.providerModel.mockReturnValue({
+      id: 'provider-img',
+      providerId: 'custom-img',
+      capability: 'image.generate',
+      sourceAgent: 'codex',
+      sourceAgents: ['codex'],
+    });
+    mocks.providerInvoke.mockImplementationOnce(async () => {
+      active = false;
+      return { url: 'https://cdn.example.com/provider-result.png' };
+    });
+    mocks.outboundFetch.mockResolvedValueOnce(
+      new Response(PNG, { status: 200, headers: { 'content-type': 'image/png' } }),
+    );
+
+    const prepared = await callCindyMedia(
+      { action: 'prepare', providerId: 'custom-img', modelId: 'provider-img', capability: 'image.generate' },
+      context,
+    );
+    const invocationId = prepared.invocation_id as string;
+    const deferred = await callCindyMedia(
+      { action: 'request', invocationId, body: { prompt: 'provider url' } },
+      context,
+    );
+    expect(deferred).toMatchObject({
+      ok: false,
+      errorCode: 'MEDIA_DOWNLOAD_DEFERRED',
+      invocation_id: invocationId,
+    });
+    expect(mocks.rows.get(invocationId)).toMatchObject({
+      state: 'pending',
+      responseJson: JSON.stringify({ url: 'https://cdn.example.com/provider-result.png' }),
+    });
+    expect(mocks.outboundFetch).not.toHaveBeenCalled();
+
+    active = true;
+    const completed = await callCindyMedia(
+      { action: 'request', invocationId, body: { prompt: 'provider url' } },
+      context,
+    );
+    expect(completed).toMatchObject({ ok: true, status: 'complete', invocation_id: invocationId });
+    expect(mocks.providerInvoke).toHaveBeenCalledTimes(1);
+    expect(mocks.outboundFetch).toHaveBeenCalledTimes(1);
+
+    mocks.models.mockResolvedValue([
+      { id: 'image-model', name: 'Image Model', providerId: 'xd', mode: 'image_generation' },
+    ]);
+    mocks.guide.mockResolvedValue(resolvedGuide(operation({ mode: 'sync', media: [{ path: ['data', 0, 'b64_json'], encoding: 'base64', kind: 'image' }] })));
+    const preparedSwap = await callCindyMedia(
+      { action: 'prepare', modelId: 'image-model', capability: 'image.generate' },
+      context,
+    );
+    const swapId = preparedSwap.invocation_id as string;
+    const originalDb = mocks.db;
+    mocks.outboundFetch.mockImplementationOnce(async () => {
+      mocks.db = { owner: 'media-user-0', drizzle: { owner: 'media-user-0' } };
+      return new Response(JSON.stringify({ data: [{ b64_json: PNG.toString('base64') }] }), { status: 200 });
+    });
+    try {
+      const swapped = await callCindyMedia(
+        { action: 'request', invocationId: swapId, body: { prompt: 'db swap' } },
+        context,
+      );
+      expect(swapped).toMatchObject({
+        ok: false,
+        errorCode: 'ACCOUNT_CHANGED',
+        invocation_id: swapId,
+      });
+      expect(mocks.rows.get(swapId)?.state).toBe('submitting');
+      expect(mocks.rows.get(swapId)?.responseJson).toBeUndefined();
+    } finally {
+      mocks.db = originalDb;
+    }
+  });
+
+  it('第三方 provider 返回 buffer 时回合停止仍先保存受管回执并在恢复后交付，Gemini 发单前取消时回滚回 prepared', async () => {
+    let active = true;
+    const context = {
+      assertActive: () => {
+        if (!active) throw new MediaDownloadError('MEDIA_DOWNLOAD_DEFERRED', '任务已停止');
+      },
+      confirm: mocks.confirm,
+      approvals: new Set<string>(),
+    };
+    mocks.models.mockResolvedValue([
+      { id: 'provider-buf', name: 'Provider Buffer', providerId: 'custom-buf', mode: 'image_generation' },
+    ]);
+    mocks.providerModel.mockReturnValue({
+      id: 'provider-buf',
+      providerId: 'custom-buf',
+      capability: 'image.generate',
+      sourceAgent: 'codex',
+      sourceAgents: ['codex'],
+    });
+    mocks.providerInvoke.mockImplementationOnce(async () => {
+      active = false;
+      return { buffer: PNG, mimeType: 'image/png' };
+    });
+
+    const preparedBuf = await callCindyMedia(
+      { action: 'prepare', providerId: 'custom-buf', modelId: 'provider-buf', capability: 'image.generate' },
+      context,
+    );
+    const bufId = preparedBuf.invocation_id as string;
+    const deferredBuf = await callCindyMedia(
+      { action: 'request', invocationId: bufId, body: { prompt: 'provider buffer' } },
+      context,
+    );
+    expect(deferredBuf).toMatchObject({
+      ok: false,
+      errorCode: 'MEDIA_DOWNLOAD_DEFERRED',
+      invocation_id: bufId,
+    });
+    expect(mocks.rows.get(bufId)?.state).toBe('pending');
+    expect(mocks.ingestMedia).toHaveBeenCalledTimes(1);
+
+    active = true;
+    const completedBuf = await callCindyMedia(
+      { action: 'request', invocationId: bufId, body: { prompt: 'provider buffer' } },
+      context,
+    );
+    expect(completedBuf).toMatchObject({ ok: true, status: 'complete', invocation_id: bufId });
+    expect(mocks.providerInvoke).toHaveBeenCalledTimes(1);
+    expect(mocks.ingestMedia).toHaveBeenCalledTimes(1);
+
+    const geminiConnection = {
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      headers: { 'x-goog-api-key': 'secret-key' },
+      imageProtocol: 'gemini',
+      revision: 'rev-gemini-1',
+      assertCurrent: () => undefined,
+    };
+    const geminiModel = {
+      id: 'gemini-img',
+      name: 'Gemini Image',
+      providerId: 'custom-gemini',
+      mode: 'image_generation',
+      guideDriven: true,
+      imageProtocol: 'gemini',
+      sourceAgents: ['pi'],
+    };
+    mocks.models.mockResolvedValue([geminiModel]);
+    mocks.providerModel.mockReturnValue(geminiModel);
+    mocks.httpConnection.mockResolvedValue(geminiConnection);
+    mocks.outboundFetch.mockImplementationOnce(
+      async (_url: string, _init: RequestInit, beforeDispatch?: () => void) => {
+        active = false;
+        beforeDispatch?.();
+        return new Response('{}', { status: 200 });
+      },
+    );
+
+    const preparedGemini = await callCindyMedia(
+      {
+        action: 'prepare',
+        providerId: 'custom-gemini',
+        modelId: 'gemini-img',
+        capability: 'image.generate',
+        sourceAgent: 'pi',
+      },
+      context,
+    );
+    const geminiId = preparedGemini.invocation_id as string;
+    const deferredGemini = await callCindyMedia(
+      { action: 'request', invocationId: geminiId, body: { prompt: 'cancel before gemini dispatch' } },
+      context,
+    );
+    expect(deferredGemini).toMatchObject({
+      ok: false,
+      errorCode: 'REQUEST_CANCELLED',
+      retryable: true,
+      outcomeKnown: true,
+      invocation_id: geminiId,
+    });
+    expect(mocks.rows.get(geminiId)?.state).toBe('prepared');
+
+    let legacyCurrent = true;
+    const seenContexts: Array<{ hasProfileWritable: boolean; hasLedgerWritable: boolean }> = [];
+    mocks.providerModel.mockReturnValue(undefined);
+    mocks.models.mockResolvedValue([
+      { id: 'image-model', name: 'Image Model', providerId: 'xd', mode: 'image_generation' },
+    ]);
+    mocks.guide.mockResolvedValue(
+      resolvedGuide({
+        ...operation({
+          mode: 'sync',
+          media: [{ path: ['data', 0, 'b64_json'], encoding: 'base64', kind: 'image' }],
+        }),
+        inputSchema: { type: 'object', properties: { prompt: { type: 'string' } } },
+      }),
+    );
+    mocks.outboundFetch.mockImplementationOnce(async () => {
+      legacyCurrent = false;
+      return new Response(JSON.stringify({ data: [{ b64_json: PNG.toString('base64') }] }), { status: 200 });
+    });
+    await expect(
+      invokeLegacyMedia(
+        { kind: 'gen_image', model: 'image-model', prompt: 'legacy boundary' },
+        {
+          timeoutMs: 5_000,
+          assertCurrent: () => {
+            if (!legacyCurrent) throw new Error('OWNER_BOUNDARY');
+          },
+          callCore: (req, ctx) => {
+            seenContexts.push({
+              hasProfileWritable: typeof ctx.assertProfileWritable === 'function',
+              hasLedgerWritable: typeof ctx.assertLedgerWritable === 'function',
+            });
+            return callCindyMedia(req, ctx);
+          },
+        },
+      ),
+    ).rejects.toThrow('OWNER_BOUNDARY');
+    expect(seenContexts.every((item) => item.hasLedgerWritable && !item.hasProfileWritable)).toBe(true);
+    const legacyRow = [...mocks.rows.values()].find((row) => row.modelId === 'image-model' && row.state === 'submitting');
+    expect(legacyRow).toBeDefined();
+    expect(legacyRow?.responseJson).toBeUndefined();
   });
 });
