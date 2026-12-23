@@ -59,7 +59,7 @@ import { confirmRestoredSession, isRestoringSession } from '@/session/mobileSess
 import { useViewedSession } from '@/session/useViewedSession';
 import { rememberRecentTask } from '@/session/recentTasks';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
-import { floatingTopRow, keyboardControlRegion, sharedStatusRowDrawerTop, sharedStatusRowTrailingReserve, type LayoutRect } from '@/platform/windowGeometry';
+import { floatingTopRow, sharedStatusRowDrawerTop, sharedStatusRowTrailingReserve, type LayoutRect } from '@/platform/windowGeometry';
 import { sessionNavigationTitleMaxWidth } from '@/platform/chrome/navigationTitleWidth';
 import { useAdaptiveWindow, useAdaptiveWindowDimensions, PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
 import { useSessionHeaderHeight } from '@/session/useSessionHeaderHeight';
@@ -955,6 +955,7 @@ import {
 } from '@/session/remoteReadReplay';
 import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents';
 import { buildSessionNativeShellLayout } from '@/session/mobileNativeShellLayout';
+import { sessionComposerViewport } from '@/session/sessionPaneLayout';
 import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
 import { SessionFloatingDrawer } from '@/session/SessionTaskDrawer';
 import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
@@ -3455,7 +3456,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const blurOutsets = !paneLayout.persistent && wallpaper !== 'none' ? insets : undefined;
   const horizontalSystemHeader = Platform.OS === 'ios' && adaptiveWindow.barEdge === 'none'
     && !paneLayout.persistent && !shareSelectionActive;
-  const composerRegion = keyboardControlRegion(adaptiveWindow, keyboardState.height);
+  const androidFrostedComposer = Platform.OS === 'android' && !companionChat;
+  const [measuredKeyboardAreaHeight, setKeyboardAreaHeight] = useState<number | null>(null);
+  const { keyboardAreaHeight, composerRegion, composerViewportBottom } = sessionComposerViewport(
+    adaptiveWindow, keyboardState.height, measuredKeyboardAreaHeight, androidFrostedComposer,
+  );
   const detailViewport = useMemo(() => ({ x: paneLayout.detail.x, y: paneLayout.detail.y, width: paneLayout.detail.width, height: windowDimensions.height }),
     [paneLayout.detail.x, paneLayout.detail.y, paneLayout.detail.width, windowDimensions.height]);
   const nativeShellLayout = useMemo(() => buildSessionNativeShellLayout({
@@ -3661,8 +3666,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => Math.ceil(bottomOverlayContentHeight),
     [bottomOverlayContentHeight],
   );
-  const androidFrostedComposer = Platform.OS === 'android' && !companionChat;
-  const [keyboardAreaHeight, setKeyboardAreaHeight] = useState<number | null>(null);
   const handleKeyboardAreaLayout = useCallback((event: LayoutChangeEvent) => {
     const next = Math.round(event.nativeEvent.layout.height);
     setKeyboardAreaHeight((current) => (current === next ? current : next));
@@ -14896,7 +14899,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               left: Math.max(0, composerRegion.x - paneLayout.detail.x),
               right: Math.max(0, paneLayout.detail.x + paneLayout.detail.width - composerRegion.x - composerRegion.width),
               top: composerRegion.y,
-              bottom: windowDimensions.height - composerRegion.y - composerRegion.height,
+              bottom: composerViewportBottom,
               overflow: 'hidden',
             },
           ]}
