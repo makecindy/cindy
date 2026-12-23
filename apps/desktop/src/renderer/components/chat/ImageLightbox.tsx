@@ -46,6 +46,7 @@ import {
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import { openFileInSidebarFileBrowser } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import {
   extendDraftSvgPath,
   normalizePoint,
@@ -59,7 +60,7 @@ import {
 } from '@cindy/maker-shared/image-annotation';
 import { AnnotationStrokesSvg, type AnnotationDraftPathRefs } from './AnnotationStrokesSvg';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { getDraft, saveDraft } from '@/lib/composerDraftStore';
+import { getDraft, saveDraft, trackPendingDraftAttachment } from '@/lib/composerDraftStore';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -1114,6 +1115,8 @@ function ImageLightboxContent({
 
   async function handleSendToChat(afterSave = handleClose): Promise<void> {
     if (!chatSessionId) return;
+    const composerDraftKey = composerDraftKeyForRightSidebarSession(chatSessionId);
+    const pending = trackPendingDraftAttachment(composerDraftKey);
     setMenuPos(null);
     try {
       const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
@@ -1145,7 +1148,7 @@ function ImageLightboxContent({
           const { blob, mimeType } = await burnInAnnotations(source, [], 'image/png');
           const name = `image-${Date.now()}.png`;
           const cached = await window.electronAPI.cacheImageFromBuffer({
-            sessionId: chatSessionId,
+            sessionId: composerDraftKey,
             buffer: new Uint8Array(await blob.arrayBuffer()),
             mimeType,
             suggestedName: name,
@@ -1175,7 +1178,7 @@ function ImageLightboxContent({
           try {
             const meta = await window.electronAPI.cacheMediaForSession({
               url: actionSrc,
-              sessionId: chatSessionId,
+              sessionId: composerDraftKey,
             });
             attached = {
               id: crypto.randomUUID(),
@@ -1208,21 +1211,20 @@ function ImageLightboxContent({
       ) {
         attached = { ...attached, baseAnnotated: true };
       }
-      const existing = getDraft(chatSessionId);
+      const destination = pending.destination();
+      if (destination === undefined) return;
+      const existing = getDraft(destination) ?? { text: null, attachments: [] };
       saveDraft(
-        chatSessionId,
-        {
-          text: existing?.text ?? null,
-          attachments: [...(existing?.attachments ?? []), attached],
-          quotes: existing?.quotes ?? [],
-          browserComments: existing?.browserComments ?? [],
-        },
+        destination,
+        { ...existing, attachments: [...existing.attachments, attached] },
         { preserveRemoteOptimisticRecovery: true },
       );
       toast.success(t('chat.media.sentToChat'));
       afterSave();
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.sendToChatFailed'));
+    } finally {
+      pending.release();
     }
   }
 
