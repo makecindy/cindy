@@ -50,10 +50,15 @@ export function createHostShareOwnerCatalogPush(deps: HostShareOwnerCatalogPushD
     receivePeerPush: push.receivePeerPush,
     notifyCatalogChanged: push.notifyCatalogChanged,
     guestCatalogChangedFor(current: () => boolean) {
+      const attachedTarget = target;
       const key = ownerKey(deps.ownerStamp());
-      const pinned = target?.lifecycle.runtimeKey() ?? null;
+      let pinned = attachedTarget?.lifecycle.runtimeKey() ?? null;
       return (agentDeviceId: string): void => {
-        if (!key || !pinned || !current() || ownerKey(deps.ownerStamp()) !== key || target?.lifecycle.runtimeKey() !== pinned) return;
+        if (!key || !attachedTarget || target !== attachedTarget || !current() || ownerKey(deps.ownerStamp()) !== key) return;
+        const runtimeKey = attachedTarget.lifecycle.runtimeKey();
+        if (!runtimeKey) return;
+        if (pinned === null) pinned = runtimeKey;
+        else if (runtimeKey !== pinned) return;
         push.notifyCatalogChanged(agentDeviceId);
       };
     },

@@ -144,6 +144,49 @@ test('assembly attaches to real HostProviderShareGuest, fences stale generations
   }
 });
 
+test('guestCatalogChangedFor latches runtimeKey lazily after openSnapshot and stays pinned to its attach generation', () => {
+  let owner: DataOwnerPushStamp | null = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+  let runtimeKey: string | null = null;
+  const published: Array<{ channel: string; payload: unknown }> = [];
+  const shares: ProviderShareReceived[] = [share('sh-cross', 'host-cross')];
+  const fakeGuest = { list: () => shares, notifyCatalogChanged: () => {} };
+
+  const catalogPush = createHostShareOwnerCatalogPush({
+    publish: event => { published.push({ channel: event.channel, payload: event.payload }); },
+    ownerStamp: () => owner,
+  });
+
+  const beforeAttach = catalogPush.guestCatalogChangedFor(() => true);
+  const target1 = { access: { receivedShares: () => fakeGuest as never }, lifecycle: { runtimeKey: () => runtimeKey } };
+  const detach1 = catalogPush.attach(target1);
+  let current = true;
+  const callback = catalogPush.guestCatalogChangedFor(() => current);
+
+  callback('share:sh-cross');
+  assert.equal(published.length, 0);
+
+  runtimeKey = 'share-runtime:1';
+  beforeAttach('share:sh-cross');
+  assert.equal(published.length, 0);
+
+  callback('share:sh-cross');
+  assert.equal(published.length, 2);
+
+  published.length = 0;
+  runtimeKey = 'share-runtime:2';
+  callback('share:sh-cross');
+  assert.equal(published.length, 0);
+
+  runtimeKey = 'share-runtime:1';
+  detach1();
+  const target2 = { access: { receivedShares: () => fakeGuest as never }, lifecycle: { runtimeKey: () => runtimeKey } };
+  const detach2 = catalogPush.attach(target2);
+  callback('share:sh-cross');
+  assert.equal(published.length, 0);
+
+  detach2();
+});
+
 test('catalog push module stays dormant: no production importer, channel or timer', () => {
   const apps = path.join(import.meta.dirname, '..', '..', '..');
   const mine = [
