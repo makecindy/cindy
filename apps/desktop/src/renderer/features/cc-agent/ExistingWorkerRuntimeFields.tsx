@@ -18,7 +18,7 @@ import { findModelGroupRoute, modelGroupRouteEffort } from '../../../shared/mode
 import { isPluginEngineSelectable } from '../../../shared/pluginEngines';
 import { orcaTeamEngineName } from './OrcaTeamEngineMark';
 import {
-  changeWorkerRouteTaskEffort, pendingWorkerSourceRoute, pickWorkerMergedRoute,
+  changeWorkerRouteTaskEffort, pendingWorkerRoute, pickWorkerMergedRoute,
   sameWorkerModelGroup, sameWorkerModelLocation, selectWorkerModelGroup,
   WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, workerRuntimeFeatures,
 } from './existingWorkerRuntime';
@@ -148,11 +148,11 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
     : draft?.effort ?? '';
   const runtimeBaseline = loaded ? loaded.read.pending ?? loaded.read.effective : null;
   const pending = loaded?.read.pending;
-  const pendingSource = pendingWorkerSourceRoute(loaded?.read, groups);
-  const draftBinding = pendingSource && draft && sameWorkerModelGroup(draft.group, pendingSource.binding.selection)
-    ? { ...pendingSource.binding, deferredEffort: draft.routeTaskEffort ?? undefined } : undefined;
+  const pendingRoute = pendingWorkerRoute(loaded?.read, groups);
+  const draftBinding = pendingRoute && draft && sameWorkerModelGroup(draft.group, pendingRoute.binding.selection)
+    ? { ...pendingRoute.binding, deferredEffort: draft.routeTaskEffort ?? undefined } : undefined;
   const pendingModelName = useWorkerModelName(pending ? {
-    agent: pending.agentKind, modelId: pendingSource ? pendingSource.model : pending.model,
+    agent: pending.agentKind, modelId: pendingRoute ? pendingRoute.model : pending.model,
     providerId: pending.providerId ?? undefined,
     agentDeviceId: pending.agentDeviceId ?? undefined, executionDeviceId: taskDeviceId,
     modelGroupRouteName: pending.group ? loaded?.read.binding?.routeName : undefined,

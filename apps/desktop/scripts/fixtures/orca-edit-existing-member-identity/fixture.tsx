@@ -89,6 +89,30 @@ function PendingRoute({ effort, toggleSource }: { effort?: string | null; toggle
   </main>;
 }
 
+function PendingCustomRoute() {
+  const selection = { type: 'route' as const, id: 'custom-luna' };
+  const session = { id: worker.sessionId, agentKind: 'codex', model: 'gpt-4o', effort: 'high', permissionMode: 'auto' } as Session;
+  const effective = workerRuntimeSelection(session);
+  const binding = { selection, routeName: 'QA Luna 低档路由', autoSwitch: true, pendingSwitch: true, deferredEffort: 'low' };
+  const pending = { ...effective, group: selection, effort: binding.deferredEffort, routeTaskEffort: binding.deferredEffort };
+  const groups: ModelGroupsConfig = { routes: [{
+    id: selection.id, name: 'QA Luna 低档路由', strategy: 'order',
+    candidates: [{ agentKind: 'codex', providerId: 'demo', model: 'gpt-5.4' }],
+  }] };
+  const editor = {
+    ...useExistingWorkerRuntime(undefined, member.id), runtime: pending, permission: session.permissionMode,
+    loaded: {
+      target: { sessionId: session.id, deviceId: null, crossDevice: false },
+      read: { session, effective, pending, binding, groupSupport: 'available' as const, intentKnown: true, intentFailed: false },
+    },
+  };
+  const controls = useWorkerRuntimeFields(member, editor);
+  return <main className="min-h-screen bg-content-area p-6 text-foreground">
+    <ExistingWorkerRuntimeFields member={member} editor={editor} blocked={false}
+      controls={{ ...controls, groups, modelLoading: false, modelEditable: true, permissionEditable: true }} />
+  </main>;
+}
+
 function Toolbar() {
   const [restoreFocus, setRestoreFocus] = useState<(() => void) | undefined>();
   return <main className="min-h-screen bg-content-area p-6 text-foreground">
@@ -126,6 +150,7 @@ void mountPage({
     },
   },
   render: ({ case: scene }) => scene === 'pending-route' ? <PendingRoute />
+    : scene === 'pending-custom-route' ? <PendingCustomRoute />
     : scene === 'pending-source-toggle' ? <PendingRoute toggleSource />
     : scene === 'pending-effort' ? <PendingRoute effort="high" />
     : scene === 'pending-reset' ? <PendingRoute effort={null} />
