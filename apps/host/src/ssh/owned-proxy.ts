@@ -162,7 +162,13 @@ export function createOwnedProxy(ports: {
     const desired = pref?.enabled ? buildAgentProxyMarkerContent(resolveAgentProxyUrl(pref)) : null;
     check();
     stage('read');
-    const record = ports.login.read(host.id);
+    let record: string | null = null;
+    try {
+      record = ports.login.read(host.id);
+    } catch (error) {
+      pendingFor(host);
+      throw error;
+    }
     stage(record ? 'marker' : undefined);
     if (record) pendingFor(host);
     else failures.delete(host.id);

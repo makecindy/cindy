@@ -133,6 +133,11 @@ export function createOwnedSshRuntime(pool: Pool, services: SshOwnerServices, le
         ? { ...row, codexRestartPending: true } : row);
     } catch { return; }
   }
+  function replayRestartStatus() {
+    for (const snapshot of pool.directory.list()) {
+      if (proxy.waiting(snapshot.config.id)) publishStatus(snapshot);
+    }
+  }
   const pending = new Set<Promise<void>>();
   const settled = new Map<string, Promise<unknown>>();
   const managerRevisions = new WeakMap<RemoteHost, symbol>();
@@ -197,7 +202,17 @@ export function createOwnedSshRuntime(pool: Pool, services: SshOwnerServices, le
       return proxy.restartCodex(host, check, version, signal, admit);
     },
     withCaller<T>(check: () => void, action: () => T) { return callers.run(check, action); },
-    list: api.list, reload: api.reload, listPending: api.listPending, dismissPending: api.dismissPending,
+    async list() {
+      const result = await api.list();
+      replayRestartStatus();
+      return result;
+    },
+    async reload() {
+      const result = await api.reload();
+      replayRestartStatus();
+      return result;
+    },
+    listPending: api.listPending, dismissPending: api.dismissPending,
     probe: (id: string, kind: Parameters<typeof api.probe>[1], request?: AbortSignal) => api.probe(id, kind, operation(request)),
     oneShot: (id: string, kind: Parameters<typeof api.oneShot>[1], prompt: string, request?: AbortSignal) =>
       api.oneShot(id, kind, prompt, operation(request)),
