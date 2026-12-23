@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { withCrossProcessLock } from './device-link/crossProcessLock.js';
-import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { captureProjectRoot, refreshProjectRootIdentityOnDeviceChange, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
   parseProjectDirectories,
   type ProjectDirectory,
@@ -74,6 +74,43 @@ export function readAtResourceRootGrants(projects: readonly string[]) {
     }
   }
   return allowed;
+}
+
+export async function refreshPersistedProjectRoots(projects: readonly string[], check: () => void): Promise<void> {
+  await withProjectRootLock(check, async () => {
+    store.invalidateIfChanged();
+    const snapshot = store.readStrict();
+    const keys = new Set(projects.filter(dir => path.isAbsolute(dir)).map(rootKey));
+    const refreshed = new Map<string, ProjectRootIdentity | undefined>();
+    const refresh = async (identity: ProjectRootIdentity): Promise<ProjectRootIdentity | undefined> => {
+      if (!refreshed.has(identity.path)) {
+        refreshed.set(identity.path, await refreshProjectRootIdentityOnDeviceChange(identity).catch(() => undefined));
+      }
+      return refreshed.get(identity.path);
+    };
+    const roots = { ...snapshot.roots };
+    for (const key of keys) {
+      const root = roots[key];
+      if (!root || rootKey(root.path) !== key) continue;
+      const next = await refresh(root);
+      if (next) roots[key] = next;
+    }
+    const directoryIdentities = { ...snapshot.directoryIdentities };
+    for (const [scope, identities] of Object.entries(directoryIdentities)) {
+      if (!scope.startsWith('local:') || !keys.has(rootKey(scope.slice(6)))) continue;
+      const next: ProjectRootIdentity[] = [];
+      let changed = false;
+      for (const identity of identities) {
+        const updated = await refresh(identity);
+        if (updated) changed = true;
+        next.push(updated ?? identity);
+      }
+      if (changed) directoryIdentities[scope] = next;
+    }
+    if (JSON.stringify(roots) === JSON.stringify(snapshot.roots)
+      && JSON.stringify(directoryIdentities) === JSON.stringify(snapshot.directoryIdentities)) return;
+    await store.updateAtomic(() => ({ roots, directoryIdentities }), { assertWritable: check });
+  });
 }
 
 export async function recordProjectRoot(identity: ProjectRootIdentity, assertCurrent: () => void,
