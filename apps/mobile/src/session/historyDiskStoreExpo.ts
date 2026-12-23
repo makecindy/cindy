@@ -10,6 +10,7 @@ export interface NativeHistoryStorage {
 
 export interface HistoryDiskIOOptions {
   storage?: 'document' | 'cache';
+  skipIdenticalWrites?: boolean;
   excludeFromBackup?: ((directoryUri: string) => Promise<boolean>) | null;
 }
 
@@ -129,7 +130,7 @@ export function createHistoryDiskIO(
     async write(name, text) {
       const useDocument = documentDirectory !== null && await ensureDocumentBackupExcluded();
       const targetDirectory = useDocument ? documentDirectory! : cacheDirectory;
-      const trackDigest = !name.startsWith('view-');
+      const trackDigest = options?.skipIdenticalWrites !== false && !name.startsWith('view-');
       const digest = trackDigest ? writeDigest(text) : null;
       const previous = trackDigest ? writtenDigests.get(name) : undefined;
       const targetFile = new File(targetDirectory, name);

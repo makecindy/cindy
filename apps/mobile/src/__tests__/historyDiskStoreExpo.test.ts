@@ -274,4 +274,11 @@ describe('Expo history disk IO', () => {
     await io.write('entry.json', '{"items":[1,2,3]}');
     expect(writeAsStringAsync).toHaveBeenCalledTimes(4);
   });
+  it('writes every time for a store that already skips unchanged content itself', async () => {
+    const io = createHistoryDiskIO('chat-history-v1', { storage: 'cache', skipIdenticalWrites: false });
+    await io.write('room.json', '{"version":1}');
+    await io.write('room.json', '{"version":1}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(2);
+    expect(await io.read('room.json')).toBe('{"version":1}');
+  });
 });

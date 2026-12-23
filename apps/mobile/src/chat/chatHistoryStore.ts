@@ -2,7 +2,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import type { ChatHistoryState, ChatHistoryStore } from '@cindy/maker-shared/chat-history';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
-import { measureAndDigestUtf8, type HistoryDiskIO } from '@/session/historyDiskStore';
+import type { HistoryDiskIO } from '@/session/historyDiskStore';
 
 const WRITE_DEBOUNCE_MS = 1_000;
 
@@ -29,9 +29,19 @@ let io: Promise<HistoryDiskIO> | undefined;
 let epoch = 0;
 let clearing: Promise<void> | undefined;
 const disk = () => io ??= import('@/session/historyDiskStoreExpo')
-  .then(({ createHistoryDiskIO }) => createHistoryDiskIO('chat-history-v1', { storage: 'cache' }))
+  .then(({ createHistoryDiskIO }) => createHistoryDiskIO('chat-history-v1', { storage: 'cache', skipIdenticalWrites: false }))
   .catch(error => { io = undefined; throw error; });
-const digestStateJson = (stateJson: string) => measureAndDigestUtf8(stateJson).digest;
+let crypto: Promise<typeof import('expo-crypto')> | undefined;
+async function digestStateJson(stateJson: string): Promise<string | null> {
+  try {
+    const { CryptoDigestAlgorithm, digestStringAsync } = await (crypto ??= import('expo-crypto'));
+    return await digestStringAsync(CryptoDigestAlgorithm.SHA256, stateJson);
+  } catch {
+    crypto = undefined;
+    return null;
+  }
+}
+const payloadOf = (version: number, stateJson: string) => `{"version":${version},"state":${stateJson}}`;
 async function persist(operation: () => Promise<void>) {
   try { await operation(); }
   catch (error) {
@@ -142,11 +152,18 @@ export function createMobileChatHistoryStore(
     try { const value = JSON.parse(text); return value?.state?.snapshot && value?.state?.generation && Number.isSafeInteger(value.version) ? value : null; }
     catch { return null; }
   };
+  const readSaved = async (files: HistoryDiskIO, key: string) => {
+    const text = await files.read(key);
+    const value = decode(text);
+    if (!text || !value) return { value: null, stateDigest: null };
+    const prefix = payloadOf(value.version, '').slice(0, -1);
+    const stateJson = text.startsWith(prefix) ? text.slice(prefix.length, -1) : JSON.stringify(value.state);
+    return { value, stateDigest: await digestStateJson(stateJson) };
+  };
   return {
     read: room => serial(room, async (files, key) => {
       await flushPendingWriteLocked(files, key).catch(() => undefined);
-      const value = decode(await files.read(key));
-      const stateDigest = value ? digestStateJson(JSON.stringify(value.state)) : null;
+      const { value, stateDigest } = await readSaved(files, key);
       versions.set(room, value?.version ?? null);
       generations.set(room, value?.state.generation ?? null);
       committed.set(key, { version: value?.version ?? null, generation: value?.state.generation ?? null, stateDigest });
@@ -159,8 +176,7 @@ export function createMobileChatHistoryStore(
       }
       let old = versions.has(room) || pendingWrites.has(key) ? committed.get(key) : undefined;
       if (!old) {
-        const value = decode(await files.read(key));
-        const stateDigest = value ? digestStateJson(JSON.stringify(value.state)) : null;
+        const { value, stateDigest } = await readSaved(files, key);
         old = { version: value?.version ?? null, generation: value?.state.generation ?? null, stateDigest };
         committed.set(key, old);
       }
@@ -178,8 +194,10 @@ export function createMobileChatHistoryStore(
         return;
       }
       const stateJson = JSON.stringify(state);
-      const stateDigest = digestStateJson(stateJson);
-      if (old.version !== null && old.generation === state.generation && old.stateDigest === stateDigest) {
+      const stateDigest = await digestStateJson(stateJson);
+      assertCurrent();
+      if (old.version !== null && old.generation === state.generation
+        && stateDigest !== null && old.stateDigest === stateDigest) {
         return;
       }
       const hadVersion = versions.has(room);
@@ -187,7 +205,7 @@ export function createMobileChatHistoryStore(
       const hadGeneration = generations.has(room);
       const prevGeneration = generations.get(room) ?? null;
       const version = (old.version ?? 0) + 1;
-      const payload = `{"version":${version},"state":${stateJson}}`;
+      const payload = payloadOf(version, stateJson);
       versions.set(room, version); generations.set(room, state.generation);
       committed.set(key, { version, generation: state.generation, stateDigest });
       const existing = pendingWrites.get(key);
