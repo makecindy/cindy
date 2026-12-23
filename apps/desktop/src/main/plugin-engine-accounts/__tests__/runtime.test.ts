@@ -340,6 +340,78 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('revalidates expired account models before setting effort on published models that omit efforts', async () => {
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { readPluginHarnessAccountStatus } = await import('../../cindy-brain/pluginHarnesses.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    h.harnesses = [{
+      ...h.harnesses[0]!,
+      models: [
+        { id: 'fixed', name: 'Fixed', efforts: ['low'], defaultEffort: 'low' },
+        { id: 'extra', name: 'Extra' },
+      ],
+    }];
+    let prefs: { modelEfforts?: Record<string, string> } = {};
+    const update = vi.fn(async (_key: string, patch: { modelEffort?: { id: string; effort: string | null } }) => {
+      if (patch.modelEffort?.effort) {
+        prefs = { modelEfforts: { ...prefs.modelEfforts, [patch.modelEffort.id]: patch.modelEffort.effort } };
+      }
+    });
+    let set!: (patch: object) => unknown;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.SET_PREFS) set = patch => listener({} as never, { key: ENGINE, ...patch });
+      },
+      assertTrusted: () => {},
+      isCurrentOwner: stamp => stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
+      broadcast: () => {},
+      settings: { read: () => prefs as never, update: update as never, onChange: () => () => {} },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: () => () => {},
+      },
+    });
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'extra', efforts: ['high'], defaultEffort: 'high' }]);
+      lease!.release();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+      const effort = { modelEffort: { id: 'extra', effort: 'high' } };
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(readPluginHarnessAccountStatus).mockClear();
+      expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+      await expect(set({ ...effort, ownerStamp })).resolves.toMatchObject({
+        models: [
+          { id: 'fixed', efforts: ['low'], defaultEffort: 'low' },
+          { id: 'extra', efforts: ['high'], defaultEffort: 'high', declaredDefaultEffort: 'high' },
+        ],
+      });
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+      expect(update).toHaveBeenLastCalledWith(ENGINE, effort);
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(readPluginHarnessAccountStatus).mockClear();
+      h.status.get(A)!.models = [];
+      await expect(set({ ...effort, ownerStamp })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+      expect(update).toHaveBeenCalledTimes(1);
+      h.harnesses = [{
+        ...h.harnesses[0]!,
+        models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'], defaultEffort: 'low' }],
+      }];
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(readPluginHarnessAccountStatus).mockClear();
+      await expect(set({ modelEffort: { id: 'fixed', effort: 'low' }, ownerStamp })).resolves.toMatchObject({
+        models: [{ id: 'fixed', efforts: ['low'], defaultEffort: 'low', declaredDefaultEffort: 'low' }],
+      });
+      expect(readPluginHarnessAccountStatus).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
   it('forgets anonymous account models after the first signed-out status following a restart', async () => {
     const { resetPluginHarnessModelCacheForTests } = await import('../../maker-host/pluginEngineModelCache.js');
     h.status.set(A, { state: 'signed-in' });
