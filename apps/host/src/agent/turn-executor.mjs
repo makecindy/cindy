@@ -3,7 +3,7 @@ import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.t
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
-import { TurnDispatchUnconfirmedError } from '@cindy/maker-core';
+import { TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { activeOwnerScopeKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { modelGroupCandidateAccountId } from '../../../desktop/src/shared/modelGroups.ts';
 import { peekModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
@@ -1266,7 +1266,10 @@ export function createTurnExecutor(deps) {
       const turn = turns.get(id);
       turn.check();
       assertLocalProvider(id, turn.createOpts);
-      turn.vendorDispatchStarted = true;
+    },
+    onProviderDispatch: id => {
+      const turn = turns.get(id);
+      if (turn?.running) turn.vendorDispatchStarted = true;
     },
     ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
     peekPendingHandoff: deps.pendingHandoff
@@ -1421,6 +1424,10 @@ export function createTurnExecutor(deps) {
       turn.check();
       return await dispatch(sessionId, message, turn.createOpts, {
         ...turn.sendOpts,
+        onUndispatchedRetry: () => {
+          turn.vendorDispatchStarted = false;
+          turn.sendOpts.onUndispatchedRetry?.();
+        },
         onVendorTurnReserved: generation => {
           turn.check();
           bindTurnSession(sessionId, deps.getMaker().getSession(sessionId));
@@ -1436,8 +1443,12 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  async function settleUndispatchedMarker(sessionId, turn, error) {
-    if (turns.get(sessionId) !== turn || turn.terminal || !turn.markerWritten || turn.vendorDispatchStarted
+  async function settleUndispatchedMarker(sessionId, turn, error, rejectedBeforeDispatch = false) {
+    const confirmedUndispatched = !turn.vendorDispatchStarted
+      || rejectedBeforeDispatch
+      || error instanceof TurnDispatchRejectedError
+      || error instanceof TurnPermissionPolicyUnsupportedError;
+    if (turns.get(sessionId) !== turn || turn.terminal || !turn.markerWritten || !confirmedUndispatched
       || error instanceof TurnDispatchUnconfirmedError || turn.reopensInterruptedTurn) return;
     turn.undispatchedMarkerCleanup = true;
     turn.endedAt = Date.now();
@@ -1495,7 +1506,7 @@ export function createTurnExecutor(deps) {
     try {
       if (!result.accepted) {
         turn.running = false;
-        if (deps.isCurrent()) await deps.markEnded?.(sessionId, Date.now());
+        await settleUndispatchedMarker(sessionId, turn, null, result.reason === 'provider-rejected-before-dispatch');
       } else if (deps.isCurrent() && deps.sent) {
         await historyFor(sessionId).enqueueDurableWrite(`draft-commit:${sessionId}`,
           () => deps.sent(sessionId)).catch(() => {});
@@ -1520,7 +1531,7 @@ export function createTurnExecutor(deps) {
     const result = await dispatchTurn(sessionId, turn, message, (...args) => transaction.sendToAgentAccepted(...args));
     if (!result.accepted) {
       turn.running = false;
-      if (deps.isCurrent()) await deps.markEnded?.(sessionId, Date.now());
+      await settleUndispatchedMarker(sessionId, turn, null, result.reason === 'provider-rejected-before-dispatch');
     }
     return result;
   }

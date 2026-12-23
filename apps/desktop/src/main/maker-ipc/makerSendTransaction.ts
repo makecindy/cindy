@@ -485,6 +485,7 @@ export interface MakerSendTransactionDeps {
   beforeDispatchDirectUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   prepareProductTurn?: (sessionId: string) => (() => void) | undefined;
   assertBeforeVendorDispatch?: (sessionId: string, sendOpts: unknown, scheduled: boolean) => void;
+  onProviderDispatch?: (sessionId: string) => void;
   beforeProviderStart?: (sessionId: string, sendOpts: unknown) => Promise<void>;
   assertQuotaContinuation?: (sessionId: string, sendOpts: unknown) => Promise<void>;
   onUndispatchedDirectUserTurn?: (sessionId: string) => void;
@@ -2748,7 +2749,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
             providerDispatchStarted = true;
           },
-          onProviderDispatch: () => { awaitingSendAck = true; },
+          onProviderDispatch: () => {
+            awaitingSendAck = true;
+            deps.onProviderDispatch?.(sessionId);
+          },
         }));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence, reconnectInput?.liveQuotaOnly) : send());

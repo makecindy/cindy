@@ -132,7 +132,7 @@ import { createHostMessageStore, createHostMessageRecovery } from '../message-st
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
-import { AgentStartupStoppedError, Maker, TurnDispatchUnconfirmedError } from '@cindy/maker-core';
+import { AgentStartupStoppedError, Maker, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { createHostSessionMovePorts } from './session-move.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostService } from '../service.mjs';
@@ -9330,6 +9330,327 @@ test('an undispatched marker whose end write fails is closed when the Host shuts
     await h.queue.dispose();
     assert.equal(isMarkerOpen(await task.marker()), false, `nextTurn=${nextTurn} ${JSON.stringify(await task.marker())}`);
     assert.equal(await task.restartContinuations(), 0);
+  }
+});
+
+function createRealMarkerMaker(t, { send, abort } = {}) {
+  const handles = [];
+  const agent = {
+    capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
+      .map(key => [key, { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
+    startSession: async opts => {
+      const queue = [];
+      let wake = null;
+      const closed = Promise.withResolvers();
+      const push = event => { queue.push(event); wake?.(); wake = null; };
+      const handle = {
+        id: `native-marker-${handles.length}`, agentKind: 'claude-code', model: opts.model, closed: false,
+        sent: [],
+        send: async (msg, sendOpts) => {
+          if (send) return send(handle, msg, sendOpts);
+          handle.sent.push(msg);
+        },
+        steer: async () => {},
+        abort: async (...args) => { if (abort) return abort(handle, ...args); },
+        close: async () => { handle.closed = true; closed.resolve(); wake?.(); },
+        emit: event => push({ source: 'claude-code', ...event }),
+        events: async function* () {
+          while (!handle.closed) {
+            if (queue.length > 0) { yield queue.shift(); continue; }
+            await Promise.race([new Promise(resolve => { wake = resolve; }), closed.promise]);
+          }
+          while (queue.length > 0) yield queue.shift();
+        },
+        getUsageSnapshot: () => undefined,
+        setInteractionResolver: () => {},
+      };
+      handles.push(handle);
+      return handle;
+    },
+    dispose: async () => {},
+  };
+  const rows = new Map();
+  const storage = {
+    create: async meta => { const row = { ...meta, createdAt: Date.now(), updatedAt: Date.now() }; rows.set(row.id, row); return row; },
+    get: async id => rows.get(id) ?? null,
+    list: async () => [...rows.values()],
+    update: async (id, patch) => { const next = { ...rows.get(id), ...patch, updatedAt: Date.now() }; rows.set(id, next); return next; },
+    compareAndClearSdkSessionId: async () => false,
+    delete: async id => { rows.delete(id); },
+  };
+  const silent = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return silent; } };
+  const maker = new Maker({ agents: { 'claude-code': agent }, storage, logger: silent });
+  t.after(() => maker.shutdown());
+  return { maker, handles };
+}
+
+test('real send transaction: a throw in onModelDispatched after assertBeforeVendorDispatch closes the marker and lets retry send once', async t => {
+  const id = 'real-tx-on-model-dispatched';
+  const task = await undispatchedMarkerTask(id);
+  const { maker, handles } = createRealMarkerMaker(t);
+  let failAttribution = true;
+  const h = createHarness({ ...task.deps, getMaker: () => maker, onModelGroupDispatched: () => {
+    if (failAttribution) throw new Error('model attribution failed before vendor send');
+  } });
+  t.after(() => h.queue.dispose());
+  await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+  await waitFor(() => h.queue.projection(id).error === 'model attribution failed before vendor send');
+  assert.equal(task.state.markerWritten, 1);
+  assert.equal(handles[0]?.sent.length ?? 0, 0, 'handle.send was never entered');
+  assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+  assert.equal(await task.restartContinuations(), 0);
+  failAttribution = false;
+  await h.queue.closeRuntime(id);
+  await h.queue.retryLastError(id);
+  await waitFor(() => handles.at(-1)?.sent.length === 1);
+  assert.equal(isMarkerOpen(await task.marker()), true);
+  handles.at(-1).emit({ type: 'done', data: { status: 'completed' } });
+  await waitFor(() => !h.queue.isTurnRunning(id));
+  await settle();
+  assert.equal(handles.reduce((sum, handle) => sum + handle.sent.length, 0), 1);
+  assert.equal(isMarkerOpen(await task.marker()), false);
+  assert.equal(await task.restartContinuations(), 0);
+});
+
+test('real send transaction: a turnLifecycleObserver veto before provider dispatch closes the marker', async t => {
+  const id = 'real-tx-observer-veto';
+  const task = await undispatchedMarkerTask(id);
+  const { maker, handles } = createRealMarkerMaker(t);
+  const create = maker.createSession.bind(maker);
+  maker.createSession = async (...args) => {
+    const session = await create(...args);
+    session.setTurnLifecycleObserver({
+      beforeProviderStart() {},
+      onDispatching() { throw new Error('observer veto before handle.send'); },
+      onUndispatched() {},
+      onTerminal() {},
+    });
+    return session;
+  };
+  const h = createHarness({ ...task.deps, getMaker: () => maker });
+  t.after(() => h.queue.dispose());
+  await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+  await waitFor(() => h.queue.projection(id).error === 'observer veto before handle.send');
+  assert.equal(task.state.markerWritten, 1);
+  assert.equal(handles[0]?.sent.length ?? 0, 0);
+  assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+  assert.equal(await task.restartContinuations(), 0);
+});
+
+test('real send transaction: TurnPermissionPolicyUnsupportedError from handle.send closes the marker', async t => {
+  const id = 'real-tx-policy-unsupported';
+  const task = await undispatchedMarkerTask(id);
+  const { maker, handles } = createRealMarkerMaker(t, {
+    send: async () => { throw new TurnPermissionPolicyUnsupportedError('claude-code', 'auto'); },
+  });
+  const h = createHarness({ ...task.deps, getMaker: () => maker });
+  t.after(() => h.queue.dispose());
+  await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+  await waitFor(() => Boolean(h.queue.projection(id).error));
+  assert.equal(task.state.markerWritten, 1);
+  assert.equal(handles[0]?.sent.length ?? 0, 0);
+  assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+  assert.equal(await task.restartContinuations(), 0);
+});
+
+test('real send transaction: unknown handle.send failure and post-delivery failure keep the marker open', async t => {
+  for (const kind of ['unknown', 'unconfirmed', 'post-delivery']) {
+    const id = `real-tx-${kind}`;
+    const task = await undispatchedMarkerTask(id);
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async (handle, msg) => {
+        if (kind === 'unknown') throw new Error('transport broke after provider handoff');
+        if (kind === 'unconfirmed') throw new TurnDispatchUnconfirmedError('provider ack timed out');
+        handle.sent.push(msg);
+      },
+    });
+    const h = createHarness({
+      ...task.deps,
+      getMaker: () => maker,
+      ...(kind === 'post-delivery' ? { pendingHandoff: {
+        peek: async () => 'handoff note',
+        consume: () => { throw new Error('post-delivery consume failed'); },
+        sealClearBoundary() {},
+      } } : {}),
+    });
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+    await waitFor(() => Boolean(h.queue.projection(id).error));
+    assert.equal(task.state.markerWritten, 1);
+    assert.equal(handles[0]?.sent.length ?? 0, kind === 'post-delivery' ? 1 : 0);
+    assert.equal(isMarkerOpen(await task.marker()), true, `kind=${kind} ${JSON.stringify(await task.marker())}`);
+    assert.equal(await task.restartContinuations(), 1, `kind=${kind}`);
+  }
+});
+
+test('real send transaction: interrupted-turn resume failing in onModelDispatched stays resumable once, and stop before dispatch closes it', async t => {
+  const id = 'real-tx-interrupted-and-stop';
+  const task = await undispatchedMarkerTask(id, { previousStart: Date.now() - 60_000 });
+  const { maker, handles } = createRealMarkerMaker(t);
+  let failAttribution = true;
+  const h = createHarness({ ...task.deps, getMaker: () => maker, onModelGroupDispatched: () => {
+    if (failAttribution) throw new Error('model attribution failed on resume');
+  } });
+  t.after(() => h.queue.dispose());
+  await h.queue.enqueue(id, { clientId: 'continue', text: 'continue' });
+  await waitFor(() => h.queue.projection(id).error === 'model attribution failed on resume');
+  assert.equal(handles[0]?.sent.length ?? 0, 0);
+  assert.equal(isMarkerOpen(await task.marker()), true, 'keeps original interrupted turn');
+  assert.equal(await task.restartContinuations(), 1);
+  failAttribution = false;
+  await h.queue.closeRuntime(id);
+  await h.queue.retryLastError(id);
+  await waitFor(() => handles.at(-1)?.sent.length === 1);
+  handles.at(-1).emit({ type: 'done', data: { status: 'completed' } });
+  await waitFor(() => !h.queue.isTurnRunning(id));
+  await settle();
+  assert.equal(handles.reduce((sum, handle) => sum + handle.sent.length, 0), 1);
+  assert.equal(isMarkerOpen(await task.marker()), false);
+  assert.equal(await task.restartContinuations(), 0);
+
+  for (const resumed of [false, true]) {
+    const stopId = `real-tx-stop-${resumed}`;
+    const stopTask = await undispatchedMarkerTask(stopId, { previousStart: resumed ? Date.now() - 60_000 : null });
+    const abortGate = Promise.withResolvers();
+    let stopping = null;
+    let onModelDispatchedThrows = 0;
+    const stopMaker = createRealMarkerMaker(t, { abort: () => abortGate.promise });
+    const stopH = createHarness({
+      ...stopTask.deps,
+      getMaker: () => stopMaker.maker,
+      onModelGroupDispatched: () => {
+        onModelDispatchedThrows += 1;
+        stopping = stopH.queue.stop(stopId);
+        throw new Error('model attribution failed during stop race');
+      },
+    });
+    t.after(() => stopH.queue.dispose());
+    await stopH.queue.enqueue(stopId, { clientId: 's', text: 'stop me' });
+    await waitFor(() => onModelDispatchedThrows === 1);
+    await settle();
+    abortGate.resolve();
+    await stopping;
+    await settle();
+    assert.equal(onModelDispatchedThrows, 1, 'stop raced with onModelDispatched throw');
+    assert.equal(stopMaker.handles[0]?.sent.length ?? 0, 0);
+    assert.ok(stopH.events.some(e => e.type === 'input_receipt' && e.sessionId === stopId && e.status === 'interrupted'));
+    assert.equal(isMarkerOpen(await stopTask.marker()), false, `resumed=${resumed} ${JSON.stringify(await stopTask.marker())}`);
+    assert.equal(await stopTask.restartContinuations(), 0, `resumed=${resumed}`);
+  }
+});
+
+test('real send transaction: TurnDispatchRejectedError closes an ordinary marker and preserves an interrupted turn', async t => {
+  for (const resumed of [false, true]) {
+    const id = `real-tx-rejected-${resumed}`;
+    const task = await undispatchedMarkerTask(id, { previousStart: resumed ? Date.now() - 60_000 : null });
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async () => { throw new TurnDispatchRejectedError('provider rejected before dispatch'); },
+    });
+    const h = createHarness({ ...task.deps, getMaker: () => maker });
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+    await waitFor(() => Boolean(h.queue.projection(id).error));
+    await settle();
+    assert.equal(handles[0]?.sent.length ?? 0, 0);
+    assert.equal(isMarkerOpen(await task.marker()), resumed, `resumed=${resumed} ${JSON.stringify(await task.marker())}`);
+    assert.equal(await task.restartContinuations(), resumed ? 1 : 0, `resumed=${resumed}`);
+  }
+});
+
+test('real send transaction: unknown handle.send failure cancelled by shutdown keeps the marker open', async t => {
+  const id = 'real-tx-shutdown-mid-send';
+  const task = await undispatchedMarkerTask(id);
+  const entered = Promise.withResolvers();
+  const { maker, handles } = createRealMarkerMaker(t, {
+    send: async (_handle, _msg, sendOpts) => {
+      entered.resolve();
+      await new Promise((_resolve, reject) => {
+        sendOpts.signal.addEventListener('abort', () => reject(new Error('transport interrupted mid-send')), { once: true });
+      });
+    },
+  });
+  const h = createHarness({ ...task.deps, getMaker: () => maker });
+  await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+  await entered.promise;
+  await h.queue.dispose();
+  assert.equal(handles[0]?.sent.length ?? 0, 0);
+  assert.equal(isMarkerOpen(await task.marker()), true, JSON.stringify(await task.marker()));
+  assert.equal(await task.restartContinuations(), 1);
+});
+
+test('real send transaction: replay settles undispatched failures, preserves unknown/interrupted markers, and closes after delivery', async t => {
+  for (const mode of ['undispatched', 'rejected', 'interrupted-rejected', 'unknown', 'shutdown-unknown', 'delivered', 'interrupted-undispatched']) {
+    const id = `real-tx-replay-${mode}`;
+    const task = await undispatchedMarkerTask(id, {
+      previousStart: mode === 'interrupted-undispatched' || mode === 'interrupted-rejected' ? Date.now() - 60_000 : null,
+    });
+    const controller = new AbortController();
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async (handle, msg) => {
+        if (mode === 'rejected' || mode === 'interrupted-rejected') throw new TurnDispatchRejectedError('replay rejected before dispatch');
+        if (mode === 'unknown') throw new Error('replay transport error');
+        if (mode === 'shutdown-unknown') {
+          controller.abort(new Error('service stopping'));
+          throw new Error('replay transport interrupted mid-send');
+        }
+        handle.sent.push(msg);
+      },
+    });
+    if (mode === 'undispatched' || mode === 'interrupted-undispatched') {
+      const create = maker.createSession.bind(maker);
+      maker.createSession = async (...args) => {
+        const session = await create(...args);
+        session.setTurnLifecycleObserver({
+          beforeProviderStart() {},
+          onDispatching() { throw new Error('replay observer veto'); },
+          onUndispatched() {},
+          onTerminal() {},
+        });
+        return session;
+      };
+    }
+    const executor = createTurnExecutor({
+      ...task.deps,
+      getMaker: () => maker,
+      assertCurrent() {},
+      isCurrent: () => true,
+      isStoppingRuntime: () => mode === 'shutdown-unknown' && controller.signal.aborted,
+      isCoordinatorErrorCurrent: () => true,
+      publishCoordinatorProjection() {},
+      onPersistenceError: error => { throw error; },
+      onTerminal() {},
+      onTurnDone() {},
+      statDirectory: async () => ({ isDirectory: () => true }),
+      admitLocalRoute: async () => {},
+      persistMessage: async () => {},
+      hub: { publish() {} },
+    });
+    t.after(() => executor.close(id));
+    const createOpts = { agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp', providerId: 'xd', permissionMode: 'ask', planMode: false };
+    if (mode === 'delivered') {
+      const result = await executor.replay(id, 'replayed prompt', createOpts);
+      assert.equal(result.accepted, true);
+      assert.equal(handles[0]?.sent.length, 1);
+      assert.equal(isMarkerOpen(await task.marker()), true);
+      handles[0].emit({ type: 'done', data: { status: 'completed' } });
+      await waitFor(() => !executor.isRunning(id));
+      await settle();
+      assert.equal(isMarkerOpen(await task.marker()), false);
+      assert.equal(await task.restartContinuations(), 0);
+    } else if (mode === 'rejected' || mode === 'interrupted-rejected' || mode === 'shutdown-unknown') {
+      const result = await executor.replay(id, 'replayed prompt', createOpts, mode === 'shutdown-unknown' ? { signal: controller.signal } : {});
+      assert.equal(result.accepted, false);
+      assert.equal(handles[0]?.sent.length ?? 0, 0);
+      const expectOpen = mode !== 'rejected';
+      assert.equal(isMarkerOpen(await task.marker()), expectOpen, `mode=${mode} ${JSON.stringify(await task.marker())}`);
+      assert.equal(await task.restartContinuations(), expectOpen ? 1 : 0, `mode=${mode}`);
+    } else {
+      await assert.rejects(executor.replay(id, 'replayed prompt', createOpts));
+      assert.equal(handles[0]?.sent.length ?? 0, 0);
+      const expectOpen = mode === 'unknown' || mode === 'interrupted-undispatched';
+      assert.equal(isMarkerOpen(await task.marker()), expectOpen, `mode=${mode} ${JSON.stringify(await task.marker())}`);
+      assert.equal(await task.restartContinuations(), expectOpen ? 1 : 0, `mode=${mode}`);
+    }
   }
 });
 
