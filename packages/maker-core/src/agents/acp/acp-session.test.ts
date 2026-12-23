@@ -4573,6 +4573,76 @@ describe('AcpAgent (the acp engine)', () => {
     await handle.close();
   });
 
+  it('orders Skill briefing as managed > repo > user, normalizes duplicate paths, and emits a budgeted truncation notice', async () => {
+    const clean = formatPluginEngineSkillList([
+      { name: 'aaa-global', description: 'Global skill', path: '/home/.agents/skills/aaa-global/SKILL.md', scope: 'user' },
+      { name: 'zzz-project', description: 'Project skill', path: '/repo/.agents/skills/zzz-project/SKILL.md', scope: 'repo' },
+      { name: 'zzz-project-dup', description: 'Duplicate slash variant', path: '/repo/.agents/skills/./zzz-project//skill.md', scope: 'user' },
+      { name: 'zzz-managed', description: 'Managed skill', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user', managed: true },
+      { name: 'win-dup-user', description: 'Windows user copy', path: 'c:/skills/win-one/skill.md', scope: 'user' },
+      { name: 'win-dup-repo', description: 'Windows repo copy', path: 'C:\\skills\\win-one\\SKILL.md', scope: 'repo' },
+    ]);
+    expect(clean.indexOf('- zzz-managed: ')).toBeGreaterThan(-1);
+    expect(clean.indexOf('- win-dup-repo: ')).toBeGreaterThan(clean.indexOf('- zzz-managed: '));
+    expect(clean.indexOf('- zzz-project: ')).toBeGreaterThan(clean.indexOf('- win-dup-repo: '));
+    expect(clean.indexOf('- aaa-global: ')).toBeGreaterThan(clean.indexOf('- zzz-project: '));
+    expect(clean).not.toContain('- zzz-project-dup:');
+    expect(clean).not.toContain('- win-dup-user:');
+    expect(clean).not.toContain('omitted due to list limit');
+
+    const itemOverflow = [
+      ...Array.from({ length: 124 }, (_, i) => ({
+        name: `aaa-global-${String(i).padStart(3, '0')}`,
+        description: 'Global entry',
+        path: `/home/.agents/skills/g-${i}/SKILL.md`,
+        scope: 'user' as const,
+      })),
+      { name: 'zzz-repo-dup', description: 'Duplicate repo path', path: '/repo/.agents/skills/zzz-repo/skill.md', scope: 'user' as const },
+      { name: 'zzz-repo', description: 'Current project workflow', path: '/repo/.agents/skills/zzz-repo/SKILL.md', scope: 'repo' as const },
+      { name: 'zzz-managed', description: 'Managed workflow', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user' as const, managed: true },
+    ];
+    const itemCapped = formatPluginEngineSkillList(itemOverflow);
+    expect(itemCapped.length).toBeLessThanOrEqual(24_000);
+    expect(itemCapped.indexOf('- zzz-managed: ')).toBeLessThan(itemCapped.indexOf('- zzz-repo: '));
+    expect(itemCapped.indexOf('- zzz-repo: ')).toBeLessThan(itemCapped.indexOf('- aaa-global-000: '));
+    expect(itemCapped).not.toContain('- zzz-repo-dup:');
+    expect(itemCapped).not.toContain('- aaa-global-123:');
+    expect(itemCapped).toContain('... (6 more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)\n</cindy-skills>');
+
+    const budgetOverflow = [
+      ...Array.from({ length: 60 }, (_, i) => ({
+        name: `aaa-global-${String(i).padStart(2, '0')}`,
+        description: 'G'.repeat(550),
+        path: `/home/.agents/skills/bg-${i}/SKILL.md`,
+        scope: 'user' as const,
+      })),
+      { name: 'zzz-project', description: 'Project-specific build instructions.', path: '/repo/.agents/skills/zzz-project/SKILL.md', scope: 'repo' as const },
+      { name: 'zzz-managed', description: 'Managed workflow.', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user' as const, managed: true },
+    ];
+    const budgeted = formatPluginEngineSkillList(budgetOverflow);
+    expect(budgeted.length).toBeLessThanOrEqual(24_000);
+    expect(budgeted.indexOf('- zzz-managed: ')).toBeLessThan(budgeted.indexOf('- zzz-project: '));
+    expect(budgeted.indexOf('- zzz-project: ')).toBeLessThan(budgeted.indexOf('- aaa-global-00: '));
+    expect(budgeted).toContain('- zzz-project: Project-specific build instructions.');
+    expect(budgeted).not.toContain('- aaa-global-59:');
+    const shownCount = budgeted.split('\n').filter((line) => line.startsWith('- ')).length;
+    const expectedOmitted = 62 - shownCount;
+    expect(expectedOmitted).toBeGreaterThan(0);
+    expect(budgeted).toContain(`... (${expectedOmitted} more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)\n</cindy-skills>`);
+
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const handle = await briefingEngine(
+      agent,
+      vi.fn(() => ''),
+      vi.fn(async () => itemOverflow),
+    ).startSession({ workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy' });
+    const [briefing] = await firstPrompt(agent, handle);
+    expect(briefing!.text).toContain('- zzz-repo: Current project workflow');
+    expect(briefing!.text).toContain('... (6 more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)');
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await handle.close();
+  });
+
   it('backfills empty ACP MCP tool_call_update results from Host receipts without overwriting agent output or interrupted calls', async () => {
     const bucket = createMcpToolResultBucket();
     const prCardJson = JSON.stringify({
