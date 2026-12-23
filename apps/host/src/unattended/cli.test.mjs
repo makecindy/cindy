@@ -32,9 +32,12 @@ test('only the packaged edition and an ordinary user can select a boot profile',
 test('rejects handover, guest login and unrecognized service options', () => {
   for (const args of [[], ['serve', '--handover-to-host'], ['serve', '--managed-handover=a'],
     ['login', '--cloud-guest'], ['login', '--region=cn'], ['remote', 'ssh-key', 'add', 'x'],
-    ['status', '--other'], ['enable'], ['providers', 'add']]) assert.throws(() => parseServiceAction(args));
+    ['status', '--other'], ['enable'], ['providers', 'add'], ['plugins', 'install'],
+    ['plugins', 'install', 'p1', '--unknown'], ['plugins', 'enable']]) assert.throws(() => parseServiceAction(args));
   for (const args of [['login', '--no-open', '--method=apple'], ['login', '--org=test'], ['remote', 'enable'],
-    ['remote', 'disable'], ['providers', 'list'], ['status'], ['serve'], ['open']])
+    ['remote', 'disable'], ['providers', 'list'], ['plugins', 'list'], ['plugins', 'search', 'antigravity'],
+    ['plugins', 'install', 'cc2e5533ee85457dbde37feb1', '--release-id=cace46e0f971b949958617ebe', '--yes', '--json'],
+    ['plugins', 'enable', 'cindy-antigravity-acp'], ['status'], ['serve'], ['open']])
     assert.equal(parseServiceAction(args), args[0]);
 });
 

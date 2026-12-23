@@ -514,7 +514,7 @@ export function createHostServer(input) {
         '/control/im-client/telegram', '/control/im-client/feishu', '/control/im-client/discord',
       ].includes(url.pathname);
       const ownerRequest = imControl || (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
-        || ['/control/platform', '/control/remote', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
+        || ['/control/platform', '/control/remote', '/control/plugins', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
       const deletionControl = deps.ipcRoute?.deletionReplies && nativeDocument() && documentStream &&
         url.pathname === hostIpcPath(DOCUMENT_LIFETIME_CONTROL) && request.method === 'POST';
       const consent = request.method === 'POST' && isConsentPath(url.pathname) && nativeDocument() && !!readNativeWindowKey();
@@ -592,6 +592,39 @@ export function createHostServer(input) {
         if (body.instanceId !== deps.instanceId || !deps.instanceId) { send(response, 409, { error: 'host_instance_changed' }); return; }
         if (!deps.remoteControl || logoutFlight || deps.isOwnerReady?.() === false) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
         send(response, 200, await deps.remoteControl(body.action, body));
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/control/plugins') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+        if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
+        if (!deps.instanceId || expectedInstance !== deps.instanceId) { send(response, 409, { error: 'host_instance_changed' }); return; }
+        let body;
+        try { body = await readJson(request, 16 * 1024); } catch {
+          send(response, 400, { error: 'invalid_plugins_request' }); return;
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          send(response, 400, { error: 'invalid_plugins_request' }); return;
+        }
+        if (body.instanceId !== deps.instanceId) { send(response, 409, { error: 'host_instance_changed' }); return; }
+        if (!deps.pluginsControl || ownerRequestUnavailable()) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
+        const holdGeneration = deps.profileHoldGeneration?.();
+        const initiallyHeld = Boolean(deps.profileHold?.());
+        const assertWritable = () => {
+          if (ownerRequestUnavailable()) throw createIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
+          if (initiallyHeld || deps.profileHold?.() || deps.profileHoldGeneration?.() !== holdGeneration) {
+            throw createIpcError('PRECONDITION_FAILED', 'Profile availability changed');
+          }
+        };
+        try {
+          if (body.action !== 'list' && body.action !== 'search') assertWritable();
+          const result = await deps.pluginsControl(body, { assertWritable });
+          send(response, 200, result);
+        } catch (error) {
+          const code = parseTypedError(error)?.code;
+          const status = code ? typedErrorStatus(code) : null;
+          send(response, status ?? 500, { error: status ? code : 'plugins_request_failed' });
+        }
         return;
       }
       if (request.method === 'POST' && imControl) {

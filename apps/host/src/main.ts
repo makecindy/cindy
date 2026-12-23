@@ -406,6 +406,8 @@ import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromi
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
+import { createHostHeadlessPluginMarket, type HostPluginControlScope } from './plugins/headless-market.js';
+import { configureHostPluginSourceArchive } from './plugins/source-archive.js';
 import { assertGhostComposerOwner, createHostGhostsIpcService } from './plugins/ghosts-ipc-service.js';
 import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.js';
 import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.js';
@@ -533,6 +535,7 @@ import { runFeishuCommand } from './feishu-cli.mjs';
 import { runDiscordCommand } from './discord-cli.mjs';
 import { formatUnknownCommand } from './cli-help.ts';
 import { runProvidersCommand } from './providers-cli.ts';
+import { runPluginsCommand } from './plugins-cli.ts';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 
 const DEFAULT_VOICE_INPUT_SETTINGS = getDefaultVoiceInputSettings();
@@ -598,6 +601,11 @@ const proxyWarmup = command === undefined || command === 'serve' || command === 
   }) : undefined;
 if (command === 'providers') {
   process.exitCode = await runProvidersCommand(resolveHostDataDir(), process.argv.slice(3), {
+    stdout: text => console.log(text),
+    stderr: text => console.error(text),
+  });
+} else if (command === 'plugins') {
+  process.exitCode = await runPluginsCommand(resolveHostDataDir(), process.argv.slice(3), {
     stdout: text => console.log(text),
     stderr: text => console.error(text),
   });
@@ -2199,6 +2207,15 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   maintenanceLifecycle.registerPluginRuntime(plugins, getActiveDataOwnerPushStamp());
   const held = inputQueue.profileHoldReason();
   if (held) plugins.pauseForDesktop(held);
+  configureHostPluginSourceArchive(plugins, () => ({
+    check: () => {
+      if (!plugins || !plugins.current() || !toolOwnerCurrent()) {
+        throwIpcError('OWNER_CHANGED', 'Plugin runtime owner changed');
+      }
+      assertHostIpcWritable();
+      plugins.assertPluginAvailable();
+    },
+  }));
   pluginEngines = createHostPluginEngines({
     availabilityPolicy: availabilityPolicy!,
     remoteAccessStore: remoteProviderAccessStore!,
@@ -2209,6 +2226,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 
   pluginGateway = createHostPluginGateway({ maintenance, runtime: plugins, profileDir: dataDir, ownerId,
     version: layout.version, credentials, fileConfirmation,
+    pluginMarket: headlessPluginMarket.agentMarket,
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     assertWritable: () => assertHostIpcWritable(),
     getSession: id => agentGraph?.maker.getSession(id),
@@ -3854,6 +3872,21 @@ const readImProjectionProviders = () => readImProviders({
 const { reason: hostWriteRefusal, assertWritable: assertHostIpcWritable } = createHostWriteAdmission(
   inputQueue.profileHoldReason, () => nativeSkillDraining?.('owner') ?? false,
 );
+const headlessPluginMarketEndpoint = createModelMarketEndpointReader(pluginMarketRealm, layout.configDir);
+const headlessPluginMarket = createHostHeadlessPluginMarket({
+  runtime: () => plugins,
+  serverApi,
+  endpoint: headlessPluginMarketEndpoint,
+  version: () => layout.version,
+  packaged: () => layout.packaged,
+  account: () => account,
+  accountUser: () => accountUser,
+  currentSessionToken: () => currentSessionToken,
+  assertWritable: () => assertHostIpcWritable(),
+  onAfterMutation: () => pluginGateway?.refresh(),
+  sourceArchiveConfigured: true,
+  log: hostLog,
+});
 const hostAuxiliaryModelChain = createHostAuxiliaryModelChain({ userDataDir: profileDir });
 const ghostsIpcService = createHostGhostsIpcService({
   getMaker: () => agentGraph?.maker ?? null,
@@ -5708,6 +5741,7 @@ const server = createHostServer({ ...serverDeps, service, nativeWindowPublicKey:
     if (action.startsWith('ssh-access-') || action.startsWith('ssh-key-')) return deviceLink.sshAccess(action, body);
     throw new Error('Unknown remote control command');
   },
+  pluginsControl: (body: Record<string, unknown>, scope: HostPluginControlScope) => headlessPluginMarket.control(body, scope),
 });
 
 async function readDeviceLinkDeviceIds(realm: 'cn' | 'global' = account.realm === 'cn' ? 'cn' : 'global'): Promise<string[] | null> {
@@ -6808,6 +6842,7 @@ function startDeviceLink(): void {
     },
     remotePlugins: plugins ? {
       runtime: plugins,
+      market: headlessPluginMarket.remoteMarket,
       transfer: chromiumReadiness?.available && chromiumExecutable ? {
         executablePath: chromiumExecutable,
         iceServers: () => resolveDesktopIceServers(() => serverApi(REMOTE_DESKTOP_ICE_CONFIG_PATH, {

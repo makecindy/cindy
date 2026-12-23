@@ -439,6 +439,7 @@ export interface HostDeviceLinkPorts {
     runtime: Awaited<ReturnType<typeof createHostPluginRuntime>>;
     transfer?: Pick<Parameters<typeof createHostPackageFilePeer>[0], 'executablePath' | 'iceServers'>;
     publication?: Parameters<typeof createHostRemotePluginManagement>[0]['publication'];
+    market?: Parameters<typeof createHostRemotePluginManagement>[0]['market'];
   };
   subscribe(listener: (event: any) => void): () => void;
   availabilityPolicy?: ReturnType<typeof createAvailabilityPolicy>;
@@ -2358,6 +2359,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       captureReceipt: capturePluginReceipt,
       takePackage: packagePeer?.take,
       publication: remotePlugins.publication ?? liveDevicePublication,
+      market: remotePlugins.market,
     });
     resources.register(pluginManagement.provider);
   }

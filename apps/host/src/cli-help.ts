@@ -8,12 +8,13 @@ export interface HostCliCommand {
   readonly examples?: readonly string[];
 }
 
-type HostCliGroup = 'run' | 'account' | 'models' | 'remote' | 'chat' | 'maintenance';
+type HostCliGroup = 'run' | 'account' | 'models' | 'plugins' | 'remote' | 'chat' | 'maintenance';
 
 const GROUP_TITLES: Record<HostCliGroup, string> = {
   run: 'Run the Host',
   account: 'Account',
   models: 'Models',
+  plugins: 'Plugins',
   remote: 'Remote access',
   chat: 'Chat apps',
   maintenance: 'Maintenance',
@@ -39,6 +40,7 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
       ['unattended open', 'Open the local web client for this service'],
       ['unattended remote enable | disable | status | rejoin', 'Control access through the signed-in account'],
       ['unattended providers list', 'Check providers for this device'],
+      ['unattended plugins list | search | install | enable | disable', 'Search, install, and manage market plugins for this service'],
     ],
     notes: [
       'Quit Cindy Desktop. Use a trusted, administrator-installed Host package matching Desktop. Run these commands from its root directory.',
@@ -115,6 +117,31 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
       ['pi install --source=official|upstream --version=<semver> [--json]', 'Install a Pi version (takes effect after restart)'],
     ],
     examples: ['cindy-host pi install --source=official --version=1.10.0'],
+  },
+  {
+    name: 'plugins',
+    group: 'plugins',
+    summary: 'Search, install, and manage plugins from the Cindy marketplace',
+    usage: [
+      ['plugins list [--json]', 'List installed plugins and their status'],
+      ['plugins search <query> [--json]', 'Search the Cindy plugin marketplace'],
+      ['plugins install <plugin-id> [--release-id=<id>] [--yes] [--json]', 'Install or update a plugin from the Cindy marketplace'],
+      ['plugins enable <instance-id> [--json]', 'Enable an installed plugin'],
+      ['plugins disable <instance-id> [--json]', 'Disable an installed plugin'],
+    ],
+    options: [
+      ['--release-id=<id>', 'Pin installation to an exact marketplace release ID'],
+      ['--yes', 'Approve the displayed plugin permissions and complete installation'],
+      ['--json', 'Print the result as JSON'],
+    ],
+    notes: [
+      'Needs a running, signed-in Host that uses the same data directory.',
+      'Running install without --yes inspects the release and prints requested permissions without installing.',
+    ],
+    examples: [
+      'cindy-host plugins search antigravity',
+      'cindy-host plugins install <plugin-id> --release-id=<release-id> --yes',
+    ],
   },
   {
     name: 'remote',

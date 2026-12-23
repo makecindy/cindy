@@ -3,6 +3,7 @@ import { lstatSync } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
 import path from 'node:path';
 import { readHostProcessStatus, requestHostRemote } from '../control.mjs';
+import { parsePluginsCommand } from '../plugins-cli.ts';
 import { activateBootVault } from './vault.ts';
 import { prepareProfile, registrationPath, serviceIdentity, type BootIdentity } from '../../../desktop/src/main/unattendedHostCore.js';
 export { prepareProfile, serviceIdentity } from '../../../desktop/src/main/unattendedHostCore.js';
@@ -36,6 +37,9 @@ export function parseServiceAction([action, ...rest]: string[]) {
     if (rest.length > 1 || !['enable', 'disable', 'status', 'rejoin'].includes(rest[0] ?? 'status')) usage();
   } else if (action === 'providers') {
     if (rest.length !== 1 || rest[0] !== 'list') usage();
+  } else if (action === 'plugins') {
+    try { parsePluginsCommand(rest); }
+    catch { usage(); }
   } else if (!['serve', 'open', 'status'].includes(action) || rest.length) usage();
   return action;
 }

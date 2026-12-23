@@ -6,7 +6,7 @@ import { catalogItem } from './agentCatalogItem.js';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
 import { deliveryNamespaceFields } from '../../shared/pluginIdentity.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { ServerApiError } from '../serverApiClient.desktop.js';
+import { ServerApiError } from '../serverApiClient.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   isPluginMarketPassthroughErrorCode,
