@@ -39,6 +39,7 @@ export interface ModelGroupCandidateFactsOptions {
   freshQuota?: boolean;
   continuingSourceKey?: string;
   boundQuotaSource?: { key: string; accountId: string };
+  failoverCovers?: ReadonlyMap<string, readonly string[]>;
 }
 
 export interface ModelGroupCandidateFacts {
@@ -55,6 +56,8 @@ export interface ModelGroupCandidateFacts {
   credits?: true;
   soleSubscriptionAccount?: true;
   excludeLimitedFallback?: true;
+  coolingUntilMs?: number | null;
+  sameAccountFailoverFor?: readonly string[];
   running?: number;
   qualityPenalty?: number;
   effort?: string;
@@ -70,6 +73,19 @@ export function modelGroupCandidateHasQuota(
   if (candidate.off || !fact?.available) return false;
   const limited = fact.inner?.limited ?? (fact.windows ? quotaWindowsScheduleState(fact.windows, now).limited : false);
   if (limited) return false;
+  const reservePercent = route ? candidateReservePercent(route, candidate) : (candidate.via?.reservePercent ?? 0);
+  return !quotaBelowReserve(fact.windows, fact.inner, reservePercent, now).hit;
+}
+
+export function modelGroupCandidateHasCreditsFallback(
+  candidate: ModelGroupCandidate,
+  fact: ModelGroupCandidateFacts | undefined,
+  now: number,
+  route?: Pick<ModelGroupRoute, 'reservePercent'>,
+): boolean {
+  if (candidate.off || !fact?.available || fact.credits !== true || candidate.allowCredits !== true) return false;
+  const limited = fact.inner?.limited ?? (fact.windows ? quotaWindowsScheduleState(fact.windows, now).limited : false);
+  if (!limited) return false;
   const reservePercent = route ? candidateReservePercent(route, candidate) : (candidate.via?.reservePercent ?? 0);
   return !quotaBelowReserve(fact.windows, fact.inner, reservePercent, now).hit;
 }
@@ -98,9 +114,9 @@ export function modelGroupHeadroom(
 
 export function candidateReservePercent(
   route: Pick<ModelGroupRoute, 'reservePercent'>,
-  candidate: { via?: { reservePercent?: number } },
+  candidate: { reservePercent?: number; via?: { reservePercent?: number } },
 ): number {
-  return Math.max(route.reservePercent ?? 0, candidate.via?.reservePercent ?? 0);
+  return Math.max(route.reservePercent ?? 0, candidate.reservePercent ?? 0, candidate.via?.reservePercent ?? 0);
 }
 
 export function quotaBelowReserve(
@@ -345,11 +361,18 @@ export function pickModelGroupCandidate(
     const outerTier = (candidate.via ?? candidate).tier ?? DEFAULT_MODEL_GROUP_TIER;
     const reservePercent = candidateReservePercent(route, candidate);
     const reserveCheck = quotaBelowReserve(fact?.windows, fact?.inner, reservePercent, now);
+    const coolingUntilMs = typeof fact?.coolingUntilMs === 'number' && Number.isFinite(fact.coolingUntilMs) && fact.coolingUntilMs > now
+      ? fact.coolingUntilMs
+      : null;
     return {
       candidate, index, key: modelGroupCandidateKey(candidate),
       preservesContext: options.preservesContext?.(candidate) ?? false,
       noVision: false,
       usable: !candidate.off && fact?.available === true,
+      cooling: coolingUntilMs !== null,
+      coolingUntilMs,
+      sameAccountFailoverInactive: false,
+      sameAccountFailoverFor: fact?.sameAccountFailoverFor,
       limited: fact?.inner ? fact.inner.limited : state?.limited ?? false,
       limitedUntilMs: fact?.inner ? (fact.inner.limitedUntilMs ?? null) : state?.resetAtMs ?? null,
       belowReserve: reserveCheck.hit,
@@ -376,6 +399,18 @@ export function pickModelGroupCandidate(
         + (options.context?.fastMode && fact?.fastMode === options.context.fastMode ? 0.10 : 0),
     };
   });
+  const healthyLocalKeys = new Set(
+    rows
+      .filter((row) => row.usable && !row.cooling && !row.limited && !row.belowReserve && !row.sameAccountFailoverFor?.length)
+      .map((row) => row.key),
+  );
+  for (const row of rows) {
+    if (!row.sameAccountFailoverFor?.length) continue;
+    if (row.sameAccountFailoverFor.some((coveredKey) => healthyLocalKeys.has(coveredKey))) {
+      row.sameAccountFailoverInactive = true;
+      row.usable = false;
+    }
+  }
   const anyVision = !!options.needsImage && rows.some(row =>
     row.usable && !row.belowReserve && (!row.limited || row.credits) && facts[row.index]?.acceptsImage === true);
   if (anyVision) {
@@ -394,8 +429,17 @@ export function pickModelGroupCandidate(
   for (const [group, members] of groups) {
     const inUsable = members.filter((row) => row.usable);
     const inReady = inUsable.filter((row) => !row.limited && !row.belowReserve);
+    const inHealthyReady = inReady.filter((row) => !row.cooling);
+    const inCredited = inUsable.filter((row) => row.limited && !row.belowReserve && row.credits);
+    const inHealthyCredited = inCredited.filter((row) => !row.cooling);
     groupSize.set(group, inUsable.length);
-    const available = inReady.length > 0 ? inReady : inUsable.filter((row) => row.limited && !row.belowReserve && row.credits);
+    const available = inHealthyReady.length > 0
+      ? inHealthyReady
+      : inHealthyCredited.length > 0
+        ? inHealthyCredited
+        : inReady.length > 0
+          ? inReady
+          : inCredited;
     if (available.length === 0) continue;
     const strategy = members[0].candidate.via!.strategy;
     const inPool = strategy === 'expiring' ? available : preferRecoveryPeers(available, options.recoveryPriority);
@@ -485,11 +529,26 @@ export function pickModelGroupCandidate(
   let why: ModelGroupTraceWhy = 'only';
   let weightStep: RouteWeightStep | undefined;
   let creditsExcludedIndices: number[] | undefined;
-  const credited = ready.length === 0 ? usable.filter((row) => row.limited && !row.belowReserve && row.credits) : [];
-  if (ready.length > 0) {
-    ({ picked, why, weightStep } = pickAmong(ready));
-  } else if (credited.length > 0) {
-    ({ picked, weightStep } = pickAmong(credited));
+  const healthyReady = ready.filter((row) => !row.cooling);
+  const coolingReady = ready.filter((row) => row.cooling);
+  const credited = usable.filter((row) => row.limited && !row.belowReserve && row.credits);
+  const healthyCredited = credited.filter((row) => !row.cooling);
+  const coolingCredited = credited.filter((row) => row.cooling);
+  if (healthyReady.length > 0) {
+    ({ picked, why, weightStep } = pickAmong(healthyReady));
+  } else if (healthyCredited.length > 0) {
+    ({ picked, weightStep } = pickAmong(healthyCredited));
+    why = 'creditsFallback';
+  } else if (coolingReady.length > 0) {
+    const earliest = coolingReady.reduce((best, row) =>
+      (row.coolingUntilMs ?? Number.POSITIVE_INFINITY) < (best.coolingUntilMs ?? Number.POSITIVE_INFINITY) ? row : best);
+    const soonestPool = coolingReady.filter((row) => row.coolingUntilMs === earliest.coolingUntilMs);
+    ({ picked, why, weightStep } = pickAmong(soonestPool));
+  } else if (coolingCredited.length > 0) {
+    const earliest = coolingCredited.reduce((best, row) =>
+      (row.coolingUntilMs ?? Number.POSITIVE_INFINITY) < (best.coolingUntilMs ?? Number.POSITIVE_INFINITY) ? row : best);
+    const soonestPool = coolingCredited.filter((row) => row.coolingUntilMs === earliest.coolingUntilMs);
+    ({ picked, weightStep } = pickAmong(soonestPool));
     why = 'creditsFallback';
   } else {
     const recovering = usable.filter((row) => !row.belowReserve && !row.creditsExcluded && facts[row.index]?.excludeLimitedFallback !== true);
@@ -516,6 +575,7 @@ export function pickModelGroupCandidate(
     };
     if (row === picked) return { ...base, state: 'picked', why, ...(row.limited ? { limitedUntilMs: row.limitedUntilMs } : {}) };
     if (row.candidate.off) return { ...base, state: 'skipped', why: 'off' };
+    if (row.sameAccountFailoverInactive) return { ...base, state: 'standby', why: 'standby' };
     if (fact?.available !== true) return { ...base, state: 'skipped', why: 'unavailable' };
     if (row.noVision) return { ...base, state: 'skipped', why: 'noVision' };
     if (row.limited) {

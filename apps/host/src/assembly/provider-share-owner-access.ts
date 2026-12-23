@@ -1,4 +1,4 @@
-import { createMemberBudgetService } from '../../../desktop/src/main/device-link/providerShareBudgetService.js';
+import { createShareExecutionBudget } from '../agent/wave4/providerShareExecutionBudgetCore.js';
 import {
   createProviderShareGroupQuotaReader, type ProviderShareGroupQuotaSources,
 } from '../../../desktop/src/main/device-link/providerShareGroupQuotaCore.js';
@@ -41,20 +41,7 @@ function assembleInsights(
     !quota?.quotaAccounts?.reader || !quota.quotaAccounts.accounts || !quota.quotaAccounts.captureScope ||
     !quota.readGroup || !quota.remoteAccounts) return undefined;
   const shares = () => lifecycle.loaded() ?? throwIpcError('PERMISSION_DENIED', 'Share snapshot unavailable');
-  const readWindow = (providerId: string, memberId: string, days: 7 | 30) => {
-    const ids = shares().filter(share => share.providerId === providerId &&
-      share.members.some(member => member.memberId === memberId)).map(share => share.shareId);
-    if (!ids.length) throwIpcError('PERMISSION_DENIED', 'Share member unavailable');
-    return usage.memberTokenSnapshot(new Set(ids), providerId, memberId, Date.now(), days);
-  };
-  const budget = createMemberBudgetService({
-    readPolicy: (provider, member) => models.read(provider, member).memberBudget,
-    readTokenLimit: (provider, member) => models.read(provider, member).memberTokenLimit,
-    readUsage: (provider, member) => readWindow(provider, member, 7),
-    readUsage30d: (provider, member) => readWindow(provider, member, 30),
-    modelAvailable: (provider, member, model) =>
-      inputs.modelAvailable(provider, model) && models.allows(provider, model, member),
-  });
+  const budget = createShareExecutionBudget(shares, { models, usage, modelAvailable: (id, model) => inputs.modelAvailable(id, model) });
   const views = {
     pricing,
     running: current,

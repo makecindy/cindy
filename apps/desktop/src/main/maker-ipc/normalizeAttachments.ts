@@ -11,7 +11,7 @@ import { createLogger } from '../logger.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import { LEGACY_ATTACH_OSS_SCHEME, type AttachmentIntegrity, type AttachmentOssRef } from '../../shared/attachmentOssRef.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { isDangerousAttachmentName } from '../../shared/attachmentSafety.js';
+import { isDangerousAttachmentName, safeAttachmentDisplayName } from '../../shared/attachmentSafety.js';
 import { collectQueuedAttachmentRefs } from '../../shared/queuedAttachmentRefs.js';
 import { readReviewRunOwner, type ReviewRunOwner } from '../../shared/reviewRun.js';
 import {
@@ -288,7 +288,7 @@ async function discardTempFile(file: string): Promise<void> {
   try {
     await fs.rm(file, { force: true });
   } catch (error) {
-    log.warn('rejected attachment cleanup failed', { error: String(error) });
+    log.warn('rejected attachment cleanup failed', { reason: attachmentFailureReason(error) });
   }
 }
 
@@ -318,10 +318,39 @@ function isIntegrityMismatch(error: unknown): boolean {
   return error instanceof Error && error.name === 'AttachmentIntegrityError';
 }
 
-function rejectAttachmentTransfer(cause?: unknown): never {
+function attachmentFailureReason(cause: unknown): string {
+  if (isIntegrityMismatch(cause)) return 'integrity_mismatch';
+  const error = cause as { code?: unknown; status?: unknown } | undefined;
+  switch (error?.code) {
+    case 'DEVICE_LINK_MEDIA_ACCESS_DENIED': return 'access_denied';
+    case 'OSS_DOWNLOAD_STALLED': return 'download_timeout';
+    case 'OSS_DOWNLOAD_EMPTY': return 'download_empty';
+    case 'OSS_DOWNLOAD_FAILED': {
+      const status = error.status;
+      return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599
+        ? `download_http_${status}` : 'download_failed';
+    }
+    case 'ENOENT': case 'ENOTDIR': return 'source_unavailable';
+    case 'ENOSPC': case 'EDQUOT': case 'EROFS': case 'EIO': return 'local_storage_failed';
+    case 'DEVICE_OFFLINE': return 'peer_unavailable';
+  }
+  switch (cause instanceof Error ? cause.message : undefined) {
+    case 'FILE_PEER_INTEGRITY': return 'integrity_mismatch';
+    case 'FILE_PEER_DENIED': return 'peer_denied';
+    case 'FILE_PEER_CANCELLED': return 'peer_cancelled';
+    case 'FILE_PEER_ATTACHMENT_UNAVAILABLE': return 'peer_unavailable';
+    case 'AGENT_NET_MEDIA_SOURCE_UNAVAILABLE': return 'media_backend_unavailable';
+    default: return 'unknown';
+  }
+}
+
+function rejectAttachmentTransfer(cause?: unknown, event = 'attachment normalization rejected'): never {
+  const reason = attachmentFailureReason(cause);
+  log.warn(event, { reason });
   if (ports.rejectAttachment) return ports.rejectAttachment(cause);
   if ((cause as { code?: string })?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED') throw cause;
-  throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'Attachment transfer failed');
+  const suffix = reason === 'unknown' ? '' : ` (${reason})`;
+  throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', `Attachment transfer failed${suffix}`);
 }
 
 async function readAttachmentSource<T>(read: () => Promise<T>): Promise<T> {
@@ -329,7 +358,6 @@ async function readAttachmentSource<T>(read: () => Promise<T>): Promise<T> {
   catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'EACCES' || code === 'EPERM') {
-      log.warn('attachment source read denied', { error: String(error) });
       throw createSourceFileAccessError();
     }
     throw error;
@@ -401,8 +429,7 @@ async function normalizeUserMessage(
         const refPath = block.path;
         const ref = parseRemoteAttachmentRef(refPath);
         if (!ref) {
-          log.warn('malformed oss attach ref, rejecting message');
-          rejectAttachmentTransfer();
+          throw new Error('Invalid attachment reference');
         }
         const dest = await ensureTempPath(sessionId, ref.mimeType ?? block.mimeType);
         try {
@@ -413,10 +440,12 @@ async function normalizeUserMessage(
           if (!block.mimeType && ref.mimeType) block.mimeType = ref.mimeType;
           if (ref.ossKey) consumedKeys.add(ref.ossKey);
         } catch (e) {
-          log.warn('oss attach download failed', { error: String(e) });
           if (ref.ossKey && isIntegrityMismatch(e)) void removeRemote(ref.ossKey);
           await discardTempFile(dest);
-          if (isLegacyUncheckedFile(refPath, ref, block.mimeType) && !isIntegrityMismatch(e)) continue;
+          if (isLegacyUncheckedFile(refPath, ref, block.mimeType) && !isIntegrityMismatch(e)) {
+            log.warn('oss attach download failed', { reason: attachmentFailureReason(e) });
+            continue;
+          }
           throw e;
         }
         delete block.base64;
@@ -462,7 +491,6 @@ async function normalizeUserMessage(
     }
   } catch (error) {
     await Promise.all(tempFiles.map(discardTempFile));
-    log.warn('attachment normalization rejected', { error: String(error) });
     rejectAttachmentTransfer(error);
   }
   if (cleanedImages) log.warn('skipped cleaned cache images during accepted input replay', { sessionId, count: cleanedImages });
@@ -600,7 +628,7 @@ async function materializeQueuedOssAttachmentsInternal(
   sessionId: string,
   item: unknown,
   replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
-  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string },
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
@@ -623,6 +651,9 @@ async function materializeQueuedOssAttachmentsInternal(
       if (!source || (typeof source === 'string' && source.startsWith('clipboard://'))) {
         if (!file.base64) {
           log.warn('queued attachment has no usable source');
+          if (options?.reportMissingSource) {
+            throwIpcError('ATTACHMENT_SOURCE_UNAVAILABLE', safeAttachmentDisplayName(file.name) ?? '');
+          }
           throw createSourceFileAccessError();
         }
         continue;
@@ -638,8 +669,11 @@ async function materializeQueuedOssAttachmentsInternal(
           && cached?.mimeType.startsWith('image/') === true;
         await isAttachmentReadable(cached?.absPath ?? source, replay, cachedImage);
       } catch (error) {
-        log.warn('queued attachment path unavailable', { error: String(error) });
-        rejectAttachmentTransfer(error);
+        if (options?.reportMissingSource && !file.base64 && (error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          log.warn('queued attachment source no longer exists');
+          throwIpcError('ATTACHMENT_SOURCE_UNAVAILABLE', safeAttachmentDisplayName(file.name) ?? '');
+        }
+        rejectAttachmentTransfer(error, 'queued attachment path unavailable');
       }
     }
   }
@@ -677,7 +711,7 @@ async function materializeQueuedOssAttachmentsInternal(
       try {
         await cleanup();
       } catch (e) {
-        log.warn('local OSS materialization cleanup failed', { error: String(e) });
+        log.warn('local OSS materialization cleanup failed', { reason: attachmentFailureReason(e) });
       }
     }
   };
@@ -742,11 +776,10 @@ async function materializeQueuedOssAttachmentsInternal(
       } catch (e) {
         if (taskLocation === 'unknown') {
           await cleanupParts(localParts.splice(firstPart));
-          log.warn('materialize local image path failed, leaving ref', { error: String(e) });
+          log.warn('materialize local image path failed, leaving ref', { reason: attachmentFailureReason(e) });
           return null;
         }
-        log.warn('materialize local image path failed', { error: String(e) });
-        rejectAttachmentTransfer(e);
+        rejectAttachmentTransfer(e, 'materialize local image path failed');
       }
     }
     const ref = parseRemoteAttachmentRef(refStr);
@@ -760,7 +793,7 @@ async function materializeQueuedOssAttachmentsInternal(
         await materializeRemoteAttachment(ref, tmp, integrityForRef(ref), peerDeviceId);
       } catch (error) {
         if (!isLegacyUncheckedFile(refStr, ref, mimeHint) || isIntegrityMismatch(error)) throw error;
-        log.warn('legacy attachment download failed, leaving ref', { error: String(error) });
+        log.warn('legacy attachment download failed, leaving ref', { reason: attachmentFailureReason(error) });
         return null;
       }
       const mime = ref.mimeType ?? mimeHint;
@@ -795,9 +828,8 @@ async function materializeQueuedOssAttachmentsInternal(
       if (ref.ossKey) ossKeys.add(ref.ossKey);
       return entry;
     } catch (e) {
-      log.warn('materialize queued oss attachment failed', { error: String(e) });
       if (ref.ossKey && isIntegrityMismatch(e)) void removeRemote(ref.ossKey);
-      rejectAttachmentTransfer(e);
+      rejectAttachmentTransfer(e, 'materialize queued oss attachment failed');
     } finally {
       if (tmp) await fs.rm(tmp, { force: true }).catch(() => {});
     }
@@ -869,7 +901,7 @@ async function materializeQueuedOssAttachmentsInternal(
 async function materializeQueuedOssAttachmentsDeferred(
   sessionId: string,
   item: unknown,
-  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string },
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;

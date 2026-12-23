@@ -70,7 +70,7 @@ export function GhostHandoffFilesSection({ ghostId, declared }: { ghostId: strin
     };
   }, [refresh, ghostId, ownerGeneration]);
 
-  if (!declared && (failed || !files?.length)) return null;
+  if (!declared && !files?.length) return null;
   return <HandoffFilesBody ghostId={ghostId} files={files} folder={folder} clearFolder={source => setFolder(current => current === source ? null : current)} failed={failed} refresh={refresh} />;
 }
 
@@ -92,6 +92,13 @@ function HandoffFilesBody({
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [deleting, setDeleting] = useState<string | null>(null);
+  const ownerGeneration = useOptionalDataOwnerGeneration();
+  const lifetime = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, [ghostId, ownerGeneration]);
   const formatTime = (value: number) =>
     new Date(value).toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -110,14 +117,15 @@ function HandoffFilesBody({
 
   const handleDelete = async (file: GhostHandoffFile) => {
     if (deleting) return;
+    const signal = lifetime.current?.signal;
     const ok = await confirm({
       title: t('settings.ghosts.handoff.deleteTitle'),
       description: t('settings.ghosts.handoff.deleteDescription', { name: file.name }),
       confirmText: t('settings.ghosts.handoff.delete'),
       cancelText: t('settings.ghosts.handoff.cancel'),
       confirmVariant: 'destructive',
-    });
-    if (!ok) return;
+    }, signal);
+    if (!ok || signal?.aborted) return;
     setDeleting(file.ref);
     try {
       await window.electronAPI.ghosts.handoffDelete(ghostId, file.ref);

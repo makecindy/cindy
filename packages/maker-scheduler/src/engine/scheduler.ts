@@ -106,6 +106,17 @@ function stableJson(value: unknown): string {
   return `{${Object.keys(record).filter((key) => record[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`).join(',')}}`;
 }
 
+function prGateQuietConfig(schedule: Schedule): string {
+  return stableJson([
+    schedule.kind, schedule.intervalMs, schedule.cronExpr, schedule.timezone,
+    schedule.recurring, schedule.manual, schedule.expireAt, schedule.prTrigger,
+    schedule.preRunHook, schedule.preRunPlugin, schedule.webhookTrigger,
+    schedule.targetSessionId, schedule.prompt, schedule.executionMode,
+    schedule.agentKind, schedule.modelAgentKind, schedule.agentDeviceId, schedule.modelAgentDeviceId,
+    schedule.model, schedule.providerId, schedule.modelGroup, schedule.effort, schedule.fastMode,
+  ]);
+}
+
 function assertScheduleMutationGuard(expected: ScheduleMutationGuard | undefined, current: Schedule): void {
   if (!expected) return;
   const expectedSchedule = { ...expected };
@@ -137,6 +148,7 @@ type PreparedDispatch =
   | { kind: 'timed'; plannedFireAt?: number; scheduledIntervalMs?: number; sleepCatchUpPlannedAt?: number }
   | {
       kind: 'requested';
+      persistedLastFiredAt?: number;
       options?: RunNowOptions;
       recovery?: ScheduleRun;
       runner: ScheduleRunner;
@@ -1521,6 +1533,7 @@ export class Scheduler extends EventEmitter {
       type: 'fired',
       scheduleId: schedule.id,
       runId,
+      ...(!timed && dispatch.persistedLastFiredAt !== undefined ? { lastFiredAt: dispatch.persistedLastFiredAt } : {}),
       ...(schedule.silentWhenIdle ? { silent: true } : {}),
     });
 
@@ -1573,8 +1586,15 @@ export class Scheduler extends EventEmitter {
     let knownSessionId: string | undefined;
     let persistentBackoffMs: number | undefined;
     let lastNonHostPersistedHookResult: PreRunHookRunResult | undefined;
+    let dispatchFailureSettlement: 'quiet' | 'restore-notice' | undefined;
     const expectedScheduleRevision = timed ? schedule.scheduleRevision : dispatch.expectedScheduleRevision;
     const expectedUpdatedAt = timed ? schedule.updatedAt : dispatch.expectedUpdatedAt;
+    const quietConfig = (timed || (!recovery && !options?.webhook && options?.deferToCaller
+      && options.trigger?.kind === 'watch' && options.trigger.source === 'pr-status'))
+      && schedulePrTriggers(schedule).length > 0
+      ? prGateQuietConfig(schedule) : undefined;
+    const quietRevision = timed || schedule.scheduleRevision === undefined
+      ? schedule.scheduleRevision : schedule.scheduleRevision + 1;
     const persistentResetGenAtStart = timed
       ? this.currentPersistentPrecheckGeneration(schedule.id) : dispatch.persistentResetGenAtStart;
     const enterPrecheck = !recovery && this.usesPrecheckPool(schedule);
@@ -1645,9 +1665,9 @@ export class Scheduler extends EventEmitter {
             (hook, meta) => {
               preRunCheckSucceeded = hook.checkSucceeded === true;
               if (hook.nextCheckAt !== undefined) nextCheckAt = hook.nextCheckAt;
-              if (timed && hook.automationHost?.hostOnly !== true) {
+              if (hook.automationHost?.hostOnly !== true) {
                 lastNonHostPersistedHookResult = meta.persistedResult;
-                if (meta.persistentBackoffMs !== undefined) {
+                if (timed && meta.persistentBackoffMs !== undefined) {
                   persistentBackoffMs = meta.persistentBackoffMs;
                 }
               }
@@ -1661,6 +1681,25 @@ export class Scheduler extends EventEmitter {
           createChildRun: this.buildCreateChildRun(schedule.id, firedAt),
           onQueueWaitStart: this.buildOnQueueWaitStart(runId),
           endQueueWait: this.buildEndQueueWait(runId),
+          tryQuietPrGateDispatchFailure: quietConfig !== undefined
+            ? async (targetId, error) => {
+              dispatchFailureSettlement = await this.tryQuietPrGateDispatchFailure(
+                schedule, runId, firedAt, targetId, error, lastNonHostPersistedHookResult,
+                timed, controller.signal, quietRevision, quietConfig, assertAgentContext,
+              );
+              if (dispatchFailureSettlement === 'quiet') this.quietFailedRuns.add(runId);
+              if (dispatchFailureSettlement === 'restore-notice') {
+                try {
+                  await this.persistFailedRun(runId, { readAt: undefined, preRunHookResult: lastNonHostPersistedHookResult });
+                  dispatchFailureSettlement = undefined;
+                } catch (storageError) {
+                  this.logger?.warn?.('scheduler: could not restore PR dispatch failure notification', {
+                    runId, error: String(storageError),
+                  });
+                }
+              }
+              return dispatchFailureSettlement === 'quiet';
+            } : undefined,
           onRunnerNotified: this.buildOnRunnerNotified(runId),
           onProgress: this.buildOnProgress(runId),
         });
@@ -1734,6 +1773,8 @@ export class Scheduler extends EventEmitter {
         type: 'deferred',
         scheduleId: schedule.id,
         runId,
+        ...(!timed && updated && updated.lastFiredAt === schedule.lastFiredAt
+          ? { revertedFire: { firedAt, lastFiredAt: updated.lastFiredAt } } : {}),
         ...(deferReason ? { deferReason } : {}),
         ...(deferral ? { consecutiveDeferrals: deferral.count } : {}),
       });
@@ -1776,12 +1817,15 @@ export class Scheduler extends EventEmitter {
         });
         this.emitFailed(schedule.id, runId, 'aborted', knownSessionId);
       } else if (runError !== undefined) {
-        const quietFailure = this.quietFailedRuns.has(runId);
-        await this.persistFailedRun(runId, {
+        const quietDispatchFailure = dispatchFailureSettlement === 'quiet';
+        const quietFailure = quietDispatchFailure || this.quietFailedRuns.has(runId);
+        if (!quietDispatchFailure) await this.persistFailedRun(runId, {
           status: 'failed',
           finishedAt,
           errorMsg: runError,
-          ...(quietFailure ? { readAt: finishedAt } : {}),
+          ...(dispatchFailureSettlement === 'restore-notice'
+            ? { readAt: undefined, preRunHookResult: lastNonHostPersistedHookResult }
+            : quietFailure ? { readAt: finishedAt } : {}),
           ...(knownSessionId ? { sessionId: knownSessionId } : {}),
         });
         this.emitFailed(schedule.id, runId, runError, knownSessionId, quietFailure);
@@ -1859,7 +1903,7 @@ export class Scheduler extends EventEmitter {
           resetGenAtStart: persistentResetGenAtStart,
           expectedScheduleRevision,
           expectedUpdatedAt,
-          persistedHookResult: lastNonHostPersistedHookResult,
+          persistedHookResult: timed ? lastNonHostPersistedHookResult : undefined,
           ...(!timed ? {
             rearmIfBackedOff: !recovery && !wasAborted && !stallAborted && runError === undefined && nextCheckAt === undefined,
             hadInMemoryBackoffAtStart: dispatch.hadInMemoryBackoffAtStart,
@@ -1881,6 +1925,41 @@ export class Scheduler extends EventEmitter {
       }
     }
     return { runId, ...(silenced ? { silenced: true } : {}) };
+  }
+
+  private async tryQuietPrGateDispatchFailure(
+    schedule: Schedule, runId: string, firedAt: number, sessionId: string, errorMsg: string,
+    hook: PreRunHookRunResult | undefined, timed: boolean, signal: AbortSignal,
+    quietRevision: Schedule['scheduleRevision'], quietConfig: string, assertCurrent?: () => void,
+  ): Promise<'quiet' | 'restore-notice' | undefined> {
+    if (hook?.decision !== 'run' || hook.checkSucceeded !== true || hook.automationHost?.hostOnly || signal.aborted
+      || schedule.targetSessionId !== sessionId
+      || !schedule.recurring || schedule.manual || schedule.intervalMs === undefined || schedule.intervalMs > 300_000
+      || !this.storage.hasFailureSinceSuccess) return;
+    let attemptedQuietWrite = false;
+    try {
+      if (await this.storage.hasFailureSinceSuccess(schedule.id, firedAt)) return;
+      const current = await this.storage.get(schedule.id);
+      const interval = current?.intervalMs;
+      const now = this.clock.now();
+      if (!current || current.status !== 'active' || current.manual || !current.recurring
+        || current.targetSessionId !== sessionId || current.scheduleRevision !== quietRevision
+        || current.updatedAt !== schedule.updatedAt || prGateQuietConfig(current) !== quietConfig
+        || interval === undefined || interval <= 0 || interval > 300_000
+        || (!timed && current.nextFireAt === undefined)
+        || beforeDeadline(current, Math.max(now + 2 * interval, current.nextFireAt ?? 0)) === undefined) return;
+      assertCurrent?.();
+      if (signal.aborted || !this.inflightAttempts.has(runId)) return;
+      attemptedQuietWrite = true;
+      const settled = await this.storage.updateRun(runId, {
+        status: 'failed', sessionId, errorMsg, finishedAt: now, readAt: now,
+        preRunHookResult: { ...hook, transientQuiet: true },
+      });
+      return settled?.status === 'failed' && settled.preRunHookResult?.transientQuiet === true ? 'quiet' : 'restore-notice';
+    } catch (error) {
+      this.logger?.warn?.('scheduler: could not persist quiet PR dispatch failure', { runId, error: String(error) });
+      if (attemptedQuietWrite) return 'restore-notice';
+    }
   }
 
   private async persistFailedRun(runId: string, patch: Partial<ScheduleRun>): Promise<void> {
@@ -2309,6 +2388,7 @@ export class Scheduler extends EventEmitter {
     if (cached && !recovery) this.activeSchedules.set(schedule.id, { ...cached, lastFiredAt: firedAt });
     return await this.executePreparedDispatch(schedule, runId, firedAt, {
       kind: 'requested', options, recovery, runner,
+      persistedLastFiredAt: firedSnapshot?.lastFiredAt,
       onTurnAccepted: () => { continuationAccepted = true; },
       isTurnAccepted: () => continuationAccepted,
       expectedScheduleRevision, expectedUpdatedAt, hadInMemoryBackoffAtStart, persistentResetGenAtStart,
