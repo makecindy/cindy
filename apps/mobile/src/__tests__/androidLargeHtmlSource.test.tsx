@@ -249,13 +249,19 @@ describe('android large html navigation policy', () => {
     expect(isAndroidLargeHtmlAllowedUrl('http://127.0.0.1:43210/other', BOOTSTRAP_URL, false)).toBe(false);
 
     expect(isAndroidLargeHtmlAllowedUrl(`${DOCUMENT_URL}#anchor`, BOOTSTRAP_URL, true)).toBe(true);
+    expect(isAndroidLargeHtmlAllowedUrl(`${DOCUMENT_URL}#`, BOOTSTRAP_URL, true)).toBe(true);
+    expect(isAndroidLargeHtmlAllowedUrl(`${DOCUMENT_URL}#section?tab=1`, BOOTSTRAP_URL, true)).toBe(true);
+    expect(isAndroidLargeHtmlAllowedUrl(`${DOCUMENT_URL}?#`, BOOTSTRAP_URL, true)).toBe(false);
+    expect(isAndroidLargeHtmlAllowedUrl(`${DOCUMENT_URL}?`, BOOTSTRAP_URL, false)).toBe(false);
     expect(isAndroidLargeHtmlAllowedUrl(DOCUMENT_URL, BOOTSTRAP_URL, true)).toBe(false);
     expect(isAndroidLargeHtmlAllowedUrl(BOOTSTRAP_URL, BOOTSTRAP_URL, true)).toBe(false);
+    expect(isAndroidLargeHtmlAllowedUrl(`${BOOTSTRAP_URL}#`, BOOTSTRAP_URL, true)).toBe(false);
     expect(isAndroidLargeHtmlAllowedUrl(`${DOCUMENT_URL}?x=1#anchor`, BOOTSTRAP_URL, true)).toBe(false);
 
     expect(interceptHtmlNavigation(navRequest(BOOTSTRAP_URL), false, BOOTSTRAP_URL)).toBe(true);
     expect(interceptHtmlNavigation(navRequest(DOCUMENT_URL), false, BOOTSTRAP_URL)).toBe(true);
     expect(interceptHtmlNavigation(navRequest(`${DOCUMENT_URL}#top`), true, BOOTSTRAP_URL)).toBe(true);
+    expect(interceptHtmlNavigation(navRequest(`${DOCUMENT_URL}#`), true, BOOTSTRAP_URL)).toBe(true);
     expect(interceptHtmlNavigation(navRequest(DOCUMENT_URL), true, BOOTSTRAP_URL)).toBe(false);
     expect(interceptHtmlNavigation(navRequest('https://example.com'), false, BOOTSTRAP_URL)).toBe(false);
   });

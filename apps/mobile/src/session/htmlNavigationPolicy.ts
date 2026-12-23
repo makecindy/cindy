@@ -27,11 +27,19 @@ export function isAndroidLargeHtmlAllowedUrl(
   try {
     const target = new URL(url);
     const initial = new URL(bootstrapUrl);
-    if (target.origin !== initial.origin || target.username || target.password || target.search !== '') {
+    const hashIndex = url.indexOf('#');
+    const beforeHash = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+    if (
+      target.origin !== initial.origin
+      || target.username
+      || target.password
+      || target.search !== ''
+      || beforeHash.includes('?')
+    ) {
       return false;
     }
     if (documentSettled) {
-      return target.pathname === '/index.html' && target.hash.length > 0;
+      return target.pathname === '/index.html' && hashIndex >= 0;
     }
     return target.pathname === initial.pathname || target.pathname === '/index.html';
   } catch {
