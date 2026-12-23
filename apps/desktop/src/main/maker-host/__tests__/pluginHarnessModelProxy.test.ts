@@ -89,15 +89,27 @@ describe('pluginHarnessModelProxy', () => {
           protocol: 'openai-responses', upstreamBaseUrl: 'https://api.minimaxi.com/v1',
           maxOutputTokens: 65_536,
         });
-      const manual = {
+      const legacySeeded = {
         ...provider,
         runtimes: { [agent]: { ...provider.runtimes[agent]!, models: [{
-          id: modelId, name: modelId, contextWindow: 204_800, supportsImageInput: false,
+          id: modelId, name: modelId, api: 'anthropic-messages' as const,
+          contextWindow: 204_800, supportsImageInput: false,
         }] } },
       };
-      await expect(resolve(manual)).resolves.toMatchObject({
-        protocol: 'anthropic-messages', contextWindow: 204_800, maxOutputTokens: 131_072,
+      await expect(resolve(legacySeeded)).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
       });
+      for (const extra of [{}, { interfaceId: 'auto' }] as const) {
+        const manual = {
+          ...provider,
+          runtimes: { [agent]: { ...provider.runtimes[agent]!, models: [{
+            id: modelId, name: modelId, contextWindow: 204_800, supportsImageInput: false, ...extra,
+          }] } },
+        };
+        await expect(resolve(manual)).resolves.toMatchObject({
+          protocol: 'anthropic-messages', contextWindow: 204_800, maxOutputTokens: 131_072,
+        });
+      }
       const explicitDefaultPath = {
         ...registryOnly,
         modelRegistry: {

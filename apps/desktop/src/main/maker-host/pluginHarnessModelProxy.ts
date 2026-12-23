@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import {
   appendProviderRequestPath,
   buildUserProvider,
+  isLegacyMiniMaxPlanSeed,
   miniMaxPlanModelMetadata,
   providerBaseUrlForApi,
   storedCustomProviderId,
@@ -738,13 +739,16 @@ function miniMaxRegistryProxyLimits(
   }
   const model = runtime.models.find(entry => entry.id === upstreamModelId);
   if (!model) return {};
+  const modelForProjection = isLegacyMiniMaxPlanSeed(agent, config.auth.oauth, runtime, model)
+    ? { ...model, contextWindow: undefined, supportsImageInput: undefined }
+    : model;
   const route = {
     baseUrl, wireProtocol: protocol,
     requestPath: requestPath ?? (protocol === 'anthropic-messages' ? '/v1/messages' : '/responses'),
   };
   const { presets, modelRegistry } = getBaseOfficialCatalog();
   const projected = buildUserProvider({
-    ...config, runtimes: { [agent]: { ...runtime, models: [{ ...model, route }] } },
+    ...config, runtimes: { [agent]: { ...runtime, models: [{ ...modelForProjection, route }] } },
   }, { presets, modelRegistry, publishedPresets: getPublishedProviderPresets() });
   return hostModelProxyLimits(projected.models[agent]?.find(entry => entry.id === upstreamModelId));
 }

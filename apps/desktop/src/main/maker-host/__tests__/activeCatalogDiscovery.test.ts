@@ -224,43 +224,62 @@ describe('active-catalog discovered augment', () => {
       setCustomProviderConfigs([config]);
       setActiveCatalog(BUNDLED_CATALOG);
       assertOffline();
-      setCustomProviderConfigs([{ ...config, runtimes: {
-        ...runtimes,
-        'claude-code': { ...runtime, models: runtime.models.map(model =>
+      expect(planModel('codex')?.userModelConfig?.contextWindow).toBeUndefined();
+      expect(planModel('codex')?.userModelConfig?.supportsImageInput).toBeUndefined();
+
+      const legacyRuntimes = Object.fromEntries(agents.map(agent => [agent, {
+        ...runtimes[agent]!,
+        models: runtimes[agent]!.models.map(model =>
+          model.id === id || model.id === highspeed
+            ? { ...model, contextWindow: 204_800, supportsImageInput: false }
+            : model,
+        ),
+      }]));
+      const legacyConfig = { ...config, runtimes: legacyRuntimes };
+      setCustomProviderConfigs([legacyConfig]);
+      assertOffline();
+      expect(planModel('codex')?.userModelConfig).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+
+      setCustomProviderConfigs([{ ...legacyConfig, runtimes: {
+        ...legacyRuntimes,
+        'claude-code': { ...legacyRuntimes['claude-code']!, models: legacyRuntimes['claude-code']!.models.map(model =>
           model.id === id ? { ...model, contextWindow: 163_840 }
             : model.id === highspeed ? { ...model, discoveredMetadata: { supportsImageInput: false } } : model,
         ) },
       } }]);
       expect(planModel('claude-code')).toMatchObject({ contextWindow: 163_840, supportsImageInput: false });
       expect(planModel('claude-code', highspeed)).toMatchObject({ contextWindow: 1_000_000, supportsImageInput: false });
-      expect(planModel('codex')?.userModelConfig).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
 
-      const edited = structuredClone(config);
-      expect(applyCustomModelEdit(edited, 'claude-code', id, {
+      const editedLegacy = structuredClone(legacyConfig);
+      expect(applyCustomModelEdit(editedLegacy, 'claude-code', id, {
         kind: 'interface', api: 'auto', profile: false,
       })).toBe(true);
-      setCustomProviderConfigs([edited]);
+      setCustomProviderConfigs([editedLegacy]);
       expect(planModel('claude-code')).toMatchObject({
         contextWindow: 1_000_000, supportsImageInput: true, userModelConfig: { interfaceId: 'auto' },
       });
+      expect(planModel('claude-code')?.userModelConfig?.contextWindow).toBeUndefined();
+      expect(planModel('claude-code')?.userModelConfig?.supportsImageInput).toBeUndefined();
 
-      setCustomProviderConfigs([{ ...config, runtimes: {
-        'claude-code': {
+      for (const manualWindow of [204_800, 163_840] as const) {
+        const handConfigured = { ...config, runtimes: { 'claude-code': {
           ...runtime,
-          models: [{ id, name: id, contextWindow: 204_800, supportsImageInput: false }],
-        },
-      } }]);
-      expect(planModel('claude-code')).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+          models: [{ id, name: id, contextWindow: manualWindow, supportsImageInput: false }],
+        } } };
+        setCustomProviderConfigs([handConfigured]);
+        expect(planModel('claude-code')).toMatchObject({ contextWindow: manualWindow, supportsImageInput: false });
 
-      const handConfigured = { ...config, runtimes: { 'claude-code': {
-        ...runtime,
-        models: [{ id, name: id, contextWindow: 163_840, supportsImageInput: false }],
-      } } };
-      expect(applyCustomModelEdit(handConfigured, 'claude-code', id, {
-        kind: 'interface', api: 'auto', profile: false,
-      })).toBe(true);
-      setCustomProviderConfigs([handConfigured]);
-      expect(planModel('claude-code')).toMatchObject({ contextWindow: 163_840, supportsImageInput: false });
+        for (const edit of [
+          { kind: 'interface' as const, api: 'auto', profile: false },
+          { kind: 'interface' as const, api: 'minimax-cn-anthropic-messages', profile: true },
+          { kind: 'interface' as const, api: 'minimax-cn-openai-responses', profile: true },
+        ]) {
+          const withInterface = structuredClone(handConfigured);
+          expect(applyCustomModelEdit(withInterface, 'claude-code', id, edit)).toBe(true);
+          setCustomProviderConfigs([withInterface]);
+          expect(planModel('claude-code')).toMatchObject({ contextWindow: manualWindow, supportsImageInput: false });
+        }
+      }
     } finally {
       setCustomProviders([]);
       setActiveCatalog(BUNDLED_CATALOG);

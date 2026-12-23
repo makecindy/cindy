@@ -1,6 +1,6 @@
 import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { isImplicitEmbeddingModel } from './classification.js';
-import { miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
+import { isLegacyMiniMaxPlanSeed, miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, availableModelInterfaces, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
@@ -714,9 +714,7 @@ export function buildUserProvider(
         return routeNativeApi !== undefined ? routeNativeApi
           : resolveCatalogModelNativeApi(source, baseModel?.id ?? m.id, projected.mode);
       };
-      const hasLegacyPlanSeed = planMetadata && rt.catalogPresetId === 'minimax-cn'
-        && (storedModel.api !== undefined || storedModel.interfaceId !== undefined)
-        && storedModel.contextWindow === 204_800 && storedModel.supportsImageInput === false;
+      const hasLegacyPlanSeed = Boolean(planMetadata) && isLegacyMiniMaxPlanSeed(agent, oauth, rt, storedModel);
       const modelForProjection = hasLegacyPlanSeed
         ? { ...m, contextWindow: undefined, supportsImageInput: undefined }
         : m;
