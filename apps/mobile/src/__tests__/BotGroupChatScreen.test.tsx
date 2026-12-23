@@ -4538,6 +4538,19 @@ describe('mobile group threads', () => {
       expect(byId('botGroup.message.selectionQuote')?.textContent).toBe('咪咪: <div>**原样**</div>');
       expect(byId(`botGroup.message.press.${rootId}`)?.textContent).toContain('收到');
     });
+
+    it('folds a long sent fragment until the reader expands it and leaves short ones alone', async () => {
+      const long = Array.from({ length: 12 }, (_, line) => `第 ${line + 1} 行`).join('\n');
+      const content = formatBotGroupSelectionQuotes([quoted(long), quoted('短的')], '收到');
+      await render(threadGroup({ messages: [message(rootId, 1, { authorKind: 'user', isSelf: true, authorName: 'Ann', content })] }), 'ready', undefined, '');
+      const fragments = () => all('botGroup.message.selectionQuote').map(item => item.textContent);
+      expect(fragments()).toEqual([`咪咪: ${long.split('\n').slice(0, 6).join('\n')}…`, '咪咪: 短的']);
+      expect(all('botGroup.message.selectionQuoteToggle')).toHaveLength(1);
+      await click('botGroup.message.selectionQuoteToggle');
+      expect(fragments()).toEqual([`咪咪: ${long}`, '咪咪: 短的']);
+      await click('botGroup.message.selectionQuoteToggle');
+      expect(fragments()[0]).toMatch(/第 6 行…$/);
+    });
   });
 
   it.each(['user', 'bot'] as const)('shows copy feedback inside the long-press menu for a %s message and closes when copied', async authorKind => {
