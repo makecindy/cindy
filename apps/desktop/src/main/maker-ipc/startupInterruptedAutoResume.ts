@@ -23,7 +23,7 @@ export interface StartupInterruptedAutoResumeDeps {
   isAutoResumeStopped(sessionId: string): Promise<boolean>;
   probeConnectivity(): Promise<boolean>;
   isStillEligible(sessionId: string): Promise<boolean>;
-  resumeSessionNow(sessionId: string): Promise<boolean>;
+  resumeSessionNow(sessionId: string, isAttemptCurrent?: () => boolean): Promise<boolean>;
   parkForNetworkRecovery(sessionId: string): Promise<boolean>;
   onBatchScheduled?(sessionIds: readonly string[]): void;
   onDispatchSettled?(sessionId: string, continued: boolean): void;
@@ -216,7 +216,7 @@ export class StartupInterruptedAutoResumeRunner {
       const workers = [...this.waitingWorkers];
       this.waitingWorkers.clear();
       this.deps.onNetworkRestored?.();
-      this.scheduleDispatches(workers);
+      this.scheduleDispatches(workers, () => this.deps.isAutoResumeEnabled());
       return;
     }
     const delay = this.networkChangedDuringProbe ? NETWORK_RECOVERY_EVENT_DEBOUNCE_MS
@@ -226,7 +226,7 @@ export class StartupInterruptedAutoResumeRunner {
     this.scheduleNetworkProbe(delay);
   }
 
-  private scheduleDispatches(sessionIds: readonly string[]): void {
+  private scheduleDispatches(sessionIds: readonly string[], isAttemptCurrent?: () => boolean): void {
     this.pendingDispatches += sessionIds.length;
     sessionIds.forEach((sessionId, index) => {
       if (this.stopped.has(sessionId)) { this.settle(sessionId, false); return; }
@@ -234,19 +234,22 @@ export class StartupInterruptedAutoResumeRunner {
       const delayMs = Math.min(index * NETWORK_RECOVERY_STAGGER_STEP_MS, NETWORK_RECOVERY_STAGGER_MAX_MS);
       const handle = this.deps.setTimer(() => {
         if (!this.timers.delete(sessionId)) return;
-        void this.dispatchStaggeredResume(sessionId);
+        void this.dispatchStaggeredResume(sessionId, isAttemptCurrent);
       }, delayMs);
       this.timers.set(sessionId, handle);
     });
   }
 
-  private async dispatchStaggeredResume(sessionId: string): Promise<void> {
+  private async dispatchStaggeredResume(sessionId: string, isAttemptCurrent?: () => boolean): Promise<void> {
     let continued = false;
     try {
-      if (this.cancelled || this.stopped.has(sessionId)) return;
+      const canDispatch = () => !this.cancelled && !this.stopped.has(sessionId) && (isAttemptCurrent?.() ?? true);
+      if (!canDispatch()) return;
       if (!(await this.deps.isStillEligible(sessionId))) return;
-      if (this.cancelled || this.stopped.has(sessionId)) return;
-      continued = await this.deps.resumeSessionNow(sessionId);
+      if (!canDispatch()) return;
+      continued = isAttemptCurrent
+        ? await this.deps.resumeSessionNow(sessionId, isAttemptCurrent)
+        : await this.deps.resumeSessionNow(sessionId);
     } catch (error) {
       this.deps.log('startup interrupted auto-resume dispatch failed', {
         sessionId,

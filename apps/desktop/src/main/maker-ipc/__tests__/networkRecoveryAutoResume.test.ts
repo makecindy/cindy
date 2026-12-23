@@ -1939,6 +1939,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'local remote-provider offline',
     'offline start with remote provider recovering',
     'offline start with remote provider still unreachable',
+    'offline start with remote provider disabled before enqueue',
+    'offline start with remote provider and update marker only',
     'local shared-provider reachable',
     'local shared-provider unreachable',
     'held after enqueue',
@@ -1996,6 +1998,9 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       },
     };
     const noteDispatchStarting = vi.fn();
+    const disabledBeforeEnqueue = placement === 'offline start with remote provider disabled before enqueue';
+    const updateMarkerOnly = placement === 'offline start with remote provider and update marker only';
+    let autoResumeEnabled = !updateMarkerOnly;
     let assertWorkerCurrent: (() => Promise<void>) | undefined;
     const dispatchWorkerTask = vi.fn(async (params: { hostContinuation: (item: AgentInputQueuedMessage) => boolean }, assertCurrent: () => Promise<void>) => {
       assertWorkerCurrent = assertCurrent;
@@ -2007,6 +2012,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         expect(coordinator.getGeneration(sessionId)).toBe(generation);
         await expect(assertCurrent()).rejects.toThrow('superseded');
       }
+      if (disabledBeforeEnqueue) autoResumeEnabled = false;
       const queued = params.hostContinuation({
         ...makeQueuedItem('startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT),
         origin: { ...leadOrigin, displayText: CONTINUE_AFTER_APP_EXIT_PROMPT },
@@ -2014,13 +2020,23 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       return { dispatched: false, queued, queueHeld: placement === 'held after enqueue' };
     });
     const saved = new Map<string, SavedNetworkRecoveryWait>();
+    let online = false;
+    const peerRestored = placement !== 'offline start with remote provider still unreachable';
+    const probeProvider = vi.fn(async () => online && peerRestored);
+    const timers = new Map<object, () => void>();
+    const settled = Promise.withResolvers<boolean>();
+    const candidates = [{ sessionId, interruptedAt: row.activeTurnStartedAt }];
     const entry = loadStartupInterruptedEntry({
       agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => owner, networkRecoverySuspended: false,
       isAppSessionBoundaryPending: () => false,
       sessionTurnActivityTracker: { isSessionInTurn: () => false },
       hasSavedOrActiveUsageLimitWait: () => false, hasSavedOrActiveNetworkRecoveryWait: () => false,
       getSessionRowSnapshot: async () => row, parseOrcaRemoteLead: () => null,
-      readHostAutoContinueInterruption, startupAutoContinuePending: { noteDispatchStarting },
+      readHostAutoContinueInterruption,
+      startupAutoContinuePending: {
+        noteDispatchStarting, decide: () => {},
+        noteDispatched: () => settled.resolve(true), release: () => settled.resolve(false),
+      },
       isSessionSharedTaskActive: () => false, goalOwnsUsageLimitProbe: undefined,
       isStartupResumableBotSession,
       getWorkerLink: async () => ({ workerSessionId: sessionId, leadSessionId: 'lead' }),
@@ -2032,6 +2048,20 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       networkRecoveryStore: { save: async (record: SavedNetworkRecoveryWait) => { saved.set(sessionId, record); return true; } },
       restoreSavedNetworkRecoveryWait: async () => {},
       schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {}, resumeInterruptedScheduleRun: async () => null,
+      StartupInterruptedAutoResumeRunner, app: { isPackaged: true, getPath: () => '/test/user-data' },
+      activeStartupAutoResumeRunner: null, startupAutoResumeState: null, startupAutoResumeReadyScope: null,
+      readInterruptedTurnAutoResumeSettings: () => ({ enabled: autoResumeEnabled }),
+      latchStartupInterruptedResumeMarker: () => disabledBeforeEnqueue || updateMarkerOnly,
+      createStartupRunWorkerProviderReachability: () => probeProvider,
+      listInterruptedResumeCandidateRows: async () => candidates, listInterruptedPendingRows: async () => [],
+      hasStartupAutoResumeStopped: async () => false, probeHostOutboundConnectivity: async () => online,
+      setTimeout: (callback: () => void) => {
+        const timer = { unref: () => {} };
+        timers.set(timer, callback);
+        return timer;
+      },
+      clearTimeout: (timer: object) => timers.delete(timer),
+      log: { info: () => {}, warn: () => {} },
     });
 
     expect(await entry.offline(sessionId)).toBe(false);
@@ -2045,53 +2075,35 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       (agentDeviceId === 'provider-mac' && placement === 'local remote-provider online')
       || (agentDeviceId === 'share:shared-openai' && placement === 'local shared-provider reachable');
     if (placement.startsWith('offline start with remote provider')) {
-      const peerRestored = placement === 'offline start with remote provider recovering';
-      let online = false;
-      const probeProvider = vi.fn(async () => online && peerRestored);
-      const timers = new Set<() => void>();
-      const settled = Promise.withResolvers<boolean>();
-      const runner = new StartupInterruptedAutoResumeRunner({
-        isAutoResumeEnabled: () => true,
-        listCandidates: async () => [{ sessionId, interruptedAt: row.activeTurnStartedAt }],
-        isEligible: async id => {
-          await coordinator.ensureQueueRestored(id);
-          return entry.classify(id);
-        },
-        isAutoResumeStopped: async () => false,
-        probeConnectivity: async () => online,
-        isStillEligible: async id => await probeProvider() && id === sessionId,
-        resumeSessionNow: id => entry.online(id, probeProvider),
-        parkForNetworkRecovery: entry.offline,
-        onDispatchSettled: (_id, continued) => settled.resolve(continued),
-        now: Date.now,
-        setTimer: callback => { timers.add(callback); return callback; },
-        clearTimer: callback => { timers.delete(callback as () => void); },
-        log: () => {},
-      });
-      expect(await runner.run()).toEqual({ mode: 'waiting-network', count: 1 });
+      expect(await entry.start()).toEqual({ mode: 'waiting-network', count: 1 });
+      const runner = entry.getRunner();
       expect(runner.isCovering(sessionId)).toBe(true);
       expect(probeProvider).not.toHaveBeenCalled();
       expect(saved.size).toBe(0);
       online = true;
       runner.notifyNetworkChanged();
       const tick = () => {
-        const [callback] = timers;
-        expect(callback).toBeTypeOf('function');
-        timers.delete(callback!);
-        callback!();
+        const next = timers.entries().next();
+        if (next.done) throw new Error('No startup timer was scheduled');
+        const [timer, callback] = next.value;
+        timers.delete(timer);
+        callback();
       };
       tick();
       await vi.waitFor(() => expect(timers.size).toBe(1));
       tick();
-      expect(await settled.promise).toBe(peerRestored);
-      expect(runner.isCovering(sessionId)).toBe(peerRestored);
-      if (peerRestored) {
+      const continued = peerRestored && !disabledBeforeEnqueue;
+      expect(await settled.promise).toBe(continued);
+      expect(runner.isCovering(sessionId)).toBe(continued);
+      if (continued) {
         await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
         expect(dispatched.mock.calls[0]?.[0].content).toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
         expect(dispatchWorkerTask).toHaveBeenCalledOnce();
       } else {
         expect(dispatched).not.toHaveBeenCalled();
-        expect(dispatchWorkerTask).not.toHaveBeenCalled();
+        expect(dispatchWorkerTask).toHaveBeenCalledTimes(disabledBeforeEnqueue ? 1 : 0);
+        expect(noteDispatchStarting).not.toHaveBeenCalled();
+        expect(coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
       }
       runner.cancel();
       return;

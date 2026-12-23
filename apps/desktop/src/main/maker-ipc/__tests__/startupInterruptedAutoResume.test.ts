@@ -201,9 +201,9 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     online = true;
     h.runner.notifyNetworkChanged();
     await h.advanceBy(0);
-    expect(h.deps.resumeSessionNow).toHaveBeenCalledExactlyOnceWith('worker-local');
+    expect(h.deps.resumeSessionNow).toHaveBeenCalledExactlyOnceWith('worker-local', expect.any(Function));
     await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
-    expect(h.deps.resumeSessionNow).toHaveBeenNthCalledWith(2, 'worker-remote');
+    expect(h.deps.resumeSessionNow).toHaveBeenNthCalledWith(2, 'worker-remote', expect.any(Function));
     expect(h.deps.resumeSessionNow).toHaveBeenCalledTimes(2);
     expect(refreshed).toHaveBeenCalledOnce();
   });
@@ -225,6 +225,88 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     expect(h.runner.isCovering('worker')).toBe(false);
     expect(settled).toHaveBeenCalledExactlyOnceWith('worker', false);
     expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
+  });
+
+  it.each(['stagger', 'provider', 'Lead'] as const)(
+    'releases an offline Worker when auto-resume is disabled during %s',
+    async stage => {
+      let enabled = true;
+      const provider = Promise.withResolvers<boolean>();
+      const lead = Promise.withResolvers<void>();
+      const resumeSessionNow = vi.fn<StartupInterruptedAutoResumeDeps['resumeSessionNow']>(
+        async (id, isAttemptCurrent) => {
+          if (id === 'worker' && stage === 'Lead') await lead.promise;
+          return isAttemptCurrent?.() ?? true;
+        },
+      );
+      const broadcastPatch = vi.fn();
+      const registry = new StartupAutoContinuePending({
+        currentScope: () => 'owner',
+        isEnabled: () => enabled,
+        readBootInterruption: async () => 1,
+        broadcastPatch,
+        setTimer: () => undefined,
+        clearTimer: () => {},
+        log: () => {},
+      });
+      const onDispatchSettled = vi.fn((id: string, continued: boolean) => {
+        if (!continued) registry.release(id);
+      });
+      const h = createHarness({
+        isAutoResumeEnabled: () => enabled,
+        listCandidates: async () => [
+          { sessionId: 'first', interruptedAt: 2 },
+          { sessionId: 'worker', interruptedAt: 1 },
+        ],
+        isEligible: async () => 'worker',
+        probeConnectivity: vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true),
+        isStillEligible: vi.fn(async id => id === 'worker' && stage === 'provider' ? provider.promise : true),
+        resumeSessionNow,
+        onBatchScheduled: ids => registry.decide('owner', ids),
+        onNetworkWaiting: id => registry.noteDispatchStarting(id, 1),
+        onDispatchSettled,
+      });
+      expect(await h.runner.run()).toEqual({ mode: 'waiting-network', count: 2 });
+      h.runner.notifyNetworkChanged();
+      await h.advanceBy(0);
+      expect(resumeSessionNow.mock.calls.map(([id]) => id)).toEqual(['first']);
+      if (stage !== 'stagger') {
+        await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
+        expect(h.deps.isStillEligible).toHaveBeenCalledWith('worker');
+      }
+      if (stage === 'Lead') expect(resumeSessionNow.mock.calls.map(([id]) => id)).toEqual(['first', 'worker']);
+      expect(h.runner.isCovering('worker')).toBe(true);
+      expect(registry.isPending('worker', 1)).toBe(true);
+      enabled = false;
+      provider.resolve(true);
+      lead.resolve();
+      await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
+      await h.runner.whenDispatchesSettled();
+
+      expect(onDispatchSettled.mock.calls).toEqual([['first', true], ['worker', false]]);
+      expect(resumeSessionNow.mock.calls.map(([id]) => id))
+        .toEqual(stage === 'Lead' ? ['first', 'worker'] : ['first']);
+      if (stage === 'stagger') expect(h.deps.isStillEligible).not.toHaveBeenCalledWith('worker');
+      expect(h.runner.isCovering('worker')).toBe(false);
+      expect(registry.isPending('worker', 1)).toBe(false);
+      expect(broadcastPatch).toHaveBeenCalledExactlyOnceWith('worker', {
+        interruptedTurnStartedAt: 1, autoContinuePending: false,
+      });
+    },
+  );
+
+  it('keeps the online Worker dispatch when auto-resume is disabled after scheduling', async () => {
+    let enabled = true;
+    const h = createHarness({
+      isAutoResumeEnabled: () => enabled,
+      listCandidates: async () => [{ sessionId: 'worker', interruptedAt: 1 }],
+      isEligible: async () => 'worker',
+    });
+    expect(await h.runner.run()).toEqual({ mode: 'resumed', count: 1 });
+    enabled = false;
+    await h.advanceBy(0);
+    expect(h.deps.resumeSessionNow).toHaveBeenCalledExactlyOnceWith('worker');
+    expect(h.runner.isCovering('worker')).toBe(true);
   });
 
   it.each(['user', 'owner', 'expired'] as const)('drops offline Worker timers after %s', async reason => {
@@ -320,7 +402,7 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     afterRestart.runner.notifyNetworkChanged();
     await afterRestart.advanceBy(0);
     await beforeRestart.advanceBy(NETWORK_RECOVERY_MAX_WAIT_MS);
-    expect(resumeSessionNow).toHaveBeenCalledExactlyOnceWith('worker');
+    expect(resumeSessionNow).toHaveBeenCalledExactlyOnceWith('worker', expect.any(Function));
   });
 
   it('leaves a stopped Worker out of the offline wait', async () => {

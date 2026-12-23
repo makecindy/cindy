@@ -3580,9 +3580,12 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     startupAutoResumeState = { scope, promise: fallback };
     return fallback;
   }
+  const settingsEnabledAtStartup = readInterruptedTurnAutoResumeSettings().enabled;
   let isWorkerProviderReachable = createStartupRunWorkerProviderReachability();
   const runner: StartupInterruptedAutoResumeRunner = new StartupInterruptedAutoResumeRunner({
-    isAutoResumeEnabled: () => isStartupInterruptedAutoResumeEnabled(),
+    isAutoResumeEnabled: () => settingsEnabledAtStartup
+      ? readInterruptedTurnAutoResumeSettings().enabled
+      : isStartupInterruptedAutoResumeEnabled(),
     listCandidates: () =>
       listInterruptedResumeCandidateRows(
         ({ botId, role, profileStatus }) =>
@@ -3601,8 +3604,9 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       scope === activeOwnerScopeKey()
       && (await isStartupInterruptedCandidateEligible(sessionId, isWorkerProviderReachable))
       && scope === activeOwnerScopeKey(),
-    resumeSessionNow: (sessionId) => resumeStartupInterruptedSessionNow(
-      sessionId, isWorkerProviderReachable, () => runner.isCovering(sessionId),
+    resumeSessionNow: (sessionId, isAttemptCurrent) => resumeStartupInterruptedSessionNow(
+      sessionId, isWorkerProviderReachable,
+      () => runner.isCovering(sessionId) && (isAttemptCurrent?.() ?? true),
     ),
     onNetworkWaiting: (sessionId) => {
       void listInterruptedPendingRows({ sessionId }).then(([row]) => {
