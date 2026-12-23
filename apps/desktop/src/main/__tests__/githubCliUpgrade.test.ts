@@ -16,7 +16,7 @@ vi.mock('node:child_process', () => ({
 }));
 
 import { GH_VERSION, PREVIOUS_GH_VERSION, ghArtifact } from '../git-context/ghArtifact';
-import { configureManagedGhRoot, resolveGhBinary } from '../git-context/ghBinary';
+import { configureManagedGhRoot, managedGhNeedsUpgrade, resolveGhBinary } from '../git-context/ghBinary';
 import { isGhUpToDate, loginWithGh } from '../git-context/githubSetup';
 import { toolInstallKey, toolInstallRecordPath } from '../managed-tools/installed';
 
@@ -43,10 +43,13 @@ async function install(version: typeof GH_VERSION | typeof PREVIOUS_GH_VERSION):
 }
 
 it('keeps using an already installed older gh until the current one is installed', async () => {
+  expect(await managedGhNeedsUpgrade()).toBe(false);
   const previous = await install(PREVIOUS_GH_VERSION);
+  expect(await managedGhNeedsUpgrade()).toBe(true);
   expect(await resolveGhBinary()).toBe(previous);
   const current = await install(GH_VERSION);
   expect(await resolveGhBinary()).toBe(current);
+  expect(await managedGhNeedsUpgrade()).toBe(false);
 });
 
 it.each([

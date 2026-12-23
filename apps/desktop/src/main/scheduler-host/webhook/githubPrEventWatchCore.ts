@@ -3,7 +3,6 @@ import type { GithubPrRefresh } from './github.js';
 export type GithubPrSignal = 'attached' | 'status' | 'activity' | 'review' | 'state';
 export type GithubPrEventSource = (url: string, onSignal: (signal: GithubPrSignal) => void) => () => void;
 
-const MAX_WATCHED_PRS = 10;
 const START_DELAY_MS = 30_000;
 const COALESCE_MS = 1_000;
 
@@ -86,7 +85,6 @@ export class GithubPrEventWatch {
       close();
     }
     for (const [key, url] of wanted) {
-      if (this.watched.size >= MAX_WATCHED_PRS) return;
       if (!this.watched.has(key)) this.watched.set(key, watchPr(url, this.deps, () => this.followed.has(key)));
     }
   }

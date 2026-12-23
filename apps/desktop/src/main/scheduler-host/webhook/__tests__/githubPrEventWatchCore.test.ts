@@ -31,16 +31,16 @@ it('shares one listener per PR and never starts one for a PR that is covered in 
   expect(source.mock.calls.map(([url]) => url.toLowerCase())).toEqual([pr(1).toLowerCase()]);
 });
 
-it('keeps at most ten listeners and gives a freed slot to a waiting PR', async () => {
+it('listens to every followed PR and closes only the one that is dropped', async () => {
   const { watch, source, stopSource } = setup();
-  const urls = Array.from({ length: 11 }, (_, i) => pr(i + 1));
+  const urls = Array.from({ length: 25 }, (_, i) => pr(i + 1));
   watch.sync(urls);
   await vi.advanceTimersByTimeAsync(30_000);
-  expect(source).toHaveBeenCalledTimes(10);
+  expect(source).toHaveBeenCalledTimes(25);
   watch.sync(urls.slice(1));
   await vi.advanceTimersByTimeAsync(30_000);
   expect(stopSource).toHaveBeenCalledExactlyOnceWith(pr(1));
-  expect(source).toHaveBeenLastCalledWith(pr(11), expect.any(Function));
+  expect(source).toHaveBeenCalledTimes(25);
 });
 
 it('merges a burst into one refresh and keeps the review and state hints', async () => {

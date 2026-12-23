@@ -51,6 +51,7 @@ vi.mock('../git-context/ghBinary', () => ({
   configureManagedGhRoot: vi.fn(),
   exposeInstalledManagedGh: vi.fn(async () => undefined),
 }));
+vi.mock('../git-context/ghInstall.desktop', () => ({ scheduleManagedGhUpgrade: () => () => undefined }));
 vi.mock('../git-context/ghCliTokenSource', () => ({
   getSharedGhCliTokenSource: () => ({ invalidate: mocks.invalidate, readToken: mocks.readToken, readTokenDetailed: mocks.readTokenDetailed }),
 }));

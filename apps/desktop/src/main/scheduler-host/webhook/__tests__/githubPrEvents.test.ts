@@ -3,22 +3,18 @@ import type { Schedule, Scheduler } from '@cindy/maker-scheduler';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  supported: true, upToDate: false, expose: vi.fn(),
-  install: vi.fn<(input: { signal: AbortSignal; artifact: { version: string } }) => Promise<string>>(async () => '/managed/gh-2.108'),
+  supported: true, upToDate: false,
+  install: vi.fn(async () => '/managed/gh-2.108'),
   source: vi.fn<(url: string, onSignal: unknown) => () => void>(() => () => undefined),
   binary: undefined as undefined | (() => Promise<string>),
 }));
-vi.mock('../../../downloader/transport.desktop.js', () => ({}));
 vi.mock('../../../git-context/ghArtifact.js', () => ({
-  GH_VERSION: '2.108.0',
   ghArtifact: () => mocks.supported ? { id: 'gh', version: '2.108.0' } : undefined,
 }));
-vi.mock('../../../git-context/ghBinary.js', () => ({
-  managedGhRoot: () => '/managed', resolveGhBinary: async () => '/existing/gh', exposeManagedGhOnPath: mocks.expose,
-}));
-vi.mock('../../../git-context/githubSetup.js', () => ({ checkGhBinary: vi.fn(), isGhUpToDate: async () => mocks.upToDate }));
+vi.mock('../../../git-context/ghBinary.js', () => ({ resolveGhBinary: async () => '/existing/gh' }));
+vi.mock('../../../git-context/githubSetup.js', () => ({ isGhUpToDate: async () => mocks.upToDate }));
 vi.mock('../../../git-context/ghCliTokenSource.js', () => ({ ghAccountEnv: () => ({}) }));
-vi.mock('../../../managed-tools/installer.js', () => ({ installTool: mocks.install }));
+vi.mock('../../../git-context/ghInstall.desktop.js', () => ({ installManagedGh: mocks.install }));
 vi.mock('../ghEventSourceCore.js', () => ({
   createGhEventSource: (deps: { binary(): Promise<string> }) => { mocks.binary = deps.binary; return mocks.source; },
 }));
@@ -75,24 +71,13 @@ it('picks up a newly followed PR and closes its listener when the follow is paus
   expect(close).toHaveBeenCalledOnce();
 });
 
-it('reuses a recent gh, otherwise downloads the current one once and aborts that on stop', async () => {
+it('reuses a recent gh and otherwise installs the current one', async () => {
   start([]);
   mocks.upToDate = true;
   expect(await mocks.binary!()).toBe('/existing/gh');
   expect(mocks.install).not.toHaveBeenCalled();
   mocks.upToDate = false;
-  let finish!: (binary: string) => void;
-  mocks.install.mockImplementationOnce(() => new Promise<string>((resolve) => { finish = resolve; }));
-  const both = Promise.all([mocks.binary!(), mocks.binary!()]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(mocks.install).toHaveBeenCalledOnce();
-  const { signal, artifact } = mocks.install.mock.calls[0]![0];
-  expect(artifact.version).toBe('2.108.0');
-  stop!();
-  expect(signal.aborted).toBe(true);
-  finish('/managed/gh-2.108');
-  expect(await both).toEqual(['/managed/gh-2.108', '/managed/gh-2.108']);
-  expect(mocks.expose).toHaveBeenCalledExactlyOnceWith('/managed', '/managed/gh-2.108');
+  expect(await mocks.binary!()).toBe('/managed/gh-2.108');
 });
 
 it('does nothing on platforms without an event release', async () => {

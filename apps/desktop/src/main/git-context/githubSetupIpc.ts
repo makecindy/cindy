@@ -7,6 +7,7 @@ import { app, BrowserWindow, ipcMain } from 'electron';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { configureManagedGhRoot, exposeInstalledManagedGh, exposeManagedGhOnPath } from './ghBinary.js';
+import { scheduleManagedGhUpgrade } from './ghInstall.desktop.js';
 import { checkGhBinary, createGithubSetup, type GithubDeviceFlowResult, type GithubSetup } from './githubSetup.js';
 import { ghArtifact, GH_VERSION } from './ghArtifact.js';
 import { installTool } from '../managed-tools/installer.js';
@@ -117,6 +118,7 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
   const root = path.join(app.getPath('userData'), 'managed-tools');
   configureManagedGhRoot(root);
   void exposeInstalledManagedGh().catch(() => undefined);
+  app.once('will-quit', scheduleManagedGhUpgrade());
   const changed = () => {
     getSharedGhCliTokenSource().invalidate();
     invalidateStatuses();

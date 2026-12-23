@@ -1,8 +1,7 @@
-import '../../downloader/transport.desktop.js';
 import type { Scheduler } from '@cindy/maker-scheduler';
 import { ghAccountEnv } from '../../git-context/ghCliTokenSource.js';
 import { createFailureStreakLog } from './failureLogCore.js';
-import { createGhEventBinary, ghEventsSupported } from './ghEventBinary.js';
+import { ghEventBinary, ghEventsSupported } from './ghEventBinary.js';
 import { createGhEventSource } from './ghEventSourceCore.js';
 import { followedGithubPrs } from './github.js';
 import { GithubPrEventWatch, type GithubPrEventWatchDeps } from './githubPrEventWatchCore.js';
@@ -19,12 +18,12 @@ export interface GithubPrEventsDeps {
 
 export function startGithubPrEvents({ scheduler, logger, coveredByApp, notify }: GithubPrEventsDeps): () => void {
   if (!ghEventsSupported()) return () => undefined;
-  const lifetime = new AbortController();
+  let stopped = false;
   const refreshLog = createFailureStreakLog(logger, 'refresh');
   const readLog = createFailureStreakLog(logger, 'schedule-read');
   const watch = new GithubPrEventWatch({
     source: createGhEventSource({
-      binary: createGhEventBinary(lifetime.signal),
+      binary: ghEventBinary,
       env: () => ({ ...ghAccountEnv(), NO_COLOR: '1', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' }),
       logger,
     }),
@@ -40,7 +39,7 @@ export function startGithubPrEvents({ scheduler, logger, coveredByApp, notify }:
     if (reading) return;
     reading = true;
     try {
-      while (stale && !lifetime.signal.aborted) {
+      while (stale && !stopped) {
         stale = false;
         const schedules = await scheduler.list();
         if (stale) continue;
@@ -50,7 +49,7 @@ export function startGithubPrEvents({ scheduler, logger, coveredByApp, notify }:
       }
     } catch (error) {
       stale = true;
-      if (!lifetime.signal.aborted) readLog.failed(error);
+      if (!stopped) readLog.failed(error);
     } finally {
       reading = false;
     }
@@ -69,7 +68,7 @@ export function startGithubPrEvents({ scheduler, logger, coveredByApp, notify }:
   return () => {
     scheduler.off('changed', reload);
     clearInterval(coverageTimer);
-    lifetime.abort();
+    stopped = true;
     watch.stop();
   };
 }

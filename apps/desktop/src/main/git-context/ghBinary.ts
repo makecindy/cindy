@@ -54,12 +54,18 @@ export function exposeManagedGhOnPath(
   env[key] = entries.join(paths.delimiter);
 }
 
+async function installedVersion(root: string, version: typeof GH_VERSION | typeof PREVIOUS_GH_VERSION): Promise<string | undefined> {
+  const artifact = ghArtifact(process.platform, process.arch, version);
+  return artifact && installedTool(root, artifact);
+}
+
 async function installedManagedGh(root: string): Promise<string | undefined> {
-  for (const version of [GH_VERSION, PREVIOUS_GH_VERSION] as const) {
-    const artifact = ghArtifact(process.platform, process.arch, version);
-    const installed = artifact && await installedTool(root, artifact);
-    if (installed) return installed;
-  }
+  return await installedVersion(root, GH_VERSION) ?? installedVersion(root, PREVIOUS_GH_VERSION);
+}
+
+export async function managedGhNeedsUpgrade(): Promise<boolean> {
+  return !!managedRoot && !await installedVersion(managedRoot, GH_VERSION)
+    && !!await installedVersion(managedRoot, PREVIOUS_GH_VERSION);
 }
 
 export async function exposeInstalledManagedGh(): Promise<void> {
