@@ -713,7 +713,6 @@ function collectNewDescendants(
     if (!children) continue;
     for (const childPid of children) {
       if (childPid <= 0 || childPid === process.pid || visitedPids.has(childPid)) continue;
-      visitedPids.add(childPid);
       const hasSnapshottedChildren = (childrenByParent.get(childPid)?.length ?? 0) > 0;
       native.setLastError(0);
       const childHandle = native.openProcess(
@@ -823,6 +822,7 @@ function collectNewDescendants(
         continue;
       }
       pinnedHandles.push(childHandle);
+      visitedPids.add(childPid);
       creationTimeByPid.set(childPid, childCreation);
       if (childAlive === 'alive') {
         collected.push({ pid: childPid, handle: childHandle });

@@ -743,6 +743,35 @@ describe('win32NativeProbe terminatePinnedProcessTree', () => {
     }
   });
 
+  it('re-evaluates rejected PIDs in later sweeps so a reused PID that becomes a real descendant is terminated', () => {
+    const exe = 'C:\\Tools\\node.exe';
+    const cmd = '"C:\\Tools\\node.exe" app.js';
+    const expected = {
+      start: (FILETIME_TO_DOTNET_TICKS_OFFSET + 9000n).toString(),
+      executable: exe,
+      commandHash: hashCommand(cmd),
+    };
+    const root: FakeProc = { pid: 960, ppid: 1, creationTicks: 9000n, executablePath: exe, commandLine: cmd };
+    const child: FakeProc = { pid: 961, ppid: 960, creationTicks: 9010n };
+    const reused: FakeProc = { pid: 962, ppid: 960, creationTicks: 100n };
+    let snapshotCalls = 0;
+    const harness = createPinnedTerminationHarness({
+      procs: new Map([
+        [960, root],
+        [961, child],
+        [962, reused],
+      ]),
+      snapshots: [[root, child, reused]],
+      onSnapshot: () => {
+        snapshotCalls += 1;
+        if (snapshotCalls === 2) reused.creationTicks = 9020n;
+      },
+    });
+    expect(harness.probe.terminatePinnedProcessTree(960, expected)).toEqual({ status: 'terminated' });
+    expect(harness.terminatedPids).toContain(962);
+    expect(harness.openHandles.size).toBe(0);
+  });
+
   it('ignores undefined nonzero lpExitTime when WaitForSingleObject reports WAIT_TIMEOUT for live root and descendant', () => {
     const exe = 'C:\\Tools\\node.exe';
     const cmd = '"C:\\Tools\\node.exe" worker.js';
