@@ -1771,6 +1771,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
 
     const fullReloadRequestAtStart = homeFullReloadOnFocusRef.current;
+    const previousDirectory = homeCacheDirectoryRef.current;
     homeCacheDirectoryRef.current = null;
     const rawTask = (async () => {
       setError(null);
@@ -1927,7 +1928,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }
         setDevices(nextDevices);
         if (directoryComplete && res.accountDirectory === true) {
-          homeCacheDirectoryRef.current = new Set(listedDevices.map(device => device.deviceId));
+          const listed = toDeviceListItems(listedDevices, now, revokedDevicesStore.getSnapshot());
+          homeCacheDirectoryRef.current = new Set(listed
+            .filter(item => (previousDirectory === 'waiting' || previousDirectory?.has(item.device.deviceId))
+              && (item.canOpen || deviceMirrorCleanupDisposition(item.state) === 'soft'))
+            .map(item => item.device.deviceId));
         }
         if (!staleDirectory) {
           lastSyncedAtRef.current = now;
@@ -2061,17 +2066,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             allowed.set(item.device.deviceId, item.device.name);
           }
         }
-      } else {
-        setDisplayOrderSeed(snapshot.displayOrder);
       }
       let restored = false;
       for (const device of snapshot.devices) {
         const name = late ? allowed.get(device.deviceId) : device.deviceName;
         if (name === undefined) continue;
+        const sessions = late ? device.sessions.filter(session => !remoteSessionStore.getSessionDeviceId(session.id)) : device.sessions;
         const added = remoteSessionStore.hydrateDeviceSessionsIfEmpty(
           device.deviceId,
           name,
-          device.sessions,
+          sessions,
           new Map(Object.entries(device.inboxSignals ?? {})),
         );
         if (added) setScheduleIndex((current) => restoreSessionScheduleIndexEntries(current, device.scheduleIndex));
@@ -2086,7 +2090,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     void read.initial
       .then((initial) => {
         if (!initial.timedOut) {
-          applySnapshot(initial.value, homeCacheDirectoryRef.current !== 'waiting');
+          if (cancelled || !sameScope()) return;
+          setDisplayOrderSeed(initial.value.displayOrder);
+          applySnapshot(initial.value, deviceRosterStateRef.current !== 'none' || homeCacheDirectoryRef.current !== 'waiting');
           return;
         }
         void read.completion.then((late) => {
