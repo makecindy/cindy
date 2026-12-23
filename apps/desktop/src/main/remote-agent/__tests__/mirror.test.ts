@@ -233,14 +233,17 @@ describe('shadowAliases', () => {
     const roots = ['task-child', 'task-other'].map((id) => native.join(runs, 'workspaces', controllerKey, id, 'fs'));
     const legacy = (mirrorRoot: string) => native.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
     const named = (mirrorRoot: string) => native.join(mirrorRoot, 'workspace', ...namedWorkspaceSegments(controllerKey));
-    const open = (shadowDir: string) => {
+    const open = (...connections: string[]) => {
       const workspace = new ExecutorWorkspace({ workingDir: project });
-      workspace.setAliases(shadowAliases({ shadowDir, mirrorRoot: roots[0], virtualWorkspace: true, previousMirrorRoots: [roots[1]] },
-        project, [{ relative: '.claude/skills/s1', local: skill }]));
-      workspace.setVirtualRoot(roots[0], [roots[1]]);
-      return workspace;
+      for (const shadowDir of connections) {
+        workspace.addAliases(shadowAliases({ shadowDir, mirrorRoot: roots[0], virtualWorkspace: true, previousMirrorRoots: [roots[1]] },
+          project, [{ relative: '.claude/skills/s1', local: skill }]));
+        workspace.setVirtualRoot(roots[0], [roots[1]]);
+      }
+      return { workspace, current: connections.at(-1)! };
     };
-    const layouts = [legacy, named].map((layout) => ({ workspace: open(layout(roots[0])), current: layout(roots[0]) }));
+    const [p, n] = [legacy(roots[0]), named(roots[0])];
+    const layouts = [open(p), open(n), open(n, p), open(p, n), open(n, p, n)];
     for (const { workspace } of layouts) {
       for (const dir of roots.flatMap((mirrorRoot) => [legacy(mirrorRoot), named(mirrorRoot)])) {
         const read = (...parts: string[]) => fs.readFileSync(workspace.resolve(native.join(dir, ...parts)), 'utf8');

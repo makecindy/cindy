@@ -699,7 +699,10 @@ export class ExecutorWorkspace {
   }
 
   addAliases(aliases: readonly ExecutorPathAlias[], replaceFrom?: ReadonlySet<string>): void {
-    const kept = replaceFrom?.size ? this.aliases.filter((alias) => !replaceFrom.has(alias.from)) : this.aliases;
+    const slashed = (from: string) => from.replace(/\\/g, '/');
+    const inbound = new Map(aliases.map((alias) => [slashed(alias.from), alias.inbound === true]));
+    const kept = this.aliases.filter((alias) => !replaceFrom?.has(alias.from)
+      && (inbound.get(slashed(alias.from)) ?? alias.inbound === true) === (alias.inbound === true));
     this.setAliases([...kept, ...aliases]);
   }
 
