@@ -79,7 +79,7 @@ function pooledCatalog(): Catalog {
 async function selectPoolModel(
   action: 'hot' | 'rebuild',
   origin: 'owner' | 'local' = 'owner',
-  options: { cold?: boolean; finalWindow?: number } = {},
+  options: { cold?: boolean; finalWindow?: number; switchBoundary?: object } = {},
 ) {
   const catalog = pooledCatalog();
   const id = 'pi-pool-window';
@@ -139,7 +139,10 @@ async function selectPoolModel(
     broadcastSessionRuntimeProjection: vi.fn(async () => {}),
     reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
   } as unknown as SessionRuntimeSelectionPorts));
-  setCurrentDbClient({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } } as never, 'fixture-owner');
+  setCurrentDbClient({ drizzle: { select: () => ({ from: () => ({ where: () => ({
+    limit: async () => [row],
+    orderBy: () => ({ limit: async () => options.switchBoundary ? [options.switchBoundary] : [] }),
+  }) }) }) } } as never, 'fixture-owner');
   setSessionProvider(id, 'openai');
   return { select, pendingSwitches, needsSubscriptionAccountHandoff, requiresCodexThreadHostTransfer, getSession: () => active,
     catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch, choices,
@@ -380,6 +383,39 @@ describe('automatic selection with unknown usage on a phone send', () => {
 });
 
 describe('Pi account-pool model window selection', () => {
+  it('rebuilds the pending cross-engine handoff for the smaller window before the first turn', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', {
+      finalWindow: 240_000,
+      switchBoundary: { role: 'agent_switch', content: JSON.stringify({
+        fromAgentKind: 'acp', toAgentKind: 'pi', resumed: false, consumed: false,
+      }) },
+    });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: 100 });
+    await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+    expect(f.prepareModelWindowSwitch).toHaveBeenCalledWith(f.row.id, expect.objectContaining({
+      contextWindow: 240_000, rebuildFreshSwitchHandoff: true,
+    }));
+    expect(f.row.model).toBe(target);
+  });
+
+  it.each([
+    { resumed: true, consumed: false },
+    { resumed: false, consumed: true },
+  ])('keeps protecting native history after a switch with boundary state %j', async boundary => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', {
+      finalWindow: 240_000,
+      switchBoundary: { role: 'agent_switch', content: JSON.stringify({
+        fromAgentKind: 'acp', toAgentKind: 'pi', ...boundary,
+      }) },
+    });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: 100 });
+    await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(f.prepareModelWindowSwitch).not.toHaveBeenCalled();
+    expect(f.row.model).toBe(current);
+  });
+
   it('checks live Pi usage before sending to a smaller window after a failed first turn', async () => {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });

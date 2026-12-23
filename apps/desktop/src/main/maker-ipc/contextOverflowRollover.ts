@@ -635,6 +635,7 @@ interface ModelWindowSwitchTarget {
   verifiedHandoffWindow?: number | null;
   nextInputChars?: number;
   recheckTargetPressure?: boolean;
+  rebuildFreshSwitchHandoff?: boolean;
   confirmedTargetPressure?: boolean;
   onConfirmationRequired?: (contextTokens: number) => void;
   assertCanCommit?: () => void;
@@ -991,10 +992,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     target.signal?.throwIfAborted();
     await deps.drainPersistQueue();
     const sessionRow = await deps.getSessionRow(sessionId);
-    if (!sessionRow || sessionRow.status === 'deleted' || !sessionRow.sdkSessionId) {
+    if (!sessionRow || sessionRow.status === 'deleted' || (!sessionRow.sdkSessionId && !target.rebuildFreshSwitchHandoff)) {
       return 'not-needed';
     }
-    if (sessionRow.agentKind === 'codex') return 'not-needed';
+    if (sessionRow.agentKind === 'codex' && !target.rebuildFreshSwitchHandoff) return 'not-needed';
     const persistedContextTokens =
       typeof sessionRow.contextTokens === 'number' &&
       Number.isFinite(sessionRow.contextTokens) &&
@@ -1003,7 +1004,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         : 0;
     let live = deps.getLiveSession(sessionId);
     let rehydratedColdPi = false;
-    if (sessionRow.agentKind === 'pi' && !live) {
+    if (sessionRow.agentKind === 'pi' && !live && !target.rebuildFreshSwitchHandoff) {
       if (sessionRow.remoteHostId) {
         if (persistedContextTokens === 0 &&
             !modelSwitchPreservesContextWindow(sessionRow.contextWindow, target.contextWindow)) {
@@ -1047,6 +1048,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       liveContextTokens !== null && (liveContextTokens > 0 || persistedContextTokens === 0)
         ? liveContextTokens
         : persistedContextTokens;
+    if (target.rebuildFreshSwitchHandoff && contextTokens !== 0) return 'unknown-context';
     const reportedCurrentWindow =
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow
@@ -1074,7 +1076,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             reportedCurrentWindow,
             verifiedCurrentWindow,
           );
-    if (contextTokens === 0 && !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)) {
+    if (!target.rebuildFreshSwitchHandoff && contextTokens === 0 &&
+        !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)) {
       return 'unknown-context';
     }
     const targetPressureRequiresRebuild =
@@ -1086,9 +1089,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
         }),
       );
-    if (currentContextWindow <= 0 && !targetPressureRequiresRebuild) return 'not-needed';
+    if (!target.rebuildFreshSwitchHandoff && currentContextWindow <= 0 && !targetPressureRequiresRebuild) return 'not-needed';
     if (
-      !targetPressureRequiresRebuild &&
+      !target.rebuildFreshSwitchHandoff && !targetPressureRequiresRebuild &&
       !shouldRebuildForModelWindowSwitch({
         contextTokens,
         currentContextWindow,
@@ -1144,6 +1147,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       sourceModel: sessionRow.model ?? null,
       sourceProviderId: sessionRow.providerId ?? null,
       expectedClearedAt: sessionRow.clearedAt,
+      ...(target.rebuildFreshSwitchHandoff && sessionRow.sdkSessionId ? { expectedSdkSessionId: sessionRow.sdkSessionId } : {}),
       ...(target.replacementRoute ? {
         replacementRoute: { ...target.replacementRoute, expectedSdkSessionId: sessionRow.sdkSessionId },
       } : {}),
