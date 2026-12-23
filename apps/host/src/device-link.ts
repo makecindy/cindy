@@ -3226,6 +3226,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
           emit(event.channel, event.payload);
         }
+        if ((event.channel === MAKER_PUSH.GOAL_STATUS_CHANGED
+          || event.channel === MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED
+          || event.channel === MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED) && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
+          emit(event.channel, event.payload);
+        }
         if (event.channel === COMPOSER_DRAFT_CHANGED_CHANNEL && scope.ownerStamp
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
           emit(COMPOSER_DRAFT_CHANGED_CHANNEL, event.payload);
@@ -4031,6 +4037,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         try { assertPeerAccess(peer); return !offlineControllers.has(peer); }
         catch { return false; }
       }),
+    captureControllerWriteAccess: (peer: string) => {
+      if (!current()) return null;
+      const holdGeneration = deps.profileHoldGeneration?.() ?? 0;
+      const check = captureResourceAccess(peer, true);
+      return () => {
+        check();
+        if ((deps.profileHoldGeneration?.() ?? 0) !== holdGeneration) throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
+      };
+    },
     canAuthorize: (peer: string) => current() && client.getStatus() === 'online' && deps.canRegister()
       && settings.readDeviceLinkSettings().remoteControlEnabled && !settings.readDeviceLinkSettings().revokedControllers.includes(peer),
     state: () => ({ enabled: settings.readDeviceLinkSettings().remoteControlEnabled,

@@ -1632,7 +1632,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
         usageModel: '',
         usageParts: [{ usageModel: '', usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 } }],
       } },
-      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
+      { type: 'compact_boundary', turnScope: 'background', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
       { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false, contextTokens: context, contextWindow: 1_000_000 } },
     ]);
     expect(session.getUsageSnapshot().contextTokens).toBe(context);
@@ -1702,7 +1702,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
       await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
       expect(events.map((event) => event.data)).toEqual([
         { status: 'Compacting context…', isRunning: true, manualCompact: true },
-        { trigger: 'manual' },
+        { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual' },
         { status: 'Done', isRunning: false },
       ]);
     } finally {
@@ -1878,7 +1878,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     agent.update(reading(45_177));
     await vi.waitFor(() => expect(events.findIndex((event) => event.type === 'compact_boundary')).toBeGreaterThan(0));
     const at = events.findIndex((event) => event.type === 'compact_boundary');
-    expect(events[at]).toEqual({ type: 'compact_boundary', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
+    expect(events[at]).toEqual({ type: 'compact_boundary', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
     expect(events[at - 1]).toMatchObject({ type: 'text', data: { text: 'Reading the remaining files.', isFinal: true } });
     await vi.waitFor(() => expect(events[at + 1]).toMatchObject({ type: 'status', data: { isRunning: true, contextTokens: 45_177 } }));
     expect(session.isTurnRunning()).toBe(true);
@@ -1893,10 +1893,12 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
     await session.close();
     await ended;
-    expect(boundaries(events)).toEqual([
-      { turnScope: undefined, data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
-      { turnScope: undefined, data: { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
+    const emittedBoundaries = boundaries(events);
+    expect(emittedBoundaries).toEqual([
+      { turnScope: undefined, data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      { turnScope: undefined, data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
     ]);
+    expect((emittedBoundaries[0]!.data as AcpRecord).boundaryId).not.toBe((emittedBoundaries[1]!.data as AcpRecord).boundaryId);
     expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
   });
 
@@ -1916,7 +1918,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(events.slice(mark)).toEqual([
-      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      { type: 'compact_boundary', turnScope: 'background', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
     ]);
   });
 
@@ -1940,9 +1942,9 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(boundaries(events).map(({ data }) => data)).toEqual([
-      { trigger: 'auto', preTokens: 486_723 },
-      { trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
-      { trigger: 'auto' },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto' },
     ]);
   });
 
@@ -1967,8 +1969,8 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(boundaries(events).map(({ data }) => data)).toEqual([
-      { trigger: 'auto', preTokens: 486_723, ...first },
-      { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, ...first },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
     ]);
   });
 
@@ -2023,7 +2025,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
     await session.close();
     await ended;
-    expect(boundaries(events).map(({ data }) => data)).toEqual([{ trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
+    expect(boundaries(events).map(({ data }) => data)).toEqual([{ boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
   });
 
   it('does not show a drop seen only on resuming, yet still restores the briefing', async () => {
@@ -2540,6 +2542,37 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
+  const unreadableMedia = 'INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+
+  it.each([
+    [unreadableMedia, 400],
+    [`agent executor error: generating and executing: ${unreadableMedia}`, 400],
+    [`User quoted: "${unreadableMedia}"`, undefined],
+    [`${unreadableMedia} was quoted by the user`, undefined],
+    [unreadableMedia.replace('400', '500'), undefined],
+    [unreadableMedia.replace('400', '429'), undefined],
+    [unreadableMedia.replace('INVALID_ARGUMENT', 'INTERNAL'), undefined],
+    [unreadableMedia.replace('INVALID_ARGUMENT (code 400): ', ''), undefined],
+    ['INVALID_ARGUMENT (code 400): Unable to process input: the request is malformed.', undefined],
+    ['INVALID_ARGUMENT (code 400): Request contains an invalid argument.', undefined],
+  ] as const)('reports status 400 only for an unreadable media rejection: %s', async (message, errorStatus) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    const data = events.at(-1)?.data as Record<string, unknown>;
+    expect(data).toMatchObject({
+      isTerminal: true,
+      reason: 'acp-request-failed',
+      message: `ACP session/prompt failed (-32603): ${message}`,
+    });
+    expect(data.errorStatus).toBe(errorStatus);
+    expect(agent.prompts).toHaveLength(1);
+    await session.close();
+  });
+
   it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -2898,6 +2931,278 @@ describe('AcpSession model and effort', () => {
     const agent = createFakeAgent({ agentCapabilities: caps, configOptions: [], ...(handlers ? { handlers } : {}) });
     const { session } = await open(agent, openOpts);
     expect(session.model).toBe('');
+    await session.close();
+  });
+
+  const makeEffortConfigOptions = (model: string, effort: string, effortValues = ['low', 'medium', 'high']) => [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: model,
+      options: [{
+        group: 'deepseek',
+        name: 'DeepSeek',
+        options: [
+          { value: 'v4-pro', name: 'V4 Pro' },
+          { value: 'v4-flash', name: 'V4 Flash' },
+        ],
+      }],
+    },
+    {
+      id: 'reasoning_effort',
+      name: 'Reasoning',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: effort,
+      options: effortValues.map((value) => ({ value, name: value })),
+    },
+  ];
+
+  const createStatefulEffortAgent = (defaults: Record<string, string> = { 'v4-flash': 'high', 'v4-pro': 'medium' }) => {
+    let activeModel = 'v4-flash';
+    let activeEffort = defaults[activeModel] ?? 'high';
+    let effortMutated = false;
+    return createFakeAgent({
+      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+      configOptions: makeEffortConfigOptions(activeModel, activeEffort),
+      handlers: {
+        'session/new': () => {
+          activeModel = 'v4-flash';
+          activeEffort = defaults[activeModel] ?? 'high';
+          effortMutated = false;
+          return { sessionId: 'sess-1', configOptions: makeEffortConfigOptions(activeModel, activeEffort) };
+        },
+        'session/resume': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+        'session/load': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'model' && typeof value === 'string') {
+            activeModel = value;
+            if (!effortMutated) activeEffort = defaults[activeModel] ?? activeEffort;
+          } else if (configId === 'reasoning_effort' && typeof value === 'string') {
+            activeEffort = value;
+            effortMutated = true;
+          }
+          return { configOptions: makeEffortConfigOptions(activeModel, activeEffort) };
+        },
+      },
+    });
+  };
+
+  it('keeps unmodified model defaultEffort after setEffort and marks models switched post-override as defaultEffortUnknown', async () => {
+    const agent = createStatefulEffortAgent();
+    const { session } = await open(agent);
+    const updates: Array<Array<{ id: string; defaultEffort: string | null; defaultEffortUnknown?: boolean }>> = [];
+    session.onCapabilitiesChange((caps) => {
+      updates.push(caps.availableModels.map(({ id, defaultEffort, defaultEffortUnknown }) => ({
+        id,
+        defaultEffort,
+        ...(defaultEffortUnknown ? { defaultEffortUnknown } : {}),
+      })));
+    });
+
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+
+    await session.setEffort('low');
+    expect(session.getEffort()).toBe('low');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    expect(updates.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+
+    await session.setModel('v4-pro');
+    expect(session.getEffort()).toBe('low');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+
+    await session.setModel('v4-flash');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    await session.close();
+  });
+
+  it('preserves unmodified model defaultEffort across applyInitialSelection effort overrides and AcpAgent startup', async () => {
+    const sameModelAgent = createStatefulEffortAgent();
+    const { session: sameModelSession } = await open(sameModelAgent, { model: 'v4-flash', effort: 'low' });
+    expect(sameModelSession.getEffort()).toBe('low');
+    expect(sameModelSession.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      defaultEffort: 'high',
+    });
+    expect(sameModelSession.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    await sameModelSession.close();
+
+    const switchedModelAgent = createStatefulEffortAgent({ 'v4-flash': 'high', 'v4-pro': 'medium' });
+    const { session: switchedSession } = await open(switchedModelAgent, { model: 'v4-pro', effort: 'low' });
+    expect(switchedSession.model).toBe('v4-pro');
+    expect(switchedSession.getEffort()).toBe('low');
+    expect(switchedSession.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      defaultEffort: 'medium',
+    });
+    expect(switchedSession.capabilities.availableModels.find((m) => m.id === 'v4-pro')?.defaultEffortUnknown).toBeUndefined();
+    await switchedSession.close();
+
+    const bufferedAgent = createStatefulEffortAgent();
+    const published: Array<Array<{ id: string; defaultEffort: string | null; defaultEffortUnknown?: boolean }>> = [];
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      onSessionCapabilities: (_harnessKey, caps) => {
+        published.push(caps.availableModels.map(({ id, defaultEffort, defaultEffortUnknown }) => ({
+          id,
+          defaultEffort,
+          ...(defaultEffortUnknown ? { defaultEffortUnknown } : {}),
+        })));
+      },
+      endpoints: { connect: async () => bufferedAgent.transport },
+    });
+    const handle = await engine.startSession({
+      workingDir: '/repo',
+      model: 'v4-flash',
+      effort: 'low',
+      providerId: 'acp-plugin:dsh:dsh',
+    });
+    expect(handle.getEffort?.()).toBe('low');
+    expect(published.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+    await handle.setEffort?.('medium');
+    expect(handle.getEffort?.()).toBe('medium');
+    expect(published.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+    await handle.close();
+  });
+
+  it('marks defaultEffortUnknown on resumed sessions, no-configOptions model switches, and post-in-band effort updates', async () => {
+    const resumeAgent = createStatefulEffortAgent();
+    const { session: resumed } = await open(resumeAgent, { resumeSessionId: 'old-resume-1' });
+    expect(resumed.getEffort()).toBe('low');
+    expect(resumed.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await resumed.close();
+
+    const loadAgent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      configOptions: makeEffortConfigOptions('v4-flash', 'high'),
+      handlers: {
+        'session/load': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+      },
+    });
+    const { session: loaded } = await open(loadAgent, { resumeSessionId: 'old-load-1' });
+    expect(loaded.getEffort()).toBe('low');
+    expect(loaded.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await loaded.close();
+
+    const sparseAgent = createFakeAgent({
+      configOptions: makeEffortConfigOptions('v4-flash', 'high'),
+      handlers: {
+        'session/set_config_option': () => ({}),
+      },
+    });
+    const { session: sparse } = await open(sparseAgent);
+    await sparse.setModel('v4-pro');
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    sparseAgent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: makeEffortConfigOptions('v4-pro', 'medium'),
+    });
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'medium',
+    });
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')?.defaultEffortUnknown).toBeUndefined();
+    await sparse.close();
+
+    const inBandAgent = createStatefulEffortAgent();
+    const { session: inBand } = await open(inBandAgent);
+    inBandAgent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: makeEffortConfigOptions('v4-flash', 'low'),
+    });
+    expect(inBand.getEffort()).toBe('low');
+    expect(inBand.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      defaultEffort: 'high',
+    });
+    await inBand.setModel('v4-pro');
+    expect(inBand.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await inBand.close();
+  });
+
+  it.each(['new', 'resumed'] as const)('does not adopt a session effort carried across a model switch as the next model default on a %s session', async (start) => {
+    const sessionLevelOptions = (model: string, effort: string) => [
+      {
+        id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
+        options: [{ value: 'v4-flash', name: 'V4 Flash' }, { value: 'v4-pro', name: 'V4 Pro' }],
+      },
+      {
+        id: 'reasoning_effort', name: 'Reasoning', category: 'thought_level', type: 'select', currentValue: effort,
+        options: ['low', 'medium', 'high'].map((value) => ({ value, name: value })),
+      },
+    ];
+    let state = { model: 'v4-flash', effort: start === 'new' ? 'high' : 'medium' };
+    const reply = () => ({ configOptions: sessionLevelOptions(state.model, state.effort) });
+    const agent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: sessionLevelOptions('v4-flash', 'high'),
+      handlers: {
+        'session/new': () => ({ sessionId: 'sess-1', ...reply() }),
+        'session/resume': () => reply(),
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'model') state = { ...state, model: String(value) };
+          if (configId === 'reasoning_effort') state = { ...state, effort: String(value) };
+          return reply();
+        },
+      },
+    });
+    const { session } = await open(agent, start === 'resumed' ? { resumeSessionId: 'old-1' } : {});
+    const modelEntry = (id: string) => session.capabilities.availableModels.find((model) => model.id === id);
+    const carried = session.getEffort();
+    expect(carried).toBe(start === 'new' ? 'high' : 'medium');
+
+    await session.setModel('v4-pro', { effort: carried! });
+    expect(session.model).toBe('v4-pro');
+    expect(session.getEffort()).toBe(carried);
+    expect(modelEntry('v4-pro')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+    agent.update({ sessionUpdate: 'config_option_update', ...reply() });
+    expect(modelEntry('v4-pro')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+
+    await session.setEffort('low');
+    await session.setModel('v4-flash', { effort: 'low' });
+    expect(session.model).toBe('v4-flash');
+    expect(session.getEffort()).toBe('low');
+    if (start === 'new') {
+      expect(modelEntry('v4-flash')).toMatchObject({ defaultEffort: 'high' });
+      expect(modelEntry('v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    } else {
+      expect(modelEntry('v4-flash')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+    }
     await session.close();
   });
 });
@@ -4264,6 +4569,76 @@ describe('AcpAgent (the acp engine)', () => {
     expect(capped).toContain('- pr: PR workflow');
     expect(capped).not.toContain('- aaa-skill-124:');
 
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await handle.close();
+  });
+
+  it('orders Skill briefing as managed > repo > user, normalizes duplicate paths, and emits a budgeted truncation notice', async () => {
+    const clean = formatPluginEngineSkillList([
+      { name: 'aaa-global', description: 'Global skill', path: '/home/.agents/skills/aaa-global/SKILL.md', scope: 'user' },
+      { name: 'zzz-project', description: 'Project skill', path: '/repo/.agents/skills/zzz-project/SKILL.md', scope: 'repo' },
+      { name: 'zzz-project-dup', description: 'Duplicate slash variant', path: '/repo/.agents/skills/./zzz-project//skill.md', scope: 'user' },
+      { name: 'zzz-managed', description: 'Managed skill', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user', managed: true },
+      { name: 'win-dup-user', description: 'Windows user copy', path: 'c:/skills/win-one/skill.md', scope: 'user' },
+      { name: 'win-dup-repo', description: 'Windows repo copy', path: 'C:\\skills\\win-one\\SKILL.md', scope: 'repo' },
+    ]);
+    expect(clean.indexOf('- zzz-managed: ')).toBeGreaterThan(-1);
+    expect(clean.indexOf('- win-dup-repo: ')).toBeGreaterThan(clean.indexOf('- zzz-managed: '));
+    expect(clean.indexOf('- zzz-project: ')).toBeGreaterThan(clean.indexOf('- win-dup-repo: '));
+    expect(clean.indexOf('- aaa-global: ')).toBeGreaterThan(clean.indexOf('- zzz-project: '));
+    expect(clean).not.toContain('- zzz-project-dup:');
+    expect(clean).not.toContain('- win-dup-user:');
+    expect(clean).not.toContain('omitted due to list limit');
+
+    const itemOverflow = [
+      ...Array.from({ length: 124 }, (_, i) => ({
+        name: `aaa-global-${String(i).padStart(3, '0')}`,
+        description: 'Global entry',
+        path: `/home/.agents/skills/g-${i}/SKILL.md`,
+        scope: 'user' as const,
+      })),
+      { name: 'zzz-repo-dup', description: 'Duplicate repo path', path: '/repo/.agents/skills/zzz-repo/skill.md', scope: 'user' as const },
+      { name: 'zzz-repo', description: 'Current project workflow', path: '/repo/.agents/skills/zzz-repo/SKILL.md', scope: 'repo' as const },
+      { name: 'zzz-managed', description: 'Managed workflow', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user' as const, managed: true },
+    ];
+    const itemCapped = formatPluginEngineSkillList(itemOverflow);
+    expect(itemCapped.length).toBeLessThanOrEqual(24_000);
+    expect(itemCapped.indexOf('- zzz-managed: ')).toBeLessThan(itemCapped.indexOf('- zzz-repo: '));
+    expect(itemCapped.indexOf('- zzz-repo: ')).toBeLessThan(itemCapped.indexOf('- aaa-global-000: '));
+    expect(itemCapped).not.toContain('- zzz-repo-dup:');
+    expect(itemCapped).not.toContain('- aaa-global-123:');
+    expect(itemCapped).toContain('... (6 more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)\n</cindy-skills>');
+
+    const budgetOverflow = [
+      ...Array.from({ length: 60 }, (_, i) => ({
+        name: `aaa-global-${String(i).padStart(2, '0')}`,
+        description: 'G'.repeat(550),
+        path: `/home/.agents/skills/bg-${i}/SKILL.md`,
+        scope: 'user' as const,
+      })),
+      { name: 'zzz-project', description: 'Project-specific build instructions.', path: '/repo/.agents/skills/zzz-project/SKILL.md', scope: 'repo' as const },
+      { name: 'zzz-managed', description: 'Managed workflow.', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user' as const, managed: true },
+    ];
+    const budgeted = formatPluginEngineSkillList(budgetOverflow);
+    expect(budgeted.length).toBeLessThanOrEqual(24_000);
+    expect(budgeted.indexOf('- zzz-managed: ')).toBeLessThan(budgeted.indexOf('- zzz-project: '));
+    expect(budgeted.indexOf('- zzz-project: ')).toBeLessThan(budgeted.indexOf('- aaa-global-00: '));
+    expect(budgeted).toContain('- zzz-project: Project-specific build instructions.');
+    expect(budgeted).not.toContain('- aaa-global-59:');
+    const shownCount = budgeted.split('\n').filter((line) => line.startsWith('- ')).length;
+    const expectedOmitted = 62 - shownCount;
+    expect(expectedOmitted).toBeGreaterThan(0);
+    expect(budgeted).toContain(`... (${expectedOmitted} more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)\n</cindy-skills>`);
+
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const handle = await briefingEngine(
+      agent,
+      vi.fn(() => ''),
+      vi.fn(async () => itemOverflow),
+    ).startSession({ workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy' });
+    const [briefing] = await firstPrompt(agent, handle);
+    expect(briefing!.text).toContain('- zzz-repo: Current project workflow');
+    expect(briefing!.text).toContain('... (6 more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)');
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await handle.close();
   });
@@ -8028,9 +8403,16 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expect(events.filter(e => e.type === 'error' && String((e.data as AcpRecord).message)
         .includes('[MCP_APPROVAL_AUTO_BLOCKED]'))).toHaveLength(1);
       const expectedText = userStopped ? '' : answer || expect.stringContaining('Cindy Auto-review');
-      expect.soft(events.at(-1)?.data).toMatchObject({
+      const unrecoveredAutoBlock = !userStopped && !(answer && !beforePermission);
+      const doneData = events.at(-1)?.data as AcpRecord;
+      expect.soft(doneData).toMatchObject({
         status: stopReason === 'cancelled' ? 'cancelled' : 'completed', stopReason, result: expectedText,
+        ...(unrecoveredAutoBlock ? { is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED' } : {}),
       });
+      if (!unrecoveredAutoBlock) {
+        expect.soft(doneData.is_error).toBeUndefined();
+        expect.soft(doneData.reason).toBeUndefined();
+      }
       expect.soft(events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal).map(e => (e.data as AcpRecord).text))
         .toEqual(userStopped ? [] : [expectedText]);
     } finally {

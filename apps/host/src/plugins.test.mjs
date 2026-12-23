@@ -343,6 +343,7 @@ test('page tools accept a null task without changing task-bound context', async 
     } }),
     pluginAppResult: value => value,
     createContributionSessionGatewayPorts, liveSessionContribution,
+    createHostEnterpriseMediaGate: () => async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' }),
     createCindyGhostsMcpServer: () => ({}),
     permissionModeOrAsk: mode => mode,
     resolveGhostFsSessionSnapshot: (getSession, id, instance) => {

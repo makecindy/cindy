@@ -60,6 +60,7 @@ describe('主 BrowserWindow 后台节流', () => {
       gpuFallback: false,
       cloudWindowArguments: () => [],
       hostClientMode: false,
+      persistedTheme: undefined,
       serviceSetupAvailable: false,
       mcpAppRetentionV2Enabled,
       MCP_APP_RETENTION_V2_ARGUMENT,
