@@ -15985,7 +15985,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 };
               },
               readLocalPluginEngines: listPluginEngineViewsForAdmission,
-              readLocalPluginHostCatalog,
+              readLocalPluginHostCatalog: () => readLocalPluginHostCatalog(),
               readDevicePluginEngines: (deviceId) => readOfferedRemotePluginEngines(deviceId),
             });
             if (!route.ok) {
@@ -24107,7 +24107,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (sshLead) return { customRoutes: [], mergedProviderRoutes: [], pluginEngines: [] };
           if (!snapshotOnly) await refreshAutoModelGroupRoutes({ waitRemote: false }).catch(() => undefined);
           const includeHostRoutes = includePlugins && includeHostRoutedPluginEngines && !isDeviceLinkInvoke();
-          if (includeHostRoutes) await waitForModelVisibilityMirror();
           const localProviders = await getDesktopProviderService({ allowSideEffects: false })
             .listProviders({ allowSideEffects: false, snapshotOnly: true })
             .catch(() => []);
@@ -24172,6 +24171,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               deviceAvailableModels(views, a),
             ])),
           };
+        }
+        if (wantPluginEngines && includeHostRoutedPluginEngines && !sshLead && !isDeviceLinkInvoke()) {
+          await waitForModelVisibilityMirror();
         }
         if (agent === 'acp') {
           const { pluginEngines, ...localRoutes } = await readLocalRouteDiscovery(true);

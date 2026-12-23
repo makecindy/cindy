@@ -4341,7 +4341,7 @@ describe('local draft submission with a host-routed plugin engine', () => {
     harnessId: 'grok',
     name: 'Grok',
     models: [],
-    hostModelRouting: { protocols: ['openai-chat' as const] },
+    hostModelRouting: { protocols: ['openai-responses' as const] },
   };
 
   it.each([
@@ -4361,6 +4361,7 @@ describe('local draft submission with a host-routed plugin engine', () => {
   });
 
   it.each([
+    { engine: { ...ordinaryEngine, hostModelRouting: { protocols: ['openai-chat' as const] } }, hostProviderId: 'xai', modelId: 'grok-4.7' },
     { engine: { ...byokRelayEngine, hostModelRouting: undefined }, hostProviderId: 'xai', modelId: 'grok-4.7' },
     { engine: ordinaryEngine, hostProviderId: 'byok-claude-code', modelId: 'byok-claude-code/claude-sonnet-5-5' },
   ])('does not resolve $engine.name for $hostProviderId without its matching capability', ({ engine, hostProviderId, modelId }) => {
