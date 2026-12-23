@@ -303,3 +303,28 @@ it('retains per-model metering across turn boundaries without recounting split f
     { model: 'sol', inputTokens: 3, outputTokens: 2 },
   ]);
 });
+
+it('preserves initial requestedAt across incremental upsertApiCallUsage updates', () => {
+  const tracker = new UsageTracker();
+  const dispatchedAt = Date.parse('2026-12-22T11:59:59+08:00');
+  const finishedAt = Date.parse('2026-12-22T12:00:05+08:00');
+  tracker.upsertApiCallUsage('req-1', {
+    model: 'deepseek-v4-pro',
+    inputTokens: 100_000,
+    outputTokens: 0,
+    requestedAt: dispatchedAt,
+  });
+  tracker.upsertApiCallUsage('req-1', {
+    model: 'deepseek-v4-pro',
+    inputTokens: 100_000,
+    outputTokens: 500,
+    requestedAt: finishedAt,
+    complete: true,
+  });
+  expect(tracker.getTurnUsageSegments()[0]).toMatchObject({
+    id: 'req-1',
+    requestedAt: dispatchedAt,
+    outputTokens: 500,
+    complete: true,
+  });
+});

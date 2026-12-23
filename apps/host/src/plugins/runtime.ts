@@ -5,7 +5,7 @@ import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
 import { projectGhostRoster } from './roster-changed.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
-import { PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
+import { PluginLifecycleInvalidated, PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { holdError, holdRefusal, releaseFailure, type ProfileHold } from '../agent/profile-hold.js';
 import { createRequire } from 'node:module';
@@ -152,6 +152,7 @@ import type { PluginPageBinding } from '../../../desktop/src/main/maker-ipc/plug
 import type { HostPluginTaskControlPorts } from './pluginTaskControlsCore.js';
 import type { HostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
+import { pluginTaskApprovalGate } from './pluginTaskApprovalGates.js';
 import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/localStatusCore.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sniffMediaMime } from '../../../desktop/src/main/cindy-media/sniffMediaMime.js';
@@ -645,7 +646,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const signal = delivery.signal;
     noteInteractiveActivity(id);
     hostToolsInFlight.set(id, (hostToolsInFlight.get(id) ?? 0) + 1);
-    return retirement.run(id, () => !signal.aborted && isPageCurrent(), valid => hostToolRequest(id, payload, valid)).finally(() => {
+    return retirement.run(id, () => !signal.aborted && isPageCurrent(), valid => hostToolRequest(id, payload, valid)).catch(error => {
+      if (!(error instanceof PluginLifecycleInvalidated)) throw error;
+      return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode: 'PERMISSION_DENIED' }) }] };
+    }).finally(() => {
       noteInteractiveActivity(id);
       const left = (hostToolsInFlight.get(id) ?? 1) - 1;
       if (left > 0) hostToolsInFlight.set(id, left);
@@ -833,12 +837,27 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     getSession: sessionId => options.getSession(sessionId),
     setSessionHidden: input => setSessionHidden(input),
-    sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
+    sendToPlugin: (id, payload) => {
+      try {
+        return sandbox.acceptGatewayDelivery(id, payload);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'PLUGIN_PAGE_UNAVAILABLE') return false;
+        throw error;
+      }
+    },
     pageViews: () => (current() ? pageViews : undefined),
     hostRequests: {
       media: type => (type === 'image' ? options.cindyImages : options.cindyVideos) ?? null,
       machineStatus: () => readLocalMachineStatusCore({ readRunningTasks: () => null }),
       warn: (message, meta) => log.warn(message, meta),
+    },
+    capabilityConsent: {
+      owner: getActiveDataOwnerPushStamp,
+      gate: () => pluginTaskApprovalGate(options.manager),
+      canPrompt: id => options.pluginWindowPrompts?.canRequestTaskCapability?.(id) ?? false,
+      prompt: (id, facts, isCurrent) => options.pluginWindowPrompts?.requestTaskCapability?.(id, facts, isCurrent) ?? Promise.resolve('withdrawn' as const),
+      approve: (id, revision, isCurrent, capability) => options.manager.approveTaskCapability(id, revision, isCurrent, capability),
+      approved: () => refreshRoster(() => {}),
     },
   });
   const changeChecks = createHostPluginChangeChecks({
@@ -2364,7 +2383,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       stop: (id: string) => stopInstallation(id, 'plugin-update'),
       resume: (ghost: InstalledGhost) => suspended.delete(installedGhostStoragePart(ghost)),
     },
-    marketInstalls, forgeInstall, setEnabled, uninstall, prepareAgentPluginUninstall, captureManagementMutation, localUpdateSource, assertLocalPackageUpdate, updateLocalPackage,
+    marketInstalls, forgeInstall, setEnabled, uninstall, prepareAgentPluginUninstall, captureManagementMutation, localUpdateSource, assertLocalPackageUpdate, updateLocalPackage, setSessionHidden,
     close() { return closing ??= dispose(); },
   };
 }

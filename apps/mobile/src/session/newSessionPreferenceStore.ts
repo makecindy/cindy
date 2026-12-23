@@ -54,8 +54,8 @@ let cachedPreferences: {
   relayGeneration: number;
   preferences: NewSessionStoredPreferences;
 } | null = null;
+let mutationSeq = 0;
 let pendingDefaultPermissionSaves = 0;
-let defaultPermissionRevision = 0;
 
 subscribeMobileAuthOwner(() => {
   cachedPreferences = null;
@@ -73,22 +73,43 @@ export function peekNewSessionPreferences(): NewSessionStoredPreferences | null 
   return cachedPreferences.preferences;
 }
 
+async function drainPendingPreferenceWrites(): Promise<void> {
+  while (true) {
+    const pendingWrites = writeChain;
+    await pendingWrites;
+    if (writeChain === pendingWrites) return;
+  }
+}
+
 export async function readNewSessionPreferences(): Promise<NewSessionStoredPreferences> {
   const owner = getMobileAuthOwner();
-  const permissionRevision = defaultPermissionRevision;
-  await Promise.all([writeChain, waitForSelfHostedRelayRoute()]);
+  while (true) {
+    const pendingWrites = writeChain;
+    await Promise.all([pendingWrites, waitForSelfHostedRelayRoute()]);
+    if (writeChain === pendingWrites) break;
+  }
+  const seqBeforeLoad = mutationSeq;
   const relayGeneration = getSelfHostedRelayRouteGeneration();
   const preferences = await loadNewSessionPreferences(owner.accountKey);
-  const ownerCurrent = isMobileAuthOwnerCurrent(owner);
-  if (ownerCurrent && permissionRevision !== defaultPermissionRevision) return readNewSessionPreferences();
-  if (ownerCurrent && relayGeneration === getSelfHostedRelayRouteGeneration()) {
-    cachedPreferences = {
-      accountKey: owner.accountKey,
-      relayGeneration,
-      preferences,
-    };
-    return preferences;
+  if (isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
+    if (mutationSeq !== seqBeforeLoad) {
+      await drainPendingPreferenceWrites();
+      if (isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
+        const latest = peekNewSessionPreferences();
+        if (latest) return latest;
+        return readNewSessionPreferences();
+      }
+    } else {
+      cachedPreferences = {
+        accountKey: owner.accountKey,
+        relayGeneration,
+        preferences,
+      };
+      return preferences;
+    }
   }
+  const ownerCurrent = isMobileAuthOwnerCurrent(owner);
+  if (ownerCurrent && mutationSeq !== seqBeforeLoad) return readNewSessionPreferences();
   return {
     ...preferences,
     ...(ownerCurrent ? {} : { defaultPermissionMode: 'unreadable' as const }),
@@ -209,7 +230,7 @@ let writeChain: Promise<void> = Promise.resolve();
 export function saveNewTaskDefaultPermission(mode: NewTaskDefaultPermission | null): Promise<void> {
   const owner = getMobileAuthOwner();
   pendingDefaultPermissionSaves += 1;
-  defaultPermissionRevision += 1;
+  mutationSeq += 1;
   const next = writeChain.then(async () => {
     try {
       if (!owner.accountKey || !isMobileAuthOwnerCurrent(owner)) {
@@ -267,6 +288,7 @@ export function applyNewSessionModelPreferencePatch(
 }
 
 export function saveNewSessionPreferences(patch: NewSessionPreferencePatch): Promise<void> {
+  mutationSeq += 1;
   const owner = getMobileAuthOwner();
   const relayGeneration = getSelfHostedRelayRouteGeneration();
   const next = writeChain.then(() => writeNewSessionPreferences(patch, owner, relayGeneration));
@@ -466,6 +488,7 @@ function withRemoteAgentPick(
 }
 
 export function clearNewSessionPreferences(): Promise<void> {
+  mutationSeq += 1;
   const owner = getMobileAuthOwner();
   cachedPreferences = null;
   const next = writeChain.then(async () => {

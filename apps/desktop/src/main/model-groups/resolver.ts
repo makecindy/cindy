@@ -104,6 +104,7 @@ export interface ModelGroupResolverDeps {
   config(): ModelGroupsConfig;
   views(): Promise<ProviderView[]>;
   pluginEngines?(): readonly PluginEngineView[];
+  refreshPluginEngineModels?(providerId: string): Promise<void> | undefined;
   remotePluginEngines?(agentDeviceId: string): Promise<readonly PluginEngineView[]>;
   remoteInvocable?(providerId: string, model?: string): boolean;
   agents(): readonly string[];
@@ -434,9 +435,6 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       );
       if (!candidate.agentDeviceId && !useSshCodex && !installed.has(agent)) installed.set(agent, await deps.harnessInstalled(agent));
     }
-    const localPluginEngines = route.candidates.some((c) => c.agentKind === 'acp' && !c.agentDeviceId)
-      ? (deps.pluginEngines?.() ?? [])
-      : [];
     const normalizePluginProbe = (
       res: boolean | LocalPluginEngineProbeResult,
     ): { available: boolean; pending: boolean; wait?: () => Promise<boolean> } => (
@@ -463,9 +461,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       return next;
     };
     interface PendingLocalAcpEntry {
-      candidate: ModelGroupCandidate;
       optimisticEffort: ReturnType<typeof resolveModelGroupCandidateEffort>;
-      buildFact: (available: boolean) => ModelGroupCandidateFacts;
+      probe(): Promise<{ fact: ModelGroupCandidateFacts; wait?: () => Promise<ModelGroupCandidateFacts> }>;
     }
     const pendingLocalAcp = new Map<number, PendingLocalAcpEntry>();
     const locations = remote ? await remote.locations : null;
@@ -611,7 +608,12 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         providerType: view?.subscriptionPool ?? view?.id ?? null,
       };
     };
-    const facts = await Promise.all(route.candidates.map(async (candidate, index) => {
+    const localPluginEngines = route.candidates.some((c) => c.agentKind === 'acp' && !c.agentDeviceId)
+      ? (deps.pluginEngines?.() ?? [])
+      : [];
+    const inspectCandidate = async (
+      candidate: ModelGroupCandidate, index: number, refreshed = false,
+    ): Promise<ModelGroupCandidateFacts> => {
       const candidateKey = modelGroupCandidateKey(candidate);
       const coveredFailover = failoverCovers?.get(candidateKey);
       if (deferredFailoverKeys.has(candidateKey)) {
@@ -636,7 +638,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       if (candidate.agentKind === 'acp') {
         const key = pluginEngineKeyFromProviderId(candidate.providerId);
         const remoteEngines = agentDeviceId ? (await remote?.pluginEngines.get(agentDeviceId)) ?? null : null;
-        const engineList = agentDeviceId ? remoteEngines : localPluginEngines;
+        const engineList = agentDeviceId ? remoteEngines : refreshed ? deps.pluginEngines?.() : localPluginEngines;
         const engine = key && engineList ? engineList.find((item) => item.key === key) : undefined;
         const modelEntry = engine?.models.find((item) => item.id === candidate.model);
         const modelName = modelEntry?.displayName ?? candidate.model;
@@ -669,13 +671,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const baseEligible = (!candidate.off || candidateKey === continuingSourceKey)
+        const sourceEligible = (!candidate.off || candidateKey === continuingSourceKey)
           && remoteAllowed
           && !(context?.scheduled && isDisallowedPluginEngineDeviceId(agentDeviceId))
           && !sshHostId
           && locationAllowed
-          && engineAvailable
-          && modelAllowed;
+          && engineAvailable;
+        const baseEligible = sourceEligible && modelAllowed;
         const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
@@ -712,20 +714,43 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             ...(acceptsImage !== undefined ? { acceptsImage } : {}),
           };
         };
+        const refresh = sourceEligible && !agentDeviceId && !refreshed && engine?.accounts
+          ? deps.refreshPluginEngineModels?.(candidate.providerId) : undefined;
+        if (refresh) {
+          const unavailable = { ...buildFact(false), available: false };
+          const ready = refresh.then(() => true, () => false);
+          pendingLocalAcp.set(index, {
+            optimisticEffort: resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context),
+            probe: async () => {
+              const result = ready.then(ok => ok && qualityScope === deps.scope()
+                ? inspectCandidate(candidate, index, true) : unavailable);
+              const fact = await within(result, MODEL_GROUP_REMOTE_WAIT_MS).catch(() => null);
+              return fact ? { fact } : { fact: unavailable, wait: () => result };
+            },
+          });
+          return unavailable;
+        }
         if (!baseEligible) return buildFact(false);
         if (agentDeviceId) return buildFact(!candidate.accountId);
-        const initialProbe = await checkLocalPluginEngine(candidate.providerId, candidate.model, candidate.accountId, 'cached');
+        const probe = (mode: 'cached' | 'budget' | 'wait') =>
+          checkLocalPluginEngine(candidate.providerId, candidate.model, candidate.accountId, mode);
+        const initialProbe = await probe(refreshed ? 'wait' : 'cached');
         if (initialProbe.pending) {
           pendingLocalAcp.set(index, {
-            candidate,
             optimisticEffort: resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context),
-            buildFact,
+            probe: async () => {
+              const res = await probe('budget');
+              const fact = buildFact(res.available);
+              if (!res.pending || res.available) return { fact };
+              return { fact, wait: async () => buildFact(res.wait ? await res.wait() : (await probe('wait')).available) };
+            },
           });
         }
         return buildFact(initialProbe.available);
       }
       return inspectBuiltinCandidate(candidate, remote, locations, coveredFailover);
-    }));
+    };
+    const facts = await Promise.all(route.candidates.map((candidate, index) => inspectCandidate(candidate, index)));
 
     if (deferredFailoverKeys.size > 0) {
       const neededDeferredIndices: number[] = [];
@@ -771,7 +796,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     ): Promise<ModelGroupCandidateFacts[]> => {
       if (pendingLocalAcp.size === 0) return facts;
       const remaining = new Set<number>(pendingLocalAcp.keys());
-      const budgetWaits = new Map<number, () => Promise<boolean>>();
+      const budgetWaits = new Map<number, () => Promise<ModelGroupCandidateFacts>>();
       const optimisticFacts = (): ModelGroupCandidateFacts[] => facts.map((fact, idx) => {
         if (!remaining.has(idx)) return fact;
         const entry = pendingLocalAcp.get(idx);
@@ -797,19 +822,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       }
 
       await Promise.all([...remaining].map(async (idx) => {
-        const entry = pendingLocalAcp.get(idx)!;
-        const res = await checkLocalPluginEngine(
-          entry.candidate.providerId,
-          entry.candidate.model,
-          entry.candidate.accountId,
-          'budget',
-        );
-        facts[idx] = entry.buildFact(res.available);
-        if (!res.pending || res.available) {
-          remaining.delete(idx);
-        } else if (res.wait) {
-          budgetWaits.set(idx, res.wait);
-        }
+        const { fact, wait } = await pendingLocalAcp.get(idx)!.probe();
+        facts[idx] = fact;
+        if (wait) budgetWaits.set(idx, wait);
+        else remaining.delete(idx);
       }));
 
       if (!options.allowWaitBeyondBudget || remaining.size === 0) return facts;
@@ -838,22 +854,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           }
         }
         const settled = await Promise.race(
-          targets.map(async (idx) => {
-            const entry = pendingLocalAcp.get(idx)!;
-            const sharedWait = budgetWaits.get(idx);
-            const available = sharedWait
-              ? await sharedWait()
-              : (await checkLocalPluginEngine(
-                  entry.candidate.providerId,
-                  entry.candidate.model,
-                  entry.candidate.accountId,
-                  'wait',
-                )).available;
-            return { idx, available };
-          }),
+          targets.map(async (idx) => ({ idx, fact: await budgetWaits.get(idx)!() })),
         );
-        const entry = pendingLocalAcp.get(settled.idx)!;
-        facts[settled.idx] = entry.buildFact(settled.available);
+        facts[settled.idx] = settled.fact;
         remaining.delete(settled.idx);
         budgetWaits.delete(settled.idx);
       }

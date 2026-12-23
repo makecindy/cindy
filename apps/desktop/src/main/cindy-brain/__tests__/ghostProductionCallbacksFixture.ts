@@ -237,6 +237,7 @@ export function createGhostProductionCallbacks<Result>(options: {
     const merged = { ...productionIdentityDeps, ...instanceLookupDeps(deps),
       cardReplies: interactionCore.createCardReplyOwnership(), cardTarget: new AsyncLocalStorage(),
       invocationRuntimeGenerations: new Map(), onAppSessionInvalidated: () => {},
+      notifyLocalPluginCatalogChangeListeners: () => {},
       captureGhostMutationOwner: () => ({ dataOwnerId: 'fixture', generation: 1 }),
       activeOwnerScopeKey: () => 'fixture', desktopTaskWriter: new PluginTaskWriter(), ...deps };
     const headlessSender = Object.assign(new EventEmitter(), { isDestroyed: () => false });

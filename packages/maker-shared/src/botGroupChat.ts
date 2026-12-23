@@ -3,6 +3,7 @@ export * from './botGroupProcess.js';
 import type { BotGroupQuoteInput, BotGroupQuoteView } from './botGroupQuote';
 import type { BotGroupLiveTaskView, BotGroupTaskCardView } from './botGroupTask';
 import { isOwnBotGroupSpeaker, isOwnBotGroupWork } from './teammateStatus.js';
+import { effectiveBotLanePermissionModeFromPolicy } from './executionPolicy.js';
 
 export * from './botGroupQuote';
 export * from './botGroupTask';
@@ -1499,15 +1500,7 @@ export function createBotLanePermissionPolicy() {
     role: string,
     routeKey: string | null | undefined,
   ): T | 'ask' | 'auto' {
-    if (role === 'channel' && routeKey?.startsWith('im:plugin:')) {
-      const pluginLane = /^im:plugin:[0-9a-f]{12}:(guest|owner):[0-9a-f]{64}(?::(ask|auto|bypassPermissions))?$/.exec(routeKey);
-      if (pluginLane?.[1] === 'guest' || pluginLane?.[2] === 'ask') return 'ask';
-      if (pluginLane?.[2] === 'auto' && baseMode === 'bypassPermissions') return 'auto';
-    }
-    const policy = role === 'group' ? groupLaneGuestPolicy(routeKey) : null;
-    if (policy === 'ro') return 'ask';
-    if (policy === 'auto' && baseMode === 'bypassPermissions') return 'auto';
-    return baseMode;
+    return effectiveBotLanePermissionModeFromPolicy(baseMode, role, routeKey);
   }
 
   return { groupLaneGuestPolicy, effectiveBotLanePermissionMode };

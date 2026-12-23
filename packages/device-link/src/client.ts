@@ -115,6 +115,7 @@ import {
   type RetransmitEstimate,
 } from './transport.js';
 import { PLUGIN_SYNC_CHANNEL } from './pluginSyncProtocol.js';
+import { REMOTE_PLUGIN_CATALOG_CHANNEL, REMOTE_PLUGIN_RECEIPT_CHANNEL } from './remotePluginCall.js';
 import { SSH_ACCESS_ANNOUNCE_CHANNEL } from './sshAccess.js';
 import { DL_REMOTE_TERMINAL_CHANNEL } from './remoteTerminal.js';
 import { RELAY_AUTH_CHANNEL, relayAuthHandshake } from './selfHostedRelayAuth.js';
@@ -8549,6 +8550,8 @@ const UNLINKED_LEGACY_INVOKE_CHANNELS = new Set([
 const UNLINKED_LEGACY_PUSH_CHANNELS = new Set([
   'device-link:remote-control-consent',
   PLUGIN_SYNC_CHANNEL,
+  REMOTE_PLUGIN_CATALOG_CHANNEL,
+  REMOTE_PLUGIN_RECEIPT_CHANNEL,
   'device-link:voice:dictionary:snapshot',
   SSH_ACCESS_ANNOUNCE_CHANNEL,
 ]);

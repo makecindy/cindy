@@ -698,6 +698,131 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     );
   });
 
+  describe('有停放份额的三栏在分场景下拖左侧分割线', () => {
+    const WIDTH = 1600;
+
+    function renderThreePane(options: {
+      parked: number;
+      shares: [number, number, number];
+      preferredWidth?: number;
+      scope: Exclude<RightTabsWidthScope, 'default'>;
+      scopedWidth: number;
+    }) {
+      const { parked, shares, preferredWidth, scope, scopedWidth } = options;
+      const visible = 1 - parked;
+      const layout = createDefaultLayout();
+      (layout.content as SplitNode).children = [
+        ...(parked > 0
+          ? [{ fraction: parked, node: { type: 'pane' as const, id: 'ghost-parked', panelKind: 'ghost:parked' } }]
+          : []),
+        { fraction: shares[0] * visible, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+        { fraction: shares[1] * visible, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+        {
+          fraction: shares[2] * visible,
+          node: {
+            type: 'pane',
+            id: 'right',
+            panelKind: 'right-tabs',
+            ...(preferredWidth === undefined ? {} : { preferredWidth }),
+          },
+        },
+      ];
+      currentLayout = layout;
+      registerPanelKind({
+        kind: 'ghost:left',
+        collapseMemory: 'global',
+        Component: () => <div data-panel-drag-root="ghost:left" />,
+      });
+      writeRightTabsPreferredWidth(scope, scopedWidth);
+      const rendered = render(renderScoped('default', false, WIDTH));
+      const defaultWidth = screen.getByTestId('w-right-tabs').textContent;
+      rendered.rerender(renderScoped(scope, false, WIDTH));
+      mockPaneWidth('ghost:left', shares[0] * WIDTH);
+      mockPaneWidth('chat-main', WIDTH - shares[0] * WIDTH - scopedWidth);
+      mockPaneWidth('right-tabs', scopedWidth);
+      return { rendered, defaultWidth, visible };
+    }
+
+    function committedPane(kind: string) {
+      return (setCalls.at(-1)!.content as SplitNode).children.find(
+        (child) => child.node.type === 'pane' && child.node.panelKind === kind,
+      )!;
+    }
+
+    function rightTabsPercent(): number {
+      const width = screen.getByTestId('w-right-tabs').textContent ?? '';
+      return Number(width.match(/^clamp\(120px, ([\d.]+)cqw, calc\(100cqw - 400px\)\)$/)?.[1]);
+    }
+
+    const cases = [0, 0.85, 0.9].flatMap((parked) =>
+      (['partner', 'group'] as const).flatMap((scope) =>
+        [60, -60].map((movedPx) => ({ parked, scope, movedPx })),
+      ),
+    );
+
+    it.each(cases)(
+      '停放 $parked、$scope 拖 $movedPx px：普通任务右栏仍是 480px',
+      ({ parked, scope, movedPx }) => {
+        const { rendered, visible } = renderThreePane({
+          parked,
+          shares: [0.2, 0.5, 0.3],
+          scope,
+          scopedWidth: 700,
+        });
+
+        dragDividerLeftAt(rendered.container, -movedPx, 0);
+
+        expect(setCalls).toHaveLength(1);
+        expect((committedPane('ghost:left').fraction / visible) * WIDTH).toBeCloseTo(320 + movedPx, 6);
+        expect((committedPane('chat-main').fraction / visible) * WIDTH).toBeCloseTo(800 - movedPx, 6);
+        expect((committedPane('right-tabs').fraction / visible) * WIDTH).toBeCloseTo(480, 6);
+        expect(committedPane('right-tabs').node).not.toHaveProperty('preferredWidth');
+        if (parked > 0) expect(committedPane('ghost:parked').fraction).toBeCloseTo(parked, 9);
+        expect(readRightTabsPreferredWidth(scope)).toBe(700);
+        rendered.rerender(renderScoped('default', false, WIDTH));
+        expect((rightTabsPercent() / 100) * WIDTH).toBeCloseTo(480, 6);
+      },
+    );
+
+    it.each([0, 0.85, 0.9])('停放 %s：普通任务已保存的右栏像素宽和份额都不变', (parked) => {
+      const { rendered, defaultWidth, visible } = renderThreePane({
+        parked,
+        shares: [0.2, 0.5, 0.3],
+        preferredWidth: 520,
+        scope: 'partner',
+        scopedWidth: 700,
+      });
+
+      dragDividerLeftAt(rendered.container, -60, 0);
+
+      expect(setCalls).toHaveLength(1);
+      expect(committedPane('right-tabs').node).toHaveProperty('preferredWidth', 520);
+      expect(committedPane('right-tabs').fraction / visible).toBeCloseTo(0.3, 9);
+      rendered.rerender(renderScoped('default', false, WIDTH));
+      expect(screen.getByTestId('w-right-tabs').textContent).toBe(defaultWidth);
+    });
+
+    it.each([0.3, 0.55, 0.7, 0.8, 0.85, 0.9, 0.93, 0.97])(
+      '停放 %s：余量放不下普通任务右栏时，聊天停在可见份额下限，不写入伙伴宽度',
+      (parked) => {
+        const { rendered, visible } = renderThreePane({
+          parked,
+          shares: [0.1, 0.3, 0.6],
+          scope: 'partner',
+          scopedWidth: 360,
+        });
+
+        dragDividerLeftAt(rendered.container, -2000, 0);
+
+        expect(setCalls).toHaveLength(1);
+        expect((committedPane('ghost:left').fraction / visible) * WIDTH).toBeCloseTo(840, 6);
+        expect(committedPane('chat-main').fraction / visible).toBeCloseTo(0.05, 6);
+        expect((committedPane('right-tabs').fraction / visible) * WIDTH).toBeCloseTo(680, 6);
+        expect(readRightTabsPreferredWidth('partner')).toBe(360);
+      },
+    );
+  });
+
   it('localStorage 写入抛错时仍保留当前场景拖动宽度，松手不回弹', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {

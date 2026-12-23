@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { HtmlWebsiteBrowser } from '@/session/HtmlWebsiteBrowser';
 
-const state = vi.hoisted(() => ({ chrome: {} as any, web: null as any, inject: vi.fn(), back: vi.fn(), reload: vi.fn(), alert: vi.fn() }));
+const state = vi.hoisted(() => ({ chrome: {} as any, web: null as any, inject: vi.fn(), back: vi.fn(), forward: vi.fn(), reload: vi.fn(), alert: vi.fn() }));
 vi.mock('react-native', () => ({
   View: ({ children }: any) => children, ActivityIndicator: () => null,
   Platform: { OS: 'ios' }, Alert: { alert: state.alert }, Share: { share: vi.fn(async () => {}) },
@@ -17,7 +17,7 @@ vi.mock('react-native-webview', async () => {
       state.web = props;
       return () => { state.web = null; };
     }, [props]);
-    useImperativeHandle(ref, () => ({ injectJavaScript: state.inject, goBack: state.back, reload: state.reload }));
+    useImperativeHandle(ref, () => ({ injectJavaScript: state.inject, goBack: state.back, goForward: state.forward, reload: state.reload }));
     return null;
   }) };
 });
@@ -123,4 +123,34 @@ it.each([true, false])('drops the lost website before manual reload (didCrash=%s
   });
   expect(state.chrome.address).toBe('https://example.com/');
   expect(hidden()).toBe(true);
+});
+
+it('preserves native history while reloading the current address from the address bar', async () => {
+  mount(Promise.resolve()); await act(async () => {});
+  const url = 'https://example.com/middle';
+  act(() => state.web.onNavigationStateChange({ url, canGoBack: true, canGoForward: true, loading: false }));
+  act(() => { expect(state.chrome.onNavigate(url)).toBe(true); });
+  expect(state.reload).toHaveBeenCalledOnce();
+  expect(state.chrome.address).toBe(url);
+  expect(state.chrome.loading).toBe(true);
+  state.chrome.onBack();
+  expect(state.back).toHaveBeenCalledOnce();
+  expect(onReturn).not.toHaveBeenCalled();
+  expect(state.chrome.canGoForward).toBe(true);
+  state.chrome.onForward();
+  expect(state.forward).toHaveBeenCalledOnce();
+  act(() => state.web.onNavigationStateChange({ url, canGoBack: true, canGoForward: false, loading: false }));
+  expect(state.chrome.loading).toBe(false);
+  expect(state.chrome.canGoForward).toBe(false);
+});
+
+it('still returns to the caller when the first page is reloaded without native history', async () => {
+  mount(Promise.resolve()); await act(async () => {});
+  const url = 'https://example.com/';
+  act(() => state.web.onNavigationStateChange({ url, canGoBack: false, canGoForward: false, loading: false }));
+  act(() => { expect(state.chrome.onNavigate('example.com')).toBe(true); });
+  state.chrome.onBack();
+  expect(onReturn).toHaveBeenCalledOnce();
+  expect(state.back).not.toHaveBeenCalled();
+  expect(state.chrome.canGoForward).toBe(false);
 });

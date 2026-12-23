@@ -328,46 +328,30 @@ describe('newSessionPreferenceStore', () => {
     vi.mocked(AsyncStorage.getItem).mockImplementation(async (key) => store.get(key) ?? null);
   });
 
-  it('re-reads preferences when saves were queued while the read was still waiting', async () => {
+  it('waits for saves queued while the read was still waiting', async () => {
     const { default: AsyncStorage } = await import('@react-native-async-storage/async-storage');
     const { peekNewSessionPreferences, readNewSessionPreferences, saveNewSessionPreferences, saveNewTaskDefaultPermission } =
       await import('@/session/newSessionPreferenceStore');
-    let staleReads = 0;
-    let finishRead = () => {};
-    vi.mocked(AsyncStorage.getItem).mockImplementation((key) => {
-      const value = store.get(key) ?? null;
-      if (!key.includes('.default-permission.') || value !== 'bypassPermissions') return Promise.resolve(value);
-      staleReads += 1;
-      return new Promise((resolve) => { finishRead = () => resolve(value); });
-    });
-    let finishFirst = () => {};
-    let finishSecond = () => {};
-    const write = (release: (finish: () => void) => void) => (key: string, value: string) => new Promise<void>((resolve) => {
-      release(() => { store.set(key, value); resolve(); });
-    });
     const older = saveNewSessionPreferences({ lastPermissionMode: 'ask' });
     const reading = readNewSessionPreferences();
     const first = saveNewTaskDefaultPermission('bypassPermissions');
     const second = saveNewTaskDefaultPermission('auto');
-    const setItem = vi.mocked(AsyncStorage.setItem);
-    setItem.mockImplementation((key, value) => {
-      if (value === 'bypassPermissions') { store.set(key, value); return write((finish) => { finishFirst = finish; })(key, value); }
-      if (value === 'auto') return write((finish) => { finishSecond = finish; })(key, value);
+    let finishSecond: (() => void) | undefined;
+    vi.mocked(AsyncStorage.setItem).mockImplementation((key, value) => {
+      if (value === 'auto') return new Promise((resolve) => { finishSecond = () => { store.set(key, value); resolve(); }; });
       store.set(key, value);
       return Promise.resolve();
     });
-    await older;
-    await vi.waitFor(() => expect(staleReads).toBe(1));
-    finishFirst();
-    await first;
-    await vi.waitFor(() => expect(setItem).toHaveBeenLastCalledWith(expect.any(String), 'auto'));
-    finishSecond();
-    await second;
-    finishRead();
-    expect((await reading).defaultPermissionMode).toBe('auto');
-    expect(peekNewSessionPreferences()?.defaultPermissionMode).toBe('auto');
-    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key) => store.get(key) ?? null);
-    setItem.mockImplementation(async (key, value) => { store.set(key, value); });
+    try {
+      await Promise.all([older, first]);
+      await vi.waitFor(() => expect(finishSecond).toBeDefined());
+      finishSecond?.();
+      await second;
+      expect((await reading).defaultPermissionMode).toBe('auto');
+      expect(peekNewSessionPreferences()?.defaultPermissionMode).toBe('auto');
+    } finally {
+      vi.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => { store.set(key, value); });
+    }
   });
 
   it.each([
@@ -730,5 +714,60 @@ describe('newSessionPreferenceStore', () => {
 
     await clearNewSessionPreferences();
     expect(peekNewSessionPreferences()).toBeNull();
+  });
+
+  it('does not let a slow read overwrite a newer save in the synchronous cache', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const {
+      peekNewSessionPreferences,
+      readNewSessionPreferences,
+      saveNewSessionPreferences,
+    } = await import('@/session/newSessionPreferenceStore');
+
+    await saveNewSessionPreferences({ lastPermissionMode: 'default' });
+    let releaseSlowRead!: (value: string | null) => void;
+    const oldRaw = store.get('xdt-maker.mobile.new-session.preferences.v1') ?? null;
+    vi.mocked(AsyncStorage.getItem).mockImplementationOnce(
+      () => new Promise<string | null>((resolve) => { releaseSlowRead = resolve; }),
+    );
+
+    const slowRead = readNewSessionPreferences();
+    await vi.waitFor(() => {
+      expect(releaseSlowRead).toBeTypeOf('function');
+    });
+    const newerSave = saveNewSessionPreferences({ lastPermissionMode: 'plan' });
+    await newerSave;
+    releaseSlowRead(oldRaw);
+
+    await expect(slowRead).resolves.toMatchObject({ lastPermissionMode: 'plan' });
+    expect(peekNewSessionPreferences()?.lastPermissionMode).toBe('plan');
+  });
+
+  it('waits for a save queued while an earlier write is still draining before reading', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const {
+      peekNewSessionPreferences,
+      readNewSessionPreferences,
+      saveNewSessionPreferences,
+    } = await import('@/session/newSessionPreferenceStore');
+
+    let releaseFirstSet!: () => void;
+    vi.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+      await new Promise<void>((resolve) => { releaseFirstSet = resolve; });
+      store.set(key, value);
+    });
+
+    const firstSave = saveNewSessionPreferences({ lastPermissionMode: 'default' });
+    await vi.waitFor(() => {
+      expect(releaseFirstSet).toBeTypeOf('function');
+    });
+
+    const reading = readNewSessionPreferences();
+    const secondSave = saveNewSessionPreferences({ lastPermissionMode: 'plan' });
+    releaseFirstSet();
+
+    await Promise.all([firstSave, secondSave]);
+    await expect(reading).resolves.toMatchObject({ lastPermissionMode: 'plan' });
+    expect(peekNewSessionPreferences()?.lastPermissionMode).toBe('plan');
   });
 });

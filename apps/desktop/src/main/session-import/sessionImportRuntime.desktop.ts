@@ -11,7 +11,7 @@ import { commitMessageMediaRefs } from '../cindy-media/chatAttachments.js';
 import { captureMediaRefCompensationScope } from '../cindy-media/refCompensationJournal.desktop.js';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../shared/sessionImport.js';
 import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
-import { createSessionImportRuntimeCore } from './sessionImportRuntimeCore.js';
+import { createSessionImportRuntimeCore, readsHostImportHistory } from './sessionImportRuntimeCore.js';
 
 export const { resolveRoute, sendProgress, sessionCreated, codex, modelProvider, media, scanPaths } =
   createSessionImportRuntimeCore({
@@ -37,6 +37,7 @@ export const { resolveRoute, sendProgress, sessionCreated, codex, modelProvider,
       try { return app.getPath(name); } catch { return null; }
     },
     dialogues: dialogueWorkspaceRoots,
+    readsHostHistory: () => readsHostImportHistory(process.env, app.isPackaged),
   });
 
 export function startProbe() {

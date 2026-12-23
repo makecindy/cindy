@@ -55,6 +55,7 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
 import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
+import { readControlStopIntent } from './agent/hostStopCore.ts';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
@@ -62,6 +63,10 @@ const HOST_SERVER_KEEP_ALIVE_TIMEOUT_MS = 65_000;
 const HOST_SERVER_HEADERS_TIMEOUT_MS = 70_000;
 const SHUTDOWN_REQUEST_GRACE_MS = 5_000;
 const NATIVE_SKILL_UNINSTALL_PATH = HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall');
+const CREDENTIAL_SWITCH_PUSH_CHANNELS = new Set([
+  'maker:session-credential-switch-applied',
+  'maker:session-credential-switch-failed',
+]);
 
 function send(response, status, body, extraHeaders = {}) {
   response.writeHead(status, { ...JSON_HEADERS, ...extraHeaders });
@@ -679,17 +684,17 @@ export function createHostServer(input) {
       if (request.method === 'POST' && url.pathname === '/control/stop') {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
         const body = await readJson(request);
-        if (!deps.instanceId || body.instanceId !== deps.instanceId || typeof deps.requestStop !== 'function') {
+        if (!deps.instanceId || body.instanceId !== deps.instanceId || typeof deps.claimStop !== 'function') {
           send(response, 409, { error: 'host_instance_changed' }); return;
         }
-        const reason = body?.reason === 'upgrade' || body?.reason === 'uninstall' || body?.reason === 'user'
-          ? body.reason
-          : undefined;
-        const stopOptions = {
-          upgrade: body?.upgrade === true || reason === 'upgrade',
-          ...(reason ? { reason } : {}),
-        };
-        response.once('finish', () => deps.requestStop(stopOptions));
+        const intent = readControlStopIntent(body);
+        if (!intent.ok) { send(response, 400, { error: intent.error }); return; }
+        if (response.destroyed || response.closed) return;
+        const claim = deps.claimStop(intent.intent);
+        if (claim.status === 'conflict') { send(response, 409, { error: 'stop_intent_conflict' }); return; }
+        if (claim.status === 'stopping') { send(response, 503, { error: 'host_stopping' }, { connection: 'close' }); return; }
+        response.once('finish', claim.start);
+        response.once('close', claim.withdraw);
         send(response, 202, { stopping: true });
         return;
       }
@@ -957,9 +962,12 @@ export function createHostServer(input) {
           });
           const owner = event.ownerStamp;
           const scopedEvent = isOwnerScopedHostEvent(event);
-          const scopedWebEvent = scopedEvent && !native;
-          const preference = event.type === 'plugin_push' && isHostPreferencePush(event.channel);
-          const privateEvent = preference || scopedEvent || deps.requiresNativeOwnerEvent?.(event) === true
+          const credentialSwitchEvent = event.type === 'plugin_push'
+            && CREDENTIAL_SWITCH_PUSH_CHANNELS.has(event.channel);
+          const scopedWebEvent = (scopedEvent || credentialSwitchEvent) && !native;
+          const preference = (event.type === 'plugin_push' && isHostPreferencePush(event.channel))
+            || event.type === 'new_maker_worktree_branch_changed';
+          const privateEvent = preference || scopedEvent || credentialSwitchEvent || deps.requiresNativeOwnerEvent?.(event) === true
             || (event.type === 'plugin_push' && event.channel === 'maker:companion-cloud:changed');
           const sessionEvent = event.sessionAction === true && (event.type === 'session_changed' || event.type === 'message_created');
           const current = (privateEvent && (native || scopedWebEvent)) || sessionEvent ? deps.readSessionOwnerStamp?.() : undefined;
@@ -988,7 +996,7 @@ export function createHostServer(input) {
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
             ? { type: 'host_event_hidden', seq: event.seq }
             : memberOwner ? { ...event, ownerStamp: memberOwner }
-            : !native && (scopedEvent || sessionEvent || (event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED))
+            : !native && (scopedEvent || credentialSwitchEvent || sessionEvent || (event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED))
               ? { ...event, ownerStamp: undefined, sessionAction: undefined } : event;
           const idLine = event.seq != null ? `id: ${event.seq}\n` : '';
           response.write(`${idLine}data: ${JSON.stringify(visible)}\n\n`);
@@ -1323,15 +1331,15 @@ export function createHostServer(input) {
   });
   server.once('close', () => { for (const socket of platformSockets.clients) socket.terminate(); platformSockets.close(); });
   const waitForRequests = () => {
-    if (!activeRequests) return;
+    if (!activeRequests) return true;
     return new Promise(resolve => {
-      const finish = () => {
+      const finish = drained => {
         clearTimeout(timer);
         finishRequestDrain = undefined;
-        resolve();
+        resolve(drained);
       };
-      const timer = setTimeout(finish, SHUTDOWN_REQUEST_GRACE_MS);
-      finishRequestDrain = finish;
+      const timer = setTimeout(() => finish(activeRequests === 0), SHUTDOWN_REQUEST_GRACE_MS);
+      finishRequestDrain = () => finish(true);
     });
   };
   const stopServer = async (nativeHandoff) => {
@@ -1340,12 +1348,14 @@ export function createHostServer(input) {
     deps.migrationProgress?.finish();
     deps.platformClient?.()?.close();
     for (const socket of platformSockets.clients) socket.terminate();
+    let drained = false;
     try {
       if (nativeHandoff) await nativeHandoff;
     } finally {
       server.close();
-      await Promise.all([cancelPendingAuth(), waitForRequests()]);
+      [, drained] = await Promise.all([cancelPendingAuth(), waitForRequests()]);
     }
+    return Object.freeze({ drained });
   };
   const stopAccepting = nativeHandoff => stopFlight ??= stopServer(nativeHandoff);
   const freezeOwnerRequests = () => {

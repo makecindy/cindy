@@ -2767,7 +2767,7 @@ export function ToolMediaList({ items, sessionId }: { items: ToolMediaItem[]; se
   );
 }
 
-function ShareableToolMedia({
+const ShareableToolMedia = memo(function ShareableToolMedia({
   shareId,
   renderItemKey,
   items,
@@ -2799,7 +2799,7 @@ function ShareableToolMedia({
       )) : <ToolMediaList items={items} sessionId={sessionId} />}
     </div>
   );
-}
+});
 
 function renderWorkGroupChild(
   item: Exclude<WorkChildItem, ToolSegmentRenderItem>,
@@ -3042,6 +3042,7 @@ function sameGalleryImage(
     a.scope === b.scope &&
     a.target === b.target &&
     a.name === b.name &&
+    a.caption === b.caption &&
     a.occurrence?.section === b.occurrence?.section &&
     a.occurrence?.index === b.occurrence?.index &&
     (a.workspace === b.workspace ||

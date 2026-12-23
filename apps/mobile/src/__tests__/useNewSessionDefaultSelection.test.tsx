@@ -127,8 +127,10 @@ function Probe({
     draftMemory: {
       getEffort: () => undefined,
       setEffort: () => {},
+      clearEffort: () => {},
       getFast: () => undefined,
       setFast: () => {},
+      clearFast: () => {},
     },
     autoDefaultDeviceRef,
     setDraft,

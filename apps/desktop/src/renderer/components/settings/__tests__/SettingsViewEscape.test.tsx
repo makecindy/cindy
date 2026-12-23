@@ -290,8 +290,10 @@ describe('SettingsView Escape', () => {
   it.each(['escape', 'back'] as const)('preserves return state through an internal tab change (%s)', async action => {
     const returnState = { restoreOrcaTeam: { kind: 'new-task' }, retained: true };
     renderSettings({ pathname: '/settings', state: { returnTo: '/task/team?kept=1', returnState } });
+    const mounted = providersStub.mounts;
     fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.providers' }));
     await waitFor(() => expect(location()).toBe('/settings?tab=providers'));
+    await waitFor(() => expect(providersStub.mounts).toBe(mounted + 1));
     if (action === 'escape') pressEscape();
     else fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
     await waitFor(() => expect(location()).toBe('/task/team?kept=1'));
@@ -313,6 +315,7 @@ describe('SettingsView Escape', () => {
     if (action === 'escape') pressEscape();
     else fireEvent.click(screen.getByRole('button', { name: 'Back to personalization' }));
     await waitFor(() => expect(location()).toBe('/settings?tab=personalization'));
+    expect(await screen.findByRole('button', { name: 'settings.memory.entries.open' })).toBeTruthy();
 
     if (action === 'escape') pressEscape();
     else fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
@@ -364,6 +367,7 @@ describe('SettingsView Escape', () => {
     } else await screen.findByText('PI packages');
     pressEscape();
     await waitFor(() => expect(location()).toBe(panel === 'memory' ? '/settings?tab=personalization' : '/settings'));
+    if (panel === 'memory') expect(await screen.findByRole('button', { name: 'settings.memory.entries.open' })).toBeTruthy();
     pressEscape();
     await waitFor(() => expect(location()).toBe('/task/team'));
   });
@@ -772,6 +776,7 @@ describe('SettingsView Escape', () => {
     pressEscape();
     await waitFor(() => expect(location()).toBe('/settings?tab=personalization'));
     expect(screen.queryByText(/Saved memories/)).toBeNull();
+    expect(await screen.findByRole('button', { name: 'settings.memory.entries.open' })).toBeTruthy();
 
     pressEscape();
     expect(location()).toBe('/');

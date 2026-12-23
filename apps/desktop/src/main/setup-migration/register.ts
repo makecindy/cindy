@@ -425,7 +425,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   }>();
   const market = () => getPluginMarketService();
 
-  const globalSkills = async (requireUnique?: string): Promise<Skill[]> => {
+  const scanSkills = async (): Promise<Skill[]> => {
     await joinSharedSkillPreparation(options.prepareSharedSkills, 'setup-migration');
     const result = await scanAllSkills(
       { projects: [] },
@@ -434,8 +434,9 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       options.getBuiltInSkills(),
       projectSkillList,
     );
-    return setupGlobalSkills(result.skills, requireUnique);
+    return result.skills;
   };
+  const globalSkills = async (requireUnique?: string) => setupGlobalSkills(await scanSkills(), requireUnique);
 
   const setSkillEnabled = setupSkillEnabledSetter({
     acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
@@ -585,7 +586,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       return out;
     },
     marketNames: async () => new Set((await market().listSources()).map((source) => source.name)),
-    localSkills: setupLocalSkillState(() => globalSkills()),
+    localSkills: setupLocalSkillState(scanSkills),
     mcpIds: async () => new Set((await listCustomMcpServers()).map((server) => server.id)),
     providerIds: async () => new Set((await listCustomProviders()).map((provider) => provider.id)),
     builtinTools: async () => {

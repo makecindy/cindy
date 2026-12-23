@@ -200,6 +200,12 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     resetStandbyBackoff: () => {},
     hasGuestRoute: () => false,
   });
+  function state(): HostReceivedShareState {
+    if (unconfirmedByPolicy()) return 'unavailable';
+    const current = snapshot();
+    return current.active && current.confirmedRegions.includes(deps.authRealm()) && !current.unavailableShareIds?.length
+      ? 'confirmed' : 'unavailable';
+  }
   return {
     start: () => guest.startProviderShareGuest({ changed: () => {}, settled: (state, preview) => deps.guestEvents?.settled(state, preview) }),
     stop: guest.stopProviderShareGuest,
@@ -209,6 +215,7 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     list: (options?: { retainUnavailable: true }) => options?.retainUnavailable ? guest.getReceivedShares(options)
       : unconfirmedByPolicy() ? [] : (hidden => guest.getReceivedShares().filter(share => !hidden(share.shareId)))(visibility()),
     accessEpoch: (shareId: string) => guest.providerShareAccessEpoch(shareId) + authority.policyEpoch(),
+    confirmedIds: (): ReadonlySet<string> | null => unconfirmedByPolicy() ? null : guest.getConfirmedReceivedShareIds(),
     onChanged: guest.onProviderShareReceivedChanged,
     requests: {
       notifies: () => deps.guestEvents !== undefined,
@@ -223,12 +230,9 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
       resolveWhenReady: (agentDeviceId: string, options: { retryDirectory: true }) =>
         guest.resolveRemoteAgentTargetWhenReady(agentDeviceId, options),
     },
-    state(): HostReceivedShareState {
-      if (unconfirmedByPolicy()) return 'unavailable';
-      const current = snapshot();
-      return current.active && current.confirmedRegions.includes(deps.authRealm()) && !current.unavailableShareIds?.length
-        ? 'confirmed' : 'unavailable';
-    },
+    state,
+    removed: (shareId: string) => guest.receivedShareRemoved(shareId)
+      || (state() === 'confirmed' && !guest.getReceivedShares({ retainUnavailable: true }).some(share => share.shareId === shareId)),
   };
 }
 

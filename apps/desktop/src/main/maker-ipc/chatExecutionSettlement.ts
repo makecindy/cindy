@@ -443,7 +443,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           pending.payload = terminal.outcome === 'error' ? { detail: botGroupRuntimeFailureDetail(terminal.failureCode ?? 'RUNTIME_ERROR') }
             : { ...(!hasPublicContent ? {} : {
               ...(() => {
-                const named = !noReplyText && run.mentionable?.length ? resolveBotGroupMentions(contentText, { members: run.mentionable, allLabels: [] }).botIds.filter(target => target !== run.execution.bot_id) : [];
+                const roster = run.mentionable;
+                const named = !noReplyText && roster ? resolveBotGroupMentions(contentText, { members: roster.members, allLabels: [] })
+                  .botIds.filter(target => roster.teammateIds.has(target)) : [];
                 return named.length ? { mentions: named } : {};
               })(),
               content: [...textBlocks, ...files, ...taskBlocks, processBlock] }),

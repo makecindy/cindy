@@ -801,4 +801,92 @@ rl.on('line', () => {
       await bridge.release();
     }
   });
+
+  it('does not resurrect a stopped lease when stop(lease) runs while NativeInputBridge.switchDisplay awaits resolveDisplay or release ack', async () => {
+    const helperBin = path.join(tmpRoot, 'mock-switch-stop-input.fixture.cjs');
+    const pidLog = path.join(tmpRoot, 'switch-stop-pids.txt');
+    const holdFile = path.join(tmpRoot, 'hold-release.flag');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+if (process.argv[2] === '--check') {
+  process.stdout.write('ready\\n');
+  process.exit(0);
+}
+fs.appendFileSync(${JSON.stringify(pidLog)}, String(process.pid) + '\\n');
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (line.includes('"release"') && fs.existsSync(${JSON.stringify(holdFile)})) {
+    const poll = setInterval(() => {
+      if (!fs.existsSync(${JSON.stringify(holdFile)})) {
+        clearInterval(poll);
+        process.stdout.write('ok\\n');
+      }
+    }, 10);
+    return;
+  }
+  process.stdout.write('ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const displays = [
+      { id: '1', name: 'Left', x: 0, y: 0, width: 1920, height: 1080 },
+      { id: '2', name: 'Right', x: 1920, y: 0, width: 2560, height: 1440 },
+      { id: '3', name: 'Top', x: 0, y: -1080, width: 1920, height: 1080 },
+    ];
+    let gateDisplay3: Promise<void> | null = null;
+    let releaseDisplay3: (() => void) | null = null;
+    let enteredDisplay3: (() => void) | null = null;
+    const bridge = new NativeInputBridge({
+      platform: 'darwin',
+      binaryPath: helperBin,
+      resolveDisplay: async (id) => {
+        if (id === '3' && gateDisplay3) {
+          enteredDisplay3?.();
+          await gateDisplay3;
+        }
+        return displays.find((d) => d.id === id) ?? null;
+      },
+    });
+    try {
+      await bridge.start('1', undefined, 'lease-1');
+      await bridge.start('2', undefined, 'lease-2');
+
+      const reached3 = new Promise<void>((resolve) => {
+        enteredDisplay3 = resolve;
+      });
+      gateDisplay3 = new Promise<void>((resolve) => {
+        releaseDisplay3 = resolve;
+      });
+      const switchDuringResolve = bridge.switchDisplay('3', 'lease-2');
+      await reached3;
+      bridge.stop('lease-2', '2');
+      releaseDisplay3!();
+      gateDisplay3 = null;
+      await expect(switchDuringResolve).resolves.toBe(false);
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '1')).resolves.toBe(true);
+      bridge.stop('lease-1', '1');
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '1')).resolves.toBe(false);
+
+      await bridge.start('1', undefined, 'lease-3');
+      await bridge.start('2', undefined, 'lease-4');
+      await fs.writeFile(holdFile, '1', 'utf8');
+      const switchDuringAck = bridge.switchDisplay('3', 'lease-4');
+      await vi.waitFor(() => {
+        expect((bridge as unknown as { queuedBytes: number }).queuedBytes).toBeGreaterThan(0);
+      });
+      bridge.stop('lease-4', '2');
+      await fs.unlink(holdFile);
+      await expect(switchDuringAck).resolves.toBe(false);
+      bridge.stop('lease-3', '1');
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '1')).resolves.toBe(false);
+    } finally {
+      await fs.rm(holdFile, { force: true });
+      await bridge.release();
+    }
+  });
 });

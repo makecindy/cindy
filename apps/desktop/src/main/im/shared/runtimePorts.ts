@@ -6,7 +6,7 @@ import type * as durableWrites from '../../messagePersistBroadcaster.desktop.js'
 import type * as persistence from '../messagePersistence.js';
 import type { DesktopCcPrefs } from '../index.js';
 import type { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../maker-host/model-route-guard-live.js';
-import type { listPluginEngineViews } from '../../maker-ipc/pluginEnginesIpc.js';
+import type { listPluginEngineViews, listPluginEngineViewsForAdmission } from '../../maker-ipc/pluginEnginesIpc.js';
 import type { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog.js';
 import type { readImRemoteProviderRoute } from '../remoteProviderRoute.js';
 import type { materializeTaskImageText } from '../../cindy-media/taskImageDelivery.js';
@@ -65,6 +65,7 @@ export interface ImRuntimePorts {
   resolveLenientSessionRoute: typeof resolveLenientSessionRoute;
   resolveNewTaskDefaultModelRoute: typeof resolveNewTaskDefaultModelRoute;
   listPluginEngineViews: typeof listPluginEngineViews;
+  listPluginEngineViewsForAdmission: typeof listPluginEngineViewsForAdmission;
   readRemoteProviderViews(deviceId: string): ReturnType<typeof readDeviceProviderViews>;
   readRemoteProviderRoute: typeof readImRemoteProviderRoute;
   readRemotePluginEngines(deviceId: string, showRemoteError?: boolean): Promise<ReturnType<typeof parseOfferedPluginEngines>>;
