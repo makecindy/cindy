@@ -1,4 +1,4 @@
-import { remoteReadShareIdentity, remoteRunResume, type RemoteRunReadCheckpoint } from './readRecovery';
+import { remoteReadShareIdentity, remoteRunResume, type RemoteRunEndedClaim, type RemoteRunReadCheckpoint } from './readRecovery';
 import type { SharedAccessTeardown } from './proxyHandle';
 import type { RemoteEventProjection } from './eventProjection';
 import { withoutScheduledModelDispatch } from './scheduledModelDispatch.js';
@@ -117,7 +117,7 @@ export interface DeviceAgentServiceDeps {
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   onRemotePluginEngineReset?(sessionId: string): void;
   onRemoteReadInterrupted?(sessionId: string, read: RemoteRunReadCheckpoint, projection: RemoteEventProjection): boolean;
-  onRemoteRunEnded?(sessionId: string, run: RemoteRunReadCheckpoint): boolean;
+  onRemoteRunEnded?(sessionId: string, run: RemoteRunReadCheckpoint): RemoteRunEndedClaim;
   onRemoteReadRestored?(sessionId: string, runId: string): void;
   listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   logger: Logger;
@@ -882,7 +882,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           }
           return deps.onRemoteRunEnded?.(sessionId, {
             runId, cursor: 0, nativeId, target: runTarget, deviceId: input.deviceId, shareIdentity,
-          }) === true;
+          }) ?? false;
         },
         onReadRestored: (runId: string) => deps.onRemoteReadRestored?.(sessionId, runId),
       }),

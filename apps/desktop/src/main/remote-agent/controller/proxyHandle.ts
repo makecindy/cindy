@@ -303,7 +303,7 @@ export interface RemoteAgentHandleController {
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest): Promise<RemoteAgentReply> | null;
   onClosed(reason: string, message?: string, runId?: string): void;
-  onInterrupted(close: { reason: string; runId: string; endedRun?: 'native' | 'manual' }, onUnsettled?: () => void): void;
+  onInterrupted(close: { reason: string; runId: string; endedRun?: 'native' | 'manual' | 'unclaimed' }, onUnsettled?: () => void): void;
   onIdleReclaimed(onDrained: (unfinished: boolean) => void): void;
   afterQueuedEvents(onDrained: () => void): void;
   hasActiveTurn(): boolean;
@@ -1185,7 +1185,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         onUnsettled?.();
         if (sendOwnerOptions === ownerOptions) terminalEventDelivered = true;
         return [markSessionSendTerminal(ownerOptions, { type: 'error', source: eventSource, data: {
-          message: endedRun === 'manual'
+          message: endedRun === 'manual' || endedRun === 'unclaimed'
             ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
             : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
           reason: interruptionReason, isTerminal: true,
