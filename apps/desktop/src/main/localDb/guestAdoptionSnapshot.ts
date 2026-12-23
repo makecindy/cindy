@@ -48,6 +48,10 @@ const NEVER_ADOPTED_TABLES = [
   'bot_direct_message_threads',
   'hook_group_messages',
   'hook_group_context_cursors',
+  'wechat_file_attachments',
+  'wechat_outbox',
+  'wechat_inbox',
+  'wechat_sync_state',
 ] as const;
 
 const NEVER_ADOPTED_MEDIA_REF_KINDS = [
@@ -68,8 +72,6 @@ const PARTNER_MEDIA_REF_KINDS = ['bot-avatar'] as const;
 const PARTNER_SOURCE = "source = 'bot'";
 
 const OWN_SOURCE = "(source IS NULL OR source <> 'bot')";
-
-const GROUP_CHAT_LANES = "id IN (SELECT session_id FROM bot_session_links WHERE role = 'group')";
 
 const NOT_ACCOUNT_CONTENT_MEDIA_REF_KINDS = ['integration-cache', 'profile-avatar'] as const;
 
@@ -306,7 +308,11 @@ function prunedSessions(db: SnapshotDb, selection: GuestAdoptionDbSelection): Pr
 
 function groupChatLanes(db: SnapshotDb): PrunedRows | null {
   if (!hasTable(db, 'sessions') || !hasTable(db, 'bot_session_links')) return null;
-  return hasColumn(db, 'bot_session_links', 'role') ? { where: GROUP_CHAT_LANES } : null;
+  const predicates: string[] = [];
+  if (hasColumn(db, 'bot_session_links', 'role')) predicates.push("role = 'group'");
+  if (hasColumn(db, 'bot_session_links', 'route_key')) predicates.push("substr(route_key, 1, 6) = 'group:'");
+  if (predicates.length === 0) return null;
+  return { where: `id IN (SELECT session_id FROM bot_session_links WHERE ${predicates.join(' OR ')})` };
 }
 
 function prunedSchedules(db: SnapshotDb, selection: GuestAdoptionDbSelection): PrunedRows | null {

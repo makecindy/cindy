@@ -162,10 +162,10 @@ function ids(file: string, sql: string): unknown[] {
   }
 }
 
-function read<T>(file: string, sql: string): T {
+function read<T>(file: string, sql: string, ...params: unknown[]): T {
   const db = createBetterSqliteDatabase(file, { readonly: true, fileMustExist: true });
   try {
-    return db.prepare(sql).pluck().get() as T;
+    return db.prepare(sql).pluck().get(...params) as T;
   } finally {
     db.close();
   }
@@ -547,6 +547,18 @@ describe('guest adoption snapshot', () => {
         db.prepare(
           "INSERT INTO hook_group_messages (provider, chat_id, message_id, author, text, sent_at, created_at) VALUES ('fixture', 'chat-1', 'msg-1', 'Fixture', 'fixture captured chat', 1, 1)",
         ).run();
+        db.prepare(
+          "INSERT INTO wechat_sync_state (binding_epoch, is_active, sync_cursor, updated_at) VALUES ('epoch-1', 1, 'cur-1', 1)",
+        ).run();
+        db.prepare(
+          "INSERT INTO wechat_inbox (id, binding_epoch, platform_message_id, platform_seq, peer_id, received_at, platform_created_at, expires_at, status, session_id, payload_json, context_nonce, context_ciphertext, context_tag) VALUES ('wx-in-1', 'epoch-1', 'pm-1', 1, 'peer-1', 1, 1, 9999999999999, 'completed', 's-visible', '{\"text\":\"private wechat msg\"}', 'n', 'c', 't')",
+        ).run();
+        db.prepare(
+          "INSERT INTO wechat_outbox (id, binding_epoch, task_id, client_id, kind, chunk_index, text, status, next_retry_at, created_at) VALUES ('wx-out-1', 'epoch-1', 'wx-in-1', 'c-1', 'final', 0, 'private wechat reply', 'delivered', 1, 1)",
+        ).run();
+        db.prepare(
+          "INSERT INTO wechat_file_attachments (id, binding_epoch, task_id, session_id, abs_path, original_name, mime_type, bytes, created_at) VALUES ('wx-att-1', 'epoch-1', 'wx-in-1', 's-visible', '/tmp/a.txt', 'a.txt', 'text/plain', 10, 1)",
+        ).run();
       } finally {
         db.close();
       }
@@ -560,6 +572,10 @@ describe('guest adoption snapshot', () => {
         'bot_direct_message_threads',
         'bot_direct_messages',
         'hook_group_messages',
+        'wechat_file_attachments',
+        'wechat_outbox',
+        'wechat_inbox',
+        'wechat_sync_state',
       ]) {
         expect(read<number>(file, `SELECT count(*) FROM ${table}`)).toBe(0);
       }
@@ -610,5 +626,87 @@ describe('guest adoption snapshot', () => {
     expect(read<number>(file, 'SELECT count(*) FROM custom_providers')).toBe(0);
     expect(read<number>(file, 'SELECT count(*) FROM sessions')).toBe(8);
     expect(read<number>(file, 'SELECT count(*) FROM messages')).toBe(1);
+  });
+
+  it('prunes archived buddies historical group lanes while preserving archived non-group lanes', async () => {
+    const file = freshDb();
+    const db = createBetterSqliteDatabase(file);
+    const now = 1_700_000_000_000;
+    try {
+      db.prepare(
+        `INSERT INTO bot_profiles (id, display_name, status, hidden_at, canonical_session_id, created_at, updated_at) VALUES
+          ('bot-active', 'Active', 'active', NULL, NULL, ${now}, ${now}),
+          ('bot-archived', 'Archived', 'archived', NULL, NULL, ${now}, ${now})`,
+      ).run();
+      db.prepare(
+        `INSERT INTO sessions (id, title, agent_kind, source, status, user_send_at, created_at, updated_at) VALUES
+          ('s-group-hist', 'Archived group', 'claude', 'bot', 'archived', ${now}, ${now}, ${now}),
+          ('s-group-digest', 'Archived group digest', 'claude', 'bot', 'archived', ${now}, ${now}, ${now}),
+          ('s-canonical-hist', 'Archived DM', 'claude', 'bot', 'archived', ${now}, ${now}, ${now}),
+          ('s-thread-hist', 'Archived topic', 'claude', 'bot', 'archived', ${now}, ${now}, ${now}),
+          ('s-routine-hist', 'Archived routine', 'claude', 'bot', 'archived', ${now}, ${now}, ${now}),
+          ('s-im-group-hist', 'Archived IM channel', 'claude', 'bot', 'archived', ${now}, ${now}, ${now})`,
+      ).run();
+      db.prepare(
+        `INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at, archived_at) VALUES
+          ('l-gh1', 'bot-archived', 's-group-hist', 'history', 'group:g-archived', ${now}, ${now}),
+          ('l-gh2', 'bot-archived', 's-group-digest', 'history', 'group:g-archived:access:chat:1:personal-digest', ${now}, ${now}),
+          ('l-ch', 'bot-archived', 's-canonical-hist', 'history', NULL, ${now}, ${now}),
+          ('l-th', 'bot-archived', 's-thread-hist', 'history', 'dm-thread:s-canonical-hist:c-1', ${now}, ${now}),
+          ('l-rh', 'bot-archived', 's-routine-hist', 'history', 'routine:r-1', ${now}, ${now}),
+          ('l-ih', 'bot-archived', 's-im-group-hist', 'history', 'im:dingtalk:conn:group:123', ${now}, ${now})`,
+      ).run();
+      db.prepare(
+        `INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES
+          ('m-g1', 'c-g1', 's-group-hist', 'user', 'secret archived group msg', ${now}),
+          ('m-g2', 'c-g2', 's-group-digest', 'user', 'secret archived digest msg', ${now}),
+          ('m-dm', 'c-dm', 's-canonical-hist', 'user', 'kept archived dm', ${now})`,
+      ).run();
+      db.prepare(
+        `INSERT INTO embedding_jobs (source, source_id, model_id, vec_table, scheduled_at) VALUES
+          ('chat', 'm-g1', 'fixture', 'chat_messages_vec_v1', ${now}),
+          ('chat', 'm-dm', 'fixture', 'chat_messages_vec_v1', ${now})`,
+      ).run();
+    } finally {
+      db.close();
+    }
+
+    await pruneGuestAdoptionSnapshot(file, ALL);
+
+    expect(read<number>(file, "SELECT count(*) FROM sessions WHERE id IN ('s-group-hist', 's-group-digest')")).toBe(0);
+    expect(read<number>(file, "SELECT count(*) FROM messages WHERE id IN ('m-g1', 'm-g2')")).toBe(0);
+    expect(read<number>(file, "SELECT count(*) FROM messages_fts WHERE content LIKE '%secret archived%'")).toBe(0);
+    expect(read<number>(file, "SELECT count(*) FROM embedding_jobs WHERE source_id = 'm-g1'")).toBe(0);
+    expect(
+      read<number>(
+        file,
+        "SELECT count(*) FROM sessions WHERE id IN ('s-canonical-hist', 's-thread-hist', 's-routine-hist', 's-im-group-hist')",
+      ),
+    ).toBe(4);
+    expect(read<number>(file, "SELECT count(*) FROM messages WHERE id = 'm-dm'")).toBe(1);
+    const dbCheck = createBetterSqliteDatabase(file, { readonly: true, fileMustExist: true });
+    try {
+      expect(dbCheck.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      dbCheck.close();
+    }
+  });
+
+  it('still prunes group lanes on older schemas where bot_session_links has no route_key column', async () => {
+    const file = path.join(dir, `legacy-no-route-key-${counter++}.db`);
+    const db = createBetterSqliteDatabase(file);
+    try {
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT);
+        CREATE TABLE bot_session_links (bot_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL);
+        INSERT INTO sessions VALUES ('s-grp', 'bot'), ('s-dm', 'bot');
+        INSERT INTO bot_session_links VALUES ('b1', 's-grp', 'group'), ('b1', 's-dm', 'canonical');
+      `);
+    } finally {
+      db.close();
+    }
+    await pruneGuestAdoptionSnapshot(file, ALL);
+    expect(read<number>(file, "SELECT count(*) FROM sessions WHERE id = 's-grp'")).toBe(0);
+    expect(read<number>(file, "SELECT count(*) FROM sessions WHERE id = 's-dm'")).toBe(1);
   });
 });

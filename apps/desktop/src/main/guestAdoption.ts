@@ -147,9 +147,11 @@ export async function resolveGuestAdoptionBeforeEnsure(
 }
 
 export function shouldDeferLocalNativeProviderTransfer(ownerId: string): boolean {
+  const normalized = ownerId.trim();
+  if (!normalized || normalized !== ownerId || normalized === LOCAL_PROFILE_DATA_OWNER_ID) return false;
   try {
     return guestAdoptionDefersNativeTransfer(createProductionGuestAdoptionDeps(), ownerId);
   } catch {
-    return false;
+    return true;
   }
 }

@@ -137,6 +137,7 @@ export function LocalDbGate() {
         }
         if ('guestAdoption' in ready) {
           log.info('guest content adoption needs a decision', { event: 'renderer.local-db-gate.guest-adoption' });
+          guestAdoptionRanRef.current = false;
           setDecision({ phase: 'guest-adoption', view: { kind: 'choose', offer: ready.guestAdoption } });
           return;
         }
@@ -260,7 +261,16 @@ export function LocalDbGate() {
             setRetryNonce((n) => n + 1);
           }
         }}
-        onRetry={() => resume(undefined, { ...ADOPTION_STARTED, resumed: true })}
+        onRetry={() => {
+          if (guestAdoptionRanRef.current) {
+            resume(undefined, { ...ADOPTION_STARTED, resumed: true });
+            return;
+          }
+          guestAdoptionRequestRef.current = undefined;
+          retryCountRef.current = 0;
+          setDecision({ phase: 'checking' });
+          setRetryNonce((n) => n + 1);
+        }}
         onSkip={() => {
           guestAdoptionRanRef.current = false;
           guestAdoptionRequestRef.current = { accept: false };

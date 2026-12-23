@@ -12,8 +12,12 @@ vi.mock('electron', () => ({ app: { getPath: () => '/fixture/user-data' } }));
 vi.mock('../logger.js', () => ({ createLogger: () => logged }));
 
 import { GuestAdoptionStepError } from '../guestAdoptionCore.js';
-import { resolveGuestAdoptionBeforeEnsure } from '../guestAdoption.js';
+import {
+  resolveGuestAdoptionBeforeEnsure,
+  shouldDeferLocalNativeProviderTransfer,
+} from '../guestAdoption.js';
 import { createProductionLocalProfileDataMigrationDeps } from '../localProfileDataMigration.js';
+import { LOCAL_PROFILE_DATA_OWNER_ID } from '../profile/profileRegistryModel.js';
 
 const migrationDeps = createProductionLocalProfileDataMigrationDeps('/fixture/user-data', 'fixture');
 
@@ -63,5 +67,30 @@ describe('guest adoption before ensure', () => {
       kind: 'blocked',
       result: { ready: false, error: { code: GUEST_ADOPTION_DECISION_REQUIRED } },
     });
+  });
+
+  it('blocks with retry/skip instead of falling back to legacy adoption when initial inspection fails', async () => {
+    logged.error.mockClear();
+    const outcome = await resolveGuestAdoptionBeforeEnsure(
+      'owner-a',
+      migrationDeps,
+      undefined,
+      () => undefined,
+      async () => {
+        throw new GuestAdoptionStepError('inspect', 'EACCES');
+      },
+    );
+    expect(outcome).toEqual({
+      kind: 'blocked',
+      result: { ready: false, error: { code: GUEST_ADOPTION_FAILED, message: GUEST_ADOPTION_FAILED_MESSAGE } },
+    });
+    expect(logged.error).toHaveBeenCalledTimes(1);
+    expect(logged.error.mock.calls[0]?.[1]).toEqual({ step: 'inspect', code: 'EACCES' });
+  });
+
+  it('never defers native subscription transfer for guest or blank owners', () => {
+    expect(shouldDeferLocalNativeProviderTransfer(LOCAL_PROFILE_DATA_OWNER_ID)).toBe(false);
+    expect(shouldDeferLocalNativeProviderTransfer('')).toBe(false);
+    expect(shouldDeferLocalNativeProviderTransfer('  owner-a  ')).toBe(false);
   });
 });
