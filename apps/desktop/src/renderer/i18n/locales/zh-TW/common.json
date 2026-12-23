@@ -11358,7 +11358,7 @@
         "writeOne": "寫一句",
         "pickStars": "先選個星等吧",
         "publicNote": "短評審核後公開",
-        "uninstallNote": "解除安裝時一併送出，公開外掛的短評需審核",
+        "uninstallNote": "解除安裝時一併送出，公開插件的短評需審核",
         "submitFailed": "評價未能送出。",
         "sent": "已送出",
         "tabWithCount": "評價（{{count}}）",
