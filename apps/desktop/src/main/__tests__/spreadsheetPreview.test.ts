@@ -1,4 +1,4 @@
-import { fork as forkChildProcess, type ChildProcess } from 'node:child_process';
+import { fork as forkChildProcess, spawnSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -72,6 +72,7 @@ class NodeChild extends EventEmitter implements SpreadsheetPreviewProcessChildLi
 }
 
 const tsxLoader = createRequire(import.meta.url).resolve('tsx');
+const tsxLoaderSpecifier = pathToFileURL(tsxLoader).href;
 const childProbePath = path.join(__dirname, 'fixtures', 'spreadsheetPreviewChildProbe.mjs');
 const utilityModuleUrl = pathToFileURL(
   path.resolve(process.cwd(), 'src/main/spreadsheetPreviewUtilityProcess.ts'),
@@ -82,7 +83,7 @@ function realProcessFork(execArgv: string[]) {
     const child = forkChildProcess(childProbePath, [], {
       cwd: os.tmpdir(),
       env: { ...process.env, CINDY_SPREADSHEET_PREVIEW_MODULE: utilityModuleUrl },
-      execArgv: ['--import', tsxLoader, ...execArgv],
+      execArgv: ['--import', tsxLoaderSpecifier, ...execArgv],
       serialization: 'advanced',
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
@@ -486,6 +487,14 @@ describe('readSpreadsheetPreview', () => {
     expect(results.every((result) => result.sheetNames[0] === '一月')).toBe(true);
     expect(first.killCalls).toBe(1);
     expect(forkCalls).toBe(4);
+  });
+
+  it('passes the tsx loader to Node as a file URL that the ESM loader accepts', () => {
+    expect(new URL(tsxLoaderSpecifier).protocol).toBe('file:');
+    const probe = spawnSync(process.execPath, ['--import', tsxLoaderSpecifier, '-e', '0'], {
+      encoding: 'utf8',
+    });
+    expect(probe.status, probe.stderr).toBe(0);
   });
 
   it('keeps the main process alive and serves later workbooks after the child exhausts its heap', async () => {
