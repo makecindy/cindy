@@ -149,7 +149,8 @@ export function RemoteBotDmThreadHost({ bot, deviceId, deviceName, rootSessionId
       readingDetails.current = null;
       if (isDataOwnerGenerationCurrent(owner)) setDetails(previous => value ?? previous ?? null);
     };
-    void readRemoteBotDmTopicSessions(deviceId, data.topics.map(topic => topic.sessionId)).then(finish, () => finish(null));
+    void readRemoteBotDmTopicSessions(deviceId, data.topics.map(topic => topic.sessionId),
+      () => readingDetails.current === request && isDataOwnerGenerationCurrent(owner)).then(finish, () => finish(null));
   }, [data, deviceId, indexOpen]);
   const toggleIndex = useCallback(() => {
     setDetails(undefined);
@@ -161,6 +162,7 @@ export function RemoteBotDmThreadHost({ bot, deviceId, deviceName, rootSessionId
   const resize = useThreadPanelResize(layoutRef, showIndex ? 'index' : (open?.rootClientId ?? null), NO_THREAD_OPEN_ANIMATION);
   const openRootClientId = open?.rootSessionId === rootSessionId ? open.rootClientId : null;
   const openThread = openRootClientId ? data?.threads.get(openRootClientId) : undefined;
+  const openSummary = openThread?.sessionId === open?.sessionId ? openThread : undefined;
   const value = useMemo<BotDmThreadsValue | null>(() => data && {
     botId: bot.id,
     botName: bot.name,
@@ -171,12 +173,14 @@ export function RemoteBotDmThreadHost({ bot, deviceId, deviceName, rootSessionId
     toggleIndex,
     isUnread: thread => getBotLastReadAt(botDmThreadReadKey(thread.sessionId)) !== null && isBotDmThreadUnread(thread),
     openThread: (rootClientId) => {
-      if (openRootClientId === rootClientId && open?.phase !== 'failed') { setIndexOpen(false); return; }
-      const known = data.topics.find(topic => topic.rootSessionId === rootSessionId && topic.rootClientId === rootClientId);
-      openTopic({ rootSessionId, rootClientId }, known?.sessionId ?? (openRootClientId === rootClientId ? open?.sessionId ?? null : null));
+      const current = openRootClientId === rootClientId ? open : null;
+      if (current?.phase === 'opening' || (current?.phase === 'ready' && listed)) { setIndexOpen(false); return; }
+      const known = data.topics.find(topic => topic.rootSessionId === rootSessionId && topic.rootClientId === rootClientId)
+        ?? data.threads.get(rootClientId);
+      openTopic({ rootSessionId, rootClientId }, known?.sessionId ?? (current?.phase === 'failed' ? current.sessionId : null));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- readVersion re-renders the unread dots
-  }, [bot, data, open?.phase, open?.sessionId, openRootClientId, openTopic, readVersion, rootSessionId, toggleIndex]);
+  }, [bot, data, listed, open, openRootClientId, openTopic, readVersion, rootSessionId, toggleIndex]);
 
   return (
     <BotDmThreadsProvider value={value}>
@@ -206,8 +210,8 @@ export function RemoteBotDmThreadHost({ bot, deviceId, deviceName, rootSessionId
             state={open.phase === 'ready' && open.sessionId ? { kind: 'ready', sessionId: open.sessionId }
               : open.phase === 'failed' ? { kind: 'failed', message: open.message ?? '' } : { kind: 'opening' }}
             mentions={NO_MENTIONS}
-            lastAssistantAt={openThread?.lastAssistantAt ?? null}
-            replyCount={openThread?.replyCount}
+            lastAssistantAt={openSummary?.lastAssistantAt ?? null}
+            replyCount={openSummary?.replyCount}
             onRetry={() => openTopic(open, open.sessionId)}
             onClose={close}
             resize={resize}

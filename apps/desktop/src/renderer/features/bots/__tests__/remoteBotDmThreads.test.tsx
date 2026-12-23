@@ -31,9 +31,10 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { RemoteBotDmThreadHost } from '../RemoteBotDmThreadHost';
+import { SESSION_READ_BATCH_LIMIT } from '../../../../shared/sessionRead';
 import { useBotDmThreadForMessage, useBotDmThreads } from '../botDmThreadsContext';
 
-interface Topic { id: string; root: string; client: string; status?: string; replies?: number; title?: string }
+interface Topic { id: string; root: string; client: string; status?: string; replies?: number; title?: string; late?: boolean }
 const remote = {
   supported: true as boolean | undefined,
   canonical: 'chat',
@@ -57,7 +58,7 @@ async function invoke(target: string, channel: string, args: unknown[]) {
   await remote.gate;
   if (channel === 'local-db:bots:get') return {
     id: 'writer', canonicalSessionId: remote.canonical, ...(remote.supported ? { dmThreadsSupported: true } : {}),
-    sessions: [{ id: 'chat', role: 'canonical', status: 'active' }, ...remote.topics.map(topic => ({
+    sessions: [{ id: 'chat', role: 'canonical', status: 'active' }, ...remote.topics.filter(topic => !topic.late).map(topic => ({
       id: topic.id, role: 'thread', status: topic.status ?? 'active', threadRoot: { rootSessionId: topic.root, rootClientId: topic.client },
     }))],
   };
@@ -305,6 +306,74 @@ describe('companion topics on another computer', () => {
     remote.topics[0]!.status = 'archived';
     act(() => { window.dispatchEvent(new Event('focus')); });
     await waitFor(() => expect(composer().disabled).toBe(true));
+  });
+
+  it('starts a new topic when the open one was archived and its original message is pressed', async () => {
+    const id = `${device}-archive`;
+    remote.topics = [{ id, root: 'chat', client: 'm1' }];
+    mount();
+    fireEvent.click(await screen.findByText('open 2'));
+    await screen.findByLabelText(`task ${id}`);
+    remote.topics[0]!.status = 'archived';
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    fireEvent.click(await screen.findByText('start'));
+    await screen.findByLabelText(`task ${device}-made-1`);
+    expect(composer().disabled).toBe(false);
+  });
+
+  it('moves from an archived topic to the one that replaced it on the same message', async () => {
+    const id = `${device}-archive`;
+    remote.topics = [{ id, root: 'chat', client: 'm1' }];
+    mount();
+    fireEvent.click(await screen.findByText('open 2'));
+    const old = await screen.findByLabelText(`task ${id}`);
+    expect(old.textContent).toContain('bots.groupChat.server.replyCount');
+    remote.topics[0]!.status = 'archived';
+    remote.topics.push({ id: `${id}-2`, root: 'chat', client: 'm1', replies: 7 });
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    const replaced = await screen.findByText('open 7');
+    expect(old.textContent).not.toContain('bots.groupChat.server.replyCount');
+    fireEvent.click(replaced);
+    await screen.findByLabelText(`task ${id}-2`);
+    expect(composer().disabled).toBe(false);
+    expect(count('local-db:bots:dm-thread:ensure')).toBe(0);
+  });
+
+  it('reads a topic that appeared between the two list reads instead of creating another one', async () => {
+    const id = `${device}-late`;
+    remote.topics = [{ id, root: 'chat', client: 'm1', late: true }];
+    mount();
+    fireEvent.click(await screen.findByText('open 2'));
+    const retry = await screen.findByText('bots.retry');
+    remote.topics[0]!.late = false;
+    fireEvent.click(retry);
+    await screen.findByLabelText(`task ${id}`);
+    expect(count('local-db:bots:dm-thread:ensure')).toBe(0);
+  });
+
+  it('stops reading topic details in batches once the list is closed', async () => {
+    remote.topics = Array.from({ length: SESSION_READ_BATCH_LIMIT + 1 }, (_, index) => ({ id: `${device}-${index}`, root: 'chat', client: `c${index}` }));
+    mount();
+    const list = await screen.findByText('topics');
+    let release!: () => void;
+    remote.gate = new Promise(resolve => { release = resolve; });
+    fireEvent.click(list);
+    expect(count('local-db:sessions:get-many')).toBe(1);
+    fireEvent.click(list);
+    await act(async () => { release(); });
+    expect(count('local-db:sessions:get-many')).toBe(1);
+  });
+
+  it('sends nothing more to a computer the user has left', async () => {
+    let release!: () => void;
+    remote.gate = new Promise(resolve => { release = resolve; });
+    const left = device;
+    const view = mount();
+    await waitFor(() => expect(count('local-db:bots:get')).toBe(1));
+    view.switchTo(`${device}-other`);
+    await act(async () => { release(); });
+    await screen.findByText('start');
+    expect(calls.filter(call => call.device === left).map(call => call.channel)).toEqual(['local-db:bots:get']);
   });
 
   it('offers nothing on an older computer and asks again only after it reconnects', async () => {

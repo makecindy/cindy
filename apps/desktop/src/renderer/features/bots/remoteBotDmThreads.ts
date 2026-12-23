@@ -38,10 +38,12 @@ export function parseRemoteBotDmTopics(profile: unknown, botId: string, rootSess
   });
 }
 
-async function readRemoteBotDmThreads(deviceId: string, botId: string, rootSessionId: string): Promise<RemoteBotDmThreadData | null> {
+async function readRemoteBotDmThreads(
+  deviceId: string, botId: string, rootSessionId: string, isCurrent: () => boolean,
+): Promise<RemoteBotDmThreadData | null> {
   const invoke = window.electronAPI.deviceLink.invoke;
   const topics = parseRemoteBotDmTopics(await invoke(deviceId, 'local-db:bots:get', [botId]), botId, rootSessionId);
-  if (!topics) return null;
+  if (!topics || !isCurrent()) return null;
   try {
     const rows = await invoke(deviceId, 'local-db:bots:dm-thread:list', [{ botId, rootSessionId }]) as BotDmThreadSummary[];
     return { topics, threads: new Map(rows.map(row => [row.rootClientId, row])) };
@@ -51,9 +53,11 @@ async function readRemoteBotDmThreads(deviceId: string, botId: string, rootSessi
   }
 }
 
-export async function readRemoteBotDmTopicSessions(deviceId: string, sessionIds: readonly string[]): Promise<ReadonlyMap<string, Session>> {
+export async function readRemoteBotDmTopicSessions(
+  deviceId: string, sessionIds: readonly string[], isCurrent: () => boolean,
+): Promise<ReadonlyMap<string, Session>> {
   const sessions = new Map<string, Session>();
-  for (let start = 0; start < sessionIds.length; start += SESSION_READ_BATCH_LIMIT) {
+  for (let start = 0; start < sessionIds.length && isCurrent(); start += SESSION_READ_BATCH_LIMIT) {
     const rows = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get-many',
       [sessionIds.slice(start, start + SESSION_READ_BATCH_LIMIT)]) as Array<Session | null>;
     for (const row of rows) if (row) sessions.set(row.id, row);
@@ -122,8 +126,9 @@ export function useRemoteBotDmThreads({ deviceId, botId, rootSessionId, online, 
     const connection = active.current;
     if (!connection || !isDataOwnerGenerationCurrent(connection.owner)) return null;
     const sequence = ++connection.sequence;
-    const next = await readRemoteBotDmThreads(deviceId, botId, rootSessionId);
-    if (active.current !== connection || !isDataOwnerGenerationCurrent(connection.owner)) return null;
+    const isCurrent = () => active.current === connection && isDataOwnerGenerationCurrent(connection.owner);
+    const next = await readRemoteBotDmThreads(deviceId, botId, rootSessionId, isCurrent);
+    if (!isCurrent()) return null;
     if (sequence > connection.published) {
       connection.published = sequence;
       connection.unsupported = !next;
