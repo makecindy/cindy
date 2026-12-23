@@ -523,8 +523,8 @@ function columnNames(db: Database.Database, tableName: string): string[] {
     .map((row) => String((row as { name: unknown }).name));
 }
 
-function replaySparseFixture(db: Database.Database, currentVersion: number) {
-  const pending = listMigrations(drizzleDir()).filter(migration => migration.seq > currentVersion && migration.seq <= 184);
+function replaySparseFixture(db: Database.Database, currentVersion: number, cap = 183) {
+  const pending = listMigrations(drizzleDir()).filter(migration => migration.seq > currentVersion && migration.seq <= cap);
   return runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion, pending });
 }
 
@@ -933,8 +933,9 @@ describeMigrationReplay('migration replay', () => {
     const { db, cleanup } = createTempDb();
     try {
       seedFixture(db, 'schema-v39-orca-workflow.sql');
+      db.exec('CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY)');
 
-      const result = replaySparseFixture(db, 39);
+      const result = replaySparseFixture(db, 39, 184);
       const workerRows = db
         .prepare(
           `SELECT id, team_id, role, focused
@@ -943,7 +944,7 @@ describeMigrationReplay('migration replay', () => {
         )
         .all();
       const expectedSeqs = listMigrations(drizzleDir())
-        .filter((migration) => migration.seq > 39 && migration.seq <= 182)
+        .filter((migration) => migration.seq > 39 && migration.seq <= 184)
         .map((migration) => migration.seq);
 
       expect(result.applied.map((migration) => migration.seq)).toEqual(expectedSeqs);
@@ -1232,7 +1233,7 @@ describeMigrationReplay('migration replay', () => {
         CREATE TABLE daily_model_usage (input_tokens INTEGER, cost_amount REAL${alreadyPresent ? ', acp_missing_price INTEGER' : ''});
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
-      const replay = replaySparseFixture(db, 164);
+      const replay = replaySparseFixture(db, 164, 184);
       expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184]);
       expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
@@ -1318,6 +1319,7 @@ describeMigrationReplay('migration replay', () => {
           agent_meta TEXT,
           created_at INTEGER NOT NULL
         );
+        CREATE TABLE schedules (id TEXT PRIMARY KEY);
         CREATE TABLE plugin_task_requests (
           id TEXT PRIMARY KEY,
           operation TEXT NOT NULL,
@@ -1345,7 +1347,7 @@ describeMigrationReplay('migration replay', () => {
       insertSession.run('deleted-slack', 'desktop', 'deleted');
       insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
-      const replay = replaySparseFixture(db, 171);
+      const replay = replaySparseFixture(db, 171, 184);
       expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184]);
       expect(columnNames(db, 'sessions')).toContain('im_channel');
 
@@ -1384,6 +1386,7 @@ describeMigrationReplay('migration replay', () => {
           CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
           CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
           CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL${full ? ', user_send_at INTEGER, last_activity_at INTEGER' : ''});
+          CREATE TABLE schedules (id TEXT PRIMARY KEY);
         `);
         if (full) {
           db.exec(`INSERT INTO sessions VALUES
@@ -1392,7 +1395,7 @@ describeMigrationReplay('migration replay', () => {
         } else {
           db.exec("INSERT INTO sessions VALUES ('followed', 'active')");
         }
-        const replay = replaySparseFixture(db, 174);
+        const replay = replaySparseFixture(db, 174, 184);
         expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176, 177, 178, 179, 180, 181, 182, 183, 184]);
         expect(Object.fromEntries((db.prepare('SELECT id, inbox_handled_at FROM sessions ORDER BY id').all() as
           Array<{ id: string; inbox_handled_at: number | null }>).map(row => [row.id, row.inbox_handled_at])))
@@ -1415,7 +1418,7 @@ describeMigrationReplay('migration replay', () => {
         CREATE TABLE messages (session_id TEXT, client_id TEXT, content TEXT);
         CREATE TABLE schedules (id TEXT PRIMARY KEY, prompt TEXT);
         INSERT INTO schedules VALUES ('saved', 'retain this prompt');`);
-      expect(runMigrationReplay(db, { drizzleDir: drizzleDir() }).applied.map(migration => migration.seq)).toEqual([177, 178, 179, 180, 181, 182, 183]);
+      expect(runMigrationReplay(db, { drizzleDir: drizzleDir() }).applied.map(migration => migration.seq)).toEqual([177, 178, 179, 180, 181, 182, 183, 184]);
       expect(db.prepare('SELECT * FROM schedules').get()).toEqual({
         id: 'saved', prompt: 'retain this prompt', lifecycle: 'oneshot', resident_config: null, resident_lease: null,
       });
