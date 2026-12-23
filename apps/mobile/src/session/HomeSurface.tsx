@@ -53,6 +53,7 @@ import { rememberComposerEntry } from './composerMorph';
 import type { ComposerMorphOrigin } from './composerGeometry';
 import { RemoteTaskSuggestions } from '@/session/RemoteTaskSuggestions';
 import { isTaskSuggestionsSyncPending, useRemoteTaskSuggestionsPresentation } from '@/session/useRemoteTaskSuggestionsPresentation';
+import { useAwaitingFirstListSync } from '@/session/useAwaitingFirstListSync';
 import { inboxFooterKind, resolveHomeFooterHints, showsTaskSuggestionsFooter } from '@/session/homeFooterHints';
 import { countHomeSuggestionSessions, remoteTaskSuggestionsMode, type RemoteTaskSuggestionId } from '@/session/remoteTaskSuggestionsModel';
 import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
@@ -421,6 +422,8 @@ import {
   RemoteSessionStoreSubscriptionGate,
   remoteSessionStore,
   useRemoteHomeStatusVersion,
+  useRemoteRunningStepVersion,
+  useRemoteSessionRunningStep,
   useRemoteMessageVersion,
   useRemoteSessionMessagePreview,
   useRemoteHomeSessions,
@@ -2939,6 +2942,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const { rows: { pendingInteractionIndex, visibleWorkerIds, workerTargets }, sessionFilter: homeSearchSessionFilter } =
     useFilteredHomeQuestions(sessions, homeStatusVersion, isOrcaLeadVisible, displayQuestions, searchScope, emptyQueryFilter);
   const messageSearchVersion = useRemoteMessageVersion(normalizedSearchQuery.length > 0);
+  const runningStepSearchVersion = useRemoteRunningStepVersion(normalizedSearchQuery.length > 0);
   const searchFilterA11y = t('devices.list.search.filterAria', {
     agent: t(`devices.list.search.filter.agent.${indexedSearch.agentFilter}`),
     lastActivity: t(`devices.list.search.filter.lastActivity.${indexedSearch.lastActivityFilter}`),
@@ -3053,6 +3057,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     return remoteSessionStore.getSessionListMessagePreviewIndex(sessions);
   }, [messageSearchVersion, normalizedSearchQuery, sessions]);
   const messagePreviewIndex = useStableValue(messagePreviewIndexRaw, mapContentEqual);
+  const searchLiveActivityIndexRaw = useMemo(() => {
+    if (!normalizedSearchQuery) return liveActivityIndex;
+    const next = new Map<string, RemoteSessionLiveActivity>();
+    for (const session of sessions) {
+      const liveActivity = remoteSessionStore.getSessionLiveActivity(session.id);
+      if (liveActivity) next.set(session.id, liveActivity);
+    }
+    return next;
+  }, [liveActivityIndex, normalizedSearchQuery, runningStepSearchVersion, sessions]);
+  const searchLiveActivityIndex = useStableValue(searchLiveActivityIndexRaw, mapContentEqual);
   const heldInboxSignals = remoteSessionStore.getOfflineInboxSignals();
   const offlineInboxSignals = useMemo(
     () => projectOrcaLeadInboxSignals(sessions, heldInboxSignals),
@@ -3160,7 +3174,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => buildMobileHomePresentation({
       projectAliases,
       devices: deviceModels,
-      liveActivityIndex,
+      liveActivityIndex: searchLiveActivityIndex,
       messagePreviewIndex,
       pendingInteractionIndex,
       scheduleIndex: effectiveScheduleIndex,
@@ -3171,16 +3185,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       statusFilter: listStatus,
       unnamedLabel: t('session.menu.unnamedTitle'),
     }),
-    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, effectiveScheduleIndex, searchQuery, homeSearchSessionFilter, selectedDeviceId, homeSessions, listStatus, t, projectAliases],
+    [deviceModels, searchLiveActivityIndex, messagePreviewIndex, pendingInteractionIndex, effectiveScheduleIndex, searchQuery, homeSearchSessionFilter, selectedDeviceId, homeSessions, listStatus, t, projectAliases],
   );
   const inboxHome = useMemo(
     () => taskListMode === 'inbox' ? buildMobileHomePresentation({
       inboxMode: true,
-      projectAliases, devices: deviceModels, liveActivityIndex, messagePreviewIndex,
+      projectAliases, devices: deviceModels, liveActivityIndex: searchLiveActivityIndex, messagePreviewIndex,
       pendingInteractionIndex, scheduleIndex: effectiveScheduleIndex, searchQuery, sessionFilter: homeSearchSessionFilter, selectedDeviceId,
       sessions: homeSessions, statusFilter: searchStatusFilter, unnamedLabel: t('session.menu.unnamedTitle'),
     }) : null,
-    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, effectiveScheduleIndex,
+    [deviceModels, searchLiveActivityIndex, messagePreviewIndex, pendingInteractionIndex, effectiveScheduleIndex,
       searchQuery, homeSearchSessionFilter, searchStatusFilter, selectedDeviceId, homeSessions, t, projectAliases, taskListMode],
   );
   const projectFilterUniverse = useMemo(
@@ -3558,6 +3572,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   );
   const initialHomeLoading = (!initialHomeSettled || homeListScopePending || indexedSearch.status === 'searching') && !connectionError;
   const initialHomeError = !!connectionError;
+  const awaitingFirstListSync = useAwaitingFirstListSync({
+    scope: JSON.stringify([accountGeneration, selectedDeviceId, requestedListFilter]),
+    scopeChanging: homeListFilterChanged,
+    deviceIds: homeSyncDeviceIds,
+    ownedDeviceIds: homeListOwnedDeviceIdsRef.current,
+    connectionStates: rawDeviceConnectionStates,
+  });
+  const inboxFooterLoading = (!initialHomeSettled || awaitingFirstListSync || indexedSearch.status === 'searching') && !connectionError;
   const selectionRelayRoute = getSelfHostedRelayRouteGeneration();
   const selectionAgentNetGeneration = getMobileAgentNetPreferences().generation;
   useEffect(() => {
@@ -5073,7 +5095,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }}
         renderSectionFooter={({ section }) => {
           const inboxFooter = section.key === 'inbox-inbox' ? inboxFooterKind({
-            pendingCount: section.count, collapsed: inboxCollapsed.has('inbox-inbox'), loading: initialHomeLoading,
+            pendingCount: section.count, collapsed: inboxCollapsed.has('inbox-inbox'), loading: inboxFooterLoading,
             narrowFiltered: inboxNarrowFiltered, hints: footerHints,
           }) : null;
           if (inboxFooter) {
@@ -6910,6 +6932,7 @@ function HomeSessionRowInner({
     && rowIdentity.showTaskOriginMark
     && !(!group && taskTeammate && item.session.createdBySession?.botId);
   const textMode = (pinnedView ?? viewMode) === 'text';
+  const runningStep = useRemoteSessionRunningStep(item.session.id, !textMode && !group && pinnedView !== 'card');
   const blockMode = asBlock && !!group;
   const preview = group
     ? null
@@ -6917,7 +6940,7 @@ function HomeSessionRowInner({
         loadedMessagePreview === undefined || loadedMessagePreview === item.messagePreview
           ? item
           : { ...item, messagePreview: loadedMessagePreview },
-        { running, pinnedCard: pinnedView === 'card' },
+        { running, pinnedCard: pinnedView === 'card', runningStep },
       );
   const showPreviewLine = !textMode && (!!group || !!preview?.trim() || showScheduleIcon);
   const { showTitleMeta, statusRow } = resolveMobileSessionRowRightSlots(rightStatus, showPreviewLine);
