@@ -22,7 +22,9 @@ import type { ShareGuestGateView } from '../agent/wave4/providerShareGuestAdmiss
 import { createShareLifecycleCore } from '../agent/wave4/providerShareLifecycleCore.js';
 import type { ShareRunHost } from '../agent/wave4/providerShareRunHostEffectsCore.js';
 import { createShareWriteAuthority, type ShareWriteLease } from '../agent/wave4/providerShareWriteAuthorityCore.js';
-import { createHostShareGuestRuntime, type HostShareGuestJournalSources } from './provider-share-guest-runtime.js';
+import {
+  createHostShareGuestRuntime, type HostShareGuestHandover, type HostShareGuestJournalSources,
+} from './provider-share-guest-runtime.js';
 import { createHostProviderShareOwnerAccess } from './provider-share-owner-access.js';
 import { createHostShareUsageLedger } from './provider-share-usage.js';
 import { createHostShareWriter } from './provider-share-writer.js';
@@ -76,7 +78,7 @@ function seedGuestSession(dir: string, hostSessionId: string) {
   return dirs;
 }
 
-type Options = { joinedAt?: string; bind?: boolean; start?: boolean; recover?: boolean; transcriptFails?: number };
+type Options = { joinedAt?: string; bind?: boolean; start?: boolean; recover?: boolean; transcriptFails?: number; handover?: HostShareGuestHandover };
 type Space = ReturnType<typeof workspace>;
 
 async function harness(t: TestContext, space: Space = workspace(t), options: Options = {}) {
@@ -166,6 +168,7 @@ async function harness(t: TestContext, space: Space = workspace(t), options: Opt
     execution: () => execution,
     journal: () => journal,
     async reconcileLinked(_roster, check) { check(); },
+    ...(options.handover ? { handover: options.handover } : {}),
     clock: { wall: () => time.wall, mono: () => time.mono },
     warn: message => { warnings.push(message); },
   });
@@ -220,8 +223,14 @@ async function harness(t: TestContext, space: Space = workspace(t), options: Opt
       grant.assertCurrent();
     },
   });
+  const reads = { started: 0, finished: 0, stale: false };
   const gated = {
-    refresh: (reason?: string) => lifecycle.refresh(reason),
+    async refresh(reason?: string) {
+      const sequence = ++reads.started;
+      await lifecycle.refresh(reason);
+      if (!reads.stale && lifecycle.complete() !== null) reads.finished = Math.max(reads.finished, sequence);
+    },
+    lastReadFinished: () => reads.finished,
     loaded: () => lifecycle.loaded(),
     complete: () => lifecycle.complete(),
     guestAccess: (peer: string) => (relayOpen() ? lifecycle.guestAccess(peer) : { denied: 'host-not-running' as const }),
@@ -240,7 +249,7 @@ async function harness(t: TestContext, space: Space = workspace(t), options: Opt
       return inner === null ? null : `${gateEpoch}:${inner}`;
     },
   };
-  if (options.bind !== false) runtime.bind({ lifecycle: gated, open: relayOpen });
+  if (options.bind !== false) runtime.bind({ lifecycle: gated, open: relayOpen, readSequence: () => reads.started });
 
   stops.push(async () => {
     runtime.close();
@@ -251,7 +260,7 @@ async function harness(t: TestContext, space: Space = workspace(t), options: Opt
   if (options.start !== false) await lifecycle.start();
   if (options.start !== false && options.recover !== false) await runtime.admission.recover();
   return {
-    dir, space, state, time, calls, aborts, purged, warnings, hooks, runtime, lifecycle, ledger, writer,
+    dir, space, state, time, calls, aborts, purged, warnings, hooks, runtime, lifecycle, ledger, writer, reads,
     setRelay(value: boolean) { state.relay = value; relayOpen(); },
     setHost(next: RemoteAgentHost | null) { current = next && wrap(next); },
     remote: () => remote,
@@ -403,12 +412,12 @@ test('a rejoined member must be strictly cleaned before recovery admits anyone, 
   const hostSessionId = randomUUID();
   const dirs = seedGuestSession(space.dir, hostSessionId);
 
-  const h = await harness(t, space, { joinedAt: J2, transcriptFails: 2, recover: false });
+  const h = await harness(t, space, { joinedAt: J2, transcriptFails: 3, recover: false });
   assert.equal(h.lifecycle.complete(), null, 'the first strict cleanup at start failed');
-  await assert.rejects(h.runtime.admission.recover(), /not settled|still pending/);
+  await assert.rejects(h.runtime.admission.recover(), /not settled|still pending|not read again/);
   assert.equal(h.runtime.admission.state().phase, 'failed');
   assert.equal(admitted(h), false);
-  assert.deepEqual(h.purged, [[hostSessionId, 'native-1'], [hostSessionId, 'native-1']]);
+  assert.deepEqual(h.purged, Array.from({ length: 3 }, () => [hostSessionId, 'native-1']), 'start and both recovery reads retried the strict cleanup');
   assert.equal(h.ledger.state().ready, false, 'the failed cleanup transaction dropped the shared usage instance');
   const pending = h.inspect().listPendingMemberCleanup(`global:owner-u1`, DEVICE);
   assert.deepEqual(pending.map(member => [member.memberId, member.joinedAt, member.pendingCleanup]), [[MEMBER, J2, true]]);
@@ -416,7 +425,7 @@ test('a rejoined member must be strictly cleaned before recovery admits anyone, 
   await h.runtime.admission.recover();
   assert.equal(admitted(h), true);
   assert.deepEqual(h.ledger.reader().listPendingMemberCleanup(`global:owner-u1`, DEVICE), []);
-  assert.equal(h.purged.length, 3);
+  assert.equal(h.purged.length, 4);
   assert.doesNotMatch(fs.readFileSync(path.join(space.dir, 'remote-agent', 'guest-sessions.json'), 'utf8'), /native-1/);
   for (const item of dirs) assert.equal(fs.existsSync(item), false);
 });
@@ -529,4 +538,43 @@ test('an owner switch moves the admission generation: guest runs are aborted, ol
   assert.equal(admitted(h), true);
   assert.deepEqual(h.tokens(), [{ model: 'gpt', tokens: 3 }], 'usage rows stay keyed by the share, not by the new owner');
   assert.equal(h.ledger.state().recoveries, 2);
+});
+
+test('recovery only trusts an owner list read that started after recovery itself, never one carried over from before a handover', async t => {
+  const h = await harness(t, undefined, { recover: false });
+  h.reads.stale = true;
+  await assert.rejects(h.runtime.admission.recover(), /not read again after recovery started/);
+  assert.equal(admitted(h), false);
+  assert.equal(h.runtime.admission.state().phase, 'failed');
+  h.reads.stale = false;
+  await h.runtime.admission.recover();
+  assert.equal(admitted(h), true);
+});
+
+test('a pending vault handover keeps every guest refused until its roster refresh settles, and a failed refresh can be retried', async t => {
+  const handover = { waiting: true, attempts: 0, fail: true, checks: [] as Array<() => void> };
+  const port: HostShareGuestHandover = {
+    pending: () => handover.waiting,
+    async settle(check) {
+      handover.attempts++;
+      handover.checks.push(check);
+      check();
+      if (handover.fail) throw new Error('roster refresh failed');
+      handover.waiting = false;
+    },
+  };
+  const h = await harness(t, undefined, { recover: false, handover: port });
+  await assert.rejects(h.runtime.admission.recover(), /roster refresh failed/);
+  assert.equal(admitted(h), false);
+  assert.throws(() => h.runtime.admission.view.captureGuest(GUEST), /unavailable/);
+  handover.fail = false;
+  await h.runtime.admission.recover();
+  assert.equal(handover.attempts, 2);
+  assert.equal(admitted(h), true);
+  const grant = h.runtime.admission.view.captureGuest(GUEST);
+  handover.waiting = true;
+  assert.equal(admitted(h), false, 'a new handover refuses guests again at once');
+  assert.throws(() => grant.assertCurrent(), /expired/);
+  h.state.policy++;
+  assert.throws(() => handover.checks.at(-1)!(), /unavailable/, 'the settle check dies with the recovery scope');
 });
