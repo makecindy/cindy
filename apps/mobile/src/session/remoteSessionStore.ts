@@ -212,6 +212,13 @@ export interface SessionMessageWriteOptions {
   hostTimeAuthoritative?: boolean;
 }
 
+const pendingMessageReplacements = new Set<{
+  deviceId: string;
+  sessionId: string;
+  deleted: Set<string>;
+  recreated: Map<string, string>;
+}>();
+
 interface LivePlanSnapshot {
   content: Record<string, unknown>;
   persistId?: string;
@@ -5474,6 +5481,31 @@ export const remoteSessionStore = {
     noteLiveStreamInterrupted(sessionId);
   },
 
+  trackMessageReplacement(deviceId: string, sessionId: string) {
+    const read = { deviceId, sessionId, deleted: new Set<string>(), recreated: new Map<string, string>() };
+    const matches = (row: RemoteMessage) => read.deleted.has(row.id) || read.deleted.has(row.clientId);
+    const release = () => {
+      pendingMessageReplacements.delete(read);
+      read.deleted.clear();
+      read.recreated.clear();
+    };
+    return {
+      begin() {
+        release();
+        pendingMessageReplacements.add(read);
+      },
+      reconcile(rows: RemoteMessage[]) {
+        if (!pendingMessageReplacements.has(read) || !read.deleted.size) return rows;
+        const next = rows.filter(row => !matches(row));
+        for (const row of messages.get(sessionId) ?? []) {
+          if (matches(row) && read.recreated.get(row.id) === row.clientId) next.push(row);
+        }
+        return next;
+      },
+      release,
+    };
+  },
+
   trackMessageDeletion(deviceId: string, sessionId: string, clientId: string): MessageDeletionReceipt {
     const authority = sessionMessageLifecycle.capture(sessionId);
     return trackMessageDeletion({
@@ -5492,6 +5524,13 @@ export const remoteSessionStore = {
   ): void {
     const deletedClientIds = new Set(clientIds.filter(Boolean));
     if (!sessionId || deletedClientIds.size === 0) return;
+    for (const read of pendingMessageReplacements) {
+      if (read.deviceId !== deviceId || read.sessionId !== sessionId) continue;
+      for (const key of deletedClientIds) read.deleted.add(key);
+      for (const [id, clientId] of read.recreated) {
+        if (deletedClientIds.has(id) || deletedClientIds.has(clientId)) read.recreated.delete(id);
+      }
+    }
     void clearHistoryDisk(deviceId, sessionId);
     const tracked = new Set(inputProjections.get(sessionId)?.pendingQueue.map((item) => item.clientId) ?? []);
     for (const [clientId, epoch] of inputProjectionRemoteQueuedEvidence.get(sessionId) ?? []) if (epoch > 0) tracked.add(clientId);
@@ -6163,6 +6202,12 @@ export const remoteSessionStore = {
           || message.role === 'plan_review'
           || (message.role === 'user' && isAnsweredAsyncQuestionClientId(message.clientId));
         const received = stampReceipt ? { ...message, cacheReceipt: nextHistoryCacheReceipt() } : message;
+        for (const read of pendingMessageReplacements) {
+          if (read.deviceId === deviceId && read.sessionId === sessionId
+            && (read.deleted.has(message.id) || read.deleted.has(message.clientId))) {
+            read.recreated.set(message.id, message.clientId);
+          }
+        }
         this.appendMessage(sessionId, received, { listMessage: fromList });
         if (fromList) void cacheSessionListMessage(deviceId, sessionId, received);
       }
@@ -6995,6 +7040,7 @@ export const remoteSessionStore = {
     sessionMakerTurnRunning.clear();
     sessionHostTurns.clear();
     sessionParkedTaskUpdates.clear();
+    pendingMessageReplacements.clear();
     sessionMessageLifecycle.reset();
     sessionLastAccessOrder.clear();
     nextSessionAccessOrder = 0;

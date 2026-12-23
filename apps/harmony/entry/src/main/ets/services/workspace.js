@@ -1202,7 +1202,7 @@ export class Workspace {
     await Promise.all([this.companions?.refresh(), ...reads]);
   }
   loadCompanionCall(key, visible = true) { return this.companions?.loadCall(key, visible); }
-  async companionAvatar(row, visible) { return await this.companions?.avatars.load(row, visible) || ''; }
+  async companionAvatar(row, visible, cachedOnly) { return await this.companions?.avatars.load(row, visible, cachedOnly) || ''; }
   createHomeCompanion(host, kind, name, members, portrait, requestId) { return this.companions.createOn(host, kind, name, members, portrait, requestId); }
   seenCompanionMessage(id, key, thread) { this.companions?.seenMessage(id, key, thread); }
   async openCompanion(key, fromRoom) {

@@ -872,6 +872,71 @@ it('shows an unsent Pi restore timeout only for the recovered queue head', async
   expect(host.textContent).toContain('回复未完成');
 });
 
+describe('Pi catalog miss on a retryable user queue head', () => {
+  const error = "LAZY_CREATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.";
+  const state = (id = 'a') => ({
+    error, queuePaused: false, pendingQueue: [{ clientId: id }], errorRetryText: 'original',
+    recovery: { kind: 'queue-head', clientId: id }, tailRecovery: { id: 't', targetClientId: id, action: 'retry' },
+  });
+  const retry = vi.fn();
+  const openPicker = vi.fn();
+  const button = () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.changeModelButton"]');
+  const show = async (overrides: Record<string, unknown> = {}, opts: {busy?: boolean; readOnlyReason?: string; onChangeModel?: () => void} = {}) => {
+    await act(async () => root.render(<InlineQueueSection projection={{ ...state(), ...overrides } as unknown as InputProjection}
+      onChangeModel={openPicker} onRetryError={retry} onClearError={vi.fn()} onResume={vi.fn()} {...opts} />));
+  };
+
+  it.each([error, error + ' Choose a different model for this task.'])('opens the picker without retrying: %s', async message => {
+    retry.mockClear();
+    openPicker.mockClear();
+    await show({ error: message });
+    expect(host.textContent).toContain(i18n.t('models.unified.draftModelUnavailable'));
+    expect(button()?.disabled).toBe(false);
+    await act(async () => button()?.click());
+    expect(openPicker).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.retryButton"]')?.click());
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['   ', '__xdt_queue_retry__:a'])('preserves the host’s opaque retry token: %j', async errorRetryText => {
+    await show({ errorRetryText });
+    expect(button()).not.toBeNull();
+  });
+
+  it('allows a held predecessor only with per-message holds', async () => {
+    const pendingQueue = [{ clientId: 'held', held: true }, { clientId: 'a' }];
+    await show({ pendingQueue, queueHoldPerMessage: true });
+    expect(button()).not.toBeNull();
+    await show({ pendingQueue });
+    expect(button()).toBeNull();
+  });
+
+  it.each([
+    { error: 'Upstream said: ' + error }, { error: error + '\n' }, { error: error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') },
+    { recovery: null }, { recovery: { kind: 'active-turn', clientId: 'a' } },
+    { pendingQueue: [{ clientId: 'a', held: true }] }, { pendingQueue: [{ clientId: 'x' }, { clientId: 'a' }] },
+    { pendingQueue: [] }, { tailRecovery: null }, { tailRecovery: { id: 't', action: 'dismiss' } },
+    { tailRecovery: { id: ' ', action: 'retry', targetClientId: 'a' } },
+    { tailRecovery: { id: 't', action: 'retry', targetClientId: 'other' } },
+    { pendingQueue: [{ clientId: 'a' }, { clientId: 'a' }] },
+    { errorRetryText: null }, state('remote-exec-bg:test'), state('question-reply:answered:fixture:1'),
+  ])('does not offer switching for a different or unowned failure: %j', async overrides => {
+    await show(overrides);
+    expect(button()).toBeNull();
+    expect(host.textContent).not.toContain(i18n.t('models.unified.draftModelUnavailable'));
+  });
+
+  it('respects the existing busy, read-only, and picker capability gates', async () => {
+    for (const opts of [{ busy: true }, { readOnlyReason: 'view only' }]) {
+      await show({}, opts);
+      expect(button()?.disabled).toBe(true);
+    }
+    await show({}, { onChangeModel: undefined });
+    expect(button()).toBeNull();
+  });
+});
+
 describe('Pi restore timeout on the failed queue head', () => {
   const request = 'pi rpc timeout after 60000ms: switch_session';
   const rehydrate = `REHYDRATE_FAILED: ${request}`;
