@@ -425,8 +425,9 @@ function respondRoutingFailure(
   status: 502 | 503,
   message: string,
   err: unknown,
+  redactErrors = false,
 ): void {
-  logger.warn?.(message, { reqId, err: String(err) });
+  logger.warn?.(message, { reqId, err: redactErrors ? 'routing_failure' : String(err) });
   if (!res.headersSent) {
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ error: { type: 'proxy_error', message } }));
@@ -2968,6 +2969,7 @@ function attachResponseGuard(
   guard: NonNullable<RequestGuardInstance>,
   logger: ProxyLogger,
   reqId: number,
+  shouldRedactErrors: () => boolean,
 ): void {
   installResponseGuard(
     res,
@@ -2975,7 +2977,10 @@ function attachResponseGuard(
       ? new PassThrough()
       : guard.response(res.getHeaders())),
     error => {
-      logger.warn?.('response guard rejected upstream payload', { reqId, err: String(error) });
+      logger.warn?.('response guard rejected upstream payload', {
+        reqId,
+        err: shouldRedactErrors() ? 'response_guard_error' : String(error),
+      });
     },
   );
 }
@@ -2983,6 +2988,8 @@ function attachResponseGuard(
 interface TransformSettlement {
   markResponseSettled(): void;
   setTransformsCompleted(completed: boolean): void;
+  markRedactSensitiveLogs(): void;
+  shouldRedactSensitiveLogs(): boolean;
   notify(): void;
 }
 
@@ -2994,6 +3001,7 @@ function createTransformSettlement(
   let responseSettled = false;
   let transformsCompleted = false;
   let transformSettlementNotified = false;
+  let redactSensitiveLogs = false;
   const notify = (): void => {
     if (!responseSettled || !transformsCompleted || transformSettlementNotified) return;
     transformSettlementNotified = true;
@@ -3001,7 +3009,10 @@ function createTransformSettlement(
       try {
         transform.onRequestSettled?.(reqId);
       } catch (err) {
-        logger.warn?.('request transform settlement hook threw', { reqId, err: String(err) });
+        logger.warn?.('request transform settlement hook threw', {
+          reqId,
+          err: redactSensitiveLogs ? 'request_transform_settlement_error' : String(err),
+        });
       }
     }
   };
@@ -3013,6 +3024,12 @@ function createTransformSettlement(
     setTransformsCompleted(completed: boolean) {
       transformsCompleted = completed;
       if (completed) notify();
+    },
+    markRedactSensitiveLogs() {
+      redactSensitiveLogs = true;
+    },
+    shouldRedactSensitiveLogs() {
+      return redactSensitiveLogs;
     },
     notify,
   };
@@ -3091,6 +3108,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     decision: RoutingDecision | null,
     res: ServerResponse,
     reqId: number,
+    redactErrors = false,
   ): {
     target: UpstreamTarget;
     overrideTarget?: UpstreamTarget;
@@ -3107,6 +3125,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         502,
         'selected request path invalid',
         new Error('routingTransform returned an unsafe pathOverride'),
+        redactErrors,
       );
       return null;
     }
@@ -3116,14 +3135,14 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         ? parseUpstream(decision.upstreamOverride)
         : undefined;
     } catch (err) {
-      respondRoutingFailure(res, logger, reqId, 502, 'selected upstream invalid', err);
+      respondRoutingFailure(res, logger, reqId, 502, 'selected upstream invalid', err, redactErrors);
       return null;
     }
     let target = overrideTarget;
     try {
       target ??= resolveTarget();
     } catch (err) {
-      respondRoutingFailure(res, logger, reqId, 503, 'default upstream unavailable', err);
+      respondRoutingFailure(res, logger, reqId, 503, 'default upstream unavailable', err, redactErrors);
       return null;
     }
     return {
@@ -3306,6 +3325,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     sizeIdentity: { key: string; route: ImageRouteInfo; format: WireFormat } | undefined;
     sizeControlEnabled: boolean;
     recoverOversized: OversizedRecoveryFn;
+    redactSensitiveLogs: boolean;
   }
 
   const prepareInboundRequest = async (
@@ -3313,6 +3333,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     res: ServerResponse,
     reqId: number,
     replayStore: ReplaySourceStore,
+    settlement: TransformSettlement,
   ): Promise<PreparedForward | null> => {
     const method = req.method ?? 'GET';
     const url = req.url ?? '/';
@@ -3409,7 +3430,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       requestGuard = opts.requestGuard?.(requestCtx) ?? null;
       if (requestGuard) {
         headers['accept-encoding'] = 'identity';
-        attachResponseGuard(res, requestGuard, logger, reqId);
+        attachResponseGuard(res, requestGuard, logger, reqId, () => settlement.shouldRedactSensitiveLogs());
       }
     } catch {
       res.writeHead(403); res.end(); req.resume(); return null;
@@ -3502,6 +3523,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         sizeIdentity: undefined,
         sizeControlEnabled: false,
         recoverOversized: null,
+        redactSensitiveLogs: false,
       };
     }
 
@@ -3536,6 +3558,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
 
     const declaredBytes = Number(req.headers['content-length'] ?? '');
     if (!ingressRecovery && Number.isFinite(declaredBytes) && declaredBytes > requestIngressBytes) {
+      if (redactIngressQueryForH2) settlement.markRedactSensitiveLogs();
       respondRequestTooLarge({
         req, res, logger, reqId, method,
         url: redactIngressQueryForH2 ? stripUrlQuery(url) : url,
@@ -3569,6 +3592,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           }, recoveryAbort.signal)
         : await collectRequestBody(req, requestIngressBytes);
     } catch (err) {
+      if (redactIngressQueryForH2) settlement.markRedactSensitiveLogs();
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'REQUEST_TOO_LARGE' || msg === 'RECOVERY_STORAGE_EXHAUSTED') {
         const recoveryReason = (err as { recoveryReason?: string }).recoveryReason;
@@ -3634,7 +3658,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           ? await maybeDecision
           : maybeDecision;
       } catch (err) {
-        logger.warn?.('routingTransform threw, using default upstream', { reqId, err: String(err) });
+        logger.warn?.('routingTransform threw, using default upstream', {
+          reqId,
+          err: redactIngressQueryForH2 ? 'routing_transform_error' : String(err),
+        });
       }
     }
     let preGateDeclaredStream = false;
@@ -3652,6 +3679,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         || isDecisionStrictH2Keepalive(decision, method, url, preGateDeclaredStream)
       ),
     );
+    if (preGateRedactForH2) settlement.markRedactSensitiveLogs();
     decision = applyDispatchGate(decision, reqId, requestCtx, false, preGateRedactForH2);
 
     if (requestSizeController && jsonRequest && !sizeControlledAtIngress) {
@@ -3769,7 +3797,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       );
       return null;
     }
-    const route = resolveForwardRoute(decision, res, reqId);
+    const route = resolveForwardRoute(decision, res, reqId, preGateRedactForH2);
     if (!route) return null;
 
     const debugOn = logger.isDebugEnabled?.() ?? false;
@@ -3784,6 +3812,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       upstreamPathname: preTransformPathname,
       allowLoopbackTargetForTest: allowLoopbackH2ForTest,
     });
+    if (suppressBodyLogsForH2) settlement.markRedactSensitiveLogs();
     if (debugOn) {
       logger.debug?.('▶ inbound request from client', {
         reqId,
@@ -3953,6 +3982,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     });
 
     const redactForMatchedH2 = suppressBodyLogsForH2 || strictH2KeepaliveEligible;
+    if (redactForMatchedH2) settlement.markRedactSensitiveLogs();
 
     if (transformed) {
       logger.debug?.('⇄ transformed request body', {
@@ -4003,6 +4033,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       sizeIdentity,
       sizeControlEnabled,
       recoverOversized,
+      redactSensitiveLogs: redactForMatchedH2,
     };
   };
 
@@ -4031,10 +4062,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       sizeIdentity,
       sizeControlEnabled,
       recoverOversized,
+      redactSensitiveLogs,
     } = prepared;
     const { reqId } = requestCtx;
 
-    const redactBeforeRetryErrors = Boolean(
+    const strictH2KeepaliveMatch = Boolean(
       h2KeepaliveClient
       && isStrictH2KeepaliveMatch({
         enabled: true,
@@ -4046,9 +4078,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         allowLoopbackTargetForTest: opts.h2Keepalive?.allowLoopbackTargetForTest === true,
       }),
     );
+    const redactForH2Request = redactSensitiveLogs || strictH2KeepaliveMatch;
+    if (redactForH2Request) settlement.markRedactSensitiveLogs();
 
     const beforeRetry = async (): Promise<boolean> => {
-      const gated = applyDispatchGate(decision, reqId, requestCtx, true, redactBeforeRetryErrors);
+      const gated = applyDispatchGate(decision, reqId, requestCtx, true, redactForH2Request);
       if (gated?.localHandler) {
         await runLocalHandler(
           gated.localHandler,
@@ -4056,7 +4090,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           logger,
           reqId,
           opts.localResponseObserver,
-          redactBeforeRetryErrors,
+          redactForH2Request,
         );
         return false;
       }
@@ -4137,7 +4171,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           if (requestGuard) restored = requestGuard.transformBody(restored);
           const parsedRestored = restored === controlled.body ? controlled.parsedBody : undefined;
           const bypass = opts.bypassRequestTransforms?.(parsedRestored, transformCtx) === true;
-          recovered = bypass ? restored : await runTransforms(restored, contentType, transforms, transformCtx, logger, parsedRestored) ?? restored;
+          recovered = bypass ? restored : await runTransforms(restored, contentType, transforms, transformCtx, logger, parsedRestored, redactForH2Request) ?? restored;
           if (decision?.transformRequestBody) recovered = (await decision.transformRequestBody(recovered, transformCtx)).body;
           if (requestGuard) recovered = requestGuard.transformBody(recovered, transformCtx);
         }
@@ -4231,7 +4265,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       onSettled();
     });
 
-    const prepared = await prepareInboundRequest(req, res, reqId, replayStore)
+    const prepared = await prepareInboundRequest(req, res, reqId, replayStore, settlement)
       .finally(() => settlement.setTransformsCompleted(true));
     if (!prepared) {
       void replayStore.release();

@@ -3809,4 +3809,194 @@ describe('h2 keepalive isolated worker and proxy transport', () => {
       await open413Proxy.dispose();
     }
   });
+
+  it('redacts recovery runTransforms errors on 400/413 and transform.onRequestSettled errors on matched H2 and H1 fallback while preserving OFF logs', async () => {
+    let originStatus: 400 | 413 = 400;
+    let attemptNum = 0;
+    const h2Origin = http2.createSecureServer({ key: certPair.key, cert: certPair.cert });
+    h2Origin.on('session', (s) => { s.on('error', () => {}); });
+    h2Origin.on('request', (req, res) => {
+      req.resume();
+      req.on('end', () => {
+        attemptNum += 1;
+        if (attemptNum === 1) {
+          res.writeHead(originStatus, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            error: {
+              message: originStatus === 413
+                ? 'payload too large'
+                : 'request body too large (exceeds max request size)',
+            },
+          }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n');
+      });
+    });
+    const h2Port = await listenAnyLoopbackServer(h2Origin);
+    cleanups.push(() => new Promise<void>((resolve) => h2Origin.close(() => resolve())));
+
+    const h1Origin = tls.createServer({
+      key: certPair.key,
+      cert: certPair.cert,
+      ALPNProtocols: ['http/1.1'],
+    }, (socket) => {
+      let buf = '';
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const sep = buf.indexOf('\r\n\r\n');
+        if (sep === -1) return;
+        const lenMatch = /content-length:\s*(\d+)/i.exec(buf.slice(0, sep));
+        const expected = lenMatch ? Number(lenMatch[1]) : 0;
+        if (Buffer.byteLength(buf.slice(sep + 4)) < expected) return;
+        attemptNum += 1;
+        if (attemptNum === 1) {
+          const body = JSON.stringify({
+            error: {
+              message: originStatus === 413
+                ? 'payload too large'
+                : 'request body too large (exceeds max request size)',
+            },
+          });
+          socket.end(
+            `HTTP/1.1 ${originStatus} Error\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+          );
+          return;
+        }
+        const sse = 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n';
+        socket.end(
+          `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${Buffer.byteLength(sse)}\r\nConnection: close\r\n\r\n${sse}`,
+        );
+      });
+    });
+    const h1Port = await listenAnyLoopbackServer(h1Origin);
+    cleanups.push(() => new Promise<void>((resolve) => h1Origin.close(() => resolve())));
+
+    const makeTransform = (label: string) => {
+      const fn = Object.assign(
+        (body: unknown, ctx: { url: string }) => {
+          if (body && typeof body === 'object' && (body as Record<string, unknown>).recoveredMarker) {
+            throw new Error(`RECOVER_TRANSFORM_BOOM:${ctx.url}:${String((body as Record<string, unknown>).recoveredMarker)}`);
+          }
+          return body;
+        },
+        {
+          onRequestSettled: () => {
+            throw new Error(`SETTLEMENT_SECRET_${label}`);
+          },
+        },
+      );
+      return fn;
+    };
+
+    const prevTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+    try {
+      for (const [transport, port] of [['h2', h2Port], ['h1-fallback', h1Port]] as const) {
+        for (const status of [400, 413] as const) {
+          originStatus = status;
+          attemptNum = 0;
+          const label = `${transport}_${status}`;
+          const logs = createCaptureLogger();
+          const p = await createAnthropicCompatProxy({
+            upstream: `https://127.0.0.1:${port}`,
+            transformRequest: [makeTransform(label)],
+            logger: logs.logger,
+            requestSizeController: {
+              format: () => 'chat',
+              control: async (_body, _format, policy) => {
+                if (!policy.reason?.startsWith('retry:')) return null;
+                const shrunk = {
+                  model: 'm',
+                  stream: true,
+                  recoveredMarker: `RECOVERED_BODY_SECRET_${label}`,
+                };
+                return {
+                  body: Buffer.from(JSON.stringify(shrunk), 'utf8'),
+                  parsedBody: shrunk,
+                  changed: true,
+                  originalBytes: 300,
+                  bytes: 80,
+                  imageCount: 1,
+                  removedImages: 1,
+                  reason: policy.reason,
+                };
+              },
+            },
+            routingTransform: () => ({ upstreamH2Keepalive: true }),
+            h2Keepalive: {
+              forkWorker: forkBundledWorker(),
+              tlsCaPemForTest: certPair.cert,
+              allowLoopbackTargetForTest: true,
+            },
+          });
+          try {
+            const res = await postStreamRequest(
+              p.url,
+              `/chat/completions?key=recover-query-secret-${label}`,
+              JSON.stringify({ model: 'm', stream: true, pad: 'P'.repeat(250) }),
+            );
+            expect(res.status, label).toBe(200);
+            expect(attemptNum, label).toBe(2);
+            const serialized = JSON.stringify(logs.logs);
+            expect(serialized, label).not.toContain(`recover-query-secret-${label}`);
+            expect(serialized, label).not.toContain(`RECOVERED_BODY_SECRET_${label}`);
+            expect(serialized, label).not.toContain(`SETTLEMENT_SECRET_${label}`);
+            expect(logs.logs.some((l) => l.msg === 'transform threw, skipping it' && l.ctx.err === 'transform_failed'), label).toBe(true);
+            expect(logs.logs.some((l) => l.msg === 'request transform settlement hook threw' && l.ctx.err === 'request_transform_settlement_error'), label).toBe(true);
+          } finally {
+            await p.dispose();
+          }
+        }
+      }
+
+      originStatus = 400;
+      attemptNum = 0;
+      const offLogs = createCaptureLogger();
+      const offProxy = await createAnthropicCompatProxy({
+        upstream: `https://127.0.0.1:${h1Port}`,
+        transformRequest: [makeTransform('off')],
+        logger: offLogs.logger,
+        requestSizeController: {
+          format: () => 'chat',
+          control: async (_body, _format, policy) => {
+            if (!policy.reason?.startsWith('retry:')) return null;
+            const shrunk = {
+              model: 'm',
+              stream: true,
+              recoveredMarker: 'OFF_RECOVERED_VISIBLE',
+            };
+            return {
+              body: Buffer.from(JSON.stringify(shrunk), 'utf8'),
+              parsedBody: shrunk,
+              changed: true,
+              originalBytes: 300,
+              bytes: 80,
+              imageCount: 1,
+              removedImages: 1,
+              reason: policy.reason,
+            };
+          },
+        },
+      });
+      try {
+        const res = await postStreamRequest(
+          offProxy.url,
+          '/chat/completions?key=off-recover-query-visible',
+          JSON.stringify({ model: 'm', stream: true, pad: 'P'.repeat(250) }),
+        );
+        expect(res.status).toBe(200);
+        const serialized = JSON.stringify(offLogs.logs);
+        expect(serialized).toContain('off-recover-query-visible');
+        expect(serialized).toContain('OFF_RECOVERED_VISIBLE');
+        expect(serialized).toContain('SETTLEMENT_SECRET_off');
+      } finally {
+        await offProxy.dispose();
+      }
+    } finally {
+      if (prevTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls;
+    }
+  });
 });
