@@ -43,7 +43,7 @@ it('uses the bound task or the exact worker session and preserves the host bound
     expect(d.write).toHaveBeenCalledWith(
       target,
       7,
-      { model: 'next', providerId: 'demo', fastMode: true, effort: 'high' },
+      { harness: 'codex', agentDeviceId: null, model: 'next', providerId: 'demo', fastMode: true, effort: 'high' },
       expect.any(Function),
     );
     if (target !== 'dev') expect(d.worker).toHaveBeenCalledWith(target === 'direct' ? 'main' : 'dev', target);
@@ -56,8 +56,8 @@ it('resets effort only when the route explicitly requests the default', async ()
   await changeMemberModel({ ...lead, route: base }, d);
   await changeMemberModel({ ...lead, route: { ...base, effort: '' } }, d);
   expect(d.write.mock.calls.map((call) => call[2])).toStrictEqual([
-    { model, providerId },
-    { model, providerId, effort: null },
+    { harness: 'codex', agentDeviceId: null, model, providerId },
+    { harness: 'codex', agentDeviceId: null, model, providerId, effort: null },
   ]);
 });
 it('rejects unrelated workers and rechecks linked projects after confirmation', async () => {

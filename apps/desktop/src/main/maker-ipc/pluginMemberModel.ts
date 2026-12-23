@@ -28,8 +28,8 @@ type Dependencies = {
     id: string,
     generation: number,
     patch: {
-      harness?: 'claude-code' | 'codex' | 'pi';
-      agentDeviceId?: null;
+      harness: 'claude-code' | 'codex' | 'pi';
+      agentDeviceId: null;
       model: string;
       providerId: string;
       effort?: Effort | null;
@@ -125,7 +125,8 @@ export async function changeMemberModel(r: Request, d: Dependencies) {
     target.id,
     generation,
     {
-      ...(harness !== profile.agentKind ? { harness, agentDeviceId: null } : {}),
+      harness,
+      agentDeviceId: null,
       providerId: v.providerId,
       model: v.model,
       ...(v.effort !== undefined ? { effort: (v.effort || null) as Effort | null } : {}),
