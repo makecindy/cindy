@@ -771,6 +771,7 @@ interface QueuedPrompt {
 
 interface ActiveTurn {
   pendingAutoDenial?: string;
+  pendingAutoDenialTools?: Set<string>;
   usageReceipts: AcpPromptUsageReceipt[];
   usage?: AcpTurnUsage;
   thoughtTokens?: number;
@@ -2099,6 +2100,12 @@ export class AcpSession {
         const translatedEvents = this.translator.handleUpdate(update, !!this.turn && !replay);
         this.emit(translatedEvents);
         if (this.turn) {
+          if (!replay && this.turn.pendingAutoDenial) {
+            if (isToolUpdate && updatedToolCallId && !wasTrackedToolBeforeUpdate) {
+              this.trackPendingAutoDenialToolCall(this.turn, updatedToolCallId);
+            }
+            this.clearPendingAutoDenialWhenRecovered(this.turn, translatedEvents);
+          }
           let awaitingStatusChanged = false;
           if (this.turn.awaitingOpenTools) {
             if (isToolUpdate && wasTrackedToolBeforeUpdate) {
@@ -2111,6 +2118,7 @@ export class AcpSession {
             const block = asRecord(update.content);
             if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
               delete this.turn.pendingAutoDenial;
+              delete this.turn.pendingAutoDenialTools;
             }
             if (translatedEvents.length > 0) {
               this.armInTurnTextIdleClose(this.turn);
@@ -3287,6 +3295,9 @@ export class AcpSession {
     );
     const { events, toolCall: nativeCall } = (child?.translator ?? this.translator)
       .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
+    if (!child && this.turn && this.turn === permission && !wasTrackedBeforePermission) {
+      this.trackPendingAutoDenialToolCall(this.turn, nativeCall.toolCallId);
+    }
     if (child) this.subagents.tools(child, events);
     else this.emit(events);
     const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
@@ -3327,6 +3338,7 @@ export class AcpSession {
           : reason?.trim()
             ? ACP_AUTO_DENIAL_LOCAL_REASON_SUMMARY
             : ACP_AUTO_DENIAL_NO_REASON_SUMMARY;
+        this.turn.pendingAutoDenialTools = new Set();
       }
       return rejectDecision(formatPermissionDenial('auto', reason));
     };
@@ -3754,6 +3766,26 @@ export class AcpSession {
     this.targetsByTool.delete(toolCallId);
     this.rejectedTools.add(toolCallId);
     this.pendingOpaqueTools.delete(toolCallId);
+  }
+
+  private trackPendingAutoDenialToolCall(turn: ActiveTurn, toolCallId: string): void {
+    if (!turn.pendingAutoDenial) return;
+    (turn.pendingAutoDenialTools ??= new Set()).add(toolCallId);
+  }
+
+  private clearPendingAutoDenialWhenRecovered(turn: ActiveTurn, events: readonly AgentEvent[]): void {
+    const tracked = turn.pendingAutoDenialTools;
+    if (!turn.pendingAutoDenial || !tracked?.size) return;
+    for (const event of events) {
+      if (event.type !== 'tool_result') continue;
+      const data = asRecord(event.data);
+      if (data.summary !== 'done' || !Array.isArray(data.toolUseIds)) continue;
+      if (data.toolUseIds.some((id) => typeof id === 'string' && tracked.has(id))) {
+        delete turn.pendingAutoDenial;
+        delete turn.pendingAutoDenialTools;
+        return;
+      }
+    }
   }
 
   private isToolReliablyCovered(toolCallId: string, targets: ReadonlyMap<string, unknown>): boolean {

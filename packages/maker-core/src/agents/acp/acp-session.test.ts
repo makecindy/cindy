@@ -8420,6 +8420,227 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     }
   });
 
+it('clears auto-review denial when a replacement tool started after the denial succeeds without reply text (#24402)', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const reason = 'This simulated write exceeds the requested scope.';
+    const review = vi.fn(async () => ({ verdict: 'block' as const, reason }));
+    const { session, events } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: review,
+      mcpServers: [{ type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    });
+    try {
+      await session.send({ type: 'user', content: '整理任务记录。' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const reply = await agent.requestPermission({
+        toolCall: { toolCallId: 'preview', name: 'mcp__cindy_helper__call_tool', rawInput: { name: 'send_to_session' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(reply).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      agent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'substitute',
+        name: 'mcp__cindy_helper__call_tool',
+        title: '整理任务记录',
+        rawInput: { name: 'organize_records' },
+        status: 'in_progress',
+      });
+      agent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'substitute',
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: '{"ok":true,"summary":"替代处理已完成"}' } }],
+      });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+      expect(events.filter(e => e.type === 'tool_result_full').map(e => e.data)).toEqual([
+        expect.objectContaining({ toolUseId: 'preview', isError: true, fullText: expect.stringContaining(reason) }),
+        expect.objectContaining({ toolUseId: 'substitute', isError: false, fullText: '{"ok":true,"summary":"替代处理已完成"}' }),
+      ]);
+      expect(events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal)).toEqual([]);
+      expect(events.filter(e => e.type === 'error' && String((e.data as AcpRecord).message)
+        .includes('[MCP_APPROVAL_AUTO_BLOCKED]'))).toHaveLength(1);
+      const doneData = events.at(-1)?.data as AcpRecord;
+      expect(doneData).toMatchObject({ status: 'completed', stopReason: 'end_turn', result: '' });
+      expect(doneData.is_error).toBeUndefined();
+      expect(doneData.reason).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('clears auto-review denial when a later permission-approved tool succeeds without reply text (#24402)', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const reason = 'This simulated write exceeds the requested scope.';
+    const review = vi.fn()
+      .mockResolvedValueOnce({ verdict: 'block' as const, reason })
+      .mockResolvedValueOnce({ verdict: 'allow' as const });
+    const { session, events } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: review,
+      mcpServers: [{ type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    });
+    try {
+      await session.send({ type: 'user', content: '整理任务记录。' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const blocked = await agent.requestPermission({
+        toolCall: { toolCallId: 'preview', name: 'mcp__cindy_helper__call_tool', rawInput: { name: 'send_to_session' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(blocked).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      const allowed = await agent.requestPermission({
+        toolCall: { toolCallId: 'substitute', name: 'mcp__cindy_helper__call_tool', rawInput: { name: 'organize_records' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(allowed).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'substitute', status: 'completed' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+      expect(review).toHaveBeenCalledTimes(2);
+      const doneData = events.at(-1)?.data as AcpRecord;
+      expect(doneData).toMatchObject({ status: 'completed', stopReason: 'end_turn', result: '' });
+      expect(doneData.is_error).toBeUndefined();
+      expect(doneData.reason).toBeUndefined();
+      expect(events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal)).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('keeps auto-review denial when only a tool started before the denial succeeds later (#24402)', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const reason = 'This simulated write exceeds the requested scope.';
+    const review = vi.fn(async () => ({ verdict: 'block' as const, reason }));
+    const { session, events } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: review,
+      mcpServers: [{ type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    });
+    try {
+      await session.send({ type: 'user', content: '整理任务记录。' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'parallel-read', name: 'Read', status: 'in_progress' });
+      const reply = await agent.requestPermission({
+        toolCall: { toolCallId: 'preview', name: 'mcp__cindy_helper__call_tool', rawInput: { name: 'send_to_session' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(reply).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'parallel-read', status: 'completed' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+      expect(events.filter(e => e.type === 'tool_result_full').map(e => e.data)).toEqual([
+        expect.objectContaining({ toolUseId: 'preview', isError: true, fullText: expect.stringContaining(reason) }),
+        expect.objectContaining({ toolUseId: 'parallel-read', isError: false }),
+      ]);
+      const doneData = events.at(-1)?.data as AcpRecord;
+      expect(doneData).toMatchObject({
+        status: 'completed', stopReason: 'end_turn', is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED',
+      });
+      expect(events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal).map(e => (e.data as AcpRecord).text))
+        .toEqual([expect.stringContaining('Cindy Auto-review')]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('keeps auto-review denial when a post-denial MCP tool receipt reports failure (#24402)', async () => {
+    const bucket = createMcpToolResultBucket();
+    const errJson = JSON.stringify({ ok: false, errorCode: 'DENIED', message: 'forbidden' });
+    bucket.record({
+      serverName: 'cindy_helper',
+      toolName: 'call_tool',
+      input: { name: 'organize_records', args: { mode: 'safe' } },
+      fullText: errJson,
+      isError: true,
+    });
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const reason = 'This simulated write exceeds the requested scope.';
+    const review = vi.fn(async () => ({ verdict: 'block' as const, reason }));
+    const { session, events } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: review,
+      takeMcpToolResult: (query) => bucket.take(query),
+      mcpServers: [{ type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    });
+    try {
+      await session.send({ type: 'user', content: '整理任务记录。' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const reply = await agent.requestPermission({
+        toolCall: { toolCallId: 'preview', name: 'mcp__cindy_helper__call_tool', rawInput: { name: 'send_to_session' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(reply).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      agent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'substitute',
+        name: 'mcp__cindy_helper__call_tool',
+        rawInput: { name: 'organize_records', args: { mode: 'safe' } },
+        status: 'in_progress',
+      });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'substitute', status: 'completed' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+      const substitute = events.find(e => e.type === 'tool_result_full'
+        && (e.data as AcpRecord).toolUseId === 'substitute');
+      expect(substitute?.data).toMatchObject({ isError: true, fullText: errJson });
+      const doneData = events.at(-1)?.data as AcpRecord;
+      expect(doneData).toMatchObject({
+        status: 'completed', stopReason: 'end_turn', is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED',
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('re-arms auto-review denial and resets tracked tools when a new denial occurs after a recovered one (#24402)', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const reason = 'This simulated write exceeds the requested scope.';
+    const review = vi.fn(async () => ({ verdict: 'block' as const, reason }));
+    const { session, events } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: review,
+      mcpServers: [{ type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    });
+    try {
+      await session.send({ type: 'user', content: '整理任务记录。' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const first = await agent.requestPermission({
+        toolCall: { toolCallId: 'preview-1', name: 'mcp__cindy_helper__call_tool', rawInput: { name: 'send_to_session' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(first).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      agent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'substitute',
+        name: 'mcp__cindy_helper__call_tool',
+        rawInput: { name: 'organize_records' },
+        status: 'in_progress',
+      });
+      const second = await agent.requestPermission({
+        toolCall: { toolCallId: 'preview-2', name: 'mcp__cindy_helper__call_tool', rawInput: { name: 'send_to_session' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(second).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'substitute', status: 'completed' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+      const doneData = events.at(-1)?.data as AcpRecord;
+      expect(doneData).toMatchObject({
+        status: 'completed', stopReason: 'end_turn', is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED',
+      });
+      expect(events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal).map(e => (e.data as AcpRecord).text))
+        .toEqual([expect.stringContaining('Cindy Auto-review')]);
+    } finally {
+      await session.close();
+    }
+  });
+
+
   it.each([
     {
       name: 'auto-block-model',
