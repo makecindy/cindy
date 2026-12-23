@@ -5760,7 +5760,13 @@
         "manualAdd": "Adicionar um modelo manualmente",
         "manualId": "ID do modelo",
         "saveProvider": "Guardar fornecedor",
-        "removeModel": "Remover modelo"
+        "removeModel": "Remover modelo",
+        "manualContextWindow": "Limite de contexto (opcional)",
+        "manualContextWindowHint": "Introduza tokens, K ou M consoante a capacidade real do modelo. Deixe em branco se não souber.",
+        "manualContextWindowUnverified": "Janela de contexto não verificada",
+        "manualContextWindowUnverifiedHint": "A janela de contexto não está verificada. Opcional aqui — também pode defini-la depois em “Definições avançadas” do modelo.",
+        "editContextWindow": "Definir limite",
+        "manualContextWindowValue": "Limite de contexto: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Gerido pela sua organização",

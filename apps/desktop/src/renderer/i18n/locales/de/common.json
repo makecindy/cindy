@@ -5683,7 +5683,13 @@
         "manualAdd": "Modell manuell hinzufügen",
         "manualId": "Modell-ID",
         "saveProvider": "Anbieter speichern",
-        "removeModel": "Modell entfernen"
+        "removeModel": "Modell entfernen",
+        "manualContextWindow": "Kontextlimit (optional)",
+        "manualContextWindowHint": "Gib die tatsächliche Kapazität des Modells in Tokens oder mit K bzw. M ein. Leer lassen, falls unbekannt.",
+        "manualContextWindowUnverified": "Kontextfenster nicht überprüft",
+        "manualContextWindowUnverifiedHint": "Das Kontextfenster ist nicht überprüft. Optional hier eintragen oder später unter „Erweiterte Einstellungen“ des Modells festlegen.",
+        "editContextWindow": "Limit festlegen",
+        "manualContextWindowValue": "Kontextlimit: {{tokens}} Tokens"
       },
       "byok": {
         "managed": "Von deiner Organisation verwaltet",
