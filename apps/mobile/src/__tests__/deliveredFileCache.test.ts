@@ -185,3 +185,20 @@ it('keeps the copy of an image open when the same image is opened again at the s
   expect(disk.files.has(one.url)).toBe(true);
   expect(uploads).toHaveBeenCalledOnce();
 });
+
+it('keeps a recently opened image while many others are opened, and drops it once idle', async () => {
+  const photo = (index: number) => ({ kind: 'image' as const, url: `xdt-file://open?path=/out/photo-${index}.png&v=1`, previewable: false });
+  const { browse } = computer({ mimeType: 'image/png' });
+  const files = browse();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const first = await files.resolve(photo(0));
+    for (let index = 1; index <= 17; index++) await files.resolve(photo(index));
+    expect(first.isAvailable?.()).toBe(true);
+    vi.setSystemTime(Date.now() + 61_000);
+    await files.resolve(photo(18));
+    expect(first.isAvailable?.()).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});

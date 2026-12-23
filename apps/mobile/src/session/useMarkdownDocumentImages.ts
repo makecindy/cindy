@@ -74,7 +74,7 @@ export function useMarkdownDocumentImages({
     presignGet,
     deleteOssObject,
     openLink: () => openLink(deviceId),
-  }, JSON.stringify([deviceId, docAbsPath, markdown]));
+  }, JSON.stringify([deviceId, docAbsPath]));
 
   useEffect(() => {
     if (!enabled || entries.length === 0) {

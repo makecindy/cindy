@@ -11,6 +11,7 @@ import {
 import { retainRemoteFilePreview } from '@/session/remoteMediaDiskCacheExpo';
 
 const MAX_HELD_MEDIA = 16;
+const EVICT_AFTER_IDLE_MS = 60_000;
 
 export interface FileBrowserMediaDeps extends MobileRemoteMediaResolverDeps {
   openLink(): Promise<unknown>;
@@ -26,7 +27,7 @@ export interface FileBrowserMediaResolver {
 }
 
 export function createFileBrowserMediaResolver(current: () => FileBrowserMediaDeps): FileBrowserMediaResolver {
-  const held = new Map<string, { media: MobileResolvedRemoteMedia; cloudKeys: Set<string>; release(): void }>();
+  const held = new Map<string, { media: MobileResolvedRemoteMedia; cloudKeys: Set<string>; usedAt: number; release(): void }>();
   const turns = new Map<string, Promise<unknown>>();
   let epoch = 0;
   const drop = (key: string | undefined) => {
@@ -34,6 +35,13 @@ export function createFileBrowserMediaResolver(current: () => FileBrowserMediaDe
     if (!entry) return;
     held.delete(key!);
     entry.release();
+  };
+  const evictIdle = () => {
+    const now = Date.now();
+    for (const [key, entry] of held) {
+      if (held.size <= MAX_HELD_MEDIA) return;
+      if (now - entry.usedAt >= EVICT_AFTER_IDLE_MS) drop(key);
+    }
   };
   const resolveOnce = async (
     key: string,
@@ -47,6 +55,7 @@ export function createFileBrowserMediaResolver(current: () => FileBrowserMediaDe
     const hit = held.get(key);
     if (hit && !latest && !opts?.forceRefresh && isResolvedRemoteMediaFresh(hit.media)) {
       held.delete(key);
+      hit.usedAt = Date.now();
       held.set(key, hit);
       return hit.media;
     }
@@ -79,9 +88,9 @@ export function createFileBrowserMediaResolver(current: () => FileBrowserMediaDe
       }
       for (const ossKey of cloudKeys) held.get(key)?.cloudKeys.delete(ossKey);
       drop(key);
-      held.set(key, { media: next, cloudKeys, release: () => { releaseCopy(); deleteCloudCopies(); } });
+      held.set(key, { media: next, cloudKeys, usedAt: Date.now(), release: () => { releaseCopy(); deleteCloudCopies(); } });
       if (startedEpoch !== epoch) drop(key);
-      else if (held.size > MAX_HELD_MEDIA) drop(held.keys().next().value);
+      else evictIdle();
       return next;
     } catch (error) {
       deleteCloudCopies();
