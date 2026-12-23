@@ -1388,6 +1388,31 @@ test('routes group Cindy into a visible task, and stops only its leased input', 
   assert.equal(f.requests.filter(req => req.body?.action === 'cancel').length, 1);
 });
 
+for (const [engine, terminal] of [
+  ['Codex', { type: 'done', source: 'codex', data: { cancelled: true, raw: { id: 'turn-1', status: 'interrupted' } } }],
+  ['Claude Code', { type: 'done', source: 'claude-code', data: { is_error: true, terminal_reason: 'aborted_streaming' } }],
+]) test(`never posts the last message of an interrupted ${engine} turn to the group`, async t => {
+  const f = await fixture(t);
+  const posted = () => JSON.stringify(f.requests.filter(req => req.body?.action === 'complete').map(req => req.body.content));
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const first = [...f.executions.values()][0];
+  session.emit({ type: 'text', source: terminal.source, data: { text: 'Unapproved draft', isFinal: true } });
+  session.emit(terminal);
+  await until(() => !['queued', 'running'].includes(first.status), 'the interrupted receipt');
+  assert.doesNotMatch(posted(), /Unapproved draft/);
+  assert.equal(first.status, 'cancelled');
+  await f.send('Try again', [f.assistantId]);
+  await f.advance();
+  await until(() => session.sent.length === 2, 'the next group input');
+  session.emit({ type: 'text', source: terminal.source, data: { text: 'Approved reply', isFinal: true } });
+  session.emit({ type: 'done', source: terminal.source, data: { raw: { id: 'turn-2', status: 'completed' } } });
+  await until(() => [...f.executions.values()][1]?.status === 'succeeded', 'the next reply receipt');
+  assert.match(posted(), /Approved reply/);
+  assert.doesNotMatch(posted(), /Unapproved draft/);
+});
+
 test('claims busy group Cindy requests across same-group thread and another group when /executions omits conversation_id', async t => {
   const f = await fixture(t, { extraRooms: 1 });
   const otherRoom = f.rooms[1];

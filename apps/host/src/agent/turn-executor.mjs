@@ -52,7 +52,7 @@ import { eq } from 'drizzle-orm';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
-import { isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
+import { isInterruptedTurnDone, isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
 import { noteClaudeSessionTurnState } from '../../../desktop/src/main/maker-host/claude-session-background-activity.ts';
 import { syncBackgroundCommandWork } from '../../../desktop/src/main/maker-host/claude-background-command-work-sync.ts';
 import { clearPendingTurnChangeSets, finalizeTurnChangeSet, noteTurnDiffEvent } from '../../../desktop/src/main/turn-change-set/store.ts';
@@ -445,8 +445,10 @@ export function createTurnExecutor(deps) {
         const groupHeld = turn.groupInputId && (recoveryOwnsError || turn.groupResumeHeld);
         const groupTerminal = groupClientId && !groupHeld && !turn.interruptedByShutdown && deps.isCurrent() ? {
           sessionId, activeInputClientId: groupClientId, outcome: error ? 'error' : 'done',
-          resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
-          resultMessageClientId: consumed,
+          ...(!error && event && isInterruptedTurnDone(event) ? { resultText: '', interrupted: true } : {
+            resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
+            resultMessageClientId: consumed,
+          }),
           ...(error ? { failureCode: botGroupRuntimeFailureCode(failure),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId) } : {}),
         } : undefined;

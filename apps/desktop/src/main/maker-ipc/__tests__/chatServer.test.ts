@@ -2506,6 +2506,15 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deliveries()).toHaveLength(0);
   });
 
+  it('leaves a running execution unsettled when the shutdown interruption arrives after disposal', async () => {
+    await start();
+    const activeInputClientId = vi.mocked(deps.dispatch).mock.calls[0][0].clientId;
+    service.dispose();
+    expect(await service.settleLaneTurn({ sessionId: 'lane', activeInputClientId, outcome: 'done', resultText: '', interrupted: true })).toBe(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.handle.mock.calls.filter(([, , body]) => ['cancel', 'complete', 'fail'].includes(String(body?.action)))).toEqual([]);
+  });
+
   it('renews a live long task beyond the former wall-clock limit', async () => {
     deps.isGroupInputLive = vi.fn(() => true);
     await start();

@@ -257,6 +257,24 @@ export function isTerminalTurnErrorEvent(event: AgentEvent): boolean {
 }
 
 const NON_SUCCESS_CODEX_RAW_STATUSES = new Set(['failed', 'cancelled', 'interrupted']);
+const INTERRUPTED_TURN_STATUSES = new Set<unknown>(['cancelled', 'interrupted']);
+const CLAUDE_ABORTED_TERMINAL_REASONS = new Set<unknown>(['aborted_streaming', 'aborted_tools']);
+
+export function isInterruptedTurnDone(event: AgentEvent): boolean {
+  if (event.type !== 'done') return false;
+  const data = event.data as {
+    cancelled?: unknown;
+    status?: unknown;
+    replyDelivered?: unknown;
+    terminal_reason?: unknown;
+    raw?: { status?: unknown } | null;
+  } | null | undefined;
+  if (data?.replyDelivered === true) return false;
+  return data?.cancelled === true
+    || INTERRUPTED_TURN_STATUSES.has(data?.status)
+    || INTERRUPTED_TURN_STATUSES.has(data?.raw?.status)
+    || CLAUDE_ABORTED_TERMINAL_REASONS.has(data?.terminal_reason);
+}
 
 export function resolveWorkerTerminalOutcome(event: AgentEvent): {
   status: 'done' | 'error';

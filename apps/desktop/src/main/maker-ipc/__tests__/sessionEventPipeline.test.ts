@@ -48,6 +48,8 @@ import { ProductTurnWallClockTracker, ProductTurnUsageTargetTracker } from '../t
 import { ClaudeOutputLagTimingGuard } from '../../usage/modelUsageDelta.js';
 import { createWorkerTurnStartSequencer } from '../workerTurnStartSequencer.js';
 import type { BotGroupLaneTerminal } from '../botGroupChatService.js';
+import { createChatExecutionLifecycle } from '../chatExecutionLifecycle.js';
+import { createChatExecutionSettlement } from '../chatExecutionSettlement.js';
 import { AutoResumeBookkeeping, type OrcaSuppressedTerminal } from '../autoResumeBookkeeping.js';
 import { createDeferredProductTurnFailureGate, createProductTurnFailureFinalizer } from '../productTurnFailureOwner.js';
 import { createProviderGroupHeldTurnErrors } from '../../provider-group/heldTurnErrors.js';
@@ -5443,6 +5445,110 @@ describe('Bot adapters in the shared event pipeline', () => {
       sessionId: 'task', activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'done', resultText: '我来补充',
     }));
     await h.dispose();
+  });
+
+  describe('group settlement of interrupted turns', () => {
+    const draft = 'Draft the user never approved';
+    const codexInterrupted = event('done', { cancelled: true, raw: { id: 'turn-1', status: 'interrupted' } });
+    const codexCompleted = event('done', { raw: { id: 'turn-1', status: 'completed' } });
+
+    function groupHarness(inputs = ['first-input']) {
+      const h = harness();
+      const receipts: Array<{ input: string; action: string; text?: string }> = [];
+      const running = new Map(inputs.map(clientId => [clientId, {
+        execution: { id: clientId, epoch: 1, conversation_id: 'room', bot_id: 'bot', access_mode: 'chat' },
+        sessionId: 'task', clientId, started: 0,
+        lifecycle: createChatExecutionLifecycle<BotGroupLaneTerminal>({ id: clientId, epoch: 1 }),
+      }]));
+      type Settlement = Parameters<typeof createChatExecutionSettlement>;
+      const settlement = createChatExecutionSettlement({
+        changed: vi.fn(), current: () => true, localBot: () => undefined, translate: (key: string) => key,
+        media: { upload: async () => [] }, runtime: { log: h.deps.log },
+        prepareReplyFiles: async (text: string) => ({ text, attachments: [] }),
+        prepareReplyImages: async (text: string) => ({ text, attachments: [] }),
+        storedReply: async (_sessionId: string, rowId: string) => rowId === 'assistant-row' ? draft : null,
+      } as unknown as Settlement[0], {
+        running, textProgress: new Map(), failureCodes: new Map(),
+        updateExecution: async (run: { clientId: string }, action: string, extra?: { content?: Array<{ type: string; text?: string }> }) => {
+          const text = extra?.content?.find(block => block.type === 'text')?.text;
+          receipts.push({ input: run.clientId, action, ...(text === undefined ? {} : { text }) });
+          return {};
+        },
+        forgetRun: (run: { clientId: string }) => { running.delete(run.clientId); },
+      } as unknown as Settlement[1]);
+      (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = {
+        settleLaneTurn: async (terminal: BotGroupLaneTerminal) => {
+          const run = running.get(terminal.activeInputClientId ?? '');
+          if (!run) return false;
+          await settlement.settleExecution(run as unknown as Parameters<typeof settlement.settleExecution>[0], terminal);
+          return true;
+        },
+      };
+      const finish = async (value: AgentEvent, options: { input?: string; row?: string } = {}) => {
+        h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(options.input ?? 'first-input');
+        effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce(options.row);
+        h.emit(value);
+      };
+      return { h, receipts, finish };
+    }
+
+    it('publishes the stored reply when a completed turn carries no result', async () => {
+      const { h, receipts, finish } = groupHarness();
+      await finish(codexCompleted, { row: 'assistant-row' });
+      await vi.waitFor(() => expect(receipts).toEqual([{ input: 'first-input', action: 'complete', text: draft }]));
+      await h.dispose();
+    });
+
+    it.each([
+      ['Codex', codexInterrupted],
+      ['Claude Code', event('done', { subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming' }, { source: 'claude-code' })],
+      ['Claude Code tool', event('done', { subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_tools' }, { source: 'claude-code' })],
+      ['Pi', event('done', { status: 'cancelled' }, { source: 'pi' })],
+    ])('cancels an interrupted %s turn without publishing its last message', async (_engine, interrupted) => {
+      const { h, receipts, finish } = groupHarness();
+      await finish(interrupted, { row: 'assistant-row' });
+      await vi.waitFor(() => expect(receipts).toEqual([{ input: 'first-input', action: 'cancel' }]));
+      await h.dispose();
+    });
+
+    it('still publishes a delivered reply when the task closes during later compaction', async () => {
+      const { h, receipts, finish } = groupHarness();
+      await finish(event('done', { status: 'cancelled', replyDelivered: true }, { source: 'pi' }), { row: 'assistant-row' });
+      await vi.waitFor(() => expect(receipts).toEqual([{ input: 'first-input', action: 'complete', text: draft }]));
+      await h.dispose();
+    });
+
+    it('cancels an interrupted turn that produced no message', async () => {
+      const { h, receipts, finish } = groupHarness();
+      await finish(codexInterrupted);
+      await vi.waitFor(() => expect(receipts).toEqual([{ input: 'first-input', action: 'cancel' }]));
+      await h.dispose();
+    });
+
+    it.each([
+      ['completion', codexCompleted, codexInterrupted, { input: 'first-input', action: 'complete', text: draft }],
+      ['interruption', codexInterrupted, codexCompleted, { input: 'first-input', action: 'cancel' }],
+    ])('keeps only the first terminal when %s wins the race', async (_winner, first, second, receipt) => {
+      const { h, receipts, finish } = groupHarness();
+      await finish(first, { row: 'assistant-row' });
+      await finish(second, { row: 'assistant-row' });
+      await vi.waitFor(() => expect(receipts).toHaveLength(1));
+      await microtasks();
+      expect(receipts).toEqual([receipt]);
+      await h.dispose();
+    });
+
+    it('still publishes the next message sent right after a stop', async () => {
+      const { h, receipts, finish } = groupHarness(['first-input', 'next-input']);
+      await finish(codexInterrupted, { row: 'assistant-row' });
+      await finish(event('done', { result: 'Second reply', raw: { id: 'turn-2', status: 'completed' } }), { input: 'next-input' });
+      await vi.waitFor(() => expect(receipts).toHaveLength(2));
+      expect(receipts).toEqual(expect.arrayContaining([
+        { input: 'first-input', action: 'cancel' },
+        { input: 'next-input', action: 'complete', text: 'Second reply' },
+      ]));
+      await h.dispose();
+    });
   });
 
   it.each([false, true])('preserves a confirmed Codex budget error for the group notice (recovery pending=%s)', async pending => {

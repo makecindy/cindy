@@ -41,6 +41,7 @@ import {
   isUnsupportedRequestOptionErrorData,
 } from './contextOverflowRollover.js';
 import {
+  isInterruptedTurnDone,
   isTerminalTurnErrorEvent,
   resolveWorkerTerminalOutcome,
   type SessionListActivityTracker,
@@ -266,12 +267,14 @@ export function finishSessionTerminalEvent(
     const workerTerminalStatus = workerTerminalOutcome.status;
     const workerTerminalFinalText = workerTerminalOutcome.finalText;
     const workerTerminalDiagnostic = workerTerminalOutcome.diagnostic;
+    const groupTurnInterrupted = !isTerminalTurnErrorEvent(event) && isInterruptedTurnDone(event);
     const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
       outcome: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
-      resultText: workerTerminalFinalText,
-      resultMessageClientId: turnAssistantPersistId,
+      ...(groupTurnInterrupted
+        ? { resultText: '', interrupted: true }
+        : { resultText: workerTerminalFinalText, resultMessageClientId: turnAssistantPersistId }),
       ...(isTerminalTurnErrorEvent(event) ? {
         failureCode: botGroupRuntimeFailureCode(event.data),
         failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),

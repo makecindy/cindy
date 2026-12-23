@@ -396,7 +396,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(terminals()).toEqual([]);
     await session!.close();
     expect(terminals()).toMatchObject([{ type: 'done', data: {
-      status: 'cancelled', usage: { inputTokens: 10, outputTokens: 3 },
+      status: 'cancelled', replyDelivered: true, usage: { inputTokens: 10, outputTokens: 3 },
     } }]);
     expect(write.mock.calls.map(([line]) => JSON.parse(line).type)).not.toContain('prompt');
   });
