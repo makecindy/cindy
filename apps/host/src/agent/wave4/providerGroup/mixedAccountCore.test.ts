@@ -174,6 +174,24 @@ test('members signed in as the same identity share one concurrency allowance', a
   assert.equal((await f.reserve('t3'))?.accountId, b!.id);
 });
 
+test('a paused profile with a lease still running keeps counting against the allowance of the account it shares', async t => {
+  const f = await fixture(t, [{ limit: 1, limitSet: true }, { limit: 1, limitSet: true }, { limit: 1, limitSet: true }]);
+  const [a, b, c] = f.rows;
+  f.facts.set(a!.id, signedIn('same'));
+  f.facts.set(b!.id, signedIn('same'));
+  f.facts.set(c!.id, signedIn('other'));
+  const first = await f.reserve('t1');
+  assert.equal(first?.accountId, a!.id);
+  await updatePool('openai', pool => ({ ...pool,
+    accounts: pool.accounts.map(row => row.id === a!.id ? { ...row, paused: true } : row) }));
+  const other = await f.reserve('t2');
+  assert.equal(other?.accountId, c!.id);
+  await assert.rejects(f.reserve('t3'), FULL);
+  assert.equal(f.allocator.load(b!.id), 0);
+  first!.release();
+  assert.equal((await f.reserve('t4'))?.accountId, b!.id);
+});
+
 test('resuming keeps the bound account even when it is busy and refuses once that account changes', async t => {
   const f = await fixture(t, [{ limit: 1, limitSet: true }, {}]);
   const [a, b] = f.rows;

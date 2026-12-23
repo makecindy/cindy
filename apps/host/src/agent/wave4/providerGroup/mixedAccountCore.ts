@@ -313,6 +313,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
           signingIn: false, belowReserve: false, planQuotaCooling: false };
       }
       const info = facts.get(account.id);
+      const identity = info ?? known.get(account.id);
       const usage = providerGroupMemberUsageState(info?.usage ?? {}, bare(request.model), at, 'codex');
       const cooled = info?.authenticated && (!binding || rebind) && distinct >= 2 ? coolingOf(account.id, request.model) : undefined;
       const admissible = !info?.signingIn && info?.authenticated === true && !info.unavailable
@@ -323,7 +324,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         || (usage.minWindowLeft != null && usage.minWindowLeft <= request.reservePercent));
       return {
         ...base,
-        ...(info?.authenticated && !info.unavailable && info.accountKey ? { accountKey: info.accountKey } : {}),
+        ...(identity?.authenticated && !identity.unavailable && identity.accountKey ? { accountKey: identity.accountKey } : {}),
         usable: admissible && !belowReserve && (!usage.limited || credits) && !cooled,
         authenticated: info?.authenticated === true,
         unavailable: !info || info.unavailable === true,
