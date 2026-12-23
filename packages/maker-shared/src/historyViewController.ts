@@ -182,6 +182,23 @@ export class HistoryViewController<T extends HistoryMessageSource> {
   private clearFreshCommit(): void {
     this.lastCommittedFreshKey = null;
   }
+  private hasPendingInvalidation(): boolean {
+    return this.invalidationEpoch > this.lastCommittedInvalidationEpoch;
+  }
+  private scheduleRefresh(): void {
+    if (!this.isActive() || this.refreshTimer || isHistoryViewUnavailable(this.state.error)) return;
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null;
+      const inFlight = this.pagePromise;
+      if (inFlight) {
+        void inFlight.finally(() => {
+          if (this.hasPendingInvalidation()) this.scheduleRefresh();
+        });
+      } else if (this.hasPendingInvalidation() && !isHistoryViewUnavailable(this.state.error)) {
+        void this.refresh();
+      }
+    }, 500);
+  }
   noteRemoteChange(): void {
     this.invalidationEpoch++;
     this.clearFreshCommit();
@@ -406,16 +423,11 @@ export class HistoryViewController<T extends HistoryMessageSource> {
   invalidate(): void {
     this.invalidationEpoch++;
     this.clearFreshCommit();
-    if (!this.isActive() || this.refreshTimer) return;
-    this.refreshTimer = setTimeout(() => {
-      this.refreshTimer = null;
-      if (this.pagePromise) {
-        void this.pagePromise.then(() => this.invalidate());
-      } else void this.refresh();
-    }, 500);
+    this.scheduleRefresh();
   }
 
   applyWorkPatch(patch: HistoryWorkPatch): void {
+    const hadPendingInvalidation = this.hasPendingInvalidation();
     this.invalidationEpoch++;
     this.clearFreshCommit();
     if (!this.isActive()) return;
@@ -430,6 +442,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const items = [...this.state.items];
     items[index] = patch.item;
     this.publish({ items });
+    if (!hadPendingInvalidation) this.lastCommittedInvalidationEpoch = this.invalidationEpoch;
+    else this.scheduleRefresh();
     for (const summary of historyWorkSummaries([patch.item])) {
       if (this.state.expanded.has(summary.key)) void this.loadDetails(summary);
     }
@@ -642,12 +656,17 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       }
       if (!older) {
         result.receipt = readReceipt;
-        if (freshKey !== null && startedInvalidationEpoch === this.invalidationEpoch) {
-          this.lastCommittedFreshKey = freshKey;
-          this.lastCommittedGeneration = generation;
+        if (startedInvalidationEpoch === this.invalidationEpoch) {
           this.lastCommittedInvalidationEpoch = startedInvalidationEpoch;
+          if (freshKey !== null) {
+            this.lastCommittedFreshKey = freshKey;
+            this.lastCommittedGeneration = generation;
+          } else {
+            this.clearFreshCommit();
+          }
         } else {
           this.clearFreshCommit();
+          this.scheduleRefresh();
         }
       }
     } catch (error) {
@@ -662,6 +681,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
           this.pageErrorOlder = older;
           this.publish({ loading: false, ...(unavailable ? {} : { error }) }, 'failed', historyViewFailure(read, error));
           if (older && this.pendingGap) this.scheduleGapRetry(generation, this.pendingGap);
+          else if (!older && this.hasPendingInvalidation()) this.scheduleRefresh();
         }
       }
     }

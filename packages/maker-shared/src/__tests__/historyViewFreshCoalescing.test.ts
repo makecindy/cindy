@@ -422,6 +422,90 @@ describe('HistoryViewController scoped fresh-key coalescing', () => {
     expect(page).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    ['replacement starts before the debounce', true],
+    ['replacement starts from the debounce', false],
+  ] as const)('retries an invalidated latest read after %s fails', async (_name, startBeforeDebounce) => {
+    vi.useFakeTimers();
+    const first = deferred<HistoryViewPage<HistoryMessageSource>>();
+    const second = deferred<HistoryViewPage<HistoryMessageSource>>();
+    const third = deferred<HistoryViewPage<HistoryMessageSource>>();
+    const page = vi.fn<(_before?: string) => Promise<HistoryViewPage<HistoryMessageSource>>>()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+      .mockImplementationOnce(() => third.promise);
+    const view = new HistoryViewController({
+      page,
+      details: vi.fn(),
+      expanded: vi.fn(async () => undefined),
+      refreshOnResume: false,
+    });
+    const key = 'owner:1:d1:s1:epoch1:sub10';
+    try {
+      const initial = view.refreshLatest(key);
+      first.resolve(makeMessagePage([1]));
+      await initial;
+
+      view.invalidate();
+      let replacement: Promise<unknown> | undefined;
+      if (startBeforeDebounce) {
+        replacement = view.refreshLatest(key);
+        expect(page).toHaveBeenCalledTimes(2);
+      } else {
+        await vi.advanceTimersByTimeAsync(500);
+        expect(page).toHaveBeenCalledTimes(2);
+      }
+
+      const failure = new Error('[INVOKE_TIMEOUT] replacement timed out');
+      second.reject(failure);
+      if (replacement) await replacement;
+      else await vi.waitFor(() => expect(view.getSnapshot().error).toBe(failure));
+      expect(view.getSnapshot().error).toBe(failure);
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(page).toHaveBeenCalledTimes(3);
+      third.resolve(makeMessagePage([1, 2]));
+      await vi.waitFor(() => expect(view.getSnapshot().items.map((item) => item.key)).toEqual(['m-1', 'm-2']));
+      expect(view.getSnapshot()).toMatchObject({ loading: false, stale: false, error: null });
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(page).toHaveBeenCalledTimes(3);
+    } finally {
+      view.setActive(false);
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry an invalidated latest read after an unavailable error', async () => {
+    vi.useFakeTimers();
+    const first = deferred<HistoryViewPage<HistoryMessageSource>>();
+    const second = deferred<HistoryViewPage<HistoryMessageSource>>();
+    const page = vi.fn<(_before?: string) => Promise<HistoryViewPage<HistoryMessageSource>>>()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    const view = new HistoryViewController({
+      page,
+      details: vi.fn(),
+      expanded: vi.fn(async () => undefined),
+      refreshOnResume: false,
+    });
+    try {
+      const initial = view.refreshLatest('owner:1:d1:s1:epoch1:sub10');
+      first.resolve(makeMessagePage([1]));
+      await initial;
+
+      view.invalidate();
+      const replacement = view.refreshLatest('owner:1:d1:s1:epoch1:sub10');
+      second.reject(new Error('[CHANNEL_NOT_ALLOWED] history is unavailable'));
+      await replacement;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(page).toHaveBeenCalledTimes(2);
+    } finally {
+      view.setActive(false);
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps two-phase gap bridge single-run without duplicate reads when coalesced', async () => {
     const latest = deferred<HistoryViewPage<HistoryMessageSource>>();
     const bridge = deferred<HistoryViewPage<HistoryMessageSource>>();
