@@ -3623,6 +3623,7 @@ describe('codex proxy host', () => {
           expect.any(Function),
           expect.any(Function),
           expect.any(Function),
+          expect.any(Function),
         ],
         transformResponse: expect.any(Function),
         routingTransform: expect.any(Function),
@@ -3634,9 +3635,11 @@ describe('codex proxy host', () => {
           expect.objectContaining({ id: 'responses_item_id_length' }),
           expect.objectContaining({ id: 'responses_reasoning_content' }),
           expect.objectContaining({ id: 'responses_tool_audio', applyOnUnmatchedRetry: false, allowExtraRules: false }),
+          expect.objectContaining({ id: 'empty_responses_assistant_message', statusCodes: [400, 422, 500], boundedErrorBody: true, applyOnUnmatchedRetry: false, allowExtraRules: false }),
           expect.objectContaining({ id: 'duplicate_responses_tool_call', allowExtraRules: false }),
           expect.objectContaining({ id: 'xai_model_input' }),
           expect.objectContaining({ id: 'bedrock_unsupported_web_search', applyOnUnmatchedRetry: false, allowExtraRules: false }),
+          expect.objectContaining({ id: 'empty_responses_assistant_opaque_500', statusCodes: [500], boundedErrorBody: true, applyOnUnmatchedRetry: false, allowExtraRules: false }),
         ]),
       }),
     );
@@ -9455,7 +9458,7 @@ describe('codex proxy host', () => {
     await host.ensureCodexProxyReady();
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
-    expect(transforms).toHaveLength(34);
+    expect(transforms).toHaveLength(35);
     const ctx = {
       method: 'POST',
       url: '/v1/responses',

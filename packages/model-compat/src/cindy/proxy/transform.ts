@@ -517,6 +517,169 @@ export function stripEmptyAssistantMessagesFromBody(rawBody: Buffer): Buffer | n
   }
 }
 
+const SUPPORTED_RESPONSES_EMPTY_ASSISTANT_KEYS = new Set([
+  'type',
+  'id',
+  'role',
+  'content',
+  'status',
+  'phase',
+  'end_turn',
+]);
+
+function hasOnlySupportedResponsesEmptyAssistantMetadata(item: Record<string, unknown>): boolean {
+  if (item.role !== 'assistant') return false;
+  if (item.type !== undefined && item.type !== 'message') return false;
+  if (['id', 'status', 'phase'].some((key) => item[key] !== undefined && typeof item[key] !== 'string')) {
+    return false;
+  }
+  if (item.end_turn !== undefined && typeof item.end_turn !== 'boolean') return false;
+  return Object.keys(item).every((key) => SUPPORTED_RESPONSES_EMPTY_ASSISTANT_KEYS.has(key));
+}
+
+function isBlankResponsesAssistantTextPart(part: unknown): boolean {
+  return (
+    isPlainObject(part)
+    && (part.type === 'output_text' || part.type === 'text')
+    && typeof part.text === 'string'
+    && part.text.trim().length === 0
+  );
+}
+
+const RESPONSES_ASSISTANT_SEGMENT_ITEM_TYPES = new Set([
+  'reasoning',
+  'function_call',
+  'custom_tool_call',
+  'tool_search_call',
+  'web_search_call',
+  'mcp_call',
+  'image_generation_call',
+  'local_shell_call',
+  'shell_call',
+  'computer_call',
+  'file_search_call',
+  'code_interpreter_call',
+  'apply_patch_call',
+  'agent_message',
+]);
+
+function isResponsesAssistantSegmentBoundary(item: unknown): boolean {
+  if (!isPlainObject(item)) return true;
+  if (typeof item.type === 'string' && RESPONSES_ASSISTANT_SEGMENT_ITEM_TYPES.has(item.type)) {
+    return false;
+  }
+  if (item.role === 'assistant' && (item.type === undefined || item.type === 'message')) return false;
+  return true;
+}
+
+export function stripEmptyResponsesAssistantMessagesFromBody(rawBody: Buffer): Buffer | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.input)) return null;
+
+  let changed = false;
+  const processed: Array<{ item: unknown; droppedBlankAssistant: boolean }> = [];
+
+  for (const item of parsed.input) {
+    if (!isPlainObject(item) || item.role !== 'assistant' || (item.type !== undefined && item.type !== 'message')) {
+      processed.push({ item, droppedBlankAssistant: false });
+      continue;
+    }
+    const content = item.content;
+    if (content === null) {
+      if (hasOnlySupportedResponsesEmptyAssistantMetadata(item)) {
+        changed = true;
+        processed.push({ item: null, droppedBlankAssistant: true });
+        continue;
+      }
+      processed.push({ item, droppedBlankAssistant: false });
+      continue;
+    }
+    if (typeof content === 'string') {
+      if (content.trim().length === 0 && hasOnlySupportedResponsesEmptyAssistantMetadata(item)) {
+        changed = true;
+        processed.push({ item: null, droppedBlankAssistant: true });
+        continue;
+      }
+      processed.push({ item, droppedBlankAssistant: false });
+      continue;
+    }
+    if (!Array.isArray(content)) {
+      processed.push({ item, droppedBlankAssistant: false });
+      continue;
+    }
+    const keptParts = content.filter((part) => !isBlankResponsesAssistantTextPart(part));
+    if (keptParts.length === 0) {
+      if (hasOnlySupportedResponsesEmptyAssistantMetadata(item)) {
+        changed = true;
+        processed.push({ item: null, droppedBlankAssistant: true });
+        continue;
+      }
+      processed.push({ item, droppedBlankAssistant: false });
+      continue;
+    }
+    if (keptParts.length !== content.length) {
+      changed = true;
+      processed.push({ item: { ...item, content: keptParts }, droppedBlankAssistant: false });
+      continue;
+    }
+    processed.push({ item, droppedBlankAssistant: false });
+  }
+
+  if (!changed) return null;
+
+  const keptInput: unknown[] = [];
+  let cursor = 0;
+  while (cursor < processed.length) {
+    const entry = processed[cursor]!;
+    if (!entry.droppedBlankAssistant && isResponsesAssistantSegmentBoundary(entry.item)) {
+      keptInput.push(entry.item);
+      cursor += 1;
+      continue;
+    }
+    let end = cursor;
+    let droppedAssistantInSegment = false;
+    let hasNonReasoningAssistantItem = false;
+    while (
+      end < processed.length
+      && (processed[end]!.droppedBlankAssistant || !isResponsesAssistantSegmentBoundary(processed[end]!.item))
+    ) {
+      const current = processed[end]!;
+      if (current.droppedBlankAssistant) {
+        droppedAssistantInSegment = true;
+      } else if (!isPlainObject(current.item) || current.item.type !== 'reasoning') {
+        hasNonReasoningAssistantItem = true;
+      }
+      end += 1;
+    }
+    for (let i = cursor; i < end; i += 1) {
+      const current = processed[i]!;
+      if (current.droppedBlankAssistant) continue;
+      if (
+        droppedAssistantInSegment
+        && !hasNonReasoningAssistantItem
+        && isPlainObject(current.item)
+        && current.item.type === 'reasoning'
+      ) {
+        continue;
+      }
+      keptInput.push(current.item);
+    }
+    cursor = end;
+  }
+
+  parsed.input = keptInput;
+  try {
+    return Buffer.from(JSON.stringify(parsed), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
 function isToolUseBlock(block: unknown): block is Record<string, unknown> & { id: string } {
   return (
     isPlainObject(block) &&
@@ -1179,6 +1342,12 @@ const EMPTY_TEXT_RE = /text content blocks must (?:be non-empty|contain non-whit
 
 const EMPTY_ASSISTANT_MESSAGE_RE = /with role 'assistant' must not be empty/i;
 
+const EMPTY_RESPONSES_ASSISTANT_RE =
+  /text content blocks must (?:be non-empty|contain non-whitespace text)|with role ['"`]?assistant['"`]? must not be empty|assistant message(?:s)? must (?:not be empty|have (?:non-empty|non-whitespace) content)|(?:empty|blank)\s+(?:assistant\s+message|output_text|text\s+content\s+block)|(?:input|messages)\[\d+\]\.content(?:\[\d+\](?:\.text)?)?[^"\r\n]{0,80}(?:must (?:be non-empty|not be empty|contain non-whitespace)|cannot be empty|is empty)/i;
+
+const OPAQUE_500_NON_HISTORY_ERROR_RE =
+  /(?<![a-z0-9])(?:rate[_\s-]?limit|too[_\s-]+many[_\s-]+requests|usage[_\s-]?limit|quota|insufficient|budget|billing|overloaded|at[_\s-]+capacity|service[_\s-]+unavailable|bad[_\s-]+gateway|gateway[_\s-]+timeout|timed?[_\s-]*out|authentication|unauthorized|forbidden|invalid[_\s-]?api[_\s-]?key|context[_\s-]?(?:length|window)|maximum[_\s-]+context)(?![a-z0-9])/i;
+
 const RESPONSES_ITEM_ID_PREFIX_RE =
   /Invalid\s+\\?["']input\[\d+\]\.id\\?["']:\s*\\?["']([^"'\\]+)\\?["']\.?\s+Expected an ID that begins with \\?["'](msg|rs|ctc|ctco|fc|fco)_?\\?["']/i;
 
@@ -1423,6 +1592,46 @@ export function createEmptyAssistantMessageRecoveryRule(opts: {
     enabled: opts.enabled ?? (() => true),
     matches: (text) => EMPTY_ASSISTANT_MESSAGE_RE.test(text),
     strip: stripEmptyAssistantMessagesFromBody,
+    onRetry: opts.onRetry,
+    threadIdHeaders: opts.threadIdHeaders,
+  };
+}
+
+export function createEmptyResponsesAssistantMessageRecoveryRule(opts: {
+  enabled?: () => boolean;
+  onRetry?: RecoveryRule['onRetry'];
+  threadIdHeaders?: readonly string[];
+} = {}): RecoveryRule {
+  return {
+    id: 'empty_responses_assistant_message',
+    enabled: opts.enabled ?? (() => true),
+    statusCodes: [400, 422, 500],
+    boundedErrorBody: true,
+    matches: (text) => EMPTY_RESPONSES_ASSISTANT_RE.test(text),
+    strip: stripEmptyResponsesAssistantMessagesFromBody,
+    useUpstreamModel: true,
+    applyOnUnmatchedRetry: false,
+    allowExtraRules: false,
+    onRetry: opts.onRetry,
+    threadIdHeaders: opts.threadIdHeaders,
+  };
+}
+
+export function createEmptyResponsesAssistantOpaque500RecoveryRule(opts: {
+  enabled?: () => boolean;
+  onRetry?: RecoveryRule['onRetry'];
+  threadIdHeaders?: readonly string[];
+} = {}): RecoveryRule {
+  return {
+    id: 'empty_responses_assistant_opaque_500',
+    enabled: opts.enabled ?? (() => true),
+    statusCodes: [500],
+    boundedErrorBody: true,
+    matches: (text) => !OPAQUE_500_NON_HISTORY_ERROR_RE.test(text),
+    strip: stripEmptyResponsesAssistantMessagesFromBody,
+    useUpstreamModel: true,
+    applyOnUnmatchedRetry: false,
+    allowExtraRules: false,
     onRetry: opts.onRetry,
     threadIdHeaders: opts.threadIdHeaders,
   };
