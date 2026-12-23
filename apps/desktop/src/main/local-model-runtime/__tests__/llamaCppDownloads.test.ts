@@ -13,6 +13,7 @@ import {
   resolveHfRepository as resolveRepository,
 } from '../llamaCppDownloads.js';
 import { validLlamaCppFile, validLlamaCppRepo } from '../../../shared/llamaCpp.js';
+import { probeWindowsAcceleration } from '../windowsGpuProbe.js';
 
 import { createDownloader } from '../../downloader/service.js';
 const ports = { fetch: (input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, init), transfer: createDownloader() };
@@ -587,5 +588,73 @@ describe('managed llama.cpp downloads', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('NVIDIA N1X under x64 emulation', () => {
+  const N1X_128GB_NVIDIA_SMI = [
+    '+-----------------------------------------------------------------------------------------+',
+    '| NVIDIA-SMI 621.47                 KMD Version: 621.47        CUDA UMD Version: 13.5     |',
+    '+-----------------------------------------+------------------------+----------------------+',
+    '| GPU  Name                  Driver-Model | Bus-Id          Disp.A | Volatile Uncorr. ECC |',
+    '|   0  NVIDIA RTX Spark N1X (61...  WDDM  |   0000000F:01:00.0  On |                  N/A |',
+    '| N/A   N/A    P8              1W /  N/A  |    2333MiB /  64000MiB |      N/A      Default |',
+    '+-----------------------------------------+------------------------+----------------------+',
+    '|   1  NVIDIA NPU                    MCDM |                    N/A |                  N/A |',
+    '| N/A   N/A    N/A            N/A /  N/A  |      Not Supported     |      N/A          N/A |',
+    '|                                         |                        |             Disabled |',
+    '+-----------------------------------------+------------------------+----------------------+',
+  ].join('\r\n');
+  const githubAsset = (tag: string, name: string, fill: string) => ({
+    name,
+    browser_download_url: `https://github.com/ggml-org/llama.cpp/releases/download/${tag}/${name}`,
+    digest: `sha256:${fill.repeat(64)}`,
+    size: 100,
+  });
+  const release = (tag: string) => ({
+    tag_name: tag,
+    assets: [
+      githubAsset(tag, `llama-${tag}-bin-win-cpu-x64.zip`, 'a'),
+      githubAsset(tag, `llama-${tag}-bin-win-cpu-arm64.zip`, 'b'),
+      githubAsset(tag, `llama-${tag}-bin-win-vulkan-arm64.zip`, 'c'),
+      githubAsset(tag, `llama-${tag}-bin-win-cuda-12.4-arm64.zip`, 'd'),
+      githubAsset(tag, `cudart-llama-bin-win-cuda-12.4-arm64.zip`, 'e'),
+      githubAsset(tag, `llama-${tag}-bin-win-cuda-13.5-arm64.zip`, 'f'),
+      githubAsset(tag, `cudart-llama-bin-win-cuda-13.5-arm64.zip`, '0'),
+    ],
+  });
+
+  it('picks the CUDA 13.5 ARM64 build from real N1X nvidia-smi output and ignores the NPU row', async () => {
+    const existing = new Set(['C:\\Windows\\System32\\nvidia-smi.exe']);
+    const probeAcceleration = (signal: AbortSignal) =>
+      probeWindowsAcceleration(signal, {
+        platform: 'win32',
+        env: { SystemRoot: 'C:\\Windows', ProgramFiles: 'C:\\Program Files' },
+        fileExists: async (file) => existing.has(file),
+        exec: async () => ({ stdout: N1X_128GB_NVIDIA_SMI }),
+      });
+    const fetchMock = vi.fn(async () =>
+      Response.json([release('b13642'), release('b13641'), release('b13640')]),
+    );
+    const picked = await resolveLlamaCppRelease(
+      new AbortController().signal,
+      { ...ports, fetch: fetchMock, probeAcceleration },
+      { platform: 'win32', arch: 'arm64' },
+    );
+    expect(picked).toMatchObject({
+      version: 'b13642',
+      name: 'llama-b13642-bin-win-cuda-13.5-arm64.zip',
+      backend: 'cuda',
+    });
+    expect(picked.companions?.map((item) => item.name)).toEqual([
+      'cudart-llama-bin-win-cuda-13.5-arm64.zip',
+    ]);
+
+    const emulatedBefore = await resolveLlamaCppRelease(
+      new AbortController().signal,
+      { ...ports, fetch: fetchMock, probeAcceleration },
+      { platform: 'win32', arch: 'x64' },
+    );
+    expect(emulatedBefore.name).toBe('llama-b13642-bin-win-cpu-x64.zip');
   });
 });

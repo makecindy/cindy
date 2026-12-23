@@ -50,6 +50,7 @@ function hangingPull(signal?: AbortSignal) {
 describe('local model pull state machine', () => {
   it('returns no recommendation when only unvalidated candidates fit', () => {
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       platform: 'darwin',
       arch: 'arm64',
       totalmem: () => 16 * 1024 ** 3,
@@ -61,6 +62,7 @@ describe('local model pull state machine', () => {
   it('reads the latest accepted catalog and observes recommendation withdrawal', () => {
     let snapshot: unknown = { version: 1, models: [], featuredIds: [] };
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       platform: 'darwin',
       arch: 'arm64',
       totalmem: () => 16 * 1024 ** 3,
@@ -90,6 +92,7 @@ describe('local model pull state machine', () => {
       hangingPull(signal),
     );
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull,
       pausedPullStore: memoryPausedStore(),
       fetchImpl: async () => new Response(JSON.stringify({ models: [] })),
@@ -118,6 +121,7 @@ describe('local model pull state machine', () => {
       throw new Error('should not pull');
     });
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull,
       fetchImpl: async (url) => {
         if (String(url).includes('/api/tags')) {
@@ -135,6 +139,7 @@ describe('local model pull state machine', () => {
       hangingPull(signal),
     );
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull,
       pausedPullStore: memoryPausedStore(),
       fetchImpl: async () => new Response(JSON.stringify({ models: [] })),
@@ -155,6 +160,7 @@ describe('local model pull state machine', () => {
       throw new Error('should not pull');
     });
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull,
       fetchImpl: async (url) => {
         if (String(url).includes('/api/tags')) {
@@ -183,6 +189,7 @@ describe('local model pull state machine', () => {
       });
     });
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull,
       pausedPullStore: memoryPausedStore(),
       fetchImpl: async () => new Response(JSON.stringify({ models: [] })),
@@ -206,6 +213,7 @@ describe('local model pull state machine', () => {
       });
     });
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull,
       deleteModel,
       purgeCancelledPull,
@@ -235,6 +243,7 @@ describe('local model pull state machine', () => {
     );
     let installed: Array<{ name: string }> = [];
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull,
       deleteModel,
       purgeCancelledPull,
@@ -271,6 +280,7 @@ describe('local model pull state machine', () => {
       hangingPull(signal),
     );
     const first = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull,
       pausedPullStore,
       fetchImpl: async () => new Response(JSON.stringify({ models: [] })),
@@ -282,6 +292,7 @@ describe('local model pull state machine', () => {
     const deleteModel = vi.fn(async () => undefined);
     const purgeCancelledPull = vi.fn(async () => undefined);
     const second = createLocalModelService({
+      gpuMemory: async () => undefined,
       pausedPullStore,
       deleteModel,
       purgeCancelledPull,
@@ -306,6 +317,7 @@ describe('local model pull state machine', () => {
   it('keeps an in-flight pull after the process restarts', async () => {
     const pausedPullStore = memoryPausedStore();
     const first = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull: vi.fn((_name: string, _onEvent: unknown, signal?: AbortSignal) =>
         hangingPull(signal),
       ),
@@ -319,6 +331,7 @@ describe('local model pull state machine', () => {
     });
 
     const second = createLocalModelService({
+      gpuMemory: async () => undefined,
       pausedPullStore,
       fetchImpl: async () => new Response(JSON.stringify({ models: [] })),
     });
@@ -353,6 +366,7 @@ describe('local model pull state machine', () => {
       },
     );
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull,
       deleteModel,
       purgeCancelledPull,
@@ -400,6 +414,7 @@ describe('local model pull state machine', () => {
       },
     );
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull,
       purgeCancelledPull,
       waitForCancelledBlobs: async () => undefined,
@@ -431,6 +446,7 @@ describe('local model pull state machine', () => {
     const purgeCancelledPull = vi.fn(async () => undefined);
     const pausedPullStore = memoryPausedStore();
     const first = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull: vi.fn((_name: string, _onEvent: unknown, signal?: AbortSignal) =>
         hangingPull(signal),
       ),
@@ -442,6 +458,7 @@ describe('local model pull state machine', () => {
     await pulling.catch(() => undefined);
 
     const second = createLocalModelService({
+      gpuMemory: async () => undefined,
       pausedPullStore,
       deleteModel,
       purgeCancelledPull,
@@ -478,6 +495,7 @@ describe('local model pull state machine', () => {
       },
     );
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull,
       pausedPullStore,
       fetchImpl: async () => new Response(JSON.stringify({ models: [] })),

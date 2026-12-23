@@ -13,7 +13,7 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js'
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
-import { createLlamaCppService } from '../../../desktop/src/main/local-model-runtime/llamaCppService.js';
+import { createLlamaCppService, type LlamaCppRuntimeHost } from '../../../desktop/src/main/local-model-runtime/llamaCppService.js';
 import { assertManagedLlamaCppProvider } from '../../../desktop/src/main/local-model-runtime/managedLlamaCppProvider.js';
 import { llamaCppPlatform } from '../../../desktop/src/main/local-model-runtime/llamaCppDownloads.js';
 import { MANAGED_LLAMACPP_PROVIDER_ID, type LlamaCppSnapshot } from '../../../desktop/src/shared/llamaCpp.js';
@@ -34,7 +34,7 @@ const model = Buffer.from('inert fixture');
 const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 const entries = HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('maker:llamacpp:') && !entry.channel.endsWith(':files'));
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, runtimeHost?: LlamaCppRuntimeHost) {
   const profileDir = await fs.mkdtemp(path.join(tmpdir(), 'llama-windows-'));
   const layout = hostRuntimeLayout();
   const owner = { dataOwnerId: 'test', ownerGeneration: 1 };
@@ -61,7 +61,7 @@ async function fixture(t: TestContext) {
     gate: async (_signal: AbortSignal) => {}, archive: Buffer.from('archive'),
   };
   const assertWritable = () => { if (state.held) throw Error('held'); };
-  const suffix = llamaCppPlatform(process.platform, process.arch);
+  const suffix = llamaCppPlatform(process.platform, runtimeHost?.arch() ?? process.arch);
   const name = 'llama-b123-bin-' + suffix;
   const assetUrl = 'https://github.com/ggml-org/llama.cpp/releases/download/b123/' + name;
   const config = { list: async (options: { assertWritable(): void }) => options.assertWritable() };
@@ -75,7 +75,7 @@ async function fixture(t: TestContext) {
   }), {
     createService: () => {
       state.services++;
-      return createLlamaCppService(profileDir, undefined, assertManagedLlamaCppProvider, port);
+      return createLlamaCppService(profileDir, undefined, assertManagedLlamaCppProvider, port, undefined, runtimeHost);
     },
     downloads: check => ({
       fetch: async url => {
@@ -212,6 +212,57 @@ test('the same proxy installs a synthetic archive, starts a loopback fixture and
   await first.call('stop');
   assert.equal((await first.status()).running, false);
   assert.equal(state.services, 1);
+});
+
+test('a runtime replacement keeps the old server for model turns until the switch', {
+  timeout: 25_000, skip: process.platform === 'win32' && 'the loopback server fixture is a POSIX script',
+}, async t => {
+  const probed: string[] = [];
+  const emulated: LlamaCppRuntimeHost = {
+    platform: 'win32',
+    arch: () => 'arm64',
+    binaryArch: async binary => {
+      if (!probed.includes(binary)) probed.push(binary);
+      return probed.indexOf(binary) === 0 ? 'x64' : 'arm64';
+    },
+  };
+  const { state, runtime, executor, first, profileDir, releasePort } = await fixture(t, emulated);
+  const script = 'llama-server';
+  const archive = path.join(profileDir, 'synthetic.tar');
+  await fs.writeFile(path.join(profileDir, script), '#!' + process.execPath +
+    "\nrequire('node:http').createServer((_,r)=>r.end('ok')).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1')\n");
+  execFileSync('/usr/bin/tar', ['-cf', archive, '-C', profileDir, script]);
+  state.archive = await fs.readFile(archive);
+  await first.call('install');
+  await first.call('download', input);
+  executor.onExecutorAttach({ id: 'test', pid: process.pid });
+  await releasePort();
+  await first.call('start');
+  assert.equal((await first.status()).runtimeUpgrade, 'nativeArch');
+
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  state.gate = async () => {
+    entered.resolve();
+    await resume.promise;
+  };
+  const replacing = first.call('install');
+  try {
+    await Promise.race([entered.promise, replacing.then(() => assert.fail('replacement finished before the gate'))]);
+    await runtime.preflight({ providerId: MANAGED_LLAMACPP_PROVIDER_ID, remoteHostId: null });
+    assert.equal((await first.status()).running, true);
+    await assert.rejects(first.call('start'), /BUSY/);
+  } finally {
+    resume.resolve();
+  }
+  await replacing;
+  const replaced = await first.status();
+  assert.equal(replaced.running, false);
+  assert.equal(replaced.runtimeUpgrade, undefined);
+  assert.equal(replaced.models.length, 1);
+  await runtime.preflight({ providerId: MANAGED_LLAMACPP_PROVIDER_ID, remoteHostId: null });
+  assert.equal((await first.status()).running, true);
+  await first.call('stop');
 });
 
 for (const event of ['cancel', 'close', 'disconnect', 'shutdown', 'hold', 'switch'] as const) {

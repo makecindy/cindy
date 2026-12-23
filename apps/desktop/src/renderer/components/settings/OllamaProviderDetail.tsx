@@ -13,6 +13,7 @@ import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type {
   CuratedOllamaModel,
+  LocalHostHardware,
   LocalInstalledModel,
   LocalModelPullProgress,
   LocalRecommendReason,
@@ -26,6 +27,7 @@ import {
   normalizeOllamaPullName,
   ollamaModelRefsEqual,
   pullDownloadProgress,
+  usesSystemMemoryOverflow,
 } from '../../../shared/localModelRuntime';
 import { DownloadMeter } from '@/components/ui/download-meter';
 import { Spinner } from '@/components/ui/spinner';
@@ -33,10 +35,12 @@ import { LocalOllamaInstall, offersManagedOllamaInstall } from './LocalOllamaIns
 import { LocalPackagingTag } from './LocalPackagingTag';
 import {
   LocalDownloadActions,
+  LocalHostProfile,
   LocalModelCard,
   LocalModelDownloadButton,
   LocalModelBrowser,
   LocalModelManualDownload,
+  SystemMemoryOverflowNote,
   localModelBrowserItems,
 } from './LocalModelDownloadUI';
 import { useProvidersPageApi } from './providersPageApi';
@@ -117,6 +121,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
   const [memoryGb, setMemoryGb] = useState(0);
   const [recommendReason, setRecommendReason] = useState<LocalRecommendReason>('unknown');
   const [appleSilicon, setAppleSilicon] = useState(false);
+  const [hardware, setHardware] = useState<LocalHostHardware | undefined>(undefined);
   const [query, setQuery] = useState('');
   const [libraryName, setLibraryName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -183,6 +188,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     setMemoryGb(result.memoryGb ?? 0);
     setRecommendReason(result.recommendReason ?? 'unknown');
     setAppleSilicon(result.appleSilicon === true);
+    setHardware(result.hardware);
     replaceListedPulls(result.pulls ?? [], since, finished);
     if (result.catalogDirty) onChanged();
   }, [onChanged, pageApi, replaceListedPulls]);
@@ -367,7 +373,9 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     const pulling = Boolean(pull && pull.phase !== 'error' && (!pull.done || pull.phase === 'paused'));
     const failed = !installed && pull?.phase === 'error';
     if (!searching && installed && !pulling) return null;
-    const lowMemory = memoryGb > 0 && memoryGb < entry.minUnifiedMemoryGb;
+    const overflow = usesSystemMemoryOverflow(hardware, memoryGb, entry.minUnifiedMemoryGb);
+    const reachableGb = hardware?.overflowGb ?? memoryGb;
+    const lowMemory = reachableGb > 0 && reachableGb < entry.minUnifiedMemoryGb;
     const badge =
       !searching && featured[0]?.id === entry.id
         ? t('settings.providers.local.bestForYou')
@@ -394,11 +402,12 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
                 },
               )}
             </span>
+            {overflow && hardware && <SystemMemoryOverflowNote hardware={hardware} />}
             {lowMemory && (
               <span className="text-11" style={{ color: 'var(--error-flat)' }}>
                 {t('settings.providers.local.memoryWarning', {
                   need: entry.minUnifiedMemoryGb,
-                  have: memoryGb,
+                  have: reachableGb,
                 })}
               </span>
             )}
@@ -471,16 +480,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
         renderCard={renderCatalogCard}
         summary={
           <>
-            <span className="text-12" style={{ color: 'var(--text-tertiary)' }}>
-              {memoryGb > 0
-                ? t(
-                    appleSilicon
-                      ? 'settings.providers.local.hostProfileApple'
-                      : 'settings.providers.local.hostProfileGeneric',
-                    { memory: memoryGb },
-                  )
-                : t('settings.providers.local.hostProfileUnknown')}
-            </span>
+            <LocalHostProfile memoryGb={memoryGb} appleSilicon={appleSilicon} hardware={hardware} />
             <span className="text-12 leading-snug" style={{ color: 'var(--text-secondary)' }}>
               {t(
                 featured.length > 0

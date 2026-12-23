@@ -4471,7 +4471,11 @@
         "manageRuntime": "理服務",
         "restartHint": "取下模型或改上下文後，於「理服務」中重啟以套其變更。重啟將斷方生之內容。",
         "applyModels": "用已取模型",
-        "startOnUse": "需時方啟"
+        "startOnUse": "需時方啟",
+        "nativeArch": {
+          "description": "此機用 ARM64 處理器，而所裝 llama.cpp 乃 x64 版，唯經系統轉譯於 CPU 上運行。易為 ARM64 版，遇相容之顯卡則借其加速。已下之模型皆存，換畢之時，進行中之生成將止。",
+          "action": "易為 ARM64 版"
+        }
       },
       "catalogRecovery": {
         "pending": "模型之設尚未就緒，請稍後重載模型。",
@@ -5437,6 +5441,7 @@
         "hostProfileApple": "Apple 晶片 · 統一記憶體約 {{memory}} GB",
         "hostProfileGeneric": "記憶體約 {{memory}} GB",
         "hostProfileUnknown": "此機記憶體幾何，尚未能知",
+        "hostProfileNvidiaUnified": "{{gpu}} · 預設顯示記憶體約 {{vram}} GB（據此而薦）· 系統可見記憶體約 {{system}} GB",
         "bestForYou": "以能薦",
         "alsoCoding": "以速備",
         "packaging": {
@@ -5459,6 +5464,7 @@
         "searchResults": "所尋之果",
         "moreModels": "他選模型",
         "memoryWarning": "未及估算之記憶體門檻（需 {{need}} GB，此機約 {{have}} GB）",
+        "systemMemoryOverflow": "逾預設顯示記憶體，須借系統記憶體（合計約 {{total}} GB），能否載入、生成速度幾何，尚待實測",
         "manualDownload": "親手取下",
         "manualDownloadPlaceholder": "Ollama 庫名或 Hugging Face 連結",
         "invalidLibraryName": "請書 Ollama 庫名，或貼 huggingface.co 上之模型頁連結",

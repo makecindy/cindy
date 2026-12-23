@@ -51,6 +51,7 @@ describe('owner change during pull', () => {
     'retains client Qwen capabilities after curation withdrawal: %s',
     async (name) => {
       const service = createLocalModelService({
+        gpuMemory: async () => undefined,
         fetchImpl: readyFetch([name]),
         getLocalCatalog: () => ({ version: 1, models: [], featuredIds: [] }),
       });
@@ -73,6 +74,7 @@ describe('owner change during pull', () => {
 
   it('does not upsert or import a pull finished after the account switched', async () => {
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       streamPull: async () => undefined,
       pausedPullStore: {
         read: async () => null,
@@ -115,6 +117,7 @@ describe('owner change during pull', () => {
   it('does not recreate a deleted managed Ollama provider just by listing tags', async () => {
     vi.mocked(readManagedOllamaProvider).mockResolvedValueOnce(null);
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       fetchImpl: readyFetch(),
     });
     await service.list();
@@ -123,6 +126,7 @@ describe('owner change during pull', () => {
 
   it('does not import tags after the account switched during list', async () => {
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       fetchImpl: readyFetch(),
     });
     await service.list({
@@ -134,6 +138,7 @@ describe('owner change during pull', () => {
 
   it('passes the captured owner into legacy migration during list', async () => {
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       fetchImpl: readyFetch(),
     });
     await service.list({

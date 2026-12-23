@@ -4471,7 +4471,11 @@
         "manageRuntime": "서비스 관리",
         "restartHint": "모델을 다운로드하거나 컨텍스트를 변경한 후에는 ‘서비스 관리’에서 다시 시작해야 변경 사항이 적용됩니다. 다시 시작하면 진행 중인 생성이 중단됩니다.",
         "applyModels": "다운로드한 모델 사용",
-        "startOnUse": "사용 시 시작"
+        "startOnUse": "사용 시 시작",
+        "nativeArch": {
+          "description": "이 컴퓨터는 ARM64 프로세서를 사용하지만, 설치된 llama.cpp는 x64 빌드라 시스템 에뮬레이션을 거쳐 CPU에서만 실행됩니다. ARM64 빌드로 전환하면 호환되는 GPU가 감지될 때 GPU 가속을 사용합니다. 다운로드한 모델은 그대로 유지됩니다. 전환이 끝나면 진행 중인 생성은 중단됩니다.",
+          "action": "ARM64 빌드로 전환"
+        }
       },
       "catalogRecovery": {
         "pending": "모델 설정이 아직 준비되지 않았습니다. 잠시 후 모델을 다시 불러오세요.",
@@ -5437,6 +5441,7 @@
         "hostProfileApple": "Apple 칩 · 통합 메모리 약 {{memory}}GB",
         "hostProfileGeneric": "메모리 약 {{memory}}GB",
         "hostProfileUnknown": "이 컴퓨터의 메모리를 아직 확인할 수 없습니다",
+        "hostProfileNvidiaUnified": "{{gpu}} · 기본 VRAM 약 {{vram}}GB(추천 기준) · 인식된 시스템 메모리 약 {{system}}GB",
         "bestForYou": "성능 추천",
         "alsoCoding": "속도 대안",
         "packaging": {
@@ -5459,6 +5464,7 @@
         "searchResults": "검색 결과",
         "moreModels": "다른 후보 모델",
         "memoryWarning": "추정 메모리 기준 미만({{need}} GB, 이 기기 약 {{have}} GB)",
+        "systemMemoryOverflow": "기본 VRAM을 넘어 시스템 메모리를 함께 사용합니다(합계 약 {{total}}GB). 로드 가능 여부와 속도는 아직 검증되지 않았습니다",
         "manualDownload": "수동 다운로드",
         "manualDownloadPlaceholder": "Ollama 라이브러리 이름 또는 Hugging Face URL",
         "invalidLibraryName": "Ollama 라이브러리 이름을 입력하거나 huggingface.co 모델 페이지 URL을 붙여넣으세요",

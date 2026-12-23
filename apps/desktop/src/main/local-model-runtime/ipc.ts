@@ -24,6 +24,8 @@ import { onQuit } from '../lifecycle.js';
 import { markManagedOllamaRemoved, type ManagedEnsureResult } from './managedOllamaProvider.js';
 import { registerManagedSidecarQuitHook } from './ollamaSidecar.js';
 import { registerLlamaCppHandlers } from './llamaCppIpc.js';
+import { localGpuMemory } from './localHostGpu.js';
+import { localRuntimeArch } from './runtimeArch.js';
 
 function requirePullName(name: unknown): string {
   const pullName = typeof name === 'string' ? normalizeOllamaPullName(name) : null;
@@ -66,6 +68,8 @@ export function registerLocalModelHandlers(
     refreshCatalog: deps.refreshCatalog,
     broadcastChanged: deps.broadcastChanged,
     currentOwnerSession: deps.currentOwnerSession,
+    gpuMemory: () => localGpuMemory(),
+    arch: () => localRuntimeArch(),
   });
   const service =
     deps.service ??
@@ -75,6 +79,7 @@ export function registerLocalModelHandlers(
       onPullProgress: deps.broadcastPullProgress,
       onInstallProgress: deps.broadcastInstallProgress,
       userDataDir: deps.userDataDir,
+      gpuMemory: () => localGpuMemory(),
     });
   registerManagedSidecarQuitHook((stop) => onQuit('ollama-sidecar', stop, 'sync'));
 
@@ -109,6 +114,7 @@ export function registerLocalModelHandlers(
       memoryGb: number;
       recommendReason: import('../../shared/localModelRuntime.js').LocalRecommendReason;
       appleSilicon: boolean;
+      hardware?: import('../../shared/localModelRuntime.js').LocalHostHardware;
       pull: LocalModelPullProgress | null;
       pulls: LocalModelPullProgress[];
       pausedPull: LocalModelPullProgress | null;

@@ -34,6 +34,7 @@ describe('Ollama list refresh convergence', () => {
   };
   const makeService = () =>
     createLocalModelService({
+      gpuMemory: async () => undefined,
       platform: 'darwin',
       arch: 'arm64',
       totalmem: () => 128 * 1024 ** 3,
@@ -207,4 +208,52 @@ describe('Ollama list refresh convergence', () => {
       expect(updateCustomProvider).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe('Ollama recommendations on NVIDIA unified memory', () => {
+  it('recommends by the probed default VRAM and reports the basis', async () => {
+    const gpuMemory = vi.fn(async () => ({
+      kind: 'nvidia-unified' as const,
+      name: 'NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU)',
+      dedicatedBytes: 64000 * 1024 ** 2,
+    }));
+    const service = createLocalModelService({
+      platform: 'win32',
+      arch: 'arm64',
+      totalmem: () => Math.round(63.6 * 1024 ** 3),
+      gpuMemory,
+      fetchImpl: async () => {
+        throw new TypeError('fetch failed');
+      },
+    });
+    const result = await service.list();
+    expect(gpuMemory).toHaveBeenCalled();
+    expect(result.memoryGb).toBe(64);
+    expect(result.hardware).toEqual({
+      kind: 'nvidia-unified',
+      gpuName: 'NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU)',
+      dedicatedGb: 62.5,
+      systemGb: 64,
+      overflowGb: 128,
+    });
+    expect(result.featured[0]?.libraryName).toBe('qwen3.8:27b');
+    expect(service.recommend()?.id).toBe('qwen3.8:27b');
+  });
+
+  it('keeps the system-memory basis when the probe fails', async () => {
+    const service = createLocalModelService({
+      platform: 'win32',
+      arch: 'arm64',
+      totalmem: () => Math.round(63.6 * 1024 ** 3),
+      gpuMemory: async () => {
+        throw new Error('nvidia-smi unavailable');
+      },
+      fetchImpl: async () => {
+        throw new TypeError('fetch failed');
+      },
+    });
+    const result = await service.list();
+    expect(result.memoryGb).toBe(63);
+    expect(result).not.toHaveProperty('hardware');
+  });
 });

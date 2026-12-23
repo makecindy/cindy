@@ -4601,7 +4601,11 @@
         "manageRuntime": "Gérer le service",
         "restartHint": "Après avoir téléchargé des modèles ou modifié le contexte, utilisez Gérer le service pour redémarrer et appliquer les modifications. Le redémarrage interrompt les générations en cours.",
         "applyModels": "Utiliser les modèles téléchargés",
-        "startOnUse": "Démarre si nécessaire"
+        "startOnUse": "Démarre si nécessaire",
+        "nativeArch": {
+          "description": "Cet ordinateur est équipé d’un processeur ARM64, mais le llama.cpp installé est la version x64, qui s’exécute sur le CPU via l’émulation du système. Passez à la version ARM64 pour utiliser l’accélération GPU lorsqu’un GPU compatible est détecté. Les modèles téléchargés sont conservés. Toute génération en cours s’arrête à la fin du changement.",
+          "action": "Passer à la version ARM64"
+        }
       },
       "catalogRecovery": {
         "pending": "Les paramètres des modèles ne sont pas encore prêts. Patientez un instant, puis rechargez les modèles.",
@@ -5576,6 +5580,7 @@
         "hostProfileApple": "Apple silicon · environ {{memory}} Go de mémoire unifiée",
         "hostProfileGeneric": "Environ {{memory}} Go de mémoire",
         "hostProfileUnknown": "La mémoire de cet ordinateur n'est pas encore disponible",
+        "hostProfileNvidiaUnified": "{{gpu}} · environ {{vram}} Go de VRAM par défaut (base de la recommandation) · environ {{system}} Go de mémoire système visible",
         "bestForYou": "Le plus puissant",
         "alsoCoding": "Alternative rapide",
         "packaging": {
@@ -5598,6 +5603,7 @@
         "searchResults": "Résultats de recherche",
         "moreModels": "Autres modèles candidats",
         "memoryWarning": "En dessous du seuil de mémoire estimé ({{need}} Go ; cet ordinateur dispose d'environ {{have}} Go)",
+        "systemMemoryOverflow": "Dépasse la VRAM par défaut et utilise la mémoire système (environ {{total}} Go au total) ; le chargement et la vitesse n'ont pas encore été testés",
         "manualDownload": "Téléchargement manuel",
         "manualDownloadPlaceholder": "Nom dans la bibliothèque Ollama ou URL Hugging Face",
         "invalidLibraryName": "Saisissez un nom de la bibliothèque Ollama, ou collez l'URL d'une page de modèle huggingface.co",

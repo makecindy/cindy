@@ -13,13 +13,20 @@ import { onQuit } from '../lifecycle.js';
 import type { LocalModelHandlerDeps } from './ipc.js';
 import { getManagedLlamaCppService, type LlamaCppService } from './llamaCppService.js';
 import { resolveHfRepository } from './llamaCppDownloads.js';
+import type { LocalGpuMemory } from '../../shared/localModelRuntime.js';
 
 export function registerLlamaCppHandlers(
   registry: IpcHandlerRegistry,
   deps: Pick<
     LocalModelHandlerDeps,
     'assertTrustedSender' | 'refreshCatalog' | 'broadcastChanged' | 'currentOwnerSession'
-  > & { userDataDir: string; service?: LlamaCppService; getLocalCatalog?: () => unknown },
+  > & {
+    userDataDir: string;
+    service?: LlamaCppService;
+    getLocalCatalog?: () => unknown;
+    gpuMemory: () => Promise<LocalGpuMemory | undefined>;
+    arch: () => string;
+  },
 ) {
   const downloads = { fetch: outboundFetch, transfer: createDownloader() };
   const service = deps.service ?? getManagedLlamaCppService(deps.userDataDir);

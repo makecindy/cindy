@@ -40,6 +40,9 @@ import {
   selectGgufShards,
 } from './llamaCppDownloads.js';
 import { windowsTarBin } from './windowsTarBin.js';
+import { localRuntimeArch, machineArch, readPeMachine } from './runtimeArch.js';
+import { createLogger } from '../logger.js';
+import { replaceFile } from '../utils/replaceFile.js';
 import {
   createDownloadProgressReporter,
   type DownloadProgressReporter,
@@ -57,6 +60,21 @@ import {
 type Writer = <T>(operation: () => Promise<T>) => Promise<T>;
 const direct: Writer = operation => operation();
 const exec = promisify(execFile);
+const log = createLogger('llamacpp-runtime');
+const RETIRABLE_RUNTIME_DIR = /^[A-Za-z0-9.]+-install-[A-Za-z0-9]+$/;
+const LLAMACPP_START_DEADLINE_MS = 120_000;
+
+export interface LlamaCppRuntimeHost {
+  platform: NodeJS.Platform;
+  arch: () => string;
+  binaryArch: (binary: string) => Promise<string | null>;
+}
+
+const defaultRuntimeHost: LlamaCppRuntimeHost = {
+  platform: process.platform,
+  arch: localRuntimeArch,
+  binaryArch: async (binary) => machineArch(await readPeMachine(binary)),
+};
 function isMissingOrCorruptRecord(error: unknown): boolean {
   return error instanceof SyntaxError || (error as NodeJS.ErrnoException)?.code === 'ENOENT';
 }
@@ -90,6 +108,7 @@ export function createLlamaCppService(
   validateConnection: () => Promise<void> = async () => {},
   port: number = LLAMACPP_MANAGED_PORT,
   windowsRecovery?: ReturnType<typeof createWindowsLlamaRecovery>,
+  runtimeHost: LlamaCppRuntimeHost = defaultRuntimeHost,
 ) {
   const origin = `http://127.0.0.1:${port}`;
   const root = path.join(userDataDir, 'llamacpp-runtime');
@@ -106,8 +125,9 @@ export function createLlamaCppService(
   let ownerProof: ReviewOwnerLivenessHandle | undefined;
   let disposing = false;
   let stopping: Promise<void> | undefined;
+  const binaryArchProbes = new Map<string, Promise<string | null>>();
 
-  async function installed(): Promise<{ binary: string; version: string } | undefined> {
+  async function installed(): Promise<{ binary: string; version: string; backend?: string } | undefined> {
     try {
       const saved = JSON.parse(await readFile(path.join(root, 'current.json'), 'utf8'));
       if (typeof saved?.binary !== 'string' || typeof saved?.version !== 'string') return;
@@ -116,10 +136,38 @@ export function createLlamaCppService(
       const physicalRoot = await realpath(root);
       const target = await realpath(binary);
       if (!target.startsWith(physicalRoot + path.sep)) throw new Error('RUNTIME_OWNED_ELSEWHERE');
-      return { binary, version: saved.version };
+      const backend = typeof saved.backend === 'string' && /^[a-z0-9.-]{1,32}$/.test(saved.backend)
+        ? saved.backend
+        : undefined;
+      return { binary, version: saved.version, ...(backend ? { backend } : {}) };
     } catch (error) {
       if (isMissingOrCorruptRecord(error)) return;
       throw error;
+    }
+  }
+  async function runtimeUpgrade(binary: string): Promise<'nativeArch' | undefined> {
+    if (runtimeHost.platform !== 'win32' || runtimeHost.arch() !== 'arm64') return;
+    let probe = binaryArchProbes.get(binary);
+    if (!probe) {
+      probe = runtimeHost.binaryArch(binary).catch((error: unknown) => {
+        log.warn('llama.cpp runtime architecture probe failed', {
+          code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN',
+        });
+        return null;
+      });
+      binaryArchProbes.set(binary, probe);
+    }
+    return (await probe) === 'x64' ? 'nativeArch' : undefined;
+  }
+  async function retireRuntime(binary: string, keep: string): Promise<void> {
+    const dir = path.relative(root, binary).split(path.sep)[0];
+    if (!dir || dir === keep || !RETIRABLE_RUNTIME_DIR.test(dir)) return;
+    try {
+      await rm(path.join(root, dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (error) {
+      log.warn('retiring previous llama.cpp runtime failed', {
+        code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN',
+      });
     }
   }
   async function models(): Promise<LlamaCppModel[]> {
@@ -168,9 +216,11 @@ export function createLlamaCppService(
       } catch {
       }
     }
+    const upgrade = runtime ? await runtimeUpgrade(runtime.binary) : undefined;
     return {
       installed: !!runtime,
-      supported: !!llamaCppPlatform(process.platform, process.arch),
+      supported: !!llamaCppPlatform(process.platform, runtimeHost.arch()),
+      ...(upgrade ? { runtimeUpgrade: upgrade } : {}),
       running: child ? ready : externalHealthy,
       canManageRuntime: ready && !!child,
       canConfigure: !!child || externalOwner === 'ended',
@@ -315,8 +365,12 @@ export function createLlamaCppService(
   }
   async function install(ports: LlamaCppDownloadPorts, check?: () => void, lifetime?: AbortSignal): Promise<void> {
     return exclusive('install', async (signal) => {
-      if (await installed()) return;
-      const asset = await resolveLlamaCppRelease(signal, ports);
+      const previous = await installed();
+      if (previous && !(await runtimeUpgrade(previous.binary))) return;
+      const asset = await resolveLlamaCppRelease(signal, ports, {
+        platform: process.platform,
+        arch: runtimeHost.arch(),
+      });
       await mkdir(root, { recursive: true });
       const staging = await mkdtemp(path.join(root, 'install-'));
       let unpublished: string | undefined;
@@ -373,6 +427,10 @@ export function createLlamaCppService(
         commitTransfer(signal, check);
         await rename(unpacked, destination);
         unpublished = destination;
+        if (previous) {
+          commitTransfer(signal, check);
+          await stopAndWait();
+        }
         const manifest = path.join(root, 'current.json');
         await writeFile(
           path.join(staging, 'current.json'),
@@ -382,11 +440,17 @@ export function createLlamaCppService(
             ...(asset.backend ? { backend: asset.backend } : {}),
           }),
         );
+        const staged = path.join(staging, 'current.json');
         commitTransfer(signal, check);
-        await rm(manifest, { force: true });
-        commitTransfer(signal, check);
-        await rename(path.join(staging, 'current.json'), manifest);
+        if (previous) {
+          await replaceFile(staged, manifest);
+        } else {
+          await rm(manifest, { force: true });
+          commitTransfer(signal, check);
+          await rename(staged, manifest);
+        }
         unpublished = undefined;
+        if (previous) await retireRuntime(previous.binary, path.basename(destination));
       } finally {
         try {
           if (unpublished) await rm(unpublished, { recursive: true, force: true });
@@ -522,7 +586,7 @@ export function createLlamaCppService(
   }
   async function start(reload = false, assertWritable: () => void = () => {}, writer: Writer = direct, lifetime?: AbortSignal): Promise<void> {
     if (disposing || stopping) throw new Error('BUSY');
-    if (operation?.kind === 'download' && child && controller) {
+    if ((operation?.kind === 'download' || operation?.kind === 'install') && child && controller) {
       const signal = controller.signal;
       const running = child;
       if (child === running && (await reuseRuntime(reload, signal))) return;
@@ -622,8 +686,10 @@ export function createLlamaCppService(
               ready = false;
             }
           });
+          const startedAt = Date.now();
+          let lastHealth: number | 'unreachable' = 'unreachable';
           try {
-            for (let attempt = 0; attempt < 120; attempt++) {
+            while (Date.now() - startedAt < LLAMACPP_START_DEADLINE_MS) {
               signal.throwIfAborted();
               if (failed) throw new Error('START_FAILED');
               let healthy = false;
@@ -633,8 +699,10 @@ export function createLlamaCppService(
                   redirect: 'error',
                 });
                 await res.body?.cancel();
+                lastHealth = res.status;
                 healthy = res.ok;
               } catch {
+                lastHealth = 'unreachable';
               }
               signal.throwIfAborted();
               if (failed || child !== running) throw new Error('START_FAILED');
@@ -668,6 +736,10 @@ export function createLlamaCppService(
                   if (failed || child !== running) throw new Error('START_FAILED');
                   ownerProof = proof;
                   ready = true;
+                  log.info('llama.cpp server ready', {
+                    elapsedMs: Date.now() - startedAt,
+                    backend: runtime.backend ?? 'unknown',
+                  });
                   return;
                 } finally {
                   if (ownerProof !== proof) await proof.close();
@@ -675,6 +747,11 @@ export function createLlamaCppService(
               }
               await new Promise((resolve) => setTimeout(resolve, 250));
             }
+            log.warn('llama.cpp server did not become healthy before the start deadline', {
+              elapsedMs: Date.now() - startedAt,
+              lastHealth,
+              backend: runtime.backend ?? 'unknown',
+            });
             throw new Error('START_TIMEOUT');
           } catch (error) {
             await stopAndWait();

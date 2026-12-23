@@ -149,6 +149,35 @@ describe('llama.cpp uses the Ollama detail flow', () => {
     expect(maker.llamaCppInstall).toHaveBeenCalledOnce();
     expect(maker.llamaCppDownload).not.toHaveBeenCalled();
   });
+  it('offers the ARM64 replacement only when status reports an emulated runtime', async () => {
+    const maker = api(true);
+    maker.llamaCppStatus.mockResolvedValue({
+      installed: true,
+      supported: true,
+      running: false,
+      runtimeUpgrade: 'nativeArch',
+      models: [],
+      catalog,
+    });
+    render(<LlamaCppProviderDetail onChanged={() => {}} />);
+    expect(await screen.findByText('settings.providers.llamacpp.nativeArch.description')).toBeTruthy();
+    maker.llamaCppStatus.mockResolvedValue({
+      installed: true,
+      supported: true,
+      running: false,
+      models: [],
+      catalog,
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.providers.llamacpp.nativeArch.action' }),
+    );
+    await waitFor(() => expect(maker.llamaCppInstall).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(screen.queryByText('settings.providers.llamacpp.nativeArch.description')).toBeNull(),
+    );
+    expect(screen.queryByRole('button', { name: 'settings.providers.local.installInCindy' })).toBeNull();
+    expect(maker.llamaCppStart).not.toHaveBeenCalled();
+  });
   it('allows downloads while stopped without a manual startup step', async () => {
     const maker = api(true);
     maker.llamaCppStatus.mockResolvedValue({

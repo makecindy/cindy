@@ -14,7 +14,9 @@ import {
   LocalModelBrowser,
   LocalModelCard,
   LocalModelDownloadButton,
+  LocalHostProfile,
   LocalModelTag,
+  SystemMemoryOverflowNote,
   localModelBrowserItems,
 } from './LocalModelDownloadUI';
 
@@ -96,9 +98,14 @@ export function LlamaCppCandidates({
           packaging={<LocalModelTag>{variant.quantization}</LocalModelTag>}
           description={localModelDescription(entry.descriptions, i18n.resolvedLanguage ?? i18n.language)}
           details={
-            <span className="text-11" style={{ color: 'var(--text-tertiary)' }}>
-              {formatDownloadBytes(variant.sizeBytes)}
-            </span>
+            <>
+              <span className="text-11" style={{ color: 'var(--text-tertiary)' }}>
+                {formatDownloadBytes(variant.sizeBytes)}
+              </span>
+              {recommendation?.hardware && recommendation.overflowIds?.includes(entry.id) && (
+                <SystemMemoryOverflowNote hardware={recommendation.hardware} />
+              )}
+            </>
           }
           actions={
             current && !current.failed ? (
@@ -140,17 +147,12 @@ export function LlamaCppCandidates({
       renderCard={renderCard}
       summary={
         <>
-          <span className="text-12" style={{ color: 'var(--text-tertiary)' }}>
-            {recommendation?.memoryGb
-              ? t(
-                  recommendation.appleSilicon
-                    ? 'settings.providers.local.hostProfileApple'
-                    : 'settings.providers.local.hostProfileGeneric',
-                  { memory: recommendation.memoryGb },
-                )
-              : t('settings.providers.local.hostProfileUnknown')}
-            {recommendation?.chip ? ` · ${recommendation.chip}` : ''}
-          </span>
+          <LocalHostProfile
+            memoryGb={recommendation?.memoryGb ?? 0}
+            appleSilicon={recommendation?.appleSilicon === true}
+            hardware={recommendation?.hardware}
+            chip={recommendation?.chip}
+          />
           <span className="text-12 leading-snug" style={{ color: 'var(--text-secondary)' }}>
             {nextRecommendation
               ? t('settings.providers.llamacpp.recommendReason', { name: nextRecommendation.name })

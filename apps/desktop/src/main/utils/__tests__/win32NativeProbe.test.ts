@@ -156,6 +156,150 @@ describe('win32NativeProbe pure helpers', () => {
   });
 });
 
+describe('win32NativeProbe native machine detection', () => {
+  const fakeKernel32 = (handlers: {
+    isWow64Process2?: ((processMachine: Buffer, nativeMachine: Buffer) => number) | 'missing';
+    getMachineTypeAttributes?: ((machine: number, attributes: Buffer) => number) | 'missing';
+  }) =>
+    createWin32NativeProbe({
+      platform: 'win32',
+      loadKoffi: () => ({
+        sizeof: () => 8,
+        load: () => ({
+          func: (sig) => {
+            if (sig.includes('IsWow64Process2')) {
+              const handler = handlers.isWow64Process2;
+              if (handler === 'missing' || !handler) throw new Error('missing export');
+              return (_handle, processMachine, nativeMachine) =>
+                handler(processMachine as Buffer, nativeMachine as Buffer);
+            }
+            if (sig.includes('GetMachineTypeAttributes')) {
+              const handler = handlers.getMachineTypeAttributes;
+              if (handler === 'missing' || !handler) throw new Error('missing export');
+              return (machine, attributes) => handler(Number(machine), attributes as Buffer);
+            }
+            if (sig.includes('GetCurrentProcess')) return () => -1n;
+            if (sig.includes('GetLogicalDrives')) return () => 1 << 2;
+            return () => 1;
+          },
+        }),
+      }),
+    });
+
+  it('reports the ARM64 host machine to an x64 process running under emulation', () => {
+    const getMachineTypeAttributes = vi.fn(() => 0);
+    const probe = fakeKernel32({
+      isWow64Process2: (processMachine, nativeMachine) => {
+        processMachine.writeUInt16LE(0, 0);
+        nativeMachine.writeUInt16LE(0xaa64, 0);
+        return 1;
+      },
+      getMachineTypeAttributes,
+    });
+    expect(probe.readNativeMachine()).toBe(0xaa64);
+    expect(getMachineTypeAttributes).not.toHaveBeenCalled();
+  });
+
+  it('confirms ARM64 hosts through machine type attributes when IsWow64Process2 reports AMD64', () => {
+    const probe = fakeKernel32({
+      isWow64Process2: (_processMachine, nativeMachine) => {
+        nativeMachine.writeUInt16LE(0x8664, 0);
+        return 1;
+      },
+      getMachineTypeAttributes: (machine, attributes) => {
+        attributes.writeUInt32LE(machine === 0xaa64 ? 0x1 | 0x2 : 0, 0);
+        return 0;
+      },
+    });
+    expect(probe.readNativeMachine()).toBe(0xaa64);
+  });
+
+  it('keeps AMD64 on x64 hosts where ARM64 user mode is unavailable', () => {
+    const probe = fakeKernel32({
+      isWow64Process2: (_processMachine, nativeMachine) => {
+        nativeMachine.writeUInt16LE(0x8664, 0);
+        return 1;
+      },
+      getMachineTypeAttributes: (_machine, attributes) => {
+        attributes.writeUInt32LE(0, 0);
+        return 0;
+      },
+    });
+    expect(probe.readNativeMachine()).toBe(0x8664);
+  });
+
+  it('returns null without breaking other probes when both exports are missing or fail', () => {
+    const missing = fakeKernel32({ isWow64Process2: 'missing', getMachineTypeAttributes: 'missing' });
+    expect(missing.readNativeMachine()).toBeNull();
+    expect(missing.listLogicalDriveRoots()).toEqual(['C:\\']);
+
+    const failing = fakeKernel32({
+      isWow64Process2: () => 0,
+      getMachineTypeAttributes: () => -2147024809,
+    });
+    expect(failing.readNativeMachine()).toBeNull();
+
+    const throwing = fakeKernel32({
+      isWow64Process2: () => {
+        throw new Error('native failure');
+      },
+      getMachineTypeAttributes: () => {
+        throw new Error('native failure');
+      },
+    });
+    expect(throwing.readNativeMachine()).toBeNull();
+    expect(createWin32NativeProbe({ platform: 'darwin' }).readNativeMachine()).toBeNull();
+  });
+
+  it('reports unexpected native call failures once each with sanitized fields', () => {
+    const reportAmd64 = (_processMachine: Buffer, nativeMachine: Buffer) => {
+      nativeMachine.writeUInt16LE(0x8664, 0);
+      return 1;
+    };
+    const failures: unknown[] = [];
+    const throwing = fakeKernel32({
+      isWow64Process2: reportAmd64,
+      getMachineTypeAttributes: () => {
+        throw Object.assign(new Error('C:\\Users\\someone\\koffi call failed'), { code: 'ERR_FFI_CALL' });
+      },
+    });
+    expect(throwing.readNativeMachine((failure) => failures.push(failure))).toBe(0x8664);
+    expect(failures).toEqual([{ call: 'GetMachineTypeAttributes', code: 'ERR_FFI_CALL' }]);
+
+    failures.length = 0;
+    const bothThrow = fakeKernel32({
+      isWow64Process2: () => {
+        throw new Error('native failure at C:\\Users\\someone');
+      },
+      getMachineTypeAttributes: () => -2147024809,
+    });
+    expect(bothThrow.readNativeMachine((failure) => failures.push(failure))).toBeNull();
+    expect(failures).toEqual([
+      { call: 'IsWow64Process2', code: 'UNKNOWN' },
+      { call: 'GetMachineTypeAttributes', hresult: '0x80070057' },
+    ]);
+    expect(JSON.stringify(failures)).not.toMatch(/someone|Users/);
+  });
+
+  it('stays quiet when the optional exports are missing or ARM64 is reported directly', () => {
+    const report = vi.fn();
+    expect(
+      fakeKernel32({ isWow64Process2: 'missing', getMachineTypeAttributes: 'missing' }).readNativeMachine(report),
+    ).toBeNull();
+    expect(
+      fakeKernel32({
+        isWow64Process2: (_processMachine, nativeMachine) => {
+          nativeMachine.writeUInt16LE(0xaa64, 0);
+          return 1;
+        },
+        getMachineTypeAttributes: 'missing',
+      }).readNativeMachine(report),
+    ).toBe(0xaa64);
+    expect(createWin32NativeProbe({ platform: 'darwin' }).readNativeMachine(report)).toBeNull();
+    expect(report).not.toHaveBeenCalled();
+  });
+});
+
 describe('createWindowsDriveRootLister native-first behavior', () => {
   it('uses native logical drives without spawning PowerShell when available', async () => {
     const run = vi.fn();
