@@ -48,6 +48,7 @@ import { rememberComposerEntry } from './composerMorph';
 import type { ComposerMorphOrigin } from './composerGeometry';
 import { RemoteTaskSuggestions } from '@/session/RemoteTaskSuggestions';
 import { isTaskSuggestionsSyncPending, useRemoteTaskSuggestionsPresentation } from '@/session/useRemoteTaskSuggestionsPresentation';
+import { useAwaitingFirstListSync } from '@/session/useAwaitingFirstListSync';
 import { inboxFooterKind, resolveHomeFooterHints, showsTaskSuggestionsFooter } from '@/session/homeFooterHints';
 import { countHomeSuggestionSessions, remoteTaskSuggestionsMode, type RemoteTaskSuggestionId } from '@/session/remoteTaskSuggestionsModel';
 import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
@@ -3435,6 +3436,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   );
   const initialHomeLoading = (!initialHomeSettled || homeListScopePending || indexedSearch.status === 'searching') && !connectionError;
   const initialHomeError = !!connectionError;
+  const awaitingFirstListSync = useAwaitingFirstListSync({
+    scope: JSON.stringify([accountGeneration, selectedDeviceId, requestedListFilter]),
+    scopeChanging: homeListFilterChanged,
+    deviceIds: homeSyncDeviceIds,
+    ownedDeviceIds: homeListOwnedDeviceIdsRef.current,
+    connectionStates: rawDeviceConnectionStates,
+  });
+  const inboxFooterLoading = (!initialHomeSettled || awaitingFirstListSync || indexedSearch.status === 'searching') && !connectionError;
   useEffect(() => {
     if (!initialHomeSettled || !selectedDeviceId) return;
     const missing = home.selectedDeviceId === null;
@@ -4940,7 +4949,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }}
         renderSectionFooter={({ section }) => {
           const inboxFooter = section.key === 'inbox-inbox' ? inboxFooterKind({
-            pendingCount: section.count, collapsed: inboxCollapsed.has('inbox-inbox'), loading: initialHomeLoading,
+            pendingCount: section.count, collapsed: inboxCollapsed.has('inbox-inbox'), loading: inboxFooterLoading,
             narrowFiltered: inboxNarrowFiltered, hints: footerHints,
           }) : null;
           if (inboxFooter) {
