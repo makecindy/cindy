@@ -222,7 +222,7 @@ describe('shadowAliases', () => {
     expect(workspace.resolve(workspace.toAgentPath(path.join(project, 'src', 'index.ts')))).toBe(path.join(project, 'src', 'index.ts'));
   });
 
-  it.each(['/runs', 'C:\\runs'])('reads history written on an updated computer after the task moves to one at %s that is not', (runs) => {
+  it.each(['/runs', 'C:\\runs'])('reads history from both directory layouts whichever one %s uses now', async (runs) => {
     const native = runs.startsWith('C:') ? path.win32 : path.posix;
     const project = path.join(root, 'team', 'project');
     const skill = path.join(root, 'skills', 's1');
@@ -240,21 +240,31 @@ describe('shadowAliases', () => {
       workspace.setVirtualRoot(roots[0], [roots[1]]);
       return workspace;
     };
-    const moved = open(legacy(roots[0]));
-    for (const mirrorRoot of roots) {
-      for (const dir of [legacy(mirrorRoot), named(mirrorRoot)]) {
-        const read = (...parts: string[]) => fs.readFileSync(moved.resolve(native.join(dir, ...parts)), 'utf8');
+    const layouts = [legacy, named].map((layout) => ({ workspace: open(layout(roots[0])), current: layout(roots[0]) }));
+    for (const { workspace } of layouts) {
+      for (const dir of roots.flatMap((mirrorRoot) => [legacy(mirrorRoot), named(mirrorRoot)])) {
+        const read = (...parts: string[]) => fs.readFileSync(workspace.resolve(native.join(dir, ...parts)), 'utf8');
         expect(read('src', 'index.ts')).toBe('original file');
         expect(read('..', 'shared.md')).toBe('team file');
         expect(read('.claude', 'skills', 's1', 'SKILL.md')).toBe('skill file');
-        expect(moved.contains(moved.resolve(native.join(dir, '..', 'shared.md')))).toBe(false);
+        expect(workspace.contains(workspace.resolve(native.join(dir, '..', 'shared.md')))).toBe(false);
       }
     }
-    const answers = (workspace: ExecutorWorkspace) => [path.join(project, 'src', 'index.ts'), path.join(root, 'team', 'shared.md'), path.join(skill, 'SKILL.md')]
-      .flatMap((file) => [workspace.toAgentPath(file), workspace.mapTextForAgent(`see ${file} now`)]);
-    expect(answers(moved).join()).toContain(legacy(roots[0]));
-    for (const [workspace, other] of [[moved, named(roots[0])], [open(named(roots[0])), legacy(roots[0])]] as const) {
-      expect(answers(workspace).join().replaceAll('\\', '/')).not.toContain(other.replaceAll('\\', '/'));
+    const slashed = (value: string) => value.replaceAll('\\', '/');
+    for (const { workspace, current } of layouts) {
+      const projection = await workspace.prepareAgentProjection();
+      const expected: Array<[string, string]> = [
+        [path.join(project, 'src', 'index.ts'), native.join(current, 'src', 'index.ts')],
+        [path.join(root, 'team', 'shared.md'), native.join(current, '..', 'shared.md')],
+        [path.join(skill, 'SKILL.md'), native.join(current, '.claude', 'skills', 's1', 'SKILL.md')],
+      ];
+      for (const [local, remote] of expected) {
+        for (const view of [workspace, projection]) {
+          expect(slashed(view.toAgentPath(local))).toBe(slashed(remote));
+          expect(slashed(view.mapTextForAgent(`see ${local} now`))).toBe(`see ${slashed(remote)} now`);
+        }
+      }
+      expect(workspace.virtualizeDirs([project]).map(slashed)).toEqual([slashed(current)]);
     }
   });
 

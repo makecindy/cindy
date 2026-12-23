@@ -33,10 +33,12 @@ export function newWorkspaceSegments(controllerKey: string, workingDir: string, 
   return LEGACY_WORKSPACE_SEGMENTS;
 }
 
-export function namedTwinOfLegacyWorkspace(shadowDir: string, mirrorRoot: string): string | null {
+export function twinWorkspaceDir(shadowDir: string, mirrorRoot: string): string | null {
   const root = mirrorRoot.replace(/\\/g, '/').replace(/\/+$/, '');
-  if (shadowDir.replace(/\\/g, '/').replace(/\/+$/, '') !== `${root}/workspace/${LEGACY_WORKSPACE_SEGMENTS.join('/')}`) return null;
   const controllerKey = root.split('/').at(-3) ?? '';
-  return CONTROLLER_KEY.test(controllerKey)
-    ? `${root}/workspace/${namedWorkspaceSegments(controllerKey).join('/')}` : null;
+  if (!CONTROLLER_KEY.test(controllerKey)) return null;
+  const [legacy, named] = [LEGACY_WORKSPACE_SEGMENTS, namedWorkspaceSegments(controllerKey)]
+    .map((segments) => `${root}/workspace/${segments.join('/')}`);
+  const current = shadowDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  return current === legacy ? named : current === named ? legacy : null;
 }

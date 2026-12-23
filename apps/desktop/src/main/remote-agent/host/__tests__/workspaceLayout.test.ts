@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { LEGACY_WORKSPACE_SEGMENTS, namedTwinOfLegacyWorkspace, namedWorkspaceSegments, newWorkspaceSegments } from '../../workspaceNames';
+import { LEGACY_WORKSPACE_SEGMENTS, namedWorkspaceSegments, newWorkspaceSegments, twinWorkspaceDir } from '../../workspaceNames';
 import { createWorkspaceLayoutStore } from '../workspaceLayout';
 
 const CONTROLLER_KEY = '0123456789abcdef';
@@ -42,15 +42,16 @@ describe('workspace directory names', () => {
     expect(newWorkspaceSegments(CONTROLLER_KEY, `C:\\${nested(40).join('\\')}`, 'win32')).toBe(LEGACY_WORKSPACE_SEGMENTS);
   });
 
-  it.each(['/runs', 'C:\\runs'])('are recognised next to an original directory reported from %s', (runs) => {
+  it.each(['/runs', 'C:\\runs'])('and the original directory point at each other when reported from %s', (runs) => {
     const native = runs.startsWith('C:') ? path.win32 : path.posix;
     const mirrorRoot = native.join(runs, 'workspaces', CONTROLLER_KEY, 'session', 'fs');
     const legacy = native.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
     const named = native.join(mirrorRoot, 'workspace', ...namedWorkspaceSegments(CONTROLLER_KEY));
-    expect(namedTwinOfLegacyWorkspace(legacy, mirrorRoot)).toBe(named.replaceAll('\\', '/'));
-    expect(namedTwinOfLegacyWorkspace(named, mirrorRoot)).toBeNull();
+    expect(twinWorkspaceDir(legacy, mirrorRoot)).toBe(named.replaceAll('\\', '/'));
+    expect(twinWorkspaceDir(named, mirrorRoot)).toBe(legacy.replaceAll('\\', '/'));
+    expect(twinWorkspaceDir(native.join(mirrorRoot, 'workspace', 'other'), mirrorRoot)).toBeNull();
     const unknown = native.join(runs, 'session', 'fs');
-    expect(namedTwinOfLegacyWorkspace(native.join(unknown, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS), unknown)).toBeNull();
+    expect(twinWorkspaceDir(native.join(unknown, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS), unknown)).toBeNull();
   });
 });
 

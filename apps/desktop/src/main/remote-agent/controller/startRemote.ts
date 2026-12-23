@@ -55,7 +55,7 @@ import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../execu
 import { GitCredentialHistory } from '../executor/gitCredentials';
 import { resolveExecutorShell, type LocalBackgroundJobReconnectSummary } from '../executor/shell';
 import type { GuardedFetch } from '../executor/webFetch';
-import { ExecutorWorkspace, projectPathText } from '../executor/workspace';
+import { ExecutorWorkspace, projectPathText, type ExecutorPathAlias } from '../executor/workspace';
 import {
   createMcpHandshakeTracker,
   mcpHandshakeOutcome,
@@ -82,7 +82,7 @@ import type {
   RemoteAgentWirePersonal,
 } from '../wire';
 import { assertRemoteRuntimeSelectionReceipt, encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
-import { namedTwinOfLegacyWorkspace } from '../workspaceNames';
+import { twinWorkspaceDir } from '../workspaceNames';
 import { isRemoteRunLimitError, type PooledRemoteConnection, type RemoteConnectionPool } from './connectionPool';
 import { RemoteExecBackgroundNotifier, type RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import {
@@ -272,14 +272,14 @@ export function shadowAliases(
   workingDir: string,
   personalRoots: ReadonlyArray<{ relative: string; local: string; managed?: true }>,
   directories?: { extraDirs: readonly string[]; writableDirs: readonly string[] },
-): Array<{ from: string; to: string }> {
+): ExecutorPathAlias[] {
   if (!started.shadowDir) return [];
-  const named = started.virtualWorkspace && started.mirrorRoot
-    ? namedTwinOfLegacyWorkspace(started.shadowDir, started.mirrorRoot) : null;
-  const workspaces = [started.shadowDir, ...(named ? [named] : [])];
-  const aliases: Array<{ from: string; to: string }> = workspaces.flatMap((workspace) => personalRoots.map((root) => ({
-    from: `${workspace.replace(/[\\/]+$/, '')}/${root.relative}`,
+  const twin = started.virtualWorkspace && started.mirrorRoot ? twinWorkspaceDir(started.shadowDir, started.mirrorRoot) : null;
+  const workspaces = [{ dir: started.shadowDir }, ...(twin ? [{ dir: twin, inbound: true as const }] : [])];
+  const aliases: ExecutorPathAlias[] = workspaces.flatMap(({ dir, ...direction }) => personalRoots.map((root) => ({
+    from: `${dir.replace(/[\\/]+$/, '')}/${root.relative}`,
     to: root.local,
+    ...direction,
   })));
   if (started.virtualWorkspace && directories) {
     for (const key of ['extraDirs', 'writableDirs'] as const) {
@@ -297,17 +297,17 @@ export function shadowAliases(
   const mirrorRoot = started.mirrorRoot?.replace(/\\/g, '/').replace(/\/+$/, '');
   const realPath = /^[A-Za-z]:|^\\\\/.test(workingDir) ? path.win32 : path.posix;
   if (!mirrorRoot) return [...aliases, { from: started.shadowDir, to: workingDir }];
-  for (const workspace of workspaces) {
-    let shadow = workspace;
+  for (const { dir, ...direction } of workspaces) {
+    let shadow = dir;
     let real = workingDir;
-    aliases.push({ from: shadow, to: real });
+    aliases.push({ from: shadow, to: real, ...direction });
     for (;;) {
       const nextShadow = parentOf(shadow);
       const nextReal = realPath.dirname(real);
       if (!nextShadow || nextReal === real || realPath.dirname(nextReal) === nextReal || !nextShadow.startsWith(`${mirrorRoot}/`)) break;
       shadow = nextShadow;
       real = nextReal;
-      aliases.push({ from: shadow, to: real });
+      aliases.push({ from: shadow, to: real, ...direction });
     }
   }
   if (started.virtualWorkspace && Array.isArray(started.previousMirrorRoots)) {
@@ -318,7 +318,7 @@ export function shadowAliases(
       if (!root || root === mirrorRoot) continue;
       for (const alias of current) {
         const from = alias.from.replace(/\\/g, '/');
-        if (from.startsWith(`${mirrorRoot}/`)) aliases.push({ from: root + from.slice(mirrorRoot.length), to: alias.to });
+        if (from.startsWith(`${mirrorRoot}/`)) aliases.push({ ...alias, from: root + from.slice(mirrorRoot.length) });
       }
     }
   }
@@ -928,8 +928,8 @@ async function prepareAndStartRemoteAgentSession(
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
       const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
-      const named = projection.mirrorRoot ? namedTwinOfLegacyWorkspace(projection.shadowDir, projection.mirrorRoot) : null;
-      const managed = new Set([projection.shadowDir, ...(named ? [named] : [])]
+      const twin = projection.mirrorRoot ? twinWorkspaceDir(projection.shadowDir, projection.mirrorRoot) : null;
+      const managed = new Set([projection.shadowDir, ...(twin ? [twin] : [])]
         .flatMap((workspace) => [...managedAliasSources(workspace, personalRoots)]));
       if (reconnect) {
         workspace.addAliases(aliases, new Set([...managedAliasFroms, ...managed]));
