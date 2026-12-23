@@ -20323,6 +20323,7 @@
       "addPrToHeader": "Tambahkan ke header",
       "prAlreadyInHeader": "Sudah ada di header",
       "prAddedToHeader": "Ditambahkan ke header — status mengikuti tugas ini.",
+      "prAssociated": "Tertaut ke tugas ini",
       "prAssociatedNotInHeader": "Tertaut, tidak ada di header",
       "prSaved": "Tautan disimpan.",
       "prSavedNotInHeader": "Tautan disimpan. Header sudah penuh; sematkan PR ini di pengelola PR pada header tugas.",
