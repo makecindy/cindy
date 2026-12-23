@@ -823,6 +823,39 @@ it('reports standby daemon permissions as granted on macOS without falling back 
   });
 });
 
+it('routes Windows desktop requests through the authorized lock-screen host even with a ready daemon', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  const settings = await import('../../device-link/settings-store.desktop');
+  vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+    remoteDesktopEnabled: true,
+    remoteControlEnabled: true,
+    revokedControllers: [],
+    keepAwake: false,
+    disabledControlDeviceIds: [],
+    lastKnownDeviceNames: {},
+  });
+  const requestDesktop = vi.fn();
+  h.daemonBridge.mockReturnValue({
+    isDesktopStandby: true,
+    currentRemoteDesktop: null,
+    desktopPermissions: vi.fn().mockResolvedValue({ capture: true, control: true }),
+    requestDesktop,
+  });
+  h.controllerState = null;
+  try {
+    const caps = { displays: [{ id: '1' }] };
+    h.controllerRequest.mockResolvedValueOnce(caps).mockResolvedValueOnce({ lease: 'lock-screen-lease' });
+    await expect(requestRemoteDesktop('phone', { op: 'capabilities' })).resolves.toEqual(caps);
+    await expect(
+      requestRemoteDesktop('phone', { op: 'start', displayId: '1', control: false }),
+    ).resolves.toEqual({ lease: 'lock-screen-lease' });
+    expect(h.windowsSupport).toHaveBeenCalled();
+    expect(requestDesktop).not.toHaveBeenCalled();
+  } finally {
+    h.daemonBridge.mockReset();
+  }
+});
+
 it('keeps Input Handoff, live screens, permissions, and merged capabilities available when standby daemon is ready', async () => {
   vi.stubGlobal('process', { ...process, platform: 'darwin' });
   const settings = await import('../../device-link/settings-store.desktop');
