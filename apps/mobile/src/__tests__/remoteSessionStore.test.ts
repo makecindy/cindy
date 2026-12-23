@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { clampLiveRowCreatedAt, listMessagesWithPayloadRetry } from '@/session/messagePaging';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
-import { MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
+import { buildMobileToolInputDetail, MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
 import { countRemoteSessionStoreSubscribers, remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
@@ -452,6 +452,26 @@ describe('remoteSessionStore', () => {
       },
     });
   });
+
+  it.each(['setMessages', 'setLatestMessageWindow', 'mergeMessages'] as const)(
+    'keeps large completed inputs compact when %s receives the same source rows again', (write) => {
+      const full = { payload: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) };
+      const rows: RemoteMessage[] = [
+        { ...message('use', 's1'), role: 'tool_use', toolUseId: 'tool-1',
+          content: { toolName: 'WebFetch', toolUseId: 'tool-1', input: full } },
+        { ...message('result', 's1'), role: 'tool_result', toolUseId: 'tool-1', content: 'finished',
+          createdAt: '2026-01-01T00:00:01.000Z' },
+      ];
+      for (let i = 0; i < 2; i += 1) {
+        remoteSessionStore[write]('s1', rows);
+        const stored = remoteSessionStore.getMessages('s1')[0];
+        expect(stored.mobileToolInputProjection?.toolUseMessageId).toBe('use');
+        expect(stored.content).toMatchObject({ input: null, mobilePayloadProjected: true });
+        expect(buildMobileToolInputDetail(rows, stored.mobileToolInputProjection!)?.body)
+          .toBe(JSON.stringify(full, null, 2));
+      }
+    },
+  );
 
   it('normalizes same-timestamp messages by host rowid', () => {
     const createdAt = '2026-01-01T00:00:00.000Z';
