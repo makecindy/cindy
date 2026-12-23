@@ -125,7 +125,39 @@ async function realpathOrSelf(p: string): Promise<string> {
   }
 }
 
-async function findCanonicalGitRoot(start: string): Promise<string | null> {
+const GIT_ROOT_CACHE_TTL_MS = 4_000;
+const GIT_ROOT_CACHE_MAX_ENTRIES = 256;
+
+interface CachedGitRootEntry {
+  root: string | null;
+  expiresAt: number;
+}
+
+const canonicalGitRootCache = new Map<string, CachedGitRootEntry>();
+const canonicalGitRootInFlight = new Map<string, Promise<string | null>>();
+
+function normalizeCachePath(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function evictGitRootCache(nowMs: number): void {
+  for (const [key, entry] of canonicalGitRootCache) {
+    if (entry.expiresAt <= nowMs) canonicalGitRootCache.delete(key);
+  }
+  while (canonicalGitRootCache.size >= GIT_ROOT_CACHE_MAX_ENTRIES) {
+    const oldest = canonicalGitRootCache.keys().next().value;
+    if (oldest === undefined) break;
+    canonicalGitRootCache.delete(oldest);
+  }
+}
+
+export function __clearCanonicalGitRootCacheForTests(): void {
+  canonicalGitRootCache.clear();
+  canonicalGitRootInFlight.clear();
+}
+
+async function resolveCanonicalGitRootUncached(start: string): Promise<string | null> {
   let dir = start;
   for (;;) {
     const marker = path.join(dir, '.git');
@@ -149,15 +181,48 @@ async function findCanonicalGitRoot(start: string): Promise<string | null> {
   }
 }
 
+async function findCanonicalGitRoot(start: string): Promise<string | null> {
+  const cacheKey = normalizeCachePath(start);
+  const nowMs = Date.now();
+  const cached = canonicalGitRootCache.get(cacheKey);
+  if (cached) {
+    if (cached.expiresAt > nowMs) {
+      canonicalGitRootCache.delete(cacheKey);
+      canonicalGitRootCache.set(cacheKey, cached);
+      return cached.root;
+    }
+    canonicalGitRootCache.delete(cacheKey);
+  }
+  const pending = canonicalGitRootInFlight.get(cacheKey);
+  if (pending) return await pending;
+  const run = resolveCanonicalGitRootUncached(start);
+  canonicalGitRootInFlight.set(cacheKey, run);
+  try {
+    const root = await run;
+    const completedAt = Date.now();
+    evictGitRootCache(completedAt);
+    canonicalGitRootCache.set(cacheKey, {
+      root,
+      expiresAt: completedAt + GIT_ROOT_CACHE_TTL_MS,
+    });
+    return root;
+  } finally {
+    if (canonicalGitRootInFlight.get(cacheKey) === run) {
+      canonicalGitRootInFlight.delete(cacheKey);
+    }
+  }
+}
+
 export async function workspaceSettingsFiles(workingDir: string): Promise<string[]> {
   const cwd = path.resolve(workingDir);
   const real = await realpathOrSelf(cwd);
+  const starts = [...new Set([cwd, real])];
   const files: string[] = [];
-  for (const dir of new Set([cwd, real])) {
+  for (const dir of starts) {
     files.push(path.join(dir, '.claude', 'settings.json'), path.join(dir, '.claude', 'settings.local.json'));
   }
-  for (const start of new Set([cwd, real])) {
-    const gitRoot = await findCanonicalGitRoot(start);
+  const gitRoots = await Promise.all(starts.map((start) => findCanonicalGitRoot(start)));
+  for (const gitRoot of gitRoots) {
     if (gitRoot) files.push(path.join(gitRoot, '.claude', 'settings.local.json'));
   }
   return [...new Set(files)];

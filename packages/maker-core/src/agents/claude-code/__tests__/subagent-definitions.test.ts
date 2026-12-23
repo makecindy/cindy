@@ -1,9 +1,10 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  __clearSubagentDefinitionsCacheForTests,
   classifySubagentEntry,
   SubagentScanBudgetError,
   discoverSubagentDefinitions,
@@ -43,6 +44,8 @@ async function discoverInFixture(
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  __clearSubagentDefinitionsCacheForTests();
   await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -602,5 +605,121 @@ describe('discoverSubagentDefinitions', () => {
         env: { CLAUDE_CONFIG_DIR: path.join(root, 'also-nope') },
       }),
     ).resolves.toEqual([]);
+  });
+
+  describe('in-flight coalescing and short TTL cache', () => {
+    it('coalesces concurrent cold starts across sessions with different unrelated env vars into a single disk scan', async () => {
+      const repo = path.join(root, 'repo');
+      const agentsDir = path.join(repo, '.claude', 'agents');
+      const home = path.join(root, 'claude-home');
+      await writeAgent(agentsDir, 'reviewer.md', 'name: reviewer\nmodel: opus');
+      await writeAgent(path.join(home, 'agents'), 'helper.md', 'name: helper\nmodel: sonnet');
+
+      const realAgentsDir = await fs.realpath(agentsDir);
+      const opendirSpy = vi.spyOn(fs, 'opendir');
+
+      const results = await Promise.all([
+        discoverInFixture({ workingDir: repo, env: { CLAUDE_CONFIG_DIR: home, SESSION_TAG: 's1' } }),
+        discoverInFixture({ workingDir: `${repo}${path.sep}`, env: { CLAUDE_CONFIG_DIR: ` ${home} `, SESSION_TAG: 's2' } }),
+        discoverInFixture({ workingDir: repo, env: { CLAUDE_CONFIG_DIR: home, SESSION_TAG: 's3' } }),
+        discoverInFixture({ workingDir: repo, env: { CLAUDE_CONFIG_DIR: home, SESSION_TAG: 's4' } }),
+        discoverInFixture({ workingDir: repo, env: { CLAUDE_CONFIG_DIR: home, SESSION_TAG: 's5' } }),
+      ]);
+
+      for (const found of results) {
+        expect(found.map((item) => item.name).sort()).toEqual(['helper', 'reviewer']);
+      }
+      const projectDirOpens = opendirSpy.mock.calls.filter(([dir]) => dir === realAgentsDir);
+      expect(projectDirOpens).toHaveLength(1);
+    });
+
+    it('reuses cached definitions within TTL and refreshes after TTL expires', async () => {
+      const repo = path.join(root, 'repo');
+      const agentsDir = path.join(repo, '.claude', 'agents');
+      const home = path.join(root, 'empty-home');
+      await writeAgent(agentsDir, 'first.md', 'name: first\nmodel: opus');
+
+      let clock = 1_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => clock);
+      const opendirSpy = vi.spyOn(fs, 'opendir');
+
+      const initial = await discoverInFixture({ workingDir: repo, env: { CLAUDE_CONFIG_DIR: home } });
+      expect(initial.map((item) => item.name)).toEqual(['first']);
+      const scansAfterFirst = opendirSpy.mock.calls.length;
+
+      await writeAgent(agentsDir, 'second.md', 'name: second\nmodel: sonnet');
+      clock += 2_000;
+      const cachedHit = await discoverInFixture({ workingDir: repo, env: { CLAUDE_CONFIG_DIR: home } });
+      expect(cachedHit.map((item) => item.name)).toEqual(['first']);
+      expect(opendirSpy.mock.calls.length).toBe(scansAfterFirst);
+
+      clock += 2_500;
+      const refreshed = await discoverInFixture({ workingDir: repo, env: { CLAUDE_CONFIG_DIR: home } });
+      expect(refreshed.map((item) => item.name).sort()).toEqual(['first', 'second']);
+      expect(opendirSpy.mock.calls.length).toBeGreaterThan(scansAfterFirst);
+    });
+
+    it('isolates cached entries across distinct CLAUDE_CONFIG_DIR profiles and workspaces', async () => {
+      const repoA = path.join(root, 'repo-a');
+      const repoB = path.join(root, 'repo-b');
+      const homeA = path.join(root, 'home-a');
+      const homeB = path.join(root, 'home-b');
+      await writeAgent(path.join(repoA, '.claude', 'agents'), 'a.md', 'name: repo-a-agent');
+      await writeAgent(path.join(repoB, '.claude', 'agents'), 'b.md', 'name: repo-b-agent');
+      await writeAgent(path.join(homeA, 'agents'), 'ua.md', 'name: user-a');
+      await writeAgent(path.join(homeB, 'agents'), 'ub.md', 'name: user-b');
+
+      const [resAA, resAB, resBA] = await Promise.all([
+        discoverInFixture({ workingDir: repoA, env: { CLAUDE_CONFIG_DIR: homeA } }),
+        discoverInFixture({ workingDir: repoA, env: { CLAUDE_CONFIG_DIR: homeB } }),
+        discoverInFixture({ workingDir: repoB, env: { CLAUDE_CONFIG_DIR: homeA } }),
+      ]);
+
+      expect(resAA.map((item) => item.name).sort()).toEqual(['repo-a-agent', 'user-a']);
+      expect(resAB.map((item) => item.name).sort()).toEqual(['repo-a-agent', 'user-b']);
+      expect(resBA.map((item) => item.name).sort()).toEqual(['repo-b-agent', 'user-a']);
+    });
+
+    it('never caches budget errors so recovery succeeds immediately after fixing the workspace', async () => {
+      const repo = path.join(root, 'repo');
+      const agentsDir = path.join(repo, '.claude', 'agents');
+      const home = path.join(root, 'empty-home');
+      await writeAgent(agentsDir, 'ok.md', 'name: ok\nmodel: opus');
+      const badFile = path.join(agentsDir, 'bloated.md');
+      await fs.writeFile(
+        badFile,
+        `---\nname: bloated\ndescription: ${'d'.repeat(40 * 1024)}\n---\nbody\n`,
+        'utf8',
+      );
+
+      await expect(
+        discoverInFixture({ workingDir: repo, env: { CLAUDE_CONFIG_DIR: home } }),
+      ).rejects.toBeInstanceOf(SubagentScanBudgetError);
+
+      await fs.unlink(badFile);
+      const recovered = await discoverInFixture({ workingDir: repo, env: { CLAUDE_CONFIG_DIR: home } });
+      expect(recovered.map((item) => item.name)).toEqual(['ok']);
+    });
+
+    it('returns defensively cloned results so caller mutations cannot poison cached entries', async () => {
+      const repo = path.join(root, 'repo');
+      const home = path.join(root, 'empty-home');
+      await writeAgent(path.join(repo, '.claude', 'agents'), 'x.md', 'name: x\nmodel: opus');
+
+      const first = await discoverInFixture({ workingDir: repo, env: { CLAUDE_CONFIG_DIR: home } });
+      first[0]!.declaredModel = 'mutated';
+      first[0]!.frontmatter.model = 'mutated';
+      first.push({
+        name: 'injected',
+        filePath: '/fake',
+        scope: 'project',
+        frontmatter: {},
+      });
+
+      const second = await discoverInFixture({ workingDir: repo, env: { CLAUDE_CONFIG_DIR: home } });
+      expect(second).toHaveLength(1);
+      expect(second[0]!.declaredModel).toBe('opus');
+      expect(second[0]!.frontmatter.model).toBe('opus');
+    });
   });
 });

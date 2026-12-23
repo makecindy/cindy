@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -6,10 +6,78 @@ import type {
   ListCustomizationsOptions,
   ListCustomizationsResult,
 } from '../../types/customizations.js';
-import { scanCustomizationSources, type SourceDef } from '../shared/customization-scanner.js';
+import {
+  scanCustomizationSources,
+  scanCustomizationSourcesAsync,
+  type SourceDef,
+} from '../shared/customization-scanner.js';
 
 type Kind = 'skill' | 'command' | 'agent';
 type Scope = 'global' | 'project';
+
+const RUNTIME_SKILLS_CACHE_TTL_MS = 4_000;
+const RUNTIME_SKILLS_CACHE_MAX_ENTRIES = 128;
+
+interface CachedRuntimeSkillsEntry {
+  result: ListCustomizationsResult;
+  expiresAt: number;
+  gitBoundaryPath: string | null;
+  checkedGitMarkers: string[];
+}
+
+const runtimeSkillsCache = new Map<string, CachedRuntimeSkillsEntry>();
+const runtimeSkillsInFlight = new Map<string, Promise<ListCustomizationsResult>>();
+
+function normalizeCachePath(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function cloneCustomizationsResult(result: ListCustomizationsResult): ListCustomizationsResult {
+  return {
+    items: result.items.map((item) => ({
+      ...item,
+      ...(item.files ? { files: item.files.map((file) => ({ ...file })) } : {}),
+      ...(item.frontmatter ? { frontmatter: { ...item.frontmatter } } : {}),
+    })),
+    errors: result.errors.map((err) => ({ ...err })),
+  };
+}
+
+function evictRuntimeSkillsCache(nowMs: number): void {
+  for (const [key, entry] of runtimeSkillsCache) {
+    if (entry.expiresAt <= nowMs) runtimeSkillsCache.delete(key);
+  }
+  while (runtimeSkillsCache.size >= RUNTIME_SKILLS_CACHE_MAX_ENTRIES) {
+    const oldest = runtimeSkillsCache.keys().next().value;
+    if (oldest === undefined) break;
+    runtimeSkillsCache.delete(oldest);
+  }
+}
+
+async function pathAccessible(target: string): Promise<boolean> {
+  try {
+    await fsp.access(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isGitBoundaryStillValid(entry: CachedRuntimeSkillsEntry): Promise<boolean> {
+  if (entry.gitBoundaryPath !== null) {
+    return pathAccessible(entry.gitBoundaryPath);
+  }
+  for (const marker of entry.checkedGitMarkers) {
+    if (await pathAccessible(marker)) return false;
+  }
+  return true;
+}
+
+export function __clearClaudeRuntimeSkillsCacheForTests(): void {
+  runtimeSkillsCache.clear();
+  runtimeSkillsInFlight.clear();
+}
 
 function buildClaudeSources(
   workingDirs: string[],
@@ -34,6 +102,19 @@ function buildClaudeSources(
 const SCOPE_ORDER: Record<Scope, number> = { global: 0, project: 1 };
 const KIND_ORDER: Record<Kind, number> = { skill: 0, command: 1, agent: 2 };
 
+function sortCustomizations(result: ListCustomizationsResult): ListCustomizationsResult {
+  result.items.sort((a, b) => {
+    const sa = SCOPE_ORDER[a.scope as Scope] ?? 99;
+    const sb = SCOPE_ORDER[b.scope as Scope] ?? 99;
+    if (sa !== sb) return sa - sb;
+    const ka = KIND_ORDER[a.kind as Kind] ?? 99;
+    const kb = KIND_ORDER[b.kind as Kind] ?? 99;
+    if (ka !== kb) return ka - kb;
+    return a.name.localeCompare(b.name);
+  });
+  return result;
+}
+
 export async function scanClaudeCustomizations(
   opts: ListCustomizationsOptions,
 ): Promise<ListCustomizationsResult> {
@@ -48,36 +129,79 @@ function scanClaudeCustomizationsAtConfig(
   const kindFilter = opts.kinds && opts.kinds.length > 0 ? new Set(opts.kinds) : null;
 
   const sources = buildClaudeSources(workingDirs, configDir);
-  const result = scanCustomizationSources(sources, kindFilter);
+  return sortCustomizations(scanCustomizationSources(sources, kindFilter));
+}
 
-  result.items.sort((a, b) => {
-    const sa = SCOPE_ORDER[a.scope as Scope] ?? 99;
-    const sb = SCOPE_ORDER[b.scope as Scope] ?? 99;
-    if (sa !== sb) return sa - sb;
-    const ka = KIND_ORDER[a.kind as Kind] ?? 99;
-    const kb = KIND_ORDER[b.kind as Kind] ?? 99;
-    if (ka !== kb) return ka - kb;
-    return a.name.localeCompare(b.name);
-  });
-
-  return result;
+async function scanClaudeRuntimeSkillsUncached(
+  workingDir: string,
+  configDir: string,
+): Promise<{
+  result: ListCustomizationsResult;
+  gitBoundaryPath: string | null;
+  checkedGitMarkers: string[];
+}> {
+  let current = await fsp.realpath(workingDir);
+  const workingDirs: string[] = [];
+  const checkedGitMarkers: string[] = [];
+  let gitBoundaryPath: string | null = null;
+  while (true) {
+    workingDirs.unshift(current);
+    const marker = path.join(current, '.git');
+    checkedGitMarkers.push(marker);
+    if (await pathAccessible(marker)) {
+      gitBoundaryPath = marker;
+      break;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  const sources = buildClaudeSources(workingDirs, configDir);
+  const result = sortCustomizations(
+    await scanCustomizationSourcesAsync(sources, new Set(['skill', 'command']), {
+      includeFiles: false,
+    }),
+  );
+  return { result, gitBoundaryPath, checkedGitMarkers };
 }
 
 export async function scanClaudeRuntimeSkills(
   workingDir: string,
   configDir = path.join(os.homedir(), '.claude'),
 ): Promise<ListCustomizationsResult> {
-  let current = fs.realpathSync(workingDir);
-  const workingDirs: string[] = [];
-  while (true) {
-    workingDirs.unshift(current);
-    if (fs.existsSync(path.join(current, '.git'))) break;
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
+  const cacheKey = `${normalizeCachePath(workingDir)}\0${normalizeCachePath(configDir)}`;
+  const nowMs = Date.now();
+  const cached = runtimeSkillsCache.get(cacheKey);
+  if (cached) {
+    if (cached.expiresAt > nowMs && (await isGitBoundaryStillValid(cached))) {
+      runtimeSkillsCache.delete(cacheKey);
+      runtimeSkillsCache.set(cacheKey, cached);
+      return cloneCustomizationsResult(cached.result);
+    }
+    runtimeSkillsCache.delete(cacheKey);
   }
-  return scanClaudeCustomizationsAtConfig(
-    { workingDirs, kinds: ['skill', 'command'] },
-    configDir,
-  );
+  const pending = runtimeSkillsInFlight.get(cacheKey);
+  if (pending) {
+    return cloneCustomizationsResult(await pending);
+  }
+  const run = (async (): Promise<ListCustomizationsResult> => {
+    const scanned = await scanClaudeRuntimeSkillsUncached(workingDir, configDir);
+    const completedAt = Date.now();
+    evictRuntimeSkillsCache(completedAt);
+    runtimeSkillsCache.set(cacheKey, {
+      result: cloneCustomizationsResult(scanned.result),
+      expiresAt: completedAt + RUNTIME_SKILLS_CACHE_TTL_MS,
+      gitBoundaryPath: scanned.gitBoundaryPath,
+      checkedGitMarkers: scanned.checkedGitMarkers,
+    });
+    return scanned.result;
+  })();
+  runtimeSkillsInFlight.set(cacheKey, run);
+  try {
+    return cloneCustomizationsResult(await run);
+  } finally {
+    if (runtimeSkillsInFlight.get(cacheKey) === run) {
+      runtimeSkillsInFlight.delete(cacheKey);
+    }
+  }
 }
