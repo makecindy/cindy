@@ -139,6 +139,10 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
       return remoteSessionStore.releaseIdleMessageCaches();
     };
     const monitor = createHistoryPressureMonitor(release);
+    const unsubscribeTasks = subscribeRecentTasks(() => {
+      const task = getRecentTasks().at(-1);
+      if (task) monitor.taskOpened(recentTaskKey(task.params));
+    });
     const pressure = observeAndroidHistoryPressure(monitor.trim);
     let timer: ReturnType<typeof setInterval> | undefined;
     const sync = (state: string | null | undefined) => {
@@ -155,7 +159,7 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
     const subscription = AppState.addEventListener('change', sync);
     const warning = AppState.addEventListener('memoryWarning', release);
     sync(AppState.currentState);
-    return () => { clearInterval(timer); subscription.remove(); warning.remove(); pressure?.remove(); };
+    return () => { clearInterval(timer); unsubscribeTasks(); subscription.remove(); warning.remove(); pressure?.remove(); };
   }, []);
   const [overlays, setOverlays] = useState<Map<string, ReactNode>>(() => new Map());
   const setOverlay = useCallback((owner: string, content: ReactNode) => {

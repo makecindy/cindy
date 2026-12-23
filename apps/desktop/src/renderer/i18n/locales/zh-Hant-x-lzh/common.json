@@ -3006,7 +3006,7 @@
       "macRestartNote": "macOS 上須重啟應用方生效。",
       "awayGuard": {
         "label": "以隱私畫面代鎖屏",
-        "hint": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
+        "hint": "啟之則機閒不眠。本機差事方行或將始，則屏常明。無差事時，屏猶或熄或鎖。離席則以隱私畫面覆之，屏未鎖時 AI 可續作；有人按鍵或點按則鎖屏。",
         "permission": "須於「系統設定 → 隱私權與安全性 → 輔助使用」許 Cindy，方能於有人觸機時即鎖屏。未許之前，屏照常熄而鎖。",
         "preview": "即試之",
         "previewStarting": "正啟隱私畫面。既蔽，按任意鍵，即可試鎖屏。",
@@ -3020,7 +3020,7 @@
           "hint": "鍵鼠無人觸及滿此時，乃覆隱私畫面。默與系統熄屏之時同。",
           "system": "從系統熄屏之時"
         },
-        "hintWindows": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
+        "hintWindows": "啟之則機閒不眠。本機差事方行或將始，則屏常明。無差事時，屏猶或熄或鎖。離席則以隱私畫面覆之，屏未鎖時 AI 可續作；有人按鍵或點按則鎖屏。",
         "hintLinux": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
         "permissionMissing": "隱私畫面未開啟。Cindy 需要系統授權，才能在有人按鍵或點按時鎖定 Mac。",
         "checkFailed": "目前無法確認這台電腦的隱私畫面權限。",
@@ -5639,7 +5639,8 @@
         "fetchFailed": "暫不能取模型目錄，仍可擇參考型號增之。",
         "saveFailed": "增之未成，請重啟此頁後再試。",
         "manualSource": "親增",
-        "manualHint": "書供方所予之語聲模型 ID。"
+        "manualHint": "書供方所予之語聲模型 ID。",
+        "openAiSpeechRetirementNotice": "OpenAI 擬於 2027-01-06 停用此模型。所薦替代型號 gpt-realtime-2.1-mini 須用 Realtime 介面，不支援 /v1/audio/speech。"
       },
       "detection": {
         "keyRequired": "填 API 金鑰後方可續。",
@@ -13735,6 +13736,7 @@
     "backgroundTasks": {
       "running": "方行",
       "completed": "已畢",
+      "unconfirmed": "其狀未明",
       "empty": "此差事後臺無役，清靜矣",
       "stop": "止",
       "stopping": "方止…",
@@ -14233,6 +14235,10 @@
       "avatarFailed": "不能易頭像，請擇小於 5 MB 之 PNG、JPEG 或 WebP 圖。",
       "summary": "自述",
       "summaryPlaceholder": "如：一嗜作小說之文士，略帶詼諧，好揣摩人物之微心。",
+      "keepAnimation": "留動圖",
+      "avatarOriginal": "動圖全存，不加裁剪，並去 EXIF、XMP 所附之訊。",
+      "avatarStaticCrop": "裁之則僅存一幀，像不復動。",
+      "avatarAnimationTooLarge": "動圖逾 5 MB，唯可裁作靜像。",
       "avatarSelectionFailed": "不能讀頭像，請擇 5 MB 以內之 PNG、JPEG 或 WebP 圖",
       "personality": "性情與言談之習",
       "sourceLength": "{{length}} / {{limit}} 個 UTF-16 單元（首尾空白不計）。",
@@ -14423,7 +14429,15 @@
       "title": "同伴",
       "rosterNote": "預置陣容隨版本而增。",
       "showReplyTarget": "顯回覆所應之訊",
-      "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。"
+      "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。",
+      "pendingTaskOpenTarget": {
+        "label": "待處理差事預設啟法",
+        "hint": "點左欄同伴所轄待處理差事時，預設展於右欄抑或徑入主堂。",
+        "options": {
+          "split": "右欄",
+          "main": "主堂"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 所開",
@@ -16425,6 +16439,7 @@
       "canContinue": "可續",
       "prevTask": "前一務",
       "nextTask": "後一務",
+      "openInSplit": "於右欄啟之",
       "summaryNeedsYou_other": "待裁 {{count}} 事",
       "summaryInProgress_other": "方行 {{count}} 事",
       "summaryTotal_other": "近務 {{count}} 事",
@@ -16916,7 +16931,7 @@
           "autoReviewQuotaExhausted": "自動審模型之額度已盡。請於運行 Agent 之電腦查用量或計費，或於設定自訂輔助模型。需審之操作，仍待君確認。",
           "autoReviewNoAvailableModel": "無可用之自動審批模型。請於執行 Agent 之電腦，在「模型供應商」啟用並連接審批供應商，或於設定自訂「輔助模型」。待審之舉仍由君確認。",
           "autoReviewUnavailable": "自動審批暫不能斷，須審批之操作已改由君確認。欲少受擾，可將差事切至「完全存取」，然風險更高。",
-          "autoReviewUnavailableWechat": "自動審批暫不能斷，須審批之操作已改由君確認。個人微信不可用「完全存取」，請徑確認此舉。",
+          "autoReviewUnavailableWechat": "今不能自動審批，須審批之操作改由君確認。個人微信之任務未必可用「完全存取」。如有待決之請，請徑確認此舉允否。",
           "autoReviewConfirmUndelivered": "自動審批未竟，確認或未送達，或無人點選。此番之拒，非君所點。",
           "rateLimitRetrying": "請求受限流，方自動再試（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服務繁忙，方自動再試（{{attempt}}/{{maxAttempts}}）…",
@@ -20392,7 +20407,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自動審模型之額度已盡。請於運行 Agent 之電腦查用量或計費，或於設定自訂輔助模型。需審之操作，仍待君確認。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "無可用之自動審批模型。請於執行 Agent 之電腦，在「模型供應商」啟用並連接審批供應商，或於設定自訂「輔助模型」。待審之舉仍由君確認。",
       "AUTO_REVIEW_UNAVAILABLE": "自動審批暫不能斷，須審批之操作已改由君確認。欲少受擾，可將差事切至「完全訪問」，然風險更高。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "自動審批暫不能斷，須審批之操作已改由君確認。個人微信不可用「完全訪問」，請徑確認此舉。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "今不能自動審批，須審批之操作改由君確認。個人微信之任務未必可用「完全訪問」。如有待決之請，請徑確認此舉允否。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自動審批未畢，確認亦未送達或未被點。此番拒絕非君所點。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "遠端差事不可用此機之相容通道。請改用 Cindy AI，或於此機差事中續之。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 憑據尚未就緒(登門後由服務端自動下發)。請稍候再試；若屢現，請至 規制 → 模型供方 察 Cindy AI 之連線。",

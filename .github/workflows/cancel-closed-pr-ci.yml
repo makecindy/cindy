@@ -1,7 +1,7 @@
 name: Cancel closed PR client CI
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions: {}

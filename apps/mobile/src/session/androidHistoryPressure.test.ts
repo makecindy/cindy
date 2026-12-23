@@ -23,6 +23,8 @@ vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: (name: string) => (name === 'CindyHistoryPressure' ? env.native : null),
 }));
 
+vi.mock('@/debug/runtimePressure', () => ({ readHeapContext: () => ({}) }));
+
 import { observeAndroidHistoryPressure } from './androidHistoryPressure';
 import { createHistoryPressureMonitor } from './historyMemoryPressure';
 
@@ -137,7 +139,7 @@ describe('observeAndroidHistoryPressure', () => {
 
     let now = 0;
     const release = vi.fn(() => ({ messageCacheMiBTotal: 4, evictedCount: 1 }));
-    const monitor = createHistoryPressureMonitor(release, () => 1600, () => now);
+    const monitor = createHistoryPressureMonitor(release, () => ({ usedMb: 1600, heapMb: 1700 }), () => now);
     const handle = observeAndroidHistoryPressure(monitor.trim)!;
 
     listeners.get('onForegroundMemoryCritical')?.({ id: 1 });

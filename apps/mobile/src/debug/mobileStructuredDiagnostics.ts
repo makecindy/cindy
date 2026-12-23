@@ -24,6 +24,7 @@ import {
   updateCrashScene,
 } from './nativeCrashDiagnostics';
 import { startSevereJsStallMonitor } from './jsStallWatchdog';
+import { readJsStallContext } from './runtimePressure';
 import { mobileDiagnosticRoute, recordMobileHealth, setStructuredDiagnosticSink } from './structuredDiagnosticEvents';
 import {
   createMobileStructuredDiagnostics,
@@ -92,9 +93,11 @@ function getController(): MobileStructuredDiagnostics {
       networkType,
       ...(deviceLinkStatus ? { status: deviceLinkStatus } : {}),
     }),
-    startStallMonitor: report => startSevereJsStallMonitor(report, undefined, {
-      reportHealth: recordMobileHealth,
-    }),
+    startStallMonitor: report => startSevereJsStallMonitor(
+      stalledMs => report(stalledMs, readJsStallContext()),
+      undefined,
+      { reportHealth: signal => { recordMobileHealth({ ...signal, ...readJsStallContext() }); } },
+    ),
     readStoredCrashes: readStoredCrashDiagnostics,
     acknowledgeStoredCrashes: acknowledgeStoredCrashDiagnostics,
   });

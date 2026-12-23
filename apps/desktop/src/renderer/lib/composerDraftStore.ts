@@ -845,6 +845,35 @@ export function flushDraft(sessionId: string): void {
   draftFlushers.get(draftKey(sessionId))?.();
 }
 
+interface DraftEditor {
+  flush(): void;
+  hasText(): boolean;
+}
+const draftEditors = new Map<string, Set<DraftEditor>>();
+
+export function registerDraftEditor(sessionId: string, editor: DraftEditor): () => void {
+  const key = draftKey(sessionId);
+  const editors = draftEditors.get(key) ?? new Set<DraftEditor>();
+  editors.add(editor);
+  draftEditors.set(key, editors);
+  return () => {
+    editors.delete(editor);
+    if (editors.size === 0 && draftEditors.get(key) === editors) draftEditors.delete(key);
+  };
+}
+
+export function hasDraftAfterPendingSaves(sessionId: string): boolean {
+  const key = draftKey(sessionId);
+  const editors = [...(draftEditors.get(key) ?? [])];
+  const textShown = editors.some((editor) => editor.hasText());
+  if (textShown && draftHasContent(drafts.get(key))) return true;
+  for (const editor of editors) {
+    editor.flush();
+    if (textShown && draftHasContent(drafts.get(key))) return true;
+  }
+  return draftHasContent(drafts.get(key));
+}
+
 export function subscribeDraftContent(sessionId: string, handler: DraftListener): () => void {
   const key = draftKey(sessionId);
   let set = contentListeners.get(key);
@@ -1306,7 +1335,7 @@ export function restoreRemoteOptimisticDraft(
   sessionId: string,
   fragment: RemoteOptimisticDraftFragment,
   currentOverride?: RemoteOptimisticDraftSnapshot,
-  opts?: { recoveryBatch?: object },
+  opts?: { recoveryBatch?: object; textAfterCurrent?: boolean },
 ): ComposerDraft {
   const key = draftKey(sessionId);
   const existing = drafts.get(key);
@@ -1371,7 +1400,9 @@ export function restoreRemoteOptimisticDraft(
 
   let restoredText = currentText;
   let restoredIntent = baseDraft.builtInSkillIntent;
-  if (tiptapDocHasContent(fragment.text)) {
+  if (opts?.textAfterCurrent && tiptapDocHasContent(fragment.text) && tiptapDocHasContent(currentText)) {
+    restoredText = insertComposerDocumentForRestore(currentText!, fragment.text!).document;
+  } else if (tiptapDocHasContent(fragment.text)) {
     if (recovery.textPrefix.length === 0) restoredIntent = fragment.builtInSkillIntent;
     const insertion = insertComposerDocumentForRestore(
       fragment.text!,
