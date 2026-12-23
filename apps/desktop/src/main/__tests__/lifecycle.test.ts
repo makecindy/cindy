@@ -1144,6 +1144,58 @@ describe('installQuitHandler render-process-gone', () => {
     }
   });
 
+  it('logs the killed renderer pid before reload swaps in a new process', async () => {
+    let pid = 1111;
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getOSProcessId: () => pid,
+      reload: vi.fn(() => {
+        pid = 2222;
+      }),
+    });
+    const { handler, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      expect(mocks.logger.warn).toHaveBeenNthCalledWith(
+        1,
+        `main renderer was killed externally; reloading (1/2) role=main webContentsId=1 rendererPid=1111 electron=${expectedElectronVersion()}`,
+      );
+      expect(mocks.logger.warn).toHaveBeenNthCalledWith(
+        2,
+        `main renderer was killed externally; reloading (2/2) role=main webContentsId=1 rendererPid=2222 electron=${expectedElectronVersion()}`,
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it('logs diagnostics when repeated reload timeouts shut the main renderer down', async () => {
+    vi.useFakeTimers();
+    const contents = {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getOSProcessId: () => 4242,
+      reload: vi.fn(),
+    };
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(app.exit).toHaveBeenCalledWith(1);
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        `main renderer did not recover after external kill — shutting down role=main webContentsId=1 rendererPid=4242 electron=${expectedElectronVersion()}`,
+      );
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
   it('logs sanitized diagnostics when an external kill closes a secondary window', async () => {
     const { handler, app, restore } = await installAndGrabHandler();
     try {

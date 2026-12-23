@@ -380,7 +380,7 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
   contents.on?.('did-fail-load', (_event, errorCode, _description, _validatedURL, isMainFrame) => {
     if (isMainFrame !== true || errorCode === -3) return;
     if (mainRendererRecoveryStates.has(contents) && !reloadMainRendererAfterExternalKill(contents, isQuitting)) {
-      shutDownAfterMainRendererRecoveryFailure();
+      shutDownAfterMainRendererRecoveryFailure(contents);
     }
   });
   window.on('close', () => {
@@ -388,10 +388,12 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
   });
 }
 
-function shutDownAfterMainRendererRecoveryFailure(): void {
+function shutDownAfterMainRendererRecoveryFailure(contents: Electron.WebContents): void {
   if (_isDisposing) return;
   armShutdownHardKillWatchdog();
-  log.error('main renderer did not recover after external kill — shutting down');
+  log.error(
+    `main renderer did not recover after external kill — shutting down${renderProcessGoneDiagnosticsSuffix(contents, 'main')}`,
+  );
   void beginShutdown(_quitTimeoutMs, 'render-process-gone:killed').finally(() => {
     flushMainLogSync({ enterSyncMode: true });
     app.exit(1);
@@ -410,6 +412,7 @@ function reloadMainRendererAfterExternalKill(
     mainRendererRecoveryStates.delete(contents);
     return false;
   }
+  const diagnosticsSuffix = renderProcessGoneDiagnosticsSuffix(contents, 'main');
   try {
     const nextAttempt = attempts + 1;
     if (recovery) clearTimeout(recovery.timeout);
@@ -419,39 +422,33 @@ function reloadMainRendererAfterExternalKill(
     nextRecovery.timeout = setTimeout(() => {
       if (mainRendererRecoveryStates.get(contents) !== nextRecovery) return;
       delete nextRecovery.timeout;
-      if (!reloadMainRendererAfterExternalKill(contents, isQuitting)) shutDownAfterMainRendererRecoveryFailure();
+      if (!reloadMainRendererAfterExternalKill(contents, isQuitting)) {
+        shutDownAfterMainRendererRecoveryFailure(contents);
+      }
     }, MAIN_RENDERER_RELOAD_TIMEOUT_MS);
     log.warn(
-      `main renderer was killed externally; reloading (${nextAttempt}/${MAIN_RENDERER_RELOAD_LIMIT})` +
-        renderProcessGoneDiagnosticsSuffix(contents, 'main'),
+      `main renderer was killed externally; reloading (${nextAttempt}/${MAIN_RENDERER_RELOAD_LIMIT})` + diagnosticsSuffix,
     );
     return true;
   } catch (err) {
     const current = mainRendererRecoveryStates.get(contents);
     if (current?.timeout) clearTimeout(current.timeout);
     mainRendererRecoveryStates.delete(contents);
-    log.error(
-      `failed to reload main renderer after external kill${renderProcessGoneDiagnosticsSuffix(contents, 'main')}`,
-      err,
-    );
+    log.error(`failed to reload main renderer after external kill${diagnosticsSuffix}`, err);
     return false;
   }
 }
 
 function retireSecondaryWindowAfterExternalKill(contents: Electron.WebContents): boolean {
   if (!findLiveSecondaryWindowByContents(contents)) return false;
-  log.warn(
-    `secondary window renderer was killed externally; closing the window${renderProcessGoneDiagnosticsSuffix(contents, 'secondary')}`,
-  );
+  const diagnosticsSuffix = renderProcessGoneDiagnosticsSuffix(contents, 'secondary');
+  log.warn(`secondary window renderer was killed externally; closing the window${diagnosticsSuffix}`);
   setImmediate(() => {
     if (_isDisposing) return;
     try {
       findLiveSecondaryWindowByContents(contents)?.destroy();
     } catch (err) {
-      log.error(
-        `failed to close secondary window after external kill${renderProcessGoneDiagnosticsSuffix(contents, 'secondary')}`,
-        err,
-      );
+      log.error(`failed to close secondary window after external kill${diagnosticsSuffix}`, err);
     }
   });
   return true;
