@@ -198,28 +198,26 @@ export function InterruptedTasksResumeDialog({ suspended = false, autoContinue =
     };
   }, [autoContinue, dataOwnerId, onPendingChange]);
 
-  const canRefreshOnReveal = autoContinue !== null && (!autoContinue || open);
   useEffect(() => {
     if (suspended) {
       setRefreshOnReveal(true);
       return;
     }
-    if (!refreshOnReveal || !canRefreshOnReveal || _handledOwnerIds.has(dataOwnerId)) return;
+    if (!refreshOnReveal || !open || autoContinue === null || _handledOwnerIds.has(dataOwnerId)) return;
 
     let active = true;
-    const latest = loadInterruptedTasks().catch(() => null);
-    void Promise.all([latest, _load?.promise]).then(([fresh]) => {
+    void listStillInterruptedIds().catch(() => null).then((fresh) => {
       if (!active) return;
       if (fresh !== null && !_handledOwnerIds.has(dataOwnerId)) {
-        _load = { ownerId: dataOwnerId, promise: Promise.resolve(fresh) };
-        setTasks(fresh);
-        setOpen(fresh.length > 0);
-        onPendingChange?.(fresh.length > 0);
+        const remaining = tasks.filter((task) => fresh.has(task.session.id));
+        setTasks(remaining);
+        setOpen(remaining.length > 0);
+        onPendingChange?.(remaining.length > 0);
       }
       setRefreshOnReveal(false);
     });
     return () => { active = false; };
-  }, [suspended, refreshOnReveal, canRefreshOnReveal, dataOwnerId, onPendingChange]);
+  }, [suspended, refreshOnReveal, open, autoContinue, tasks, dataOwnerId, onPendingChange]);
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
