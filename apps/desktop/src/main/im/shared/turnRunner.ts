@@ -332,6 +332,7 @@ interface QueuedSend {
   contextSnapshot?: ImContextSnapshot;
   wecomDirectReply?: ImMessageSource['wecomDirectReply'];
   telegramDirectReply?: ImMessageSource['telegramDirectReply'];
+  imessageDirectReply?: ImMessageSource['imessageDirectReply'];
   messageOrigin?: ImMessageOrigin;
   autoReviewReferences?: AutoReviewUserReferences;
   turn: TurnState;
@@ -1864,13 +1865,26 @@ export function createTurnRunner(
     botContextId: string,
     userId: string,
     requesterIsOwner: boolean | undefined,
-  ): Pick<ImMessageSource, 'wecomDirectReply' | 'telegramDirectReply'> {
+  ): Pick<ImMessageSource, 'wecomDirectReply' | 'telegramDirectReply' | 'imessageDirectReply'> {
     if (target.botOwned?.lane !== 'canonical' || requesterIsOwner !== true) return {};
     if (channel === 'wecom') {
       return { wecomDirectReply: { botContextId, companionId: target.botOwned.botId, userId } };
     }
     if (channel === 'telegram') {
       return { telegramDirectReply: { botContextId, companionId: target.botOwned.botId, userId } };
+    }
+    if (channel === 'imessage') {
+      const origin = 'connectedOrigin' in im && typeof im.connectedOrigin === 'string' && im.connectedOrigin
+        ? im.connectedOrigin
+        : undefined;
+      return {
+        imessageDirectReply: {
+          botContextId,
+          companionId: target.botOwned.botId,
+          userId,
+          ...(origin ? { origin } : {}),
+        },
+      };
     }
     return {};
   }
@@ -1892,6 +1906,7 @@ export function createTurnRunner(
             item.messageOrigin,
           ), ...(item.wecomDirectReply ? { wecomDirectReply: item.wecomDirectReply } : {}),
           ...(item.telegramDirectReply ? { telegramDirectReply: item.telegramDirectReply } : {}),
+          ...(item.imessageDirectReply ? { imessageDirectReply: item.imessageDirectReply } : {}),
           ...(item.channelToolScope?.channel === 'feishu' && item.channelToolScope.requesterIsOwner
             && item.turn.scopeKey?.startsWith('feishu-topic:') && item.channelToolScope.im.getOwnerOpenId()
             ? { feishuReply: { botContextId: item.channelToolScope.botId,
@@ -4341,13 +4356,21 @@ export function createTurnRunner(
         planMarkdown ? { planMarkdown } : undefined,
       );
       const body = errMsg ? [base, ui.agent.runtimeError(errMsg)].filter(Boolean).join('\n\n') : base;
+      const routeStillCurrent = async (): Promise<boolean> => {
+        if (sessionStates.get(state.makerSession.id) !== state) return false;
+        if (!t.finalRouteCurrent) return true;
+        return await t.finalRouteCurrent() && sessionStates.get(state.makerSession.id) === state;
+      };
+      if (!await routeStillCurrent()) return;
       if (output.kind === 'chunked-text') {
-        if (body) {
-          await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
+        const trimmedBody = body.trim();
+        if (trimmedBody && !(channel === 'imessage' && trimmedBody === 'NO_REPLY')) {
+          const sent = await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
+          if (sent && typeof sent === 'object' && 'ok' in sent && sent.ok === false) return;
         }
         let unsentImages = unsentTextImages + t.mediaAbsPaths.slice(4).filter((absPath) => !unsentTextPaths.has(absPath)).length;
         const reportUnsentImages = async () => {
-          if (unsentImages > 0 && sessionStates.get(state.makerSession.id) === state) {
+          if (unsentImages > 0 && await routeStillCurrent()) {
             await im.sendMarkdownText(state.userId, imText('imBot.text.shared.images.notSent', { count: unsentImages }), {
               threadTs: state.scopeKey,
             });
@@ -4355,7 +4378,7 @@ export function createTurnRunner(
         };
         try {
           for (const absPath of t.mediaAbsPaths.slice(0, 4)) {
-            if (sessionStates.get(state.makerSession.id) !== state) return;
+            if (!await routeStillCurrent()) return;
             const sent = await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
             if (!sent.ok && sent.reason !== 'SEND_FAIL' && !unsentTextPaths.has(absPath)) unsentImages += 1;
           }
@@ -4366,7 +4389,6 @@ export function createTurnRunner(
         await reportUnsentImages();
         return;
       }
-      if (t.finalRouteCurrent && (!await t.finalRouteCurrent() || sessionStates.get(state.makerSession.id) !== state)) return;
       const handle = await ensureTranspondHandle(state, t);
       if (sessionStates.get(state.makerSession.id) !== state) return;
       if (t.held) for (const absPath of t.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
