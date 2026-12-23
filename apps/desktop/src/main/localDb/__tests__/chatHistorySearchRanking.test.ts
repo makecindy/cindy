@@ -539,6 +539,103 @@ describe('history FTS ranking through production search', () => {
     expect(sawCrossJoinAfterHydrateFail).toBe(false);
   });
 
+  it('aborts instead of recording a partial result when the owner client is replaced after a failed query', async () => {
+    add('phrase-hit', 'a', 'assistant', 1000, 'alpha beta exact phrase');
+    const baseClient = state.client!;
+    let ftsCalls = 0;
+    const failingOwnerClient: DbClient = {
+      ...baseClient,
+      query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
+        if (sql.includes('messages_fts')) {
+          ftsCalls += 1;
+          if (ftsCalls === 2) throw new Error('database handle closed by owner switch');
+        }
+        return baseClient.query<T>(sql, params);
+      },
+    };
+    const replacementClient: DbClient = { ...baseClient };
+    let replaced = false;
+    const original = failingOwnerClient.query.bind(failingOwnerClient);
+    failingOwnerClient.query = (async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
+      try {
+        return await original<T>(sql, params);
+      } catch (error) {
+        replaced = true;
+        throw error;
+      }
+    }) as DbClient['query'];
+
+    await expect(
+      prepareChatHistorySearch(
+        { ...defaults, sessionIds: ['a'], query: 'alpha beta' },
+        () => (replaced ? replacementClient : failingOwnerClient),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('runs one bounded cloud-history scan query and still reaches matches beyond the first page', async () => {
+    const insertRaw = (id: string, clientId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, clientId, 'a', 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+        .run(id, 'a', 'assistant', cjkSeg(content));
+    };
+    for (let i = 0; i < 30; i++) {
+      insertRaw(
+        `scan-noise-${i}`,
+        `cloud-history:scan-noise-${i}`,
+        JSON.stringify([{ type: 'text', text: `noise ${i} ` }, { type: 'text', text: 'plain' }]),
+        5000 + i,
+      );
+    }
+    insertRaw(
+      'scan-target',
+      'cloud-history:scan-target',
+      JSON.stringify([{ type: 'text', text: 'run bui' }, { type: 'text', text: 'ld step' }]),
+      4000,
+    );
+
+    const baseClient = state.client!;
+    let scanQueries = 0;
+    const countingClient: DbClient = {
+      ...baseClient,
+      query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
+        if (sql.includes('CROSS JOIN messages m')) scanQueries += 1;
+        return baseClient.query<T>(sql, params);
+      },
+    };
+    const fetchPage = await prepareChatHistorySearch(
+      {
+        ...defaults,
+        sessionIds: ['a'],
+        query: 'build',
+        ftsPoolLimit: 10,
+        fusePoolLimit: 10,
+        filterVisibleConversationHits: false,
+      },
+      () => countingClient,
+    );
+    const res = await fetchPage({ limit: 10, offset: 0 });
+    expect(res.hits.map((hit) => hit.messageId)).toContain('scan-target');
+    expect(scanQueries).toBe(1);
+
+    scanQueries = 0;
+    const missPage = await prepareChatHistorySearch(
+      {
+        ...defaults,
+        sessionIds: ['a'],
+        query: 'zzzabsent',
+        ftsPoolLimit: 5,
+        fusePoolLimit: 5,
+        filterVisibleConversationHits: false,
+      },
+      () => countingClient,
+    );
+    const missRes = await missPage({ limit: 5, offset: 0 });
+    expect(missRes.hits).toEqual([]);
+    expect(scanQueries).toBe(1);
+  });
+
   it('recovers split Chinese and single English words in cloud-history across pages with visibleTier narrowing', async () => {
     const splitZh = JSON.stringify([
       { type: 'text', text: '检查登' },

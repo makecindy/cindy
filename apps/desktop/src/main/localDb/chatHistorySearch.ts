@@ -473,7 +473,13 @@ async function runFtsArm(
 
   const { clause, params } = buildFilterClause(args, workdirCandidates);
   const limit = clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL);
-  const resolveClient = readClient ?? getDbClient;
+  const baseResolveClient = readClient ?? getDbClient;
+  const searchClient = baseResolveClient();
+  const resolveClient = (): DbClient => {
+    const current = baseResolveClient();
+    if (current !== searchClient) throw new Error('DbClient not ready');
+    return current;
+  };
 
   type CandidateEntry = {
     row: ArmRow;
@@ -734,11 +740,8 @@ async function runFtsArm(
     const cloudScanStageIndex = stages.length;
     let stageAccepted = 0;
     let stageTruncated = false;
-    let cursor: { createdAt: number; messageId: string } | null = null;
-
-    for (let page = 0; page < MAX_VISIBLE_FTS_PAGES; page += 1) {
-      const cursorClause = cursor ? 'AND (m.created_at, m.id) < (?, ?)' : '';
-      const querySql = `
+    const scanRowCap = MAX_VISIBLE_FTS_PAGES * limit;
+    const querySql = `
     SELECT m.id          AS messageId,
            m.session_id  AS sessionId,
            m.role        AS role,
@@ -757,33 +760,32 @@ async function runFtsArm(
            AND m.client_id < ?
            AND m.content GLOB ?
            AND ${clause}
-           ${cursorClause}
          ORDER BY m.created_at DESC, m.id DESC
          LIMIT ?
       ) picked
       JOIN messages m ON m.id = picked.messageId
      ORDER BY picked.createdAt DESC, picked.messageId DESC`;
-      const queryParams = [
-        SNIPPET_SOURCE_MAX_CHARS,
-        CLOUD_HISTORY_PREFIX_START,
-        CLOUD_HISTORY_PREFIX_END,
-        CLOUD_HISTORY_MULTI_BLOCK_GLOB,
-        ...params,
-        ...(cursor ? [cursor.createdAt, cursor.messageId] : []),
-        limit + 1,
-      ];
+    const queryParams = [
+      SNIPPET_SOURCE_MAX_CHARS,
+      CLOUD_HISTORY_PREFIX_START,
+      CLOUD_HISTORY_PREFIX_END,
+      CLOUD_HISTORY_MULTI_BLOCK_GLOB,
+      ...params,
+      scanRowCap + 1,
+    ];
 
-      const scanClient = resolveClient();
-      let rows: FtsQueryRow[];
-      try {
-        rows = await scanClient.query<FtsQueryRow>(querySql, queryParams);
-      } catch (e) {
-        handleQueryError(e);
-        break;
-      }
+    const scanClient = resolveClient();
+    let scanRows: FtsQueryRow[] | null = null;
+    try {
+      scanRows = await scanClient.query<FtsQueryRow>(querySql, queryParams);
+    } catch (e) {
+      handleQueryError(e);
+    }
 
-      const hasMoreRows = rows.length > limit;
-      const pageRows = hasMoreRows ? rows.slice(0, limit) : rows;
+    for (let page = 0; scanRows !== null && page < MAX_VISIBLE_FTS_PAGES; page += 1) {
+      const pageStart = page * limit;
+      const hasMoreRows = scanRows.length > pageStart + limit;
+      const pageRows = scanRows.slice(pageStart, pageStart + limit);
 
       let fullContentById: Map<string, string> | null = null;
       try {
@@ -804,7 +806,7 @@ async function runFtsArm(
               fullContentById,
               true,
               existing,
-              page * limit + rowIndex,
+              pageStart + rowIndex,
               cloudScanStageIndex,
             );
           }
@@ -816,7 +818,7 @@ async function runFtsArm(
             fullContentById,
             true,
             undefined,
-            page * limit + rowIndex,
+            pageStart + rowIndex,
             cloudScanStageIndex,
           )
         ) {
@@ -830,9 +832,6 @@ async function runFtsArm(
       }
       stageTruncated = true;
       if (stageAccepted >= limit) break;
-      const lastRow = pageRows[pageRows.length - 1];
-      if (!lastRow) break;
-      cursor = { createdAt: lastRow.createdAt, messageId: lastRow.messageId };
     }
 
     if (stageTruncated) truncated = true;

@@ -10,16 +10,17 @@ const embeddingMocks = vi.hoisted(() => ({
   embedSync: vi.fn(),
 }));
 
-vi.mock('../client/current', () => ({
-  getDbClient: () => ({
+vi.mock('../client/current', () => {
+  const client = {
     vecAvailable: true,
     query: dbMocks.query,
     queryOne: dbMocks.queryOne,
     drizzle: {
       select: dbMocks.select,
     },
-  }),
-}));
+  };
+  return { getDbClient: () => client };
+});
 
 vi.mock('../../embedding-host', () => ({
   getEmbeddingService: () => embeddingMocks,
