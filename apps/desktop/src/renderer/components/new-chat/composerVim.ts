@@ -1625,6 +1625,7 @@ export interface ComposerVimExtensionOptions {
   onStateChange?: (snapshot: ComposerVimSnapshot) => void;
   getEditor?: () => Editor | null;
   onBoundaryVerticalScroll?: (direction: 'up' | 'down') => void;
+  shouldConsumeKey?: (key: string) => boolean;
 }
 
 export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions>({
@@ -1636,6 +1637,7 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
       onStateChange: undefined,
       getEditor: undefined,
       onBoundaryVerticalScroll: undefined,
+      shouldConsumeKey: undefined,
     };
   },
 
@@ -1644,6 +1646,7 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
     const onStateChange = this.options.onStateChange;
     const getEditor = this.options.getEditor;
     const onBoundaryVerticalScroll = this.options.onBoundaryVerticalScroll;
+    const shouldConsumeKey = this.options.shouldConsumeKey;
 
     return [
       new Plugin<ComposerVimPluginState>({
@@ -1726,6 +1729,11 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
             if (event.ctrlKey || event.metaKey || event.altKey) return;
             const resolvedKey = resolveComposerVimImeKey(event);
             if (!resolvedKey) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              return;
+            }
+            if (shouldConsumeKey?.(resolvedKey)) {
               event.preventDefault();
               event.stopImmediatePropagation();
               return;

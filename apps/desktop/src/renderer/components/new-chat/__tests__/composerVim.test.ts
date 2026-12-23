@@ -554,6 +554,57 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     expect(docPlainText(editor)).toBe('abc');
   });
 
+  it('lets the composer consume a captured IME key before Vim runs it', () => {
+    const seen: string[] = [];
+    let guarded = true;
+    const editor = track(
+      new Editor({
+        extensions: [
+          Document,
+          Paragraph,
+          Text,
+          HardBreak,
+          History,
+          TestMentionAtom,
+          ComposerVimExtension.configure({
+            enabled: true,
+            shouldConsumeKey: (key) => {
+              seen.push(key);
+              if (!guarded) return false;
+              guarded = false;
+              return true;
+            },
+          }),
+        ],
+        content: '<p>abc</p>',
+      }),
+    );
+    setCursor(editor, 1);
+    pressKey(editor, 'Escape');
+
+    const dispatchImeKey = (code: string) => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Process',
+        code,
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      editor.view.dom.dispatchEvent(event);
+      return event;
+    };
+
+    const first = dispatchImeKey('KeyX');
+    expect(first.defaultPrevented).toBe(true);
+    expect(seen).toEqual(['x']);
+    expect(docPlainText(editor)).toBe('abc');
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
+
+    const second = dispatchImeKey('KeyX');
+    expect(second.defaultPrevented).toBe(true);
+    expect(docPlainText(editor)).toBe('bc');
+  });
+
   it('maps the Visual anchor through document-changing transactions', () => {
     const editor = track(createTestEditor('<p>abc</p>', true));
     setCursor(editor, 4);

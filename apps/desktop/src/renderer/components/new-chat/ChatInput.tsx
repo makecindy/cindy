@@ -2056,6 +2056,7 @@ export function ChatInput({
         onBoundaryVerticalScroll: (direction) => {
           scrollMainPane(direction, 'step');
         },
+        shouldConsumeKey: () => promptPreviewInputGuardRef.current(),
       }),
       EmptyDocSelectionGuard,
       CjkPunctDecoration,
