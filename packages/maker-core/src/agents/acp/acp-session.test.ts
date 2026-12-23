@@ -1900,7 +1900,12 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
   });
 
-  it('shows a compaction reported between turns as background, with no turn or work around it', async () => {
+  it.each([
+    { used: 45_177, size: AGY_WINDOW, valid: true },
+    { used: 45_177, size: 524_288, valid: true },
+    { used: 45_177, size: 0, valid: false },
+    { used: 45_177.5, size: AGY_WINDOW, valid: false },
+  ])('reports a single background divider between turns for $used / $size', async ({ used, size, valid }) => {
     const agent = createFakeAgent();
     const { session, events, ended } = await open(agent);
     await session.send({ type: 'user', content: 'summarize the logs' });
@@ -1909,14 +1914,24 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
     const mark = events.length;
-    agent.update(reading(45_177));
+    agent.update(reading(used, { size }));
+    agent.update({ sessionUpdate: 'context_compacted' });
     await vi.waitFor(() => expect(events.length).toBeGreaterThan(mark));
     expect(session.isTurnRunning()).toBe(false);
     expect(session.hasActiveBackgroundWork()).toBe(false);
+    if (valid) {
+      await expect(session.getContextUsage()).resolves.toMatchObject({ totalTokens: used, maxTokens: size });
+    }
     await session.close();
     await ended;
     expect(events.slice(mark)).toEqual([
-      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      {
+        type: 'compact_boundary', turnScope: 'background',
+        data: {
+          trigger: 'auto', preTokens: 486_723, postTokens: 45_177,
+          ...(valid && { contextWindow: size, boundaryId: expect.any(String) }),
+        },
+      },
     ]);
   });
 
