@@ -1684,9 +1684,12 @@ const actions = {
     else subs.forEach(fn => fn());
   },
 
-  settleOutboxOrigin(sessionId: string, clientId: string): void {
+  settleOutboxOrigin(sessionId: string, clientId: string | null): void {
     const entry = pinnedOrigins.get(sessionId);
-    if (entry?.kind !== 'session' && entry?.receipts?.delete(clientId)) subs.forEach(fn => fn());
+    if (!entry || entry.kind === 'session' || !entry.receipts?.size) return;
+    if (clientId === null) entry.receipts.clear();
+    else if (!entry.receipts.delete(clientId)) return;
+    subs.forEach(fn => fn());
   },
 
   getCompanionOutboxConflict(sessionId: string, companionId: string): string | undefined {

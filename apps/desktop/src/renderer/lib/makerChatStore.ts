@@ -1938,6 +1938,7 @@ function clearRemoteOptimisticSendsForSession(
     !opts?.keepPersisted &&
     (deleted || opts?.forceRemovePersisted || hasPersistedRemoteOutboxSession(sessionId))
   ) {
+    remoteProjectsStore.settleOutboxOrigin(sessionId, null);
     removeRemoteOutboxSession(
       sessionId,
       opts?.forceRemovePersisted ? { force: true } : undefined,
