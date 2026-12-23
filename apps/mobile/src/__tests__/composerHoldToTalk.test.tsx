@@ -577,7 +577,7 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   bridge.invoke.mockResolvedValueOnce({ models: [], playInteractionSound: false });
   expect(await readSound?.('selected-host')).toBe(false);
   const { readCachedMobileVoiceInteractionSound } = await import('@/session/mobileVoiceInteractionSoundStore');
-  expect(readCachedMobileVoiceInteractionSound('selected-host')).toBe(false);
+  expect(readCachedMobileVoiceInteractionSound('selected-host')).toBeUndefined();
   expect(bridge.invoke).toHaveBeenCalledWith('selected-host', 'device-link:voice:call',
     [{ op: 'get-settings' }], expect.objectContaining({ noResultCache: true }));
   await act(async () => {
