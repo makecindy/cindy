@@ -179,7 +179,7 @@ describe('plugin engine account pool', () => {
       },
       settings: { read: () => ({ disabledModels }), update: async () => {}, onChange: () => () => {} },
       accountProviders: {
-        list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {},
+        list: listPluginEngineSeparateProviders, sources: listPluginEnginePoolSources, models: readPluginEnginePoolModels, onChange: () => () => {},
       },
     });
     vi.doMock('../../device-link', () => ({
@@ -232,6 +232,7 @@ describe('plugin engine account pool', () => {
       accountProviders: {
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
+        sources: listPluginEnginePoolSources,
         onChange: () => () => {},
       },
     });
@@ -308,6 +309,7 @@ describe('plugin engine account pool', () => {
       accountProviders: {
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
+        sources: listPluginEnginePoolSources,
         onChange: () => () => {},
       },
     });
@@ -447,6 +449,7 @@ describe('plugin engine account pool', () => {
       accountProviders: {
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
+        sources: listPluginEnginePoolSources,
         onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
       },
     });
@@ -575,6 +578,7 @@ describe('plugin engine account pool', () => {
       accountProviders: {
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
+        sources: listPluginEnginePoolSources,
         onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
       },
     });

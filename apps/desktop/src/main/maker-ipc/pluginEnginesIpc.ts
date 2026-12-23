@@ -332,17 +332,20 @@ export function refreshPluginEngineModelsForAdmission(providerId: string | null 
   });
 }
 
-function refreshListedPluginEngines(engines: readonly PluginEngineView[]): Promise<PluginEngineView[]> | undefined {
+function refreshListedPluginEngines(engines: readonly PluginEngineView[]) {
   const pending = engines.filter(engine => engine.accounts && !engine.boundByokModels)
     .map(engine => refreshPluginEngineModelsForAdmission(engine.providerId))
     .filter(Boolean);
-  return pending.length ? Promise.all(pending).then(() => listPluginEngineViews()) : undefined;
+  return pending.length ? Promise.all(pending) : undefined;
 }
 
 export async function listPluginEngineViewsForAdmission(providerId?: string | null): Promise<PluginEngineView[]> {
   if (providerId === undefined) {
     const engines = listPluginEngineViews();
-    return refreshListedPluginEngines(engines) ?? engines;
+    const refresh = refreshListedPluginEngines(engines);
+    if (!refresh) return engines;
+    await refresh;
+    return listPluginEngineViews();
   }
   const refresh = refreshPluginEngineModelsForAdmission(providerId);
   if (refresh) await refresh;
@@ -507,31 +510,32 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     if (remote()) {
       const omitIcons = input && typeof input === 'object' && !Array.isArray(input)
         && (input as { includeIcons?: unknown }).includeIcons === false;
-      const list = () => {
-        const engines = listPluginEngineViews();
-        if (omitIcons) {
-          const pending = refreshListedPluginEngines(engines);
-          if (pending) return pending.then(updated => remotePluginEngineViews(updated, false));
+      const engines = getPluginHarnessRegistry().list().filter(supportsAccountModels);
+      const stamp = opts.currentOwnerStamp?.();
+      const pending: Promise<void>[] = [];
+      if (engines.length && opts.accountProviders.refreshReports) {
+        assertCatalogOwner(stamp);
+        for (const harness of engines) {
+          if (!opts.remoteUse?.read(harness).enabled || pluginEngineSettingsOf(harness).suspended) continue;
+          const refresh = refreshCatalog(harness, harness.key);
+          if (refresh) pending.push(refresh);
         }
-        const views = remotePluginEngineViews(engines, true);
+      }
+      const listed = listPluginEngineViews();
+      const dynamic = omitIcons ? refreshListedPluginEngines(listed) : undefined;
+      const reports = pending.length ? warmCatalogSource(Promise.allSettled(pending)) : undefined;
+      const project = (current: PluginEngineView[]) => {
+        const views = remotePluginEngineViews(current, true);
         if (lastRemotePayload && JSON.stringify(views) !== lastRemotePayload) {
           lastPayload = '';
           lastRemotePayload = '';
         }
-        return omitIcons ? remotePluginEngineViews(engines, false) : views;
+        return omitIcons ? remotePluginEngineViews(current, false) : views;
       };
-      const engines = getPluginHarnessRegistry().list().filter(supportsAccountModels);
-      if (!engines.length || !opts.accountProviders.refreshReports) return list();
-      const stamp = opts.currentOwnerStamp?.();
-      assertCatalogOwner(stamp);
-      const pending = engines
-        .filter(harness => opts.remoteUse?.read(harness).enabled && !pluginEngineSettingsOf(harness).suspended)
-        .map(harness => refreshCatalog(harness, harness.key))
-        .filter(read => read !== undefined);
-      if (!pending.length) return list();
-      return warmCatalogSource(Promise.allSettled(pending)).then(() => {
-        assertCatalogOwner(stamp);
-        return list();
+      if (!dynamic && !reports) return project(listed);
+      return Promise.all([dynamic, reports]).then(() => {
+        if (reports) assertCatalogOwner(stamp);
+        return project(listPluginEngineViews());
       });
     }
     opts.assertTrusted(event);
