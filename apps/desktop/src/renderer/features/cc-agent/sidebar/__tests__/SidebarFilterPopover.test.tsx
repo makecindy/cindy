@@ -275,13 +275,19 @@ describe('sidebar display settings menu', () => {
     else if (outcome === 'http') {
       setProjectHidden.mockRejectedValueOnce(Object.assign(new Error('private /archive/demo'), { code: 'HTTP_503' }));
     } else if (outcome !== 'desktop') setProjectHidden.mockResolvedValueOnce(false);
-    await act(async () => { await hiddenToast.mock.calls[0][1].action.onClick(); });
+    const undo = hiddenToast.mock.calls[0][1].action.onClick;
+    await act(async () => { await Promise.all([undo(), undo()]); });
+    expect(setProjectHidden).toHaveBeenCalledTimes(2);
     expect(restore).toHaveBeenCalledTimes(outcome === 'desktop' || outcome === 'web' ? 1 : 0);
     if (outcome === 'rejected' || outcome === 'http') {
       expect(errorToast).toHaveBeenCalledTimes(1);
       const warnings = logToMain.mock.calls.filter(([, scope]) => scope === 'HideProjectMenuItem');
       const code = outcome === 'http' ? 'HTTP_503' : 'REQUEST_FAILED';
       expect(warnings).toEqual([['warn', 'HideProjectMenuItem', 'undoHideProject unhide ' + code]]);
+      setProjectHidden.mockResolvedValueOnce(false);
+      await act(async () => { await errorToast.mock.calls[0][1].action.onClick(); });
+      expect(restore).toHaveBeenCalledTimes(1);
+      expect(setProjectHidden).toHaveBeenCalledTimes(3);
     }
     expect(setProjectHidden).toHaveBeenLastCalledWith('local:/archive/demo', false, setProjectHidden.mock.calls[0][2]);
     expect(setProjectHidden).toHaveBeenCalledWith('local:/archive/demo', true, expect.objectContaining({

@@ -20,7 +20,7 @@ function projectVisibilityErrorCode(error: unknown) {
   return typeof code === 'string' && /^HTTP_[45]\d{2}$/.test(code) ? code : 'REQUEST_FAILED';
 }
 
-export const ProjectFilterUndoContext = createContext<((key: string) => (() => void) | undefined) | null>(null);
+export const ProjectFilterUndoContext = createContext<((key: string) => (() => void | Promise<void>) | undefined) | null>(null);
 
 export function HideProjectMenuItem({ project, compact = false }: { project: ProjectNode; compact?: boolean }) {
   const { t } = useTranslation();
@@ -46,30 +46,44 @@ export function HideProjectMenuItem({ project, compact = false }: { project: Pro
       const restoreFilter = captureProjectFilter?.(project.projectKey);
       const changed = await window.electronAPI.sidebarSettings.setProjectHidden(project.projectKey, true, stamp);
       if (!changed || !isDataOwnerGenerationCurrent(owner)) return;
+      let attempt = 0;
+      const undo = async (canRetry: boolean) => {
+        if (attempt !== (canRetry ? 0 : 1) || !isDataOwnerGenerationCurrent(owner)) return;
+        attempt += 1;
+        let stage = 'unhide';
+        try {
+          const settings = window.electronAPI.sidebarSettings;
+          const unhidden = await settings.setProjectHidden(project.projectKey, false, stamp);
+          if (!isDataOwnerGenerationCurrent(owner) || !restoreFilter) return;
+          if (!unhidden) {
+            stage = 'verifyVisibility';
+            const snapshot = settings.loadSnapshot();
+            if (!isDataOwnerPushStampCurrent(snapshot) ||
+                isProjectHidden(project.projectKey, new Set(snapshot.hiddenProjectKeys), window.electronAPI.platform)) return;
+          }
+          stage = 'restoreFilter';
+          await restoreFilter();
+        } catch (error) {
+          log.warn('undoHideProject', stage, projectVisibilityErrorCode(error));
+          if (!isDataOwnerGenerationCurrent(owner)) return;
+          if (canRetry && stage === 'unhide') {
+            toast.error(t('ipcError.INTERNAL'), {
+              duration: 8000,
+              action: {
+                label: t('commonUi.retry'),
+                onClick: () => undo(false),
+              },
+            });
+          } else {
+            toast.error(t('ipcError.INTERNAL'));
+          }
+        }
+      };
       toast.success(t('ccAgent.sidebar.projectAction.projectHidden', { name: project.displayName }), {
         duration: 8000,
         action: {
           label: t('ccAgent.sidebar.projectAction.undoHide'),
-          onClick: async () => {
-            if (!isDataOwnerGenerationCurrent(owner)) return;
-            let stage = 'unhide';
-            try {
-              const settings = window.electronAPI.sidebarSettings;
-              const changed = await settings.setProjectHidden(project.projectKey, false, stamp);
-              if (!isDataOwnerGenerationCurrent(owner) || !restoreFilter) return;
-              if (!changed) {
-                stage = 'verifyVisibility';
-                const snapshot = settings.loadSnapshot();
-                if (!isDataOwnerPushStampCurrent(snapshot) ||
-                    isProjectHidden(project.projectKey, new Set(snapshot.hiddenProjectKeys), window.electronAPI.platform)) return;
-              }
-              stage = 'restoreFilter';
-              restoreFilter();
-            } catch (error) {
-              log.warn('undoHideProject', stage, projectVisibilityErrorCode(error));
-              if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ipcError.INTERNAL'));
-            }
-          },
+          onClick: () => undo(true),
         },
       });
     } catch (error) {

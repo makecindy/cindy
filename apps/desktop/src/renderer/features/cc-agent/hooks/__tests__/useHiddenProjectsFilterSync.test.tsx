@@ -223,6 +223,143 @@ describe('hidden-project filter synchronization', () => {
     expect(view.result.current.inbox.projects).toBe('all');
   });
 
+  function twoWindows(initial: string[] | 'all' = [PROJECT_A, PROJECT_B], mode: 'tasks' | 'inbox' = 'tasks') {
+    const key = sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, mode), 'owner-a');
+    window.localStorage.setItem(key, JSON.stringify(initial));
+    const list = renderHook(useTaskListMode);
+    act(() => list.result.current.setMode(mode));
+    const one = renderHook(useSyncedSidebarFilter);
+    const two = renderHook(useSyncedSidebarFilter);
+    const publish = (keys: string[]) => act(() => {
+      for (const listener of hiddenProjectsListeners) listener(keys, OWNER_STAMP);
+    });
+    const sync = () => act(() => { window.dispatchEvent(new StorageEvent('storage', { key })); });
+    const a = one.result.current.captureProjectFilter(PROJECT_A);
+    publish([PROJECT_A]);
+    const b = two.result.current.captureProjectFilter(PROJECT_B);
+    publish([PROJECT_A, PROJECT_B]);
+    const stored = () => JSON.parse(window.localStorage.getItem(key) ?? 'null');
+    return { one, two, list, a, b, publish, sync, stored };
+  }
+
+  it.each([
+    { mode: 'tasks', reverse: false, delayed: false },
+    { mode: 'tasks', reverse: true, delayed: true },
+    { mode: 'inbox', reverse: true, delayed: false },
+    { mode: 'inbox', reverse: false, delayed: true },
+  ] as const)('merges independent undos across windows: %o', ({ mode, reverse, delayed }) => {
+    const { one, two, list, a, b, publish, sync, stored } = twoWindows([PROJECT_A, PROJECT_B], mode);
+    const first = reverse ? b : a;
+    const last = reverse ? a : b;
+    const expected = reverse ? [PROJECT_B, PROJECT_A] : [PROJECT_A, PROJECT_B];
+    publish([expected[1]]);
+    act(() => { first?.(); });
+    if (!delayed) { sync(); sync(); }
+    publish([]);
+    act(() => { last?.(); });
+    sync();
+    sync();
+    const selections = [one.result.current.projects, two.result.current.projects];
+    act(() => list.result.current.setMode('tasks'));
+    expect(stored()).toEqual(expected);
+    expect(selections).toEqual([expected, expected]);
+  });
+
+  it.each(['setProjectsAll', 'resetContentFilters'] as const)('honors a remote %s even at the automatic all fallback', (reset) => {
+    const { one, a, b, publish, sync, stored } = twoWindows();
+    act(() => one.result.current[reset]());
+    publish([]);
+    act(() => { a?.(); b?.(); });
+    sync();
+    expect(stored()).toBe('all');
+  });
+
+  it('leaves a remote explicit selection intact before the storage event arrives', () => {
+    const { one, b, publish, sync, stored } = twoWindows();
+    const other = 'local:/workspace/c';
+    act(() => one.result.current.toggleProject(other));
+    publish([]);
+    act(() => { b?.(); });
+    sync();
+    expect(stored()).toEqual([other]);
+  });
+
+  it('does not apply a stale undo after the owner generation changes', () => {
+    const { a, publish, stored } = twoWindows([PROJECT_A]);
+    publish([]);
+    act(() => setDataOwnerGeneration('owner-a', 2));
+    act(() => { a?.(); });
+    expect(stored()).toBe('all');
+  });
+
+  it('does not narrow an unfiltered window when undoing', () => {
+    const { a, b, stored } = twoWindows('all');
+    expect(a).toBeUndefined();
+    expect(b).toBeUndefined();
+    expect(stored()).toBe('all');
+  });
+
+  it('serializes simultaneous restores against the latest selection and ignores duplicate delivery', async () => {
+    const { a, b, publish, stored, sync, one, two } = twoWindows();
+    publish([]);
+    let queue = Promise.resolve();
+    const request = vi.fn((_key: string, run: () => void) => {
+      queue = queue.then(run);
+      return queue;
+    });
+    vi.stubGlobal('navigator', { locks: { request } });
+    try {
+      await act(async () => { await Promise.all([a?.(), b?.(), a?.()]); });
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(new Set(request.mock.calls.map(([key]) => key)).size).toBe(1);
+      sync();
+      expect(stored()).toEqual([PROJECT_A, PROJECT_B]);
+      expect(one.result.current.projects).toEqual(stored());
+      expect(two.result.current.projects).toEqual(stored());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rechecks the owner after waiting for another window', async () => {
+    const { a, publish, stored } = twoWindows([PROJECT_A]);
+    publish([]);
+    const request = vi.fn(async (_key: string, run: () => void) => {
+      setDataOwnerGeneration('owner-b', 2);
+      run();
+    });
+    vi.stubGlobal('navigator', { locks: { request } });
+    try {
+      await act(async () => { await a?.(); });
+      expect(request).toHaveBeenCalledOnce();
+      expect(stored()).toBe('all');
+      expect(window.localStorage.getItem(sidebarOwnerStorageKey(PROJECTS_KEY, 'owner-b'))).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves a manual re-selection of the same member that an earlier undo restored', () => {
+    const { one, a, b, publish, stored } = twoWindows();
+    publish([PROJECT_B]);
+    act(() => { a?.(); });
+    act(() => one.result.current.setProjectsAll());
+    act(() => one.result.current.toggleProject(PROJECT_A));
+    publish([]);
+    act(() => { b?.(); });
+    expect(stored()).toEqual([PROJECT_A]);
+  });
+
+  it('keeps a restored project when storage arrives before the visibility notification', () => {
+    const { a, b, sync, stored } = twoWindows();
+    act(() => hiddenProjectsListeners[0]?.([PROJECT_B], OWNER_STAMP));
+    act(() => { a?.(); });
+    sync();
+    act(() => hiddenProjectsListeners[1]?.([], OWNER_STAMP));
+    act(() => { b?.(); });
+    expect(stored()).toEqual([PROJECT_A, PROJECT_B]);
+  });
+
   function hideBothProjects() {
     window.localStorage.setItem(OWNER_PROJECTS_KEY, JSON.stringify([PROJECT_A, PROJECT_B]));
     const view = renderHook(() => useSyncedSidebarFilter());
