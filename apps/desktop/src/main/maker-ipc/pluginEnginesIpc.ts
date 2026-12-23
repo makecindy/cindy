@@ -40,9 +40,15 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
 
+function discoveredModelsFor(harness: PluginHarness, key: string): PluginEngineView['models'] {
+  return harness.accounts?.methods.length && accountProvidersAccess
+    ? accountProvidersAccess.models(pluginEngineProviderId(key))
+    : getCachedPluginHarnessModels(harness.key);
+}
+
 function engineModels(harness: PluginHarness, key = harness.key): PluginEngineView['models'] {
   if (harness.models?.length) {
-    return publishedModelsWithDiscoveredEfforts(harness.key, harness.models).map((model) => ({
+    return publishedModelsWithDiscoveredEfforts(harness, key, harness.models).map((model) => ({
       id: model.id,
       displayName: model.name,
       ...(model.description ? { description: model.description } : {}),
@@ -51,9 +57,7 @@ function engineModels(harness: PluginHarness, key = harness.key): PluginEngineVi
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
     }));
   }
-  const cached = harness.accounts?.methods.length && accountProvidersAccess
-    ? accountProvidersAccess.models(pluginEngineProviderId(key))
-    : getCachedPluginHarnessModels(harness.key);
+  const cached = discoveredModelsFor(harness, key);
   return cached.map((model) => ({
     id: model.id,
     displayName: model.displayName,
@@ -89,11 +93,12 @@ function validDefaultEffort(
 }
 
 function publishedModelsWithDiscoveredEfforts(
+  harness: PluginHarness,
   key: string,
   published: NonNullable<PluginHarness['models']>,
 ): NonNullable<PluginHarness['models']> {
   const discovered = published.some((model) => !model.efforts?.length)
-    ? new Map(getCachedPluginHarnessModels(key).map((model) => [model.id, model]))
+    ? new Map(discoveredModelsFor(harness, key).map((model) => [model.id, model]))
     : null;
   return published.map((model) => {
     const source = model.efforts?.length ? model : discovered?.get(model.id);
