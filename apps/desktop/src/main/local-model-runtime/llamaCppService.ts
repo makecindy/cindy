@@ -42,6 +42,7 @@ import {
 import { windowsTarBin } from './windowsTarBin.js';
 import { localRuntimeArch, machineArch, readPeMachine } from './runtimeArch.js';
 import { createLogger } from '../logger.js';
+import { replaceFile } from '../utils/replaceFile.js';
 import {
   createDownloadProgressReporter,
   type DownloadProgressReporter,
@@ -439,10 +440,15 @@ export function createLlamaCppService(
             ...(asset.backend ? { backend: asset.backend } : {}),
           }),
         );
+        const staged = path.join(staging, 'current.json');
         commitTransfer(signal, check);
-        await rm(manifest, { force: true });
-        commitTransfer(signal, check);
-        await rename(path.join(staging, 'current.json'), manifest);
+        if (previous) {
+          await replaceFile(staged, manifest);
+        } else {
+          await rm(manifest, { force: true });
+          commitTransfer(signal, check);
+          await rename(staged, manifest);
+        }
         unpublished = undefined;
         if (previous) await retireRuntime(previous.binary, path.basename(destination));
       } finally {

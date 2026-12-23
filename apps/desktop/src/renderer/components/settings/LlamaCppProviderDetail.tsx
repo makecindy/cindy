@@ -227,6 +227,7 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
             <Button
               variant="secondary"
               type="button"
+              data-settings-search-action="Replace the emulated x64 llama.cpp runtime with the native ARM64 build"
               disabled={locked}
               onClick={() => void run('install', () => api.llamaCppInstall())}
             >
