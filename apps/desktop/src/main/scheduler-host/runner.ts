@@ -332,7 +332,7 @@ export interface SchedulerQueueDeps {
 export interface MakerScheduleRunnerDeps {
   replyRequest?: (schedule: Schedule, isActiveStandaloneRun?: () => boolean) => Promise<ChannelReplyRequest | undefined>;
   projectForNewTask?: ScheduleProjectLookup;
-  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'> & Partial<Pick<ModelGroupSessionStart, 'retryNext' | 'isBound'>>;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'> & Partial<Pick<ModelGroupSessionStart, 'retryNext' | 'isBound' | 'settleOnlyWhileBound'>>;
   resolveBoundModelGroup?: (
     request: BoundScheduleModelGroupRequest,
   ) => Promise<BoundScheduleModelGroupResolution>;
@@ -1301,6 +1301,41 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     return Boolean(schedule.modelGroup?.trim())
       || this.deps.modelGroupStart?.isBound?.(sessionId) === true;
+  }
+
+  private async readNewTaskModelGroupSwitch(
+    schedule: Schedule,
+    sessionId: string,
+    groupId: string | undefined,
+    baseline: { agentKind?: EngineKind; agentDeviceId?: string | null; model?: string; providerId: string | null },
+  ): Promise<ScheduledModelSelection | null> {
+    if (!groupId) return null;
+    const live = this.deps.maker.getSession(sessionId);
+    const liveProviderId = getSessionProvider(sessionId);
+    const changed = (route: { agentKind: EngineKind; agentDeviceId: string | null; model?: string | null; providerId: string | null }) =>
+      route.agentKind !== baseline.agentKind || route.agentDeviceId !== (baseline.agentDeviceId ?? null)
+      || route.model !== baseline.model || route.providerId !== baseline.providerId;
+    if (live && !changed({
+      agentKind: live.agentKind, agentDeviceId: live.agentDeviceId ?? null, model: live.model, providerId: liveProviderId,
+    })) return null;
+    const row = await this.runtime.getSessionRowSnapshot(sessionId);
+    if (row?.status !== 'active' || row.remoteHostId || live?.remoteHostId || !row.model) return null;
+    const route = {
+      agentKind: dbToMakerEngineKind(row.agentKind),
+      agentDeviceId: row.agentDeviceId ?? null,
+      model: row.model,
+      providerId: liveProviderId ?? row.providerId,
+    };
+    if (!changed(route)) return null;
+    if (live && (live.agentKind !== route.agentKind || (live.agentDeviceId ?? null) !== route.agentDeviceId
+      || live.model !== route.model)) return null;
+    if (schedule.primaryHostKey?.trim() && route.agentDeviceId !== null) return null;
+    if (this.deps.modelGroupStart?.isBound?.(sessionId, groupId, route) !== true) return null;
+    return {
+      ...route,
+      effort: (row.effort as Effort | null | undefined) || null,
+      fastMode: route.agentKind === 'acp' ? false : (row.fastMode ?? false),
+    };
   }
 
   private commitBoundModelGroupDecision(holder: EphemeralSessionHolder): void {
@@ -3071,6 +3106,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           sessionAlreadyBound: true,
           enqueuePrompt,
           holdSlotUntilDispatch: !isHeartbeat,
+          newTaskModelGroupId: !isHeartbeat && holder.modelGroupStart ? schedule.modelGroup?.trim() : undefined,
           onAccepted: !isHeartbeat
             ? () => {
                 try {
@@ -3677,6 +3713,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       onAccepted?: () => void;
       enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'];
       holdSlotUntilDispatch?: boolean;
+      newTaskModelGroupId?: string;
     },
   ): Promise<FireResult> {
     const headlessTurn = {
@@ -3736,6 +3773,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       onAccepted?: () => void;
       enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'];
       holdSlotUntilDispatch?: boolean;
+      newTaskModelGroupId?: string;
     },
   ): Promise<FireResult> {
     const sq = this.deps.schedulerQueue;
@@ -3822,6 +3860,48 @@ export class MakerScheduleRunner implements ScheduleRunner {
       );
     };
 
+    let syncedNewTaskRoute: ScheduledModelSelection | undefined;
+    const syncNewTaskModelGroupSwitch = async (): Promise<boolean> => {
+      const switched = await this.readNewTaskModelGroupSwitch(
+        schedule, sessionId, options?.newTaskModelGroupId, routingBaseline,
+      );
+      if (!switched) return false;
+      syncedNewTaskRoute = switched;
+      schedule = {
+        ...schedule,
+        agentKind: switched.agentKind,
+        modelAgentKind: switched.agentKind,
+        modelAgentDeviceId: switched.agentDeviceId ?? '',
+        model: switched.model,
+        providerId: switched.providerId ?? undefined,
+        effort: switched.effort ?? undefined,
+        fastMode: switched.fastMode,
+      };
+      routingBaseline = {
+        ...routingBaseline,
+        resolvedSelection: switched,
+        agentKind: switched.agentKind,
+        agentDeviceId: switched.agentDeviceId,
+        model: switched.model,
+        effort: switched.effort ?? undefined,
+        fastMode: switched.fastMode,
+        providerId: switched.providerId,
+      };
+      return true;
+    };
+    const assertSyncedNewTaskRouteBound = (): void => {
+      if (!syncedNewTaskRoute) return;
+      let bound = false;
+      try {
+        bound = this.deps.modelGroupStart?.isBound?.(sessionId, options?.newTaskModelGroupId, syncedNewTaskRoute) === true;
+      } catch {
+        bound = false;
+      }
+      if (!bound) throw queuedRouteMismatch('smart route binding changed');
+    };
+    if (options?.newTaskModelGroupId && holder.modelGroupStart) {
+      this.deps.modelGroupStart?.settleOnlyWhileBound?.(sessionId, holder.modelGroupStart);
+    }
     const enqueuePrompt = options?.enqueuePrompt ?? sq.enqueuePrompt.bind(sq);
     const replyRequest = await this.readReplyRequest(schedule, ctx, sessionId);
     const enqueueMoveBlock = this.readTaskMoveBlock(schedule);
@@ -3949,6 +4029,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
           }
         }
+        await syncNewTaskModelGroupSwitch();
         const live = this.deps.maker.getSession(sessionId);
         let selection = routingBaseline.resolvedSelection;
         if (
@@ -4123,6 +4204,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
             throw new RoutineDispatchDeferredError('Teammate project changed before queued route preparation');
           }
           if (acceptingRecoveredRoute) {
+            if (!acceptingReplacement && syncedNewTaskRoute) {
+              await syncNewTaskModelGroupSwitch();
+              assertSyncedNewTaskRouteBound();
+            }
             if (schedule.targetSessionId && live.agentKind === 'acp') {
               const refusal = boundPluginEngineRefusal(schedule, live);
               if (refusal) throw new QueuedRouteDisabledError(refusal.message);
@@ -4140,6 +4225,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
               }
             }
           } else {
+            try {
+              if (await syncNewTaskModelGroupSwitch() && live.agentKind === 'pi') {
+                preparedPiRoute = await this.prepareQueuedPiRouting(
+                  schedule, sessionId, live, routingBaseline, ctx.signal,
+                );
+              }
+            } catch (error) {
+              if (error instanceof QueuedRouteDisabledError || isQueuedRouteControlError(error, ctx.signal)) throw error;
+              throw queuedRouteMismatch('smart route unavailable');
+            }
+            assertSyncedNewTaskRouteBound();
             let acceptedProviderId = routingBaseline.resolvedSelection
               ? (getSessionProvider(sessionId)
                 ?? (routingBaseline.resolvedSelection.agentKind === 'acp'
@@ -4278,6 +4374,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
           failDispatch(error);
           blockAcceptedDispatch(live, 'routine revision changed');
           return;
+        }
+        if (!acceptingReplacement) {
+          try {
+            assertSyncedNewTaskRouteBound();
+          } catch (error) {
+            const failure = error instanceof Error ? error : new Error(String(error));
+            failAfterAccept(failure);
+            failDispatch(failure);
+            blockAcceptedDispatch(live, 'smart route binding changed');
+            return;
+          }
         }
         const acceptingMoveBlock = this.readTaskMoveBlock(schedule);
         if (acceptingMoveBlock) {

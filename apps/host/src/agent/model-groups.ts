@@ -46,10 +46,12 @@ import type { ModelGroupRouteNotePorts } from '../../../desktop/src/main/model-g
 import { createModelGroupRuntime, type ModelGroupRuntimePorts } from '../../../desktop/src/main/model-groups/runtimeCore.js';
 import {
   bindModelGroupSession,
+  isModelGroupSessionBound,
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
+  readModelGroupSessionBindingRevision,
   readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
 } from '../../../desktop/src/main/model-groups/sessionBindings.js';
@@ -352,10 +354,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       }
     },
     bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
-    isBound: (sessionId, groupId) => {
-      const binding = peekModelGroupSessionBinding(sessionId);
-      return Boolean(binding && (!groupId || (binding.selection.type === 'route' && binding.selection.id === groupId)));
-    },
+    isBound: (...args) => isModelGroupSessionBound(...args),
+    bindingRevision: sessionId => readModelGroupSessionBindingRevision(sessionId),
     recordFailure: (target, options) => {
       const scope = activeOwnerScopeKey();
       if (options?.unavailableDeviceId) {

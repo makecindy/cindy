@@ -6,6 +6,7 @@ import { isOwnBotGroupSpeaker, isOwnBotGroupWork } from './teammateStatus.js';
 import { effectiveBotLanePermissionModeFromPolicy } from './executionPolicy.js';
 
 export * from './botGroupQuote';
+export * from './botGroupSelectionQuote.js';
 export * from './botGroupTask';
 export * from './botGroupMessageEdit';
 export * from './botGroupAttachmentLinks.js';

@@ -5752,3 +5752,165 @@ test('a profile hold refuses new controller writes while a write committed befor
   held = null;
   assert.equal((await f.write('phone', 'after-release')).ok, true);
 });
+
+test('standalone Host forwards goal status and credential switch pushes only to subscribed controllers under the active owner stamp', async t => {
+  const f = await oldDeviceFixture(t, 'account-push-forward');
+  const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+  }
+  sqlite.exec(`
+    INSERT INTO sessions(id, source, title, working_dir, agent_kind, status, created_at, updated_at)
+    VALUES
+      ('s1', 'desktop', 'Goal Push Session', '/repo', 'cc', 'active', 1000, 1000),
+      ('s2', 'desktop', 'Other Session', '/repo', 'cc', 'active', 1000, 1000);
+  `);
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'account-push-forward');
+  t.after(() => {
+    clearCurrentDbClient(db);
+    sqlite.close();
+  });
+  let held = null;
+  await f.start({ businessWriteHold: () => held });
+  await f.link('phone', 'phone-open');
+  await f.link('tablet', 'tablet-open');
+  assert.equal((await f.invoke('phone', 'phone-sub', 'device-link:subscribe', [{ topics: ['session:s1'] }])).ok, true);
+  assert.equal((await f.invoke('tablet', 'tablet-sub', 'device-link:subscribe', [{ topics: ['sessions', 'session:s2'] }])).ok, true);
+
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const staleGeneration = { ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration + 1 };
+  const wrongOwner = { dataOwnerId: 'other-account', ownerGeneration: ownerStamp.ownerGeneration };
+
+  const goalRunning = {
+    sessionId: 's1',
+    goal: { status: 'running', goal: 'Verify push forwarding', currentRound: 2, maxRounds: 5, updatedAt: '2026-12-23T00:00:00.000Z' },
+  };
+  const goalCleared = { sessionId: 's1', goal: null };
+  const switchApplied = { sessionId: 's1', model: 'claude-sonnet-4-6', providerId: 'prov-b' };
+  const switchFailed = { sessionId: 's1', reason: 'apply-failed', previousSettingsRetained: true };
+
+  const from = f.wire().sent.length;
+  for (const [channel, payload] of [
+    [MAKER_PUSH.GOAL_STATUS_CHANGED, goalRunning],
+    [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, switchApplied],
+    [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, switchFailed],
+  ]) {
+    f.hub.publish({ type: 'plugin_push', channel, payload, ownerStamp: staleGeneration });
+    f.hub.publish({ type: 'plugin_push', channel, payload, ownerStamp: wrongOwner });
+    f.hub.publish({ type: 'plugin_push', channel, payload });
+  }
+  held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: held';
+  f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.GOAL_STATUS_CHANGED, payload: goalRunning, ownerStamp });
+  f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, payload: switchApplied, ownerStamp });
+  f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, payload: switchFailed, ownerStamp });
+  held = null;
+  await f.settle();
+  assert.deepEqual(f.frames(from, 'push'), []);
+
+  const validFrom = f.wire().sent.length;
+  let streamOwner = ownerStamp;
+  const server = createHostServer({
+    instanceId: 'push-forward-host', token: 'synthetic-stream', events: f.hub,
+    requiresNativeOwnerEvent, readSessionOwnerStamp: () => streamOwner,
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const openWebStream = async (ownerAtSubscribe) => {
+    const previous = streamOwner;
+    streamOwner = ownerAtSubscribe;
+    const abort = new AbortController();
+    const received = [];
+    let response;
+    try {
+      response = await fetch(`http://127.0.0.1:${server.address().port}/events`, {
+        headers: { authorization: 'Bearer synthetic-stream' },
+        signal: abort.signal,
+      });
+    } finally {
+      streamOwner = previous;
+    }
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const loop = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          for (const chunk of buffer.split('\n\n').slice(0, -1)) {
+            const dataLine = chunk.split('\n').find(line => line.startsWith('data: '));
+            if (dataLine) received.push(JSON.parse(dataLine.slice(6)));
+          }
+          buffer = buffer.slice(buffer.lastIndexOf('\n\n') + 2);
+        }
+      } catch {}
+    })();
+    t.after(async () => {
+      abort.abort();
+      await loop;
+    });
+    return received;
+  };
+  const webMatched = await openWebStream(ownerStamp);
+  const webWrongOwner = await openWebStream(wrongOwner);
+  const webStaleGen = await openWebStream(staleGeneration);
+
+  const hiddenByEvent = [
+    f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, payload: switchApplied, ownerStamp: wrongOwner }),
+    f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, payload: switchFailed, ownerStamp: staleGeneration }),
+    f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, payload: switchApplied }),
+  ];
+  const goalRunningEvent = f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.GOAL_STATUS_CHANGED, payload: goalRunning, ownerStamp });
+  const goalClearedEvent = f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.GOAL_STATUS_CHANGED, payload: goalCleared, ownerStamp });
+  const appliedEvent = f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, payload: switchApplied, ownerStamp });
+  const failedEvent = f.hub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, payload: switchFailed, ownerStamp });
+  const scopedProjection = f.hub.publish({ type: 'input_projection', sessionId: 's1', projection: { ok: true }, ownerStamp });
+  const fence = f.hub.publish({ type: 'done', sessionId: 's1' });
+  await waitFor(() => f.frames(validFrom, 'push', 'phone').length === 4);
+  await waitFor(() =>
+    webMatched.some(e => e.type === 'done' && e.seq === fence.seq)
+    && webWrongOwner.some(e => e.type === 'done' && e.seq === fence.seq)
+    && webStaleGen.some(e => e.type === 'done' && e.seq === fence.seq));
+  await f.settle();
+
+  const phonePushes = f.frames(validFrom, 'push', 'phone').map(frame => [frame.payload.channel, frame.payload.payload]);
+  assert.deepEqual(phonePushes, [
+    [MAKER_PUSH.GOAL_STATUS_CHANGED, goalRunning],
+    [MAKER_PUSH.GOAL_STATUS_CHANGED, goalCleared],
+    [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, switchApplied],
+    [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, switchFailed],
+  ]);
+  assert.deepEqual(f.frames(validFrom, 'push', 'tablet'), []);
+  const matchedPushes = webMatched.filter(e => e.type === 'plugin_push');
+  assert.deepEqual(
+    matchedPushes.map(e => [e.channel, e.payload]),
+    [
+      [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, switchApplied],
+      [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, switchFailed],
+    ],
+  );
+  for (const event of matchedPushes) {
+    assert.equal(Object.hasOwn(event, 'ownerStamp'), false);
+  }
+  const hiddenSeqsOnMatched = new Set(webMatched.filter(e => e.type === 'host_event_hidden').map(e => e.seq));
+  for (const event of [...hiddenByEvent, goalRunningEvent, goalClearedEvent]) {
+    assert.equal(hiddenSeqsOnMatched.has(event.seq), true);
+  }
+  const matchedProjection = webMatched.find(e => e.type === 'input_projection' && e.seq === scopedProjection.seq);
+  assert.ok(matchedProjection);
+  assert.equal(Object.hasOwn(matchedProjection, 'ownerStamp'), false);
+  for (const staleStream of [webWrongOwner, webStaleGen]) {
+    assert.deepEqual(staleStream.filter(e => e.type === 'plugin_push'), []);
+    const hiddenSeqs = new Set(staleStream.filter(e => e.type === 'host_event_hidden').map(e => e.seq));
+    for (const event of [...hiddenByEvent, goalRunningEvent, goalClearedEvent, appliedEvent, failedEvent, scopedProjection]) {
+      assert.equal(hiddenSeqs.has(event.seq), true);
+    }
+  }
+});
