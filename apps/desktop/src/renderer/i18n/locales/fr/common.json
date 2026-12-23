@@ -21225,7 +21225,21 @@
       "breakdownCategoryUnattributed": "Non attribué",
       "breakdownTruncatedBadge": "Partiel",
       "breakdownTruncatedNote": "Certains résultats d’outils sont incomplets. L’utilisation correspondante est estimée.",
-      "breakdownJumpHint": "Aller au message dans la discussion"
+      "breakdownJumpHint": "Aller au message dans la discussion",
+      "nearCompaction": "Proche de la compaction automatique",
+      "imminentCompaction": "Compaction automatique imminente",
+      "compactionEstimatedBadge": "Estimation",
+      "compactionObservedBadge": "Observé",
+      "pluginAutoThresholdApprox": "~{{threshold}} ({{percent}} %)",
+      "pluginAutoThresholdExact": "{{threshold}} ({{percent}} %)",
+      "pluginAutoEstimatedHelp": "Ce moteur de plugin compacte généralement vers {{threshold}} ({{percent}} %), avant de remplir la fenêtre de {{window}}. Compactez plus tôt ou lancez une nouvelle tâche pour éviter une compaction en cours de tour.",
+      "pluginAutoObservedHelp": "Cette tâche a déjà été compactée automatiquement vers {{threshold}} ({{percent}} %) et peut l’être à nouveau autour de ce seuil.",
+      "pluginAutoReportedHelp": "Ce moteur de plugin compacte automatiquement le contexte vers {{threshold}} ({{percent}} %).",
+      "pluginAutoUnknownHelp": "Ce moteur de plugin gère lui-même la compaction automatique et peut compacter avant d’atteindre 100 %.",
+      "pluginTriggerLabel": "Contexte, {{pct}} % utilisé",
+      "pluginTriggerUnknownLabel": "Contexte, pas encore de données",
+      "tooltipBasic": "Contexte — {{used}} / {{total}} ({{pct}} %)",
+      "tooltipWithThreshold": "Contexte — {{used}} / {{total}} ({{pct}} %) · compaction automatique vers {{threshold}} ({{thresholdPct}} %)"
     },
     "contextWindowBudget": {
       "menuTitle": "Fenêtre de contexte de la tâche",

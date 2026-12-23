@@ -21006,7 +21006,21 @@
       "breakdownCategoryUnattributed": "Nicht zugeordnet",
       "breakdownTruncatedBadge": "Teilinhalt",
       "breakdownTruncatedNote": "Von einigen Tool-Ergebnissen liegt nur ein Teil vor. Die zugehörige Nutzung ist geschätzt.",
-      "breakdownJumpHint": "Zur Nachricht im Chat springen"
+      "breakdownJumpHint": "Zur Nachricht im Chat springen",
+      "nearCompaction": "Nahe automatischer Komprimierung",
+      "imminentCompaction": "Komprimiert bald automatisch",
+      "compactionEstimatedBadge": "Geschätzt",
+      "compactionObservedBadge": "Beobachtet",
+      "pluginAutoThresholdApprox": "~{{threshold}} ({{percent}}%)",
+      "pluginAutoThresholdExact": "{{threshold}} ({{percent}}%)",
+      "pluginAutoEstimatedHelp": "Diese Plugin-Engine komprimiert normalerweise bei etwa {{threshold}} ({{percent}}%), bevor das {{window}}-Fenster voll ist. Komprimiere frühzeitig oder starte eine neue Aufgabe, um eine Unterbrechung mitten im Schritt zu vermeiden.",
+      "pluginAutoObservedHelp": "Diese Aufgabe wurde zuvor bei etwa {{threshold}} ({{percent}}%) automatisch komprimiert und kann in diesem Bereich erneut komprimiert werden.",
+      "pluginAutoReportedHelp": "Diese Plugin-Engine komprimiert den Kontext bei etwa {{threshold}} ({{percent}}%) automatisch.",
+      "pluginAutoUnknownHelp": "Diese Plugin-Engine verwaltet die automatische Komprimierung selbst und kann bereits vor 100 % komprimieren.",
+      "pluginTriggerLabel": "Kontext, {{pct}} % genutzt",
+      "pluginTriggerUnknownLabel": "Kontext, noch keine Daten",
+      "tooltipBasic": "Kontext — {{used}} / {{total}} ({{pct}}%)",
+      "tooltipWithThreshold": "Kontext — {{used}} / {{total}} ({{pct}}%) · komprimiert automatisch bei ~{{threshold}} ({{thresholdPct}}%)"
     },
     "contextWindowBudget": {
       "menuTitle": "Kontextfenster der Aufgabe",

@@ -20890,7 +20890,21 @@
       "breakdownCategoryUnattributed": "未分類",
       "breakdownTruncatedBadge": "一部の内容",
       "breakdownTruncatedNote": "一部のツール結果は不完全です。該当する使用量は推定値です。",
-      "breakdownJumpHint": "チャット内のメッセージへ移動"
+      "breakdownJumpHint": "チャット内のメッセージへ移動",
+      "nearCompaction": "自動圧縮に接近",
+      "imminentCompaction": "まもなく自動圧縮",
+      "compactionEstimatedBadge": "推定",
+      "compactionObservedBadge": "実測",
+      "pluginAutoThresholdApprox": "約 {{threshold}}（{{percent}}%）",
+      "pluginAutoThresholdExact": "{{threshold}}（{{percent}}%）",
+      "pluginAutoEstimatedHelp": "このプラグインエンジンは通常、{{window}} 上限に達する前に約 {{threshold}}（{{percent}}%）で自動圧縮します。途中の圧縮を避けるには早めに圧縮するか新しいタスクを開始してください。",
+      "pluginAutoObservedHelp": "このタスクでは以前、約 {{threshold}}（{{percent}}%）で自動圧縮が発生しました。今後もこの使用量付近で圧縮される可能性があります。",
+      "pluginAutoReportedHelp": "このプラグインエンジンは約 {{threshold}}（{{percent}}%）でコンテキストを自動圧縮します。",
+      "pluginAutoUnknownHelp": "自動圧縮はプラグインエンジン側で管理されており、上限の 100% に達する前に実行されることがあります。",
+      "pluginTriggerLabel": "コンテキスト、{{pct}}% 使用中",
+      "pluginTriggerUnknownLabel": "コンテキスト、データ待ち",
+      "tooltipBasic": "コンテキスト — {{used}} / {{total}}（{{pct}}%）",
+      "tooltipWithThreshold": "コンテキスト — {{used}} / {{total}}（{{pct}}%）· 約 {{threshold}}（{{thresholdPct}}%）で自動圧縮"
     },
     "contextWindowBudget": {
       "menuTitle": "このタスクのコンテキストウィンドウ",

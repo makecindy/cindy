@@ -20890,7 +20890,21 @@
       "breakdownCategoryUnattributed": "未歸因",
       "breakdownTruncatedBadge": "部分內容",
       "breakdownTruncatedNote": "部分器械之果未全，相關用量為估算之數。",
-      "breakdownJumpHint": "詣此條消息"
+      "breakdownJumpHint": "詣此條消息",
+      "nearCompaction": "近自缩线",
+      "imminentCompaction": "将触发自缩",
+      "compactionEstimatedBadge": "推步",
+      "compactionObservedBadge": "实测",
+      "pluginAutoThresholdApprox": "约 {{threshold}}（{{percent}}%）",
+      "pluginAutoThresholdExact": "{{threshold}}（{{percent}}%）",
+      "pluginAutoEstimatedHelp": "此法器引擎常于约 {{threshold}}（{{percent}}%）自行缩减上下文，早于 {{window}} 之限。临线前可先缩或另启新差事。",
+      "pluginAutoObservedHelp": "此差事尝于约 {{threshold}}（{{percent}}%）触发自缩，后或复于此数前后自缩。",
+      "pluginAutoReportedHelp": "此法器引擎将于约 {{threshold}}（{{percent}}%）自缩上下文。",
+      "pluginAutoUnknownHelp": "自缩之机由法器引擎自掌，或先于窗口上限而发。",
+      "pluginTriggerLabel": "上下文，已占 {{pct}}%",
+      "pluginTriggerUnknownLabel": "上下文，尚无所记",
+      "tooltipBasic": "上下文 — {{used}} / {{total}}（{{pct}}%）",
+      "tooltipWithThreshold": "上下文 — {{used}} / {{total}}（{{pct}}%）· 约 {{threshold}}（{{thresholdPct}}%）自缩"
     },
     "contextWindowBudget": {
       "menuTitle": "差事上下文窗口",

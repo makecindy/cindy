@@ -1946,6 +1946,65 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     ]);
   });
 
+  it('tracks optional _meta.cindy.autoCompactThreshold and clears it on invalid values or window changes', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    try {
+      await session.send({ type: 'user', content: 'analyze repository' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      agent.update(reading(400_000, { _meta: { cindy: { autoCompactThreshold: 524_288 } } }));
+      await vi.waitFor(() =>
+        expect(events.filter((event) => event.type === 'status').at(-1)?.data).toMatchObject({
+          contextTokens: 400_000,
+          contextWindow: AGY_WINDOW,
+          autoCompactThreshold: 524_288,
+        }),
+      );
+      await expect(session.getContextUsage()).resolves.toMatchObject({
+        totalTokens: 400_000,
+        maxTokens: AGY_WINDOW,
+        autoCompactThreshold: 524_288,
+      });
+
+      agent.update(reading(450_000));
+      await vi.waitFor(() =>
+        expect(events.filter((event) => event.type === 'status').at(-1)?.data).toMatchObject({
+          contextTokens: 450_000,
+          contextWindow: AGY_WINDOW,
+          autoCompactThreshold: 524_288,
+        }),
+      );
+
+      agent.update(reading(460_000, { _meta: { cindy: { autoCompactThreshold: AGY_WINDOW } } }));
+      await vi.waitFor(() =>
+        expect(events.filter((event) => event.type === 'status').at(-1)?.data).toMatchObject({
+          contextTokens: 460_000,
+          contextWindow: AGY_WINDOW,
+        }),
+      );
+      expect(events.filter((event) => event.type === 'status').at(-1)?.data).not.toHaveProperty('autoCompactThreshold');
+      const clearedUsage = await session.getContextUsage();
+      expect(clearedUsage.autoCompactThreshold).toBeUndefined();
+
+      agent.update(reading(470_000, { _meta: { cindy: { autoCompactThreshold: 524_288 } } }));
+      agent.update({ sessionUpdate: 'usage_update', used: 100_000, size: 524_288 });
+      await vi.waitFor(() =>
+        expect(events.filter((event) => event.type === 'status').at(-1)?.data).toMatchObject({
+          contextTokens: 100_000,
+          contextWindow: 524_288,
+        }),
+      );
+      expect(events.filter((event) => event.type === 'status').at(-1)?.data).not.toHaveProperty('autoCompactThreshold');
+
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
   const FLAGGED = { _meta: { cindy: { compacted: true } } };
   it.each([
     { name: 'a drop, then context_compacted', updates: [reading(45_177), { sessionUpdate: 'context_compacted' }], first: { postTokens: 45_177 } },

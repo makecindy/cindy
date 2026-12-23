@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { EMPTY_SESSION_STATE, handleStreamEvent, type ChatMessage } from '@/lib/makerChatStore';
+import { EMPTY_SESSION_STATE, handleStatusUpdate, handleStreamEvent, type ChatMessage } from '@/lib/makerChatStore';
 
 const SESSION_ID = 'compact-boundary-session';
 
@@ -101,5 +101,73 @@ describe('handleStreamEvent compact boundary identity', () => {
       afterBackground.messages.find((message) => message.clientId === 'live-after-idle-compact'),
     ).toMatchObject({ isStreaming: true });
     expect(afterBackground.messages.at(-1)?.systemCardType).toBe('compact');
+  });
+
+  it('records observed auto-compaction threshold for the active window and clears it when the window changes', () => {
+    const withWindow = handleStatusUpdate(EMPTY_SESSION_STATE, {
+      sessionId: SESSION_ID,
+      status: 'running',
+      isRunning: true,
+      tokenUsage: 0,
+      contextTokens: 526_900,
+      contextWindow: 1_048_576,
+    });
+    const afterAuto = handleStreamEvent(withWindow, {
+      sessionId: SESSION_ID,
+      type: 'compact_boundary',
+      data: {
+        boundaryId: 'auto-1',
+        trigger: 'auto',
+        preTokens: 526_900,
+        postTokens: 70_900,
+        durationMs: 0,
+      },
+    });
+    expect(afterAuto.agentStatus.observedAutoCompactThreshold).toEqual({
+      tokens: 526_900,
+      contextWindow: 1_048_576,
+    });
+
+    const afterManual = handleStreamEvent(afterAuto, {
+      sessionId: SESSION_ID,
+      type: 'compact_boundary',
+      data: {
+        boundaryId: 'manual-1',
+        trigger: 'manual',
+        preTokens: 200_000,
+        postTokens: 40_000,
+        durationMs: 0,
+      },
+    });
+    expect(afterManual.agentStatus.observedAutoCompactThreshold).toEqual({
+      tokens: 526_900,
+      contextWindow: 1_048_576,
+    });
+
+    const afterSameWindowStatus = handleStatusUpdate(afterManual, {
+      sessionId: SESSION_ID,
+      status: 'running',
+      isRunning: true,
+      tokenUsage: 0,
+      contextTokens: 100_000,
+      contextWindow: 1_048_576,
+      autoCompactThreshold: 524_288,
+    });
+    expect(afterSameWindowStatus.agentStatus.autoCompactThreshold).toBe(524_288);
+    expect(afterSameWindowStatus.agentStatus.observedAutoCompactThreshold).toEqual({
+      tokens: 526_900,
+      contextWindow: 1_048_576,
+    });
+
+    const afterWindowSwitch = handleStatusUpdate(afterSameWindowStatus, {
+      sessionId: SESSION_ID,
+      status: 'running',
+      isRunning: true,
+      tokenUsage: 0,
+      contextTokens: 50_000,
+      contextWindow: 200_000,
+    });
+    expect(afterWindowSwitch.agentStatus.autoCompactThreshold).toBeUndefined();
+    expect(afterWindowSwitch.agentStatus.observedAutoCompactThreshold).toBeUndefined();
   });
 });

@@ -21004,7 +21004,21 @@
       "breakdownCategoryUnattributed": "Unattributed",
       "breakdownTruncatedBadge": "Partial",
       "breakdownTruncatedNote": "Some tool results are incomplete. The related usage is estimated.",
-      "breakdownJumpHint": "Jump to message in chat"
+      "breakdownJumpHint": "Jump to message in chat",
+      "nearCompaction": "Near auto-compact",
+      "imminentCompaction": "Auto-compact soon",
+      "compactionEstimatedBadge": "Estimated",
+      "compactionObservedBadge": "Observed",
+      "pluginAutoThresholdApprox": "~{{threshold}} ({{percent}}%)",
+      "pluginAutoThresholdExact": "{{threshold}} ({{percent}}%)",
+      "pluginAutoEstimatedHelp": "This plugin engine typically auto-compacts around {{threshold}} ({{percent}}%), before the {{window}} window fills. Compact early or start a new session to avoid mid-turn compaction.",
+      "pluginAutoObservedHelp": "This session auto-compacted around {{threshold}} ({{percent}}%) earlier and may compact near that point again.",
+      "pluginAutoReportedHelp": "This plugin engine auto-compacts context around {{threshold}} ({{percent}}%).",
+      "pluginAutoUnknownHelp": "This plugin engine manages automatic compaction on its own and may compact before the window reaches 100%.",
+      "pluginTriggerLabel": "Context, {{pct}}% used",
+      "pluginTriggerUnknownLabel": "Context, no data yet",
+      "tooltipBasic": "Context — {{used}} / {{total}} ({{pct}}%)",
+      "tooltipWithThreshold": "Context — {{used}} / {{total}} ({{pct}}%) · auto-compacts near {{threshold}} ({{thresholdPct}}%)"
     },
     "contextWindowBudget": {
       "menuTitle": "Session context window",

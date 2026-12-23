@@ -678,6 +678,12 @@ export interface AgentTaskUpdate {
   updatedAt?: string;
 }
 
+export interface ObservedAutoCompactThreshold {
+  tokens: number;
+  contextWindow: number;
+  model?: string;
+}
+
 export interface AgentStatus {
   status: string;
   tokenUsage: number;
@@ -685,6 +691,8 @@ export interface AgentStatus {
   contextTokens: number;
   contextWindow: number;
   contextWindowFromRuntime?: boolean;
+  autoCompactThreshold?: number;
+  observedAutoCompactThreshold?: ObservedAutoCompactThreshold;
   isRunning: boolean;
   manualCompact?: boolean;
   startedAt: number | null;
@@ -2955,6 +2963,10 @@ function agentStatusShellFieldsEqual(prev: AgentStatus, next: AgentStatus): bool
       prev.contextTokens === next.contextTokens &&
       prev.contextWindow === next.contextWindow &&
       prev.contextWindowFromRuntime === next.contextWindowFromRuntime &&
+      prev.autoCompactThreshold === next.autoCompactThreshold &&
+      prev.observedAutoCompactThreshold?.tokens === next.observedAutoCompactThreshold?.tokens &&
+      prev.observedAutoCompactThreshold?.contextWindow === next.observedAutoCompactThreshold?.contextWindow &&
+      prev.observedAutoCompactThreshold?.model === next.observedAutoCompactThreshold?.model &&
       prev.isRunning === next.isRunning &&
       prev.manualCompact === next.manualCompact &&
       prev.startedAt === next.startedAt &&
@@ -7371,8 +7383,28 @@ export function handleStreamEvent(
       }
       const nextState =
         event.turnScope === 'background' ? state : finalizeStreamingInState(state);
+      const observedAutoCompactThreshold =
+        data.trigger === 'auto' &&
+        typeof data.preTokens === 'number' &&
+        Number.isFinite(data.preTokens) &&
+        data.preTokens > 0 &&
+        nextState.agentStatus.contextWindow > 0 &&
+        data.preTokens < nextState.agentStatus.contextWindow
+          ? {
+              tokens: Math.floor(data.preTokens),
+              contextWindow: nextState.agentStatus.contextWindow,
+              ...(nextState.lastAgentMeta?.model ? { model: nextState.lastAgentMeta.model } : {}),
+            }
+          : nextState.agentStatus.observedAutoCompactThreshold;
       return {
         ...nextState,
+        agentStatus:
+          observedAutoCompactThreshold === nextState.agentStatus.observedAutoCompactThreshold
+            ? nextState.agentStatus
+            : {
+                ...nextState.agentStatus,
+                observedAutoCompactThreshold,
+              },
         messages: [
           ...nextState.messages,
           {
@@ -7602,6 +7634,8 @@ function applyBackgroundStatus(
   let contextTokens = state.agentStatus.contextTokens;
   let contextWindow = state.agentStatus.contextWindow;
   let contextWindowFromRuntime = state.agentStatus.contextWindowFromRuntime;
+  let autoCompactThreshold = state.agentStatus.autoCompactThreshold;
+  let observedAutoCompactThreshold = state.agentStatus.observedAutoCompactThreshold;
   let contextReadingRevision = state.contextReadingRevision;
   if (
     typeof data.contextWindow === 'number' &&
@@ -7614,11 +7648,23 @@ function applyBackgroundStatus(
     contextWindowFromRuntime = true;
     contextReadingRevision = (contextReadingRevision ?? 0) + 1;
   }
+  autoCompactThreshold = resolveNextAutoCompactThreshold(
+    data.autoCompactThreshold,
+    contextWindow,
+    state.agentStatus.contextWindow,
+    state.agentStatus.autoCompactThreshold,
+  );
+  observedAutoCompactThreshold = retainObservedAutoCompactThreshold(
+    observedAutoCompactThreshold,
+    contextWindow,
+  );
   if (
     status === state.agentStatus.status &&
     contextTokens === state.agentStatus.contextTokens &&
     contextWindow === state.agentStatus.contextWindow &&
     contextWindowFromRuntime === state.agentStatus.contextWindowFromRuntime &&
+    autoCompactThreshold === state.agentStatus.autoCompactThreshold &&
+    observedAutoCompactThreshold === state.agentStatus.observedAutoCompactThreshold &&
     contextReadingRevision === state.contextReadingRevision
   ) {
     return state;
@@ -7632,11 +7678,51 @@ function applyBackgroundStatus(
       contextTokens,
       contextWindow,
       contextWindowFromRuntime,
+      ...(autoCompactThreshold !== undefined ? { autoCompactThreshold } : { autoCompactThreshold: undefined }),
+      ...(observedAutoCompactThreshold !== undefined
+        ? { observedAutoCompactThreshold }
+        : { observedAutoCompactThreshold: undefined }),
     },
   };
 }
 
-function handleStatusUpdate(
+function resolveNextAutoCompactThreshold(
+  incoming: unknown,
+  nextWindow: number,
+  prevWindow: number,
+  prevThreshold: number | undefined,
+): number | undefined {
+  if (
+    typeof incoming === 'number' &&
+    Number.isSafeInteger(incoming) &&
+    incoming > 0 &&
+    nextWindow > 0 &&
+    incoming < nextWindow
+  ) {
+    return incoming;
+  }
+  if (
+    incoming === undefined &&
+    nextWindow > 0 &&
+    nextWindow === prevWindow &&
+    prevThreshold !== undefined &&
+    prevThreshold < nextWindow
+  ) {
+    return prevThreshold;
+  }
+  return undefined;
+}
+
+function retainObservedAutoCompactThreshold(
+  prev: ObservedAutoCompactThreshold | undefined,
+  nextWindow: number,
+): ObservedAutoCompactThreshold | undefined {
+  if (!prev) return undefined;
+  if (nextWindow > 0 && prev.contextWindow !== nextWindow) return undefined;
+  return prev;
+}
+
+export function handleStatusUpdate(
   state: SessionChatState,
   update: CCAgentStatusUpdate,
 ): SessionChatState {
@@ -7696,6 +7782,16 @@ function handleStatusUpdate(
     (isTurnComplete && hasContextSnapshot) || (update.contextWindow && update.contextWindow > 0)
       ? update.contextWindow
       : state.agentStatus.contextWindow;
+  const autoCompactThreshold = resolveNextAutoCompactThreshold(
+    update.autoCompactThreshold,
+    cw,
+    state.agentStatus.contextWindow,
+    state.agentStatus.autoCompactThreshold,
+  );
+  const observedAutoCompactThreshold = retainObservedAutoCompactThreshold(
+    state.agentStatus.observedAutoCompactThreshold,
+    cw,
+  );
   const cu = isTurnStart
     ? 0
     : update.costUsd != null && update.costUsd > 0
@@ -7728,6 +7824,8 @@ function handleStatusUpdate(
       contextTokens: ct,
       contextWindow: cw,
       contextWindowFromRuntime: hasContextSnapshot || state.agentStatus.contextWindowFromRuntime,
+      ...(autoCompactThreshold !== undefined ? { autoCompactThreshold } : {}),
+      ...(observedAutoCompactThreshold !== undefined ? { observedAutoCompactThreshold } : {}),
       isRunning: update.isRunning,
       ...(update.isRunning && update.manualCompact === true ? { manualCompact: true } : {}),
       startedAt,

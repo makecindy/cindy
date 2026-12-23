@@ -20890,7 +20890,21 @@
       "breakdownCategoryUnattributed": "未归因",
       "breakdownTruncatedBadge": "部分内容",
       "breakdownTruncatedNote": "部分工具结果不完整，相关用量为估算值。",
-      "breakdownJumpHint": "定位到对话中的对应消息"
+      "breakdownJumpHint": "定位到对话中的对应消息",
+      "nearCompaction": "接近自动压缩",
+      "imminentCompaction": "即将自动压缩",
+      "compactionEstimatedBadge": "估算",
+      "compactionObservedBadge": "实测",
+      "pluginAutoThresholdApprox": "约 {{threshold}}（{{percent}}%）",
+      "pluginAutoThresholdExact": "{{threshold}}（{{percent}}%）",
+      "pluginAutoEstimatedHelp": "该插件引擎通常在约 {{threshold}}（{{percent}}%）触发自动压缩，早于 {{window}} 窗口上限。接近阈值时可提前压缩或新开任务。",
+      "pluginAutoObservedHelp": "本任务此前在约 {{threshold}}（{{percent}}%）触发过自动压缩，后续可能在该用量附近再次压缩。",
+      "pluginAutoReportedHelp": "该插件引擎会在约 {{threshold}}（{{percent}}%）自动压缩上下文。",
+      "pluginAutoUnknownHelp": "自动压缩由插件引擎自行管理，实际触发时机可能早于窗口上限。",
+      "pluginTriggerLabel": "上下文，已使用 {{pct}}%",
+      "pluginTriggerUnknownLabel": "上下文，尚无数据",
+      "tooltipBasic": "上下文 — {{used}} / {{total}}（{{pct}}%）",
+      "tooltipWithThreshold": "上下文 — {{used}} / {{total}}（{{pct}}%）· 约 {{threshold}}（{{thresholdPct}}%）自动压缩"
     },
     "contextWindowBudget": {
       "menuTitle": "任务上下文窗口",

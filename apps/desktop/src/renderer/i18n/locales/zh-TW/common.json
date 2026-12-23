@@ -20890,7 +20890,21 @@
       "breakdownCategoryUnattributed": "未歸因",
       "breakdownTruncatedBadge": "部分內容",
       "breakdownTruncatedNote": "部分工具結果不完整，相關用量為估算值。",
-      "breakdownJumpHint": "前往對話中的對應訊息"
+      "breakdownJumpHint": "前往對話中的對應訊息",
+      "nearCompaction": "接近自動壓縮",
+      "imminentCompaction": "即將自動壓縮",
+      "compactionEstimatedBadge": "估算",
+      "compactionObservedBadge": "實測",
+      "pluginAutoThresholdApprox": "約 {{threshold}}（{{percent}}%）",
+      "pluginAutoThresholdExact": "{{threshold}}（{{percent}}%）",
+      "pluginAutoEstimatedHelp": "此插件引擎通常在約 {{threshold}}（{{percent}}%）觸發自動壓縮，早於 {{window}} 視窗上限。接近門檻時可提前壓縮或開啟新任務。",
+      "pluginAutoObservedHelp": "本任務先前曾在約 {{threshold}}（{{percent}}%）觸發自動壓縮，後續可能在此用量附近再次壓縮。",
+      "pluginAutoReportedHelp": "此插件引擎會在約 {{threshold}}（{{percent}}%）自動壓縮上下文。",
+      "pluginAutoUnknownHelp": "自動壓縮由插件引擎自行管理，實際觸發時機可能早於視窗上限。",
+      "pluginTriggerLabel": "上下文，已使用 {{pct}}%",
+      "pluginTriggerUnknownLabel": "上下文，尚無資料",
+      "tooltipBasic": "上下文 — {{used}} / {{total}}（{{pct}}%）",
+      "tooltipWithThreshold": "上下文 — {{used}} / {{total}}（{{pct}}%）· 約 {{threshold}}（{{thresholdPct}}%）自動壓縮"
     },
     "contextWindowBudget": {
       "menuTitle": "任務上下文視窗",

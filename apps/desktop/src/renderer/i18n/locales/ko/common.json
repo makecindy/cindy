@@ -20890,7 +20890,21 @@
       "breakdownCategoryUnattributed": "미분류",
       "breakdownTruncatedBadge": "일부 내용",
       "breakdownTruncatedNote": "일부 도구 결과가 불완전합니다. 관련 사용량은 추정치입니다.",
-      "breakdownJumpHint": "채팅 내 해당 메시지로 이동"
+      "breakdownJumpHint": "채팅 내 해당 메시지로 이동",
+      "nearCompaction": "자동 압축 근접",
+      "imminentCompaction": "곧 자동 압축",
+      "compactionEstimatedBadge": "추정",
+      "compactionObservedBadge": "실측",
+      "pluginAutoThresholdApprox": "약 {{threshold}} ({{percent}}%)",
+      "pluginAutoThresholdExact": "{{threshold}} ({{percent}}%)",
+      "pluginAutoEstimatedHelp": "이 플러그인 엔진은 보통 {{window}} 한도에 도달하기 전 약 {{threshold}} ({{percent}}%) 부근에서 자동 압축합니다. 턴 도중 압축을 피하려면 미리 압축하거나 새 작업을 시작하세요.",
+      "pluginAutoObservedHelp": "이 작업은 이전에 약 {{threshold}} ({{percent}}%)에서 자동 압축되었으며, 앞으로도 비슷한 사용량에서 다시 압축될 수 있습니다.",
+      "pluginAutoReportedHelp": "이 플러그인 엔진은 약 {{threshold}} ({{percent}}%)에서 컨텍스트를 자동 압축합니다.",
+      "pluginAutoUnknownHelp": "자동 압축은 플러그인 엔진이 자체적으로 관리하며 한도 100%에 도달하기 전에 실행될 수 있습니다.",
+      "pluginTriggerLabel": "컨텍스트, {{pct}}% 사용",
+      "pluginTriggerUnknownLabel": "컨텍스트, 데이터 없음",
+      "tooltipBasic": "컨텍스트 — {{used}} / {{total}} ({{pct}}%)",
+      "tooltipWithThreshold": "컨텍스트 — {{used}} / {{total}} ({{pct}}%) · 약 {{threshold}} ({{thresholdPct}}%)에서 자동 압축"
     },
     "contextWindowBudget": {
       "menuTitle": "이 작업의 컨텍스트 창",

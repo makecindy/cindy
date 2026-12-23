@@ -285,6 +285,7 @@ export interface UsageSnapshot {
   tokenUsage: number;
   contextTokens: number;
   contextWindow: number;
+  autoCompactThreshold?: number;
   costUsd: number;
   outputTokens?: number;
   generationDurationMs?: number;
