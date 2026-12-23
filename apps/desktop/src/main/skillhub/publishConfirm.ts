@@ -12,6 +12,15 @@ const CONFIRM_TIMEOUT_MS = 30 * 60_000;
 
 export class InvalidSkillAudienceHintError extends Error {}
 
+export function matchLegacySkillDepartments(slugs: readonly string[], departments: readonly { id: string }[]) {
+  const knownIds = new Set(departments.map(({ id }) => id));
+  const targets = [...new Set(slugs)];
+  const unresolved = targets.filter((id) => !knownIds.has(id)).map((text) => ({
+    kind: 'department' as const, text, reason: 'not_found' as const,
+  }));
+  return { departmentIds: unresolved.length ? [] : targets, members: [], emails: [], unresolved };
+}
+
 const publishTasks = new Set<{ sessionId: string; controller: AbortController }>();
 
 export function beginSkillPublishTask(sessionId: string) {

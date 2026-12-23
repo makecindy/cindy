@@ -23,6 +23,7 @@ export interface SkillhubAgentServices {
     name: string;
     displayName: string | null;
     audienceHint?: PublisherAudienceHint;
+    legacySlugs?: string[];
   }) => Promise<SkillPublishConfirmDecision>;
 }
 let services: SkillhubAgentServices | undefined;
@@ -109,8 +110,13 @@ export function createSkillhubAgentTools(deps: {
 
       const input = request.input;
       if (requestSignal?.aborted) return changed();
-      if (input.mode === 'create' && input.visible_slugs !== undefined) {
-        return fail('INVALID_ARGS', 'visible_slugs is no longer supported. For shared visibility, use audience_hint with the intended department names, members or emails and confirm the exact audience before publishing.');
+      const legacySlugs = input.visible_slugs;
+      if (legacySlugs !== undefined && (
+        input.mode !== 'create' || input.visibility !== 'shared' || input.audience_hint !== undefined ||
+        !Array.isArray(legacySlugs) || !legacySlugs.length || legacySlugs.length > 100 ||
+        legacySlugs.some((slug) => typeof slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,127}$/.test(slug))
+      )) {
+        return fail('INVALID_ARGS', 'Use visible_slugs only for existing department IDs on shared creation. For names or emails use audience_hint instead.');
       }
       publishTask = beginSkillPublishTask(context.sessionId);
       const signal = requestSignal ? AbortSignal.any([publishTask.signal, requestSignal]) : publishTask.signal;
@@ -118,7 +124,7 @@ export function createSkillhubAgentTools(deps: {
       if (input.mode === 'create' && (!input.visibility || !host.policy().allowedVisibilities.includes(wireVisibility(input.visibility)))) {
         return fail('INVALID_VISIBILITY', 'Choose a visibility supported by the signed-in identity; list_my_published_skills returns the available choices.');
       }
-      if (input.mode === 'update' && (input.visibility || input.visible_slugs || input.audience_hint || input.tags)) {
+      if (input.mode === 'update' && (input.visibility || input.audience_hint || input.tags)) {
         return fail('INVALID_ARGS', 'Updates preserve the existing visibility, ownership and tags.');
       }
       const absolutePath = await fs.realpath(input.path);
@@ -177,6 +183,7 @@ export function createSkillhubAgentTools(deps: {
           signal,
           name: input.name,
           displayName: input.display_name ?? null,
+          ...(legacySlugs ? { legacySlugs } : {}),
           ...(input.audience_hint ? { audienceHint: input.audience_hint } : {}),
         });
         if (!isAuthorized()) return changed();

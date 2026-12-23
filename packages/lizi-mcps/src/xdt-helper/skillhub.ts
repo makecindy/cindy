@@ -15,7 +15,7 @@ const publishShape = {
   summary: z.string().trim().min(1).max(1000).optional(),
   tags: stringArrayParam(z.array(slug).max(20)).optional(),
   changelog: z.string().trim().max(5000).optional(),
-  visible_slugs: stringArrayParam(z.array(slug).max(100)).optional(),
+  visible_slugs: stringArrayParam(z.array(slug).min(1).max(100)).optional().describe('Legacy department IDs for shared creation only. Use audience_hint for new requests. Do not combine the two.'),
   audience_hint: z.object({
     departments: audienceHintNames,
     members: audienceHintNames,
@@ -71,6 +71,7 @@ export function registerSkillhubTools(registry: XdtHelperToolRegistry, deps: {
     handler: async (input, signal) => {
       if (input.mode === 'create' && !input.visibility) return errorPayload('INVALID_ARGS', 'First publication requires the user’s visibility choice.');
       if (input.mode === 'update' && (input.visibility || input.visible_slugs || input.audience_hint || input.tags)) return errorPayload('INVALID_ARGS', 'Updates preserve visibility, ownership and tags. Omit those fields.');
+      if (input.visible_slugs && input.audience_hint) return errorPayload('INVALID_ARGS', 'Use only one of visible_slugs and audience_hint.');
       if (input.visibility && input.visibility !== 'shared' && (input.visible_slugs || input.audience_hint)) return errorPayload('INVALID_ARGS', 'Sharing targets require shared visibility.');
       return execute({ action: 'publish', input }, signal);
     },

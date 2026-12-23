@@ -118,11 +118,29 @@ describe('SkillHub agent host adapter', () => {
       ok: true, skills: [{ name: 'release-notes', is_creator: false, can_manage: true }],
     });
   });
+  it('sends legacy targets to the card and publishes only the confirmed selection', async () => {
+    const f = fixture();
+    f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['DEPARTMENT_SCOPED'], readOnlyReason: null });
+    const audience = { type: 'matchAny' as const, departmentIds: ['d-rd'] };
+    f.confirmTeamPublish.mockResolvedValueOnce({ confirmed: true, audience });
+    const request = { action: 'publish' as const, input: {
+      path: skillPath, name: 'release-notes', mode: 'create' as const, visibility: 'shared' as const, visible_slugs: ['engineering'],
+    } };
+    expect(await f.execute(request, f.context)).toMatchObject({ ok: true, audience: 'specified' });
+    expect(f.confirmTeamPublish).toHaveBeenCalledWith(expect.objectContaining({ legacySlugs: ['engineering'] }));
+    expect(f.publish.mock.calls[0][0]).toMatchObject({ audience });
+    expect(f.publish.mock.calls[0][0]).not.toHaveProperty('visibleSlugs');
+    f.confirmTeamPublish.mockResolvedValueOnce({ confirmed: false });
+    expect(await f.execute(request, f.context)).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(f.publish).toHaveBeenCalledTimes(1);
+  });
   it.each([
-    { visible_slugs: ['engineering'] },
+    { visible_slugs: [''] },
+    { visible_slugs: Array(101).fill('d-rd') },
+    { visibility: 'public' as const, visible_slugs: ['d-rd'] },
     { visible_slugs: ['engineering'], audience_hint: { members: ['Taylor'] } },
     { visible_slugs: [] },
-  ])('rejects a legacy audience before lookup or confirmation for %o', async (selectors) => {
+  ])('rejects an invalid legacy audience before lookup or confirmation for %o', async (selectors) => {
     const f = fixture();
     f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['DEPARTMENT_SCOPED'], readOnlyReason: null });
     expect(await f.execute({ action: 'publish', input: {

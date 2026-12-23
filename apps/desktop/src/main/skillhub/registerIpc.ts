@@ -45,7 +45,7 @@ import { SkillPublishService } from './publishService.desktop';
 import { configureSkillhubAgentServices } from './agentTools';
 import { parseSkillAudience, type SkillAudience } from '../../shared/skillhubAudience';
 import { SKILLHUB_PUBLISH_CONFIRM_CHANNEL } from '../../shared/skillhubPublishConfirm';
-import { SkillPublishConfirmBridge } from './publishConfirm';
+import { matchLegacySkillDepartments, SkillPublishConfirmBridge } from './publishConfirm';
 import { normalizeAudienceHint, resolveAudienceHint } from '../plugin-publisher/audienceContext';
 import { createPluginAuthorApi } from '../plugin-author/host';
 import { currentSkillhubIdentityPolicy } from './identityPolicy';
@@ -340,12 +340,15 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     isManagedPath: (absolutePath) => isBuiltInSkillPath(absolutePath)
       || isPluginManagedSkillPath(absolutePath, options.getManagedSkillRoots()),
     errorCode: (error) => error instanceof ServerApiError ? error.code : 'INTERNAL',
-    confirmTeamPublish: async ({ name, displayName, audienceHint, signal }) => {
+    confirmTeamPublish: async ({ name, displayName, audienceHint, legacySlugs, signal }) => {
       const ownerStamp = getActiveDataOwnerPushStamp();
       const hint = normalizeAudienceHint(audienceHint);
-      const matched = hint
-        ? await resolveAudienceHint(createPluginAuthorApi(), hint, AbortSignal.any([signal, AbortSignal.timeout(10_000)]))
-        : { departmentIds: [], members: [], emails: [], unresolved: [] };
+      const lookupSignal = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+      const matched = legacySlugs
+        ? matchLegacySkillDepartments(legacySlugs, await createPluginAuthorApi().departments(lookupSignal))
+        : hint
+          ? await resolveAudienceHint(createPluginAuthorApi(), hint, lookupSignal)
+          : { departmentIds: [], members: [], emails: [], unresolved: [] };
       const membershipIds = matched.members.map((member) => member.membershipId);
       const chosen = matched.departmentIds.length + membershipIds.length + matched.emails.length > 0;
       const initialAudience: SkillAudience = chosen

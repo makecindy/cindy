@@ -79,6 +79,8 @@ describe('SkillHub helper tools', () => {
     { ...publication, visibility: 'shared', team_slug: 'some-team' },
     { ...publication, visibility: 'public', audience_hint: { departments: ['研发部'] } },
     { ...publication, mode: 'update', visibility: undefined, audience_hint: { members: ['张三'] } },
+    { ...publication, visibility: 'shared', visible_slugs: [] },
+    { ...publication, visibility: 'shared', visible_slugs: ['d1'], audience_hint: { departments: ['engineering'] } },
     { ...publication, visibility: 'shared', audience_hint: { roles: ['admin'] } },
   ])('rejects invalid publication arguments before calling the host: %j', async (input) => {
     const { registry, execute } = fixture();

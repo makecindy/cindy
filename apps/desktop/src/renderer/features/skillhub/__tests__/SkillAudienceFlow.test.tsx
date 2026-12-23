@@ -37,6 +37,16 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+it('blocks confirmation until the user reselects an unresolved legacy department', () => {
+  render(<SkillPublishConfirmHost />);
+  act(() => show({ ...card, initialAudience: { type: 'all' },
+    unresolved: [{ kind: 'department', text: 'engineering', reason: 'not_found' }] }));
+  const confirm = screen.getByRole('button', { name: 'skillhub.publishConfirm.confirm' });
+  expect(confirm.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(confirm);
+  expect(resolvePublishConfirm).not.toHaveBeenCalled();
+});
+
 it('preserves unresolved member IDs and an invited email when confirming a team publication', async () => {
   render(<SkillPublishConfirmHost />);
   act(() => show(card));

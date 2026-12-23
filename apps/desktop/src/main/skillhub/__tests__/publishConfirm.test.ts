@@ -1,7 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { SkillPublishConfirmEvent, SkillPublishConfirmRequest } from '../../../shared/skillhubPublishConfirm';
-import { beginSkillPublishTask, cancelSkillPublishTasks, SkillPublishConfirmBridge } from '../publishConfirm';
+import { beginSkillPublishTask, cancelSkillPublishTasks, matchLegacySkillDepartments, SkillPublishConfirmBridge } from '../publishConfirm';
+
+it('matches only exact department IDs and requires a new selection for partially unknown legacy targets', () => {
+  const departments = [{ id: 'd1', name: 'engineering' }, { id: 'd2', name: 'product' }];
+  expect(matchLegacySkillDepartments(['d2', 'd1', 'd2'], departments)).toMatchObject({
+    departmentIds: ['d2', 'd1'], unresolved: [],
+  });
+  expect(matchLegacySkillDepartments(['d2', 'engineering'], departments)).toMatchObject({
+    departmentIds: [], unresolved: [{ kind: 'department', text: 'engineering', reason: 'not_found' }],
+  });
+});
 
 const base: Omit<SkillPublishConfirmRequest, 'requestId'> = {
   ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
