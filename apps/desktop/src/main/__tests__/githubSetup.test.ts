@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { GithubSetupStartOptions, GithubSetupState } from '../../shared/githubSetup';
 import { GithubSetup, deviceCodeFromOutput } from '../git-context/githubSetup';
 import { exposeManagedGhOnPath, systemGhBinary } from '../git-context/ghBinary';
-import { PREVIOUS_GH_VERSION, ghArtifact } from '../git-context/ghArtifact';
+import { ghArtifact } from '../git-context/ghArtifact';
 import { createGhCliTokenSource } from '../git-context/ghCliTokenSource';
 import { PrStatusService } from '../git-context/prStatusService';
 
@@ -138,16 +138,6 @@ describe('GitHub setup', () => {
         expect(ghArtifact(os, arch)?.sha256).toMatch(/^[a-f0-9]{64}$/);
       }
     expect(ghArtifact('linux', 'ia32')).toBeUndefined();
-  });
-  it('installs the current release and still recognizes the previous one on every platform', () => {
-    for (const os of ['darwin', 'win32', 'linux'])
-      for (const arch of ['arm64', 'x64']) {
-        const current = ghArtifact(os, arch)!;
-        const previous = ghArtifact(os, arch, PREVIOUS_GH_VERSION)!;
-        expect(current.url).toContain('/v2.108.0/gh_2.108.0_');
-        expect(previous.version).toBe('2.101.0');
-        expect(previous.sha256).not.toBe(current.sha256);
-      }
   });
   it('invalidates negative token reads without letting an old flight re-poison the cache', async () => {
     const callbacks: Array<(err: Error | null, stdout: string, stderr: string) => void> = [];

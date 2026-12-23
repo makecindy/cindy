@@ -16,19 +16,11 @@ import { stopGithubPrListeners, syncGithubPrListeners } from '../githubPrEvents.
 
 const warn = vi.fn();
 const sync = (...urls: string[]) => syncGithubPrListeners(urls, { warn }, async () => {});
-const listened = () => mocks.listen.mock.calls.map(([url]) => url);
 
 beforeEach(() => {
   stopGithubPrListeners();
   vi.clearAllMocks();
   mocks.listen.mockImplementation((url) => () => mocks.close(url));
-});
-
-it('keeps one listener per PR and closes only the one that is dropped', () => {
-  sync('a', 'b');
-  sync('b', 'c');
-  expect(listened()).toEqual(['a', 'b', 'c']);
-  expect(mocks.close.mock.calls).toEqual([['a']]);
 });
 
 it('listens only with a gh that supports events', async () => {
@@ -48,10 +40,12 @@ it('logs each failure code once, without details', () => {
   expect(warn.mock.calls.map(([, meta]) => meta)).toEqual([{ code: 'UNEXPECTED' }, { code: 'ENOENT' }]);
 });
 
-it('closes every listener on quit and starts none afterwards', () => {
+it('keeps one listener per PR, closes the dropped ones, and starts none after quit', () => {
   sync('a', 'b');
+  sync('b', 'c');
+  expect(mocks.close.mock.calls).toEqual([['a']]);
   mocks.quit!();
-  sync('a', 'b');
-  expect(mocks.close).toHaveBeenCalledTimes(2);
-  expect(listened()).toEqual(['a', 'b']);
+  sync('a');
+  expect(mocks.close.mock.calls).toEqual([['a'], ['b'], ['c']]);
+  expect(mocks.listen.mock.calls.map(([url]) => url)).toEqual(['a', 'b', 'c']);
 });

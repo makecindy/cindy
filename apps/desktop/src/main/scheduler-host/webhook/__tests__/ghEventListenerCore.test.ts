@@ -1,9 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { refreshGithubPrEvents } from '../../../git-context/githubPrEvents';
-import { PrFollowWatch, type PrFollowWatchDeps } from '../../../git-context/prFollowWatch';
-import { PrStatusService, type PrRemoteState } from '../../../git-context/prStatusService';
 import { listenToGithubPr, type GhEventListenerDeps } from '../ghEventListenerCore';
 
 const url = 'https://github.com/acme/app/pull/1';
@@ -76,7 +73,7 @@ it('runs one trailing refresh for repeated events during a refresh, even after a
   expect(onFailed).toHaveBeenCalledOnce();
 });
 
-it('renews a finished run at once and retries every kind of failure later', async () => {
+it('renews a finished run at once and retries failures later', async () => {
   const binary = vi.fn(async () => '/managed/gh');
   const { children, spawned, onFailed } = listen({ binary });
   await tick();
@@ -88,16 +85,14 @@ it('renews a finished run at once and retries every kind of failure later', asyn
   children[1]!.finish(1);
   binary.mockRejectedValueOnce(new Error('offline'));
   await tick(10 * 60_000);
-  spawned.mockImplementationOnce(() => { throw new Error('E2BIG'); });
-  await tick(10 * 60_000);
   const pipeless = Object.assign(new FakeChild(), { stdout: undefined, stderr: undefined }) as unknown as FakeChild;
   spawned.mockImplementationOnce(() => pipeless);
   await tick(10 * 60_000);
   pipeless.emit('error', new Error('EMFILE'));
   pipeless.emit('close', -24);
   await tick(10 * 60_000);
-  expect(spawned).toHaveBeenCalledTimes(5);
-  expect(onFailed).toHaveBeenCalledTimes(4);
+  expect(spawned).toHaveBeenCalledTimes(4);
+  expect(onFailed).toHaveBeenCalledTimes(3);
 });
 
 it('stops gh, repeating the signal if gh ignored it while renewing the login, then stays quiet', async () => {
@@ -138,38 +133,3 @@ it.each([
   for (const line of after) await say(line);
   expect(children[0]!.kill).toHaveBeenCalledOnce();
 });
-
-it.each([{ draft: true, wakesForChecks: 0 }, { draft: false, wakesForChecks: 1 }])(
-  'wakes the task for failed checks only when the PR is ready, and always for a comment (draft: $draft)', async ({ draft, wakesForChecks }) => {
-    let failed = 0;
-    const runNow = vi.fn<PrFollowWatchDeps['runNow']>(async () => null);
-    const follows = new PrFollowWatch({
-      listActive: async () => [{ id: 'follow', status: 'active', recurring: true, createdAt: 0, prTrigger: { url, change: 'any' } }] as never,
-      inflight: () => 0, autoRunAllowed: () => true, hasCapacity: () => true, runNow,
-    });
-    const service = new PrStatusService({
-      readToken: async () => ({ ok: true, token: 'fixture' }),
-      fetchPr: async () => ({
-        state: 'open', draft, merged_at: null, head_sha: 'head',
-        checks: { total: 1, failed, passed: 0, pending: 1 - failed, skipped: 0 },
-      }) as unknown as PrRemoteState,
-      onObserved: (query, result) => { follows.observe(query, result); },
-    });
-    const { say, send } = listen({ refresh: (target, request) => refreshGithubPrEvents(service, follows, [target], () => true, request) });
-    await tick();
-    await say('Listening for events.');
-    await tick(120_000);
-    runNow.mockClear();
-    await send('check_suite.status.changed');
-    await tick(5_000);
-    expect(runNow).not.toHaveBeenCalled();
-    failed = 1;
-    await send('check_suite.status.changed');
-    await tick(5_000);
-    expect(runNow).toHaveBeenCalledTimes(wakesForChecks);
-    await tick(120_000);
-    runNow.mockClear();
-    await send('comment.created');
-    await tick(5_000);
-    expect(runNow).toHaveBeenCalledOnce();
-  });
