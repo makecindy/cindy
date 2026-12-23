@@ -278,26 +278,34 @@ export function stripImageGenerationItemsWithoutIdFromBody(rawBody: Buffer): Buf
   }
 }
 
-const RESPONSES_ITEM_ID_PREFIXES: Readonly<Record<'message' | 'reasoning', string>> = {
-  message: 'msg_',
-  reasoning: 'rs_',
-};
+const RESPONSES_ITEM_ID_PREFIXES = new Map([
+  ['message', 'msg_'],
+  ['reasoning', 'rs_'],
+  ['custom_tool_call', 'ctc_'],
+  ['custom_tool_call_output', 'ctco_'],
+  ['function_call', 'fc_'],
+  ['function_call_output', 'fco_'],
+]);
 
-function nonCanonicalResponsesItemType(item: unknown): 'message' | 'reasoning' | null {
-  if (!isPlainObject(item)) return null;
-  const type = item.type;
-  if (type !== 'message' && type !== 'reasoning') return null;
+const TOOL_ITEM_PREFIX = /^(?:fc|fco|ctc|ctco)_/i;
+const LEGACY_TOOL_ITEM_PREFIX = /^(?:call|msg)_/i;
+const EXPECTED_TOOL_ITEM_PREFIX = /^(?:fc|fco|ctc|ctco)$/i;
+
+function hasNonCanonicalResponsesItemId(item: unknown): item is Record<string, unknown> {
+  if (!isPlainObject(item) || typeof item.type !== 'string') return false;
+  const prefix = RESPONSES_ITEM_ID_PREFIXES.get(item.type);
   const id = item.id;
-  if (typeof id !== 'string' || id.length === 0) return null;
-  return id.startsWith(RESPONSES_ITEM_ID_PREFIXES[type]) ? null : type;
+  if (!prefix || typeof id !== 'string' || !id || id.startsWith(prefix)) return false;
+  if (TOOL_ITEM_PREFIX.test(prefix) && (TOOL_ITEM_PREFIX.test(id) || LEGACY_TOOL_ITEM_PREFIX.test(id))) return false;
+  return true;
 }
 
 function deleteNonCanonicalResponsesInputIds(body: unknown): number {
   if (!isPlainObject(body) || !Array.isArray(body.input)) return 0;
   let removed = 0;
   for (const item of body.input) {
-    if (nonCanonicalResponsesItemType(item) !== null) {
-      delete (item as Record<string, unknown>).id;
+    if (hasNonCanonicalResponsesItemId(item)) {
+      delete item.id;
       removed += 1;
     }
   }
@@ -1172,7 +1180,7 @@ const EMPTY_TEXT_RE = /text content blocks must (?:be non-empty|contain non-whit
 const EMPTY_ASSISTANT_MESSAGE_RE = /with role 'assistant' must not be empty/i;
 
 const RESPONSES_ITEM_ID_PREFIX_RE =
-  /Invalid\s+\\?["']input\[\d+\]\.id\\?["']:\s*\\?["'](?!(?:fc|fco|ctc|ctco)_)[^"'\\]+\\?["']\.?\s+Expected an ID that begins with \\?["'](?:msg|rs)\\?["']/i;
+  /Invalid\s+\\?["']input\[\d+\]\.id\\?["']:\s*\\?["']([^"'\\]+)\\?["']\.?\s+Expected an ID that begins with \\?["'](msg|rs|ctc|ctco|fc|fco)_?\\?["']/i;
 
 const RESPONSES_ITEM_ID_LENGTH_RE =
   /input\[\d+\]\.id\\?["']?[\s\S]{0,120}?(?:string too long|string_above_max_length)|string_above_max_length[\s\S]{0,120}?input\[\d+\]\.id/i;
@@ -1332,7 +1340,13 @@ export function createResponsesItemIdPrefixRecoveryRule(opts: {
   return {
     id: 'responses_item_id_prefix',
     enabled: opts.enabled ?? (() => true),
-    matches: (text) => RESPONSES_ITEM_ID_PREFIX_RE.test(text),
+    matches: (text) => {
+      const match = RESPONSES_ITEM_ID_PREFIX_RE.exec(text);
+      if (!match) return false;
+      const [, id = '', prefix = ''] = match;
+      return !TOOL_ITEM_PREFIX.test(id)
+        && !(EXPECTED_TOOL_ITEM_PREFIX.test(prefix) && LEGACY_TOOL_ITEM_PREFIX.test(id));
+    },
     strip: stripNonCanonicalResponsesItemIdsFromBody,
     onRetry: opts.onRetry,
     threadIdHeaders: opts.threadIdHeaders,

@@ -563,6 +563,36 @@ describe('stripNonCanonicalResponsesItemIdsFromBody (issue #4738)', () => {
     ]);
   });
 
+  it('strips unknown tool item IDs from mixed history in one pass', () => {
+    const kept = [
+      { type: 'custom_tool_call', id: 'fc_convertible', call_id: 'call_a', input: '{}' },
+      { type: 'custom_tool_call_output', id: 'ctco_native', call_id: 'call_a', output: 'ok' },
+      { type: 'function_call', id: 'call_legacy', call_id: 'call_b', arguments: '{}' },
+      { type: 'function_call_output', id: 'msg_legacy', call_id: 'call_b', output: 'ok' },
+      { type: 'item_reference', id: 'provider_fc_0' },
+      { type: 'compaction', id: 'provider_compaction' },
+    ];
+    const stripped = [
+      { type: 'message', role: 'assistant', content: [] },
+      { type: 'reasoning', summary: [] },
+      { type: 'custom_tool_call', call_id: 'call_c', input: 'raw' },
+      { type: 'custom_tool_call_output', call_id: 'call_c', output: '{"id":"provider_fc_0"}' },
+      { type: 'function_call', call_id: 'call_d', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_d', output: 'ok' },
+    ];
+    const body = {
+      input: [
+        ...stripped.map((item, index) => ({ ...item, id: `provider_${index}_fc_0` })),
+        ...kept,
+      ],
+      metadata: { id: 'provider_fc_0' },
+      tools: [{ id: 'provider_fc_0' }],
+    };
+    expect(stripNonCanonicalResponsesItemIdsFromBody(buf(body))).toEqual(
+      buf({ ...body, input: [...stripped, ...kept] }),
+    );
+  });
+
   it('returns null when every history id is already canonical or absent, and for non-JSON', () => {
     expect(stripNonCanonicalResponsesItemIdsFromBody(buf({
       input: [
@@ -1302,7 +1332,7 @@ describe('recovery rule factories', () => {
     expect(rule.strip(buf({ input: [{ encrypted_content: 'x' }] }))).not.toBeNull();
   });
 
-  it('responses item id prefix rule matches the OpenAI msg/rs prefix error only and strips non-canonical ids (issue #4738)', () => {
+  it('responses item id prefix rule matches OpenAI msg/rs prefix errors and strips non-canonical ids (issue #4738)', () => {
     const rule = createResponsesItemIdPrefixRecoveryRule();
     expect(rule.id).toBe('responses_item_id_prefix');
     expect(rule.enabled()).toBe(true);
@@ -1313,6 +1343,17 @@ describe('recovery rule factories', () => {
     expect(rule.matches('invalid_encrypted_content')).toBe(false);
     expect(rule.strip(buf({ input: [{ type: 'message', id: 'chatcmpl-x_msg_0', role: 'assistant', content: [] }] }))).not.toBeNull();
     expect(rule.strip(buf({ input: [{ type: 'message', id: 'msg_x', role: 'assistant', content: [] }] }))).toBeNull();
+  });
+
+  it.each(['ctc', 'ctco', 'fc', 'fco'])('matches unknown Responses tool IDs when %s is expected', (prefix) => {
+    const rule = createResponsesItemIdPrefixRecoveryRule();
+    expect(rule.matches(`Invalid 'input[6].id': 'provider_fc_0'. Expected an ID that begins with '${prefix}'.`)).toBe(true);
+    expect(rule.matches(JSON.stringify({ error: { message:
+      `Invalid "input[6].id": "provider_fc_0". Expected an ID that begins with "${prefix}_".`,
+    } }))).toBe(true);
+    for (const existing of ['fc_', 'fco_', 'ctc_', 'ctco_', 'call_', 'msg_']) {
+      expect(rule.matches(`Invalid 'input[6].id': '${existing}old'. Expected an ID that begins with '${prefix}'.`)).toBe(false);
+    }
   });
 
   it('responses item id length rule matches the OpenAI 64-char id error and shortens oversized ids (issue #4227)', () => {
