@@ -497,11 +497,15 @@ export function createAutoReviewIntentProjection() {
     });
   }
 
+  function isUntrustedAttachmentSource(meta: Record<string, unknown> | null | undefined): boolean {
+    return isThirdPartyMeta(meta) || Boolean(meta?.peerInbox);
+  }
+
   function isThirdPartyAttachment(message: AutoReviewHistoryMessage): boolean {
     const receipt = message.agentMeta?.autoReviewUserText;
     return (
       message.role === "user" &&
-      isThirdPartyMeta(message.agentMeta) &&
+      isUntrustedAttachmentSource(message.agentMeta) &&
       !(typeof receipt === "string" && message.content === receipt) &&
       readAutoReviewUserText(message.content) === null
     );
@@ -511,7 +515,7 @@ export function createAutoReviewIntentProjection() {
     const receipt = message.agentMeta?.autoReviewUserText;
     return (
       message.role === "user" &&
-      !isThirdPartyMeta(message.agentMeta) &&
+      !isUntrustedAttachmentSource(message.agentMeta) &&
       typeof receipt === "string" &&
       !receipt.trim() &&
       ["turn", "steer"].includes(String(message.agentMeta?.delivery)) &&

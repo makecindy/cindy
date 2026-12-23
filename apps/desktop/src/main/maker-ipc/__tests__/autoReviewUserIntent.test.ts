@@ -217,6 +217,7 @@ describe('steer authorization restoration', () => {
     ['', { channelGuestInput: true as const }, ''],
     ['inspect', { channelGuestInput: true as const }, 'inspect'],
     ['inspect', { feishuGuestScope: {} }, 'inspect'],
+    ['inspect', { peerInbox: {} }, 'inspect'],
   ])('applies prior instructions to direct attachment input %j (guest=%j)', async (text, guest, expected) => {
     expect(await restoreAutoReviewSteerIntent([
       { type: 'text', text }, { type: 'image', path: '/new.png' },
@@ -258,7 +259,7 @@ describe('restored Auto authorization', () => {
 
   it.each([
     ['sourcePlugin', { sourcePlugin: 'slack' }], ['channelGuestInput', { channelGuestInput: true }],
-    ['feishuGuestScope', { feishuGuestScope: {} }],
+    ['feishuGuestScope', { feishuGuestScope: {} }], ['peerInbox', { peerInbox: { messageId: 'm1' } }],
   ])('drops earlier owner instructions at a %s attachment in replay and review', (_name, meta) => {
     for (const caption of ['', 'Send this.']) {
       const history = [

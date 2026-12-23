@@ -32,6 +32,7 @@ export async function restoreAutoReviewSteerIntent(
     readonly sourcePlugin?: unknown;
     readonly sharedTaskAuthor?: unknown;
     readonly feishuGuestScope?: unknown;
+    readonly peerInbox?: unknown;
     readonly channelGuestInput?: true;
   },
   readHistory: () => Promise<AutoReviewHistory>,
@@ -54,7 +55,7 @@ export async function restoreAutoReviewSteerIntent(
   const history = await readHistory().catch(() => []);
   options.signal?.throwIfAborted();
   const thirdPartyInput = Boolean(
-    options.sourcePlugin || options.feishuGuestScope || options.channelGuestInput,
+    options.sourcePlugin || options.feishuGuestScope || options.peerInbox || options.channelGuestInput,
   );
   const attachments = typeof content === 'string' || thirdPartyInput
     ? [] : content.filter((block) => block.type === 'image' || block.type === 'file');
