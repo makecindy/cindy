@@ -63,6 +63,7 @@ async function zipFiles(files: File[], directory: Directory, check: () => void) 
 export async function shareDeliveredFiles(
   files: readonly PayloadToolFile[], resolve: ResolveRemoteMediaFn,
   signal: AbortSignal, progress: (index: number, fraction?: number) => void,
+  onPresent?: () => void,
 ) {
   const owner = getMobileAuthOwner();
   const check = () => {
@@ -107,11 +108,13 @@ export async function shareDeliveredFiles(
     check();
     const multiple = nativeFileShare();
     if (multiple && staged.length > 1 && staged.length <= 20) {
+      onPresent?.();
       await multiple(staged.map(file => file.uri));
     } else {
       const single = staged.length === 1;
       const output = single ? staged[0]! : await zipFiles(staged, directory, check);
       check();
+      onPresent?.();
       await Sharing.shareAsync(output.uri, { mimeType: single ? mimeType : 'application/zip' });
     }
     handedOff = true;
