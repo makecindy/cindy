@@ -47,7 +47,7 @@ describe('repoAccountResolver', () => {
     );
 
     expect(await resolver.recover(PR, 'stale-gh-token')).toEqual({ ok: true, token: 'app-token' });
-    expect(repoAccess).toHaveBeenCalledWith('app-token', PR, 'candidate');
+    expect(repoAccess).toHaveBeenCalledWith('app-token', PR, 'candidate', expect.any(AbortSignal));
   });
 
   it('活跃的 gh 凭证不在过期的账号枚举里时先探测再记未命中', async () => {
@@ -62,7 +62,7 @@ describe('repoAccountResolver', () => {
     );
 
     expect(await resolver.recover(PR, 'c-token')).toEqual({ ok: true, token: 'b-token' });
-    expect(repoAccess).toHaveBeenCalledWith('b-token', PR, 'candidate');
+    expect(repoAccess).toHaveBeenCalledWith('b-token', PR, 'candidate', expect.any(AbortSignal));
   });
 
   it('回退凭证被拒时不认领 gh 活跃账号,该账号仍会被探测', async () => {
@@ -140,7 +140,7 @@ describe('repoAccountResolver', () => {
 
     expect(await resolver.recover(PR, 'active-token')).toBeNull();
     expect(repoAccess).toHaveBeenCalledTimes(1);
-    expect(repoAccess).toHaveBeenCalledWith('active-token', PR, 'precheck');
+    expect(repoAccess).toHaveBeenCalledWith('active-token', PR, 'precheck', expect.any(AbortSignal));
     expect(await resolver.tokenFor(PR)).toEqual({ ok: true, token: 'active-token' });
   });
 
@@ -454,7 +454,7 @@ describe('repoAccountResolver', () => {
     expect(await resolver.recover(PR)).toEqual({ ok: true, token: 'work-token' });
 
     const staleRecovery = resolver.recover({ ...PR, prNumber: 2 }, 'stale-token');
-    await vi.waitFor(() => expect(repoAccess).toHaveBeenCalledWith('stale-token', expect.anything(), 'precheck'));
+    await vi.waitFor(() => expect(repoAccess).toHaveBeenCalledWith('stale-token', expect.anything(), 'precheck', expect.any(AbortSignal)));
 
     workReadable = false;
     expect(await resolver.recover({ ...PR, prNumber: 3 }, 'work-token'))
@@ -466,5 +466,34 @@ describe('repoAccountResolver', () => {
     expect(await staleRecovery).toEqual({ ok: true, token: 'other-token' });
     expect(await resolver.tokenFor(PR)).toEqual({ ok: true, token: 'other-token' });
     expect(repoAccess.mock.calls.length).toBe(probesBefore);
+  });
+
+  it('最后一个等待者取消时把取消信号传给正在运行的仓库探测并允许重试', async () => {
+    let probeSignal: AbortSignal | undefined;
+    let starts = 0;
+    const repoAccess = vi.fn((_token: string, _pr: unknown, _phase: unknown, signal?: AbortSignal) => {
+      starts += 1;
+      if (starts === 1) {
+        probeSignal = signal;
+        return new Promise<boolean>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }
+      return Promise.resolve(true);
+    });
+    const resolver = createRepoAccountResolver(
+      deps({
+        listLogins: async () => ({ logins: ['work'], complete: true }),
+        repoAccess,
+      }),
+    );
+    const controller = new AbortController();
+    const recovering = resolver.recover(PR, 'stale-token', controller.signal);
+    await vi.waitFor(() => expect(starts).toBe(1));
+    controller.abort();
+    await expect(recovering).rejects.toThrow();
+    expect(probeSignal?.aborted).toBe(true);
+    expect(await resolver.recover(PR)).toEqual({ ok: true, token: 'work-token' });
+    expect(starts).toBe(2);
   });
 });

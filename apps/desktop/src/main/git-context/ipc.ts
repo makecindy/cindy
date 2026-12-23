@@ -154,7 +154,7 @@ const repoAccounts = createRepoAccountResolver({
   readToken: readGithubToken,
   listLogins: () => getSharedGhCliTokenSource().listLogins(),
   readTokenForLogin: (login) => getSharedGhCliTokenSource().readTokenForLogin(login),
-  repoAccess: createRepoAccessProbe({ fetchImpl: (token) => githubStatusFetch(token) }),
+  repoAccess: createRepoAccessProbe({ fetchImpl: (token, signal) => githubStatusFetch(token, signal) }),
 });
 
 const ADAPTIVE_LOW_QUOTA_TTL_MS = 5 * 60_000;

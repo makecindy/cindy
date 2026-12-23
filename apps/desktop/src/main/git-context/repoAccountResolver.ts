@@ -11,7 +11,7 @@ export interface RepoAccountDeps {
   readToken(): Promise<(GhCliTokenReadResult & { source?: 'gh-cli' | 'github-app' | 'plugin-pat' })>;
   listLogins(): Promise<GhCliLoginList | null>;
   readTokenForLogin(login: string): Promise<string | null>;
-  repoAccess(token: string, pr: PrIdentity, phase: RepoAccessPhase): Promise<boolean | 'unknown'>;
+  repoAccess(token: string, pr: PrIdentity, phase: RepoAccessPhase, signal?: AbortSignal): Promise<boolean | 'unknown'>;
   ttlMs?: number;
   missTtlMs?: number;
   now?: () => number;
@@ -96,7 +96,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
       if (token === failedToken || (!failedToken && active.ok && active.token === token)) continue;
       tested.add(token);
       signal?.throwIfAborted();
-      const access = await deps.repoAccess(token, pr, 'candidate');
+      const access = await deps.repoAccess(token, pr, 'candidate', signal);
       signal?.throwIfAborted();
       if (access === 'unknown') {
         unknown = true;
@@ -115,7 +115,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
       !tested.has(active.token)
     ) {
       signal?.throwIfAborted();
-      const access = await deps.repoAccess(active.token, pr, 'candidate');
+      const access = await deps.repoAccess(active.token, pr, 'candidate', signal);
       signal?.throwIfAborted();
       if (access === 'unknown') unknown = true;
       else if (access) {
@@ -183,7 +183,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
         if ((missing.get(k) ?? 0) > now()) return null;
         recoverySignal.throwIfAborted();
         if (failedToken) {
-          const access = await deps.repoAccess(failedToken, pr, 'precheck');
+          const access = await deps.repoAccess(failedToken, pr, 'precheck', recoverySignal);
           recoverySignal.throwIfAborted();
           if (access === 'unknown') return UNKNOWN_RECOVERY;
           if (access !== false) return null;

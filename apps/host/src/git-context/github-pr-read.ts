@@ -198,11 +198,11 @@ export function createHostPullRequestReader(deps: {
     return (graphql === 'critical' || graphql === 'exhausted')
       && transport.getRateLimitPressure(key, 'rest').level !== 'exhausted';
   };
-  function transportFetch(token: string): typeof fetch {
+  function transportFetch(token: string, recoverySignal?: AbortSignal): typeof fetch {
     return async (input, init) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
       if (url.origin !== 'https://api.github.com') throw new Error('INVALID_GITHUB_ORIGIN');
-      const signal = init?.signal ?? undefined;
+      const signal = recoverySignal ?? init?.signal ?? undefined;
       const data = await transport.read(transportScope(token), token, url.pathname + url.search, {
         ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}),
         refresh: active().refresh,
@@ -217,7 +217,7 @@ export function createHostPullRequestReader(deps: {
     listLogins: () => deps.listGhLogins(),
     readTokenForLogin: login => deps.readGhTokenForLogin(login),
     repoAccess: createRepoAccessProbe({
-      fetchImpl: token => transportFetch(token),
+      fetchImpl: (token, signal) => transportFetch(token, signal),
     }),
   });
   const statusServices = new Map<string, PrStatusService>();

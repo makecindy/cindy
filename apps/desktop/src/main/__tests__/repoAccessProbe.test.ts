@@ -58,4 +58,12 @@ describe('repoAccessProbe', () => {
     const probe = createRepoAccessProbe({ fetchImpl: () => ok });
     expect(await probe('token', Q, 'candidate')).toBe(true);
   });
+
+  it('passes the recovery signal to the fetch factory', async () => {
+    const controller = new AbortController();
+    const factory = vi.fn(() => failing(new DOMException('aborted', 'AbortError')));
+    const probe = createRepoAccessProbe({ fetchImpl: factory });
+    expect(await probe('token', Q, 'candidate', controller.signal)).toBe('unknown');
+    expect(factory).toHaveBeenCalledWith('token', controller.signal);
+  });
 });

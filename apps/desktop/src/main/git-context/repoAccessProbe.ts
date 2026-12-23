@@ -23,20 +23,20 @@ export function classifyRepoAccessFailure(err: unknown): string | null {
 }
 
 export function createRepoAccessProbe(deps: {
-  fetchImpl: (token: string) => typeof fetch;
+  fetchImpl: (token: string, signal?: AbortSignal) => typeof fetch;
   now?: () => number;
   warn?: (message: string, data: Record<string, unknown>) => void;
 }) {
   const now = deps.now ?? Date.now;
   const warn = deps.warn ?? ((message: string, data: Record<string, unknown>) => log.warn(message, data));
   let lastLoggedAt = -Infinity;
-  return async (token: string, q: ProbeQuery, phase: RepoAccessPhase): Promise<boolean | 'unknown'> => {
+  return async (token: string, q: ProbeQuery, phase: RepoAccessPhase, signal?: AbortSignal): Promise<boolean | 'unknown'> => {
     try {
       await new GithubClient({
         token,
         owner: q.owner,
         repo: q.repo,
-        fetchImpl: deps.fetchImpl(token),
+        fetchImpl: deps.fetchImpl(token, signal),
       }).getRepo();
       return true;
     } catch (err) {
