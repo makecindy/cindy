@@ -954,6 +954,32 @@ describe('installQuitHandler render-process-gone', () => {
     }
   });
 
+  it('clears a pending external-kill reload before starting OOM recovery', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/session',
+      reload: vi.fn(),
+      loadURL: vi.fn(() => Promise.resolve()),
+      send: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(25_000);
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
   it('falls back to app shutdown after repeated main renderer kills', async () => {
     const contents = { id: 1, isDestroyed: () => false, getType: () => 'window', reload: vi.fn() };
     const { handler, app, restore } = await installAndGrabHandler(contents);

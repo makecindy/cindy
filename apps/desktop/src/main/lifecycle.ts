@@ -369,6 +369,12 @@ interface MainRendererOomRecoveryState {
   pending: boolean;
 }
 const mainRendererOomRecoveryStates = new WeakMap<Electron.WebContents, MainRendererOomRecoveryState>();
+
+function clearMainRendererRecoveryState(contents: Electron.WebContents): void {
+  const recovery = mainRendererRecoveryStates.get(contents);
+  if (recovery?.timeout) clearTimeout(recovery.timeout);
+  mainRendererRecoveryStates.delete(contents);
+}
 let nextMainRendererOomRecoveryAttempt = 0;
 const MAIN_RENDERER_RELOAD_LIMIT = 2;
 const MAIN_RENDERER_RELOAD_TIMEOUT_MS = 30_000;
@@ -385,9 +391,7 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
   mainRenderers.add(contents);
   currentMainRenderer = new WeakRef(contents);
   contents.on?.('did-finish-load', () => {
-    const recovery = mainRendererRecoveryStates.get(contents);
-    if (recovery?.timeout) clearTimeout(recovery.timeout);
-    mainRendererRecoveryStates.delete(contents);
+    clearMainRendererRecoveryState(contents);
     const oomRecovery = mainRendererOomRecoveryStates.get(contents);
     if (oomRecovery?.pending && !oomRecovery.notified) {
       if (oomRecovery.timeout) clearTimeout(oomRecovery.timeout);
@@ -443,6 +447,7 @@ function recoverMainRendererAfterOom(
   isQuitting?: () => boolean,
 ): boolean {
   if (currentMainRenderer?.deref() !== contents || isQuitting?.() === true) return false;
+  clearMainRendererRecoveryState(contents);
   const now = Date.now();
   const previous = mainRendererOomRecoveryStates.get(contents);
   const timestamps = (previous?.timestamps ?? []).filter((timestamp) => now - timestamp < MAIN_RENDERER_OOM_WINDOW_MS);
@@ -504,13 +509,12 @@ function reloadMainRendererAfterExternalKill(
   const recovery = mainRendererRecoveryStates.get(contents);
   const attempts = recovery?.attempts ?? 0;
   if (attempts >= MAIN_RENDERER_RELOAD_LIMIT) {
-    if (recovery?.timeout) clearTimeout(recovery.timeout);
-    mainRendererRecoveryStates.delete(contents);
+    clearMainRendererRecoveryState(contents);
     return false;
   }
   try {
     const nextAttempt = attempts + 1;
-    if (recovery) clearTimeout(recovery.timeout);
+    clearMainRendererRecoveryState(contents);
     const nextRecovery: MainRendererRecoveryState = { attempts: nextAttempt };
     mainRendererRecoveryStates.set(contents, nextRecovery);
     contents.reload();
@@ -522,9 +526,7 @@ function reloadMainRendererAfterExternalKill(
     log.warn(`main renderer was killed externally; reloading (${nextAttempt}/${MAIN_RENDERER_RELOAD_LIMIT})`);
     return true;
   } catch (err) {
-    const current = mainRendererRecoveryStates.get(contents);
-    if (current?.timeout) clearTimeout(current.timeout);
-    mainRendererRecoveryStates.delete(contents);
+    clearMainRendererRecoveryState(contents);
     log.error('failed to reload main renderer after external kill', err);
     return false;
   }
