@@ -1,5 +1,6 @@
 import { TaskDrawerPresentation, useTaskDrawerPresentation } from './TaskDrawerPresentation';
 import { SharedTaskListContent, useSharedTaskList } from './SharedTaskList';
+import { HomePopupsDismissedContext } from './homePopupState';
 import { useIsFocused } from 'expo-router/react-navigation';
 import type { ViewInstance } from 'react-native';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps } from 'react';
@@ -541,6 +542,15 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const listActive = mounted && !collapsingColumn
     && (!coordinateIosFloatingModal || persistent || !aboveSystemBar || floatingModalPhase === 'presented');
   const contentInteractive = open && (!sharedList || !retainHome || listActive);
+  const [popupHost, setPopupHost] = useState<'idle' | 'presenting' | 'column' | 'drawer' | null>(persistent ? 'column' : 'idle');
+  const nextPopupHost = persistent ? 'column'
+    : open ? (contentInteractive ? 'drawer' : popupHost === 'idle' ? 'presenting' : popupHost)
+      : popupHost === 'column' || popupHost === 'idle' ? popupHost : null;
+  if (popupHost !== nextPopupHost) setPopupHost(nextPopupHost);
+  const popupsDismissed = nextPopupHost === null;
+  const scopedHomeContent = useMemo(() => <HomePopupsDismissedContext.Provider value={popupsDismissed}>
+    {homeContent}
+  </HomePopupsDismissedContext.Provider>, [homeContent, popupsDismissed]);
   const homeContentRef = useRef<ViewInstance>(null);
   useEffect(() => {
     if (!contentInteractive || persistent) return;
@@ -553,11 +563,11 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
 
   const RetainedHost = NativeTaskDrawerHost ?? NativeHistoryHost;
   const retainedHome = retainHome && (prepared || mounted) && RetainedHost ? sharedList
-    ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={listActive} onDock={persistent && handoff ? finishHandoff : undefined}>{homeContent}</SharedTaskListContent>
+    ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={listActive} onDock={persistent && handoff ? finishHandoff : undefined}>{scopedHomeContent}</SharedTaskListContent>
     : <RetainedHost key="home" surfaceId={surfaceId}
     testID="sessionDrawer.retainedHost" pointerEvents="none" accessibilityElementsHidden
     style={{ position: 'absolute', width: shownWidth, height: retainedHeight }}>
-    <LocalHomeList><HomePresentationFocus active={mounted && !collapsingColumn}>{homeContent}</HomePresentationFocus></LocalHomeList>
+    <LocalHomeList><HomePresentationFocus active={mounted && !collapsingColumn}>{scopedHomeContent}</HomePresentationFocus></LocalHomeList>
   </RetainedHost> : null;
   const floatingModalPhaseRef = useRef<FloatingModalPhase>(floatingModalPhase);
   floatingModalPhaseRef.current = floatingModalPhase;
@@ -711,7 +721,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
           {retainHome && NativeHistorySlot ? <NativeHistorySlot surfaceId={surfaceId} selected={!handoffShell && (!sharedList || (focused || retainPresentation) && !persistent)}
             onDock={persistent && !handoffShell && taskDrawerHandoffAvailable ? finishHandoff : undefined}
             testID="sessionDrawer.retainedSlot" style={styles.content} />
-            : Platform.OS === 'ios' ? <LocalHomeList>{homeContent}</LocalHomeList> : homeContent}
+            : Platform.OS === 'ios' ? <LocalHomeList>{scopedHomeContent}</LocalHomeList> : scopedHomeContent}
         </View>
 
       </Animated.View>;
