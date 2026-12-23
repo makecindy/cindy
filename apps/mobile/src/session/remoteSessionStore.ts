@@ -65,7 +65,7 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import { EMPTY_INPUT_PROJECTION, normalizeInputProjection } from '@/session/inputProjection';
 import { sortPendingInteractions } from '@/session/interactionModel';
 import { clearAskUserDraft, clearIssueConfirmDraft, clearAllInteractionDrafts, clearPluginPublishDraft, prunePluginPublishDrafts } from '@/session/interactionDraftStore';
-import { applySessionModelPrefPush } from '@/session/sessionModelMirror';
+import { applySessionModelPrefPush } from '@/session/sessionModelMemory';
 import { applyNewSessionHostModelGroupPush } from '@/session/newSessionHostDefaultsCache';
 import {
   createLatestWriteGuard,
@@ -6040,7 +6040,7 @@ export const remoteSessionStore = {
       return;
     }
     if (channel === 'maker:session-model-pref:changed') {
-      applySessionModelPrefPush(payload);
+      applySessionModelPrefPush(deviceId, payload);
       return;
     }
     if (channel === 'local-db:task-tags:changed' && isRecord(payload)) {

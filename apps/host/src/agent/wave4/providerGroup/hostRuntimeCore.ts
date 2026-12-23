@@ -13,6 +13,7 @@ import type { HostOpenAiAccountSourcesOptions } from './openAiAccountSourcesCore
 import { createProviderGroupHostQuotaRefresh, hostCodexQuotaTargets } from './quotaRefreshCore.js';
 import { createProviderGroupHostRebalance, type ProviderGroupHostRebalance } from './rebalanceCore.js';
 import type { ProviderGroupShareGuestPort } from './remoteManage.js';
+import { createProviderGroupScheduling, type ProviderGroupSchedulingSources } from './schedulingCore.js';
 
 type Unsubscribe = () => void;
 type Lease = NonNullable<ReturnType<HostProviderGroupCommandSources['admission']>>;
@@ -60,20 +61,21 @@ export interface ProviderGroupHostRuntimeSources {
   readonly writer: ProviderGroupWriterSlot;
   withAvailabilityPolicyMutation: HostGroupWriterPolicy['withAvailabilityPolicyMutation'];
   readonly inputs: ProviderGroupHostInputs;
-  readonly scheduling?: HostGroupScheduling;
+  readonly scheduling: ProviderGroupSchedulingSources;
   createAccounts(options: HostOpenAiAccountSourcesOptions): HostProviderGroupCommandSources['accounts'];
   readonly share: ProviderGroupSharePorts;
   cutover(lifetime: AbortSignal): ProviderGroupCutoverSources;
   createRuntime(deps: HostProviderGroupRuntimeDeps): HostProviderGroupRuntime;
   createCommand(sources: HostProviderGroupCommandSources): ProviderGroupHostCommandOwner;
-  warn(code: 'PROVIDER_GROUP_OWNER_OPEN_FAILED' | 'PROVIDER_GROUP_OWNER_CLOSE_FAILED' | 'PROVIDER_GROUP_REBALANCE_REMEMBER_FAILED' | 'PROVIDER_GROUP_QUOTA_REFRESH_FAILED'): void;
+  warn(code: 'PROVIDER_GROUP_OWNER_OPEN_FAILED' | 'PROVIDER_GROUP_OWNER_CLOSE_FAILED' | 'PROVIDER_GROUP_REBALANCE_REMEMBER_FAILED' | 'PROVIDER_GROUP_QUOTA_REFRESH_FAILED'
+    | 'PROVIDER_GROUP_COOLING_WRITE_FAILED'): void;
 }
 
 export interface ProviderGroupHostBundle {
   readonly command: ProviderGroupHostCommandOwner;
   readonly runtime: HostProviderGroupRuntime;
   readonly rebalance: Pick<ProviderGroupHostRebalance, 'take' | 'failed'>;
-  readonly scheduling: HostGroupScheduling | undefined;
+  readonly scheduling: HostGroupScheduling;
   readonly policy: HostGroupWriterPolicy;
   close(): Promise<void>;
 }
@@ -96,19 +98,6 @@ export function createProviderGroupWriterSlot(): ProviderGroupWriterSlot {
     },
     release(policy) {
       if (bound === policy) bound = null;
-    },
-  };
-}
-
-function pinScheduling(scheduling: HostGroupScheduling | undefined, lifetime: AbortSignal, live: () => boolean): HostGroupScheduling | undefined {
-  if (!scheduling) return undefined;
-  return {
-    ...scheduling,
-    onSubscriptionAccountsChanged(listener) {
-      if (!live()) return () => {};
-      const off = scheduling.onSubscriptionAccountsChanged((...event) => { if (live()) listener(...event); });
-      lifetime.addEventListener('abort', off, { once: true });
-      return () => { lifetime.removeEventListener('abort', off); off(); };
     },
   };
 }
@@ -213,7 +202,14 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
       const cutover = sources.cutover(lifetime);
       const shares = readShares(sources.share);
       const readsSharedComputers = sources.share.shareDirectory() !== null;
-      const scheduling = pinScheduling(sources.scheduling, lifetime, live);
+      let commandOwner: ProviderGroupHostCommandOwner | undefined;
+      const scheduling = createProviderGroupScheduling(sources.scheduling, {
+        lifetime,
+        live,
+        check: () => policy.check(),
+        shareRecovery: () => commandOwner?.captureShareRecovery?.() ?? null,
+        coolingWriteFailed: () => sources.warn('PROVIDER_GROUP_COOLING_WRITE_FAILED'),
+      });
       const runtime = sources.createRuntime({
         ...inputs.runtime,
         scheduling,
@@ -225,6 +221,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         receivedShares: pinReceivedShares(shares.received, live),
         ...(readsSharedComputers ? { shareDirectory: pinShareDirectory(shares.directory, live) } : {}),
       });
+      runtime.setTurnProbe(sessionId => live() && inputs.session.isTurnRunning(sessionId));
       if (link) cleanups.push(runtime.attachDeviceLink(link));
       const captureRemoteAccess = (deviceId: string) => {
         const access = runtime.captureRemoteAccess(deviceId);
@@ -285,6 +282,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
           },
         },
       });
+      commandOwner = command;
       let closing: Promise<void> | undefined;
       return {
         command, runtime, scheduling, policy, rebalance,
