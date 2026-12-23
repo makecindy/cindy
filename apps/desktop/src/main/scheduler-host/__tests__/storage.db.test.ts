@@ -30,6 +30,7 @@ import { updateScheduleOnDevice } from '../../../renderer/features/scheduler/lib
 import { createScheduleOperations } from '../../maker-ipc/scheduleOperationsCore';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
 import { failureRecoveredSql, scheduleUnreadSessionStatus } from '../scheduleUnread.js';
+import { queryAutoRunTimings } from '../../localDb/autoRunTimings';
 
 function actualMoneyFromLegacyUsd(amountUsd: number) {
   return {
@@ -1398,6 +1399,23 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(await read(['failed'])).toEqual([{ status: 'error' }]);
       sqlite.exec("UPDATE schedule_runs SET read_at = 1000 WHERE id = 'old-failure'");
       expect(await read(['failed'])).toEqual([{ status: null }]);
+    } finally { close(); }
+  });
+
+  it('leaves tasks with an unrecovered automation failure out of the automatic-run hold, read or not', async () => {
+    const { sqlite, db, storage, close } = createStorageHarness();
+    try {
+      sqlite.exec("INSERT INTO sessions (id, title) VALUES ('fine',''), ('broken',''), ('recovered','')");
+      for (const [id, targetSessionId] of [['ok', 'fine'], ['bad', 'broken'], ['healed', 'recovered']] as const) {
+        await storage.insert(baseSchedule({ id, targetSessionId, nextFireAt: 5_000 }));
+      }
+      sqlite.exec(`INSERT INTO schedule_runs (id, schedule_id, session_id, fired_at, status, read_at) VALUES
+          ('bad-read', 'bad', 'broken', 1, 'failed', 2),
+          ('healed-fail', 'healed', 'recovered', 1, 'failed', 2),
+          ('healed-ok', 'healed', 'recovered', 3, 'success', 4)`);
+      const timings = await queryAutoRunTimings(db as unknown as Parameters<typeof queryAutoRunTimings>[0]);
+      expect([...timings.keys()].sort()).toEqual(['fine', 'recovered']);
+      expect([...(await queryAutoRunTimings(db as never, 'broken')).keys()]).toEqual([]);
     } finally { close(); }
   });
 
