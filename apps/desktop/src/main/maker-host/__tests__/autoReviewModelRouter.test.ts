@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// The router tests inject requests and do not access persisted Electron settings.
+vi.mock('electron-store', () => ({ default: class {
+  constructor() { throw new Error('Unexpected Electron store access'); }
+} }));
 import { getAutoReviewDelegateHardCeilingMs } from '@cindy/maker-core';
 
 import type { UtilityTextResult } from '../../../shared/utilityTextResult.js';
@@ -11,6 +16,11 @@ import {
   AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
   createAutoReviewModelRouter,
 } from '../auto-review-model-router.js';
+
+// The router tests inject requests and do not access persisted Electron settings.
+vi.mock('electron-store', () => ({ default: class {
+  constructor() { throw new Error('Unexpected Electron store access'); }
+} }));
 
 const logger = () => ({ debug: vi.fn(), warn: vi.fn() });
 
