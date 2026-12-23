@@ -6,6 +6,30 @@ name: pr-design-basis
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize, ready_for_review]
+    paths:
+      - 'apps/desktop/src/renderer/**'
+      - 'apps/mobile/app/**'
+      - 'apps/mobile/src/auth/**'
+      - 'apps/mobile/src/components/**'
+      - 'apps/mobile/src/i18n/**'
+      - 'apps/mobile/src/notifications/**'
+      - 'apps/mobile/src/platform/**'
+      - 'apps/mobile/src/session/**'
+      - 'apps/mobile/src/settings/**'
+      - 'apps/mobile/src/theme/**'
+      - 'apps/mobile/src/**/*.tsx'
+      - 'apps/mobile/src/**/*.ios.ts'
+      - 'apps/mobile/src/**/*.android.ts'
+      - 'apps/harmony/entry/src/main/ets/pages/**/*.ets'
+      - 'apps/harmony/AppScope/resources/*/element/**'
+      - 'apps/harmony/AppScope/resources/*/media/**'
+      - 'apps/harmony/entry/src/main/resources/*/element/**'
+      - 'apps/harmony/entry/src/main/resources/*/media/**'
+      - '**/*.css'
+      - '**/*.scss'
+      - '**/*.less'
+      - '.github/workflows/pr-design-basis.yml'
+      - 'scripts/check-pr-design-basis.mjs'
 
 permissions:
   contents: read
@@ -25,6 +49,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/check-pr-design-basis.mjs
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0

@@ -4817,6 +4817,7 @@
         "desktop:providerAccountUsage.bailian.note",
         "desktop:providerAccountUsage.bailian.error.auth",
         "desktop:remoteDesktop.disconnectChoiceDetail",
+        "desktop:remoteDesktop.viewer.shortcutTaskManager",
         "desktop:settings.windowBehavior.awayGuard.hint",
         "desktop:settings.windowBehavior.awayGuard.hintWindows",
         "desktop:settings.windowBehavior.awayGuard.hintLinux",

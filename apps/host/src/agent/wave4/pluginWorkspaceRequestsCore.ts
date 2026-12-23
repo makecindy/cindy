@@ -10,7 +10,7 @@ import { isPathInsideDir } from '../../../../desktop/src/main/cindy-brain/dirDep
 import type { GhostGrantConfirmBridge } from '../../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import {
   clampPluginTaskPermissionMode,
-  readAllPluginTaskConfigs,
+  readPluginTaskConfig,
   type PluginTaskConfig,
 } from '../../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import { GhostWorkspaceSlot } from '../../../../desktop/src/main/cindy-brain/workspaceSlot.js';
@@ -166,7 +166,7 @@ export function createHostPluginWorkspaceRequests(ports: HostPluginWorkspaceRequ
   const stop = new AbortController();
   const scope = new AsyncLocalStorage<WorkspaceEntry>();
   const entries = new Set<WorkspaceEntry>();
-  const readStoredConfig = ports.readTaskConfig ?? ((id: string) => readAllPluginTaskConfigs({ allowMigrate: false })[id] ?? {});
+  const readStoredConfig = ports.readTaskConfig ?? ((id: string) => readPluginTaskConfig(id, { allowMigrate: false }));
   const readConfig = (id: string, ghost: InstalledGhost | null): PluginTaskConfig =>
     ghost && ghost.manifest.showTaskPreferences !== false ? readStoredConfig(id) : {};
   const readSource = ports.readSourceExecution ?? readStoredExecution;

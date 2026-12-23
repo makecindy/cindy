@@ -152,7 +152,7 @@ export function clearDeviceResponsivenessTrackingFor(deviceId: string): void {
 }
 
 export function classifyDeviceSendFailure(error: unknown): BreakerSettleOutcome {
-  return error instanceof DeviceLinkError && error.code === 'INVOKE_TIMEOUT'
+  return error instanceof DeviceLinkError && error.code === 'INVOKE_TIMEOUT' && !error.expiredBeforeDelivery
     ? 'timeout'
     : 'inconclusive';
 }

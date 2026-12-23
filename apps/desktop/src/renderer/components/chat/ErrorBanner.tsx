@@ -56,6 +56,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { Spinner } from '@/components/ui/spinner';
 import { extractIpcError } from '@/utils/ipcError';
+import { safeAttachmentDisplayName } from '../../../shared/attachmentSafety';
 import { buildCodexSyncWarning } from '@/utils/codexAuthSync';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useCodexRuntimeRoute } from '@/hooks/useCodexRuntimeRoute';
@@ -329,7 +330,8 @@ export function ErrorBanner({
   const canReloginLocalCodex =
     isLocalAuthSession && (isCodexSharedAuthLinkUnavailable || isDefaultCodexDisconnected);
   const codexStartupAuthBlocked = agentKind === 'codex' && inputNotDispatched && !isRecoverable
-    && error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
+    && (error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth'
+      || error === 'REHYDRATE_FAILED: codex not authenticated: no_oauth');
   const localStartupAuthProvider = codexStartupAuthBlocked && isLocalAuthSession
     && failedLocalCodexProviderId === normalizedProviderId && normalizedProviderId === authProviderId && hasExplicitOpenAiProvider
     ? normalizedProviderId : null;
@@ -386,6 +388,10 @@ export function ErrorBanner({
           ? t(errorReasonI18nKey)
           : undefined;
   const ipcRefusal = extractIpcError(new Error(error));
+  const isAttachmentSourceUnavailable = ipcRefusal?.code === 'ATTACHMENT_SOURCE_UNAVAILABLE';
+  const unavailableAttachmentName = isAttachmentSourceUnavailable
+    ? safeAttachmentDisplayName(ipcRefusal.message)
+    : undefined;
   const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
   const usageUnknown = ipcRefusal?.code === 'MODEL_CONTEXT_USAGE_UNKNOWN';
   const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
@@ -462,7 +468,7 @@ export function ErrorBanner({
     providerId: errorSourceProviderId?.trim() || providerId?.trim() || null,
   });
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
-  const hideRetryBase = turnPolicyUnsupported || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
+  const hideRetryBase = isAttachmentSourceUnavailable || turnPolicyUnsupported || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
     remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
     isMemberBudgetPaused(error) || isMemberTokenLimitPaused(error) ||
     isRemoteResumeRejected ||
@@ -591,13 +597,20 @@ export function ErrorBanner({
   const piCloudContextRecovery = agentKind === 'pi'
     ? /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?\[PI_STARTUP_CLOUD_CONTEXT_FILE\] ([^\r\n]+)\npi rpc timeout after \d+ms: [^\r\n]+$/.exec(error)?.[1]
     : undefined;
-  if (acpModelNotOffered) {
+  if (isAttachmentSourceUnavailable) {
+    displayError = unavailableAttachmentName
+      ? t('chat.errorBanner.attachmentSourceUnavailableNamed', { name: unavailableAttachmentName })
+      : t('chat.errorBanner.attachmentSourceUnavailable');
+  } else if (acpModelNotOffered) {
     displayError = t('chat.errorBanner.acpModelNotOffered');
     showQueuedSendRecovery = canRetryQueueHead;
   } else if (companionModelRequired) {
     displayError = t('chat.errorBanner.companionModelRequired');
   } else if (windowRefused || usageUnknown) {
     displayError = t(`ipcError.${ipcRefusal.code}`);
+    if (usageUnknown && sessionSource === 'bot' && !deviceLinkDeviceId) {
+      displayError = t('chat.errorBanner.companionDefaultModelHint', { message: displayError });
+    }
     hasSpecialGuidance = false;
   } else if (piCloudContextRecovery) {
     displayError = piCloudContextRecovery;
@@ -1013,7 +1026,9 @@ export function ErrorBanner({
           : isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedTitle') : displayError
       }
       description={
-        isAttachmentAccessDenied
+        isAttachmentSourceUnavailable
+          ? t('chat.errorBanner.attachmentSourceUnavailableRecovery')
+          : isAttachmentAccessDenied
           ? t('chat.errorBanner.attachmentAccessDeniedRecovery')
           : isCodexFallbackMetadataStale
             ? t('chat.errorBanner.codexFallbackMetadataStaleRecovery')
@@ -1024,7 +1039,7 @@ export function ErrorBanner({
                 : !pluginManagedSignIn && renderProviderErrorExplanation(error, displayError, t)
       }
       explain={!isAttachmentAccessDenied ? explain : undefined}
-      details={!pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}
+      details={!isAttachmentSourceUnavailable && !pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}
       onDiagnose={
         onDiagnose && !pluginManagedSignIn
           ? () => onDiagnose({ message: displayError, details: error, reason: errorReason })

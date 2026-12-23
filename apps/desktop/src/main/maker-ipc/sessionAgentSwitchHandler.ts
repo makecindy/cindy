@@ -16,6 +16,7 @@ import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { createSharedTaskPendingSelectionGuard, createSharedTaskSettingGuard } from './sharedTaskSetting.js';
@@ -2487,11 +2488,11 @@ export function applyPendingAgentSwitchIfIdle(
     } catch (err) {
       publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
       const applyFailureCode = isIpcError(err) ? err.code : undefined;
-      const isConfigStagedIntent = intent.configStaged === true;
+      const automaticContextUsageUnknown = intent.configStaged === true
+        && (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' || isContextUsageUnknownError(err));
       const requiresReselection = applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
         || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE'
-        || (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN'
-          && (isUserPendingAgentSwitchIntent(intent) || isConfigStagedIntent));
+        || (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent));
       if (intent.sameAgentSelection && isUserPendingAgentSwitchIntent(intent) && requiresReselection) {
         intent.requiresModelReselection = true;
         intent.reselectionFailureCode = applyFailureCode;
@@ -2504,10 +2505,20 @@ export function applyPendingAgentSwitchIfIdle(
           deps.log.warn('agent-switch: could not save the blocked queued input', { sessionId });
         }
       }
-      if (intent.sameAgentSelection && requiresReselection) {
+      if (intent.sameAgentSelection && (requiresReselection || automaticContextUsageUnknown)) {
         if (!isUserPendingAgentSwitchIntent(intent) && deps.pendingSwitches?.get(sessionId) === intent) {
-          deps.pendingSwitches.clear(sessionId);
-          deps.onPendingSwitchChanged?.(sessionId, null);
+          const revision = deps.pendingSwitches.revision?.(sessionId);
+          if (automaticContextUsageUnknown && deps.pendingSwitches.clearIfRevision && revision !== undefined) {
+            try {
+              const cleared = await deps.pendingSwitches.clearIfRevision(sessionId, revision);
+              if (cleared !== null && !deps.pendingSwitches.get(sessionId)) deps.onPendingSwitchChanged?.(sessionId, null);
+            } catch {
+              deps.log.warn('agent-switch: could not clear the rejected automatic selection', { sessionId });
+            }
+          } else {
+            deps.pendingSwitches.clear(sessionId);
+            deps.onPendingSwitchChanged?.(sessionId, null);
+          }
         }
         deps.log.warn('agent-switch: deterministic apply failure; intent not retried', {
           sessionId,

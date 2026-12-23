@@ -24,7 +24,9 @@ import { createSetupSecretWriter, setupSecretFacts, type SetupSecretPorts } from
 import { createSetupSshHostWriter, type SetupSshHostPorts } from '../agent/wave4/setupSshHostsCore.js';
 import { SETUP_HOST_EXECUTION_VERSION } from '../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import { createSetupMarketSkillInstall, type SetupSkillNetwork } from '../agent/wave4/setupSkillInstallCore.js';
-import { hostSetupProfileSettingsGroups, hostSetupSettingsGroups, type SetupOwnerExecution, type SetupProfileServices } from './setup-settings-groups.js';
+import {
+  hostSetupProfileSettingsGroups, hostSetupSettingsGroups, hostSetupV8SettingsGroups, type SetupOwnerExecution, type SetupProfileServices,
+} from './setup-settings-groups.js';
 import { hostSetupSkillNetwork } from './setup-skill-network.js';
 import type { SetupHostExecutor, SetupLink } from '../agent/wave4/setupMigrationCore.js';
 import type { SharedWiringServices } from './wiring/services.js';
@@ -47,7 +49,7 @@ export function hostSetupExecutionSources(s: HostSkillSources, skills: {
     platform: process.platform,
     network,
     settingsGroups: (ports, source, writer) => [...hostSetupSettingsGroups(s, ports, source, writer),
-      ...hostSetupProfileSettingsGroups(s.profileDir, s.hostLog)],
+      ...hostSetupProfileSettingsGroups(s.profileDir, s.hostLog), ...hostSetupV8SettingsGroups(s, s.hostLog, ports, writer)],
     userDataDir: getUserDataDir,
     setSkillEnabled: setCindySkillEnabled,
     scanSkills,
@@ -138,7 +140,7 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
         listDevices: unsupported, invokeRemote: unsupported,
         targetGhosts: () => transfer ? (check(), setupGhostFacts(transfer.plugins.roster())) : [],
         catalog: async items => transfer ? setupPluginCatalog(transfer.plugins, items, check) : new Map(),
-        marketNames: plugins ? () => plugins.marketNames() : async () => new Set(), localSkills: setupLocalSkillState(() => list()),
+        marketNames: plugins ? () => plugins.marketNames() : async () => new Set(), localSkills: setupLocalSkillState(() => sources.scanSkills()),
         mcpIds: ids(transfer?.secrets.mcpIds), providerIds: ids(transfer?.secrets.providerIds), builtinTools: async () => new Map(),
         access: () => ({ remoteControlEnabled: false, keepAwake: false }), builtinKeys: facts ? facts.builtinKeys : () => new Set(),
         ...(facts ? { pluginSecretsComplete: facts.pluginSecretsComplete } : {}),

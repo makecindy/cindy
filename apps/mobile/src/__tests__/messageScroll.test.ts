@@ -42,6 +42,7 @@ import {
   MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE,
   MOBILE_MVCP_SETTLE_QUIET_MS,
   resolveMobileNearBottomOnScroll,
+  resolveSessionContentBottomInset,
   shouldAnimateMobileFocusScroll,
   shouldRepinMobileFollowOnViewportExpand,
   shouldUnpinMobileFollowOnDrag,
@@ -126,6 +127,118 @@ describe('messageScroll', () => {
       offsetY: 0,
       viewportHeight: 700,
     })).toBe(0);
+  });
+
+  it('reserves composer height plus inline gap whenever a companion inline card coexists with a visible composer', async () => {
+    const { pendingInteractionsBlockRemoteComposer } = await import('@/session/interactionModel');
+    const { buildSessionOperationLayout } = await import('@/session/sessionOperationLayout');
+    const nonBlockingCases = [
+      {
+        label: 'collapsed ask_user_question',
+        pending: [{ request: { kind: 'ask_user_question', requestId: 'ask-1' } }],
+        collapsedIds: ['ask-1'],
+      },
+      {
+        label: 'expanded phone_diagnostics',
+        pending: [{ request: { kind: 'phone_diagnostics', requestId: 'diag-1' } }],
+        collapsedIds: [],
+      },
+      {
+        label: 'collapsed phone_diagnostics',
+        pending: [{ request: { kind: 'phone_diagnostics', requestId: 'diag-1' } }],
+        collapsedIds: ['diag-1'],
+      },
+      {
+        label: 'plugin_publish_confirm',
+        pending: [{ request: { kind: 'plugin_publish_confirm', requestId: 'pub-1' } }],
+        collapsedIds: [],
+      },
+      {
+        label: 'ghost_grant_confirm',
+        pending: [{ request: { kind: 'ghost_grant_confirm', requestId: 'grant-1', remoteConfirmSupported: true } }],
+        collapsedIds: [],
+      },
+      {
+        label: 'plugin_setup',
+        pending: [{ request: { kind: 'plugin_setup', requestId: 'setup-1', revision: 1 } }],
+        collapsedIds: [],
+      },
+    ];
+    for (const scenario of nonBlockingCases) {
+      const blocks = pendingInteractionsBlockRemoteComposer(scenario.pending, scenario.collapsedIds);
+      const layout = buildSessionOperationLayout({
+        hasCurrentSession: true,
+        hasActivePendingInteraction: true,
+        pendingInteractionBlocksComposer: blocks,
+      });
+      expect(layout.composerSlot, scenario.label).toBe('editable');
+      for (const nativeComposerFrameAvailable of [false, true]) {
+        const measured = resolveSessionContentBottomInset({
+          bottomOverlayHeight: 96,
+          companionInlineInteraction: true,
+          inlineFeedbackInteraction: false,
+          shareSelectionActive: false,
+          composerSlot: layout.composerSlot,
+          nativeComposerFrameAvailable,
+          inlineGap: 12,
+        });
+        expect(mobileMessageListBottomPadding(96, measured), scenario.label).toBe(108);
+        const unmeasured = resolveSessionContentBottomInset({
+          bottomOverlayHeight: 0,
+          companionInlineInteraction: true,
+          inlineFeedbackInteraction: false,
+          shareSelectionActive: false,
+          composerSlot: layout.composerSlot,
+          nativeComposerFrameAvailable,
+          inlineGap: 12,
+        });
+        expect(mobileMessageListBottomPadding(0, unmeasured), scenario.label).toBe(MOBILE_MESSAGE_LIST_BOTTOM_PADDING + 12);
+      }
+    }
+
+    const blockingCases = [
+      { request: { kind: 'ask_user_question', requestId: 'ask-2' } },
+      { request: { kind: 'permission', requestId: 'perm-1' } },
+      { request: { kind: 'plan_review', requestId: 'plan-1' } },
+    ];
+    for (const item of blockingCases) {
+      const blocks = pendingInteractionsBlockRemoteComposer([item], []);
+      const layout = buildSessionOperationLayout({
+        hasCurrentSession: true,
+        hasActivePendingInteraction: true,
+        pendingInteractionBlocksComposer: blocks,
+      });
+      expect(layout.composerSlot).toBe('pending-interaction');
+      const inset = resolveSessionContentBottomInset({
+        bottomOverlayHeight: 96,
+        companionInlineInteraction: true,
+        inlineFeedbackInteraction: false,
+        shareSelectionActive: false,
+        composerSlot: layout.composerSlot,
+        nativeComposerFrameAvailable: false,
+        inlineGap: 12,
+      });
+      expect(mobileMessageListBottomPadding(96, inset)).toBe(12);
+    }
+
+    expect(resolveSessionContentBottomInset({
+      bottomOverlayHeight: Number.NaN,
+      companionInlineInteraction: true,
+      inlineFeedbackInteraction: false,
+      shareSelectionActive: false,
+      composerSlot: 'read-only',
+      nativeComposerFrameAvailable: false,
+      inlineGap: 12,
+    })).toBe(MOBILE_MESSAGE_LIST_BOTTOM_PADDING + 12);
+    expect(resolveSessionContentBottomInset({
+      bottomOverlayHeight: -20,
+      companionInlineInteraction: true,
+      inlineFeedbackInteraction: false,
+      shareSelectionActive: false,
+      composerSlot: 'editable',
+      nativeComposerFrameAvailable: false,
+      inlineGap: 12,
+    })).toBe(MOBILE_MESSAGE_LIST_BOTTOM_PADDING + 12);
   });
 
   it('treats top overscroll as the automatic load-earlier trigger range', () => {

@@ -30,6 +30,8 @@ export const REMOTE_VIEWER = {
   RESOLUTION: 'remote-desktop-viewer:resolution',
   CHANNEL_REQUEST: 'remote-desktop-viewer:channel-request',
   CHANNEL_REPLY: 'remote-desktop-viewer:channel-reply',
+  SYSTEM_KEY: 'remote-desktop-viewer:system-key',
+  SHORTCUT_PERMISSION: 'remote-desktop-viewer:shortcut-permission',
 } as const;
 
 export const LIVE_SCREEN_EMBED = {
@@ -119,6 +121,8 @@ export interface RemoteViewerPreferences {
   idleTimeoutMinutes: number;
   connectionRoute: RemoteDesktopConnectionRoute;
   localIme: boolean;
+  smartKeyMapping: boolean;
+  captureSystemShortcuts: boolean;
 }
 export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   audio: true,
@@ -129,7 +133,36 @@ export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
   connectionRoute: 'auto',
   localIme: false,
+  smartKeyMapping: true,
+  captureSystemShortcuts: true,
 };
+const DESKTOP_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
+export function isCrossPlatformKeyMapping(
+  viewerPlatform: string | undefined,
+  hostPlatform: string | undefined,
+): boolean {
+  return (
+    typeof viewerPlatform === 'string' &&
+    typeof hostPlatform === 'string' &&
+    DESKTOP_PLATFORMS.has(viewerPlatform) &&
+    DESKTOP_PLATFORMS.has(hostPlatform) &&
+    (viewerPlatform === 'darwin') !== (hostPlatform === 'darwin')
+  );
+}
+export type RemoteViewerShortcutCaptureStatus = 'idle' | 'active' | 'permission' | 'unavailable';
+export type RemoteViewerSystemKeyEvent =
+  | {
+      kind: 'key';
+      code: string;
+      down: boolean;
+      ctrl: boolean;
+      alt: boolean;
+      shift: boolean;
+      meta: boolean;
+      repeat?: boolean;
+    }
+  | { kind: 'escape' }
+  | { kind: 'status'; status: RemoteViewerShortcutCaptureStatus };
 export interface RemoteViewerSafety {
   privacyActive: boolean;
   notice: string | null;
@@ -210,6 +243,8 @@ export interface RemoteDesktopViewerApi {
   onLocale(listener: (locale: string) => void): () => void;
   onCloseRequested(listener: (generation: number) => void): () => void;
   onHidden?(listener: (hidden: boolean) => void): () => void;
+  onSystemKey?(listener: (event: RemoteViewerSystemKeyEvent) => void): () => void;
+  openShortcutPermission?(): Promise<boolean>;
   inputFocus(generation: number, focused: boolean): Promise<void>;
   preferences?(
     generation: number,

@@ -219,6 +219,7 @@ export type VoiceInputCallbacks = {
   isRangeUserTouched?: (range: EditableRange) => boolean;
   onRefinementPreview?: (text: string, segment: SpeechSegment, range: EditableRange) => void;
   applyRefinement?: (range: EditableRange, refinedText: string) => boolean;
+  onRefinementOverdue?: (refinedText: Promise<string | undefined>) => void;
   onError?: (message: string, code?: VoiceInputErrorCode, details?: VoiceInputErrorDetails) => void;
 };
 

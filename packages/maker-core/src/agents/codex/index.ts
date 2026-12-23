@@ -220,6 +220,7 @@ import {
   isAuthRelatedErrorMessage,
   isCodexAccessRejectedError,
   classifyCodexError,
+  codexErrorHttpStatus,
   translateErrorNotification,
   translateItemNotification,
   translateOmittedItem,
@@ -516,6 +517,10 @@ export function hostKey(remoteHostId?: string | null): string {
 
 export function codexLocalAuthHostIdentity(key: string, policy?: 'isolated' | 'legacy-shared'): string {
   return policy === 'isolated' ? `${key}:external-auth` : key;
+}
+
+function codexContextProviderId(providerId: string | null | undefined, account?: NativeSubscriptionAccount) {
+  return providerId === 'openai' ? account?.sharedProviderId ?? providerId : providerId;
 }
 
 function localSessionHostIdentity(input: {
@@ -2158,6 +2163,7 @@ export class CodexAgent extends BaseAgent {
       discoverySignal.throwIfAborted();
       const host = new AppServerHost({
         createTransport: () => createStdioTransport({
+          exclusiveReader: true,
           binaryPath: this.deps.binaryPath,
           env: useCodexHistoryHome(env, env.CODEX_HOME ?? path.join(os.homedir(), '.codex')),
           extraArgs: [
@@ -3516,6 +3522,7 @@ assertRouteCurrent();
         applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
       }
       createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
+        exclusiveReader: true,
         binaryPath,
         env,
         extraArgs: modelProvider
@@ -4079,10 +4086,14 @@ assertRouteCurrent();
         reliable: speed !== undefined,
       });
     };
+    const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+    const contextProviderFor = (providerId: string | null | undefined) =>
+      codexContextProviderId(providerId, nativeSubscriptionAccount);
+    const initialContextProvider = contextProviderFor(opts.providerId);
     let activeTurnModel: string | undefined = opts.model;
     let activeTurnWireModel: string | undefined = opts.model;
-    let activeTurnContextLimit = this.deps.resolveModelContextLimit?.(opts.providerId, opts.model) ?? null;
-    let activeTurnCompactionPct = this.deps.resolveModelCompactionPct?.(opts.providerId, opts.model) ?? 90;
+    let activeTurnContextLimit = this.deps.resolveModelContextLimit?.(initialContextProvider, opts.model) ?? null;
+    let activeTurnCompactionPct = this.deps.resolveModelCompactionPct?.(initialContextProvider, opts.model) ?? 90;
     let mutableContextWindowBudget: number | null =
       typeof opts.contextWindowBudget === 'number' && Number.isSafeInteger(opts.contextWindowBudget)
       && opts.contextWindowBudget > 0
@@ -4101,7 +4112,7 @@ assertRouteCurrent();
       const configured = activeTurnContextLimit;
       if (configured && Number.isFinite(configured) && configured > 0) return configured;
       const verified = activeTurnModel
-        ? (this.deps.resolveVerifiedContextWindow?.(activeTurnProviderId, activeTurnModel) ?? null)
+        ? (this.deps.resolveVerifiedContextWindow?.(contextProviderFor(activeTurnProviderId), activeTurnModel) ?? null)
         : null;
       return verified !== null && Number.isFinite(verified) && verified > 0 ? verified : null;
     };
@@ -5239,7 +5250,6 @@ assertRouteCurrent();
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
     const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
-    const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     nativeSubscriptionAccount?.assertCurrent();
     const accountSessionHost = !opts.remoteHostId && (nativeSubscriptionAccount !== undefined || accountProviderId !== undefined || this.deps.isolateCodexAccountSessions === true);
     if (opts.remoteHostId && accountProviderId) throw new Error('This Codex account belongs to the local device');
@@ -5258,9 +5268,10 @@ assertRouteCurrent();
     let credentialMode = requestedCredentialMode
       ?? (localAuthPolicy === 'isolated' ? 'provider-oauth' : undefined);
     const resolveCodexThreadContextWindow = this.deps.resolveCodexThreadContextWindow;
-    let initialCustomContextWindow = !reviewMode
-      ? mutableContextWindowBudget ?? await resolveCodexThreadContextWindow?.(opts.providerId, opts.model) ?? null
-      : null;
+    const resolveInitialContextWindow = async () => reviewMode
+      ? null
+      : mutableContextWindowBudget ?? await resolveCodexThreadContextWindow?.(initialContextProvider, opts.model) ?? null;
+    let initialCustomContextWindow = await resolveInitialContextWindow();
     const customContextCatalogIdentity = (
       providerId: string | null | undefined,
       model: string,
@@ -5273,7 +5284,7 @@ assertRouteCurrent();
         ])
         : null;
     let initialCustomContextCatalogIdentity = customContextCatalogIdentity(
-      opts.providerId,
+      initialContextProvider,
       opts.model,
       initialCustomContextWindow,
     );
@@ -5282,9 +5293,9 @@ assertRouteCurrent();
       newModel: string,
       setOpts?: { providerId?: string | null; contextWindowBudget?: number | null },
     ): Promise<string | null> => {
-      const providerId = setOpts && Object.hasOwn(setOpts, 'providerId')
+      const providerId = contextProviderFor(setOpts && Object.hasOwn(setOpts, 'providerId')
         ? setOpts.providerId
-        : mutableProviderId;
+        : mutableProviderId);
       const nextBudget = setOpts?.contextWindowBudget !== undefined
         ? setOpts.contextWindowBudget
         : mutableContextWindowBudget;
@@ -5398,7 +5409,7 @@ assertRouteCurrent();
                 hostPurpose: 'custom-context' as const,
                 customContextModel: opts.model,
                 customContextWindow: initialCustomContextWindow ?? undefined,
-                customContextProviderId: opts.providerId,
+                customContextProviderId: initialContextProvider,
               }
             : {}),
       });
@@ -5417,9 +5428,8 @@ assertRouteCurrent();
           routeSelection = await this.resolveLocalAuthSelection(opts.providerId, opts.model);
           localAuthPolicy = routeSelection.policy;
           credentialMode = requestedCredentialMode ?? (localAuthPolicy === 'isolated' ? 'provider-oauth' : undefined);
-          initialCustomContextWindow = !reviewMode
-            ? await resolveCodexThreadContextWindow?.(opts.providerId, opts.model) ?? null : null;
-          initialCustomContextCatalogIdentity = customContextCatalogIdentity(opts.providerId, opts.model, initialCustomContextWindow);
+          initialCustomContextWindow = await resolveInitialContextWindow();
+          initialCustomContextCatalogIdentity = customContextCatalogIdentity(initialContextProvider, opts.model, initialCustomContextWindow);
           usesCustomContextHost = initialCustomContextCatalogIdentity !== null;
           currentHostKey = resolveSessionHostKey();
         }
@@ -6118,7 +6128,10 @@ assertRouteCurrent();
                 (method, params, requestOpts) => host.request(method, params, requestOpts),
                 threadId, 'cindy', 1_000,
               );
-              return report.state === 'connected' && report.tools.some(tool => tool.name === 'ghost_call');
+              return report.state === 'connected' && (
+                report.tools.some(tool => tool.name === 'ghost_call')
+                || ['list_tools', 'call_tool'].every(name => report.tools.some(tool => tool.name === name))
+              );
             },
           });
         }
@@ -6467,6 +6480,7 @@ assertRouteCurrent();
                   : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                     ? 'priority'
                     : 'standard');
+              const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
               const childSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
                 id: nextCodexUsageReceiptId('codex-child'),
                 ...seg,
@@ -6476,6 +6490,9 @@ assertRouteCurrent();
                 } : {}),
                 ...(childModel ? { model: childModel } : {}),
                 ...(requestModel ? { requestModel } : {}),
+                ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                  ? { requestedAt: observedRequestedAt }
+                  : {}),
                 modelConfirmed: childModelConfirmed,
                 priceVariant,
               }));
@@ -6723,11 +6740,11 @@ assertRouteCurrent();
     }
 
     const currentCompactionPct = () => this.deps.resolveModelCompactionPct?.(
-      mutableProviderId, mutableCatalogModel ?? mutableModel,
+      contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel,
     ) ?? null;
     const currentContextLimit = (): number | null => {
       if (mutableContextWindowBudget !== null) return mutableContextWindowBudget;
-      const limit = this.deps.resolveModelContextLimit?.(mutableProviderId, mutableCatalogModel ?? mutableModel);
+      const limit = this.deps.resolveModelContextLimit?.(contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel);
       return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0 ? limit : null;
     };
     const effectiveThreadContextWindow = (contextLimit: number | null): number | null => {
@@ -9919,7 +9936,10 @@ assertRouteCurrent();
       const classifier = this.deps.getMcpToolApprovalPolicy;
       if (!classifier) return 'prompt' as const;
       try {
-        const policy = classifier(context);
+        const policy = classifier({
+          ...context,
+          ...(context.sessionId ? {} : opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        });
         if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
           return policy;
         }
@@ -10047,6 +10067,11 @@ assertRouteCurrent();
       const toolTitle = stringFromMeta(meta, 'tool_title');
       const innerToolName = mcpInnerToolName(params);
       const toolUseId = activeMcpToolUseId(params);
+      const approvalContext = mcpToolApprovalContext(params);
+      const isCindyMultiplexedCall = approvalContext.serverName === 'cindy' && (
+        approvalContext.toolName === 'call_tool'
+        || !approvalContext.toolName
+      );
       const requestId = rpc ? serverInteractionId(rpc.requestId) : `mcp-elicitation:${params.serverName}:${params.turnId ?? params.threadId}:${++mcpElicitationSeq}`;
       if (rpc && resolvedWhileBufferedRequestIds.delete(String(rpc.requestId))) return { action: 'cancel', content: null, _meta: null };
       const decision = await awaitApprovalDecision(
@@ -10063,7 +10088,7 @@ assertRouteCurrent();
           title: `Allow Codex to use ${innerToolName ?? toolTitle ?? params.serverName}?`,
           description: params.message,
           suggestions:
-            approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
+            !isCindyMultiplexedCall && approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
               ? codexSessionApprovalSuggestions()
               : undefined,
         },
@@ -10083,7 +10108,7 @@ assertRouteCurrent();
         return { action: 'accept', content: null, _meta: null };
       }
       if (decision.decision === 'acceptForSession') {
-        return approvalPolicy === 'prompt-each-time'
+        return isCindyMultiplexedCall || approvalPolicy === 'prompt-each-time'
           ? { action: 'accept', content: null, _meta: null }
           : { action: 'accept', content: null, _meta: { persist: 'session' } };
       }
@@ -12498,11 +12523,15 @@ assertRouteCurrent();
                 : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                   ? 'priority'
                   : 'standard');
+            const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
             const lateSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
               id: nextCodexUsageReceiptId('codex'),
               ...seg,
               ...(resolvedModel ? { model: resolvedModel } : {}),
               ...(requestModel ? { requestModel } : {}),
+              ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                ? { requestedAt: observedRequestedAt }
+                : {}),
               modelConfirmed,
               priceVariant,
             }));
@@ -12566,12 +12595,16 @@ assertRouteCurrent();
               : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                 ? 'priority'
                 : 'standard');
+          const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
           const acceptedSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
             [MODEL_REQUEST_SOURCE]: { agent: 'codex', threadId: params.threadId, turnId: params.turnId },
             id: nextCodexUsageReceiptId('codex'),
             ...seg,
             ...(resolvedModel ? { model: resolvedModel } : {}),
             ...(requestModel ? { requestModel } : {}),
+            ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+              ? { requestedAt: observedRequestedAt }
+              : {}),
             modelConfirmed,
             priceVariant,
           }));
@@ -13118,6 +13151,7 @@ assertRouteCurrent();
             armReconnectStall(reconnectTurnId);
             if (params.turnId && reconnectStallTurnId === params.turnId) {
               reconnectStallSawServerError ||= observedUpstreamServerError(params.threadId, params.turnId);
+              if (codexErrorHttpStatus(params.error?.codexErrorInfo) === 524) reconnectStallErrorStatus = 524;
             }
           }
         }
@@ -15084,10 +15118,10 @@ assertRouteCurrent();
       await settleRetirements();
       if (!registryCurrent()) continue;
       const selection = await this.resolveLocalAuthSelection(opts.providerId, opts.model);
-      const contextWindow = opts.reviewMode ? null
-        : await this.deps.resolveCodexThreadContextWindow?.(opts.providerId, opts.model);
-      const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
       const subscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+      const contextWindow = opts.reviewMode ? null
+        : await this.deps.resolveCodexThreadContextWindow?.(codexContextProviderId(opts.providerId, subscriptionAccount), opts.model);
+      const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
       const storage = await this.deps.resolveCodexThreadStorage?.(
         opts.threadId, subscriptionAccount?.historyDir ? { skipLegacyDiscovery: true } : undefined,
       );

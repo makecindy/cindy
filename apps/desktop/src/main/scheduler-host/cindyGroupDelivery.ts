@@ -1,13 +1,19 @@
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { Schedule } from '@cindy/maker-scheduler';
+import {
+  evaluateCapabilityPolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
 import type { ScheduleGroupDeliveryTarget } from '@cindy/maker-shared/schedule-types';
 import { isBotGroupNoReplyText, parseBotGroupThreadRouteKey, type BotGroupSummary } from '../../shared/botGroupChat.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { imText } from '../im/shared/imText.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { botProfiles, botSessionLinks, schedules, sessions } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import type { GroupChatAgentService } from '../maker-ipc/chatServerAgentTools.js';
 import {
   advanceGroupGrantFingerprint,
@@ -293,7 +299,7 @@ export async function resolveActiveCompanionBotIdForSession(sessionId: string | 
 export interface CindyGroupOwnerCaptureDeps {
   getService: GroupServiceGetter;
   readLiveGroupSource?: (sessionId: string) => { groupId: string } | undefined;
-  getInputState?: (sessionId: string) => { ownerInput: boolean; boundary: unknown };
+  getInputState?: (sessionId: string) => { ownerInput: boolean; accountScoped?: boolean; key: string; boundary: unknown };
   getSessionInstanceId?: (sessionId: string) => string | undefined;
   isCurrent?: () => boolean;
 }
@@ -322,16 +328,62 @@ export function captureCindyGroupPlanOwner(
     return (plan: Schedule) => authorizeSavedCindyGroupSchedule(plan, actor, deps.getService);
   }
 
+  const resolvedInstanceId = sessionInstanceId ?? deps.getSessionInstanceId?.(sessionId);
+  const readLiveScope = () =>
+    readChannelToolScope({
+      sessionId,
+      sessionInstanceId: deps.getSessionInstanceId?.(sessionId) ?? resolvedInstanceId,
+    });
+  const initialScope = readLiveScope();
+  const isChannelScopeCurrent = () => {
+    const liveScope = readLiveScope();
+    if (liveScope !== initialScope) return false;
+    if (!initialScope) return true;
+    if (!initialScope.requesterIsOwner) return false;
+    if (initialScope.assertCurrent) {
+      try {
+        initialScope.assertCurrent();
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  };
+  const isSelfZoneInput = (state: { ownerInput: boolean; accountScoped?: boolean } | undefined) =>
+    Boolean(
+      state &&
+        evaluateCapabilityPolicy(
+          resolveHostExecutionSubject({
+            accountScopeActive:
+              initialScope !== null
+                ? initialScope.requesterIsOwner === true
+                : state.ownerInput || state.accountScoped === true,
+            outlet: initialScope !== null ? 'im-owner' : state.ownerInput ? 'desktop' : 'companion',
+            sessionId,
+            channelNonOwner: initialScope !== null && !initialScope.requesterIsOwner,
+            sharedTaskGuest: isSharedGuestTurnActive(sessionId),
+          }),
+          'taskActions',
+        ).allowed,
+    );
   const initialInput = deps.getInputState?.(sessionId);
-  if (!initialInput?.ownerInput) return undefined;
-  const initialBoundary = initialInput.boundary;
+  if (!isChannelScopeCurrent() || !isSelfZoneInput(initialInput)) return undefined;
+  const initialBoundary = initialInput!.boundary;
+  const initialKey = initialInput!.key;
   const actor: CindyGroupPlanActor = {
     sessionId,
     check: () => {
       if (!isCurrent() || snapshot !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) return false;
-      const nowInput = deps.getInputState?.(sessionId);
-      if (!nowInput?.ownerInput || nowInput.boundary !== initialBoundary) return false;
       if (sessionInstanceId && deps.getSessionInstanceId?.(sessionId) !== sessionInstanceId) return false;
+      if (!isChannelScopeCurrent()) return false;
+      const nowInput = deps.getInputState?.(sessionId);
+      if (
+        !isSelfZoneInput(nowInput) ||
+        nowInput!.boundary !== initialBoundary ||
+        nowInput!.key !== initialKey
+      ) {
+        return false;
+      }
       return true;
     },
   };

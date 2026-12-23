@@ -1,3 +1,5 @@
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { clearModelGroupCustomProviderDeletion, recordModelGroupCustomProviderDeletion } from '../model-groups/sourceStatus.js';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -237,12 +239,21 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
   } = env;
 
   const modelSourceConfigGenerations = new Map<string, symbol>();
-  const listingReceipts = new Map<string, { providerId: string; agent: AgentKind; revision: number; configGeneration: symbol | undefined }>();
+  const listingReceipts = new Map<string, { providerId: string; agent: AgentKind; revision: number; configGeneration: symbol | undefined;
+    owner: ReturnType<typeof captureProviderOwnerSession> }>();
+  const listingReceiptIssuer = randomUUID();
   const issueListingReceipt = (providerId: string, agent: AgentKind, revision: number, configGeneration: symbol | undefined) => {
-    const receipt = randomUUID();
-    listingReceipts.set(receipt, { providerId, agent, revision, configGeneration });
+    const owner = captureProviderOwnerSession();
+    const receipt = [listingReceiptIssuer, owner?.generation ?? '', randomUUID()].join('.');
+    listingReceipts.set(receipt, { providerId, agent, revision, configGeneration, owner });
     while (listingReceipts.size > 64) listingReceipts.delete(listingReceipts.keys().next().value!);
     return receipt;
+  };
+  const assertListingReceiptOwner = (receipt: string): void => {
+    const [issuer, generation] = receipt.split('.');
+    const current = captureProviderOwnerSession();
+    assertProviderMutationOwner(listingReceipts.get(receipt)?.owner
+      ?? (current && issuer === listingReceiptIssuer ? { ...current, generation: Number(generation) } : undefined));
   };
   const consumeListingReceipt = (receipt: string, providerId: string, agent: AgentKind): boolean => {
     const entry = listingReceipts.get(receipt);
@@ -868,6 +879,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           throw error;
         }
         assertProviderMutationOwner(ownerAtIngress);
+        clearModelGroupCustomProviderDeletion(activeOwnerScopeKey(), runtimeCustomProviderId(config.id));
         await afterChange(codexHostPrepared, commitRouteMutation);
         assertProviderMutationOwner(ownerAtIngress);
         return { ok: true };
@@ -895,6 +907,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
       );
     }
     let separated = splitCustomProviderHeaders(config);
+    for (const receipt of Object.values(options.listingReceipts ?? {})) assertListingReceiptOwner(receipt);
     const ownerAtIngress = captureProviderOwnerSession();
     return withProviderConfigMutation(config.id, async (commitRouteMutation) => {
       let generation: symbol | null = null;
@@ -1211,6 +1224,10 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
             const credentialSnapshots = env.withDeletionPrecondition
               ? await env.withDeletionPrecondition(providerId, commitDeletion)
               : await commitDeletion();
+            assertProviderMutationOwner(ownerAtIngress);
+            if (previous) {
+              recordModelGroupCustomProviderDeletion(activeOwnerScopeKey(), runtimeProviderId, previous.name, Object.keys(previous.runtimes));
+            }
             let stopped = false;
             const stoppedBy = (error: unknown): boolean => (stopped ||= env.holdStopsWrites?.refusedAfterWrite(error) === true);
             assertProviderMutationOwner(ownerAtIngress);

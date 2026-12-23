@@ -25,7 +25,7 @@ it('explicit engine overrides the session pin; runtime truth overrides both', ()
 });
 it('favorites restore independent complete configurations without reading model memory', () => {
   const favorite={uid:'1',providerId:'account-a',modelId:'model',agent:'claude-code' as const,effort:'high',fast:true};
-  const memory={getEffort:vi.fn(()=> 'low'),getFast:vi.fn(()=>false),setEffort:vi.fn(),setFast:vi.fn()};
+  const memory={getEffort:vi.fn(()=> 'low'),getFast:vi.fn(()=>false),setEffort:vi.fn(),setFast:vi.fn(),clearEffort:vi.fn(),clearFast:vi.fn()};
   expect(resolveMobileModelConfig(entry,{fastCapable,favorite,memory})).toEqual({...favorite,uid:undefined});
   expect(memory.getEffort).not.toHaveBeenCalled();
 });

@@ -95,16 +95,22 @@ const count = '(?:u|0|1|2|4|8|16|32|64|128|256)';
 const workPattern = new RegExp(
   `^cpu=${duration}/${duration}\\|bg=${duration}\\|svc=(?:none|chat|work|upload|multiple|unknown)` +
   `\\|link=(?:stopped|connecting|online|unknown)\\|win=${duration}\\|q=${count}/${count}` +
-  `\\|rc=${count}\\|retry=${count}\\|io=${duration}\\|to=${count}$`,
+  `\\|rc=${count}\\|retry=${count}\\|io=${duration}\\|to=${count}` +
+  `(?:\\|thr=(?:idle|js|modules|ui|render|gc|net|webview|media|binder|other|u)\\|js=${duration}\\|by=(?:js|native))?$`,
 );
+const resourcePattern = /^(?:main|webview|other|unknown)\|(?:cpu=\d{1,3}%\|win=\d{1,9}s\|bg=\d{1,9}s\|limit=\d{1,3}%|cpu|binder|other|none)$/;
 const anrPattern = /^trace=(?:available|missing|failed|truncated)\|timeout=(?:input|service|broadcast|provider|unknown)\|wait=(?:monitor|object|park|binder|unknown)\|owner=(?:matched|unknown)$/;
 
-export function safeProcessEvidence(data: { origin?: unknown; work?: unknown; anr?: unknown; summaryMs?: unknown; reason?: unknown }) {
-  const { origin, work, anr, summaryMs } = data;
+export function safeProcessEvidence(data: {
+  origin?: unknown; work?: unknown; anr?: unknown; summaryMs?: unknown; reason?: unknown; resource?: unknown;
+}) {
+  const { origin, work, anr, summaryMs, resource } = data;
   return {
     ...(typeof origin === 'string' && origin.length <= 120 && originPattern.test(origin) ? { origin } : {}),
     ...(typeof work === 'string' && work.length <= 160 && workPattern.test(work) ? { work } : {}),
     ...(data.reason === 'anr' && typeof anr === 'string' && anr.length <= 96 && anrPattern.test(anr) ? { anr } : {}),
+    ...(data.reason === 'excessive_resource' && typeof resource === 'string' && resource.length <= 64
+      && resourcePattern.test(resource) ? { resource } : {}),
     ...(typeof summaryMs === 'number' && Number.isSafeInteger(summaryMs) && summaryMs > 0 && summaryMs < 1e14 ? { summaryMs } : {}),
   };
 }
