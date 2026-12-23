@@ -2171,4 +2171,53 @@ describe('remote peer revocation fail-fast, routed settlement, and per-peer reco
     expect(locHook.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
     await locHook.unmount();
   });
+
+  it('re-probes locations when a dirty reopen lands during a revoked-peer probe that reports access restored', async () => {
+    resetControlledModelLocationsForTests();
+    const hLoc = createDeviceLinkHarness({
+      initialState: {
+        linkStatus: 'stopped',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: ['peer-q'],
+      },
+      invoke: async (_deviceId, channel, args) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations') {
+          return { status: 'complete', locations: [{ agentDeviceId: 'share:a', name: 'Share A' }] };
+        }
+        return sampleCapabilities;
+      },
+    });
+    const locHook = await renderHookFixture(() => useControlledModelLocations('peer-q', 'self'));
+    await flushMicrotasks();
+    expect(locHook.result.current).toEqual([]);
+
+    const restoredProbe = deferred<LinkStatePayload>();
+    hLoc.getState
+      .mockReturnValueOnce(restoredProbe.promise)
+      .mockResolvedValueOnce({
+        linkStatus: 'online',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: [],
+      });
+    await act(async () => {
+      hLoc.emitPeerReopened('peer-q');
+    });
+    await act(async () => {
+      hLoc.emitPeerReopened('peer-q');
+    });
+    await act(async () => {
+      restoredProbe.resolve({
+        linkStatus: 'stopped',
+        directDataDeviceIds: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: [],
+      });
+    });
+    await flushMicrotasks();
+
+    expect(locHook.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    await locHook.unmount();
+  });
 });

@@ -491,6 +491,17 @@ function createEntry(
           }
           return;
         }
+        if (
+          statusRevision !== statusRevAtStart
+          && flight.dirty
+          && !canInvoke()
+          && peerAvailable
+          && controlEnabled
+          && !isModelCatalogTargetDisconnected(deviceId)
+        ) {
+          probeLinkState(pendingMode);
+          return;
+        }
       }
       if (!canInvoke()) {
         needsReconnectRefresh = true;
